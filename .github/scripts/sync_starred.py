@@ -4,7 +4,7 @@ Run by .github/workflows/clone.yml from the repository root.
 Layout: <platform>/<owner>-<repo>/  (iOS, Android, macOS, Windows,
 HarmonyOS, 跨平台, 其他). README is generated with each app's purpose
 and platform so the collection stays understandable over time.
-- New stars join automatically; unstarred mirrors are deleted.
+- New stars join automatically; unstarred mirrors are kept, no longer synced.
 - EXCLUDE: resource/list/script repos starred as bookmarks only.
 - EXTRA: non-starred apps already in this repo, kept in sync.
 - NOTES: hand-written (platform, purpose) per repo; unknown new stars
@@ -149,10 +149,10 @@ def esc(text):
     return (text or "").replace("|", "\\|").replace("\n", " ").strip()
 
 
-def write_readme(backed, excluded):
+def write_readme(backed, excluded, frozen):
     lines = ["# copilot", "",
              "开源应用备份：自动收录 GitHub 上标了 star 的应用仓库，按平台分目录，每天同步一次。",
-             "资源/列表类 star 只收录链接、不备份；取消 star 的镜像自动删除。", ""]
+             "资源/列表类 star 只收录链接、不备份；取消 star 的应用保留备份、不再拉取更新。", ""]
     for platform in PLATFORMS:
         rows = [(r, s) for r, s in backed if note_for(r)[0] == platform]
         if not rows:
@@ -175,6 +175,9 @@ def write_readme(backed, excluded):
         lines.append(f"| [{full}](https://github.com/{full}) "
                      f"| {esc(repo.get('description'))[:90]} "
                      f"| {repo['stargazers_count']} |")
+    if frozen:
+        lines += ["", "## 已取消 star（保留备份，不再拉取）", ""]
+        lines += [f"- `{f}`" for f in frozen]
     lines += ["", "## 说明", "",
               "- 同步由 `.github/workflows/clone.yml` 每天执行，逻辑在 "
               "`.github/scripts/sync_starred.py`；新 star 的应用自动加入备份。",
@@ -219,21 +222,23 @@ def main():
         if os.path.isdir(old):
             shutil.rmtree(old)
             print("removed legacy", old)
+    dup = os.path.join("跨平台", "iAJue-MoeKoeMusic")  # repo moved org
+    if os.path.isdir(dup):
+        shutil.rmtree(dup)
+        print("removed duplicate", dup)
     keep = {dest_for(r) for r, _ in backed}
-    pruned = 0
+    frozen = []
     for platform in PLATFORMS:
         if not os.path.isdir(platform):
             continue
         for name in sorted(os.listdir(platform)):
             path = os.path.join(platform, name)
             if os.path.isdir(path) and path not in keep:
-                shutil.rmtree(path)
-                pruned += 1
-                print("pruned unstarred", path)
-    write_readme(backed, excluded)
+                frozen.append(path)
+    write_readme(backed, excluded, frozen)
     ok = sum(1 for _, s in backed if s == "已备份")
     print(f"done: {ok}/{len(backed)} backed up, {len(excluded)} excluded, "
-          f"{pruned} pruned")
+          f"{len(frozen)} frozen")
     return 0
 
 
