@@ -1,0 +1,50 @@
+{
+  "name": "@coflyn/mori",
+  "version": "1.5.0",
+  "description": "Universal media downloader CLI. Save anything, from anywhere. No watermarks. No tracking.",
+  "type": "module",
+  "bin": {
+    "mori": "index.js"
+  },
+  "main": "index.js",
+  "scripts": {},
+  "files": [
+    "index.js",
+    "engine.js",
+    "bundle-signing-key.pub.pem",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "translations"
+  ],
+  "engines": {
+    "node": ">=18.3.0"
+  },
+  "author": "coflyn",
+  "license": "GPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/coflyn/Mori.git",
+    "directory": "cli"
+  },
+  "homepage": "https://github.com/coflyn/Mori#readme",
+  "keywords": [
+    "downloader",
+    "tiktok",
+    "instagram",
+    "youtube",
+    "twitter",
+    "spotify",
+    "cli",
+    "media-downloader",
+    "video-downloader"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@clack/prompts": "^1.9.0",
+    "linkedom": "^0.18.15",
+    "picocolors": "^1.1.1"
+  }
+}

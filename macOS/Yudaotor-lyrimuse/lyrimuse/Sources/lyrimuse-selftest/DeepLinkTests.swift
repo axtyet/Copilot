@@ -1,0 +1,1828 @@
+import Foundation
+import LyrimuseCore
+
+/// `lyrimuse://` 路由表(Core `LyrimuseDeepLink`):对外说过的老链接照旧认、认不出的不落进 Last.fm 授权回调、
+/// 设置二级分段的取值跟 App 里各 Section 枚举对得上。见 docs/proposals/deep-links.md、14 章「深链」。
+func runDeepLinkTests() {
+    let scheme = "lyrimuse"
+    func link(_ string: String) -> LyrimuseDeepLink? {
+        URL(string: string).flatMap { LyrimuseDeepLink(url: $0, scheme: scheme) }
+    }
+
+    // ---- 老链接全兼容(CHANGELOG / 支持回复里可能给过) ----
+    do {
+        expectEqual(link("lyrimuse://settings/lyrics"), .settings(path: "/lyrics", checkForUpdates: false), "深链: settings/<分类>")
+        expectEqual(link("lyrimuse://settings/software-update?check=1"), .settings(path: "/software-update", checkForUpdates: true),
+                    "深链: 软件更新页带 check=1")
+        expectEqual(link("lyrimuse://settings/software-update?check=0"), .settings(path: "/software-update", checkForUpdates: false),
+                    "深链: check=0 不检查")
+        expectEqual(link("lyrimuse://settings/software-update?check=false"), .settings(path: "/software-update", checkForUpdates: false),
+                    "深链: check 跟 on 同一套写法,false 不检查")
+        expectEqual(link("lyrimuse://lyrics-manager"), .lyricsManager, "深链: 歌词管理")
+        expectEqual(link("lyrimuse://lyrics-manager/song-versions"), .lyricsManagerSongVersions(key: nil, showEvidence: false),
+                    "深链: 歌词管理的同曲条目面板")
+        expectEqual(link("lyrimuse://lyrics-manager/song-versions?key=a%20%26%20b%7Cx%7C"), .lyricsManagerSongVersions(key: "a & b|x|", showEvidence: false),
+                    "深链: 同曲条目面板带写法键,值不转小写")
+        expectEqual(link("lyrimuse://lyrics-manager/song-versions?key="), .lyricsManagerSongVersions(key: nil, showEvidence: false),
+                    "深链: 空的 key 当没带")
+        expectEqual(link("lyrimuse://lyrics-manager/song-versions?key=a%7Cb%7C&evidence=1"), .lyricsManagerSongVersions(key: "a|b|", showEvidence: true),
+                    "深链: 同曲条目面板带 evidence=1 展开匹配依据")
+        expectEqual(link("lyrimuse://lyrics-manager/song-versions?evidence=0"), .lyricsManagerSongVersions(key: nil, showEvidence: false),
+                    "深链: evidence=0 不展开")
+        expectEqual(link("lyrimuse://lyrics-manager/song-versions?key=a%7Cb%7C&compare=a%7Cb%7Cc"),
+                    .lyricsManagerSongVersions(key: "a|b|", showEvidence: false, compare: "a|b|c"), "深链: 同曲条目面板带 compare 选中那一条的对照")
+        expectEqual(link("lyrimuse://lyrics-manager/song-versions?compare="), .lyricsManagerSongVersions(key: nil, showEvidence: false),
+                    "深链: 空的 compare 当没带")
+        expectEqual(link("lyrimuse://lyrics-search"), .lyricsSearch, "深链: 搜索歌词小窗")
+        expectEqual(link("lyrimuse://lyrics-share"), .lyricsShare, "深链: 分享歌词窗口")
+        expectEqual(link("lyrimuse://whats-new"), .whatsNew, "深链: 本次更新卡片")
+        expectEqual(link("lyrimuse://lyrics-window/search"), .lyricsWindowSearch, "深链: 歌词窗口搜索面板")
+        expectEqual(link("lyrimuse://menubar-panel"), .menuBarPanel(quick: nil), "深链: 菜单栏面板")
+        expectEqual(link("lyrimuse://menubar-panel?quick=Lyrics-Manager"), .menuBarPanel(quick: "lyrics-manager"),
+                    "深链: 面板 quick 取值转小写")
+        expectEqual(link("lyrimuse://menubar-menu"), .menuBarMenu, "深链: 菜单栏右键菜单")
+        expectEqual(link("lyrimuse://lastfm-auth-callback?token=abc"), .lastfmAuthCallback, "深链: Last.fm 回跳带 token")
+        expectEqual(link("LYRIMUSE://Lyrics-Manager/"), .lyricsManager, "深链: scheme / host 大小写、结尾斜杠不敏感")
+    }
+
+    // ---- 新增的打开类 ----
+    do {
+        expectEqual(link("lyrimuse://lyrics-window"), .lyricsWindow, "深链: 单独打开歌词窗口")
+        expectEqual(link("lyrimuse://onboarding"), .onboarding, "深链: 欢迎引导")
+    }
+
+    // ---- 认不出的返回 nil(App 闪一句,不落进授权回调) ----
+    do {
+        for bad in ["lyrimuse://", "lyrimuse://nope", "lyrimuse://lyrics-window/nope", "lyrimuse://lyrics-manager/x",
+                    "lyrimuse-dev://lyrics-manager", "https://lyrics-manager"] {
+            expectEqual(link(bad) == nil, true, "深链: 认不出 \(bad)")
+        }
+        expectEqual(URL(string: "lyrimuse-dev://lyrics-manager").flatMap { LyrimuseDeepLink(url: $0, scheme: "lyrimuse-dev") },
+                    .lyricsManager, "深链: 按传入的 scheme 认")
+    }
+
+    // ---- 动作(= 全局快捷键那一套) ----
+    do {
+        expectEqual(link("lyrimuse://action/toggle-overlay"), .action(.toggleOverlay, on: nil, stepSeconds: nil), "动作: 不带参数 = 翻转")
+        expectEqual(link("lyrimuse://action/toggle-notch?on=1"), .action(.toggleNotchOverlayHotkey, on: true, stepSeconds: nil),
+                    "动作: on=1 指定目标状态")
+        expectEqual(link("lyrimuse://action/toggle-translation?on=OFF"), .action(.toggleTranslationHotkey, on: false, stepSeconds: nil),
+                    "动作: on 认 off / 大小写不敏感")
+        expectEqual(link("lyrimuse://action/toggle-touchbar?on=1"), .action(.toggleTouchBarLyricsHotkey, on: nil, stepSeconds: nil),
+                    "动作: 触控栏没有目标状态,on 当没带")
+        expectEqual(link("lyrimuse://action/play-pause?on=1"), .action(.playPauseHotkey, on: nil, stepSeconds: nil),
+                    "动作: 非开关类带 on 当没带")
+        expectEqual(link("lyrimuse://action/lyrics-advance?step=0.25"), .action(.lyricsAdvanceHotkey, on: nil, stepSeconds: 0.25),
+                    "动作: 提前带步长")
+        expectEqual(link("lyrimuse://action/lyrics-delay?step=50"), .action(.lyricsDelayHotkey, on: nil, stepSeconds: nil),
+                    "动作: 步长超上限当没带")
+        expectEqual(link("lyrimuse://action/lyrics-delay?step=-1"), .action(.lyricsDelayHotkey, on: nil, stepSeconds: nil),
+                    "动作: 负步长当没带")
+        expectEqual(link("lyrimuse://action/next-track?step=1"), .action(.nextTrackHotkey, on: nil, stepSeconds: nil),
+                    "动作: 非微调类带 step 当没带")
+        expectEqual(link("lyrimuse://action/nope") == nil && link("lyrimuse://action") == nil
+                    && link("lyrimuse://action/toggle-overlay/x") == nil, true, "动作: 认不出的名字返回 nil")
+        expectEqual(Set(LyrimuseAction.allCases.map(\.linkName)).count, LyrimuseAction.allCases.count, "动作: 链接名不重复")
+        expectEqual(LyrimuseAction.allCases.allSatisfy { LyrimuseAction(linkName: $0.linkName) == $0 }, true, "动作: 链接名往返")
+
+        // rawValue 必须就是快捷键名:对不上的话快捷键注册到一个用户从没录过的名字上,按了没反应。
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let hotkeys = (try? String(contentsOf: root.appendingPathComponent("lyrimuse/Settings/GlobalHotkeys.swift"), encoding: .utf8)) ?? ""
+        expectEqual(sourceBytes(hotkeys, contain: "static let allLyrimuseNames: [Self] = LyrimuseAction.allCases.map { Self($0) }")
+                    && sourceHas(hotkeys, "init(_ action: LyrimuseAction) {\n        self.init(action.rawValue)"), true,
+                    "动作: 快捷键名单和名字从 LyrimuseAction 派生")
+        expectEqual(hotkeys.contains("= Self(\""), false, "动作: App 里不再逐个声明快捷键名(名单只有 LyrimuseAction 一份)")
+        // 快捷键页的格子、撞键提示、设置搜索都按 LyrimuseAction 的排布和名字来:漏摆一格就是录不了,名字重了撞键提示分不清。
+        let laidOut = LyrimuseAction.shortcutLayout.flatMap(\.actions)
+        expectEqual(laidOut.count == LyrimuseAction.allCases.count && Set(laidOut) == Set(LyrimuseAction.allCases), true,
+                    "快捷键页: 每个动作正好摆一格")
+        expectEqual(LyrimuseAction.shortcutLayout.map(\.group), LyrimuseAction.ShortcutGroup.allCases, "快捷键页: 四张卡各一次、顺序同枚举")
+        expectEqual(Set(LyrimuseAction.allCases.map(\.titleKey)).count, LyrimuseAction.allCases.count, "快捷键页: 名字不重复")
+        expectEqual(LyrimuseAction.allCases.filter { $0.iconName.isEmpty || $0.searchKeywords.isEmpty }, [],
+                    "快捷键页: 每个动作都有图标和搜索关键词")
+        expectEqual(LyrimuseAction.allCases.filter { action in
+                        !SettingsSearchCatalog.entries.contains { $0.titleKey == action.titleKey && $0.destination == .tab("shortcuts") }
+                    }, [], "快捷键页: 每个动作在设置搜索里都有一条,落在「快捷键」页")
+        expectEqual(link("lyrimuse://action/toggle-all-lyrics?on=0"), .action(.toggleAllLyricsHotkey, on: false, stepSeconds: nil),
+                    "动作: 隐藏 / 恢复全部歌词带目标状态")
+        expectEqual(link("lyrimuse://action/toggle-favorite?on=1"), .action(.toggleFavoriteHotkey, on: true, stepSeconds: nil),
+                    "动作: 喜欢带目标状态")
+        expectEqual(sourceHas(hotkeys, "KeyboardShortcuts.onKeyUp(for: KeyboardShortcuts.Name(action.rawValue)) {\n                LyrimuseActionRunner.perform(action)")
+                    && hotkeys.components(separatedBy: "KeyboardShortcuts.onKeyUp(for:").count - 1 == 1, true,
+                    "动作: 快捷键只经 LyrimuseActionRunner 执行,跟深链同一份逻辑")
+        expectEqual(link("lyrimuse://action/overlay-font-larger") == .action(.overlayFontLargerHotkey, on: nil, stepSeconds: nil)
+                    && link("lyrimuse://action/overlay-font-smaller") == .action(.overlayFontSmallerHotkey, on: nil, stepSeconds: nil),
+                    true, "动作: 悬浮歌词字号放大 / 缩小")
+        let runner = (try? String(contentsOf: root.appendingPathComponent("lyrimuse/Settings/LyrimuseActionRunner.swift"), encoding: .utf8)) ?? ""
+        let gearMenu = (try? String(contentsOf: root.appendingPathComponent("lyrimuse/UI/OverlayQuickSettingsMenu.swift"), encoding: .utf8)) ?? ""
+        expectEqual(sourceBytes(runner, contain: "AppSettings.steppedOverlayFontSize(from: settings.fontSize, direction: larger ? 1 : -1)")
+                    && sourceBytes(gearMenu, contain: "AppSettings.steppedOverlayFontSize(from: settings.fontSize, direction: direction)"),
+                    true, "动作: 字号快捷键跟 ⚙ 菜单「字号」同一个步长和范围")
+    }
+
+    // ---- action/ 下不对应快捷键的几个,x-callback 回传 ----
+    do {
+        expectEqual(link("lyrimuse://action/copy-lyric"), .copyLyric(includeTranslation: false), "拷贝歌词: 默认只拷原文")
+        expectEqual(link("lyrimuse://action/copy-lyric?translation=1"), .copyLyric(includeTranslation: true), "拷贝歌词: 连译文")
+        expectEqual(link("lyrimuse://action/open-player"), .action(.openPlayerHotkey, on: nil, stepSeconds: nil),
+                    "回到播放器: 链接写法不变,并进了快捷键动作")
+        expectEqual(link("lyrimuse://action/surfaces?overlay=0&menubar=1"), .setSurfaces(overlay: false, notch: nil, menuBar: true),
+                    "展示面: 只动带了的那几个")
+        expectEqual(link("lyrimuse://action/surfaces") == nil && link("lyrimuse://action/surfaces?overlay=maybe") == nil, true,
+                    "展示面: 一个都没带(或认不出)时整条认不出")
+        expectEqual(link("lyrimuse://action/lyrics-offset?ms=-300"), .setLyricsOffset(ms: -300), "时间轴绝对值")
+        expectEqual(link("lyrimuse://action/lyrics-offset?ms=10000"), .setLyricsOffset(ms: 10_000), "时间轴绝对值: 上限本身认")
+        expectEqual(link("lyrimuse://action/lyrics-offset?ms=10001") == nil && link("lyrimuse://action/lyrics-offset") == nil
+                    && link("lyrimuse://action/lyrics-offset?ms=0.5") == nil, true, "时间轴绝对值: 超界、没带、不是整数都认不出")
+        expectEqual(Set(LyrimuseDeepLink.extraActionNames).isDisjoint(with: LyrimuseAction.allCases.map(\.linkName)), true,
+                    "action/ 下的额外名字跟快捷键动作不重名")
+
+        // x-callback:网页 / 文件 / 脚本的回传地址解析时就不收;别的 scheme 回传前看本机由谁来开,浏览器开的不回。
+        let local = URL(string: "shortcuts://x-callback-url/ic-success?id=abc")!
+        expectEqual(link("lyrimuse://x-callback-url/now-playing?x-success=\(local.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)"),
+                    .nowPlayingCallback(success: local), "回传: 本机 App 的地址收")
+        for bad in ["https://evil.example/steal", "HTTP://x", "file:///tmp/x", "javascript:alert(1)", "data:text/html,x",
+                    "lyrimuse://x-callback-url/now-playing"] {
+            let encoded = bad.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+            expectEqual(link("lyrimuse://x-callback-url/now-playing?x-success=\(encoded)"), .nowPlayingCallback(success: nil),
+                        "回传: 解析时不收 \(bad)")
+        }
+        let shortcutsApp = URL(fileURLWithPath: "/System/Applications/Shortcuts.app")
+        let safari = URL(fileURLWithPath: "/Applications/Safari.app")
+        let browsers: Set<URL> = [safari, URL(fileURLWithPath: "/Applications/Google Chrome.app")]
+        expectEqual(LyrimuseDeepLink.isCallbackTarget(local, handler: shortcutsApp, browsers: browsers), true,
+                    "回传: 本机非浏览器 App 开的地址回传(不用登记名单)")
+        expectEqual(LyrimuseDeepLink.isCallbackTarget(URL(string: "x-safari-https://evil.example")!, handler: safari,
+                                                      browsers: browsers), false,
+                    "回传: 浏览器自己的 scheme 不回(会被转成网页打开)")
+        expectEqual(LyrimuseDeepLink.isCallbackTarget(URL(string: "someapp://forward?u=x")!, handler: nil, browsers: browsers),
+                    false, "回传: 本机没有 App 开得了的不回")
+        expectEqual(LyrimuseDeepLink.isCallbackTarget(URL(string: "https://evil.example")!, handler: shortcutsApp,
+                                                      browsers: []), false, "回传: 网页地址就算有人开也不回")
+        let reply = LyrimuseDeepLink.callbackURL(local, title: "爱爱爱", artist: "方大同", album: "", lyric: "I watched Godfather",
+                                                 player: "Apple Music", playing: true)
+        let items = reply.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
+        expectEqual(items.first { $0.name == "id" }?.value, "abc", "回传: 保留 x-success 自带的参数")
+        expectEqual(items.first { $0.name == "title" }?.value, "爱爱爱", "回传: 歌名")
+        expectEqual(items.first { $0.name == "playing" }?.value, "1", "回传: 在不在放")
+        expectEqual(items.first { $0.name == "lyric" }?.value, "I watched Godfather", "回传: 当前这句")
+    }
+
+    // ---- 本机验证用的 debug/ 与 background=1 ----
+    do {
+        expectEqual(link("lyrimuse://debug/state"), .debug(.state), "debug: 状态快照")
+        expectEqual(link("lyrimuse://debug/telemetry-preview"), .debug(.telemetryPreview), "debug: 遥测心跳预览")
+        expectEqual(link("lyrimuse://debug/crash"), .debug(.crash), "debug: 故意崩一次")
+        expectEqual(link("lyrimuse://debug/app-move"), .debug(.appMove(source: nil, destination: nil, answer: nil)), "debug: 移到应用程序文件夹那一问")
+        expectEqual(link("lyrimuse://debug/app-move?source=/Volumes/Lyrimuse/Lyrimuse.app&dest=/tmp/a%20b&answer=move"),
+                    .debug(.appMove(source: "/Volumes/Lyrimuse/Lyrimuse.app", destination: "/tmp/a b", answer: true)), "debug: app-move 带来源、目标、直接移动")
+        expectEqual(link("lyrimuse://debug/app-move?answer=decline"), .debug(.appMove(source: nil, destination: nil, answer: false)), "debug: app-move 直接选不了")
+        expectEqual(link("lyrimuse://debug/app-move?answer=maybe"), nil, "debug: app-move 认不出的 answer 整条不认")
+        expectEqual(link("lyrimuse://debug/diagnostics"), .debug(.diagnostics), "debug: 不弹面板导出诊断包")
+        expectEqual(link("lyrimuse://debug/playcount-family?artist=%E5%91%A8%E6%9D%B0%E5%80%AB&title=%E5%A6%B3%E8%81%BD%E5%BE%97%E5%88%B0"),
+                    .debug(.playCountFamily(artist: "周杰倫", title: "妳聽得到", counts: false)), "debug: 「第 N 次听」写法族,默认不联网")
+        expectEqual(link("lyrimuse://debug/playcount-family?artist=Tank&title=Love%20(Live)&counts=1"),
+                    .debug(.playCountFamily(artist: "Tank", title: "Love (Live)", counts: true)), "debug: playcount-family 带 counts=1 问各写法次数,歌名原样")
+        expectEqual([link("lyrimuse://debug/playcount-family?artist=Tank"), link("lyrimuse://debug/playcount-family?title=x&artist=")],
+                    [nil, nil], "debug: playcount-family 缺歌手或歌名整条不认")
+        expectEqual(link("lyrimuse://debug/drag-region?window=Lyrics-Window"), .debug(.dragRegion(window: "lyrics-window")),
+                    "debug: 拖窗区")
+        expectEqual(link("lyrimuse://debug/drag-region"), nil, "debug: 拖窗区不带窗口名认不出")
+        expectEqual(link("lyrimuse://debug/snapshot?window=Lyrics-Manager"), .debug(.snapshot(window: "lyrics-manager")),
+                    "debug: 窗口快照,名字转小写")
+        expectEqual(link("lyrimuse://debug/snapshot") == nil && link("lyrimuse://debug/nope") == nil, true,
+                    "debug: 快照没给窗口名、认不出的命令返回 nil")
+        expectEqual(link("lyrimuse://debug/checkpoint"), .debug(.checkpoint), "debug: 记下")
+        expectEqual(link("lyrimuse://debug/restore"), .debug(.restore), "debug: 恢复")
+        expectEqual(link("lyrimuse://debug/config-save"), .debug(.saveConfig), "debug: 账号配置原样保存一次")
+        expectEqual(link("lyrimuse://debug/release-closed-windows"), .debug(.releaseClosedWindows), "debug: 当作锁屏,拆掉关着的窗口内容")
+        expectEqual(link("lyrimuse://debug/panel-layout"), .debug(.panelLayout(json: nil)), "debug: 面板布局不带 json 恢复默认")
+        expectEqual(link("lyrimuse://debug/panel-pin?on=1"), .debug(.panelPin(on: true)), "debug: 面板不自动收起")
+        expectEqual(link("lyrimuse://debug/panel-pin") == nil, true, "debug: 面板钉住没给 on 不认")
+        expectEqual([link("lyrimuse://debug/panel-look?unavailable=1&appearance=Dark"), link("lyrimuse://debug/panel-look?appearance=auto"),
+                     link("lyrimuse://debug/panel-look?unavailable=0")],
+                    [.debug(.panelLook(unavailable: true, appearance: "dark")), .debug(.panelLook(unavailable: nil, appearance: "auto")),
+                     .debug(.panelLook(unavailable: false, appearance: nil))], "debug: 面板画法(用不了 / 外观)")
+        expectEqual([link("lyrimuse://debug/panel-look"), link("lyrimuse://debug/panel-look?appearance=sepia"),
+                     link("lyrimuse://debug/panel-look?unavailable=maybe")].map { $0 == nil }, [true, true, true],
+                    "debug: 面板画法一项都没带、外观认不出、unavailable 写坏都不认")
+        expectEqual(link("lyrimuse://debug/hold-opens?on=1"), .debug(.holdOpens(on: true)), "debug: 外部链接只记下不打开")
+        expectEqual(link("lyrimuse://debug/hold-opens") == nil, true, "debug: 外部链接只记下没给 on 不认")
+        expectEqual(link("lyrimuse://debug/panel-drag?from=205,436&to=350.5,436"),
+                    .debug(.panelDrag(from: CGPoint(x: 205, y: 436), to: CGPoint(x: 350.5, y: 436))), "debug: 面板里拖一下")
+        expectEqual(link("lyrimuse://debug/panel-drag?from=1,2&to=3,4&via=5,6;7,8"),
+                    .debug(.panelDrag(from: CGPoint(x: 1, y: 2), to: CGPoint(x: 3, y: 4), via: [CGPoint(x: 5, y: 6), CGPoint(x: 7, y: 8)])),
+                    "debug: 按住先经过几个点再到终点")
+        expectEqual(link("lyrimuse://debug/panel-drag?from=1,2&to=3,4&via=5,6;7"), nil, "debug: 途经点写错整条不认")
+        expectEqual(link("lyrimuse://debug/panel-drag?from=1,2&to=3,4&in=gallery"),
+                    .debug(.panelDrag(from: CGPoint(x: 1, y: 2), to: CGPoint(x: 3, y: 4), inGallery: true)), "debug: 按在「可添加」面板上拖")
+        expectEqual(link("lyrimuse://debug/panel-click?at=60,208.5"), .debug(.panelClick(at: CGPoint(x: 60, y: 208.5))),
+                    "debug: 面板里点一下")
+        expectEqual(link("lyrimuse://debug/panel-click?at=1,2&in=gallery"), .debug(.panelClick(at: CGPoint(x: 1, y: 2), inGallery: true)),
+                    "debug: 在「可添加」面板上点一下")
+        expectEqual(link("lyrimuse://debug/panel-scroll?at=60,208&dy=1"),
+                    .debug(.panelScroll(at: CGPoint(x: 60, y: 208), dy: 1)), "debug: 面板里滚轮往上一格")
+        expectEqual(link("lyrimuse://debug/panel-scroll?at=60,208&dy=-4.5&kind=trackpad&steps=12"),
+                    .debug(.panelScroll(at: CGPoint(x: 60, y: 208), dy: -4.5, trackpad: true, steps: 12)), "debug: 面板里触控板往下滑")
+        expectEqual(link("lyrimuse://debug/panel-scroll?at=1,2&dy=1&kind=wheel&steps=3"),
+                    .debug(.panelScroll(at: CGPoint(x: 1, y: 2), dy: 1, steps: 3)), "debug: kind=wheel 同不带")
+        expectEqual(["lyrimuse://debug/panel-scroll?dy=1", "lyrimuse://debug/panel-scroll?at=1,2", "lyrimuse://debug/panel-scroll?at=1,2&dy=0",
+                     "lyrimuse://debug/panel-scroll?at=1,2&dy=abc", "lyrimuse://debug/panel-scroll?at=1,2&dy=201",
+                     "lyrimuse://debug/panel-scroll?at=1,2&dy=1&kind=pinch", "lyrimuse://debug/panel-scroll?at=1,2&dy=1&steps=0",
+                     "lyrimuse://debug/panel-scroll?at=1,2&dy=1&steps=61", "lyrimuse://debug/panel-scroll?at=1,2&dy=1&steps=x"]
+                        .allSatisfy { link($0) == nil }, true,
+                    "debug: 面板滚动缺位置或位移、位移为 0 或超上限、kind 不认得、步数越界都不认")
+        expectEqual(link("lyrimuse://debug/panel-click") == nil && link("lyrimuse://debug/panel-click?at=1") == nil, true,
+                    "debug: 点的位置缺了或写错不认")
+        expectEqual(link("lyrimuse://debug/window-click?window=lyrics-window&at=210,640.5"),
+                    .debug(.windowClick(window: "lyrics-window", at: CGPoint(x: 210, y: 640.5))), "debug: 在某扇窗里点一下")
+        expectEqual(["lyrimuse://debug/window-click?at=1,2", "lyrimuse://debug/window-click?window=&at=1,2",
+                     "lyrimuse://debug/window-click?window=lyrics-window", "lyrimuse://debug/window-click?window=lyrics-window&at=1"]
+                        .allSatisfy { link($0) == nil }, true,
+                    "debug: 窗口点按缺窗口名、缺位置或位置写错不认")
+        expectEqual([link("lyrimuse://debug/window-key?window=lyrics-search&key=down"),
+                     link("lyrimuse://debug/window-key?window=lyrics-search&key=r&cmd=1")],
+                    [.debug(.windowKey(window: "lyrics-search", key: "down", command: false)),
+                     .debug(.windowKey(window: "lyrics-search", key: "r", command: true))], "debug: 往某扇窗送一次按键,cmd=1 按住 ⌘")
+        expectEqual(["lyrimuse://debug/window-key?key=down", "lyrimuse://debug/window-key?window=&key=down",
+                     "lyrimuse://debug/window-key?window=lyrics-search", "lyrimuse://debug/window-key?window=lyrics-search&key=R",
+                     "lyrimuse://debug/window-key?window=lyrics-search&key=pageup", "lyrimuse://debug/window-key?window=lyrics-search&key=ab"]
+                        .allSatisfy { link($0) == nil }, true,
+                    "debug: 窗口按键缺窗口名、缺键、键不认得(大写、没有的键名、两个字母)不认")
+        expectEqual(link("lyrimuse://debug/panel-drag?from=1,2") == nil && link("lyrimuse://debug/panel-drag?from=1&to=3,4") == nil, true,
+                    "debug: 面板拖动缺终点或坐标不全不认")
+        expectEqual(link("lyrimuse://debug/panel-layout?json=%7B%22tiles%22%3A%5B%5D%7D"), .debug(.panelLayout(json: "{\"tiles\":[]}")),
+                    "debug: 面板布局带 json")
+        expectEqual(link("lyrimuse://debug/stall?ms=120"), .debug(.stall(ms: 120)), "debug: 主线程睡一段")
+        expectEqual(link("lyrimuse://debug/stall") == nil && link("lyrimuse://debug/stall?ms=0") == nil
+                    && link("lyrimuse://debug/stall?ms=2001") == nil, true, "debug: 睡多久没给、0、超上限都不认")
+        expectEqual(link("lyrimuse://debug/knockout?leg=vox-script&on=0"), .debug(.knockout(leg: .voxScript, on: false)),
+                    "debug: 关掉一条来源")
+        expectEqual(link("lyrimuse://debug/knockout?leg=Stream-Events&on=1"), .debug(.knockout(leg: .streamEvents, on: true)),
+                    "debug: 接回一条来源,名字大小写不敏感")
+        expectEqual(link("lyrimuse://debug/knockout?leg=nope&on=0") == nil && link("lyrimuse://debug/knockout?leg=vox-script") == nil,
+                    true, "debug: 认不出的来源、没带 on 都不认")
+        expectEqual(link("lyrimuse://debug/scrobble-hold?minutes=45&id=pe-1"), .debug(.scrobbleHold(minutes: 45, id: "pe-1")),
+                    "debug: 测试期开关开 45 分钟")
+        expectEqual(link("lyrimuse://debug/scrobble-hold"), .debug(.scrobbleHold(minutes: 30, id: nil)), "debug: 测试期开关不带分钟按默认")
+        expectEqual([link("lyrimuse://debug/fullscreen-game?layer=26"), link("lyrimuse://debug/fullscreen-game?off=1"),
+                     link("lyrimuse://debug/fullscreen-game?layer=26&off=1"), link("lyrimuse://debug/fullscreen-game?layer=2147483628"),
+                     link("lyrimuse://debug/fullscreen-game"), link("lyrimuse://debug/fullscreen-game?layer=-1"),
+                     link("lyrimuse://debug/fullscreen-game?layer=x")],
+                    [.debug(.fullScreenGame(layer: 26)), .debug(.fullScreenGame(layer: nil)), .debug(.fullScreenGame(layer: nil)),
+                     .debug(.fullScreenGame(layer: 2147483628)), nil, nil, nil],
+                    "debug: 假无边框全屏窗口认层级和 off=1,没带层级、负数、不是数都不认")
+        expectEqual([link("lyrimuse://debug/fullscreen-hide?overlay=1&notch=0&mini=1"), link("lyrimuse://debug/fullscreen-hide?mini=0"),
+                     link("lyrimuse://debug/fullscreen-hide"), link("lyrimuse://debug/fullscreen-hide?overlay=maybe")],
+                    [.debug(.fullScreenHide(overlay: true, notch: false, mini: true)), .debug(.fullScreenHide(overlay: nil, notch: nil, mini: false)),
+                     nil, nil],
+                    "debug: 三处全屏时隐藏一起设或只设一处,一个都没带、取值认不出都不认")
+        expectEqual(link("lyrimuse://debug/scrobble-hold?off=1&id=pe-1"), .debug(.scrobbleHold(minutes: 0, id: "pe-1")),
+                    "debug: 收掉一条测试期开关")
+        expectEqual(link("lyrimuse://debug/scrobble-hold?off=1"), .debug(.scrobbleHold(minutes: 0, id: nil)), "debug: 收掉全部测试期开关")
+        expectEqual(link("lyrimuse://debug/update-autoinstall?simulate=wake"), .debug(.updateAutoInstall(.simulate(.wake))),
+                    "debug: 已下好的更新模拟刚唤醒")
+        expectEqual(link("lyrimuse://debug/update-autoinstall?simulate=OFF"), .debug(.updateAutoInstall(.simulate(nil))),
+                    "debug: 收掉模拟,大小写不敏感")
+        expectEqual(link("lyrimuse://debug/update-autoinstall?pending-hours=25"), .debug(.updateAutoInstall(.pendingHours(25))),
+                    "debug: 待装时刻往前拨 25 小时")
+        expectEqual(link("lyrimuse://debug/update-autoinstall?install=1"), .debug(.updateAutoInstall(.install)), "debug: 立即更新")
+        expectEqual([link("lyrimuse://debug/update-autoinstall?fake-install=reply"), link("lyrimuse://debug/update-autoinstall?fake-install=Fail"),
+                     link("lyrimuse://debug/update-autoinstall?fake-install=off"), link("lyrimuse://debug/update-autoinstall?fake-install=now")],
+                    [.debug(.updateAutoInstall(.fakeInstall(.reply))), .debug(.updateAutoInstall(.fakeInstall(.fail))),
+                     .debug(.updateAutoInstall(.fakeInstall(.off))), nil],
+                    "debug: 假把手装一次的几种,大小写不敏感,认不出的不认")
+        expectEqual([link("lyrimuse://debug/update-autoinstall?notify-available=1.0.0"),
+                     link("lyrimuse://debug/update-autoinstall?notify-available=1.2.0-beta.1"),
+                     link("lyrimuse://debug/update-autoinstall?notify-available="),
+                     link("lyrimuse://debug/update-autoinstall?notify-available=1.0%20x"),
+                     link("lyrimuse://debug/update-autoinstall?notify-available=" + String(repeating: "1", count: 41))],
+                    [.debug(.updateAutoInstall(.notifyAvailable(version: "1.0.0"))),
+                     .debug(.updateAutoInstall(.notifyAvailable(version: "1.2.0-beta.1"))), nil, nil, nil],
+                    "debug: 发一条「有新版本」通知,版本只认字母数字点和连字符、不空、不超 40 个字符")
+        expectEqual([link("lyrimuse://debug/update-autoinstall"), link("lyrimuse://debug/update-autoinstall?simulate=sleep"),
+                     link("lyrimuse://debug/update-autoinstall?pending-hours=-1"), link("lyrimuse://debug/update-autoinstall?pending-hours=x"),
+                     link("lyrimuse://debug/update-autoinstall?check=0")], [nil, nil, nil, nil, nil],
+                    "debug: 已下好的更新不带动作、认不出的时机、负数或不是数的小时、check=0 都不认")
+        expectEqual([link("lyrimuse://debug/scrobble-hold?minutes=0"), link("lyrimuse://debug/scrobble-hold?minutes=121"),
+                     link("lyrimuse://debug/scrobble-hold?minutes=x")], [nil, nil, nil], "debug: 测试期开关分钟数 0、超上限、不是数都不认")
+        do {
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            let t = Int64(1_800_000_000)
+            let one = ScrobbleHold.updated([], minutes: 30, id: "a", now: now)
+            expectEqual(one, [ScrobbleHold.Lease(id: "a", since: t, until: t + 1800)], "测试期开关: 加一条,从现在起算")
+            let two = ScrobbleHold.updated(one + [ScrobbleHold.Lease(id: "old", since: t - 7200, until: t - 1)], minutes: 10, id: nil, now: now)
+            expectEqual(two, [ScrobbleHold.Lease(id: "a", since: t, until: t + 1800), ScrobbleHold.Lease(id: "manual", since: t, until: t + 600)],
+                        "测试期开关: 不带 id 记在 manual 名下,顺带丢掉到期的")
+            expectEqual(ScrobbleHold.updated(one, minutes: 60, id: "a", now: now), [ScrobbleHold.Lease(id: "a", since: t, until: t + 3600)],
+                        "测试期开关: 同一个 id 换掉原来那条")
+            expectEqual(ScrobbleHold.updated(two, minutes: 0, id: "a", now: now), [ScrobbleHold.Lease(id: "manual", since: t, until: t + 600)],
+                        "测试期开关: 收掉只收这个 id")
+            expectEqual(ScrobbleHold.updated(two, minutes: 0, id: nil, now: now), [], "测试期开关: 不带 id 收掉全部")
+            expectEqual(ScrobbleHold.updated([], minutes: 999, id: "a", now: now).first?.until, t + 7200, "测试期开关: 最多两小时")
+            expectEqual(ScrobbleHold.leases(from: ScrobbleHold.encode(two)), two, "测试期开关: 写出去读回来一样")
+            expectEqual(ScrobbleHold.leases(from: Data("{bad".utf8)), [], "测试期开关: 坏文件当没有")
+            expectEqual(ScrobbleHold.encode(one).flatMap { String(data: $0, encoding: .utf8) },
+                        #"{"holds":[{"id":"a","since":1800000000,"until":1800001800}]}"#, "测试期开关: 字段名跟引擎 scrobblehold.go 一致")
+        }
+        expectEqual(link("lyrimuse://debug/menubar-center?center=1&ignore-notch=1"),
+                    .debug(.menuBarCenter(center: true, ignoreNotch: true)), "debug: 菜单栏歌词放正中并忽略刘海")
+        expectEqual(link("lyrimuse://debug/menubar-center?ignore-notch=0"), .debug(.menuBarCenter(center: nil, ignoreNotch: false)),
+                    "debug: 只改忽略刘海")
+        expectEqual(link("lyrimuse://debug/menubar-center"), nil, "debug: 菜单栏正中什么都没带不认")
+        expectEqual(link("lyrimuse://debug/menubar-center?hover=1&click=Right"),
+                    .debug(.menuBarCenter(center: nil, ignoreNotch: nil, hover: true, click: "right")),
+                    "debug: 当作指针停在正中、右键点一下")
+        expectEqual(link("lyrimuse://debug/menubar-center?click=middle"), nil, "debug: 认不出的点法不认")
+        expectEqual(link("lyrimuse://debug/menubar-popover?open=layout"), .debug(.menuBarPopover(open: "layout")),
+                    "debug: 打开菜单栏编辑台的「布局」浮层")
+        expectEqual([link("lyrimuse://debug/menubar-popover?off=1"), link("lyrimuse://debug/menubar-popover")],
+                    [.debug(.menuBarPopover(open: nil)), nil], "debug: 收起菜单栏编辑台浮层,什么都没带不认")
+        expectEqual(link("lyrimuse://debug/menubar-slot?min-width=900"), .debug(.menuBarSlot(minWidth: 900, room: nil, reset: false)),
+                    "debug: 状态栏那一格撑宽")
+        expectEqual(link("lyrimuse://debug/menubar-slot?room=600&reset=1"), .debug(.menuBarSlot(minWidth: nil, room: 600, reset: true)),
+                    "debug: 当作还能放多长并撤掉收窄")
+        expectEqual(link("lyrimuse://debug/menubar-slot?off=1"), .debug(.menuBarSlot(minWidth: 0, room: 0, reset: true)),
+                    "debug: off=1 三样一起撤")
+        expectEqual([link("lyrimuse://debug/menubar-slot"), link("lyrimuse://debug/menubar-slot?min-width=-1"),
+                     link("lyrimuse://debug/menubar-slot?room=wide"), link("lyrimuse://debug/menubar-slot?min-width=5000")],
+                    [nil, nil, nil, nil], "debug: 状态栏那一格什么都没带、负数、不是数、超出范围都不认")
+        expectEqual(link("lyrimuse://debug/menubar-display?artwork=1"),
+                    .debug(.menuBarDisplay(artwork: true, content: nil)), "debug: 菜单栏图标用封面")
+        expectEqual(link("lyrimuse://debug/menubar-display?content=titleArtist&artwork=0"),
+                    .debug(.menuBarDisplay(artwork: false, content: "titleArtist")), "debug: 菜单栏显示歌名和歌手、图标不用封面")
+        expectEqual(link("lyrimuse://debug/menubar-display?icon-size=large"),
+                    .debug(.menuBarDisplay(artwork: nil, content: nil, iconSize: "large")), "debug: 只改菜单栏图标大小")
+        expectEqual(link("lyrimuse://debug/menubar-display?icon-style=vinyl"),
+                    .debug(.menuBarDisplay(artwork: nil, content: nil, iconStyle: "vinyl")), "debug: 只改菜单栏图标款式")
+        expectEqual(link("lyrimuse://debug/menubar-display?hover-controls=1"),
+                    .debug(.menuBarDisplay(artwork: nil, content: nil, hoverControls: true)), "debug: 只开悬停显示播放控制")
+        expectEqual(link("lyrimuse://debug/menubar-display?secondary=translationInline"),
+                    .debug(.menuBarDisplay(artwork: nil, content: nil, secondary: "translationInline")),
+                    "debug: 只改菜单栏副行")
+        expectEqual(link("lyrimuse://debug/menubar-display?alignment=trailing"),
+                    .debug(.menuBarDisplay(artwork: nil, content: nil, alignment: "trailing")), "debug: 只改菜单栏对齐方式")
+        expectEqual(link("lyrimuse://debug/menubar-display?icon-animates=0"),
+                    .debug(.menuBarDisplay(artwork: nil, content: nil, iconAnimates: false)), "debug: 只关图标动画")
+        expectEqual(link("lyrimuse://debug/menubar-display?keep-paused=1"),
+                    .debug(.menuBarDisplay(artwork: nil, content: nil, keepsLyricsWhenPaused: true)),
+                    "debug: 只开暂停时保留歌词")
+        expectEqual(link("lyrimuse://debug/menubar-display"), nil, "debug: 菜单栏显示什么都没带不认")
+        expectEqual(link("lyrimuse://debug/notch-behavior?hide-when-not-playing=1"),
+                    .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: true)), "debug: 只开灵动岛暂停时隐藏")
+        expectEqual(link("lyrimuse://debug/notch-behavior"), nil, "debug: 灵动岛行为什么都没带不认")
+        expectEqual(link("lyrimuse://debug/notch-pass-through?x=200&y=50.5"), .debug(.notchPassThrough(x: 200, y: 50.5)),
+                    "debug: 灵动岛模拟指针停在卡片一点上")
+        expectEqual(link("lyrimuse://debug/notch-behavior?show-lyrics=0"),
+                    .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, showLyrics: false)),
+                    "debug: 只关灵动岛显示歌词")
+        expectEqual(link("lyrimuse://debug/notch-behavior?lyrics=topRow&ignore-notch=1"),
+                    .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, lyricsPlacement: .topRow, ignoreNotch: true)),
+                    "debug: 灵动岛歌词放顶行并当作没有刘海")
+        expectEqual([link("lyrimuse://debug/notch-behavior?lyrics=below"), link("lyrimuse://debug/notch-behavior?ignore-notch=0")],
+                    [nil, .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, ignoreNotch: false))],
+                    "debug: 歌词三档只认 rawValue;单带 ignore-notch 也认")
+        expectEqual([link("lyrimuse://debug/notch-behavior?lyrics-at=ears"), link("lyrimuse://debug/notch-behavior?lyrics-at=lyricRow"),
+                     link("lyrimuse://debug/notch-behavior?lyrics-at=ear")],
+                    [.debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, lyricsLocation: .ears)),
+                     .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, lyricsLocation: .lyricRow)), nil],
+                    "debug: 「歌词放在」四档只认 rawValue,单带也认(05 章决策 172)")
+        expectEqual(link("lyrimuse://debug/notch-behavior?expanded-width=468"),
+                    .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, expandedWidth: 468)),
+                    "debug: 单带展开宽也认(05 章决策 159)")
+        expectEqual([link("lyrimuse://debug/notch-behavior?left-ear=currentLine&right-ear=nextLine&width=322"),
+                     link("lyrimuse://debug/notch-behavior?width=abc"), link("lyrimuse://debug/notch-behavior?left-ear=")],
+                    [.debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, leftEar: "currentLine",
+                                           rightEar: "nextLine", width: 322)), nil, nil],
+                    "debug: 灵动岛左右耳与稳态宽(05 章决策 159);宽度不是数、耳朵空着不认")
+        expectEqual(link("lyrimuse://debug/notch-behavior?lyric-row-fade=1"),
+                    .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, lyricRowFade: true)),
+                    "debug: 只开灵动岛悬浮淡化")
+        expectEqual([link("lyrimuse://debug/notch-behavior?equalizer=0"), link("lyrimuse://debug/notch-behavior?equalizer-ear=left"),
+                     link("lyrimuse://debug/notch-behavior?equalizer=maybe"), link("lyrimuse://debug/notch-behavior?equalizer-ear=")],
+                    [.debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, showsEqualizer: false)),
+                     .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, equalizerEar: "left")), nil, nil],
+                    "debug: 音浪开关与贴哪只耳朵单带也认;开关不是布尔、耳朵空着不认")
+        expectEqual([link("lyrimuse://debug/notch-behavior?lyrics-align=center"), link("lyrimuse://debug/notch-behavior?lyrics-align=")],
+                    [.debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, lyricsAlignment: "center")), nil],
+                    "debug: 灵动岛对齐方式单带也认,空着不认(认不认得这个值由 App 判)")
+        expectEqual(link("lyrimuse://debug/notch-pass-through?off=1"), .debug(.notchPassThroughOff), "debug: 灵动岛结束模拟指针")
+        expectEqual(link("lyrimuse://debug/notch-pass-through?x=200"), nil, "debug: 灵动岛模拟指针缺 y 不认")
+        expectEqual([link("lyrimuse://debug/notch-occlusion?state=hidden"), link("lyrimuse://debug/notch-occlusion?state=Visible"),
+                     link("lyrimuse://debug/notch-occlusion?state=auto"), link("lyrimuse://debug/notch-occlusion?state=on"),
+                     link("lyrimuse://debug/notch-occlusion")],
+                    [.debug(.notchOcclusion(visible: false)), .debug(.notchOcclusion(visible: true)),
+                     .debug(.notchOcclusion(visible: nil)), nil, nil],
+                    "debug: 灵动岛当作挡住 / 露出来 / 交还;认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/space-recover"), link("lyrimuse://debug/space-recover?force=1"),
+                     link("lyrimuse://debug/space-recover?force=0"), link("lyrimuse://debug/space-recover?force=maybe")],
+                    [.debug(.spaceRecover(force: false)), .debug(.spaceRecover(force: true)),
+                     .debug(.spaceRecover(force: false)), nil],
+                    "debug: 切桌面后的恢复当场查一次 / 强制走恢复那条;force 不是布尔不认(05 章决策 188)")
+        expectEqual(link("lyrimuse://debug/notch-pointer?x=200&y=20"), .debug(.notchPointer(x: 200, y: 20)),
+                    "debug: 灵动岛一直当作指针停在卡片一点上")
+        expectEqual(link("lyrimuse://debug/notch-pointer?y=20"), nil, "debug: 灵动岛常驻模拟指针缺 x 不认")
+        expectEqual(link("lyrimuse://debug/notch-hover?path=-150,10;40.5,12"),
+                    .debug(.notchHover(path: [CGPoint(x: -150, y: 10), CGPoint(x: 40.5, y: 12)], stepSecs: 0.03)),
+                    "debug: 灵动岛模拟指针走一串点,步长缺省")
+        expectEqual(link("lyrimuse://debug/notch-hover?path=0,10&step=0.1"),
+                    .debug(.notchHover(path: [CGPoint(x: 0, y: 10)], stepSecs: 0.1)), "debug: 灵动岛模拟指针带步长")
+        expectEqual(link("lyrimuse://debug/notch-hover?off=1"), .debug(.notchHoverOff), "debug: 灵动岛结束模拟悬停")
+        expectEqual(link("lyrimuse://debug/notch-hover?path=0,10;5"), nil, "debug: 灵动岛模拟悬停有一点缺 y 不认")
+        expectEqual(link("lyrimuse://debug/notch-hover?path=0,nan"), nil, "debug: 灵动岛模拟悬停不是有限数不认")
+        expectEqual(link("lyrimuse://debug/notch-hover?path=0,10&step=5"), nil, "debug: 灵动岛模拟悬停步长超范围不认")
+        expectEqual(link("lyrimuse://debug/notch-hover"), nil, "debug: 灵动岛模拟悬停没有路径不认")
+        expectEqual(link("lyrimuse://debug/notch-hint?key=gearshape.fill"), .debug(.notchHint(key: "gearshape.fill")),
+                    "debug: 灵动岛当作指针停在这颗快捷键上")
+        expectEqual(link("lyrimuse://debug/notch-hint"), .debug(.notchHint(key: nil)), "debug: 灵动岛收起快捷键说明")
+        expectEqual(link("lyrimuse://debug/notch-behavior?progress-line=Ears"),
+                    .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, progressLine: .ears)),
+                    "debug: 灵动岛进度线只带样式")
+        expectEqual(link("lyrimuse://debug/notch-behavior?progress-line=side"), nil, "debug: 灵动岛进度线认不出的档不认")
+        expectEqual(link("lyrimuse://debug/notch-behavior?all-screens=1"),
+                    .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, allScreens: true)),
+                    "debug: 灵动岛只开所有屏幕")
+        expectEqual(link("lyrimuse://debug/menubar-center?screen=auto"),
+                    .debug(.menuBarCenter(center: nil, ignoreNotch: nil, screen: "auto")), "debug: 只改正中放哪几块屏")
+        expectEqual(link("lyrimuse://debug/notch-style?expanded=solidBlack"),
+                    .debug(.notchStyle(style: nil, expanded: "solidBlack")), "debug: 只改灵动岛展开背景")
+        expectEqual(link("lyrimuse://debug/notch-style?style=coverArt&expanded=same"),
+                    .debug(.notchStyle(style: "coverArt", expanded: "same")), "debug: 背景、展开背景一起设")
+        expectEqual(link("lyrimuse://debug/notch-style"), nil, "debug: 灵动岛风格什么都没带不认")
+        expectEqual(link("lyrimuse://debug/notch-lyric-list?on=1&lines=7&secondary=translation"),
+                    .debug(.notchLyricList(on: true, lines: 7, secondary: .translation)), "debug: 多行歌词开关、行数、副行一起设")
+        expectEqual(link("lyrimuse://debug/notch-lyric-list?secondary=off"),
+                    .debug(.notchLyricList(on: nil, lines: nil, secondary: .off)), "debug: 只改灵动岛副行")
+        expectEqual(link("lyrimuse://debug/notch-lyric-list?secondary=bilingual"), nil, "debug: 认不出的副行不认")
+        expectEqual(link("lyrimuse://debug/notch-lyric-list"), nil, "debug: 多行歌词什么都没带不认")
+        expectEqual(link("lyrimuse://debug/notch-quick-actions?layout=close,,settings%7Cfavorite"),
+                    .debug(.notchQuickActions(layout: "close,,settings|favorite")), "debug: 灵动岛快捷操作格子")
+        expectEqual(link("lyrimuse://debug/notch-quick-actions"), nil, "debug: 快捷操作排法没带 layout 不认")
+        do {
+            typealias C = NotchQuickEdit.Cell
+            expectEqual(link("lyrimuse://debug/notch-quick-edit?enter=1"), .debug(.notchQuickEdit(.enter)), "debug: 快捷操作进编辑")
+            expectEqual(link("lyrimuse://debug/notch-quick-edit?exit=1"), .debug(.notchQuickEdit(.exit)), "debug: 快捷操作退出编辑")
+            expectEqual(link("lyrimuse://debug/notch-quick-edit?remove=3"), .debug(.notchQuickEdit(.remove(C(row: 0, slot: 3)))),
+                        "debug: 移除第一行一格,只写格号")
+            expectEqual(link("lyrimuse://debug/notch-quick-edit?remove=1:2"), .debug(.notchQuickEdit(.remove(C(row: 1, slot: 2)))),
+                        "debug: 移除第二行一格")
+            expectEqual(link("lyrimuse://debug/notch-quick-edit?add=lyrics-window"), .debug(.notchQuickEdit(.add(.lyricsWindow, nil))),
+                        "debug: 添加到第一个空格")
+            expectEqual(link("lyrimuse://debug/notch-quick-edit?add=divider&slot=1:0"), .debug(.notchQuickEdit(.add(.divider, C(row: 1, slot: 0)))),
+                        "debug: 添加到指定格")
+            expectEqual(link("lyrimuse://debug/notch-quick-edit?move=0&to=1:4"), .debug(.notchQuickEdit(.move(C(row: 0, slot: 0), to: C(row: 1, slot: 4)))),
+                        "debug: 拖一格到另一格")
+            expectEqual(link("lyrimuse://debug/notch-quick-edit?add-panel=1"), .debug(.notchQuickEdit(.addPanel(open: true))), "debug: 开「+」列表")
+            expectEqual(link("lyrimuse://debug/notch-quick-edit?add-panel=0"), .debug(.notchQuickEdit(.addPanel(open: false))), "debug: 关「+」列表")
+            expectEqual(link("lyrimuse://debug/notch-quick-edit?drag-preview=1"), .debug(.notchQuickEdit(.dragPreview(on: true))),
+                        "debug: 拖动中的样子")
+            expectEqual(link("lyrimuse://debug/notch-quick-edit?drag-preview=0"), .debug(.notchQuickEdit(.dragPreview(on: false))),
+                        "debug: 收起拖动中的样子")
+            for bad in ["", "?enter=0", "?enter=1&exit=1", "?remove=2:0", "?remove=16", "?remove=a", "?remove=0:1:2", "?add=nope",
+                        "?add=close&slot=x", "?move=0", "?move=0&to=99", "?remove=1&slot=2", "?enter=1&to=1", "?add-panel=maybe",
+                        "?drag-preview=maybe", "?drag-preview=1&enter=1", "?drag-preview=1&to=1"] {
+                expectEqual(link("lyrimuse://debug/notch-quick-edit\(bad)"), nil, "debug: 快捷操作编辑不认 \(bad.isEmpty ? "空" : bad)")
+            }
+        }
+        expectEqual(link("lyrimuse://debug/notch-sound-panel?open=1"), .debug(.notchSoundPanel(.open)), "debug: 开声音面板")
+        expectEqual(link("lyrimuse://debug/notch-sound-panel?close=1"), .debug(.notchSoundPanel(.close)), "debug: 关声音面板")
+        expectEqual(link("lyrimuse://debug/notch-sound-panel?select=1"), .debug(.notchSoundPanel(.select(1))), "debug: 声音面板点第 2 台设备")
+        for bad in ["", "?open=0", "?open=1&close=1", "?select=-1", "?select=x", "?open=1&select=0"] {
+            expectEqual(link("lyrimuse://debug/notch-sound-panel\(bad)"), nil, "debug: 声音面板不认 \(bad.isEmpty ? "空" : bad)")
+        }
+        expectEqual(link("lyrimuse://debug/notch-toggle-lyrics"), .debug(.notchToggleLyrics), "debug: 按一下灵动岛「显示 / 隐藏歌词」")
+        expectEqual(link("lyrimuse://debug/notch-popover?open=preset"), .debug(.notchPopover(open: "preset")),
+                    "debug: 从工具栏打开灵动岛「预设」浮层")
+        expectEqual(link("lyrimuse://debug/notch-popover?off=1"), .debug(.notchPopover(open: nil)), "debug: 收起灵动岛编辑台浮层")
+        expectEqual(link("lyrimuse://debug/notch-popover"), nil, "debug: 灵动岛浮层什么都没带不认")
+        expectEqual(link("lyrimuse://debug/notch-preset?apply=builtin-flush"),
+                    .debug(.notchPreset(apply: "builtin-flush", save: nil, delete: nil, restore: false)), "debug: 套用灵动岛预设")
+        expectEqual(link("lyrimuse://debug/notch-preset?save=%E6%88%91%E7%9A%84"),
+                    .debug(.notchPreset(apply: nil, save: "我的", delete: nil, restore: false)), "debug: 当前设置存为我的预设")
+        expectEqual(link("lyrimuse://debug/notch-preset?restore=1"),
+                    .debug(.notchPreset(apply: nil, save: nil, delete: nil, restore: true)), "debug: 套回之前的自定义")
+        expectEqual(link("lyrimuse://debug/notch-preset?apply=a&save=b"), nil, "debug: 灵动岛预设一次只认一个动作")
+        expectEqual(link("lyrimuse://debug/notch-preset"), nil, "debug: 灵动岛预设什么都没带不认")
+        expectEqual(link("lyrimuse://debug/notch-preset?hover=builtin-minimal"),
+                    .debug(.notchPresetHover(target: "builtin-minimal")), "debug: 编辑台预览悬停在某一套")
+        expectEqual(link("lyrimuse://debug/notch-preset?hover=restore"),
+                    .debug(.notchPresetHover(target: "restore")), "debug: 编辑台预览悬停在之前的自定义")
+        expectEqual(link("lyrimuse://debug/notch-preset?hover=off"), .debug(.notchPresetHover(target: nil)), "debug: 编辑台预览回到当前设置")
+        expectEqual(link("lyrimuse://debug/notch-preset?hover="), nil, "debug: 悬停没给是哪套不认")
+        expectEqual(link("lyrimuse://debug/notch-preset?hover=builtin-full&apply=builtin-full"), nil, "debug: 悬停不跟套用一起带")
+        expectEqual(link("lyrimuse://debug/notch-preset?hover=builtin-full&restore=1"), nil, "debug: 悬停不跟恢复一起带")
+        expectEqual(link("lyrimuse://debug/notch-preset?pointer-enter=builtin-minimal"),
+                    .debug(.notchPresetPointer(target: "builtin-minimal", inside: true)), "debug: 指针进某张预设卡")
+        expectEqual(link("lyrimuse://debug/notch-preset?pointer-exit=restore"),
+                    .debug(.notchPresetPointer(target: "restore", inside: false)), "debug: 指针离开之前的自定义那张")
+        expectEqual(link("lyrimuse://debug/notch-preset?pointer-enter="), nil, "debug: 指针进卡没给是哪张不认")
+        expectEqual(link("lyrimuse://debug/notch-preset?pointer-enter=a&pointer-exit=b"), nil, "debug: 进和出一次只认一个")
+        expectEqual(link("lyrimuse://debug/notch-preset?pointer-enter=a&hover=a"), nil, "debug: 指针进卡不跟直接悬停一起带")
+        expectEqual(link("lyrimuse://debug/notch-preset?pointer-exit=a&apply=a"), nil, "debug: 指针离开不跟套用一起带")
+        expectEqual(link("lyrimuse://debug/notch-preview?state=expanded"),
+                    .debug(.notchPreview(state: "expanded")), "debug: 设置页灵动岛预览钉在展开态")
+        expectEqual(link("lyrimuse://debug/notch-preview?state=open"), nil, "debug: 预览状态只认 expanded / collapsed / auto")
+        expectEqual(link("lyrimuse://debug/labs-writeback?auto=1&overwrite=0"),
+                    .debug(.labsWriteback(auto: true, overwrite: false)), "debug: 实验室自动写入和覆盖子开关一起设")
+        expectEqual(link("lyrimuse://debug/labs-writeback?overwrite=on"),
+                    .debug(.labsWriteback(auto: nil, overwrite: true)), "debug: 只设覆盖子开关")
+        expectEqual(link("lyrimuse://debug/labs-writeback?auto=maybe"), nil, "debug: 实验室写回开关什么都没认出来不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugins?enabled=1"), .debug(.lyricPlugins(enabled: true)), "debug: 以前翻总开关的那条照样解析")
+        expectEqual(link("lyrimuse://debug/lyric-plugins?enabled=0"), .debug(.lyricPlugins(enabled: false)), "debug: 以前翻总开关的那条带 0 也解析")
+        expectEqual(link("lyrimuse://debug/lyric-plugins"), nil, "debug: 以前翻总开关的那条不带值不认")
+        let pluginsNoOp = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("lyrimuse/Settings/DebugDeepLinks.swift"), encoding: .utf8)) ?? ""
+        let pluginsHandler = pluginsNoOp.components(separatedBy: "case let .lyricPlugins(enabled):").dropFirst().first?
+            .components(separatedBy: "case let .lyricPluginsStatus").first ?? "lyricPlugins = "
+        expectEqual(pluginsHandler.contains("logger.notice(") && !pluginsHandler.contains("lyricPlugins = ") && !pluginsHandler.contains(".save()")
+                        && !pluginsHandler.contains("LyricPluginStore"), true,
+                    "debug: 以前翻总开关的那条执行时只记一行日志,不改设置")
+        expectEqual(link("lyrimuse://debug/lyric-plugins-status?file=/tmp/s.json&engine=0"),
+                    .debug(.lyricPluginsStatus(file: "/tmp/s.json", engineRunning: false, off: false)), "debug: 自定义来源状态换成给定文件、引擎不在")
+        expectEqual(link("lyrimuse://debug/lyric-plugins-status?off=1&file=/tmp/s.json"),
+                    .debug(.lyricPluginsStatus(file: nil, engineRunning: nil, off: true)), "debug: off=1 交还真实状态,别的参数不看")
+        expectEqual(link("lyrimuse://debug/lyric-plugins-status"), nil, "debug: 自定义来源状态什么都没带不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-add?file=/tmp/a.js"), .debug(.lyricPluginAdd(file: "/tmp/a.js", result: nil)),
+                    "debug: 添加面板直接用给定文件")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-add?result=/tmp/v.json"), nil, "debug: 添加面板没给文件不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-test?id=com.example.lyrics&result=/tmp/t.json"),
+                    .debug(.lyricPluginTest(id: "com.example.lyrics", result: "/tmp/t.json")), "debug: 给来源备好测试结果")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-test?id=Not%20An%20Id&result=/tmp/t.json"), nil, "debug: 测试结果的插件 id 不合规不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-delete?id=com.example.lyrics&count=128"),
+                    .debug(.lyricPluginDelete(id: "com.example.lyrics", count: 128)), "debug: 删除确认带首数")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-delete?id=com.example.lyrics&count=-1"), nil, "debug: 删除确认首数为负不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-install?file=/tmp/a.js"), nil, "debug: 没有不经添加面板确认就装上的深链")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-install?url=https://example.com/source.js"), nil, "debug: 没有按地址装脚本的深链")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-add-url?url=https://example.com/source.js"), nil, "debug: 没有带地址开添加面板的深链")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-add?url=https://example.com/source.js"), nil, "debug: 添加面板只认本机文件,给地址不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-check-update?id=com.example.lyrics"),
+                    .debug(.lyricPluginCheckUpdate(id: "com.example.lyrics", file: nil)), "debug: 对装着的来源开检查更新面板")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-check-update?id=com.example.lyrics&file=/tmp/new.js"),
+                    .debug(.lyricPluginCheckUpdate(id: "com.example.lyrics", file: "/tmp/new.js")), "debug: 检查更新拿本机文件当新内容")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-check-update?id=com.example.lyrics&url=https://example.com/source.js"),
+                    .debug(.lyricPluginCheckUpdate(id: "com.example.lyrics", file: nil)), "debug: 检查更新不认地址参数")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-check-update?file=/tmp/new.js"), nil, "debug: 检查更新不说是哪个来源不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-check-update?id=Not%20An%20Id"), nil, "debug: 检查更新的插件 id 不合规不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-remove?id=com.example.lyrics&purge=0"),
+                    .debug(.lyricPluginRemove(id: "com.example.lyrics", purge: false)), "debug: 不弹确认直接删、歌词留着")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-remove?id=com.example.lyrics&purge=1"),
+                    .debug(.lyricPluginRemove(id: "com.example.lyrics", purge: true)), "debug: 不弹确认直接删、同时清歌词")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-remove?id=com.example.lyrics"), nil, "debug: 直接删不说清不清歌词不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-remove?id=Not%20An%20Id&purge=1"), nil, "debug: 直接删的插件 id 不合规不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-switch?id=com.example.lyrics&on=0"),
+                    .debug(.lyricPluginSwitch(id: "com.example.lyrics", on: false)), "debug: 停用某个来源")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-switch?id=com.example.lyrics"), nil, "debug: 来源开关不带值不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-switch?id=Not%20An%20Id&on=1"), nil, "debug: 来源开关的插件 id 不合规不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-independent?id=com.example.lyrics&on=1"),
+                    .debug(.lyricPluginIndependent(id: "com.example.lyrics", on: true)), "debug: 把某个来源声明成独立来源")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-independent?id=com.example.lyrics"), nil, "debug: 独立来源开关不带值不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-independent?id=Not%20An%20Id&on=0"), nil, "debug: 独立来源开关的插件 id 不合规不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-auto-update?on=0"), .debug(.lyricPluginAutoUpdate(on: false)), "debug: 关掉自动检查更新")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-auto-update?on=1"), .debug(.lyricPluginAutoUpdate(on: true)), "debug: 打开自动检查更新")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-auto-update"), nil, "debug: 自动检查更新的开关不带值不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-auto-check?id=com.example.lyrics"),
+                    .debug(.lyricPluginAutoCheck(id: "com.example.lyrics", file: nil)), "debug: 让一个来源现在走一遍自动检查")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-auto-check?id=com.example.lyrics&file=/tmp/new.js"),
+                    .debug(.lyricPluginAutoCheck(id: "com.example.lyrics", file: "/tmp/new.js")), "debug: 自动检查拿本机文件当新内容")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-auto-check?id=com.example.lyrics&url=https://example.com/source.js"),
+                    .debug(.lyricPluginAutoCheck(id: "com.example.lyrics", file: nil)), "debug: 自动检查不认地址参数")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-auto-check?file=/tmp/new.js"), nil, "debug: 自动检查不说是哪个来源不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-auto-check?id=Not%20An%20Id"), nil, "debug: 自动检查的插件 id 不合规不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-update-age?id=com.example.lyrics&seconds=90000"),
+                    .debug(.lyricPluginUpdateAge(id: "com.example.lyrics", seconds: 90000)), "debug: 把上次检查的时刻往回拨")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-update-age?id=com.example.lyrics&seconds=0"),
+                    .debug(.lyricPluginUpdateAge(id: "com.example.lyrics", seconds: 0)), "debug: 拨到此刻")
+        for bad in ["id=com.example.lyrics", "id=com.example.lyrics&seconds=-5", "id=com.example.lyrics&seconds=soon", "seconds=60", "id=Not%20An%20Id&seconds=60"] {
+            expectEqual(link("lyrimuse://debug/lyric-plugin-update-age?" + bad), nil, "debug: 拨时刻的参数不对不认(\(bad))")
+        }
+        expectEqual(link("lyrimuse://debug/lyric-plugin-loopback?on=1"), .debug(.lyricPluginLoopback(on: true)), "debug: 许下载本机假服务器上的脚本")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-loopback?on=0"), .debug(.lyricPluginLoopback(on: false)), "debug: 收回本机地址的口子")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-loopback"), nil, "debug: 本机地址的口子不带值不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-update-spacing?seconds=20"), .debug(.lyricPluginUpdateSpacing(seconds: 20)),
+                    "debug: 自动检查的间隔临时调短")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-update-spacing?seconds=5"), .debug(.lyricPluginUpdateSpacing(seconds: 5)), "debug: 间隔最短 5 秒")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-update-spacing?seconds=3600"), .debug(.lyricPluginUpdateSpacing(seconds: 3600)), "debug: 间隔最长一小时")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-update-spacing?off=1&seconds=20"), .debug(.lyricPluginUpdateSpacing(seconds: nil)),
+                    "debug: off=1 交还间隔,别的参数不看")
+        for bad in ["", "?seconds=4", "?seconds=3601", "?seconds=0", "?seconds=-20", "?seconds=soon", "?off=0", "?url=https://lyrics.example.com/a.js"] {
+            expectEqual(link("lyrimuse://debug/lyric-plugin-update-spacing" + bad), nil, "debug: 间隔的参数不对不认(\(bad))")
+        }
+        expectEqual(link("lyrimuse://debug/lyric-plugin-loopback?url=http://127.0.0.1:8765/source.js"), nil, "debug: 本机地址的口子不带地址")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-setting?id=com.example.lyrics&name=server&value=http%3A%2F%2F127.0.0.1%3A8765"),
+                    .debug(.lyricPluginSetting(id: "com.example.lyrics", name: "server", value: "http://127.0.0.1:8765")), "debug: 填某个来源的一个设置项")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-setting?id=com.example.lyrics&name=token&clear=1"),
+                    .debug(.lyricPluginSetting(id: "com.example.lyrics", name: "token", value: nil)), "debug: 清掉某个来源的一个设置项")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-setting?id=com.example.lyrics&name=token"), nil, "debug: 设置项不带内容也不带 clear 不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-setting?id=com.example.lyrics&name=token&value=x&clear=1"), nil, "debug: 设置项的内容和 clear 一起给不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-setting?id=com.example.lyrics&value=x"), nil, "debug: 设置项不带名字不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-setting?id=Not%20An%20Id&name=token&value=x"), nil, "debug: 设置项的插件 id 不合规不认")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-folder?id=com.example.lyrics&path=/Users/someone/Lyrics"),
+                    .debug(.lyricPluginFolder(id: "com.example.lyrics", path: "/Users/someone/Lyrics")), "debug: 给某个来源选文件夹")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-folder?id=com.example.lyrics&clear=1"),
+                    .debug(.lyricPluginFolder(id: "com.example.lyrics", path: nil)), "debug: 清掉某个来源选的文件夹")
+        for bad in ["id=com.example.lyrics", "id=com.example.lyrics&path=relative/dir", "id=com.example.lyrics&path=/a&clear=1", "path=/a", "id=Not%20An%20Id&path=/a"] {
+            expectEqual(link("lyrimuse://debug/lyric-plugin-folder?" + bad), nil, "debug: 选文件夹的参数不对不认(\(bad))")
+        }
+        expectEqual(link("lyrimuse://debug/lyric-plugin-add?file=/tmp/a.js&folder=/Users/someone/Lyrics"),
+                    .debug(.lyricPluginAdd(file: "/tmp/a.js", result: nil, folder: "/Users/someone/Lyrics")), "debug: 添加面板带着选好的文件夹开")
+        expectEqual(link("lyrimuse://debug/lyric-plugin-add?file=/tmp/a.js&folder=relative"),
+                    .debug(.lyricPluginAdd(file: "/tmp/a.js", result: nil, folder: nil)), "debug: 添加面板的文件夹不是绝对路径当没给")
+        expectEqual(link("lyrimuse://debug/lyrics-source-order?mode=priority"),
+                    .debug(.lyricsSourceOrder(mode: "priority", move: nil, to: nil)), "debug: 匹配算法切到顺序优先")
+        expectEqual(link("lyrimuse://debug/lyrics-source-order?move=plugin:com.example.lyrics&to=1"),
+                    .debug(.lyricsSourceOrder(mode: nil, move: "plugin:com.example.lyrics", to: 1)), "debug: 把一个自定义歌词来源挪到顺序列表第一位")
+        expectEqual(link("lyrimuse://debug/lyrics-source-order?mode=smart&move=player_local&to=3"),
+                    .debug(.lyricsSourceOrder(mode: "smart", move: "player_local", to: 3)), "debug: 匹配算法和顺序一起给")
+        expectEqual(link("lyrimuse://debug/lyrics-source-order"), nil, "debug: 顺序列表什么都不带不认")
+        expectEqual(link("lyrimuse://debug/lyrics-source-order?mode=fastest"), nil, "debug: 匹配算法不认识的值不认")
+        expectEqual(link("lyrimuse://debug/lyrics-source-order?move=qq"), nil, "debug: 挪动不带位置不认")
+        expectEqual(link("lyrimuse://debug/lyrics-source-order?to=2"), nil, "debug: 只带位置不认")
+        expectEqual(link("lyrimuse://debug/lyrics-source-order?move=qq&to=0"), nil, "debug: 位置从 1 起")
+        expectEqual(link("lyrimuse://debug/word-format-switch?state=converting&format=qrc&done=30&total=100"),
+                    .debug(.wordFormatSwitch(state: "converting", format: "qrc", done: 30, total: 100)), "debug: 逐字格式切换摆到改存中")
+        expectEqual(link("lyrimuse://debug/word-format-switch?state=backup&done=-3"),
+                    .debug(.wordFormatSwitch(state: "backup", format: nil, done: nil, total: nil)), "debug: 负数、缺的参数按没带")
+        expectEqual(link("lyrimuse://debug/word-format-switch?state=finished&remove=yrc,qrc"),
+                    .debug(.wordFormatSwitch(state: "finished", format: nil, done: nil, total: nil, removing: ["yrc", "qrc"])),
+                    "debug: 逐字格式切换摆成删副本那一趟")
+        expectEqual(link("lyrimuse://debug/word-format-switch"), nil, "debug: 逐字格式切换不带 state 不认")
+        expectEqual(link("lyrimuse://debug/move-window?title=%E6%90%9C%E7%B4%A2&x=-200&y=-1200.5"),
+                    .debug(.moveWindow(title: "搜索", x: -200, y: -1200.5)), "debug: 按标题挪窗口")
+        expectEqual(link("lyrimuse://debug/move-window?title=a&x=1") == nil
+                    && link("lyrimuse://debug/move-window?x=1&y=2") == nil, true, "debug: 挪窗口缺标题或坐标不认")
+        expectEqual(link("lyrimuse://debug/move-window?title=a&x=1&y=2&w=520&h=600.5"),
+                    .debug(.moveWindow(title: "a", x: 1, y: 2, width: 520, height: 600.5)), "debug: 挪窗口连大小一起改")
+        expectEqual(link("lyrimuse://debug/move-window?title=a&x=1&y=2&w=0&h=nan"),
+                    .debug(.moveWindow(title: "a", x: 1, y: 2)), "debug: 挪窗口的宽高不是正数当没带")
+        expectEqual(link("lyrimuse://debug/window-appearance?title=%E8%AE%BE%E7%BD%AE&mode=dark"),
+                    .debug(.windowAppearance(title: "设置", mode: "dark")), "debug: 按标题换一扇窗口的外观")
+        expectEqual(link("lyrimuse://debug/window-appearance?title=a&mode=sepia") == nil
+                    && link("lyrimuse://debug/window-appearance?mode=dark") == nil, true, "debug: 换外观缺标题或模式不认")
+        expectEqual(link("lyrimuse://debug/window-scroll?title=%E8%AE%BE%E7%BD%AE&to=1"),
+                    .debug(.windowScroll(title: "设置", to: 1)), "debug: 按标题把一扇窗口滚到底")
+        expectEqual(link("lyrimuse://debug/window-scroll?title=a&to=0.25"),
+                    .debug(.windowScroll(title: "a", to: 0.25)), "debug: 滚到中间按比例")
+        expectEqual(link("lyrimuse://debug/window-scroll?title=a") == nil && link("lyrimuse://debug/window-scroll?to=1") == nil
+                    && link("lyrimuse://debug/window-scroll?title=a&to=1.5") == nil && link("lyrimuse://debug/window-scroll?title=a&to=-0.1") == nil
+                    && link("lyrimuse://debug/window-scroll?title=a&to=nan") == nil, true, "debug: 滚动缺标题、缺位置或位置不在 0…1 不认")
+        expectEqual(link("lyrimuse://debug/overlay-layout?width=1270&line-change=0"),
+                    .debug(.overlayLayout(width: 1270, lineChange: false)), "debug: 悬浮歌词宽度、换句动画一起设")
+        expectEqual(link("lyrimuse://debug/overlay-layout?next-line=0.7"),
+                    .debug(.overlayLayout(width: nil, lineChange: nil, nextLine: 0.7)), "debug: 只设下一句字号比例")
+        expectEqual(link("lyrimuse://debug/overlay-layout?next-line=-1"), nil, "debug: 下一句字号比例不是正数不认")
+        expectEqual(link("lyrimuse://debug/overlay-layout?overflow=scroll"),
+                    .debug(.overlayLayout(width: nil, lineChange: nil, overflow: .scroll)), "debug: 只设长句换行 / 滚动")
+        expectEqual(link("lyrimuse://debug/overlay-layout?overflow=marquee"), nil, "debug: 长句处理不认的值不认")
+        expectEqual(link("lyrimuse://debug/overlay-layout?next-arrangement=alternate"),
+                    .debug(.overlayLayout(width: nil, lineChange: nil, nextArrangement: .alternate)), "debug: 只设下一句排法")
+        expectEqual(link("lyrimuse://debug/overlay-layout?next-arrangement=zigzag"), nil, "debug: 下一句排法不认的值不认")
+        expectEqual([link("lyrimuse://debug/overlay-layout?show-next=0"), link("lyrimuse://debug/overlay-layout?show-next=1")],
+                    [.debug(.overlayLayout(width: nil, lineChange: nil, showNext: false)),
+                     .debug(.overlayLayout(width: nil, lineChange: nil, showNext: true))], "debug: 只开 / 关「下一句」")
+        expectEqual(link("lyrimuse://debug/overlay-layout?show-next=maybe"), nil, "debug: 「下一句」开关认不出的值不认")
+        expectEqual([link("lyrimuse://debug/overlay-layout?next-gap=-8"),
+                     link("lyrimuse://debug/overlay-layout?romanization-gap=-4&translation-gap=-8&next-gap=20")],
+                    [.debug(.overlayLayout(width: nil, lineChange: nil, nextGap: -8)),
+                     .debug(.overlayLayout(width: nil, lineChange: nil, romanizationGap: -4, translationGap: -8, nextGap: 20))],
+                    "debug: 「排版」三项间距可以单设、可以是负的")
+        expectEqual(link("lyrimuse://debug/overlay-layout?next-gap=abc") == nil && link("lyrimuse://debug/overlay-layout?translation-gap=nan") == nil,
+                    true, "debug: 间距不是有限数不认")
+        expectEqual(link("lyrimuse://debug/overlay-layout?width=abc") == nil
+                    && link("lyrimuse://debug/overlay-layout?width=-5") == nil
+                    && link("lyrimuse://debug/overlay-layout") == nil, true, "debug: 宽度不是正数、什么都没带不认")
+        expectEqual(link("lyrimuse://debug/japanese-reading?style=Kana"), .debug(.japaneseReading(.kana)),
+                    "debug: 日语读音切到假名,大小写不敏感")
+        expectEqual(link("lyrimuse://debug/japanese-reading?style=furigana") == nil
+                    && link("lyrimuse://debug/japanese-reading") == nil, true, "debug: 认不出的样式、没带都不认")
+        expectEqual(link("lyrimuse://debug/reading-position?position=Above"), .debug(.readingPosition(.above)),
+                    "debug: 注音位置切到上方,大小写不敏感")
+        expectEqual(link("lyrimuse://debug/reading-position?position=over") == nil
+                    && link("lyrimuse://debug/reading-position") == nil, true, "debug: 注音位置认不出的值、没带都不认")
+        expectEqual(link("lyrimuse://debug/lyrics-window-controls?percent=135"), .debug(.lyricsWindowControls(percent: 135)),
+                    "debug: 歌词窗口控件大小设成 135%")
+        expectEqual(link("lyrimuse://debug/lyrics-window-controls?percent=150&draft=1"),
+                    .debug(.lyricsWindowControls(percent: 150, draft: true)), "debug: 控件大小只给预览(同拖动途中)")
+        expectEqual(link("lyrimuse://debug/lyrics-window-controls?percent=90") == nil
+                    && link("lyrimuse://debug/lyrics-window-controls?percent=abc") == nil
+                    && link("lyrimuse://debug/lyrics-window-controls") == nil, true, "debug: 控件大小越界、不是数、没带都不认")
+        expectEqual(link("lyrimuse://debug/lyrics-window-typesetting?font-scale=120&line-spacing=-20&blur=0"),
+                    .debug(.lyricsWindowTypesetting(values: [.fontScale: 120, .lineSpacing: -20, .blur: 0])),
+                    "debug: 歌词窗口排版 / 景深按参数名设对应几项")
+        expectEqual(link("lyrimuse://debug/lyrics-window-typesetting?romanization-size=60&translation-size=45&romanization-gap=5"
+                         + "&translation-gap=-10&upcoming-dim=50&past-dim=150&draft=1"),
+                    .debug(.lyricsWindowTypesetting(values: [.romanizationSize: 60, .translationSize: 45, .romanizationGap: 5,
+                                                             .translationGap: -10, .upcomingDim: 50, .pastDim: 150], draft: true)),
+                    "debug: 排版 / 景深带 draft 只给预览(同拖动途中)")
+        expectEqual(link("lyrimuse://debug/lyrics-window-typesetting?font-scale=200") == nil
+                    && link("lyrimuse://debug/lyrics-window-typesetting?blur=abc") == nil
+                    && link("lyrimuse://debug/lyrics-window-typesetting?draft=1") == nil
+                    && link("lyrimuse://debug/lyrics-window-typesetting") == nil, true, "debug: 排版 / 景深越界、不是数、一项都没带都不认")
+        expectEqual(link("lyrimuse://debug/lyrics-window-sublines?romanization-font=PingFang%20SC&romanization-weight=light"
+                         + "&romanization-color=ff6a00&translation-font=system&translation-weight=follow&translation-color=follow"),
+                    .debug(.lyricsWindowSubLines(values: [.romanizationFont: "PingFang SC", .romanizationWeight: "light",
+                                                          .romanizationColor: "#FF6A00FF",
+                                                          .translationFont: LyricsWindowSubLineStyle.systemFontFamily,
+                                                          .translationWeight: "", .translationColor: ""])),
+                    "debug: 读音 / 译文的字体、粗细、颜色按参数名设对应几项,follow 是跟随正文")
+        expectEqual(link("lyrimuse://debug/lyrics-window-sublines?translation-font=follow"),
+                    .debug(.lyricsWindowSubLines(values: [.translationFont: ""])), "debug: 读音 / 译文只带一项")
+        expectEqual(link("lyrimuse://debug/lyrics-window-sublines?romanization-weight=thin") == nil
+                    && link("lyrimuse://debug/lyrics-window-sublines?translation-color=red") == nil
+                    && link("lyrimuse://debug/lyrics-window-sublines?romanization-font=") == nil
+                    && link("lyrimuse://debug/lyrics-window-sublines") == nil, true,
+                    "debug: 读音 / 译文认不出来的粗细、颜色,空字体名,一项都没带都不认")
+        expectEqual(link("lyrimuse://debug/lyrics-window-style?text-color=dark&mini-layout=list"),
+                    .debug(.lyricsWindowStyle(textColor: .dark, miniLayout: .list)), "debug: 歌词窗口文字颜色档位、迷你歌词布局")
+        expectEqual(link("lyrimuse://debug/lyrics-window-style?mini-layout=compact"),
+                    .debug(.lyricsWindowStyle(textColor: nil, miniLayout: .twoLines)), "debug: 歌词窗口样式只带一项")
+        expectEqual(link("lyrimuse://debug/lyrics-window-style?text-color=pink") == nil
+                    && link("lyrimuse://debug/lyrics-window-style?text-color=light&mini-layout=grid") == nil
+                    && link("lyrimuse://debug/lyrics-window-style") == nil, true, "debug: 歌词窗口样式认不出来、一项都没带都不认")
+        expectEqual(link("lyrimuse://debug/lyrics-window-background?mode=solid&color=ffffff33"),
+                    .debug(.lyricsWindowBackground(mode: .solid, color: "#FFFFFF33")), "debug: 歌词窗口背景档位和颜色")
+        expectEqual(link("lyrimuse://debug/lyrics-window-background?color=7E5353"),
+                    .debug(.lyricsWindowBackground(mode: nil, color: "#7E5353FF")), "debug: 歌词窗口背景只带颜色,不带不透明度按不透明")
+        expectEqual(link("lyrimuse://debug/lyrics-window-background?mode=photo") == nil
+                    && link("lyrimuse://debug/lyrics-window-background?mode=solid&color=red") == nil
+                    && link("lyrimuse://debug/lyrics-window-background?color=follow") == nil
+                    && link("lyrimuse://debug/lyrics-window-background") == nil, true, "debug: 歌词窗口背景认不出来、一项都没带都不认")
+        expectEqual([link("lyrimuse://debug/wallpaper-luma?path=/tmp/a%20b.png&delay-ms=3000"),
+                     link("lyrimuse://debug/wallpaper-luma?path=/tmp/a.png"), link("lyrimuse://debug/wallpaper-luma?off=1")],
+                    [.debug(.wallpaperLuma(path: "/tmp/a b.png", delayMs: 3000)), .debug(.wallpaperLuma(path: "/tmp/a.png")),
+                     .debug(.wallpaperLuma(path: nil))], "debug: 壁纸亮度换读测试图、可带延迟,off 换回真壁纸")
+        expectEqual(link("lyrimuse://debug/wallpaper-luma?path=a.png") == nil
+                    && link("lyrimuse://debug/wallpaper-luma?path=/tmp/a.png&delay-ms=-1") == nil
+                    && link("lyrimuse://debug/wallpaper-luma?path=/tmp/a.png&delay-ms=60001") == nil
+                    && link("lyrimuse://debug/wallpaper-luma?path=/tmp/a.png&delay-ms=x") == nil
+                    && link("lyrimuse://debug/wallpaper-luma") == nil, true, "debug: 壁纸亮度相对路径、延迟越界或不是数、什么都没带都不认")
+        expectEqual(link("lyrimuse://debug/lyrics-window-pointer?inside=1"), .debug(.lyricsWindowPointer(inside: true)),
+                    "debug: 当作指针进了歌词窗口")
+        expectEqual(link("lyrimuse://debug/lyrics-window-pointer?inside=0"), .debug(.lyricsWindowPointer(inside: false)),
+                    "debug: 当作指针出了歌词窗口")
+        expectEqual(link("lyrimuse://debug/lyrics-window-pointer?inside=maybe") == nil
+                    && link("lyrimuse://debug/lyrics-window-pointer") == nil, true, "debug: 指针进出认不出、没带都不认")
+        expectEqual(link("lyrimuse://debug/motion-cover"), .debug(.motionCover(on: nil)), "debug: 拨一下动态封面开关(同点控制条那一格)")
+        expectEqual(link("lyrimuse://debug/motion-cover?on=0"), .debug(.motionCover(on: false)), "debug: 动态封面直接设成关")
+        expectEqual(link("lyrimuse://debug/motion-cover?on=maybe"), nil, "debug: 动态封面开关认不出的取值不认")
+        expectEqual(link("lyrimuse://debug/lyrics-window-action-menu?open=1"), .debug(.lyricsWindowActionMenu(open: true)),
+                    "debug: 展开歌词窗口右下箭头菜单")
+        expectEqual(link("lyrimuse://debug/lyrics-window-action-menu") == nil
+                    && link("lyrimuse://debug/lyrics-window-action-menu?open=maybe") == nil, true, "debug: 箭头菜单开收没带、认不出都不认")
+        expectEqual(link("lyrimuse://debug/lyrics-window-history?open=1"), .debug(.lyricsWindowHistory(open: true)),
+                    "debug: 歌词窗口右栏切到播放记录")
+        expectEqual(link("lyrimuse://debug/lyrics-window-history?open=0"), .debug(.lyricsWindowHistory(open: false)),
+                    "debug: 歌词窗口右栏切回歌词")
+        expectEqual(link("lyrimuse://debug/lyrics-window-history") == nil
+                    && link("lyrimuse://debug/lyrics-window-history?open=maybe") == nil, true, "debug: 播放记录切换没带、认不出都不认")
+        expectEqual(link("lyrimuse://debug/play-count-breakdown?uts=1796278608"), .debug(.playCountBreakdown(uts: 1_796_278_608)),
+                    "debug: 按收听时刻弹出合并明细")
+        expectEqual(link("lyrimuse://debug/play-count-breakdown?off=1"), .debug(.playCountBreakdown(uts: nil)),
+                    "debug: 收起合并明细")
+        expectEqual(link("lyrimuse://debug/play-count-breakdown") == nil
+                    && link("lyrimuse://debug/play-count-breakdown?uts=abc") == nil
+                    && link("lyrimuse://debug/play-count-breakdown?uts=0") == nil, true, "debug: 合并明细没带、认不出、非正数的时刻都不认")
+        expectEqual(link("lyrimuse://debug/lyrics-window-traffic-hover?x=26&y=19.5"),
+                    .debug(.lyricsWindowTrafficHover(x: 26, y: 19.5)), "debug: 当作指针停在红绿灯附近一点")
+        expectEqual([link("lyrimuse://debug/lyrics-window-traffic-hover?off=1"),
+                     link("lyrimuse://debug/lyrics-window-traffic-hover?legacy=1"),
+                     link("lyrimuse://debug/lyrics-window-traffic-hover?legacy=0")],
+                    [.debug(.lyricsWindowTrafficHoverOff), .debug(.lyricsWindowTrafficHoverLegacy(true)),
+                     .debug(.lyricsWindowTrafficHoverLegacy(false))], "debug: 红绿灯模拟悬停离开、按默认位 / 当前位重挂")
+        expectEqual(link("lyrimuse://debug/lyrics-window-traffic-hover?x=26") == nil
+                    && link("lyrimuse://debug/lyrics-window-traffic-hover?x=nan&y=3") == nil
+                    && link("lyrimuse://debug/lyrics-window-traffic-hover") == nil, true,
+                    "debug: 红绿灯模拟悬停缺坐标、坐标不是有限数、什么都没带不认")
+        expectEqual([link("lyrimuse://debug/lyrics-window-key?state=on"), link("lyrimuse://debug/lyrics-window-key?state=OFF"),
+                     link("lyrimuse://debug/lyrics-window-key?state=auto")],
+                    [.debug(.lyricsWindowKey(override: true)), .debug(.lyricsWindowKey(override: false)),
+                     .debug(.lyricsWindowKey(override: nil))], "debug: 歌词窗口红绿灯当作是 / 不是 key、交还")
+        expectEqual(link("lyrimuse://debug/lyrics-window-key?state=maybe") == nil
+                    && link("lyrimuse://debug/lyrics-window-key") == nil, true, "debug: 歌词窗口 key 覆盖认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/lyrics-window-fullscreen?state=on"), link("lyrimuse://debug/lyrics-window-fullscreen?state=OFF")],
+                    [.debug(.lyricsWindowFullScreen(on: true)), .debug(.lyricsWindowFullScreen(on: false))],
+                    "debug: 歌词窗口进 / 出全屏")
+        expectEqual(link("lyrimuse://debug/lyrics-window-fullscreen?state=auto") == nil
+                    && link("lyrimuse://debug/lyrics-window-fullscreen") == nil, true, "debug: 歌词窗口全屏认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/lyrics-window-preview?size=mini"), link("lyrimuse://debug/lyrics-window-preview?size=FULL")],
+                    [.debug(.lyricsWindowPreview(mini: true)), .debug(.lyricsWindowPreview(mini: false))],
+                    "debug: 设置页歌词窗口预览切迷你 / 完整尺寸")
+        expectEqual(link("lyrimuse://debug/lyrics-window-preview?size=small") == nil
+                    && link("lyrimuse://debug/lyrics-window-preview") == nil, true, "debug: 歌词窗口预览尺寸认不出的、没带都不认")
+        expectEqual(link("lyrimuse://debug/rainbow?overlay=1"), .debug(.rainbow(overlay: true, notch: nil)), "debug: 只开悬浮歌词彩虹")
+        expectEqual(link("lyrimuse://debug/rainbow?overlay=0&notch=1"), .debug(.rainbow(overlay: false, notch: true)),
+                    "debug: 悬浮歌词、灵动岛彩虹一起设")
+        expectEqual(link("lyrimuse://debug/rainbow?menubar=1"), .debug(.rainbow(overlay: nil, notch: nil, menuBar: true)),
+                    "debug: 只开菜单栏彩虹")
+        expectEqual(link("lyrimuse://debug/rainbow"), nil, "debug: 彩虹什么都没带不认")
+        expectEqual(link("lyrimuse://debug/capture-hide?mini=1"), .debug(.captureHide(overlay: nil, notch: nil, mini: true)),
+                    "debug: 只开迷你截屏时隐藏")
+        expectEqual(link("lyrimuse://debug/capture-hide?overlay=0&notch=1&mini=0"),
+                    .debug(.captureHide(overlay: false, notch: true, mini: false)), "debug: 三处截屏时隐藏一起设")
+        expectEqual(link("lyrimuse://debug/capture-hide") == nil && link("lyrimuse://debug/capture-hide?mini=maybe") == nil, true,
+                    "debug: 截屏时隐藏什么都没带、值认不出都不认")
+        expectEqual(link("lyrimuse://debug/ad-hide?mini=1&notch=0"), .debug(.adHide(overlay: nil, notch: false, mini: true)),
+                    "debug: 迷你广告时隐藏、灵动岛广告时收起一起设")
+        expectEqual(link("lyrimuse://debug/ad-hide"), nil, "debug: 广告时隐藏什么都没带不认")
+        expectEqual(link("lyrimuse://debug/no-lyrics-hide?overlay=0"), .debug(.noLyricsHide(overlay: false, notch: nil, mini: nil)),
+                    "debug: 只关悬浮歌词纯音乐/无歌词时隐藏")
+        expectEqual(link("lyrimuse://debug/no-lyrics-hide"), nil, "debug: 纯音乐/无歌词时隐藏什么都没带不认")
+        expectEqual(link("lyrimuse://debug/no-lyrics-title?overlay=0"), .debug(.noLyricsTitle(overlay: false, menuBar: nil)),
+                    "debug: 只关悬浮歌词无歌词时显示歌名")
+        expectEqual(link("lyrimuse://debug/no-lyrics-title?overlay=1&menubar=0"), .debug(.noLyricsTitle(overlay: true, menuBar: false)),
+                    "debug: 悬浮歌词、菜单栏无歌词时显示歌名一起设")
+        expectEqual(link("lyrimuse://debug/no-lyrics-title"), nil, "debug: 无歌词时显示歌名什么都没带不认")
+        expectEqual(link("lyrimuse://debug/overlay-text?opacity=0.4&color=Cover"),
+                    .debug(.overlayText(opacity: 0.4, color: "cover")), "debug: 悬浮歌词文字不透明度和颜色来源一起设")
+        expectEqual(link("lyrimuse://debug/overlay-text?color=custom"), .debug(.overlayText(opacity: nil, color: "custom")),
+                    "debug: 只设文字颜色来源")
+        expectEqual(link("lyrimuse://debug/overlay-text?color=accent"), nil, "debug: 文字颜色来源不认的值不认")
+        expectEqual(link("lyrimuse://debug/overlay-text?opacity=0"), nil, "debug: 不透明度不是正数不认")
+        expectEqual(link("lyrimuse://debug/overlay-text"), nil, "debug: 文字设置什么都没带不认")
+        expectEqual(link("lyrimuse://debug/overlay-text?stroke=1&stroke-width=Thin"),
+                    .debug(.overlayText(opacity: nil, color: nil, stroke: true, strokeWidth: .thin)), "debug: 开描边并设粗细")
+        expectEqual(link("lyrimuse://debug/overlay-text?stroke-width=thick"),
+                    .debug(.overlayText(opacity: nil, color: nil, stroke: nil, strokeWidth: .thick)), "debug: 只设描边粗细")
+        expectEqual(link("lyrimuse://debug/overlay-text?stroke-width=bold"), nil, "debug: 描边粗细不认的值不认")
+        // 描边开关不认的值静默丢掉、不让整条失效,跟别的布尔参数(如 no-lyrics-title 的 overlay)同一个口径。
+        let badStroke = link("lyrimuse://debug/overlay-text?stroke=abc&stroke-width=thin")
+        expectEqual([badStroke, link("lyrimuse://debug/no-lyrics-title?overlay=abc&menubar=0")],
+                    [.debug(.overlayText(opacity: nil, color: nil, stroke: nil, strokeWidth: .thin)),
+                     .debug(.noLyricsTitle(overlay: nil, menuBar: false))],
+                    "debug: 描边开关不认的值静默忽略,别的参数照常生效")
+        expectEqual(badStroke?.url(scheme: scheme)?.absoluteString, "\(scheme)://debug/overlay-text?stroke-width=thin",
+                    "debug: 忽略掉的描边开关往返时不再出现")
+        expectEqual(link("lyrimuse://debug/overlay-text?stroke=abc"), nil, "debug: 只带一个不认的描边开关,等于什么都没带")
+        expectEqual(link("lyrimuse://debug/touchbar-display?color=Rainbow"), .debug(.touchBarDisplay(color: .rainbow)),
+                    "debug: 触控栏歌词颜色切彩虹(大小写不敏感)")
+        expectEqual(link("lyrimuse://debug/notch-lyrics-color?color=Custom&hex=ff8000"),
+                    .debug(.notchLyricsColor(color: .custom, hex: "#FF8000FF")), "debug: 灵动岛歌词切自定义色,hex 补成 #RRGGBBAA")
+        expectEqual(link("lyrimuse://debug/notch-lyrics-color?color=accent"), .debug(.notchLyricsColor(color: .accent, hex: nil)),
+                    "debug: 灵动岛歌词只切档、不带颜色")
+        expectEqual(link("lyrimuse://debug/notch-lyrics-color?color=accent&hex="), .debug(.notchLyricsColor(color: .accent, hex: "")),
+                    "debug: hex 带空值 = 自定义色清回没选过")
+        expectEqual([link("lyrimuse://debug/notch-lyrics-color?color=pink"), link("lyrimuse://debug/notch-lyrics-color"),
+                     link("lyrimuse://debug/notch-lyrics-color?color=custom&hex=orange")], [nil, nil, nil],
+                    "debug: 灵动岛歌词颜色认不出的档、没带档、hex 不对都不认")
+        expectEqual([link("lyrimuse://debug/touchbar-typing?state=on"), link("lyrimuse://debug/touchbar-typing?state=OFF"),
+                     link("lyrimuse://debug/touchbar-typing?state=auto")],
+                    [.debug(.touchBarTyping(override: true)), .debug(.touchBarTyping(override: false)),
+                     .debug(.touchBarTyping(override: nil))], "debug: 触控栏当作在 / 不在输入框里、交还")
+        expectEqual(link("lyrimuse://debug/touchbar-typing?state=maybe") == nil
+                    && link("lyrimuse://debug/touchbar-typing") == nil, true, "debug: 触控栏输入状态认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/manager-visibility?state=hidden"), link("lyrimuse://debug/manager-visibility?state=Visible"),
+                     link("lyrimuse://debug/manager-visibility?state=auto")],
+                    [.debug(.managerVisibility(override: false)), .debug(.managerVisibility(override: true)),
+                     .debug(.managerVisibility(override: nil))], "debug: 歌词管理当作挡住 / 露出来 / 交还")
+        expectEqual([link("lyrimuse://debug/screen-lock?state=locked"), link("lyrimuse://debug/screen-lock?state=Unlocked")],
+                    [.debug(.screenLock(locked: true)), .debug(.screenLock(locked: false))], "debug: 验证窗口当作锁屏 / 解锁")
+        expectEqual([link("lyrimuse://debug/screen-lock?state=auto"), link("lyrimuse://debug/screen-lock")], [nil, nil],
+                    "debug: 锁屏模拟认不出的、没带都不认")
+        let debugLinks = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("lyrimuse/Settings/DebugDeepLinks.swift"), encoding: .utf8)) ?? ""
+        expectEqual(sourceHas(debugLinks, "WindowSurfaceState.setDebugScreenLocked(locked)")
+                    && sourceHas(sourceBody("private static func restore()", in: debugLinks), "WindowSurfaceState.setDebugScreenLocked(false)")
+                    && sourceHas(sourceBody("private static func restore()", in: debugLinks),
+                                 "if NotchLyricsWindowController.debugSurfaceVisible != nil { NotchLyricsWindowController.setDebugSurfaceVisible(nil) }")
+                    && sourceHas(debugLinks, "\"previews\": LyricsPreviewDebugState.snapshot,"), true,
+                    "debug: 锁屏模拟走 WindowSurfaceState、restore 解掉;debug/state 带各份预览的当前句和跟随(11 章决策 188)")
+        expectEqual(link("lyrimuse://debug/manager-instrumental?key=a%7Cb%7Cc&on=1"), .debug(.managerInstrumental(key: "a|b|c", on: true)),
+                    "debug: 歌词管理把一条标成纯音乐")
+        expectEqual(link("lyrimuse://debug/manager-instrumental?on=1") == nil && link("lyrimuse://debug/manager-instrumental?key=a%7Cb%7Cc") == nil,
+                    true, "debug: 歌词管理标纯音乐没带 key 或 on 不认")
+        expectEqual(link("lyrimuse://debug/external-edit?key=a%7Cb%7Cc"), .debug(.externalEdit(key: "a|b|c")),
+                    "debug: 给一条开外部编辑、不启动编辑器")
+        expectEqual(link("lyrimuse://debug/external-edit") == nil && link("lyrimuse://debug/external-edit?key=") == nil,
+                    true, "debug: 外部编辑没带 key 不认")
+        expectEqual([link("lyrimuse://debug/manager-list?op=search%3Ajay"), link("lyrimuse://debug/main-thread-gaps?on=1"),
+                     link("lyrimuse://debug/main-thread-gaps?on=0"), link("lyrimuse://debug/main-thread-gaps?on=1&min=30"),
+                     link("lyrimuse://debug/main-thread-gaps?on=1&min=0")],
+                    [.debug(.managerList(op: "search:jay")), .debug(.mainThreadGaps(on: true)), .debug(.mainThreadGaps(on: false)),
+                     .debug(.mainThreadGaps(on: true, minMs: 30)), .debug(.mainThreadGaps(on: true))],
+                    "debug: 歌词管理列表动作、主线程心跳")
+        expectEqual([link("lyrimuse://debug/preview-click"), link("lyrimuse://debug/preview-click?delay=200&dy=-30"),
+                     link("lyrimuse://debug/preview-click?dy=40")],
+                    [.debug(.previewClick(delayMs: 150, dy: 0)), .debug(.previewClick(delayMs: 200, dy: -30)),
+                     .debug(.previewClick(delayMs: 150, dy: 40))], "debug: 预览换句滑动途中点一下时间按钮,默认 150 毫秒、正中")
+        expectEqual([link("lyrimuse://debug/preview-click?delay=2001"), link("lyrimuse://debug/preview-click?delay=-1"),
+                     link("lyrimuse://debug/preview-click?delay=x"), link("lyrimuse://debug/preview-click?dy=1.5")],
+                    [nil, nil, nil, nil], "debug: 预览点击的延时超出 0~2000、不是整数,纵向偏移不是整数都不认")
+        expectEqual(link("lyrimuse://debug/manager-list") == nil && link("lyrimuse://debug/manager-list?op=") == nil
+                    && link("lyrimuse://debug/main-thread-gaps") == nil, true, "debug: 列表动作没带 op、心跳没带 on 不认")
+        expectEqual([link("lyrimuse://debug/main-thread-stall?seconds=7"), link("lyrimuse://debug/main-thread-stall?seconds=6.5&throttle=locked"),
+                     link("lyrimuse://debug/main-thread-stall?seconds=12&throttle=low_priority")],
+                    [.debug(.mainThreadStall(seconds: 7, throttle: nil)), .debug(.mainThreadStall(seconds: 6.5, throttle: "locked")),
+                     .debug(.mainThreadStall(seconds: 12, throttle: "low_priority"))], "debug: 让主线程停几秒,可带节流读数")
+        expectEqual([link("lyrimuse://debug/main-thread-stall"), link("lyrimuse://debug/main-thread-stall?seconds=0"),
+                     link("lyrimuse://debug/main-thread-stall?seconds=13"), link("lyrimuse://debug/main-thread-stall?seconds=5&throttle=asleep")],
+                    [nil, nil, nil, nil], "debug: 主线程停顿没带秒数、超过上限、节流读数认不出都不认")
+        expectEqual([link("lyrimuse://debug/main-thread-stall?seconds=7&busy=1"), link("lyrimuse://debug/main-thread-stall?seconds=7&busy=0"),
+                     link("lyrimuse://debug/main-thread-stall?seconds=7&busy=maybe")],
+                    [.debug(.mainThreadStall(seconds: 7, throttle: nil, busy: true)), .debug(.mainThreadStall(seconds: 7, throttle: nil)), nil],
+                    "debug: 主线程停顿可选空转着停(busy=1),认不出的不认")
+        expectEqual(link("lyrimuse://debug/manager-visibility?state=on") == nil
+                    && link("lyrimuse://debug/manager-visibility") == nil, true, "debug: 歌词管理可见性认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/settings-visibility?state=hidden"), link("lyrimuse://debug/settings-visibility?state=Visible"),
+                     link("lyrimuse://debug/settings-visibility?state=auto")],
+                    [.debug(.settingsVisibility(override: false)), .debug(.settingsVisibility(override: true)),
+                     .debug(.settingsVisibility(override: nil))], "debug: 设置窗口当作挡住 / 露出来 / 交还")
+        expectEqual([link("lyrimuse://debug/seasonal?christmas=on"), link("lyrimuse://debug/seasonal?christmas=Off"),
+                     link("lyrimuse://debug/seasonal?christmas=1"), link("lyrimuse://debug/seasonal?christmas=0"),
+                     link("lyrimuse://debug/seasonal?christmas=auto"), link("lyrimuse://debug/seasonal?burst=1")],
+                    [.debug(.seasonalChristmas(override: true)), .debug(.seasonalChristmas(override: false)),
+                     .debug(.seasonalChristmas(override: true)), .debug(.seasonalChristmas(override: false)),
+                     .debug(.seasonalChristmas(override: nil)), .debug(.seasonalBurst)],
+                    "debug: 圣诞彩蛋强制开 / 关 / 交还日期,来一阵")
+        expectEqual([link("lyrimuse://debug/seasonal"), link("lyrimuse://debug/seasonal?christmas=maybe"),
+                     link("lyrimuse://debug/seasonal?burst=0")],
+                    [nil, nil, nil], "debug: 圣诞彩蛋没带、认不出的不认")
+        expectEqual([link("lyrimuse://debug/seasonal?festival=christmas"), link("lyrimuse://debug/seasonal?festival=NewYear"),
+                     link("lyrimuse://debug/seasonal?festival=springfestival"), link("lyrimuse://debug/seasonal?festival=none"),
+                     link("lyrimuse://debug/seasonal?festival=auto"), link("lyrimuse://debug/seasonal?festival=valentine"),
+                     link("lyrimuse://debug/seasonal?festival=Halloween"), link("lyrimuse://debug/seasonal?festival=aprilfools"),
+                     link("lyrimuse://debug/seasonal?festival=AprilFools")],
+                    [.debug(.seasonalFestival(override: .festival(.christmas))), .debug(.seasonalFestival(override: .festival(.newYear))),
+                     .debug(.seasonalFestival(override: .festival(.springFestival))), .debug(.seasonalFestival(override: .off)),
+                     .debug(.seasonalFestival(override: nil)), .debug(.seasonalFestival(override: .festival(.valentine))),
+                     .debug(.seasonalFestival(override: .festival(.halloween))),
+                     .debug(.seasonalFestival(override: .festival(.aprilFools))), .debug(.seasonalFestival(override: .festival(.aprilFools)))],
+                    "debug: 节日彩蛋强制圣诞 / 元旦 / 春节 / 哪个都不是 / 交还日期 / 情人节 / 万圣节 / 愚人节(大小写不敏感)")
+        expectEqual([link("lyrimuse://debug/seasonal?festival=easter"), link("lyrimuse://debug/seasonal?festival="),
+                     link("lyrimuse://debug/seasonal?festival=maybe&christmas=on")],
+                    [nil, nil, nil], "debug: 节日彩蛋认不出的节日不认,带了 festival 就不再看 christmas")
+        expectEqual([link("lyrimuse://debug/engine-alive?state=absent"), link("lyrimuse://debug/engine-alive?state=Present"),
+                     link("lyrimuse://debug/engine-alive?state=auto")],
+                    [.debug(.engineAlive(override: false)), .debug(.engineAlive(override: true)),
+                     .debug(.engineAlive(override: nil))], "debug: 歌词引擎常驻进程当作不在 / 在 / 交还")
+        expectEqual([link("lyrimuse://debug/discord-desktop?as=not-installed&delay-ms=3000&presence=1"),
+                     link("lyrimuse://debug/discord-desktop?as=Not-Running"), link("lyrimuse://debug/discord-desktop?off=1&presence=0")],
+                    [.debug(.discordDesktop(as: .notInstalled, delayMs: 3000, presence: true)), .debug(.discordDesktop(as: .notRunning)),
+                     .debug(.discordDesktop(as: nil, presence: false))], "debug: Discord 桌面版当作没装 / 没开,可带延迟和开关,off 交还")
+        expectEqual(link("lyrimuse://debug/discord-desktop?as=connecting") == nil
+                    && link("lyrimuse://debug/discord-desktop?as=not-running&delay-ms=10001") == nil
+                    && link("lyrimuse://debug/discord-desktop?as=not-running&presence=maybe") == nil
+                    && link("lyrimuse://debug/discord-desktop") == nil, true, "debug: Discord 桌面版认不出的档、延迟越界、开关认不出、什么都没带都不认")
+        expectEqual(link("lyrimuse://debug/engine-alive?state=down") == nil
+                    && link("lyrimuse://debug/engine-alive") == nil, true, "debug: 引擎在不在认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/controls-withheld?state=on"), link("lyrimuse://debug/controls-withheld?state=OFF"),
+                     link("lyrimuse://debug/controls-withheld?state=auto"), link("lyrimuse://debug/controls-withheld?state=1"),
+                     link("lyrimuse://debug/controls-withheld")],
+                    [.debug(.controlsWithheld(override: true)), .debug(.controlsWithheld(override: false)),
+                     .debug(.controlsWithheld(override: nil)), nil, nil],
+                    "debug: 播放控制当作被拦下 / 没拦下 / 交还;认不出的、没带都不认(05 章决策 186)")
+        let debugLinksSource = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("lyrimuse/Settings/DebugDeepLinks.swift"), encoding: .utf8)) ?? ""
+        let playbackSourceText = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("LyrimuseCore/Local/LocalPlaybackSource.swift"), encoding: .utf8)) ?? ""
+        expectEqual(sourceHas(debugLinksSource, "case let .controlsWithheld(override):\nLocalPlaybackSource.shared.setPlaybackControlsWithheldOverride(override)")
+                    && sourceHas(sourceBody("private static func restore()", in: debugLinksSource),
+                                 "if LocalPlaybackSource.shared.hasPlaybackControlsWithheldOverride { LocalPlaybackSource.shared.setPlaybackControlsWithheldOverride(nil) }")
+                    && sourceHas(sourceBody("private func refreshPlaybackControlsWithheld()", in: playbackSourceText),
+                                 "(playbackControlsWithheldOverride ?? MusicPlaybackController.controlsWithheld())")
+                    && sourceHas(sourceBody("public func setPlaybackControlsWithheldOverride(", in: playbackSourceText),
+                                 "playbackControlsWithheldOverride = withheld\nrefreshPlaybackControlsWithheld()"), true,
+                    "debug/controls-withheld: 只替换展示用的判定、当场刷新,debug/restore 交还")
+        expectEqual([link("lyrimuse://debug/engine-background-item?state=disabled"),
+                     link("lyrimuse://debug/engine-background-item?state=Enabled"),
+                     link("lyrimuse://debug/engine-background-item?state=auto")],
+                    [.debug(.engineBackgroundItem(disabled: true)), .debug(.engineBackgroundItem(disabled: false)),
+                     .debug(.engineBackgroundItem(disabled: nil))], "debug: 引擎后台项目当作被关 / 没关 / 交还")
+        expectEqual(link("lyrimuse://debug/engine-background-item?state=off") == nil
+                    && link("lyrimuse://debug/engine-background-item") == nil, true, "debug: 引擎后台项目认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/lastfm-status?state=key-rejected"), link("lyrimuse://debug/lastfm-status?state=Revoked"),
+                     link("lyrimuse://debug/lastfm-status?state=off")],
+                    [.debug(.lastfmStatus(keyRejected: true)), .debug(.lastfmStatus(keyRejected: false)),
+                     .debug(.lastfmStatus(keyRejected: nil))], "debug: Last.fm 当作 key 被拒 / 授权失效 / 交还")
+        expectEqual(link("lyrimuse://debug/lastfm-status?state=pro") == nil
+                    && link("lyrimuse://debug/lastfm-status") == nil, true, "debug: Last.fm 状态认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/listenbrainz-link?state=disconnected"), link("lyrimuse://debug/listenbrainz-link?state=Invalid"),
+                     link("lyrimuse://debug/listenbrainz-link?state=rejected"), link("lyrimuse://debug/listenbrainz-link?state=validated"),
+                     link("lyrimuse://debug/listenbrainz-link?state=off")],
+                    [.debug(.listenBrainzLink(.disconnected)), .debug(.listenBrainzLink(.invalid)), .debug(.listenBrainzLink(.rejected)),
+                     .debug(.listenBrainzLink(.validated)), .debug(.listenBrainzLink(nil))],
+                    "debug: ListenBrainz 页当作没连接 / Token 无效 / 被拒 / 校验通过 / 交还")
+        expectEqual(link("lyrimuse://debug/listenbrainz-link?state=connected") == nil
+                    && link("lyrimuse://debug/listenbrainz-link") == nil, true, "debug: ListenBrainz 页状态认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/lastfm-status?state=key-rejected&key=Builtin"),
+                     link("lyrimuse://debug/lastfm-builtin?state=rejected"), link("lyrimuse://debug/lastfm-builtin?state=auto")],
+                    [.debug(.lastfmStatus(keyRejected: true, key: "builtin")), .debug(.lastfmBuiltin(rejected: true)),
+                     .debug(.lastfmBuiltin(rejected: nil))], "debug: Last.fm 被拒的是哪把 key / 内置 key 状态")
+        expectEqual(link("lyrimuse://debug/lastfm-status?state=key-rejected&key=other") == nil
+                    && link("lyrimuse://debug/lastfm-builtin?state=pro") == nil, true, "debug: key / 内置状态认不出的不认")
+        expectEqual([link("lyrimuse://debug/lastfm-reads?state=Rejected"), link("lyrimuse://debug/lastfm-reads?state=rejected&key=own"),
+                     link("lyrimuse://debug/lastfm-reads?state=Fallback"),
+                     link("lyrimuse://debug/lastfm-reads?state=ok"), link("lyrimuse://debug/lastfm-reads?state=auto")],
+                    [.debug(.lastfmReads(rejected: true)), .debug(.lastfmReads(rejected: true, key: "own")),
+                     .debug(.lastfmReads(rejected: false, fallback: true)),
+                     .debug(.lastfmReads(rejected: false)), .debug(.lastfmReads(rejected: nil))],
+                    "debug: Last.fm 只读请求当作被拒(哪一把)/ 个人 key 被拒改用内置的 / 能用 / 交还")
+        expectEqual(link("lyrimuse://debug/lastfm-reads?state=pro") == nil && link("lyrimuse://debug/lastfm-reads") == nil
+                    && link("lyrimuse://debug/lastfm-reads?state=rejected&key=other") == nil, true,
+                    "debug: 只读请求状态 / key 认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/lastfm-builtin-pro?state=Pro"), link("lyrimuse://debug/lastfm-builtin-pro?state=free"),
+                     link("lyrimuse://debug/lastfm-builtin-pro?state=auto")],
+                    [.debug(.lastfmBuiltinPro(pro: true)), .debug(.lastfmBuiltinPro(pro: false)), .debug(.lastfmBuiltinPro(pro: nil))],
+                    "debug: 内置 key 当作已开通 / 未开通 Pro / 交还")
+        expectEqual([link("lyrimuse://debug/lastfm-own-pro?state=PRO"), link("lyrimuse://debug/lastfm-own-pro?state=free"),
+                     link("lyrimuse://debug/lastfm-own-pro?state=auto")],
+                    [.debug(.lastfmOwnPro(pro: true)), .debug(.lastfmOwnPro(pro: false)), .debug(.lastfmOwnPro(pro: nil))],
+                    "debug: 个人 key 的账号当作已开通 / 未开通 Pro / 交还")
+        expectEqual([link("lyrimuse://debug/lastfm-unverifiable?action=Submit"), link("lyrimuse://debug/lastfm-unverifiable?action=dry-run"),
+                     link("lyrimuse://debug/lastfm-unverifiable?action=refresh"), link("lyrimuse://debug/lastfm-unverifiable?action=Preview-Left")],
+                    [.debug(.lastfmUnverifiable(action: "submit")), .debug(.lastfmUnverifiable(action: "dry-run")),
+                     .debug(.lastfmUnverifiable(action: "refresh")), .debug(.lastfmUnverifiable(action: "preview-left"))],
+                    "debug: 核对不了的隔离收听补交 / 空跑 / 重读 / 预览留给自动核对的结果")
+        expectEqual(link("lyrimuse://debug/lastfm-unverifiable?action=all") == nil && link("lyrimuse://debug/lastfm-unverifiable") == nil, true,
+                    "debug: 核对不了的隔离收听认不出的动作、没带都不认")
+        expectEqual(link("lyrimuse://debug/lastfm-own-pro?state=rejected") == nil && link("lyrimuse://debug/lastfm-own-pro") == nil, true,
+                    "debug: 个人 key 的 Pro 状态认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/lastfm-sponsor-note?state=dismissed"), link("lyrimuse://debug/lastfm-sponsor-note?state=SHOWN")],
+                    [.debug(.lastfmSponsorNote(dismissed: true)), .debug(.lastfmSponsorNote(dismissed: false))],
+                    "debug: 赞助说明当作点过 / 没点过隐藏")
+        expectEqual(link("lyrimuse://debug/lastfm-sponsor-note?state=auto") == nil && link("lyrimuse://debug/lastfm-sponsor-note") == nil, true,
+                    "debug: 赞助说明状态认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/lastfm-recent-page?page=2"), link("lyrimuse://debug/lastfm-recent-page?page=1")],
+                    [.debug(.lastfmRecentPage(page: 2)), .debug(.lastfmRecentPage(page: 1))], "debug: 最近记录翻到第几页")
+        expectEqual(link("lyrimuse://debug/lastfm-recent-page?page=0") == nil && link("lyrimuse://debug/lastfm-recent-page?page=x") == nil
+                    && link("lyrimuse://debug/lastfm-recent-page") == nil, true, "debug: 最近记录页码不是正整数、没带都不认")
+        expectEqual([link("lyrimuse://debug/lastfm-key-source?state=builtin"), link("lyrimuse://debug/lastfm-key-source?state=OWN"),
+                     link("lyrimuse://debug/lastfm-key-source?state=auto")],
+                    [.debug(.lastfmKeySource(builtin: true)), .debug(.lastfmKeySource(builtin: false)), .debug(.lastfmKeySource(builtin: nil))],
+                    "debug: 账号卡当作内置 key / 自己的 key / 交还")
+        expectEqual(link("lyrimuse://debug/lastfm-builtin-pro?state=rejected") == nil && link("lyrimuse://debug/lastfm-builtin-pro") == nil
+                    && link("lyrimuse://debug/lastfm-key-source?state=other") == nil, true,
+                    "debug: Pro 状态 / key 来源认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/lastfm-wizard"), link("lyrimuse://debug/lastfm-wizard?keys=1"),
+                     link("lyrimuse://debug/lastfm-wizard?keys=0"), link("lyrimuse://debug/Lastfm-Wizard?off=1&keys=1")],
+                    [.debug(.lastfmWizard(editingKeys: false)), .debug(.lastfmWizard(editingKeys: true)),
+                     .debug(.lastfmWizard(editingKeys: false)), .debug(.lastfmWizardClose)],
+                    "debug: Last.fm 连接向导打开 / 展开密钥 / 关掉(off 压过 keys)")
+        expectEqual(link("lyrimuse://debug/settings-visibility?state=on") == nil
+                    && link("lyrimuse://debug/settings-visibility") == nil, true, "debug: 设置窗口可见性认不出的、没带都不认")
+        expectEqual([link("lyrimuse://debug/onboarding-step?step=done"), link("lyrimuse://debug/onboarding-step?step=Background"),
+                     link("lyrimuse://debug/onboarding-step?step=players"), link("lyrimuse://debug/onboarding-step?step=notch-style")],
+                    [.debug(.onboardingStep(.done)), .debug(.onboardingStep(.background)), .debug(.onboardingStep(.playerChoice)),
+                     .debug(.onboardingStep(.notchStyle))],
+                    "debug: 引导翻到某一步")
+        expectEqual(link("lyrimuse://debug/onboarding-step?step=finish") == nil
+                    && link("lyrimuse://debug/onboarding-step") == nil, true, "debug: 引导步骤认不出的、没带都不认")
+        expectEqual(link("lyrimuse://debug/touchbar-display?color=pink") == nil
+                    && link("lyrimuse://debug/touchbar-display") == nil, true, "debug: 触控栏颜色认不出的、没带都不认")
+        expectEqual(LyrimuseDeepLink.wantsBackground(URL(string: "lyrimuse://lyrics-manager?background=1")!), true, "后台开窗: 带了")
+        expectEqual(LyrimuseDeepLink.wantsBackground(URL(string: "lyrimuse://lyrics-manager")!), false, "后台开窗: 没带")
+        expectEqual(link("lyrimuse://lyrics-manager?background=1"), .lyricsManager, "后台开窗: 不影响认哪条链接")
+        expectEqual(["lyrimuse://lyrics-manager?invisible=1", "lyrimuse://settings/general?INVISIBLE=true",
+                     "lyrimuse://lyrics-window?invisible=0", "lyrimuse://lyrics-window?invisible=maybe", "lyrimuse://lyrics-window"]
+                        .map { LyrimuseDeepLink.wantsInvisible(URL(string: $0)!) },
+                    [true, true, false, false, false], "隐身开窗: 认法同 on=,写坏、没带都不算")
+        expectEqual([link("lyrimuse://lyrics-manager?invisible=1"), link("lyrimuse://lyrics-window?invisible=1&background=1"),
+                     link("lyrimuse://settings/general?invisible=1")],
+                    [.lyricsManager, .lyricsWindow, .settings(path: "/general", checkForUpdates: false)],
+                    "隐身开窗: 不影响认哪条链接")
+        expectEqual([LyrimuseDeepLink.lyricsManager, .lyricsWindow, .settings(path: "/general", checkForUpdates: false)]
+                        .compactMap { $0.url(scheme: "lyrimuse") }.map { URL(string: $0.absoluteString + "?invisible=1")! }
+                        .map { LyrimuseDeepLink(url: $0, scheme: "lyrimuse") },
+                    [.lyricsManager, .lyricsWindow, .settings(path: "/general", checkForUpdates: false)],
+                    "隐身开窗: 歌词管理 / 歌词窗口 / 设置往返后带上 invisible=1 仍认回同一条")
+        expectEqual(link("lyrimuse://debug/simulate?title=Orange%20Moon&artist=Khalil&album=Orange&duration=280&position=12.5"),
+                    .debug(.simulate(title: "Orange Moon", artist: "Khalil", album: "Orange", duration: 280, position: 12.5,
+                                     playing: true)), "模拟播放: 带全了")
+        expectEqual(link("lyrimuse://debug/simulate?title=x&position=nan&duration=-3&playing=0"),
+                    .debug(.simulate(title: "x", artist: "", album: "", duration: nil, position: 0, playing: false)),
+                    "模拟播放: 位置、时长写坏了按没给")
+        expectEqual(link("lyrimuse://debug/simulate?off=1"), .debug(.simulateOff), "模拟播放: 结束")
+        expectEqual(link("lyrimuse://debug/simulate?idle=1"), .debug(.simulateIdle), "模拟播放: 什么都没在放(不用带歌名)")
+        expectEqual(link("lyrimuse://debug/simulate?title=x&ad=1"),
+                    .debug(.simulate(title: "x", artist: "", album: "", duration: nil, position: 0, playing: true, ad: true)),
+                    "模拟播放: 这一首按广告报")
+        expectEqual(link("lyrimuse://debug/simulate?title=x&artwork=%2FUsers%2Fme%2Fcover.jpg"),
+                    .debug(.simulate(title: "x", artist: "", album: "", duration: nil, position: 0, playing: true,
+                                     artworkPath: "/Users/me/cover.jpg")), "模拟播放: 带封面路径")
+        expectEqual(link("lyrimuse://debug/simulate?title=x&artwork=cover.jpg"),
+                    .debug(.simulate(title: "x", artist: "", album: "", duration: nil, position: 0, playing: true)),
+                    "模拟播放: 封面路径不是绝对路径不认")
+        expectEqual(link("lyrimuse://action/play-mode?mode=Repeat-All"), .setPlayMode(.repeatAll), "播放模式: 取值不分大小写")
+        expectEqual(link("lyrimuse://action/play-mode?mode=loop") == nil && link("lyrimuse://action/play-mode") == nil, true,
+                    "播放模式: 认不出的取值、没带取值都认不出")
+        expectEqual(link("lyrimuse://debug/simulate?artist=x"), nil, "模拟播放: 没给歌名认不出")
+        expectEqual(link("lyrimuse://debug/simulate?title=x&volume=40"),
+                    .debug(.simulate(title: "x", artist: "", album: "", duration: nil, position: 0, playing: true, volume: 40)),
+                    "模拟播放: 带音量当成能调音量的播放器")
+        expectEqual([link("lyrimuse://debug/simulate?title=x&duration=420&playing-duration=430.853"),
+                     link("lyrimuse://debug/simulate?title=x&playing-duration=0")],
+                    [.debug(.simulate(title: "x", artist: "", album: "", duration: 420, position: 0, playing: true, playingDuration: 430.853)),
+                     .debug(.simulate(title: "x", artist: "", album: "", duration: nil, position: 0, playing: true))],
+                    "模拟播放: 带在放那一版的时长,0 当没带")
+        expectEqual(link("lyrimuse://debug/simulate?title=x&volume=101"),
+                    .debug(.simulate(title: "x", artist: "", album: "", duration: nil, position: 0, playing: true)),
+                    "模拟播放: 音量出了 0…100 当没带")
+        expectEqual(link("lyrimuse://debug/favorite"), .debug(.toggleFavorite), "debug: 翻转喜欢")
+        expectEqual(link("lyrimuse://debug/idle-resume"), .debug(.idleResume), "debug: 停播页继续播放")
+        expectEqual(link("lyrimuse://debug/seek?seconds=99.7"), .debug(.seek(seconds: 99.7)), "debug: 跳转")
+        expectEqual([link("lyrimuse://debug/seek?seconds=-1"), link("lyrimuse://debug/seek"), link("lyrimuse://debug/seek?seconds=nan")]
+                        .allSatisfy { $0 == nil }, true, "debug: 跳转负数、没带、不是数都认不出")
+        for leg in ["apple-music-script", "spotify-script", "kaset-script", "player-file", "foobar-slider", "cog-slider", "cog-playlist"] {
+            expectEqual(link("lyrimuse://debug/knockout?leg=\(leg)&on=0").map { "\($0)" }?.contains("knockout") ?? false, true,
+                        "debug: 拔腿开关认得 \(leg)")
+        }
+        expectEqual(link("lyrimuse://debug/reporting-switch-hint?bundle=com.tencent.QQMusicMac"),
+                    .debug(.reportingSwitchHint(bundleID: "com.tencent.QQMusicMac")), "debug: 播放器开关提示")
+        expectEqual(link("lyrimuse://debug/reporting-switch-hint") == nil && link("lyrimuse://debug/reporting-switch-hint?bundle=") == nil,
+                    true, "debug: 播放器开关提示没带 bundle 认不出")
+        expectEqual(link("lyrimuse://debug/volume?percent=35"), .debug(.volume(percent: 35)), "debug: 音量")
+        expectEqual(link("lyrimuse://debug/volume?percent=101") == nil && link("lyrimuse://debug/volume") == nil, true,
+                    "debug: 音量超出 0…100、没带取值都认不出")
+        expectEqual([link("lyrimuse://debug/notch-volume?step=up"), link("lyrimuse://debug/notch-volume?step=Down"),
+                     link("lyrimuse://debug/notch-volume"), link("lyrimuse://debug/notch-volume?step=left")],
+                    [.debug(.notchVolume(up: true)), .debug(.notchVolume(up: false)), nil, nil],
+                    "debug: 灵动岛调系统音量认 up / down,别的不认")
+        expectEqual(link("lyrimuse://debug/notch-behavior?volume-key-banner=0"),
+                    .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, volumeKeyBanner: false)),
+                    "debug: 只关灵动岛按音量键时提示")
+        expectEqual([link("lyrimuse://debug/notify-channel"), link("lyrimuse://debug/notify-channel?id="),
+                     link("lyrimuse://debug/notify-channel?id=Legacy")],
+                    [.debug(.editNotifyChannel(id: nil)), .debug(.editNotifyChannel(id: nil)), .debug(.editNotifyChannel(id: "Legacy"))],
+                    "debug: 打开渠道编辑弹窗,没带 id 或空的是第一个,id 原样")
+        expectEqual([link("lyrimuse://debug/hover-note?q=%E8%B6%8A%E5%8D%97"), link("lyrimuse://debug/hover-note?q=Zing%20"),
+                     link("lyrimuse://debug/hover-note"), link("lyrimuse://debug/hover-note?q="),
+                     link("lyrimuse://debug/hover-note?off=1"), link("lyrimuse://debug/hover-note?q=abc&off=1")],
+                    [.debug(.hoverNote(query: "越南")), .debug(.hoverNote(query: "Zing")),
+                     .debug(.hoverNote(query: nil)), .debug(.hoverNote(query: nil)),
+                     .debug(.hoverNote(query: nil)), .debug(.hoverNote(query: nil))],
+                    "debug: 悬停气泡,匹配文字去首尾空白、原样不转小写;没带、空、off=1 都是收回")
+        expectEqual(link("lyrimuse://debug/settings-search?q=%E7%BD%91%E9%A1%B5%E6%AD%8C%E8%AF%8D"),
+                    .debug(.settingsSearch(query: "网页歌词")), "debug: 设置搜索,搜索词原样(不转小写)")
+        expectEqual(link("lyrimuse://debug/settings-search") == nil && link("lyrimuse://debug/settings-search?q=%20") == nil, true,
+                    "debug: 设置搜索没带词、只有空白都认不出")
+        expectEqual(link("lyrimuse://debug/import-lyrics?path=/tmp/a%20b.lrc&path=rel.lrc&PATH=/tmp/a.tr.lrc"),
+                    .debug(.importLyrics(paths: ["/tmp/a b.lrc", "/tmp/a.tr.lrc"])), "debug: 导入歌词文件,只认绝对路径、按顺序")
+        expectEqual(link("lyrimuse://debug/import-lyrics"), .debug(.importLyrics(paths: [])),
+                    "debug: 导入歌词文件不带 path 是空列表(窗口弹选文件框)")
+        expectEqual(link("lyrimuse://debug/import-lyrics?path=x.lrc") == nil, true,
+                    "debug: 导入歌词文件带了 path 却没有绝对路径认不出")
+        expectEqual(link("lyrimuse://debug/import-lyrics-folder?path=/Users/a/%E6%AD%8C%E8%AF%8D"),
+                    .debug(.importLyricsFolder(path: "/Users/a/歌词")), "debug: 导入歌词文件夹,路径原样")
+        expectEqual(link("lyrimuse://debug/import-lyrics-folder") == nil && link("lyrimuse://debug/import-lyrics-folder?path=rel") == nil, true,
+                    "debug: 导入歌词文件夹没带绝对路径认不出")
+        expectEqual(link("lyrimuse://debug/font-import?path=/Users/a/%E5%AD%97%20%E4%BD%93.ttf"),
+                    .debug(.fontImport(path: "/Users/a/字 体.ttf")), "debug: 导入字体,路径原样")
+        expectEqual(link("lyrimuse://debug/font-import") == nil && link("lyrimuse://debug/font-import?path=rel.ttf") == nil, true,
+                    "debug: 导入字体没带绝对路径认不出")
+        expectEqual(link("lyrimuse://debug/font-remove?family=Lyrimuse%20Test%20Font"), .debug(.fontRemove(family: "Lyrimuse Test Font")),
+                    "debug: 删除导入字体,族名原样(不转小写)")
+        expectEqual(link("lyrimuse://debug/font-remove") == nil && link("lyrimuse://debug/font-remove?family=") == nil, true,
+                    "debug: 删除导入字体没带族名认不出")
+        expectEqual([link("lyrimuse://debug/font-family?surface=Mini&family=Lyrimuse%20Test%20Font"),
+                     link("lyrimuse://debug/font-family?surface=overlay&family="), link("lyrimuse://debug/font-family?surface=notch")],
+                    [.debug(.fontFamily(surface: "mini", family: "Lyrimuse Test Font")),
+                     .debug(.fontFamily(surface: "overlay", family: "")), .debug(.fontFamily(surface: "notch", family: ""))],
+                    "debug: 设某处字体,surface 不分大小写,family 空或不带是系统字体")
+        expectEqual(link("lyrimuse://debug/font-family?surface=dock&family=X") == nil && link("lyrimuse://debug/font-family?family=X") == nil,
+                    true, "debug: 设某处字体,surface 不在名单里认不出")
+        expectEqual([link("lyrimuse://debug/import-library"), link("lyrimuse://debug/import-watch?path=/Users/a/x"),
+                     link("lyrimuse://debug/import-watch?off=1")],
+                    [.debug(.importLibrary), .debug(.importWatch(path: "/Users/a/x")), .debug(.importWatch(path: nil))],
+                    "debug: 导入库面板、设监视文件夹、停止监视")
+        expectEqual([link("lyrimuse://debug/manager-decision"), link("lyrimuse://debug/manager-decision?key="),
+                     link("lyrimuse://debug/manager-decision?key=A%7CB%7CC")],
+                    [.debug(.managerDecision(key: nil)), .debug(.managerDecision(key: nil)), .debug(.managerDecision(key: "A|B|C"))],
+                    "debug: 歌词管理解析决策面板,没带 key / 空 key 是详情页那条,键原样")
+        expectEqual(link("lyrimuse://debug/lyrics-search?key=A%7CB%7CC"), .debug(.lyricsSearch(key: "A|B|C")),
+                    "debug: 按写法键开搜索歌词窗口,键原样")
+        let searchInBackground = URL(string: "lyrimuse://debug/lyrics-search?key=A%7CB%7CC&background=1")!
+        expectEqual(link(searchInBackground.absoluteString) == .debug(.lyricsSearch(key: "A|B|C"))
+                    && LyrimuseDeepLink.wantsBackground(searchInBackground), true,
+                    "debug: 按写法键开搜索歌词窗口可带 background=1,不影响认哪条链接")
+        expectEqual([link("lyrimuse://debug/lyrics-writeback?step=open"), link("lyrimuse://debug/lyrics-writeback?step=confirm"),
+                     link("lyrimuse://debug/lyrics-writeback?step=cancel")],
+                    [.debug(.lyricsWriteback(step: "open")), .debug(.lyricsWriteback(step: "confirm")),
+                     .debug(.lyricsWriteback(step: "cancel"))], "debug: 写入歌曲文件的三步")
+        expectEqual(link("lyrimuse://debug/lyrics-writeback") == nil && link("lyrimuse://debug/lyrics-writeback?step=write") == nil, true,
+                    "debug: 写入歌曲文件认不出的步骤不收")
+        expectEqual(link("lyrimuse://debug/simulate?title=x&file=/Users/a/b%20c.mp3&file_player=com.apple.Music"),
+                    .debug(.simulate(title: "x", artist: "", album: "", duration: nil, position: 0, playing: true,
+                                     localFile: "/Users/a/b c.mp3", localFilePlayer: "com.apple.Music")),
+                    "debug: 模拟播放带本地文件和它的播放器")
+        expectEqual(link("lyrimuse://debug/simulate?title=x&file=rel.mp3"),
+                    .debug(.simulate(title: "x", artist: "", album: "", duration: nil, position: 0, playing: true)),
+                    "debug: 模拟播放的本地文件不是绝对路径就不认")
+        expectEqual(link("lyrimuse://debug/lyrics-search") == nil && link("lyrimuse://debug/lyrics-search?key=") == nil, true,
+                    "debug: 搜索歌词窗口没带写法键认不出")
+        expectEqual(link("lyrimuse://debug/import-watch") == nil && link("lyrimuse://debug/import-watch?path=rel") == nil, true,
+                    "debug: 监视文件夹没带绝对路径也没说停止,认不出")
+
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        func source(_ rel: String) -> String {
+            (try? String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)) ?? ""
+        }
+        let debug = source("lyrimuse/Settings/DebugDeepLinks.swift")
+        expectEqual(debug.contains("static let enabledKey = \"debug:deepLinks\"")
+                    && debug.contains("guard isEnabled else {"), true,
+                    "debug: 只在本机偏好 debug:deepLinks 打开时执行(网页改不了本机偏好)")
+        expectEqual(debug.contains("enabledKey = \"np:"), false, "debug: 开关键不带 np: 前缀,导出配置不带走")
+        let fontSetter = sourceBody("private static func setFontFamily(", in: debug)
+        for surface in LyrimuseDeepLink.fontFamilySurfaces {
+            expectEqual(sourceHas(fontSetter, "case \"\(surface)\": s."), true, "debug: font-family 的 \(surface) 在 App 侧有对应的设置")
+        }
+        let lyricsWindowLookup = sourceBody("private static var visibleLyricsWindow: NSWindow? {", in: debug)
+        expectEqual(sourceHas(lyricsWindowLookup, "$0.identifier?.rawValue.hasPrefix(\"lyrics-window\") == true")
+                    && !lyricsWindowLookup.contains("== \"lyrics-window\""), true,
+                    "debug: 兜底找完整歌词窗口按场景 id 前缀认(标识可能是 lyrics-window-AppWindow-N)")
+        // 开窗入口一律走 WindowActivation,background=1 时才能不抢焦点;漏一处那一处就照样抢。
+        let scene = source("lyrimuse/MenuBar/MenuBarSceneActions.swift")
+        expectEqual(scene.contains("NSApp.activate(ignoringOtherApps: true)"), false,
+                    "后台开窗: 开窗入口不直接激活 App,走 WindowActivation.activateApp()")
+        // 已开着的场景窗再 openWindow 会 makeKeyAndOrderFront,处理深链时窗口服务器借这一下把 App 切到前台(14 章决策 197)。
+        let sceneOpens = scene.components(separatedBy: "openWindowAction(id:").count - 1
+        let viaOpenScene = scene.components(separatedBy: "WindowActivation.openScene(").count - 1
+        expectEqual(viaOpenScene >= 7 && sceneOpens - viaOpenScene == 1, true,
+                    "后台开窗: 歌词管理 / 歌词窗口两处 / 搜索小窗 / 分享 / 本次更新 / 引导都走 openScene,只有启动重开直接 openWindow")
+        expectEqual(sourceHas(sourceBody("static func presentSettings(", in: scene),
+                              #"if WindowActivation.surfaceIfOnScreen("settings") { return } WindowActivation.activateApp()"#),
+                    true, "后台开窗: 设置窗口开着时只摆到最前,不再走菜单项(那条路 makeKeyAndOrderFront)")
+        // 迷你是面板、没有场景 id:按 "lyrics-window" 找到的是交接时关掉、SwiftUI 留着的完整那扇,摆上来就是两扇同在。
+        let surfaceRouter = source("lyrimuse/Settings/DeepLinkRouter.swift")
+        let surfaced = sourceBody("private static func sceneToSurface(", in: surfaceRouter)
+        expectEqual(sourceHas(sourceBody("static func handle(", in: surfaceRouter),
+                              "if background, let scene = sceneToSurface(for: link) { WindowActivation.surface(identifier: scene) }")
+                    && sourceHas(surfaced, "guard let scene = sceneID(for: link) else { return nil }")
+                    && sourceHas(surfaced, "if scene == \"lyrics-window\", UserDefaults.standard.bool(forKey: LyricsWindowSession.miniModeKey) { return nil }")
+                    && !sourceHas(surfaceRouter, "if background, let scene = sceneID(for: link)"), true,
+                    "后台开窗: 歌词窗口这一下之后是迷你就不摆完整那扇(切回迷你、开成迷你时不会冒出两扇)")
+        // debug/restore 对歌词窗口:按记下时的形态回去,迷你面板也算开着;切回、开回都不关窗(关窗把「开着」记成没开)。
+        let plan = DebugLyricsWindowRestore.plan
+        expectEqual([plan(.mini, .full), plan(.full, .mini), plan(.mini, nil), plan(.full, nil)],
+                    [.show(mini: true), .show(mini: false), .show(mini: true), .show(mini: false)],
+                    "debug/restore: 记下时开着,形态变了或被关了就按记下的形态切回 / 开回")
+        expectEqual([plan(nil, .mini), plan(nil, .full), plan(nil, nil), plan(.mini, .mini), plan(.full, .full)],
+                    [.close, .close, .keep, .keep, .keep],
+                    "debug/restore: 记下时没开就关掉此刻那扇(迷你面板也关),形态没变不动")
+        let restoreWindows = sourceBody("private static func restoreLyricsWindow(", in: debug)
+        expectEqual([sourceHas(sourceBody("private static func lyricsWindowForm(", in: debug),
+                               "if LyricsMiniPanelHost.panel != nil { return .mini }"),
+                     sourceHas(debug, "lyricsWindow: lyricsWindowForm(),"),
+                     sourceHas(sourceBody("private static func restore()", in: debug), "restoreLyricsWindow(saved)"),
+                     !debug.contains("\"lyrics-manager\", \"lyrics-window\""),
+                     sourceHas(restoreWindows, "switch DebugLyricsWindowRestore.plan(saved: saved.lyricsWindow, now: now) {"),
+                     sourceHas(restoreWindows, "WindowActivation.beginBackground() LyrimuseActionRunner.perform(.toggleLyricsWindowMiniHotkey, on: mini)")],
+                    [true, true, true, true, true, true],
+                    "debug/restore: 记下迷你面板,歌词窗口不按场景 id 关,按形态走切换动作、不激活 App")
+        // debug/restore 关隐身开的场景窗(含「搜索歌词…」小窗):没记下、记下时就开着也关;还在等列表的 debug/lyrics-search 作废(14 章决策 227)。
+        let restoreBody = sourceBody("private static func restore()", in: debug)
+        let openSearch = sourceBody("private static func openLyricsSearch(", in: debug)
+        expectEqual([sourceHas(debug, "private static let sceneIDs = [\"settings\", \"lyrics-manager\", \"lyrics-quick-search\","),
+                     sourceHas(restoreBody, "for (id, window) in openSceneWindows() where WindowActivation.isHidden(window) || saved?.sceneWindows.contains(id) == false {"),
+                     (restoreBody.range(of: "openSceneWindows()")?.lowerBound ?? restoreBody.endIndex)
+                        < (restoreBody.range(of: "guard let saved else {")?.lowerBound ?? restoreBody.startIndex),
+                     sourceHas(restoreBody, "lyricsSearchGeneration += 1"),
+                     sourceHas(openSearch, "guard generation == lyricsSearchGeneration else { return }")],
+                    [true, true, true, true, true],
+                    "debug/restore: 隐身开的场景窗(含搜索歌词小窗)不管有没有记下一律关,晚开的 debug/lyrics-search 作废")
+        let closeHidden = sourceBody("private static func closeHidden(", in: source("lyrimuse/Settings/WindowActivation.swift"))
+        expectEqual(sourceHas(source("lyrimuse/Settings/WindowActivation.swift"),
+                              "NSWindow.willCloseNotification, object: window, queue: .main) { _ in MainActor.assumeIsolated { closeHidden(window, key: key) } }")
+                    && sourceHas(closeHidden, "window.animationBehavior = .none DispatchQueue.main.async { window.animationBehavior = behavior restore(key) }"), true,
+                    "隐身开窗: 压着的窗口关掉时不放关窗动画,收下去之后才还回原层级(不在用户屏幕上闪、锁屏时不卡在屏上)")
+        expectEqual(sourceHas(sourceBody("static func window(named name: String) -> NSWindow? {", in: debug),
+                              "case \"lyrics-window\": return visibleLyricsWindow"), true,
+                    "debug: snapshot / window-click / window-key / drag-region 的 lyrics-window 也认迷你面板")
+        let activation = source("lyrimuse/Settings/WindowActivation.swift")
+        expectEqual(sourceHas(sourceBody("static func openScene(", in: activation),
+                              "if surfaceIfOnScreen(identifier) { return } activateApp() open()"),
+                    true, "后台开窗: openScene 先看窗口在不在屏上,在就不再 open;不带 background 时照旧激活再开")
+        expectEqual(sourceHas(sourceBody("static func surfaceIfOnScreen(", in: activation),
+                              "guard isBackground, let window = window(matching: identifier, visibleOnly: true) else { return false } if isInvisible, !isHidden(window) { return true } window.orderFrontRegardless()"),
+                    true, "后台开窗: 只在 background=1 那一段、窗口可见时跳过 openWindow,摆到最前不当 key;隐身开窗不动用户屏上那扇")
+        // 隐身开窗(invisible=1):开窗入口先 prepareOpen(复用的那扇先压下去 / 正常打开时还回原层级),开完当场压新窗口。
+        expectEqual([sourceHas(sourceBody("static func openScene(", in: activation),
+                               "prepareOpen(identifier) if surfaceIfOnScreen(identifier) { return } activateApp() open() hideNewWindows()"),
+                     sourceHas(sourceBody("static func presentSettings(", in: scene),
+                               #"WindowActivation.prepareOpen("settings") if WindowActivation.surfaceIfOnScreen("settings")"#),
+                     sourceHas(source("lyrimuse/UI/LyricsWindowView.swift"),
+                               #"static func open(scene openScene: () -> Void) {"#)
+                        && sourceHas(sourceBody("static func open(scene openScene: () -> Void) {", in: source("lyrimuse/UI/LyricsWindowView.swift")),
+                                     #"WindowActivation.prepareOpen("lyrics-window")"#),
+                     sourceHas(source("lyrimuse/Settings/DeepLinkRouter.swift"), "if invisible { WindowActivation.beginInvisible(scenes: invisibleScenes(for: link)) }"),
+                     sourceHas(activation, "static let invisibleLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 2)"),
+                     sourceHas(sourceBody("private static func hide(", in: activation), "NSWindow.willCloseNotification")],
+                    [true, true, true, true, true, true],
+                    "隐身开窗: 设置 / 场景窗 / 歌词窗口入口都先 prepareOpen,压到墙纸后面(桌面层减二),关窗还原层级")
+        // 隐身开窗的几处漏口(14 章决策 221):切迷你当场建的面板、「歌词窗口 › 搜索」连带开的歌词窗口、不经 prepareOpen 摆出来的压着的窗口。
+        let invisibleRouter = source("lyrimuse/Settings/DeepLinkRouter.swift")
+        expectEqual([sourceHas(invisibleRouter, "defer { if invisible { WindowActivation.hideNewWindows() WindowActivation.endInvisible(scene: MenuBarPanelController.invisibleScene) } if background, let scene = sceneToSurface(for: link)"),
+                     sourceHas(sourceBody("private static func invisibleScenes(", in: invisibleRouter),
+                               #"if case .lyricsWindowSearch = link { scenes.insert("lyrics-window") }"#),
+                     sourceHas(sourceBody("static func make(frame: NSRect) -> LyricsMiniPanel {", in: source("lyrimuse/UI/LyricsMiniPanel.swift")),
+                               #"self.panel = panel WindowActivation.hideBeforeShowing(panel, scene: "lyrics-window")"#),
+                     sourceHas(sourceBody("private static func hide(", in: activation),
+                               "NSWindow.didBecomeKeyNotification, object: window, queue: .main) { _ in MainActor.assumeIsolated { guard !isInvisible else { return } restore(key) } }"),
+                     sourceHas(sourceBody("private static func invisibleScene(of window: NSWindow) -> String? {", in: activation),
+                               #"if window is LyricsMiniPanel { return invisibleScenes.contains("lyrics-window") ? "lyrics-window" : nil }"#),
+                     sourceHas(sourceBody("static func open(scene openScene: () -> Void) {", in: source("lyrimuse/UI/LyricsWindowView.swift")),
+                               #"if !(WindowActivation.isInvisible && LyricsMiniPanelHost.panel?.isVisible == true) { WindowActivation.prepareOpen("lyrics-window") }"#)],
+                    [true, true, true, true, true, true],
+                    "隐身开窗: 深链处理完都扫一次、搜索连带歌词窗口、新面板上屏前就压下、压着的窗口当 key 时还原、面板开着时不预压完整那扇")
+        // 菜单栏面板隐身打开(14 章决策 262):面板不是场景窗,由面板自己认场景名、上屏前压下;不装「点到外面就收」那几样;
+        // 状态栏不反白、不挡重建和悬停三键;用户自己开着的面板不动;隐身那扇被正常请求收掉后照常打开;debug/restore 收掉。
+        let panelSource = source("lyrimuse/MenuBar/MenuBarPanel.swift")
+        let panelOpen = sourceBody("private func open(quick: PanelQuickTarget?, editing: Bool, anchorWindow: NSWindow?) {", in: panelSource)
+        let statusItem = source("lyrimuse/MenuBar/MenuBarStatusItem.swift")
+        expectEqual([sourceHas(sourceBody("private static func invisibleScenes(", in: invisibleRouter),
+                               "if opensMenuBarPanel(link) { scenes.insert(MenuBarPanelController.invisibleScene) }"),
+                     sourceHas(sourceBody("private static func opensMenuBarPanel(", in: invisibleRouter),
+                               "case .menuBarPanel, .action(.toggleMenuBarPanelHotkey, _, _): return true"),
+                     sourceHas(panelOpen, "isInvisible = invisibleRequest"),
+                     sourceHas(panelOpen, "if !isInvisible { installDismissWatchers(for: window) }"),
+                     sourceHas(panelOpen, "if isInvisible { WindowActivation.hideOwned(window) } window.orderFrontRegardless()"),
+                     sourceHas(sourceBody("private func setGalleryVisible(", in: panelSource),
+                               "if isInvisible { WindowActivation.hideOwned(window) } window.orderFrontRegardless()"),
+                     sourceHas(sourceBody("func close() {", in: panelSource), "window.orderOut(nil) WindowActivation.releaseOwned(window)"),
+                     sourceHas(sourceBody("private func closeForToggle() -> Bool {", in: panelSource),
+                               "if yieldsToShownPanel { return true } let wasInvisible = isInvisible close() return !wasInvisible || invisibleRequest"),
+                     panelSource.components(separatedBy: "if closeForToggle() { return }").count - 1 == 2,
+                     sourceHas(sourceBody("static func isHidden(", in: activation), "|| ownedHidden.contains(ObjectIdentifier(window))"),
+                     sourceHas(statusItem, "let highlighted = on && !self.panelController.isInvisible && self.panelController.isAnchored(to: self.statusItem?.button)"),
+                     sourceHas(statusItem, "private var anchorIsBusy: Bool { panelShown || statusMenuIsOpen || positionHintIsOpen }"),
+                     sourceHas(statusItem, "guard let button = statusItem?.button, !panelController.yieldsToShownPanel else { return }"),
+                     sourceHas(sourceBody("private static func restore() {", in: debug), "MenuBarStatusItem.shared.closeInvisiblePanel()"),
+                     sourceHas(sourceBody("static func endInvisible(scene: String) {", in: activation), "invisibleScenes.remove(scene)"),
+                     sourceHas(panelSource, "private var invisibleRequest: Bool { WindowActivation.isInvisible(scene: Self.invisibleScene) }")],
+                    Array(repeating: true, count: 16),
+                    "隐身开窗: 菜单栏面板压到墙纸后面、不装收起监视、不反白不挡重建、不动用户开着的那扇、restore 收掉")
+        // 形态切换管着的窗口(07 章决策 215):setLevel、隐身窗口还原都只记下想要的层级;后台开窗收尾头一次找到的还没上屏就不摆,
+        // 等开窗入口自己摆(出迷你的变形动画先把复用的完整那扇压到墙纸后面),抢在前面摆会在原层级露一下。
+        expectEqual([sourceHas(sourceBody("static func setLevel(", in: activation),
+                               "} else if transitionHolds[key] != nil { transitionHolds[key]?.wanted = level } else { window.level = level }"),
+                     sourceHas(sourceBody("private static func restore(", in: activation),
+                               "if transitionHolds[key] != nil { transitionHolds[key]?.wanted = entry.level } else { window.level = entry.level }"),
+                     sourceHas(sourceBody("static func surface(identifier: String, attempt: Int = 0) {", in: activation),
+                               "if let match = window(matching: identifier, visibleOnly: false), match.isVisible || attempt > 0 { if !match.isVisible { hideBeforeShowing(match, scene: identifier) }")],
+                    [true, true, true],
+                    "形态切换: 管着的窗口不被 setLevel / 隐身还原抬上来;后台开窗收尾不抢先摆还没上屏的窗口")
+        // debug/lyrics-search 开的也是搜索小窗:background=1 时由路由摆到最前;列表没读完、晚开的那一次自己补上后台那一段。
+        let router = source("lyrimuse/Settings/DeepLinkRouter.swift")
+        let lateSearch = sourceBody("private static func openLyricsSearch(", in: debug)
+        expectEqual([sourceHas(router, ".debug(.lyricsSearch): return \"lyrics-quick-search\""),
+                     sourceHas(debug, "openLyricsSearch(key: key, background: WindowActivation.isBackground, invisible: WindowActivation.isInvisible, generation: lyricsSearchGeneration, attempt: 0)"),
+                     sourceHas(lateSearch, "if late { WindowActivation.beginBackground() } AppActions.shared.openLyricsSearch(for:")
+                         && sourceHas(lateSearch, "if late { WindowActivation.surface(identifier: \"lyrics-quick-search\") }")],
+                    [true, true, true],
+                    "后台开窗: debug/lyrics-search 认 background=1,歌词管理列表晚读完时补开的那一次也不激活 App")
+        let windowKey = sourceBody("static func windowKey(", in: debug)
+        expectEqual(sourceHas(windowKey, "equivalent = command && window.performKeyEquivalent(with: down) if !equivalent { window.sendEvent(down) }")
+                    && !windowKey.contains("NSApp.activate") && !windowKey.contains("makeKey"), true,
+                    "debug: 窗口按键带 ⌘ 先走快捷键那条路,其余经 sendEvent 送进窗口,不激活 App、不抢 key")
+
+        // 模拟播放:位置怎么走,以及对外的出口都挡住(引擎读播放状态打卡 Last.fm,控制会发给真实播放器)。
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let sim = PlaybackSimulation(title: "a", artist: "b", album: "", duration: 10, position: 8, playing: true, anchoredAt: t0)
+        expectEqual(sim.elapsed(at: t0.addingTimeInterval(1)), 9, "模拟播放: 位置随时间走")
+        expectEqual(sim.elapsed(at: t0.addingTimeInterval(5)), 10, "模拟播放: 放到头停在时长上")
+        expectEqual(sim.isPlaying(at: t0.addingTimeInterval(5)), false, "模拟播放: 放到头算停了")
+        expectEqual(sim.snapshot(at: t0)?.bundleIdentifier, PlaybackSimulation.bundleIdentifier, "模拟播放: 快照带模拟的 bundle id")
+        let longer = PlaybackSimulation(title: "a", artist: "b", album: "", duration: 10, position: 8, playing: true,
+                                        playingDuration: 12.5, anchoredAt: t0)
+        expectEqual([longer.elapsed(at: t0.addingTimeInterval(3)), longer.elapsed(at: t0.addingTimeInterval(9)),
+                     longer.snapshot(at: t0.addingTimeInterval(3))?.duration, longer.isPlaying(at: t0.addingTimeInterval(3)) ? 1 : 0,
+                     longer.isPlaying(at: t0.addingTimeInterval(5)) ? 1 : 0],
+                    [11, 12.5, 10, 1, 0],
+                    "模拟播放: 带在放那一版的时长时位置走过快照时长、停在在放那一版的头上,快照照报 duration")
+        expectEqual(sim.snapshot(at: t0)?.isAd == nil
+                        && PlaybackSimulation(title: "a", artist: "", album: "", duration: 30, position: 0, playing: true, ad: true)
+                            .snapshot(at: t0)?.isAd == true, true,
+                    "模拟播放: ad=1 时快照带 isAd(走播放器报广告那一路),平时不带")
+        expectEqual(PlaybackSimulation.nothingPlaying(anchoredAt: t0).snapshot(at: t0) == nil, true,
+                    "模拟播放: 什么都没在放时交空快照(同播放器撤掉正在播放)")
+        expectEqual(PlaybackPlayer.builtin(forBundleID: PlaybackSimulation.bundleIdentifier) == nil, true,
+                    "模拟播放: bundle id 不是任何内置播放器,按播放器分的规则不认它")
+        expectEqual(PlaybackSimulation.togglePlaying(now: t0), false, "模拟播放: 没在模拟时不接管播放 / 暂停")
+        PlaybackSimulation.begin(sim)
+        PlaybackSimulation.togglePlaying(now: t0.addingTimeInterval(1))
+        expectEqual(PlaybackSimulation.current?.playing == false && PlaybackSimulation.current?.position == 9, true,
+                    "模拟播放: 暂停停在此刻的位置")
+        PlaybackSimulation.seek(toSeconds: 3, now: t0.addingTimeInterval(2))
+        expectEqual(PlaybackSimulation.current?.elapsed(at: t0.addingTimeInterval(9)), 3, "模拟播放: 暂停中跳转")
+        expectEqual(PlaybackSimulation.suppressesTrackChange(now: t0), true, "模拟播放: 模拟中不发换歌通知")
+        PlaybackSimulation.end(now: t0.addingTimeInterval(2))
+        expectEqual(PlaybackSimulation.isActive, false, "模拟播放: 结束")
+        expectEqual(PlaybackSimulation.suppressesTrackChange(now: t0.addingTimeInterval(5)), true,
+                    "模拟播放: 刚结束换回真实曲目不算换歌")
+        expectEqual(PlaybackSimulation.suppressesTrackChange(now: t0.addingTimeInterval(2 + PlaybackSimulation.endGrace + 1)), false,
+                    "模拟播放: 过了收尾那一段照常")
+        expectEqual(PlaybackSimulation.isLeftover(shownBundleID: PlaybackSimulation.bundleIdentifier), true,
+                    "模拟播放: 收尾后屏上还是模拟那首,算留下的")
+        expectEqual(PlaybackSimulation.isLeftover(shownBundleID: PlaybackPlayer.appleMusic.bundleIdentifier)
+                        || PlaybackSimulation.isLeftover(shownBundleID: nil), false,
+                    "模拟播放: 屏上是真实播放器的歌或什么都没有,不算留下的")
+        PlaybackSimulation.begin(.nothingPlaying(anchoredAt: t0))
+        expectEqual(PlaybackSimulation.isLeftover(shownBundleID: PlaybackSimulation.bundleIdentifier), false,
+                    "模拟播放: idle=1 模拟中不算留下的(照播放器撤掉正在播放那一路的宽限清)")
+        PlaybackSimulation.end(now: t0.addingTimeInterval(2))
+        let lps = source("LyrimuseCore/Local/LocalPlaybackSource.swift")
+        expectEqual(sourceHas(lps, """
+            if PlaybackSimulation.isLeftover(shownBundleID: self.lastSnapshot?.bundleIdentifier)
+                || MediaControlClient.nilSnapshotClearsState(
+            """), true,
+                    "模拟播放: off=1 后读回空快照,屏上模拟那首当拍清掉,不按焦点被占留 300 秒")
+        let publish = lps.components(separatedBy: "private func publishPlaybackState(").dropFirst().first ?? ""
+        expectEqual(publish.prefix(400).contains("guard !PlaybackSimulation.isActive else { return }"), true,
+                    "模拟播放: 不写给引擎的播放状态(引擎据此打卡 Last.fm)")
+        expectEqual(lps.contains("bid != lastPersistedPlayerBundleID, !PlaybackSimulation.isActive")
+                    && sourceHas(lps, "newTitle != lastPersistedTrackTitle || (!bid.isEmpty && bid != lastPersistedTrackPlayerBundleID),\n           !PlaybackSimulation.isActive"), true,
+                    "模拟播放: 不落「上次在听」")
+        expectEqual(lps.contains("if let simulated = PlaybackSimulation.current {")
+                    && lps.contains("if PlaybackSimulation.seek(toSeconds: seconds) {"), true,
+                    "模拟播放: 轮询不读播放器、跳转不发给播放器")
+        let control = source("LyrimuseCore/Local/MusicPlaybackController.swift")
+        expectEqual(control.contains("if PlaybackSimulation.togglePlaying() {")
+                    && control.components(separatedBy: "guard !PlaybackSimulation.isActive else {").count - 1 >= 3, true,
+                    "模拟播放: 播放 / 暂停、上一首、下一首、跳转都不发给真实播放器")
+        expectEqual(source("lyrimuse/Settings/DiscordPresenceController.swift")
+                        .contains("guard !PlaybackSimulation.isActive else { return }"), true, "模拟播放: Discord 状态不变")
+        expectEqual(source("lyrimuse/Settings/NowPlayingNotifier.swift")
+                        .contains("guard !PlaybackSimulation.suppressesTrackChange() else { return }"), true, "模拟播放: 不发换歌通知")
+    }
+
+    // ---- 往返:生成的链接再解析回来是同一个值 ----
+    do {
+        let all: [LyrimuseDeepLink] = [
+            .settings(path: "/lyrics/manage", checkForUpdates: false), .settings(path: "/software-update", checkForUpdates: true),
+            .lyricsManager, .lyricsManagerSongVersions(key: nil, showEvidence: false),
+            .lyricsManagerSongVersions(key: "方大同|为妳写的歌|橙月", showEvidence: false),
+            .lyricsManagerSongVersions(key: "daniel caesar & mustafa|never enough|toronto 2014", showEvidence: false),
+            .lyricsManagerSongVersions(key: "方大同|为妳写的歌|橙月", showEvidence: true), .lyricsManagerSongVersions(key: nil, showEvidence: true),
+            .lyricsManagerSongVersions(key: "周杰伦|那天下雨了|太阳之子", showEvidence: false, compare: "周杰倫|那天下雨了|"),
+            .lyricsWindow, .lyricsWindowSearch, .lyricsSearch, .lyricsShare, .whatsNew,
+            .menuBarPanel(quick: nil), .menuBarPanel(quick: "overlay"), .menuBarMenu, .onboarding, .lastfmAuthCallback,
+            .action(.toggleOverlay, on: true, stepSeconds: nil), .action(.lyricsAdvanceHotkey, on: nil, stepSeconds: 0.5),
+            .copyLyric(includeTranslation: true), .copyLyric(includeTranslation: false),
+            .setSurfaces(overlay: true, notch: false, menuBar: nil), .setLyricsOffset(ms: -300),
+            .nowPlayingCallback(success: URL(string: "shortcuts://x-callback-url/ic-success")),
+            .debug(.state), .debug(.telemetryPreview), .debug(.crash), .debug(.appMove(source: nil, destination: nil, answer: nil)),
+            .debug(.playCountFamily(artist: "張震嶽", title: "愛我別走", counts: false)),
+            .debug(.playCountFamily(artist: "陶喆", title: "今天妳要嫁給我 & more", counts: true)),
+            .debug(.appMove(source: "/Volumes/X Y/Lyrimuse.app", destination: "/tmp/t", answer: false)), .debug(.diagnostics), .debug(.checkpoint), .debug(.restore), .debug(.snapshot(window: "panel")),
+            .debug(.dragRegion(window: "lyrics-window")),
+            .debug(.simulate(title: "Orange Moon", artist: "Khalil", album: "", duration: 280, position: 12.5, playing: false)),
+            .debug(.simulate(title: "x", artist: "y", album: "z", duration: nil, position: 0, playing: true)), .debug(.simulateOff),
+            .debug(.simulate(title: "x", artist: "", album: "", duration: 30, position: 0, playing: true, ad: true)),
+            .debug(.simulate(title: "x", artist: "", album: "", duration: nil, position: 0, playing: true,
+                             artworkPath: "/tmp/cover 1.jpg")),
+            .debug(.simulate(title: "x", artist: "", album: "", duration: nil, position: 0, playing: true,
+                             localFile: "/tmp/a b.flac", localFilePlayer: "com.apple.Music")),
+            .debug(.lyricsWriteback(step: "open")), .debug(.lyricsWriteback(step: "confirm")),
+            .debug(.simulateIdle),
+            .debug(.toggleFavorite), .debug(.idleResume), .debug(.seek(seconds: 99.7)), .debug(.seek(seconds: 0)),
+            .debug(.knockout(leg: .appleMusicScript, on: false)), .debug(.knockout(leg: .spotifyScript, on: true)),
+            .debug(.knockout(leg: .kasetScript, on: false)), .debug(.saveConfig), .debug(.releaseClosedWindows), .debug(.panelLayout(json: nil)), .debug(.panelPin(on: true)), .debug(.panelPin(on: false)), .debug(.panelLook(unavailable: true, appearance: "dark")), .debug(.panelLook(unavailable: false, appearance: nil)), .debug(.panelLook(unavailable: nil, appearance: "auto")), .debug(.holdOpens(on: true)), .debug(.holdOpens(on: false)), .debug(.panelDrag(from: CGPoint(x: 1.5, y: 2), to: CGPoint(x: 300, y: 400))), .debug(.panelDrag(from: CGPoint(x: 1, y: 2), to: CGPoint(x: 3, y: 4), via: [CGPoint(x: 5, y: 6)])), .debug(.panelDrag(from: CGPoint(x: 1, y: 2), to: CGPoint(x: 3, y: 4), inGallery: true)), .debug(.panelClick(at: CGPoint(x: 1, y: 2))), .debug(.panelClick(at: CGPoint(x: 1, y: 2), inGallery: true)), .debug(.windowClick(window: "lyrics-window", at: CGPoint(x: 1.5, y: 2))), .debug(.windowKey(window: "lyrics-search", key: "down", command: false)), .debug(.windowKey(window: "lyrics-search", key: "r", command: true)), .debug(.panelScroll(at: CGPoint(x: 1.5, y: 2), dy: 1)), .debug(.panelScroll(at: CGPoint(x: 1, y: 2), dy: -2.5, trackpad: true, steps: 20)),
+            .debug(.panelLayout(json: MenuBarPanelLayout(placements: [.init(tile: .translation, size: .large, column: 0, row: 0)], footer: [.version]).encoded())), .debug(.volume(percent: 0)), .debug(.volume(percent: 100)),
+            .debug(.stall(ms: 1)), .debug(.stall(ms: 2000)), .debug(.milestonePreview),
+            .debug(.notchBehavior(collapseWhenPaused: true, hideWhenNotPlaying: nil)),
+            .debug(.notchBehavior(collapseWhenPaused: false, hideWhenNotPlaying: true)),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, progressLine: .off)),
+            .debug(.notchBehavior(collapseWhenPaused: true, hideWhenNotPlaying: nil, progressLine: .bottom)),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, allScreens: false)),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, volumeKeyBanner: true)),
+            .debug(.notchVolume(up: true)), .debug(.notchVolume(up: false)),
+            .debug(.notchStyle(style: "solidBlack", expanded: "coverArt")),
+            .debug(.notchStyle(style: nil, expanded: "same")),
+            .debug(.notchQuickActions(layout: "close,,settings|favorite")),
+            .debug(.notchQuickActions(layout: "")),
+            .debug(.notchQuickEdit(.enter)), .debug(.notchQuickEdit(.exit)),
+            .debug(.notchQuickEdit(.remove(NotchQuickEdit.Cell(row: 1, slot: 15)))),
+            .debug(.notchQuickEdit(.add(.lyricsWindow, nil))), .debug(.notchQuickEdit(.add(.divider, NotchQuickEdit.Cell(row: 0, slot: 2)))),
+            .debug(.notchQuickEdit(.move(NotchQuickEdit.Cell(row: 0, slot: 0), to: NotchQuickEdit.Cell(row: 1, slot: 3)))),
+            .debug(.notchQuickEdit(.addPanel(open: true))), .debug(.notchQuickEdit(.addPanel(open: false))),
+            .debug(.notchToggleLyrics),
+            .debug(.notchPopover(open: "behavior")), .debug(.notchPopover(open: nil)),
+            .debug(.notchPreset(apply: "builtin-minimal", save: nil, delete: nil, restore: false)),
+            .debug(.notchPreset(apply: nil, save: "夜 & 日", delete: nil, restore: false)),
+            .debug(.notchPreset(apply: nil, save: nil, delete: "x-1", restore: false)),
+            .debug(.notchPreset(apply: nil, save: nil, delete: nil, restore: true)),
+            .debug(.notchPresetHover(target: "builtin-flush")), .debug(.notchPresetHover(target: "我的 & 预设")),
+            .debug(.notchPresetHover(target: nil)),
+            .debug(.notchPresetPointer(target: "builtin-minimal", inside: true)),
+            .debug(.notchPresetPointer(target: "我的 & 预设", inside: false)),
+            .debug(.notchPreview(state: "auto")), .debug(.notchPreview(state: "collapsed")),
+            .debug(.notchLyricList(on: false, lines: 3, secondary: .romanization)),
+            .debug(.notchLyricList(on: nil, lines: 5, secondary: nil)),
+            .debug(.labsWriteback(auto: true, overwrite: nil)), .debug(.labsWriteback(auto: false, overwrite: true)),
+            .debug(.lyricPlugins(enabled: true)), .debug(.lyricPlugins(enabled: false)),
+            .debug(.lyricPluginsStatus(file: "/tmp/a b/s.json", engineRunning: true, off: false)),
+            .debug(.lyricPluginsStatus(file: nil, engineRunning: false, off: false)),
+            .debug(.lyricPluginsStatus(file: nil, engineRunning: nil, off: true)),
+            .debug(.lyricPluginAdd(file: "/tmp/插件 a.js", result: "/tmp/v.json")), .debug(.lyricPluginAdd(file: "/tmp/a.js", result: nil)),
+            .debug(.lyricPluginCheckUpdate(id: "com.example.lyrics", file: nil)),
+            .debug(.lyricPluginCheckUpdate(id: "com.example.lyrics", file: "/tmp/新 内容.js")),
+            .debug(.lyricPluginTest(id: "com.example.lyrics", result: "/tmp/t&1.json")),
+            .debug(.lyricPluginDelete(id: "com.example.lyrics", count: 0)), .debug(.lyricPluginDelete(id: "com.example.lyrics", count: nil)),
+            .debug(.lyricPluginRemove(id: "com.example.lyrics", purge: false)), .debug(.lyricPluginRemove(id: "com.example.lyrics", purge: true)),
+            .debug(.lyricPluginSwitch(id: "com.example.lyrics", on: true)), .debug(.lyricPluginSwitch(id: "com.example.lyrics", on: false)),
+            .debug(.lyricPluginIndependent(id: "com.example.lyrics", on: true)), .debug(.lyricPluginIndependent(id: "com.example.lyrics", on: false)),
+            .debug(.lyricPluginAutoUpdate(on: true)), .debug(.lyricPluginAutoUpdate(on: false)),
+            .debug(.lyricPluginAutoCheck(id: "com.example.lyrics", file: nil)), .debug(.lyricPluginAutoCheck(id: "com.example.lyrics", file: "/tmp/新 内容.js")),
+            .debug(.lyricPluginUpdateAge(id: "com.example.lyrics", seconds: 0)), .debug(.lyricPluginUpdateAge(id: "com.example.lyrics", seconds: 86400)),
+            .debug(.lyricPluginLoopback(on: true)), .debug(.lyricPluginLoopback(on: false)),
+            .debug(.lyricPluginUpdateSpacing(seconds: 20)), .debug(.lyricPluginUpdateSpacing(seconds: nil)),
+            .debug(.lyricPluginSetting(id: "com.example.lyrics", name: "server", value: "http://127.0.0.1:8765/a b?c=d&e")),
+            .debug(.lyricPluginSetting(id: "com.example.lyrics", name: "token", value: nil)),
+            .debug(.lyricPluginFolder(id: "com.example.lyrics", path: "/Users/someone/歌词 文件夹")), .debug(.lyricPluginFolder(id: "com.example.lyrics", path: nil)),
+            .debug(.lyricPluginAdd(file: "/tmp/a.js", result: nil, folder: "/Users/someone/歌词 文件夹")),
+            .debug(.lyricsSourceOrder(mode: "priority", move: nil, to: nil)),
+            .debug(.lyricsSourceOrder(mode: nil, move: "plugin:com.example.lyrics", to: 2)),
+            .debug(.lyricsSourceOrder(mode: "smart", move: "player_local", to: 1)),
+            .debug(.wordFormatSwitch(state: "finished", format: "ttml", done: nil, total: 17564)),
+            .debug(.wordFormatSwitch(state: "queued", format: nil, done: nil, total: nil)),
+            .debug(.overlayLayout(width: 640, lineChange: true)),
+            .debug(.moveWindow(title: "搜索歌词…", x: 7, y: 33)),
+            .debug(.moveWindow(title: "歌词窗口", x: 7, y: 33, width: 520, height: 480)),
+            .debug(.moveWindow(title: "歌词窗口", x: 7, y: 33, height: 480)),
+            .debug(.windowAppearance(title: "设置", mode: "system")),
+            .debug(.windowScroll(title: "设置", to: 1)),
+            .debug(.windowScroll(title: "歌词管理", to: 0.5)),
+            .debug(.simulate(title: "x", artist: "", album: "", duration: nil, position: 0, playing: true, volume: 0)),
+            .debug(.overlayLayout(width: nil, lineChange: false)),
+            .debug(.overlayLayout(width: nil, lineChange: nil, nextLine: 0.75)),
+            .debug(.overlayLayout(width: nil, lineChange: nil, overflow: .wrap)),
+            .debug(.overlayLayout(width: nil, lineChange: nil, nextArrangement: .below)),
+            .debug(.overlayLayout(width: nil, lineChange: nil, showNext: false)),
+            .debug(.overlayLayout(width: nil, lineChange: nil, romanizationGap: -4, translationGap: -8, nextGap: 6.5)),
+            .debug(.notchPassThrough(x: 120.5, y: 48)), .debug(.notchPassThroughOff), .debug(.notchPointer(x: 30, y: 12.5)),
+            .debug(.notchOcclusion(visible: false)), .debug(.notchOcclusion(visible: true)), .debug(.notchOcclusion(visible: nil)),
+            .debug(.spaceRecover(force: false)), .debug(.spaceRecover(force: true)),
+            .debug(.notchHover(path: [CGPoint(x: -150, y: 10), CGPoint(x: 220.25, y: 0)], stepSecs: 0.05)), .debug(.notchHoverOff),
+            .debug(.notchHint(key: "heart")), .debug(.notchHint(key: nil)),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, showLyrics: true)),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, lyricRowFade: false)),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, lyricsPlacement: .hidden)),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, lyricsPlacement: .belowRow, ignoreNotch: false)),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, lyricsPlacement: .topRow, ignoreNotch: true)),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, leftEar: "currentLine", rightEar: "nextLine")),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, width: 320.5)),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, width: 256, expandedWidth: 468)),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, lyricsLocation: .ears)),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, lyricsLocation: .hidden)),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, showsEqualizer: true, equalizerEar: "right")),
+            .debug(.notchBehavior(collapseWhenPaused: nil, hideWhenNotPlaying: nil, lyricsAlignment: "trailing")),
+            .debug(.knockout(leg: .voxScript, on: false)), .debug(.knockout(leg: .systemArtwork, on: true)),
+            .debug(.reportingSwitchHint(bundleID: "com.tencent.QQMusic")),
+            .debug(.menuBarCenter(center: true, ignoreNotch: true)), .debug(.menuBarCenter(center: false, ignoreNotch: nil)),
+            .debug(.menuBarCenter(center: nil, ignoreNotch: false)),
+            .debug(.menuBarCenter(center: true, ignoreNotch: nil, screen: "37D8832A-2D66-02CA-B9F7-8F30A301B230")),
+            .debug(.menuBarCenter(center: nil, ignoreNotch: nil, hover: false, click: "left")),
+            .debug(.menuBarSlot(minWidth: 900, room: nil, reset: false)), .debug(.menuBarSlot(minWidth: nil, room: 352.5, reset: true)),
+            .debug(.menuBarSlot(minWidth: 0, room: 0, reset: true)),
+            .debug(.menuBarPopover(open: "behavior")), .debug(.menuBarPopover(open: nil)),
+            .debug(.japaneseReading(.kana)), .debug(.japaneseReading(.romaji)),
+            .debug(.readingPosition(.above)), .debug(.readingPosition(.below)),
+            .debug(.lyricsWindowControls(percent: 100)), .debug(.lyricsWindowControls(percent: 162.5)),
+            .debug(.lyricsWindowControls(percent: 140, draft: true)),
+            .debug(.lyricsWindowTypesetting(values: [.fontScale: 100])),
+            .debug(.lyricsWindowTypesetting(values: [.lineSpacing: -12.5, .romanizationGap: 3, .blur: 0, .pastDim: 150], draft: true)),
+            .debug(.lyricsWindowTypesetting(values: Dictionary(uniqueKeysWithValues: LyricsWindowListTuning.Item.allCases.map { ($0, $0.defaultPercent) }))),
+            .debug(.lyricsWindowSubLines(values: [.romanizationFont: "PingFang SC", .translationColor: "#FF6A0080"])),
+            .debug(.lyricsWindowStyle(textColor: .light, miniLayout: nil)),
+            .debug(.lyricsWindowStyle(textColor: .custom, miniLayout: .oneLine)),
+            .debug(.lyricsWindowBackground(mode: .gradient, color: "#12131A00")), .debug(.lyricsWindowBackground(mode: .artwork, color: nil)),
+            .debug(.lyricsWindowBackground(mode: nil, color: "#7E5353FF")),
+            .debug(.wallpaperLuma(path: "/tmp/壁 纸.heic", delayMs: 2500)), .debug(.wallpaperLuma(path: "/tmp/a.png")),
+            .debug(.wallpaperLuma(path: nil)),
+            .debug(.lyricsWindowSubLines(values: [.romanizationFont: LyricsWindowSubLineStyle.systemFontFamily, .romanizationWeight: "heavy",
+                                                  .romanizationColor: "", .translationFont: "", .translationWeight: "",
+                                                  .translationColor: "#FFFFFFBA"])),
+            .debug(.lyricsWindowPointer(inside: true)), .debug(.lyricsWindowPointer(inside: false)),
+            .debug(.motionCover(on: nil)), .debug(.motionCover(on: true)), .debug(.motionCover(on: false)),
+            .debug(.lyricsWindowActionMenu(open: true)), .debug(.lyricsWindowActionMenu(open: false)),
+            .debug(.lyricsWindowHistory(open: true)), .debug(.lyricsWindowHistory(open: false)),
+            .debug(.playCountBreakdown(uts: 1_796_278_608)), .debug(.playCountBreakdown(uts: nil)),
+            .debug(.lyricsWindowTrafficHover(x: 26, y: 19.5)), .debug(.lyricsWindowTrafficHoverOff),
+            .debug(.lyricsWindowTrafficHoverLegacy(true)), .debug(.lyricsWindowTrafficHoverLegacy(false)),
+            .debug(.lyricsWindowKey(override: true)), .debug(.lyricsWindowKey(override: false)), .debug(.lyricsWindowKey(override: nil)),
+            .debug(.lyricsWindowFullScreen(on: true)), .debug(.lyricsWindowFullScreen(on: false)),
+            .debug(.lyricsWindowPreview(mini: true)), .debug(.lyricsWindowPreview(mini: false)),
+            .debug(.touchBarDisplay(color: .rainbow)), .debug(.touchBarDisplay(color: .cover)),
+            .debug(.notchLyricsColor(color: .custom, hex: "#FF8000FF")), .debug(.notchLyricsColor(color: .rainbow, hex: nil)),
+            .debug(.notchLyricsColor(color: .accent, hex: "")),
+            .debug(.touchBarTyping(override: true)), .debug(.touchBarTyping(override: false)), .debug(.touchBarTyping(override: nil)),
+            .debug(.managerVisibility(override: true)), .debug(.managerVisibility(override: false)), .debug(.managerVisibility(override: nil)),
+            .debug(.settingsVisibility(override: true)), .debug(.settingsVisibility(override: false)), .debug(.settingsVisibility(override: nil)),
+            .debug(.seasonalChristmas(override: true)), .debug(.seasonalChristmas(override: false)),
+            .debug(.seasonalChristmas(override: nil)), .debug(.seasonalBurst),
+            .debug(.seasonalFestival(override: .festival(.christmas))), .debug(.seasonalFestival(override: .festival(.newYear))),
+            .debug(.seasonalFestival(override: .festival(.springFestival))), .debug(.seasonalFestival(override: .off)),
+            .debug(.seasonalFestival(override: nil)),
+            .debug(.seasonalFestival(override: .festival(.valentine))), .debug(.seasonalFestival(override: .festival(.halloween))),
+            .debug(.seasonalFestival(override: .festival(.aprilFools))),
+            .debug(.screenLock(locked: true)), .debug(.screenLock(locked: false)),
+            .debug(.engineAlive(override: true)), .debug(.engineAlive(override: false)), .debug(.engineAlive(override: nil)),
+            .debug(.discordDesktop(as: .notInstalled, delayMs: 3000, presence: true)), .debug(.discordDesktop(as: .notRunning)),
+            .debug(.discordDesktop(as: nil, presence: false)), .debug(.discordDesktop(as: nil)),
+            .debug(.controlsWithheld(override: true)), .debug(.controlsWithheld(override: false)),
+            .debug(.controlsWithheld(override: nil)),
+            .debug(.engineBackgroundItem(disabled: true)), .debug(.engineBackgroundItem(disabled: false)),
+            .debug(.engineBackgroundItem(disabled: nil)),
+            .debug(.lastfmStatus(keyRejected: true)), .debug(.lastfmStatus(keyRejected: false)), .debug(.lastfmStatus(keyRejected: nil)),
+            .debug(.lastfmStatus(keyRejected: true, key: "own")), .debug(.lastfmStatus(keyRejected: true, key: "builtin")),
+            .debug(.listenBrainzLink(nil)), .debug(.listenBrainzLink(.disconnected)), .debug(.listenBrainzLink(.checking)),
+            .debug(.listenBrainzLink(.invalid)), .debug(.listenBrainzLink(.unreachable)), .debug(.listenBrainzLink(.rejected)),
+            .debug(.listenBrainzLink(.validated)),
+            .debug(.lastfmBuiltin(rejected: true)), .debug(.lastfmBuiltin(rejected: false)), .debug(.lastfmBuiltin(rejected: nil)),
+            .debug(.lastfmReads(rejected: true)), .debug(.lastfmReads(rejected: true, key: "own")),
+            .debug(.lastfmReads(rejected: true, key: "builtin")), .debug(.lastfmReads(rejected: false)), .debug(.lastfmReads(rejected: nil)),
+            .debug(.lastfmReads(rejected: false, fallback: true)),
+            .debug(.lastfmBuiltinPro(pro: true)), .debug(.lastfmBuiltinPro(pro: false)), .debug(.lastfmBuiltinPro(pro: nil)),
+            .debug(.lastfmOwnPro(pro: true)), .debug(.lastfmOwnPro(pro: false)), .debug(.lastfmOwnPro(pro: nil)),
+            .debug(.lastfmUnverifiable(action: "submit")), .debug(.lastfmUnverifiable(action: "dry-run")),
+            .debug(.lastfmUnverifiable(action: "refresh")), .debug(.lastfmUnverifiable(action: "preview-left")),
+            .debug(.lastfmSponsorNote(dismissed: true)), .debug(.lastfmSponsorNote(dismissed: false)),
+            .debug(.lastfmRecentPage(page: 1)), .debug(.lastfmRecentPage(page: 37)),
+            .debug(.lastfmKeySource(builtin: true)), .debug(.lastfmKeySource(builtin: false)), .debug(.lastfmKeySource(builtin: nil)),
+            .debug(.lastfmWizard(editingKeys: false)), .debug(.lastfmWizard(editingKeys: true)), .debug(.lastfmWizardClose),
+            .debug(.onboardingStep(.welcome)), .debug(.onboardingStep(.playerChoice)), .debug(.onboardingStep(.browserPairing)),
+            .debug(.onboardingStep(.background)), .debug(.onboardingStep(.displayMode)), .debug(.onboardingStep(.notchStyle)),
+            .debug(.onboardingStep(.done)),
+            .debug(.managerInstrumental(key: "歌手|歌 & 名|专辑", on: true)), .debug(.managerInstrumental(key: "a|b|", on: false)),
+            .debug(.externalEdit(key: "歌手|歌 & 名|专辑")),
+            .debug(.managerList(op: "search:歌 & 名")), .debug(.managerList(op: "key:down")),
+            .debug(.managerList(op: "rightclick:3")), .debug(.managerList(op: "instrumental:on")),
+            .debug(.managerList(op: "selectrows:0,1,2")), .debug(.managerList(op: "batch:instrumental")),
+            .debug(.managerList(op: "text:[00:01.00]一 & 二\n[00:02.00]三")),
+            .debug(.previewClick(delayMs: 150, dy: 0)), .debug(.previewClick(delayMs: 0, dy: -24)),
+            .debug(.mainThreadGaps(on: true)), .debug(.mainThreadGaps(on: false)), .debug(.mainThreadGaps(on: true, minMs: 20)),
+            .debug(.mainThreadStall(seconds: 7, throttle: nil)), .debug(.mainThreadStall(seconds: 6.5, throttle: "low_priority")),
+            .debug(.mainThreadStall(seconds: 8, throttle: nil, busy: true)),
+            .debug(.rainbow(overlay: true, notch: nil)), .debug(.rainbow(overlay: false, notch: true)),
+            .debug(.rainbow(overlay: nil, notch: nil, menuBar: false)),
+            .debug(.captureHide(overlay: true, notch: nil, mini: nil)), .debug(.captureHide(overlay: false, notch: true, mini: false)),
+            .debug(.captureHide(overlay: nil, notch: nil, mini: true)),
+            .debug(.adHide(overlay: nil, notch: false, mini: true)), .debug(.adHide(overlay: true, notch: nil, mini: nil)),
+            .debug(.noLyricsTitle(overlay: true, menuBar: nil)), .debug(.noLyricsTitle(overlay: false, menuBar: true)),
+            .debug(.noLyricsHide(overlay: false, notch: nil, mini: nil)), .debug(.noLyricsHide(overlay: true, notch: false, mini: true)),
+            .debug(.overlayText(opacity: 0.4, color: "cover")), .debug(.overlayText(opacity: 1, color: nil)),
+            .debug(.overlayText(opacity: nil, color: "rainbow")),
+            .debug(.overlayText(opacity: nil, color: nil, stroke: false, strokeWidth: nil)),
+            .debug(.overlayText(opacity: 0.5, color: "custom", stroke: true, strokeWidth: .standard)),
+            .debug(.menuBarDisplay(artwork: true, content: nil)), .debug(.menuBarDisplay(artwork: nil, content: "title")),
+            .debug(.menuBarDisplay(artwork: false, content: "lyrics")),
+            .debug(.menuBarDisplay(artwork: nil, content: nil, iconSize: "small")),
+            .debug(.menuBarDisplay(artwork: nil, content: nil, iconSize: "large", iconStyle: "classic")),
+            .debug(.menuBarDisplay(artwork: nil, content: nil, hoverControls: false)),
+            .debug(.menuBarDisplay(artwork: nil, content: "translation", secondary: "off")),
+            .debug(.menuBarDisplay(artwork: nil, content: nil, alignment: "center")),
+            .debug(.menuBarDisplay(artwork: nil, content: nil, iconAnimates: true)),
+            .debug(.menuBarDisplay(artwork: nil, content: nil, keepsLyricsWhenPaused: false)),
+            .debug(.settingsSearch(query: "OBS 输出")),
+            .debug(.hoverNote(query: "越南 VNG")), .debug(.hoverNote(query: nil)),
+            .debug(.importLyrics(paths: ["/tmp/歌 词.lrc", "/tmp/歌 词.tr.lrc"])),
+            .debug(.importLyrics(paths: [])),
+            .debug(.importLyricsFolder(path: "/tmp/歌 词")),
+            .debug(.importLibrary), .debug(.importWatch(path: "/tmp/歌 词")), .debug(.importWatch(path: nil)),
+            .debug(.fontImport(path: "/tmp/字 体/Test Font.ttf")), .debug(.fontRemove(family: "Lyrimuse Test Font")),
+            .debug(.fontFamily(surface: "window", family: "PingFang SC")), .debug(.fontFamily(surface: "menubar", family: "")),
+            .debug(.managerDecision(key: nil)), .debug(.managerDecision(key: "Michael Jackson|Billie Jean|Thriller")),
+            .debug(.lyricsSearch(key: "Michael Jackson|Blood on the Dance Floor|HIStory ~dur254")),
+            .debug(.editNotifyChannel(id: nil)), .debug(.editNotifyChannel(id: "Legacy-1")),
+            .debug(.scrobbleHold(minutes: 45, id: "pe 1")), .debug(.scrobbleHold(minutes: 30, id: nil)),
+            .debug(.scrobbleHold(minutes: 0, id: "pe-1")), .debug(.scrobbleHold(minutes: 0, id: nil)),
+            .debug(.updateAutoInstall(.simulate(.locked))), .debug(.updateAutoInstall(.simulate(.idle))),
+            .debug(.updateAutoInstall(.simulate(nil))), .debug(.updateAutoInstall(.pendingHours(25))),
+            .debug(.updateAutoInstall(.pendingHours(0.5))), .debug(.updateAutoInstall(.check)), .debug(.updateAutoInstall(.install)),
+            .debug(.updateAutoInstall(.fakeInstall(.reply))), .debug(.updateAutoInstall(.fakeInstall(.immediate))),
+            .debug(.updateAutoInstall(.fakeInstall(.fail))), .debug(.updateAutoInstall(.fakeInstall(.off))),
+            .debug(.updateAutoInstall(.notifyAvailable(version: "1.0.0"))),
+            .debug(.simulate(title: "长 版", artist: "Lyrimuse测试", album: "", duration: 420, position: 410, playing: true,
+                             playingDuration: 430.853)),
+            .debug(.fullScreenGame(layer: 26)), .debug(.fullScreenGame(layer: nil)),
+            .debug(.fullScreenHide(overlay: true, notch: false, mini: nil)), .debug(.fullScreenHide(overlay: nil, notch: nil, mini: true)),
+            .setPlayMode(.list), .setPlayMode(.shuffle), .setPlayMode(.repeatAll), .setPlayMode(.repeatOne),
+            .debug(.notchSoundPanel(.open)), .debug(.notchSoundPanel(.close)), .debug(.notchSoundPanel(.select(3))),
+            .debug(.notchQuickEdit(.enter)), .debug(.notchQuickEdit(.exit)), .debug(.notchQuickEdit(.remove(.init(row: 1, slot: 2)))),
+            .debug(.notchQuickEdit(.add(.divider, .init(row: 1, slot: 0)))), .debug(.notchQuickEdit(.add(.lyricsWindow, nil))),
+            .debug(.notchQuickEdit(.move(.init(row: 0, slot: 0), to: .init(row: 1, slot: 4)))),
+            .debug(.notchQuickEdit(.addPanel(open: true))), .debug(.notchQuickEdit(.dragPreview(on: true))),
+            .debug(.notchQuickEdit(.dragPreview(on: false))),
+        ] + LyrimuseAction.allCases.map { .action($0, on: nil, stepSeconds: nil) }
+        for value in all {
+            let url = value.url(scheme: scheme)
+            expectEqual(url.flatMap { LyrimuseDeepLink(url: $0, scheme: scheme) }, value,
+                        "深链往返: \(url?.absoluteString ?? "nil")")
+        }
+    }
+
+    // ---- 设置二级分段 ----
+    do {
+        typealias S = SettingsDeepLink
+        expectEqual(S.section(in: "/lyrics/manage"), .init(storageKey: SettingsSearchCatalog.lyricsSectionKey, value: "manage"),
+                    "设置分段: 歌词 › 歌词库")
+        for (alias, value) in [("sources", "fetch"), ("language", "translation"), ("timing", "display"), ("library", "manage")] {
+            expectEqual(S.section(in: "/lyrics/\(alias)"), .init(storageKey: SettingsSearchCatalog.lyricsSectionKey, value: value),
+                        "设置分段: 歌词页按显示名的别名 \(alias) 落到 \(value)")
+        }
+        expectEqual(S.section(in: "/appearance/menu-bar"), .init(storageKey: LyricsSurface.appearanceSectionStorageKey, value: "menuBar"),
+                    "设置分段: 连字符写法换成 rawValue")
+        expectEqual(S.section(in: "/account/lastfm/on-this-day"), .init(storageKey: SettingsSearchCatalog.lastfmSectionKey, value: "onThisDay"),
+                    "设置分段: 账号页分段")
+        expectEqual(S.section(in: "/lyrics"), nil, "设置分段: 没带分段")
+        expectEqual(S.section(in: "/lyrics/nope"), nil, "设置分段: 认不出的分段")
+        expectEqual(S.pagePath(of: "/lyrics/manage"), "/lyrics", "设置分段: 去掉分段剩下那一页")
+        expectEqual(S.pagePath(of: "/account/discord/privacy"), "/account/discord", "设置分段: 账号页去掉分段")
+        expectEqual(S.pagePath(of: "/lyrics/nope"), "/lyrics", "设置分段: 认不出的分段也去掉,翻到那一页")
+        expectEqual(S.pagePath(of: "/shortcuts/nope"), "/shortcuts", "设置分段: 没有分段的页带了一段也翻到那一页")
+        expectEqual(S.pagePath(of: "/account/lastfm"), "/account/lastfm", "设置分段: 两段的账号页本身原样")
+        expectEqual(S.pagePath(of: "/account/nope"), "/account/nope", "设置分段: 去掉一段也不是一页时原样(只叫出设置窗口)")
+        expectEqual(S(path: S.pagePath(of: "/appearance/notch")), .tab("appearance"), "设置分段: 去掉分段后认得出那一页")
+
+        // 表里存的值必须是 App 里各 Section 枚举真有的 rawValue:对不上的话链接翻过去落在一个不存在的分段上。
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        func source(_ rel: String) -> String {
+            (try? String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)) ?? ""
+        }
+        let settingsView = source("lyrimuse/SettingsView.swift")
+        let accounts = source("lyrimuse/AccountLinkingTab.swift")
+        let declared: [String: Bool] = [
+            "lyrics": settingsView.contains("case fetch, translation, display, manage"),
+            "player": settingsView.contains("case players, linkage, permissions"),
+            "appearance": settingsView.contains("case overlay, notch, menuBar, touchBar, lyricsWindow\n"),
+            "account/lastfm": accounts.contains("case stats, chart, onThisDay") && accounts.contains("        case settings\n"),
+            "account/discord": accounts.contains("case display, buttons, privacy"),
+        ]
+        expectEqual(Set(S.sectionTable.keys), Set(declared.keys), "设置分段: 有分段的就这五页")
+        for (page, ok) in declared.sorted(by: { $0.key < $1.key }) {
+            expectEqual(ok, true, "设置分段: \(page) 的取值跟 App 枚举对得上(枚举改了这张表要跟着改)")
+        }
+    }
+
+    // ---- 对外文档 docs/url-scheme(.<语言>).md:每一份都写到每个动作、播放模式、设置页和分段 ----
+    do {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let names = LyrimuseAction.allCases.map(\.linkName) + LyrimuseDeepLink.extraActionNames
+        let modes = LyrimuseDeepLink.playModeNames.keys.sorted()
+        let pages = SettingsDeepLink.tabNames.map { "/" + $0 } + SettingsDeepLink.Account.allCases.map { "/account/" + $0.rawValue }
+            + ["/software-update", "/lastfm-suggestions", "/labs"]
+        // 分段别名(web-lyrics、obs 跳到同页的另一个分段)不写进对外文档。
+        let sections = SettingsDeepLink.sectionTable.values.flatMap { $0.values.keys }
+            .filter { !["web-lyrics", "obs"].contains($0) }.map { "/" + $0 }
+        // 不带路径就能开的链接(lyrics-share、whats-new 这类),从解析的 switch 里 `case ("<host>", "")` 那几行取。
+        let parser = (try? String(contentsOf: repo.appendingPathComponent("lyrimuse/Sources/LyrimuseCore/Models/LyrimuseDeepLink.swift"),
+                                  encoding: .utf8)) ?? ""
+        let hostPattern = try! NSRegularExpression(pattern: #"case \("([a-z-]+)", ""\)"#)
+        let hosts = hostPattern.matches(in: parser, range: NSRange(parser.startIndex..., in: parser)).compactMap {
+            Range($0.range(at: 1), in: parser).map { "lyrimuse://" + parser[$0] }
+        }
+        expectEqual(hosts.count >= 8, true, "对外文档: 从 LyrimuseDeepLink 的解析里认出不带路径的链接(写法改了就改这里的正则)")
+        for file in ["docs/url-scheme.md", "docs/url-scheme.zh-CN.md"] + LyrimuseDeepLink.docsLanguages.map({ "docs/url-scheme.\(UILanguage.localeIdentifier(for: $0)).md" }) {
+            let doc = (try? String(contentsOf: repo.appendingPathComponent(file), encoding: .utf8)) ?? ""
+            expectEqual(doc.isEmpty, false, "对外文档: \(file) 在")
+            let missing = names.filter { !doc.contains("`\($0)`") && !doc.contains("action/\($0)") }
+                + (modes + pages + Set(sections).sorted()).filter { !doc.contains("`\($0)`") }
+                + hosts.filter { !doc.contains("`\($0)`") && !doc.contains("`\($0)?") }
+            expectEqual(missing, [], "对外文档: \(file) 写到了每个动作、播放模式、设置页、分段和开窗链接")
+        }
+        expectEqual(LyrimuseDeepLink.referenceURL(language: "zh-hant").lastPathComponent, "url-scheme.zh-CN.md",
+                    "对外文档: 中文界面开中文那份")
+        expectEqual(LyrimuseDeepLink.referenceURL(language: "en").lastPathComponent, "url-scheme.md", "对外文档: 英文界面开英文那份")
+        expectEqual(["ja", "ko", "es", "fr", "de", "it", "pt-br", "vi", "ru", "uk", "th", "tr", "hi", "pl"].map { LyrimuseDeepLink.referenceURL(language: $0).lastPathComponent },
+                    ["url-scheme.ja.md", "url-scheme.ko.md", "url-scheme.es.md", "url-scheme.fr.md", "url-scheme.de.md", "url-scheme.it.md", "url-scheme.pt-BR.md", "url-scheme.vi.md", "url-scheme.ru.md", "url-scheme.uk.md", "url-scheme.th.md", "url-scheme.tr.md", "url-scheme.hi.md", "url-scheme.md"],
+                    "对外文档: 日韩西法德意葡越俄乌泰土印地界面开各自那份,认不出的语言开英文")
+    }
+
+    // ---- App 侧接线:只有一处分派,认不出的不落进授权回调 ----
+    do {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        func source(_ rel: String) -> String {
+            (try? String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)) ?? ""
+        }
+        let delegate = source("lyrimuse/AppDelegate.swift")
+        let router = source("lyrimuse/Settings/DeepLinkRouter.swift")
+        let statusItem = source("lyrimuse/MenuBar/MenuBarStatusItem.swift")
+        let manager = source("lyrimuse/LyricsManager/LyricsManagerView.swift")
+        expectEqual(sourceHas(router, "case let .lyricsManagerSongVersions(key, showEvidence, compare):\n            AppActions.shared.openLyricsManager?()\n            AppActions.shared.requestSongVersions(key: key, showEvidence: showEvidence, compare: compare)")
+                    && manager.contains(".onReceive(AppActions.shared.songVersionsRequests) { if !pendingAutoFocus { consumeSongVersionsRequest() } }")
+                    && sourceHas(manager, "guard pendingAutoFocus else {\n                    consumeSongVersionsRequest()")
+                    && sourceHas(manager, "DispatchQueue.main.async { windowFrame.focusList() }\n                // 链接带的条目排在自动定位之后")
+                    && manager.contains("guard showSongVersions || !windowFrame.hasAttachedSheet,")
+                    && manager.contains("Date().timeIntervalSince(request.at) < 60, let key = request.key ?? singleSelectedKey,")
+                    && manager.contains("store.songMembership(forKey: key) != nil, select(key) else { return }"), true,
+                    "深链接线: 同曲条目面板在开窗那一轮读完缓存、自动定位之后才取,条件同「⋯」里那一项,有没保存的修改先问,开着别的面板不动,信箱只认 60 秒内的请求")
+        let sheet = source("lyrimuse/LyricsManager/SongVersionsSheet.swift")
+        expectEqual(sourceHas(manager, "songVersionsShowEvidence = request.showEvidence\n        songVersionsCompare = request.compare\n        showSongVersions = true")
+                    && manager.contains(".sheet(isPresented: $showSongVersions, onDismiss: { songVersionsShowEvidence = false; songVersionsCompare = nil }) {")
+                    && sourceHas(manager, "onOpen: { other in revealInList(other) }, showEvidence: songVersionsShowEvidence,\n                                  compareKey: songVersionsCompare)")
+                    && sheet.contains(".onChange(of: \"\\(summary.key)#\\(showEvidence)\", initial: true) { _, _ in if showEvidence { evidenceExpanded = true } }")
+                    && sheet.contains(".onChange(of: \"\\(summary.key)#\\(compareKey ?? \"\")\", initial: true) { _, _ in if let compareKey { selected = compareKey } }"), true,
+                    "深链接线: evidence=1 打开同曲条目就展开匹配依据、compare 选中那一条的对照,开着时换一首也照办;面板关掉后手点打开照旧")
+        expectEqual(statusItem.contains("if quick != nil || editing, panelIsOpen { panelController.close() }"), true,
+                    "深链接线: 面板带 quick(含 quick=edit)时开着也不关,翻到那一页")
+        expectEqual(router.contains("guard let success else {") && router.contains("NSWorkspace.shared.open(url)"), true,
+                    "深链接线: x-callback 只往解析层放行的地址回传")
+        expectEqual(router.contains("playing: hasTrack && p.isPlayingSmoothed"), true,
+                    "深链接线: x-callback 的 playing 按在不在放算,暂停时为 0(曲目各项照样带上)")
+        expectEqual(delegate.contains("DeepLinkRouter.handle(url)") && !delegate.contains("handleAuthCallback()"), true,
+                    "深链接线: AppDelegate 只交给 DeepLinkRouter,不再兜底调授权回调")
+        expectEqual(router.contains("let logged = (url.host ?? \"\") + url.path") && !router.contains("url.absoluteString"), true,
+                    "深链接线: 日志不记查询参数(Last.fm 回跳带 token,导出诊断会带走 App 日志)")
+        expectEqual(sourceHas(router, "case .lastfmAuthCallback:\n            LastfmConnectController.shared.handleAuthCallback()")
+                    && router.contains("GlobalHotkeys.flashHint(icon: \"link\", text: L10n.t(\"无法识别的链接\"))"), true,
+                    "深链接线: 授权回调只认自己那个 host,认不出的闪一句")
+    }
+}

@@ -1,0 +1,13 @@
+{
+  "appId": "com.mori.downloader",
+  "appName": "Mori",
+  "webDir": "www",
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    },
+    "CapacitorCookies": {
+      "enabled": true
+    }
+  }
+}

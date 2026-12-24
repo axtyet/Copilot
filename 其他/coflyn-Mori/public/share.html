@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mori – Quick Save</title>
+  <link rel="stylesheet" href="css/fonts.css" />
+  <link rel="stylesheet" href="css/variables.css" />
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" href="css/share.css" />
+</head>
+<body>
+  <div id="backdrop"></div>
+
+  <div id="panel">
+    <div class="drag-handle"></div>
+
+    <div class="panel-header">
+      <div class="panel-icon">
+        <svg viewBox="0 0 24 24" width="18" height="18">
+          <path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>
+        </svg>
+      </div>
+      <div>
+        <div class="panel-title" data-i18n="share-panel-title">Mori Quick Save</div>
+        <div class="panel-sub" data-i18n="share-panel-sub">Configure & download media</div>
+      </div>
+    </div>
+
+    <div class="url-preview">
+      <span class="platform-badge" id="platformBadge">Link</span>
+      <span id="urlPreview" class="url-text"></span>
+    </div>
+
+    <div id="serverSection" style="display:none;">
+      <div class="section-label" data-i18n="label-server-options">Server Options</div>
+      <div class="server-pills" id="serverPills"></div>
+    </div>
+
+    <div id="statusSection">
+      <div class="skeleton-options-wrapper">
+        <div class="skeleton-option-item">
+          <div style="flex:1;">
+            <div class="skeleton-line title"></div>
+            <div class="skeleton-line short"></div>
+          </div>
+          <div class="skeleton-badge"></div>
+        </div>
+        <div class="skeleton-option-item">
+          <div style="flex:1;">
+            <div class="skeleton-line title"></div>
+            <div class="skeleton-line short"></div>
+          </div>
+          <div class="skeleton-badge"></div>
+        </div>
+      </div>
+      <div class="status-box">
+        <div class="status-spinner"></div>
+        <div class="status-text" id="statusText" data-i18n="loader-analyzing">Analyzing link…</div>
+      </div>
+    </div>
+
+    <div id="errorSection">
+      <div class="error-box" id="errorText"></div>
+    </div>
+
+    <div id="downloadListSection">
+      <div class="result-head">
+        <img id="resultThumb" class="result-thumb" alt="" hidden />
+        <div class="result-title" id="resultTitle" dir="auto"></div>
+        <button class="rename-btn" id="renameBtn" type="button" aria-label="Rename title" data-i18n-aria="aria-rename-title">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
+        </button>
+      </div>
+      <div class="section-label" data-i18n="label-available-downloads">Available Downloads</div>
+      <div id="downloadList"></div>
+    </div>
+
+    <div class="action-row">
+      <button class="btn btn-cancel" id="cancelBtn" data-i18n="btn-cancel">
+        Cancel
+      </button>
+      <button class="btn btn-primary" id="analyzeBtn" data-i18n="btn-analyze">
+        Analyze
+      </button>
+    </div>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="dist/share.js"></script>
+</body>
+</html>

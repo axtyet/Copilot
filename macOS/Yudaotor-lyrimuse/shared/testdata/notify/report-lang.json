@@ -1,0 +1,2276 @@
+{
+  "cases": [
+    {
+      "lang": "zh-hans",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 今日听歌报告（10-20）",
+      "summary": "共播放 42 次 · 约 2 小时 46 分",
+      "body": "共播放 42 次 · 约 2 小时 46 分\n\nTop 歌手：\n1. 周杰伦（12）\n2. 方大同（8）\n3. 陈绮贞（5）\n\nTop 专辑：\n1. 周杰伦 - 叶惠美（6）\n2. 方大同 - 15（5）\n3. 陈绮贞 - 还是会寂寞（4）\n\nTop 歌曲：\n1. 周杰伦 - 晴天（4）\n2. 方大同 - 春风吹（3）\n3. 陈绮贞 - 越洋电话（3）\n\n新听了 2 位歌手：Prince、D'Angelo",
+      "sections": [
+        {
+          "heading": "歌手",
+          "title": "Top 歌手",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "专辑",
+          "title": "Top 专辑",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "歌曲",
+          "title": "Top 歌曲",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "新听了 2 位歌手：Prince、D'Angelo"
+    },
+    {
+      "lang": "zh-hans",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 今日听歌报告（10-20）",
+      "summary": "共播放 42 次 · 约 2 小时 46 分",
+      "body": "共播放 42 次 · 约 2 小时 46 分\n最常听的歌手：周杰伦\n最常听的专辑：周杰伦 - 叶惠美\n最常听的歌曲：周杰伦 - 晴天\n新听了 2 位歌手：Prince、D'Angelo",
+      "sections": [
+        {
+          "heading": "最常听",
+          "title": "最常听",
+          "lines": [
+            "歌手：周杰伦 · 12",
+            "专辑：叶惠美 — 周杰伦 · 6",
+            "歌曲：晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "新听了 2 位歌手：Prince、D'Angelo"
+    },
+    {
+      "lang": "zh-hans",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 今日听歌报告（10-20）",
+      "summary": "共播放 42 次 · 约 2 小时 46 分",
+      "body": "共播放 42 次 · 约 2 小时 46 分\n新听了 2 位歌手",
+      "sections": null,
+      "new_line": "新听了 2 位歌手"
+    },
+    {
+      "lang": "zh-hans",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 上周听歌小结（10-12~10-18）",
+      "summary": "共播放 286 次（前一周 241，↑19%） · 约 17 小时 52 分",
+      "body": "共播放 286 次（前一周 241，↑19%） · 约 17 小时 52 分\n\nTop 歌手：\n1. 方大同（61）\n2. 周杰伦（48）\n3. Prince（33）\n\nTop 专辑：\n1. 方大同 - JTW 西游记（29）\n2. 周杰伦 - 叶惠美（21）\n3. Prince - For You（17）\n\nTop 歌曲：\n1. 方大同 - NMW（11）\n2. 周杰伦 - 晴天（9）\n3. Prince - For You（8）\n\n新听了 5 位歌手：D'Angelo、林忆莲、卢广仲 等",
+      "sections": [
+        {
+          "heading": "歌手",
+          "title": "Top 歌手",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "专辑",
+          "title": "Top 专辑",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "歌曲",
+          "title": "Top 歌曲",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "新听了 5 位歌手：D'Angelo、林忆莲、卢广仲 等"
+    },
+    {
+      "lang": "zh-hans",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 上周听歌小结（10-12~10-18）",
+      "summary": "共播放 286 次（前一周 241，↑19%） · 约 17 小时 52 分",
+      "body": "共播放 286 次（前一周 241，↑19%） · 约 17 小时 52 分\n最常听的歌手：方大同\n最常听的专辑：方大同 - JTW 西游记\n最常听的歌曲：方大同 - NMW\n新听了 5 位歌手：D'Angelo、林忆莲、卢广仲",
+      "sections": [
+        {
+          "heading": "最常听",
+          "title": "最常听",
+          "lines": [
+            "歌手：方大同 · 61",
+            "专辑：JTW 西游记 — 方大同 · 29",
+            "歌曲：NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "新听了 5 位歌手：D'Angelo、林忆莲、卢广仲 等"
+    },
+    {
+      "lang": "zh-hans",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 上周听歌小结（10-12~10-18）",
+      "summary": "共播放 286 次（前一周 241，↑19%） · 约 17 小时 52 分",
+      "body": "共播放 286 次（前一周 241，↑19%） · 约 17 小时 52 分\n新听了 5 位歌手",
+      "sections": null,
+      "new_line": "新听了 5 位歌手"
+    },
+    {
+      "lang": "zh-hant",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 今日聽歌報告（10-20）",
+      "summary": "共播放 42 次 · 約 2 小時 46 分",
+      "body": "共播放 42 次 · 約 2 小時 46 分\n\nTop 歌手：\n1. 周杰伦（12）\n2. 方大同（8）\n3. 陈绮贞（5）\n\nTop 專輯：\n1. 周杰伦 - 叶惠美（6）\n2. 方大同 - 15（5）\n3. 陈绮贞 - 还是会寂寞（4）\n\nTop 歌曲：\n1. 周杰伦 - 晴天（4）\n2. 方大同 - 春风吹（3）\n3. 陈绮贞 - 越洋电话（3）\n\n新聽了 2 位歌手：Prince、D'Angelo",
+      "sections": [
+        {
+          "heading": "歌手",
+          "title": "Top 歌手",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "專輯",
+          "title": "Top 專輯",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "歌曲",
+          "title": "Top 歌曲",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "新聽了 2 位歌手：Prince、D'Angelo"
+    },
+    {
+      "lang": "zh-hant",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 今日聽歌報告（10-20）",
+      "summary": "共播放 42 次 · 約 2 小時 46 分",
+      "body": "共播放 42 次 · 約 2 小時 46 分\n最常聽的歌手：周杰伦\n最常聽的專輯：周杰伦 - 叶惠美\n最常聽的歌曲：周杰伦 - 晴天\n新聽了 2 位歌手：Prince、D'Angelo",
+      "sections": [
+        {
+          "heading": "最常聽",
+          "title": "最常聽",
+          "lines": [
+            "歌手：周杰伦 · 12",
+            "專輯：叶惠美 — 周杰伦 · 6",
+            "歌曲：晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "新聽了 2 位歌手：Prince、D'Angelo"
+    },
+    {
+      "lang": "zh-hant",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 今日聽歌報告（10-20）",
+      "summary": "共播放 42 次 · 約 2 小時 46 分",
+      "body": "共播放 42 次 · 約 2 小時 46 分\n新聽了 2 位歌手",
+      "sections": null,
+      "new_line": "新聽了 2 位歌手"
+    },
+    {
+      "lang": "zh-hant",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 上週聽歌小結（10-12~10-18）",
+      "summary": "共播放 286 次（前一週 241，↑19%） · 約 17 小時 52 分",
+      "body": "共播放 286 次（前一週 241，↑19%） · 約 17 小時 52 分\n\nTop 歌手：\n1. 方大同（61）\n2. 周杰伦（48）\n3. Prince（33）\n\nTop 專輯：\n1. 方大同 - JTW 西游记（29）\n2. 周杰伦 - 叶惠美（21）\n3. Prince - For You（17）\n\nTop 歌曲：\n1. 方大同 - NMW（11）\n2. 周杰伦 - 晴天（9）\n3. Prince - For You（8）\n\n新聽了 5 位歌手：D'Angelo、林忆莲、卢广仲 等",
+      "sections": [
+        {
+          "heading": "歌手",
+          "title": "Top 歌手",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "專輯",
+          "title": "Top 專輯",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "歌曲",
+          "title": "Top 歌曲",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "新聽了 5 位歌手：D'Angelo、林忆莲、卢广仲 等"
+    },
+    {
+      "lang": "zh-hant",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 上週聽歌小結（10-12~10-18）",
+      "summary": "共播放 286 次（前一週 241，↑19%） · 約 17 小時 52 分",
+      "body": "共播放 286 次（前一週 241，↑19%） · 約 17 小時 52 分\n最常聽的歌手：方大同\n最常聽的專輯：方大同 - JTW 西游记\n最常聽的歌曲：方大同 - NMW\n新聽了 5 位歌手：D'Angelo、林忆莲、卢广仲",
+      "sections": [
+        {
+          "heading": "最常聽",
+          "title": "最常聽",
+          "lines": [
+            "歌手：方大同 · 61",
+            "專輯：JTW 西游记 — 方大同 · 29",
+            "歌曲：NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "新聽了 5 位歌手：D'Angelo、林忆莲、卢广仲 等"
+    },
+    {
+      "lang": "zh-hant",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 上週聽歌小結（10-12~10-18）",
+      "summary": "共播放 286 次（前一週 241，↑19%） · 約 17 小時 52 分",
+      "body": "共播放 286 次（前一週 241，↑19%） · 約 17 小時 52 分\n新聽了 5 位歌手",
+      "sections": null,
+      "new_line": "新聽了 5 位歌手"
+    },
+    {
+      "lang": "en",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 Today's Listening Report (Oct 20)",
+      "summary": "42 plays · about 2 h 46 min",
+      "body": "42 plays · about 2 h 46 min\n\nTop artists:\n1. 周杰伦 (12)\n2. 方大同 (8)\n3. 陈绮贞 (5)\n\nTop albums:\n1. 周杰伦 - 叶惠美 (6)\n2. 方大同 - 15 (5)\n3. 陈绮贞 - 还是会寂寞 (4)\n\nTop tracks:\n1. 周杰伦 - 晴天 (4)\n2. 方大同 - 春风吹 (3)\n3. 陈绮贞 - 越洋电话 (3)\n\n2 new artists: Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Artists",
+          "title": "Top artists",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "Albums",
+          "title": "Top albums",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "Tracks",
+          "title": "Top tracks",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "2 new artists: Prince, D'Angelo"
+    },
+    {
+      "lang": "en",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 Today's Listening Report (Oct 20)",
+      "summary": "42 plays · about 2 h 46 min",
+      "body": "42 plays · about 2 h 46 min\nTop artist: 周杰伦\nTop album: 周杰伦 - 叶惠美\nTop track: 周杰伦 - 晴天\nNew artists (2): Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Most played",
+          "title": "Most played",
+          "lines": [
+            "Artist: 周杰伦 · 12",
+            "Album: 叶惠美 — 周杰伦 · 6",
+            "Track: 晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "2 new artists: Prince, D'Angelo"
+    },
+    {
+      "lang": "en",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 Today's Listening Report (Oct 20)",
+      "summary": "42 plays · about 2 h 46 min",
+      "body": "42 plays · about 2 h 46 min\nNew artists: 2",
+      "sections": null,
+      "new_line": "2 new artists"
+    },
+    {
+      "lang": "en",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 Last Week's Listening Digest (Oct 12 – Oct 18)",
+      "summary": "286 plays (vs. 241 the week before, ↑19%) · about 17 h 52 min",
+      "body": "286 plays (vs. 241 the week before, ↑19%) · about 17 h 52 min\n\nTop artists:\n1. 方大同 (61)\n2. 周杰伦 (48)\n3. Prince (33)\n\nTop albums:\n1. 方大同 - JTW 西游记 (29)\n2. 周杰伦 - 叶惠美 (21)\n3. Prince - For You (17)\n\nTop tracks:\n1. 方大同 - NMW (11)\n2. 周杰伦 - 晴天 (9)\n3. Prince - For You (8)\n\n5 new artists: D'Angelo, 林忆莲, 卢广仲 and more",
+      "sections": [
+        {
+          "heading": "Artists",
+          "title": "Top artists",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "Albums",
+          "title": "Top albums",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "Tracks",
+          "title": "Top tracks",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "5 new artists: D'Angelo, 林忆莲, 卢广仲 and more"
+    },
+    {
+      "lang": "en",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 Last Week's Listening Digest (Oct 12 – Oct 18)",
+      "summary": "286 plays (vs. 241 the week before, ↑19%) · about 17 h 52 min",
+      "body": "286 plays (vs. 241 the week before, ↑19%) · about 17 h 52 min\nTop artist: 方大同\nTop album: 方大同 - JTW 西游记\nTop track: 方大同 - NMW\nNew artists (5): D'Angelo, 林忆莲, 卢广仲",
+      "sections": [
+        {
+          "heading": "Most played",
+          "title": "Most played",
+          "lines": [
+            "Artist: 方大同 · 61",
+            "Album: JTW 西游记 — 方大同 · 29",
+            "Track: NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "5 new artists: D'Angelo, 林忆莲, 卢广仲 and more"
+    },
+    {
+      "lang": "en",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 Last Week's Listening Digest (Oct 12 – Oct 18)",
+      "summary": "286 plays (vs. 241 the week before, ↑19%) · about 17 h 52 min",
+      "body": "286 plays (vs. 241 the week before, ↑19%) · about 17 h 52 min\nNew artists: 5",
+      "sections": null,
+      "new_line": "5 new artists"
+    },
+    {
+      "lang": "ja",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 今日のリスニングレポート（10月20日）",
+      "summary": "合計42回再生 · 約2時間46分",
+      "body": "合計42回再生 · 約2時間46分\n\nトップアーティスト：\n1. 周杰伦（12）\n2. 方大同（8）\n3. 陈绮贞（5）\n\nトップアルバム：\n1. 周杰伦 - 叶惠美（6）\n2. 方大同 - 15（5）\n3. 陈绮贞 - 还是会寂寞（4）\n\nトップ曲：\n1. 周杰伦 - 晴天（4）\n2. 方大同 - 春风吹（3）\n3. 陈绮贞 - 越洋电话（3）\n\n新しく聴いたアーティスト2組：Prince、D'Angelo",
+      "sections": [
+        {
+          "heading": "アーティスト",
+          "title": "トップアーティスト",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "アルバム",
+          "title": "トップアルバム",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "曲",
+          "title": "トップ曲",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "新しく聴いたアーティスト2組：Prince、D'Angelo"
+    },
+    {
+      "lang": "ja",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 今日のリスニングレポート（10月20日）",
+      "summary": "合計42回再生 · 約2時間46分",
+      "body": "合計42回再生 · 約2時間46分\n最も多く再生したアーティスト：周杰伦\n最も多く再生したアルバム：周杰伦 - 叶惠美\n最も多く再生した曲：周杰伦 - 晴天\n新しく聴いたアーティスト（2）：Prince、D'Angelo",
+      "sections": [
+        {
+          "heading": "最も多く再生",
+          "title": "最も多く再生",
+          "lines": [
+            "アーティスト：周杰伦 · 12",
+            "アルバム：叶惠美 — 周杰伦 · 6",
+            "曲：晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "新しく聴いたアーティスト2組：Prince、D'Angelo"
+    },
+    {
+      "lang": "ja",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 今日のリスニングレポート（10月20日）",
+      "summary": "合計42回再生 · 約2時間46分",
+      "body": "合計42回再生 · 約2時間46分\n新しく聴いたアーティスト：2",
+      "sections": null,
+      "new_line": "新しく聴いたアーティスト2組"
+    },
+    {
+      "lang": "ja",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 先週のリスニングまとめ（10月12日〜10月18日）",
+      "summary": "合計286回再生（前週：241、↑19%） · 約17時間52分",
+      "body": "合計286回再生（前週：241、↑19%） · 約17時間52分\n\nトップアーティスト：\n1. 方大同（61）\n2. 周杰伦（48）\n3. Prince（33）\n\nトップアルバム：\n1. 方大同 - JTW 西游记（29）\n2. 周杰伦 - 叶惠美（21）\n3. Prince - For You（17）\n\nトップ曲：\n1. 方大同 - NMW（11）\n2. 周杰伦 - 晴天（9）\n3. Prince - For You（8）\n\n新しく聴いたアーティスト5組：D'Angelo、林忆莲、卢广仲 など",
+      "sections": [
+        {
+          "heading": "アーティスト",
+          "title": "トップアーティスト",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "アルバム",
+          "title": "トップアルバム",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "曲",
+          "title": "トップ曲",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "新しく聴いたアーティスト5組：D'Angelo、林忆莲、卢广仲 など"
+    },
+    {
+      "lang": "ja",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 先週のリスニングまとめ（10月12日〜10月18日）",
+      "summary": "合計286回再生（前週：241、↑19%） · 約17時間52分",
+      "body": "合計286回再生（前週：241、↑19%） · 約17時間52分\n最も多く再生したアーティスト：方大同\n最も多く再生したアルバム：方大同 - JTW 西游记\n最も多く再生した曲：方大同 - NMW\n新しく聴いたアーティスト（5）：D'Angelo、林忆莲、卢广仲",
+      "sections": [
+        {
+          "heading": "最も多く再生",
+          "title": "最も多く再生",
+          "lines": [
+            "アーティスト：方大同 · 61",
+            "アルバム：JTW 西游记 — 方大同 · 29",
+            "曲：NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "新しく聴いたアーティスト5組：D'Angelo、林忆莲、卢广仲 など"
+    },
+    {
+      "lang": "ja",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 先週のリスニングまとめ（10月12日〜10月18日）",
+      "summary": "合計286回再生（前週：241、↑19%） · 約17時間52分",
+      "body": "合計286回再生（前週：241、↑19%） · 約17時間52分\n新しく聴いたアーティスト：5",
+      "sections": null,
+      "new_line": "新しく聴いたアーティスト5組"
+    },
+    {
+      "lang": "ko",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 오늘의 청취 리포트 (10월 20일)",
+      "summary": "총 42회 재생 · 약 2시간 46분",
+      "body": "총 42회 재생 · 약 2시간 46분\n\nTop 아티스트:\n1. 周杰伦 (12)\n2. 方大同 (8)\n3. 陈绮贞 (5)\n\nTop 앨범:\n1. 周杰伦 - 叶惠美 (6)\n2. 方大同 - 15 (5)\n3. 陈绮贞 - 还是会寂寞 (4)\n\nTop 노래:\n1. 周杰伦 - 晴天 (4)\n2. 方大同 - 春风吹 (3)\n3. 陈绮贞 - 越洋电话 (3)\n\n새로 들은 아티스트 2명: Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "아티스트",
+          "title": "Top 아티스트",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "앨범",
+          "title": "Top 앨범",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "노래",
+          "title": "Top 노래",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "새로 들은 아티스트 2명: Prince, D'Angelo"
+    },
+    {
+      "lang": "ko",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 오늘의 청취 리포트 (10월 20일)",
+      "summary": "총 42회 재생 · 약 2시간 46분",
+      "body": "총 42회 재생 · 약 2시간 46분\n가장 많이 들은 아티스트: 周杰伦\n가장 많이 들은 앨범: 周杰伦 - 叶惠美\n가장 많이 들은 노래: 周杰伦 - 晴天\n새로 들은 아티스트 (2): Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "가장 많이 들음",
+          "title": "가장 많이 들음",
+          "lines": [
+            "아티스트: 周杰伦 · 12",
+            "앨범: 叶惠美 — 周杰伦 · 6",
+            "노래: 晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "새로 들은 아티스트 2명: Prince, D'Angelo"
+    },
+    {
+      "lang": "ko",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 오늘의 청취 리포트 (10월 20일)",
+      "summary": "총 42회 재생 · 약 2시간 46분",
+      "body": "총 42회 재생 · 약 2시간 46분\n새로 들은 아티스트: 2",
+      "sections": null,
+      "new_line": "새로 들은 아티스트 2명"
+    },
+    {
+      "lang": "ko",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 지난주 청취 요약 (10월 12일~10월 18일)",
+      "summary": "총 286회 재생 (지난주 241, ↑19%) · 약 17시간 52분",
+      "body": "총 286회 재생 (지난주 241, ↑19%) · 약 17시간 52분\n\nTop 아티스트:\n1. 方大同 (61)\n2. 周杰伦 (48)\n3. Prince (33)\n\nTop 앨범:\n1. 方大同 - JTW 西游记 (29)\n2. 周杰伦 - 叶惠美 (21)\n3. Prince - For You (17)\n\nTop 노래:\n1. 方大同 - NMW (11)\n2. 周杰伦 - 晴天 (9)\n3. Prince - For You (8)\n\n새로 들은 아티스트 5명: D'Angelo, 林忆莲, 卢广仲 등",
+      "sections": [
+        {
+          "heading": "아티스트",
+          "title": "Top 아티스트",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "앨범",
+          "title": "Top 앨범",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "노래",
+          "title": "Top 노래",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "새로 들은 아티스트 5명: D'Angelo, 林忆莲, 卢广仲 등"
+    },
+    {
+      "lang": "ko",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 지난주 청취 요약 (10월 12일~10월 18일)",
+      "summary": "총 286회 재생 (지난주 241, ↑19%) · 약 17시간 52분",
+      "body": "총 286회 재생 (지난주 241, ↑19%) · 약 17시간 52분\n가장 많이 들은 아티스트: 方大同\n가장 많이 들은 앨범: 方大同 - JTW 西游记\n가장 많이 들은 노래: 方大同 - NMW\n새로 들은 아티스트 (5): D'Angelo, 林忆莲, 卢广仲",
+      "sections": [
+        {
+          "heading": "가장 많이 들음",
+          "title": "가장 많이 들음",
+          "lines": [
+            "아티스트: 方大同 · 61",
+            "앨범: JTW 西游记 — 方大同 · 29",
+            "노래: NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "새로 들은 아티스트 5명: D'Angelo, 林忆莲, 卢广仲 등"
+    },
+    {
+      "lang": "ko",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 지난주 청취 요약 (10월 12일~10월 18일)",
+      "summary": "총 286회 재생 (지난주 241, ↑19%) · 약 17시간 52분",
+      "body": "총 286회 재생 (지난주 241, ↑19%) · 약 17시간 52분\n새로 들은 아티스트: 5",
+      "sections": null,
+      "new_line": "새로 들은 아티스트 5명"
+    },
+    {
+      "lang": "es",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 Informe de escucha de hoy (20/10)",
+      "summary": "42 reproducciones · unas 2 h 46 min",
+      "body": "42 reproducciones · unas 2 h 46 min\n\nArtistas más escuchados:\n1. 周杰伦 (12)\n2. 方大同 (8)\n3. 陈绮贞 (5)\n\nÁlbumes más escuchados:\n1. 周杰伦 - 叶惠美 (6)\n2. 方大同 - 15 (5)\n3. 陈绮贞 - 还是会寂寞 (4)\n\nCanciones más escuchadas:\n1. 周杰伦 - 晴天 (4)\n2. 方大同 - 春风吹 (3)\n3. 陈绮贞 - 越洋电话 (3)\n\n2 artistas nuevos: Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Artistas",
+          "title": "Artistas más escuchados",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "Álbumes",
+          "title": "Álbumes más escuchados",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "Canciones",
+          "title": "Canciones más escuchadas",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "2 artistas nuevos: Prince, D'Angelo"
+    },
+    {
+      "lang": "es",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 Informe de escucha de hoy (20/10)",
+      "summary": "42 reproducciones · unas 2 h 46 min",
+      "body": "42 reproducciones · unas 2 h 46 min\nArtista principal: 周杰伦\nÁlbum principal: 周杰伦 - 叶惠美\nCanción principal: 周杰伦 - 晴天\nArtistas nuevos (2): Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Lo más escuchado",
+          "title": "Lo más escuchado",
+          "lines": [
+            "Artista: 周杰伦 · 12",
+            "Álbum: 叶惠美 — 周杰伦 · 6",
+            "Canción: 晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "2 artistas nuevos: Prince, D'Angelo"
+    },
+    {
+      "lang": "es",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 Informe de escucha de hoy (20/10)",
+      "summary": "42 reproducciones · unas 2 h 46 min",
+      "body": "42 reproducciones · unas 2 h 46 min\nArtistas nuevos: 2",
+      "sections": null,
+      "new_line": "2 artistas nuevos"
+    },
+    {
+      "lang": "es",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 Resumen de escucha de la semana pasada (12/10 – 18/10)",
+      "summary": "286 reproducciones (frente a 241 la semana anterior, ↑19%) · unas 17 h 52 min",
+      "body": "286 reproducciones (frente a 241 la semana anterior, ↑19%) · unas 17 h 52 min\n\nArtistas más escuchados:\n1. 方大同 (61)\n2. 周杰伦 (48)\n3. Prince (33)\n\nÁlbumes más escuchados:\n1. 方大同 - JTW 西游记 (29)\n2. 周杰伦 - 叶惠美 (21)\n3. Prince - For You (17)\n\nCanciones más escuchadas:\n1. 方大同 - NMW (11)\n2. 周杰伦 - 晴天 (9)\n3. Prince - For You (8)\n\n5 artistas nuevos: D'Angelo, 林忆莲, 卢广仲 y más",
+      "sections": [
+        {
+          "heading": "Artistas",
+          "title": "Artistas más escuchados",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "Álbumes",
+          "title": "Álbumes más escuchados",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "Canciones",
+          "title": "Canciones más escuchadas",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "5 artistas nuevos: D'Angelo, 林忆莲, 卢广仲 y más"
+    },
+    {
+      "lang": "es",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 Resumen de escucha de la semana pasada (12/10 – 18/10)",
+      "summary": "286 reproducciones (frente a 241 la semana anterior, ↑19%) · unas 17 h 52 min",
+      "body": "286 reproducciones (frente a 241 la semana anterior, ↑19%) · unas 17 h 52 min\nArtista principal: 方大同\nÁlbum principal: 方大同 - JTW 西游记\nCanción principal: 方大同 - NMW\nArtistas nuevos (5): D'Angelo, 林忆莲, 卢广仲",
+      "sections": [
+        {
+          "heading": "Lo más escuchado",
+          "title": "Lo más escuchado",
+          "lines": [
+            "Artista: 方大同 · 61",
+            "Álbum: JTW 西游记 — 方大同 · 29",
+            "Canción: NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "5 artistas nuevos: D'Angelo, 林忆莲, 卢广仲 y más"
+    },
+    {
+      "lang": "es",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 Resumen de escucha de la semana pasada (12/10 – 18/10)",
+      "summary": "286 reproducciones (frente a 241 la semana anterior, ↑19%) · unas 17 h 52 min",
+      "body": "286 reproducciones (frente a 241 la semana anterior, ↑19%) · unas 17 h 52 min\nArtistas nuevos: 5",
+      "sections": null,
+      "new_line": "5 artistas nuevos"
+    },
+    {
+      "lang": "fr",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 Bilan d’écoute du jour (20/10)",
+      "summary": "42 écoutes · environ 2 h 46 min",
+      "body": "42 écoutes · environ 2 h 46 min\n\nTop artistes :\n1. 周杰伦 (12)\n2. 方大同 (8)\n3. 陈绮贞 (5)\n\nTop albums :\n1. 周杰伦 - 叶惠美 (6)\n2. 方大同 - 15 (5)\n3. 陈绮贞 - 还是会寂寞 (4)\n\nTop morceaux :\n1. 周杰伦 - 晴天 (4)\n2. 方大同 - 春风吹 (3)\n3. 陈绮贞 - 越洋电话 (3)\n\n2 nouveaux artistes : Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Artistes",
+          "title": "Top artistes",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "Albums",
+          "title": "Top albums",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "Morceaux",
+          "title": "Top morceaux",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "2 nouveaux artistes : Prince, D'Angelo"
+    },
+    {
+      "lang": "fr",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 Bilan d’écoute du jour (20/10)",
+      "summary": "42 écoutes · environ 2 h 46 min",
+      "body": "42 écoutes · environ 2 h 46 min\nArtiste principal : 周杰伦\nAlbum principal : 周杰伦 - 叶惠美\nMorceau principal : 周杰伦 - 晴天\nNouveaux artistes (2) : Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Les plus écoutés",
+          "title": "Les plus écoutés",
+          "lines": [
+            "Artiste : 周杰伦 · 12",
+            "Album : 叶惠美 — 周杰伦 · 6",
+            "Morceau : 晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "2 nouveaux artistes : Prince, D'Angelo"
+    },
+    {
+      "lang": "fr",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 Bilan d’écoute du jour (20/10)",
+      "summary": "42 écoutes · environ 2 h 46 min",
+      "body": "42 écoutes · environ 2 h 46 min\nNouveaux artistes : 2",
+      "sections": null,
+      "new_line": "2 nouveaux artistes"
+    },
+    {
+      "lang": "fr",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 Récap d’écoute de la semaine dernière (12/10 – 18/10)",
+      "summary": "286 écoutes (contre 241 la semaine précédente, ↑19%) · environ 17 h 52 min",
+      "body": "286 écoutes (contre 241 la semaine précédente, ↑19%) · environ 17 h 52 min\n\nTop artistes :\n1. 方大同 (61)\n2. 周杰伦 (48)\n3. Prince (33)\n\nTop albums :\n1. 方大同 - JTW 西游记 (29)\n2. 周杰伦 - 叶惠美 (21)\n3. Prince - For You (17)\n\nTop morceaux :\n1. 方大同 - NMW (11)\n2. 周杰伦 - 晴天 (9)\n3. Prince - For You (8)\n\n5 nouveaux artistes : D'Angelo, 林忆莲, 卢广仲 et plus",
+      "sections": [
+        {
+          "heading": "Artistes",
+          "title": "Top artistes",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "Albums",
+          "title": "Top albums",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "Morceaux",
+          "title": "Top morceaux",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "5 nouveaux artistes : D'Angelo, 林忆莲, 卢广仲 et plus"
+    },
+    {
+      "lang": "fr",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 Récap d’écoute de la semaine dernière (12/10 – 18/10)",
+      "summary": "286 écoutes (contre 241 la semaine précédente, ↑19%) · environ 17 h 52 min",
+      "body": "286 écoutes (contre 241 la semaine précédente, ↑19%) · environ 17 h 52 min\nArtiste principal : 方大同\nAlbum principal : 方大同 - JTW 西游记\nMorceau principal : 方大同 - NMW\nNouveaux artistes (5) : D'Angelo, 林忆莲, 卢广仲",
+      "sections": [
+        {
+          "heading": "Les plus écoutés",
+          "title": "Les plus écoutés",
+          "lines": [
+            "Artiste : 方大同 · 61",
+            "Album : JTW 西游记 — 方大同 · 29",
+            "Morceau : NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "5 nouveaux artistes : D'Angelo, 林忆莲, 卢广仲 et plus"
+    },
+    {
+      "lang": "fr",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 Récap d’écoute de la semaine dernière (12/10 – 18/10)",
+      "summary": "286 écoutes (contre 241 la semaine précédente, ↑19%) · environ 17 h 52 min",
+      "body": "286 écoutes (contre 241 la semaine précédente, ↑19%) · environ 17 h 52 min\nNouveaux artistes : 5",
+      "sections": null,
+      "new_line": "5 nouveaux artistes"
+    },
+    {
+      "lang": "de",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 Hörbericht von heute (20.10.)",
+      "summary": "42 Wiedergaben · etwa 2 Std. 46 Min.",
+      "body": "42 Wiedergaben · etwa 2 Std. 46 Min.\n\nTop-Künstler:\n1. 周杰伦 (12)\n2. 方大同 (8)\n3. 陈绮贞 (5)\n\nTop-Alben:\n1. 周杰伦 - 叶惠美 (6)\n2. 方大同 - 15 (5)\n3. 陈绮贞 - 还是会寂寞 (4)\n\nTop-Titel:\n1. 周杰伦 - 晴天 (4)\n2. 方大同 - 春风吹 (3)\n3. 陈绮贞 - 越洋电话 (3)\n\n2 neue Künstler: Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Künstler",
+          "title": "Top-Künstler",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "Alben",
+          "title": "Top-Alben",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "Titel",
+          "title": "Top-Titel",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "2 neue Künstler: Prince, D'Angelo"
+    },
+    {
+      "lang": "de",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 Hörbericht von heute (20.10.)",
+      "summary": "42 Wiedergaben · etwa 2 Std. 46 Min.",
+      "body": "42 Wiedergaben · etwa 2 Std. 46 Min.\nTop-Künstler: 周杰伦\nTop-Album: 周杰伦 - 叶惠美\nTop-Titel: 周杰伦 - 晴天\nNeue Künstler (2): Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Am meisten gehört",
+          "title": "Am meisten gehört",
+          "lines": [
+            "Künstler: 周杰伦 · 12",
+            "Album: 叶惠美 — 周杰伦 · 6",
+            "Titel: 晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "2 neue Künstler: Prince, D'Angelo"
+    },
+    {
+      "lang": "de",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 Hörbericht von heute (20.10.)",
+      "summary": "42 Wiedergaben · etwa 2 Std. 46 Min.",
+      "body": "42 Wiedergaben · etwa 2 Std. 46 Min.\nNeue Künstler: 2",
+      "sections": null,
+      "new_line": "2 neue Künstler"
+    },
+    {
+      "lang": "de",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 Hörrückblick der letzten Woche (12.10. – 18.10.)",
+      "summary": "286 Wiedergaben (gegenüber 241 in der Vorwoche, ↑19%) · etwa 17 Std. 52 Min.",
+      "body": "286 Wiedergaben (gegenüber 241 in der Vorwoche, ↑19%) · etwa 17 Std. 52 Min.\n\nTop-Künstler:\n1. 方大同 (61)\n2. 周杰伦 (48)\n3. Prince (33)\n\nTop-Alben:\n1. 方大同 - JTW 西游记 (29)\n2. 周杰伦 - 叶惠美 (21)\n3. Prince - For You (17)\n\nTop-Titel:\n1. 方大同 - NMW (11)\n2. 周杰伦 - 晴天 (9)\n3. Prince - For You (8)\n\n5 neue Künstler: D'Angelo, 林忆莲, 卢广仲 und mehr",
+      "sections": [
+        {
+          "heading": "Künstler",
+          "title": "Top-Künstler",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "Alben",
+          "title": "Top-Alben",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "Titel",
+          "title": "Top-Titel",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "5 neue Künstler: D'Angelo, 林忆莲, 卢广仲 und mehr"
+    },
+    {
+      "lang": "de",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 Hörrückblick der letzten Woche (12.10. – 18.10.)",
+      "summary": "286 Wiedergaben (gegenüber 241 in der Vorwoche, ↑19%) · etwa 17 Std. 52 Min.",
+      "body": "286 Wiedergaben (gegenüber 241 in der Vorwoche, ↑19%) · etwa 17 Std. 52 Min.\nTop-Künstler: 方大同\nTop-Album: 方大同 - JTW 西游记\nTop-Titel: 方大同 - NMW\nNeue Künstler (5): D'Angelo, 林忆莲, 卢广仲",
+      "sections": [
+        {
+          "heading": "Am meisten gehört",
+          "title": "Am meisten gehört",
+          "lines": [
+            "Künstler: 方大同 · 61",
+            "Album: JTW 西游记 — 方大同 · 29",
+            "Titel: NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "5 neue Künstler: D'Angelo, 林忆莲, 卢广仲 und mehr"
+    },
+    {
+      "lang": "de",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 Hörrückblick der letzten Woche (12.10. – 18.10.)",
+      "summary": "286 Wiedergaben (gegenüber 241 in der Vorwoche, ↑19%) · etwa 17 Std. 52 Min.",
+      "body": "286 Wiedergaben (gegenüber 241 in der Vorwoche, ↑19%) · etwa 17 Std. 52 Min.\nNeue Künstler: 5",
+      "sections": null,
+      "new_line": "5 neue Künstler"
+    },
+    {
+      "lang": "it",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 Report di ascolto di oggi (20/10)",
+      "summary": "42 ascolti · circa 2 h 46 min",
+      "body": "42 ascolti · circa 2 h 46 min\n\nArtisti più ascoltati:\n1. 周杰伦 (12)\n2. 方大同 (8)\n3. 陈绮贞 (5)\n\nAlbum più ascoltati:\n1. 周杰伦 - 叶惠美 (6)\n2. 方大同 - 15 (5)\n3. 陈绮贞 - 还是会寂寞 (4)\n\nBrani più ascoltati:\n1. 周杰伦 - 晴天 (4)\n2. 方大同 - 春风吹 (3)\n3. 陈绮贞 - 越洋电话 (3)\n\n2 nuovi artisti: Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Artisti",
+          "title": "Artisti più ascoltati",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "Album",
+          "title": "Album più ascoltati",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "Brani",
+          "title": "Brani più ascoltati",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "2 nuovi artisti: Prince, D'Angelo"
+    },
+    {
+      "lang": "it",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 Report di ascolto di oggi (20/10)",
+      "summary": "42 ascolti · circa 2 h 46 min",
+      "body": "42 ascolti · circa 2 h 46 min\nArtista principale: 周杰伦\nAlbum principale: 周杰伦 - 叶惠美\nBrano principale: 周杰伦 - 晴天\nNuovi artisti (2): Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "I più ascoltati",
+          "title": "I più ascoltati",
+          "lines": [
+            "Artista: 周杰伦 · 12",
+            "Album: 叶惠美 — 周杰伦 · 6",
+            "Brano: 晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "2 nuovi artisti: Prince, D'Angelo"
+    },
+    {
+      "lang": "it",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 Report di ascolto di oggi (20/10)",
+      "summary": "42 ascolti · circa 2 h 46 min",
+      "body": "42 ascolti · circa 2 h 46 min\nNuovi artisti: 2",
+      "sections": null,
+      "new_line": "2 nuovi artisti"
+    },
+    {
+      "lang": "it",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 Riepilogo di ascolto della settimana scorsa (12/10 – 18/10)",
+      "summary": "286 ascolti (settimana precedente: 241, ↑19%) · circa 17 h 52 min",
+      "body": "286 ascolti (settimana precedente: 241, ↑19%) · circa 17 h 52 min\n\nArtisti più ascoltati:\n1. 方大同 (61)\n2. 周杰伦 (48)\n3. Prince (33)\n\nAlbum più ascoltati:\n1. 方大同 - JTW 西游记 (29)\n2. 周杰伦 - 叶惠美 (21)\n3. Prince - For You (17)\n\nBrani più ascoltati:\n1. 方大同 - NMW (11)\n2. 周杰伦 - 晴天 (9)\n3. Prince - For You (8)\n\n5 nuovi artisti: D'Angelo, 林忆莲, 卢广仲 e altri",
+      "sections": [
+        {
+          "heading": "Artisti",
+          "title": "Artisti più ascoltati",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "Album",
+          "title": "Album più ascoltati",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "Brani",
+          "title": "Brani più ascoltati",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "5 nuovi artisti: D'Angelo, 林忆莲, 卢广仲 e altri"
+    },
+    {
+      "lang": "it",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 Riepilogo di ascolto della settimana scorsa (12/10 – 18/10)",
+      "summary": "286 ascolti (settimana precedente: 241, ↑19%) · circa 17 h 52 min",
+      "body": "286 ascolti (settimana precedente: 241, ↑19%) · circa 17 h 52 min\nArtista principale: 方大同\nAlbum principale: 方大同 - JTW 西游记\nBrano principale: 方大同 - NMW\nNuovi artisti (5): D'Angelo, 林忆莲, 卢广仲",
+      "sections": [
+        {
+          "heading": "I più ascoltati",
+          "title": "I più ascoltati",
+          "lines": [
+            "Artista: 方大同 · 61",
+            "Album: JTW 西游记 — 方大同 · 29",
+            "Brano: NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "5 nuovi artisti: D'Angelo, 林忆莲, 卢广仲 e altri"
+    },
+    {
+      "lang": "it",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 Riepilogo di ascolto della settimana scorsa (12/10 – 18/10)",
+      "summary": "286 ascolti (settimana precedente: 241, ↑19%) · circa 17 h 52 min",
+      "body": "286 ascolti (settimana precedente: 241, ↑19%) · circa 17 h 52 min\nNuovi artisti: 5",
+      "sections": null,
+      "new_line": "5 nuovi artisti"
+    },
+    {
+      "lang": "pt-br",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 Relatório de audição de hoje (20/10)",
+      "summary": "42 reproduções · cerca de 2 h 46 min",
+      "body": "42 reproduções · cerca de 2 h 46 min\n\nArtistas mais ouvidos:\n1. 周杰伦 (12)\n2. 方大同 (8)\n3. 陈绮贞 (5)\n\nÁlbuns mais ouvidos:\n1. 周杰伦 - 叶惠美 (6)\n2. 方大同 - 15 (5)\n3. 陈绮贞 - 还是会寂寞 (4)\n\nMúsicas mais ouvidas:\n1. 周杰伦 - 晴天 (4)\n2. 方大同 - 春风吹 (3)\n3. 陈绮贞 - 越洋电话 (3)\n\n2 artistas novos: Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Artistas",
+          "title": "Artistas mais ouvidos",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "Álbuns",
+          "title": "Álbuns mais ouvidos",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "Músicas",
+          "title": "Músicas mais ouvidas",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "2 artistas novos: Prince, D'Angelo"
+    },
+    {
+      "lang": "pt-br",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 Relatório de audição de hoje (20/10)",
+      "summary": "42 reproduções · cerca de 2 h 46 min",
+      "body": "42 reproduções · cerca de 2 h 46 min\nArtista principal: 周杰伦\nÁlbum principal: 周杰伦 - 叶惠美\nMúsica principal: 周杰伦 - 晴天\nArtistas novos (2): Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Mais ouvidos",
+          "title": "Mais ouvidos",
+          "lines": [
+            "Artista: 周杰伦 · 12",
+            "Álbum: 叶惠美 — 周杰伦 · 6",
+            "Música: 晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "2 artistas novos: Prince, D'Angelo"
+    },
+    {
+      "lang": "pt-br",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 Relatório de audição de hoje (20/10)",
+      "summary": "42 reproduções · cerca de 2 h 46 min",
+      "body": "42 reproduções · cerca de 2 h 46 min\nArtistas novos: 2",
+      "sections": null,
+      "new_line": "2 artistas novos"
+    },
+    {
+      "lang": "pt-br",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 Resumo de audição da semana passada (12/10 – 18/10)",
+      "summary": "286 reproduções (semana anterior: 241, ↑19%) · cerca de 17 h 52 min",
+      "body": "286 reproduções (semana anterior: 241, ↑19%) · cerca de 17 h 52 min\n\nArtistas mais ouvidos:\n1. 方大同 (61)\n2. 周杰伦 (48)\n3. Prince (33)\n\nÁlbuns mais ouvidos:\n1. 方大同 - JTW 西游记 (29)\n2. 周杰伦 - 叶惠美 (21)\n3. Prince - For You (17)\n\nMúsicas mais ouvidas:\n1. 方大同 - NMW (11)\n2. 周杰伦 - 晴天 (9)\n3. Prince - For You (8)\n\n5 artistas novos: D'Angelo, 林忆莲, 卢广仲 e mais",
+      "sections": [
+        {
+          "heading": "Artistas",
+          "title": "Artistas mais ouvidos",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "Álbuns",
+          "title": "Álbuns mais ouvidos",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "Músicas",
+          "title": "Músicas mais ouvidas",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "5 artistas novos: D'Angelo, 林忆莲, 卢广仲 e mais"
+    },
+    {
+      "lang": "pt-br",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 Resumo de audição da semana passada (12/10 – 18/10)",
+      "summary": "286 reproduções (semana anterior: 241, ↑19%) · cerca de 17 h 52 min",
+      "body": "286 reproduções (semana anterior: 241, ↑19%) · cerca de 17 h 52 min\nArtista principal: 方大同\nÁlbum principal: 方大同 - JTW 西游记\nMúsica principal: 方大同 - NMW\nArtistas novos (5): D'Angelo, 林忆莲, 卢广仲",
+      "sections": [
+        {
+          "heading": "Mais ouvidos",
+          "title": "Mais ouvidos",
+          "lines": [
+            "Artista: 方大同 · 61",
+            "Álbum: JTW 西游记 — 方大同 · 29",
+            "Música: NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "5 artistas novos: D'Angelo, 林忆莲, 卢广仲 e mais"
+    },
+    {
+      "lang": "pt-br",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 Resumo de audição da semana passada (12/10 – 18/10)",
+      "summary": "286 reproduções (semana anterior: 241, ↑19%) · cerca de 17 h 52 min",
+      "body": "286 reproduções (semana anterior: 241, ↑19%) · cerca de 17 h 52 min\nArtistas novos: 5",
+      "sections": null,
+      "new_line": "5 artistas novos"
+    },
+    {
+      "lang": "vi",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 Báo cáo nghe nhạc hôm nay (20/10)",
+      "summary": "42 lượt phát · khoảng 2 giờ 46 phút",
+      "body": "42 lượt phát · khoảng 2 giờ 46 phút\n\nNghệ sĩ nghe nhiều nhất:\n1. 周杰伦 (12)\n2. 方大同 (8)\n3. 陈绮贞 (5)\n\nAlbum nghe nhiều nhất:\n1. 周杰伦 - 叶惠美 (6)\n2. 方大同 - 15 (5)\n3. 陈绮贞 - 还是会寂寞 (4)\n\nBài hát nghe nhiều nhất:\n1. 周杰伦 - 晴天 (4)\n2. 方大同 - 春风吹 (3)\n3. 陈绮贞 - 越洋电话 (3)\n\n2 nghệ sĩ mới: Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Nghệ sĩ",
+          "title": "Nghệ sĩ nghe nhiều nhất",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "Album",
+          "title": "Album nghe nhiều nhất",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "Bài hát",
+          "title": "Bài hát nghe nhiều nhất",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "2 nghệ sĩ mới: Prince, D'Angelo"
+    },
+    {
+      "lang": "vi",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 Báo cáo nghe nhạc hôm nay (20/10)",
+      "summary": "42 lượt phát · khoảng 2 giờ 46 phút",
+      "body": "42 lượt phát · khoảng 2 giờ 46 phút\nNghệ sĩ hàng đầu: 周杰伦\nAlbum hàng đầu: 周杰伦 - 叶惠美\nBài hát hàng đầu: 周杰伦 - 晴天\nNghệ sĩ mới (2): Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Nghe nhiều nhất",
+          "title": "Nghe nhiều nhất",
+          "lines": [
+            "Nghệ sĩ: 周杰伦 · 12",
+            "Album: 叶惠美 — 周杰伦 · 6",
+            "Bài hát: 晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "2 nghệ sĩ mới: Prince, D'Angelo"
+    },
+    {
+      "lang": "vi",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 Báo cáo nghe nhạc hôm nay (20/10)",
+      "summary": "42 lượt phát · khoảng 2 giờ 46 phút",
+      "body": "42 lượt phát · khoảng 2 giờ 46 phút\nNghệ sĩ mới: 2",
+      "sections": null,
+      "new_line": "2 nghệ sĩ mới"
+    },
+    {
+      "lang": "vi",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 Tổng kết nghe nhạc tuần trước (12/10 – 18/10)",
+      "summary": "286 lượt phát (tuần trước đó: 241, ↑19%) · khoảng 17 giờ 52 phút",
+      "body": "286 lượt phát (tuần trước đó: 241, ↑19%) · khoảng 17 giờ 52 phút\n\nNghệ sĩ nghe nhiều nhất:\n1. 方大同 (61)\n2. 周杰伦 (48)\n3. Prince (33)\n\nAlbum nghe nhiều nhất:\n1. 方大同 - JTW 西游记 (29)\n2. 周杰伦 - 叶惠美 (21)\n3. Prince - For You (17)\n\nBài hát nghe nhiều nhất:\n1. 方大同 - NMW (11)\n2. 周杰伦 - 晴天 (9)\n3. Prince - For You (8)\n\n5 nghệ sĩ mới: D'Angelo, 林忆莲, 卢广仲, v.v.",
+      "sections": [
+        {
+          "heading": "Nghệ sĩ",
+          "title": "Nghệ sĩ nghe nhiều nhất",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "Album",
+          "title": "Album nghe nhiều nhất",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "Bài hát",
+          "title": "Bài hát nghe nhiều nhất",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "5 nghệ sĩ mới: D'Angelo, 林忆莲, 卢广仲, v.v."
+    },
+    {
+      "lang": "vi",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 Tổng kết nghe nhạc tuần trước (12/10 – 18/10)",
+      "summary": "286 lượt phát (tuần trước đó: 241, ↑19%) · khoảng 17 giờ 52 phút",
+      "body": "286 lượt phát (tuần trước đó: 241, ↑19%) · khoảng 17 giờ 52 phút\nNghệ sĩ hàng đầu: 方大同\nAlbum hàng đầu: 方大同 - JTW 西游记\nBài hát hàng đầu: 方大同 - NMW\nNghệ sĩ mới (5): D'Angelo, 林忆莲, 卢广仲",
+      "sections": [
+        {
+          "heading": "Nghe nhiều nhất",
+          "title": "Nghe nhiều nhất",
+          "lines": [
+            "Nghệ sĩ: 方大同 · 61",
+            "Album: JTW 西游记 — 方大同 · 29",
+            "Bài hát: NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "5 nghệ sĩ mới: D'Angelo, 林忆莲, 卢广仲, v.v."
+    },
+    {
+      "lang": "vi",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 Tổng kết nghe nhạc tuần trước (12/10 – 18/10)",
+      "summary": "286 lượt phát (tuần trước đó: 241, ↑19%) · khoảng 17 giờ 52 phút",
+      "body": "286 lượt phát (tuần trước đó: 241, ↑19%) · khoảng 17 giờ 52 phút\nNghệ sĩ mới: 5",
+      "sections": null,
+      "new_line": "5 nghệ sĩ mới"
+    },
+    {
+      "lang": "ru",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 Сводка прослушиваний за сегодня (20.10)",
+      "summary": "42 прослушивания · около 2 ч 46 мин",
+      "body": "42 прослушивания · около 2 ч 46 мин\n\nТоп артистов:\n1. 周杰伦 (12)\n2. 方大同 (8)\n3. 陈绮贞 (5)\n\nТоп альбомов:\n1. 周杰伦 — 叶惠美 (6)\n2. 方大同 — 15 (5)\n3. 陈绮贞 — 还是会寂寞 (4)\n\nТоп треков:\n1. 周杰伦 — 晴天 (4)\n2. 方大同 — 春风吹 (3)\n3. 陈绮贞 — 越洋电话 (3)\n\n2 новых артиста: Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Артисты",
+          "title": "Топ артистов",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "Альбомы",
+          "title": "Топ альбомов",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "Треки",
+          "title": "Топ треков",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "2 новых артиста: Prince, D'Angelo"
+    },
+    {
+      "lang": "ru",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 Сводка прослушиваний за сегодня (20.10)",
+      "summary": "42 прослушивания · около 2 ч 46 мин",
+      "body": "42 прослушивания · около 2 ч 46 мин\nТоп-артист: 周杰伦\nТоп-альбом: 周杰伦 — 叶惠美\nТоп-трек: 周杰伦 — 晴天\nНовые артисты (2): Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Чаще всего",
+          "title": "Чаще всего",
+          "lines": [
+            "Артист: 周杰伦 · 12",
+            "Альбом: 叶惠美 — 周杰伦 · 6",
+            "Трек: 晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "2 новых артиста: Prince, D'Angelo"
+    },
+    {
+      "lang": "ru",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 Сводка прослушиваний за сегодня (20.10)",
+      "summary": "42 прослушивания · около 2 ч 46 мин",
+      "body": "42 прослушивания · около 2 ч 46 мин\nНовые артисты: 2",
+      "sections": null,
+      "new_line": "2 новых артиста"
+    },
+    {
+      "lang": "ru",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 Итоги прослушиваний за прошлую неделю (12.10 – 18.10)",
+      "summary": "286 прослушиваний (предыдущая неделя: 241, ↑19%) · около 17 ч 52 мин",
+      "body": "286 прослушиваний (предыдущая неделя: 241, ↑19%) · около 17 ч 52 мин\n\nТоп артистов:\n1. 方大同 (61)\n2. 周杰伦 (48)\n3. Prince (33)\n\nТоп альбомов:\n1. 方大同 — JTW 西游记 (29)\n2. 周杰伦 — 叶惠美 (21)\n3. Prince — For You (17)\n\nТоп треков:\n1. 方大同 — NMW (11)\n2. 周杰伦 — 晴天 (9)\n3. Prince — For You (8)\n\n5 новых артистов: D'Angelo, 林忆莲, 卢广仲 и др.",
+      "sections": [
+        {
+          "heading": "Артисты",
+          "title": "Топ артистов",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "Альбомы",
+          "title": "Топ альбомов",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "Треки",
+          "title": "Топ треков",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "5 новых артистов: D'Angelo, 林忆莲, 卢广仲 и др."
+    },
+    {
+      "lang": "ru",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 Итоги прослушиваний за прошлую неделю (12.10 – 18.10)",
+      "summary": "286 прослушиваний (предыдущая неделя: 241, ↑19%) · около 17 ч 52 мин",
+      "body": "286 прослушиваний (предыдущая неделя: 241, ↑19%) · около 17 ч 52 мин\nТоп-артист: 方大同\nТоп-альбом: 方大同 — JTW 西游记\nТоп-трек: 方大同 — NMW\nНовые артисты (5): D'Angelo, 林忆莲, 卢广仲",
+      "sections": [
+        {
+          "heading": "Чаще всего",
+          "title": "Чаще всего",
+          "lines": [
+            "Артист: 方大同 · 61",
+            "Альбом: JTW 西游记 — 方大同 · 29",
+            "Трек: NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "5 новых артистов: D'Angelo, 林忆莲, 卢广仲 и др."
+    },
+    {
+      "lang": "ru",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 Итоги прослушиваний за прошлую неделю (12.10 – 18.10)",
+      "summary": "286 прослушиваний (предыдущая неделя: 241, ↑19%) · около 17 ч 52 мин",
+      "body": "286 прослушиваний (предыдущая неделя: 241, ↑19%) · около 17 ч 52 мин\nНовые артисты: 5",
+      "sections": null,
+      "new_line": "5 новых артистов"
+    },
+    {
+      "lang": "uk",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 Підсумок прослуховувань за сьогодні (20.10)",
+      "summary": "42 прослуховування · близько 2 год 46 хв",
+      "body": "42 прослуховування · близько 2 год 46 хв\n\nТоп виконавців:\n1. 周杰伦 (12)\n2. 方大同 (8)\n3. 陈绮贞 (5)\n\nТоп альбомів:\n1. 周杰伦 — 叶惠美 (6)\n2. 方大同 — 15 (5)\n3. 陈绮贞 — 还是会寂寞 (4)\n\nТоп треків:\n1. 周杰伦 — 晴天 (4)\n2. 方大同 — 春风吹 (3)\n3. 陈绮贞 — 越洋电话 (3)\n\n2 нові виконавці: Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Виконавці",
+          "title": "Топ виконавців",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "Альбоми",
+          "title": "Топ альбомів",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "Треки",
+          "title": "Топ треків",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "2 нові виконавці: Prince, D'Angelo"
+    },
+    {
+      "lang": "uk",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 Підсумок прослуховувань за сьогодні (20.10)",
+      "summary": "42 прослуховування · близько 2 год 46 хв",
+      "body": "42 прослуховування · близько 2 год 46 хв\nТоп-виконавець: 周杰伦\nТоп-альбом: 周杰伦 — 叶惠美\nТоп-трек: 周杰伦 — 晴天\nНові виконавці (2): Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Найчастіше",
+          "title": "Найчастіше",
+          "lines": [
+            "Виконавець: 周杰伦 · 12",
+            "Альбом: 叶惠美 — 周杰伦 · 6",
+            "Трек: 晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "2 нові виконавці: Prince, D'Angelo"
+    },
+    {
+      "lang": "uk",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 Підсумок прослуховувань за сьогодні (20.10)",
+      "summary": "42 прослуховування · близько 2 год 46 хв",
+      "body": "42 прослуховування · близько 2 год 46 хв\nНові виконавці: 2",
+      "sections": null,
+      "new_line": "2 нові виконавці"
+    },
+    {
+      "lang": "uk",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 Підсумки прослуховувань за минулий тиждень (12.10 – 18.10)",
+      "summary": "286 прослуховувань (попередній тиждень: 241, ↑19%) · близько 17 год 52 хв",
+      "body": "286 прослуховувань (попередній тиждень: 241, ↑19%) · близько 17 год 52 хв\n\nТоп виконавців:\n1. 方大同 (61)\n2. 周杰伦 (48)\n3. Prince (33)\n\nТоп альбомів:\n1. 方大同 — JTW 西游记 (29)\n2. 周杰伦 — 叶惠美 (21)\n3. Prince — For You (17)\n\nТоп треків:\n1. 方大同 — NMW (11)\n2. 周杰伦 — 晴天 (9)\n3. Prince — For You (8)\n\n5 нових виконавців: D'Angelo, 林忆莲, 卢广仲 та ін.",
+      "sections": [
+        {
+          "heading": "Виконавці",
+          "title": "Топ виконавців",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "Альбоми",
+          "title": "Топ альбомів",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "Треки",
+          "title": "Топ треків",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "5 нових виконавців: D'Angelo, 林忆莲, 卢广仲 та ін."
+    },
+    {
+      "lang": "uk",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 Підсумки прослуховувань за минулий тиждень (12.10 – 18.10)",
+      "summary": "286 прослуховувань (попередній тиждень: 241, ↑19%) · близько 17 год 52 хв",
+      "body": "286 прослуховувань (попередній тиждень: 241, ↑19%) · близько 17 год 52 хв\nТоп-виконавець: 方大同\nТоп-альбом: 方大同 — JTW 西游记\nТоп-трек: 方大同 — NMW\nНові виконавці (5): D'Angelo, 林忆莲, 卢广仲",
+      "sections": [
+        {
+          "heading": "Найчастіше",
+          "title": "Найчастіше",
+          "lines": [
+            "Виконавець: 方大同 · 61",
+            "Альбом: JTW 西游记 — 方大同 · 29",
+            "Трек: NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "5 нових виконавців: D'Angelo, 林忆莲, 卢广仲 та ін."
+    },
+    {
+      "lang": "uk",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 Підсумки прослуховувань за минулий тиждень (12.10 – 18.10)",
+      "summary": "286 прослуховувань (попередній тиждень: 241, ↑19%) · близько 17 год 52 хв",
+      "body": "286 прослуховувань (попередній тиждень: 241, ↑19%) · близько 17 год 52 хв\nНові виконавці: 5",
+      "sections": null,
+      "new_line": "5 нових виконавців"
+    },
+    {
+      "lang": "th",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 รายงานการฟังวันนี้ (20/10)",
+      "summary": "เล่น 42 ครั้ง · ประมาณ 2 ชั่วโมง 46 นาที",
+      "body": "เล่น 42 ครั้ง · ประมาณ 2 ชั่วโมง 46 นาที\n\nศิลปินที่ฟังมากที่สุด:\n1. 周杰伦 (12)\n2. 方大同 (8)\n3. 陈绮贞 (5)\n\nอัลบั้มที่ฟังมากที่สุด:\n1. 周杰伦 - 叶惠美 (6)\n2. 方大同 - 15 (5)\n3. 陈绮贞 - 还是会寂寞 (4)\n\nเพลงที่ฟังมากที่สุด:\n1. 周杰伦 - 晴天 (4)\n2. 方大同 - 春风吹 (3)\n3. 陈绮贞 - 越洋电话 (3)\n\nศิลปินใหม่ 2 ราย: Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "ศิลปิน",
+          "title": "ศิลปินที่ฟังมากที่สุด",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "อัลบั้ม",
+          "title": "อัลบั้มที่ฟังมากที่สุด",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "เพลง",
+          "title": "เพลงที่ฟังมากที่สุด",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "ศิลปินใหม่ 2 ราย: Prince, D'Angelo"
+    },
+    {
+      "lang": "th",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 รายงานการฟังวันนี้ (20/10)",
+      "summary": "เล่น 42 ครั้ง · ประมาณ 2 ชั่วโมง 46 นาที",
+      "body": "เล่น 42 ครั้ง · ประมาณ 2 ชั่วโมง 46 นาที\nศิลปินอันดับ 1: 周杰伦\nอัลบั้มอันดับ 1: 周杰伦 - 叶惠美\nเพลงอันดับ 1: 周杰伦 - 晴天\nศิลปินใหม่ (2): Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "ฟังมากที่สุด",
+          "title": "ฟังมากที่สุด",
+          "lines": [
+            "ศิลปิน: 周杰伦 · 12",
+            "อัลบั้ม: 叶惠美 — 周杰伦 · 6",
+            "เพลง: 晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "ศิลปินใหม่ 2 ราย: Prince, D'Angelo"
+    },
+    {
+      "lang": "th",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 รายงานการฟังวันนี้ (20/10)",
+      "summary": "เล่น 42 ครั้ง · ประมาณ 2 ชั่วโมง 46 นาที",
+      "body": "เล่น 42 ครั้ง · ประมาณ 2 ชั่วโมง 46 นาที\nศิลปินใหม่: 2",
+      "sections": null,
+      "new_line": "ศิลปินใหม่ 2 ราย"
+    },
+    {
+      "lang": "th",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 รายงานการฟังสัปดาห์ที่แล้ว (12/10 – 18/10)",
+      "summary": "เล่น 286 ครั้ง (สัปดาห์ก่อนหน้า: 241, ↑19%) · ประมาณ 17 ชั่วโมง 52 นาที",
+      "body": "เล่น 286 ครั้ง (สัปดาห์ก่อนหน้า: 241, ↑19%) · ประมาณ 17 ชั่วโมง 52 นาที\n\nศิลปินที่ฟังมากที่สุด:\n1. 方大同 (61)\n2. 周杰伦 (48)\n3. Prince (33)\n\nอัลบั้มที่ฟังมากที่สุด:\n1. 方大同 - JTW 西游记 (29)\n2. 周杰伦 - 叶惠美 (21)\n3. Prince - For You (17)\n\nเพลงที่ฟังมากที่สุด:\n1. 方大同 - NMW (11)\n2. 周杰伦 - 晴天 (9)\n3. Prince - For You (8)\n\nศิลปินใหม่ 5 ราย: D'Angelo, 林忆莲, 卢广仲 และอื่นๆ",
+      "sections": [
+        {
+          "heading": "ศิลปิน",
+          "title": "ศิลปินที่ฟังมากที่สุด",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "อัลบั้ม",
+          "title": "อัลบั้มที่ฟังมากที่สุด",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "เพลง",
+          "title": "เพลงที่ฟังมากที่สุด",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "ศิลปินใหม่ 5 ราย: D'Angelo, 林忆莲, 卢广仲 และอื่นๆ"
+    },
+    {
+      "lang": "th",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 รายงานการฟังสัปดาห์ที่แล้ว (12/10 – 18/10)",
+      "summary": "เล่น 286 ครั้ง (สัปดาห์ก่อนหน้า: 241, ↑19%) · ประมาณ 17 ชั่วโมง 52 นาที",
+      "body": "เล่น 286 ครั้ง (สัปดาห์ก่อนหน้า: 241, ↑19%) · ประมาณ 17 ชั่วโมง 52 นาที\nศิลปินอันดับ 1: 方大同\nอัลบั้มอันดับ 1: 方大同 - JTW 西游记\nเพลงอันดับ 1: 方大同 - NMW\nศิลปินใหม่ (5): D'Angelo, 林忆莲, 卢广仲",
+      "sections": [
+        {
+          "heading": "ฟังมากที่สุด",
+          "title": "ฟังมากที่สุด",
+          "lines": [
+            "ศิลปิน: 方大同 · 61",
+            "อัลบั้ม: JTW 西游记 — 方大同 · 29",
+            "เพลง: NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "ศิลปินใหม่ 5 ราย: D'Angelo, 林忆莲, 卢广仲 และอื่นๆ"
+    },
+    {
+      "lang": "th",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 รายงานการฟังสัปดาห์ที่แล้ว (12/10 – 18/10)",
+      "summary": "เล่น 286 ครั้ง (สัปดาห์ก่อนหน้า: 241, ↑19%) · ประมาณ 17 ชั่วโมง 52 นาที",
+      "body": "เล่น 286 ครั้ง (สัปดาห์ก่อนหน้า: 241, ↑19%) · ประมาณ 17 ชั่วโมง 52 นาที\nศิลปินใหม่: 5",
+      "sections": null,
+      "new_line": "ศิลปินใหม่ 5 ราย"
+    },
+    {
+      "lang": "tr",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 Bugünün Dinleme Raporu (20.10)",
+      "summary": "42 dinleme · yaklaşık 2 sa 46 dk",
+      "body": "42 dinleme · yaklaşık 2 sa 46 dk\n\nEn çok dinlenen sanatçılar:\n1. 周杰伦 (12)\n2. 方大同 (8)\n3. 陈绮贞 (5)\n\nEn çok dinlenen albümler:\n1. 周杰伦 - 叶惠美 (6)\n2. 方大同 - 15 (5)\n3. 陈绮贞 - 还是会寂寞 (4)\n\nEn çok dinlenen parçalar:\n1. 周杰伦 - 晴天 (4)\n2. 方大同 - 春风吹 (3)\n3. 陈绮贞 - 越洋电话 (3)\n\n2 yeni sanatçı: Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "Sanatçılar",
+          "title": "En çok dinlenen sanatçılar",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "Albümler",
+          "title": "En çok dinlenen albümler",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "Parçalar",
+          "title": "En çok dinlenen parçalar",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "2 yeni sanatçı: Prince, D'Angelo"
+    },
+    {
+      "lang": "tr",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 Bugünün Dinleme Raporu (20.10)",
+      "summary": "42 dinleme · yaklaşık 2 sa 46 dk",
+      "body": "42 dinleme · yaklaşık 2 sa 46 dk\nEn çok dinlenen sanatçı: 周杰伦\nEn çok dinlenen albüm: 周杰伦 - 叶惠美\nEn çok dinlenen parça: 周杰伦 - 晴天\nYeni sanatçılar (2): Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "En çok dinlenenler",
+          "title": "En çok dinlenenler",
+          "lines": [
+            "Sanatçı: 周杰伦 · 12",
+            "Albüm: 叶惠美 — 周杰伦 · 6",
+            "Parça: 晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "2 yeni sanatçı: Prince, D'Angelo"
+    },
+    {
+      "lang": "tr",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 Bugünün Dinleme Raporu (20.10)",
+      "summary": "42 dinleme · yaklaşık 2 sa 46 dk",
+      "body": "42 dinleme · yaklaşık 2 sa 46 dk\nYeni sanatçılar: 2",
+      "sections": null,
+      "new_line": "2 yeni sanatçı"
+    },
+    {
+      "lang": "tr",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 Geçen Haftanın Dinleme Raporu (12.10 – 18.10)",
+      "summary": "286 dinleme (önceki hafta: 241, ↑19%) · yaklaşık 17 sa 52 dk",
+      "body": "286 dinleme (önceki hafta: 241, ↑19%) · yaklaşık 17 sa 52 dk\n\nEn çok dinlenen sanatçılar:\n1. 方大同 (61)\n2. 周杰伦 (48)\n3. Prince (33)\n\nEn çok dinlenen albümler:\n1. 方大同 - JTW 西游记 (29)\n2. 周杰伦 - 叶惠美 (21)\n3. Prince - For You (17)\n\nEn çok dinlenen parçalar:\n1. 方大同 - NMW (11)\n2. 周杰伦 - 晴天 (9)\n3. Prince - For You (8)\n\n5 yeni sanatçı: D'Angelo, 林忆莲, 卢广仲 ve diğerleri",
+      "sections": [
+        {
+          "heading": "Sanatçılar",
+          "title": "En çok dinlenen sanatçılar",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "Albümler",
+          "title": "En çok dinlenen albümler",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "Parçalar",
+          "title": "En çok dinlenen parçalar",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "5 yeni sanatçı: D'Angelo, 林忆莲, 卢广仲 ve diğerleri"
+    },
+    {
+      "lang": "tr",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 Geçen Haftanın Dinleme Raporu (12.10 – 18.10)",
+      "summary": "286 dinleme (önceki hafta: 241, ↑19%) · yaklaşık 17 sa 52 dk",
+      "body": "286 dinleme (önceki hafta: 241, ↑19%) · yaklaşık 17 sa 52 dk\nEn çok dinlenen sanatçı: 方大同\nEn çok dinlenen albüm: 方大同 - JTW 西游记\nEn çok dinlenen parça: 方大同 - NMW\nYeni sanatçılar (5): D'Angelo, 林忆莲, 卢广仲",
+      "sections": [
+        {
+          "heading": "En çok dinlenenler",
+          "title": "En çok dinlenenler",
+          "lines": [
+            "Sanatçı: 方大同 · 61",
+            "Albüm: JTW 西游记 — 方大同 · 29",
+            "Parça: NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "5 yeni sanatçı: D'Angelo, 林忆莲, 卢广仲 ve diğerleri"
+    },
+    {
+      "lang": "tr",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 Geçen Haftanın Dinleme Raporu (12.10 – 18.10)",
+      "summary": "286 dinleme (önceki hafta: 241, ↑19%) · yaklaşık 17 sa 52 dk",
+      "body": "286 dinleme (önceki hafta: 241, ↑19%) · yaklaşık 17 sa 52 dk\nYeni sanatçılar: 5",
+      "sections": null,
+      "new_line": "5 yeni sanatçı"
+    },
+    {
+      "lang": "hi",
+      "kind": "daily",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎧 आज की सुनने की रिपोर्ट (20/10)",
+      "summary": "42 बार सुना गया · लगभग 2 घं॰ 46 मि॰",
+      "body": "42 बार सुना गया · लगभग 2 घं॰ 46 मि॰\n\nटॉप कलाकार :\n1. 周杰伦 (12)\n2. 方大同 (8)\n3. 陈绮贞 (5)\n\nटॉप ऐल्बम :\n1. 周杰伦 - 叶惠美 (6)\n2. 方大同 - 15 (5)\n3. 陈绮贞 - 还是会寂寞 (4)\n\nटॉप गीत :\n1. 周杰伦 - 晴天 (4)\n2. 方大同 - 春风吹 (3)\n3. 陈绮贞 - 越洋电话 (3)\n\n2 नए कलाकार : Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "कलाकार",
+          "title": "टॉप कलाकार",
+          "lines": [
+            "1. 周杰伦 · 12",
+            "2. 方大同 · 8",
+            "3. 陈绮贞 · 5"
+          ]
+        },
+        {
+          "heading": "ऐल्बम",
+          "title": "टॉप ऐल्बम",
+          "lines": [
+            "1. 叶惠美 — 周杰伦 · 6",
+            "2. 15 — 方大同 · 5",
+            "3. 还是会寂寞 — 陈绮贞 · 4"
+          ]
+        },
+        {
+          "heading": "गीत",
+          "title": "टॉप गीत",
+          "lines": [
+            "1. 晴天 — 周杰伦 · 4",
+            "2. 春风吹 — 方大同 · 3",
+            "3. 越洋电话 — 陈绮贞 · 3"
+          ]
+        }
+      ],
+      "new_line": "2 नए कलाकार : Prince, D'Angelo"
+    },
+    {
+      "lang": "hi",
+      "kind": "daily",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎧 आज की सुनने की रिपोर्ट (20/10)",
+      "summary": "42 बार सुना गया · लगभग 2 घं॰ 46 मि॰",
+      "body": "42 बार सुना गया · लगभग 2 घं॰ 46 मि॰\nटॉप कलाकार : 周杰伦\nटॉप ऐल्बम : 周杰伦 - 叶惠美\nटॉप गीत : 周杰伦 - 晴天\nनए कलाकार (2) : Prince, D'Angelo",
+      "sections": [
+        {
+          "heading": "सबसे ज़्यादा सुने गए",
+          "title": "सबसे ज़्यादा सुने गए",
+          "lines": [
+            "कलाकार : 周杰伦 · 12",
+            "ऐल्बम : 叶惠美 — 周杰伦 · 6",
+            "गीत : 晴天 — 周杰伦 · 4"
+          ]
+        }
+      ],
+      "new_line": "2 नए कलाकार : Prince, D'Angelo"
+    },
+    {
+      "lang": "hi",
+      "kind": "daily",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎧 आज की सुनने की रिपोर्ट (20/10)",
+      "summary": "42 बार सुना गया · लगभग 2 घं॰ 46 मि॰",
+      "body": "42 बार सुना गया · लगभग 2 घं॰ 46 मि॰\nनए कलाकार : 2",
+      "sections": null,
+      "new_line": "2 नए कलाकार"
+    },
+    {
+      "lang": "hi",
+      "kind": "weekly",
+      "style": "full",
+      "top_n": 3,
+      "title": "🎵 पिछले सप्ताह की सुनने की रिपोर्ट (12/10 – 18/10)",
+      "summary": "286 बार सुना गया (पिछला सप्ताह : 241, ↑19%) · लगभग 17 घं॰ 52 मि॰",
+      "body": "286 बार सुना गया (पिछला सप्ताह : 241, ↑19%) · लगभग 17 घं॰ 52 मि॰\n\nटॉप कलाकार :\n1. 方大同 (61)\n2. 周杰伦 (48)\n3. Prince (33)\n\nटॉप ऐल्बम :\n1. 方大同 - JTW 西游记 (29)\n2. 周杰伦 - 叶惠美 (21)\n3. Prince - For You (17)\n\nटॉप गीत :\n1. 方大同 - NMW (11)\n2. 周杰伦 - 晴天 (9)\n3. Prince - For You (8)\n\n5 नए कलाकार : D'Angelo, 林忆莲, 卢广仲 और अन्य",
+      "sections": [
+        {
+          "heading": "कलाकार",
+          "title": "टॉप कलाकार",
+          "lines": [
+            "1. 方大同 · 61",
+            "2. 周杰伦 · 48",
+            "3. Prince · 33"
+          ]
+        },
+        {
+          "heading": "ऐल्बम",
+          "title": "टॉप ऐल्बम",
+          "lines": [
+            "1. JTW 西游记 — 方大同 · 29",
+            "2. 叶惠美 — 周杰伦 · 21",
+            "3. For You — Prince · 17"
+          ]
+        },
+        {
+          "heading": "गीत",
+          "title": "टॉप गीत",
+          "lines": [
+            "1. NMW — 方大同 · 11",
+            "2. 晴天 — 周杰伦 · 9",
+            "3. For You — Prince · 8"
+          ]
+        }
+      ],
+      "new_line": "5 नए कलाकार : D'Angelo, 林忆莲, 卢广仲 और अन्य"
+    },
+    {
+      "lang": "hi",
+      "kind": "weekly",
+      "style": "brief",
+      "top_n": 3,
+      "title": "🎵 पिछले सप्ताह की सुनने की रिपोर्ट (12/10 – 18/10)",
+      "summary": "286 बार सुना गया (पिछला सप्ताह : 241, ↑19%) · लगभग 17 घं॰ 52 मि॰",
+      "body": "286 बार सुना गया (पिछला सप्ताह : 241, ↑19%) · लगभग 17 घं॰ 52 मि॰\nटॉप कलाकार : 方大同\nटॉप ऐल्बम : 方大同 - JTW 西游记\nटॉप गीत : 方大同 - NMW\nनए कलाकार (5) : D'Angelo, 林忆莲, 卢广仲",
+      "sections": [
+        {
+          "heading": "सबसे ज़्यादा सुने गए",
+          "title": "सबसे ज़्यादा सुने गए",
+          "lines": [
+            "कलाकार : 方大同 · 61",
+            "ऐल्बम : JTW 西游记 — 方大同 · 29",
+            "गीत : NMW — 方大同 · 11"
+          ]
+        }
+      ],
+      "new_line": "5 नए कलाकार : D'Angelo, 林忆莲, 卢广仲 और अन्य"
+    },
+    {
+      "lang": "hi",
+      "kind": "weekly",
+      "style": "overview",
+      "top_n": 3,
+      "title": "🎵 पिछले सप्ताह की सुनने की रिपोर्ट (12/10 – 18/10)",
+      "summary": "286 बार सुना गया (पिछला सप्ताह : 241, ↑19%) · लगभग 17 घं॰ 52 मि॰",
+      "body": "286 बार सुना गया (पिछला सप्ताह : 241, ↑19%) · लगभग 17 घं॰ 52 मि॰\nनए कलाकार : 5",
+      "sections": null,
+      "new_line": "5 नए कलाकार"
+    }
+  ]
+}

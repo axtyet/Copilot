@@ -80,13 +80,16 @@ struct PlayerDrawerHeader: View {
     }
 }
 
-private extension View {
+extension View {
     @ViewBuilder func playerDrawerGlass(in shape: some Shape, interactive: Bool) -> some View {
-        if #available(iOS 26.0, *) {
-            glassEffect(.regular.interactive(interactive).tint(.black.opacity(AppConstants.PlayerUI.Opacity.overlayStrong)), in: shape)
-        } else {
-            background(.ultraThinMaterial, in: shape)
+        Group {
+            if #available(iOS 26.0, *) {
+                glassEffect(.regular.interactive(interactive).tint(.black.opacity(AppConstants.PlayerUI.Opacity.overlayStrong)), in: shape)
+            } else {
+                background(.ultraThinMaterial, in: shape)
+            }
         }
+        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -116,21 +119,13 @@ private struct PlayerDrawerSurface: ViewModifier {
             }
             .overlay { border.allowsHitTesting(false) }
             .shadow(color: .black.opacity(0.2), radius: 20, y: 10)
+            .environment(\.colorScheme, .dark)
     }
 }
 
 extension View {
     func playerDrawerSurface(concentricMinimumRadius: CGFloat? = nil) -> some View {
         modifier(PlayerDrawerSurface(concentricMinimumRadius: concentricMinimumRadius))
-    }
-
-    @ViewBuilder
-    func playerGlassContainer(spacing: CGFloat) -> some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: spacing) { self }
-        } else {
-            self
-        }
     }
 
     func playerGlass(in shape: some Shape, interactive: Bool = true) -> some View {
@@ -271,11 +266,21 @@ private nonisolated struct PlayerThumbnailProcessor: ImageProcessor {
 }
 
 extension KFImage {
-    static func playerThumbnail(url: URL?, size: CGSize, displayScale: CGFloat, fillsSlot: Bool) -> KFImage {
+    static func playerThumbnail(
+        url: URL?,
+        size: CGSize,
+        displayScale: CGFloat,
+        fillsSlot: Bool,
+        liveType: LiveType? = nil,
+        pluginId: String? = nil
+    ) -> KFImage {
         let pixels = CGSize(width: ceil(size.width * displayScale * 1.25),
                             height: ceil(size.height * displayScale * 1.25))
         // A first-frame read of a cached original must stay separate from animated avatar consumers.
-        let image = KFImage.url(url, cacheKey: url.map { "app.player.thumbnail." + $0.cacheKey })
+        let baseKey = url.map { "app.player.thumbnail." + $0.cacheKey }
+        let policy = liveType.flatMap(PlatformHostBehavior.imageLoadingPolicy(for:))
+            ?? pluginId.flatMap(PlatformHostBehavior.imageLoadingPolicy(forPluginId:))
+        let image = KFImage.pluginURL(url, cacheKey: baseKey, policy: policy)
         image.options.onlyLoadFirstFrame = true
         return image
             .setProcessor(PlayerThumbnailProcessor(pixels: pixels, fillsSlot: fillsSlot))
@@ -309,7 +314,7 @@ struct PlayerRoomIdentity: View {
         HStack(spacing: 8) {
             let avatarURL = room.userHeadImg.isEmpty ? nil : URL(string: room.userHeadImg)
             KFImage.playerThumbnail(url: avatarURL, size: CGSize(width: 28, height: 28),
-                                          displayScale: displayScale, fillsSlot: true)
+                                          displayScale: displayScale, fillsSlot: true, liveType: room.liveType)
                 .placeholder {
                     PlayerChrome.avatarPlaceholder(for: room, size: 24, color: .white.opacity(0.7))
                 }
@@ -344,14 +349,17 @@ private struct PlayerGlassModifier<GlassShape: Shape>: ViewModifier {
     let interactive: Bool
 
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            let glass = Glass.regular.tint(.black.opacity(0.45)).interactive(interactive)
-            content.background {
-                Color.clear.glassEffect(glass, in: glassShape)
+        Group {
+            if #available(iOS 26.0, *) {
+                let glass = Glass.regular.tint(.black.opacity(0.45)).interactive(interactive)
+                content.background {
+                    Color.clear.glassEffect(glass, in: glassShape)
+                }
+            } else {
+                content.background(.ultraThinMaterial, in: glassShape)
             }
-        } else {
-            content.background(.ultraThinMaterial, in: glassShape)
         }
+        .environment(\.colorScheme, .dark)
     }
 }
 

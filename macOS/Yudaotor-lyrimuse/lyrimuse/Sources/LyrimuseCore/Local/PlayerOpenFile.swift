@@ -1,0 +1,414 @@
+import Foundation
+import os
+
+/// QQ 音乐、网易云、酷狗用「打开文件」、酷我从「下载的音乐」、Spotify 从它的「本地文件」列表放本机的音频文件时,以及 foobar2000、Swinsian、Cog、IINA(只放本机文件,
+/// 只开着正在放的那一个;它们自己报的标签已经齐全,这里主要为了拿到路径)、MyGo Music 放本机文件时,按快照里的进程号找到它开着的
+/// 那个文件(`ProcessOpenFiles`;快照没带进程号时按 bundle id 找主进程,Spotify 的快照来自脚本、不带):
+/// 路径写进播放状态(`local_file`,引擎读同名 .lrc 和文件里的歌词)、没报封面时用这个文件自带的封面(取之前核对它此刻还开着,
+/// `playingFilePath`);标签里有歌名时换成标签里的
+/// 歌手、歌名、专辑和精确时长(网易云把带扩展名的文件名报成歌名,酷狗不读标签、按文件名拆歌手歌名)。
+/// 在线播放时它们开着的是自己的缓存(网易云 `.uc!`、Spotify 没有扩展名的缓存文件,酷我不开文件),不在 `PlayerTitleSplit.audioExtensions`
+/// 里,不会认成本机文件;MyGo 插件音源的缓存是带完整标签的 .mp3,按目录排除(`isPlayerCache`)。MyGo、Cog 把多位歌手用「, 」连起来报,
+/// 照原样对不上时另按 `joinedArtistsMatch` 认。见 02 章决策 188、196、206、241、248、320。
+public enum PlayerOpenFile {
+    public static let bundleIDs: Set<String> = [
+        PlaybackPlayer.qqMusic.bundleIdentifier, PlaybackPlayer.netease.bundleIdentifier,
+        PlaybackPlayer.kugou.bundleIdentifier, PlaybackPlayer.spotify.bundleIdentifier,
+        PlaybackPlayer.foobar2000.bundleIdentifier, PlaybackPlayer.swinsian.bundleIdentifier,
+        PlaybackPlayer.mygoMusic.bundleIdentifier, PlaybackPlayer.kuwo.bundleIdentifier,
+        PlaybackPlayer.cog.bundleIdentifier, PlaybackPlayer.iina.bundleIdentifier,
+    ]
+
+    /// 没写歌名的文件报成不带扩展名的文件名的播放器(`fileNameIdentity` 的 `acceptsBaseName`)。
+    static let baseNameBundleIDs: Set<String> = [
+        PlaybackPlayer.foobar2000.bundleIdentifier, PlaybackPlayer.swinsian.bundleIdentifier,
+        PlaybackPlayer.mygoMusic.bundleIdentifier,
+    ]
+
+    /// 把标签里的多位歌手用「, 」连起来报的播放器(`joinedArtistsMatch`)。
+    public static let joinedArtistsBundleIDs: Set<String> = [
+        PlaybackPlayer.mygoMusic.bundleIdentifier, PlaybackPlayer.cog.bundleIdentifier,
+        PlaybackPlayer.foobar2000.bundleIdentifier,
+    ]
+
+    /// 播放器放在线音源时开着的缓存文件:MyGo 插件音源下到 `~/Library/Caches/MyGo Music/songs/`,文件带完整标签、按标签对得上,
+    /// 不算本机文件(不交引擎读 .lrc、不拿正在下的文件估时长)。纯函数,selftest 覆盖。
+    public static func isPlayerCache(_ path: String) -> Bool {
+        path.contains("/Library/Caches/MyGo Music/")
+    }
+
+    private static let logger = Logger(subsystem: LyrimuseIdentity.logSubsystem, category: "player-file")
+
+    /// 播放器报的这一首是不是这个文件。三种报法都认:标签里的歌名(QQ;报了歌手时还得跟标签一致)、带或不带扩展名的
+    /// 文件名(网易云)、文件名在第一个 `-` 处拆开去掉空白的歌手和歌名(酷狗)。两边连续空白压成一个比;两边都有时长时差
+    /// 1.5 秒以内。`underscoresControls`:标签先照 `underscoringControls` 换过再比(foobar2000)。
+    /// 按 GBK / Big5 存的老标签,AudioToolbox 按 Latin-1 解成乱码,播放器的解法不一定一样,三种都认(`sameTag`):乱码原样相同、
+    /// 标签按 Windows-1252 显示后相同(foobar2000,0x80~0x9F 跟 Latin-1 不同)、两边各自还原乱码后相同(播放器自己解出了中文)。
+    /// 见 02 章决策 260。标签存了几份值、报的不是原样的另由 `repeatsMatch` 认。纯函数,selftest 覆盖。
+    public static func fileMatches(reportedArtist: String, reportedTitle: String, reportedDuration: Double?,
+                                   tags: LocalAudioFileTags?, fileName: String, underscoresControls: Bool = false) -> Bool {
+        if let reportedDuration, let duration = tags?.duration, abs(duration - reportedDuration) > 1.5 { return false }
+        let title = PlayerTitleSplit.collapsedWhitespace(reportedTitle)
+        let artist = PlayerTitleSplit.collapsedWhitespace(reportedArtist)
+        guard !title.isEmpty else { return false }
+        func shown(_ tag: String) -> String {
+            PlayerTitleSplit.collapsedWhitespace(underscoresControls ? underscoringControls(tag) : tag)
+        }
+        if let tags, !tags.title.isEmpty, sameTag(artist: shown(tags.artist), title: shown(tags.title), reportedArtist: artist,
+                                                  reportedTitle: title) { return true }
+        let base = PlayerTitleSplit.strippingAudioExtension(fileName)
+        if title == PlayerTitleSplit.collapsedWhitespace(fileName) || title == PlayerTitleSplit.collapsedWhitespace(base) {
+            return true
+        }
+        if let dash = base.firstIndex(of: "-") {
+            let left = PlayerTitleSplit.collapsedWhitespace(String(base[..<dash]))
+            let right = PlayerTitleSplit.collapsedWhitespace(String(base[base.index(after: dash)...]))
+            if !left.isEmpty, left == artist, right == title { return true }
+        }
+        return false
+    }
+
+    /// 标签存了几份值(「;」连着一份乱码、一份正常文字)、播放器报的不是标签原样时认这个文件:两边按同一个判据收成一份后相同
+    /// (`RepeatedTagValues.sameTrack`),时长照 `fileMatches` 核。比 `fileMatches` 宽,`matchingOpenFile` 只在开着的文件里只有一个
+    /// 这样对得上时才用。见 02 章决策 319。纯函数,selftest 覆盖。
+    public static func repeatsMatch(reportedArtist: String, reportedTitle: String, reportedDuration: Double?,
+                                    tags: LocalAudioFileTags?) -> Bool {
+        guard let tags, !tags.title.isEmpty else { return false }
+        if let reportedDuration, let duration = tags.duration, abs(duration - reportedDuration) > 1.5 { return false }
+        let title = PlayerTitleSplit.collapsedWhitespace(reportedTitle)
+        guard !title.isEmpty else { return false }
+        let fixed = PlayerTitleSplit.repairingCJKMojibake([PlayerTitleSplit.collapsedWhitespace(tags.artist),
+                                                           PlayerTitleSplit.collapsedWhitespace(tags.title)])
+        return RepeatedTagValues.sameTrack(tagArtist: fixed[0], tagTitle: fixed[1],
+                                           reportedArtist: PlayerTitleSplit.collapsedWhitespace(reportedArtist), reportedTitle: title)
+    }
+
+    /// 播放器报的歌手是标签里的几位用「, 」连起来的、歌名相同时认这个文件,时长照 `fileMatches` 核,歌手不分大小写。两种连法:
+    /// 标签按 `joinedArtists` 拆开再连起来跟报的相同(MyGo);报的以标签那份加「, 」开头(Cog:一栏存了几个值,ID3v2.4 文本帧里
+    /// 用 0 字节隔开的、FLAC 的几条 ARTIST,AudioToolbox 只读出第一个)。比 `fileMatches` 宽,`matchingOpenFile` 只在照原样、
+    /// 按多值标签收过都对不上、开着的文件里只有一个这样对得上时才用,认上后歌手留播放器报的那份。见 02 章决策 320。纯函数,selftest 覆盖。
+    public static func joinedArtistsMatch(reportedArtist: String, reportedTitle: String, reportedDuration: Double?,
+                                          tags: LocalAudioFileTags?) -> Bool {
+        guard let tags, !tags.title.isEmpty else { return false }
+        if let reportedDuration, let duration = tags.duration, abs(duration - reportedDuration) > 1.5 { return false }
+        let title = PlayerTitleSplit.collapsedWhitespace(reportedTitle)
+        guard !title.isEmpty, title == PlayerTitleSplit.collapsedWhitespace(tags.title) else { return false }
+        let reported = PlayerTitleSplit.collapsedWhitespace(reportedArtist).lowercased()
+        let tag = PlayerTitleSplit.collapsedWhitespace(tags.artist).lowercased()
+        guard !reported.isEmpty, !tag.isEmpty, reported != tag else { return false }
+        return joinedArtists(tag) == reported || reported.hasPrefix(tag + ", ")
+    }
+
+    /// 标签里的歌手按 MyGo 的分隔符(` / `、`;`、`、`、` feat. `、` ft. `,不分大小写)拆开,去掉首尾空白、空的和重复的
+    /// (不分大小写,留先出现的),再用「, 」连起来。不按「,」拆:「Earth, Wind & Fire」是一位。纯函数,selftest 覆盖。
+    public static func joinedArtists(_ tag: String) -> String {
+        var text = tag
+        for separator in [" / ", ";", "、", " feat. ", " ft. "] {
+            text = text.replacingOccurrences(of: separator, with: "\u{1F}", options: .caseInsensitive)
+        }
+        var names: [String] = [], seen: Set<String> = []
+        for part in text.split(separator: "\u{1F}") {
+            let name = part.trimmingCharacters(in: .whitespaces)
+            if !name.isEmpty, seen.insert(name.lowercased()).inserted { names.append(name) }
+        }
+        return names.joined(separator: ", ")
+    }
+
+    /// 文件标签的歌手、歌名跟播放器报的是同一串;`reportedArtist` 为空时只比歌名。见 `fileMatches`。
+    static func sameTag(artist: String, title: String, reportedArtist: String, reportedTitle: String) -> Bool {
+        func same(_ tag: String, _ reported: String) -> Bool {
+            tag == reported || PlayerTitleSplit.windows1252Shown(tag) == reported
+        }
+        if same(title, reportedTitle), reportedArtist.isEmpty || same(artist, reportedArtist) { return true }
+        let fixed = PlayerTitleSplit.repairingCJKMojibake([artist, title])
+        let fixedReported = PlayerTitleSplit.repairingCJKMojibake([reportedArtist, reportedTitle])
+        return fixed[1] == fixedReported[1] && (reportedArtist.isEmpty || fixed[0] == fixedReported[0])
+    }
+
+    /// foobar2000 报标签时每个控制字符(换行、回车、制表符)各换成一个 `_`(`\r\n` 是两个),见 02 章决策 210。纯函数,selftest 覆盖。
+    public static func underscoringControls(_ text: String) -> String {
+        var out = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars { out.append(scalar.value < 0x20 ? "_" : scalar) }
+        return String(out)
+    }
+
+    /// 没写歌名的文件、播放器把带扩展名的文件名报成歌名时(网易云;`acceptsBaseName` 时不带扩展名的也认,foobar2000):
+    /// 去掉扩展名和音轨号,按第一个 ` - ` 拆成歌手和歌名(播放器报了歌手就用它报的)。别的报法原样留着,返回 nil。纯函数,selftest 覆盖。
+    public static func fileNameIdentity(reportedArtist: String, reportedTitle: String, fileName: String,
+                                        duration: Double?, acceptsBaseName: Bool = false) -> PlayerTitleSplit.FileIdentity? {
+        let base = PlayerTitleSplit.strippingAudioExtension(fileName)
+        let reported = PlayerTitleSplit.collapsedWhitespace(reportedTitle)
+        guard base != fileName,
+              reported == PlayerTitleSplit.collapsedWhitespace(fileName)
+                || (acceptsBaseName && reported == PlayerTitleSplit.collapsedWhitespace(base)) else { return nil }
+        let name = PlayerTitleSplit.repairingCJKMojibake(PlayerTitleSplit.strippingTrackNumber(base))
+        var artist = reportedArtist.trimmingCharacters(in: .whitespaces), title = name
+        if let dash = name.range(of: " - ") {
+            let left = name[..<dash.lowerBound].trimmingCharacters(in: .whitespaces)
+            let right = PlayerTitleSplit.strippingTrackNumber(name[dash.upperBound...].trimmingCharacters(in: .whitespaces))
+            if !left.isEmpty, !right.isEmpty {
+                title = right
+                if artist.isEmpty { artist = left }
+            }
+        }
+        return PlayerTitleSplit.FileIdentity(artist: artist, title: title, album: "", duration: duration)
+    }
+
+    private struct CacheEntry: Sendable {
+        var identity: PlayerTitleSplit.FileIdentity?
+        var path: String?
+        var checkedAt: Date
+        var attempts: Int
+        /// 找的时候问的那个进程。
+        var pid: Int32
+    }
+
+    /// 按播放器报的(歌手、歌名)记,同一首每拍不重复读盘;没找到的按 `PlayerTitleSplit.shouldLookUpFile` 的节奏再找,
+    /// 找到过的报的时长跟文件对不上时重找(`cachedFileMatches`)。
+    private static let cache = OSAllocatedUnfairLock<[String: CacheEntry]>(initialState: [:])
+
+    private static func cacheKey(artist: String?, title: String) -> String { (artist ?? "") + "\u{1F}" + title }
+
+    /// MyGo 上一拍的 `mygoLookUpKey`;变了就重找。
+    private static let lastMyGoKey = OSAllocatedUnfairLock<String?>(initialState: nil)
+
+    /// MyGo 同一首(歌手、歌名)重找之后对上的文件变了(本机文件和插件音源前后接着放,曲目身份不变、换歌的回读不会来)。
+    /// 在轮询的后台线程上发。
+    public static let mygoSourceChangedNotification = Notification.Name("lyrimuse.playerOpenFile.mygoSourceChanged")
+
+    /// MyGo 这一拍拿来判「换没换、要不要重找开着的文件」的键:(歌手、歌名)加系统会话这一条的标识。同名同歌手的本机文件和插件
+    /// 音源前后接着放时只有后者变;暂停、跳转也会换标识,多找一次,结果不变。见 02 章决策 252。
+    public static func mygoLookUpKey(trackKey: String, item: String?) -> String {
+        trackKey + "\u{1F}" + (item ?? "")
+    }
+
+    /// 重找之后要不要报「对上的文件变了」:这一首之前找过(`previous` 非 nil),且这次对上的路径跟上次不同。
+    public static func sourceChanged(previous: String??, found: String?) -> Bool {
+        guard let previous else { return false }
+        return previous != found
+    }
+
+    /// 在放网络流,不按开着的文件认:Cog 时长报 0(`CogStream.isNetworkStream`);foobar2000 没有正数时长(放流不报时长,
+    /// 本地文件都报,`PlayerTitleSplit.isStream`)。别的播放器为 false。纯函数,selftest 覆盖。见 02 章决策 275、277。
+    public static func playsNetworkStream(bundleID: String?, duration: Double?) -> Bool {
+        if bundleID == PlaybackPlayer.foobar2000.bundleIdentifier { return PlayerTitleSplit.isStream(duration: duration) }
+        return CogStream.isNetworkStream(bundleID: bundleID, duration: duration)
+    }
+
+    /// 换到快照上:对上了开着的文件、标签里有歌名就换成标签那份;都不用换时原样返回。会读盘(同一首只读一次),在轮询的后台线程上调。
+    public static func applied(to snapshot: MediaControlSnapshot?, now: Date = Date()) -> MediaControlSnapshot? {
+        // 放网络流时没有开着的文件:按(歌手、歌名)记下的本机文件跟电台里的歌同名时,别把它的时长和标签套上去
+        // (`cachedFileMatches` 在流没报时长时算对上;Cog 那份有曲长没位置,下游每拍按 0 秒重锚)。
+        guard let snapshot, !SourceKnockout.isOut(.playerFile), let bundleID = snapshot.bundleIdentifier, bundleIDs.contains(bundleID),
+              !playsNetworkStream(bundleID: bundleID, duration: snapshot.duration),
+              let title = snapshot.title, !title.isEmpty,
+              let file = fileIdentity(artist: snapshot.artist, title: title, duration: snapshot.duration,
+                                      pid: snapshot.processIdentifier ?? PlayerProcess.pid(bundleID: bundleID).map { Int($0) },
+                                      foobar: bundleID == PlaybackPlayer.foobar2000.bundleIdentifier,
+                                      baseName: baseNameBundleIDs.contains(bundleID),
+                                      mygo: bundleID == PlaybackPlayer.mygoMusic.bundleIdentifier, item: snapshot.nowPlayingItemID,
+                                      collapsesDuplicateValues: bundleID == IINAPlayerInfo.bundleID,
+                                      joinsArtists: joinedArtistsBundleIDs.contains(bundleID), now: now) else { return snapshot }
+        var out = snapshot.withTitle(file.title)
+        if !file.artist.isEmpty { out = out.withArtist(file.artist) }
+        if !file.album.isEmpty { out = out.withAlbum(file.album) }
+        if let duration = file.duration { out = out.withDuration(duration) }
+        out.republishDueBy = snapshot.republishDueBy
+        return out
+    }
+
+    /// `pid` 只在要读盘时才取(缓存命中时不找进程)。`foobar`:标签里的控制字符按 `_` 比;`baseName`:不带扩展名的文件名也拆。
+    /// `mygo`:MyGo 放过的本机文件一直开着,插件音源放同名同歌手的歌时按(歌手、歌名)记的那份会认错:每换一首重找一次,
+    /// 缓存目录里开着的文件对得上这一首就是插件音源、不算本机文件(`matchingOpenFile`)。见 02 章决策 251。
+    /// `item`:系统会话这一条的标识,MyGo 按 `mygoLookUpKey` 判换没换。标签身份已按严的判据收过多值(`PlayerTitleSplit.identity(from:)`);
+    /// `collapsesDuplicateValues`:再按 IINA 那套宽的收一遍(同一份写两遍也收,`IINAPlayerInfo.collapsingDuplicateValues`)。
+    /// `joinsArtists`:报的歌手是标签里的几位用「, 」连起来的也认(`joinedArtistsMatch`)。
+    static func fileIdentity(artist: String?, title: String, duration: Double?, pid: @autoclosure () -> Int?,
+                             foobar: Bool = false, baseName: Bool = false, mygo: Bool = false, item: String? = nil,
+                             collapsesDuplicateValues: Bool = false, joinsArtists: Bool = false,
+                             now: Date = Date()) -> PlayerTitleSplit.FileIdentity? {
+        let key = cacheKey(artist: artist, title: title)
+        let lookUpKey = mygoLookUpKey(trackKey: key, item: item)
+        let newTrack = mygo && lastMyGoKey.withLock { last in
+            defer { last = lookUpKey }
+            return last != lookUpKey
+        }
+        if !newTrack, let hit = cache.withLock({ $0[key] }),
+           !PlayerTitleSplit.shouldLookUpFile(found: hit.path != nil, attempts: hit.attempts,
+                                              sinceChecked: now.timeIntervalSince(hit.checkedAt)),
+           hit.path == nil || cachedFileMatches(fileDuration: hit.identity?.duration, reportedDuration: duration) {
+            return hit.identity
+        }
+        guard let pid = pid(), pid > 0 else { return nil }
+        var found = lookUp(artist: artist ?? "", title: title, duration: duration, pid: pid_t(pid), foobar: foobar,
+                           baseName: baseName, skipsWhenCacheMatches: mygo, joinsArtists: joinsArtists)
+        if collapsesDuplicateValues, let identity = found?.identity {
+            found?.identity = IINAPlayerInfo.collapsingDuplicateValues(identity)
+        }
+        let previousPath: String?? = cache.withLock { entries in
+            if entries.count > 64 { entries.removeAll() }
+            let previous = entries[key]
+            let attempts = (previous?.attempts ?? 0) >= PlayerTitleSplit.maxAttempts ? 1 : (previous?.attempts ?? 0) + 1
+            entries[key] = CacheEntry(identity: found?.identity, path: found?.path, checkedAt: now, attempts: attempts,
+                                      pid: Int32(pid))
+            return previous.map { $0.path }
+        }
+        if mygo, sourceChanged(previous: previousPath, found: found?.path) {
+            NotificationCenter.default.post(name: mygoSourceChangedNotification, object: nil)
+        }
+        return found?.identity
+    }
+
+    /// 按(歌手、歌名)记下的文件还是不是报的这一首:两边都有时长时差在 1.5 秒以内(同 `fileMatches`)。同名同歌手的单曲版和专辑版
+    /// 前后接着放时,记下的是前一个。纯函数,selftest 覆盖。
+    public static func cachedFileMatches(fileDuration: Double?, reportedDuration: Double?) -> Bool {
+        guard let fileDuration, let reportedDuration, fileDuration > 0, reportedDuration > 0 else { return true }
+        return abs(fileDuration - reportedDuration) <= 1.5
+    }
+
+    /// 取封面用的那个文件:按(歌手、歌名)记下的文件此刻还开着才算;记下的没开着、开着别的音频文件时当场重找一次(同名同歌手的
+    /// 另一个文件)。一个音频文件都没开着(在线播放同名的歌、已经停了)为 nil,不挂记下的那个文件的封面。会读盘,别在主线程调。
+    public static func playingFilePath(bundleID: String?, rawArtist: String?, rawTitle: String?) -> String? {
+        guard !SourceKnockout.isOut(.playerFile), let bundleID, bundleIDs.contains(bundleID), let rawTitle,
+              let entry = cache.withLock({ $0[cacheKey(artist: rawArtist, title: rawTitle)] }), let cached = entry.path
+        else { return nil }
+        let audio = ProcessOpenFiles.paths(pid: entry.pid)
+            .filter { PlayerTitleSplit.audioExtensions.contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }
+        return playingFile(cachedPath: cached, openAudioPaths: audio) {
+            lookUp(artist: rawArtist ?? "", title: rawTitle, duration: nil, pid: entry.pid,
+                   foobar: bundleID == PlaybackPlayer.foobar2000.bundleIdentifier,
+                   baseName: baseNameBundleIDs.contains(bundleID),
+                   skipsWhenCacheMatches: bundleID == PlaybackPlayer.mygoMusic.bundleIdentifier,
+                   joinsArtists: joinedArtistsBundleIDs.contains(bundleID))?.path
+        }
+    }
+
+    /// 记下的文件还开着就用它;一个音频文件都没开着为 nil;开着别的就交给 `lookUp` 重找。纯函数,selftest 覆盖。
+    public static func playingFile(cachedPath: String, openAudioPaths: [String], lookUp: () -> String?) -> String? {
+        if openAudioPaths.contains(cachedPath) { return cachedPath }
+        return openAudioPaths.isEmpty ? nil : lookUp()
+    }
+
+    /// 播放器原样报的(歌手、歌名)换成的标签身份(`applied` 找到过才有,不读盘)。独立取回的封面载荷按它算曲目标识,
+    /// 跟换过的快照对得上(`PlayerArtistFix.correctedTrackKey`)。
+    public static func identity(bundleID: String?, rawArtist: String?, rawTitle: String?) -> PlayerTitleSplit.FileIdentity? {
+        guard let bundleID, bundleIDs.contains(bundleID), let rawTitle else { return nil }
+        return cache.withLock { $0[cacheKey(artist: rawArtist, title: rawTitle)]?.identity }
+    }
+
+    /// 播放器原样报的(歌手、歌名)对上的那个文件(`applied` 找到过才有,不读盘)。取封面不用它,用 `playingFilePath`。
+    public static func currentFilePath(bundleID: String?, rawArtist: String?, rawTitle: String?) -> String? {
+        guard !SourceKnockout.isOut(.playerFile), let bundleID, bundleIDs.contains(bundleID), let rawTitle else { return nil }
+        return cache.withLock { $0[cacheKey(artist: rawArtist, title: rawTitle)]?.path }
+    }
+
+    /// 换过之后的这首(歌手、歌名)对上的那个文件(不读盘)。写给引擎的播放状态用(`local_file`)。
+    public static func currentFilePath(bundleID: String?, artist: String, title: String) -> String? {
+        guard !SourceKnockout.isOut(.playerFile), let bundleID, bundleIDs.contains(bundleID), !title.isEmpty else { return nil }
+        return cache.withLock { entries in
+            entries.first { key, entry in
+                guard entry.path != nil else { return false }
+                if let id = entry.identity { return id.artist == artist && id.title == title }
+                return key == cacheKey(artist: artist, title: title)
+            }?.value.path
+        }
+    }
+
+    /// 当场按播放器开着的文件再核一次:报的这一首此刻对上的就是 `path`(缓存目录里没有对得上的)。改播放器里的数据之前用,
+    /// 不信按(歌手、歌名)记下的那份。会读盘,不要在主线程调用。
+    public static func confirmsCurrentFile(bundleID: String, path: String, artist: String, title: String) -> Bool {
+        guard let pid = PlayerProcess.pid(bundleID: bundleID) else { return false }
+        let audio = ProcessOpenFiles.paths(pid: pid)
+            .filter { PlayerTitleSplit.audioExtensions.contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }
+        let match = matchingOpenFile(paths: audio, artist: artist, title: title, duration: nil,
+                                     foobar: bundleID == PlaybackPlayer.foobar2000.bundleIdentifier,
+                                     baseName: baseNameBundleIDs.contains(bundleID), skipsWhenCacheMatches: true,
+                                     joinsArtists: joinedArtistsBundleIDs.contains(bundleID),
+                                     tags: { LocalAudioFileTags.read(path: $0) })
+        if case .file(_, let found) = match { return found == path }
+        return false
+    }
+
+    private static func lookUp(artist: String, title: String, duration: Double?, pid: pid_t, foobar: Bool, baseName: Bool,
+                               skipsWhenCacheMatches: Bool,
+                               joinsArtists: Bool) -> (identity: PlayerTitleSplit.FileIdentity?, path: String)? {
+        let audio = ProcessOpenFiles.paths(pid: pid)
+            .filter { PlayerTitleSplit.audioExtensions.contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }
+        let match = matchingOpenFile(paths: audio, artist: artist, title: title, duration: duration, foobar: foobar,
+                                     baseName: baseName, skipsWhenCacheMatches: skipsWhenCacheMatches,
+                                     joinsArtists: joinsArtists, tags: { LocalAudioFileTags.read(path: $0) })
+        switch match {
+        case .file(let identity, let path):
+            logger.notice("player file: \(URL(fileURLWithPath: path).lastPathComponent, privacy: .public) matches the reported track, tags \(identity == nil ? "absent" : "used", privacy: .public)")
+            return (identity, path)
+        case .playerCache:
+            logger.notice("player file: an open player cache file matches the reported track, not a local file")
+            return nil
+        case .none:
+            if audio.contains(where: { !isPlayerCache($0) }) {
+                logger.notice("player file: none of the open audio files matches the reported track")
+            }
+            return nil
+        }
+    }
+
+    public enum OpenFileMatch: Equatable {
+        case file(identity: PlayerTitleSplit.FileIdentity?, path: String)
+        /// 播放器缓存目录里开着的文件对得上这一首:在放的是在线音源。
+        case playerCache
+        case none
+    }
+
+    /// 播放器开着的音频文件里哪个是报的这一首。缓存目录里的不算本机文件;`skipsWhenCacheMatches` 时缓存目录里有对得上的,
+    /// 就是在放那一份(MyGo 放过的本机文件一直开着,同名同歌手的本机文件不算)。先按 `fileMatches` 认;都对不上时按多值标签收过再比
+    /// (`repeatsMatch`),只有一个对得上才算;`joinsArtists` 时这样也一个都没有,再按报的歌手是标签里几位连起来的认
+    /// (`joinedArtistsMatch`),同样只有一个对得上才算,认上后身份里的歌手是报的那份。`tags` 读一个文件的标签。纯函数,selftest 覆盖。
+    public static func matchingOpenFile(paths: [String], artist: String, title: String, duration: Double?, foobar: Bool,
+                                        baseName: Bool, skipsWhenCacheMatches: Bool, joinsArtists: Bool = false,
+                                        tags: (String) -> LocalAudioFileTags?) -> OpenFileMatch {
+        var read: [String: LocalAudioFileTags?] = [:]
+        func tagsOf(_ path: String) -> LocalAudioFileTags? {
+            if let hit = read[path] { return hit }
+            let found = tags(path)
+            read[path] = .some(found)
+            return found
+        }
+        func matches(_ path: String) -> Bool {
+            fileMatches(reportedArtist: artist, reportedTitle: title, reportedDuration: duration, tags: tagsOf(path),
+                        fileName: URL(fileURLWithPath: path).lastPathComponent, underscoresControls: foobar)
+        }
+        func repeats(_ path: String) -> Bool {
+            repeatsMatch(reportedArtist: artist, reportedTitle: title, reportedDuration: duration, tags: tagsOf(path))
+        }
+        func joined(_ path: String) -> Bool {
+            joinsArtists
+                && joinedArtistsMatch(reportedArtist: artist, reportedTitle: title, reportedDuration: duration, tags: tagsOf(path))
+        }
+        if skipsWhenCacheMatches, paths.contains(where: { isPlayerCache($0) && (matches($0) || repeats($0) || joined($0)) }) {
+            return .playerCache
+        }
+        let local = paths.filter { !isPlayerCache($0) }
+        let path: String
+        var keepsReportedArtist = false
+        if let exact = local.first(where: matches) {
+            path = exact
+        } else {
+            let loose = local.filter(repeats)
+            if loose.count == 1 {
+                path = loose[0]
+            } else {
+                let byArtists = loose.isEmpty ? local.filter(joined) : []
+                guard byArtists.count == 1 else { return .none }
+                path = byArtists[0]
+                keepsReportedArtist = true
+            }
+        }
+        let fileTags = tagsOf(path)
+        var found = fileTags.flatMap(PlayerTitleSplit.identity(from:))
+            ?? fileNameIdentity(reportedArtist: artist, reportedTitle: title,
+                                fileName: URL(fileURLWithPath: path).lastPathComponent, duration: fileTags?.duration,
+                                acceptsBaseName: baseName)
+        if keepsReportedArtist { found?.artist = artist }
+        return .file(identity: found, path: path)
+    }
+}

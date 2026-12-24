@@ -1,0 +1,76 @@
+/* Right-to-Left (RTL) Layout Overrides (Arabic, Kurdish, etc.) */
+
+[dir="rtl"] {
+  text-align: right;
+}
+
+[dir="rtl"] body {
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Arabic",
+    "Cairo", "Geeza Pro", sans-serif;
+}
+
+[dir="rtl"] .menu-icon {
+  margin-right: 0;
+  margin-left: 16px;
+}
+
+[dir="rtl"] .back-btn-settings svg {
+  transform: rotate(180deg);
+}
+
+[dir="rtl"] .selected-text {
+  text-align: right;
+  margin-right: 0;
+  margin-left: 6px;
+}
+
+[dir="rtl"] .settings-item.stacked-item .selected-text,
+[dir="rtl"] .settings-item:has(.custom-select) .selected-text {
+  text-align: right;
+  margin-right: 0;
+  margin-left: 8px;
+}
+
+[dir="rtl"] .dropdown-menu {
+  text-align: right;
+}
+
+[dir="rtl"] .dropdown-item {
+  text-align: right;
+}
+
+[dir="rtl"] .history-info {
+  text-align: right;
+}
+
+[dir="rtl"] .settings-item {
+  text-align: right;
+}
+
+[dir="rtl"] .bg-anim-row,
+[dir="rtl"] .bg-slider-row {
+  direction: rtl;
+}
+
+[dir="rtl"] .bg-slider-value {
+  text-align: left;
+}
+
+[dir="rtl"] .mori-left-nav {
+  align-items: flex-end;
+}
+
+[dir="rtl"] .mori-page-back svg {
+  transform: rotate(180deg);
+}
+
+[dir="rtl"] .toggle-switch {
+  direction: ltr;
+}
+
+[dir="rtl"] .result-title-row,
+[dir="rtl"] .dl-item {
+  text-align: right;
+}
+

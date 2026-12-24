@@ -1,0 +1,48 @@
+{
+  "name": "mori",
+  "private": true,
+  "version": "4.10.0",
+  "description": "",
+  "type": "module",
+  "workspaces": [
+    "cli"
+  ],
+  "scripts": {
+    "test": "node test/runner.js && node test/history_pin.test.mjs",
+    "compile:scrapers": "node scripts/compile-scrapers.mjs",
+    "check:scrapers": "node scripts/compile-scrapers.mjs --check",
+    "typecheck": "tsc -p . && tsc -p tsconfig.app.json",
+    "build:web": "node scripts/build-web.mjs",
+    "capacitor:copy:before": "npm run build:web",
+    "cli": "node cli/index.js",
+    "cli:publish": "npm run compile:scrapers && npm publish ./cli",
+    "build:android": "npx cap sync android && cd android && ./gradlew assembleDebug",
+    "build:android:release": "npx cap sync android && cd android && ./gradlew assembleRelease",
+    "build:ios:ipa": "export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 && npx cap sync ios && xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release -sdk iphoneos -archivePath build/Mori.xcarchive archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=\"\" && mkdir -p Payload && cp -r build/Mori.xcarchive/Products/Applications/App.app Payload/ && zip -r \"Mori v4.10.0.ipa\" Payload && rm -rf Payload build"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "GPL-3.0-or-later",
+  "dependencies": {
+    "@capacitor/android": "^7.6.8",
+    "@capacitor/app": "^7.1.2",
+    "@capacitor/cli": "^7.6.11",
+    "@capacitor/clipboard": "^7.0.4",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/filesystem": "^7.1.9",
+    "@capacitor/haptics": "^7.0.5",
+    "@capacitor/ios": "^7.6.8",
+    "@capacitor/network": "^7.0.4",
+    "@capacitor/share": "^7.0.4",
+    "@capgo/capacitor-native-biometric": "^7.6.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  },
+  "overrides": {
+    "tar": "7.5.21",
+    "brace-expansion": "5.0.9",
+    "undici": "7.29.0"
+  }
+}

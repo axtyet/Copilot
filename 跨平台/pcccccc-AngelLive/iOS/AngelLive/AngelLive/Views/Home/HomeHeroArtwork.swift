@@ -222,6 +222,7 @@ struct HomeHeroArtworkLayout {
         return HomeHeroRemoteImage(
             url: entry.preferredHeroImageURL,
             fallbackURL: entry.fallbackHeroImageURL,
+            liveType: entry.liveType,
             targetSize: CGSize(width: viewportWidth, height: decodeHeight),
             presentationScale: scale
         )
@@ -231,8 +232,14 @@ struct HomeHeroArtworkLayout {
     }
 
     @MainActor var gradient: some View {
-        let pullMix = min(max(overscrollPull / 72.0, 0), 1)
-        let shadeOpacity = 0.28 + 0.22 * pullMix
+        // 与 Angel Halo 方案 A 连续拉距区间 [6pt, 78pt] 真零渐显同步，顶幕暗化绝不突兀闪现。
+        let normalizedPull = min(max((Double(overscrollPull) - 6.0) / 72.0, 0), 1)
+        let alphaCurve = normalizedPull <= 0 ? 0 : {
+            let t = min(max(normalizedPull / 0.26, 0), 1)
+            return t * t * (3.0 - 2.0 * t)
+        }()
+        let pullMix = alphaCurve * (0.35 + 0.65 * normalizedPull)
+        let shadeOpacity = 0.28 + 0.24 * pullMix
         return VStack(spacing: 0) {
             Color.black.opacity(shadeOpacity).frame(height: topExtension)
             HomeHeroGradient(topShadeOpacity: shadeOpacity).frame(height: cardHeight)
@@ -253,14 +260,14 @@ private struct HomeHeroAtmosphere: View {
         let overscan = layout.backdropWidth * (scale - 1) / 2
         // Cache a small, blurred copy of the same artwork. Dragging only moves
         // the finished image within its overscan, keeping both edges covered.
-        KFImage(entry.preferredHeroImageURL)
+        KFImage.pluginURL(entry.preferredHeroImageURL, liveType: entry.liveType)
             .visibleContentLoadingPolicy()
             .setProcessor(
                 DownsamplingImageProcessor(size: CGSize(width: 96, height: 54))
                     |> BlurImageProcessor(blurRadius: 3)
             )
             .scaleFactor(displayScale)
-            .alternativeSources(entry.fallbackHeroImageURL.map { [.network($0)] })
+            .pluginAlternativeSources(entry.fallbackHeroImageURL.map { [$0] } ?? [], liveType: entry.liveType)
             .placeholder { HomeHeroImageSkeleton(isLoading: false) }
             .fade(duration: 0.2)
             .resizable()
@@ -371,6 +378,7 @@ private struct HomeHeroContent: View {
 private struct HomeHeroRemoteImage: View {
     let url: URL?
     let fallbackURL: URL?
+    let liveType: LiveType
     let targetSize: CGSize
     let presentationScale: CGFloat
 
@@ -398,12 +406,12 @@ private struct HomeHeroRemoteImage: View {
 
     var body: some View {
         if let url {
-            KFImage(url)
+            KFImage.pluginURL(url, liveType: liveType)
                 .visibleContentLoadingPolicy()
                 .setProcessor(DownsamplingImageProcessor(size: downsamplingSize))
                 .scaleFactor(displayScale)
                 .cacheOriginalImage()
-                .alternativeSources(fallbackURL.map { [.network($0)] })
+                .pluginAlternativeSources(fallbackURL.map { [$0] } ?? [], liveType: liveType)
                 .onFailure { _ in imageFailed = true }
                 .onSuccess { _ in imageFailed = false }
                 .placeholder { placeholder }

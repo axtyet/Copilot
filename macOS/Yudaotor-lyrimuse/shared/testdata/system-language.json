@@ -1,0 +1,17 @@
+[
+  {"apple_locale": "zh_CN", "want": "zh"},
+  {"apple_locale": "en_US", "want": "en"},
+  {"apple_locale": "ja_JP\n", "want": "ja"},
+  {"apple_locale": "zh-Hans_CN", "want": "zh-hans"},
+  {"apple_locale": "zh_Hant_TW", "want": "zh"},
+  {"apple_locale": "yue-Hant_HK", "want": "zh-hant"},
+  {"apple_locale": "yue_HK", "want": "zh-hant"},
+  {"apple_locale": "yue-Hans_CN", "want": "zh-hans"},
+  {"apple_locale": "yue_Hans_CN", "want": "zh-hans"},
+  {"apple_locale": "yuen_US", "want": "yuen"},
+  {"apple_locale": "pt_BR@calendar=gregorian", "want": "pt"},
+  {"apple_locale": "en", "want": "en"},
+  {"apple_locale": "  FR_fr  ", "want": "fr"},
+  {"apple_locale": "_US", "want": "_us"},
+  {"apple_locale": "", "want": ""}
+]

@@ -58,6 +58,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         MediaTransformSupport.registerHostCapability()
         DualStreamSupport.registerHostCapability()
+        PluginImageLoadingSupport.registerHostCapability()
         Task { await PlaylistSyncService.shared.start() }
         Task {
             await PlatformAppearanceSyncService.shared.start()
@@ -85,10 +86,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension KFImage {
-    static func downsampled(_ url: URL?, size: CGSize, displayScale: CGFloat) -> KFImage {
+    static func downsampled(
+        _ url: URL?,
+        size: CGSize,
+        displayScale: CGFloat,
+        liveType: LiveType? = nil
+    ) -> KFImage {
         // Kingfisher keys the processor by point size only. Keep thumbnail sources separate at each scale.
         let key = url.map { "app.downsampled.\(displayScale)." + $0.cacheKey }
-        return KFImage.url(url, cacheKey: key)
+        return KFImage.pluginURL(url, cacheKey: key, liveType: liveType)
             .setProcessor(DownsamplingImageProcessor(size: size))
             .scaleFactor(displayScale)
             .backgroundDecode()
@@ -441,7 +447,8 @@ private final class PlayerWindowChromeNSView: NSView {
                 closeHidden: closeButton?.isHidden ?? false,
                 miniHidden: miniButton?.isHidden ?? false,
                 zoomHidden: zoomButton?.isHidden ?? false,
-                isMovableByWindowBackground: window.isMovableByWindowBackground
+                isMovableByWindowBackground: window.isMovableByWindowBackground,
+                appearance: window.appearance
             )
             // 仅首次挂载时重置 frame,避免每次 SwiftUI 触发 updateNSView 都重置覆盖用户拖动。
             resetWindowFrameIfNeeded(window)
@@ -451,6 +458,7 @@ private final class PlayerWindowChromeNSView: NSView {
             window.standardWindowButton(.miniaturizeButton)?.isHidden = hidesWindowButtons ? true : state.miniHidden
             window.standardWindowButton(.zoomButton)?.isHidden = hidesWindowButtons ? true : state.zoomHidden
         }
+        window.appearance = NSAppearance(named: .darkAqua)
         window.isMovableByWindowBackground = allowsBackgroundDrag
     }
 
@@ -462,6 +470,7 @@ private final class PlayerWindowChromeNSView: NSView {
         state.window.standardWindowButton(.miniaturizeButton)?.isHidden = state.miniHidden
         state.window.standardWindowButton(.zoomButton)?.isHidden = state.zoomHidden
         state.window.isMovableByWindowBackground = state.isMovableByWindowBackground
+        state.window.appearance = state.appearance
     }
 }
 
@@ -471,4 +480,5 @@ private struct WindowChromeState {
     let miniHidden: Bool
     let zoomHidden: Bool
     let isMovableByWindowBackground: Bool
+    let appearance: NSAppearance?
 }

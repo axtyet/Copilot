@@ -1,0 +1,394 @@
+import LyrimuseCore
+import Foundation
+
+// 更新频道:版本号解析 / 构建号映射(与 lyrimuse/scripts/build-version.sh 交叉校验)/ Release 列表解析 /
+// 「接收测试版更新」该读哪份 appcast。由 main.swift 的注册表按组调用。
+
+@MainActor
+func runUpdateChannelTests() {
+    // ---- ReleaseVersion(「接收测试版」开关)----
+    //
+    // 为什么正式版是 X.Y.Z.1000、预发布是分区第四段:Sparkle 的 SUStandardVersionComparator 实测把 "-" 之后全部
+    // 忽略("1.6.0-beta.1" == "1.6.0","beta.2" == "beta.1"),构建号必须是纯数字四段。这一组钉的是 Swift 镜像;
+    // 真源是 shell 脚本,下面用一张表交叉校验两边一致。
+    do {
+        print("\n== 版本号与构建号 ==")
+        typealias V = ReleaseVersion
+        expectEqual(V(tag: "v1.6.0")?.buildNumberString, "1.6.0.1000", "构建号: 正式版第四段 1000")
+        expectEqual(V(tag: "1.6.0")?.displayString, "1.6.0", "解析: 不带 v 也认")
+        expectEqual(V(tag: "v1.6.0-alpha.3")?.buildNumberString, "1.6.0.3", "构建号: alpha.N → N")
+        expectEqual(V(tag: "v1.6.0-beta.2")?.buildNumberString, "1.6.0.102", "构建号: beta.N → 100+N")
+        expectEqual(V(tag: "v1.6.0-rc.1")?.buildNumberString, "1.6.0.501", "构建号: rc.N → 500+N")
+        expectEqual(V(tag: "v1.6.0-beta.2")?.displayString, "1.6.0-beta.2", "展示版本: tag 去 v 原文")
+        expectEqual(V(tag: "v1.6.0-beta.2")?.isPrerelease, true, "预发布判定: 带后缀")
+        expectEqual(V(tag: "v1.6.0")?.isPrerelease, false, "预发布判定: 不带后缀")
+        expectEqual(V(tag: "v1.0.99999999999999999999") == nil, true, "解析: 数字段超出 Int 范围 → nil,不崩")
+        expectEqual(V(tag: "v0.0.0")?.buildNumberString, "0.0.0.1000", "构建号: 0.0.0 占位版也合法")
+        for bad in ["v1.6", "v1.6.0.1", "v1.6.0-beta", "v1.6.0-beta.0", "v1.6.0-foo.1", "v1.6.0-beta.400",
+                    "v1.6.0-rc.500", "v1.6.0-alpha.100", "v01.6.0", "v1.6.0-beta.01", "1.6.0-", "", "dev-abc1234",
+                    "v1.6.0-beta.1-extra", "v1.6.0 ", "v1.6.0-BETA.1", "v1.6.0-beta.1000"] {
+            expectEqual(V(tag: bad) == nil, true, "解析: 拒绝 \(bad.isEmpty ? "空串" : bad)")
+        }
+        // 大小:alpha < beta < rc < 正式 < 下一补丁;跨段按数字不按字符串(1.10 > 1.6)。
+        let order = ["v1.5.0", "v1.6.0-alpha.1", "v1.6.0-alpha.99", "v1.6.0-beta.1", "v1.6.0-beta.10",
+                     "v1.6.0-rc.1", "v1.6.0", "v1.6.1-alpha.1", "v1.10.0"]
+        let parsed = order.compactMap { V(tag: $0) }
+        expectEqual(parsed.count, order.count, "大小: 样本全部能解析")
+        expectEqual(parsed.sorted().map(\.displayString), parsed.map(\.displayString),
+                    "大小: alpha < beta < rc < 正式 < 下一补丁,跨段按数字不按字符串")
+        expectEqual(V(tag: "v1.6.0-beta.10")! > V(tag: "v1.6.0-beta.9")!, true, "大小: beta.10 > beta.9(Sparkle 自己比不出来,构建号替它比)")
+        expectEqual(V(tag: "v1.6.0")! > V(tag: "v1.6.0-rc.1")!, true, "大小: 正式版压过 rc")
+        expectEqual(V(tag: "v1.6.0") == V(tag: "1.6.0"), true, "相等: v 前缀不影响")
+
+        // 与 scripts/build-version.sh 交叉校验:那份 shell 是构建时的真源(build.sh 写 Info.plist、release.yml 生成
+        // appcast),这里的 Swift 只是运行时镜像。任何一边改了映射,这一组当场红。
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let script = repoRoot.appendingPathComponent("lyrimuse/scripts/build-version.sh").path
+        expectEqual(FileManager.default.isExecutableFile(atPath: script), true, "交叉校验: build-version.sh 在且可执行")
+        let accepted = order + ["v0.0.0", "v2.0.0-rc.499", "v2.0.0-beta.399", "v2.0.0-alpha.99", "1.6.0-beta.2"]
+        let rejected = ["v1.6", "v1.6.0-beta", "v1.6.0-foo.1", "v1.6.0-beta.400", "v01.6.0", "v1.6.0-beta.01",
+                        "1.6.0.1000", "v1.6.0-BETA.1", ""]
+        // 每个 tag 起一次 bash,各次互不相干:并发跑,串行要一秒多。
+        let tags = accepted + rejected
+        let results = UpdateChannelScriptResults(count: tags.count)
+        DispatchQueue.concurrentPerform(iterations: tags.count) { i in
+            results.slots[i] = ProcessRunner.run("/bin/bash", [script, tags[i]], timeout: 10)
+        }
+        for (i, tag) in accepted.enumerated() {
+            let result = results.slots[i]
+            expectEqual(result?.succeeded, true, "交叉校验: 脚本接受 \(tag)")
+            expectEqual(result?.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines), V(tag: tag)?.buildNumberString,
+                        "交叉校验: \(tag) 两边构建号一致")
+        }
+        for (i, bad) in rejected.enumerated() {
+            let result = results.slots[accepted.count + i]
+            expectEqual(result?.succeeded, false, "交叉校验: 脚本同样拒绝 \(bad.isEmpty ? "空串" : bad)")
+        }
+    }
+
+    // ---- UpdateChannel(Release 列表 → 该读哪份 appcast)----
+    do {
+        print("\n== 测试版频道 ==")
+        typealias U = UpdateChannel
+        let json = """
+        [
+          {"tag_name":"v1.6.0-beta.2","prerelease":true,"draft":false},
+          {"tag_name":"v1.6.0-beta.3","prerelease":true,"draft":true},
+          {"tag_name":"v1.5.0","prerelease":false,"draft":false},
+          {"tag_name":"nightly","prerelease":true,"draft":false},
+          {"tag_name":"v1.4.0","prerelease":false,"draft":false}
+        ]
+        """
+        let releases = U.parseReleases(Data(json.utf8))
+        expectEqual(releases?.count, 5, "解析: 五条都读到(含 draft 与不合形态的 tag)")
+        expectEqual(releases?.first, U.Release(tag: "v1.6.0-beta.2", prerelease: true, draft: false), "解析: 三个字段")
+        expectEqual(U.newestRelease(releases ?? [])?.tag, "v1.6.0-beta.2",
+                    "挑选: 非 draft、能解析里版本最高的 → beta.2(draft 的 beta.3 不算,nightly 解析不了跳过)")
+        expectEqual(U.betaFeedURL(releases: releases ?? [])?.absoluteString,
+                    "https://github.com/Yudaotor/lyrimuse/releases/download/v1.6.0-beta.2/appcast.xml",
+                    "挑选: appcast 在它自己的 tag 目录下,不是 latest")
+        let after = [U.Release(tag: "v1.6.0-beta.2", prerelease: true, draft: false),
+                     U.Release(tag: "v1.6.0", prerelease: false, draft: false)]
+        expectEqual(U.newestRelease(after)?.tag, "v1.6.0", "挑选: 同号正式版压过 beta(beta 用户也被带回正式版)")
+        expectEqual(U.betaFeedURL(releases: []), nil, "挑选: 空列表 → nil(退回默认 latest)")
+        expectEqual(U.betaFeedURL(releases: [U.Release(tag: "nightly", prerelease: true, draft: false)]), nil,
+                    "挑选: 全是解析不了的 tag → nil")
+        expectEqual(U.parseReleases(Data("{\"tag_name\":\"v1\"}".utf8)) == nil, true, "解析: 顶层不是数组 → nil")
+        expectEqual(U.parseReleases(Data("[{\"prerelease\":true}]".utf8)) == nil, true, "解析: 缺 tag_name → 整份不信")
+        expectEqual(U.parseReleases(Data("[]".utf8))?.isEmpty, true, "解析: 空数组 → 空列表(不是 nil)")
+        let now = Date()
+        expectEqual(U.shouldRefresh(now: now, fetchedAt: nil, retryNotBefore: nil), true, "刷新: 从没取过 → 取")
+        expectEqual(U.shouldRefresh(now: now, fetchedAt: now.addingTimeInterval(-600), retryNotBefore: nil), false, "刷新: 10 分钟前取过 → 不取")
+        expectEqual(U.shouldRefresh(now: now, fetchedAt: now.addingTimeInterval(-7200), retryNotBefore: nil), true, "刷新: 超过 1 小时 → 取")
+        expectEqual(U.shouldRefresh(now: now, fetchedAt: now.addingTimeInterval(600), retryNotBefore: nil), true, "刷新: 取数时间在未来(时钟回拨)→ 当过期")
+        expectEqual(U.shouldRefresh(now: now, fetchedAt: nil, retryNotBefore: now.addingTimeInterval(60)), false, "刷新: 退避期内连首次也不发")
+        expectEqual(U.releasesAPIURL.host, "api.github.com", "地址: 只打 api.github.com(01 章对外请求表已登记这个 host)")
+        expectEqual(U.appcastURL(forTag: "v1.6.0").absoluteString.hasPrefix("https://github.com/Yudaotor/lyrimuse/releases/download/v1.6.0/"), true,
+                    "地址: appcast 目录与 release.yml 里 enclosure 的目录同形")
+
+        // 真网核对(默认不跑):LYRIMUSE_LIVE_GITHUB=1 时真的拉一次 Release 列表,断言解析得动、挑出来的是个合法版本。
+        if ProcessInfo.processInfo.environment["LYRIMUSE_LIVE_GITHUB"] == "1" {
+            print("\n== 测试版频道真网核对 ==")
+            let sem = DispatchSemaphore(value: 0)
+            nonisolated(unsafe) var payload: Data?
+            var request = URLRequest(url: U.releasesAPIURL)
+            request.timeoutInterval = 15
+            request.setValue("Lyrimuse-selftest", forHTTPHeaderField: "User-Agent")
+            URLSession.shared.dataTask(with: request) { data, _, _ in payload = data; sem.signal() }.resume()
+            _ = sem.wait(timeout: .now() + 20)
+            let live = payload.flatMap(U.parseReleases)
+            expectEqual((live?.count ?? 0) > 0, true, "真网: Release 列表拉得到且解析得动(\(live?.count ?? 0) 条)")
+            let newest = U.newestRelease(live ?? [])
+            expectEqual(newest != nil, true, "真网: 挑得出版本最高的 Release(\(newest?.tag ?? "-"))")
+        }
+    }
+
+    // ---- 发版说明按原文缓存(契约) ----
+    do {
+        let page = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("lyrimuse/Settings/SoftwareUpdatePage.swift"),
+            encoding: .utf8)) ?? ""
+        expectEqual(page.contains("if let hit = cache.first(where: { $0.html == html }) { return hit.rendered }")
+                    && page.contains("private static func parse(html: String) -> AttributedString?"), true,
+                    "发版说明(契约): 同一份 HTML 只在主线程上解一次")
+    }
+
+    // ---- 「软件更新」页发起检查:会话正给用户看着时 Sparkle 只回 showUpdateInFocus ----
+    do {
+        print("\n== 软件更新页:再查一次不卡在「正在检查」 ==")
+        typealias R = SoftwareUpdateCheckRules
+        typealias F = SoftwareUpdateFlow
+        expectEqual(R.startsCheck(flow: .idle, holdingReply: true, canCheck: true), false,
+                    "发起检查: 已查到新版、攥着「找到了」没答时不再发(Sparkle 只会拉到前面)")
+        expectEqual(R.startsCheck(flow: .readyToInstall, holdingReply: true, canCheck: true), false,
+                    "发起检查: 下完待装时不再发")
+        expectEqual(R.startsCheck(flow: .idle, holdingReply: false, canCheck: true), true, "发起检查: 没有会话照常发")
+        expectEqual(R.startsCheck(flow: .failed(message: "x"), holdingReply: false, canCheck: true), true, "发起检查: 失败后重试照常发")
+        expectEqual(R.startsCheck(flow: .idle, holdingReply: false, canCheck: false), false, "发起检查: Sparkle 不接受时不发")
+        for busy: F in [.checking, .downloading(received: 1, expected: 2), .extracting(progress: 0.5),
+                        .installing(applicationTerminated: false)] {
+            expectEqual(R.startsCheck(flow: busy, holdingReply: false, canCheck: true), false,
+                        "发起检查: \(busy) 时不发、进度不被「正在检查」盖掉")
+        }
+        expectEqual([R.flowAfterFailedInstall(current: .installing(applicationTerminated: false), holdingReply: false),
+                     R.flowAfterFailedInstall(current: .readyToInstall, holdingReply: false),
+                     R.flowAfterFailedInstall(current: .readyToInstall, holdingReply: true),
+                     R.flowAfterFailedInstall(current: .failed(message: "x"), holdingReply: false),
+                     R.flowAfterFailedInstall(current: .downloading(received: 1, expected: 2), holdingReply: false)],
+                    [.idle, .idle, .readyToInstall, .failed(message: "x"), .downloading(received: 1, expected: 2)],
+                    "装了没成: 正在安装、答过 install 后停在「下完待装」而手里没有答复的回空闲;还攥着答复、失败、下载中的不动")
+        let stuck = R.flowAfterFailedInstall(current: .readyToInstall, holdingReply: false)
+        expectEqual(R.startsCheck(flow: stuck, holdingReply: false, canCheck: true), true,
+                    "装了没成: 回空闲之后「立即重启」能重新发起检查(停在「下完待装」时点了没反应)")
+        expectEqual(R.flowAfterFocusRequest(current: .checking, flowBeforeCheck: .idle), .idle,
+                    "拉到前面: 页面刚进的「正在检查」退回发起前")
+        expectEqual(R.flowAfterFocusRequest(current: .checking, flowBeforeCheck: .downloading(received: 5, expected: 9)),
+                    .downloading(received: 5, expected: 9), "拉到前面: 下载中被盖掉的进度退回来")
+        expectEqual(R.flowAfterFocusRequest(current: .checking, flowBeforeCheck: nil), .checking,
+                    "拉到前面: Sparkle 已开始的那次检查不动")
+        expectEqual(R.flowAfterFocusRequest(current: .readyToInstall, flowBeforeCheck: .idle), .readyToInstall,
+                    "拉到前面: 不在「正在检查」时不动")
+        expectEqual(R.flowAfterFocusRequest(current: .checking, flowBeforeCheck: .checking), .idle,
+                    "拉到前面: 发起前也是「正在检查」时回到空闲,不留在原地")
+
+        let sparkle = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("lyrimuse/Settings/SparkleUpdaterManager.swift"),
+            encoding: .utf8)) ?? ""
+        let gate = "guard SoftwareUpdateCheckRules.startsCheck(flow: flow, holdingReply: holdingReply, canCheck: canCheckForUpdates)"
+        expectEqual(sourceHas(sourceBody("func checkForUpdates()", in: sparkle), gate)
+                    && sourceHas(sourceBody("func installPendingUpdate()", in: sparkle), gate), true,
+                    "软件更新页(契约): 「检查更新」与「立即更新」发起检查前都过同一道判断")
+        expectEqual(sourceHas(sparkle, "case .focusRequested: let restored = SoftwareUpdateCheckRules.flowAfterFocusRequest("), true,
+                    "软件更新页(契约): 收到 showUpdateInFocus 时退回发起前的进行态")
+        expectEqual(sourceHas(sourceBody("private func beginPageCheck(", in: sparkle), "flowBeforeCheck = flow"), true,
+                    "软件更新页(契约): 发起检查时记下之前的进行态")
+    }
+
+    // ---- 已下好的更新:自己挑时机装、提醒(UpdateAutoInstall,15 章决策 137)----
+    do {
+        print("\n== 已下好的更新自己装 ==")
+        typealias U = UpdateAutoInstall
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let quiet = now.addingTimeInterval(-U.quietAfterPlayback)
+        func c(enabled: Bool = true, playing: Bool = false, since: Date? = quiet, locked: Bool = false,
+               saver: Bool = false, wake: Date? = nil, idle: TimeInterval = 0, window: Bool = false,
+               unsaved: Bool = false) -> U.Conditions {
+            U.Conditions(autoInstallEnabled: enabled, isPlaying: playing, notPlayingSince: since, screenLocked: locked,
+                         screenSaverRunning: saver, lastWake: wake, userIdleSeconds: idle,
+                         blockingWindowOpen: window, unsavedEdits: unsaved)
+        }
+        expectEqual(U.verdict(c(enabled: false, locked: true), now: now), .wait(.disabled), "自己装: 「自动下载并安装」关着不装")
+        expectEqual(U.verdict(c(playing: true, since: nil, locked: true, idle: 3600), now: now), .wait(.playing),
+                    "自己装: 放歌时锁屏、闲置都不装")
+        expectEqual(U.verdict(c(since: now.addingTimeInterval(-U.quietAfterPlayback + 1), locked: true), now: now),
+                    .wait(.recentlyPlayed), "自己装: 停播差一秒满时长不装")
+        expectEqual(U.verdict(c(since: nil, locked: true), now: now), .wait(.recentlyPlayed), "自己装: 不知道停了多久当刚停")
+        expectEqual(U.verdict(c(locked: true), now: now), .install(.screenLocked), "自己装: 停满时长 + 锁屏 → 装")
+        expectEqual(U.verdict(c(saver: true), now: now), .install(.screenSaver), "自己装: 停满时长 + 屏保 → 装")
+        expectEqual(U.verdict(c(wake: now.addingTimeInterval(-60)), now: now), .install(.wake), "自己装: 刚唤醒一分钟 → 装")
+        expectEqual(U.verdict(c(wake: now.addingTimeInterval(-U.wakeWindow)), now: now), .install(.wake), "自己装: 唤醒窗口含边界")
+        expectEqual(U.verdict(c(wake: now.addingTimeInterval(-U.wakeWindow - 1)), now: now), .wait(.userActive),
+                    "自己装: 唤醒超过窗口不算刚唤醒")
+        expectEqual(U.verdict(c(wake: now.addingTimeInterval(30)), now: now), .wait(.userActive), "自己装: 唤醒时刻在将来不算")
+        expectEqual(U.verdict(c(idle: U.userIdleThreshold), now: now), .install(.idle), "自己装: 闲置满时长 → 装")
+        expectEqual(U.verdict(c(idle: U.userIdleThreshold - 1), now: now), .wait(.userActive), "自己装: 闲置差一秒、没锁屏 → 不装")
+        expectEqual(U.verdict(c(locked: true, unsaved: true), now: now), .wait(.unsavedEdits), "自己装: 锁屏但有没存的修改不装")
+        expectEqual(U.verdict(c(locked: true, window: true), now: now), .wait(.blockingWindow), "自己装: 锁屏但设置 / 歌词管理开着不装")
+        expectEqual(U.verdict(c(idle: 3600, window: true, unsaved: true), now: now), .wait(.unsavedEdits),
+                    "自己装: 没存的修改先于窗口报")
+        expectEqual(U.verdict(c(locked: true, saver: true, wake: now, idle: 3600), now: now), .install(.screenLocked),
+                    "自己装: 几种时机同时成立时报锁屏")
+        expectEqual(U.verdict(c(playing: true, since: nil).simulating(.locked, now: now), now: now), .wait(.playing),
+                    "自己装(模拟): 模拟锁屏照样挡在放歌")
+        expectEqual(U.verdict(c().simulating(.locked, now: now), now: now), .install(.screenLocked), "自己装(模拟): 锁屏")
+        expectEqual(U.verdict(c().simulating(.screensaver, now: now), now: now), .install(.screenSaver), "自己装(模拟): 屏保")
+        expectEqual(U.verdict(c().simulating(.wake, now: now), now: now), .install(.wake), "自己装(模拟): 刚唤醒")
+        expectEqual(U.verdict(c().simulating(.idle, now: now), now: now), .install(.idle), "自己装(模拟): 闲置")
+        expectEqual(U.verdict(c(window: true).simulating(.idle, now: now), now: now), .wait(.blockingWindow),
+                    "自己装(模拟): 模拟闲置照样挡在窗口")
+        expectEqual(c().simulating(nil, now: now), c(), "自己装(模拟): 不模拟时输入原样")
+
+        expectEqual(U.blocksRestart(windowIdentifiers: ["com_apple_SwiftUI_Settings_window"], panelOpen: false, modalOpen: false),
+                    true, "挡重启: 设置窗口")
+        for id in ["lyrics-manager-AppWindow-1", "lyrics-quick-search-AppWindow-1", "lyrics-share-AppWindow-1", "onboarding-AppWindow-1"] {
+            expectEqual(U.blocksRestart(windowIdentifiers: [id], panelOpen: false, modalOpen: false), true, "挡重启: \(id)")
+        }
+        expectEqual(U.blocksRestart(windowIdentifiers: ["lyrics-window-AppWindow-1", "menubar-center-lyrics", ""],
+                                    panelOpen: false, modalOpen: false), false, "挡重启: 歌词窗口、菜单栏正中不挡(重启后恢复)")
+        expectEqual(U.blocksRestart(windowIdentifiers: [], panelOpen: true, modalOpen: false), true, "挡重启: 菜单栏面板开着")
+        expectEqual(U.blocksRestart(windowIdentifiers: [], panelOpen: false, modalOpen: true), true, "挡重启: 模态框开着")
+
+        let earlier = now.addingTimeInterval(-7200)
+        expectEqual(U.pendingSince(version: "1.15.0", storedVersion: "1.15.0", storedSince: earlier, now: now), earlier,
+                    "待装时刻: 同一版沿用最早那次")
+        expectEqual(U.pendingSince(version: "1.15.1", storedVersion: "1.15.0", storedSince: earlier, now: now), now,
+                    "待装时刻: 换了版本从现在算")
+        expectEqual(U.pendingSince(version: "1.15.0", storedVersion: "1.15.0", storedSince: now.addingTimeInterval(60), now: now), now,
+                    "待装时刻: 存的时刻在将来不认")
+        expectEqual(U.pendingSince(version: "1.15.0", storedVersion: nil, storedSince: nil, now: now), now, "待装时刻: 没存过从现在算")
+        expectEqual(U.reminderDue(pendingSince: nil, now: now), false, "提醒: 没有待装不提醒")
+        expectEqual(U.reminderDue(pendingSince: now.addingTimeInterval(-U.reminderDelay + 1), now: now), false, "提醒: 差一秒满一天不提醒")
+        expectEqual(U.reminderDue(pendingSince: now.addingTimeInterval(-U.reminderDelay), now: now), true, "提醒: 满一天出圆点")
+        let day = now.addingTimeInterval(-U.reminderDelay)
+        expectEqual(U.shouldNotify(version: "1.15.0", pendingSince: day, notifiedVersion: nil, now: now), true, "提醒通知: 到点没发过 → 发")
+        expectEqual(U.shouldNotify(version: "1.15.0", pendingSince: day, notifiedVersion: "1.15.0", now: now), false,
+                    "提醒通知: 同一版只发一条")
+        expectEqual(U.shouldNotify(version: "1.15.1", pendingSince: day, notifiedVersion: "1.15.0", now: now), true,
+                    "提醒通知: 换了版本再发")
+        expectEqual(U.shouldNotify(version: "1.15.0", pendingSince: now, notifiedVersion: nil, now: now), false, "提醒通知: 没到点不发")
+        expectEqual(U.availableNotice(version: "1.15.0", downloaded: false, autoDownload: false, notifiedVersion: nil), .dotAndNotify,
+                    "有新版提醒: 没开自动下载、没下、没告诉过 → 圆点加通知")
+        expectEqual(U.availableNotice(version: "1.15.0", downloaded: false, autoDownload: false, notifiedVersion: "1.15.0"), .dot,
+                    "有新版提醒: 同一版告诉过了只留圆点、不再发通知")
+        expectEqual(U.availableNotice(version: "1.15.1", downloaded: false, autoDownload: false, notifiedVersion: "1.15.0"), .dotAndNotify,
+                    "有新版提醒: 换了版本再发")
+        expectEqual(U.availableNotice(version: "1.15.0", downloaded: false, autoDownload: true, notifiedVersion: nil), .none,
+                    "有新版提醒: 开着自动下载不提醒(下好后走放满一天那套)")
+        expectEqual(U.availableNotice(version: "1.15.0", downloaded: true, autoDownload: false, notifiedVersion: nil), .none,
+                    "有新版提醒: 已经下好在等装的不提醒")
+        expectEqual([U.launchWithdrawsAvailableNotice(notifiedVersion: "1.15.0", pendingVersion: nil, currentVersion: "1.15.0"),
+                     U.launchWithdrawsAvailableNotice(notifiedVersion: "1.15.0", pendingVersion: nil, currentVersion: "1.15.2"),
+                     U.launchWithdrawsAvailableNotice(notifiedVersion: "1.16.0", pendingVersion: nil, currentVersion: "1.15.2"),
+                     U.launchWithdrawsAvailableNotice(notifiedVersion: nil, pendingVersion: nil, currentVersion: "1.15.2"),
+                     U.launchWithdrawsAvailableNotice(notifiedVersion: "1.15.0", pendingVersion: "1.16.0", currentVersion: "1.15.0"),
+                     U.launchWithdrawsAvailableNotice(notifiedVersion: "1.15.0", pendingVersion: "1.15.0", currentVersion: "1.15.0"),
+                     U.launchWithdrawsAvailableNotice(notifiedVersion: "nightly", pendingVersion: nil, currentVersion: "1.15.0")],
+                    [true, true, false, false, false, true, false],
+                    "有新版提醒: 启动时告诉过的那版已不比现在新(App 外装上了)就撤通知;那版更新、有更新的已下好待装、版本认不出时不撤")
+        expectEqual([U.notFoundWithdrawsNotice(pendingDownloaded: nil, pendingVersion: nil, currentVersion: "1.15.0"),
+                     U.notFoundWithdrawsNotice(pendingDownloaded: false, pendingVersion: nil, currentVersion: "1.15.0"),
+                     U.notFoundWithdrawsNotice(pendingDownloaded: true, pendingVersion: "1.16.0", currentVersion: "1.15.0"),
+                     U.notFoundWithdrawsNotice(pendingDownloaded: true, pendingVersion: nil, currentVersion: "1.15.0"),
+                     U.notFoundWithdrawsNotice(pendingDownloaded: nil, pendingVersion: "1.16.0", currentVersion: "1.15.0"),
+                     U.notFoundWithdrawsNotice(pendingDownloaded: nil, pendingVersion: "1.15.0", currentVersion: "1.15.0")],
+                    [true, true, false, false, false, true],
+                    "有新版提醒: 后台查到「已是最新」时没有已下好待装的就撤(重启后内存里没有待装项也撤);内存里已下好的不撤")
+
+        let settingsDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("lyrimuse")
+        func read(_ path: String) -> String {
+            (try? String(contentsOf: settingsDir.appendingPathComponent(path), encoding: .utf8)) ?? ""
+        }
+        let sparkle = read("Settings/SparkleUpdaterManager.swift")
+        let driverBody = sourceBody("private func handleDriver(", in: sparkle)
+        expectEqual(sourceHas(driverBody, "if downloaded { hold(InstallHandle(version: next.version, kind: .reply) { reply(.install) }) } else { noticeAvailable(version: next.version) reply(.dismiss) }"),
+                    true, "自己装(契约): 周期检查交来已下好的更新不 dismiss,答复攥着当把手;只有还没下的才 dismiss,dismiss 前先看要不要提醒")
+        let checkCase = driverBody.components(separatedBy: "case .check:").dropFirst().first?
+            .components(separatedBy: "case .none:").first ?? ""
+        let installCase = driverBody.components(separatedBy: "case .install:").dropFirst().first?
+            .components(separatedBy: "case .check:").first ?? ""
+        expectEqual(sourceHas(checkCase, "markAvailableSeen(next.version)") && sourceHas(installCase, "markAvailableSeen(next.version)")
+                    && !sourceHas(checkCase, "noticeAvailable(") && !sourceHas(installCase, "noticeAvailable(")
+                    && sourceHas(sourceBody("private func markAvailableSeen(", in: sparkle),
+                                 "UserDefaults.standard.set(version, forKey: UpdateKeys.availableNotifiedVersion)"),
+                    true, "有新版提醒(契约): 用户在「软件更新」页上自己查到的不提醒,记成告诉过了")
+        let notice = sourceBody("private func noticeAvailable(", in: sparkle)
+        expectEqual(sourceHas(notice, "autoDownload: automaticallyDownloadsUpdates, notifiedVersion: availableNotifiedVersion)")
+                    && sourceHas(notice, "guard notice == .dotAndNotify else { return }")
+                    && sourceHas(notice, "UserDefaults.standard.set(version, forKey: UpdateKeys.availableNotifiedVersion) Task { await SoftwareUpdateReminder.deliver(version: version, kind: .available)"),
+                    true, "有新版提醒(契约): 按「自动下载并安装」的现值判,先记下发过的版本再发通知(跨重启同一版不再发)")
+        expectEqual(sourceHas(sourceBody("private func refreshDot()", in: sparkle), "let dot = reminderDue || availableNoticeDue")
+                    && sourceHas(sourceBody("private func refreshBadge()", in: sparkle), "refreshDot()")
+                    && sourceHas(sourceBody("private func refreshReminder()", in: sparkle), "refreshDot()"),
+                    true, "有新版提醒(契约): 菜单栏圆点 = 下好放满一天 或 没开自动下载时查到新版;待装版本一变就重算")
+        let bridgeNotFound = sourceBody("private func handle(_ event: UpdaterDelegateBridge.Event)", in: sparkle)
+            .components(separatedBy: "case .notFound, .skipped:").dropFirst().first?
+            .components(separatedBy: "case .cycleFinished(").first ?? ""
+        expectEqual(sourceHas(bridgeNotFound, "if case .notFound = event, !holdingReply, flow == .idle { if pendingItem?.downloaded == false { pendingItem = nil } if UpdateAutoInstall.notFoundWithdrawsNotice(pendingDownloaded: pendingItem?.downloaded,"),
+                    true, "有新版提醒(契约): 后台检查没查到时收掉先前查到、还没下的那版(侧栏、圆点),没有已下好待装的就撤通知")
+        expectEqual(sourceHas(sourceBody("private func afterLaunch()", in: sparkle),
+                              "if UpdateAutoInstall.launchWithdrawsAvailableNotice(notifiedVersion: availableNotifiedVersion,"),
+                    true, "有新版提醒(契约): 启动时按告诉过的版本和现在的版本判要不要撤通知(App 外装上的)")
+        expectEqual(sourceHas(sparkle, "func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool { MainActor.assumeIsolated { installOnQuitHandler?(item, immediateInstallHandler) ?? false } }"),
+                    true, "自己装(契约): 桥实现 willInstallUpdateOnQuit,答管理器的决定")
+        expectEqual(sourceHas(sourceBody("private func takeOverInstall(", in: sparkle),
+                              "hold(InstallHandle(version: next.version, kind: .immediate, run: install)) return true"),
+                    true, "自己装(契约): 接管安装、攥着 Sparkle 给的 block")
+        expectEqual(sourceHas(sourceBody("func installPendingUpdate()", in: sparkle), "if installHandle != nil { install(trigger: .manual) return }"),
+                    true, "自己装(契约): 「立即更新 / 立即重启」手里有把手就直接装")
+        let readyCase = driverBody.components(separatedBy: "case .readyToInstall(let reply):").dropFirst().first?
+            .components(separatedBy: "case .installing(").first ?? ""
+        expectEqual(sourceHas(readyCase, "if let trigger = installTriggerWhenReady {")
+                    && sourceHas(readyCase, "if !isInstallingUpdate, let version = pendingItem?.version { recordInstall(version: version, trigger: trigger) } reply(.install) return }"),
+                    true, "自己装(契约): 已经答过 install 的,下完 / 解包完直接装、不停在「下完待装」,先记下这次安装")
+        let pageInstall = sourceBody("private func installFromPage(", in: sparkle)
+        expectEqual(sourceHas(pageInstall, "if installsNow { if let version = pendingItem?.version { recordInstall(version: version, trigger: .manual) } } else { installTriggerWhenReady = .manual } reply(.install)")
+                    && sourceHas(driverBody, "installFromPage(reply, installsNow: state.stage == .installing)")
+                    && sourceHas(driverBody, "foundReply = reply foundInstallsNow = state.stage == .installing")
+                    && sourceHas(sourceBody("func installPendingUpdate()", in: sparkle), "installFromPage(reply, installsNow: foundInstallsNow)"),
+                    true, "自己装(契约): 页面上的「立即更新」不看下没下好,当场装的先记、还要下载或解包的到「下完待装」直接装")
+        expectEqual(sourceHas(sourceBody("func installPendingUpdate()", in: sparkle),
+                              "readyReply = nil if let version = pendingItem?.version { recordInstall(version: version, trigger: .manual) } reply(.install)")
+                    && sourceHas(sourceBody("private func install(trigger:", in: sparkle), "recordInstall(version: handle.version, trigger: trigger)")
+                    && sourceHas(sourceBody("private func install(trigger:", in: sparkle), "installHandle = nil installTriggerWhenReady = trigger"),
+                    true, "自己装(契约): 每一处真去装的 install 答复之前都记下这次安装(重启后补查、翻回设置页靠它)")
+        let launch = sourceBody("private func afterLaunch()", in: sparkle)
+        expectEqual(sourceHas(launch, "if defaults.bool(forKey: UpdateKeys.recheckOnLaunch) {")
+                    && sourceHas(launch, "updater.checkForUpdatesInBackground()"), true,
+                    "自己装(契约): 装好重启后在后台再查一次,接上更新的版本")
+        expectEqual(sourceHas(launch, "reopenSettings(mode: mode, attempt: 0)")
+                    && sourceHas(sourceBody("private func reopenSettings(", in: sparkle), "if shown, !LaunchPhase.isLaunching { return }")
+                    && sourceHas(sourceBody("private func reopenSettings(", in: sparkle), "self?.reopenSettings(mode: mode, attempt: attempt + 1)"),
+                    true, "自己装(契约): 重启后翻回设置页一直试到设置窗口真开出来(启动头几秒开窗会落空)")
+        expectEqual(sourceHas(sparkle, "return self.installHandle != nil && !self.autoInstallFailed && !self.isInstallingUpdate"), true,
+                    "自己装(契约): 没把手、装过没成、正在装时不再自己装")
+        let installBody = sourceBody("private func install(trigger:", in: sparkle)
+        let failedCase = driverBody.components(separatedBy: "case .failed(let error, let acknowledge):").dropFirst().first?
+            .components(separatedBy: "case .downloadStarted(").first ?? ""
+        expectEqual(sourceHas(installBody, "guard let self, self.isInstallingUpdate, self.installAttempt == attempt else { return }")
+                    && !installBody.contains("self.installHandle?.version")
+                    && sourceHas(installBody, "self.installDidNotHappen()")
+                    && sourceHas(failedCase, "if isInstallingUpdate { installDidNotHappen() }")
+                    && sourceHas(sourceBody("private func installDidNotHappen()", in: sparkle),
+                                 "flow = SoftwareUpdateCheckRules.flowAfterFailedInstall(current: flow, holdingReply: holdingReply)"),
+                    true, "自己装(契约): 装了没重启的兜底按这次安装的代次认(.reply 把手一用就清掉);Sparkle 报失败时同样收回「正在安装」")
+        let monitor = read("Settings/UpdateAutoInstallMonitor.swift")
+        expectEqual(sourceHas(monitor, "let conditions = currentConditions(now: now).simulating(simulation, now: now) let verdict = UpdateAutoInstall.verdict(conditions, now: now)")
+                    && sourceHas(monitor, "guard case let .install(trigger) = verdict, canInstall() else { return } onInstall?(trigger)"),
+                    true, "自己装(契约): 真值和模拟走同一个判决函数,判到装才装")
+        expectEqual(sourceHas(sourceBody("func currentConditions(now: Date)", in: monitor), "isPlaying: coordinator.isPlayingNow || coordinator.isWaitingToPlay || notPlayingSince == nil,"),
+                    true, "自己装(契约): 放歌按 App 自己的播放状态判(含等出声),停播事件当场判时属性还是旧值,另认订阅记下的停播时刻")
+        let statusItem = read("MenuBar/MenuBarStatusItem.swift")
+        expectEqual(sourceHas(statusItem, "SoftwareUpdateBadge.shared.$reminderDue.removeDuplicates() .sink { [weak self] due in self?.updateDot.isHidden = !due }")
+                    && sourceHas(sourceBody("private func attachButtonChrome(", in: statusItem), "updateDot.attach(to: button)"),
+                    true, "提醒(契约): 菜单栏按钮每次重建都挂上圆点,跟着 reminderDue 显隐")
+        let notifier = read("Settings/UnknownPlayerNotifier.swift")
+        expectEqual(sourceHas(notifier, "if response.notification.request.content.categoryIdentifier == SoftwareUpdateReminder.categoryID { if response.actionIdentifier == UNNotificationDefaultActionIdentifier { await MainActor.run { NSApp.activate(ignoringOtherApps: true) SparkleUpdaterManager.shared.showUpdatePage() } } return }"),
+                    true, "提醒(契约): 点通知打开「软件更新」页")
+    }
+}
+
+/// 并发跑脚本时各自写自己那一格,互不重叠。
+private final class UpdateChannelScriptResults: @unchecked Sendable {
+    let slots: UnsafeMutableBufferPointer<ProcessRunner.Result?>
+    init(count: Int) {
+        slots = .allocate(capacity: count)
+        slots.initialize(repeating: nil)
+    }
+    deinit {
+        slots.deinitialize()
+        slots.deallocate()
+    }
+}

@@ -1,0 +1,150 @@
+name: CI
+
+# 每次 push 到 dev/main 和每个 PR 都跑一遍全部检查;release.yml 打 tag / 手动 dispatch 时经
+# workflow_call 对被发布的那个 commit 再整套跑一遍(发版不再有自己的一份测试步骤,检查只在这里定义)。
+#
+# tag push 不会从 push 触发这里:下面只列了 branches,GitHub 对 tag 的 push 事件只匹配 tags:。
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+  workflow_call:
+
+concurrency:
+  # 跟 release 相反，这里**要**取消进行中的旧运行：连续推几次时只有最后一次的结论有意义，
+  # 而 macOS runner 是排队最紧张的一种。
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: 测试
+    # 跟 release.yml 钉同一个镜像。不用 macos-latest —— 它会按 GitHub 自己的节奏跳到新的
+    # Xcode/OS。App 代码用到 Liquid Glass API（macOS 26 SDK 才有符号），低于 26 编不过。
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Go 版本只写在 lyrimuse-engine/go.mod 的 toolchain 行，两份 build.sh 和 scripts/commit-checks.sh 也读它。
+      # 更老的工具链产出的二进制缺 LC_UUID，AMFI 会拒签（详见 AGENTS.md）。
+      - name: 读引擎 go.mod 钉的 Go 版本
+        run: |
+          v="$(sed -n 's/^toolchain go//p' lyrimuse-engine/go.mod)"
+          if [ -z "$v" ]; then echo "::error::lyrimuse-engine/go.mod 里没有 toolchain 行" >&2; exit 1; fi
+          echo "GO_VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # go.sum 在 lyrimuse-engine/ 而不是仓库根。不写这一行 setup-go 会找不到
+          # 可以做 cache key 的文件（release.yml 里记着那次 "Supported file pattern:
+          # go.mod" 的告警）。引擎主包零外部依赖；模块里另一个可执行文件 plugin-host
+          # （cmd/plugin-host）依赖 goja，下面的 vet、死代码、go test 都带着它一起跑。
+          cache-dependency-path: lyrimuse-engine/go.sum
+
+      # 顺序按"最快、最容易暴露问题的先跑"排：生成物对账 → 格式 → 静态检查 → 单测 → 编译。
+      - name: 内置播放器表与 shared/players.json 一致
+        # 两侧十几张"每播放器一行"的表现在都由 shared/players.json 生成。生成物过期或被
+        # 手改时**编译照样过**（它本身是合法代码），只有这一步能发现 —— 所以排在最前面。
+        run: python3 scripts/gen-players.py --check
+
+      - name: 歌词声明行规则与 shared/lyric-notices.json 一致
+        # 同上:两侧的规则表和例句都由那份 JSON 生成,过期或被手改时编译照样过。
+        run: python3 scripts/gen-lyric-notices.py --check
+
+      - name: 合成测试曲名单与 shared/test-tracks.json 一致
+        # 同上:引擎挡打卡和中继、App 挡 Discord 用的名单都由那份 JSON 生成。
+        run: python3 scripts/gen-test-tracks.py --check
+
+      - name: 功能清单与 shared/feature-list.json、设置目录一致
+        # docs/feature-list*.md 由那份 JSON 和 shared/settings-catalog.json 生成;这一步还核对清单引用的设置位置
+        # 都在目录里、写的默认开关跟代码一致,目录里每一项都被清单引用或登记在 shared/feature-list-unclaimed.json。
+        # settings-catalog.json 跟代码的一致性由 selftest「settings-search」组核。
+        run: python3 scripts/gen-feature-list.py --check
+
+      - name: gofmt
+        run: |
+          cd lyrimuse-engine
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "以下文件没有格式化，跑 gofmt -w 修一下："
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: cd lyrimuse-engine && GOTOOLCHAIN="go${{ env.GO_VERSION }}" go vet ./...
+
+      # 开发者手动跑的维护子命令只在带 devtools 构建标签时编进来（见 lyrimuse-engine/devtools.go），
+      # 正式版不带。这里带上标签再查一遍，免得它们编不过也没人知道。
+      - name: go vet（devtools）
+        run: cd lyrimuse-engine && GOTOOLCHAIN="go${{ env.GO_VERSION }}" go vet -tags devtools ./...
+
+      # 挡住新长出来的死代码。不是"零死代码"——允许清单在
+      # lyrimuse-engine/deadcode-baseline.txt，文件头写了往里加之前该问什么。
+      # deadcode 的版本必须钉住：换版本可能改判，换时连同 deadcode-baseline.txt 一起重核。
+      - name: 死代码（不得新增）
+        run: |
+          cd lyrimuse-engine
+          GOTOOLCHAIN="go${{ env.GO_VERSION }}" go run golang.org/x/tools/cmd/deadcode@v0.30.0 \
+            -test ./... | sed 's/.*unreachable func: //' | sort -u > /tmp/deadcode.now
+          /usr/bin/grep -vE '^\s*(#|$)' deadcode-baseline.txt | sort -u > /tmp/deadcode.base
+          new="$(comm -23 /tmp/deadcode.now /tmp/deadcode.base)"
+          gone="$(comm -13 /tmp/deadcode.now /tmp/deadcode.base)"
+          if [ -n "$gone" ]; then
+            echo "这些已经不再是死代码，可以从 deadcode-baseline.txt 里删掉了："
+            echo "$gone"
+          fi
+          if [ -n "$new" ]; then
+            echo "发现新的不可达函数——删掉它，或者连同解释它的注释一起处理："
+            echo "$new"
+            exit 1
+          fi
+          echo "没有新增死代码。"
+
+      # 带 devtools 标签跑：正式版的测试一条不少，维护子命令的测试也在里面。
+      - name: go test
+        run: cd lyrimuse-engine && GOTOOLCHAIN="go${{ env.GO_VERSION }}" go test -tags devtools ./...
+
+      - name: Localizable.strings 一致性
+        # 两份手写 .strings 漏改一边不会编译报错,只会在运行时静默 fallback 到 key 本身
+        # (中文界面冒出英文,或反过来)。这个检查把它从肉眼守卫变成机制守卫 —— 第一次跑
+        # 就抓到了 3 对重复 key。
+        run: python3 lyrimuse/scripts/check_strings_parity.py
+
+      - name: 补丁版发布说明合并脚本自测
+        # 补丁版的 Sparkle 说明和 Release 正文接上同一个主.次版本更早各版(取节规则跟 App 卡片同一条)。
+        run: python3 .github/scripts/compose_release_notes.py --self-test
+
+      - name: 注释卫生
+        # 注释里不许有日期戳、人物归因、临时状态这类过程性内容,源码里不许有不可见字符(规则见脚本开头)。
+        # 本地提交前的 scripts/commit-checks.sh 也跑它;放在这里,外部 PR 同样要过。
+        run: python3 scripts/check-comment-hygiene.py
+
+      - name: 第三方许可声明覆盖
+        # Package.resolved 里每个 SPM 包、build.sh 里 brew install 进包的东西、go.mod 的 require，
+        # 都必须在 THIRD_PARTY_LICENSES 里出现一次。忘补声明在这里红，不是发出去之后才被人指出来。
+        run: python3 lyrimuse/scripts/check_third_party_licenses.py
+
+      - name: Per-client 播放状态
+        run: sh scripts/test-nowplaying-clients.sh
+
+      - name: Swift selftest
+        # 用 `swift build` 再直接执行产物，**不要**用 `swift run`。release.yml 里记着实测
+        # 结论：runner 上 `swift run lyrimuse-selftest` 会在 exec 刚构建出来的二进制那一刻
+        # 被 SIGKILL（步骤退出 137），而二进制本身没问题 —— 直接跑它会正常打印 ALL PASS。
+        # 死的是 SwiftPM 自己的 exec wrapper。
+        run: |
+          cd lyrimuse
+          swift build --product lyrimuse-selftest
+          ./.build/debug/lyrimuse-selftest
+
+      - name: 编译整个 App
+        # selftest 只依赖 LyrimuseCore，编它编不到 app target。不加这一步的话，app 侧的
+        # 编译错误要等到发版打包时才会暴露。
+        run: cd lyrimuse && swift build
