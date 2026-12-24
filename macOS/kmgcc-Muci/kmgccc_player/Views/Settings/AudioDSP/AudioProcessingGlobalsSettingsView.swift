@@ -1,0 +1,494 @@
+import AppKit
+import MotionKit
+import MuciLibraryStore
+import PopupKit
+import SwiftUI
+
+@MainActor
+struct AudioProcessingGlobalsSettingsView: View {
+    let controller: AudioProcessingGlobalsController
+    @EnvironmentObject private var appSession: AppSessionHost
+
+    @EnvironmentObject private var themeStore: ThemeStore
+    @State private var showsFailures = false
+    /// Songs of the playing song's album.
+    @State private var albumTrackIDs: [UUID] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            fadeSection
+                .settingsSearchAnchor("audio.fade")
+            loudnessSection
+                .settingsSearchAnchor("audio.loudness")
+            errorSection
+        }
+    }
+
+    private var fadeSection: some View {
+        SettingsSection("淡入淡出") {
+            SettingsSwitchRow(
+                title: "播放与暂停渐变",
+                isOn: fadeBinding(\.enabled)
+            )
+        }
+    }
+
+    private var loudnessSection: some View {
+        SettingsSection("音量均衡") {
+            VStack(alignment: .leading, spacing: 12) {
+                SettingsSwitchRow(
+                    title: "音量均衡",
+                    isOn: loudnessBinding(\.enabled),
+                    info: "测量歌曲的响度并整体调整电平，使歌曲之间响度一致，曲中的强弱起伏完全保留。"
+                )
+
+                VStack(alignment: .leading, spacing: 12) {
+                    LoudnessTargetSliderRow(
+                        value: loudnessBinding(\.targetLUFS),
+                        accentColor: themeStore.accentColor,
+                        tickColor: themeStore.appForegroundPalette.primaryColor
+                    )
+                    .disabled(!controller.configuration.loudness.enabled)
+
+                    if controller.configuration.loudness.enabled {
+                        Divider()
+                        measurementContent
+                    }
+                }
+            }
+        }
+    }
+
+    private var measurementContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            let info = currentAdjustmentInfo
+            LoudnessAdjustmentMeter(
+                gainDB: info.gainDB,
+                statusText: info.text,
+                accentColor: themeStore.accentColor,
+                primaryColor: themeStore.appForegroundPalette.primaryColor
+            )
+
+            if let context = activeLocalTrack {
+                analyzeButtons(context)
+            }
+
+            if let loudness = appSession.storeSession?.work?.loudness {
+                libraryContent(loudness)
+            }
+        }
+    }
+
+    private func analyzeButtons(_ context: (loudness: StoreLoudnessService, track: Track)) -> some View {
+        HStack(spacing: 8) {
+            Button("分析当前歌曲") {
+                context.loudness.startMeasuring([context.track.id])
+            }
+            .disabled(isBusy(context.loudness.state(of: context.track.id)))
+            .audioDSPCapsuleButtonStyle()
+
+            Button("分析当前专辑") {
+                context.loudness.startMeasuring(albumTrackIDs)
+            }
+            .disabled(albumTrackIDs.count < 2)
+            .audioDSPCapsuleButtonStyle()
+        }
+        .task(id: context.track.id) {
+            albumTrackIDs = []
+            let ids = await context.loudness.albumTrackIDs(of: context.track.id)
+            if !Task.isCancelled { albumTrackIDs = ids }
+        }
+    }
+
+    @ViewBuilder
+    private func libraryContent(_ loudness: StoreLoudnessService) -> some View {
+        let progress = loudness.progress
+        let count = progress.measured + progress.failed + progress.remaining
+        let total = max(1, count)
+        // The scan progress is only shown while songs are still pending.
+        if progress.remaining > 0 {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(progress.measured.formatted()) / \(count.formatted()) 首")
+                        .settingsDescriptionStyle()
+                        .monospacedDigit()
+                    Spacer(minLength: 8)
+                    if loudness.isPausedByListener {
+                        Button("继续分析") { loudness.setPausedByListener(false) }
+                            .audioDSPCapsuleButtonStyle()
+                    }
+                }
+
+                LoudnessProgressBar(
+                    measuredFraction: Double(progress.measured) / Double(total),
+                    failedFraction: Double(progress.failed) / Double(total),
+                    fillColor: themeStore.accentColor,
+                    failedColor: themeStore.appForegroundPalette.secondaryColor,
+                    trackColor: themeStore.appForegroundPalette.primaryColor.opacity(0.14)
+                )
+
+                if let status = libraryStatusText(loudness) {
+                    Text(status)
+                        .settingsDescriptionStyle()
+                }
+            }
+        }
+
+        if !loudness.failures.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    CollapsibleSectionHeader(
+                        "无法测量的歌曲 \(progress.failed.formatted())",
+                        systemImage: "exclamationmark.circle",
+                        isExpanded: $showsFailures
+                    )
+                    Button("全部重试") {
+                        loudness.startMeasuring(loudness.failures.compactMap { UUID(uuidString: $0.trackID) }, force: true)
+                    }
+                    .audioDSPCapsuleButtonStyle()
+                }
+                if showsFailures {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(loudness.failures) { failure in
+                                failureRow(loudness, failure)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .scrollbarContentInset()
+                    }
+                    .modifier(ScrollEdgeFadeTrackingMask(topFadeHeight: 14, bottomFadeHeight: 14))
+                    .scrollbarViewport(outset: SettingsStyleTokens.groupPadding)
+                    .frame(maxHeight: 220)
+                }
+            }
+        }
+    }
+
+    private func failureRow(_ loudness: StoreLoudnessService, _ failure: AnalysisFailure) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(failure.title)
+                    .settingsRowLabelStyle()
+                    .lineLimit(1)
+                Text([failure.artist, loudness.failureMessage(failure)]
+                    .filter { !$0.isEmpty }.joined(separator: "："))
+                    .settingsDescriptionStyle()
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Button("重试") {
+                guard let id = UUID(uuidString: failure.trackID) else { return }
+                loudness.startMeasuring([id], force: true)
+            }
+            .audioDSPCapsuleButtonStyle()
+        }
+    }
+
+    @ViewBuilder
+    private var errorSection: some View {
+        if let error = controller.lastError {
+            SettingsSection("状态信息") {
+                HStack(alignment: .top, spacing: 8) {
+                    Label(error.message, systemImage: "exclamationmark.circle")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .settingsDescriptionStyle()
+                    Spacer(minLength: 4)
+                    Button("清除", action: controller.clearErrors)
+                        .audioDSPCapsuleButtonStyle()
+                }
+            }
+        }
+    }
+
+    // MARK: - Current Track Loudness Adjustment
+
+    private var currentAdjustmentInfo: (gainDB: Double?, text: String) {
+        guard let context = activeLocalTrack else {
+            return (nil, "未在播放")
+        }
+        let state = context.loudness.state(of: context.track.id)
+
+        switch state {
+        case .unmeasured:
+            return (nil, "未测量")
+        case .waiting(let priority):
+            if priority == .idleBatch, let reason = appSession.backgroundWorkScheduler.idleWaitReason {
+                return (nil, reason.message)
+            }
+            return (nil, "排队测量")
+        case .measuring(let phase, let fraction):
+            if let fraction {
+                return (nil, "\(phase.title) \(Int((fraction * 100).rounded()))%")
+            }
+            return (nil, phase.title)
+        case .paused:
+            return (nil, "已暂停")
+        case .failed(let message):
+            return (nil, message)
+        case .measured:
+            let player = appSession.storeSession?.playback?.playbackService
+            guard let gain = player?.audibleLoudnessGainDB ?? player?.currentLoudnessPlan?.decision.gainDB else {
+                return (0, "0.0 dB")
+            }
+
+            if gain < -0.05 {
+                let formatted = abs(gain).formatted(.number.precision(.fractionLength(1)))
+                return (gain, "衰减 \(formatted) dB")
+            } else if gain > 0.05 {
+                let formatted = gain.formatted(.number.precision(.fractionLength(1)))
+                return (gain, "增加 \(formatted) dB")
+            } else {
+                return (0, "0.0 dB")
+            }
+        }
+    }
+
+    /// Only states that the bar cannot show; nil when the scan is finished.
+    private func libraryStatusText(_ loudness: StoreLoudnessService) -> String? {
+        if loudness.isPausedByListener { return "已暂停" }
+        return appSession.backgroundWorkScheduler.idleWaitReason?.message
+    }
+
+    private func isBusy(_ state: LoudnessTrackMeasurementState) -> Bool {
+        if case .measuring = state { return true }
+        return false
+    }
+
+    // MARK: - Bindings
+
+    private func fadeBinding<Value>(
+        _ keyPath: WritableKeyPath<AudioFadeConfiguration, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { controller.configuration.fade[keyPath: keyPath] },
+            set: { value in
+                controller.updateConfiguration { $0.fade[keyPath: keyPath] = value }
+            }
+        )
+    }
+
+    private func loudnessBinding<Value>(
+        _ keyPath: WritableKeyPath<AudioLoudnessConfiguration, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { controller.configuration.loudness[keyPath: keyPath] },
+            set: { value in
+                controller.updateConfiguration { $0.loudness[keyPath: keyPath] = value }
+            }
+        )
+    }
+
+    private var activeLocalTrack: (loudness: StoreLoudnessService, track: Track)? {
+        guard appSession.playbackCoordinator?.activeSource == .local,
+              let session = appSession.storeSession,
+              let loudness = session.work?.loudness,
+              let track = session.playback?.playerViewModel.currentTrack else {
+            return nil
+        }
+        return (loudness, track)
+    }
+}
+
+/// Library scan progress: measured songs in the accent color, failed songs in
+/// a muted tone, the rest on the track.
+private struct LoudnessProgressBar: View {
+    let measuredFraction: Double
+    let failedFraction: Double
+    let fillColor: Color
+    let failedColor: Color
+    let trackColor: Color
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(trackColor)
+                // Failed songs sit behind the measured ones so both start at the lead edge.
+                Capsule()
+                    .fill(failedColor)
+                    .frame(width: width * (measuredFraction + failedFraction))
+                Capsule()
+                    .fill(fillColor)
+                    .frame(width: width * measuredFraction)
+            }
+            .motionAnimation(.control, value: measuredFraction)
+            .motionAnimation(.control, value: failedFraction)
+        }
+        .frame(height: 6)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Target loudness with a detent at the recommended −14 LUFS, whose mark
+/// stays lit under the slider.
+private struct LoudnessTargetSliderRow: View {
+    @Binding var value: Double
+    let accentColor: Color
+    let tickColor: Color
+
+    private let range = AudioLoudnessConfiguration.targetRange
+    private let recommended = AudioLoudnessConfiguration.defaultTargetLUFS
+
+    var body: some View {
+        DSPRangeSliderRow(
+            title: "目标响度",
+            value: $value,
+            range: range,
+            step: 0.5,
+            unit: "LUFS",
+            fractionDigits: 1,
+            info: "均衡后每首歌的平均响度。推荐值 −14 LUFS，与多数流媒体平台相当。",
+            sliderStep: 1,
+            customSliderBinding: binding,
+            sliderDecoration: AnyView(
+                LoudnessTargetScale(
+                    range: range,
+                    recommended: recommended,
+                    accentColor: accentColor,
+                    tickColor: tickColor
+                )
+            )
+        )
+    }
+
+    /// Half-LUFS steps; within 0.4 of the recommended value the slider rests
+    /// on it.
+    private var binding: Binding<Double> {
+        Binding(
+            get: { min(max(value, range.lowerBound), range.upperBound) },
+            set: { raw in
+                var next = (raw * 2).rounded() / 2
+                if abs(raw - recommended) < 0.4 { next = recommended }
+                if next == recommended, value != recommended {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                }
+                if next != value { value = next }
+            }
+        )
+    }
+}
+
+private struct LoudnessTargetScale: View {
+    let range: ClosedRange<Double>
+    let recommended: Double
+    let accentColor: Color
+    let tickColor: Color
+
+    private let sliderInset: CGFloat = 10
+
+    var body: some View {
+        VStack(spacing: 3) {
+            GeometryReader { geometry in
+                let width = max(1, geometry.size.width - sliderInset * 2)
+                let span = range.upperBound - range.lowerBound
+                ForEach(Array(stride(from: range.lowerBound, through: range.upperBound, by: 1)), id: \.self) { mark in
+                    let isRecommended = abs(mark - recommended) < 1e-9
+                    Capsule()
+                        .fill(isRecommended ? accentColor : tickColor.opacity(0.22))
+                        .frame(width: isRecommended ? 3 : 1, height: isRecommended ? 10 : 4)
+                        .position(x: sliderInset + width * (mark - range.lowerBound) / span,
+                                  y: isRecommended ? 5 : 2)
+                }
+            }
+            .frame(height: 10)
+
+            HStack {
+                Text("较轻")
+                Spacer(minLength: 0)
+                Text("较响")
+            }
+            .settingsDescriptionStyle()
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Visual bipolar meter showing the current track's loudness attenuation or boost.
+private struct LoudnessAdjustmentMeter: View {
+    let gainDB: Double?
+    let statusText: String
+    let accentColor: Color
+    let primaryColor: Color
+
+    private let meterSpan: Double = 16.0
+    private let barHeight: CGFloat = 8
+
+    var body: some View {
+        DSPRangeMeterRow(title: "当前调整", valueText: statusText) {
+            LoudnessAdjustmentTrack(
+                gainDB: gainDB,
+                accentColor: accentColor,
+                primaryColor: primaryColor,
+                meterSpan: meterSpan,
+                barHeight: barHeight
+            )
+        } scale: {
+            LoudnessAdjustmentScale()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("当前响度调整")
+        .accessibilityValue(statusText)
+    }
+}
+
+private struct LoudnessAdjustmentTrack: View {
+    let gainDB: Double?
+    let accentColor: Color
+    let primaryColor: Color
+    let meterSpan: Double
+    let barHeight: CGFloat
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(1, geometry.size.width)
+            let midX = width * 0.5
+            let clamped = gainDB.map { min(max($0, -meterSpan), meterSpan) }
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(primaryColor.opacity(0.12))
+
+                if let gain = clamped, abs(gain) > 0.05 {
+                    let fraction = abs(gain) / meterSpan
+                    let fillWidth = max(2, (width * 0.5) * fraction)
+                    if gain < 0 {
+                        Capsule()
+                            .fill(accentColor.opacity(0.85))
+                            .frame(width: fillWidth)
+                            .offset(x: midX - fillWidth)
+                    } else {
+                        Capsule()
+                            .fill(accentColor)
+                            .frame(width: fillWidth)
+                            .offset(x: midX)
+                    }
+                }
+
+                Capsule()
+                    .fill(primaryColor.opacity(0.35))
+                    .frame(width: 2, height: barHeight + 4)
+                    .position(x: midX, y: barHeight * 0.5)
+            }
+            .frame(height: barHeight)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        }
+        .frame(height: barHeight + 4)
+        .motionAnimation(.control, value: gainDB)
+    }
+}
+
+private struct LoudnessAdjustmentScale: View {
+    var body: some View {
+        HStack {
+            Text("衰减")
+            Spacer(minLength: 0)
+            Text("0 dB")
+            Spacer(minLength: 0)
+            Text("增加")
+        }
+        .font(.caption2)
+        .settingsDescriptionStyle()
+    }
+}

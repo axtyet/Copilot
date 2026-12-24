@@ -1,0 +1,292 @@
+//
+//  ErrorView.swift
+//  SimpleLiveTVOS
+//
+//  Created by pc on 2025/11/20.
+//
+
+import SwiftUI
+import AngelLiveCore
+import AngelLiveDiagnosticsUI
+import AngelLiveDependencies
+
+struct ErrorView: View {
+    let title: String
+    let message: String
+    let errorCode: String?
+    let detailMessage: String?
+    let curlCommand: String?
+    let qrCodeURL: String?
+    let showDismiss: Bool
+    let showRetry: Bool
+    let showLoginButton: Bool
+    let isRetrying: Bool
+    let onDismiss: () -> Void
+    let onRetry: (() -> Void)?
+    let onLogin: (() -> Void)?
+
+    @State private var showDetailView = false
+    @State private var showingSupportDiagnostics = false
+    @FocusState private var detailButtonFocused: Bool
+    @Environment(\.supportDiagnosticsEnabled) private var supportDiagnosticsEnabled
+
+    // 是否有详情可显示
+    private var hasDetail: Bool {
+        (detailMessage != nil && !detailMessage!.isEmpty) || (curlCommand != nil && !curlCommand!.isEmpty)
+    }
+
+    init(
+        title: String = "播放遇到问题",
+        message: String,
+        errorCode: String? = nil,
+        detailMessage: String? = nil,
+        curlCommand: String? = nil,
+        qrCodeURL: String? = nil,
+        showDismiss: Bool = true,
+        showRetry: Bool = false,
+        showLoginButton: Bool = false,
+        isRetrying: Bool = false,
+        onDismiss: @escaping () -> Void,
+        onRetry: (() -> Void)? = nil,
+        onLogin: (() -> Void)? = nil
+    ) {
+        self.title = title
+        self.message = message
+        self.errorCode = errorCode
+        self.detailMessage = detailMessage
+        self.curlCommand = curlCommand
+        self.qrCodeURL = qrCodeURL
+        self.showDismiss = showDismiss
+        self.showRetry = showRetry
+        self.showLoginButton = showLoginButton
+        self.isRetrying = isRetrying
+        self.onDismiss = onDismiss
+        self.onRetry = onRetry
+        self.onLogin = onLogin
+    }
+
+    var body: some View {
+        Group {
+            if showLoginButton && onLogin == nil {
+                ErrorAccountState { content(isAnyPlatformLoggedIn: $0) }
+            } else {
+                content(isAnyPlatformLoggedIn: false)
+            }
+        }
+    }
+
+    private func content(isAnyPlatformLoggedIn: Bool) -> some View {
+        ZStack {
+            Color.clear
+                .background(.thinMaterial)
+                .ignoresSafeArea()
+
+            HStack(alignment: .center, spacing: 120) {
+                VStack(alignment: .leading, spacing: 28) {
+                    Text(title)
+                        .font(.system(size: 48, weight: .heavy))
+
+                    Text(message)
+                        .font(.system(size: 24, weight: .medium))
+                        .lineSpacing(6)
+
+                    // 需要登录且已有平台登录时显示额外提示
+                    if showLoginButton && onLogin == nil && isAnyPlatformLoggedIn {
+                        Text("tvOS 用户如已经登录依旧报错，请等待几分钟后重试")
+                            .font(TVTypography.cardMeta)
+                            .foregroundColor(.yellow)
+                            .lineSpacing(4)
+                    }
+
+                    if let errorCode = errorCode {
+                        Text("错误代码：\(errorCode)")
+                            .font(TVTypography.badge)
+                            .foregroundColor(.white.opacity(0.7))
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 20) {
+                        if showDismiss {
+                            Button(action: onDismiss) {
+                                Label("返回", systemImage: "arrow.left")
+                                    .font(.caption)
+                            }
+                        }
+
+                        if showLoginButton, let onLogin {
+                            Button(action: onLogin) {
+                                Label("去登录", systemImage: "person.crop.circle.badge.checkmark")
+                                    .font(.caption)
+                            }
+                        } else if showLoginButton && supportDiagnosticsEnabled {
+                            Button(action: {
+                                onDismiss()
+                                NotificationCenter.default.post(name: SimpleLiveNotificationNames.navigateToSettings, object: nil)
+                            }) {
+                                Label("管理账号", systemImage: "person.crop.circle.badge.checkmark")
+                                    .font(.caption)
+                            }
+                        } else if showLoginButton && !isAnyPlatformLoggedIn {
+                            Button(action: {
+                                onDismiss()
+                                NotificationCenter.default.post(name: SimpleLiveNotificationNames.navigateToSettings, object: nil)
+                            }) {
+                                Label("去登录", systemImage: "person.crop.circle.badge.checkmark")
+                                    .font(.caption)
+                            }
+                        }
+
+                        if showRetry, let onRetry = onRetry {
+                            Button(action: {
+                                guard !isRetrying else { return }
+                                onRetry()
+                            }) {
+                                if isRetrying {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Label("重试", systemImage: "arrow.clockwise")
+                                        .font(.caption)
+                                }
+                            }
+                            .accessibilityLabel(isRetrying ? "正在加载" : "重试")
+                        }
+
+                        if hasDetail {
+                            Button(action: { showDetailView = true }) {
+                                Label("查看详情", systemImage: "doc.text.magnifyingglass")
+                                    .font(.caption)
+                            }
+                            .focused($detailButtonFocused)
+                        }
+
+                        if supportDiagnosticsEnabled {
+                            Button(action: openSupportDiagnostics) {
+                                Label("诊断与反馈", systemImage: "waveform.path.ecg")
+                                    .font(.caption)
+                            }
+                            .accessibilityLabel("诊断与反馈")
+                            .accessibilityHint("记录并预览当前错误信息")
+                        }
+                    }
+                }
+                .frame(maxWidth: 900, alignment: .leading)
+
+                VStack(spacing: 16) {
+                    Spacer()
+                    TVRenderedQRCode(payload: qrCodeURL ?? "https://github.com/pcccccc/AngelLive")
+                        .accessibilityLabel("帮助文档二维码")
+
+                    Text("扫码查看帮助文档")
+                        .font(.caption)
+                    Spacer()
+                }
+            }
+            .padding(80)
+            .safeAreaPadding()
+            .disabled(showDetailView)
+            .accessibilityHidden(showDetailView)
+        }
+        .fullScreenCover(isPresented: $showDetailView, onDismiss: { detailButtonFocused = true }) {
+            TVErrorDetailOverlay(detailMessage: detailMessage, curlCommand: curlCommand) {
+                showDetailView = false
+            }
+            .presentationBackground(.clear)
+            .interactiveDismissDisabled()
+        }
+        .tvBackCommand(enabled: !showDetailView && !showingSupportDiagnostics, perform: onDismiss)
+        .fullScreenCover(isPresented: $showingSupportDiagnostics) {
+            NavigationStack {
+                SupportDiagnosticsView()
+            }
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    private func openSupportDiagnostics() {
+        SupportDiagnosticsService.shared.makeReportForError(
+            title: title,
+            message: message,
+            detail: detailMessage
+        )
+        showingSupportDiagnostics = true
+    }
+}
+
+private struct ErrorAccountState<Content: View>: View {
+    @ObservedObject private var syncService = PlatformCredentialSyncService.shared
+    @ViewBuilder var content: (Bool) -> Content
+
+    var body: some View { content(syncService.loggedInByPluginId.values.contains(true)) }
+}
+
+private struct TVErrorDetailOverlay: View {
+    let detailMessage: String?
+    let curlCommand: String?
+    let onClose: () -> Void
+    @FocusState private var closeFocused: Bool
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.7).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 28) {
+                TVPlayerPanelHeader(title: Text("错误详情")) {
+                    TVPlayerPanelCloseButton(isFocused: closeFocused, action: onClose)
+                        .focused($closeFocused)
+                }
+                HStack(alignment: .top, spacing: 32) {
+                    if let detailMessage, !detailMessage.isEmpty {
+                        ScrollView(showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(Array(readingSections(detailMessage).enumerated()), id: \.offset) { _, section in
+                                    TVReadableCard {
+                                        Text(verbatim: section)
+                                            .font(.system(size: 24, design: .monospaced))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                        }
+                        .clipped()
+                    }
+                    if let curlCommand, !curlCommand.isEmpty {
+                        VStack(spacing: 16) {
+                            TVRenderedQRCode(payload: curlCommand)
+                                .accessibilityLabel("请求命令二维码")
+                            Text("扫码获取 CURL 命令").font(TVTypography.cardMeta)
+                        }
+                    }
+                }
+            }
+            .padding(40)
+            .frame(maxWidth: 1120, maxHeight: 640)
+            .adaptiveGlassEffectRoundedRect(cornerRadius: 28)
+            .foregroundStyle(.white)
+            .environment(\.colorScheme, .dark)
+            .focusSection()
+        }
+        .onAppear { closeFocused = true }
+        .tvBackCommand(perform: onClose)
+    }
+
+    // Each remote focus stop also fits unbroken diagnostic strings.
+    private func readingSections(_ text: String) -> [String] {
+        var result: [String] = []
+        var block = ""
+        var lines = 1
+        for character in text {
+            block.append(character)
+            if character.isNewline { lines += 1 }
+            if block.count >= 240 || lines > 4 {
+                result.append(block)
+                block = ""
+                lines = 1
+            }
+        }
+        if !block.isEmpty { result.append(block) }
+        return result
+    }
+}

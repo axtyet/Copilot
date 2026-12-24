@@ -1,0 +1,1304 @@
+//
+//  MTSKReadScrollContainer.swift
+//  mtsk
+//
+//  Ported from 香色闺阁 (ReadScrollContainer / TextRScrollContainer).
+//  Seamless continuous vertical reading container with CADisplayLink sub-pixel auto-read.
+//
+
+import UIKit
+
+public final class MTSKReadScrollCell: UITableViewCell {
+    public static let reuseID = "MTSKReadScrollCell"
+
+    var bodyLeft: CGFloat = 20
+    var bodyRight: CGFloat = 20
+    var headerTopSpacing: CGFloat = 0
+    var headerBottomSpacing: CGFloat = 14
+    var headerFont: UIFont = .systemFont(ofSize: 24, weight: .bold)
+    var headerTextHeight: CGFloat = 30
+    var headerTextColor: UIColor = .label
+    var headerAlignment: NSTextAlignment = .left
+
+    public let textView = MTSKTextReadTV()
+    public let chapterHeaderLabel = UILabel()
+    let titleMediaButton = ReaderInlineMediaButton()
+
+    public override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        setupUI()
+    }
+
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupUI()
+    }
+
+    private func setupUI() {
+        backgroundColor = .clear
+        selectionStyle = .none
+
+        chapterHeaderLabel.font = headerFont
+        chapterHeaderLabel.textColor = headerTextColor
+        chapterHeaderLabel.numberOfLines = 0
+        chapterHeaderLabel.lineBreakMode = .byWordWrapping
+        chapterHeaderLabel.isHidden = true
+        contentView.addSubview(chapterHeaderLabel)
+        contentView.addSubview(titleMediaButton)
+
+        contentView.addSubview(textView)
+        textView.accessibilityIdentifier = "reader.canvas.scroll"
+    }
+
+    public override func prepareForReuse() {
+        super.prepareForReuse()
+        textView.selectedRange = nil
+        textView.speakingRange = nil
+        textView.annotations = []
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = max(0, contentView.bounds.width - bodyLeft - bodyRight)
+        if !chapterHeaderLabel.isHidden {
+            if chapterHeaderLabel.attributedText == nil {
+                chapterHeaderLabel.font = headerFont
+            }
+            chapterHeaderLabel.textColor = headerTextColor
+            chapterHeaderLabel.numberOfLines = 0
+            chapterHeaderLabel.frame = CGRect(x: bodyLeft, y: headerTopSpacing, width: width, height: headerTextHeight)
+            titleMediaButton.isHidden = titleMediaButton.media == nil
+            if let media = titleMediaButton.media {
+                let size = media.size(fontSize: 16, maxWidth: 44, maxHeight: headerTextHeight)
+                chapterHeaderLabel.frame.size.width = max(0, width - size.width - 8)
+                let titleWidth = min(chapterHeaderLabel.frame.width, ceil(chapterHeaderLabel.sizeThatFits(chapterHeaderLabel.frame.size).width))
+                // 标题和评论按钮当一组按标题对齐方式摆放；标签收窄到标题实际宽度，免得居中/居右时按钮压在字上。
+                let slack = max(0, width - titleWidth - 8 - size.width)
+                let groupX: CGFloat
+                switch headerAlignment {
+                case .center: groupX = bodyLeft + slack / 2
+                case .right: groupX = bodyLeft + slack
+                default: groupX = bodyLeft
+                }
+                chapterHeaderLabel.frame.origin.x = groupX
+                chapterHeaderLabel.frame.size.width = titleWidth
+                titleMediaButton.frame = CGRect(
+                    x: groupX + titleWidth + 8,
+                    y: headerTopSpacing + max(0, (headerTextHeight - size.height) / 2),
+                    width: size.width,
+                    height: size.height
+                )
+            }
+            let textY = headerTopSpacing + headerTextHeight + headerBottomSpacing
+            // 首行行高 = 切片高度 + 标题区（heightForRowAt），正文框要正好是切片高度；
+            // 再减 4 会让这片最后一行被裁掉一截。
+            textView.frame = CGRect(x: bodyLeft, y: textY, width: width, height: max(0, contentView.bounds.height - textY))
+        } else {
+            titleMediaButton.isHidden = true
+            textView.frame = CGRect(x: bodyLeft, y: 0, width: width, height: contentView.bounds.height)
+        }
+    }
+}
+
+public protocol MTSKReadScrollContainerDelegate: AnyObject {
+    func scrollContainer(_ container: MTSKReadScrollContainer, configureRole selection: ReaderRoleSelection)
+    func scrollContainer(_ container: MTSKReadScrollContainer, didPerformAction context: ReaderSelectionActionContext)
+    func scrollContainerDidTapCenter(_ container: MTSKReadScrollContainer)
+    func scrollContainerDidBeginUserNavigation(_ container: MTSKReadScrollContainer)
+    func scrollContainerDidEndScrolling(_ container: MTSKReadScrollContainer)
+    func scrollContainer(_ container: MTSKReadScrollContainer, didProgressChapter chapterIndex: Int, pageIndex: Int)
+    func scrollContainerRequestPreviousChapter(_ container: MTSKReadScrollContainer)
+    func scrollContainerRequestNextChapter(_ container: MTSKReadScrollContainer)
+}
+
+public extension MTSKReadScrollContainerDelegate {
+    func scrollContainer(_ container: MTSKReadScrollContainer, configureRole selection: ReaderRoleSelection) {}
+    func scrollContainer(_ container: MTSKReadScrollContainer, didPerformAction context: ReaderSelectionActionContext) {}
+    func scrollContainerDidBeginUserNavigation(_ container: MTSKReadScrollContainer) {}
+    func scrollContainerDidEndScrolling(_ container: MTSKReadScrollContainer) {}
+}
+
+public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate {
+    public weak var scrollDelegate: MTSKReadScrollContainerDelegate?
+    var onInlineAction: ((String, String, String, String) -> Void)?
+    var annotationProvider: ((_ chapter: ChapterSlice, _ slice: MTSKTextSlice) -> [ReaderTextAnnotationItem])?
+    var selectionMagnifierBackgroundColor: UIColor = .systemBackground
+
+    private struct ScrollSelectionState {
+        let chapterIndex: Int
+        let chapterID: String
+        let chapterURL: String
+        let chapterTitle: String
+        let sourceID: String
+        let sliceIndex: Int
+        let sliceSourceLocation: Int
+        var localRange: NSRange
+        var editingAnnotation: ReaderTextAnnotationItem?
+        var localAnchor: Int?
+    }
+
+    private var selectionOverlay: ReaderSelectionOverlayController?
+    public var supportedSelectionMenuItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases) {
+        didSet {
+            selectionOverlay?.supportedItems = supportedSelectionMenuItems
+        }
+    }
+    private var activeSelection: ScrollSelectionState?
+    private var longPressGesture: UILongPressGestureRecognizer?
+    private var cursorPanGesture: UIPanGestureRecognizer?
+    private var isDraggingCursor = false
+    private var draggingLeftCursor = false
+
+    /// 长按进入「拖动按词」状态后的锚点：按下时的文本视图、文本、起点，以及拖动状态机。
+    /// 为空表示还停在「静止长按选整段」阶段。
+    private struct LongPressWordDrag {
+        let textView: MTSKTextReadTV
+        let text: NSString
+        let startPoint: CGPoint
+        let paragraphRange: NSRange
+        var dragState: ReaderSelectionDragState
+    }
+
+    private var longPressWordDrag: LongPressWordDrag?
+
+    var hasTextSelection: Bool {
+        activeSelection != nil
+            || (selectionOverlay?.isShowingCursors ?? false)
+            || (selectionOverlay?.isShowingMenu ?? false)
+    }
+
+    public func refreshAnnotations() {
+        for cell in tableView.visibleCells {
+            guard let scrollCell = cell as? MTSKReadScrollCell,
+                  let path = tableView.indexPath(for: scrollCell),
+                  chapters.indices.contains(path.section),
+                  chapters[path.section].slices.indices.contains(path.row) else { continue }
+            let chapter = chapters[path.section]
+            let slice = chapter.slices[path.row]
+            scrollCell.textView.annotations = annotationProvider?(chapter, slice) ?? []
+        }
+    }
+
+    public func clearSelection() {
+        activeSelection = nil
+        isDraggingCursor = false
+        longPressWordDrag = nil
+        tableView.isScrollEnabled = true
+        selectionOverlay?.clearAll()
+        for cell in tableView.visibleCells {
+            (cell as? MTSKReadScrollCell)?.textView.selectedRange = nil
+        }
+    }
+
+    public let tableView = UITableView(frame: .zero, style: .plain)
+    var viewportLayout: ReaderViewportLayout? {
+        didSet {
+            guard oldValue != viewportLayout else { return }
+            if oldValue?.body.size != viewportLayout?.body.size {
+                headerMetricsCache.removeAll()
+            }
+            viewIfLoaded?.setNeedsLayout()
+            // Apply the viewport before restoring the new chapter's text offset.
+            if isViewLoaded { view.layoutIfNeeded() }
+        }
+    }
+
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let body = viewportLayout?.body ?? view.bounds
+        tableView.frame = CGRect(x: 0, y: body.minY, width: view.bounds.width, height: body.height)
+    }
+
+    /// 工具栏是否处于可见状态（为 true 时点按任意正文区域均收起工具栏）
+    public var isChromeVisible: Bool = false
+
+    public var themeBackgroundColor: UIColor = .systemBackground {
+        didSet {
+            guard oldValue != themeBackgroundColor else { return }
+            view.backgroundColor = themeBackgroundColor
+            tableView.backgroundColor = themeBackgroundColor
+        }
+    }
+
+    var themeSubTextColor: UIColor? {
+        didSet {
+            guard oldValue != themeSubTextColor else { return }
+            tableView.reloadData()
+        }
+    }
+
+    public var themeTextColor: UIColor = .label {
+        didSet {
+            guard oldValue != themeTextColor else { return }
+            tableView.reloadData()
+        }
+    }
+
+    public var speakingColor: UIColor = UIColor.systemOrange.withAlphaComponent(0.18) {
+        didSet {
+            guard oldValue != speakingColor else { return }
+            tableView.reloadData()
+        }
+    }
+
+    private struct HeaderMetricsCacheKey: Hashable {
+        let title: String
+        let width: CGFloat
+        let availableHeight: CGFloat?
+        let fontSize: CGFloat
+        let fontName: String
+        let fontWeight: Double
+        let titleStyle: MTSKChapterTitleStyle
+    }
+
+    private var headerMetricsCache: [HeaderMetricsCacheKey: (block: MTSKChapterTitleBlock?, font: UIFont, topSpacing: CGFloat, textHeight: CGFloat, bottomSpacing: CGFloat, totalHeight: CGFloat)] = [:]
+
+    public var fontSize: CGFloat = 20 {
+        didSet {
+            guard oldValue != fontSize else { return }
+            headerMetricsCache.removeAll()
+            tableView.reloadData()
+        }
+    }
+
+    public var fontName: String = "" {
+        didSet {
+            guard oldValue != fontName else { return }
+            headerMetricsCache.removeAll()
+            tableView.reloadData()
+        }
+    }
+
+    public var fontWeight: Double = 0 {
+        didSet {
+            guard oldValue != fontWeight else { return }
+            headerMetricsCache.removeAll()
+            tableView.reloadData()
+        }
+    }
+
+    public var titleStyle: MTSKChapterTitleStyle = .standard {
+        didSet {
+            guard oldValue != titleStyle else { return }
+            headerMetricsCache.removeAll()
+            tableView.reloadData()
+        }
+    }
+
+    func chapterHeaderMetrics(for chapterTitle: String, width: CGFloat) -> (font: UIFont, topSpacing: CGFloat, textHeight: CGFloat, bottomSpacing: CGFloat, totalHeight: CGFloat) {
+        let metrics = resolvedChapterHeaderMetrics(for: chapterTitle, width: width)
+        return (metrics.font, metrics.topSpacing, metrics.textHeight, metrics.bottomSpacing, metrics.totalHeight)
+    }
+
+    private func resolvedChapterHeaderMetrics(for chapterTitle: String, width: CGFloat) -> (block: MTSKChapterTitleBlock?, font: UIFont, topSpacing: CGFloat, textHeight: CGFloat, bottomSpacing: CGFloat, totalHeight: CGFloat) {
+        let trimmed = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, width > 1, fontSize > 0 else {
+            return (nil, .systemFont(ofSize: 20, weight: .bold), 0, 0, 0, 0)
+        }
+        let availableHeight = viewportLayout?.columnSize.height
+        let cacheKey = HeaderMetricsCacheKey(
+            title: trimmed,
+            width: width,
+            availableHeight: availableHeight,
+            fontSize: fontSize,
+            fontName: fontName,
+            fontWeight: fontWeight,
+            titleStyle: titleStyle
+        )
+        if let cached = headerMetricsCache[cacheKey] {
+            return cached
+        }
+        guard let block = MTSKChapterTitleBlock.make(
+            title: trimmed,
+            bodyFontSize: fontSize,
+            fontName: fontName,
+            fontWeight: fontWeight,
+            style: titleStyle,
+            width: width,
+            availableHeight: availableHeight
+        ) else {
+            return (nil, .systemFont(ofSize: 20, weight: .bold), 0, 0, 0, 0)
+        }
+        let metrics = (block as MTSKChapterTitleBlock?, block.font, block.topSpacing, block.textHeight, block.bottomSpacing, block.height)
+        if headerMetricsCache.count > 100 {
+            headerMetricsCache.removeAll()
+        }
+        headerMetricsCache[cacheKey] = metrics
+        return metrics
+    }
+
+    /// 页内信息可见性。连续滚动模式的顶部页眉和底部页脚由 SwiftUI 覆盖层负责，
+    /// 章首大标题（每章首行）归属「标题」设置，与「页眉 → 显示章节标题」独立解耦，
+    /// 因此关闭页眉不会隐藏滚动模式中的章首大标题。
+    public var pageInfoVisibility = ReaderPageInfoVisibility()
+
+    // 章节数据列表：每一个元素为一个章节的所有分页切片
+    public struct ChapterSlice: Equatable {
+        public let chapterIndex: Int
+        public let chapterID: String
+        public let chapterTitle: String
+        public let slices: [MTSKTextSlice]
+        public let heights: [CGFloat]
+        public let sourceID: String
+        public let chapterURL: String
+        public let titleMediaSource: String
+        public let contentRevision: String
+
+        public init(
+            chapterIndex: Int,
+            chapterID: String = "",
+            chapterTitle: String,
+            slices: [MTSKTextSlice],
+            heights: [CGFloat],
+            sourceID: String = "",
+            chapterURL: String = "",
+            titleMediaSource: String = "",
+            contentRevision: String = ""
+        ) {
+            self.chapterIndex = chapterIndex
+            self.chapterID = chapterID
+            self.chapterTitle = chapterTitle
+            self.slices = slices
+            self.heights = heights
+            self.sourceID = sourceID
+            self.chapterURL = chapterURL
+            self.titleMediaSource = titleMediaSource
+            self.contentRevision = contentRevision
+        }
+    }
+
+    public private(set) var chapters: [ChapterSlice] = []
+    public private(set) var currentChapterIndex: Int = 0
+    private var desiredChapters: [ChapterSlice]?
+
+    public var isActivelyScrolling: Bool {
+        tableView.isTracking || tableView.isDragging || tableView.isDecelerating
+    }
+
+    private var activeSpeechChapterIndex: Int?
+    private var activeSpeechRange: NSRange?
+
+    var onAutoReadBoundary: ((Int) -> Void)?
+    var onAutoReadSelection: (() -> Void)?
+    var onAutoReadProgress: (() -> Void)?
+    private var autoReadDisplayLink: CADisplayLink?
+    var isAutoReading: Bool { autoReadDisplayLink != nil }
+    private var autoReadPace = ReaderAutoReadPace.standard
+    private var autoReadPath: IndexPath?
+    private var autoReadUnits = 0.0
+    private var autoReadSliceHeight: CGFloat = 0
+    private var autoReadVelocity: CGFloat = 0
+    private var autoReadRemainder: CGFloat = 0
+    private var autoReadTailDistance: CGFloat?
+    private var autoReadProgressElapsed: CGFloat = 0
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if let pop = navigationController?.interactivePopGestureRecognizer {
+            tableView.panGestureRecognizer.require(toFail: pop)
+        }
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        setupTableView()
+        setupSelectionOverlay()
+        setupTapGesture()
+    }
+
+    private func setupSelectionOverlay() {
+        let overlay = ReaderSelectionOverlayController(hostView: view)
+        overlay.supportedItems = supportedSelectionMenuItems
+        overlay.onAction = { [weak self] action in
+            self?.handleMenuAction(action)
+        }
+        selectionOverlay = overlay
+    }
+
+    private func setupTableView() {
+        view.backgroundColor = themeBackgroundColor
+        tableView.backgroundColor = themeBackgroundColor
+        tableView.separatorStyle = .none
+        tableView.showsVerticalScrollIndicator = false
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.register(MTSKReadScrollCell.self, forCellReuseIdentifier: MTSKReadScrollCell.reuseID)
+        tableView.contentInsetAdjustmentBehavior = .never
+        tableView.estimatedRowHeight = 0
+        tableView.estimatedSectionHeaderHeight = 0
+        tableView.estimatedSectionFooterHeight = 0
+        tableView.frame = view.bounds
+        view.addSubview(tableView)
+    }
+
+    private func setupTapGesture() {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.delegate = self
+        tableView.addGestureRecognizer(tap)
+
+        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.4
+        longPress.delegate = self
+        tableView.addGestureRecognizer(longPress)
+        longPressGesture = longPress
+        tap.require(toFail: longPress)
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleCursorPan(_:)))
+        pan.delegate = self
+        view.addGestureRecognizer(pan)
+        cursorPanGesture = pan
+        tableView.panGestureRecognizer.require(toFail: pan)
+    }
+
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === cursorPanGesture {
+            return selectionOverlay?.isShowingCursors ?? false
+        }
+        if gestureRecognizer === longPressGesture, !MTSKReadPageViewController.isLongPressTextSelectionEnabled {
+            return false
+        }
+        return !ReaderInlineMedia.isControlTouch(touch) && !(selectionOverlay?.isMenuTouch(touch) ?? false)
+    }
+
+    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === longPressGesture {
+            return MTSKReadPageViewController.isLongPressTextSelectionEnabled
+        }
+        if gestureRecognizer === cursorPanGesture {
+            guard let overlay = selectionOverlay, overlay.isShowingCursors else { return false }
+            let point = gestureRecognizer.location(in: view)
+            return overlay.hitTestCursorHandle(at: point, radiusPadding: 30) != nil
+        }
+        return true
+    }
+
+    private func activeScrollCell(for state: ScrollSelectionState) -> MTSKReadScrollCell? {
+        guard let section = chapters.firstIndex(where: { $0.chapterIndex == state.chapterIndex }) else { return nil }
+        let indexPath = IndexPath(row: state.sliceIndex, section: section)
+        return tableView.cellForRow(at: indexPath) as? MTSKReadScrollCell
+    }
+
+    private func selectionRectsInView(for textView: MTSKTextReadTV, range: NSRange) -> [CGRect] {
+        guard let frameRef = textView.frameRef else { return [] }
+        let rects = MTSKCoreTextUtil.shared.rects(
+            for: range,
+            in: frameRef,
+            viewHeight: textView.bounds.height,
+            layout: textView.laidOutLines
+        )
+        return rects.map { textView.convert($0, to: view) }
+    }
+
+    private func updateSelectionCursors(for textView: MTSKTextReadTV, range: NSRange) {
+        let rects = selectionRectsInView(for: textView, range: range)
+        selectionOverlay?.updateCursors(firstRect: rects.first, lastRect: rects.last)
+    }
+
+    private func presentSelectionMenu() {
+        guard let state = activeSelection,
+              let cell = activeScrollCell(for: state) else { return }
+        let rects = selectionRectsInView(for: cell.textView, range: state.localRange)
+        let mode: ReaderSelectionMenuBar.Mode = state.editingAnnotation.map { .existingAnnotation($0) }
+            ?? .newSelection
+        selectionOverlay?.presentMenu(mode: mode, rects: rects)
+    }
+
+    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard MTSKReadPageViewController.isLongPressTextSelectionEnabled else {
+            selectionOverlay?.hideMagnifier()
+            return
+        }
+        let pointInView = gesture.location(in: view)
+        switch gesture.state {
+        case .began:
+            longPressWordDrag = nil
+            let tablePoint = gesture.location(in: tableView)
+            guard let path = tableView.indexPathForRow(at: tablePoint),
+                  let cell = tableView.cellForRow(at: path) as? MTSKReadScrollCell,
+                  chapters.indices.contains(path.section),
+                  chapters[path.section].slices.indices.contains(path.row),
+                  let frame = cell.textView.frameRef else { return }
+
+            let chapter = chapters[path.section]
+            let slice = chapter.slices[path.row]
+            let text = slice.attributedString.string
+            guard let hit = MTSKCoreTextUtil.shared.paragraphSelection(
+                at: gesture.location(in: cell.textView),
+                in: frame,
+                viewHeight: cell.textView.bounds.height,
+                text: text,
+                layout: cell.textView.laidOutLines
+            ) else { return }
+
+            clearSelection()
+            onAutoReadSelection?()
+            let trimmed = MTSKCoreTextUtil.shared.trimmedSelectionRange(hit.range, in: text)
+            activeSelection = ScrollSelectionState(
+                chapterIndex: chapter.chapterIndex,
+                chapterID: chapter.chapterID,
+                chapterURL: chapter.chapterURL,
+                chapterTitle: chapter.chapterTitle,
+                sourceID: chapter.sourceID,
+                sliceIndex: path.row,
+                sliceSourceLocation: slice.sourceUTF16Range.location,
+                localRange: trimmed,
+                editingAnnotation: nil, localAnchor: hit.anchor
+            )
+            // 静止长按仍选整段；手指越过阈值后才换成「从按下的词开始按词吸附」。
+            longPressWordDrag = LongPressWordDrag(
+                textView: cell.textView,
+                text: text as NSString,
+                startPoint: pointInView,
+                paragraphRange: trimmed,
+                dragState: ReaderSelectionDragState(
+                    anchorWord: ReaderSelectionGrab.wordRange(at: hit.anchor, in: text as NSString)
+                )
+            )
+            cell.textView.selectedRange = trimmed
+            updateSelectionCursors(for: cell.textView, range: trimmed)
+            selectionOverlay?.showMagnifier(at: pointInView, backgroundColor: selectionMagnifierBackgroundColor)
+
+        case .changed:
+            if let drag = longPressWordDrag,
+               var state = activeSelection,
+               let cell = activeScrollCell(for: state),
+               let frame = cell.textView.frameRef {
+                let hitIndex = MTSKCoreTextUtil.shared.nearestCharacterIndex(
+                    at: gesture.location(in: cell.textView),
+                    in: frame,
+                    viewHeight: cell.textView.bounds.height,
+                    layout: cell.textView.laidOutLines
+                )
+                let translation = CGSize(
+                    width: pointInView.x - drag.startPoint.x,
+                    height: pointInView.y - drag.startPoint.y
+                )
+                guard let newRange = longPressWordDrag?.dragState.update(
+                    hitIndex: hitIndex,
+                    translation: translation,
+                    text: drag.text
+                ) else {
+                    // 仍在防抖窗口内：选区维持长按时的整段。
+                    selectionOverlay?.showMagnifier(at: pointInView, backgroundColor: selectionMagnifierBackgroundColor)
+                    return
+                }
+                if state.localRange != newRange {
+                    state.localRange = newRange
+                    state.localAnchor = nil
+                    activeSelection = state
+                    cell.textView.selectedRange = newRange
+                    updateSelectionCursors(for: cell.textView, range: newRange)
+                }
+            }
+            if activeSelection != nil {
+                selectionOverlay?.showMagnifier(at: pointInView, backgroundColor: selectionMagnifierBackgroundColor)
+            }
+
+        case .ended, .cancelled:
+            longPressWordDrag = nil
+            selectionOverlay?.hideMagnifier()
+            if activeSelection != nil {
+                presentSelectionMenu()
+            }
+
+        default:
+            break
+        }
+    }
+
+    @objc private func handleCursorPan(_ gesture: UIPanGestureRecognizer) {
+        let pointInView = gesture.location(in: view)
+        switch gesture.state {
+        case .began:
+            if let side = selectionOverlay?.hitTestCursorHandle(at: pointInView, radiusPadding: 24),
+               activeSelection != nil {
+                isDraggingCursor = true
+                draggingLeftCursor = (side == .left)
+                activeSelection?.editingAnnotation = nil
+                tableView.isScrollEnabled = false
+                selectionOverlay?.hideMenu()
+            } else {
+                isDraggingCursor = false
+            }
+
+        case .changed:
+            guard isDraggingCursor,
+                  var state = activeSelection,
+                  let cell = activeScrollCell(for: state),
+                  let frame = cell.textView.frameRef else { return }
+            let textPoint = gesture.location(in: cell.textView)
+            guard let hitIndex = MTSKCoreTextUtil.shared.nearestCharacterIndex(
+                at: textPoint,
+                in: frame,
+                viewHeight: cell.textView.bounds.height,
+                layout: cell.textView.laidOutLines
+            ) else { return }
+
+            let maxLen = (cell.textView.attributedString?.string as NSString?)?.length ?? 0
+            guard maxLen > 0 else { return }
+            let range = state.localRange
+            let newRange: NSRange
+            if draggingLeftCursor {
+                let end = min(NSMaxRange(range), maxLen)
+                let newLoc = min(max(0, hitIndex), max(0, end - 1))
+                newRange = NSRange(location: newLoc, length: max(1, end - newLoc))
+            } else {
+                let start = max(0, min(range.location, maxLen - 1))
+                let clampedEnd = min(max(hitIndex, start + 1), maxLen)
+                newRange = NSRange(location: start, length: max(1, clampedEnd - start))
+            }
+            state.localRange = newRange
+            state.localAnchor = nil
+            activeSelection = state
+            cell.textView.selectedRange = newRange
+            updateSelectionCursors(for: cell.textView, range: newRange)
+            selectionOverlay?.showMagnifier(at: pointInView, backgroundColor: selectionMagnifierBackgroundColor)
+
+        case .ended, .cancelled:
+            isDraggingCursor = false
+            tableView.isScrollEnabled = true
+            selectionOverlay?.hideMagnifier()
+            if activeSelection != nil {
+                presentSelectionMenu()
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func handleMenuAction(_ action: ReaderSelectionMenuAction) {
+        guard let state = activeSelection,
+              let section = chapters.firstIndex(where: { $0.chapterIndex == state.chapterIndex }),
+              chapters[section].slices.indices.contains(state.sliceIndex) else {
+            clearSelection()
+            return
+        }
+        let slice = chapters[section].slices[state.sliceIndex]
+        let text = slice.attributedString.string as NSString
+        guard state.localRange.location >= 0,
+              state.localRange.length > 0,
+              NSMaxRange(state.localRange) <= text.length else {
+            clearSelection()
+            return
+        }
+        let selectedText = text.substring(with: state.localRange)
+        let roleSelection = ReaderRoleSelection(
+            chapterID: state.chapterID,
+            sourceID: state.sourceID,
+            chapterIndex: state.chapterIndex,
+            range: NSRange(location: state.sliceSourceLocation + state.localRange.location, length: state.localRange.length),
+            text: selectedText, touchUTF16Offset: state.localAnchor.map { state.sliceSourceLocation + $0 }
+        )
+        var underlinePlan: ReaderUnderlineMenuPlan?
+        if action == .underline, let cell = activeScrollCell(for: state) {
+            underlinePlan = ReaderUnderlineMenuPlanner.plan(
+                selectedRange: state.localRange,
+                chapterID: state.chapterID,
+                chapterIndex: state.chapterIndex,
+                annotations: cell.textView.annotations
+            )
+        }
+        let context = ReaderSelectionActionContext(
+            selection: roleSelection,
+            chapterTitle: state.chapterTitle,
+            chapterURL: state.chapterURL,
+            action: action,
+            pendingAnnotationID: underlinePlan?.presentedItem?.id
+        )
+        // 端侧 AI 查词 PR6：上下文取自本 slice 已经渲染出来的文字，截到选区结束位置为止，
+        // 物理上不会带出选区之后的内容。
+        let dictionaryContextText = ReadingAIContextBuilder.boundedPrecedingContext(
+            fullText: text as String, uptoUTF16Offset: NSMaxRange(state.localRange)
+        )
+
+        switch action {
+        case .lookupDictionary:
+            clearSelection()
+            ReaderDictionaryPresenter.present(term: selectedText, contextText: dictionaryContextText, from: self)
+
+        case .copy:
+            UIPasteboard.general.string = selectedText
+            clearSelection()
+            scrollDelegate?.scrollContainer(self, didPerformAction: context)
+
+        case .configureRole:
+            clearSelection()
+            scrollDelegate?.scrollContainer(self, configureRole: roleSelection)
+
+        case .updateAnnotationStyle:
+            scrollDelegate?.scrollContainer(self, didPerformAction: context)
+
+        case .underline:
+            if let item = underlinePlan?.presentedItem {
+                // 保留选区，菜单就地切换为颜色 / 样式条。
+                activeSelection?.editingAnnotation = item
+                presentSelectionMenu()
+            } else {
+                clearSelection()
+            }
+            scrollDelegate?.scrollContainer(self, didPerformAction: context)
+
+        case .readFromHere, .share, .writeNote, .deleteAnnotation, .filterContent, .searchInBook:
+            clearSelection()
+            scrollDelegate?.scrollContainer(self, didPerformAction: context)
+        }
+    }
+
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        if hasTextSelection {
+            clearSelection()
+            return
+        }
+        if isChromeVisible {
+            scrollDelegate?.scrollContainerDidTapCenter(self)
+            return
+        }
+        if let path = tableView.indexPathForRow(at: gesture.location(in: tableView)),
+           let cell = tableView.cellForRow(at: path) as? MTSKReadScrollCell,
+           chapters.indices.contains(path.section),
+           chapters[path.section].slices.indices.contains(path.row),
+           let item = cell.textView.annotation(at: gesture.location(in: cell.textView)) {
+            let chapter = chapters[path.section]
+            let slice = chapter.slices[path.row]
+            onAutoReadSelection?()
+            activeSelection = ScrollSelectionState(
+                chapterIndex: chapter.chapterIndex,
+                chapterID: chapter.chapterID,
+                chapterURL: chapter.chapterURL,
+                chapterTitle: chapter.chapterTitle,
+                sourceID: chapter.sourceID,
+                sliceIndex: path.row,
+                sliceSourceLocation: slice.sourceUTF16Range.location,
+                localRange: item.range,
+                editingAnnotation: item
+            )
+            cell.textView.selectedRange = item.range
+            updateSelectionCursors(for: cell.textView, range: item.range)
+            presentSelectionMenu()
+            return
+        }
+        let point = gesture.location(in: view)
+        let bounds = view.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+
+        let configuration = ReaderTapZoneConfiguration(rawValue:
+            UserDefaults.standard.string(forKey: ReaderTapZoneConfiguration.key) ?? ReaderTapZoneConfiguration.standard)
+        performTapAction(configuration.action(at: point, size: bounds.size))
+    }
+
+    func performTapAction(_ action: ReaderTapZoneConfiguration.Action) {
+        if action == .menu {
+            scrollDelegate?.scrollContainerDidTapCenter(self)
+            return
+        }
+        guard action != .none, !chapters.isEmpty else { return }
+        scrollDelegate?.scrollContainerDidBeginUserNavigation(self)
+        let minY = -tableView.adjustedContentInset.top
+        let maxY = max(minY, tableView.contentSize.height - tableView.bounds.height + tableView.adjustedContentInset.bottom)
+        let current = tableView.contentOffset.y
+        if action == .previous, current <= minY + 1 {
+            scrollDelegate?.scrollContainerRequestPreviousChapter(self)
+        } else if action == .next, current >= maxY - 1 {
+            scrollDelegate?.scrollContainerRequestNextChapter(self)
+        } else {
+            let distance = max(44, tableView.bounds.height - tableView.adjustedContentInset.top
+                - tableView.adjustedContentInset.bottom - 44)
+            let target = min(max(current + (action == .previous ? -distance : distance), minY), maxY)
+            tableView.setContentOffset(CGPoint(x: tableView.contentOffset.x, y: target), animated: true)
+        }
+    }
+
+    public func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        flushDeferredChapterSyncIfNeeded()
+        scrollDelegate?.scrollContainerDidEndScrolling(self)
+    }
+
+    /// Approximate the top visible character within a slice rather than saving
+    /// a raw pixel offset, which changes when paragraph spacing changes.
+    var visibleTextOffset: Int? {
+        let visiblePaths = tableView.indexPathsForVisibleRows?.sorted() ?? []
+        guard let path = visiblePaths.first(where: {
+            chapters.indices.contains($0.section) && chapters[$0.section].chapterIndex == currentChapterIndex
+        }) ?? visiblePaths.first,
+              chapters.indices.contains(path.section),
+              chapters[path.section].slices.indices.contains(path.row) else { return nil }
+        let range = chapters[path.section].slices[path.row].sourceUTF16Range
+        let rect = tableView.rectForRow(at: path)
+        guard let cell = tableView.cellForRow(at: path) as? MTSKReadScrollCell else { return range.location }
+        cell.layoutIfNeeded()
+        cell.textView.layoutIfNeeded()
+        let y = max(0, tableView.contentOffset.y - rect.minY - cell.textView.frame.minY)
+        return range.location + (cell.textView.textOffset(atVerticalPosition: y) ?? 0)
+    }
+
+    /// Preserve the title region separately: every point above the first body
+    /// line otherwise maps to the same source character offset of zero.
+    var visibleChapterHeaderOffset: CGFloat? {
+        guard let section = chapters.firstIndex(where: { $0.chapterIndex == currentChapterIndex }),
+              !chapters[section].slices.isEmpty else { return nil }
+        let width = max(0, viewportLayout?.body.width ?? (view.bounds.width - 40))
+        let height = chapterHeaderMetrics(for: chapters[section].chapterTitle, width: width).totalHeight
+        guard height > 0 else { return nil }
+        let rect = tableView.rectForRow(at: IndexPath(row: 0, section: section))
+        let offset = tableView.contentOffset.y - rect.minY
+        return offset >= 0 && offset < height ? offset : nil
+    }
+
+    private var isUpdatingChapters = false
+    private var lastReportedChapterIndex: Int?
+    private var lastReportedPageIndex: Int?
+
+    public func setChapters(_ chapters: [ChapterSlice], scrollToChapter: Int = 0,
+                            initialPage: Int = 0, initialTextOffset: Int? = nil,
+                            initialHeaderOffset: CGFloat? = nil) {
+        isUpdatingChapters = true
+        defer { isUpdatingChapters = false }
+        self.chapters = chapters
+        autoReadPath = nil
+        autoReadTailDistance = nil
+        self.desiredChapters = nil
+        self.currentChapterIndex = scrollToChapter
+        self.lastReportedChapterIndex = nil
+        self.lastReportedPageIndex = nil
+        tableView.reloadData()
+
+        if let section = chapters.firstIndex(where: { $0.chapterIndex == scrollToChapter }),
+           !chapters[section].slices.isEmpty {
+            let row = min(max(initialPage, 0), chapters[section].slices.count - 1)
+            let path = IndexPath(row: row, section: section)
+            tableView.layoutIfNeeded()
+            tableView.scrollToRow(at: path, at: .top, animated: false)
+            let rect = tableView.rectForRow(at: path)
+            let minY = -tableView.adjustedContentInset.top
+            let maxY = max(minY, tableView.contentSize.height - tableView.bounds.height + tableView.adjustedContentInset.bottom)
+            if let headerOffset = initialHeaderOffset, row == 0 {
+                let width = max(0, viewportLayout?.body.width ?? (view.bounds.width - 40))
+                let height = chapterHeaderMetrics(for: chapters[section].chapterTitle, width: width).totalHeight
+                if height > 0 {
+                    let offset = min(max(headerOffset, 0), max(height - 1, 0))
+                    tableView.contentOffset.y = min(max(rect.minY + offset, minY), maxY)
+                }
+            } else if let offset = initialTextOffset {
+                let range = chapters[section].slices[row].sourceUTF16Range
+                let fraction = min(max(CGFloat(offset - range.location) / CGFloat(max(range.length, 1)), 0), 1)
+                tableView.layoutIfNeeded()
+                let cell = tableView.cellForRow(at: path) as? MTSKReadScrollCell
+                cell?.layoutIfNeeded()
+                cell?.textView.layoutIfNeeded()
+                let width = max(0, (viewportLayout?.body.width ?? (view.bounds.width - 40)))
+                let defaultHeader: CGFloat = row == 0
+                    ? chapterHeaderMetrics(for: chapters[section].chapterTitle, width: width).totalHeight
+                    : 0
+                let header = cell?.textView.frame.minY ?? defaultHeader
+                let position = cell?.textView.verticalPosition(forTextOffset: offset - range.location)
+                    ?? fraction * chapters[section].heights[row]
+                tableView.contentOffset.y = min(max(rect.minY + header + position, minY), maxY)
+            } else if rect.minY > 0 || tableView.contentOffset.y != min(max(rect.minY, minY), maxY) {
+                tableView.contentOffset.y = min(max(rect.minY, minY), maxY)
+            }
+        }
+        tableView.visibleCells.forEach { applySpeechRange(to: $0) }
+    }
+
+    /// 无缝同步相邻章节（对齐香色闺阁 ReadScrollContainer 多 section 拼接与 clearPreSection 偏移补偿）。
+    /// - 惯性滚动进行中若需移除上方旧章节，先只追加下方新章节（ΔY = 0，不打断 UIScrollView 惯性减速），
+    ///   待滚动停止后再回收上方章节并补偿 contentOffset.y。
+    public func syncChapters(_ updatedChapters: [ChapterSlice], anchorChapterIndex: Int) {
+        let sortedUpdated = updatedChapters.sorted { $0.chapterIndex < $1.chapterIndex }
+        guard sortedUpdated != chapters else {
+            desiredChapters = nil
+            return
+        }
+        guard chapters.contains(where: { $0.chapterIndex == anchorChapterIndex }),
+              sortedUpdated.contains(where: { $0.chapterIndex == anchorChapterIndex }) else {
+            return
+        }
+
+        if isActivelyScrolling {
+            // 惯性滚动期间保留当前已在 anchor 上方的章节，避免在减速中途负向改写 contentOffset；
+            // 同时立即把新预排好的下一章追加到底部（ΔY == 0），确保跨章连续滑动永不触底反弹。
+            let existingBeforeAnchor = chapters.filter { $0.chapterIndex < anchorChapterIndex }
+            let updatedFromAnchor = sortedUpdated.filter { $0.chapterIndex >= anchorChapterIndex }
+            let appendOnlyList = existingBeforeAnchor + updatedFromAnchor
+            desiredChapters = sortedUpdated
+            if appendOnlyList != chapters {
+                applyChapterListPreservingOffset(appendOnlyList, anchorChapterIndex: anchorChapterIndex)
+            }
+            return
+        }
+
+        desiredChapters = nil
+        applyChapterListPreservingOffset(sortedUpdated, anchorChapterIndex: anchorChapterIndex)
+    }
+
+    private func applyChapterListPreservingOffset(_ newChapters: [ChapterSlice], anchorChapterIndex: Int) {
+        guard newChapters != chapters else { return }
+        let oldOffsetBeforeAnchor = sectionVerticalOffset(forChapter: anchorChapterIndex, in: chapters)
+        let newOffsetBeforeAnchor = sectionVerticalOffset(forChapter: anchorChapterIndex, in: newChapters)
+        let deltaY = newOffsetBeforeAnchor - oldOffsetBeforeAnchor
+        let savedOffset = tableView.contentOffset
+
+        // 检测是否仅在底部追加后续章节（前缀完全相同且锚点前偏移增量为0）
+        let isAppendOnly = newChapters.count > chapters.count &&
+                           chapters == Array(newChapters.prefix(chapters.count)) &&
+                           abs(deltaY) < 0.001
+
+        isUpdatingChapters = true
+        defer { isUpdatingChapters = false }
+        autoReadPath = nil
+        autoReadTailDistance = nil
+
+        if isAppendOnly {
+            let oldCount = chapters.count
+            let newCount = newChapters.count
+            let addedSections = IndexSet(integersIn: oldCount..<newCount)
+            self.chapters = newChapters
+            UIView.performWithoutAnimation {
+                tableView.insertSections(addedSections, with: .none)
+            }
+            return
+        }
+
+        UIView.performWithoutAnimation {
+            self.chapters = newChapters
+            tableView.reloadData()
+            tableView.layoutIfNeeded()
+            if abs(deltaY) > 0.001 || tableView.contentOffset != savedOffset {
+                tableView.contentOffset = CGPoint(x: savedOffset.x, y: max(0, savedOffset.y + deltaY))
+            }
+        }
+        tableView.visibleCells.forEach { applySpeechRange(to: $0) }
+    }
+
+    private func sectionVerticalOffset(forChapter chapterIndex: Int, in list: [ChapterSlice]) -> CGFloat {
+        guard let targetSection = list.firstIndex(where: { $0.chapterIndex == chapterIndex }) else { return 0 }
+        var total: CGFloat = 0
+        for section in 0..<targetSection {
+            total += sectionHeight(for: list[section])
+        }
+        return total
+    }
+
+    public func sectionHeight(for chapter: ChapterSlice) -> CGFloat {
+        var total: CGFloat = 0
+        let width = max(0, (viewportLayout?.body.width ?? (view.bounds.width - 40)))
+        let metrics = chapterHeaderMetrics(for: chapter.chapterTitle, width: width)
+        for (row, baseHeight) in chapter.heights.enumerated() {
+            if row == 0, metrics.totalHeight > 0 {
+                total += baseHeight + metrics.totalHeight
+            } else {
+                total += baseHeight
+            }
+        }
+        return total
+    }
+
+    public func updateSpeechPosition(chapterIndex: Int, range: NSRange?, autoFollow: Bool) {
+        activeSpeechChapterIndex = range == nil ? nil : chapterIndex
+        activeSpeechRange = range
+
+        guard let range,
+              let section = chapters.firstIndex(where: { $0.chapterIndex == chapterIndex }) else {
+            tableView.visibleCells.forEach { applySpeechRange(to: $0) }
+            return
+        }
+
+        if autoFollow,
+           let row = chapters[section].slices.firstIndex(where: {
+               NSIntersectionRange($0.sourceUTF16Range, range).length > 0
+           }),
+           tableView.indexPathsForVisibleRows?.contains(IndexPath(row: row, section: section)) != true {
+            tableView.scrollToRow(at: IndexPath(row: row, section: section), at: .middle, animated: true)
+        }
+        tableView.visibleCells.forEach { applySpeechRange(to: $0) }
+    }
+
+    // MARK: - CADisplayLink 自动阅读 (Auto-Read Engine)
+
+    func startAutoRead(pace: Int) {
+        autoReadPace = pace
+        guard autoReadDisplayLink == nil else { return }
+        let displayLink = CADisplayLink(target: self, selector: #selector(autoReadTiming(_:)))
+        displayLink.add(to: .main, forMode: .default)
+        autoReadDisplayLink = displayLink
+    }
+
+    func stopAutoRead() {
+        autoReadDisplayLink?.invalidate()
+        autoReadDisplayLink = nil
+        autoReadPath = nil
+        autoReadVelocity = 0
+        autoReadRemainder = 0
+        autoReadTailDistance = nil
+        autoReadProgressElapsed = 0
+    }
+
+    /// CADisplayLink 强引用 target：离开屏幕时必须停掉，否则阅读页关了它还在跑、容器也释放不掉。
+    public override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        stopAutoRead()
+    }
+
+    @objc private func autoReadTiming(_ link: CADisplayLink) {
+        guard tableView.window?.windowScene?.activationState == .foregroundActive else { return }
+        advanceAutoRead(elapsed: CGFloat(min(max(link.targetTimestamp - link.timestamp, 0), 0.1)))
+    }
+
+    func advanceAutoRead(elapsed: CGFloat) {
+        guard isAutoReading, !isChromeVisible, !hasTextSelection, !isActivelyScrolling,
+              !isUpdatingChapters, elapsed > 0,
+              let path = activeReadingIndexPath(), chapters.indices.contains(path.section),
+              chapters[path.section].slices.indices.contains(path.row) else { return }
+
+        let insets = tableView.adjustedContentInset
+        let viewportHeight = max(1, tableView.bounds.height - insets.top - insets.bottom)
+        if autoReadPath != path {
+            autoReadPath = path
+            autoReadUnits = ReaderAutoReadPace.readingUnits(in: chapters[path.section].slices[path.row].attributedString.string)
+            autoReadSliceHeight = tableView.rectForRow(at: path).height
+        }
+        let target = ReaderAutoReadPace.scrollVelocity(
+            units: autoReadUnits, sectionHeight: autoReadSliceHeight,
+            viewportHeight: viewportHeight, pace: autoReadPace
+        )
+        autoReadVelocity = autoReadVelocity > 0
+            ? autoReadVelocity + (target - autoReadVelocity) * min(1, elapsed / 0.65)
+            : target
+
+        let maxY = max(-insets.top, tableView.contentSize.height - tableView.bounds.height + insets.bottom)
+        let offset = tableView.contentOffset
+        if offset.y >= maxY {
+            // Allow time to read text still visible below the reading position at the end of the scroll range.
+            let tail = autoReadTailDistance ?? min(tableView.contentSize.height, viewportHeight * 0.72)
+            let remaining = tail - autoReadVelocity * elapsed
+            autoReadTailDistance = remaining
+            if remaining <= 0 { finishAutoReadTail() }
+            return
+        }
+
+        autoReadTailDistance = nil
+        let scale = max(tableView.traitCollection.displayScale, 1)
+        let distance = autoReadRemainder + autoReadVelocity * elapsed
+        let pixels = (distance * scale).rounded(.down)
+        autoReadRemainder = distance - pixels / scale
+        if pixels > 0 {
+            tableView.contentOffset.y = min(maxY, offset.y + pixels / scale)
+        }
+        autoReadProgressElapsed += elapsed
+        if autoReadProgressElapsed >= 2 {
+            autoReadProgressElapsed = 0
+            onAutoReadProgress?()
+        }
+    }
+
+    private func finishAutoReadTail() {
+        guard let lastChapter = chapters.last, !lastChapter.slices.isEmpty else { return }
+        let page = lastChapter.slices.count - 1
+        currentChapterIndex = lastChapter.chapterIndex
+        lastReportedChapterIndex = lastChapter.chapterIndex
+        lastReportedPageIndex = page
+        scrollDelegate?.scrollContainer(self, didProgressChapter: lastChapter.chapterIndex, pageIndex: page)
+        if chapters.last?.chapterIndex == lastChapter.chapterIndex {
+            onAutoReadBoundary?(lastChapter.chapterIndex)
+        }
+    }
+
+    // MARK: - UITableViewDataSource & Delegate
+
+    public func numberOfSections(in tableView: UITableView) -> Int {
+        chapters.count
+    }
+
+    public func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        guard section < chapters.count else { return 0 }
+        return chapters[section].slices.count
+    }
+
+    public func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+        guard indexPath.section < chapters.count else { return 44 }
+        let chapter = chapters[indexPath.section]
+        guard indexPath.row < chapter.heights.count else { return 44 }
+        let baseHeight = chapter.heights[indexPath.row]
+        // 章首大标题只在每章首行出现，与「页眉」开关解耦。
+        guard indexPath.row == 0 else { return baseHeight }
+        let width = max(0, (viewportLayout?.body.width ?? (view.bounds.width - 40)))
+        let metrics = chapterHeaderMetrics(for: chapter.chapterTitle, width: width)
+        return baseHeight + metrics.totalHeight
+    }
+
+    public func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: MTSKReadScrollCell.reuseID, for: indexPath) as! MTSKReadScrollCell
+        if let body = viewportLayout?.body {
+            cell.bodyLeft = body.minX
+            cell.bodyRight = max(0, view.bounds.width - body.maxX)
+        }
+        guard indexPath.section < chapters.count else { return cell }
+        let chapter = chapters[indexPath.section]
+        guard indexPath.row < chapter.slices.count else { return cell }
+
+        let width = max(0, (viewportLayout?.body.width ?? (view.bounds.width - cell.bodyLeft - cell.bodyRight)))
+        let metrics = resolvedChapterHeaderMetrics(for: chapter.chapterTitle, width: width)
+        cell.headerTopSpacing = metrics.topSpacing
+        cell.headerBottomSpacing = metrics.bottomSpacing
+        cell.headerFont = metrics.font
+        cell.headerTextHeight = metrics.textHeight
+        cell.headerTextColor = themeTextColor
+        cell.headerAlignment = titleStyle.alignment
+
+        let commentColor = themeSubTextColor ?? themeTextColor.withAlphaComponent(0.6)
+        cell.titleMediaButton.commentColor = commentColor
+        cell.textView.inlineMediaColor = commentColor
+
+        if indexPath.row == 0, metrics.textHeight > 0, let block = metrics.block {
+            cell.chapterHeaderLabel.attributedText = block.attributedText
+            cell.chapterHeaderLabel.textColor = themeTextColor
+            cell.chapterHeaderLabel.numberOfLines = 0
+            cell.chapterHeaderLabel.isHidden = false
+        } else {
+            cell.chapterHeaderLabel.attributedText = nil
+            cell.chapterHeaderLabel.text = nil
+            cell.chapterHeaderLabel.isHidden = true
+        }
+
+        let action: (String) -> Void = { [weak self] script in self?.onInlineAction?(script, chapter.sourceID, chapter.chapterURL, chapter.chapterTitle) }
+        cell.textView.onInlineAction = action
+        cell.titleMediaButton.onAction = action
+        cell.titleMediaButton.media = indexPath.row == 0 ? ReaderInlineMedia.titleAttachment(chapter.titleMediaSource) : nil
+        let slice = chapter.slices[indexPath.row]
+        cell.textView.speakingColor = speakingColor
+        cell.textView.attributedString = slice.attributedString
+        cell.textView.annotations = annotationProvider?(chapter, slice) ?? []
+        if let selection = activeSelection,
+           selection.chapterIndex == chapter.chapterIndex,
+           selection.sliceIndex == indexPath.row {
+            cell.textView.selectedRange = selection.localRange
+        } else {
+            cell.textView.selectedRange = nil
+        }
+        applySpeechRange(to: cell, slice: slice, chapterIndex: chapter.chapterIndex)
+        return cell
+    }
+
+    private func applySpeechRange(to cell: UITableViewCell) {
+        guard let indexPath = tableView.indexPath(for: cell),
+              indexPath.section < chapters.count,
+              indexPath.row < chapters[indexPath.section].slices.count else {
+            return
+        }
+        let chapter = chapters[indexPath.section]
+        applySpeechRange(
+            to: cell,
+            slice: chapter.slices[indexPath.row],
+            chapterIndex: chapter.chapterIndex
+        )
+    }
+
+    private func applySpeechRange(to cell: UITableViewCell, slice: MTSKTextSlice, chapterIndex: Int) {
+        guard let cell = cell as? MTSKReadScrollCell,
+              let activeSpeechRange,
+              activeSpeechChapterIndex == chapterIndex else {
+            (cell as? MTSKReadScrollCell)?.textView.speakingRange = nil
+            return
+        }
+        let intersection = NSIntersectionRange(activeSpeechRange, slice.sourceUTF16Range)
+        guard intersection.length > 0 else {
+            cell.textView.speakingRange = nil
+            return
+        }
+        cell.textView.speakingRange = NSRange(
+            location: intersection.location - slice.sourceUTF16Range.location,
+            length: intersection.length
+        )
+    }
+
+    public func scrollToPage(_ pageIndex: Int, animated: Bool) {
+        guard !chapters.isEmpty else { return }
+        let section = chapters.firstIndex(where: { $0.chapterIndex == currentChapterIndex }) ?? 0
+        guard chapters.indices.contains(section), !chapters[section].slices.isEmpty else { return }
+        let row = min(max(pageIndex, 0), chapters[section].slices.count - 1)
+        let path = IndexPath(row: row, section: section)
+        tableView.scrollToRow(at: path, at: .top, animated: animated)
+        if !animated {
+            tableView.layoutIfNeeded()
+            let rect = tableView.rectForRow(at: path)
+            let minY = -tableView.adjustedContentInset.top
+            let maxY = max(minY, tableView.contentSize.height - tableView.bounds.height + tableView.adjustedContentInset.bottom)
+            tableView.contentOffset.y = min(max(rect.minY, minY), maxY)
+        }
+    }
+
+    private var lastEdgeRequestTime: Date = .distantPast
+    private var didReportUserNavigation = false
+
+    private func activeReadingIndexPath() -> IndexPath? {
+        let probeOffset = max(24, min(100, tableView.bounds.height * 0.18))
+        let probeY = max(0, tableView.contentOffset.y + probeOffset)
+        let probePoint = CGPoint(x: max(1, tableView.bounds.midX), y: probeY)
+        if let probed = tableView.indexPathForRow(at: probePoint) {
+            return probed
+        }
+        return tableView.indexPathsForVisibleRows?.sorted().first
+    }
+
+    // 边界检测触发无缝前后章加载与页码进度同步
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !isUpdatingChapters else { return }
+        if (scrollView.isTracking || scrollView.isDragging), hasTextSelection {
+            clearSelection()
+        }
+        if scrollView.isTracking || scrollView.isDragging {
+            if !didReportUserNavigation {
+                didReportUserNavigation = true
+                scrollDelegate?.scrollContainerDidBeginUserNavigation(self)
+            }
+        } else if !scrollView.isDecelerating {
+            didReportUserNavigation = false
+        }
+        if let activePath = activeReadingIndexPath(), activePath.section < chapters.count {
+            let chapterIdx = chapters[activePath.section].chapterIndex
+            currentChapterIndex = chapterIdx
+            if lastReportedChapterIndex != chapterIdx || lastReportedPageIndex != activePath.row {
+                lastReportedChapterIndex = chapterIdx
+                lastReportedPageIndex = activePath.row
+                scrollDelegate?.scrollContainer(self, didProgressChapter: chapterIdx, pageIndex: activePath.row)
+            }
+        }
+
+        guard !isAutoReading else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastEdgeRequestTime) > 1.0 else { return }
+
+        let offsetY = scrollView.contentOffset.y
+        if offsetY < -70 {
+            lastEdgeRequestTime = now
+            scrollDelegate?.scrollContainerRequestPreviousChapter(self)
+        } else if scrollView.contentSize.height > scrollView.bounds.height,
+                  offsetY > scrollView.contentSize.height - scrollView.bounds.height + 70 {
+            lastEdgeRequestTime = now
+            scrollDelegate?.scrollContainerRequestNextChapter(self)
+        }
+    }
+
+    public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        guard !decelerate else { return }
+        didReportUserNavigation = false
+        flushDeferredChapterSyncIfNeeded()
+        scrollDelegate?.scrollContainerDidEndScrolling(self)
+    }
+
+    public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        didReportUserNavigation = false
+        flushDeferredChapterSyncIfNeeded()
+        scrollDelegate?.scrollContainerDidEndScrolling(self)
+    }
+
+    private func flushDeferredChapterSyncIfNeeded() {
+        guard !isActivelyScrolling, let pending = desiredChapters else { return }
+        desiredChapters = nil
+        // 锚点章节不在待应用列表或当前列表里时，偏移补偿会算错，直接放弃这次延迟同步，由宿主下次同步补上。
+        guard pending.contains(where: { $0.chapterIndex == currentChapterIndex }),
+              chapters.contains(where: { $0.chapterIndex == currentChapterIndex }) else { return }
+        applyChapterListPreservingOffset(pending, anchorChapterIndex: currentChapterIndex)
+    }
+}

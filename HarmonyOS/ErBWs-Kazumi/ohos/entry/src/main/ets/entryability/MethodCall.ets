@@ -1,0 +1,155 @@
+import {
+  AbilityAware,
+  AbilityPluginBinding,
+  FlutterPlugin,
+  FlutterPluginBinding,
+  MethodCall,
+  MethodChannel,
+  MethodResult
+} from "@ohos/flutter_ohos";
+import { common, Want, wantConstant } from "@kit.AbilityKit";
+import { BusinessError } from "@kit.BasicServicesKit";
+import { window, display } from "@kit.ArkUI";
+import { fileUri, fileIo as fs } from '@kit.CoreFileKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+
+export default class MethodCallPlugin implements FlutterPlugin, AbilityAware {
+  private channel?: MethodChannel;
+  private deviceType: string = deviceInfo.deviceType;
+  private context?: common.UIAbilityContext;
+
+  onAttachedToAbility(binding: AbilityPluginBinding): void {
+    this.context = binding.getAbility().context;
+  }
+
+  onAttachedToEngine(binding: FlutterPluginBinding): void {
+    this.channel = new MethodChannel(binding.getBinaryMessenger(), "com.predidit.kazumi/intent");
+    this.channel.setMethodCallHandler({
+      onMethodCall: (call: MethodCall, result: MethodResult) => {
+        switch (call.method) {
+          case "openWithMime":
+            let url = String(call.argument("url"));
+            let mimeType = String(call.argument("mimeType"));
+            this.openWithMime(url, mimeType);
+            result.success("");
+            break;
+          case "toggleFullscreen":
+            let fullscreen = Boolean(call.args);
+            this.toggleFullscreen(fullscreen);
+            result.success("");
+            break;
+          case "setSystemBarsHidden":
+            let hidden = Boolean(call.args);
+            this.setSystemBarsHidden(hidden);
+            result.success("");
+            break;
+          case "checkOhosIsDesktop":
+            let isDesktop = this.checkOhosDesktop();
+            result.success(isDesktop);
+            break;
+          case "openWithInstaller":
+            let path = String(call.argument("path"));
+            this.openWithInstaller(path);
+            result.success("");
+            break;
+          default:
+            result.notImplemented();
+            break;
+        }
+      }
+    })
+  }
+
+  private openWithMime(url: string, mimeType: string): void {
+    if (!this.context) {
+      return;
+    }
+
+    let path = this.context.getApplicationContext().tempDir + "/kazumi_external_video.m3u8";
+    try {
+      let playlist = fs.openSync(path,
+        fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      fs.writeSync(playlist.fd, "#EXTM3U\n" + url + "\n");
+      fs.closeSync(playlist);
+    } catch (e) {
+      let error = e as BusinessError;
+      console.error(`Failed to create external playback playlist. Code: ${error.code}, message: ${error.message}`);
+      return;
+    }
+
+    let want: Want = {
+      action: 'ohos.want.action.viewData',
+      uri: fileUri.getUriFromPath(path),
+      type: mimeType,
+      parameters: {
+        'ohos.ability.params.showDefaultPicker': true
+      },
+      flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION
+    };
+    this.context.startAbility(want, (err: BusinessError) => {
+      if (err.code) {
+        console.error(`Failed to startAbility. Code: ${err.code}, message: ${err.message}`);
+      }
+    });
+  }
+
+  private toggleFullscreen(fullscreen: boolean) {
+    window.getLastWindow(this.context).then((lastWindow) => {
+      if (fullscreen) {
+        if (this.deviceType == "phone" && display.getFoldDisplayMode() != 1) {
+          lastWindow.setPreferredOrientation(window.Orientation.AUTO_ROTATION_LANDSCAPE);
+        }
+        lastWindow.enableLandscapeMultiWindow();
+        lastWindow.maximize();
+      } else {
+        if (this.deviceType == "phone" && display.getFoldDisplayMode() != 1) {
+          lastWindow.setPreferredOrientation(window.Orientation.USER_ROTATION_PORTRAIT);
+        }
+        lastWindow.disableLandscapeMultiWindow();
+        lastWindow.recover();
+      }
+    })
+  }
+
+  private setSystemBarsHidden(hidden: boolean) {
+    window.getLastWindow(this.context).then((lastWindow) => {
+      if (hidden) {
+        lastWindow.setSpecificSystemBarEnabled("status", false, true);
+        lastWindow.setSpecificSystemBarEnabled("navigationIndicator", false, true);
+      } else {
+        lastWindow.setSpecificSystemBarEnabled("status", true, true);
+        lastWindow.setSpecificSystemBarEnabled("navigationIndicator", true, true);
+      }
+    })
+  }
+
+  private checkOhosDesktop(): boolean {
+    return this.deviceType == '2in1';
+  }
+
+  private async openWithInstaller(path: string): Promise<void> {
+    let want: Want = {
+      // Hardcode bundle name
+      bundleName: 'com.xiaobai.hap_installer',
+      action: 'ohos.want.action.viewData',
+      uri: fileUri.getUriFromPath(path),
+      flags: wantConstant.Flags.FLAG_AUTH_WRITE_URI_PERMISSION | wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION
+    };
+    this.context?.startAbility(want, (err: BusinessError) => {
+      if (err.code) {
+        console.error(`Failed to startAbility. Code: ${err.code}, message: ${err.message}`);
+      }
+    });
+  }
+
+  getUniqueClassName(): string {
+    return "MethodCallPlugin"
+  }
+
+  onDetachedFromAbility(): void {
+  }
+
+  onDetachedFromEngine(): void {
+    this.channel?.setMethodCallHandler(null);
+  }
+}

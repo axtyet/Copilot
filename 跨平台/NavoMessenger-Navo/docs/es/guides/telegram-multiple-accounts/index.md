@@ -1,0 +1,25 @@
+---
+layout: "product"
+nav_exclude: true
+lang: "es"
+permalink: "/es/guides/telegram-multiple-accounts/"
+view: "accounts"
+kind: "guide"
+title: "Cómo usar varias cuentas de Telegram en un solo móvil"
+short: "Cuentas en el móvil"
+description: "Para tener dos cuentas de Telegram en el mismo móvil, usa un número distinto para cada una. En Navo puedes cambiar de cuenta sin cerrar sesión."
+heading: "Cómo añadir una segunda cuenta y volver a la primera"
+steps:
+  - "Abre tu perfil en Navo. Si la cuenta del trabajo ya aparece en la lista, basta con tocarla."
+  - "Pulsa «Añadir cuenta» e inicia sesión con tu número de trabajo. Si usas tu número personal en otro dispositivo, se abrirá la misma cuenta personal."
+  - "Para volver a tu cuenta personal, tócala una vez. Espera a que aparezca la marca de verificación junto a ella antes de abrir un chat."
+question: "¿Necesito otro número para separar los grupos del trabajo?"
+tip: "Si solo quieres ordenar tus grupos de trabajo, ponlos en una carpeta. Seguirás escribiendo desde la misma cuenta. Para tener otra identidad necesitas otro número."
+published_on: "2026-12-15"
+last_modified_at: "2026-12-23"
+illustration: "Ejemplo de Navo 4.3.4 con datos ficticios"
+check: "Si mantienes pulsada una cuenta, puede aparecer un aviso para quitarla. Cancela y toca la fila una sola vez."
+search_terms: "dos cuentas en un celular"
+example: "En la imagen, Maya es tu cuenta personal y Alex es la del trabajo. Las dos están en el grupo del proyecto. La marca aparece junto a Maya. ¿Debes pulsar «Añadir cuenta» para responder como Alex?"
+outcome: "Toca Alex. Ya tienes las dos cuentas en el móvil. Cuando la marca pase a Alex, vuelve a abrir el grupo. Si has ocultado los números, busca un chat que solo tengas en la cuenta del trabajo para confirmar el cambio."
+---

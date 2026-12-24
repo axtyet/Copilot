@@ -1,0 +1,23 @@
+{
+  "src": [
+    "pages/Index",
+    "pages/PlayerSmokePage",
+    "pages/AddFeedPage",
+    "pages/FeedDetailPage",
+    "pages/EpisodeDetailPage",
+    "pages/FeedSettingsPage",
+    "pages/PlayerPage",
+    "pages/SearchPage",
+    "pages/OpmlPage",
+    "pages/ImportExportPage",
+    "pages/FavoritesPage",
+    "pages/StoragePage",
+    "pages/HistoryPage",
+    "pages/StatsPage",
+    "pages/InboxPage",
+    "pages/DownloadsPage",
+    "pages/SettingsPage",
+    "pages/EpisodesPage",
+    "pages/AboutPage"
+  ]
+}

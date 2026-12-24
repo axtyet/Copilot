@@ -1,0 +1,401 @@
+//
+//  MTSKTextReadTV.swift
+//  mtsk
+//
+//  Ported from 香色闺阁 (TextReadTV / TextReadTVBase).
+//  Pure CoreText direct canvas rendering view. Zero bitmap memory churn.
+//
+
+import CoreGraphics
+import CoreText
+import Foundation
+import UIKit
+
+public final class MTSKTextReadTV: UIView {
+    public var attributedString: NSAttributedString? {
+        didSet {
+            guard oldValue !== attributedString else { return }
+            lastFrameString = nil
+            accessibilityLabel = attributedString?.string
+            updateFrameRef()
+            updateAnnotationRects()
+            updateSelectionRects()
+            updateSpeakingRects()
+            setNeedsDisplay()
+        }
+    }
+
+    public var selectedRange: NSRange? {
+        didSet {
+            updateSelectionRects()
+            setNeedsDisplay()
+        }
+    }
+
+    public var speakingRange: NSRange? {
+        didSet {
+            updateSpeakingRects()
+            setNeedsDisplay()
+        }
+    }
+
+    public var selectedColor: UIColor = BookHighlightColor.terracotta.highlightFillUIColor {
+        didSet { if oldValue != selectedColor { setNeedsDisplay() } }
+    }
+
+    public var speakingColor: UIColor = UIColor.systemGreen.withAlphaComponent(0.25) {
+        didSet { if oldValue != speakingColor { setNeedsDisplay() } }
+    }
+
+    /// 持久化划线与笔记装饰列表（局部范围，相对本画布 `attributedString` 的 UTF-16 Range）。
+    public var annotations: [ReaderTextAnnotationItem] = [] {
+        didSet {
+            guard oldValue != annotations else { return }
+            updateAnnotationRects()
+            setNeedsDisplay()
+        }
+    }
+
+    private struct RenderedAnnotation {
+        let item: ReaderTextAnnotationItem
+        let rects: [CGRect]
+    }
+
+    var onInlineAction: ((String) -> Void)?
+    var inlineMediaColor: UIColor = .secondaryLabel {
+        didSet { guard oldValue != inlineMediaColor else { return }; mediaButtons.compactMap { $0 as? ReaderInlineMediaButton }.forEach { $0.commentColor = inlineMediaColor } }
+    }
+    private var mediaButtons: [UIView] = []
+    private var lastMediaString: NSAttributedString?
+    private var lastMediaBounds = CGRect.zero
+    private lazy var accessibleText = UIAccessibilityElement(accessibilityContainer: self)
+
+    private(set) var frameRef: CTFrame?
+    /// 实际绘制用的行与行原点（CoreText 坐标）。页底对齐、续段末行两端对齐时与 frame 自带的不同，
+    /// 命中、选区与朗读高亮必须统一读这里。
+    private(set) var laidOutLines: MTSKLaidOutLines?
+    private var drawsLinesIndividually = false
+    private var framesetterRef: CTFramesetter?
+    private var lastFrameString: NSAttributedString?
+    private var lastFrameBounds = CGRect.null
+    private var selectedRects: [CGRect] = []
+    private var speakingRects: [CGRect] = []
+    private var renderedAnnotations: [RenderedAnnotation] = []
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        setupView()
+    }
+
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupView()
+    }
+
+    private func setupView() {
+        isAccessibilityElement = true
+        accessibilityTraits = .staticText
+        backgroundColor = .clear
+        isOpaque = false
+        contentMode = .redraw
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        updateFrameRef()
+        updateAnnotationRects()
+        updateSelectionRects()
+        updateSpeakingRects()
+        setNeedsDisplay()
+    }
+
+    public func updateFrameRef() {
+        guard bounds.width > 1, bounds.height > 1,
+              let attributedString, attributedString.length > 0 else {
+            lastFrameString = nil
+            lastFrameBounds = .null
+            frameRef = nil
+            framesetterRef = nil
+            laidOutLines = nil
+            drawsLinesIndividually = false
+            mediaButtons.forEach { $0.removeFromSuperview() }; mediaButtons.removeAll()
+            lastMediaString = nil
+            updateAccessibilityElements()
+            return
+        }
+
+        guard lastFrameString !== attributedString || lastFrameBounds != bounds else { return }
+        lastFrameString = attributedString
+        lastFrameBounds = bounds
+        let id = ReaderPerformance.begin("TextFrameBuild")
+        defer { ReaderPerformance.end("TextFrameBuild", id: id) }
+        let layout = MTSKHyphenatedLayout(attributedString)
+        let framesetter = CTFramesetterCreateWithAttributedString(layout.text)
+        self.framesetterRef = framesetter
+
+        let path = CGPath(rect: bounds, transform: nil)
+        let frame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, layout.text.length), path, nil)
+        self.frameRef = frame
+        updateLaidOutLines(in: frame, attributedString: layout.text, offsets: layout.offsets)
+        updateInlineMedia(in: frame, attributedString: attributedString)
+    }
+
+    private func updateLaidOutLines(in frame: CTFrame, attributedString: NSAttributedString, offsets: MTSKHyphenationOffsets) {
+        var lines = CTFrameGetLines(frame) as! [CTLine]
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRangeMake(0, 0), &origins)
+        drawsLinesIndividually = false
+        if let justified = MTSKCJKTypesetter.justifiedContinuationLine(
+            lines: lines, origins: origins, attributedString: attributedString, frameWidth: bounds.width, offsets: offsets) {
+            lines[lines.count - 1] = justified
+            drawsLinesIndividually = true
+        }
+        if attributedString.attribute(MTSKCJKTypesetter.verticalJustifyAttribute, at: 0, effectiveRange: nil) != nil {
+            let adjusted = MTSKCJKTypesetter.verticallyJustifiedOrigins(
+                lines: lines, origins: origins, string: attributedString.string as NSString, frameMinY: 0, offsets: offsets)
+            if adjusted != origins { drawsLinesIndividually = true }
+            origins = adjusted
+        }
+        laidOutLines = MTSKLaidOutLines(lines: lines, origins: origins, offsets: offsets)
+    }
+
+    /// A line anchor survives width/font changes without estimating character
+    /// progress from a row's pixel height (paragraphs and media are not uniform).
+    func textOffset(atVerticalPosition y: CGFloat) -> Int? {
+        guard frameRef != nil, let layout = laidOutLines else { return nil }
+        let lines = layout.lines
+        let origins = layout.origins
+        for (index, line) in lines.enumerated() {
+            var descent: CGFloat = 0
+            CTLineGetTypographicBounds(line, nil, &descent, nil)
+            if bounds.height - origins[index].y + descent >= y {
+                return layout.offsets.sourceOffset(forLayout: CTLineGetStringRange(line).location)
+            }
+        }
+        return lines.last.map { layout.offsets.sourceOffset(forLayout: CTLineGetStringRange($0).location) }
+    }
+
+    func verticalPosition(forTextOffset offset: Int) -> CGFloat? {
+        guard frameRef != nil, let layout = laidOutLines else { return nil }
+        let layoutOffset = layout.offsets.layoutOffset(forSource: offset)
+        let lines = layout.lines
+        let origins = layout.origins
+        for (index, line) in lines.enumerated() {
+            let range = CTLineGetStringRange(line)
+            if layoutOffset >= range.location && layoutOffset < range.location + range.length {
+                var ascent: CGFloat = 0
+                CTLineGetTypographicBounds(line, &ascent, nil, nil)
+                return max(0, bounds.height - origins[index].y - ascent)
+            }
+        }
+        return nil
+    }
+
+    private func updateInlineMedia(in frame: CTFrame, attributedString: NSAttributedString) {
+        guard lastMediaString !== attributedString || lastMediaBounds != bounds else { return }
+        lastMediaString = attributedString
+        lastMediaBounds = bounds
+        mediaButtons.forEach { $0.removeFromSuperview() }; mediaButtons.removeAll()
+        guard let layout = laidOutLines else { return }
+        let lines = layout.lines
+        let origins = layout.origins
+        for (index, line) in lines.enumerated() {
+            for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                guard let media = attributes[ReaderInlineMedia.attribute.rawValue] as? ReaderInlineMediaAttachment else { continue }
+                let runLayout = attributes[ReaderInlineMedia.runLayoutAttribute.rawValue] as? ReaderInlineMediaRunLayout
+                var ascent: CGFloat = 0
+                var descent: CGFloat = 0
+                let width = CGFloat(CTRunGetTypographicBounds(run, CFRangeMake(0, 0), &ascent, &descent, nil))
+                var position = CGPoint.zero
+                CTRunGetPositions(run, CFRangeMake(0, 1), &position)
+                let leadingGap = min(max(0, runLayout?.leadingGap ?? 0), max(0, width - 1))
+                let buttonWidth = runLayout?.bubbleSize.width ?? max(1, width - leadingGap)
+                let buttonHeight = runLayout?.bubbleSize.height ?? (ascent + descent)
+                let buttonAscent = runLayout?.ascent ?? ascent
+                let button = ReaderInlineMediaButton(frame: CGRect(
+                    x: origins[index].x + position.x + leadingGap,
+                    y: bounds.height - origins[index].y - position.y - buttonAscent,
+                    width: buttonWidth, height: buttonHeight))
+                button.commentColor = inlineMediaColor
+                button.media = media
+                button.onAction = { [weak self] script in self?.onInlineAction?(script) }
+                let mediaView: UIView = media.action.hasPrefix("local-image:") || media.action.hasPrefix("local-pdf:")
+                    ? ReaderPublicationMediaView(bitmap: button) : button
+                addSubview(mediaView)
+                mediaButtons.append(mediaView)
+            }
+        }
+        updateAccessibilityElements()
+    }
+
+    private func updateAccessibilityElements() {
+        // A single accessible UIView hides its descendants from VoiceOver, including note and table buttons.
+        isAccessibilityElement = mediaButtons.isEmpty
+        guard !mediaButtons.isEmpty else { accessibilityElements = nil; return }
+        accessibleText.accessibilityTraits = .staticText
+        accessibleText.accessibilityIdentifier = accessibilityIdentifier
+        accessibleText.accessibilityLabel = accessibilityLabel
+        accessibleText.accessibilityFrameInContainerSpace = bounds
+        accessibilityElements = [accessibleText] + mediaButtons
+    }
+
+    private func updateSelectionRects() {
+        guard let frameRef, let selectedRange else {
+            selectedRects = []
+            return
+        }
+        selectedRects = MTSKCoreTextUtil.shared.rects(for: selectedRange, in: frameRef, viewHeight: bounds.height, layout: laidOutLines)
+    }
+
+    private func updateSpeakingRects() {
+        guard let frameRef, let speakingRange else {
+            speakingRects = []
+            return
+        }
+        speakingRects = MTSKCoreTextUtil.shared.rects(for: speakingRange, in: frameRef, viewHeight: bounds.height, layout: laidOutLines)
+    }
+
+    private func updateAnnotationRects() {
+        guard let frameRef, !annotations.isEmpty else {
+            renderedAnnotations = []
+            return
+        }
+        let maxLen = attributedString?.length ?? 0
+        renderedAnnotations = annotations.compactMap { item in
+            let loc = max(0, item.range.location)
+            let len = min(item.range.length, max(0, maxLen - loc))
+            guard len > 0 else { return nil }
+            let rects = MTSKCoreTextUtil.shared.rects(
+                for: NSRange(location: loc, length: len),
+                in: frameRef,
+                viewHeight: bounds.height,
+                layout: laidOutLines
+            )
+            guard !rects.isEmpty else { return nil }
+            return RenderedAnnotation(item: item, rects: rects)
+        }
+    }
+
+    /// 轻点画布时检测是否命中已画线/笔记区间（优先返回范围最短的标注）。
+    public func annotation(at point: CGPoint) -> ReaderTextAnnotationItem? {
+        let hits = renderedAnnotations.filter { rendered in
+            rendered.rects.contains { $0.insetBy(dx: -4, dy: -6).contains(point) }
+        }
+        return hits.min(by: { $0.item.range.length < $1.item.range.length })?.item
+    }
+
+    public override func draw(_ rect: CGRect) {
+        super.draw(rect)
+        guard let ctx = UIGraphicsGetCurrentContext(), let frameRef else { return }
+
+        // 0. 绘制持久化划线与笔记装饰
+        if !renderedAnnotations.isEmpty {
+            for rendered in renderedAnnotations {
+                drawAnnotation(rendered, in: ctx)
+            }
+        }
+
+        // 1. 绘制高亮背景（选区或 TTS 朗读）- UIKit 坐标系
+        if !selectedRects.isEmpty {
+            ctx.saveGState()
+            ctx.setFillColor(selectedColor.cgColor)
+            for r in selectedRects {
+                ctx.fill(r)
+            }
+            ctx.restoreGState()
+        }
+
+        if !speakingRects.isEmpty {
+            ctx.saveGState()
+            ctx.setFillColor(speakingColor.cgColor)
+            for r in speakingRects {
+                let highlightRect = r.insetBy(dx: -2, dy: -1)
+                UIBezierPath(
+                    roundedRect: highlightRect,
+                    cornerRadius: min(3, highlightRect.height / 2)
+                ).fill()
+            }
+            ctx.restoreGState()
+        }
+
+        // 2. 坐标反转进入 CoreText 渲染体系
+        ctx.saveGState()
+        ctx.textMatrix = .identity
+        ctx.translateBy(x: 0, y: bounds.height)
+        ctx.scaleBy(x: 1.0, y: -1.0)
+
+        // 3. 矢量文字渲染。页底对齐时逐行按调整后的原点绘制。
+        if drawsLinesIndividually, let layout = laidOutLines {
+            for (line, origin) in zip(layout.lines, layout.origins) {
+                ctx.textPosition = origin
+                CTLineDraw(line, ctx)
+            }
+        } else {
+            CTFrameDraw(frameRef, ctx)
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawAnnotation(_ rendered: RenderedAnnotation, in ctx: CGContext) {
+        let strokeColor = rendered.item.color.strokeUIColor
+        ctx.saveGState()
+        switch rendered.item.style {
+        case .highlight:
+            ctx.setFillColor(rendered.item.color.highlightFillUIColor.cgColor)
+            for r in rendered.rects {
+                let fillRect = r.insetBy(dx: -1.5, dy: -0.5)
+                UIBezierPath(roundedRect: fillRect, cornerRadius: 3).fill()
+            }
+        case .underline:
+            ctx.setStrokeColor(strokeColor.cgColor)
+            ctx.setLineWidth(1.6)
+            ctx.setLineCap(.round)
+            for r in rendered.rects where r.width >= 1 {
+                let y = r.maxY - 1.5
+                ctx.move(to: CGPoint(x: r.minX, y: y))
+                ctx.addLine(to: CGPoint(x: r.maxX, y: y))
+            }
+            ctx.strokePath()
+        case .wave:
+            ctx.setStrokeColor(strokeColor.cgColor)
+            ctx.setLineWidth(1.4)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            let wavelength: CGFloat = 7.0
+            let amplitude: CGFloat = 1.6
+            for r in rendered.rects where r.width >= 2 {
+                let baseY = r.maxY - 2.0
+                let path = UIBezierPath()
+                path.move(to: CGPoint(x: r.minX, y: baseY))
+                var x = r.minX
+                var phase: CGFloat = 1
+                while x < r.maxX {
+                    let nextX = min(x + wavelength / 2, r.maxX)
+                    let midX = (x + nextX) / 2
+                    let progress = (nextX - x) / (wavelength / 2)
+                    path.addQuadCurve(
+                        to: CGPoint(x: nextX, y: baseY),
+                        controlPoint: CGPoint(x: midX, y: baseY + phase * amplitude * progress)
+                    )
+                    x = nextX
+                    phase = -phase
+                }
+                path.lineWidth = 1.4
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                path.stroke()
+            }
+        }
+
+        if rendered.item.hasNote, let lastRect = rendered.rects.last {
+            // 在划线末段尾端画一枚迷你笔记角标圆点/线，不与正文字形重叠。
+            let badgeX = min(lastRect.maxX + 2, max(4, bounds.width - 7))
+            let badgeY = lastRect.maxY - 5
+            let dotRect = CGRect(x: badgeX, y: badgeY, width: 5, height: 5)
+            ctx.setFillColor(strokeColor.cgColor)
+            ctx.fillEllipse(in: dotRect)
+        }
+        ctx.restoreGState()
+    }
+}

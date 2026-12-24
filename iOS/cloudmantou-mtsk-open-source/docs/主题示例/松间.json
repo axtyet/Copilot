@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 2,
+  "id": "example.pine",
+  "name": "松间",
+  "author": "本地示例",
+  "version": "1.0.0",
+  "description": "松绿与暖白，经典目录，书架顶部显示排序。",
+  "base": "refined",
+  "preset": "builtin.refined",
+  "colors": {
+    "inkAccent": {
+      "light": "#28644E",
+      "dark": "#91D9B0"
+    },
+    "inkCanvas": {
+      "light": "#EFF3E9",
+      "dark": "#15241E"
+    },
+    "inkSurface": {
+      "light": "#FFFEF6",
+      "dark": "#23372E"
+    },
+    "inkText": {
+      "light": "#1A3024",
+      "dark": "#E0F4E9"
+    }
+  },
+  "layout": {
+    "bookDetail": "ink",
+    "catalog": "classic",
+    "shelfCover": "ink",
+    "discoverTabs": "ink"
+  },
+  "tokens": {
+    "largeRadius": 16,
+    "topBarTitleDesign": "serif"
+  },
+  "presentationDefaults": {
+    "discoverDisplayMode": "list",
+    "showsBookshelfResumeCard": false,
+    "bookshelfSortPlacement": "header"
+  },
+  "components": {
+    "detailActions": {
+      "order": [
+        "toggleBookshelf",
+        "startReading",
+        "catalog"
+      ]
+    }
+  }
+}

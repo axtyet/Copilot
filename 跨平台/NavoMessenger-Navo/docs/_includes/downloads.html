@@ -1,0 +1,34 @@
+<section class="home-section home-platforms" id="download">
+  <div class="home-section__inner">
+    <header class="home-section__header">
+      {% if page.view == 'download' %}
+      <h1>{{ t.get }}</h1>
+      <p>{{ t.downloadLead | escape }}</p>
+      {% elsif page.kind == "platform" %}
+      <h2>{{ ui.choose }}</h2>
+      {% else %}
+      <h2>{{ t.get }}</h2>
+      {% endif %}
+    </header>
+    {% if page.view == 'index' or page.view == 'download' or page.kind == 'library' %}{% include edition.html %}{% endif %}
+    <ul class="home-platforms__list">
+      {% for platform in site.data.packages %}
+      {% if platform.id == page.view %}{% continue %}{% endif %}
+      <li id="{{ platform.id }}">
+        <span class="os-icon"><svg class="icon" aria-hidden="true"><use href="#os-logo-{{ platform.id }}"/></svg></span>
+        <div>
+          <a class="home-platforms__name" href="{{ t.root }}{{ site.data.routes[platform.id] }}" dir="ltr">{{ platform.name }} <svg class="icon forward" aria-hidden="true"><use href="#arrow"/></svg></a>
+          {% if page.view == 'download' %}<p>{{ t[platform.id] }}</p>{% endif %}
+        </div>
+        <div class="home-platforms__actions">
+          {% include package-links.html %}
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="home-platforms__more">
+      {% if page.view != 'download' %}<a href="{{ t.root }}download.html">{{ t.get }}</a> · {% endif %}
+      <a href="https://github.com/NavoMessenger/Navo/releases">GitHub Releases</a>
+    </p>
+  </div>
+</section>

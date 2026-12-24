@@ -1,0 +1,875 @@
+//
+//  AudioPlaybackController.swift
+//  mtsk
+//
+//  Created by Antigravity on 2026/9/18.
+//
+
+import AVFoundation
+import Foundation
+import MediaPlayer
+import UIKit
+
+struct QueuedAudioSegment: Equatable, Sendable {
+    let segmentID: String
+    let fileURL: URL
+}
+
+enum AudioPlaybackRemoteCommand: Sendable {
+    case play
+    case pause
+    case togglePlayPause
+    case next
+    case previous
+    case seek(TimeInterval)
+}
+
+/// 会话只依赖播放行为；测试可控制回调而不启动系统语音或音频会话。
+@MainActor
+protocol AudioPlaybackControlling: AnyObject {
+    var isPlaying: Bool { get }
+    var isSystemSpeech: Bool { get }
+    var systemSpeechBaseOffset: Int { get }
+    var supportsTimeSeek: Bool { get }
+    var hasSeekableAudio: Bool { get }
+    var currentTime: TimeInterval { get }
+    var duration: TimeInterval { get }
+    var onPlaybackStateChanged: ((Bool) -> Void)? { get set }
+    var onPlaybackFinished: (() -> Void)? { get set }
+    var onPlaybackError: ((Error) -> Void)? { get set }
+    var onPlaybackPausedExternally: (() -> Void)? { get set }
+    var onPlaybackShouldResumeExternally: (() -> Void)? { get set }
+    var onSystemSpeechRange: ((NSRange) -> Void)? { get set }
+    var onRemoteCommand: ((AudioPlaybackRemoteCommand) -> Void)? { get set }
+    var onQueuedSegmentAdvanced: ((String, TimeInterval) -> Void)? { get set }
+    var onDiagnosticEvent: ((String, LogLevel) -> Void)? { get set }
+    func prepareSystemVoice() async throws
+    func play(source: TTSSynthesisOutput, rate: Float, systemBaseOffset: Int) throws
+    func syncQueuedAudioFiles(_ upcoming: [QueuedAudioSegment])
+    func resume()
+    func pause()
+    func stop()
+    func resetPlayback()
+    func seek(to position: TimeInterval)
+    func setRate(_ rate: Float)
+    func clearNowPlaying()
+    func updateNowPlaying(title: String, author: String, chapterTitle: String, coverImage: UIImage?, elapsedOverride: TimeInterval?, durationOverride: TimeInterval?)
+}
+
+extension AudioPlaybackControlling {
+    var onDiagnosticEvent: ((String, LogLevel) -> Void)? {
+        get { nil }
+        set {}
+    }
+    func prepareSystemVoice() async throws {}
+    func syncQueuedAudioFiles(_ upcoming: [QueuedAudioSegment]) {}
+}
+
+/// 系统语音回调代际门（PR-B）。
+/// `AVSpeechSynthesizerDelegate` 回调发生在非隔离上下文，不能同步读 `@MainActor`
+/// 状态；此门用锁保护代际与 base，供 delegate 在回调瞬间做快照，
+/// 投递到 MainActor 后再与当前代际比对，丢弃旧 utterance 的延迟回调。
+private final class SystemSpeechGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var turn: UInt64 = 0
+    private var baseOffset: Int = 0
+
+    func snapshot() -> (turn: UInt64, baseOffset: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (turn, baseOffset)
+    }
+
+    @discardableResult
+    func bump() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        turn &+= 1
+        return turn
+    }
+
+    func setBase(_ base: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        baseOffset = max(base, 0)
+    }
+}
+
+@MainActor
+final class AudioPlaybackController: NSObject, AudioPlaybackControlling, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
+
+    // MARK: - State
+
+    private(set) var isPlaying: Bool = false {
+        didSet {
+            if isPlaying != oldValue {
+                onPlaybackStateChanged?(isPlaying)
+            }
+        }
+    }
+    private(set) var currentRate: Float = 1.0
+
+    private struct QueuedItemEntry {
+        let segmentID: String
+        let fileURL: URL
+        let item: AVPlayerItem
+        let duration: TimeInterval
+    }
+
+    private var audioPlayer: AVAudioPlayer?
+    private var queuePlayer: AVQueuePlayer?
+    private var currentQueueItem: AVPlayerItem?
+    private var currentQueueDuration: TimeInterval = 0
+    private var upcomingQueueEntries: [QueuedItemEntry] = []
+    private var queueCurrentItemObservation: NSKeyValueObservation?
+    private var queueTimeControlObservation: NSKeyValueObservation?
+    private var queueItemStatusObservations: [ObjectIdentifier: NSKeyValueObservation] = [:]
+    private lazy var speechSynthesizer: AVSpeechSynthesizer = {
+        let synth = AVSpeechSynthesizer()
+        synth.delegate = self
+        return synth
+    }()
+
+    private var isSystemSpeechActive = false
+    private var systemSpeechStartTime: Date?
+    /// 中断开始前是否真的在播放（审计）：只有“播中被打断”才允许自动恢复，
+    /// 用户原本手动暂停时收到 ended+shouldResume 不得自行恢复。
+    private var wasPlayingBeforeInterruption = false
+    /// pause 前已累积的朗读时长（暂停期间 wall clock 不再推进，修复旧实现暂停后时间轴漂移）。
+    private var systemSpeechElapsedBeforePause: TimeInterval = 0
+    private var systemSpeechEstimatedDuration: TimeInterval = 0
+    /// 当前系统语音 utterance 在整章原文中的 UTF-16 起点（整段播放为 0，Cue 跳转时为 cue 位置）。
+    /// `willSpeakRange` 回调据此换算为绝对坐标后转发。
+    private(set) var systemSpeechBaseOffset: Int = 0
+    /// Delegate 回调代际门：AVSpeech 回调线程与 MainActor 之间的快照通道。
+    /// 每次 speak/pause/stop 代际 +1，旧 utterance 延迟到达的回调直接丢弃。
+    private let speechGate = SystemSpeechGate()
+
+    /// 系统 TTS 是否处于暂停（区别于「从未开始 / 已结束」）。
+    var isSystemSpeechPaused: Bool {
+        isSystemSpeechActive && systemSpeechStartTime == nil && speechSynthesizer.isPaused
+    }
+
+    /// 是否支持真正的时间 seek。云音频 MP3 支持；系统语音不支持（需按 Cue 重讲，见 Session）。
+    var supportsTimeSeek: Bool {
+        !isSystemSpeechActive
+    }
+
+    /// 是否持有一份可 seek 的云音频（审计：preparing 时 audioPlayer 为 nil，
+    /// 此时 supportsTimeSeek 为 true 是误导，调用方必须再看这个）。
+    var hasSeekableAudio: Bool {
+        audioPlayer != nil || (currentQueueItem != nil && queuePlayer?.currentItem != nil)
+    }
+
+    var isSystemSpeech: Bool {
+        isSystemSpeechActive
+    }
+
+    /// 当前活跃的 utterance 引用（审计 P1：delegate 校验 identity，彻底过滤旧 utterance 回调）。
+    private var activeUtterance: AVSpeechUtterance?
+    var activeSystemVoiceIdentifier: String? { activeUtterance?.voice?.identifier }
+
+    func prepareSystemVoice() async throws {
+        let catalog = await SystemSpeechVoiceCatalog.load()
+        try Task.checkCancellation()
+        guard !catalog.voices.isEmpty else {
+            throw TTSServiceError.synthesisFailed("暂时无法读取系统声音，请在系统设置中检查已下载的声音后重试。")
+        }
+    }
+
+    // MARK: - Callbacks
+
+    var onPlaybackStateChanged: ((Bool) -> Void)?
+    var onPlaybackFinished: (() -> Void)?
+    var onPlaybackError: ((Error) -> Void)?
+    var onRemoteCommand: ((AudioPlaybackRemoteCommand) -> Void)?
+    /// 系统打断/耳机拔出导致的暂停（审计 P1：Session 须同步 phase，不能只停 Controller）。
+    /// 用户主动 pause()/stop()/自然播完不触发此回调。
+    var onPlaybackPausedExternally: (() -> Void)?
+    /// 系统中断结束且允许恢复（审计：Controller 不直接恢复业务状态，由 Session 按 phase 决策）。
+    var onPlaybackShouldResumeExternally: (() -> Void)?
+    /// 系统语音逐字回调（UTF-16 Range，与 SpeechCue 同一坐标系，PR-B 歌词同步消费）。
+    var onSystemSpeechRange: ((NSRange) -> Void)?
+    /// AVQueuePlayer 自动切换到下一段本地音频文件时触发（segmentID, duration）。
+    var onQueuedSegmentAdvanced: ((String, TimeInterval) -> Void)?
+    var onDiagnosticEvent: ((String, LogLevel) -> Void)?
+
+    // MARK: - Init & Observers
+
+    override init() {
+        super.init()
+        // 懒激活音频会话（审计 P1）：构造时不再 setActive，避免未开始听书就抢占系统音频
+        setupInterruptionAndRouteObservers()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    // MARK: - Audio Session Setup
+
+    /// 首次实际播放/恢复时再激活音频会话。
+    private func ensureAudioSessionActive() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            // .allowBluetoothHFP / .allowBluetoothA2DP 只对 playAndRecord 等带录音的类别有效，
+            // 配在 .playback 上会让 setCategory 返回 -50；纯播放本身就走 A2DP。
+            try session.setCategory(.playback, mode: .spokenAudio, options: [])
+            try session.setActive(true)
+        } catch {
+            onDiagnosticEvent?("audioSessionActivateFailed reason=\(error.localizedDescription)", .warning)
+        }
+    }
+
+    private func setupInterruptionAndRouteObservers() {
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleRouteChange(_:)),
+            name: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleQueueItemDidPlayToEnd(_:)),
+            name: .AVPlayerItemDidPlayToEndTime,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleQueueItemFailedToPlayToEnd(_:)),
+            name: .AVPlayerItemFailedToPlayToEndTime,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleQueueItemPlaybackStalled(_:)),
+            name: .AVPlayerItemPlaybackStalled,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMediaServicesWereReset(_:)),
+            name: AVAudioSession.mediaServicesWereResetNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+    }
+
+    @objc private func handleQueueItemDidPlayToEnd(_ notification: Notification) {
+        guard let finishedItem = notification.object as? AVPlayerItem else { return }
+        let finishedID = ObjectIdentifier(finishedItem)
+        runOnMainActor {
+            self.handleCurrentQueueItemFinished(id: finishedID)
+        }
+    }
+
+    @objc private func handleQueueItemFailedToPlayToEnd(_ notification: Notification) {
+        guard let item = notification.object as? AVPlayerItem else { return }
+        let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+        runOnMainActor {
+            self.handleQueueItemFailed(itemID: ObjectIdentifier(item), error: error ?? TTSServiceError.synthesisFailed("音频播放中断"))
+        }
+    }
+
+    @objc private func handleQueueItemPlaybackStalled(_ notification: Notification) {
+        guard let stalledItem = notification.object as? AVPlayerItem else { return }
+        let stalledID = ObjectIdentifier(stalledItem)
+        runOnMainActor {
+            guard let current = self.currentQueueItem, ObjectIdentifier(current) == stalledID else { return }
+            self.onDiagnosticEvent?("queuePlaybackStalled status=\(current.status.rawValue)", .warning)
+            if self.isPlaying, current.status == .readyToPlay {
+                self.queuePlayer?.playImmediately(atRate: self.currentRate)
+            }
+        }
+    }
+
+    @objc private func handleMediaServicesWereReset(_ notification: Notification) {
+        runOnMainActor {
+            let hadActivePlayback = self.isPlaying || self.isSystemSpeechActive || self.audioPlayer != nil || self.queuePlayer != nil
+            guard hadActivePlayback else { return }
+            self.onDiagnosticEvent?("mediaServicesWereReset", .error)
+            self.resetPlayback()
+            self.onPlaybackError?(TTSServiceError.synthesisFailed("系统音频服务已重置，请重试"))
+        }
+    }
+
+    @objc private func handleAudioInterruption(_ notification: Notification) {
+        guard let userInfo = notification.userInfo,
+              let typeValue = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let interruptionType = AVAudioSession.InterruptionType(rawValue: typeValue) else {
+            return
+        }
+
+        switch interruptionType {
+        case .began:
+            let shouldResume = isPlaying
+            if shouldResume { pause() }
+            wasPlayingBeforeInterruption = shouldResume
+            onDiagnosticEvent?("audioInterruptionBegan wasPlaying=\(wasPlayingBeforeInterruption)", .info)
+            onPlaybackPausedExternally?()
+        case .ended:
+            defer { wasPlayingBeforeInterruption = false }
+            if let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt {
+                let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
+                if options.contains(.shouldResume), wasPlayingBeforeInterruption {
+                    // 不直接恢复业务状态：由 Session 按 phase 决策（审计 P1）
+                    onPlaybackShouldResumeExternally?()
+                }
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    @objc private func handleRouteChange(_ notification: Notification) {
+        guard let userInfo = notification.userInfo,
+              let reasonValue = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue) else {
+            return
+        }
+
+        // Auto-pause when headphones or Bluetooth device unplugged
+        if reason == .oldDeviceUnavailable {
+            pause()
+            onDiagnosticEvent?("audioRouteOldDeviceUnavailable", .info)
+            onPlaybackPausedExternally?()
+        }
+    }
+
+    // MARK: - Playback Control
+
+    /// 播放失败直接 throw（审计 P0）：调用方必须处理错误后才能置 playing，
+    /// 不允许“callback 报 failed + 调用方无条件 playing”两套通道互相覆盖。
+    /// 异步解码错误仍走 onPlaybackError（AVAudioPlayerDelegate 回调）。
+    func play(source: TTSSynthesisOutput, rate: Float = 1.0, systemBaseOffset: Int = 0) throws {
+        self.currentRate = rate
+        // 段内重置不清会话：连续听书切段不得反复 deactivate/notifyOthers（审计 hardening-2.1）
+        resetPlayback()
+        ensureAudioSessionActive()
+
+        switch source {
+        case .system(let text, let voiceId, let speed, let pitch):
+            try playSystemSpeech(text: text, voiceId: voiceId, speed: speed * Double(rate), pitch: pitch, baseOffset: systemBaseOffset)
+        case .audio(let artifact):
+            if let fileURL = artifact.fileURL {
+                try playQueuedFile(at: fileURL, rate: rate)
+            } else {
+                try playAudioData(artifact.audioData, rate: rate)
+            }
+        }
+    }
+
+    func playFile(at url: URL, rate: Float = 1.0) {
+        self.currentRate = rate
+        resetPlayback()
+        ensureAudioSessionActive()
+        do {
+            try playQueuedFile(at: url, rate: rate)
+        } catch {
+            onPlaybackError?(error)
+        }
+    }
+
+    private func playQueuedFile(at url: URL, rate: Float) throws {
+        let duration = try readAudioFileDuration(at: url)
+        let item = AVPlayerItem(url: url)
+        item.audioTimePitchAlgorithm = .timeDomain
+        observeQueueItemStatus(item)
+
+        let player = AVQueuePlayer(items: [item])
+        player.automaticallyWaitsToMinimizeStalling = false
+        if #available(iOS 16.0, *) {
+            player.defaultRate = rate
+        }
+
+        self.queuePlayer = player
+        self.currentQueueItem = item
+        self.currentQueueDuration = duration
+        self.upcomingQueueEntries = []
+        self.isSystemSpeechActive = false
+        observeQueueCurrentItem(player)
+        observeQueueTimeControl(player)
+
+        player.playImmediately(atRate: rate)
+        self.isPlaying = true
+    }
+
+    func syncQueuedAudioFiles(_ upcoming: [QueuedAudioSegment]) {
+        guard let queuePlayer, let current = currentQueueItem, queuePlayer.currentItem === current else { return }
+
+        var commonPrefixCount = 0
+        while commonPrefixCount < upcomingQueueEntries.count && commonPrefixCount < upcoming.count {
+            let existing = upcomingQueueEntries[commonPrefixCount]
+            let target = upcoming[commonPrefixCount]
+            guard existing.segmentID == target.segmentID, existing.fileURL == target.fileURL else {
+                break
+            }
+            commonPrefixCount += 1
+        }
+
+        if commonPrefixCount < upcomingQueueEntries.count {
+            for stale in upcomingQueueEntries[commonPrefixCount...] {
+                queueItemStatusObservations.removeValue(forKey: ObjectIdentifier(stale.item))
+                queuePlayer.remove(stale.item)
+            }
+            upcomingQueueEntries.removeSubrange(commonPrefixCount...)
+        }
+
+        for target in upcoming[commonPrefixCount...] {
+            guard let entry = try? makeQueuedEntry(segmentID: target.segmentID, fileURL: target.fileURL) else {
+                break
+            }
+            let anchor = queuePlayer.items().last
+            guard queuePlayer.canInsert(entry.item, after: anchor) else {
+                queueItemStatusObservations.removeValue(forKey: ObjectIdentifier(entry.item))
+                break
+            }
+            queuePlayer.insert(entry.item, after: anchor)
+            upcomingQueueEntries.append(entry)
+        }
+    }
+
+    private func makeQueuedEntry(segmentID: String, fileURL: URL) throws -> QueuedItemEntry {
+        let duration = try readAudioFileDuration(at: fileURL)
+        let item = AVPlayerItem(url: fileURL)
+        item.audioTimePitchAlgorithm = .timeDomain
+        observeQueueItemStatus(item)
+        return QueuedItemEntry(segmentID: segmentID, fileURL: fileURL, item: item, duration: duration)
+    }
+
+    private func readAudioFileDuration(at url: URL) throws -> TimeInterval {
+        let audioFile = try AVAudioFile(forReading: url)
+        let sampleRate = audioFile.processingFormat.sampleRate
+        guard sampleRate > 0 else {
+            throw TTSServiceError.synthesisFailed("音频采样率无效")
+        }
+        let fileDuration = Double(audioFile.length) / sampleRate
+        guard fileDuration > 0 else {
+            throw TTSServiceError.synthesisFailed("音频时长为空")
+        }
+        return fileDuration
+    }
+
+    private func observeQueueCurrentItem(_ player: AVQueuePlayer) {
+        let playerID = ObjectIdentifier(player)
+        queueCurrentItemObservation = player.observe(\.currentItem, options: [.old, .new]) { [weak self] _, change in
+            guard let previous = change.oldValue ?? nil, previous !== (change.newValue ?? nil) else { return }
+            let finishedID = ObjectIdentifier(previous)
+            let nextID = (change.newValue ?? nil).map(ObjectIdentifier.init)
+            // The queue can advance without the item-end notification being delivered.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let queue = self.queuePlayer, ObjectIdentifier(queue) == playerID else { return }
+                self.handleCurrentQueueItemFinished(id: finishedID, observedNextID: nextID)
+            }
+        }
+    }
+
+    private func observeQueueTimeControl(_ player: AVQueuePlayer) {
+        let playerID = ObjectIdentifier(player)
+        queueTimeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observedPlayer, _ in
+            guard observedPlayer.timeControlStatus == .paused else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self,
+                      let queue = self.queuePlayer,
+                      ObjectIdentifier(queue) == playerID,
+                      self.isPlaying,
+                      queue.timeControlStatus == .paused else { return }
+                self.handleUnexpectedQueuePause(queue)
+            }
+        }
+    }
+
+    private func handleUnexpectedQueuePause(_ queue: AVQueuePlayer) {
+        guard let current = currentQueueItem else { return }
+        if queue.currentItem == nil {
+            onDiagnosticEvent?("queueTimeControlPausedAtDrain", .warning)
+            handleCurrentQueueItemFinished(id: ObjectIdentifier(current), observedNextID: nil)
+            return
+        }
+        if queue.currentItem === current {
+            if current.status == .failed {
+                let error = current.error ?? TTSServiceError.synthesisFailed("音频队列播放失败")
+                handleQueueItemFailed(itemID: ObjectIdentifier(current), error: error)
+                return
+            }
+            let dur = duration
+            if dur > 0, currentTime >= max(dur - 0.15, 0) {
+                onDiagnosticEvent?(
+                    "queueTimeControlPausedNearEnd time=\(String(format: "%.2f", currentTime)) dur=\(String(format: "%.2f", dur))",
+                    .warning
+                )
+                handleCurrentQueueItemFinished(id: ObjectIdentifier(current), observedNextID: nil)
+                return
+            }
+        }
+        onDiagnosticEvent?("queueUnexpectedPause", .warning)
+    }
+
+    private func observeQueueItemStatus(_ item: AVPlayerItem) {
+        let itemID = ObjectIdentifier(item)
+        let observation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+            guard observedItem.status == .failed else { return }
+            let error = observedItem.error ?? TTSServiceError.synthesisFailed("音频队列播放失败")
+            Task { @MainActor [weak self] in
+                self?.handleQueueItemFailed(itemID: itemID, error: error)
+            }
+        }
+        queueItemStatusObservations[itemID] = observation
+    }
+
+    private func handleQueueItemFailed(itemID: ObjectIdentifier, error: Error) {
+        if let current = currentQueueItem, ObjectIdentifier(current) == itemID {
+            resetPlayback()
+            onPlaybackError?(error)
+            return
+        }
+
+        if let failedIdx = upcomingQueueEntries.firstIndex(where: { ObjectIdentifier($0.item) == itemID }) {
+            for entry in upcomingQueueEntries[failedIdx...] {
+                queueItemStatusObservations.removeValue(forKey: ObjectIdentifier(entry.item))
+                queuePlayer?.remove(entry.item)
+            }
+            upcomingQueueEntries.removeSubrange(failedIdx...)
+        }
+    }
+
+    private func handleCurrentQueueItemFinished(id: ObjectIdentifier, observedNextID: ObjectIdentifier? = nil) {
+        guard let finished = currentQueueItem, ObjectIdentifier(finished) == id else { return }
+        if finished.status == .failed {
+            let error = finished.error ?? TTSServiceError.synthesisFailed("音频队列播放失败")
+            handleQueueItemFailed(itemID: id, error: error)
+            return
+        }
+        queueItemStatusObservations.removeValue(forKey: id)
+
+        if let next = upcomingQueueEntries.first,
+           let player = queuePlayer,
+           observedNextID == ObjectIdentifier(next.item)
+               || player.currentItem === next.item
+               || player.items().contains(next.item) {
+            upcomingQueueEntries.removeFirst()
+            currentQueueItem = next.item
+            currentQueueDuration = next.duration
+            if #available(iOS 16.0, *) {
+                player.defaultRate = currentRate
+            }
+            if isPlaying, player.currentItem != nil {
+                if player.timeControlStatus == .paused {
+                    player.playImmediately(atRate: currentRate)
+                } else {
+                    player.rate = currentRate
+                }
+            }
+            onQueuedSegmentAdvanced?(next.segmentID, next.duration)
+            return
+        }
+
+        upcomingQueueEntries.removeAll()
+        queueItemStatusObservations.removeAll()
+        currentQueueItem = nil
+        currentQueueDuration = 0
+        queuePlayer?.pause()
+        isPlaying = false
+        onPlaybackFinished?()
+    }
+
+    private func playAudioData(_ data: Data, rate: Float) throws {
+        let player = try AVAudioPlayer(data: data)
+        player.delegate = self
+        player.enableRate = true
+        player.rate = rate
+        player.prepareToPlay()
+        if player.play() {
+            self.audioPlayer = player
+            self.isSystemSpeechActive = false
+            self.isPlaying = true
+        } else {
+            throw TTSServiceError.synthesisFailed("音频数据播放失败")
+        }
+    }
+
+    static func resolveSystemVoice(_ identifier: String) throws -> AVSpeechSynthesisVoice {
+        let value = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let catalog = SystemSpeechVoiceCatalog.current {
+            if let voice = catalog.resolve(value) { return voice }
+        } else if value.isEmpty || value == "zh-CN" {
+            if let voice = AVSpeechSynthesisVoice(language: "zh-CN") { return voice }
+        } else if let voice = AVSpeechSynthesisVoice(identifier: value) {
+            return voice
+        } else if AVSpeechSynthesisVoice.speechVoices().contains(where: { $0.language == value }),
+                  let voice = AVSpeechSynthesisVoice(language: value) {
+            return voice
+        }
+        throw TTSServiceError.synthesisFailed("所选系统声音当前不可用，请在系统设置中下载该声音，或重新选择已安装的声音。")
+    }
+
+    private func playSystemSpeech(text: String, voiceId: String, speed: Double, pitch: Double, baseOffset: Int = 0) throws {
+        let utterance = AVSpeechUtterance(string: text)
+        let baseRate = AVSpeechUtteranceDefaultSpeechRate
+        let mappedRate = Float(baseRate * Float(speed))
+        utterance.rate = min(max(mappedRate, AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
+        utterance.pitchMultiplier = Float(pitch)
+
+        utterance.voice = try Self.resolveSystemVoice(voiceId)
+
+        self.isSystemSpeechActive = true
+        self.systemSpeechStartTime = Date()
+        self.systemSpeechElapsedBeforePause = 0
+        self.systemSpeechBaseOffset = max(baseOffset, 0)
+        self.speechGate.setBase(baseOffset)
+        self.speechGate.bump()
+        self.systemSpeechEstimatedDuration = max(Double(text.count) / (4.2 * speed), 1.0)
+        self.isPlaying = true
+
+        self.activeUtterance = utterance
+        speechSynthesizer.speak(utterance)
+    }
+
+    func resume() {
+        ensureAudioSessionActive()
+        if isSystemSpeechActive {
+            if speechSynthesizer.isPaused {
+                // Drop word ranges queued while playback was paused.
+                speechGate.bump()
+                speechSynthesizer.continueSpeaking()
+                // 暂停期间未推进的时钟从此刻继续
+                systemSpeechStartTime = Date()
+                isPlaying = true
+            } else if !speechSynthesizer.isSpeaking {
+                // 系统语音无可恢复的 utterance（如切换音色后已废弃），由 Session 重新合成
+                isPlaying = false
+            }
+        } else if let player = queuePlayer {
+            guard hasSeekableAudio else {
+                isPlaying = false
+                return
+            }
+            if #available(iOS 16.0, *) {
+                player.defaultRate = currentRate
+            }
+            player.playImmediately(atRate: currentRate)
+            isPlaying = true
+        } else if let player = audioPlayer, !player.isPlaying {
+            player.play()
+            isPlaying = true
+        }
+    }
+
+    func pause() {
+        wasPlayingBeforeInterruption = false
+        if isSystemSpeechActive {
+            // 无论 synthesizer 是否已起音，只要时钟在走就冻结（pause 幂等，不重复累积）
+            if let start = systemSpeechStartTime {
+                systemSpeechElapsedBeforePause += Date().timeIntervalSince(start)
+                systemSpeechStartTime = nil
+            }
+            // 代际 +1：pause 后排队中的 willSpeakRange 回调一律作废，避免测试/切句时的旧回调污染
+            speechGate.bump()
+            if speechSynthesizer.isSpeaking {
+                speechSynthesizer.pauseSpeaking(at: .immediate)
+            }
+        } else {
+            queuePlayer?.pause()
+            audioPlayer?.pause()
+        }
+        isPlaying = false
+    }
+
+    func stop() {
+        resetPlayback()
+        // 只有真正结束整个听书 Session 才交出会话并通知他人（pause/切段不清会话）
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    /// 段内重置：停掉当前声音但不碰 AudioSession（play/切段/切句内部用）。
+    /// 与 stop() 的区别：stop() 面向“用户结束整个听书 Session”，会 deactivate 会话。
+    func resetPlayback() {
+        wasPlayingBeforeInterruption = false
+        if isSystemSpeechActive {
+            activeUtterance = nil
+            speechSynthesizer.stopSpeaking(at: .immediate)
+            isSystemSpeechActive = false
+            systemSpeechStartTime = nil
+            systemSpeechElapsedBeforePause = 0
+            systemSpeechBaseOffset = 0
+            speechGate.setBase(0)
+            speechGate.bump()
+        }
+        queueCurrentItemObservation = nil
+        queueTimeControlObservation = nil
+        queueItemStatusObservations.removeAll()
+        upcomingQueueEntries.removeAll()
+        currentQueueItem = nil
+        currentQueueDuration = 0
+        queuePlayer?.pause()
+        queuePlayer?.removeAllItems()
+        queuePlayer = nil
+
+        audioPlayer?.stop()
+        audioPlayer = nil
+        isPlaying = false
+    }
+
+    /// 时间 seek：仅对云音频有效；系统语音无真正的时间轴，此处为 no-op，
+    /// 调用方应按 Cue 重新 speak（见 `ReadAloudSessionStore.seekToCue`，PR-B）。
+    func seek(to position: TimeInterval) {
+        if let player = queuePlayer, currentQueueItem != nil {
+            let clamped = min(max(position, 0), max(duration, 0))
+            let target = CMTime(seconds: clamped, preferredTimescale: 600)
+            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        } else if let player = audioPlayer {
+            player.currentTime = min(max(position, 0), player.duration)
+        }
+    }
+
+    func setRate(_ rate: Float) {
+        self.currentRate = rate
+        audioPlayer?.rate = rate
+        if let player = queuePlayer {
+            if #available(iOS 16.0, *) {
+                player.defaultRate = rate
+            }
+            if isPlaying {
+                player.rate = rate
+            }
+        }
+    }
+
+    // MARK: - Timing & Duration Inspection
+
+    var currentTime: TimeInterval {
+        if isSystemSpeechActive {
+            let elapsed = systemSpeechElapsedBeforePause
+            if let start = systemSpeechStartTime {
+                return min(elapsed + Date().timeIntervalSince(start), systemSpeechEstimatedDuration)
+            }
+            return min(elapsed, systemSpeechEstimatedDuration)
+        } else if let player = queuePlayer, currentQueueItem != nil {
+            let seconds = CMTimeGetSeconds(player.currentTime())
+            return seconds.isFinite ? max(seconds, 0) : 0
+        } else {
+            return audioPlayer?.currentTime ?? 0
+        }
+    }
+
+    var duration: TimeInterval {
+        if isSystemSpeechActive {
+            return systemSpeechEstimatedDuration
+        } else if let item = currentQueueItem {
+            let itemSeconds = CMTimeGetSeconds(item.duration)
+            if itemSeconds.isFinite, itemSeconds > 0 {
+                return itemSeconds
+            }
+            return currentQueueDuration
+        } else {
+            return audioPlayer?.duration ?? 0
+        }
+    }
+
+    // MARK: - Delegates
+
+    /// 在主线程回调时同步执行，避免段尾再跳一次 run loop 才触发保活与切段。
+    nonisolated private func runOnMainActor(_ work: @escaping @MainActor () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(work)
+        } else {
+            Task { @MainActor in
+                work()
+            }
+        }
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        runOnMainActor {
+            guard player === self.audioPlayer else { return }
+            self.isPlaying = false
+            if flag { self.onPlaybackFinished?() }
+            else { self.onPlaybackError?(TTSServiceError.synthesisFailed("音频未能播放至结尾")) }
+        }
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        runOnMainActor {
+            guard player === self.audioPlayer else { return }
+            self.isPlaying = false
+            self.onPlaybackError?(error ?? TTSServiceError.synthesisFailed("音频解码失败"))
+        }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        runOnMainActor {
+            guard utterance === self.activeUtterance else { return }
+            self.activeUtterance = nil
+            self.isSystemSpeechActive = false
+            self.isPlaying = false
+            self.onPlaybackError?(TTSServiceError.synthesisFailed("系统朗读被中断"))
+        }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        runOnMainActor {
+            // 旧 utterance 的完成回调直接丢弃（审计 P1：utterance identity）
+            guard utterance === self.activeUtterance else { return }
+            self.activeUtterance = nil
+            self.isSystemSpeechActive = false
+            self.systemSpeechStartTime = nil
+            self.systemSpeechElapsedBeforePause = 0
+            self.isPlaying = false
+            self.onPlaybackFinished?()
+        }
+    }
+
+    nonisolated func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        willSpeakRangeOfSpeechString characterRange: NSRange,
+        utterance: AVSpeechUtterance
+    ) {
+        let snap = self.speechGate.snapshot()
+        Task { @MainActor in
+            // 双重过滤：utterance identity（阻断旧 utterance 晚到） + 代际门（阻断 MainActor 排队期间状态变化）
+            guard utterance === self.activeUtterance else { return }
+            let current = self.speechGate.snapshot()
+            guard snap.turn == current.turn, self.isSystemSpeechActive else { return }
+            self.onSystemSpeechRange?(NSRange(location: snap.baseOffset + characterRange.location, length: characterRange.length))
+        }
+    }
+
+    // MARK: - Remote Lockscreen Commands & Now Playing
+
+    func updateNowPlaying(
+        title: String,
+        author: String,
+        chapterTitle: String,
+        coverImage: UIImage? = nil,
+        elapsedOverride: TimeInterval? = nil,
+        durationOverride: TimeInterval? = nil
+    ) {
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: title,
+            MPMediaItemPropertyArtist: author,
+            MPMediaItemPropertyAlbumTitle: chapterTitle,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(currentRate) : 0.0,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsedOverride ?? currentTime,
+            MPMediaItemPropertyPlaybackDuration: max(durationOverride ?? duration, 1.0)
+        ]
+
+        if let coverImage {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: coverImage.size) { _ in
+                coverImage
+            }
+        }
+
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    func clearNowPlaying() {
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+}

@@ -1,0 +1,121 @@
+name: Build mtsk IPA (Unsigned)
+
+# Actions 列表里每次运行显示成「Build IPA · 分支名」。
+# 用 inputs.ref 而不是 github.ref_name：后者在 workflow_dispatch 下是「工作流文件所在的分支」，
+# 从 main 的页面发起、ref 填别的分支时它会显示 main，跟实际编译的分支对不上。
+run-name: Build IPA · ${{ inputs.ref }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '要编译的分支或提交（默认编译当前 main）'
+        required: true
+        default: main
+      upload_diagnostics:
+        description: '失败时是否上传完整日志'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
+    steps:
+      - name: Checkout ${{ inputs.ref }}
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Show Xcode and ref
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          git log --oneline -1
+          git status --short
+
+      # 包名只在这一步算，下面 Package IPA 与 Upload IPA 都引用它，避免两处各写一套。
+      - name: Resolve package name
+        id: identity
+        shell: bash
+        env:
+          REQUESTED_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          ref="${REQUESTED_REF:-main}"
+          # 分支名里的 / 换成 -，否则 ipa 会多出一层目录；空格同理。
+          slug="${ref//\//-}"
+          slug="${slug// /-}"
+          # 时间戳精确到分钟，按北京时间（UTC+8）取，例：202612141944。
+          # macOS runner 默认是 UTC，不显式指定会差 8 小时，且跨零点会算成前一天。
+          stamp="$(TZ=Asia/Shanghai date +%Y%m%d%H%M)"
+          echo "stem=mtsk-mine-${slug}-${stamp}" >> "$GITHUB_OUTPUT"
+          echo "Package: mtsk-mine-${slug}-${stamp}.ipa (ref=${ref})"
+
+      - name: Resolve Swift packages
+        shell: bash
+        run: |
+          mkdir -p build/diagnostics
+          xcodebuild -resolvePackageDependencies \
+            -project mtsk.xcodeproj \
+            -scheme mtsk-SelfSigned 2>&1 | tee build/diagnostics/packages.log
+
+      - name: Archive unsigned app
+        shell: bash
+        run: |
+          if xcodebuild archive \
+            -project mtsk.xcodeproj \
+            -scheme mtsk-SelfSigned \
+            -configuration SelfSigned \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/mtsk.xcarchive \
+            -resultBundlePath build/diagnostics/archive.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO 2>&1 | tee build/diagnostics/archive.log; then
+            exit 0
+          else
+            status=$?
+          fi
+
+          printf '::group::Archive failure diagnostics\n'
+          grep -inE 'error:|fatal error|undefined symbols|command .* failed|build commands failed|archive failed' \
+            build/diagnostics/archive.log | cut -c1-500 | tail -n 60 || true
+          printf '::endgroup::\n'
+          exit "$status"
+
+      - name: Package IPA
+        working-directory: build
+        env:
+          IPA_NAME: ${{ steps.identity.outputs.stem }}.ipa
+        run: |
+          mkdir -p Payload
+          ditto mtsk.xcarchive/Products/Applications/mtsk.app Payload/mtsk.app
+          # 未签名包：Sideloadly 会用自己的 Apple ID 重新签名并嵌入描述文件
+          rm -rf Payload/mtsk.app/_CodeSignature
+          zip -qry "$IPA_NAME" Payload
+          unzip -tq "$IPA_NAME"
+          echo "IPA name: $IPA_NAME"
+          echo "IPA size: $(( $(stat -f%z "$IPA_NAME") / 1024 / 1024 )) MB"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.identity.outputs.stem }}
+          path: build/${{ steps.identity.outputs.stem }}.ipa
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload build diagnostics
+        if: failure() && inputs.upload_diagnostics
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-log
+          path: build/diagnostics/
+          if-no-files-found: ignore

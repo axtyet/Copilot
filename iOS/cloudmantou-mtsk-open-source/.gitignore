@@ -1,0 +1,34 @@
+.omx/
+.claude/
+.playwright-mcp/
+.DS_Store
+scratchpad.md
+
+# Xcode build artifacts
+.build/
+build/
+/dist/
+Vendor/*/build/
+
+# Xcode user data
+xcuserdata/
+*.xcuserstate
+
+oracle/logs/
+
+__pycache__/
+*.pyc
+*.ipa
+
+# 本机的旧版听书凭据
+mtsk/Resources/OfficialTTS.local.json
+/Config/OfficialSpeech.local.xcconfig
+.sweep-input/
+
+# Local credentials and signing material
+*.p8
+*.p12
+*.mobileprovision
+*.local.xcconfig
+.env
+.env.*

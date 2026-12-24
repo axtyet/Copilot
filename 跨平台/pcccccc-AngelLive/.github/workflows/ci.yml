@@ -1,0 +1,264 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  core-tests:
+    name: Package tests (AngelLiveCore)
+    runs-on: xcode-27
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check maintainer player package locks
+        if: github.repository == 'pcccccc/AngelLive'
+        run: python3 scripts/prepare_fork_package_locks.py --check-maintainer
+
+      - name: Test player package lock script
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
+      # This cache is intentionally limited to the public Core dependency graph.
+      # Never cache a checkout or repository cache containing private FFmpegKit sources.
+      - name: Cache public Swift package repositories
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/.cache/org.swift.swiftpm
+          key: swiftpm-core-${{ runner.os }}-${{ runner.arch }}-xcode-27-${{ hashFiles('Shared/AngelLiveCore/Package.swift', 'Shared/AngelLiveCore/Package.resolved', 'Shared/SharedAssets/Package.swift') }}
+          restore-keys: |
+            swiftpm-core-${{ runner.os }}-${{ runner.arch }}-xcode-27-
+
+      - name: Verify Xcode 27.1 toolchain
+        run: |
+          # Capture the full output: piping xcodebuild into head can crash it
+          # with a broken pipe before it finishes writing the build version.
+          xcode_version="$(xcodebuild -version)"
+          printf '%s\n' "$xcode_version"
+          swift --version
+          grep -Eq '^Xcode 27[.]1([.]|$)' <<< "$xcode_version"
+
+      - name: Test AngelLiveCore
+        run: |
+          swift test \
+            --package-path Shared/AngelLiveCore \
+            --disable-automatic-resolution
+
+  dependency-tests:
+    name: Package tests (AngelLiveDependencies)
+    # Run after core-tests so at most one xcode-27 preview runner is requested at a time.
+    needs: [core-tests]
+    # The maintainer checkout uses a private dependency. Forks use the public pins.
+    if: github.repository != 'pcccccc/AngelLive' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: xcode-27
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare public player package locks
+        if: github.repository != 'pcccccc/AngelLive'
+        run: python3 scripts/prepare_fork_package_locks.py
+
+      - name: Configure FFmpegKit access token
+        if: github.repository == 'pcccccc/AngelLive'
+        env:
+          FFMPEGKIT_TOKEN: ${{ secrets.FFMPEGKIT_TOKEN }}
+        run: |
+          if [[ -z "${FFMPEGKIT_TOKEN}" ]]; then
+            echo "::error::Missing Actions secret FFMPEGKIT_TOKEN"
+            exit 1
+          fi
+
+          credentials_path="${RUNNER_TEMP}/ffmpegkit_git_credentials"
+          umask 077
+          printf 'https://x-access-token:%s@github.com\n' \
+            "${FFMPEGKIT_TOKEN}" > "${credentials_path}"
+          printf 'machine github.com\nlogin x-access-token\npassword %s\n' \
+            "${FFMPEGKIT_TOKEN}" > "${HOME}/.netrc"
+          git config --global credential.helper \
+            "store --file=${credentials_path}"
+          git config --global url."https://github.com/".insteadOf \
+            "git@github.com:"
+
+      - name: Verify Xcode 27.1 toolchain
+        run: |
+          # Consume all output before checking the version to avoid SIGPIPE.
+          xcode_version="$(xcodebuild -version)"
+          printf '%s\n' "$xcode_version"
+          swift --version
+          grep -Eq '^Xcode 27[.]1([.]|$)' <<< "$xcode_version"
+
+      # Xcode 27 ships Metal as an optional component. The preview runner image
+      # currently omits it, while KSPlayer compiles a Metal shader resource.
+      - name: Install Metal Toolchain when missing
+        run: |
+          if xcrun --sdk macosx metal -v; then
+            exit 0
+          fi
+
+          xcodebuild -downloadComponent metalToolchain
+          xcrun --kill-cache
+          for attempt in {1..12}; do
+            if xcrun --sdk macosx metal -v; then
+              exit 0
+            fi
+            echo "Waiting for Metal Toolchain registration (attempt ${attempt}/12)..."
+            sleep 5
+            xcrun --kill-cache
+          done
+          echo "::error::Metal Toolchain was downloaded but did not become available"
+          exit 1
+
+      - name: Test AngelLiveDependencies
+        run: |
+          swift test \
+            --package-path Shared/AngelLiveDependencies \
+            --disable-automatic-resolution
+
+  platform-builds:
+    name: Build (${{ matrix.name }})
+    # Wait for package tests and cap concurrent xcode-27 runners to 1 so preview
+    # hosted runners do not compete with each other and time out in the queue.
+    needs: [core-tests, dependency-tests]
+    # Keep the private token away from fork pull requests targeting the maintainer repo.
+    if: github.repository != 'pcccccc/AngelLive' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: xcode-27
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - name: iOS
+            scheme: AngelLive
+            destination: generic/platform=iOS Simulator
+            derived_data: ios
+          - name: macOS
+            scheme: AngelLiveMacOS
+            destination: generic/platform=macOS
+            derived_data: macos
+          - name: macOS App Store
+            scheme: AngelLiveMacOS-AppStore
+            destination: generic/platform=macOS
+            derived_data: macos-app-store
+          - name: tvOS
+            scheme: AngelLiveTVOS
+            destination: generic/platform=tvOS Simulator
+            fork_destination: generic/platform=tvOS
+            derived_data: tvos
+          - name: tvOS SimpleLive
+            scheme: AngelLiveTVOS-SimpleLive
+            destination: generic/platform=tvOS Simulator
+            fork_destination: generic/platform=tvOS
+            derived_data: tvos-simple-live
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare public player package locks
+        if: github.repository != 'pcccccc/AngelLive'
+        run: python3 scripts/prepare_fork_package_locks.py
+
+      - name: Configure FFmpegKit access token
+        if: github.repository == 'pcccccc/AngelLive'
+        env:
+          FFMPEGKIT_TOKEN: ${{ secrets.FFMPEGKIT_TOKEN }}
+        run: |
+          if [[ -z "${FFMPEGKIT_TOKEN}" ]]; then
+            echo "::error::Missing Actions secret FFMPEGKIT_TOKEN"
+            exit 1
+          fi
+
+          credentials_path="${RUNNER_TEMP}/ffmpegkit_git_credentials"
+          umask 077
+          printf 'https://x-access-token:%s@github.com\n' \
+            "${FFMPEGKIT_TOKEN}" > "${credentials_path}"
+          printf 'machine github.com\nlogin x-access-token\npassword %s\n' \
+            "${FFMPEGKIT_TOKEN}" > "${HOME}/.netrc"
+          git config --global credential.helper \
+            "store --file=${credentials_path}"
+          git config --global url."https://github.com/".insteadOf \
+            "git@github.com:"
+
+      - name: Verify Xcode 27.1 toolchain
+        run: |
+          # Consume all output before checking the version to avoid SIGPIPE.
+          xcode_version="$(xcodebuild -version)"
+          printf '%s\n' "$xcode_version"
+          swift --version
+          grep -Eq '^Xcode 27[.]1([.]|$)' <<< "$xcode_version"
+
+      # Xcode 27 ships Metal as an optional component. The preview runner image
+      # currently omits it, while KSPlayer compiles a Metal shader resource.
+      - name: Install Metal Toolchain when missing
+        run: |
+          if xcrun --sdk macosx metal -v; then
+            exit 0
+          fi
+
+          xcodebuild -downloadComponent metalToolchain
+          xcrun --kill-cache
+          for attempt in {1..12}; do
+            if xcrun --sdk macosx metal -v; then
+              exit 0
+            fi
+            echo "Waiting for Metal Toolchain registration (attempt ${attempt}/12)..."
+            sleep 5
+            xcrun --kill-cache
+          done
+          echo "::error::Metal Toolchain was downloaded but did not become available"
+          exit 1
+
+      - name: Build ${{ matrix.scheme }}
+        env:
+          BUILD_DESTINATION: ${{ github.repository != 'pcccccc/AngelLive' && matrix.fork_destination || matrix.destination }}
+          USE_PRIVATE_FFMPEG: ${{ github.repository == 'pcccccc/AngelLive' }}
+        run: |
+          # The committed Package.resolved pins plugin revisions. Skip Xcode's
+          # first-use trust prompt so clean CI runners remain non-interactive.
+          # System SCM + netrc avoids an Xcode credential deadlock when a
+          # private package also exposes local binary targets.
+          package_authorization=()
+          if [[ "$USE_PRIVATE_FFMPEG" == true ]]; then
+            package_authorization=(-packageAuthorizationProvider netrc)
+          fi
+          xcodebuild \
+            -workspace AngelLive.xcworkspace \
+            -scheme "${{ matrix.scheme }}" \
+            -configuration Debug \
+            -destination "$BUILD_DESTINATION" \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/SourcePackages" \
+            -derivedDataPath "${{ runner.temp }}/DerivedData/${{ matrix.derived_data }}" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -skipPackagePluginValidation \
+            -scmProvider system \
+            "${package_authorization[@]}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build

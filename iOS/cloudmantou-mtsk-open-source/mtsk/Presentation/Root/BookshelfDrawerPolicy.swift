@@ -1,0 +1,69 @@
+import CoreGraphics
+import Foundation
+
+enum BookshelfDrawerPolicy {
+    static func menuWidth(windowWidth: CGFloat, isModern: Bool, classicVisibleStrip: CGFloat = 90) -> CGFloat {
+        guard windowWidth > 0 else { return 0 }
+        if isModern { return min(windowWidth * 0.72, 320) }
+        return min(max(windowWidth - classicVisibleStrip, 300), 470)
+    }
+
+    /// 抽屉拉开进度（0 收起 … 1 全开）：书架页推挤、圆角阴影与抽屉视差共用这一口径。
+    /// 窗口宽度未就绪（`menuWidth == 0`）时返回 0。
+    static func progress(offset: CGFloat, menuWidth: CGFloat) -> CGFloat {
+        guard menuWidth > 0 else { return 0 }
+        return min(max(offset / menuWidth, 0), 1)
+    }
+
+    /// 手势方向锁定结果：一旦判定为 `.horizontal` 或 `.vertical`，同一次触摸内不再翻转，
+    /// 避免竖向滚动中途手指弧线偏移把抽屉或书籍左滑突然拽出来。
+    enum AxisDecision: Equatable {
+        case undecided
+        case horizontal
+        case vertical
+    }
+
+    /// 松手后抽屉落到哪一端（0 = 关，width = 开）。只会落在两端，不会停在中间。
+    ///
+    /// 为了避免误触：从关闭状态要拖过菜单宽度的 30% 才会打开，拖得不够松手就收回去；
+    /// 打开状态同理，往回拖过 30% 才会关上。快速甩动也要先真的拖出一小段（15%）才算，
+    /// 手指轻轻蹭一下边缘、或者很短的滑动，都不会把侧栏带出来。
+    static let commitFraction: CGFloat = 0.3
+    /// 横向位移需明显大于纵向位移（约小于 36° 仰角）才接管横滑，避开单手拇指竖滑的自然弧线。
+    static let horizontalDominanceRatio: CGFloat = 1.35
+    private static let flickMinimumTravelFraction: CGFloat = 0.15
+    private static let flickProjectedFraction: CGFloat = 0.6
+    private static let classificationMinimumDistance: CGFloat = 10
+
+    static func classifyDrawerDrag(
+        drawerOffset: CGFloat,
+        translation: CGSize,
+        isBlockingDrawer: Bool
+    ) -> AxisDecision {
+        let dx = translation.width
+        let dy = translation.height
+        guard hypot(dx, dy) >= classificationMinimumDistance else { return .undecided }
+        guard abs(dx) > abs(dy) * horizontalDominanceRatio else { return .vertical }
+        if drawerOffset < 0.5 {
+            // 抽屉关闭时：有已展开/正在左滑的书籍行，或者手势是往左滑，整次触摸直接锁定忽略。
+            if isBlockingDrawer || dx <= 0 { return .vertical }
+        } else if dx >= 0 {
+            return .vertical
+        }
+        return .horizontal
+    }
+
+    static func target(width: CGFloat, start: CGFloat, translation: CGFloat, predicted: CGFloat) -> CGFloat {
+        guard width > 0 else { return 0 }
+        let current = min(max(start + translation, 0), width)
+        let projected = min(max(start + predicted, 0), width)
+        if start < width * 0.5 {
+            let dragged = current >= width * commitFraction
+            let flicked = current >= width * flickMinimumTravelFraction && projected >= width * flickProjectedFraction
+            return dragged || flicked ? width : 0
+        }
+        let dragged = current <= width * (1 - commitFraction)
+        let flicked = current <= width * (1 - flickMinimumTravelFraction) && projected <= width * (1 - flickProjectedFraction)
+        return dragged || flicked ? 0 : width
+    }
+}

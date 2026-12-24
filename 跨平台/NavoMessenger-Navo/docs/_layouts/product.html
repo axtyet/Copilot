@@ -1,0 +1,155 @@
+{% assign snapshot = 'https://github.com/NavoMessenger/Navo-Client/blob/56aebbce4f810b921078dea0abc0186606071846/' %}
+{% assign ui = site.data.ui[page.lang] %}
+{% assign t = site.data.product[page.lang] %}
+{% assign suffix = '' %}
+{% assign help = '/' %}
+{% assign local_pages = site.pages | where: 'lang', page.lang %}
+{% if page.lang == 'zh-CN' %}{% assign help = t.root %}{% endif %}
+{% capture title %}Navo Messenger | {{ t.title }}{% endcapture %}
+{% assign description = t.lead %}
+{% if page.view == 'download' %}
+  {% assign suffix = 'download.html' %}
+  {% capture title %}{{ t.get }} · Android APK, iOS, Windows, macOS{% endcapture %}
+  {% assign description = t.downloadLead %}
+{% elsif page.kind == 'library' %}
+  {% assign suffix = site.data.routes.guides %}
+  {% capture title %}{{ ui.heading }} | Navo Messenger{% endcapture %}
+  {% assign description = ui.intro %}
+{% elsif page.kind %}
+  {% assign suffix = site.data.routes[page.view] %}
+  {% capture title %}{{ page.title }}{% if page.kind == 'guide' %} | Navo Messenger{% endif %}{% endcapture %}
+  {% assign description = page.description %}
+{% endif %}
+{% assign url = page.url | absolute_url %}
+<!DOCTYPE html>
+<html lang="{{ page.lang }}"{% if page.lang == 'ar' or page.lang == 'fa' %} dir="rtl"{% endif %}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title | escape }}</title>
+  <meta name="description" content="{{ description | escape }}">
+  <link rel="canonical" href="{{ url }}">
+  {% for item in site.data.product %}
+  <link rel="alternate" hreflang="{{ item[0] }}" href="{{ item[1].root | append: suffix | absolute_url }}">
+  {% endfor %}
+  <link rel="alternate" hreflang="x-default" href="{{ '/' | append: suffix | absolute_url }}">
+  <meta property="og:title" content="{{ title | escape }}">
+  <meta property="og:description" content="{{ description | escape }}">
+  <meta property="og:url" content="{{ url }}">
+  <meta property="og:locale" content="{{ ui.ogLocale }}">
+  {% for item in site.data.ui %}{% unless item[0] == page.lang %}
+  <meta property="og:locale:alternate" content="{{ item[1].ogLocale }}">
+  {% endunless %}{% endfor %}
+  <meta name="twitter:title" content="{{ title | escape }}">
+  <meta name="twitter:description" content="{{ description | escape }}">
+  {% include head_custom.html %}
+  <link rel="stylesheet" href="/assets/css/product.css?v={{ site.github.build_revision | slice: 0, 10 }}">
+  {% if page.kind == 'library' or page.kind == 'guide' or page.kind == 'support' %}
+  {% include page-schema.html %}
+  {% else %}
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    "@id": "{{ url }}#page",
+    "url": {{ url | jsonify }},
+    "name": {{ title | jsonify }},
+    "description": {{ description | jsonify }},
+    "inLanguage": {{ page.lang | jsonify }},
+    "isPartOf": {"@type":"WebSite","@id":"{{ t.root | absolute_url }}#site","name":"Navo Messenger","url":{{ t.root | absolute_url | jsonify }}},
+    "about": {
+      "@type": "SoftwareApplication",
+      "@id": "{{ t.root | absolute_url }}#app",
+      "name": "Navo Messenger",
+      "url": {{ t.root | absolute_url | jsonify }},
+      "image": "{{ '/images/banner.png' | absolute_url }}",
+      "applicationCategory": "CommunicationApplication",
+      "operatingSystem": ["Android", "iOS", "macOS", "Windows"],
+      "downloadUrl": {{ t.root | append: 'download.html' | absolute_url | jsonify }}
+    }
+  }
+  </script>
+  {% endif %}
+  <script src="/assets/js/site-count.js" defer></script>
+</head>
+<body class="home product" data-section="{{ page.view }}">
+{% include symbols.html %}
+<header class="home-nav">
+  <div class="home-nav__inner">
+    <a class="home-nav__brand" aria-label="Navo" href="{{ t.root }}"><img src="/images/navo.png" width="36" height="36" alt="">Navo</a>
+    <nav class="home-nav__links">
+      <a href="{{ t.root }}guides/" class="guide-link"{% if page.kind == "library" %} aria-current="page"{% endif %}>{{ t.guides }}</a>
+      <a class="home-nav__desktop-link" href="{{ t.root }}support.html">{{ t.support }}</a>
+      {% include languages.html %}
+      <a class="nav-get" href="{% if page.view == 'download' %}#download{% else %}{{ t.root }}download.html{% endif %}">{{ t.download }}</a>
+    </nav>
+  </div>
+</header>
+<main class="home-main">
+  {% if page.view == 'index' %}
+  {% include intro.html %}
+  <section class="home-section home-features" id="features">
+    <div class="home-section__inner">
+      <div class="home-features__grid">
+        <article class="home-feature"><svg class="icon" aria-hidden="true"><use href="#spark"/></svg><h3><a href="{{ t.root }}{{ site.data.routes.summaries }}">{{ t.ai }} <svg class="icon forward" aria-hidden="true"><use href="#arrow"/></svg></a></h3><p>{{ t.summary }}</p></article>
+        <article class="home-feature"><svg class="icon" aria-hidden="true"><use href="#translate"/></svg><h3><a href="{{ t.root }}{{ site.data.routes.translation }}">{{ t.translate }} <svg class="icon forward" aria-hidden="true"><use href="#arrow"/></svg></a></h3><p>{{ t.translation }}</p></article>
+        <article class="home-feature"><svg class="icon" aria-hidden="true"><use href="#people"/></svg><h3><a href="{{ t.root }}{{ site.data.routes.accounts }}">{{ t.accounts }} <svg class="icon forward" aria-hidden="true"><use href="#arrow"/></svg></a></h3><p>{{ t.switching }}</p></article>
+        <article class="home-feature"><svg class="icon" aria-hidden="true"><use href="#badge"/></svg><h3><a href="{{ t.root }}{{ site.data.routes.badge }}">{{ t.badges }} <svg class="icon forward" aria-hidden="true"><use href="#arrow"/></svg></a></h3><p>{{ t.badge }}</p></article>
+      </div>
+    </div>
+  </section>
+  <section class="home-section home-shots" id="screenshots">
+    <div class="home-section__inner">
+      {% assign devices = 'mobile,macos' | split: ',' %}
+      <div class="switcher" hidden>
+        <button type="button" aria-controls="shots-mobile" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#os-logo-ios"/></svg>{{ t.phone }}</button>
+        <button type="button" aria-controls="shots-macos" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#os-logo-macos"/></svg>macOS</button>
+      </div>
+      <p class="preview-caption">{{ ui.illustration }}</p>
+      {% for device in devices %}
+        {% if device == 'mobile' %}
+          {% assign label = t.phone %}{% assign kind = 'phone' %}
+          {% assign shots = 'chats,chat,drawer,moments' | split: ',' %}
+        {% else %}
+          {% assign label = 'macOS' %}{% assign kind = 'desktop' %}
+          {% assign shots = 'chat,drawer,moments' | split: ',' %}
+        {% endif %}
+        <div class="home-shots__group" id="shots-{{ device }}">
+          <h2 class="home-shots__label">{{ label }}</h2>
+          <div class="home-shots__row home-shots__row--{{ kind }}">
+            {% for shot in shots %}
+            {% assign caption = t[shot] %}{% if shot == 'drawer' %}{% if device == 'macos' %}{% assign caption = ui.folders %}{% else %}{% assign caption = t.profile %}{% endif %}{% endif %}
+            <figure class="home-shot home-shot--{{ kind }}">
+              <a class="home-shot__frame" href="/images/preview/{{ device }}/{{ shot }}.webp">
+                <img src="/images/preview/{{ device }}/{{ shot }}.webp" alt="Navo · {{ label }} · {{ caption }}" {% if device == 'mobile' %}width="910" height="1729"{% else %}width="1586" height="992"{% endif %} loading="lazy" decoding="async">
+              </a>
+              <figcaption>{{ caption }}</figcaption>
+            </figure>
+            {% endfor %}
+          </div>
+        </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+  {% if page.kind == 'support' %}{% include support.html %}{% elsif page.kind == 'library' %}{% include library.html %}{% elsif page.kind %}{% include guide.html %}{% endif %}
+  {% if page.view == 'index' %}{% include topics.html %}{% endif %}
+  {% unless page.kind == 'support' %}{% include downloads.html %}{% endunless %}
+  {% if page.view == 'download' %}{% include topics.html %}{% endif %}
+</main>
+<footer class="home-footer" id="open-source">
+  <div class="home-footer__inner">
+    <p class="home-footer__note">{{ t.notice }}</p>
+    <nav class="home-footer__links">
+      <a href="{{ t.root }}support.html">{{ t.support }}</a>
+      <a href="{{ help }}privacy.html">{{ t.privacy }}</a>
+      <a href="/terms.html">{{ t.terms }}</a>
+      <a href="https://github.com/NavoMessenger/Navo-Client">GitHub</a>
+      <a href="https://github.com/NavoMessenger/Navo-Client/blob/main/docs/BUILD{% unless page.lang == 'en' %}.{{ page.lang }}{% endunless %}.md">BUILD.md</a>
+      <a href="https://github.com/iebb/mithka">♡ Mithka</a>
+    </nav>
+  </div>
+</footer>
+<script src="/assets/js/product.js?v={{ site.github.build_revision | slice: 0, 10 }}" defer></script>
+</body>
+</html>

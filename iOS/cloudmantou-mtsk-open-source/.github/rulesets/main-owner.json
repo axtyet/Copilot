@@ -1,0 +1,30 @@
+{
+  "name": "main — owner merge only",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [
+    {
+      "actor_id": 47024410,
+      "actor_type": "User",
+      "bypass_mode": "pull_request"
+    },
+    {
+      "actor_id": 63407529,
+      "actor_type": "User",
+      "bypass_mode": "pull_request"
+    }
+  ],
+  "conditions": {
+    "ref_name": {
+      "exclude": [],
+      "include": [
+        "refs/heads/main"
+      ]
+    }
+  },
+  "rules": [
+    {
+      "type": "update"
+    }
+  ]
+}

@@ -1,0 +1,1088 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		6D5F2E88C8B64D9B93F2C411 /* LibArchiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4B9D8F7F2C6A4E2FA57B6E01 /* LibArchiveKit */; };
+		79D369C53041F7690056CF26 /* SwiftSoup in Frameworks */ = {isa = PBXBuildFile; productRef = A5C0F0012F7D000100000001 /* SwiftSoup */; };
+		79D369C63041F7690056CF26 /* SwiftSoup in Frameworks */ = {isa = PBXBuildFile; productRef = A5C0F0012F7D000100000002 /* SwiftSoup */; };
+		A1A900000000000000000001 /* Config/mtsk.storekit in Resources */ = {isa = PBXBuildFile; fileRef = A1A900000000000000000002 /* Config/mtsk.storekit */; };
+		BA5A3221B364461FBC3BA773 /* LibArchiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 097E0E32674E4D598DD86848 /* LibArchiveKit */; };
+		C2A1F0012F7D000100000001 /* sherpa-onnx in Frameworks */ = {isa = PBXBuildFile; productRef = C2A1F0032F7D000100000001 /* sherpa-onnx */; };
+		D1C0A0012F7D000100000001 /* DTCoreText in Frameworks */ = {isa = PBXBuildFile; productRef = D1C0A0032F7D000100000001 /* DTCoreText */; };
+		B7A700000000000000000009 /* mtskWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B7A700000000000000000002 /* mtskWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		7939093B2F6C0C38006963D9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 793909212F6C0C37006963D9 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 793909282F6C0C37006963D9;
+			remoteInfo = mtsk;
+		};
+		793909452F6C0C38006963D9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 793909212F6C0C37006963D9 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 793909282F6C0C37006963D9;
+			remoteInfo = mtsk;
+		};
+		B7A70000000000000000000A /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = 793909212F6C0C37006963D9 /* Project object */; proxyType = 1; remoteGlobalIDString = B7A700000000000000000001; remoteInfo = mtskWidgets; };
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		B7A700000000000000000008 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B7A700000000000000000009 /* mtskWidgets.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		793909292F6C0C37006963D9 /* mtsk.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = mtsk.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		7939093A2F6C0C38006963D9 /* mtskTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = mtskTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		793909442F6C0C38006963D9 /* mtskUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = mtskUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1A900000000000000000002 /* Config/mtsk.storekit */ = {isa = PBXFileReference; lastKnownFileType = text; path = Config/mtsk.storekit; sourceTree = SOURCE_ROOT; };
+		A1A900000000000000000003 /* Config/Version.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Version.xcconfig; sourceTree = SOURCE_ROOT; };
+		B7A700000000000000000002 /* mtskWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = mtskWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B7A70000000000000000000C /* Config/Widgets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Widgets.xcconfig; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		A7E5F0012F7D000100000002 /* Exceptions for "mtsk" folder in "mtsk" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Resources/OfficialTTS.local.json,
+			);
+			target = 793909282F6C0C37006963D9 /* mtsk */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		7939092B2F6C0C37006963D9 /* mtsk */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A7E5F0012F7D000100000002 /* Exceptions for "mtsk" folder in "mtsk" target */,
+			);
+			path = mtsk;
+			sourceTree = "<group>";
+		};
+		7939093D2F6C0C38006963D9 /* mtskTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = mtskTests;
+			sourceTree = "<group>";
+		};
+		793909472F6C0C38006963D9 /* mtskUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = mtskUITests;
+			sourceTree = "<group>";
+		};
+		B7A700000000000000000003 /* WidgetShared */ = {isa = PBXFileSystemSynchronizedRootGroup; path = WidgetShared; sourceTree = "<group>"; };
+		B7A700000000000000000004 /* mtskWidgets */ = {isa = PBXFileSystemSynchronizedRootGroup; path = mtskWidgets; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		793909262F6C0C37006963D9 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				79D369C53041F7690056CF26 /* SwiftSoup in Frameworks */,
+				BA5A3221B364461FBC3BA773 /* LibArchiveKit in Frameworks */,
+				C2A1F0012F7D000100000001 /* sherpa-onnx in Frameworks */,
+				D1C0A0012F7D000100000001 /* DTCoreText in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		793909372F6C0C38006963D9 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				79D369C63041F7690056CF26 /* SwiftSoup in Frameworks */,
+				6D5F2E88C8B64D9B93F2C411 /* LibArchiveKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		793909412F6C0C38006963D9 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		793909202F6C0C37006963D9 = {
+			isa = PBXGroup;
+			children = (
+				7939092B2F6C0C37006963D9 /* mtsk */,
+				B7A700000000000000000003 /* WidgetShared */,
+				B7A700000000000000000004 /* mtskWidgets */,
+				7939093D2F6C0C38006963D9 /* mtskTests */,
+				793909472F6C0C38006963D9 /* mtskUITests */,
+				A1A900000000000000000002 /* Config/mtsk.storekit */,
+				A1A900000000000000000003 /* Config/Version.xcconfig */,
+				B7A70000000000000000000C /* Config/Widgets.xcconfig */,
+				7939092A2F6C0C37006963D9 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		7939092A2F6C0C37006963D9 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				793909292F6C0C37006963D9 /* mtsk.app */,
+				B7A700000000000000000002 /* mtskWidgets.appex */,
+				7939093A2F6C0C38006963D9 /* mtskTests.xctest */,
+				793909442F6C0C38006963D9 /* mtskUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		793909282F6C0C37006963D9 /* mtsk */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7939094E2F6C0C38006963D9 /* Build configuration list for PBXNativeTarget "mtsk" */;
+			buildPhases = (
+				793909252F6C0C37006963D9 /* Sources */,
+				793909262F6C0C37006963D9 /* Frameworks */,
+				793909272F6C0C37006963D9 /* Resources */,
+				A7E5F0012F7D000100000001 /* Check premium build settings */,
+				B7A700000000000000000008 /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				B7A70000000000000000000B /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				B7A700000000000000000003 /* WidgetShared */,
+				7939092B2F6C0C37006963D9 /* mtsk */,
+			);
+			name = mtsk;
+			packageProductDependencies = (
+				097E0E32674E4D598DD86848 /* LibArchiveKit */,
+				D1C0A0032F7D000100000001 /* DTCoreText */,
+				A5C0F0012F7D000100000001 /* SwiftSoup */,
+				C2A1F0032F7D000100000001 /* sherpa-onnx */,
+			);
+			productName = mtsk;
+			productReference = 793909292F6C0C37006963D9 /* mtsk.app */;
+			productType = "com.apple.product-type.application";
+		};
+		793909392F6C0C38006963D9 /* mtskTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 793909512F6C0C38006963D9 /* Build configuration list for PBXNativeTarget "mtskTests" */;
+			buildPhases = (
+				793909362F6C0C38006963D9 /* Sources */,
+				793909372F6C0C38006963D9 /* Frameworks */,
+				793909382F6C0C38006963D9 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				7939093C2F6C0C38006963D9 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				7939093D2F6C0C38006963D9 /* mtskTests */,
+			);
+			name = mtskTests;
+			packageProductDependencies = (
+				4B9D8F7F2C6A4E2FA57B6E01 /* LibArchiveKit */,
+				A5C0F0012F7D000100000002 /* SwiftSoup */,
+			);
+			productName = mtskTests;
+			productReference = 7939093A2F6C0C38006963D9 /* mtskTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		793909432F6C0C38006963D9 /* mtskUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 793909542F6C0C38006963D9 /* Build configuration list for PBXNativeTarget "mtskUITests" */;
+			buildPhases = (
+				793909402F6C0C38006963D9 /* Sources */,
+				793909412F6C0C38006963D9 /* Frameworks */,
+				793909422F6C0C38006963D9 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				793909462F6C0C38006963D9 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				793909472F6C0C38006963D9 /* mtskUITests */,
+			);
+			name = mtskUITests;
+			packageProductDependencies = (
+			);
+			productName = mtskUITests;
+			productReference = 793909442F6C0C38006963D9 /* mtskUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		B7A700000000000000000001 /* mtskWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B7A700000000000000000007 /* Build configuration list for PBXNativeTarget "mtskWidgets" */;
+			buildPhases = (
+				B7A700000000000000000005 /* Sources */,
+				B7A700000000000000000006 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (
+				B7A700000000000000000003 /* WidgetShared */,
+				B7A700000000000000000004 /* mtskWidgets */,
+			);
+			name = mtskWidgets;
+			productName = mtskWidgets;
+			productReference = B7A700000000000000000002 /* mtskWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		793909212F6C0C37006963D9 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1610;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					793909282F6C0C37006963D9 = {
+						CreatedOnToolsVersion = 16.1;
+					};
+					793909392F6C0C38006963D9 = {
+						CreatedOnToolsVersion = 16.1;
+						TestTargetID = 793909282F6C0C37006963D9;
+					};
+					793909432F6C0C38006963D9 = {
+						CreatedOnToolsVersion = 16.1;
+						TestTargetID = 793909282F6C0C37006963D9;
+					};
+				};
+			};
+			buildConfigurationList = 793909242F6C0C37006963D9 /* Build configuration list for PBXProject "mtsk" */;
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+				"zh-Hans",
+				"zh-Hant",
+			);
+			mainGroup = 793909202F6C0C37006963D9;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				01537BF6D1834FF384F9A53A /* XCLocalSwiftPackageReference "Vendor/LibArchiveKit" */,
+				D1C0A0022F7D000100000001 /* XCRemoteSwiftPackageReference "DTCoreText" */,
+				A5C0F0002F7D000100000001 /* XCRemoteSwiftPackageReference "SwiftSoup" */,
+				C2A1F0022F7D000100000001 /* XCRemoteSwiftPackageReference "sherpa-onnx" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 7939092A2F6C0C37006963D9 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				793909282F6C0C37006963D9 /* mtsk */,
+				B7A700000000000000000001 /* mtskWidgets */,
+				793909392F6C0C38006963D9 /* mtskTests */,
+				793909432F6C0C38006963D9 /* mtskUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		793909272F6C0C37006963D9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		793909382F6C0C38006963D9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		793909422F6C0C38006963D9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1A900000000000000000001 /* Config/mtsk.storekit in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B7A700000000000000000006 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		A7E5F0012F7D000100000001 /* Check premium build settings */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/tools/premium_build_guard.py",
+			);
+			name = "Check premium build settings";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\n/usr/bin/python3 \"$SRCROOT/tools/premium_build_guard.py\" build\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		793909252F6C0C37006963D9 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		793909362F6C0C38006963D9 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		793909402F6C0C38006963D9 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B7A700000000000000000005 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		7939093C2F6C0C38006963D9 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 793909282F6C0C37006963D9 /* mtsk */;
+			targetProxy = 7939093B2F6C0C38006963D9 /* PBXContainerItemProxy */;
+		};
+		793909462F6C0C38006963D9 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 793909282F6C0C37006963D9 /* mtsk */;
+			targetProxy = 793909452F6C0C38006963D9 /* PBXContainerItemProxy */;
+		};
+		B7A70000000000000000000B /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = B7A700000000000000000001 /* mtskWidgets */; targetProxy = B7A70000000000000000000A /* PBXContainerItemProxy */; };
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		7939094C2F6C0C38006963D9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1A900000000000000000003 /* Config/Version.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		7939094D2F6C0C38006963D9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1A900000000000000000003 /* Config/Version.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		7939094F2F6C0C38006963D9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-SolarGold AppIcon-RubyFlare AppIcon-NightOrbit AppIcon-JadeCurrent AppIcon-FrostAlloy";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/mtsk.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_ASSET_PATHS = "\"mtsk/Preview Content\"";
+				DEVELOPMENT_TEAM = W5DCNSYG76;
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Config/Info.plist;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphoneos*]" = UIStatusBarStyleDefault;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				MTSK_BUILD_CHANNEL = development;
+				MTSK_TESTFLIGHT_PRO = NO;
+				PACKAGE_SKIP_AUTO_EMBEDDING_STATIC_BINARY_FRAMEWORKS = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mantou.mtsk;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = mtsk/Core/CloudSync/MTSKObjCExceptionGuard.h;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		793909502F6C0C38006963D9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-SolarGold AppIcon-RubyFlare AppIcon-NightOrbit AppIcon-JadeCurrent AppIcon-FrostAlloy";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/mtsk.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_ASSET_PATHS = "\"mtsk/Preview Content\"";
+				DEVELOPMENT_TEAM = W5DCNSYG76;
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Config/Info.plist;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphoneos*]" = UIStatusBarStyleDefault;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				MTSK_BUILD_CHANNEL = "app-store";
+				MTSK_TESTFLIGHT_PRO = NO;
+				PACKAGE_SKIP_AUTO_EMBEDDING_STATIC_BINARY_FRAMEWORKS = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mantou.mtsk;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = mtsk/Core/CloudSync/MTSKObjCExceptionGuard.h;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		793909522F6C0C38006963D9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = W5DCNSYG76;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mantou.mtskTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/mtsk.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/mtsk";
+			};
+			name = Debug;
+		};
+		793909532F6C0C38006963D9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = W5DCNSYG76;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mantou.mtskTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/mtsk.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/mtsk";
+			};
+			name = Release;
+		};
+		793909552F6C0C38006963D9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = W5DCNSYG76;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mantou.mtskUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = mtsk;
+			};
+			name = Debug;
+		};
+		793909562F6C0C38006963D9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = W5DCNSYG76;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mantou.mtskUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = mtsk;
+			};
+			name = Release;
+		};
+		A1F100000000000000000001 /* TestFlight */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1A900000000000000000003 /* Config/Version.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = TestFlight;
+		};
+		A1F100000000000000000002 /* TestFlight */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-SolarGold AppIcon-RubyFlare AppIcon-NightOrbit AppIcon-JadeCurrent AppIcon-FrostAlloy";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/mtsk.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_ASSET_PATHS = "\"mtsk/Preview Content\"";
+				DEVELOPMENT_TEAM = W5DCNSYG76;
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Config/Info.plist;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphoneos*]" = UIStatusBarStyleDefault;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				MTSK_BUILD_CHANNEL = testflight;
+				MTSK_TESTFLIGHT_PRO = NO;
+				PACKAGE_SKIP_AUTO_EMBEDDING_STATIC_BINARY_FRAMEWORKS = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mantou.mtsk;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) TESTFLIGHT_STOREKIT";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = mtsk/Core/CloudSync/MTSKObjCExceptionGuard.h;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = TestFlight;
+		};
+		A1F100000000000000000003 /* TestFlight */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = W5DCNSYG76;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mantou.mtskTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/mtsk.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/mtsk";
+			};
+			name = TestFlight;
+		};
+		A1F100000000000000000004 /* TestFlight */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = W5DCNSYG76;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mantou.mtskUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = mtsk;
+			};
+			name = TestFlight;
+		};
+		A1F200000000000000000001 /* SelfSigned */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1A900000000000000000003 /* Config/Version.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = SelfSigned;
+		};
+		A1F200000000000000000002 /* SelfSigned */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-SolarGold AppIcon-RubyFlare AppIcon-NightOrbit AppIcon-JadeCurrent AppIcon-FrostAlloy";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/mtsk.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_ASSET_PATHS = "\"mtsk/Preview Content\"";
+				DEVELOPMENT_TEAM = W5DCNSYG76;
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Config/Info.plist;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphoneos*]" = UIStatusBarStyleDefault;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				MTSK_BUILD_CHANNEL = "self-signed";
+				MTSK_TESTFLIGHT_PRO = NO;
+				PACKAGE_SKIP_AUTO_EMBEDDING_STATIC_BINARY_FRAMEWORKS = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mantou.mtsk;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SELF_SIGNED_FULL_ACCESS";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = mtsk/Core/CloudSync/MTSKObjCExceptionGuard.h;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = SelfSigned;
+		};
+		A1F200000000000000000003 /* SelfSigned */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = W5DCNSYG76;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mantou.mtskTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/mtsk.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/mtsk";
+			};
+			name = SelfSigned;
+		};
+		A1F200000000000000000004 /* SelfSigned */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = W5DCNSYG76;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mantou.mtskUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = mtsk;
+			};
+			name = SelfSigned;
+		};
+		B7A700000000000000000010 /* Debug */ = {isa = XCBuildConfiguration; baseConfigurationReference = B7A70000000000000000000C /* Config/Widgets.xcconfig */; buildSettings = {}; name = Debug; };
+		B7A700000000000000000011 /* Release */ = {isa = XCBuildConfiguration; baseConfigurationReference = B7A70000000000000000000C /* Config/Widgets.xcconfig */; buildSettings = {}; name = Release; };
+		B7A700000000000000000012 /* TestFlight */ = {isa = XCBuildConfiguration; baseConfigurationReference = B7A70000000000000000000C /* Config/Widgets.xcconfig */; buildSettings = {}; name = TestFlight; };
+		B7A700000000000000000013 /* SelfSigned */ = {isa = XCBuildConfiguration; baseConfigurationReference = B7A70000000000000000000C /* Config/Widgets.xcconfig */; buildSettings = {}; name = SelfSigned; };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		793909242F6C0C37006963D9 /* Build configuration list for PBXProject "mtsk" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7939094C2F6C0C38006963D9 /* Debug */,
+				7939094D2F6C0C38006963D9 /* Release */,
+				A1F200000000000000000001 /* SelfSigned */,
+				A1F100000000000000000001 /* TestFlight */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7939094E2F6C0C38006963D9 /* Build configuration list for PBXNativeTarget "mtsk" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7939094F2F6C0C38006963D9 /* Debug */,
+				793909502F6C0C38006963D9 /* Release */,
+				A1F200000000000000000002 /* SelfSigned */,
+				A1F100000000000000000002 /* TestFlight */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		793909512F6C0C38006963D9 /* Build configuration list for PBXNativeTarget "mtskTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				793909522F6C0C38006963D9 /* Debug */,
+				793909532F6C0C38006963D9 /* Release */,
+				A1F200000000000000000003 /* SelfSigned */,
+				A1F100000000000000000003 /* TestFlight */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		793909542F6C0C38006963D9 /* Build configuration list for PBXNativeTarget "mtskUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				793909552F6C0C38006963D9 /* Debug */,
+				793909562F6C0C38006963D9 /* Release */,
+				A1F200000000000000000004 /* SelfSigned */,
+				A1F100000000000000000004 /* TestFlight */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B7A700000000000000000007 /* Build configuration list for PBXNativeTarget "mtskWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B7A700000000000000000010 /* Debug */,
+				B7A700000000000000000011 /* Release */,
+				B7A700000000000000000012 /* TestFlight */,
+				B7A700000000000000000013 /* SelfSigned */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		01537BF6D1834FF384F9A53A /* XCLocalSwiftPackageReference "Vendor/LibArchiveKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Vendor/LibArchiveKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A5C0F0002F7D000100000001 /* XCRemoteSwiftPackageReference "SwiftSoup" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/scinfu/SwiftSoup.git";
+			requirement = {
+				kind = exactVersion;
+				version = 2.9.6;
+			};
+		};
+		C2A1F0022F7D000100000001 /* XCRemoteSwiftPackageReference "sherpa-onnx" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/k2-fsa/sherpa-onnx.git";
+			requirement = {
+				kind = exactVersion;
+				version = 2.0.1;
+			};
+		};
+		D1C0A0022F7D000100000001 /* XCRemoteSwiftPackageReference "DTCoreText" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/Cocoanetics/DTCoreText.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.6.28;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		097E0E32674E4D598DD86848 /* LibArchiveKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 01537BF6D1834FF384F9A53A /* XCLocalSwiftPackageReference "Vendor/LibArchiveKit" */;
+			productName = LibArchiveKit;
+		};
+		4B9D8F7F2C6A4E2FA57B6E01 /* LibArchiveKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 01537BF6D1834FF384F9A53A /* XCLocalSwiftPackageReference "Vendor/LibArchiveKit" */;
+			productName = LibArchiveKit;
+		};
+		A5C0F0012F7D000100000001 /* SwiftSoup */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A5C0F0002F7D000100000001 /* XCRemoteSwiftPackageReference "SwiftSoup" */;
+			productName = SwiftSoup;
+		};
+		A5C0F0012F7D000100000002 /* SwiftSoup */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A5C0F0002F7D000100000001 /* XCRemoteSwiftPackageReference "SwiftSoup" */;
+			productName = SwiftSoup;
+		};
+		C2A1F0032F7D000100000001 /* sherpa-onnx */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = C2A1F0022F7D000100000001 /* XCRemoteSwiftPackageReference "sherpa-onnx" */;
+			productName = "sherpa-onnx";
+		};
+		D1C0A0032F7D000100000001 /* DTCoreText */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D1C0A0022F7D000100000001 /* XCRemoteSwiftPackageReference "DTCoreText" */;
+			productName = DTCoreText;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 793909212F6C0C37006963D9 /* Project object */;
+}

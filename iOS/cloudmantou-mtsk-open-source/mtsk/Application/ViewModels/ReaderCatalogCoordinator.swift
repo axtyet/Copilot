@@ -1,0 +1,293 @@
+import Foundation
+
+enum ReaderCatalogCoordinator {
+    /// Resolve the book identity once for a catalog scan. Book IDs may contain
+    /// several kilobytes of source JSON encoded as a data URL.
+    struct NavigationClassifier {
+        private let detailURLMatchText: String?
+
+        init(bookID: String) {
+            detailURLMatchText = ReadingDataHealth.detailURL(from: bookID)
+                .map(ReadingDataHealth.normalizedURLMatchText)
+        }
+
+        func isNavigation(_ chapter: ChapterItem) -> Bool {
+            if chapter.isVolume || isVolumeSentinel(url: chapter.url, title: chapter.title) { return true }
+            let trimmedTitle = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if catalogNavigationTitles.contains(trimmedTitle) || ChapterListPlausibility.isNavigationTitle(trimmedTitle) {
+                return true
+            }
+            if chapter.ruleVariables[XBSKernelService.catalogPageChapterKey] == "1" {
+                return false
+            }
+            // Legitimate chapter entries (like "第1页", "第1章", "1", etc.) are content,
+            // even if their URL matches the book detail URL or looks like a book root URL
+            // (common in "分页当章节" sources like 福书网 / 腐小说网 where page 1 is hosted at the book's root URL).
+            if ReaderCatalogCoordinator.isLikelyReadableChapterTitle(trimmedTitle) {
+                return false
+            }
+            let url = chapter.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalized = ReadingDataHealth.normalizedURLMatchText(url)
+            // 不带 `/` 的纯编号（香色有声/视频源常把 `sound_id` 之类直接当章节地址，正文请求再拼成网址）
+            // 不是「书籍根地址」：只在它就是本书详情编号时才算导航。
+            if url.contains("/"), ReadingDataHealth.looksLikeBookRootURL(matchText: normalized) { return true }
+            return !url.isEmpty && detailURLMatchText == normalized
+        }
+
+        func isReadable(_ chapter: ChapterItem) -> Bool {
+            !chapter.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isNavigation(chapter)
+        }
+    }
+
+    static func shouldRestoreSavedProgress(
+        chapterURL: String?,
+        chapterTitle: String?,
+        bookID: String
+    ) -> Bool {
+        if isVolumeSentinel(url: chapterURL, title: chapterTitle) { return false }
+        if let trimmedTitle = chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           catalogNavigationTitles.contains(trimmedTitle) || ChapterListPlausibility.isNavigationTitle(trimmedTitle) {
+            return false
+        }
+
+        if let trimmedTitle = chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           isLikelyReadableChapterTitle(trimmedTitle) {
+            return true
+        }
+
+        if let trimmedURL = chapterURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmedURL.isEmpty {
+            if ReadingDataHealth.looksLikeBookRootURL(trimmedURL) {
+                return false
+            }
+
+            if let detailURL = ReadingDataHealth.detailURL(from: bookID),
+               ReadingDataHealth.urlsMatch(trimmedURL, detailURL) {
+                return false
+            }
+        }
+
+        return true
+    }
+
+    /// Determines whether a title looks like a genuine chapter or page title
+    /// (e.g. "第1页", "第1章", "第一话", "序章", "1", "01", etc.).
+    /// Genuine chapter titles are content entries, never navigation links.
+    static func isLikelyReadableChapterTitle(_ title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if catalogNavigationTitles.contains(trimmed) || ChapterListPlausibility.isNavigationTitle(trimmed) {
+            return false
+        }
+        if trimmed.range(
+            of: #"^第\s*[0-9一二三四五六七八九十百千万零〇两\d]+\s*[章节话幕回卷页集部篇]"#,
+            options: .regularExpression
+        ) != nil {
+            return true
+        }
+        if trimmed.range(
+            of: #"^(序章|序幕|契子|楔子|引子|前言|终章|尾声|后记|番外|prologue|epilogue)"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil {
+            return true
+        }
+        if trimmed.range(
+            of: #"^(chapter\s*\d+|\d+(\.\d+)?\s*(页|章|话|回|集)?)$"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil {
+            return true
+        }
+        return false
+    }
+
+    static func preferredCatalogFallbackChapter(
+        in chapters: [ChapterItem],
+        bookTitle: String,
+        bookID: String,
+        currentChapter: ChapterItem
+    ) -> ChapterItem {
+        if let preferred = chapters.first(where: {
+            isLikelyReadableCatalogChapter($0, bookTitle: bookTitle, bookID: bookID)
+        }) {
+            return preferred
+        }
+
+        if let nonNavigation = chapters.first(where: { !isCatalogNavigationChapter($0, bookID: bookID) }) {
+            return nonNavigation
+        }
+
+        return chapters.first ?? currentChapter
+    }
+
+    static func isReadableChapterCandidate(_ chapter: ChapterItem, bookID: String) -> Bool {
+        NavigationClassifier(bookID: bookID).isReadable(chapter)
+    }
+
+    static func isLikelyReadableCatalogChapter(
+        _ chapter: ChapterItem,
+        bookTitle: String,
+        bookID: String
+    ) -> Bool {
+        guard !isCatalogNavigationChapter(chapter, bookID: bookID) else { return false }
+        if chapter.ruleVariables[XBSKernelService.catalogPageChapterKey] == "1" { return true }
+
+        let trimmedTitle = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty else { return false }
+        guard !trimmedTitle.localizedCaseInsensitiveContains("插图") else { return false }
+
+        let normalizedTitle = normalizedBookMatchText(trimmedTitle)
+        let normalizedBookTitle = normalizedBookMatchText(bookTitle)
+        if normalizedTitle == normalizedBookTitle {
+            return false
+        }
+
+        if normalizedTitle.hasPrefix(normalizedBookTitle) {
+            let suffix = String(normalizedTitle.dropFirst(normalizedBookTitle.count))
+            if suffix.range(
+                of: #"^(\d+|第[0-9一二三四五六七八九十百千]+[卷册部篇])$"#,
+                options: .regularExpression
+            ) != nil {
+                return false
+            }
+        }
+
+        return trimmedTitle.range(
+            of: #"(第.{0,8}[章节话幕回卷页]|序章|序幕|终章|尾声|后记|番外|prologue|epilogue)"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
+    }
+
+    static func isCatalogNavigationChapter(_ chapter: ChapterItem, bookID: String) -> Bool {
+        NavigationClassifier(bookID: bookID).isNavigation(chapter)
+    }
+
+    /// Legado gives a volume without a URL the identity `title + nodeIndex`.
+    /// Older saved progress has no isVolume flag, so recognize that exact
+    /// identity too. A real relative or absolute chapter link stays readable.
+    static func isVolumeSentinel(url: String?, title: String?) -> Bool {
+        guard let url = trimmedNonEmptyString(url), let title = trimmedNonEmptyString(title),
+              url.hasPrefix(title),
+              title.range(of: #"第.{0,12}[卷册部篇]"#, options: .regularExpression) != nil else { return false }
+        let suffix = String(url.dropFirst(title.count))
+        return !suffix.isEmpty && suffix.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    static func relocatedChapter(
+        for progress: ReadingProgressEntry,
+        in chapters: [ChapterItem],
+        fallbackIndex: Int
+    ) -> ChapterItem? {
+        guard !chapters.isEmpty else { return nil }
+        let classifier = NavigationClassifier(bookID: progress.bookID)
+
+        if let locator = progress.locator {
+            if !locator.chapterID.isEmpty,
+               let exactID = chapters.first(where: { $0.id == locator.chapterID && classifier.isReadable($0) }) {
+                return exactID
+            }
+            if let exactLocatorURL = chapters.first(where: { chapterURLMatches($0.url, locator.chapterURL) && classifier.isReadable($0) }) {
+                return exactLocatorURL
+            }
+        }
+
+        if let exactProgressURL = chapters.first(where: { chapterURLMatches($0.url, progress.chapterURL) && classifier.isReadable($0) }) {
+            return exactProgressURL
+        }
+
+        let targetTitle = progress.locator?.chapterTitle ?? progress.chapterTitle
+        if let matched = matchingTitle(targetTitle, in: chapters, near: fallbackIndex, classifier: classifier) {
+            return matched
+        }
+
+        let normalizedTargetTitle = normalizedRelocationTitle(targetTitle)
+        if !normalizedTargetTitle.isEmpty {
+            let scored = chapters.lazy.filter { classifier.isReadable($0) }
+                .map { chapter in
+                    (chapter: chapter, score: titleSimilarity(normalizedRelocationTitle(chapter.title), normalizedTargetTitle))
+                }
+                .filter { $0.score >= 0.68 }
+                .sorted { lhs, rhs in
+                    if lhs.score == rhs.score {
+                        return abs(lhs.chapter.index - fallbackIndex) < abs(rhs.chapter.index - fallbackIndex)
+                    }
+                    return lhs.score > rhs.score
+                }
+            if let best = scored.first?.chapter {
+                return best
+            }
+        }
+
+        if let number = chapterSerialNumber(from: targetTitle) {
+            let numbered = chapters.lazy.filter {
+                classifier.isReadable($0) && chapterSerialNumber(from: $0.title) == number
+            }.prefix(2)
+            if numbered.count == 1 { return numbered.first }
+        }
+
+        if chapters.indices.contains(fallbackIndex) {
+            let fallback = chapters[fallbackIndex]
+            if classifier.isReadable(fallback) {
+                return fallback
+            }
+        }
+        return nearestReadableChapter(to: fallbackIndex, in: chapters, classifier: classifier)
+    }
+
+    static func matchingTitle(
+        _ title: String?,
+        in chapters: [ChapterItem],
+        near index: Int?,
+        classifier: NavigationClassifier
+    ) -> ChapterItem? {
+        let normalized = normalizedBookMatchText(title)
+        guard !normalized.isEmpty else { return nil }
+        let matches = chapters.lazy.filter {
+            normalizedBookMatchText($0.title) == normalized && classifier.isReadable($0)
+        }
+        if let index, let indexed = matches.first(where: { $0.index == index }) {
+            return indexed
+        }
+        let candidates = matches.prefix(2)
+        return candidates.count == 1 ? candidates.first : nil
+    }
+
+    private static func nearestReadableChapter(to fallbackIndex: Int, in chapters: [ChapterItem], classifier: NavigationClassifier) -> ChapterItem? {
+        guard !chapters.isEmpty else { return nil }
+        for distance in 0..<chapters.count {
+            let lower = fallbackIndex - distance
+            if chapters.indices.contains(lower), classifier.isReadable(chapters[lower]) {
+                return chapters[lower]
+            }
+            let upper = fallbackIndex + distance
+            if chapters.indices.contains(upper), classifier.isReadable(chapters[upper]) {
+                return chapters[upper]
+            }
+        }
+        return chapters.first(where: classifier.isReadable)
+    }
+
+    private static func normalizedRelocationTitle(_ title: String?) -> String {
+        normalizedBookMatchText(title)
+            .replacingOccurrences(
+                of: #"^\d{1,6}"#,
+                with: "",
+                options: .regularExpression
+            )
+            .replacingOccurrences(
+                of: #"^第[0-9一二三四五六七八九十百千万零〇两]+[章节话卷回幕页]"#,
+                with: "",
+                options: .regularExpression
+            )
+    }
+
+    private static func titleSimilarity(_ lhs: String, _ rhs: String) -> Double {
+        guard !lhs.isEmpty, !rhs.isEmpty else { return 0 }
+        if lhs == rhs { return 1 }
+        let lhsSet = Set(lhs.map(String.init))
+        let rhsSet = Set(rhs.map(String.init))
+        let intersection = lhsSet.intersection(rhsSet).count
+        let union = lhsSet.union(rhsSet).count
+        guard union > 0 else { return 0 }
+        return Double(intersection) / Double(union)
+    }
+}

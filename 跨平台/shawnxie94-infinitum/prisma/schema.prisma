@@ -1,0 +1,1027 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "linux-musl-arm64-openssl-3.0.x", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum ItemStatus {
+  new
+  fetched
+  filtered
+  processed
+  failed
+}
+
+enum ModerationStatus {
+  allowed
+  filtered
+  restored
+}
+
+enum ModerationReason {
+  marketing
+  low_quality
+  duplicate_noise
+  rule_filter
+  rule_blacklist
+  stale_content
+  other
+}
+
+enum ProcessingCheckpointStatus {
+  pending
+  succeeded
+  failed
+}
+
+enum FetchRunStatus {
+  running
+  succeeded
+  failed
+  partial
+}
+
+enum IngestionTrigger {
+  scheduled
+  manual
+}
+
+enum BackgroundTaskKind {
+  ingestion
+  precompute
+  item_regenerate_translation
+  item_regenerate_summary
+  item_reanalyze
+  item_processing_recovery
+  cluster_regenerate_summary
+  cluster_merge_precompute_clean_pairs
+  daily_report_generate
+  item_cleanup
+  item_reparse_aggregations
+}
+
+enum BackgroundTaskTrigger {
+  scheduled
+  manual
+  admin_action
+}
+
+enum BackgroundTaskStatus {
+  queued
+  running
+  succeeded
+  failed
+  partial
+  cancelled
+}
+
+enum ContentClusterKind {
+  topic
+}
+
+enum ContentClusterStatus {
+  active
+  hidden
+}
+
+enum ClusterDecisionKind {
+  item_cluster
+  cluster_pair
+}
+
+/// 聚类 pair 的关系语义单字段（取代 verdict 三态）：动作由代码派生
+/// （same_event→合并、uncertain→挂起复核、其余→拒绝），failed 仅表示未获得判定。
+enum ClusterDecisionRelation {
+  same_event
+  follow_up
+  synthesis
+  unrelated
+  uncertain
+  failed
+}
+
+enum ClusterDecisionSource {
+  local_rule
+  llm
+  manual
+  system
+}
+
+enum ClusterConstraintKind {
+  must_link
+  cannot_link
+}
+
+enum ClusterConstraintScope {
+  item_item
+  item_cluster
+  cluster_cluster
+  event_identity
+}
+
+enum PromptConfigType {
+  item_understanding
+  cluster_summary
+  cluster_match
+  cluster_merge
+  daily_report
+  daily_report_review
+  entity_alias_check
+}
+
+enum DailyReportStatus {
+  draft
+  published
+  failed
+}
+
+enum DailyReportRevisionAction {
+  baseline
+  generated
+  restored
+}
+
+model Source {
+  id                          String       @id @default(cuid())
+  groupId                     String?
+  name                        String
+  rssUrl                      String       @unique
+  siteUrl                     String
+  enabled                     Boolean      @default(true)
+  aiParsingEnabled            Boolean      @default(true)
+  aggregationEnabled          Boolean      @default(true)
+  aggregationDetectionEnabled Boolean      @default(false)
+  weight                      Int          @default(100)
+  isPrimary                   Boolean      @default(false)
+  feedEtag                    String?
+  feedLastModified            String?
+  feedContentHash             String?
+  lastFetchedAt               DateTime?
+  healthStatus                String       @default("unknown")
+  healthMessage               String?
+  healthCheckedAt             DateTime?
+  createdAt                   DateTime     @default(now())
+  updatedAt                   DateTime     @updatedAt
+  items                       Item[]
+  ingestionBacklog            IngestionBacklog[]
+  group                       SourceGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+
+  @@index([groupId, name])
+  @@index([enabled, healthStatus])
+  @@index([updatedAt, id])
+  @@map("sources")
+}
+
+model Item {
+  id                       String                     @id @default(cuid())
+  sourceId                 String
+  clusterId                String?
+  originalUrl              String
+  canonicalUrl             String
+  urlHash                  String                     @unique
+  originalTitle            String
+  translatedTitle          String?
+  author                   String?
+  publishedAt              DateTime
+  publishedAtKnown         Boolean                    @default(true)
+  rssExcerpt               String?
+  rssContent               String?
+  fullText                 String?
+  summaryText              String?
+  language                 String?
+  status                   ItemStatus                 @default(new)
+  summaryStatus            ProcessingCheckpointStatus @default(pending)
+  analysisStatus           ProcessingCheckpointStatus @default(pending)
+  filterReason             String?
+  moderationStatus         ModerationStatus           @default(allowed)
+  moderationReason         ModerationReason?
+  moderationDetail         String?
+  qualityScore             Int                        @default(50)
+  qualityRationale         String                     @default("AI analysis unavailable")
+  eventType                String?
+  // 模型原始 eventType 输出：仅当输出不在启用注册表内被映射为 other 时保留，
+  // 供诊断追溯；正常命中注册表时为空。
+  eventTypeRaw             String?
+  eventSubject             String?
+  eventAction              String?
+  eventObject              String?
+  eventDate                String?
+  aiProcessedAt            DateTime?
+  manualClusterAssignedAt  DateTime?
+  restoredByAdminAt        DateTime?
+  isAggregation            Boolean                    @default(false)
+  aggregationCheckedAt     DateTime?
+  aggregationParseStatus   String?
+  processingAttemptCount   Int                        @default(0)
+  nextProcessingRetryAt    DateTime?
+  lastProcessingError      String?
+  parentItemId             String?
+  errorMessage             String?
+  createdAt                DateTime                   @default(now())
+  updatedAt                DateTime                   @updatedAt
+  source                   Source                     @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  cluster                  ContentCluster?            @relation(fields: [clusterId], references: [id], onDelete: SetNull)
+  parent                   Item?                      @relation("ItemChildren", fields: [parentItemId], references: [id], onDelete: SetNull)
+  children                 Item[]                     @relation("ItemChildren")
+  aggregationSplitParents  AggregationSplitLink[]     @relation("AggregationSplitChild")
+  aggregationSplitChildren AggregationSplitLink[]     @relation("AggregationSplitParent")
+  dailyReportSources       DailyReportSource[]
+  entities                     ItemEntity[]
+
+  @@index([sourceId, publishedAt])
+  @@index([sourceId, status, moderationStatus, isAggregation, createdAt])
+  @@index([status, publishedAt])
+  @@index([moderationStatus, publishedAt])
+  @@index([status, moderationStatus, createdAt])
+  @@index([status, moderationStatus, isAggregation, createdAt])
+  @@index([publishedAtKnown, publishedAt])
+  @@index([publishedAtKnown, createdAt])
+  @@index([status, moderationStatus, updatedAt])
+  @@index([status, updatedAt, id])
+  @@index([clusterId, publishedAt])
+  @@index([clusterId, status, moderationStatus, updatedAt])
+  @@index([qualityScore, publishedAt])
+  @@index([parentItemId])
+  @@index([nextProcessingRetryAt, status, moderationStatus])
+  @@index([aggregationParseStatus, nextProcessingRetryAt])
+  @@map("items")
+}
+
+model ItemDedupeHistory {
+  id              String   @id @default(cuid())
+  sourceId        String
+  sourceName      String
+  originalUrl     String
+  canonicalUrl    String
+  urlHash         String   @unique
+  originalTitle   String
+  publishedAt     DateTime
+  firstSeenAt     DateTime
+  lastSeenAt      DateTime
+  archivedAt      DateTime @default(now())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([sourceId, archivedAt])
+  @@index([publishedAt])
+  @@map("item_dedupe_history")
+}
+
+model AggregationSplitLink {
+  id           String   @id @default(cuid())
+  parentItemId String
+  childItemId  String
+  eventIndex   Int
+  fingerprint  String
+  title        String?
+  oneLiner     String
+  sourceUrl    String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  parent       Item     @relation("AggregationSplitParent", fields: [parentItemId], references: [id], onDelete: Cascade)
+  child        Item     @relation("AggregationSplitChild", fields: [childItemId], references: [id], onDelete: Cascade)
+
+  @@unique([parentItemId, eventIndex])
+  @@index([childItemId])
+  @@index([parentItemId, fingerprint])
+  @@index([parentItemId, createdAt])
+  @@map("aggregation_split_links")
+}
+
+model ContentCluster {
+  id                       String                           @id @default(cuid())
+  kind                     ContentClusterKind               @default(topic)
+  title                    String
+  summary                  String
+  summaryInputHash         String?
+  mergeInputHash           String?
+  score                    Int                              @default(50)
+  itemCount                Int                              @default(0)
+  latestPublishedAt        DateTime
+  status                   ContentClusterStatus             @default(active)
+  // Write-time uniqueness key: eventFingerprint + eventBucket (or single-*/
+  // pending-* placeholders for non-aggregatable / incomplete-signature
+  // clusters). Matching is time-free via eventFingerprint inside the candidate
+  // window; this bucketed key only keeps same-signature writes outside the
+  // window from upserting into each other.
+  fingerprint              String                           @unique
+  // Pure event identity: sha256(eventType|subject|action|object).
+  // Deliberately time-free — event dates are noisy and the data lifecycle is
+  // short (~3 months), so same-signature events inside the match window merge.
+  eventFingerprint         String?
+  eventBucket              String?
+  eventType                String?
+  eventSubject             String?
+  eventAction              String?
+  eventObject              String?
+  eventDate                String?
+  displayItemCount         Int                              @default(0)
+  displaySourceCount       Int                              @default(0)
+  displayAverageScore      Int                              @default(0)
+  displayQualityScore      Int                              @default(0)
+  earliestCreatedAt        DateTime?
+  latestCreatedAt          DateTime?
+  dominantGroupId          String?
+  feedSearchText           String?
+  feedEntitiesJson             String                           @default("[]")
+  feedStatsUpdatedAt       DateTime?
+  createdAt                DateTime                         @default(now())
+  updatedAt                DateTime                         @updatedAt
+  items                    Item[]
+  dailyReportSources       DailyReportSource[]
+  cleanPairLeftCandidates  ClusterMergeCleanPairCandidate[] @relation("ClusterMergeCleanPairLeft")
+  cleanPairRightCandidates ClusterMergeCleanPairCandidate[] @relation("ClusterMergeCleanPairRight")
+  dominantGroup            SourceGroup?                     @relation(fields: [dominantGroupId], references: [id], onDelete: SetNull)
+
+  @@index([eventFingerprint, eventBucket])
+  @@index([status, latestPublishedAt])
+  @@index([status, earliestCreatedAt])
+  @@index([status, latestCreatedAt])
+  @@index([status, displayQualityScore])
+  @@index([dominantGroupId, status, latestCreatedAt])
+  @@map("content_clusters")
+}
+
+// 领域事件类型注册表：每实例一份；key 创建后不可变；other 受系统保护。
+model EventType {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  label       String
+  description String?
+  aliasesJson String   @default("[]")
+  enabled     Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("event_types")
+}
+
+model ClusterMergeCleanPairCandidate {
+  id              String         @id @default(cuid())
+  pairKey         String         @unique
+  leftClusterId   String
+  rightClusterId  String
+  leftInputHash   String
+  rightInputHash  String
+  score           Int
+  recallSource    String?
+  bm25Score       Int?
+  vectorSimilarity Float?
+  attemptCount    Int            @default(0)
+  lastEvaluatedAt DateTime?
+  expiresAt       DateTime
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  leftCluster     ContentCluster @relation("ClusterMergeCleanPairLeft", fields: [leftClusterId], references: [id], onDelete: Cascade)
+  rightCluster    ContentCluster @relation("ClusterMergeCleanPairRight", fields: [rightClusterId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@index([attemptCount, score])
+  @@index([leftClusterId])
+  @@index([rightClusterId])
+  @@map("cluster_merge_clean_pair_candidates")
+}
+
+model ClusterDecision {
+  id             String                 @id @default(cuid())
+  kind           ClusterDecisionKind
+  source         ClusterDecisionSource
+  relation       ClusterDecisionRelation
+  leftItemId     String?
+  rightItemId    String?
+  leftClusterId  String?
+  rightClusterId String?
+  pairKey        String
+  inputHash      String
+  modelName      String?
+  localScore     Int?
+  confidence     Int?
+  reasonCode     String?
+  reasonText     String?
+  attemptCount   Int                    @default(0)
+  expiresAt      DateTime?
+  appliedAt      DateTime?
+  appliedAction  String?
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  @@index([kind, pairKey, inputHash])
+  @@index([relation, expiresAt])
+  @@index([leftClusterId])
+  @@index([rightClusterId])
+  @@map("cluster_decisions")
+}
+
+model ClusterConstraint {
+  id        String                 @id @default(cuid())
+  kind      ClusterConstraintKind
+  scope     ClusterConstraintScope
+  leftId    String
+  rightId   String
+  pairKey   String
+  reason    String?
+  createdBy String                 @default("system")
+  expiresAt DateTime?
+  createdAt DateTime               @default(now())
+  updatedAt DateTime               @updatedAt
+
+  @@unique([kind, scope, pairKey])
+  @@index([expiresAt])
+  @@map("cluster_constraints")
+}
+
+model FetchRun {
+  id           String             @id @default(cuid())
+  taskRunId    String?
+  triggerType  IngestionTrigger
+  status       FetchRunStatus     @default(running)
+  startedAt    DateTime           @default(now())
+  finishedAt   DateTime?
+  sourceCount  Int                @default(0)
+  itemCount    Int                @default(0)
+  successCount Int                @default(0)
+  failureCount Int                @default(0)
+  itemsAdded   Int                @default(0)
+  errorSummary String?
+  taskRun      BackgroundTaskRun? @relation(fields: [taskRunId], references: [id], onDelete: SetNull)
+
+  @@index([taskRunId])
+  @@index([startedAt])
+  @@map("fetch_runs")
+}
+
+model TaskSchedule {
+  id                        String                @id @default(cuid())
+  key                       String                @unique
+  enabled                   Boolean               @default(false)
+  cronExpression            String                @default("0 * * * *")
+  sourceConcurrency         Int                   @default(2)
+  fullTextFetchThreshold    Int                   @default(80)
+  perSourceItemLimit        Int                   @default(20)
+  ingestionBatchLimit       Int                   @default(100)
+  aggregationSplitMaxEvents Int                   @default(20)
+  dailyReportCandidateLimit Int                   @default(120)
+  dailyReportPlanningBatchSize Int?
+  dailyReportOffsetDays     Int                   @default(0)
+  dailyReportRecentTopicLookbackDays Int           @default(7)
+  dailyReportAutoPublish    Boolean               @default(false)
+  dailyReportChannelIdsJson String                @default("[\"important\"]")
+  cleanupRetentionDays      Int                   @default(365)
+  processingStartAt         DateTime?
+  processingWindowDays      Int                   @default(14)
+  timezone                  String
+  lastHeartbeatAt           DateTime?
+  lastRunStartedAt          DateTime?
+  lastRunFinishedAt         DateTime?
+  lastRunStatus             BackgroundTaskStatus?
+  nextRunAt                 DateTime
+  createdAt                 DateTime              @default(now())
+  updatedAt                 DateTime              @updatedAt
+
+  @@map("task_schedules")
+}
+
+model IngestionBacklog {
+  urlHash   String   @id
+  sourceId  String
+  payload   String
+  createdAt DateTime @default(now())
+  source    Source   @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt])
+  @@index([sourceId, createdAt])
+  @@map("ingestion_backlog")
+}
+
+model ContentExtractionConfig {
+  id          String   @id @default(cuid())
+  jinaEnabled Boolean  @default(false)
+  jinaBaseUrl String   @default("https://r.jina.ai/")
+  jinaApiKey  String?
+  timeoutMs   Int      @default(15000)
+  concurrency Int      @default(1)
+  rpmLimit    Int      @default(10)
+  maxPerRun   Int      @default(20)
+  minChars    Int      @default(500)
+  maxChars    Int      @default(32000)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("content_extraction_configs")
+}
+
+/// AI 业务聊天请求审计：UTC 日准入计数 + 每次真实调用的回执。
+model AiRequestsConfig {
+  id                   String   @id @default(cuid())
+  /// 每日（UTC）业务聊天请求硬上限；NULL=不限，0=全部拒绝，正整数=上限。
+  dailyChatRequestLimit Int?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@map("ai_requests_configs")
+}
+
+model AiRequestBudgetDay {
+  /// UTC 日，格式 YYYY-MM-DD。
+  day       String   @id
+  admitted  Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@map("ai_request_budget_days")
+}
+
+model AiRequestReceipt {
+  id                String    @id @default(cuid())
+  /// 每次真实传输调用唯一。
+  requestId         String    @unique
+  operation         String
+  attemptType       String
+  model             String
+  /// 模型配置指纹（baseURL+model 的 SHA-256），不含 apiKey。
+  configFingerprint String
+  /// system+user 内容指纹（SHA-256），不落明文。
+  promptFingerprint String
+  promptBytes       Int?
+  /// in_flight | succeeded | failed | unknown | denied_budget | blocked_unresolved
+  status            String    @default("in_flight")
+  finishReason      String?
+  errorKind         String?
+  errorMessage      String?
+  /// 脱敏且 ≤32KiB UTF-8 的原始响应；7 天后由保留策略清空（行保留）。
+  responseRaw       String?
+  responseTruncated Boolean   @default(false)
+  responseExpiresAt DateTime?
+  /// 解析层非抛出诊断（invalid summary/analysis 等），不改变业务语义。
+  parseDiagnosticJson String?
+  taskRunId         String?
+  /// 执行归属（进程 boot + taskRunId）；用于 SIGKILL 孤儿 in_flight 的立即封存与竞争恢复阻断。
+  ownerId           String?
+  stepId            String?
+  workflowId        String?
+  workflowRunId     String?
+  promptTokens      Int?
+  completionTokens  Int?
+  totalTokens       Int?
+  /// provider | estimated | mixed；缺失用量保持 NULL，绝不记为 0 实际用量。
+  tokenUsageSource  String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([taskRunId, operation, createdAt])
+  @@index([taskRunId, status])
+  @@index([status, createdAt])
+  @@index([createdAt])
+  @@map("ai_request_receipts")
+}
+
+model EventBriefingConfig {
+  id                   String   @id @default(cuid())
+  minRankScore         Int      @default(0)
+  briefingChannelsJson String   @default("[]")
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@map("event_briefing_configs")
+}
+
+model HeaderLink {
+  id           String   @id @default(cuid())
+  label        String
+  url          String
+  enabled      Boolean  @default(true)
+  sortOrder    Int      @default(0)
+  openInNewTab Boolean  @default(true)
+  rel          String   @default("noopener noreferrer")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([enabled, sortOrder])
+  @@index([sortOrder, label])
+  @@map("header_links")
+}
+
+model BackgroundTaskRun {
+  id                   String                @id @default(cuid())
+  kind                 BackgroundTaskKind
+  triggerType          BackgroundTaskTrigger
+  status               BackgroundTaskStatus  @default(queued)
+  label                String
+  entityId             String?
+  progressCurrent      Int                   @default(0)
+  progressTotal        Int                   @default(0)
+  progressLabel        String?
+  itemsAdded           Int                   @default(0)
+  fullTextFetchedCount Int                   @default(0)
+  aiCallCountActual    Int                   @default(0)
+  aiCallCountEstimated Int                   @default(0)
+  aiCallBreakdownJson  String?
+  cancelRequestedAt    DateTime?
+  startedAt            DateTime?
+  finishedAt           DateTime?
+  errorSummary         String?
+  stageTimingsJson     String?
+  taskTimelineJson     String?
+  pipelineCheckpointJson String?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  fetchRuns            FetchRun[]
+  dailyReports         DailyReport[]
+
+  @@index([status, createdAt])
+  @@index([kind, status, createdAt])
+  @@map("background_task_runs")
+}
+
+model DailyReport {
+  id                String              @id @default(cuid())
+  date              String
+  timezone          String              @default("Asia/Shanghai")
+  status            DailyReportStatus   @default(draft)
+  title             String
+  openingSummary    String
+  closingThought    String
+  summaryJson       String
+  renderedMarkdown  String
+  inputHash         String
+  modelName         String?
+  taskRunId         String?
+  candidateSnapshot String?
+  currentRevisionId String?
+  errorMessage      String?
+  publishedAt       DateTime?
+  generatedAt       DateTime            @default(now())
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  taskRun           BackgroundTaskRun?  @relation(fields: [taskRunId], references: [id], onDelete: SetNull)
+  currentRevision   DailyReportRevision?  @relation("DailyReportCurrentRevision", fields: [currentRevisionId], references: [id], onDelete: SetNull)
+  sources           DailyReportSource[]
+  revisions         DailyReportRevision[] @relation("DailyReportRevisions")
+
+  @@unique([date, timezone])
+  @@index([status, date])
+  @@index([taskRunId])
+  @@index([currentRevisionId])
+  @@map("daily_reports")
+}
+
+model DailyReportRevision {
+  id                     String                      @id @default(cuid())
+  dailyReportId          String
+  revisionNo             Int
+  action                 DailyReportRevisionAction
+  status                 DailyReportStatus
+  title                  String
+  openingSummary         String
+  closingThought         String
+  summaryJson            String
+  renderedMarkdown       String
+  inputHash              String
+  modelName              String?
+  templateSignature      String?
+  pipelineVersion        String?
+  taskRunId              String?
+  candidateSnapshot      String?
+  idempotencyKey         String?                     @unique
+  actorType              String                      @default("system")
+  actorId                String?
+  actorLabel             String?
+  restoredFromRevisionId String?
+  createdAt              DateTime                    @default(now())
+  dailyReport            DailyReport                 @relation("DailyReportRevisions", fields: [dailyReportId], references: [id], onDelete: Cascade)
+  restoredFromRevision   DailyReportRevision?        @relation("DailyReportRevisionRestore", fields: [restoredFromRevisionId], references: [id], onDelete: SetNull)
+  restoredRevisions      DailyReportRevision[]       @relation("DailyReportRevisionRestore")
+  sources                DailyReportRevisionSource[]
+  currentFor             DailyReport[]               @relation("DailyReportCurrentRevision")
+
+  @@unique([dailyReportId, revisionNo])
+  @@index([dailyReportId, createdAt])
+  @@map("daily_report_revisions")
+}
+
+model DailyReportRevisionSource {
+  id                 String              @id @default(cuid())
+  revisionId         String
+  sourceNumber       Int?
+  sourceKey          String?
+  itemId             String?
+  clusterId          String?
+  sourceName         String
+  title              String
+  url                String
+  sourceSummary      String?
+  sourcePublishedAt  DateTime?
+  sourceCapturedAt   DateTime?
+  sourcePublishedAtKnown Boolean?
+  sourceQualityScore Int?
+  eventType          String?
+  eventSubject       String?
+  eventAction        String?
+  eventObject        String?
+  eventDate          String?
+  sectionName        String?
+  topic              String?
+  createdAt          DateTime            @default(now())
+  revision           DailyReportRevision @relation(fields: [revisionId], references: [id], onDelete: Cascade)
+
+  @@index([revisionId])
+  @@map("daily_report_revision_sources")
+}
+
+model DailyReportOperationLock {
+  id        String   @id @default(cuid())
+  date      String
+  timezone  String
+  operation String
+  ownerId   String?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([date, timezone])
+  @@index([expiresAt])
+  @@map("daily_report_operation_locks")
+}
+
+model DailyReportSource {
+  id                 String          @id @default(cuid())
+  dailyReportId      String
+  sourceNumber       Int?
+  sourceKey          String?
+  itemId             String?
+  clusterId          String?
+  sourceName         String
+  title              String
+  url                String
+  sourceSummary      String?
+  sourcePublishedAt  DateTime?
+  sourceCapturedAt   DateTime?
+  sourcePublishedAtKnown Boolean?
+  sourceQualityScore Int?
+  eventType          String?
+  eventSubject       String?
+  eventAction        String?
+  eventObject        String?
+  eventDate          String?
+  sectionName        String?
+  topic              String?
+  createdAt          DateTime        @default(now())
+  dailyReport        DailyReport     @relation(fields: [dailyReportId], references: [id], onDelete: Cascade)
+  item               Item?           @relation(fields: [itemId], references: [id], onDelete: SetNull)
+  cluster            ContentCluster? @relation(fields: [clusterId], references: [id], onDelete: SetNull)
+
+  @@index([dailyReportId])
+  @@index([dailyReportId, sourceNumber])
+  @@index([dailyReportId, sourceKey])
+  @@index([itemId])
+  @@index([clusterId])
+  @@map("daily_report_sources")
+}
+
+model Entity {
+  id                         String                   @id @default(cuid())
+  name                       String
+  normalized                 String                   @unique
+  createdAt                  DateTime                 @default(now())
+  updatedAt                  DateTime                 @updatedAt
+  items                      ItemEntity[]
+  aliases                    EntityAlias[]
+  sourceSuggestionCandidates EntitySuggestionCandidate[] @relation("EntitySuggestionCandidateSource")
+  targetSuggestionCandidates EntitySuggestionCandidate[] @relation("EntitySuggestionCandidateTarget")
+
+  @@index([name])
+  @@map("entities")
+}
+
+model EntityAlias {
+  id              String   @id @default(cuid())
+  entityId           String
+  aliasName       String
+  aliasNormalized String   @unique
+  createdBy       String   @default("admin")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  entity             Entity      @relation(fields: [entityId], references: [id], onDelete: Cascade)
+
+  @@index([entityId])
+  @@index([aliasName])
+  @@map("entity_aliases")
+}
+
+model EntitySuggestionDecision {
+  id                  String   @id @default(cuid())
+  sourceEntityNormalized String
+  targetEntityNormalized String
+  decision            String
+  decidedBy           String   @default("admin")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@unique([sourceEntityNormalized, targetEntityNormalized])
+  @@index([decision])
+  @@map("entity_suggestion_decisions")
+}
+
+model EntitySuggestionCandidate {
+  id                  String   @id @default(cuid())
+  pairKey             String   @unique
+  sourceEntityId         String
+  targetEntityId         String
+  sourceEntityNormalized String
+  targetEntityNormalized String
+  confidence          Float
+  affectedItemCount   Int
+  sharedItemCount     Int      @default(0)
+  reason              String
+  status              String   @default("active")
+  expiresAt           DateTime
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  sourceEntity           Entity      @relation("EntitySuggestionCandidateSource", fields: [sourceEntityId], references: [id], onDelete: Cascade)
+  targetEntity           Entity      @relation("EntitySuggestionCandidateTarget", fields: [targetEntityId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceEntityNormalized, targetEntityNormalized])
+  @@index([status, confidence])
+  @@index([status, affectedItemCount])
+  @@index([expiresAt])
+  @@index([sourceEntityId])
+  @@index([targetEntityId])
+  @@map("entity_suggestion_candidates")
+}
+
+model ItemEntity {
+  id        String   @id @default(cuid())
+  itemId    String
+  entityId     String
+  createdAt DateTime @default(now())
+  item      Item     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  entity       Entity      @relation(fields: [entityId], references: [id], onDelete: Cascade)
+
+  @@unique([itemId, entityId])
+  @@index([entityId])
+  @@index([itemId])
+  @@map("item_entities")
+}
+
+model SourceGroup {
+  id               String           @id @default(cuid())
+  name             String           @unique
+  color            String           @default("")
+  sortOrder        Int              @default(0)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  sources          Source[]
+  dominantClusters ContentCluster[]
+
+  @@index([sortOrder, name])
+  @@index([updatedAt, id])
+  @@map("source_groups")
+}
+
+model ModelApiConfig {
+  id                       String         @id @default(cuid())
+  // "chat" = 普通对话模型；"embedding" = 向量模型（embedding 通道唯一生效来源）
+  type                     String         @default("chat")
+  name                     String
+  baseUrl                  String
+  apiKey                   String         @default("")
+  modelName                String
+  ingestionItemConcurrency Int            @default(3)
+  customHeaders            String         @default("")
+  // 自定义请求参数 JSON（MiniMax thinking 等）；transport 层 canonicalize 校验后合并进请求体
+  customRequestParams      String         @default("")
+  // 以下三项仅 type = "embedding" 时有意义，NULL 表示使用默认值
+  dimensions               Int?
+  batchSize                Int?
+  timeoutMs                Int?
+  isEnabled                Boolean        @default(true)
+  isDefault                Boolean        @default(false)
+  createdAt                DateTime       @default(now())
+  updatedAt                DateTime       @updatedAt
+  promptConfigs            PromptConfig[]
+
+  @@index([isEnabled, isDefault])
+  @@map("model_api_configs")
+}
+
+model PromptConfig {
+  id               String           @id @default(cuid())
+  name             String
+  type             PromptConfigType
+  prompt           String
+  userPrompt       String?
+  systemPrompt     String?
+  templateJson     String?
+  temperature      Float?
+  maxTokens        Int?
+  topP             Float?
+  modelApiConfigId String?
+  isEnabled        Boolean          @default(true)
+  isDefault        Boolean          @default(false)
+  templateMigrationAuditJson String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  modelApiConfig   ModelApiConfig?  @relation(fields: [modelApiConfigId], references: [id], onDelete: SetNull)
+
+  @@index([type, isEnabled, isDefault])
+  @@index([modelApiConfigId])
+  @@map("prompt_configs")
+}
+
+model SourceHealthLog {
+  id         String   @id @default(cuid())
+  sourceId   String
+  sourceName String
+  fromStatus String
+  toStatus   String
+  message    String?
+  changedAt  DateTime @default(now())
+
+  @@index([sourceId, changedAt])
+  @@index([changedAt])
+  @@map("source_health_logs")
+}
+
+model BlacklistKeyword {
+  id        String   @id @default(cuid())
+  keyword   String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("blacklist_keywords")
+}
+
+model PageView {
+  id        String   @id @default(cuid())
+  path      String
+  visitorId String
+  date      String
+  createdAt DateTime @default(now())
+
+  @@index([path, date])
+  @@index([path, date, visitorId])
+  @@index([path, visitorId])
+  @@map("page_views")
+}
+
+model EmbeddingCache {
+  id          String   @id @default(cuid())
+  model       String
+  contentHash String   @unique
+  text        String
+  dims        Int
+  vector      Bytes
+  createdAt   DateTime @default(now())
+
+  @@index([model, createdAt])
+  @@map("embedding_cache")
+}
+
+model ClusterPairLabel {
+  id             String   @id @default(cuid())
+  verdict        String
+  source         String
+  leftKind       String   @default("cluster")
+  leftId         String
+  rightId        String
+  titleA         String
+  titleB         String
+  summaryA       String   @default("")
+  summaryB       String   @default("")
+  subjectA       String?
+  subjectB       String?
+  objectA        String?
+  objectB        String?
+  actionA        String?
+  actionB        String?
+  typeA          String?
+  typeB          String?
+  dateA          String?
+  dateB          String?
+  itemCountA     Int      @default(1)
+  itemCountB     Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  @@index([verdict, createdAt])
+  @@map("cluster_pair_labels")
+}
+
+model ClusterFeedback {
+  id             String    @id @default(cuid())
+  clusterId      String
+  clusterTitle   String
+  clusterSummary String    @default("")
+  itemCount      Int       @default(0)
+  status         String    @default("open")
+  note           String?
+  createdAt      DateTime  @default(now())
+  resolvedAt     DateTime?
+  resolvedNote   String?
+
+  @@index([status, createdAt])
+  @@map("cluster_feedback")
+}

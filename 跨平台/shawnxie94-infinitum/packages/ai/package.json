@@ -1,0 +1,41 @@
+{
+  "name": "@infinitum/ai",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./provider/gateway": "./src/provider/gateway.ts",
+    "./provider/transports": "./src/provider/transports.ts",
+    "./provider/types": "./src/provider/types.ts",
+    "./provider/usage": "./src/provider/usage.ts",
+    "./provider/usage-ledger": "./src/provider/usage-ledger.ts",
+    "./provider/embeddings": "./src/provider/embeddings.ts",
+    "./provider/operations": "./src/provider/operations.ts",
+    "./provider/runtime": "./src/provider/runtime.ts",
+    "./orchestration/runtime": "./src/orchestration/runtime.ts",
+    "./orchestration/types": "./src/orchestration/types.ts",
+    "./orchestration/errors": "./src/orchestration/errors.ts",
+    "./orchestration/lifecycle": "./src/orchestration/lifecycle.ts",
+    "./orchestration/task-definition": "./src/orchestration/task-definition.ts",
+    "./orchestration/stage-loop": "./src/orchestration/stage-loop.ts",
+    "./orchestration/single-flight": "./src/orchestration/single-flight.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ai-sdk/openai-compatible": "^3.0.53",
+    "@libsql/client": "^0.18.0",
+    "@mastra/core": "1.67.0",
+    "@mastra/libsql": "1.23.0",
+    "ai": "^7.0.107",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "tsx": "^4.21.0",
+    "typescript": "^5"
+  }
+}

@@ -1,0 +1,20 @@
+Chinese conversion dictionary resources
+
+quick-transfer-tc-t2s.txt and quick-transfer-tc-s2t.txt are the tc/t2s.txt
+and tc/s2t.txt resources from quick-transfer-core 0.2.16, published by
+YiHui (https://github.com/liuyueyi/quick-chinese-transfer). The upstream
+project's parent POM declares Apache License 2.0. Its README attributes the
+conversion dictionary data to HanLP 1.x data/dictionary/tc; HanLP 1.x is also
+licensed under Apache License 2.0. These dictionary files are redistributed
+without modification.
+
+legado-t2s-exclusions.txt is adapted from the exclusion-word list in Legado
+Android's ChineseUtils.fixT2sDict() for Traditional-to-Simplified conversion.
+The Legado Android project is distributed under GNU GPL version 3.0.
+The upstream license text is included as LICENSE-GPL-3.0-Legado.txt.
+
+ChineseConverter.swift is adapted for Swift from quick-transfer-core 0.2.16.
+Changes include a UTF-16 dictionary parser and longest-phrase matcher for the
+source-script runtime.
+
+See LICENSE-Apache-2.0-ChineseTransfer.txt for the applicable Apache license.

@@ -1,0 +1,113 @@
+# Local working copy of notes and documentation (excluded from the published source).
+/local-notes/
+# Legacy local developer notes; published documentation lives under docs/.
+/kmgccc_player/Docs/
+
+# Local-only build configuration (the .example is committed)
+/Config/LocalOverrides.xcconfig
+
+# Local-only source materials (excluded from the published source).
+/BKThemes/
+/PrivateArtSources/
+/EncryptedArtAssets/
+/BKArt.bundle/
+/kmgccc_player/Resources/BKArt.bundle/
+/kmgccc_player/Rendering/BokehTransition/BokehTransitionShader.metal
+/kmgccc_player/Rendering/BokehTransition/*.metallib
+scripts/encrypt_art_assets.swift
+scripts/encrypted_asset_allowlist.json
+
+# Local source checkouts (excluded from the published source).
+applemusic-like-lyrics-full-refractor/
+applemusic-like-lyrics-full-custom-core/
+LDDC-main/
+
+# Local editor and tooling configuration (excluded from the published source).
+skills/
+!docs/skills/
+!docs/skills/kmgccc-player-automation/
+!docs/skills/kmgccc-player-automation/SKILL.md
+.claude/
+/ARCHITECTURE.md
+/AGENTS.md
+/CLAUDE.md
+/GEMINI.md
+
+# Presentation and scratch files
+kmgccc_player_demo.pptx
+scan_ui.py
+ui_candidates.txt
+kmgccc_player/scan_ui.py
+kmgccc_player/ui_candidates.txt
+
+# Local asset catalog masters
+kmgccc_player/Assets.xcassets/
+
+# Local diagnostic tools with machine-specific paths
+Tools/ColorGoldenMaster/
+
+# Tool working directories
+.opencode/
+.sisyphus/
+.codegraph/
+.codex/
+.playwright-mcp/
+.mnemon/
+.omo/
+.dsh-vision-router/
+.dsh-computer-use/
+
+# Local verification snapshots
+/state/
+
+# macOS
+.DS_Store
+
+# Xcode
+build/
+/.build/
+Dependencies/PlayerAutomation/.build/
+Dependencies/PlayerAutomation/.swiftpm/
+Dependencies/MotionKit/.build/
+Dependencies/MotionKit/.swiftpm/
+*.project/xcuserdata
+*.project/xcshareddata
+*.project/project.xcworkspace/xcuserdata
+*.xcodeproj/xcuserdata
+*.xcodeproj/xcshareddata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xccheckout
+*.moved-aside
+DerivedData
+.derivedData/
+.derivedDataAudioAudit/
+.derivedDataLocal/
+.derivedDataCodex/
+.derivedDataCodex*/
+.derivedDataLocal2/
+*.hmap
+*.ipa
+*.xg
+
+# Python / Build Artifacts
+__pycache__/
+*.py[cod]
+*.class
+.venv/
+env/
+dist/
+*.spec
+.qqmusic-helper-venv/
+
+# Local build outputs
+.derivedDataLocalBuild/
+/archive/
+*.flac
+*.bak
+*.profraw
+.claude/worktrees/
+.worktrees/
+superteam/
+
+# Repo-root reference screenshots (kept locally, not published)
+/screenshots/

@@ -1,0 +1,368 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <channel>
+        <title>Angel Live Updates</title>
+        <link>https://raw.githubusercontent.com/pcccccc/AngelLive/main/appcast.xml</link>
+        <description>Angel Live macOS 应用更新</description>
+        <language>zh-cn</language>
+        <item>
+            <title>Angel Live 2.4.0 (Build 40)</title>
+            <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0</link>
+            <sparkle:version>40</sparkle:version>
+            <sparkle:shortVersionString>2.4.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <ul>
+                    <li>优化桌面播放与控制体验：支持 DLNA 与 AirPlay 投屏、弹幕显示避让、定时关闭及视频信息查看，统一播放器控制栏图标视觉尺寸。</li>
+                    <li>外观自定义与偏好同步：支持界面外观自定义、主题导入导出、跨页面卡片密度切换与启动默认页面偏好，支持 iCloud 同步。</li>
+                    <li>优化播放帧率、清晰度优选与弹幕清晰度，修复新系统版本下的并发竞速闪退，提升缩略图缓存与 iCloud 同步可靠性。</li>
+                </ul>
+            ]]></description>
+            <pubDate>Tue, 15 Dec 2026 10:16:39 +0000</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.4.0/Angel.Live.2.4.0.Universal.Build40.dmg"
+                       sparkle:edSignature="sbHHC8pEgpaJ2GPQI703wQuy8sqQ5fqCQw9KKqDMEu+7O+6USm1j069SAPwewEvWo2QB3g7IWynkaJZxowo1AA=="
+                       length="91649318"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Angel Live 2.4.0 (Build 38)</title>
+            <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0</link>
+            <sparkle:version>38</sparkle:version>
+            <sparkle:shortVersionString>2.4.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <ul>
+                    <li>优化桌面播放与控制体验：支持 DLNA 与 AirPlay 投屏、弹幕显示避让、定时关闭及视频信息查看，统一播放器控制栏图标视觉尺寸。</li>
+                    <li>外观自定义与偏好同步：支持界面外观自定义、主题导入导出、跨页面卡片密度切换与启动默认页面偏好，支持 iCloud 同步。</li>
+                    <li>优化播放帧率、清晰度优选与弹幕清晰度，修复新系统版本下的并发竞速闪退，提升缩略图缓存与 iCloud 同步可靠性。</li>
+                </ul>
+            ]]></description>
+            <pubDate>Mon, 14 Dec 2026 16:08:43 +0000</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.4.0/Angel.Live.2.4.0.Universal.Build38.dmg"
+                       sparkle:edSignature="Ts64qEb8AaterINsOLrS671nH2U+XihSslJOxoyU+h5TzXLNxzmRBdBaOy2N2dyyVeBW9igIDurE5FLAxHaSDg=="
+                       length="91642192"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Angel Live 2.4.0 Beta 4 (Build 36)</title>
+            <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0-beta4</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>36</sparkle:version>
+            <sparkle:shortVersionString>2.4.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <ul>
+                    <li>加固超时竞速与并发映射执行器，修复新系统版本下的并发任务组闪退问题。</li>
+                    <li>升级配置页外观 2.0，支持跨页房间卡片密度设置与外观主题导入导出。</li>
+                    <li>房间卡片右键菜单与主播信息浮层新增「复制原链接」，并统一迁移为 Kubai 线性图标。</li>
+                    <li>优化插件批量安装确认与进度展示，恢复「关于我们」原版图标与双二维码布局。</li>
+                </ul>
+            ]]></description>
+            <pubDate>Mon, 14 Dec 2026 04:02:29 +0000</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.4.0-beta4/Angel.Live.2.4.0.Beta4.Universal.Build36.dmg"
+                       sparkle:edSignature="F6wJkmLsoqesGYxyB8fybDjF+QVmpbgi+BBgOgCniZeYfSPu5LUaXydFW5jquhNnIRoRKxo+XJzqqVuC6HkFAg=="
+                       length="91641940"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Angel Live 2.4.0 Beta 3 (Build 35)</title>
+            <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0-beta3</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>35</sparkle:version>
+            <sparkle:shortVersionString>2.4.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <ul>
+                    <li>优化插件目录缓存、启动更新及插件管理中的全部更新入口。</li>
+                    <li>改进登录会话续期和插件安装、授权过程的可靠性。</li>
+                    <li>优化直播播放首帧、弹幕会话与图片缓存。</li>
+                    <li>改进设置同步和点播分集进度处理。</li>
+                </ul>
+            ]]></description>
+            <pubDate>Wed, 09 Dec 2026 07:31:57 +0000</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.4.0-beta3/Angel.Live.2.4.0.Beta3.Universal.Build35.dmg"
+                       sparkle:edSignature="OYd7zyuCXXY3TAhHPmvL2zDC+XP5OWuzJ361IQPKCfN9BSIElfsgoEyxFyvTKeOSBKA5Ti+HJ6l6mCg/nInCDg=="
+                       length="90783203"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Angel Live 2.4.0 Beta 2 (Build 34)</title>
+            <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0-beta2</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>34</sparkle:version>
+            <sparkle:shortVersionString>2.4.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <ul>
+                    <li>支持长视频点播、剧集切换、字幕与音轨选择、跳过片头和自动连播。</li>
+                    <li>新增直播弹幕避让，可选择中心留白或避开人物。</li>
+                    <li>支持自定义平台卡片外观与网格布局，并通过 iCloud 同步。</li>
+                    <li>优化直播播放流畅度、弹幕清晰度和最高画质的起播选档。</li>
+                    <li>统一 macOS 播放器抽屉、弹窗和换台面板的交互。</li>
+                </ul>
+            ]]></description>
+            <pubDate>Mon, 30 Nov 2026 03:53:31 +0000</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.4.0-beta2/Angel.Live.2.4.0.Beta2.Universal.Build34.dmg"
+                       sparkle:edSignature="C6ekvA7fQVOmnL0yA+cIw1eZZLDGwwNV9FP7NDppbroy+5Rhn5UZA94nkt2/krgUdUzqee7Xbi7dsK+ep1xQAg=="
+                       length="87616854"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Angel Live 2.4.0 Beta 1 (Build 33)</title>
+            <link>https://github.com/pcccccc/AngelLive/releases/tag/v2.4.0-beta1</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>33</sparkle:version>
+            <sparkle:shortVersionString>2.4.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <ul>
+                    <li>更新直播间加载页和换台面板，可按来源筛选换台候选。</li>
+                    <li>新增推荐首页开关和局域网 DLNA 投屏。</li>
+                    <li>优化观看历史的来源识别与去重，修复播放器工具栏点击及插件安装进度显示。</li>
+                </ul>
+            ]]></description>
+            <pubDate>Mon, 23 Nov 2026 23:13:26 +0800</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.4.0-beta1/Angel.Live.2.4.0.Beta1.Universal.Build33.dmg"
+                       sparkle:edSignature="QSkF/1qp7RJpeA15E18ftRxL+wzSz2WkW33swudJs1ZJYUnctCpL+AG/Z74EC8NqG2Xd1xM/3omVCOjlkEmHBg=="
+                       length="85739318"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Version 2.0.0 (Build 24)</title>
+            <sparkle:version>24</sparkle:version>
+            <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <h2>更新内容</h2>
+                <ul>
+                    <li>新增：新平台底层支持</li>
+                    <li>优化：登录逻辑</li>
+                    <li>优化：优化其他问题</li>
+                </ul>
+                <p><strong>如遇到自动更新失败，请手动下载：</strong><a href="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.ver24.dmg">点击下载</a></p>
+                <p>使用中遇到问题？欢迎加入 <a href="https://t.me/angelliveapp">Telegram 群组</a> 反馈交流</p>
+            ]]></description>
+            <pubDate>Mon, 14 Apr 2026 18:00:00 +0800</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.ver24.dmg"
+                       sparkle:edSignature="RKGEGPtjuRD4VMQkTIcpVK3S0rlUMYGZkfObga4u4zALG4tST8VTW6VpZAm27gS3hCgVVD2nWUaEbwG0L49DDw=="
+                       length="41784260"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Version 2.0.0 (Build 23)</title>
+            <sparkle:version>23</sparkle:version>
+            <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <h2>更新内容</h2>
+                <ul>
+                    <li>修复：历史记录页面显示异常、点击异常</li>
+                    <li>优化：列表展示，在想到更好的展示标签之前移除三端的标签显示</li>
+                </ul>
+                <p><strong>如遇到自动更新失败，请手动下载：</strong><a href="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.ver23.dmg">点击下载</a></p>
+                <p>使用中遇到问题？欢迎加入 <a href="https://t.me/angelliveapp">Telegram 群组</a> 反馈交流</p>
+            ]]></description>
+            <pubDate>Tue, 31 Mar 2026 18:00:00 +0800</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.ver23.dmg"
+                       sparkle:edSignature="0P3c5m70cDa0p+QMgt6wr1j8QO4Z66Qve2muy1BfVGoTb15BWzJP6Q3E6w88x/sSWai0NbXckLSirlTeRUfIBA=="
+                       length="41278348"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Version 2.0.0 (Build 22)</title>
+            <sparkle:version>22</sparkle:version>
+            <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <h2>更新内容</h2>
+                <ul>
+                    <li>优化：多订阅源管理</li>
+                    <li>优化：播放器指针隐藏</li>
+                    <li>优化：信息流展示</li>
+                    <li>新增：历史记录页面</li>
+                </ul>
+                <p><strong>如遇到自动更新失败，请手动下载：</strong><a href="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.ver22.dmg">点击下载</a></p>
+                <p>使用中遇到问题？欢迎加入 <a href="https://t.me/angelliveapp">Telegram 群组</a> 反馈交流</p>
+            ]]></description>
+            <pubDate>Tue, 25 Mar 2026 18:00:00 +0800</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.ver22.dmg"
+                       sparkle:edSignature="ufOWv8X/uD02RL6XHvTPEaNVBB3Dv4bES8N/FKYVMYcd0fei85kAidt6g3VA8iOYrpC+CBwHJNTVqVZPrjy7BA=="
+                       length="41367116"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Version 2.0.0 (Build 21)</title>
+            <sparkle:version>21</sparkle:version>
+            <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <h2>更新内容</h2>
+                <ul>
+                    <li>修复：清晰度 checkmark 选中状态错乱</li>
+                </ul>
+                <p><strong>如遇到自动更新失败，请手动下载：</strong><a href="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.ver21.dmg">点击下载</a></p>
+                <p>使用中遇到问题？欢迎加入 <a href="https://t.me/angelliveapp">Telegram 群组</a> 反馈交流</p>
+            ]]></description>
+            <pubDate>Sun, 16 Mar 2026 18:00:00 +0800</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.ver21.dmg"
+                       sparkle:edSignature="baS8JHbmoai0UtyO9WmmhBqqI8ytj22QKvD0YINZDB9elaRfcjmMdpguiuwbevEmMQ7rxyyFYj6FiOD6UJtJCQ=="
+                       length="40986988"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Version 2.0.0 (Build 20)</title>
+            <sparkle:version>20</sparkle:version>
+            <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <h2>更新内容</h2>
+                <ul>
+                    <li>全平台插件化</li>
+                </ul>
+                <p><strong>如遇到自动更新失败，请手动下载：</strong><a href="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.ver20.dmg">点击下载</a></p>
+            ]]></description>
+            <pubDate>Sat, 14 Mar 2026 15:18:00 +0800</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.ver20.dmg"
+                       sparkle:edSignature="eyOTvNl2Wy6Bb6QDAY97zW7kadjzJdpQD3xALxEsfkXyjzh4gEJYVXFwflhld/mXpKbxHVLuyJmyAcQmxWEvDg=="
+                       length="40938592"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Version 2.0.0 (Build 19)</title>
+            <sparkle:version>19</sparkle:version>
+            <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <h2>更新内容</h2>
+                <ul>
+                    <li>优化：全屏鼠标指针隐藏</li>
+                    <li>优化：弹幕边框颜色随透明度设置变化</li>
+                    <li>优化：弹幕过滤策略</li>
+                </ul>
+                <p><strong>如遇到自动更新失败，请手动下载：</strong><a href="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.build19.dmg">点击下载</a></p>
+            ]]></description>
+            <pubDate>Thu, 06 Feb 2026 16:00:00 +0800</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.build19.dmg"
+                       sparkle:edSignature="HRJzLPjri1UXPNM1WvQH/UmR4BnCE4lohkDgQnL0a30EuR9pM44YJ4DhfXK8ciTFvPVEvRxDvUwZAN3GvZtWAA=="
+                       length="43296511"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Version 2.0.0 (Build 17)</title>
+            <sparkle:version>17</sparkle:version>
+            <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <h2>更新内容</h2>
+                <ul>
+                    <li>修复：刷新/切换清晰度后播放状态不同步</li>
+                    <li>修复：清晰度菜单样式显示异常</li>
+                    <li>修复：弹幕边框颜色不随透明度设置变化</li>
+                    <li>修复：鼠标隐藏功能现在仅在全屏模式下生效</li>
+                    <li>优化：收藏按钮添加 loading 状态和动画效果</li>
+                    <li>优化：Toast 使用 Pow 动画效果</li>
+                    <li>优化：控制层按钮扩大点击区域</li>
+                    <li>优化：音量控制移至左下角，悬停展开滑块</li>
+                    <li>优化：全屏播放时自动隐藏鼠标指针</li>
+                    <li>优化：收藏错误页面 UI 布局</li>
+                </ul>
+                <p><strong>如遇到自动更新失败，请手动下载：</strong><a href="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.build17.dmg">点击下载</a></p>
+            ]]></description>
+            <pubDate>Thu, 23 Jan 2026 15:00:00 +0800</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.build17.dmg"
+                       sparkle:edSignature="fqyPPxmbFVAKb0Y6WMXF6crlSnAyAAv1BN04lb3BhzLDbm5iA3gBRNGDM99nAF0jhJ+OASbWe8OWO/xxIhOFAA=="
+                       length="42440963"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Version 2.0.0 (Build 16)</title>
+            <sparkle:version>16</sparkle:version>
+            <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <h2>更新内容</h2>
+                <ul>
+                    <li>修复：刷新/切换清晰度后播放状态不同步</li>
+                    <li>修复：清晰度菜单样式显示异常</li>
+                    <li>优化：收藏按钮添加 loading 状态和动画效果</li>
+                    <li>优化：Toast 使用 Pow 动画效果</li>
+                    <li>优化：控制层按钮扩大点击区域</li>
+                    <li>优化：音量控制移至左下角，悬停展开滑块</li>
+                    <li>优化：全屏播放时自动隐藏鼠标指针</li>
+                    <li>优化：收藏错误页面 UI 布局</li>
+                </ul>
+                <p><strong>如遇到自动更新失败，请手动下载：</strong><a href="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.build16.dmg">点击下载</a></p>
+            ]]></description>
+            <pubDate>Thu, 23 Jan 2026 11:00:00 +0800</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.build16.dmg"
+                       sparkle:edSignature="e16mPABaGu/Tu88vLz8aktQvlMq44LNyIw/N1YhNW25oB4bER5gD7jS7d9IQ+F8T94SmytzUQj1KiObmcuxRCg=="
+                       length="42444116"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Version 2.0.0 (Build 15)</title>
+            <sparkle:version>15</sparkle:version>
+            <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <h2>更新内容</h2>
+                <ul>
+                    <li>修复：刷新时弹幕重复连接导致双倍弹幕的问题</li>
+                    <li>修复：macOS 15 与 26 部分情况下无法通过鼠标拖动窗口的问题</li>
+                    <li>优化：多窗口音频，窗口关闭时正确恢复音量/静音状态</li>
+                    <li>优化：右上角按钮改为「置顶」功能</li>
+                    <li>优化：弹幕添加描边效果，提升可读性</li>
+                </ul>
+                <p><strong>如遇到自动更新失败，请手动下载：</strong><a href="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.build15.dmg">点击下载</a></p>
+            ]]></description>
+            <pubDate>Thu, 09 Jan 2026 17:00:00 +0800</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.universal.build15.dmg"
+                       sparkle:edSignature="HbEr5soGZsqrrY30pP+SQ/QGGD5CYTk7zPeQdwjtrSkn0R5mXN2IKsXD9Hm+UOM18/YH9iM2mCQ57xE6se3jCA=="
+                       length="42464635"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Version 2.0.0 (Build 14)</title>
+            <sparkle:version>14</sparkle:version>
+            <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <h2>更新内容</h2>
+                <ul>
+                    <li>修复部分播放问题</li>
+                    <li>适配 Intel Mac</li>
+                </ul>
+                <p><strong>如遇到自动更新失败，请手动下载：</strong><a href="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.Universal.Ver14.dmg">点击下载</a></p>
+            ]]></description>
+            <pubDate>Tue, 07 Jan 2025 15:30:00 +0800</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.Universal.Ver14.dmg"
+                       sparkle:edSignature="phJLwHQotlRaoIE7bW62c/QcDzTXXXsXbMg0Q4YGXHCG52U9uli7HY7V2DVu2gpAc0++ZIBILKCqszIwf/RZBw=="
+                       length="42513088"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
+            <title>Version 2.0.0 (Build 13)</title>
+            <sparkle:version>13</sparkle:version>
+            <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+            <description><![CDATA[
+                <h2>更新内容</h2>
+                <ul>
+                    <li>添加播放器音量控制功能，每个播放窗口支持独立音量调节</li>
+                    <li>添加防止屏幕休眠功能</li>
+                    <li>添加双击全屏、回车键全屏、ESC 退出全屏</li>
+                    <li>修复全屏后非 Dark Mode 背景显示白色问题</li>
+                    <li>修复 macOS 15 以下左侧栏搜索缺失问题</li>
+                    <li>修复缩放窗口出现红框问题</li>
+                    <li>修复视频为白色时 macOS 26 液态玻璃效果异常</li>
+                    <li>修复 Sparkle 更新失败问题</li>
+                </ul>
+            ]]></description>
+            <pubDate>Sat, 04 Jan 2025 16:00:00 +0800</pubDate>
+            <enclosure url="https://github.com/pcccccc/AngelLive/releases/download/v2.0.0/Angel.Live.2.0.0.arm64.Ver13.dmg"
+                       sparkle:edSignature="LL+Q5IYt/bhbrA2tVOzNXTqx2JQ8QpOHotb+gCzLnS1xW2fixisvXGIDKSlZ82BO+5B1tCOPP3p7zZUtEt+uDQ=="
+                       length="24160218"
+                       type="application/octet-stream"/>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+        </item>
+    </channel>
+</rss>

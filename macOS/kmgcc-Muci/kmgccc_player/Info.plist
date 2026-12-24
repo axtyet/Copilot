@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>$(APP_PRODUCT_NAME)</string>
+	<key>CFBundleAlternateNames</key>
+	<array>
+		<string>kmgccc</string>
+		<string>kmgccc_player</string>
+	</array>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>用于实时读取外部播放器的音频信号，驱动频谱与可视化动效。音频仅在内存中进行实时分析。</string>
+	<key>KMGProductionUpdatePublicEDKey</key>
+	<string>$(PRODUCTION_UPDATE_PUBLIC_ED_KEY)</string>
+	<key>KMGTestUpdateFallbackFeedURL</key>
+	<string>$(TEST_UPDATE_FALLBACK_FEED_URL)</string>
+	<key>KMGTestUpdatePrimaryFeedURL</key>
+	<string>$(TEST_UPDATE_PRIMARY_FEED_URL)</string>
+	<key>KMGTestUpdatePublicEDKey</key>
+	<string>$(TEST_UPDATE_PUBLIC_ED_KEY)</string>
+	<key>KMGUpdateFallbackFeedURL</key>
+	<string>$(UPDATE_FALLBACK_FEED_URL)</string>
+	<key>KMGUpdatePrimaryFeedURL</key>
+	<string>$(UPDATE_PRIMARY_FEED_URL)</string>
+	<key>KMGUpdateReleaseChannel</key>
+	<string>$(UPDATE_RELEASE_CHANNEL)</string>
+	<key>SUAllowsAutomaticUpdates</key>
+	<true/>
+	<key>SUBundleName</key>
+	<string>$(APP_DISPLAY_NAME)</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>$(UPDATE_PRIMARY_FEED_URL)</string>
+	<key>SUPublicEDKey</key>
+	<string>$(UPDATE_PUBLIC_ED_KEY)</string>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
+</dict>
+</plist>

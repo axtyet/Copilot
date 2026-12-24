@@ -1,0 +1,12 @@
+provider: zhongfly/mpv-winbuild
+tag: 2026-11-03-8ca245f213
+mpv commit: 8ca245f2133773f9a7fe59e4c5bcc53f1af4407c
+asset: mpv-dev-lgpl-x86_64-20261103-git-8ca245f213.7z
+source: https://github.com/zhongfly/mpv-winbuild/releases/download/2026-11-03-8ca245f213/mpv-dev-lgpl-x86_64-20261103-git-8ca245f213.7z
+archive sha256: 8a39770639ec9c3a391cfa45406bf82b69c964364ce538441287d13793b2f6a6
+dll sha256: f4509608a1161c654ec7cc1da740df02ae665451e5ed1311e7876f0e721c98a2
+upstream mpv: https://github.com/mpv-player/mpv
+build declaration: mpv-dev-lgpl (libmpv LGPLv2.1+, FFmpeg LGPLv3 as declared by provider)
+notes: dynamically loaded by PlayerHost; retain upstream/provider license notices when redistributing.
+vendored archive: mpv-dev-lgpl-x86_64-20261103-git-8ca245f213.7z
+build evidence: https://github.com/zhongfly/mpv-winbuild/actions/runs/41615657033

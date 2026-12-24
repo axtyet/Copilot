@@ -1,0 +1,95 @@
+import Foundation
+import XCTest
+@testable import kmgccc_player
+
+@MainActor
+final class AudioProcessingGlobalsControllerTests: XCTestCase {
+    func testDryRunDoesNotPersistOrDispatchAndApplyPersistsJSON() throws {
+        let (defaults, suiteName, storageKey) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let controller = AudioProcessingGlobalsController(
+            userDefaults: defaults,
+            storageKey: storageKey
+        )
+        var appliedRevisions = [String]()
+        controller.bindPlayback { _, revision, _ in appliedRevisions.append(revision) }
+        XCTAssertEqual(appliedRevisions.count, 1)
+
+        let initialConfiguration = controller.configuration
+        var candidate = initialConfiguration
+        candidate.fade.enabled.toggle()
+        let startingRevision = controller.revisionString
+        XCTAssertEqual(
+            try controller.apply(candidate, expectedRevision: startingRevision, dryRun: true),
+            startingRevision
+        )
+        XCTAssertEqual(controller.configuration, initialConfiguration)
+        XCTAssertNil(defaults.data(forKey: storageKey))
+        XCTAssertEqual(appliedRevisions.count, 1)
+
+        let appliedRevision = try controller.apply(candidate, expectedRevision: startingRevision)
+        XCTAssertNotEqual(appliedRevision, startingRevision)
+        XCTAssertEqual(controller.configuration, candidate)
+        XCTAssertEqual(appliedRevisions.count, 2)
+        let data = try XCTUnwrap(defaults.data(forKey: storageKey))
+        XCTAssertEqual(try JSONDecoder().decode(AudioProcessingGlobals.self, from: data), candidate)
+
+        let reloaded = AudioProcessingGlobalsController(userDefaults: defaults, storageKey: storageKey)
+        XCTAssertEqual(reloaded.configuration, candidate)
+    }
+
+    func testRuntimeStateIsIgnoredForExternalPlayback() throws {
+        let (defaults, suiteName, storageKey) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let controller = AudioProcessingGlobalsController(
+            userDefaults: defaults,
+            storageKey: storageKey
+        )
+        controller.publishRuntimeState(AudioProcessingRuntimeState(outputDeviceUID: "device-A"))
+        XCTAssertEqual(controller.runtimeState.outputDeviceUID, "device-A")
+
+        controller.setSourceIsLocal(false)
+        controller.publishRuntimeState(AudioProcessingRuntimeState(outputDeviceUID: "stale-device"))
+        XCTAssertNil(controller.runtimeState.outputDeviceUID)
+
+        controller.detachPlayback()
+        XCTAssertNil(controller.applyConfiguration)
+        XCTAssertNil(controller.runtimeState.transport)
+    }
+
+    func testApplyRejectsInvalidRangesWithoutChangingConfiguration() throws {
+        let (defaults, suiteName, storageKey) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let controller = AudioProcessingGlobalsController(
+            userDefaults: defaults,
+            storageKey: storageKey
+        )
+        var invalid = controller.configuration
+        invalid.loudness.targetLUFS = -24
+        XCTAssertThrowsError(try controller.apply(invalid))
+        XCTAssertEqual(controller.configuration, AudioProcessingGlobals())
+        XCTAssertNil(defaults.data(forKey: storageKey))
+    }
+
+    func testFadeTogglePersistsAcrossReload() throws {
+        let (defaults, suiteName, storageKey) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let controller = AudioProcessingGlobalsController(userDefaults: defaults, storageKey: storageKey)
+        var candidate = controller.configuration
+        candidate.fade.enabled = true
+        _ = try controller.apply(candidate)
+        let reloaded = AudioProcessingGlobalsController(userDefaults: defaults, storageKey: storageKey)
+        XCTAssertTrue(reloaded.configuration.fade.enabled)
+        XCTAssertEqual(reloaded.configuration.fade.playFadeMs, 320)
+        XCTAssertEqual(reloaded.configuration.fade.pauseFadeMs, 700)
+        XCTAssertEqual(reloaded.configuration.fade.floorDB, -40)
+    }
+
+    private func makeDefaults() -> (UserDefaults, String, String) {
+        let suiteName = "AudioProcessingGlobalsControllerTests.\(UUID().uuidString)"
+        let storageKey = "audio.processing-globals.test"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        return (defaults, suiteName, storageKey)
+    }
+}

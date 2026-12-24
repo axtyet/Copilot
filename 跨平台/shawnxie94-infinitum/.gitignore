@@ -1,0 +1,77 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+/dist
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files (can opt-in for committing if needed)
+.env*
+!.env.example
+!.env.docker.example
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+/src/generated/prisma
+/prisma/*.db
+/prisma/*.db-journal
+/prisma/*.db-shm
+/prisma/*.db-wal
+/prisma/prisma/*.db
+/prisma/prisma/*.db-journal
+/prisma/prisma/*.db-shm
+/prisma/prisma/*.db-wal
+/prisma/schema.sql
+/.env.docker
+
+# eval snapshot databases (exported from production; see docs/eval/snapshots/)
+/docs/eval/snapshots/
+
+# local runtime / deployment files
+/config/infinitum.config.json
+/docker-compose.yml
+/docker-compose.override.yml
+/docker-compose.local.yml
+/scripts/local/
+/scripts/deploy-local/
+/.npm/
+/Library/
+/.playwright-mcp/
+/.playwright-cli/
+/daily-detail*.png
+/graphify-out
+
+
+# ZCode 工作区本地目录
+.zcode/

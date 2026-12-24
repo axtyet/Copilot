@@ -1,0 +1,100 @@
+//
+//  LogStateTracker.swift
+//  myPlayer2
+//
+//  kmgccc_player - Log State Tracking for Duplicate Suppression
+//  Tracks state changes to suppress repetitive log messages.
+//
+
+import Foundation
+
+/// Actor-based state tracker for log deduplication.
+/// Tracks state values by key and only returns `true` when state changes.
+actor LogStateTracker {
+    
+    static let shared = LogStateTracker()
+    
+    private init() {}
+    
+    /// Stored state values keyed by log context.
+    private var stateValues: [String: String] = [:]
+    
+    /// Check if state has changed for the given key.
+    /// - Parameters:
+    ///   - key: Unique identifier for the state being tracked
+    ///   - value: Current value to compare against stored value
+    /// - Returns: `true` if this is a new or changed state, `false` if unchanged
+    func checkStateChanged(key: String, value: String) -> Bool {
+        let previous = stateValues[key]
+        guard previous != value else {
+            return false
+        }
+        stateValues[key] = value
+        return true
+    }
+    
+    /// Check if state has changed (Any version with JSON encoding).
+    /// - Parameters:
+    ///   - key: Unique identifier for the state being tracked
+    ///   - value: Current value (must be Encodable)
+    /// - Returns: `true` if this is a new or changed state, `false` if unchanged
+    func checkStateChanged<T: Encodable>(key: String, value: T) -> Bool {
+        guard let data = try? JSONEncoder().encode(value),
+              let jsonString = String(data: data, encoding: .utf8) else {
+            // If we can't encode, let it through
+            return true
+        }
+        return checkStateChanged(key: key, value: jsonString)
+    }
+    
+    /// Clear tracked state for a specific key.
+    func clearState(key: String) {
+        stateValues.removeValue(forKey: key)
+    }
+    
+    /// Clear all tracked states.
+    func clearAll() {
+        stateValues.removeAll()
+    }
+}
+
+/// Non-actor version for synchronous contexts (not thread-safe).
+/// Use only when called from a single thread (e.g., @MainActor).
+@MainActor
+final class LogStateTrackerSync {
+    
+    static let shared = LogStateTrackerSync()
+    
+    private init() {}
+    
+    private var stateValues: [String: String] = [:]
+    
+    /// Check if state has changed for the given key.
+    func checkStateChanged(key: String, value: String) -> Bool {
+        let previous = stateValues[key]
+        guard previous != value else {
+            return false
+        }
+        stateValues[key] = value
+        return true
+    }
+    
+    /// Check if state has changed (Any version with JSON encoding).
+    func checkStateChanged<T: Encodable>(key: String, value: T) -> Bool {
+        guard let data = try? JSONEncoder().encode(value),
+              let jsonString = String(data: data, encoding: .utf8) else {
+            return true
+        }
+        return checkStateChanged(key: key, value: jsonString)
+    }
+    
+    /// Clear tracked state for a specific key.
+    func clearState(key: String) {
+        stateValues.removeValue(forKey: key)
+    }
+    
+    /// Clear all tracked states.
+    func clearAll() {
+        stateValues.removeAll()
+    }
+}

@@ -1,0 +1,125 @@
+name: Build test IPA (unsigned)
+
+# 在 GitHub 的 macOS 机器上打包，不依赖本机 Xcode 版本。
+# 产物是无签名 IPA，可用 Sideloadly / AltStore 等工具用自己的 Apple ID 自签后装到测试机。
+# 用法：把分支推上去 → Actions → Build test IPA (unsigned) → Run workflow → 下载 artifact。
+
+on:
+  push:
+    branches:
+      - codex/ios16-search-slow-source-upstream
+  workflow_dispatch:
+
+concurrency:
+  group: ipa-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  # iOS 模拟器 UI 冒烟：复现"发现页点书 → 详情页闪退"。
+  # 一旦崩溃，XCUITest 失败日志会带上崩溃堆栈，直接定位根因。
+  ui-test:
+    # 固定 macos-26：12 月中旬 macos-latest / macos-15 机群均容量紧张（job 排队 15 分钟被取消），
+    # 逐个尝试明确标签；macos-26 的默认 Xcode 26 与此前成功构建的工具链一致。
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+
+      - name: List simulator destinations
+        run: |
+          xcrun simctl list devices available | head -40
+          xcodebuild -project mtsk.xcodeproj -scheme mtsk -showdestinations 2>/dev/null | grep "iOS Simulator" | head -20
+
+      # 闪退设备是 iOS 16.5.1：下载对应 runtime 精确复现；下载失败则回退预装 runtime。
+      - name: Install iOS 16.5.1 simulator runtime
+        run: |
+          for v in 16.5.1 16.4; do
+            if xcodebuild -downloadPlatform iOS -buildVersion "$v"; then
+              echo "installed iOS $v runtime"
+              break
+            fi
+          done
+          xcrun simctl list runtimes available
+
+      # 作者审查意见：archive 不编译 UI 测试目标，必须显式 build-for-testing 才能验证
+      # 新增的 RealSourceSearchDetailSmokeTests 在 iOS Simulator SDK 下可编译。
+      - name: Build UI tests for testing (verify compilation)
+        run: |
+          set -o pipefail
+          DEST='platform=iOS Simulator,name=iPhone SE (3rd generation)'
+          xcodebuild build-for-testing \
+            -project mtsk.xcodeproj -scheme mtsk \
+            -configuration Debug -destination "$DEST" \
+            -derivedDataPath "$RUNNER_TEMP/build-for-testing" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee "$RUNNER_TEMP/build-for-testing.log" | tail -80
+
+      - name: Run discover-to-detail crash reproduction test
+        run: |
+          set -o pipefail
+          if xcrun simctl list runtimes available | grep -q "iOS 16.5.1"; then
+            DEST='platform=iOS Simulator,name=iPhone SE (3rd generation),OS=16.5.1'
+          elif xcrun simctl list runtimes available | grep -q "iOS 16.4"; then
+            DEST='platform=iOS Simulator,name=iPhone SE (3rd generation),OS=16.4'
+          else
+            DEST='platform=iOS Simulator,name=iPhone SE (3rd generation)'
+          fi
+          echo "Using destination: $DEST"
+          xcodebuild test -project mtsk.xcodeproj -scheme mtsk \
+            -configuration Debug \
+            -destination "$DEST" \
+            -only-testing:mtskUITests/DiscoverBookDetailSmokeTests \
+            -only-testing:mtskUITests/RealSourceSearchDetailSmokeTests \
+            -resultBundlePath "$RUNNER_TEMP/ui-test.xcresult" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee "$RUNNER_TEMP/ui-test.log" | tail -120
+
+      - name: Upload UI test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-test-results
+          path: ${{ runner.temp }}/ui-test.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Resolve Swift packages
+        run: xcodebuild -resolvePackageDependencies -project mtsk.xcodeproj -scheme mtsk
+
+      - name: Archive (unsigned)
+        run: |
+          xcodebuild -project mtsk.xcodeproj -scheme mtsk \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/mtsk.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            archive
+
+      - name: Pack IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/mtsk.xcarchive/Products/Applications/mtsk.app" \
+                "$RUNNER_TEMP/ipa/Payload/mtsk.app"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qry "$RUNNER_TEMP/mtsk-unsigned.ipa" Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: mtsk-ios16-unsigned
+          path: ${{ runner.temp }}/mtsk-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14

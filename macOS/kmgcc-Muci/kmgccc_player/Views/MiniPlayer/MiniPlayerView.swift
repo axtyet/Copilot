@@ -1,0 +1,1847 @@
+//
+//  MiniPlayerView.swift
+//  myPlayer2
+//
+//  kmgccc_player - Mini Player View
+//  Uses native SwiftUI .glassEffect() for true macOS 26 Liquid Glass capsule.
+//
+
+import AppKit
+import MelismaControls
+import MotionKit
+import SwiftUI
+
+/// Mini player bar with true Liquid Glass capsule effect.
+/// Layout: Cover+Title | Controls | Playback Mode | Progress
+struct MiniPlayerView: View {
+    private static let appleMusicArtworkCacheTrackID = UUID(
+        uuidString: "00000000-0000-0000-0000-0000000000A1"
+    )!
+
+    @Environment(PlayerViewModel.self) private var playerVM
+    @Environment(PlaybackCoordinator.self) private var playbackCoordinator
+    @Environment(\.libraryTrackActions) private var trackActions
+    @Environment(LibraryCacheServices.self) private var cacheServices
+    @EnvironmentObject private var appSession: AppSessionHost
+    @Environment(UIStateViewModel.self) private var uiState
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.motionTokens) private var motionTokens
+    @Environment(\.motionPolicy) private var configuredMotionPolicy
+    @EnvironmentObject private var themeStore: ThemeStore
+    @ObservedObject private var fullscreenWindowManager = FullscreenWindowManager.shared
+
+    @State private var settings = AppSettings.shared
+    @State private var visualizationPreferences = AudioVisualizationPreferences.shared
+
+    /// For drag-to-seek
+    @State private var isDragging = false
+    @State private var dragProgress: Double = 0
+    @State private var trackToEdit: Track?
+    @State private var trackForDetailReader: Track?
+    @State private var trackDeletionRequest: TrackDeletionConfirmationRequest?
+    @State private var isProgressHovering = false
+    @State private var artworkImage: NSImage?
+    @State private var isPlaybackModeExpanded = false
+    @State private var isVolumeHovering = false
+    @State private var isVolumeAdjusting = false
+    @State private var isShowingExternalMatchEditor = false
+    @State private var isShowingMusicEnrichment = false
+    @State private var showPlaybackModeRetapTip = false
+    @State private var showEditTrackInfoTip = false
+
+    private var playbackModeExpandedWidth: CGFloat { 168 }
+    private var playbackModeCollapsedWidth: CGFloat { 44 }
+    private func playbackModeWidth(for presentation: NowPlayingPresentation) -> CGFloat {
+        let expandedWidth = presentation.source.isExternal ? 150 : playbackModeExpandedWidth
+        return isPlaybackModeExpanded ? expandedWidth : playbackModeCollapsedWidth
+    }
+    private var layoutAnimation: Animation? {
+        let policy = configuredMotionPolicy.resolving(
+            accessibilityReduceMotion: reduceMotion
+        )
+        return policy.animation(for: motionTokens.miniPlayerLayout)
+    }
+    private var trackInfoIdealWidth: CGFloat { 100 }
+    private var trackInfoMinWidth: CGFloat { 32 }
+    private var trackInfoMaxWidth: CGFloat { 136 }
+    private var progressAreaMinWidth: CGFloat { 96 }
+    private var isVolumeExpanded: Bool { isVolumeHovering || isVolumeAdjusting }
+
+    var body: some View {
+        let _ = ContextMenuDiagnostics.markBodyUpdate(
+            "contextMenu.miniPlayerBodyUpdate",
+            detail: "surface=MiniPlayerView"
+        )
+        return ZStack(alignment: .topLeading) {
+            HStack(spacing: 12) {
+            // MARK: - Left: Cover enters embedded fullscreen player, text keeps library/now playing toggle
+            MiniPlayerPresentationReader { presentation in
+                MiniPlayerLeftSection(
+                    hasTrack: presentation.hasTrack,
+                    isArtworkLoading: presentation.isArtworkLoading,
+                    displayTitle: presentation.title,
+                    displayArtist: presentation.artist,
+                    emptyTitleKey: presentation.emptyTitleKey,
+                    artworkImage: artworkImage,
+                    isPlaying: presentation.isPlaying,
+                    contextMenuLikeState: presentation.localTrack.map { trackActions.likeState($0.id) } ?? .none,
+                    isFullscreenPresented: fullscreenWindowManager.isFullscreenPlayerPresented,
+                    textForegroundProfile: miniPlayerTextForegroundProfile,
+                    trackToEdit: $trackToEdit,
+                    trackForDetailReader: $trackForDetailReader,
+                    isShowingExternalMatchEditor: $isShowingExternalMatchEditor,
+                    isShowingMusicEnrichment: $isShowingMusicEnrichment,
+                    onDeleteTrack: { track in
+                        trackDeletionRequest = TrackDeletionConfirmationRequest(tracks: [track])
+                    },
+                    onFullscreen: { fullscreenWindowManager.showFullscreenPlayerInWindow() },
+                    onToggleNowPlaying: {
+                        if uiState.contentMode == .nowPlaying {
+                            uiState.showLibrary()
+                        } else {
+                            uiState.showNowPlaying()
+                        }
+                    }
+                )
+                .equatable()
+                .layoutPriority(1)
+                .task(id: currentArtworkTaskKey(for: presentation)) {
+                    await loadArtworkThumbnail(for: presentation)
+                }
+                .popover(isPresented: $showEditTrackInfoTip, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                    FeatureTipTextView(
+                        title: "完善歌曲信息",
+                        text: "这首歌的歌词或封面暂缺。在封面上点按右键，选择“编辑歌曲信息”，即可自行补充。"
+                    ) {
+                        FeatureTipStore.shared.markDismissed(.editTrackInfo)
+                        showEditTrackInfoTip = false
+                    }
+                }
+                .task(id: playbackModeRetapTipTaskID(for: presentation)) {
+                    await scheduleEditTrackInfoTipIfNeeded()
+                }
+                .sheet(isPresented: $isShowingExternalMatchEditor) {
+                    ExternalPlaybackInfoEditorView(
+                        presentation: presentation,
+                        metadataStore: cacheServices.externalPlaybackMetadataStore,
+                        onSaved: { onlyOffsetChanged in
+                            playbackCoordinator.invalidateExternalPlaybackResolution(onlyOffsetChanged: onlyOffsetChanged)
+                        }
+                    )
+                    .environmentObject(themeStore)
+                }
+                .sheet(isPresented: $isShowingMusicEnrichment) {
+                    if let snapshot = presentation.musicEnrichment {
+                        MusicEnrichmentDetailView(
+                            snapshot: snapshot,
+                            title: presentation.title,
+                            artist: presentation.artist
+                        )
+                        .environmentObject(themeStore)
+                    }
+                }
+            }
+
+            // MARK: - Controls
+            MiniPlayerPresentationReader { presentation in
+                controlsView(presentation: presentation)
+            }
+                .layoutPriority(2)
+
+            // MARK: - Playback Mode
+            MiniPlayerPresentationReader { presentation in
+                playbackModeView(presentation: presentation)
+                    .frame(width: playbackModeWidth(for: presentation), height: 24)
+                    .popover(
+                        isPresented: $showPlaybackModeRetapTip,
+                        attachmentAnchor: .rect(.bounds),
+                        arrowEdge: .bottom
+                    ) {
+                        PlaybackModeRetapTipView(
+                            onClose: dismissPlaybackModeRetapTip,
+                            usesStandaloneBackground: false
+                        )
+                    }
+                    .task(id: playbackModeRetapTipTaskID(for: presentation)) {
+                        await schedulePlaybackModeRetapTipIfNeeded()
+                    }
+            }
+                .layoutPriority(2)
+
+            // MARK: - Progress bar (draggable + hover time labels)
+            MiniPlayerLivePresentationReader { presentation in
+                progressArea(presentation: presentation)
+            }
+                .frame(minWidth: progressAreaMinWidth, maxWidth: .infinity)
+                .layoutPriority(0)
+
+            // MARK: - Right: Hover-expanding volume control
+            MiniPlayerPresentationReader { presentation in
+                volumeView(presentation: presentation)
+            }
+                .layoutPriority(2)
+        }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .frame(height: GlassStyleTokens.miniPlayerHeight)
+            .clipShape(Capsule())
+            .liquidGlassPill(
+                colorScheme: colorScheme,
+                accentColor: themeStore.usesFallbackThemeColor ? nil : themeStore.accentColor,
+                prominence: .prominent,
+                materialStyle: .regular,
+                isFloating: true
+            )
+            // The palette of a new track arrives as one update; fade the tint
+            // and the controls into it alongside the backgrounds.
+            .motionAnimation(.backgroundTransition, value: themeStore.accentNSColor)
+            .contentShape(Capsule())
+            .onTapGesture {}
+            .libraryTrackDropTarget(.playNow, cornerRadius: GlassStyleTokens.miniPlayerHeight / 2, highlight: .overlay)
+        }
+        .sheet(item: $trackToEdit) { track in
+            if let editor = trackActions.editor {
+                editor(track.id).environmentObject(themeStore)
+            }
+        }
+        .sheet(item: $trackForDetailReader) { track in
+            TrackDetailDescriptionSheet(track: track)
+                .environmentObject(themeStore)
+        }
+        .trackDeletionConfirmation(item: $trackDeletionRequest) { ids in
+            Task {
+                await trackActions.delete?(ids)
+            }
+        }
+        .onDisappear {
+            isVolumeHovering = false
+            isVolumeAdjusting = false
+            showPlaybackModeRetapTip = false
+            AppPromptCoordinator.shared.finishTip(.playbackModeRetap)
+            showEditTrackInfoTip = false
+            AppPromptCoordinator.shared.finishTip(.editTrackInfo)
+        }
+        .onChange(of: showEditTrackInfoTip) { wasPresented, isPresented in
+            guard wasPresented, !isPresented else { return }
+            AppPromptCoordinator.shared.finishTip(.editTrackInfo)
+        }
+        .onChange(of: showPlaybackModeRetapTip) { wasPresented, isPresented in
+            guard wasPresented, !isPresented else { return }
+            AppPromptCoordinator.shared.finishTip(.playbackModeRetap)
+        }
+    }
+
+    // MARK: - Subviews
+
+    private func controlsView(presentation: NowPlayingPresentation) -> some View {
+        PlaybackTransportControls(
+            isPlaying: presentation.isPlaying,
+            isEnabled: presentation.isControlEnabled,
+            hasTrack: presentation.hasTrack,
+            metrics: .compact,
+            color: controlPrimaryColor,
+            disabledColor: controlDisabledColor,
+            previous: { playbackCoordinator.previous() },
+            playPause: { playbackCoordinator.playPause() },
+            next: { playbackCoordinator.next() }
+        )
+    }
+
+    private func currentPlaybackMode(for presentation: NowPlayingPresentation) -> PlaybackOrderMode {
+        presentation.localPlaybackOrderMode ?? settings.playbackOrderMode
+    }
+
+    private func playbackModeView(presentation: NowPlayingPresentation) -> some View {
+        let isEnabled = presentation.isPlaybackModeControlEnabled && presentation.hasTrack
+        return Group {
+            switch presentation.source {
+            case .local:
+                PlaybackModeSlider(
+                    mode: currentPlaybackMode(for: presentation),
+                    isEnabled: isEnabled,
+                    isExpanded: isPlaybackModeExpanded,
+                    expansionWidths: playbackModeCollapsedWidth...playbackModeExpandedWidth,
+                    isolatesGeometryAnimation: false,
+                    selectedColor: controlPrimaryColor,
+                    unselectedColor: controlPrimaryColor.opacity(0.62),
+                    pillTintColor: themeStore.usesFallbackThemeColor ? nil : themeStore.accentColor,
+                    scale: 0.75,
+                    onModeChange: { mode in
+                        uiState.hideWindowPlaybackQueue()
+                        playbackCoordinator.setPlaybackOrderMode(mode)
+                    },
+                    onCurrentModeRetap: { mode in
+                        handleCurrentPlaybackModeRetap(mode, presentation: presentation)
+                    }
+                )
+            case .appleMusic, .systemNowPlaying:
+                AppleMusicPlaybackModeSlider(
+                    mode: presentation.appleMusicPlaybackMode ?? .sequence,
+                    isEnabled: isEnabled,
+                    isExpanded: isPlaybackModeExpanded,
+                    expansionWidths: playbackModeCollapsedWidth...150,
+                    isolatesGeometryAnimation: false,
+                    selectedColor: controlPrimaryColor,
+                    unselectedColor: controlPrimaryColor.opacity(0.62),
+                    pillTintColor: themeStore.usesFallbackThemeColor ? nil : themeStore.accentColor,
+                    scale: 0.75,
+                    onModeChange: { mode in
+                        uiState.hideWindowPlaybackQueue()
+                        playbackCoordinator.setAppleMusicPlaybackMode(mode)
+                    },
+                    onCurrentModeRetap: { _ in
+                        if uiState.isWindowPlaybackQueueVisible {
+                            uiState.hideWindowPlaybackQueue()
+                        }
+                    }
+                )
+            }
+        }
+        .contentShape(Capsule())
+        .onHover { hovering in
+            guard isEnabled else {
+                if isPlaybackModeExpanded {
+                    isPlaybackModeExpanded = false
+                }
+                return
+            }
+            FullscreenBottomControlsAnimationPolicy.animateGeometry(with: layoutAnimation) {
+                isPlaybackModeExpanded = hovering
+            }
+        }
+    }
+
+    private func handleCurrentPlaybackModeRetap(
+        _ currentMode: PlaybackOrderMode,
+        presentation: NowPlayingPresentation
+    ) {
+        guard currentMode == currentPlaybackMode(for: presentation) else { return }
+
+        if uiState.isWindowPlaybackQueueVisible {
+            uiState.hideWindowPlaybackQueue()
+        } else {
+            if !uiState.usesSkinScene {
+                AppKitMainSplitWindowController.setLyricsVisible(true, animated: true)
+                uiState.lyricsVisible = true
+            }
+            uiState.showWindowPlaybackQueue()
+        }
+    }
+
+    private func playbackModeRetapTipTaskID(for presentation: NowPlayingPresentation) -> String {
+        guard !fullscreenWindowManager.isFullscreenPlayerPresented,
+              presentation.source == .local,
+              presentation.hasTrack,
+              presentation.isPlaying
+        else {
+            return "inactive"
+        }
+        return presentation.localTrack?.id.uuidString ?? "local-track-unknown"
+    }
+
+    @MainActor
+    private func schedulePlaybackModeRetapTipIfNeeded() async {
+        let tip = FeatureTip.playbackModeRetap
+        guard playbackModeRetapTipTaskID(for: playbackCoordinator.presentation) != "inactive",
+              FeatureTipStore.shared.isEligible(tip)
+        else { return }
+        do {
+            try await Task.sleep(for: tip.presentationDelay)
+        } catch {
+            return
+        }
+        guard !Task.isCancelled,
+              playbackModeRetapTipTaskID(for: playbackCoordinator.presentation) != "inactive",
+              showPlaybackModeRetapTip == false
+        else { return }
+
+        AppPromptCoordinator.shared.requestTip(tip) { [self] in
+            guard playbackModeRetapTipTaskID(for: playbackCoordinator.presentation) != "inactive",
+                  showPlaybackModeRetapTip == false
+            else { return false }
+            withAnimation(layoutAnimation) {
+                showPlaybackModeRetapTip = true
+            }
+            return true
+        }
+    }
+
+    private func dismissPlaybackModeRetapTip() {
+        withAnimation(layoutAnimation) {
+            showPlaybackModeRetapTip = false
+        }
+        AppPromptCoordinator.shared.finishTip(.playbackModeRetap)
+    }
+
+    /// The track playing here that automatic completion left without lyrics or artwork.
+    private var trackWithMissingInfo: Track? {
+        guard playbackModeRetapTipTaskID(for: playbackCoordinator.presentation) != "inactive",
+              let track = playbackCoordinator.presentation.localTrack,
+              !track.hasLyrics || !track.hasArtwork else { return nil }
+        return track
+    }
+
+    @MainActor
+    private func scheduleEditTrackInfoTipIfNeeded() async {
+        let tip = FeatureTip.editTrackInfo
+        guard FeatureTipStore.shared.isEligible(tip), trackWithMissingInfo != nil else { return }
+        repeat {
+            do {
+                try await Task.sleep(for: tip.presentationDelay)
+            } catch {
+                return
+            }
+            guard let track = trackWithMissingInfo else { return }
+            let isPending = appSession.storeSession?.work?.enrichment.isWorking(on: track.id) == true
+            if !isPending { break }
+        } while !Task.isCancelled
+
+        AppPromptCoordinator.shared.requestTip(tip) { [self] in
+            guard trackWithMissingInfo != nil, trackToEdit == nil else { return false }
+            showEditTrackInfoTip = true
+            return true
+        }
+    }
+
+    private var progressBar: some View {
+        GeometryReader { geometry in
+            let barHeight: CGFloat = 5
+            let fill = progressFillColor
+            let track = progressTrackColor
+            let isSeekEnabled = playbackCoordinator.presentation.isSeekEnabled
+
+            ZStack {
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(track)
+                        .frame(height: barHeight)
+
+                    Capsule()
+                        .fill(fill)
+                        .frame(width: progressWidth(in: geometry.size.width), height: barHeight)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard isSeekEnabled else { return }
+                        isDragging = true
+                        let progress = max(0, min(1, value.location.x / geometry.size.width))
+                        dragProgress = progress * playbackCoordinator.presentation.duration
+                    }
+                    .onEnded { value in
+                        guard isSeekEnabled else {
+                            isDragging = false
+                            return
+                        }
+                        let progress = max(0, min(1, value.location.x / geometry.size.width))
+                        let seekTime = progress * playbackCoordinator.presentation.duration
+                        playbackCoordinator.seek(to: seekTime)
+                        isDragging = false
+                    }
+            )
+        }
+        .frame(height: 18)
+        .opacity(playbackCoordinator.presentation.isSeekEnabled ? 1 : 0.55)
+    }
+
+    private func progressArea(presentation: NowPlayingPresentation) -> some View {
+        MiniPlayerProgressSpectrumRow(
+            scale: 0.66,
+            visualization: windowMiniPlayerVisualization,
+            isPlaying: presentation.isPlaying,
+            accentColor: themeStore.usesFallbackThemeColor ? nil : themeStore.accentColor,
+            foregroundColor: controlPrimaryColor,
+            enforceBrightForeground: false,
+            spectrumUsesDarkForeground: colorScheme == .light,
+            ledToneVariant: SkinRegistry.descriptor(for: settings.selectedNowPlayingSkinID).presentation.controlForeground == .fixedLight
+                ? .appleStyleBright
+                : .miniPlayer,
+            adaptsWideVisualizationSegments: true,
+            usesVisualizationAsCompactProgress: true,
+            isolatesGeometryAnimation: false,
+            progress: progressDisplayTime(for: presentation),
+            duration: presentation.duration,
+            isSeekEnabled: presentation.isSeekEnabled,
+            onSeek: { seekTime in
+                dragProgress = seekTime
+                LyricsSurfaceManager.shared.updatePlaybackTimePreview(
+                    playbackCoordinator.lyricsSeekPreviewTime(at: seekTime, from: presentation)
+                )
+            },
+            onDragStart: {
+                isDragging = true
+                LyricsSurfaceManager.shared.beginPlaybackTimePreview(
+                    at: presentation.source.isExternal ? playbackCoordinator.liveLyricsTime : presentation.lyricsCurrentTime,
+                    isPlaying: presentation.effectiveLyricsIsPlaying
+                )
+            },
+            onDragEnd: {
+                playbackCoordinator.seek(to: dragProgress)
+                // End the preview with the transport state at this moment, not
+                // the one captured when the row was built. A pause that lands
+                // during the drag would otherwise restart the lyric clock while
+                // the transport is already stopped.
+                let live = playbackCoordinator.presentation
+                LyricsSurfaceManager.shared.endPlaybackTimePreview(
+                    at: playbackCoordinator.lyricsSeekPreviewTime(at: dragProgress, from: live),
+                    isPlaying: live.lyricsPlaying(at: dragProgress)
+                )
+                isDragging = false
+            }
+        )
+        .frame(height: 34)
+    }
+
+    private var windowMiniPlayerVisualization: AudioVisualizationKind {
+        visualizationPreferences.selection(
+            for: settings.selectedNowPlayingSkinID,
+            scope: .window
+        ).miniPlayerKind
+    }
+
+    private func progressDisplayTime(for presentation: NowPlayingPresentation) -> Double {
+        isDragging ? dragProgress : playbackCoordinator.playbackProgress.currentTime
+    }
+
+    private func currentArtworkTaskKey(for presentation: NowPlayingPresentation) -> String {
+        // Local-track artwork source shortcut is local-playback only; for
+        // external playback the provider-resolved `artworkData` is authoritative.
+        if presentation.source == .local,
+           let sourceKey = presentation.localArtworkSourceKey {
+            return "local-\(sourceKey)-thumb"
+        }
+        let identity = presentation.artworkIdentity
+            ?? presentation.lyricsIdentity
+            ?? presentation.localTrack?.id.uuidString
+            ?? "none"
+        return "\(identity)-\(ArtworkDataFingerprint.sampledString(for: presentation.artworkData))"
+    }
+
+    private func loadArtworkThumbnail(for presentation: NowPlayingPresentation) async {
+        if presentation.source == .local,
+           let source = presentation.localDisplayArtworkSource {
+            let image = await cacheServices.trackArtworkCache.thumbnail(for: source)
+            guard !Task.isCancelled else { return }
+            if let image {
+                artworkImage = image
+            } else if !presentation.isArtworkLoading {
+                artworkImage = nil
+            }
+            return
+        }
+
+        guard
+            let artworkData = presentation.artworkData,
+            !artworkData.isEmpty
+        else {
+            if !presentation.hasTrack || !presentation.isArtworkLoading {
+                artworkImage = nil
+            }
+            return
+        }
+        
+        let snapshot = await ArtworkAssetStore.shared.snapshotMetadata(
+            trackID: presentation.artworkDisplayTrackID
+                ?? presentation.displayTrackID
+                ?? presentation.localTrack?.id
+                ?? Self.appleMusicArtworkCacheTrackID,
+            artworkData: artworkData
+        )
+        guard !Task.isCancelled else { return }
+        if let image = snapshot?.thumbnailImage ?? snapshot?.fullImage {
+            artworkImage = image
+        } else if !presentation.isArtworkLoading {
+            artworkImage = nil
+        }
+    }
+
+    private var progressFillColor: Color {
+        controlPrimaryColor.opacity(0.88)
+    }
+
+    private var progressTrackColor: Color {
+        controlPrimaryColor.opacity(colorScheme == .dark ? 0.24 : 0.18)
+    }
+
+    private func progressWidth(in totalWidth: CGFloat) -> CGFloat {
+        let presentation = playbackCoordinator.presentation
+        guard presentation.duration > 0 else { return 0 }
+        let time = isDragging ? dragProgress : playbackCoordinator.playbackProgress.currentTime
+        let progress = time / presentation.duration
+        return totalWidth * CGFloat(max(0, min(1, progress)))
+    }
+
+    private func volumeView(presentation: NowPlayingPresentation) -> some View {
+        let isEnabled = presentation.isVolumeControlEnabled
+        return MiniPlayerInterpolatedContent(
+            isVolumeExpanded ? 1 : 0,
+            clampsFraction: false,
+            isolatesGeometryAnimation: false
+        ) { phase in
+            let sliderWidth = max(0, 86 * phase)
+            let sliderOpacity = min(1, max(0, phase))
+            HStack(spacing: 0) {
+                VolumeSlider(
+                    volume: Binding(
+                        get: { presentation.volume },
+                        set: { playbackCoordinator.setVolume($0) }
+                    ),
+                    onAdjustingChanged: { adjusting in
+                        FullscreenBottomControlsAnimationPolicy.animateGeometry(with: layoutAnimation) {
+                            isVolumeAdjusting = adjusting
+                        }
+                    },
+                    markerColor: themeStore.accentColor.opacity(0.85),
+                    hidesMarkerAtDefault: true
+                )
+                .frame(width: 80)
+                .controlSize(.small)
+                .tint(themeStore.accentColor)
+                .disabled(!isEnabled)
+                .padding(.trailing, 6)
+                .frame(width: sliderWidth, alignment: .trailing)
+                .clipped()
+                .opacity(Double(sliderOpacity) * (isEnabled ? 1 : 0.45))
+                .allowsHitTesting(isVolumeExpanded)
+                .accessibilityHidden(!isVolumeExpanded)
+
+                Button { toggleMute(presentation: presentation) } label: {
+                    Image(systemName: volumeIcon(for: presentation))
+                        .font(.caption)
+                        .foregroundStyle(isEnabled ? Color.secondary : Color.secondary.opacity(0.4))
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!isEnabled)
+                .help(presentation.volume == 0 ? "Unmute" : "Mute")
+                .accessibilityLabel("Volume")
+                .accessibilityValue(Text("\(Int((presentation.volume * 100).rounded()))%"))
+                .accessibilityAdjustableAction { direction in
+                    guard isEnabled else { return }
+                    switch direction {
+                    case .increment:
+                        playbackCoordinator.setVolume(VolumeControlBehavior.clamped(presentation.volume + 0.05))
+                    case .decrement:
+                        playbackCoordinator.setVolume(VolumeControlBehavior.clamped(presentation.volume - 0.05))
+                    @unknown default:
+                        break
+                    }
+                }
+            }
+            .frame(width: 20 + sliderWidth, height: 24, alignment: .trailing)
+        }
+        .frame(width: isVolumeExpanded ? 106 : 20, height: 24, alignment: .trailing)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            FullscreenBottomControlsAnimationPolicy.animateGeometry(with: layoutAnimation) {
+                isVolumeHovering = isEnabled && hovering
+            }
+        }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled {
+                isVolumeHovering = false
+                isVolumeAdjusting = false
+            }
+        }
+    }
+
+    private func toggleMute(presentation: NowPlayingPresentation) {
+        guard presentation.isVolumeControlEnabled else { return }
+        playbackCoordinator.setVolume(VolumeControlBehavior.volumeAfterMuteToggle(presentation.volume))
+    }
+
+    private func volumeIcon(for presentation: NowPlayingPresentation) -> String {
+        let volume = presentation.volume
+        if volume == 0 {
+            return "speaker.slash.fill"
+        } else if volume < 0.33 {
+            return "speaker.wave.1.fill"
+        } else if volume < 0.66 {
+            return "speaker.wave.2.fill"
+        } else {
+            return "speaker.wave.3.fill"
+        }
+    }
+
+    private var controlPrimaryColor: Color {
+        let base = themeStore.accentNSColor
+        let tuned = AccentColorPolicy.productionMiniPlayerControlColor(
+            base: base,
+            scheme: colorScheme
+        )
+        return ColorRenderingAdapter.makeSwiftUIColor(tuned).opacity(colorScheme == .dark ? 0.98 : 0.92)
+    }
+
+    private var controlDisabledColor: Color {
+        Color.secondary.opacity(0.5)
+    }
+
+    private var miniPlayerTextForegroundProfile: PlusBlendTextForegroundProfile {
+        themeStore.plusBlendTextPalette.profile(
+            for: colorScheme == .dark
+                ? .lightOnDarkBackground
+                : .darkOnLightBackground
+        )
+    }
+}
+
+/// Reads only the stable presentation projection inside its own observation
+/// scope. Progress is deliberately supplied by the live reader below.
+private struct MiniPlayerPresentationReader<Content: View>: View {
+    @Environment(PlaybackCoordinator.self) private var playbackCoordinator
+
+    private let content: (NowPlayingPresentation) -> Content
+
+    init(@ViewBuilder content: @escaping (NowPlayingPresentation) -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        content(playbackCoordinator.stablePresentation)
+    }
+}
+
+private struct MiniPlayerLivePresentationReader<Content: View>: View {
+    @Environment(PlaybackCoordinator.self) private var playbackCoordinator
+
+    private let content: (NowPlayingPresentation) -> Content
+
+    init(@ViewBuilder content: @escaping (NowPlayingPresentation) -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        content(playbackCoordinator.presentation)
+    }
+}
+
+// MARK: - Left section (isolated from high-frequency presentation ticks)
+
+private struct MiniPlayerLeftSection: View, Equatable {
+
+    let hasTrack: Bool
+    let isArtworkLoading: Bool
+    let displayTitle: String
+    let displayArtist: String
+    let emptyTitleKey: String
+    let artworkImage: NSImage?
+    let isPlaying: Bool
+    let contextMenuLikeState: ManualLikeState
+    let isFullscreenPresented: Bool
+    let textForegroundProfile: PlusBlendTextForegroundProfile
+
+    @Binding var trackToEdit: Track?
+    @Binding var trackForDetailReader: Track?
+    @Binding var isShowingExternalMatchEditor: Bool
+    @Binding var isShowingMusicEnrichment: Bool
+
+    let onDeleteTrack: (Track) -> Void
+    let onFullscreen: () -> Void
+    let onToggleNowPlaying: () -> Void
+
+    @Environment(PlaybackCoordinator.self) private var playbackCoordinator
+    @Environment(PlayerViewModel.self) private var playerVM
+
+    @State private var isArtworkHovering = false
+
+    private var trackInfoMinWidth: CGFloat { 32 }
+    private var trackInfoIdealWidth: CGFloat { 100 }
+    private var trackInfoMaxWidth: CGFloat { 136 }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.hasTrack == rhs.hasTrack
+            && lhs.isArtworkLoading == rhs.isArtworkLoading
+            && lhs.displayTitle == rhs.displayTitle
+            && lhs.displayArtist == rhs.displayArtist
+            && lhs.emptyTitleKey == rhs.emptyTitleKey
+            && lhs.artworkImage === rhs.artworkImage
+            && lhs.isPlaying == rhs.isPlaying
+            && lhs.contextMenuLikeState == rhs.contextMenuLikeState
+            && lhs.isFullscreenPresented == rhs.isFullscreenPresented
+            && lhs.textForegroundProfile == rhs.textForegroundProfile
+    }
+
+    var body: some View {
+        let _ = ContextMenuDiagnostics.markBodyUpdate(
+            "contextMenu.miniPlayerBodyUpdate",
+            detail: "surface=MiniPlayerLeftSection"
+        )
+        HStack(spacing: 10) {
+            Button { onFullscreen() } label: {
+                artworkButtonContent
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasTrack || isFullscreenPresented)
+
+            Button { onToggleNowPlaying() } label: {
+                trackInfoContainer
+                    .frame(height: 36, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .frame(
+                minWidth: trackInfoMinWidth,
+                idealWidth: trackInfoIdealWidth,
+                maxWidth: trackInfoMaxWidth,
+                minHeight: 36,
+                alignment: .leading
+            )
+            .contentShape(Rectangle())
+        }
+        .contentShape(Rectangle())
+        .offset(x: 4, y: 0)
+        .contextMenuWithVisibleIcons {
+            // Closure is lazy — evaluated only when NSMenu appears, not during body computation.
+            nowPlayingInfoContextMenu
+        }
+    }
+
+    @ViewBuilder
+    private var artworkButtonContent: some View {
+        let isEnabled = hasTrack && !isFullscreenPresented
+        ZStack {
+            artworkView
+
+            if isArtworkHovering && isEnabled {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.black.opacity(0.18))
+                    .overlay(
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.95))
+                    )
+                    .transition(.opacity)
+            }
+        }
+        .frame(width: 36, height: 36)
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onHover { hovering in
+            isArtworkHovering = hovering && isEnabled
+        }
+        .motionAnimation(.microInteraction, value: isArtworkHovering)
+    }
+
+    @ViewBuilder
+    private var artworkView: some View {
+        if let artworkImage {
+            Image(nsImage: artworkImage)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: 36, height: 36)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        } else if isArtworkLoading {
+            ZStack {
+                ArtworkPlaceholderView.miniPlayer()
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.72)
+            }
+            .frame(width: 36, height: 36)
+        } else {
+            ArtworkPlaceholderView.miniPlayer()
+        }
+    }
+
+    @ViewBuilder
+    private var trackInfoContainer: some View {
+        ZStack(alignment: .leading) {
+            VStack(alignment: .leading, spacing: 4) {
+                if hasTrack {
+                    SeamlessMarqueeText(
+                        text: displayTitle,
+                        style: .subheadline,
+                        fontWeight: .medium,
+                        color: textForegroundProfile.primaryColor,
+                        shouldAnimate: isPlaying,
+                        enablesContentTransition: true
+                    )
+                    .compositingGroup()
+                    .blendMode(textForegroundProfile.blendMode)
+
+                    SeamlessMarqueeText(
+                        text: displayArtist.isEmpty
+                            ? NSLocalizedString("library.unknown_artist", comment: "")
+                            : displayArtist,
+                        style: .caption,
+                        fontWeight: .regular,
+                        color: textForegroundProfile.secondaryColor,
+                        shouldAnimate: isPlaying,
+                        enablesContentTransition: true
+                    )
+                    .compositingGroup()
+                    .blendMode(textForegroundProfile.blendMode)
+                } else {
+                    Text(LocalizedStringKey(emptyTitleKey))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(
+            minWidth: trackInfoMinWidth,
+            idealWidth: trackInfoIdealWidth,
+            maxWidth: trackInfoMaxWidth,
+            alignment: .leading
+        )
+        .clipped()
+    }
+
+    @ViewBuilder
+    private var nowPlayingInfoContextMenu: some View {
+        let token = ContextMenuDiagnostics.beginBuild(
+            surface: "MiniPlayerContextMenu",
+            detail: "surface=window, track=\(FirstUseHitchDiagnostics.trackIDPrefix(playbackCoordinator.presentation.localTrack?.id))"
+        )
+        let _ = ContextMenuDiagnostics.end(token)
+        let presentation = playbackCoordinator.presentation
+        if presentation.musicEnrichment != nil {
+            Button {
+                isShowingMusicEnrichment = true
+            } label: {
+                Label("音乐资料", systemImage: "text.book.closed")
+            }
+        }
+        if let track = presentation.localTrack {
+            TrackActionMenuContent(
+                track: track,
+                onPlay: {
+                    playbackCoordinator.play(track: track)
+                },
+                onEditTrack: { t in
+                    trackToEdit = t
+                },
+                onDeleteFromLibraryRequest: onDeleteTrack,
+                onShowDetails: { t in
+                    trackForDetailReader = t
+                },
+                showsPlay: false,
+                diagnosticSurface: "MiniPlayerContextMenu"
+            )
+            Divider()
+            if presentation.source.isExternal, presentation.externalStableKey != nil {
+                Button {
+                    let actionToken = ContextMenuDiagnostics.beginActionInvoke(
+                        surface: "MiniPlayerContextMenu",
+                        detail: "action=editExternalInfo, surface=window"
+                    )
+                    isShowingExternalMatchEditor = true
+                    ContextMenuDiagnostics.end(actionToken)
+                } label: {
+                    Label("编辑外部播放覆盖信息", systemImage: "slider.horizontal.3")
+                }
+            }
+        } else if presentation.source.isExternal, presentation.externalStableKey != nil {
+            Divider()
+            Button {
+                let actionToken = ContextMenuDiagnostics.beginActionInvoke(
+                    surface: "MiniPlayerContextMenu",
+                    detail: "action=editExternalInfo, surface=window"
+                )
+                isShowingExternalMatchEditor = true
+                ContextMenuDiagnostics.end(actionToken)
+            } label: {
+                Label("编辑外部播放覆盖信息", systemImage: "slider.horizontal.3")
+            }
+        }
+    }
+}
+
+// Playback mode slider shared with FullscreenMiniPlayerView
+struct PlaybackModeSlider: View {
+    let mode: PlaybackOrderMode
+    let isEnabled: Bool
+    let isExpanded: Bool
+    let expansionWidths: ClosedRange<CGFloat>?
+    let isolatesGeometryAnimation: Bool
+    let iconSize: CGFloat
+    let selectedColor: Color
+    let unselectedColor: Color
+    let useScreenBlend: Bool
+    let pillTintColor: Color?
+    let pillTintBlendMode: BlendMode?
+    let usesGlassKnob: Bool
+    let expandAlignment: Alignment
+    let onDragStateChanged: ((Bool) -> Void)?
+    let onModeChange: (PlaybackOrderMode) -> Void
+    let onCurrentModeRetap: (PlaybackOrderMode) -> Void
+    let onInteraction: (() -> Void)?
+    let scale: CGFloat
+
+    init(
+        mode: PlaybackOrderMode,
+        isEnabled: Bool,
+        isExpanded: Bool = true,
+        expansionWidths: ClosedRange<CGFloat>? = nil,
+        isolatesGeometryAnimation: Bool = true,
+        iconSize: CGFloat = 12,
+        selectedColor: Color = .primary,
+        unselectedColor: Color = .secondary,
+        useScreenBlend: Bool = false,
+        pillTintColor: Color? = nil,
+        pillTintBlendMode: BlendMode? = nil,
+        usesGlassKnob: Bool = false,
+        expandAlignment: Alignment = .leading,
+        onDragStateChanged: ((Bool) -> Void)? = nil,
+        onInteraction: (() -> Void)? = nil,
+        scale: CGFloat = 1.0,
+        onModeChange: @escaping (PlaybackOrderMode) -> Void,
+        onCurrentModeRetap: @escaping (PlaybackOrderMode) -> Void = { _ in }
+    ) {
+        self.mode = mode
+        self.isEnabled = isEnabled
+        self.isExpanded = isExpanded
+        self.expansionWidths = expansionWidths
+        self.isolatesGeometryAnimation = isolatesGeometryAnimation
+        self.iconSize = iconSize
+        self.selectedColor = selectedColor
+        self.unselectedColor = unselectedColor
+        self.useScreenBlend = useScreenBlend
+        self.pillTintColor = pillTintColor
+        self.pillTintBlendMode = pillTintBlendMode
+        self.usesGlassKnob = usesGlassKnob
+        self.expandAlignment = expandAlignment
+        self.onDragStateChanged = onDragStateChanged
+        self.onInteraction = onInteraction
+        self.scale = scale
+        self.onModeChange = onModeChange
+        self.onCurrentModeRetap = onCurrentModeRetap
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.motionTokens) private var motionTokens
+    @Environment(\.motionPolicy) private var configuredMotionPolicy
+    @State private var dragTranslation: CGFloat = 0
+    @State private var dragStartOffset: CGFloat?
+    @State private var dragStartIndex: Int = 0
+    @State private var optimisticIndex: Int?
+    @State private var isDragging: Bool = false
+    @State private var animatedModeIndex: Int?
+    @State private var modeAnimationTrigger = 0
+
+    private var effectiveModeIndex: Int {
+        optimisticIndex ?? modeIndex
+    }
+
+    private func intentTargetIndex(
+        startIndex: Int,
+        originOffset: CGFloat,
+        translation: CGFloat,
+        predictedTranslation: CGFloat,
+        segmentWidth: CGFloat,
+        maxOffset: CGFloat,
+        count: Int
+    ) -> Int {
+        guard count > 1, segmentWidth > 1 else { return startIndex }
+        let velocityLead = (predictedTranslation - translation) * 0.28
+        let projectedOffset = clampOffset(originOffset + translation + velocityLead, maxValue: maxOffset)
+        var target = max(0, min(count - 1, Int(round(projectedOffset / segmentWidth))))
+
+        // Sense directional intent: even a gentle nudge (>= 8pt) or flick (>= 18pt)
+        // advances one slot in the drag direction unless the release reversed back.
+        let reversedBack = (translation > 0 && velocityLead < -12) || (translation < 0 && velocityLead > 12)
+        if target == startIndex && !reversedBack {
+            if translation >= 8 || predictedTranslation >= 18 {
+                target = min(count - 1, startIndex + 1)
+            } else if translation <= -8 || predictedTranslation <= -18 {
+                target = max(0, startIndex - 1)
+            }
+        }
+        return target
+    }
+
+    private var modeIndex: Int {
+        switch mode {
+        case .shuffle: return 0
+        case .sequence: return 1
+        case .repeatOne: return 2
+        case .stopAfterTrack: return 3
+        }
+    }
+
+    private func index(for mode: PlaybackOrderMode) -> Int {
+        switch mode {
+        case .shuffle: return 0
+        case .sequence: return 1
+        case .repeatOne: return 2
+        case .stopAfterTrack: return 3
+        }
+    }
+
+    private func modeForIndex(_ index: Int) -> PlaybackOrderMode {
+        switch index {
+        case 0: return .shuffle
+        case 1: return .sequence
+        case 2: return .repeatOne
+        default: return .stopAfterTrack
+        }
+    }
+
+    private var allModes: [PlaybackOrderMode] {
+        [.shuffle, .sequence, .repeatOne, .stopAfterTrack]
+    }
+
+    private func symbol(for mode: PlaybackOrderMode) -> String {
+        switch mode {
+        case .shuffle:
+            return "shuffle"
+        case .sequence:
+            return "list.bullet"
+        case .repeatOne:
+            return "repeat.1"
+        case .stopAfterTrack:
+            return "pause.circle"
+        }
+    }
+
+    var body: some View {
+        MiniPlayerInterpolatedContent(
+            isExpanded ? 1 : 0,
+            clampsFraction: false,
+            isolatesGeometryAnimation: isolatesGeometryAnimation
+        ) { phase in
+            GeometryReader { geometry in
+                let safePhase = max(0, phase)
+                let clampedPhase = min(1, safePhase)
+                // In glass-knob mode, clamp layout interpolation to [0, 1] so expanding
+                // option edges never overshoot past the capsule boundary and snap back.
+                let layoutPhase = usesGlassKnob ? clampedPhase : safePhase
+                let expandedInset: CGFloat = (usesGlassKnob ? 2.5 : 2) * scale
+                let inset: CGFloat = usesGlassKnob ? (expandedInset * clampedPhase) : expandedInset
+                let trackOpacity: Double = usesGlassKnob ? Double(min(1, clampedPhase / 0.55)) : 1
+                let collapsedWidth = expansionWidths?.lowerBound ?? geometry.size.width
+                let expandedWidth = expansionWidths?.upperBound ?? geometry.size.width
+                let width = collapsedWidth + (expandedWidth - collapsedWidth) * layoutPhase
+                let totalWidth = max(0, width - inset * 2)
+                let collapsedSegmentWidth = usesGlassKnob
+                    ? max(0, collapsedWidth)
+                    : max(0, collapsedWidth - expandedInset * 2)
+                let expandedSegmentWidth = max(0, expandedWidth - expandedInset * 2) / CGFloat(allModes.count)
+                let segmentWidth = min(totalWidth, max(0,
+                    collapsedSegmentWidth + (expandedSegmentWidth - collapsedSegmentWidth) * layoutPhase
+                ))
+                let positionProgress = layoutPhase
+                let activeIndex = effectiveModeIndex
+                let activeMode = modeForIndex(activeIndex)
+                let baseOffset = CGFloat(activeIndex) * expandedSegmentWidth * positionProgress
+                let reveal = min(1, max(0, (clampedPhase - 0.12) / 0.63))
+                let separation = expandedSegmentWidth * positionProgress
+                let clearance = min(1, max(0,
+                    (separation - iconSize * 1.25) / (iconSize * 0.75)
+                ))
+                let secondaryOpacity = reveal * reveal * (3 - 2 * reveal)
+                    * clearance * clearance * (3 - 2 * clearance)
+                let rawDragOffset = (dragStartOffset ?? baseOffset) + dragTranslation
+                let knobOffset = clampOffset(
+                    (isDragging && isExpanded) ? rawDragOffset : baseOffset,
+                    maxValue: totalWidth - segmentWidth
+                )
+                let snap = snapAnimation
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .opacity(trackOpacity)
+                        .allowsHitTesting(false)
+
+                    Capsule()
+                        .fill(trackFill)
+                        .compositingGroup()
+                        .blendMode(colorScheme == .dark ? .plusLighter : .plusDarker)
+                        .opacity(trackOpacity)
+                        .allowsHitTesting(false)
+
+                    if usesGlassKnob {
+                        Color.clear
+                            .frame(width: segmentWidth, height: max(1, geometry.size.height - inset * 2))
+                            .glassEffect(
+                                pillTintColor.map { .clear.tint($0.opacity(0.10)) } ?? .clear,
+                                in: Capsule()
+                            )
+                            .offset(x: knobOffset + inset)
+                            .allowsHitTesting(false)
+                            .motionAnimation(
+                                motionTokens.miniPlayerControl,
+                                value: activeIndex,
+                                enabled: motionPolicy != .disabled && !isDragging
+                            )
+                    } else {
+                        Capsule()
+                            .fill(knobFill)
+                            .compositingGroup()
+                            .blendMode(pillTintBlendMode ?? .normal)
+                            .frame(width: segmentWidth, height: max(1, geometry.size.height - inset * 2))
+                            .offset(x: knobOffset + inset)
+                            .allowsHitTesting(false)
+                            .motionAnimation(
+                                motionTokens.miniPlayerControl,
+                                value: activeIndex,
+                                enabled: motionPolicy != .disabled && !isDragging
+                            )
+                    }
+
+                    // Keep semantic identities alive while folding. Reusing array
+                    // position zero for a different mode replaces the visible icon.
+                    ZStack(alignment: .leading) {
+                        ForEach(allModes, id: \.self) { modeValue in
+                            // Keep every icon moving with the expanding track;
+                            // opacity follows the space opening between them.
+                            segmentButton(
+                                systemImage: symbol(for: modeValue),
+                                mode: modeValue,
+                                isSelected: activeMode == modeValue,
+                                width: segmentWidth,
+                                snap: snap
+                            )
+                            .offset(x: CGFloat(index(for: modeValue)) * expandedSegmentWidth * positionProgress)
+                            .opacity(modeValue == activeMode ? 1 : secondaryOpacity)
+                            .allowsHitTesting(modeValue == activeMode || (isExpanded && clampedPhase >= 0.72))
+                            .accessibilityHidden(modeValue != activeMode && (!isExpanded || clampedPhase < 0.72))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, inset)
+                    .clipShape(Capsule())
+                }
+                .frame(width: width, height: geometry.size.height, alignment: .leading)
+                .contentShape(Capsule())
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 4)
+                        .onChanged { value in
+                            guard isExpanded, clampedPhase >= 0.72 else { return }
+                            onInteraction?()
+                            if !isDragging {
+                                isDragging = true
+                                onDragStateChanged?(true)
+                                let thumbCenter = baseOffset + inset + segmentWidth * 0.5
+                                if abs(value.startLocation.x - thumbCenter) <= segmentWidth * 0.75 {
+                                    dragStartOffset = baseOffset
+                                    dragStartIndex = activeIndex
+                                } else {
+                                    let jumpOffset = clampOffset(
+                                        value.startLocation.x - inset - segmentWidth * 0.5,
+                                        maxValue: totalWidth - segmentWidth
+                                    )
+                                    dragStartOffset = jumpOffset
+                                    dragStartIndex = max(0, min(allModes.count - 1, Int(round(jumpOffset / max(1, expandedSegmentWidth)))))
+                                }
+                            }
+                            dragTranslation = value.translation.width
+                        }
+                        .onEnded { value in
+                            guard isDragging else { return }
+                            onInteraction?()
+                            let origin = dragStartOffset ?? baseOffset
+                            let targetIndex = intentTargetIndex(
+                                startIndex: dragStartIndex,
+                                originOffset: origin,
+                                translation: value.translation.width,
+                                predictedTranslation: value.predictedEndTranslation.width,
+                                segmentWidth: expandedSegmentWidth,
+                                maxOffset: totalWidth - segmentWidth,
+                                count: allModes.count
+                            )
+                            let targetMode = modeForIndex(targetIndex)
+                            dragStartOffset = nil
+                            finishDrag(at: targetMode, targetIndex: targetIndex, snap: snap)
+                            onDragStateChanged?(false)
+                        }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: expandAlignment)
+            }
+        }
+        .opacity(isEnabled ? 1 : 0.4)
+        .disabled(!isEnabled)
+        .onChange(of: isExpanded) { _, expanded in
+            guard !expanded else { return }
+            if isDragging {
+                onDragStateChanged?(false)
+            }
+            isDragging = false
+            dragStartOffset = nil
+            dragTranslation = 0
+        }
+        .onChange(of: modeIndex) { oldValue, newValue in
+            optimisticIndex = nil
+            guard oldValue != newValue else { return }
+            animatedModeIndex = newValue
+            DispatchQueue.main.async {
+                modeAnimationTrigger += 1
+            }
+        }
+    }
+
+    private func commitModeChange(_ newMode: PlaybackOrderMode, snap: Animation?) {
+        onInteraction?()
+        let nextIndex = index(for: newMode)
+        if motionPolicy == .disabled {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                optimisticIndex = nextIndex
+                onModeChange(newMode)
+            }
+        } else {
+            withAnimation(snap) {
+                optimisticIndex = nextIndex
+                onModeChange(newMode)
+            }
+        }
+    }
+
+    /// Finish a drag in one transaction with optimistic target index so the knob
+    /// glides directly from the release point to the target slot with zero flash
+    /// even when the coordinator updates `mode` asynchronously.
+    private func finishDrag(at newMode: PlaybackOrderMode, targetIndex: Int, snap: Animation?) {
+        if newMode != mode {
+            onInteraction?()
+        }
+
+        let update = {
+            optimisticIndex = targetIndex
+            dragTranslation = 0
+            isDragging = false
+            if newMode != mode {
+                onModeChange(newMode)
+            }
+        }
+
+        if motionPolicy == .disabled {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction, update)
+        } else {
+            withAnimation(snap, update)
+        }
+    }
+
+    private func handleSegmentTap(_ tappedMode: PlaybackOrderMode, snap: Animation?) {
+        if tappedMode == mode {
+            onInteraction?()
+            onCurrentModeRetap(tappedMode)
+            return
+        }
+
+        commitModeChange(tappedMode, snap: snap)
+    }
+
+    private func segmentButton(
+        systemImage: String,
+        mode: PlaybackOrderMode,
+        isSelected: Bool,
+        width: CGFloat,
+        snap: Animation?
+    ) -> some View {
+        Button {
+            handleSegmentTap(mode, snap: snap)
+        } label: {
+            ZStack {
+                Rectangle()
+                    .fill(Color.clear)
+                segmentIcon(systemImage: systemImage, index: index(for: mode), isSelected: isSelected)
+                    .isolatesFullscreenBottomControlRenderingFromGeometryAnimation()
+            }
+            .frame(width: width, height: 28 * scale)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(width: width, height: 28 * scale)
+        .contentShape(Rectangle())
+    }
+
+    private var snapAnimation: Animation? {
+        motionPolicy.animation(for: motionTokens.miniPlayerControl)
+    }
+
+    private var motionPolicy: MotionPolicy {
+        configuredMotionPolicy.resolving(
+            accessibilityReduceMotion: reduceMotion
+        )
+    }
+
+    @ViewBuilder
+    private func segmentIcon(systemImage: String, index: Int, isSelected: Bool) -> some View {
+        let icon = Image(systemName: systemImage)
+            .font(.system(size: iconSize, weight: .semibold))
+            .foregroundStyle(isSelected ? selectedColor : unselectedColor)
+
+        if isSelected, animatedModeIndex == index {
+            if useScreenBlend {
+                icon
+                    .symbolEffect(.bounce, value: modeAnimationTrigger)
+                    .compositingGroup()
+                    .blendMode(.screen)
+            } else {
+                icon.symbolEffect(.bounce, value: modeAnimationTrigger)
+            }
+        } else {
+            if useScreenBlend {
+                icon
+                    .compositingGroup()
+                    .blendMode(.screen)
+            } else {
+                icon
+            }
+        }
+    }
+
+    private var trackFill: Color {
+        if let pillTintColor {
+            return pillTintColor.opacity(0.12)
+        }
+        return Color.secondary.opacity(0.2)
+    }
+
+    private var knobFill: Color {
+        if let pillTintColor {
+            return pillTintColor.opacity(0.24)
+        }
+        return Color.primary.opacity(0.2)
+    }
+
+    private func clampOffset(_ value: CGFloat, maxValue: CGFloat) -> CGFloat {
+        min(max(0, value), maxValue)
+    }
+}
+
+struct AppleMusicPlaybackModeSlider: View {
+    let mode: AppleMusicPlaybackMode
+    let isEnabled: Bool
+    let isExpanded: Bool
+    let expansionWidths: ClosedRange<CGFloat>?
+    let isolatesGeometryAnimation: Bool
+    let iconSize: CGFloat
+    let selectedColor: Color
+    let unselectedColor: Color
+    let useScreenBlend: Bool
+    let pillTintColor: Color?
+    let pillTintBlendMode: BlendMode?
+    let usesGlassKnob: Bool
+    let expandAlignment: Alignment
+    let onDragStateChanged: ((Bool) -> Void)?
+    let onInteraction: (() -> Void)?
+    let scale: CGFloat
+    let onModeChange: (AppleMusicPlaybackMode) -> Void
+    let onCurrentModeRetap: ((AppleMusicPlaybackMode) -> Void)?
+
+    init(
+        mode: AppleMusicPlaybackMode,
+        isEnabled: Bool,
+        isExpanded: Bool = true,
+        expansionWidths: ClosedRange<CGFloat>? = nil,
+        isolatesGeometryAnimation: Bool = true,
+        iconSize: CGFloat = 12,
+        selectedColor: Color = .primary,
+        unselectedColor: Color = .secondary,
+        useScreenBlend: Bool = false,
+        pillTintColor: Color? = nil,
+        pillTintBlendMode: BlendMode? = nil,
+        usesGlassKnob: Bool = false,
+        expandAlignment: Alignment = .leading,
+        onDragStateChanged: ((Bool) -> Void)? = nil,
+        onInteraction: (() -> Void)? = nil,
+        scale: CGFloat = 1.0,
+        onModeChange: @escaping (AppleMusicPlaybackMode) -> Void,
+        onCurrentModeRetap: ((AppleMusicPlaybackMode) -> Void)? = nil
+    ) {
+        self.mode = mode
+        self.isEnabled = isEnabled
+        self.isExpanded = isExpanded
+        self.expansionWidths = expansionWidths
+        self.isolatesGeometryAnimation = isolatesGeometryAnimation
+        self.iconSize = iconSize
+        self.selectedColor = selectedColor
+        self.unselectedColor = unselectedColor
+        self.useScreenBlend = useScreenBlend
+        self.pillTintColor = pillTintColor
+        self.pillTintBlendMode = pillTintBlendMode
+        self.usesGlassKnob = usesGlassKnob
+        self.expandAlignment = expandAlignment
+        self.onDragStateChanged = onDragStateChanged
+        self.onInteraction = onInteraction
+        self.scale = scale
+        self.onModeChange = onModeChange
+        self.onCurrentModeRetap = onCurrentModeRetap
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.motionTokens) private var motionTokens
+    @Environment(\.motionPolicy) private var configuredMotionPolicy
+    @State private var dragTranslation: CGFloat = 0
+    @State private var dragStartOffset: CGFloat?
+    @State private var dragStartIndex: Int = 0
+    @State private var optimisticIndex: Int?
+    @State private var isDragging: Bool = false
+    @State private var animatedMode: AppleMusicPlaybackMode?
+    @State private var modeAnimationTrigger = 0
+
+    private var effectiveModeIndex: Int {
+        optimisticIndex ?? modeIndex
+    }
+
+    private func intentTargetIndex(
+        startIndex: Int,
+        originOffset: CGFloat,
+        translation: CGFloat,
+        predictedTranslation: CGFloat,
+        segmentWidth: CGFloat,
+        maxOffset: CGFloat,
+        count: Int
+    ) -> Int {
+        guard count > 1, segmentWidth > 1 else { return startIndex }
+        let velocityLead = (predictedTranslation - translation) * 0.28
+        let projectedOffset = clampOffset(originOffset + translation + velocityLead, maxValue: maxOffset)
+        var target = max(0, min(count - 1, Int(round(projectedOffset / segmentWidth))))
+        let reversedBack = (translation > 0 && velocityLead < -12) || (translation < 0 && velocityLead > 12)
+        if target == startIndex && !reversedBack {
+            if translation >= 8 || predictedTranslation >= 18 {
+                target = min(count - 1, startIndex + 1)
+            } else if translation <= -8 || predictedTranslation <= -18 {
+                target = max(0, startIndex - 1)
+            }
+        }
+        return target
+    }
+
+    private var modeIndex: Int {
+        index(for: mode)
+    }
+
+    private var allModes: [AppleMusicPlaybackMode] { AppleMusicPlaybackMode.allCases }
+
+    var body: some View {
+        MiniPlayerInterpolatedContent(
+            isExpanded ? 1 : 0,
+            clampsFraction: false,
+            isolatesGeometryAnimation: isolatesGeometryAnimation
+        ) { phase in
+            GeometryReader { geometry in
+                let safePhase = max(0, phase)
+                let clampedPhase = min(1, safePhase)
+                let layoutPhase = usesGlassKnob ? clampedPhase : safePhase
+                let expandedInset: CGFloat = (usesGlassKnob ? 2.5 : 2) * scale
+                let inset: CGFloat = usesGlassKnob ? (expandedInset * clampedPhase) : expandedInset
+                let trackOpacity: Double = usesGlassKnob ? Double(min(1, clampedPhase / 0.55)) : 1
+                let collapsedWidth = expansionWidths?.lowerBound ?? geometry.size.width
+                let expandedWidth = expansionWidths?.upperBound ?? geometry.size.width
+                let width = collapsedWidth + (expandedWidth - collapsedWidth) * layoutPhase
+                let totalWidth = max(0, width - inset * 2)
+                let collapsedSegmentWidth = usesGlassKnob
+                    ? max(0, collapsedWidth)
+                    : max(0, collapsedWidth - expandedInset * 2)
+                let expandedSegmentWidth = max(0, expandedWidth - expandedInset * 2) / CGFloat(allModes.count)
+                let segmentWidth = min(totalWidth, max(0,
+                    collapsedSegmentWidth + (expandedSegmentWidth - collapsedSegmentWidth) * layoutPhase
+                ))
+                let positionProgress = layoutPhase
+                let activeIndex = effectiveModeIndex
+                let activeMode = modeForIndex(activeIndex)
+                let baseOffset = CGFloat(activeIndex) * expandedSegmentWidth * positionProgress
+                let reveal = min(1, max(0, (clampedPhase - 0.12) / 0.63))
+                let separation = expandedSegmentWidth * positionProgress
+                let clearance = min(1, max(0,
+                    (separation - iconSize * 1.25) / (iconSize * 0.75)
+                ))
+                let secondaryOpacity = reveal * reveal * (3 - 2 * reveal)
+                    * clearance * clearance * (3 - 2 * clearance)
+                let rawDragOffset = (dragStartOffset ?? baseOffset) + dragTranslation
+                let knobOffset = clampOffset(
+                    (isDragging && isExpanded) ? rawDragOffset : baseOffset,
+                    maxValue: totalWidth - segmentWidth
+                )
+                let snap = snapAnimation
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .opacity(trackOpacity)
+                        .allowsHitTesting(false)
+
+                    Capsule()
+                        .fill(trackFill)
+                        .compositingGroup()
+                        .blendMode(colorScheme == .dark ? .plusLighter : .plusDarker)
+                        .opacity(trackOpacity)
+                        .allowsHitTesting(false)
+
+                    if usesGlassKnob {
+                        Color.clear
+                            .frame(width: segmentWidth, height: max(1, geometry.size.height - inset * 2))
+                            .glassEffect(
+                                pillTintColor.map { .clear.tint($0.opacity(0.10)) } ?? .clear,
+                                in: Capsule()
+                            )
+                            .offset(x: knobOffset + inset)
+                            .allowsHitTesting(false)
+                            .motionAnimation(
+                                motionTokens.miniPlayerControl,
+                                value: activeIndex,
+                                enabled: motionPolicy != .disabled && !isDragging
+                            )
+                    } else {
+                        Capsule()
+                            .fill(knobFill)
+                            .compositingGroup()
+                            .blendMode(pillTintBlendMode ?? .normal)
+                            .frame(width: segmentWidth, height: max(1, geometry.size.height - inset * 2))
+                            .offset(x: knobOffset + inset)
+                            .allowsHitTesting(false)
+                            .motionAnimation(
+                                motionTokens.miniPlayerControl,
+                                value: activeIndex,
+                                enabled: motionPolicy != .disabled && !isDragging
+                            )
+                    }
+
+                    // Keep semantic identities alive while folding. Reusing array
+                    // position zero for a different mode replaces the visible icon.
+                    ZStack(alignment: .leading) {
+                        ForEach(allModes, id: \.self) { modeValue in
+                            // Keep every icon moving with the expanding track;
+                            // opacity follows the space opening between them.
+                            segmentButton(
+                                systemImage: symbol(for: modeValue),
+                                mode: modeValue,
+                                isSelected: activeMode == modeValue,
+                                width: segmentWidth,
+                                snap: snap
+                            )
+                            .offset(x: CGFloat(index(for: modeValue)) * expandedSegmentWidth * positionProgress)
+                            .opacity(modeValue == activeMode ? 1 : secondaryOpacity)
+                            .allowsHitTesting(modeValue == activeMode || (isExpanded && clampedPhase >= 0.72))
+                            .accessibilityHidden(modeValue != activeMode && (!isExpanded || clampedPhase < 0.72))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, inset)
+                    .clipShape(Capsule())
+                }
+                .frame(width: width, height: geometry.size.height, alignment: .leading)
+                .contentShape(Capsule())
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 4)
+                        .onChanged { value in
+                            guard isExpanded, clampedPhase >= 0.72 else { return }
+                            onInteraction?()
+                            if !isDragging {
+                                isDragging = true
+                                onDragStateChanged?(true)
+                                let thumbCenter = baseOffset + inset + segmentWidth * 0.5
+                                if abs(value.startLocation.x - thumbCenter) <= segmentWidth * 0.75 {
+                                    dragStartOffset = baseOffset
+                                    dragStartIndex = activeIndex
+                                } else {
+                                    let jumpOffset = clampOffset(
+                                        value.startLocation.x - inset - segmentWidth * 0.5,
+                                        maxValue: totalWidth - segmentWidth
+                                    )
+                                    dragStartOffset = jumpOffset
+                                    dragStartIndex = max(0, min(allModes.count - 1, Int(round(jumpOffset / max(1, expandedSegmentWidth)))))
+                                }
+                            }
+                            dragTranslation = value.translation.width
+                        }
+                        .onEnded { value in
+                            guard isDragging else { return }
+                            onInteraction?()
+                            let origin = dragStartOffset ?? baseOffset
+                            let targetIndex = intentTargetIndex(
+                                startIndex: dragStartIndex,
+                                originOffset: origin,
+                                translation: value.translation.width,
+                                predictedTranslation: value.predictedEndTranslation.width,
+                                segmentWidth: expandedSegmentWidth,
+                                maxOffset: totalWidth - segmentWidth,
+                                count: allModes.count
+                            )
+                            let targetMode = modeForIndex(targetIndex)
+                            let commitUpdate = {
+                                optimisticIndex = targetIndex
+                                dragStartOffset = nil
+                                dragTranslation = 0
+                                isDragging = false
+                                if targetMode != mode {
+                                    onModeChange(targetMode)
+                                }
+                            }
+                            if motionPolicy == .disabled {
+                                var tx = Transaction()
+                                tx.disablesAnimations = true
+                                withTransaction(tx, commitUpdate)
+                            } else {
+                                withAnimation(snap, commitUpdate)
+                            }
+                            onDragStateChanged?(false)
+                        }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: expandAlignment)
+            }
+        }
+        .opacity(isEnabled ? 1 : 0.4)
+        .disabled(!isEnabled)
+        .onChange(of: isExpanded) { _, expanded in
+            guard !expanded else { return }
+            if isDragging {
+                onDragStateChanged?(false)
+            }
+            isDragging = false
+            dragStartOffset = nil
+            dragTranslation = 0
+        }
+        .onChange(of: mode) { oldValue, newValue in
+            optimisticIndex = nil
+            guard oldValue != newValue else { return }
+            animatedMode = newValue
+            DispatchQueue.main.async {
+                modeAnimationTrigger += 1
+            }
+        }
+    }
+
+    private func commitModeChange(_ newMode: AppleMusicPlaybackMode, snap: Animation?) {
+        onInteraction?()
+        let nextIndex = index(for: newMode)
+        if motionPolicy == .disabled {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                optimisticIndex = nextIndex
+                onModeChange(newMode)
+            }
+        } else {
+            withAnimation(snap) {
+                optimisticIndex = nextIndex
+                onModeChange(newMode)
+            }
+        }
+    }
+
+    private func handleSegmentTap(_ tappedMode: AppleMusicPlaybackMode, snap: Animation?) {
+        onInteraction?()
+        if tappedMode == mode {
+            onCurrentModeRetap?(tappedMode)
+            return
+        }
+        commitModeChange(tappedMode, snap: snap)
+    }
+
+    private func segmentButton(
+        systemImage: String,
+        mode: AppleMusicPlaybackMode,
+        isSelected: Bool,
+        width: CGFloat,
+        snap: Animation?
+    ) -> some View {
+        Button {
+            handleSegmentTap(mode, snap: snap)
+        } label: {
+            ZStack {
+                Rectangle()
+                    .fill(Color.clear)
+                segmentIcon(systemImage: systemImage, mode: mode, isSelected: isSelected)
+                    .isolatesFullscreenBottomControlRenderingFromGeometryAnimation()
+            }
+            .frame(width: width, height: 28 * scale)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(width: width, height: 28 * scale)
+        .contentShape(Rectangle())
+    }
+
+    private var snapAnimation: Animation? {
+        motionPolicy.animation(for: motionTokens.miniPlayerControl)
+    }
+
+    private var motionPolicy: MotionPolicy {
+        configuredMotionPolicy.resolving(
+            accessibilityReduceMotion: reduceMotion
+        )
+    }
+
+    @ViewBuilder
+    private func segmentIcon(
+        systemImage: String,
+        mode: AppleMusicPlaybackMode,
+        isSelected: Bool
+    ) -> some View {
+        let icon = Image(systemName: systemImage)
+            .font(.system(size: iconSize, weight: .semibold))
+            .foregroundStyle(isSelected ? selectedColor : unselectedColor)
+
+        if isSelected, animatedMode == mode {
+            if useScreenBlend {
+                icon
+                    .symbolEffect(.bounce, value: modeAnimationTrigger)
+                    .compositingGroup()
+                    .blendMode(.screen)
+            } else {
+                icon.symbolEffect(.bounce, value: modeAnimationTrigger)
+            }
+        } else {
+            if useScreenBlend {
+                icon
+                    .compositingGroup()
+                    .blendMode(.screen)
+            } else {
+                icon
+            }
+        }
+    }
+
+    private func symbol(for mode: AppleMusicPlaybackMode) -> String {
+        switch mode {
+        case .sequence:
+            return "list.bullet"
+        case .shuffle:
+            return "shuffle"
+        case .repeatAll:
+            return "repeat"
+        case .repeatOne:
+            return "repeat.1"
+        }
+    }
+
+    private func index(for mode: AppleMusicPlaybackMode) -> Int {
+        switch mode {
+        case .sequence: return 0
+        case .shuffle: return 1
+        case .repeatAll: return 2
+        case .repeatOne: return 3
+        }
+    }
+
+    private func modeForIndex(_ index: Int) -> AppleMusicPlaybackMode {
+        switch index {
+        case 0: return .sequence
+        case 1: return .shuffle
+        case 2: return .repeatAll
+        default: return .repeatOne
+        }
+    }
+
+    private var trackFill: Color {
+        if let pillTintColor {
+            return pillTintColor.opacity(0.12)
+        }
+        return Color.secondary.opacity(0.2)
+    }
+
+    private var knobFill: Color {
+        if let pillTintColor {
+            return pillTintColor.opacity(0.24)
+        }
+        return Color.primary.opacity(0.2)
+    }
+
+    private func clampOffset(_ value: CGFloat, maxValue: CGFloat) -> CGFloat {
+        min(max(0, value), maxValue)
+    }
+}

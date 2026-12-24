@@ -1,0 +1,354 @@
+/* 
+  Localizable.strings (Chinese Simplified)
+*/
+
+// MARK: - Common
+"menu.settings" = "设置…";
+"menu.about_app" = "关于 %@";
+"menu.about_window_title" = "关于";
+
+"sidebar.all_songs" = "所有歌曲";
+"sidebar.playlists" = "播放列表";
+"sidebar.new_playlist" = "新建播放列表";
+"sidebar.edit_playlist" = "编辑播放列表";
+"sidebar.delete_playlist" = "删除播放列表";
+"sidebar.delete_artist" = "删除艺人";
+"sidebar.delete_album" = "删除专辑";
+"sidebar.delete_artist_confirm_title" = "删除艺人？";
+"sidebar.delete_album_confirm_title" = "删除专辑？";
+"sidebar.delete_artist_confirm_message" = "将删除“%@”及其关联的 %d 首歌曲。";
+"sidebar.delete_album_confirm_message" = "将删除“%@”及其关联的 %d 首歌曲。";
+"sidebar.settings" = "设置";
+"sidebar.appearance_light" = "外观：浅色";
+"sidebar.appearance_dark" = "外观：深色";
+"sidebar.appearance_system" = "外观：跟随系统";
+"sidebar.artists" = "艺人";
+"sidebar.albums" = "专辑";
+"sidebar.fullscreen" = "全屏播放";
+"playback.source.local" = "本地";
+"playback.source.apple_music" = "Apple Music";
+"playback.source.system_now_playing" = "其他";
+"playback.source.help" = "切换播放来源";
+"apple_music.not_running" = "Music 未运行";
+"apple_music.temporarily_unavailable" = "暂时无法读取 Music";
+"apple_music.disconnected" = "Music 监听已断开";
+"apple_music.not_playing" = "Apple Music 未播放";
+"system_now_playing.disconnected" = "系统播放监听未连接";
+"system_now_playing.temporarily_unavailable" = "暂时无法读取系统播放";
+"system_now_playing.not_playing" = "其他播放源未播放";
+"system_now_playing.waiting" = "正在连接系统播放源";
+"system_now_playing.connected_empty" = "已连接系统播放源，暂未读到曲目信息";
+"system_now_playing.adapter_unavailable" = "系统播放桥接器不可启动";
+
+// MARK: - Settings General
+"settings.title" = "设置";
+"settings.section.now_playing" = "窗口播放";
+"settings.section.lyrics" = "歌词";
+"settings.section.led" = "LED 电平表";
+"settings.section.language" = "语言";
+"settings.section.about" = "关于";
+
+// MARK: - Settings Language
+"settings.language.title" = "语言";
+"settings.language.auto" = "自动 (系统)";
+"settings.language.en" = "English";
+"settings.language.zh" = "简体中文";
+"settings.language.restart_notice" = "某些更改可能需要重新启动 App 才能完全生效。";
+
+// MARK: - Settings Now Playing
+"settings.now_playing.select_skin" = "选择外观";
+"settings.now_playing.skin_options" = "%@ 选项";
+"skin.classic_led.name" = "画框";
+"skin.classic_led.detail" = "封面";
+"skin.classic_led.show_led" = "显示 LED 电平表";
+"skin.classic_led.show_spectrum" = "显示频谱";
+"skin.apple_style.name" = "Apple 风格";
+"skin.apple_style.detail" = "Melisma 流体网格背景 + 画框封面";
+"skin.rotating_cover.name" = "光碟";
+"skin.rotating_cover.detail" = "黑胶风格光碟";
+"skin.kmgccc_cassette.name" = "磁带";
+"skin.kmgccc_cassette.detail" = "磁带卡座";
+"skin.kmgccc_cassette.show_led" = "显示 LED";
+"skin.kmgccc_cassette.show_kmg" = "显示 kmg";
+"skin.cover_gradient_blur.name" = "全景";
+"skin.cover_gradient_blur.detail" = "封面铺满 + 渐进模糊 + 主色渐变背景（全屏专用）";
+
+// MARK: - Settings Lyrics
+"settings.lyrics.timing" = "时间轴";
+"settings.lyrics.leadin" = "提前量";
+"settings.lyrics.leadin_desc" = "调整歌词行首和行尾单词的出现时机。";
+"settings.lyrics.near_switch_gap" = "紧邻切行阈值";
+"settings.lyrics.near_switch_gap_desc" = "当下一句开始时间与当前句结束时间间隔小于该值时，会在“提前量”剩余时提前切到下一句，并让当前句快速隐退。";
+"settings.lyrics.fonts" = "字体";
+"settings.lyrics.font_size" = "字体大小";
+"settings.lyrics.font_weight" = "字体粗细";
+"settings.lyrics.weight_thin" = "极细";
+"settings.lyrics.weight_light" = "细";
+"settings.lyrics.weight_regular" = "常规";
+"settings.lyrics.weight_medium" = "中等";
+"settings.lyrics.weight_semibold" = "半粗";
+"settings.lyrics.weight_bold" = "粗体";
+"settings.lyrics.weight_black" = "极粗";
+"settings.lyrics.translation_size" = "翻译大小";
+"settings.lyrics.translation_weight" = "翻译粗细";
+"settings.lyrics.chinese_font" = "中文字体";
+"settings.lyrics.english_font" = "英文字体";
+"settings.lyrics.translation_font" = "翻译字体";
+"settings.lyrics.preview" = "预览";
+"settings.lyrics.preview_zh" = "雪把世界删改成更少的字";
+"settings.lyrics.preview_en" = "Snow edits the world into fewer words";
+"settings.lyrics.preview_translation" = "Translation: 雪把世界删改成更少的字 Snow edits the world into fewer words";
+
+
+// MARK: - Settings LED
+"settings.led.live_preview" = "实时预览";
+"settings.led.config" = "配置";
+"settings.led.count" = "LED 数量";
+"settings.led.brightness" = "亮度层级";
+"settings.led.sensitivity" = "音频灵敏度";
+"settings.led.sensitivity_desc" = "较高的数值会使 LED 对安静片段的反应更灵敏。";
+"settings.led.frequency" = "截止频率";
+"settings.led.pregain" = "前置增益";
+"settings.led.transient_threshold" = "瞬态阈值";
+"settings.led.transient_intensity" = "瞬态强度";
+"settings.led.speed" = "响应速度";
+"settings.led.publish_rate" = "刷新率";
+"settings.led.lookahead" = "提前量";
+"settings.led.lookahead_desc" = "延迟音频输出，使音频采样相关动画和歌词能够领先同步。";
+
+// MARK: - Settings About
+"settings.about.version" = "版本 %@";
+"settings.about.description" = "为音乐播放器添加一份随性与独特的美感。感谢你的使用和喜欢！如果有建议或问题，欢迎通过任何方式分享。";
+"settings.about.quote" = "“Where words fail, music speaks.”";
+"settings.about.compliance" = "开源与鸣谢";
+"settings.about.compliance_desc" = "本程序包含或修改了以下开源软件。";
+"settings.about.inspiration" = "灵感与参考";
+"settings.about.inspiration_desc" = "界面设计与动效参考了以下开源项目。";
+"settings.about.inspiration.design" = "设计灵感";
+"settings.about.source_code" = "源代码";
+"settings.about.source_code_desc" = "本程序为开源软件。此版本的完整相应源代码可在以下地址获得：";
+"settings.about.license" = "根据 GNU Affero General Public License v3.0 (AGPL-3.0) 授权。";
+"settings.about.copyright" = "© 2026 kmg. 版权所有。";
+
+// MARK: - Library
+"library.all_songs" = "所有歌曲";
+"library.song_count" = "%d 首歌曲";
+"library.song_count_one" = "%d 首歌曲";
+"library.song_count_filtered" = "%d / %d 首歌曲";
+"library.no_songs" = "无歌曲";
+"library.click_to_import" = "点击工具栏中的“导入”添加音乐。";
+"library.no_results" = "无搜索结果";
+"library.no_matches" = "没有找到匹配 \"%@\" 的歌曲";
+"library.import_desc" = "点击 “导入” 将音乐添加到此播放列表";
+"library.import_btn" = "导入音乐";
+"library.search_placeholder" = "搜索";
+"library.file_missing" = "文件丢失";
+"library.new_playlist_name" = "新建播放列表 %d";
+"library.imported_playlist_name" = "导入于 %@";
+"library.unknown_artist" = "未知艺人";
+"library.unknown_album" = "未知专辑";
+"library.unknown_title" = "未知标题";
+
+// MARK: - Sorting
+"sort.by" = "排序方式";
+"sort.order" = "顺序";
+"sort.imported_time" = "导入时间";
+"sort.added_time" = "添加时间";
+"sort.title" = "标题";
+"sort.artist" = "艺人";
+"sort.duration" = "时长";
+"sort.play_count" = "播放次数";
+"sort.preference" = "偏好程度";
+"sort.custom" = "自定义";
+"sort.ascending" = "升序";
+"sort.descending" = "降序";
+"sort.help" = "排序歌曲";
+
+// MARK: - Context Menu
+"context.play" = "播放";
+"context.play_all" = "全部播放";
+"context.add_to_playlist" = "添加到播放列表";
+"context.remove_from_playlist" = "从播放列表移除";
+"context.new_playlist" = "新建播放列表";
+"context.get_info" = "显示简介";
+"context.delete_from_library" = "从资料库删除";
+"context.delete_confirm" = "删除";
+"context.delete_track_confirm_title" = "删除歌曲？";
+"context.delete_track_confirm_message" = "将从资料库删除“%@”。";
+"context.delete_tracks_confirm_message" = "将从资料库删除 %d 首歌曲。";
+"delete.files_deleted" = "音频文件会一并删除，此操作不可恢复。";
+"delete.files_kept" = "原文件留在原处。";
+"delete.files_recycled" = "原文件会移到废纸篓。";
+"context.delete_history_confirm_title" = "删除播放历史？";
+"context.delete_history_confirm_message" = "将从播放历史删除 %d 条记录。此操作不可恢复。";
+"context.import" = "导入音乐";
+"context.clear_search" = "清除搜索";
+
+// MARK: - Edit Track
+"edit.track.title" = "编辑歌曲信息";
+"edit.track.artwork" = "插图";
+"edit.track.choose_image" = "选择图像...";
+"edit.track.remove_artwork" = "移除插图";
+"edit.track.metadata" = "元数据";
+"edit.track.track_title" = "歌曲标题";
+"edit.track.artist" = "艺人";
+"edit.track.artist_name" = "艺人名称";
+"edit.track.album" = "专辑";
+"edit.track.album_name" = "专辑名称";
+"edit.track.description" = "歌曲描述";
+"edit.track.description_placeholder" = "可选，用于主页歌曲卡片横幅展示";
+"edit.track.duration" = "时长";
+"edit.track.lyrics" = "歌词 (TTML)";
+"edit.track.import_lyrics" = "导入...";
+"edit.track.offset" = "歌词时间偏移";
+"edit.track.reset" = "重置";
+"edit.track.offset_desc" = "将所有歌词时间轴提前或延后。";
+"edit.track.paste_desc" = "可粘贴 TTML、LRC 或逐字歌词，其他格式会自动转为 TTML。";
+"edit.track.cancel" = "取消";
+"edit.track.save" = "保存更改";
+
+// MARK: - Edit Playlist
+"edit.playlist.name" = "播放列表名称";
+"edit.playlist.placeholder" = "我的播放列表";
+"edit.playlist.tracks_count" = "%d 首歌曲";
+"edit.playlist.delete" = "删除播放列表";
+"edit.playlist.delete_confirm" = "删除";
+"edit.playlist.delete_confirm_title" = "删除播放列表？";
+"edit.playlist.delete_desc" = "这将移除播放列表，但不会删除歌曲文件本身。";
+"header.generate_artwork" = "生成封面";
+"header.search_artist_artwork" = "查找艺人封面";
+"header.import_artwork" = "导入封面";
+"header.restore_default_album_artwork" = "恢复默认专辑封面";
+
+// MARK: - Search LDDC
+"search.lddc.title" = "歌词查找 (LDDC)";
+"search.lddc.song" = "歌名";
+"search.lddc.artist" = "艺人";
+"search.lddc.mode" = "模式";
+"search.lddc.translation" = "翻译";
+"search.lddc.platform" = "平台";
+"search.lddc.search" = "搜索";
+"search.lddc.results_count" = "搜索结果 (%d)";
+"search.lddc.preview" = "歌词预览";
+"search.lddc.apply" = "应用到本曲";
+"search.lddc.original" = "原文";
+"search.lddc.translated" = "翻译";
+"search.lddc.close" = "关闭";
+"search.lddc.partial_failed" = "部分平台搜索失败：\n%@";
+"search.lddc.not_found" = "未找到歌词";
+"search.lddc.qm" = "QQ音乐";
+"search.lddc.kg" = "酷狗";
+"search.lddc.ne" = "网易云";
+"search.lddc.mode_line" = "逐行";
+"search.lddc.mode_verbatim" = "逐词";
+
+// MARK: - Errors
+"error.lddc.not_running" = "LDDC 服务未运行";
+"error.lddc.health_failed" = "LDDC 服务健康检查失败";
+"error.lddc.startup_failed" = "LDDC 服务启动失败: %@";
+"error.lddc.no_candidates" = "未找到服务启动候选项";
+"error.lddc.all_candidates_failed" = "所有启动尝试均失败";
+"error.lddc.port_failed" = "无法找到可用端口";
+"error.lddc.request_failed" = "请求失败: %@";
+"error.lddc.invalid_resp" = "服务端返回无效响应";
+"error.ttml.script_not_found" = "转换脚本未找到: %@";
+"error.ttml.python_not_found" = "Python 运行环境未找到";
+"error.ttml.output_not_found" = "TTML 输出文件未生成";
+"error.ttml.failed" = "转换失败: %@";
+"error.ttml.unknown" = "未知错误";
+
+// MARK: - Mini Player
+"mini.not_playing" = "未在播放";
+"lyrics.empty_state" = "这才是真正的音乐。";
+"lyrics.menu.copy" = "拷贝歌词";
+"lyrics.menu.show_translation" = "显示翻译";
+"lyrics.menu.show_romanization" = "显示发音";
+
+// MARK: - Notifications / Alerts
+"alert.loading" = "加载中...";
+"alert.toggle_lyrics" = "切换歌词面板";
+"alert.play_pause" = "播放/暂停";
+"alert.next" = "下一首";
+"alert.previous" = "上一首";
+"alert.enter_fullscreen" = "进入全屏";
+"menu.customize_toolbar" = "自定义工具栏…";
+
+// MARK: - Menu
+"menu.import_music" = "导入音乐…";
+"menu.new_playlist" = "新建播放列表";
+"menu.toggle_multiselect" = "进入多选模式";
+"menu.toggle_sidebar" = "切换侧边栏";
+"menu.toggle_lyrics" = "切换歌词面板";
+"menu.open_fullscreen_player" = "打开全屏播放器";
+"menu.playback" = "播放控制";
+"menu.enter_window_now_playing" = "进入窗口播放";
+"menu.enter_windowed_fullscreen_now_playing" = "进入窗口全屏";
+"menu.play" = "播放";
+"menu.pause" = "暂停";
+"menu.play_pause" = "播放/暂停";
+"menu.next_track" = "下一首";
+"menu.previous_track" = "上一首";
+"menu.seek_backward" = "快退 3 秒";
+"menu.seek_forward" = "快进 3 秒";
+"menu.show_main_window" = "显示主窗口";
+"menu.toggle_queue" = "切换播放队列";
+"menu.playback_order" = "播放顺序";
+"menu.sequence" = "顺序播放";
+"menu.shuffle" = "随机播放";
+"menu.repeat_one" = "单曲循环";
+"menu.stop_after_track" = "播完暂停";
+"menu.help_center" = "帮助中心";
+"menu.submit_feedback" = "提交反馈";
+"menu.github" = "GitHub";
+
+// MARK: - Fullscreen
+"fullscreen.exit" = "退出全屏";
+"fullscreen.refresh_lyrics_colors" = "刷新歌词";
+
+// MARK: - Cover Gradient Blur Skin
+"skin.cover_gradient_blur.edge_fill_pixel" = "拉伸";
+"skin.cover_gradient_blur.edge_fill_mirror" = "镜像";
+"skin.cover_gradient_blur.edge_fill_mode" = "右侧填充";
+"dsp.preset.flat" = "平直";
+
+"cover.no_results" = "未找到封面";
+"artwork.renovation.decline" = "我不需要";
+
+
+// MARK: - External playback access
+"external.access.checking" = "正在检查";
+"external.access.retry" = "重新检测";
+"external.apple.automation" = "自动化权限";
+"external.apple.needs_consent" = "尚未连接";
+"external.apple.music_closed" = "“音乐”未打开";
+"external.apple.denied" = "访问已关闭";
+"external.apple.allowed" = "已允许访问";
+"external.apple.unavailable" = "无法连接";
+"external.apple.connecting" = "正在连接“音乐”";
+"external.apple.confirming" = "等待你的确认";
+"external.apple.connect" = "连接 Apple Music";
+"external.apple.open_automation" = "打开自动化设置";
+"external.apple.connect_detail" = "连接后，Muci 可以跟随“音乐”中的曲目并控制播放。需要时会先打开“音乐”，再由 macOS 询问是否允许。";
+"external.apple.confirm_detail" = "请在 macOS 的弹窗中点击“允许”。";
+"external.apple.denied_detail" = "前往“系统设置 → 隐私与安全 → 自动化”，展开 Muci 并打开“音乐”。如果列表里没有 Muci，请确认正在使用最新版的正式安装包。";
+"external.apple.allowed_detail" = "Muci 可以跟随“音乐”中的曲目并控制播放。";
+"external.apple.package_detail" = "当前安装的 Muci 无法申请自动化权限，请安装最新版正式安装包。";
+"external.apple.launch_detail" = "请手动打开“音乐”，如果出现初次设置，请先完成后再连接。";
+"external.apple.error_detail" = "macOS 无法检查自动化权限（错误 %d）。保持“音乐”打开，再试一次。";
+"external.apple.settings_open_failed" = "未能打开系统设置。请从苹果菜单打开，再按上面的路径操作。";
+"external.apple.runtime_package" = "无法连接 Apple Music";
+"external.apple.runtime_settings" = "未连接 Apple Music";
+"external.other.connection" = "播放信息连接";
+"external.other.not_checked" = "尚未检测";
+"external.other.receiving" = "已读到播放信息";
+"external.other.waiting" = "等待播放信息";
+"external.other.ready" = "组件就绪，等待播放";
+"external.other.missing_adapter" = "缺少播放组件";
+"external.other.missing_test" = "缺少诊断组件";
+"external.other.timeout" = "检测超时";
+"external.other.check_failed" = "检测失败";
+"external.other.check_detail" = "这里检查 Muci 能否读取系统播放信息。";
+"external.other.receiving_detail" = "Muci 正在读取其他播放器的曲目信息。";
+"external.other.ready_detail" = "请先在其他 App 播放一首歌，再在 Muci 里选择“其他播放器”。";
+"external.other.install_detail" = "当前安装包缺少组件。如果问题持续，请重新安装正式版。";
+"external.other.failure_detail" = "请先在其他 App 播放一首歌，然后重新检测。";

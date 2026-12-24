@@ -1,0 +1,309 @@
+//
+//  FullscreenLyricsTabView.swift
+//  myPlayer2
+//
+//  kmgccc_player - Fullscreen Lyrics Settings Tab
+//
+
+import SwiftUI
+
+/// Lyrics settings tab for fullscreen playback: shared timing, fullscreen fonts, and preview.
+struct FullscreenLyricsTabView: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(LyricsViewModel.self) private var lyricsVM
+    @Environment(PlaybackCoordinator.self) private var playbackCoordinator
+    @EnvironmentObject private var themeStore: ThemeStore
+    @Environment(\.fullscreenSettingsPresentationStyle) private var presentationStyle
+    @Environment(\.settingsAppForegroundColors) private var appColors
+
+    @State private var fullscreenLyricsUsesPerSkinTypography: Bool =
+        AppSettings.shared.fullscreenLyricsUsesPerSkinTypography
+    // Keep the seven typography values as one state snapshot. This prevents a
+    // skin switch from briefly mixing the old skin's values with the new
+    // skin's values while SwiftUI updates individual controls.
+    @State private var fullscreenLyricsTypography: FullscreenLyricsTypography =
+        AppSettings.shared.effectiveFullscreenLyricsTypography
+    @State private var lyricsSpringDuration: Double = AppSettings.shared.lyricsSpringDuration
+    @State private var lyricsSpringBounce: Double = AppSettings.shared.lyricsSpringBounce
+    @State private var lyricsDynamicSpringDurationEnabled: Bool = AppSettings.shared.lyricsDynamicSpringDurationEnabled
+    @State private var lyricsDiscreteWordHighlightEnabled: Bool = AppSettings.shared.lyricsDiscreteWordHighlightEnabled
+    @State private var lyricsRenderQuality: AppSettings.LyricsRenderQuality = AppSettings.shared.lyricsRenderQuality
+    @State private var pendingSpringSettingsRefreshTask: Task<Void, Never>?
+    @State private var pendingTypographyRefreshTask: Task<Void, Never>?
+
+    private let fontWeights: [(label: LocalizedStringKey, value: Int)] = [
+        ("settings.lyrics.weight_thin", 100),
+        ("settings.lyrics.weight_light", 300),
+        ("settings.lyrics.weight_regular", 400),
+        ("settings.lyrics.weight_medium", 500),
+        ("settings.lyrics.weight_semibold", 600),
+        ("settings.lyrics.weight_bold", 700),
+        ("settings.lyrics.weight_black", 900),
+    ]
+
+    /// The settings the selected fullscreen skin reads; the rest stay out of the way.
+    private var skinUse: SkinLyricsSettingsUse {
+        SkinRegistry.fullscreenSkin(for: settings.fullscreen.skinID).lyricsSettingsUse(on: .fullscreen)
+    }
+
+    var body: some View {
+        let use = skinUse
+        VStack(alignment: .leading, spacing: presentationStyle.sectionSpacing) {
+            if use.renderQuality || use.highlight {
+                appearanceSection(use)
+                    .settingsSearchAnchor("lyrics.appearance")
+            }
+            if use.spring {
+                springSection
+                    .settingsSearchAnchor("lyrics.spring")
+            }
+            if use.fonts {
+                fontsSection
+                    .settingsSearchAnchor("lyrics.fonts")
+            }
+
+            if use.preview && !presentationStyle.usesMaterialSectionCards {
+                previewSection
+                    .settingsSearchAnchor("lyrics.preview")
+            }
+
+            if use.timing {
+                LyricsTimingConfigSection(showsLineSwitchTiming: use.lineSwitchTiming)
+                    .environment(settings)
+                    .environment(lyricsVM)
+                    .settingsSearchAnchor("lyrics.timing")
+            }
+
+            if presentationStyle.isCompact, playbackCoordinator.activeSource.isExternal {
+                ExternalLyricsTimingSection(sources: [playbackCoordinator.activeSource])
+            }
+        }
+        .onAppear {
+            syncStateFromSettings()
+        }
+        .onChange(of: fullscreenLyricsUsesPerSkinTypography) { _, newValue in
+            settings.fullscreenLyricsUsesPerSkinTypography = newValue
+            syncStateFromSettings()
+        }
+        .onChange(of: settings.fullscreen.skinID) { _, _ in
+            syncStateFromSettings()
+        }
+        .onChange(of: fullscreenLyricsTypography) { _, _ in syncToSettings(debounceLyrics: true) }
+        .onChange(of: lyricsSpringDuration) { _, _ in syncSpringSettingsDebounced() }
+        .onChange(of: lyricsSpringBounce) { _, _ in syncSpringSettingsDebounced() }
+        .onChange(of: lyricsDynamicSpringDurationEnabled) { _, _ in
+            syncToSettings()
+            NotificationCenter.default.post(name: .lyricSpringSettingsDidSettle, object: nil)
+        }
+        .onChange(of: lyricsDiscreteWordHighlightEnabled) { _, _ in
+            syncToSettings()
+            NotificationCenter.default.post(name: .lyricHighlightModeDidChange, object: nil)
+        }
+        .onChange(of: lyricsRenderQuality) { _, newValue in
+            settings.lyricsRenderQuality = newValue
+        }
+    }
+
+    private func appearanceSection(_ use: SkinLyricsSettingsUse) -> some View {
+        SettingsSection("外观") {
+            VStack(alignment: .leading, spacing: presentationStyle.groupSpacing) {
+                if use.renderQuality {
+                    LyricsRenderQualitySlider(quality: $lyricsRenderQuality)
+                }
+
+                if use.highlight {
+                    SettingsSwitchRow(
+                        title: "减弱高亮",
+                        isOn: $lyricsDiscreteWordHighlightEnabled,
+                        titleFont: presentationStyle.rowLabelFont,
+                        titleColor: presentationStyle.settingsPrimaryTextColor(appColors: appColors),
+                        info: "开启后歌词逐字亮起。"
+                    )
+                }
+            }
+        }
+    }
+
+    private var springSection: some View {
+        SettingsSection("滚动弹性") {
+            LyricsSpringSettingsControls(
+                duration: $lyricsSpringDuration,
+                bounce: $lyricsSpringBounce,
+                dynamicDuration: $lyricsDynamicSpringDurationEnabled
+            )
+        }
+    }
+
+    private var fontsSection: some View {
+        SettingsSection("字体") {
+            VStack(alignment: .leading, spacing: presentationStyle.groupSpacing) {
+                SettingsSwitchRow(
+                    title: "按皮肤单独设置字体",
+                    isOn: $fullscreenLyricsUsesPerSkinTypography,
+                    titleFont: presentationStyle.rowLabelFont,
+                    detailFont: presentationStyle.captionFont,
+                    titleColor: presentationStyle.settingsPrimaryTextColor(appColors: appColors),
+                    detailColor: presentationStyle.settingsTertiaryTextColor(appColors: appColors)
+                )
+
+                Divider().padding(.vertical, presentationStyle.dividerVerticalPadding)
+
+                DSPRangeSliderRow(
+                    title: "主歌词字号",
+                    value: $fullscreenLyricsTypography.mainFontSize,
+                    range: 24...72,
+                    step: 1,
+                    unit: "px",
+                    fractionDigits: 0
+                )
+
+                HStack {
+                    Text("主歌词字重")
+                        .font(.system(size: presentationStyle.rowFontSize, weight: .medium))
+                        .foregroundStyle(presentationStyle.settingsPrimaryTextColor(appColors: appColors))
+                        .settingsRowLabelColumn()
+                    Spacer()
+                    Picker("", selection: $fullscreenLyricsTypography.mainFontWeight) {
+                        ForEach(fontWeights, id: \.value) { weight in
+                            Text(weight.label).tag(weight.value)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: presentationStyle.compactPickerWidth)
+                }
+
+                Divider().padding(.vertical, presentationStyle.dividerVerticalPadding)
+
+                DSPRangeSliderRow(
+                    title: "翻译字号",
+                    value: $fullscreenLyricsTypography.translationFontSize,
+                    range: 12...36,
+                    step: 1,
+                    unit: "px",
+                    fractionDigits: 0
+                )
+
+                HStack {
+                    Text("翻译字重")
+                        .font(.system(size: presentationStyle.rowFontSize, weight: .medium))
+                        .foregroundStyle(presentationStyle.settingsPrimaryTextColor(appColors: appColors))
+                        .settingsRowLabelColumn()
+                    Spacer()
+                    Picker("", selection: $fullscreenLyricsTypography.translationFontWeight) {
+                        ForEach(fontWeights, id: \.value) { weight in
+                            Text(weight.label).tag(weight.value)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: presentationStyle.compactPickerWidth)
+                }
+
+                Divider().padding(.vertical, presentationStyle.dividerVerticalPadding)
+
+                DeferredLyricsFontPickerRows(
+                    mainFontNameZh: $fullscreenLyricsTypography.mainFontNameZh,
+                    mainFontNameEn: $fullscreenLyricsTypography.mainFontNameEn,
+                    translationFontName: $fullscreenLyricsTypography.translationFontName,
+                    zhTitle: "中文字体",
+                    enTitle: "英文字体",
+                    translationTitle: "翻译字体"
+                )
+            }
+        }
+    }
+
+    private var previewSection: some View {
+        SettingsSection("预览") {
+            LyricsPreviewCard(
+                title: "",
+                isDarkCard: true,
+                mainWeight: fullscreenLyricsTypography.mainFontWeight,
+                translationWeight: fullscreenLyricsTypography.translationFontWeight,
+                mainFontNameZh: fullscreenLyricsTypography.mainFontNameZh,
+                mainFontNameEn: fullscreenLyricsTypography.mainFontNameEn,
+                translationFontName: fullscreenLyricsTypography.translationFontName,
+                mainFontSize: fullscreenLyricsTypography.mainFontSize,
+                translationFontSize: fullscreenLyricsTypography.translationFontSize
+            )
+        }
+    }
+
+    private func syncStateFromSettings() {
+        fullscreenLyricsUsesPerSkinTypography = settings.fullscreenLyricsUsesPerSkinTypography
+        fullscreenLyricsTypography = settings.effectiveFullscreenLyricsTypography
+        lyricsSpringDuration = settings.lyricsSpringDuration
+        lyricsSpringBounce = settings.lyricsSpringBounce
+        lyricsDynamicSpringDurationEnabled = settings.lyricsDynamicSpringDurationEnabled
+        lyricsDiscreteWordHighlightEnabled = settings.lyricsDiscreteWordHighlightEnabled
+        lyricsRenderQuality = settings.lyricsRenderQuality
+    }
+
+    private func syncToSettings(debounceLyrics: Bool = false) {
+        let typography = fullscreenLyricsTypography
+        if settings.fullscreenLyricsUsesPerSkinTypography {
+            settings.setFullscreenLyricsTypography(
+                typography,
+                for: settings.fullscreen.skinID
+            )
+        } else {
+            settings.fullscreenLyricsFontNameZh = typography.mainFontNameZh
+            settings.fullscreenLyricsFontNameEn = typography.mainFontNameEn
+            settings.fullscreenLyricsTranslationFontName = typography.translationFontName
+            settings.fullscreenLyricsFontWeight = typography.mainFontWeight
+            settings.fullscreenLyricsTranslationFontWeight = typography.translationFontWeight
+            settings.fullscreenLyricsFontSize = typography.mainFontSize
+            settings.fullscreenLyricsTranslationFontSize = typography.translationFontSize
+        }
+        settings.lyricsSpringEnabled = true
+        settings.lyricsSpringDuration = lyricsSpringDuration
+        settings.lyricsSpringBounce = lyricsSpringBounce
+        settings.lyricsDynamicSpringDurationEnabled = lyricsDynamicSpringDurationEnabled
+        settings.lyricsDiscreteWordHighlightEnabled = lyricsDiscreteWordHighlightEnabled
+        if debounceLyrics {
+            scheduleTypographyRefresh()
+        } else {
+            lyricsVM.refreshConfigFromSettings()
+        }
+    }
+
+    private func scheduleTypographyRefresh() {
+        pendingTypographyRefreshTask?.cancel()
+        pendingTypographyRefreshTask = Task { @MainActor in
+            do {
+                // A slider emits one value per pointer tick. Persist each value
+                // immediately, but rebuild the native glyph layout only after
+                // the short burst settles so a drag cannot schedule dozens of
+                // full document reflows in one frame.
+                try await Task.sleep(for: .milliseconds(120))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            lyricsVM.refreshConfigFromSettings()
+            pendingTypographyRefreshTask = nil
+        }
+    }
+
+    private func syncSpringSettingsDebounced() {
+        settings.lyricsSpringEnabled = true
+        settings.lyricsSpringDuration = lyricsSpringDuration
+        settings.lyricsSpringBounce = lyricsSpringBounce
+        settings.lyricsDynamicSpringDurationEnabled = lyricsDynamicSpringDurationEnabled
+
+        pendingSpringSettingsRefreshTask?.cancel()
+        pendingSpringSettingsRefreshTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .seconds(1))
+            } catch {
+                return
+            }
+            lyricsVM.refreshConfigFromSettings()
+            NotificationCenter.default.post(name: .lyricSpringSettingsDidSettle, object: nil)
+        }
+    }
+
+    private var selectedFullscreenSkinName: String {
+        SkinRegistry.fullscreenOptions.first(where: { $0.id == settings.fullscreen.skinID })?.name
+            ?? settings.fullscreen.skinID
+    }
+}

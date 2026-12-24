@@ -1,0 +1,1112 @@
+//
+//  SettingView.swift
+//  SimpleLiveTVOS
+//
+//  Created by pangchong on 2023/11/22.
+//
+
+import SwiftUI
+import AngelLiveCore
+import AngelLiveDiagnosticsUI
+import AngelLiveDependencies
+import Combine
+import Kingfisher
+import SharedAssets
+
+extension Int: @retroactive Identifiable {
+    public var id: Int { self }
+}
+
+struct TVSettingsPanelHeader: View {
+    let title: String
+    let subtitle: String
+    @Environment(\.tvSettingsColumn) private var inSettingsColumn
+    @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 46
+    @ScaledMetric(relativeTo: .subheadline) private var subtitleSize: CGFloat = 23
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(inSettingsColumn ? .system(size: titleSize, weight: .bold) : TVTypography.panelTitle)
+                .foregroundStyle(inSettingsColumn ? Color.white : Color.primary)
+                .accessibilityAddTraits(.isHeader)
+            Text(subtitle)
+                .font(inSettingsColumn ? .system(size: subtitleSize, weight: .regular) : TVTypography.cardMeta)
+                .foregroundStyle(inSettingsColumn ? Color.white.opacity(0.58) : Color.secondary)
+                .tvReadableCopy()
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct TVSettingsMenuPreview<Graphic: View>: View {
+    let title: String
+    let explanation: String
+    let summary: Text
+    @ViewBuilder var graphic: Graphic
+
+    var body: some View {
+        VStack(spacing: 28) {
+            graphic
+            Text(title)
+                .font(TVTypography.panelTitle)
+                .foregroundStyle(.primary)
+                .accessibilityAddTraits(.isHeader)
+            Text(explanation)
+                .font(TVTypography.body)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .tvReadableCopy(maxWidth: 640, centered: true)
+            summary
+                .font(TVTypography.cardTitle)
+                .foregroundStyle(.primary)
+                .monospacedDigit()
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+                .background(.quaternary, in: Capsule())
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct TVSettingsColumn<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 28) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, TVLayout.verticalSafeArea)
+        }
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .contentMargins(.bottom, 80, for: .scrollContent)
+        .tvSettingsScrollFade()
+        .environment(\.tvSettingsColumn, true)
+    }
+}
+
+struct TVSettingsGroup<Rows: View>: View {
+    let title: String
+    @ViewBuilder var rows: Rows
+
+    var body: some View {
+        let titleGap: CGFloat = 12
+        let rowHeight = TVLayout.settingRowHeight
+        VStack(alignment: .leading, spacing: titleGap) {
+            Text(title)
+                .font(TVTypography.groupHeader)
+                .foregroundStyle(TVSurface.groupHeader)
+                .accessibilityAddTraits(.isHeader)
+                // 首行尚在底缘渐隐区外时，一并隐去标题，避免留下孤立的分组名。
+                .visualEffect { effect, geometry in
+                    let bottom = geometry.bounds(of: .scrollView)?.maxY ?? .infinity
+                    let visible = bottom - geometry.size.height - titleGap
+                    return effect.opacity(Double(min(1, max(0, (visible - rowHeight / 2) / (rowHeight / 2)))))
+                }
+            VStack(alignment: .leading, spacing: 14) { rows }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .focusSection()
+    }
+}
+
+extension View {
+    func tvSettingsScrollFade() -> some View {
+        scrollClipDisabled()
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 64)
+                    Rectangle().fill(.black)
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 64)
+                }
+                // 保留原生按钮聚焦后的横向轮廓和阴影。
+                .padding(.horizontal, -TVLayout.horizontalSafeArea)
+            }
+    }
+}
+
+extension AnyTransition {
+    static func tvSettingsSubpage(isDetail: Bool, reduceMotion: Bool) -> AnyTransition {
+        .asymmetric(
+            insertion: .tvSubpagePushTransition(isForward: isDetail, reduceMotion: reduceMotion),
+            removal: .tvSubpagePushTransition(isForward: !isDetail, reduceMotion: reduceMotion)
+        )
+    }
+}
+
+struct SettingView: View {
+
+    let appearancePlatforms: PlatformViewModel
+    let playlistArtworkRevision: UInt
+
+    private static let titles = ["账号管理", "来源管理", "通用设置", "弹幕设置", "数据同步", "历史记录", "开源许可", "清除缓存", "关于", "问题诊断与反馈", "翻译与字幕", "播放时间轴", "赞助商"]
+    private static let sponsorsIndex = 12
+    private static let platformAppearanceIndex = 13
+    private static let menuIcons: [Int: (icon: KubaiIconName, palette: AngelLiveSettingIconPalette)] = [
+        0: (.userCheck, .brandCoralChecked),
+        1: (.puzzle, .mintTeal),
+        2: (.sliders, .systemBlue),
+        3: (.messageSquare, .messageGreen),
+        4: (.cloudSync, .skyCyan),
+        5: (.history, .amberOrange),
+        6: (.fileText, .violet),
+        7: (.trash, .coralRed),
+        8: (.info, .royalBlue),
+        9: (.activity, .tangerine),
+        10: (.languages, .indigo),
+        11: (.clock, .steelBlue),
+        sponsorsIndex: (.heart, .rosePink),
+        platformAppearanceIndex: (.sparkles, .brandCoral)
+    ]
+    private static let menuGroups: [(title: String, indices: [Int])] = [
+        ("账号与扩展", [0, 1, 4, 5]),
+        ("播放与外观", [platformAppearanceIndex, 2, 3, 10]),
+        ("存储与调试", [9, 11, 7]),
+        ("关于", [sponsorsIndex, 6, 8])
+    ]
+    @State private var selectedIndex: Int? = nil
+    @State private var fullScreenIndex: Int? = nil
+    @State private var lastFocusedIndex: Int?
+    @StateObject var settingStore = SettingStore()
+    @ObservedObject private var syncService = PlatformCredentialSyncService.shared
+    @State private var supportDiagnosticsService = SupportDiagnosticsService.shared
+    @Environment(AppState.self) var appViewModel
+    @Environment(\.supportDiagnosticsEnabled) private var supportDiagnosticsEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var focusedIndex: Int?
+    @State private var previewIndex: Int?
+    @State private var licenseSummary = "正在读取开源许可…"
+    @State private var cacheSizeText: String = "计算中..."
+    @State private var isClearingCache = false
+    @State private var showClearCacheConfirm = false
+
+    // 需要在右侧半屏显示的页面索引
+    private var halfScreenIndices: Set<Int> { [0, 2, 3, 4, 10, Self.platformAppearanceIndex] }
+
+    var body: some View {
+        settingsContent
+            .fullScreenCover(item: $fullScreenIndex, onDismiss: restoreFullScreenFocus) { index in
+                fullScreenContentView(for: index)
+            }
+            .onChange(of: appViewModel.capabilities.supportsPluginAccounts) { _, supported in
+                if !supported, selectedIndex == 0 { closeHalfScreen() }
+            }
+            .onChange(of: appViewModel.showPluginManagement) { _, presented in
+                if !presented, appViewModel.selection == 3 { restoreFullScreenFocus() }
+            }
+            .task {
+                await refreshCacheSize()
+            }
+            .alert(
+                "确认清除所有缓存?",
+                isPresented: $showClearCacheConfirm
+            ) {
+                Button("取消", role: .cancel) {}
+                Button("清除", role: .destructive) {
+                    Task { await clearAllCaches() }
+                }
+            } message: {
+                Text("将清理图片缓存、旧版本和网络临时文件，保留收藏与登录状态。")
+            }
+    }
+
+    private var settingsContent: some View {
+        HStack(spacing: TVLayout.gridCardSpacing) {
+            ZStack {
+                preview(for: activePreviewIndex)
+                    .id(activePreviewIndex)
+                    .transition(.tvDetailCrossfadeTransition(reduceMotion: reduceMotion))
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.vertical, TVLayout.verticalSafeArea)
+            .animation(TVMotion.detailCrossfade(reduceMotion: reduceMotion), value: activePreviewIndex)
+
+            ZStack(alignment: .topLeading) {
+                if let selectedIndex {
+                    halfScreenContentView(for: selectedIndex)
+                        .transition(.tvSettingsSubpage(isDetail: true, reduceMotion: reduceMotion))
+                } else {
+                    settingsMenu
+                        .transition(.tvSettingsSubpage(isDetail: false, reduceMotion: reduceMotion))
+                }
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .animation(TVMotion.panelSubpage(reduceMotion: reduceMotion), value: selectedIndex)
+        }
+        .padding(.horizontal, TVLayout.horizontalSafeArea)
+        .background { TVCanvasBackground() }
+        .ignoresSafeArea(.container)
+    }
+
+    private var preferredMenuIndex: Int {
+        if let lastFocusedIndex, shouldShowMenuItem(lastFocusedIndex) { return lastFocusedIndex }
+        return shouldShowMenuItem(0) ? 0 : 1
+    }
+
+    private var activePreviewIndex: Int {
+        if let selectedIndex { return selectedIndex }
+        if let fullScreenIndex { return fullScreenIndex }
+        if let index = previewIndex, shouldShowMenuItem(index) { return index }
+        return preferredMenuIndex
+    }
+
+    private var settingsMenu: some View {
+        ScrollViewReader { proxy in
+            TVSettingsColumn {
+                ForEach(Self.menuGroups, id: \.title) { group in
+                    TVSettingsGroup(title: group.title) {
+                        ForEach(group.indices.filter { shouldShowMenuItem($0) }, id: \.self) { index in
+                            settingsMenuRow(index)
+                                .id(index)
+                        }
+                    }
+                }
+            }
+            .defaultFocus($focusedIndex, preferredMenuIndex)
+            .onAppear {
+                // 从半屏子页返回时菜单会重新挂载，先让原入口回到可见区域。
+                guard lastFocusedIndex != nil, fullScreenIndex == nil else { return }
+                let target = preferredMenuIndex
+                proxy.scrollTo(target, anchor: .center)
+                focusedIndex = target
+            }
+        }
+    }
+
+    private func settingsMenuRow(_ index: Int) -> some View {
+        Button {
+            lastFocusedIndex = focusedIndex ?? index
+            previewIndex = index
+            if index == 1 {
+                appViewModel.showPluginManagement = true
+            } else if index == 7 {
+                showClearCacheConfirm = true
+            } else if halfScreenIndices.contains(index) {
+                selectedIndex = index
+            } else {
+                fullScreenIndex = index
+            }
+        } label: {
+            MenuRowLabel(index: index, title: menuTitle(for: index), status: rowStatus(for: index),
+                         isClearingCache: index == 7 && isClearingCache) {
+                guard focusedIndex == index, selectedIndex == nil, fullScreenIndex == nil else { return }
+                previewIndex = index
+            }
+        }
+        .buttonStyle(TVSettingButtonStyle())
+        .focusEffectDisabled()
+        .focused($focusedIndex, equals: index)
+        .disabled(index == 7 && isClearingCache)
+        .accessibilityHint(previewExplanation(for: index))
+    }
+
+    private struct MenuRowLabel: View {
+        let index: Int
+        let title: String
+        let status: String?
+        let isClearingCache: Bool
+        let preview: () -> Void
+        @Environment(\.isFocused) private var focused
+
+        var body: some View {
+            TVSettingRowSurface(title: HStack(spacing: 16) {
+                if let entry = SettingView.menuIcons[index] {
+                    SettingRowKubaiIcon(
+                        entry.icon, palette: entry.palette, size: 28, frameWidth: 36, isActive: focused
+                    )
+                    .environment(\.colorScheme, focused ? .light : .dark)
+                }
+                Text(title)
+            }) { isFocused in
+                HStack(spacing: 12) {
+                    if isClearingCache { ProgressView() }
+                    if let status {
+                        Text(status)
+                            .font(TVTypography.cardMeta)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    if index != 7 {
+                        Image(systemName: "chevron.forward")
+                            .font(TVTypography.badge)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .foregroundStyle(isFocused ? TVSurface.focusForeground : .white.opacity(0.66))
+            }
+            .task(id: focused) {
+                guard focused else { return }
+                do { try await Task.sleep(for: .milliseconds(100)) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                preview()
+            }
+        }
+    }
+
+    private func restoreFullScreenFocus() {
+        guard selectedIndex == nil, fullScreenIndex == nil else { return }
+        focusedIndex = preferredMenuIndex
+    }
+
+    private func menuTitle(for index: Int) -> String {
+        switch index {
+        case Self.platformAppearanceIndex: "平台页外观"
+        default: Self.titles[index]
+        }
+    }
+
+    @ViewBuilder
+    private func preview(for index: Int) -> some View {
+        let title = menuTitle(for: index)
+        let explanation = previewExplanation(for: index)
+        if index == Self.platformAppearanceIndex {
+            TVSettingsPlatformAppearancePreview(
+                platforms: appearancePlatforms,
+                catalogRevision: appViewModel.pluginAvailability.catalogRevision,
+                playlistArtworkRevision: playlistArtworkRevision,
+                title: title,
+                explanation: explanation
+            )
+            .allowsHitTesting(false)
+        } else {
+            TVSettingsMenuPreview(title: title, explanation: explanation, summary: Text(previewSummary(for: index))) {
+                if let entry = Self.menuIcons[index] {
+                    SettingRowKubaiIcon(entry.icon, palette: entry.palette, size: 128, frameWidth: 128)
+                }
+            }
+            .task(id: index) {
+                guard index == 6 else { return }
+                do {
+                    let packages = try await OpenSourceAcknowledgementsLoader.load(bundle: .main)
+                    licenseSummary = "\(packages.acknowledgements.count) 个开源组件"
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    licenseSummary = "无法读取开源许可"
+                }
+            }
+        }
+    }
+
+    private func previewExplanation(for index: Int) -> String {
+        switch index {
+        case 0: "查看各平台的账号状态，登录账号或退出登录。"
+        case 1: "添加和管理直播流链接、M3U 播放列表或订阅源。"
+        case 2: "选择打开 AngelLive 时显示的页面，调整播放偏好和应用外观。"
+        case 3: "调整弹幕字号、速度和显示区域，设置人像避让和屏蔽关键词。"
+        case 4: appViewModel.capabilities.supportsPluginAccounts
+            ? "管理收藏、账号和平台页外观的 iCloud 同步，或通过局域网同步数据。"
+            : "管理收藏和平台页外观的 iCloud 同步。"
+        case 5: "查看最近看过的直播、短剧和点播内容，继续观看或删除记录。"
+        case 6: "查看 AngelLive 使用的开源组件及其许可条款。"
+        case 7: "清理图片缓存、旧版本和网络临时文件，保留收藏与登录状态。"
+        case 8: "查看 AngelLive 版本、使用说明和反馈方式。"
+        case 9: "录制出现问题时的操作和诊断信息，帮助排查故障。"
+        case 10: "自动翻译房间标题和弹幕，管理实时字幕需要的识别文件和语音包。"
+        case 11: "按时间查看播放事件，定位起播、卡顿和恢复过程中的问题。"
+        case Self.sponsorsIndex: SponsorAcknowledgements.introduction
+        case Self.platformAppearanceIndex: "调整平台页的网格、卡片背景、图标和排列顺序。"
+        default: "管理 AngelLive 偏好设置。"
+        }
+    }
+
+    private func rowStatus(for index: Int) -> String? {
+        switch index {
+        case 0:
+            let ids = appViewModel.pluginAvailability.loginRequiredInstalledPluginIds
+            guard !ids.isEmpty else { return nil }
+            return ids.contains { syncService.isLoggedIn(pluginId: $0) } ? "已登录" : "未登录"
+        case 1:
+            let count = appearancePlatforms.platformInfo.count
+            if count > 0 { return "\(count) 个平台" }
+            let subscriptions = appViewModel.pluginSourceManager.sourceURLs.count
+            return subscriptions > 0 ? "\(subscriptions) 个订阅源" : "尚未添加"
+        case 2: return "启动页：\(appViewModel.startupTab.displayTitle)"
+        case 3: return appViewModel.danmuSettingsViewModel.showDanmu ? "已开启" : "已关闭"
+        case 4: return syncSummary
+        case 7: return isClearingCache ? "清理中…" : cacheSizeText
+        case 9: return supportDiagnosticsService.isRecording ? "录制中" : nil
+        default: return nil
+        }
+    }
+
+    private func previewSummary(for index: Int) -> String {
+        switch index {
+        case 2: return "启动默认打开 · \(appViewModel.startupTab.displayTitle)"
+        case 3:
+            let settings = appViewModel.danmuSettingsViewModel
+            return settings.showDanmu ? "已开启 · 字号 \(settings.danmuFontSize)" : "已关闭"
+        case 4: return "iCloud 收藏同步 · \(syncSummary)"
+        case 5:
+            let rooms = appViewModel.historyViewModel.watchList.count
+            return rooms == 0 ? "直播 · 短剧 · 点播" : "最近访问 \(rooms) 个房间"
+        case 6: return licenseSummary
+        case 8:
+            let info = Bundle.main.infoDictionary
+            let version = info?["CFBundleShortVersionString"] as? String ?? ""
+            let build = info?["CFBundleVersion"] as? String ?? ""
+            return "AngelLive \(version) (\(build))"
+        case 9: return supportDiagnosticsService.isRecording ? "录制中" : "未录制"
+        case 10:
+            let translation = RoomTranslationSettings.shared
+            let title = translation.isEnabled ? "标题已开启" : "标题已关闭"
+            let danmaku = translation.isDanmakuEnabled ? "弹幕已开启" : "弹幕已关闭"
+            return "\(title) · \(danmaku)"
+        case 11: return "\(PlaybackEventLog.shared.entries.count) 个播放事件"
+        case Self.sponsorsIndex: return "扫码查看合作项目"
+        default: return rowStatus(for: index) ?? "AngelLive"
+        }
+    }
+
+    private var syncSummary: String {
+        let model = appViewModel.favoriteViewModel
+        guard model.favoriteICloudSyncEnabled else { return "已关闭" }
+        switch model.syncStatus {
+        case .syncing: return "同步中"
+        case .success: return "已同步"
+        case .error: return "同步失败"
+        case .notLoggedIn: return "未登录"
+        }
+    }
+
+    private func shouldShowMenuItem(_ index: Int) -> Bool {
+        switch index {
+        case 0: appViewModel.capabilities.supportsPluginAccounts
+        case 9: supportDiagnosticsEnabled
+        case 11: appViewModel.generalSettingsViewModel.developerModeEnabled
+        default: true
+        }
+    }
+
+    // MARK: - 半屏内容视图（账号管理、通用设置、弹幕设置）
+    @ViewBuilder
+    private func halfScreenContentView(for index: Int) -> some View {
+        switch index {
+        case 0: // 账号管理
+            accountSettings
+        case 2: // 通用设置
+            GeneralSettingView(onClose: { closeHalfScreen() })
+                .environment(appViewModel)
+        case 3: // 弹幕设置
+            TVDanmakuSettingsPage(onClose: { closeHalfScreen() })
+                .environment(appViewModel)
+        case 4: // 数据同步
+            SyncManagementView(onBack: { closeHalfScreen() })
+                .environment(appViewModel)
+        case 10: // 翻译与字幕
+            TranslationSettingView(remoteInputService: appViewModel.remoteInputService)
+                .tvBackCommand { closeHalfScreen() }
+        case Self.platformAppearanceIndex:
+            TVPlatformAppearanceControls(platforms: appearancePlatforms, isSettingsPage: true, onClose: closeHalfScreen)
+        default:
+            EmptyView()
+        }
+    }
+
+    private var accountSettings: some View {
+        AccountManagementView(onBack: { closeHalfScreen() })
+            .environmentObject(settingStore)
+            .environment(appViewModel)
+            .environment(appViewModel.pluginAvailability)
+            .onAppear {
+                guard supportDiagnosticsEnabled else { return }
+                supportDiagnosticsService.recordAction(.openedAccountManagement)
+            }
+    }
+
+    private func closeHalfScreen() {
+        selectedIndex = nil
+    }
+
+    private func closeFullScreen() {
+        fullScreenIndex = nil
+    }
+
+    // MARK: - 全屏内容视图
+    @ViewBuilder
+    private func fullScreenContentView(for index: Int) -> some View {
+        switch index {
+        case 5: // 历史记录
+            TVHistoryListView(appViewModel: appViewModel, onClose: { closeFullScreen() })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { TVCanvasBackground() }
+        case 6: // 开源许可
+            OpenSourceListView()
+                .interactiveDismissDisabled()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { TVCanvasBackground() }
+        case 8: // 关于
+            AboutUSView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { TVCanvasBackground() }
+                .interactiveDismissDisabled()
+                .tvBackCommand { closeFullScreen() }
+        case 9: // 问题诊断与反馈
+            NavigationStack {
+                SupportDiagnosticsView()
+            }
+            .preferredColorScheme(.dark)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { TVCanvasBackground() }
+        case 11: // 播放时间轴
+            NavigationStack {
+                PlaybackTimelineView(onClose: { closeFullScreen() })
+                    .navigationTitle("播放时间轴")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { TVCanvasBackground() }
+        case Self.sponsorsIndex:
+            TVSponsorAcknowledgementsView(onClose: { closeFullScreen() })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { TVCanvasBackground() }
+                .interactiveDismissDisabled()
+                .tvBackCommand { closeFullScreen() }
+        default:
+            EmptyView()
+        }
+    }
+
+    // MARK: - 缓存维护
+    private func refreshCacheSize() async {
+        let total = await CacheMaintenanceService.currentTotalSize(imageCache: Self.kingfisherBridge)
+        await MainActor.run {
+            guard !isClearingCache else { return }
+            cacheSizeText = CacheMaintenanceService.formatBytes(total)
+        }
+    }
+
+    private func clearAllCaches() async {
+        await MainActor.run { isClearingCache = true }
+        let total = await CacheMaintenanceService.purgeAllAndAwaitSettled(imageCache: Self.kingfisherBridge)
+        await PluginAppGroupSync.syncToAppGroupAsync()
+        await MainActor.run {
+            cacheSizeText = CacheMaintenanceService.formatBytes(total)
+            isClearingCache = false
+        }
+    }
+
+    private static let kingfisherBridge = CacheMaintenanceService.ImageCacheBridge(
+        measureBytes: {
+            await withCheckedContinuation { (cont: CheckedContinuation<Int64, Never>) in
+                ImageCache.default.calculateDiskStorageSize { result in
+                    cont.resume(returning: (try? result.get()).map(Int64.init) ?? 0)
+                }
+            }
+        },
+        clearDisk: {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                ImageCache.default.clearDiskCache { cont.resume() }
+            }
+        },
+        clearMemory: {
+            ImageCache.default.clearMemoryCache()
+        }
+    )
+}
+
+// MARK: - Room title translation
+
+@MainActor
+private protocol TVRoomTranslationSettings: AnyObject {
+    var isEnabled: Bool { get set }
+    var isDanmakuEnabled: Bool { get set }
+    var engine: RoomTranslationEngine { get set }
+    var targetLanguage: String { get set }
+    var cloudBaseURL: String { get }
+    var cloudModel: String { get }
+    var hasAPIKey: Bool { get }
+    func saveCloudConfigurationAsync(baseURL: String, model: String, apiKey: String) async throws
+    func deleteAPIKeyAsync() async throws
+}
+
+@MainActor
+private protocol TVRoomTranslationService: AnyObject {
+    var lastErrorMessage: String? { get }
+    func clearError()
+    func testTranslation() async throws -> String
+}
+
+extension RoomTranslationSettings: TVRoomTranslationSettings {}
+extension RoomTitleTranslationService: TVRoomTranslationService {}
+
+struct TranslationSettingView: View {
+    private let remoteInputService: RemoteInputService?
+
+    private struct TargetLanguage: Identifiable {
+        let code: String
+        let name: String
+
+        var id: String { code }
+    }
+
+    private let targetLanguages = [
+        TargetLanguage(code: "zh-Hans", name: "中文简体"),
+        TargetLanguage(code: "zh-Hant", name: "中文繁体"),
+        TargetLanguage(code: "en", name: "英语"),
+        TargetLanguage(code: "ja", name: "日语"),
+        TargetLanguage(code: "ko", name: "韩语")
+    ]
+
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settings: any TVRoomTranslationSettings
+    @State private var translationService: any TVRoomTranslationService
+    @State private var inputSessionID = UUID()
+    @State private var isInputActive = false
+    @State private var isVisible = false
+    @State private var showsSpeechResources = false
+    @State private var loadedConfiguration = false
+    @State private var receivedRemoteInput = false
+    @State private var baseURL = ""
+    @State private var model = ""
+    @State private var apiKey = ""
+    @State private var isSaving = false
+    @State private var isTesting = false
+    @State private var isDeletingKey = false
+    @State private var inlineMessage: String?
+    @State private var testResult: String?
+    @State private var activeTask: Task<Void, Never>?
+    @State private var testGeneration = UUID()
+    @FocusState private var focusedField: Field?
+
+    init(remoteInputService: RemoteInputService) {
+        self.remoteInputService = remoteInputService
+        _settings = State(initialValue: RoomTranslationSettings.shared)
+        _translationService = State(initialValue: RoomTitleTranslationService.shared)
+    }
+
+#if DEBUG
+    init(auditFixture: TVUIAuditTranslationFixture) {
+        remoteInputService = nil
+        _settings = State(initialValue: auditFixture)
+        _translationService = State(initialValue: auditFixture)
+    }
+#endif
+
+    private enum Field: Hashable {
+        case enabled
+        case danmakuEnabled
+        case targetLanguage
+        case baseURL
+        case model
+        case apiKey
+        case save
+        case delete
+        case test
+    }
+
+    private var configurationNeedsSave: Bool {
+        let normalizedBaseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return normalizedBaseURL != settings.cloudBaseURL
+            || normalizedModel != settings.cloudModel
+            || !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var isBusy: Bool { isSaving || isTesting || isDeletingKey }
+
+    private var canTest: Bool {
+        guard !isBusy else { return false }
+        return !configurationNeedsSave
+            && settings.hasAPIKey
+            && !settings.cloudBaseURL.isEmpty
+            && !settings.cloudModel.isEmpty
+    }
+
+    private var isEditingConfiguration: Bool {
+        focusedField == .baseURL || focusedField == .model || focusedField == .apiKey
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 28) {
+                    TVSettingsPanelHeader(title: "翻译与字幕", subtitle: "设置自动翻译，准备实时字幕所需的文件。")
+                    translationOptions
+                    LiveSubtitleSettingsSection()
+                        .environment(\.tvSpeechResourcesPresented, $showsSpeechResources)
+                    cloudConfiguration
+                }
+                .font(TVTypography.body)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, TVLayout.verticalSafeArea)
+            }
+            .tvSettingsScrollFade()
+            .defaultFocus($focusedField, .enabled)
+            .onChange(of: isEditingConfiguration) { _, editing in
+                guard editing else { return }
+                // 进入任一输入框时，让整张二维码和输入框一起进入可读区域。
+                withAnimation(TVMotion.detailCrossfade(reduceMotion: reduceMotion)) {
+                    proxy.scrollTo(Field.baseURL, anchor: .center)
+                }
+            }
+        }
+        .onAppear {
+            isVisible = true
+            if !loadedConfiguration {
+                if settings.engine != .llm { settings.engine = .llm }
+                baseURL = settings.cloudBaseURL
+                model = settings.cloudModel
+                loadedConfiguration = true
+            }
+            updateInputSession()
+        }
+        .onChange(of: settings.targetLanguage) { _, _ in resetTranslationFeedback() }
+        .onDisappear {
+            isVisible = false
+            endInputSession()
+            testGeneration = UUID()
+            activeTask?.cancel()
+            activeTask = nil
+            isTesting = false
+        }
+        .onChange(of: showsSpeechResources) { _, _ in updateInputSession() }
+        .onChange(of: scenePhase) { _, phase in
+            updateInputSession()
+            if phase == .background && isTesting { resetTranslationFeedback() }
+        }
+    }
+
+    private var translationOptions: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            translationToggle("自动翻译房间标题", isOn: Binding(
+                get: { settings.isEnabled },
+                set: { settings.isEnabled = $0 }
+            ))
+            .focused($focusedField, equals: .enabled)
+
+            translationToggle("自动翻译弹幕", isOn: Binding(
+                get: { settings.isDanmakuEnabled },
+                set: { settings.isDanmakuEnabled = $0 }
+            ))
+            .focused($focusedField, equals: .danmakuEnabled)
+
+            HStack {
+                Text("翻译成")
+                Spacer()
+                Picker("翻译成", selection: Binding(
+                    get: { settings.targetLanguage },
+                    set: { settings.targetLanguage = $0 }
+                )) {
+                    ForEach(targetLanguages) { language in
+                        Text(language.name).tag(language.code)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .focused($focusedField, equals: .targetLanguage)
+                .accessibilityLabel("翻译成")
+            }
+            .frame(minHeight: TVLayout.defaultControlHeight)
+
+            explanation("自动识别标题和弹幕的语言。翻译不成功时显示原文。")
+        }
+        .focusSection()
+    }
+
+    @ViewBuilder
+    private func translationToggle(_ title: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
+        TVSettingToggleRow(title, isOn: isOn)
+    }
+
+    private var cloudConfiguration: some View {
+        let inputURL = isInputActive ? remoteInputService?.translationInputURL(id: inputSessionID) : nil
+        return VStack(alignment: .leading, spacing: 16) {
+            Text("大模型翻译")
+                .font(TVTypography.panelSection)
+                .accessibilityAddTraits(.isHeader)
+            explanation("Apple TV 不支持系统翻译。请使用支持 Chat Completions 的服务，API 地址通常以 /v1 结尾。")
+
+            HStack(alignment: .center, spacing: 28) {
+                if remoteInputService != nil {
+                    remoteInputCode(inputURL)
+                }
+                configurationFields
+            }
+            .id(Field.baseURL)
+
+            if inputURL != nil {
+                explanation("手机扫码填写。内容在局域网内以明文传输，请仅在可信网络中使用，并在电视上核对后保存。")
+            }
+            if receivedRemoteInput {
+                Label("已收到手机输入，请核对并保存配置。", systemImage: "checkmark.circle")
+                    .font(TVTypography.cardMeta)
+                    .foregroundStyle(.primary)
+                    .tvReadableCopy()
+            }
+
+            explanation("翻译时只发送文字，不上传音频。服务商可能收费。API Key 仅保存在本机。")
+            if configurationNeedsSave && !receivedRemoteInput {
+                explanation("请先保存配置，再测试翻译。")
+            }
+            if let error = inlineMessage ?? translationService.lastErrorMessage {
+                explanation(error, color: .red)
+            }
+            if let testResult {
+                explanation("翻译结果：\(testResult)", color: .primary)
+            }
+            configurationActions
+
+            Button(action: testTranslation) {
+                HStack(spacing: 10) {
+                    Text("测试翻译")
+                    if isTesting { ProgressView() }
+                }
+            }
+            .frame(minHeight: TVLayout.defaultControlHeight)
+            .focused($focusedField, equals: .test)
+            .disabled(!canTest)
+        }
+        .focusSection()
+    }
+
+    @ViewBuilder
+    private func remoteInputCode(_ url: URL?) -> some View {
+        let unavailable: LocalizedStringKey = "扫码暂不可用，请检查局域网连接或直接在电视上输入。"
+        if let url {
+            TVRenderedQRCode(payload: url.absoluteString, failureMessage: unavailable)
+                .accessibilityLabel("手机扫码填写翻译配置")
+                .accessibilityIdentifier("tv.settings.translation.qr")
+        } else {
+            Text(unavailable)
+                .font(TVTypography.cardMeta)
+                .foregroundStyle(.secondary)
+                .tvReadableCopy(maxWidth: 304, centered: true)
+                .frame(width: 304, height: 304)
+        }
+    }
+
+    private var configurationFields: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            configurationField("API 地址", field: .baseURL) {
+                TextField("https://api.example.invalid/v1", text: editableDraft($baseURL))
+                    .keyboardType(.URL)
+            }
+            configurationField("模型名称", field: .model) {
+                TextField("模型名称", text: editableDraft($model))
+            }
+            configurationField("API Key", field: .apiKey) {
+                SecureField(settings.hasAPIKey ? "已保存，留空不修改" : "API Key", text: editableDraft($apiKey))
+                    .privacySensitive()
+            }
+        }
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .disabled(isBusy)
+    }
+
+    private func editableDraft(_ draft: Binding<String>) -> Binding<String> {
+        Binding(get: { draft.wrappedValue }, set: { value in
+            guard !isBusy, value != draft.wrappedValue else { return }
+            draft.wrappedValue = value
+            receivedRemoteInput = false
+            if inlineMessage != nil || testResult != nil || translationService.lastErrorMessage != nil {
+                resetTranslationFeedback()
+            }
+        })
+    }
+
+    private func configurationField<Input: View>(
+        _ title: String, field: Field, @ViewBuilder input: () -> Input
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(TVTypography.cardMeta)
+                .foregroundStyle(.secondary)
+            input()
+                .font(TVTypography.cardTitle)
+                .frame(maxWidth: .infinity, minHeight: TVLayout.defaultControlHeight)
+                .focused($focusedField, equals: field)
+                .accessibilityLabel(title)
+        }
+    }
+
+    private var configurationActions: some View {
+        HStack(spacing: 18) {
+            Button(action: saveConfiguration) {
+                HStack(spacing: 10) {
+                    Text("保存配置")
+                    if isSaving { ProgressView() }
+                }
+            }
+            .focused($focusedField, equals: .save)
+
+            if settings.hasAPIKey {
+                Button("删除 API Key", role: .destructive, action: deleteAPIKey)
+                    .focused($focusedField, equals: .delete)
+            }
+        }
+        .font(TVTypography.cardTitle)
+        .frame(minHeight: TVLayout.defaultControlHeight)
+        .disabled(isBusy)
+    }
+
+    private func explanation(_ text: String, color: Color = .secondary) -> some View {
+        Text(text)
+            .font(TVTypography.cardMeta)
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+            .tvReadableCopy()
+    }
+
+    private func updateInputSession() {
+        guard isVisible, scenePhase == .active, !showsSpeechResources, let remoteInputService else {
+            endInputSession()
+            return
+        }
+        // 透明语音包弹层和视图生命周期都可能触发恢复，同一次展示只发一张新码。
+        guard !isInputActive else { return }
+        let session = UUID()
+        inputSessionID = session
+        isInputActive = true
+        remoteInputService.beginTranslationInput(id: session) { event in
+            guard isVisible, isInputActive, inputSessionID == session, !showsSpeechResources, !isBusy else { return false }
+            resetTranslationFeedback()
+            if let address = event.baseURL { baseURL = address }
+            if let name = event.model { model = name }
+            if let key = event.apiKey { apiKey = key }
+            receivedRemoteInput = true
+            return true
+        }
+    }
+
+    private func endInputSession() {
+        guard isInputActive else { return }
+        isInputActive = false
+        remoteInputService?.endTranslationInput(id: inputSessionID)
+    }
+
+    private func saveConfiguration() {
+        guard !isBusy else { return }
+        resetTranslationFeedback()
+        isSaving = true
+        Task { [address = baseURL, modelName = model, key = apiKey] in
+            defer { isSaving = false }
+            do {
+                try await settings.saveCloudConfigurationAsync(baseURL: address, model: modelName, apiKey: key)
+                baseURL = settings.cloudBaseURL
+                model = settings.cloudModel
+                apiKey = ""
+                receivedRemoteInput = false
+            } catch {
+                inlineMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func deleteAPIKey() {
+        guard !isBusy else { return }
+        resetTranslationFeedback()
+        isDeletingKey = true
+        Task {
+            defer { isDeletingKey = false }
+            do {
+                try await settings.deleteAPIKeyAsync()
+                apiKey = ""
+                receivedRemoteInput = false
+            } catch {
+                inlineMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func testTranslation() {
+        guard canTest else { return }
+        let generation = UUID()
+        testGeneration = generation
+        activeTask?.cancel()
+        isTesting = true
+        activeTask = Task { @MainActor in
+            guard !Task.isCancelled, testGeneration == generation else { return }
+            inlineMessage = nil
+            testResult = nil
+            translationService.clearError()
+            defer {
+                if testGeneration == generation {
+                    isTesting = false
+                    activeTask = nil
+                }
+            }
+
+            do {
+                let result = try await translationService.testTranslation()
+                guard !Task.isCancelled, testGeneration == generation else { return }
+                testResult = result
+            } catch {
+                guard !Task.isCancelled, testGeneration == generation else { return }
+                inlineMessage = translationService.lastErrorMessage
+                    ?? (error as? RoomTranslationError)?.recoveryMessage(for: settings.engine)
+                    ?? (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func resetTranslationFeedback() {
+        testGeneration = UUID()
+        activeTask?.cancel()
+        activeTask = nil
+        isTesting = false
+        inlineMessage = nil
+        testResult = nil
+        translationService.clearError()
+    }
+}
+
+#if DEBUG
+@MainActor @Observable
+final class TVUIAuditTranslationFixture: TVRoomTranslationSettings, TVRoomTranslationService {
+    var isEnabled = true
+    var isDanmakuEnabled = false
+    var engine: RoomTranslationEngine = .llm
+    var targetLanguage = "zh-Hans"
+    private(set) var cloudBaseURL = "https://api.example.invalid/v1"
+    private(set) var cloudModel = "fixture-model"
+    private(set) var hasAPIKey = true
+    var lastErrorMessage: String? { nil }
+
+    func saveCloudConfigurationAsync(baseURL: String, model: String, apiKey: String) async throws {
+        let address = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: address),
+              components.scheme?.lowercased() == "https",
+              components.host?.isEmpty == false,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil else {
+            throw RoomTranslationError.invalidBaseURL
+        }
+        let name = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw RoomTranslationError.invalidModel }
+        let hasReplacement = !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard hasReplacement || (hasAPIKey && cloudBaseURL == address) else {
+            throw RoomTranslationError.apiKeyRequired
+        }
+        cloudBaseURL = address
+        cloudModel = name
+        hasAPIKey = true
+    }
+
+    func deleteAPIKeyAsync() async throws { hasAPIKey = false }
+
+    func clearError() {}
+
+    func testTranslation() async throws -> String {
+        switch targetLanguage {
+        case "zh-Hant": "海岸自然觀察與潮汐記錄"
+        case "en": "Coastal wildlife and tide observations"
+        case "ja": "海岸の自然観察と潮汐の記録"
+        case "ko": "해안 자연 관찰과 조석 기록"
+        default: "海岸自然观察与潮汐记录"
+        }
+    }
+}
+#endif
+
+#Preview {
+    SettingView(appearancePlatforms: PlatformViewModel(), playlistArtworkRevision: 0)
+        .environment(AppState())
+}

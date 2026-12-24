@@ -1,0 +1,53 @@
+<section class="library" data-filter>
+  <header>
+    <h1>{{ ui.heading }}</h1>
+    <p>{{ ui.intro }}</p>
+    <label class="finder" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
+      <input type="search" placeholder="{{ ui.searchGuide }}" aria-label="{{ ui.searchGuide }}" autocomplete="off">
+    </label>
+  </header>
+  <div class="home-section__inner">
+    {% assign groups = site.data.chapters | group_by: 'group' %}
+    <nav class="guide-jumps" aria-label="{{ ui.all | escape }}">
+      {% for group in groups %}
+      <a href="#group-{{ group.name }}">{{ ui[group.name] }}</a>
+      {% endfor %}
+      <a href="#group-install">{{ ui.install }} · {{ t.support }}</a>
+    </nav>
+    {% for group in groups %}
+    <div data-group>
+      <h2 id="group-{{ group.name }}">{{ ui[group.name] }}</h2>
+      <nav class="catalog">
+        {% for chapter in group.items %}
+          {% assign article = local_pages | where: 'view', chapter.view | first %}
+          <a href="{{ article.url }}" data-match="{{ article.search_terms | escape }} {{ article.short | escape }} {{ chapter.controls | escape }} {{ article.heading | escape }} {{ article.check | escape }} {{ article.example | escape }} {{ article.outcome | escape }} {{ article.steps | join: ' ' | escape }} {{ article.question | escape }} {{ article.tip | escape }}">
+            <svg class="icon tile" aria-hidden="true"><use href="#{{ chapter.icon }}"/></svg>
+            <div><strong>{{ article.title | escape }}</strong><span>{{ article.description | escape }}</span></div>
+            <svg class="icon forward" aria-hidden="true"><use href="#arrow"/></svg>
+          </a>
+        {% endfor %}
+      </nav>
+    </div>
+    {% endfor %}
+    <div data-group>
+      <h2 id="group-install">{{ ui.install }} · {{ t.support }}</h2>
+      <nav class="catalog install">
+        {% for platform in site.data.packages %}
+          <a href="{{ t.root }}{{ site.data.routes[platform.id] }}" data-match="{{ t[platform.id] | escape }} {{ platform.links | map: 'name' | join: ' ' }}">
+            <svg class="icon tile" aria-hidden="true"><use href="#os-logo-{{ platform.id }}"/></svg>
+            <div><strong dir="ltr">{{ platform.name }}</strong><span dir="ltr">{{ platform.links | map: 'name' | join: ' / ' }}</span></div>
+            <svg class="icon forward" aria-hidden="true"><use href="#arrow"/></svg>
+          </a>
+        {% endfor %}
+        {% assign support = local_pages | where: 'view', 'support' | first %}
+        <a href="{{ support.url }}" data-match="{{ support.fixes | join: ' ' | escape }}">
+          <svg class="icon tile" aria-hidden="true"><use href="#check"/></svg>
+          <div><strong>{{ support.title | escape }}</strong><span>{{ support.description | escape }}</span></div>
+          <svg class="icon forward" aria-hidden="true"><use href="#arrow"/></svg>
+        </a>
+      </nav>
+    </div>
+    <p role="status" hidden>{{ ui.empty }}</p>
+  </div>
+</section>

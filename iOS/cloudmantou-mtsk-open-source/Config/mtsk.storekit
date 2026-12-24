@@ -1,0 +1,65 @@
+{
+  "appPolicies" : {
+    "eula" : "",
+    "policies" : [
+      {
+        "locale" : "en_US",
+        "policyText" : "",
+        "policyURL" : ""
+      }
+    ]
+  },
+  "identifier" : "9E0411E5",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "6.29",
+      "familyShareable" : false,
+      "internalID" : "6831956472",
+      "localizations" : [
+        {
+          "description" : "一次购买，永久解锁多人朗读、自定义第三方语音与语音包、官方听书模型不限时长、灯下主题、自定义主题与字体、备份导出及 iCloud 备份。",
+          "displayName" : "红笺墨语 Pro 终身版",
+          "locale" : "zh_Hans"
+        },
+        {
+          "description" : "Lifetime multi-role TTS, custom voice packs, unlimited official TTS, themes, fonts, exports & iCloud backup.",
+          "displayName" : "MTSK Pro Lifetime",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.mantou.mtsk.pro.lifetime",
+      "referenceName" : "Pro Lifetime",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_askToBuyEnabled" : false,
+    "_billingGracePeriodEnabled" : false,
+    "_billingIssuesEnabled" : false,
+    "_disableDialogs" : false,
+    "_failTransactionsEnabled" : false,
+    "_locale" : "zh_Hans",
+    "_renewalBillingIssuesEnabled" : false,
+    "_storefront" : "USA",
+    "_storeKitErrors" : [
+
+    ],
+    "_timeRate" : 0
+  },
+  "subscriptionBundleGroups" : [
+
+  ],
+  "subscriptionGroups" : [
+
+  ],
+  "subscriptionSuiteGroups" : [
+
+  ],
+  "version" : {
+    "major" : 6,
+    "minor" : 3
+  }
+}

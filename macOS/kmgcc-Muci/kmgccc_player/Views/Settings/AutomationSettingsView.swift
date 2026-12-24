@@ -1,0 +1,375 @@
+import AppKit
+import PlayerAutomationProtocol
+import SwiftUI
+
+/// Settings for the local automation control planes. The business
+/// capabilities remain shared by the App, CLI and MCP; this view only owns
+/// the user-facing switches and connection guidance.
+@MainActor
+struct AutomationSettingsView: View {
+    @Environment(AppSettings.self) private var settings
+    @EnvironmentObject private var appSession: AppSessionHost
+
+    @State private var isDiagnosticsExpanded = false
+    @State private var didCopyMCPConfiguration = false
+    @State private var didCopyCLICommand = false
+    @State private var didCopySkillPath = false
+    @State private var didCopySkillPrompt = false
+    @State private var isSkillAdvancedExpanded = false
+
+    private struct MCPServerConfiguration: Encodable {
+        let command: String
+        let args: [String]
+    }
+
+    private struct MCPConfiguration: Encodable {
+        let mcpServers: [String: MCPServerConfiguration]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            SettingsHeaderLabel("自动化与智能", systemImage: "sparkles.rectangle.stack")
+
+            SettingsSection("本机自动化") {
+                VStack(alignment: .leading, spacing: 14) {
+                    SettingsSwitchRow(
+                        title: "启用本机自动化",
+                        isOn: automationBinding,
+                        detail: "让本机上的 MCP、CLI 和脚本访问播放器。"
+                    )
+                }
+            }
+            .settingsSearchAnchor("automation.general")
+
+            SettingsSection("Agent 技能") {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(
+                        """
+                        复制下面的安装指令，粘贴给你常用的 Agent 工具，例如 Claude、Codex、WorkBuddy。它会读取技能目录并完成安装。
+                        命令走本机自动化接口，播放器没运行时第一条命令会自动启动它。
+                        """
+                    )
+                    .settingsDescriptionStyle()
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 10) {
+                        Spacer(minLength: 12)
+
+                        Button {
+                            copySkillPrompt()
+                        } label: {
+                            Label(
+                                didCopySkillPrompt ? "已复制" : "复制安装指令",
+                                systemImage: didCopySkillPrompt ? "checkmark" : "doc.on.doc"
+                            )
+                        }
+                        .buttonStyle(AppPanelButtonStyle())
+                    }
+
+                    DisclosureGroup("高级", isExpanded: $isSkillAdvancedExpanded) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            commandBlock(
+                                title: "技能目录",
+                                command: AutomationSkillInstaller.exportDirectory().path,
+                                buttonTitle: didCopySkillPath ? "已复制" : "复制路径",
+                                buttonSystemImage: didCopySkillPath ? "checkmark" : "doc.on.doc",
+                                action: copySkillPath
+                            )
+
+                            commandBlock(
+                                title: "命令行",
+                                command: cliHelpCommand,
+                                buttonTitle: didCopyCLICommand ? "已复制" : "复制命令",
+                                buttonSystemImage: didCopyCLICommand ? "checkmark" : "doc.on.doc",
+                                action: copyCLICommand
+                            )
+                        }
+                        .padding(.top, 8)
+                    }
+                }
+            }
+            .settingsSearchAnchor("automation.skill")
+            .task { syncAgentSkillExport() }
+
+            SettingsSection("MCP 接入") {
+                VStack(alignment: .leading, spacing: 14) {
+                    commandBlock(
+                        title: "MCP stdio",
+                        command: "player-automation mcp-stdio --profile core",
+                        buttonTitle: didCopyMCPConfiguration ? "已复制" : "复制 MCP 配置",
+                        buttonSystemImage: didCopyMCPConfiguration ? "checkmark" : "doc.on.doc",
+                        action: copyMCPConfiguration
+                    )
+
+                    Text("配置可直接粘贴到 agent 工具的配置文件。")
+                        .settingsDescriptionStyle()
+                }
+            }
+            .settingsSearchAnchor("automation.mcp")
+
+            TrustedAudioRootSettingsSection()
+                .settingsSearchAnchor("automation.trusted")
+
+            SettingsSection("运行状态") {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 10) {
+                        Image(systemName: appSession.isAutomationRunning ? "circle.fill" : "circle")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(
+                                appSession.isAutomationRunning
+                                    ? Color.green
+                                    : Color.secondary
+                            )
+                        Text("自动化服务")
+                            .settingsRowLabelStyle()
+                        Spacer(minLength: 12)
+                        Text(appSession.isAutomationRunning ? "运行中" : "未运行")
+                            .settingsDescriptionStyle()
+                            .foregroundStyle(
+                                appSession.isAutomationRunning
+                                    ? Color.green
+                                    : Color.secondary
+                            )
+                    }
+
+                    DisclosureGroup("高级诊断", isExpanded: $isDiagnosticsExpanded) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("底层 IPC 端点（仅供诊断排查）")
+                                .settingsSectionTitleStyle()
+                            Text(AutomationIPCServer.defaultSocketURL.path)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                        .padding(.top, 8)
+                    }
+                }
+            }
+            .settingsSearchAnchor("automation.status")
+
+            // SettingsSection("内置 AI") {
+            //     Text("内置 AI 尚未启用。")
+            //         .settingsDescriptionStyle()
+            // }
+        }
+    }
+
+    private var automationBinding: Binding<Bool> {
+        Binding(
+            get: {
+                settings.automationEndpointEnabled
+                    && settings.automationMCPEnabled
+                    && settings.automationCLIEnabled
+            },
+            set: { newValue in
+                settings.automationEndpointEnabled = newValue
+                settings.automationMCPEnabled = newValue
+                settings.automationCLIEnabled = newValue
+                Task { @MainActor in
+                    _ = await appSession.setAutomationEndpointEnabled(newValue)
+                }
+            }
+        )
+    }
+
+    private func commandBlock(
+        title: String,
+        command: String,
+        buttonTitle: String,
+        buttonSystemImage: String,
+        info: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title)
+                .settingsInfoHint(info)
+                .settingsSectionTitleStyle()
+
+            HStack(spacing: 10) {
+                commandField(command)
+
+                Button(action: action) {
+                    Label(buttonTitle, systemImage: buttonSystemImage)
+                }
+                .buttonStyle(AppPanelButtonStyle())
+            }
+        }
+    }
+
+    private func commandField(_ command: String) -> some View {
+        Text(command)
+            .font(.system(.callout, design: .monospaced))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .textSelection(.enabled)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
+            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private var cliHelpCommand: String {
+        "\"$HOME/Library/Application Support/\(AutomationSkillInstaller.bundleIdentifier)/Automation/bin/muci-automation\" cli --help"
+    }
+
+    private var mcpConfigurationJSON: String {
+        let configuration = MCPConfiguration(
+            mcpServers: [
+                "muci": MCPServerConfiguration(
+                    command: AutomationSkillInstaller.exportExecutableURL().path,
+                    args: ["mcp-stdio", "--profile", "core"]
+                )
+            ]
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(configuration),
+              let json = String(data: data, encoding: .utf8) else {
+            return ""
+        }
+        return json
+    }
+
+    private func copyMCPConfiguration() {
+        let json = mcpConfigurationJSON
+        guard !json.isEmpty, prepareExportedCommand() else { return }
+        copyToPasteboard(json)
+        didCopyMCPConfiguration = true
+    }
+
+    private func copyCLICommand() {
+        guard prepareExportedCommand() else { return }
+        copyToPasteboard(cliHelpCommand)
+        didCopyCLICommand = true
+    }
+
+    private func prepareExportedCommand() -> Bool {
+        guard let executable = AutomationSkillInstaller.automationExecutableURL else { return false }
+        do {
+            try AutomationSkillInstaller.syncExecutableExport(executableURL: executable)
+            return true
+        } catch {
+            Log.warning("Could not export the automation command", category: .ui)
+            return false
+        }
+    }
+
+    private func copyToPasteboard(_ value: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+    }
+
+    private func syncAgentSkillExport() {
+        guard let executable = AutomationSkillInstaller.automationExecutableURL else { return }
+        _ = try? AutomationSkillInstaller.syncExport(executableURL: executable)
+    }
+
+    private func copySkillPath() {
+        copyToPasteboard(AutomationSkillInstaller.exportDirectory().path)
+        didCopySkillPath = true
+    }
+
+    private func copySkillPrompt() {
+        copyToPasteboard(AutomationSkillInstaller.installPrompt())
+        didCopySkillPrompt = true
+    }
+}
+
+/// The active referenced library's trusted folder, where automation file
+/// operations run without confirmation.
+@MainActor
+private struct TrustedAudioRootSettingsSection: View {
+    @EnvironmentObject private var appSession: AppSessionHost
+
+    @State private var trustedAudioRootPath: String?
+    @State private var errorMessage: String?
+
+    private var isWorking: Bool { appSession.librarySetupFlow.operation == .working }
+
+    var body: some View {
+        Group {
+            if appSession.activeLibraryMode == .referenced {
+                section
+            }
+        }
+        .task(id: appSession.storeSession?.generation) {
+            await reload()
+        }
+        .alert("操作失败", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("确定", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private var section: some View {
+        SettingsSection("受信任的音频目录") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("受信任目录内的自动化和文件操作可直接执行。")
+                    .settingsDescriptionStyle()
+
+                if let path = trustedAudioRootPath {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text(path)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 0)
+                    }
+
+                    HStack(spacing: 10) {
+                        Button("更换目录…") { chooseTrustedAudioRoot() }
+                            .buttonStyle(AppPanelButtonStyle())
+                            .controlSize(.small)
+                        Button("移除", role: .destructive) { clearTrustedAudioRoot() }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                } else {
+                    Button("选择目录…") { chooseTrustedAudioRoot() }
+                        .buttonStyle(AppPanelButtonStyle())
+                        .controlSize(.small)
+                }
+            }
+            .disabled(isWorking)
+            .opacity(isWorking ? 0.72 : 1)
+        }
+    }
+
+    private func reload() async {
+        let path = await appSession.storeSession?.trustedAudioRoot()?.path
+        guard !Task.isCancelled else { return }
+        trustedAudioRootPath = path
+    }
+
+    private func chooseTrustedAudioRoot() {
+        guard let session = appSession.storeSession else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "选择"
+        panel.begin { result in
+            guard result == .OK, let url = panel.url else { return }
+            save(url, in: session, failure: "无法保存受信任目录。")
+        }
+    }
+
+    private func clearTrustedAudioRoot() {
+        guard let session = appSession.storeSession else { return }
+        save(nil, in: session, failure: "无法移除受信任目录。")
+    }
+
+    private func save(_ url: URL?, in session: StoreLibrarySession, failure: String) {
+        Task {
+            do { try await session.setTrustedAudioRoot(url) } catch { errorMessage = failure }
+            await reload()
+        }
+    }
+}

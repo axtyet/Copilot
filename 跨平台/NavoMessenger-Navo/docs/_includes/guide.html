@@ -1,0 +1,264 @@
+{% assign chapters = site.data.chapters %}
+{% assign current = chapters | where: 'view', page.view | first %}
+{% assign route = site.data.routes %}
+<div class="handbook">
+  <div class="book-inner">
+    <nav class="trail">
+      <a href="{{ t.root }}">Navo</a><span aria-hidden="true">/</span>
+      <a href="{{ t.root }}guides/">{{ t.guides }}</a><span aria-hidden="true">/</span>
+      <span>{% if page.kind == 'guide' %}{{ page.title | escape }}{% else %}{{ ui.install }}{% endif %}</span>
+    </nav>
+    <aside class="chapters">
+      <details open>
+        <summary>{{ ui.all }} <svg class="icon" aria-hidden="true"><use href="#down"/></svg></summary>
+        <nav>
+          {% for chapter in chapters %}
+            {% assign linked = local_pages | where: 'view', chapter.view | first %}
+            {% if chapter.view == page.view %}{% assign position = forloop.index0 %}{% endif %}
+            {% ifchanged %}<strong>{{ ui[chapter.group] }}</strong>{% endifchanged %}
+            <a href="{{ linked.url }}"{% if chapter.view == page.view %} aria-current="page"{% endif %}>
+              <svg class="icon" aria-hidden="true"><use href="#{{ chapter.icon }}"/></svg>{{ linked.short | escape }}
+            </a>
+          {% endfor %}
+          <strong>{{ ui.install }}</strong>
+          {% for platform in site.data.packages %}
+            <a href="{{ t.root }}{{ route[platform.id] }}"{% if platform.id == page.view %} aria-current="page"{% endif %}>
+              <svg class="icon" aria-hidden="true"><use href="#os-logo-{{ platform.id }}"/></svg><bdi>{{ platform.name }}</bdi>
+            </a>
+          {% endfor %}
+          <a class="return" href="{{ t.root }}guides/"><svg class="icon" aria-hidden="true"><use href="#search"/></svg>{{ ui.searchGuide }}</a>
+        </nav>
+      </details>
+    </aside>
+    <article class="chapter">
+      <header>
+        <h1>{{ page.title | escape }}</h1>
+        <p>{{ page.description | escape }}</p>
+        {% if page.kind == 'guide' %}
+        <small>{{ ui.updated }} <time dir="ltr" datetime="{{ page.last_modified_at | date: '%Y-%m-%d' }}">{{ page.last_modified_at | date: '%Y-%m-%d' }}</time></small>
+        {% if current.version %}
+        <small class="guide-version" data-nosnippet><bdi>Navo {{ current.version }}</bdi> · {{ ui.versionNote | escape }}</small>
+        {% endif %}
+        {% endif %}
+      </header>
+      {% if page.kind == 'platform' or page.view == 'client' or page.view == 'compare' %}
+        {% include edition.html %}
+      {% endif %}
+      {% if page.kind == 'platform' %}
+        {% for platform in site.data.packages %}
+          {% if platform.id == page.view %}
+          <div class="home-platforms__actions">{% include package-links.html %}</div>
+          {% endif %}
+        {% endfor %}
+        <h2>{{ t.start }}</h2>
+        <p>{{ page.detail | escape }}</p>
+        {% if page.view == 'windows' or page.view == 'macos' %}
+          {% assign account_guide = local_pages | where: 'view', 'desktop' | first %}
+        {% else %}
+          {% assign account_guide = local_pages | where: 'view', 'accounts' | first %}
+        {% endif %}
+        <p><a href="{{ account_guide.url }}">{{ account_guide.title | escape }}</a></p>
+        {% if page.view == 'windows' %}
+          <dl class="files" dir="ltr">
+          {% for platform in site.data.packages %}{% if platform.id == 'windows' %}
+          {% for link in platform.links %}
+            <dt>{{ link.name }}</dt><dd><code data-filename="{{ link.asset }}">{{ link.url | split: '/' | last | replace: '%2B','+' }}</code></dd>
+          {% endfor %}
+          {% endif %}{% endfor %}
+          </dl>
+        {% else %}
+          <figure class="platform-view">
+            {% if page.view == 'macos' %}
+            <a class="home-shot__frame" href="/images/preview/macos/chat.webp"><img src="/images/preview/macos/chat.webp" alt="Navo · macOS · {{ t.chat }}" width="1586" height="992"></a>
+            {% else %}
+            <a class="home-shot__frame" href="/images/preview/mobile/chats.webp"><img src="/images/preview/mobile/chats.webp" alt="Navo · {{ t.phone }} · {{ t.chats }}" width="910" height="1729"></a>
+            {% endif %}
+            <figcaption>{{ ui.illustration }}</figcaption>
+          </figure>
+        {% endif %}
+        <p><a href="{{ t.root }}support.html">{{ t.support }}</a> · <a href="https://github.com/NavoMessenger/Navo/releases">GitHub Releases</a></p>
+      {% else %}
+        {% if page.view == 'compare' %}
+          <section class="comparison">
+            <h2>{{ ui.compareHeading }}</h2>
+            <table>
+              <thead><tr><th scope="col">Telegram</th><th scope="col">Navo</th></tr></thead>
+              {% for row in page.comparison %}
+              <tbody>
+                <tr><th colspan="2" scope="rowgroup">{{ row[0] | escape }}</th></tr>
+                <tr><td>{{ row[1] | escape }}</td><td>{{ row[2] | escape }}</td></tr>
+              </tbody>
+              {% endfor %}
+            </table>
+            <p>{{ page.cost | escape }}</p>
+            <p class="sources">Telegram · <a href="https://telegram.org/faq">FAQ</a> · <a href="https://telegram.org/blog/profile-pics-emoji-translations">{{ page.comparison[1][0] }}</a> · <a href="https://telegram.org/blog/new-design-ai-summaries">{{ page.comparison[2][0] }}</a></p>
+          </section>
+        {% endif %}
+        <h2 id="steps">{{ page.heading | default: t.how | escape }}</h2>
+        <ol class="instructions">
+          {% for step in page.steps %}<li>{{ step | escape }}</li>{% endfor %}
+        </ol>
+        {% if current.controls and page.lang != 'en' and page.lang != 'zh-CN' %}
+          <p class="control-names">{{ ui.menu }} · <bdi dir="ltr" lang="en">{{ current.controls | escape }}</bdi></p>
+        {% endif %}
+        {% if page.view == 'translation' or page.view == 'assistant' or page.view == 'fix' %}
+          <section class="conversation">
+            <header>
+              <strong>{% if page.view == 'assistant' %}Maya{% else %}🚲 {{ t.club }}{% endif %}</strong>
+              <span>{{ ui.example }}</span>
+            </header>
+            {% if page.view == 'translation' or page.view == 'fix' %}
+              {% assign original_lang = 'en' %}
+              {% assign target_lang = page.lang %}
+              {% if page.lang == 'fa' %}{% assign target_lang = 'en' %}{% endif %}
+              {% if target_lang == 'en' %}{% assign original_lang = 'zh-CN' %}{% endif %}
+              {% assign sample_key = 'sample' %}
+              {% if page.view == 'fix' %}
+                {% assign sample_key = 'translationTest' %}
+                <p dir="ltr" lang="en">OK</p>
+              {% endif %}
+              <p dir="auto" lang="{{ original_lang }}">{{ site.data.ui[original_lang][sample_key] }}</p>
+              {% assign answer = site.data.ui[target_lang][sample_key] %}{% assign label = t.translate %}
+            {% else %}
+              <p>{{ ui.question }}</p>
+              {% assign target_lang = page.lang %}{% assign answer = ui.reply %}{% assign label = ui.assistant %}
+            {% endif %}
+            <details open>
+              <summary><svg class="icon" aria-hidden="true"><use href="#{{ current.icon }}"/></svg>{{ label }}<svg class="icon" aria-hidden="true"><use href="#down"/></svg></summary>
+              <p dir="auto" lang="{{ target_lang }}">{{ answer | escape }}</p>
+            </details>
+          </section>
+        {% elsif page.view == 'language' %}
+          <section class="language-list">
+            <h2>{{ ui.interface }}</h2>
+            <p dir="ltr"><span lang="en">English</span> · <span lang="zh-Hans">简体中文</span> · <span lang="zh-Hant">繁體中文</span> · <span lang="ja">日本語</span> · <span lang="ko">한국어</span> · <span lang="fr">Français</span> · <span lang="es">Español</span> · <span lang="de">Deutsch</span></p>
+          </section>
+        {% elsif page.view == 'desktop' %}
+          <figure class="switch-frames">
+            {% for n in (1..2) %}
+            <div>
+              <b>{{ n }} · {% if n == 1 %}{{ ui.personal }}{% else %}{{ ui.work }}{% endif %}</b>
+              <img loading="lazy" width="760" height="224" src="/images/guides/account-{{ n }}.png" alt="Alex · 0{{ n }} ✓">
+            </div>
+            {% endfor %}
+            <figcaption>{{ page.illustration | escape }}</figcaption>
+          </figure>
+          {% assign logout_guide = local_pages | where: 'view', 'logout' | first %}
+          <p>{{ page.session | escape }} <a href="{{ logout_guide.url }}">{{ logout_guide.title | escape }}</a></p>
+        {% elsif page.view == 'folders' %}
+          <figure class="platform-view">
+            <a class="home-shot__frame" href="/images/preview/macos/drawer.webp"><img loading="lazy" decoding="async" width="1586" height="992" src="/images/preview/macos/drawer.webp" alt="macOS · {{ ui.folders }}"></a>
+            <figcaption>macOS · {{ ui.illustration }}</figcaption>
+          </figure>
+        {% elsif page.view == 'accounts' %}
+          <p class="field-check">{{ page.check | escape }}</p>
+          <figure class="platform-view">
+            <a class="home-shot__frame" href="/images/preview/mobile/drawer.webp"><img loading="lazy" decoding="async" width="910" height="1729" src="/images/preview/mobile/drawer.webp" alt="{{ page.short | escape }} · Maya ✓ · Alex · {{ ui.accounts | escape }}"></a>
+            <figcaption>{{ ui.illustration | escape }}</figcaption>
+          </figure>
+        {% elsif page.view == 'client' %}
+          <figure class="chapter-view">
+            <a class="home-shot__frame" href="/images/preview/mobile/chat.webp"><img loading="lazy" decoding="async" width="909" height="1730" src="/images/preview/mobile/chat.webp" alt="{{ t.phone }} · {{ t.chat }}"></a>
+            <a class="home-shot__frame" href="/images/preview/macos/chat.webp"><img loading="lazy" decoding="async" width="1586" height="992" src="/images/preview/macos/chat.webp" alt="macOS · {{ t.chat }}"></a>
+            <figcaption>{{ ui.illustration }}</figcaption>
+          </figure>
+        {% endif %}
+        {% if page.check and page.view != 'export' and page.view != 'accounts' %}<p class="field-check">{{ page.check | escape }}</p>{% endif %}
+        {% include evidence.html %}
+        {% if page.example or page.events or page.phrase %}
+          <section class="worked" id="example">
+            <h2>{{ ui.example }}{% if page.view == 'share' %} · {{ t.club | escape }}{% endif %}</h2>
+            {% if page.view == 'share' %}
+            <figure class="share-preview">
+              <a href="/images/guides/share-{{ page.lang }}.png"><img src="/images/guides/share-{{ page.lang }}.png" width="1080" height="{{ ui.shotHeight }}" loading="lazy" decoding="async" alt="{{ page.short | escape }} · {{ t.club | escape }}"></a>
+              <figcaption>{{ page.illustration | escape }}</figcaption>
+            </figure>
+            {% endif %}
+            {% if page.events %}
+              {% assign times = "08:55,09:00,09:10" | split: ',' %}
+              <dl class="sequence">
+                {% for event in page.events %}
+                  <dt><bdi dir="ltr">{{ times[forloop.index0] }}</bdi></dt>
+                  <dd>{{ event | escape }}</dd>
+                {% endfor %}
+              </dl>
+            {% elsif page.phrase %}
+              {% assign phrase_lang = 'en' %}
+              {% if page.lang == 'en' %}{% assign phrase_lang = 'es' %}{% endif %}
+              {% if page.lang == 'fa' %}{% assign phrase_lang = 'fa' %}{% endif %}
+              <p dir="auto" lang="{{ phrase_lang }}">{{ page.phrase | escape }}</p>
+            {% else %}
+              <p>{{ page.example | escape }}</p>
+            {% endif %}
+            {% if page.view == 'export' %}
+              <pre dir="ltr"><code>ZIP
+├─ history.txt
+└─ attachments/42/route.pdf</code></pre>
+              <pre dir="ltr"><code>history.txt
+Navo
+
+[2026-05-31T16:30:00.000Z] 123
+PDF
+attachments/42/route.pdf</code></pre>
+              <p>{{ page.check | escape }}</p>
+            {% endif %}
+            {% if page.outcome %}
+              <details>
+                <summary>{{ ui.showAnswer | escape }}</summary>
+                <p>{{ page.outcome | escape }}</p>
+              </details>
+            {% endif %}
+          </section>
+        {% endif %}
+        <aside class="chapter-tip" id="question">
+          <h2>{{ page.question | escape }}</h2>
+          <p>{{ page.tip | escape }}</p>
+          {% if page.view == 'accounts' %}
+            {% assign folders_guide = local_pages | where: 'view', 'folders' | first %}
+            <p><a href="{{ folders_guide.url }}">{{ folders_guide.title | escape }}</a></p>
+          {% endif %}
+          {% if page.view == 'assistant' or page.view == 'summaries' or page.view == 'privacy' or page.view == 'share' %}
+            <p>{{ t.aiNotice }} <a href="{{ help }}privacy.html">{{ t.privacy }}</a></p>
+          {% elsif page.view == 'client' or page.view == 'compare' %}
+            <p><a href="https://github.com/NavoMessenger/Navo-Client">GitHub · Navo-Client</a> · <a href="{{ help }}privacy.html">{{ t.privacy }}</a></p>
+          {% endif %}
+        </aside>
+        {% if current.source %}
+          <p class="sources">{{ ui.source }} · <a href="{{ current.source }}">{{ page.short | escape }} ({{ current.publisher | default: 'Telegram' | escape }})</a>{% if page.view == 'login' %} · <a href="https://telegram.org/support">{{ ui.telegramHelp | escape }}</a>{% endif %}</p>
+        {% endif %}
+        <p class="sources implementation">
+          {{ ui.source }} · <a href="{{ snapshot }}{{ current.evidence }}"><bdi dir="ltr">Navo · GitHub</bdi></a>
+          {% if page.view == 'timer' %} · <a href="https://telegram.org/blog/ultimate-privacy-topics-2-0#auto-delete-all-chats">Telegram · {{ page.short | escape }}</a>{% endif %}
+          {% if page.view == 'twostep' %} · <a href="https://core.telegram.org/api/srp#email-recovery">Telegram · API</a>{% endif %}
+          {% if page.view == 'translate' %} · <a href="{{ snapshot }}lib/settings/translation_controller.dart">{{ ui.language | escape }}</a>{% endif %}
+          {% if page.view == 'client' %} · <a href="https://web.telegram.org/">Telegram Web</a>{% endif %}
+          {% if page.view == 'devices' %} · <a href="https://core.telegram.org/method/account.resetAuthorization"><bdi>Telegram · 24 h</bdi></a>{% endif %}
+          {% if page.view == 'privacy' %} · <a href="https://www.nvidia.com/en-us/about-nvidia/privacy-policy/">NVIDIA</a> · <a href="https://ollama.com/privacy">Ollama</a>{% endif %}
+          {% if page.view == 'badge' or page.view == 'export' %} · <a href="https://github.com/NavoMessenger/Navo/releases/tag/4.3.3"><bdi>Navo 4.3.3</bdi></a>{% endif %}
+        </p>
+        <nav class="related">
+          <h2>{{ ui.related }}</h2>
+          {% for key in current.related %}
+            {% assign linked = local_pages | where: 'view', key | first %}
+            <a href="{{ linked.url }}">{{ linked.title | escape }} <svg class="icon forward" aria-hidden="true"><use href="#arrow"/></svg></a>
+          {% endfor %}
+          <a href="{{ t.root }}support.html">{{ t.support }}</a>
+        </nav>
+        <nav class="turn-page">
+          {% if position > 0 %}
+            {% assign n = position | minus: 1 %}
+            {% assign previous = local_pages | where: 'view', chapters[n].view | first %}
+            <a href="{{ previous.url }}"><small>{{ ui.prev }}</small>{{ previous.short | escape }}</a>
+          {% endif %}
+          {% assign n = position | plus: 1 %}
+          {% if n < chapters.size %}
+            {% assign following = local_pages | where: 'view', chapters[n].view | first %}
+            <a href="{{ following.url }}"><small>{{ ui.next }}</small>{{ following.short | escape }}</a>
+          {% else %}
+            <a href="{{ t.root }}guides/"><small>{{ t.guides }}</small>{{ ui.all }}</a>
+          {% endif %}
+        </nav>
+      {% endif %}
+    </article>
+  </div>
+</div>

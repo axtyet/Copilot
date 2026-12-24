@@ -1,0 +1,25 @@
+---
+layout: "product"
+nav_exclude: true
+lang: "id"
+permalink: "/id/guides/telegram-keyword-filter/"
+view: "filter"
+kind: "guide"
+title: "Cara menyaring iklan grup Telegram dengan kata kunci di Navo"
+short: "Filter kata kunci"
+search_terms: "filter kata Telegram cara menyembunyikan iklan grup Telegram tanpa menghapus pesan"
+description: "Di versi pengembangan Navo 4.3.4, tambahkan frasa ke pemblokir kata kunci dan aktifkan filter. Pesan yang cocok disembunyikan di perangkat ini dan tetap ada di grup."
+heading: "Uji dengan dua pesan masuk"
+steps:
+  - "Dari pengaturan, buka Features, lalu Anti-spam filter dan Keyword Blocker."
+  - "Aktifkan Filter matching messages. Pilih frasa khas iklan dan biarkan aturan lain tetap sama. Filter dapat memengaruhi chat lain di perangkat ini."
+  - "Bandingkan pesan yang cocok dari anggota biasa dengan pesan yang ingin dipertahankan. Pesan yang Anda kirim sendiri tidak disaring di riwayat chat."
+  - "Jika pesan penting ikut hilang, hapus kata yang terlalu umum dan coba frasa yang lebih spesifik. Matikan filter sementara untuk membandingkan."
+example: "Grup menerima “Diskon kilat perlengkapan sepeda” dan “Tur sepeda hari Sabtu”. Hanya iklan yang ingin disembunyikan."
+outcome: "Pilih “diskon kilat” alih-alih “sepeda”. Pastikan iklan hilang dan pengumuman tur masih terlihat."
+question: "Mengapa kata yang sudah diblokir masih muncul?"
+tip: "Periksa sakelar utama, pencocokan kata utuh, dan daftar kata yang diizinkan. Pengirim tepercaya dan admin yang dikecualikan juga bisa melewati filter. Ubah satu pengaturan setiap kali menguji."
+published_on: "2026-12-21"
+last_modified_at: "2026-12-21"
+check: "Aktifkan pencocokan kata utuh, lalu bandingkan “sale” dan “wholesale” dengan aturan “sale”. Gunakan pengirim yang sama di luar daftar izin. Periksa obrolan dan notifikasi secara terpisah."
+---
