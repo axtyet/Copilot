@@ -1,7 +1,7 @@
 # copilot
 
 开源应用备份：自动收录 GitHub 上标了 star 的应用仓库，按平台分目录，每天同步一次。
-资源/列表类 star 只收录链接、不备份；🟢 已备份，🟡 不再拉取（取消 star 后保留的备份）。
+资源/列表类 star 只收录链接、不备份；🟢 已备份，🟡 不再拉取。
 
 ## iOS
 
@@ -30,7 +30,7 @@
 | 应用 | 用途 | 语言 | Stars | 状态 |
 |---|---|---|---|---|
 | [cwe88108/free-new-desk-public](https://github.com/cwe88108/free-new-desk-public) | 兼容 TVBox/影视仓接口的桌面影音播放器 | JavaScript | 155 | 🟢 已备份 |
-| [Koimsurai/Arke](https://github.com/Koimsurai/Arke) | Rust 编写的快速文件管理器 | Rust | 26040 | 🟢 已备份 |
+| [Koimsurai/Arke](https://github.com/Koimsurai/Arke) | Rust 编写的快速文件管理器 | Rust | 26042 | 🟢 已备份 |
 
 ## HarmonyOS
 
@@ -45,7 +45,7 @@
 
 | 应用 | 用途 | 语言 | Stars | 状态 |
 |---|---|---|---|---|
-| [algerkong/AlgerMusicPlayer](https://github.com/algerkong/AlgerMusicPlayer) | 第三方音乐播放器，含桌面歌词与远程控制 | TypeScript | 18490 | 🟢 已备份 |
+| [algerkong/AlgerMusicPlayer](https://github.com/algerkong/AlgerMusicPlayer) | 第三方音乐播放器，含桌面歌词与远程控制 | TypeScript | 18491 | 🟢 已备份 |
 | [MoeKoeMusic/MoeKoeMusic](https://github.com/MoeKoeMusic/MoeKoeMusic) | 酷狗第三方音乐客户端 | Vue | 7455 | 🟢 已备份 |
 | [NavoMessenger/Navo](https://github.com/NavoMessenger/Navo) | 非官方 Telegram 客户端（Android/Windows/macOS） | Python | 256 | 🟢 已备份 |
 | [pcccccc/AngelLive](https://github.com/pcccccc/AngelLive) | 聚合直播播放器（iOS/macOS/Apple TV） | Swift | 2035 | 🟢 已备份 |
