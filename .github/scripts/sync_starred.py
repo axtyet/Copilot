@@ -95,6 +95,54 @@ def dest_for(repo):
     return os.path.join(platform, f"{repo['owner']['login']}-{repo['name']}")
 
 
+ZH_READMES = ["README_zh.md", "README.zh-CN.md", "README_zh-CN.md",
+              "README_CN.md", "README-zh.md", "README.zh.md",
+              "docs/README_zh.md", "README.md"]
+
+def _clean_md(line):
+    line = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", line)      # images/badges
+    line = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)  # links
+    line = re.sub(r"<[^>]+>", "", line)                      # html
+    return line.strip(" \t#>*`-")
+
+def purpose_from_readme(dest):
+    """First meaningful Chinese sentence from the mirrored README files."""
+    for name in ZH_READMES:
+        path = os.path.join(dest, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            text = open(path, encoding="utf-8", errors="ignore").read(60000)
+        except OSError:
+            continue
+        best = None
+        for raw in text.splitlines():
+            line = _clean_md(raw)
+            if len(re.findall(r"[\u4e00-\u9fff]", line)) < 8:
+                continue
+            if any(k in line for k in ("更新日志", "下载地址", "安装方法",
+                                       "注意事项", "免责声明", "许可证",
+                                       "交流群", "赞助", "捐赠")):
+                continue
+            if any(k in line for k in ("是一款", "是一个", "支持", "用于",
+                                       "播放器", "客户端", "应用", "工具")):
+                return line[:90]
+            if best is None and 10 <= len(line) <= 120:
+                best = line
+        if best:
+            return best[:90]
+    return None
+
+def purpose_for(repo):
+    """Chinese README first, then curated NOTES, then English description."""
+    from_readme = purpose_from_readme(dest_for(repo))
+    if from_readme:
+        return from_readme
+    if repo["full_name"] in NOTES:
+        return NOTES[repo["full_name"]][1]
+    return repo.get("description") or "（待补充用途）"
+
+
 def api(path):
     req = urllib.request.Request(
         f"https://api.github.com{path}",
@@ -164,7 +212,7 @@ def write_readme(backed, excluded):
             full = repo["full_name"]
             lines.append(
                 f"| [{full}](https://github.com/{full}) "
-                f"| {esc(note_for(repo)[1])[:90]} "
+                f"| {esc(purpose_for(repo))[:90]} "
                 f"| {repo.get('language') or '-'} | {repo['stargazers_count']} "
                 f"| {'🟢' if status == '已备份' else '🟡'} |")
         lines.append("")
