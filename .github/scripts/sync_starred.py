@@ -149,10 +149,10 @@ def esc(text):
     return (text or "").replace("|", "\\|").replace("\n", " ").strip()
 
 
-def write_readme(backed, excluded, frozen):
+def write_readme(backed, excluded):
     lines = ["# copilot", "",
              "开源应用备份：自动收录 GitHub 上标了 star 的应用仓库，按平台分目录，每天同步一次。",
-             "资源/列表类 star 只收录链接、不备份；取消 star 的应用保留备份、不再拉取更新。", ""]
+             "资源/列表类 star 只收录链接、不备份；🟢 已备份，🟡 不再拉取（取消 star 后保留的备份）。", ""]
     for platform in PLATFORMS:
         rows = [(r, s) for r, s in backed if note_for(r)[0] == platform]
         if not rows:
@@ -166,7 +166,7 @@ def write_readme(backed, excluded, frozen):
                 f"| [{full}](https://github.com/{full}) "
                 f"| {esc(note_for(repo)[1])[:90]} "
                 f"| {repo.get('language') or '-'} | {repo['stargazers_count']} "
-                f"| {status} |")
+                f"| {'🟢 ' if status == '已备份' else '🟡 '}{status} |")
         lines.append("")
     lines += ["## 资源/列表类（只收录链接，不备份）", "",
               "| 仓库 | 用途 | Stars |", "|---|---|---|"]
@@ -175,9 +175,6 @@ def write_readme(backed, excluded, frozen):
         lines.append(f"| [{full}](https://github.com/{full}) "
                      f"| {esc(repo.get('description'))[:90]} "
                      f"| {repo['stargazers_count']} |")
-    if frozen:
-        lines += ["", "## 已取消 star（保留备份，不再拉取）", ""]
-        lines += [f"- `{f}`" for f in frozen]
     lines += ["", "## 说明", "",
               "- 同步由 `.github/workflows/clone.yml` 每天执行，逻辑在 "
               "`.github/scripts/sync_starred.py`；新 star 的应用自动加入备份。",
@@ -235,7 +232,21 @@ def main():
             path = os.path.join(platform, name)
             if os.path.isdir(path) and path not in keep:
                 frozen.append(path)
-    write_readme(backed, excluded, frozen)
+    for path in frozen:  # keep in the platform list, marked 🟡
+        dirname = os.path.basename(path)
+        owner, _, name = dirname.partition("-")
+        full = f"{owner}/{name}"
+        try:
+            repo = api(f"/repos/{full}")
+        except Exception:
+            repo = {"full_name": full, "name": name,
+                    "owner": {"login": owner}, "default_branch": "main",
+                    "language": None, "stargazers_count": 0,
+                    "description": "", "size": 0}
+        if full not in NOTES:  # platform comes from the folder it sits in
+            NOTES[full] = (os.path.dirname(path), repo.get("description") or "（待补充用途）")
+        backed.append((repo, "不再拉取"))
+    write_readme(backed, excluded)
     ok = sum(1 for _, s in backed if s == "已备份")
     print(f"done: {ok}/{len(backed)} backed up, {len(excluded)} excluded, "
           f"{len(frozen)} frozen")
