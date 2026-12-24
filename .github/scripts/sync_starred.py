@@ -166,7 +166,7 @@ def write_readme(backed, excluded):
                 f"| [{full}](https://github.com/{full}) "
                 f"| {esc(note_for(repo)[1])[:90]} "
                 f"| {repo.get('language') or '-'} | {repo['stargazers_count']} "
-                f"| {'🟢 ' if status == '已备份' else '🟡 '}{status} |")
+                f"| {'🟢' if status == '已备份' else '🟡'} |")
         lines.append("")
     lines += ["## 资源/列表类（只收录链接，不备份）", "",
               "| 仓库 | 用途 | Stars |", "|---|---|---|"]
