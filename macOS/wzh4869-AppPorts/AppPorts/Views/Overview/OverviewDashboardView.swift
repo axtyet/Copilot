@@ -482,6 +482,26 @@ struct OverviewDashboardView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshActiveExternalApps()
+            guard !skipAutoRefresh,
+                  ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+                  !operations.isBusy,
+                  !isTargetSuppressed else { return }
+            let hasRetainedBackups = model.categories.contains(where: { $0.kind == .retainedBackups })
+            Task {
+                let hasUnclaimedOnly = await Task.detached(priority: .utility) {
+                    ((try? AppTransferStore.shared.inventory().records) ?? [])
+                        .contains(where: \.hasOnlyUnclaimedArtifactsRemaining)
+                }.value
+                if hasUnclaimedOnly {
+                    _ = await OperationMaintenance.shared.run(
+                        minimumInterval: 0,
+                        ignoresAppTransferBackoff: true
+                    )
+                    triggerModelRefresh()
+                } else if hasRetainedBackups {
+                    triggerModelRefresh()
+                }
+            }
         }
         .sheet(item: $activeSheet, onDismiss: { triggerModelRefresh() }) { sheet in
             switch sheet {
@@ -953,6 +973,108 @@ struct OverviewDashboardView: View {
             completion: {
                 onRefreshAll()
                 triggerModelRefresh()
+            }
+        )
+    }
+
+    private func startRetainedArtifactDeletion(
+        targets: [OverviewDashboardModel.RetainedDeletionTarget],
+        displayTitle: String?
+    ) {
+        guard !targets.isEmpty else { return }
+        let title: String = {
+            if targets.count == 1, let displayTitle, !displayTitle.isEmpty {
+                return String(format: "移到废纸篓 · %@".localized, displayTitle)
+            }
+            return "批量移到废纸篓（%d 项）".localizedFormat(targets.count)
+        }()
+        let targetPaths: [URL] = targets.compactMap { target in
+            if case .orphanArtifact(let url) = target { return url }
+            return nil
+        }
+        let runningBundlePaths = NSWorkspace.shared.runningApplications.compactMap { app -> String? in
+            guard !app.isTerminated else { return nil }
+            return app.bundleURL?.standardizedFileURL.path
+        }
+        var allowedParents: [URL] = [URL(fileURLWithPath: "/Applications", isDirectory: true)]
+        if let externalDriveURL {
+            allowedParents.append(externalDriveURL)
+            allowedParents.append(AppSearchExclusionService.library(in: externalDriveURL))
+        }
+        for drive in driveRegistry.drives {
+            allowedParents.append(drive.url)
+            allowedParents.append(AppSearchExclusionService.library(in: drive.url))
+        }
+        let dashboardModel = model
+        MigrationTaskCenter.shared.submit(
+            title: title,
+            category: .apps,
+            resources: MigrationResources(paths: targetPaths, keys: ["all-file-operations"]),
+            operation: { _ in
+                var warnings: [String] = []
+                var trashedCount = 0
+                for target in targets {
+                    try Task.checkCancellation()
+                    switch target {
+                    case .orphanArtifact(let url):
+                        let lock = OperationLock()
+                        guard await lock.acquire(timeout: OperationLock.appWaitTimeout) else {
+                            warnings.append(lock.admissionFailureReason ?? "其他操作正在进行，请稍后重试。".localized)
+                            continue
+                        }
+                        do {
+                            defer { lock.release() }
+                            try AppTransferStore.shared.recheckWriterAdmission()
+                            let appTransfers = try AppTransferStore.shared.inventory()
+                            let inspection = try ContainerMountStore.shared.recordsForInspection()
+                            let updateBackups = try ShipItUpdateRecovery().retainedBackups(requireOnlinePresence: false)
+                            let updateAttentions = try ShipItUpdateRecovery().attentionSummaries()
+                            let sigMaterials = try SignatureHistoryStore(backupDirectoryURL: CodeSigner.defaultBackupDirectoryURL).materials()
+                            let claimed = OverviewDashboardModel.collectClaimedRetainedPaths(
+                                appTransfers: appTransfers,
+                                inspection: inspection,
+                                updateBackups: updateBackups,
+                                updateAttentions: updateAttentions,
+                                signatureMaterials: sigMaterials
+                            )
+                            let didTrash = try OverviewDashboardModel.trashOrphanRetainedArtifact(
+                                at: url,
+                                allowedParentDirectories: allowedParents,
+                                claimedPaths: claimed,
+                                runningBundlePaths: runningBundlePaths
+                            )
+                            if didTrash { trashedCount += 1 }
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            AppLogger.shared.logError("将历史旧副本移到废纸篓失败", error: error, context: [("path", url.path)])
+                            warnings.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                        }
+                    case .signatureMaterial(let materialID):
+                        do {
+                            _ = try await CodeSigner().deleteSignatureMaterial(id: materialID, moveToTrash: true)
+                            trashedCount += 1
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            AppLogger.shared.logError("将历史签名备份移到废纸篓失败", error: error, context: [("material_id", materialID)])
+                            warnings.append(error.localizedDescription)
+                        }
+                    }
+                }
+                await MainActor.run {
+                    if trashedCount > 0 {
+                        dashboardModel.statusNotice = "已移到废纸篓，可在废纸篓中还原或清倒以释放空间".localized
+                    }
+                    if !warnings.isEmpty {
+                        dashboardModel.errorMessage = warnings.joined(separator: "\n")
+                    }
+                }
+                return warnings.isEmpty ? nil : warnings.joined(separator: "\n\n")
+            },
+            completion: {
+                onRefreshAll()
+                triggerModelRefresh(immediateOnSwitch: true)
             }
         )
     }
@@ -2360,7 +2482,12 @@ struct OverviewDashboardView: View {
         categoryKind: OverviewDashboardModel.CategoryKind
     ) -> some View {
         let canAccessTarget: Bool = {
-            if categoryKind == .retainedBackups { return true }
+            if categoryKind == .retainedBackups {
+                if isTargetSuppressed, let path = item.revealURL?.path, path.hasPrefix("/Volumes/") {
+                    return false
+                }
+                return true
+            }
             return item.isOnline && !isTargetSuppressed
         }()
         let canLaunchApp = categoryKind == .apps && canAccessTarget && item.launchURL != nil
@@ -2421,6 +2548,16 @@ struct OverviewDashboardView: View {
                     .disabled(isAttentionActionBusy || !canAccessTarget)
                 }
 
+                if categoryKind == .retainedBackups, let deletionTarget = item.retainedDeletionTarget {
+                    Button("删除".localized) {
+                        startRetainedArtifactDeletion(targets: [deletionTarget], displayTitle: item.title)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isAttentionActionBusy || !canAccessTarget)
+                    .help("移到废纸篓，可在废纸篓中还原".localized)
+                }
+
                 if categoryKind == .apps, let launchURL = item.launchURL {
                     Button {
                         openExternalApp(at: launchURL)
@@ -2475,6 +2612,12 @@ struct OverviewDashboardView: View {
                 Button("在 Finder 中显示".localized) {
                     revealURLInFinder(revealURL)
                 }
+            }
+            if categoryKind == .retainedBackups, let deletionTarget = item.retainedDeletionTarget, canAccessTarget {
+                Button("移到废纸篓".localized) {
+                    startRetainedArtifactDeletion(targets: [deletionTarget], displayTitle: item.title)
+                }
+                .disabled(isAttentionActionBusy)
             }
             Button("复制路径".localized) {
                 NSPasteboard.general.clearContents()
@@ -2604,6 +2747,12 @@ struct OverviewDashboardView: View {
                 }
             }
         case .retainedBackups:
+            let trashableTargets = category.items.compactMap(\.retainedDeletionTarget)
+            let trashBlocked = isAttentionActionBusy
+                || (isTargetSuppressed && trashableTargets.contains(where: {
+                    if case .orphanArtifact(let url) = $0 { return url.path.hasPrefix("/Volumes/") }
+                    return false
+                }))
             HStack(spacing: 8) {
                 if !category.retainedCleanupOperationIDs.isEmpty {
                     Button("一键清理".localized) {
@@ -2611,9 +2760,29 @@ struct OverviewDashboardView: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(isAttentionActionBusy)
-                }
-                Button("管理旧副本".localized) { activeSheet = .pendingRecovery }
+                } else if !trashableTargets.isEmpty {
+                    Button("一键移到废纸篓".localized) {
+                        startRetainedArtifactDeletion(targets: trashableTargets, displayTitle: nil)
+                    }
                     .buttonStyle(.bordered)
+                    .disabled(trashBlocked)
+                }
+                if category.hasManageableDataRetainedCopies {
+                    Button("管理旧副本".localized) { activeSheet = .pendingRecovery }
+                        .buttonStyle(.bordered)
+                } else {
+                    let isExpanded = (forcedExpandedCategories ?? expandedCategories).contains(category.kind)
+                    Button(isExpanded ? "收起".localized : "查看详情".localized) {
+                        withAnimation(overviewAnimation) {
+                            if isExpanded {
+                                expandedCategories.remove(category.kind)
+                            } else {
+                                expandedCategories.insert(category.kind)
+                            }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
             }
         case .updateBackups:
             let backupActionsBlocked = model.drive?.isOnline != true || isTargetSuppressed
