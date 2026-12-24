@@ -1,0 +1,250 @@
+"""Backup starred GitHub apps into platform folders and sync daily.
+
+Run by .github/workflows/clone.yml from the repository root.
+Layout: <platform>/<owner>-<repo>/  (iOS, Android, macOS, Windows,
+HarmonyOS, 跨平台, 其他). README is generated with each app's purpose
+and platform so the collection stays understandable over time.
+- New stars join automatically; unstarred mirrors are kept frozen.
+- EXCLUDE: resource/list/script repos starred as bookmarks only.
+- EXTRA: non-starred apps already in this repo, kept in sync.
+- NOTES: hand-written (platform, purpose) per repo; unknown new stars
+  fall back to keyword detection on description/topics.
+- Oversized repos (>1GB API size, or a file >95MB) are skipped and
+  marked in README instead of breaking the push.
+"""
+import json, os, re, shutil, subprocess, sys, tempfile, urllib.request
+
+USER = "axtyet"
+MAX_REPO_KB = 1_000_000
+MAX_FILE_BYTES = 95 * 1024 * 1024
+PLATFORMS = ["iOS", "Android", "macOS", "Windows", "HarmonyOS", "跨平台", "其他"]
+
+EXCLUDE = {
+    "jaywcjlove/awesome-mac", "1c7/chinese-independent-developer",
+    "bebound/AltGallery", "Zitann/HarmonyOS-Haps", "youhunwl/TVAPP",
+    "zilong7728/Collect-IPTV", "guoyue2010/lxmusic-",
+    "lubin776/tvbox-api-backup", "Moli-X/Resources",
+    "Script-Hub-Org/Script-Hub", "power721/alist-tvbox",
+    "zhosix/sidekite",
+}
+
+EXTRA = [  # non-starred apps kept from before
+    ("Predidit/Kazumi", "main"),
+    ("iAJue/MoeKoeMusic", "main"),
+    ("algerkong/AlgerMusicPlayer", "main"),
+]
+
+# full_name -> (platform, purpose in Chinese)
+NOTES = {
+    "cloudmantou/mtsk-open-source": ("iOS", "红笺墨语阅读器：EPUB/TXT/在线书源/漫画/听书"),
+    "skinghaw/LX-FMusic": ("iOS", "第三方音乐播放器，可导入 LX 音源脚本（仅发布安装包）"),
+    "pcccccc/AngelLive": ("跨平台", "聚合直播播放器（iOS/macOS/Apple TV）"),
+    "TomoeMami/HomenaPod": ("HarmonyOS", "播客应用 AntennaPod 的鸿蒙移植版"),
+    "tljk/FlClash-ohos": ("HarmonyOS", "基于 ClashMeta 的代理客户端（鸿蒙版）"),
+    "dev4harmony/PiliPlus": ("HarmonyOS", "哔哩哔哩第三方客户端 PiliPlus（鸿蒙版）"),
+    "ErBWs/Kazumi": ("HarmonyOS", "番剧采集应用 Kazumi 的鸿蒙版发布仓库"),
+    "Koimsurai/Arke": ("Windows", "Rust 编写的快速文件管理器"),
+    "cwe88108/free-new-desk-public": ("Windows", "兼容 TVBox/影视仓接口的桌面影音播放器"),
+    "wzh4869/AppPorts": ("macOS", "把应用迁移到外置存储、释放本地空间"),
+    "kmgcc/Muci": ("macOS", "本地音乐播放器，动态歌词与音频可视化"),
+    "jipika/WaifuX": ("macOS", "Wallhaven/MotionBG 动漫壁纸应用"),
+    "NavoMessenger/Navo": ("跨平台", "非官方 Telegram 客户端（Android/Windows/macOS）"),
+    "Ainanya21/AinanPlayer": ("其他", "支持 CatVod/CMS 协议的影视流媒体播放器"),
+    "Sle2p/AniCh": ("跨平台", "支持超分辨率的在线动漫弹幕应用"),
+    "shawnxie94/infinitum": ("跨平台", "基于 RSS 的资讯聚合工作台"),
+    "Predidit/Kazumi": ("跨平台", "基于自定义规则的番剧采集应用，支持弹幕与超分辨率"),
+    "iAJue/MoeKoeMusic": ("跨平台", "酷狗第三方音乐客户端"),
+    "algerkong/AlgerMusicPlayer": ("跨平台", "第三方音乐播放器，含桌面歌词与远程控制"),
+    "Moriafly/SaltPlayerSource": ("Android", "椒盐音乐：本地音乐播放器"),
+    "MetaCubeX/ClashMetaForAndroid": ("Android", "ClashMeta 代理客户端"),
+}
+
+# legacy root dirs from the old layout -> frozen destination if the app
+# is no longer synced; deleted when a fresh mirror exists
+LEGACY = {
+    "AlgerMusicPlayer": "跨平台/algerkong-AlgerMusicPlayer",
+    "AniCh": "跨平台/Sle2p-AniCh",
+    "ClashMeta": "Android/MetaCubeX-ClashMetaForAndroid",
+    "Kazumi": "跨平台/Predidit-Kazumi",
+    "MoeKoeMusic": "跨平台/iAJue-MoeKoeMusic",
+    "SaltPlayerSource": "Android/Moriafly-SaltPlayerSource",
+}
+
+PLATFORM_KEYWORDS = [
+    ("HarmonyOS", r"harmony|鸿蒙|ohos"),
+    ("iOS", r"\bios\b|iphone|ipad|swiftui"),
+    ("Android", r"android|安卓"),
+    ("macOS", r"macos|\bmac\b"),
+    ("Windows", r"windows"),
+]
+
+
+def note_for(repo):
+    full = repo["full_name"]
+    if full in NOTES:
+        return NOTES[full]
+    text = " ".join([repo.get("description") or "",
+                     " ".join(repo.get("topics") or [])]).lower()
+    hits = [p for p, kw in PLATFORM_KEYWORDS if re.search(kw, text)]
+    platform = hits[0] if len(hits) == 1 else ("跨平台" if hits else "其他")
+    return platform, (repo.get("description") or "（待补充用途）")
+
+
+def dest_for(repo):
+    platform, _ = note_for(repo)
+    return os.path.join(platform, f"{repo['owner']['login']}-{repo['name']}")
+
+
+def api(path):
+    req = urllib.request.Request(
+        f"https://api.github.com{path}",
+        headers={"Accept": "application/vnd.github+json",
+                 "User-Agent": "copilot-starred-sync"})
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.load(r)
+
+
+def fetch_starred():
+    repos, page = [], 1
+    while True:
+        batch = api(f"/users/{USER}/starred?per_page=100&page={page}")
+        if not batch:
+            return repos
+        repos += batch
+        page += 1
+
+
+def sync(repo):
+    full = repo["full_name"]
+    dest = dest_for(repo)
+    if repo.get("size", 0) > MAX_REPO_KB:
+        return f"跳过（仓库约 {repo['size'] // 1024}MB，超过上限）"
+    with tempfile.TemporaryDirectory() as tmp:
+        clone = os.path.join(tmp, "clone")
+        cmd = ["git", "clone", "--depth", "1", "-q",
+               "-b", repo["default_branch"],
+               f"https://github.com/{full}.git", clone]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            return f"同步失败（{r.stderr.strip()[:120]}）"
+        for dirpath, dirs, files in os.walk(clone):
+            if ".git" in dirs:
+                dirs.remove(".git")
+            for fn in files:
+                p = os.path.join(dirpath, fn)
+                if os.path.isfile(p) and not os.path.islink(p) \
+                        and os.path.getsize(p) > MAX_FILE_BYTES:
+                    return f"跳过（含超大文件 {fn}）"
+        if os.path.isdir(dest):
+            shutil.rmtree(dest)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copytree(clone, dest, ignore=shutil.ignore_patterns(".git"))
+    return "已备份"
+
+
+def esc(text):
+    return (text or "").replace("|", "\\|").replace("\n", " ").strip()
+
+
+def write_readme(backed, excluded, frozen):
+    lines = ["# copilot", "",
+             "开源应用备份：自动收录 GitHub 上标了 star 的应用仓库，按平台分目录，每天同步一次。",
+             "资源/列表类 star 只收录链接、不备份；取消 star 的镜像保留冻结。", ""]
+    for platform in PLATFORMS:
+        rows = [(r, s) for r, s in backed if note_for(r)[0] == platform]
+        if not rows:
+            continue
+        lines += [f"## {platform}", "",
+                  "| 应用 | 用途 | 语言 | Stars | 状态 |",
+                  "|---|---|---|---|---|"]
+        for repo, status in sorted(rows, key=lambda x: x[0]["full_name"].lower()):
+            full = repo["full_name"]
+            lines.append(
+                f"| [{full}](https://github.com/{full}) "
+                f"| {esc(note_for(repo)[1])[:90]} "
+                f"| {repo.get('language') or '-'} | {repo['stargazers_count']} "
+                f"| {status} |")
+        lines.append("")
+    lines += ["## 资源/列表类（只收录链接，不备份）", "",
+              "| 仓库 | 用途 | Stars |", "|---|---|---|"]
+    for repo in excluded:
+        full = repo["full_name"]
+        lines.append(f"| [{full}](https://github.com/{full}) "
+                     f"| {esc(repo.get('description'))[:90]} "
+                     f"| {repo['stargazers_count']} |")
+    if frozen:
+        lines += ["", "## 已取消 star 的镜像（保留，不再同步）", ""]
+        lines += [f"- `{f}`" for f in frozen]
+    lines += ["", "## 说明", "",
+              "- 同步由 `.github/workflows/clone.yml` 每天执行，逻辑在 "
+              "`.github/scripts/sync_starred.py`；新 star 的应用自动加入备份。",
+              "- 用途与平台标注在脚本的 `NOTES` 表中维护；排除列表为 `EXCLUDE`。",
+              "- 本仓库为上游内容的镜像备份，版权归各上游作者所有。", ""]
+    open("README.md", "w", encoding="utf-8").write("\n".join(lines))
+
+
+def main():
+    starred = fetch_starred()
+    backed, excluded, seen = [], [], set()
+    for repo in sorted(starred, key=lambda r: r["full_name"].lower()):
+        full = repo["full_name"]
+        if repo["owner"]["login"] == USER:
+            continue
+        seen.add(full)
+        if full in EXCLUDE:
+            excluded.append(repo)
+        else:
+            status = sync(repo)
+            print(full, "->", dest_for(repo), status)
+            backed.append((repo, status))
+    for full, branch in EXTRA:
+        if full in seen:
+            continue
+        try:
+            repo = api(f"/repos/{full}")
+        except Exception as e:
+            owner, name = full.split("/")
+            repo = {"full_name": full, "name": name,
+                    "owner": {"login": owner}, "default_branch": branch,
+                    "language": None, "stargazers_count": 0,
+                    "description": "", "size": 0}
+            backed.append((repo, f"同步失败（{e}）"))
+            seen.add(full)
+            continue
+        status = sync(repo)
+        print(full, "->", dest_for(repo), status, "(extra)")
+        backed.append((repo, status))
+        seen.add(full)
+    # legacy root dirs: drop if fresh mirror exists, else move to frozen
+    for old, new in LEGACY.items():
+        if not os.path.isdir(old):
+            continue
+        if os.path.isdir(new):
+            shutil.rmtree(old)
+            print("removed legacy", old)
+        else:
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            shutil.move(old, new)
+            print("froze legacy", old, "->", new)
+    frozen = []
+    for platform in PLATFORMS:
+        if not os.path.isdir(platform):
+            continue
+        for name in sorted(os.listdir(platform)):
+            path = os.path.join(platform, name)
+            if not os.path.isdir(path):
+                continue
+            if not any(dest_for(r) == path for r, _ in backed):
+                frozen.append(path)
+    write_readme(backed, excluded, frozen)
+    ok = sum(1 for _, s in backed if s == "已备份")
+    print(f"done: {ok}/{len(backed)} backed up, {len(excluded)} excluded, "
+          f"{len(frozen)} frozen")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
