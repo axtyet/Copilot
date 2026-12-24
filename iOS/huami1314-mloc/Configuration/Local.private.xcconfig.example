@@ -1,0 +1,12 @@
+// Copy this file to Local.private.xcconfig and fill in only the values needed
+// for your own build. Local.private.xcconfig is ignored by Git.
+DEVELOPMENT_TEAM = YOUR-APPLE-DEVELOPMENT-TEAM-ID
+ROAMCONTROL_TELEMETRY_APP_ID = YOUR-TELEMETRYDECK-APP-ID
+ROAMCONTROL_TELEMETRY_NAMESPACE = your.namespace
+
+// 构建带本机隧道的版本时才需要下面两行。
+// 隧道依赖 Network Extension 权限（packet-tunnel-provider / allow-vpn），
+// 免费开发者证书无法启用，必须用付费或企业证书；用免费证书时保持注释状态，
+// 构建出的包不含隧道扩展，其余功能不受影响。
+// WLOC_APP_ENTITLEMENTS = Configuration/RoamControl.entitlements
+// WLOC_TUNNEL_ENTITLEMENTS = Configuration/WlocTunnel.entitlements

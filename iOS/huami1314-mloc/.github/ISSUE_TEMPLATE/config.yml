@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 交流群（Telegram）
+    url: https://t.me/wlocgroup
+    about: 使用中的疑问、装不上、连不上，先来群里问，通常比开 issue 快
+  - name: 更新频道（Telegram）
+    url: https://t.me/wlocios
+    about: 新版本发布与已知问题通报
+  - name: 安全问题（私密报告）
+    url: https://github.com/ios151/wloc-ios/security/advisories/new
+    about: 安全相关问题请勿公开提交

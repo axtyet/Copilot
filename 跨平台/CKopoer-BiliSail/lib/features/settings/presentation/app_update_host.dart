@@ -1,0 +1,246 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../core/platform/external_links.dart';
+import '../../../core/presentation/television_scope.dart';
+import '../domain/app_update.dart';
+import '../../../shared/ui/app_dialog.dart';
+import '../../../shared/ui/app_network_image.dart';
+import '../../../shared/ui/app_notice.dart';
+import '../application/app_update_controller.dart';
+
+/// Process-level prompt host: independent of the selected workspace tab.
+final class AppUpdateHost extends ConsumerStatefulWidget {
+  const AppUpdateHost({
+    super.key,
+    required this.navigatorKey,
+    required this.child,
+  });
+  final GlobalKey<NavigatorState> navigatorKey;
+  final Widget child;
+
+  @override
+  ConsumerState<AppUpdateHost> createState() => _AppUpdateHostState();
+}
+
+final class _AppUpdateHostState extends ConsumerState<AppUpdateHost> {
+  bool _scheduled = false, _showing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        unawaited(
+          ref.read(appUpdateControllerProvider.notifier).checkOnStartup(),
+        );
+      }
+    });
+  }
+
+  void _schedulePrompt() {
+    if (_scheduled || _showing) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (mounted) unawaited(_showPrompt());
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  Future<void> _openNotesLink(
+    BuildContext context,
+    Uri releaseUrl,
+    String? href,
+  ) async {
+    final target = href == null ? null : Uri.tryParse(href);
+    if (target == null) return;
+    final uri = releaseUrl.resolveUri(target);
+    if (!isAllowedWebLink(uri)) return;
+    var opened = false;
+    try {
+      opened = await ref
+          .read(webLinkOpenerProvider)(uri)
+          .timeout(const Duration(seconds: 12));
+    } on Exception {
+      opened = false;
+    }
+    if (context.mounted && !opened) {
+      showAppNotice(context, '无法打开浏览器，请稍后重试');
+    }
+  }
+
+  Future<void> _showPrompt() async {
+    final dialogContext = widget.navigatorKey.currentState?.overlay?.context;
+    if (dialogContext == null || _showing) return;
+    final controller = ref.read(appUpdateControllerProvider.notifier);
+    final release = controller.takePendingRelease();
+    if (release == null) return;
+    _showing = true;
+    try {
+      final openRelease = await showAppDialog<bool>(
+        context: dialogContext,
+        builder: (context) => _ReleaseDialog(
+          release: release,
+          openLink: (context, href) =>
+              unawaited(_openNotesLink(context, release.url, href)),
+        ),
+      );
+      if (openRelease == true && mounted) {
+        final opened = await controller.openRelease(release);
+        if (!opened && dialogContext.mounted) {
+          showAppNotice(dialogContext, '无法打开浏览器，请在关于页查看 GitHub 地址');
+        }
+      }
+    } finally {
+      _showing = false;
+      if (mounted &&
+          ref.read(appUpdateControllerProvider).pendingRelease != null) {
+        _schedulePrompt();
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(appUpdateControllerProvider, (_, next) {
+      if (next.pendingRelease != null) _schedulePrompt();
+    });
+    return widget.child;
+  }
+}
+
+Future<void> copyUpdateUrl(BuildContext context, Uri url, String label) async {
+  try {
+    await Clipboard.setData(ClipboardData(text: url.toString()));
+    if (context.mounted) showAppNotice(context, '已复制$label');
+  } on PlatformException {
+    if (context.mounted) showAppNotice(context, '无法复制，请手动记录上方地址');
+  } on MissingPluginException {
+    if (context.mounted) {
+      showAppNotice(context, '此设备没有可用剪贴板，请手动记录上方地址');
+    }
+  }
+}
+
+class _ReleaseDialog extends StatefulWidget {
+  const _ReleaseDialog({required this.release, required this.openLink});
+  final AppRelease release;
+  final void Function(BuildContext, String?) openLink;
+  @override
+  State<_ReleaseDialog> createState() => _ReleaseDialogState();
+}
+
+class _ReleaseDialogState extends State<_ReleaseDialog> {
+  final _notes = ScrollController();
+
+  @override
+  void dispose() {
+    _notes.dispose();
+    super.dispose();
+  }
+
+  void _scroll(int direction) {
+    if (!_notes.hasClients) return;
+    final p = _notes.position;
+    _notes.jumpTo(
+      (p.pixels + direction * p.viewportDimension * .85).clamp(
+        p.minScrollExtent,
+        p.maxScrollExtent,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final release = widget.release;
+    final tv = TelevisionScope.active(context);
+    final actions = <Widget>[
+      if (tv) ...[
+        IconButton(
+          tooltip: '上一页',
+          onPressed: () => _scroll(-1),
+          icon: const Icon(Icons.keyboard_arrow_up),
+        ),
+        IconButton(
+          tooltip: '下一页',
+          onPressed: () => _scroll(1),
+          icon: const Icon(Icons.keyboard_arrow_down),
+        ),
+        IconButton(
+          tooltip: '复制版本地址',
+          onPressed: () => copyUpdateUrl(context, release.url, '版本地址'),
+          icon: const Icon(Icons.copy),
+        ),
+      ],
+      TextButton(
+        autofocus: tv,
+        onPressed: () => Navigator.pop(context, false),
+        child: const Text('稍后再说'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, true),
+        child: const Text('前往 Release'),
+      ),
+    ];
+    return AlertDialog(
+      title: Text('发现新版本 ${release.version.label}'),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
+          controller: tv ? _notes : null,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (tv) ...[
+                Text(release.url.toString()),
+                const SizedBox(height: 12),
+              ],
+              if (release.prerelease) ...[
+                const Text('这是预览版本，功能仍在完善中。'),
+                const SizedBox(height: 12),
+              ],
+              if (release.notes.trim().isEmpty)
+                const SelectableText('新版本已发布，可前往 Release 页面查看详情并下载。')
+              else
+                MarkdownBody(
+                  data: release.notes,
+                  selectable: !tv,
+                  fitContent: false,
+                  styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context))
+                      .copyWith(
+                        a: TextStyle(
+                          color: Theme.of(context).colorScheme.primary,
+                          decoration: TextDecoration.underline,
+                        ),
+                        tableColumnWidth: const IntrinsicColumnWidth(),
+                      ),
+                  onTapLink: (_, href, _) => widget.openLink(context, href),
+                  imageBuilder: (uri, title, alt) {
+                    final url = release.url.resolveUri(uri);
+                    final fallback = Text(alt ?? title ?? '图片加载失败');
+                    // Remote notes must not read local files or app assets.
+                    if (!isAllowedWebLink(url)) return fallback;
+                    return AppNetworkImage(
+                      url: url.toString(),
+                      fit: BoxFit.contain,
+                      semanticLabel: alt ?? title,
+                      errorBuilder: (_, _, _) => fallback,
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: tv
+          ? [Wrap(alignment: WrapAlignment.end, children: actions)]
+          : actions,
+    );
+  }
+}

@@ -8,6 +8,7 @@
 | 应用 | 用途 | 语言 | Stars | 状态 |
 |---|---|---|---|---|
 | [cloudmantou/mtsk-open-source](https://github.com/cloudmantou/mtsk-open-source) | 红笺墨语阅读器：EPUB/TXT/在线书源/漫画/听书 | Swift | 48 | 🟢 |
+| [huami1314/mloc](https://github.com/huami1314/mloc) | Device location spoofing via the CVE-2026-114015 gs-loc MITM. Based on wloc-ios. | Swift | 268 | 🟢 |
 | [skinghaw/LX-FMusic](https://github.com/skinghaw/LX-FMusic) | 第三方音乐播放器，可导入 LX 音源脚本（仅发布安装包） | - | 11 | 🟢 |
 
 ## Android
@@ -30,7 +31,7 @@
 | 应用 | 用途 | 语言 | Stars | 状态 |
 |---|---|---|---|---|
 | [cwe88108/free-new-desk-public](https://github.com/cwe88108/free-new-desk-public) | 兼容 TVBox/影视仓接口的桌面影音播放器 | JavaScript | 155 | 🟢 |
-| [Koimsurai/Arke](https://github.com/Koimsurai/Arke) | Rust 编写的快速文件管理器 | Rust | 26047 | 🟢 |
+| [Koimsurai/Arke](https://github.com/Koimsurai/Arke) | Rust 编写的快速文件管理器 | Rust | 26049 | 🟢 |
 
 ## HarmonyOS
 
@@ -47,6 +48,8 @@
 | 应用 | 用途 | 语言 | Stars | 状态 |
 |---|---|---|---|---|
 | [algerkong/AlgerMusicPlayer](https://github.com/algerkong/AlgerMusicPlayer) | 第三方音乐播放器，含桌面歌词与远程控制 | TypeScript | 18491 | 🟢 |
+| [CKopoer/BiliSail](https://github.com/CKopoer/BiliSail) | A cross-platform Bilibili third-party client focused on viewing experience \| 跨平台B站第三方客户端  | Dart | 1358 | 🟢 |
+| [iosrxwy/MacAssistant](https://github.com/iosrxwy/MacAssistant) | Native SwiftUI toolbox for macOS maintenance and Apple-binary workflows | Swift | 310 | 🟢 |
 | [MoeKoeMusic/MoeKoeMusic](https://github.com/MoeKoeMusic/MoeKoeMusic) | 酷狗第三方音乐客户端 | Vue | 7455 | 🟢 |
 | [NavoMessenger/Navo](https://github.com/NavoMessenger/Navo) | 非官方 Telegram 客户端（Android/Windows/macOS） | Python | 256 | 🟢 |
 | [pcccccc/AngelLive](https://github.com/pcccccc/AngelLive) | 聚合直播播放器（iOS/macOS/Apple TV） | Swift | 2035 | 🟢 |
