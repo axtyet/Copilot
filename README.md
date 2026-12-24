@@ -30,7 +30,7 @@
 | 应用 | 用途 | 语言 | Stars | 状态 |
 |---|---|---|---|---|
 | [cwe88108/free-new-desk-public](https://github.com/cwe88108/free-new-desk-public) | 兼容 TVBox/影视仓接口的桌面影音播放器 | JavaScript | 155 | 🟢 |
-| [Koimsurai/Arke](https://github.com/Koimsurai/Arke) | Rust 编写的快速文件管理器 | Rust | 26044 | 🟢 |
+| [Koimsurai/Arke](https://github.com/Koimsurai/Arke) | Rust 编写的快速文件管理器 | Rust | 26047 | 🟢 |
 
 ## HarmonyOS
 
@@ -38,6 +38,7 @@
 |---|---|---|---|---|
 | [dev4harmony/PiliPlus](https://github.com/dev4harmony/PiliPlus) | 哔哩哔哩第三方客户端 PiliPlus（鸿蒙版） | Dart | 429 | 🟢 |
 | [ErBWs/Kazumi](https://github.com/ErBWs/Kazumi) | 番剧采集应用 Kazumi 的鸿蒙版发布仓库 | Dart | 343 | 🟢 |
+| [mgz0227/legado-Harmony](https://github.com/mgz0227/legado-Harmony) | 开源阅读鸿蒙版仓库 | TypeScript | 2289 | 🟢 |
 | [tljk/FlClash-ohos](https://github.com/tljk/FlClash-ohos) | 基于 ClashMeta 的代理客户端（鸿蒙版） | Dart | 449 | 🟢 |
 | [TomoeMami/HomenaPod](https://github.com/TomoeMami/HomenaPod) | 播客应用 AntennaPod 的鸿蒙移植版 | PowerShell | 14 | 🟢 |
 
