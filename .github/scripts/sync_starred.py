@@ -4,7 +4,7 @@ Run by .github/workflows/clone.yml from the repository root.
 Layout: <platform>/<owner>-<repo>/  (iOS, Android, macOS, Windows,
 HarmonyOS, 跨平台, 其他). README is generated with each app's purpose
 and platform so the collection stays understandable over time.
-- New stars join automatically; unstarred mirrors are kept frozen.
+- New stars join automatically; unstarred mirrors are deleted.
 - EXCLUDE: resource/list/script repos starred as bookmarks only.
 - EXTRA: non-starred apps already in this repo, kept in sync.
 - NOTES: hand-written (platform, purpose) per repo; unknown new stars
@@ -30,7 +30,7 @@ EXCLUDE = {
 
 EXTRA = [  # non-starred apps kept from before
     ("Predidit/Kazumi", "main"),
-    ("iAJue/MoeKoeMusic", "main"),
+    ("MoeKoeMusic/MoeKoeMusic", "main"),
     ("algerkong/AlgerMusicPlayer", "main"),
 ]
 
@@ -53,7 +53,7 @@ NOTES = {
     "Sle2p/AniCh": ("跨平台", "支持超分辨率的在线动漫弹幕应用"),
     "shawnxie94/infinitum": ("跨平台", "基于 RSS 的资讯聚合工作台"),
     "Predidit/Kazumi": ("跨平台", "基于自定义规则的番剧采集应用，支持弹幕与超分辨率"),
-    "iAJue/MoeKoeMusic": ("跨平台", "酷狗第三方音乐客户端"),
+    "MoeKoeMusic/MoeKoeMusic": ("跨平台", "酷狗第三方音乐客户端"),
     "algerkong/AlgerMusicPlayer": ("跨平台", "第三方音乐播放器，含桌面歌词与远程控制"),
     "Moriafly/SaltPlayerSource": ("Android", "椒盐音乐：本地音乐播放器"),
     "MetaCubeX/ClashMetaForAndroid": ("Android", "ClashMeta 代理客户端"),
@@ -149,10 +149,10 @@ def esc(text):
     return (text or "").replace("|", "\\|").replace("\n", " ").strip()
 
 
-def write_readme(backed, excluded, frozen):
+def write_readme(backed, excluded):
     lines = ["# copilot", "",
              "开源应用备份：自动收录 GitHub 上标了 star 的应用仓库，按平台分目录，每天同步一次。",
-             "资源/列表类 star 只收录链接、不备份；取消 star 的镜像保留冻结。", ""]
+             "资源/列表类 star 只收录链接、不备份；取消 star 的镜像自动删除。", ""]
     for platform in PLATFORMS:
         rows = [(r, s) for r, s in backed if note_for(r)[0] == platform]
         if not rows:
@@ -175,9 +175,6 @@ def write_readme(backed, excluded, frozen):
         lines.append(f"| [{full}](https://github.com/{full}) "
                      f"| {esc(repo.get('description'))[:90]} "
                      f"| {repo['stargazers_count']} |")
-    if frozen:
-        lines += ["", "## 已取消 star 的镜像（保留，不再同步）", ""]
-        lines += [f"- `{f}`" for f in frozen]
     lines += ["", "## 说明", "",
               "- 同步由 `.github/workflows/clone.yml` 每天执行，逻辑在 "
               "`.github/scripts/sync_starred.py`；新 star 的应用自动加入备份。",
@@ -218,31 +215,25 @@ def main():
         print(full, "->", dest_for(repo), status, "(extra)")
         backed.append((repo, status))
         seen.add(full)
-    # legacy root dirs: drop if fresh mirror exists, else move to frozen
-    for old, new in LEGACY.items():
-        if not os.path.isdir(old):
-            continue
-        if os.path.isdir(new):
+    for old in LEGACY:
+        if os.path.isdir(old):
             shutil.rmtree(old)
             print("removed legacy", old)
-        else:
-            os.makedirs(os.path.dirname(new), exist_ok=True)
-            shutil.move(old, new)
-            print("froze legacy", old, "->", new)
-    frozen = []
+    keep = {dest_for(r) for r, _ in backed}
+    pruned = 0
     for platform in PLATFORMS:
         if not os.path.isdir(platform):
             continue
         for name in sorted(os.listdir(platform)):
             path = os.path.join(platform, name)
-            if not os.path.isdir(path):
-                continue
-            if not any(dest_for(r) == path for r, _ in backed):
-                frozen.append(path)
-    write_readme(backed, excluded, frozen)
+            if os.path.isdir(path) and path not in keep:
+                shutil.rmtree(path)
+                pruned += 1
+                print("pruned unstarred", path)
+    write_readme(backed, excluded)
     ok = sum(1 for _, s in backed if s == "已备份")
     print(f"done: {ok}/{len(backed)} backed up, {len(excluded)} excluded, "
-          f"{len(frozen)} frozen")
+          f"{pruned} pruned")
     return 0
 
 
