@@ -57,6 +57,14 @@ NOTES = {
     "algerkong/AlgerMusicPlayer": ("跨平台", "第三方音乐播放器，含桌面歌词与远程控制"),
     "Moriafly/SaltPlayerSource": ("Android", "椒盐音乐：本地音乐播放器"),
     "MetaCubeX/ClashMetaForAndroid": ("Android", "ClashMeta 代理客户端"),
+    "1c7/chinese-independent-developer": ("其他", "中国独立开发者项目列表"),
+    "bebound/AltGallery": ("iOS", "精选 AltStore 软件源：开源 iOS 应用汇聚"),
+    "guoyue2010/lxmusic-": ("其他", "洛雪音乐音源合集"),
+    "lubin776/tvbox-api-backup": ("其他", "TVBox 接口与直播源自动备份"),
+    "Moli-X/Resources": ("其他", "QuantumultX/Loon/Surge 配置与脚本"),
+    "Script-Hub-Org/Script-Hub": ("其他", "代理软件重写与规则集转换工具"),
+    "zilong7728/Collect-IPTV": ("其他", "IPTV 节目源收集"),
+    "Zitann/HarmonyOS-Haps": ("HarmonyOS", "鸿蒙 Next Hap 安装包合集"),
 }
 
 # legacy root dirs from the old layout -> frozen destination if the app
@@ -140,7 +148,7 @@ def purpose_for(repo):
         return from_readme
     if repo["full_name"] in NOTES:
         return NOTES[repo["full_name"]][1]
-    return repo.get("description") or "（待补充用途）"
+    return repo.get("description") or "-"
 
 
 def api(path):
@@ -221,7 +229,7 @@ def write_readme(backed, excluded):
     for repo in excluded:
         full = repo["full_name"]
         lines.append(f"| [{full}](https://github.com/{full}) "
-                     f"| {esc(repo.get('description'))[:90]} "
+                     f"| {esc(purpose_for(repo))[:90]} "
                      f"| {repo['stargazers_count']} |")
     lines += ["", "## 说明", "",
               "- 同步由 `.github/workflows/clone.yml` 每天执行，逻辑在 "
