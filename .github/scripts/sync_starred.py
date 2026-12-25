@@ -299,7 +299,11 @@ def main():
         for name in sorted(os.listdir(platform)):
             path = os.path.join(platform, name)
             if os.path.isdir(path) and path not in keep:
-                frozen.append(path)
+                if name in {os.path.basename(k) for k in keep}:
+                    shutil.rmtree(path)  # platform changed; stale duplicate
+                    print("removed stale duplicate", path)
+                else:
+                    frozen.append(path)
     for path in frozen:  # keep in the platform list, marked 🟡
         dirname = os.path.basename(path)
         owner, _, name = dirname.partition("-")
