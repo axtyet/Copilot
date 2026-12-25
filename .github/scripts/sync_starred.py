@@ -9,13 +9,13 @@ and platform so the collection stays understandable over time.
 - EXTRA: non-starred apps already in this repo, kept in sync.
 - NOTES: hand-written (platform, purpose) per repo; unknown new stars
   fall back to keyword detection on description/topics.
-- Oversized repos (>1GB API size, or a file >95MB) are skipped and
+- Oversized repos (>2.5GB API size, or a file >95MB) are skipped and
   marked in README instead of breaking the push.
 """
 import json, os, re, shutil, subprocess, sys, tempfile, urllib.request
 
 USER = "axtyet"
-MAX_REPO_KB = 1_000_000
+MAX_REPO_KB = 2_500_000
 MAX_FILE_BYTES = 95 * 1024 * 1024
 PLATFORMS = ["iOS", "Android", "macOS", "Windows", "HarmonyOS", "跨平台", "其他"]
 
