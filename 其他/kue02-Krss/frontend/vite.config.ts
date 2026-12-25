@@ -1,0 +1,253 @@
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import { VitePWA } from "vite-plugin-pwa";
+import path from "path";
+import { readFileSync } from "node:fs";
+import { THEME_COLORS } from "./src/styles/theme-colors";
+
+// 后端地址：并行开工时（另一条线占着 :8090）用 KRSS_DEV_BACKEND 指向自己的后端，例如
+//   KRSS_DEV_BACKEND=http://localhost:8082 bun run dev
+const backendOrigin = process.env.KRSS_DEV_BACKEND ?? "http://localhost:8090";
+
+// 版本号只从 package.json 读一处，注入到前端（关于页显示）
+const pkg = JSON.parse(
+  readFileSync(path.resolve(__dirname, "package.json"), "utf-8"),
+) as { version: string };
+const appVersion = pkg.version;
+
+// https://vite.dev/config/
+export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+  },
+  optimizeDeps: {
+    // DASH 播放器只被 article-video 的 React.lazy 动态引入，Vite 的依赖扫描到运行时才发现，
+    // 首次打开视频会触发一次「Outdated Optimize Dep」并让动态 import 失败。提前预构建避免。
+    include: ["@videojs/react/media/dash-video"],
+  },
+  plugins: [
+    react(),
+    tailwindcss(),
+    VitePWA({
+      registerType: "prompt",
+      injectRegister: false,
+      includeAssets: [
+        "logo.svg",
+        "logo-compact.svg",
+        "favicon.ico",
+        "apple-touch-icon-180x180.png",
+      ],
+      manifest: {
+        name: "Krss - RSS Reader",
+        short_name: "Krss",
+        description: "A modern RSS reader",
+        // 与运行时 theme-color 同一来源（实测 --background）。manifest 只能写死一个值，
+        // 取默认亮色底；暗色由页面运行时的 meta theme-color 覆盖。
+        theme_color: THEME_COLORS.light,
+        background_color: THEME_COLORS.light,
+        display: "standalone",
+        start_url: "/",
+        scope: "/",
+        icons: [
+          {
+            src: "pwa-64x64.png",
+            sizes: "64x64",
+            type: "image/png",
+          },
+          {
+            src: "pwa-192x192.png",
+            sizes: "192x192",
+            type: "image/png",
+          },
+          {
+            src: "pwa-512x512.png",
+            sizes: "512x512",
+            type: "image/png",
+          },
+          {
+            src: "maskable-icon-512x512.png",
+            sizes: "512x512",
+            type: "image/png",
+            purpose: "maskable",
+          },
+        ],
+      },
+      workbox: {
+        globPatterns: [
+          "index.html",
+          "manifest.webmanifest",
+          "assets/*.js",
+          "assets/*.css",
+          "*.png",
+          "*.svg",
+        ],
+        navigateFallback: "index.html",
+        navigateFallbackDenylist: [/^\/api/, /^\/account\/unhuman/, /^\/zhihu-verify-proxy/],
+        cleanupOutdatedCaches: true,
+        // Workaround for Chrome 143+ ServiceWorkerAutoPreload regression (chromium #466790291)
+        // Opt out of auto-preload by routing all requests through fetch-event
+        importScripts: ["sw-preload-fix.js"],
+        runtimeCaching: [
+          {
+            urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+            handler: "CacheFirst",
+            options: {
+              cacheName: "google-fonts-cache",
+              expiration: {
+                maxEntries: 10,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
+            urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+            handler: "CacheFirst",
+            options: {
+              cacheName: "gstatic-fonts-cache",
+              expiration: {
+                maxEntries: 10,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
+            urlPattern: /\/icons\/[^/]+$/,
+            handler: "CacheFirst",
+            options: {
+              cacheName: "feed-icons-cache",
+              expiration: {
+                maxEntries: 500,
+                maxAgeSeconds: 60 * 60 * 24 * 30,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
+            urlPattern: /\/fonts\/[^/]+$/,
+            handler: "CacheFirst",
+            options: {
+              cacheName: "reading-fonts-cache",
+              expiration: {
+                maxEntries: 100,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
+            urlPattern: /\/api\/proxy\/image\/.+/,
+            handler: "CacheFirst",
+            options: {
+              cacheName: "proxied-images-cache",
+              expiration: {
+                maxEntries: 1000,
+                maxAgeSeconds: 60 * 60 * 24 * 7,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+        ],
+      },
+      devOptions: {
+        enabled: false,
+      },
+    }),
+  ],
+  server: {
+    // 局域网 dev 访问：0.0.0.0 监听 + 放行任意 Host（仅开发服务器，生产走构建产物不受影响）
+    host: "0.0.0.0",
+    allowedHosts: true,
+    proxy: {
+      "/api": backendOrigin,
+      // 知乎安全验证同源内嵌代理：iframe 走 /account/unhuman，页面内接口走 /zhihu-verify-proxy
+      "/account/unhuman": backendOrigin,
+      "/zhihu-verify-proxy": backendOrigin,
+      // MCP 出向端点在**后端**同源（生产就是同一个 origin）；dev 下不代理的话，
+      // 界面里那份「客户端配置示例」给出的 http://localhost:5174/mcp 是个打不通的地址。
+      "/mcp": backendOrigin,
+      // 订阅图标由后端提供；不代理的话 dev 下会落到 SPA 兜底（返回 HTML），
+      // <img> 加载失败就退回默认图标（表现为「明明有图标却不显示」）
+      "/icons": backendOrigin,
+      // 自托管字体由后端 /fonts 提供；不代理会落到 SPA 兜底（返回 HTML），@font-face 加载失败
+      "/fonts": backendOrigin,
+    },
+  },
+  // 生产构建的本地预览：`bun run build && vite preview`。
+  // 不配 preview.proxy 的话 /api、/icons、/mcp 都不会转发，页面直接 404/SPA 兜底——
+  // 端到端测速（A/B）必须同 origin 才量得准，所以这里照 server.proxy 补一份。
+  // 只影响本地 `vite preview`，构建产物本身不受影响。
+  preview: {
+    port: 5188,
+    proxy: {
+      "/api": backendOrigin,
+      "/account/unhuman": backendOrigin,
+      "/zhihu-verify-proxy": backendOrigin,
+      "/mcp": backendOrigin,
+      "/icons": backendOrigin,
+      // 自托管字体由后端 /fonts 提供；不代理会落到 SPA 兜底（返回 HTML），@font-face 加载失败
+      "/fonts": backendOrigin,
+    },
+  },
+  resolve: {
+    alias: {
+      "@": path.resolve(__dirname, "./src"),
+    },
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        entryFileNames: "assets/app-[hash].js",
+        manualChunks(id: string) {
+          // @videojs（播放器重依赖）只被 article-video 的 React.lazy 动态引入，
+          // 交给默认分块即落到那个异步 chunk；这里必须提前放行，否则下面
+          // 的 "/react/" 规则会把 `@videojs/react` 误并进首屏 react-vendor。
+          if (id.includes("@videojs/")) return;
+          if (id.includes("node_modules")) {
+            if (id.includes("/react/") || id.includes("/react-dom/"))
+              return "react-vendor";
+            if (
+              id.includes("@tanstack/react-query") ||
+              id.includes("@tanstack/react-virtual")
+            )
+              return "query-vendor";
+            if (id.includes("@radix-ui/")) return "radix-vendor";
+            if (id.includes("/motion/") || id.includes("/framer-motion/"))
+              return "motion-vendor";
+            if (id.includes("/i18next/") || id.includes("/react-i18next/"))
+              return "i18n-vendor";
+            if (
+              id.includes("/clsx/") ||
+              id.includes("/tailwind-merge/") ||
+              id.includes("/zustand/") ||
+              id.includes("/wouter/")
+            )
+              return "utils-vendor";
+            if (
+              id.includes("/unified/") ||
+              id.includes("/rehype-parse/") ||
+              id.includes("/rehype-sanitize/") ||
+              id.includes("/rehype-stringify/") ||
+              id.includes("/hast-util-to-jsx-runtime/")
+            )
+              return "html-parser-vendor";
+            if (id.includes("@virtuoso.dev/masonry")) return "masonry-vendor";
+            if (id.includes("/embla-carousel")) return "carousel-vendor";
+          }
+        },
+      },
+    },
+  },
+});

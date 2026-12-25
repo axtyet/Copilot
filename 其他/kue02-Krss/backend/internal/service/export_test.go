@@ -1,0 +1,169 @@
+package service
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+// Export for testing
+var IsValidURL = isValidURL
+var HasDynamicTime = hasDynamicTime
+var ExtractDateFromSummary = extractDateFromSummary
+var ExtractPublishedAt = extractPublishedAt
+var ExtractThumbnail = extractThumbnail
+var ItemToEntry = itemToEntry
+var ExtractAudioEnclosure = extractAudioEnclosure
+var ExtractDurationSeconds = extractDurationSeconds
+var SuggestFeedType = suggestFeedType
+var ComputeEntryHash = computeEntryHash
+var OptionalString = optionalString
+var BuildPreviewEntries = buildPreviewEntries
+var WalkTree = walkTree
+var BuildReferer = buildReferer
+var IsValidHost = isValidHost
+var DefaultAppearanceContentTypes = defaultAppearanceContentTypes
+var MaskAPIKey = maskAPIKey
+var IsMaskedKey = isMaskedKey
+
+const (
+	KeyAISummaryLanguage   = keyAISummaryLanguage
+	KeyUserUsername        = keyUserUsername
+	KeyUserNickname        = keyUserNickname
+	KeyUserEmail           = keyUserEmail
+	KeyUserPasswordHash    = keyUserPasswordHash
+	KeyUserJWTSecret       = keyUserJWTSecret
+	KeyAIProvider          = keyAIProvider
+	KeyAIProviders         = keyAIProviders
+	KeyAIActiveProvider    = keyAIActiveProvider
+	KeyAIAPIKey            = keyAIAPIKey
+	KeyAIBaseURL           = keyAIBaseURL
+	KeyAIModel             = keyAIModel
+	KeyAIRequestOptions    = keyAIRequestOptions
+	KeyAIAutoTranslate     = keyAIAutoTranslate
+	KeyAIAutoSummary       = keyAIAutoSummary
+	KeyAIRateLimit         = keyAIRateLimit
+	KeyAITranslateChannel  = keyAITranslateChannel
+	KeyAITranslateChannels = keyAITranslateChannels
+	KeyAIUseProxy          = keyAIUseProxy
+	KeyMarkReadOnScroll    = keyMarkReadOnScroll
+	KeyNetworkEnabled      = keyNetworkEnabled
+	KeyNetworkType         = keyNetworkType
+	KeyNetworkHost         = keyNetworkHost
+	KeyNetworkPort         = keyNetworkPort
+	KeyNetworkUsername     = keyNetworkUsername
+	KeyNetworkPassword     = keyNetworkPassword
+	KeyNetworkIPStack      = keyNetworkIPStack
+	KeyFallbackUserAgent   = keyFallbackUserAgent
+	// 21 批：界面设置整包（键名是对外契约，测试里钉死）
+	KeyUISettings     = keyUISettings
+	KeyUITheme        = keyUITheme
+	KeyUILang         = keyUILang
+	KeyUISidebarState = keyUISidebarState
+	KeyUIThemeLibrary = keyUIThemeLibrary
+	// 1123：缓存清理设置键（对外契约，测试里钉死）
+	KeyCacheEntryRetentionDays     = keyCacheEntryRetentionDays
+	KeyCacheTombstoneRetentionDays = keyCacheTombstoneRetentionDays
+)
+
+var (
+	ErrUsernameRequiredHelper        = ErrUsernameRequired
+	ErrInvalidUsernameHelper         = ErrInvalidUsername
+	ErrEmailRequiredHelper           = ErrEmailRequired
+	ErrPasswordRequiredHelper        = ErrPasswordRequired
+	ErrPasswordTooShortHelper        = ErrPasswordTooShort
+	ErrUserExistsHelper              = ErrUserExists
+	ErrUserNotFoundHelper            = ErrUserNotFound
+	ErrInvalidPasswordHelper         = ErrInvalidPassword
+	ErrCurrentPasswordRequiredHelper = ErrCurrentPasswordRequired
+	ErrSamePasswordHelper            = ErrSamePassword
+	ErrInvalidTokenHelper            = ErrInvalidToken
+)
+
+// ProbeHTTPClientForTest exposes the settings probe client (nil = 直连) for tests.
+func ProbeHTTPClientForTest(svc SettingsService, ctx context.Context, timeout time.Duration) *http.Client {
+	if ss, ok := svc.(*settingsService); ok {
+		return ss.probeHTTPClient(ctx, timeout)
+	}
+	return nil
+}
+
+// AIProxyEnabledForTest exposes aiService.aiProxyEnabled for tests.
+func AIProxyEnabledForTest(svc AIService, ctx context.Context) bool {
+	if s, ok := svc.(*aiService); ok {
+		return s.aiProxyEnabled(ctx)
+	}
+	return false
+}
+
+// Refresh service helpers for tests.
+func SetRefreshServiceRefreshing(s RefreshService, v bool) {
+	if rs, ok := s.(*refreshService); ok {
+		rs.isRefreshing = v
+	}
+}
+
+func BuildAISummarizeSystemPromptForTest(s AIService, ctx context.Context, entryID int64, title string) string {
+	if svc, ok := s.(*aiService); ok {
+		return svc.buildSummarizeSystemPrompt(ctx, entryID, title)
+	}
+	return ""
+}
+
+// Range 校验/规范化（fix/video-proxy-stream 第三轮）：黑盒测试用。
+var NormalizeProxyRange = normalizeProxyRange
+
+// 第四轮：结构化 Range 与本地切片（兜底路径 / 磁盘缓存切片）的黑盒测试口。
+type MediaRange = mediaRange
+
+var (
+	ParseMediaRange = parseMediaRange
+	SliceMediaBytes = sliceMediaBytes
+)
+
+// MediaKindFromURLForTest 暴露媒体类型判定（N5：先按扩展名认图片）。
+func MediaKindFromURLForTest(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return mediaKindFromURL(parsed)
+}
+
+// SetProxyServiceFallbackForTest 注入兜底取整段函数（模拟 azuretls 兜底）。
+func SetProxyServiceFallbackForTest(svc ProxyService, fn func(ctx context.Context, mediaURL, refererURL string) (*ProxyResult, error)) {
+	if ps, ok := svc.(*proxyService); ok {
+		ps.fallbackMedia = fn
+	}
+}
+
+// 插件运行时安全（fix/plugin-runtime）：黑盒测试用的窄口。
+var PluginChildEnv = pluginChildEnv
+var OpenPluginLog = openPluginLog
+
+// PluginLogMaxBytesForTest 读当前 plugin.log 轮转阈值。
+func PluginLogMaxBytesForTest() int64 { return pluginLogMaxBytes }
+
+// SetPluginLogMaxBytesForTest 改 plugin.log 轮转阈值（返回还原函数，测试结束调）。
+func SetPluginLogMaxBytesForTest(n int64) (restore func()) {
+	old := pluginLogMaxBytes
+	pluginLogMaxBytes = n
+	return func() { pluginLogMaxBytes = old }
+}
+
+// ExcludedSettingKeysForTest 导出排除名单（55-22 守门测试：插件 secret 键必须都在里面）。
+func ExcludedSettingKeysForTest() []string { return excludedSettingKeys() }
+
+// FreeTranslateChannelsForTest exposes aiService.getFreeTranslateChannels for tests.
+func FreeTranslateChannelsForTest(svc AIService, ctx context.Context) []string {
+	if s, ok := svc.(*aiService); ok {
+		return s.getFreeTranslateChannels(ctx)
+	}
+	return nil
+}
+
+// CleanEntryBriefForTest 暴露一句话摘要输出清洗（单测用）。
+func CleanEntryBriefForTest(raw, language string) string {
+	return cleanEntryBrief(raw, language)
+}

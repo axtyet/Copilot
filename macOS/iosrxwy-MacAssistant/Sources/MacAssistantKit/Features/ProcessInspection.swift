@@ -404,7 +404,9 @@ public enum ProcessInspectionService {
         guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess,
               let requirement
         else { return false }
-        let flags = SecCSFlags(rawValue: 1 << 29)
+        // kSecCSBasicValidateOnly: 仅校验签名证书链与 requirement，避免逐字节哈希数 GB 的 bundle 资源。
+        // 1 << 29 = kSecCSNoNetworkAccess。
+        let flags = SecCSFlags(rawValue: UInt32(kSecCSBasicValidateOnly) | (1 << 29))
         return SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess
     }
 
@@ -415,7 +417,9 @@ public enum ProcessInspectionService {
               let info
         else { return false }
         let dict = info as NSDictionary
-        if let data = dict[kSecCodeInfoStapledNotarizationTicket as String] as? Data {
+        // 不要直接引用 kSecCodeInfoStapledNotarizationTicket：该符号仅在 macOS 14+ 的 Security.framework 中导出，
+        // 且 SDK 头文件缺少 API_AVAILABLE 标注，部署目标为 macOS 13 时会被强链接导致启动时 dyld 闪退。
+        if let data = dict["stapled-ticket"] as? Data {
             return !data.isEmpty
         }
         return false

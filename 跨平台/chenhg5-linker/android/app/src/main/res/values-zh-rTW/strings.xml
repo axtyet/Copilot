@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel_vpn">VPN 狀態</string>
+    <string name="vpn_permission_denied">Linker 需要設定 VPN 的權限才能連線。</string>
+    <string name="start_failed">無法連線：%1$s</string>
+    <string name="mode_direct_body">所有流量都不走線路，直接連線；VPN 保持開啟。</string>
+    <string name="sub_remove">刪除</string>
+    <string name="sub_remove_confirm">刪除訂閱「%1$s」和它的線路？</string>
+    <string name="about_title">關於</string>
+    <string name="about_license">Linker 是自由軟體，依 GNU GPL 第 3 版或更新版本授權。其中包含 sing-box（GPL-3.0-or-later）和其他開放原始碼元件。</string>
+    <string name="about_source">原始碼</string>
+    <string name="per_app_title">按應用程式 VPN</string>
+    <string name="per_app_body">選擇哪些 App 使用 VPN。不使用 VPN 的 App 直接走你的網路，不受規則影響。</string>
+    <string name="per_app_all">所有 App</string>
+    <string name="per_app_include">僅這些</string>
+    <string name="per_app_exclude">除這些外</string>
+    <plurals name="per_app_choose">
+        <item quantity="other">選擇 App（已選 %1$d 個）</item>
+    </plurals>
+    <string name="per_app_search">搜尋 App</string>
+    <string name="per_app_show_system">顯示系統 App</string>
+    <string name="per_app_system">系統</string>
+    <string name="channel_alerts">提醒</string>
+    <string name="auto_title">自動連線</string>
+    <string name="auto_start">開機自動連線</string>
+    <string name="auto_start_hint">如果 Linker 之前已連線，手機重新啟動或 Linker 更新後自動重新連線。</string>
+    <string name="always_on_title">永久連線的 VPN</string>
+    <string name="always_on_body">Android 會讓 Linker 保持連線：隨手機啟動，中斷後自動重新連線。在系統的 VPN 設定中點選 Linker 開啟。</string>
+    <string name="always_on_on">永久連線的 VPN 已開啟。</string>
+    <string name="always_on_off">永久連線的 VPN 已關閉。</string>
+    <string name="always_on_lockdown">永久連線的 VPN 已開啟，並封鎖未使用 VPN 的連線：Linker 中斷連線時，App 無法上網。</string>
+    <string name="open_vpn_settings">開啟 VPN 設定</string>
+    <string name="vpn_notice_title">Linker 未連線</string>
+    <string name="vpn_notice_failed">Linker 無法自動連線。點「連線」重試，或開啟 Linker 查看原因。</string>
+    <string name="vpn_notice_setup">請先在 Linker 中連線一次，之後永久連線的 VPN 才能啟動它。</string>
+    <string name="vpn_notice_lockdown">已開啟「封鎖未使用 VPN 的連線」，Linker 重新連線前 App 無法上網。</string>
+    <string name="onb_clip_title">加入複製的內容</string>
+    <string name="onb_clip_body">複製的訂閱連結、分享連結或設定。</string>
+    <string name="onb_clip_empty">剪貼簿是空的：請先複製訂閱連結或分享連結。</string>
+    <string name="onb_vpn_once">Android 會詢問一次是否允許 Linker 的 VPN。</string>
+    <string name="onb_pick_other">換一條線路</string>
+    <string name="widget_description">是否已連線、目前線路，以及一個開關。</string>
+    <string name="rules_search">搜尋規則</string>
+    <string name="read_only_here">這裡只能檢視，請在電腦上的 Linker 中修改。</string>
+    <string name="module_on">開</string>
+    <string name="module_off">關</string>
+    <string name="shortcut_mode_rule">規則模式</string>
+    <string name="shortcut_mode_global">全域模式</string>
+    <string name="shortcut_mode_direct">直連模式</string>
+    <string name="scan_qr">掃描 QR Code</string>
+    <string name="scan_hint">將相機對準訂閱或線路的 QR Code。</string>
+    <string name="scan_camera_needed">掃描 QR Code 需要使用相機。不會錄製或傳送任何內容。</string>
+    <string name="scan_allow">允許使用相機</string>
+    <string name="scan_open_settings">開啟設定</string>
+    <string name="scan_no_camera">這支手機沒有可用的相機。</string>
+    <string name="scan_not_linker">這個 QR Code 裡沒有訂閱網址或線路。</string>
+</resources>

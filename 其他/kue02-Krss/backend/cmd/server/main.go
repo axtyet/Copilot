@@ -1,0 +1,466 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/pprof"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+
+	"krss/backend/internal/config"
+	"krss/backend/internal/db"
+	"krss/backend/internal/handler"
+	transport "krss/backend/internal/http"
+	"krss/backend/internal/plugin"
+	"krss/backend/internal/plugin/builtin/bark"              // 内置插件：Bark 推送（55-12）
+	_ "krss/backend/internal/plugin/builtin/bilicomments"    // 内置插件：B 站视频评论面板
+	_ "krss/backend/internal/plugin/builtin/githubavatar"    // 内置插件：GitHub 订阅显示账号头像
+	"krss/backend/internal/plugin/builtin/rsshub"            // 内置插件：RSSHub 适配（55-18）
+	_ "krss/backend/internal/plugin/builtin/wechatread"      // 内置插件：微信公众号阅读模式正文抽取
+	_ "krss/backend/internal/plugin/builtin/youtubecomments" // 内置插件：YouTube 视频评论面板
+	_ "krss/backend/internal/plugin/builtin/zhihucomments"   // 内置插件：知乎文章评论面板
+	"krss/backend/internal/repository"
+	"krss/backend/internal/scheduler"
+	"krss/backend/internal/service"
+	"krss/backend/internal/service/ai"
+	"krss/backend/internal/service/anubis"
+	"krss/backend/pkg/logger"
+	"krss/backend/pkg/network"
+	"krss/backend/pkg/snowflake"
+)
+
+// @title Krss API
+// @version 1.0
+// @description This is a modern RSS reader API.
+// @BasePath /api
+func main() {
+	cfg := config.Load()
+
+	logger.Init(logger.ParseLevel(cfg.LogLevel))
+
+	if err := snowflake.Init(1); err != nil {
+		logger.Error("init snowflake", "error", err)
+		os.Exit(1)
+	}
+
+	dbConn, err := db.Open(cfg.DBPath)
+	if err != nil {
+		logger.Error("open database", "error", err)
+		os.Exit(1)
+	}
+	defer dbConn.Close()
+
+	folderRepo := repository.NewFolderRepository(dbConn)
+	feedRepo := repository.NewFeedRepository(dbConn)
+	entryRepo := repository.NewEntryRepository(dbConn)
+	settingsRepo := repository.NewSettingsRepository(dbConn)
+	aiSummaryRepo := repository.NewAISummaryRepository(dbConn)
+	aiTranslationRepo := repository.NewAITranslationRepository(dbConn)
+	aiListTranslationRepo := repository.NewAIListTranslationRepository(dbConn)
+	aiEntryBriefRepo := repository.NewAIEntryBriefRepository(dbConn)
+	// 条目 AI 质量打分（issue #12，迁移 46）
+	aiQualityRepo := repository.NewEntryAIQualityRepository(dbConn)
+	// 阅读判定层 v1（迁移 50）：条目阅读判定记录仓储。
+	decisionRepo := repository.NewEntryAIDecisionRepository(dbConn)
+	domainRateLimitRepo := repository.NewDomainRateLimitRepository(dbConn)
+	filterRepo := repository.NewFilterRepository(dbConn)
+	mcpServerRepo := repository.NewMCPServerRepository(dbConn)
+
+	// Initialize rate limiter with stored setting
+	initialRateLimit := ai.DefaultRateLimit
+	if setting, err := settingsRepo.Get(context.Background(), "ai.rate_limit"); err == nil && setting != nil {
+		var val int
+		fmt.Sscanf(setting.Value, "%d", &val)
+		if val > 0 {
+			initialRateLimit = val
+		}
+	}
+	rateLimiter := ai.NewRateLimiter(initialRateLimit)
+
+	settingsService := service.NewSettingsService(settingsRepo, rateLimiter)
+
+	// 代理按来源生效（14 批）：解析「订阅 → 文件夹父级链 → 全局」的生效代理。
+	// 先建它，再装到 ClientFactory 上 —— 抓取/图标/正文/免费翻译都按来源取。
+	// 50 批 2.2：智能档的域记忆（proxy_domain_memory，迁移 29）接给两边 ——
+	// 解析器用它编码 smart: 前缀，传输层用它学习/查询。
+	domainMemoryRepo := repository.NewProxyDomainMemoryRepository(dbConn)
+	// 代理作用域（迁移 45）：域名级规则不依赖订阅，媒体/插件/主题仓库等无 feedID 路径也按域名生效。
+	proxyRuleRepo := repository.NewProxyRuleRepository(dbConn)
+	proxySourceService := service.NewProxySourceService(feedRepo, folderRepo, settingsService).
+		WithDomainMemory(domainMemoryRepo).
+		WithRules(proxyRuleRepo)
+
+	// Initialize client factory for proxy and IP stack support
+	clientFactory := network.NewClientFactory(settingsService, settingsService).WithSourceProxy(proxySourceService).WithDomainMemory(newNetworkDomainMemory(domainMemoryRepo))
+	// 设置页「测试连接 / 探测模型」也走同一套代理（受 ai.use_proxy 控制）。
+	settingsService.SetClientFactory(clientFactory)
+
+	// Initialize Anubis solver for bypassing Anubis protection
+	anubisStore := anubis.NewStore(settingsRepo)
+	anubisSolver := anubis.NewSolver(clientFactory, anubisStore)
+
+	// 插件注册表（55 批）：内置插件在各自 init() 注册进 plugin.Default。
+	// iconService 要靠它收集 FeedIconProvider（GitHub 头像），所以在构造 iconService 之前先取默认注册表。
+	pluginRegistry := plugin.Default
+
+	iconService := service.NewIconService(cfg.DataDir, feedRepo, clientFactory, anubisSolver, service.WithPluginRegistry(pluginRegistry))
+	fontService := service.NewFontService(cfg.DataDir)
+
+	folderService := service.NewFolderService(folderRepo, feedRepo)
+	// 插件注册表（55 批）已在上方取好 plugin.Default；启停记录在下方 Catalog 时覆盖默认值。
+	// 规则引擎要拿它派发「插件动作」（推送 = bark 插件的 notify），所以注册表在本函数里始终可用 ——
+	// 55-13 起本体不再有推送实现，注册表没接上就等于规则里的推送静默不执行。
+	pluginRepo := repository.NewPluginRepository(dbConn)
+	// 插件专属数据（56-19，迁移 34）：插件存自己东西的地方，一张三段式 KV 表。
+	pluginDataRepo := repository.NewPluginDataRepository(dbConn)
+	// bark 推送插件（55-12）：出网 client 用 clientFactory 建（继承代理，与 webhook 同一套路径），
+	// 设置存储给 settingsRepo（键 plugin.bark.url）。
+	bark.Configure(clientFactory.NewHTTPClient(context.Background(), 15*time.Second), settingsRepo)
+	// RSSHub 适配插件（55-18）：只要设置存储（键 plugin.rsshub.base_url / access_key），不出网。
+	rsshub.Configure(settingsRepo)
+	// 规则引擎：抓取入库之后跑，只改条目上的标记（muted / read / starred / auto-translate）。
+	// 本项目有两条入库路径（新订阅首次抓取、刷新），两条都要过规则，所以先建它再注入。
+	// AI 与 webhook 是 P2/P3 动作的依赖：AI 供「AI 条件」与「自然语言建规则」，
+	// webhook 用统一的网络层（继承代理设置）出网投递（所以 aiService 得先于它建好）。
+	aiService := service.NewAIServiceWithFeedContext(aiSummaryRepo, aiTranslationRepo, aiListTranslationRepo, settingsRepo, rateLimiter, entryRepo, feedRepo, clientFactory).
+		WithEntryBriefRepository(aiEntryBriefRepo).
+		WithRouteResolver(proxySourceService).
+		SetClientFactory(clientFactory)
+	webhookClient := clientFactory.NewHTTPClient(context.Background(), 15*time.Second)
+	filterService := service.NewFilterService(service.FilterServiceDeps{
+		Filters: filterRepo,
+		Entries: entryRepo,
+		Feeds:   feedRepo,
+		Folders: folderRepo,
+		AI:      aiService,
+		Webhook: service.NewHTTPWebhookSender(webhookClient),
+		Plugins: pluginRegistry,
+		Quality: aiQualityRepo,
+	})
+	// MCP（16 批入向 / 17 批出向）共用同一套协议底座 internal/service/mcp。
+	mcpService := service.NewMCPService(mcpServerRepo, settingsService, clientFactory, aiService)
+	// 入库后自动质量打分（issue #12 阶段二）：复用 JudgeQuality + 落库逻辑，异步、不阻塞入库。
+	// 只有 qualityAutoScore=true 且质量打分场景能解析到可用提供商时才会真的打分（见 quality_service.go）。
+	qualityAutoScorer := service.NewQualityAutoScorer(aiService, aiQualityRepo, entryRepo, settingsService, entryRepo).
+		// 重打分时读订阅级开关（判断该订阅是否启用自动打分）。
+		WithFeedGetter(feedRepo).
+		// 打分完成后补跑含 ai_quality_* 条件的规则动作（入库时未打分不命中，异步打分后补跑）。
+		WithQualityRuleReapplier(filterService)
+	// 阅读判定层 v1：入库后异步阅读判定 + 手动重判；场景未就绪 / 画像为空时 fail open。
+	decisionScorer := service.NewReadingDecisionScorer(aiService, decisionRepo, entryRepo, settingsService, entryRepo)
+	feedService := service.NewFeedService(feedRepo, folderRepo, entryRepo, iconService, settingsService, clientFactory, anubisSolver, filterService, mcpService).
+		WithQualityAutoScorer(qualityAutoScorer).
+		WithReadingDecisionScorer(decisionScorer)
+	// 条目列表要能按「保存筛选视图」（filters.kind = view）筛，所以 entryService 也拿到 filterRepo；
+	// 55-21：条目详情读取走插件阅读期处理（注册表没接上 = 老行为，原样返回）。
+	// 推荐视图 v1：候选过滤 + 打分 + 多样性 rerank + 理由生成。
+	recommendService := service.NewRecommendService(entryRepo, decisionRepo, settingsService)
+	entryService := service.NewEntryService(entryRepo, feedRepo, folderRepo, filterRepo).
+		WithPlugins(pluginRegistry).
+		// 1123：清理缓存时按可配置的保留期决定删哪些、墓碑留多久。
+		WithCacheSettings(settingsService).
+		// 阶段二：筛选视图里质量类字段的求值来源。
+		WithAIQuality(aiQualityRepo)
+	readabilityService := service.NewReadabilityService(entryRepo, clientFactory, anubisSolver).
+		// 55-24：阅读模式正文抽取先问插件（微信公众号等特化站点）。
+		WithPlugins(pluginRegistry)
+	domainRateLimitService := service.NewDomainRateLimitService(domainRateLimitRepo)
+	refreshService := service.NewRefreshService(feedRepo, entryRepo, settingsService, iconService, clientFactory, anubisSolver, domainRateLimitService, filterService, mcpService).
+		// 55-17：抓取失败分类走插件链（RSSHub 错误页归类在 rsshub 插件里）。
+		WithPlugins(pluginRegistry).
+		// 阶段二：入库后自动质量打分。
+		WithQualityAutoScorer(qualityAutoScorer).
+		// 阅读判定层 v1：入库后异步阅读判定。
+		WithReadingDecisionScorer(decisionScorer)
+	opmlService := service.NewOPMLService(folderService, feedService, refreshService, iconService, folderRepo, feedRepo)
+
+	// 代理媒体磁盘缓存（50-2）：图片/音视频取过一次就落盘，第二次起不再出网。
+	// 缓存在 $KRSS_DATA_DIR/proxy-cache，上限可用 KRSS_MEDIA_CACHE_MB 调（默认 512MB）。
+	proxyService := service.NewProxyService(clientFactory, anubisSolver).
+		WithMediaCache(filepath.Join(cfg.DataDir, "proxy-cache"), mediaCacheBytes())
+	authService := service.NewAuthService(settingsRepo)
+
+	folderHandler := handler.NewFolderHandler(folderService, proxySourceService)
+	feedHandler := handler.NewFeedHandler(feedService, refreshService, proxySourceService)
+	entryHandler := handler.NewEntryHandler(entryService, readabilityService, qualityAutoScorer).
+		WithRecommend(recommendService)
+	importTaskService := service.NewImportTaskService()
+	opmlHandler := handler.NewOPMLHandler(opmlService, importTaskService)
+	iconHandler := handler.NewIconHandler(iconService)
+	fontHandler := handler.NewFontHandler(fontService)
+	bilibiliPlayService := service.NewBilibiliPlayService(settingsRepo, clientFactory)
+	bilibiliLoginService := service.NewBilibiliLoginService(clientFactory)
+	zhihuLoginService := service.NewZhihuLoginService(clientFactory)
+	proxyHandler := handler.NewProxyHandler(proxyService, handler.WithBilibiliPlay(bilibiliPlayService), handler.WithBilibiliLogin(bilibiliLoginService), handler.WithZhihuLogin(zhihuLoginService))
+	settingsHandler := handler.NewSettingsHandler(settingsService, clientFactory, proxySourceService)
+	proxySourceHandler := handler.NewProxySourceHandler(proxySourceService)
+	proxyRuleService := service.NewProxyRuleService(proxyRuleRepo)
+	proxyRuleHandler := handler.NewProxyRuleHandler(proxyRuleService)
+	aiHandler := handler.NewAIHandler(aiService)
+	aiQualityHandler := handler.NewAIQualityHandler(aiService, aiQualityRepo, entryRepo)
+	// 推荐视图 v1 · P：行为偏好归纳器（rescore 入队前 best-effort 调一次）。
+	profileLearner := service.NewProfileLearner(settingsService, entryRepo, aiService)
+	entryHandler.WithProfileLearner(profileLearner)
+	aiDecisionHandler := handler.NewAIDecisionHandler(settingsService, decisionRepo, decisionScorer)
+	aiDecisionHandler.SetProfileLearner(profileLearner)
+	authHandler := handler.NewAuthHandler(authService)
+	domainRateLimitHandler := handler.NewDomainRateLimitHandler(domainRateLimitService)
+	filterHandler := handler.NewFilterHandler(filterService)
+	mcpOutboundService := service.NewMCPOutboundService(settingsRepo, entryService, feedRepo, folderRepo)
+	mcpHandler := handler.NewMCPHandler(mcpService, mcpOutboundService)
+	mcpEndpointHandler := handler.NewMCPEndpointHandler(mcpOutboundService)
+
+	// 插件模块（55 批）：注册表与 bark 装配已在规则引擎之前完成（见 filterService 上方），
+	// 这里只把外部插件宿主接上。
+	// 外部插件宿主（55-7b）：$KRSS_DATA_DIR/plugins/<id>/ = manifest + 可执行，不重启即装即用。
+	pluginHost := service.NewPluginHost(pluginRegistry, pluginRepo, filepath.Join(cfg.DataDir, "plugins"),
+		service.WithPluginAPIBase(pluginAPIBase(cfg.Addr)))
+	// 每 5s 扫一次插件目录（不上 fsnotify）：丢个文件夹进去，5s 内就发现并拉起。
+	pluginWatchCtx, pluginWatchCancel := context.WithCancel(context.Background())
+	pluginHost.Watch(pluginWatchCtx, 5*time.Second)
+	pluginService := service.NewPluginService(pluginRegistry, pluginRepo, settingsRepo,
+		service.WithPluginHost(pluginHost),
+		// 界面直调（56-5）要按选择补条目/订阅/规则明细；只读 GetByID，走现成仓储。
+		service.WithInvokeRepos(entryRepo, feedRepo, filterRepo),
+		// 插件专属数据（56-19）：/api/plugins/:id/data/... 的存储。
+		service.WithPluginDataRepo(pluginDataRepo),
+		// 评论插件代抓复用统一出网客户端：按条目所属订阅解析代理（订阅→文件夹→全局，含智能档）。
+		service.WithPluginNetOutboundClient(clientFactory))
+	// 启动即装载：表里没有的内置插件补进行（bark/rsshub 默认开 ⇒ 老实例行为零变化；demo 默认关），
+	// 同时扫一遍插件目录把外部插件拉起来（Catalog 链上就带 ensureExternal）。
+	if _, err := pluginService.Catalog(context.Background()); err != nil {
+		logger.Error("init plugins", "error", err)
+		os.Exit(1)
+	}
+
+	// Backfill icons for existing feeds (run in background)。
+	// 必须放到插件注册表建好、Catalog 装载完启用状态之后再起：否则 GitHub 头像等 FeedIconProvider
+	// 还没就绪，回填会先按通用 favicon 落盘，头像要等下一轮才补上。
+	backfillCtx, cancelBackfill := context.WithCancel(context.Background())
+	var backfillWG sync.WaitGroup
+	backfillWG.Add(1)
+	go func() {
+		defer backfillWG.Done()
+		if err := iconService.BackfillIcons(backfillCtx); err != nil && !errors.Is(err, context.Canceled) {
+			logger.Warn("backfill icons", "error", err)
+		}
+	}()
+
+	pluginHandler := handler.NewPluginHandler(pluginService)
+	exportHandler := handler.NewExportHandler(service.NewExportService(settingsService))
+	backupHandler := handler.NewBackupHandler(service.NewBackupService(folderRepo, feedRepo, settingsRepo, pluginRepo, mcpServerRepo))
+	// 检查自身更新：GitHub 最新 Release 对比运行版本，服务层 10 分钟缓存；出网走统一 ClientFactory（继承代理）。
+	updateHandler := handler.NewUpdateHandler(service.NewUpdateService(clientFactory))
+	// 主题商店：VS Code Marketplace 主题搜索 + 导入（只取配色）。出网走统一 ClientFactory（继承代理，国内访问 marketplace 需要代理）。
+	themeMarketplaceService := service.NewThemeMarketplaceService(clientFactory)
+	themeMarketplaceHandler := handler.NewThemeMarketplaceHandler(themeMarketplaceService)
+	// 播客字幕（issue #13）：RSS 内嵌 <podcast:transcript> 解析 + 云端/本地 ASR 生成。
+	transcriptRepo := repository.NewPodcastTranscriptRepository(dbConn)
+	transcriptService := service.NewPodcastTranscriptService(transcriptRepo, entryRepo, feedRepo, settingsRepo, clientFactory, cfg.DataDir, aiService)
+	if err := transcriptService.RecoverStaleJobs(context.Background()); err != nil {
+		logger.Warn("recover stale transcript jobs", "error", err)
+	}
+	podcastTranscriptHandler := handler.NewPodcastTranscriptHandler(transcriptService)
+
+	// 站点凭证（B站/知乎/X 共享 Cookie）+ 收藏视图：三个平台各自的「我的收藏」聚合到一处
+	siteCredentialService := service.NewSiteCredentialService(settingsRepo,
+		service.WithSiteCredentialPluginHost(pluginHost),
+		service.WithSiteCredentialPluginWriter(pluginService),
+		service.WithSiteProfileResolver(service.NewHTTPSiteProfileResolver(clientFactory)),
+	)
+	siteCredentialHandler := handler.NewSiteCredentialHandler(siteCredentialService)
+	bilibiliPlayService.SetSiteCredential(siteCredentialService)
+	favoriteRepo := repository.NewFavoriteRepository(dbConn)
+	favoriteService := service.NewFavoriteService(favoriteRepo, settingsRepo, siteCredentialService, clientFactory).
+		WithReadability(readabilityService).
+		WithAudioResolver(bilibiliPlayService)
+	favoriteHandler := handler.NewFavoriteHandler(favoriteService)
+
+	router := transport.NewRouter(folderHandler, feedHandler, entryHandler, opmlHandler, iconHandler, fontHandler, proxyHandler, settingsHandler, aiHandler, aiQualityHandler, aiDecisionHandler, authHandler, domainRateLimitHandler, filterHandler, proxySourceHandler, proxyRuleHandler, mcpHandler, mcpEndpointHandler, pluginHandler, exportHandler, backupHandler, updateHandler, themeMarketplaceHandler, podcastTranscriptHandler, siteCredentialHandler, favoriteHandler, authService, cfg.StaticDir, cfg.EnableSwagger)
+	pprofServer := startPprofServer(cfg.PprofAddr)
+
+	// 定时刷新：间隔来自设置（设置 → 高级 → 拉取），每轮重新读一次 —— 改完下一轮生效，不用重启
+	sched := scheduler.New(refreshService, func() time.Duration {
+		fs, err := settingsService.GetFetchSettings(context.Background())
+		if err != nil || fs == nil || fs.IntervalMinutes <= 0 {
+			return 15 * time.Minute
+		}
+		return time.Duration(fs.IntervalMinutes) * time.Minute
+	})
+	sched.Start()
+
+	// Handle graceful shutdown
+	go func() {
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		<-sigCh
+		logger.Info("shutting down...")
+
+		// Create a deadline for shutdown
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		sched.Stop()
+		readabilityService.Close()
+		proxyService.Close()
+		// 外部插件子进程要跟着走（SIGTERM → 5s 宽限 → SIGKILL），不留孤儿进程。
+		pluginWatchCancel()
+		pluginHost.Stop()
+		cancelBackfill()
+
+		// Wait for backfill task to exit within shutdown deadline.
+		backfillDone := make(chan struct{})
+		go func() {
+			backfillWG.Wait()
+			close(backfillDone)
+		}()
+		select {
+		case <-backfillDone:
+		case <-ctx.Done():
+			logger.Warn("backfill stop timeout")
+		}
+
+		// 图标异步队列：停止接收新任务并等待在途任务退出（可重复调用）。
+		iconService.Close()
+
+		if pprofServer != nil {
+			if err := pprofServer.Shutdown(ctx); err != nil {
+				logger.Error("pprof shutdown", "module", "server", "action", "shutdown", "resource", "pprof", "result", "failed", "error", err)
+			}
+		}
+		// Gracefully shutdown the HTTP server
+		if err := router.Shutdown(ctx); err != nil {
+			logger.Error("server shutdown", "error", err)
+		}
+	}()
+
+	if err := router.Start(cfg.Addr); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		logger.Error("start server", "error", err)
+		os.Exit(1)
+	}
+
+	logger.Info("server stopped")
+}
+
+func startPprofServer(addr string) *http.Server {
+	if addr == "" {
+		return nil
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+
+	server := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	go func() {
+		logger.Info("pprof server started", "module", "server", "action", "start", "resource", "pprof", "result", "ok", "addr", addr)
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("pprof server failed", "module", "server", "action", "start", "resource", "pprof", "result", "failed", "addr", addr, "error", err)
+		}
+	}()
+
+	return server
+}
+
+// mediaCacheBytes 代理媒体缓存上限（KB→B），KRSS_MEDIA_CACHE_MB 可覆盖，默认 512MB。
+func mediaCacheBytes() int64 {
+	mb := int64(512)
+	if raw := os.Getenv("KRSS_MEDIA_CACHE_MB"); raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+			mb = parsed
+		}
+	}
+	return mb << 20
+}
+
+// newNetworkDomainMemory 把仓储层的域记忆适配成 pkg/network 的形状（50 批 2.2）。
+// 读写失败都不外抛：记忆只是优化，不能因为它影响抓取。
+type networkDomainMemoryAdapter struct {
+	repo repository.ProxyDomainMemoryRepository
+}
+
+func newNetworkDomainMemory(repo repository.ProxyDomainMemoryRepository) network.DomainMemory {
+	return &networkDomainMemoryAdapter{repo: repo}
+}
+
+// 代理结论的过期重探采用指数退避：
+//
+//	第 0 次判定 → 30min 后重探；连续失败 1 次 → 1h；2 次 → 2h …… 封顶 24h。
+//
+// 为什么不是固定 30min：YouTube / X 这类「本来就只能走代理」的域，固定过期等于每 30 分钟
+// 白等一次直连探测（4s）。退避后它们最终每天只探一次，成本可忽略；而偶尔被误记成 proxy
+// 的国内域（如 B 站视频分片）第一次过期（30min）就能恢复直连。
+// 直连结论不设过期（直连通了就是最优，没有重探的理由）。
+const (
+	proxyMemoryBaseRetryAfter = 30 * time.Minute
+	proxyMemoryMaxRetryAfter  = 24 * time.Hour
+)
+
+func proxyMemoryTTL(retryCount int) time.Duration {
+	if retryCount < 0 {
+		retryCount = 0
+	}
+	ttl := proxyMemoryBaseRetryAfter
+	for i := 0; i < retryCount && ttl < proxyMemoryMaxRetryAfter; i++ {
+		ttl *= 2
+	}
+	if ttl > proxyMemoryMaxRetryAfter {
+		ttl = proxyMemoryMaxRetryAfter
+	}
+	return ttl
+}
+
+func (a *networkDomainMemoryAdapter) MemoryModeFor(ctx context.Context, host string) (string, bool) {
+	m, err := a.repo.Get(ctx, host)
+	if err != nil || m == nil {
+		return "", false
+	}
+	if m.Mode == "proxy" && !m.UpdatedAt.IsZero() && time.Since(m.UpdatedAt) > proxyMemoryTTL(m.RetryCount) {
+		return "", false
+	}
+	return m.Mode, true
+}
+
+func (a *networkDomainMemoryAdapter) Remember(ctx context.Context, host, mode string) {
+	// 已是 proxy 又记 proxy = 「过期重探直连仍失败」，累加退避次数；其余情况按新结论落库。
+	if mode == "proxy" {
+		if prev, err := a.repo.Get(ctx, host); err == nil && prev != nil && prev.Mode == "proxy" {
+			if err := a.repo.RecordProxyRetry(ctx, host); err != nil {
+				logger.Warn("proxy domain memory retry write failed", "module", "network", "action", "remember", "resource", "smart-proxy", "host", host, "error", err)
+			}
+			return
+		}
+	}
+	if err := a.repo.Set(ctx, host, mode); err != nil {
+		logger.Warn("proxy domain memory write failed", "module", "network", "action", "remember", "resource", "smart-proxy", "host", host, "error", err)
+	}
+}
+
+// pluginAPIBase 把监听地址（":8082" / "0.0.0.0:8082"）翻成插件能连的基址 —— 插件在本机，
+// 一律走 127.0.0.1，不跟着监听网卡走（否则 0.0.0.0 会变成不可连的地址）。
+func pluginAPIBase(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return ""
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}

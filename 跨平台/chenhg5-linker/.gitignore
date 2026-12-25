@@ -1,0 +1,15 @@
+bin/
+*.tmp
+.DS_Store
+/linker
+/dist/
+/cmd/linker-app/rsrc_windows_*.syso
+/cmd/linker/rsrc_windows_*.syso
+/dist/
+/ios/Frameworks/
+/android/app/libs/*.aar
+/android/app/libs/*-sources.jar
+/ios/Linker.xcodeproj/
+/ios/build/
+__pycache__/
+/bench-results/

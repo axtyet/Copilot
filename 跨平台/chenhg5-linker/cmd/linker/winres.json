@@ -1,0 +1,11 @@
+{
+  "RT_GROUP_ICON": {"APP": {"0000": "../linker-app/build/windows-icon/icon.ico"}},
+  "RT_MANIFEST": {"#1": {"0409": {"execution-level": "as invoker"}}},
+  "RT_VERSION": {"#1": {"0000": {"info": {"0409": {
+    "ProductName": "Linker",
+    "FileDescription": "Linker CLI",
+    "InternalName": "Linker",
+    "OriginalFilename": "linker.exe",
+    "LegalCopyright": "GPL-3.0-or-later"
+  }}}}}
+}

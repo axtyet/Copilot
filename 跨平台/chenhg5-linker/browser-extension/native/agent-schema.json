@@ -1,0 +1,84 @@
+{
+  "api": "linker-launcher",
+  "version": 1,
+  "extensionVersion": "0.5.0",
+  "transport": "same-OS-user Unix socket via Chrome Native Messaging",
+  "optIn": "Settings → Agent interface; off by default",
+  "request": {
+    "version": 1,
+    "method": "one of methods below",
+    "params": "object; unexpected keys rejected",
+    "apply": "boolean, default false; mutations otherwise return a dry-run plan",
+    "ifGeneration": "optional nonnegative integer from a previous plan"
+  },
+  "methods": {
+    "profile.get": {
+      "readOnly": true,
+      "params": {}
+    },
+    "nodes.list": {
+      "readOnly": true,
+      "params": {}
+    },
+    "sites.list": {
+      "readOnly": true,
+      "params": {}
+    },
+    "profile.activate": {
+      "params": {
+        "node": "required exact nodes.list name",
+        "label": "optional string, 1–40 characters"
+      },
+      "mayCloseProtectedTabs": true
+    },
+    "profile.restore": {
+      "params": {},
+      "mayCloseProtectedTabs": true
+    },
+    "sites.upsert": {
+      "params": {
+        "site": {
+          "id": "optional existing ID for updates",
+          "name": "required string",
+          "url": "required HTTP(S) URL without credentials",
+          "node": "optional exact nodes.list name; bind explicitly for protected launching",
+          "country": "optional ISO two-letter code",
+          "healthUrl": "optional same-origin HTTP(S) URL"
+        }
+      },
+      "mayCloseProtectedTabs": true
+    },
+    "sites.remove": {
+      "params": {
+        "id": "required existing sites.list ID"
+      },
+      "mayCloseProtectedTabs": true
+    },
+    "policy.set": {
+      "params": {
+        "policy": {
+          "samples": "integer 3–5",
+          "timeout": "integer 2–10 seconds",
+          "maxMs": "integer 100–10000",
+          "maxJitter": "integer 50–5000"
+        }
+      },
+      "mayCloseProtectedTabs": true
+    },
+    "guard.set": {
+      "params": {
+        "enabled": "required boolean"
+      },
+      "mayCloseProtectedTabs": true
+    },
+    "site.launch": {
+      "params": {
+        "id": "required existing sites.list ID"
+      },
+      "opensWebsite": true
+    }
+  },
+  "guide": "linker-launcher guide",
+  "discovery": "linker-launcher profiles",
+  "timeout": "Outcome may be unknown after disconnect/timeout; inspect state before retrying a write."
+}

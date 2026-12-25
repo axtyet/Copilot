@@ -1,0 +1,139 @@
+/**
+ * 图片视图第三档（obsidianui hover-img）的尺寸适配。
+ *
+ * 原则：组件原件（components/block/hover-img.tsx + hover-img.css）不动外观，
+ * 这里只把它的「作品集落地页」尺度收成阅读器的列表尺度。
+ *
+ * 明确保留它自己的三处 hover 动效（不改、只缩幅度）：
+ *   .hover-img-project:hover      { opacity: .5 }        整行淡出
+ *   .hover-img-project:hover h2   { translateX(-15px) }  标题左移
+ *   .hover-img-project:hover p    { translateX(+15px) }  副标题右移
+ * 浮块尺寸也保持它的 400×250。
+ */
+
+/* ── 容器：去掉落地页的 100vh 居中与自带配色，改吃项目主题 ── */
+.krss-hover-img {
+  /* 28-7a：行高尺度（默认 compact = 5179 现值；comfortable = 5175 那套）。 */
+  --hi-row-pad-y: 10px;
+  --hi-title-size: 14.5px;
+  --hi-title-weight: 500;
+  min-height: auto;
+  height: 100%;
+  padding: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-family: inherit;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+
+/* ── 列表行：从 2rem/4rem + 40px 标题收成条目尺度 ── */
+.krss-hover-img .hover-img-projects {
+  max-width: none;
+}
+
+/* 28-7a：comfortable = 5175（longpost 树）那套行高尺度（13px / 15px·400）。
+   由 PictureHoverList 按 hoverRowHeight 设置打在外层节点上。 */
+[data-row-height="comfortable"] .krss-hover-img {
+  --hi-row-pad-y: 13px;
+  --hi-title-size: 15px;
+  --hi-title-weight: 400;
+}
+
+.krss-hover-img .hover-img-project {
+  padding: var(--hi-row-pad-y) 16px;
+  border-top-color: var(--border);
+}
+
+.krss-hover-img .hover-img-project:last-child {
+  border-bottom-color: var(--border);
+}
+
+.krss-hover-img .hover-img-project h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--hi-title-size);
+  font-weight: var(--hi-title-weight);
+  letter-spacing: normal;
+  line-height: 1.45;
+}
+
+/* 图标 */
+.krss-hover-img .hover-img-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 4px;
+  object-fit: contain;
+}
+
+/* 标题文字（长标题截断） */
+.krss-hover-img .hover-img-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.krss-hover-img .hover-img-project p {
+  flex: none;
+  margin-left: 12px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* 28-7a：悬停浮块尺寸（small = 上游原件 400×250，默认；large = 5175 那套 min(560px, 42vw)）。
+   原件 block/hover-img.css 不动，这里在外层覆盖。 */
+.krss-hover-img .hover-img-thumbnail-wrapper {
+  width: 400px;
+  height: 250px;
+}
+
+/* 29-4：浮块 pointer-events。
+ * 默认（行上滚轮一切）= none：浮块是纯跟随预览，永不挡列表点击/滚动/行悬停，
+ * 不出现滑不动的死区，也不出现「浮块盖住行导致 hover 闪断」。
+ * 只有 floatWheel/hSwipe 任一开时，行悬停中才 auto（data-float-hover="true"，
+ * 由 HoverImg 按 activeRow 打）：鼠标能进浮块，滚轮/横滑才有地方落。
+ * 收起（activeRow=-1）立刻回 none。 */
+.krss-hover-img .hover-img-thumbnail-wrapper {
+  pointer-events: none;
+}
+
+.krss-hover-img .hover-img-thumbnail-wrapper[data-float-hover="true"] {
+  pointer-events: auto;
+  /* 内边距当热区：行与浮块之间不断 hover（RefreshTooltip 同款思路） */
+  padding: 12px;
+  margin: -12px;
+}
+
+[data-image-size="large"] .krss-hover-img .hover-img-thumbnail-wrapper {
+  width: min(560px, 42vw);
+  height: auto;
+  aspect-ratio: 16 / 10;
+}
+/* 动效幅度随尺寸收小（动效本身保留） */
+.krss-hover-img .hover-img-project:hover h2 {
+  transform: translateX(-6px);
+}
+
+.krss-hover-img .hover-img-project:hover p {
+  transform: translateX(6px);
+}
+
+/* 条目行右侧反馈按钮：整行 hover 只淡化标题/副标题，按钮保持正常对比度 */
+.krss-hover-img .hover-img-project:hover {
+  opacity: 1;
+}
+.krss-hover-img .hover-img-project:hover h2,
+.krss-hover-img .hover-img-project:hover p {
+  opacity: 0.5;
+}
+.krss-hover-img .hover-img-project-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: 12px;
+}

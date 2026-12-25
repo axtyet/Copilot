@@ -1,0 +1,512 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# macOS jobs run on macos-15-intel (x86_64), not macos-latest (arm64):
+# since 2026-12-22 the hosted arm64 pool has not given these jobs a machine
+# at all ("not acquired by Runner of type hosted"), so every push to main
+# went red. The Intel pool is a separate one. Nothing here depends on the
+# architecture: the Go tests, `make app` (the host's architecture) and the
+# iOS simulator build (gomobile builds both simulator slices) run on either.
+# Never the self-hosted release Mac: this repository is public.
+
+jobs:
+  browser-extension:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test browser extension and native bridge
+        working-directory: browser-extension
+        run: npm test
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Desktop proxy tools (Linux system proxy tests use the real gsettings and kwriteconfig)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends gsettings-desktop-schemas kde-cli-tools
+      - name: Parse Windows acceptance probe and compile its P/Invoke declarations
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $tokens = $null
+          $parseErrors = $null
+          $path = (Resolve-Path scripts/windows-helper/check-access.ps1).Path
+          $ast = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count -gt 0) { throw ($parseErrors | Out-String) }
+          $sources = @($ast.FindAll({ param($node)
+            $node -is [Management.Automation.Language.StringConstantExpressionAst] -and
+            $node.StringConstantType -eq [Management.Automation.Language.StringConstantType]::SingleQuotedHereString
+          }, $true))
+          if ($sources.Count -ne 1) { throw 'Expected one P/Invoke declaration block' }
+          Add-Type -TypeDefinition $sources[0].Value
+          Write-Output 'Probe syntax and declarations passed; no service/process probe was executed.'
+      - name: codesign retry wrapper (scripts/codesign.sh, with a fake codesign)
+        if: runner.os != 'Windows'
+        run: sh scripts/codesign-test.sh
+      - name: Vet
+        shell: bash
+        run: make vet
+      - name: Test
+        shell: bash
+        run: make test
+      - name: App block with real WFP filters (Windows runners run as administrator)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          LINKER_WFP_TEST: "1"
+        run: go test -count=1 -v -run 'TestLayouts|TestWFP' ./internal/appblock
+      - name: Build
+        shell: bash
+        run: make build
+
+  ui-smoke:
+    # The built UI against a real daemon in Chromium: every page in light
+    # and dark at 1100 and 860 px, plus key interactions, as in the app and
+    # then as the LAN web UI behind its sign-in. No internet.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: scripts/ui-smoke/package-lock.json
+      - name: Install Playwright
+        working-directory: scripts/ui-smoke
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: UI smoke test
+        run: make ui-smoke UI_SMOKE_DIR="$RUNNER_TEMP/ui-smoke"
+        env:
+          UI_SMOKE_DIR: ${{ runner.temp }}/ui-smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-smoke
+          path: |
+            ${{ runner.temp }}/ui-smoke/screenshots
+            ${{ runner.temp }}/ui-smoke/log.json
+            ${{ runner.temp }}/ui-smoke/daemon.log
+          if-no-files-found: ignore
+      - name: The same pages as the LAN web UI (router), behind its sign-in
+        run: node scripts/ui-smoke/smoke.cjs
+        env:
+          UI_SMOKE_WEB: "1"
+          UI_SMOKE_DIR: ${{ runner.temp }}/ui-smoke-web
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-smoke-web
+          path: |
+            ${{ runner.temp }}/ui-smoke-web/screenshots
+            ${{ runner.temp }}/ui-smoke-web/log.json
+            ${{ runner.temp }}/ui-smoke-web/daemon.log
+          if-no-files-found: ignore
+
+  cross:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make cross VERSION=v1.2.3
+      - name: Verify Windows CLI and app resources (amd64, arm64)
+        run: |
+          for arch in amd64 arm64; do
+            GOARCH=$arch make windows-resource-check VERSION=v1.2.3 KIND=cli EXE=bin/linker-windows-$arch.exe
+            GOARCH=$arch make windows-app VERSION=v1.2.3
+            GOARCH=$arch make windows-resource-check VERSION=v1.2.3 KIND=gui EXE=bin/Linker.exe
+          done
+          test -z "$(find cmd/linker cmd/linker-app -name 'rsrc_windows_*.syso' -print)"
+      - name: Build isolated Windows helper acceptance payload
+        run: |
+          GOARCH=amd64 make windows-app VERSION=v1.2.3 FLAVOR=preview
+          mv bin/Linker-Preview.exe bin/Linker-Preview-amd64.exe
+          GOARCH=amd64 make windows-resource-check VERSION=v1.2.3 KIND=gui EXE=bin/Linker-Preview-amd64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-helper-preview-acceptance
+          path: |
+            bin/Linker-Preview-amd64.exe
+            bin/linker-windows-amd64.exe
+            scripts/windows-helper/check-access.ps1
+            docs/windows-helper-transport.md
+
+  # The Android app (docs/android-plan.md): the Go side as an aar, the
+  # strings shared with the desktop app, then the APK with lint and unit
+  # tests. The debug APK is uploaded for testing on a phone.
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Android SDK platform and NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" "ndk;27.3.13750724"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+      - name: Shared strings are up to date
+        run: node android/scripts/strings-from-i18n.mjs --check
+      - name: Build linkerkit.aar
+        run: make android-aar
+      - name: Build, lint and test the app
+        working-directory: android
+        run: ./gradlew --no-daemon assembleDebug lintDebug testDebugUnitTest
+      # What release.yml builds, unsigned here (the key is only in release
+      # secrets): the per-ABI and universal APKs and the release lint.
+      - name: Release build (unsigned)
+        working-directory: android
+        run: |
+          ./gradlew --no-daemon assembleRelease -PlinkerVersion=0.0.0-ci -PlinkerVersionCode=1 -PlinkerSplits
+          ls app/build/outputs/apk/release/
+          for abi in arm64-v8a x86_64 universal; do test -f "app/build/outputs/apk/release/app-$abi-release-unsigned.apk"; done
+      - name: Native libraries are compressed and extracted on install
+        run: |
+          python3 scripts/check-apk-packaging.py android/app/build/outputs/apk/debug/*.apk android/app/build/outputs/apk/release/*.apk > android/apk-packaging.json
+          cat android/apk-packaging.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Linker-android-release-unsigned
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            android/apk-packaging.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Linker-android-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+      # The GitHub APKs see every app, for the per-app picker's "Show system
+      # apps" (V2EX #307); a Play build (-PlinkerPlay) must not ask for
+      # QUERY_ALL_PACKAGES, which Google Play restricts. After the uploads:
+      # the Play APK is built in the same place and is not one of them.
+      - name: QUERY_ALL_PACKAGES in the GitHub APKs, not in a Play build
+        working-directory: android
+        run: |
+          perms() { "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest permissions "$1"; }
+          for apk in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-universal-release-unsigned.apk; do
+            perms "$apk" | grep -qx android.permission.QUERY_ALL_PACKAGES || { echo "$apk: no QUERY_ALL_PACKAGES"; exit 1; }
+          done
+          rm -rf app/build/outputs/apk/release
+          ./gradlew --no-daemon assembleRelease -PlinkerVersion=0.0.0-ci -PlinkerVersionCode=1 -PlinkerPlay
+          play=app/build/outputs/apk/release/app-release-unsigned.apk
+          perms "$play" | tee play-permissions.txt
+          grep -qx android.permission.INTERNET play-permissions.txt
+          if grep -q QUERY_ALL_PACKAGES play-permissions.txt; then echo "the Play build asks for QUERY_ALL_PACKAGES"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: android-reports
+          path: android/app/build/reports
+          if-no-files-found: ignore
+
+  # The Android app end to end on an emulator (scripts/android-e2e): the
+  # VPN connects, traffic goes through the node, per-app VPN and
+  # PROCESS-NAME package rules work. Screenshots are uploaded.
+  android-e2e:
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          name: Linker-android-debug
+          path: ${{ runner.temp }}/apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build the test server
+        run: go build -tags "with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp" -o /dev/null ./scripts/android-e2e/ssserver
+      - name: End to end on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          # A phone's screen (1080x2400), so screenshots show real detail.
+          profile: pixel_6
+          # The full-size screen needs more than the defaults, or system apps
+          # stop responding and their dialogs cover the app.
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect
+          # A hung step must not use up the job: the logs and screenshots
+          # are uploaded either way.
+          script: APK=${{ runner.temp }}/apk/app-debug.apk ANDROID_E2E_DIR=${{ runner.temp }}/android-e2e timeout 1800 sh scripts/android-e2e/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-e2e
+          path: ${{ runner.temp }}/android-e2e
+          if-no-files-found: ignore
+
+  tun-e2e:
+    # Enhanced mode end to end: real TUN, Linker Helper and Fake IP inside a
+    # private network namespace (scripts/tun-e2e). Linux only.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Enhanced mode end to end
+        run: make tun-e2e TUN_E2E_DIR="$RUNNER_TEMP/tun-e2e"
+      - name: Make logs readable
+        if: failure()
+        run: sudo chmod -R a+rX "$RUNNER_TEMP/tun-e2e" || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: tun-e2e-logs
+          path: |
+            ${{ runner.temp }}/tun-e2e/*.log
+            ${{ runner.temp }}/tun-e2e/reqs.json
+          if-no-files-found: ignore
+
+  openwrt:
+    # OpenWrt packages: build them (.ipk for opkg, .apk for apk on OpenWrt
+    # 25.12), then install each in the official OpenWrt image of its
+    # release, booted with procd, and check the service
+    # (scripts/openwrt-package-test.sh).
+    runs-on: ubuntu-latest
+    # About 6 minutes when it works; a stuck procd or ubusd in a container
+    # must not hold a runner for hours.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build packages (arm64, armv7, amd64)
+        run: make openwrt OPENWRT_APK=required
+      - name: Test packages
+        run: |
+          OPENWRT_APK=required OPENWRT_DEPENDS=libc sh scripts/openwrt-package.sh test amd64 bin/openwrt/linker-amd64
+          # The start of the arm64 binary: an ELF this container cannot run
+          # (even where an emulator is registered), packaged as for arm64.
+          head -c 65536 bin/openwrt/linker-arm64 > "$RUNNER_TEMP/linker-arm64-head" && chmod +x "$RUNNER_TEMP/linker-arm64-head"
+          OPENWRT_APK=required OPENWRT_DEPENDS=libc sh scripts/openwrt-package.sh wrongcpu arm64 "$RUNNER_TEMP/linker-arm64-head"
+      - name: Install and run in OpenWrt 24.10 (opkg, .ipk)
+        run: OPENWRT_WRONG_ARCH_PKG=dist/linker_wrongcpu_openwrt_arm64.ipk sh scripts/openwrt-package-test.sh dist/linker_test_openwrt_amd64.ipk
+      - name: Install and run in OpenWrt 25.12 (apk, .apk)
+        run: OPENWRT_WRONG_ARCH_PKG=dist/linker_wrongcpu_openwrt_arm64.apk sh scripts/openwrt-package-test.sh dist/linker_test_openwrt_amd64.apk
+
+  gateway-e2e:
+    # Router mode end to end: a LAN device behind a "router" namespace whose
+    # traffic Linker captures with TUN and auto_redirect (scripts/gateway-e2e),
+    # then gateway mode on a desktop: forwarding through the Helper (desktop.sh).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Router mode and desktop gateway mode end to end
+        run: make gateway-e2e GATEWAY_E2E_DIR="$RUNNER_TEMP/gateway-e2e"
+      - name: Make logs readable
+        if: failure()
+        run: sudo chmod -R a+rX "$RUNNER_TEMP/gateway-e2e" || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: gateway-e2e-logs
+          path: |
+            ${{ runner.temp }}/gateway-e2e/*.log
+            ${{ runner.temp }}/gateway-e2e/*.json
+            ${{ runner.temp }}/gateway-e2e/*.txt
+            ${{ runner.temp }}/gateway-e2e/desktop/*.log
+          if-no-files-found: ignore
+
+  linux-server-e2e:
+    # `linker server install` on a real systemd machine: the hardened
+    # service, its web UI behind the password, upgrade by reinstalling and
+    # uninstall --purge (scripts/server-e2e).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Linux server end to end
+        run: make server-e2e SERVER_E2E_DIR="$RUNNER_TEMP/server-e2e"
+      - name: Make logs readable
+        if: failure()
+        run: sudo chmod -R a+rX "$RUNNER_TEMP/server-e2e" || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: linux-server-e2e-logs
+          path: |
+            ${{ runner.temp }}/server-e2e/*.log
+            ${{ runner.temp }}/server-e2e/*.json
+            ${{ runner.temp }}/server-e2e/*.txt
+          if-no-files-found: ignore
+
+  mac-app:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build Linker.app
+        run: make app
+      - name: Build and mount the LZMA DMG
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dmg-venv"
+          "$RUNNER_TEMP/dmg-venv/bin/pip" install --quiet "dmgbuild>=1.6,<2"
+          dmg="$RUNNER_TEMP/Linker_v0.0.0_macos.dmg"
+          "$RUNNER_TEMP/dmg-venv/bin/python" -m dmgbuild -s scripts/mac-dmg-settings.py -D app=bin/Linker.app Linker "$dmg"
+          hdiutil verify -quiet "$dmg"
+          hdiutil imageinfo "$dmg" | grep ULMO
+          mount="$RUNNER_TEMP/dmg-check"
+          mkdir -p "$mount"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount"' EXIT
+          sh scripts/check-mac-bundle.sh "$mount/Linker.app"
+          codesign --verify --strict --deep "$mount/Linker.app"
+          test -L "$mount/Applications"
+          stat -f 'DMG bytes: %z' "$dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Linker-macos-x86_64
+          path: bin/Linker.app
+
+  # The iOS app: Linkerkit.xcframework with gomobile, then the app and its
+  # Packet Tunnel for the simulator, unsigned (docs/ios-plan.md).
+  ios:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Shared texts match the desktop's
+        run: node ios/scripts/strings-from-i18n.mjs --check
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build Linkerkit.xcframework
+        run: make ios-framework
+      - name: Build Linker for iOS (simulator, unsigned)
+        run: make ios-build
+      - name: Screenshots of every screen (fixture data, light and dark)
+        run: make ios-screenshots
+      - name: Upload the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-screenshots
+          path: ios/build/screenshots
+          if-no-files-found: warn
+
+  # The Linux desktop app: build it, package the .deb and the AppImage,
+  # install the .deb and start the app on a virtual display.
+  linux-app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: GTK 4, WebKitGTK 6.0 and a virtual display
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus x11-apps imagemagick desktop-file-utils rpm
+      - name: Build
+        run: make linux-app
+      - name: Package (.deb, .rpm, AppImage)
+        run: |
+          tool=$(sh scripts/fetch-appimagetool.sh "$RUNNER_TEMP")
+          runtime=$(sh scripts/fetch-appimage-runtime.sh "$RUNNER_TEMP")
+          APPIMAGETOOL=$tool APPIMAGE_RUNTIME=$runtime sh scripts/linux-package.sh "$(git describe --tags --always)" ${{ matrix.arch }}
+          dpkg-deb -I dist/*.deb
+          rpm -qip dist/*.rpm && rpm -qpR dist/*.rpm
+          test "$(rpm -qp --qf '%{PAYLOADCOMPRESSOR}' dist/*.rpm)" = zstd
+          ls -l dist
+          test -f dist/*.AppImage
+      - name: Install the .deb and start the app
+        run: |
+          sudo apt-get install -y -q ./dist/*.deb
+          desktop-file-validate /usr/share/applications/dev.linker.app.desktop
+          echo "user namespaces restricted: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo n/a)"
+          ls -l /etc/apparmor.d/dev.linker.app
+          LINKER_SMOKE_SANDBOX=1 sh scripts/linux-app-smoke.sh linux-app.png
+      - name: The window - silent start at login, lightweight mode
+        run: |
+          sudo apt-get install -y -q --no-install-recommends openbox wmctrl xdotool python3-gi
+          PYTHON_GI=/usr/bin/python3 sh scripts/linux-window-smoke/run.sh
+      - name: Install the .rpm in Fedora and start the app
+        run: sh scripts/rpm-install-test.sh dist/*.rpm
+      - name: Install the zstd payload with RHEL 10 RPM
+        run: sh scripts/rpm-payload-test.sh dist/*.rpm
+      - name: Removing the .deb removes the Linker Helper service
+        run: |
+          # As `linker helper install` leaves them (the service is not started here).
+          sudo mkdir -p /usr/local/lib/dev.linker.helper /var/lib/dev.linker.helper
+          sudo cp /usr/lib/linker/linker /usr/local/lib/dev.linker.helper/linker
+          printf '[Service]\nExecStart=/usr/local/lib/dev.linker.helper/linker helper run\n' | sudo tee /etc/systemd/system/dev.linker.helper.service > /dev/null
+          sudo apt-get remove -y -q linker
+          for f in /etc/systemd/system/dev.linker.helper.service /usr/local/lib/dev.linker.helper /var/lib/dev.linker.helper /usr/lib/linker; do
+            if [ -e "$f" ]; then echo "left after remove: $f"; exit 1; fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Linker-linux-${{ matrix.arch }}
+          path: |
+            dist/*
+            linux-app.png

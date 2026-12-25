@@ -48,7 +48,7 @@ public enum MacAppCloneService {
             throw MacAppCloneError.invalidApp
         }
         let name = options.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !name.contains("/"), !name.contains("\\") else {
+        guard AppCloneService.isValidCloneName(name) else {
             throw MacAppCloneError.invalidDisplayName
         }
         let bundleID = options.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -77,6 +77,7 @@ public enum MacAppCloneService {
             .appendingPathComponent(".\(proposed.lastPathComponent).\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporary) }
         try FileManager.default.copyItem(at: source, to: temporary)
+        AppCloneService.makeTreeWritable(temporary)
         if options.prep.stripNestedBundles {
             AppCloneBundlePreparer.removeNestedBundles(in: temporary)
         }
@@ -87,20 +88,31 @@ public enum MacAppCloneService {
         try SigningService.rewriteBundleIDGraph(in: temporary, rootBundleID: bundleID)
         try updateRootInfoPlist(
             in: temporary,
-            values: [
-                "CFBundleDisplayName": name,
-                "CFBundleName": name,
-                "CFBundleIdentifier": bundleID
-            ]
+            displayName: name,
+            bundleID: bundleID
         )
         if options.prep.stripLocalizedNames {
             AppCloneBundlePreparer.stripLocalizedDisplayNames(in: temporary)
         }
         var log: [String] = []
+        let entWorkDir = try FileSystemHelper.makeTemporaryDirectory(prefix: "macappclone-ent")
+        defer { try? FileManager.default.removeItem(at: entWorkDir) }
+        var entitlementsFile: URL?
+        if options.signMethod == .codesignAdhoc,
+           let original = try? SigningService.signedEntitlements(at: source) {
+            var filtered = AppCloneService.filteredEntitlements(original)
+            filtered.removeValue(forKey: "application-identifier")
+            if !filtered.isEmpty {
+                let file = entWorkDir.appendingPathComponent("entitlements.plist")
+                let data = try PropertyListSerialization.data(fromPropertyList: filtered, format: .xml, options: 0)
+                try data.write(to: file, options: .atomic)
+                entitlementsFile = file
+            }
+        }
         _ = try SigningService.resignJailbreak(
             app: temporary,
             method: options.signMethod,
-            entitlements: nil,
+            entitlements: entitlementsFile,
             log: &log
         )
         try FileManager.default.moveItem(at: temporary, to: proposed)
@@ -110,7 +122,7 @@ public enum MacAppCloneService {
         return proposed
     }
 
-    private static func updateRootInfoPlist(in app: URL, values: [String: String]) throws {
+    private static func updateRootInfoPlist(in app: URL, displayName: String, bundleID: String) throws {
         let plistURL = IpaService.infoPlistURL(appBundle: app)
         let data = try Data(contentsOf: plistURL)
         var format = PropertyListSerialization.PropertyListFormat.binary
@@ -121,7 +133,16 @@ public enum MacAppCloneService {
         ) as? [String: Any] else {
             throw MacAppCloneError.invalidApp
         }
-        values.forEach { plist[$0.key] = $0.value }
+        let originalBundleName = (plist["CFBundleName"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let preserveBundleName = !originalBundleName.isEmpty
+            && AppCloneService.hasNamedHelperBundles(in: app, bundleName: originalBundleName)
+
+        plist["CFBundleDisplayName"] = displayName
+        if !preserveBundleName {
+            plist["CFBundleName"] = displayName
+        }
+        plist["CFBundleIdentifier"] = bundleID
         plist["LSHasLocalizedDisplayName"] = nil
         try PropertyListSerialization.data(
             fromPropertyList: plist,

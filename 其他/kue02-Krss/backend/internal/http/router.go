@@ -1,0 +1,119 @@
+package http
+
+import (
+	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v4/middleware"
+	echoSwagger "github.com/swaggo/echo-swagger"
+
+	_ "krss/backend/docs"
+	"krss/backend/internal/handler"
+	"krss/backend/internal/service"
+	"krss/backend/pkg/logger"
+)
+
+func NewRouter(
+	folderHandler *handler.FolderHandler,
+	feedHandler *handler.FeedHandler,
+	entryHandler *handler.EntryHandler,
+	opmlHandler *handler.OPMLHandler,
+	iconHandler *handler.IconHandler,
+	fontHandler *handler.FontHandler,
+	proxyHandler *handler.ProxyHandler,
+	settingsHandler *handler.SettingsHandler,
+	aiHandler *handler.AIHandler,
+	aiQualityHandler *handler.AIQualityHandler,
+	aiDecisionHandler *handler.AIDecisionHandler,
+	authHandler *handler.AuthHandler,
+	domainRateLimitHandler *handler.DomainRateLimitHandler,
+	filterHandler *handler.FilterHandler,
+	proxySourceHandler *handler.ProxySourceHandler,
+	proxyRuleHandler *handler.ProxyRuleHandler,
+	mcpHandler *handler.MCPHandler,
+	mcpEndpointHandler *handler.MCPEndpointHandler,
+	pluginHandler *handler.PluginHandler,
+	exportHandler *handler.ExportHandler,
+	backupHandler *handler.BackupHandler,
+	updateHandler *handler.UpdateHandler,
+	themeMarketplaceHandler *handler.ThemeMarketplaceHandler,
+	podcastTranscriptHandler *handler.PodcastTranscriptHandler,
+	siteCredentialHandler *handler.SiteCredentialHandler,
+	favoriteHandler *handler.FavoriteHandler,
+	authService service.AuthService,
+	staticDir string,
+	enableSwagger bool,
+) *echo.Echo {
+	e := echo.New()
+	e.HideBanner = true
+	e.Use(middleware.Recover())
+	e.Use(RequestLoggerMiddleware())
+	e.Use(CORSMiddleware())
+
+	logger.Info("router initialized", "module", "http", "action", "request", "resource", "http", "result", "ok", "static_dir", staticDir)
+
+	if enableSwagger {
+		e.GET("/swagger/*", echoSwagger.WrapHandler)
+	}
+
+	// Public API routes (no auth required)
+	publicAPI := e.Group("/api")
+	authHandler.RegisterPublicRoutes(publicAPI)
+
+	// Protected API routes (auth required)
+	api := e.Group("/api")
+	api.Use(JWTAuthMiddleware(authService, WithPluginDataTokens(pluginHandler.DataTokenResolver())))
+
+	folderHandler.RegisterRoutes(api)
+	feedHandler.RegisterRoutes(api)
+	entryHandler.RegisterRoutes(api)
+	opmlHandler.RegisterRoutes(api)
+	proxyHandler.RegisterRoutes(api)
+	settingsHandler.RegisterRoutes(api)
+	aiHandler.RegisterRoutes(api)
+	// 质量打分（issue #12）：批量/最近来打分 + 只读标签
+	aiQualityHandler.RegisterRoutes(api)
+	// 阅读判定层 v1：画像读写 + 只读判定标签 + 后台重判
+	aiDecisionHandler.RegisterRoutes(api)
+	iconHandler.RegisterAPIRoutes(api)
+	fontHandler.RegisterAPIRoutes(api)
+	authHandler.RegisterProtectedRoutes(api)
+	domainRateLimitHandler.RegisterRoutes(api)
+	filterHandler.RegisterRoutes(api)
+	proxySourceHandler.RegisterRoutes(api)
+	proxyRuleHandler.RegisterRoutes(api)
+	// MCP 连接管理 + 出向状态/令牌（16/17 批）：走登录态（JWT）
+	mcpHandler.RegisterRoutes(api)
+
+	// 插件模块（55 批）：清单 / 启停 / 设置 / 测试动作
+	pluginHandler.RegisterRoutes(api)
+	exportHandler.RegisterRoutes(api)
+	backupHandler.RegisterRoutes(api)
+	updateHandler.RegisterRoutes(api)
+	// 主题商店（VS Code Marketplace 主题搜索 + 导入，只取配色）
+	themeMarketplaceHandler.RegisterRoutes(api)
+	// 播客字幕（issue #13）：读取/拉取来源字幕 + 云端或本地 whisper.cpp 生成。
+	if podcastTranscriptHandler != nil {
+		podcastTranscriptHandler.RegisterRoutes(api)
+	}
+	// 站点凭证（B站/知乎/X 共享 Cookie）+ 收藏视图（自建收藏聚合）
+	siteCredentialHandler.RegisterRoutes(api)
+	favoriteHandler.RegisterRoutes(api)
+
+	// MCP 出向端点 /mcp：**不走 JWT** —— 它用长期 token（MCP 客户端只会带这个）
+	mcpEndpointHandler.RegisterRoutes(e)
+
+	// MCP OAuth 回调：**不走 JWT** —— 浏览器从授权服务器跳回来带不了 JWT，
+	// 安全靠 state（256 位随机、单次有效、10 分钟过期），见 MCPHandler.RegisterPublicRoutes
+	mcpHandler.RegisterPublicRoutes(e)
+
+	// Icon routes with cache recovery
+	iconHandler.RegisterRoutes(e)
+	// 自托管字体：公开只读静态资源（@font-face 不带 Authorization），须在 registerStatic 兜底之前注册
+	fontHandler.RegisterRoutes(e)
+
+	// 知乎安全验证同源内嵌代理：iframe 不带 JWT，靠一次性二维码 key 授权，须在静态兜底之前注册
+	proxyHandler.RegisterZhihuVerifyPublicRoutes(e)
+
+	registerStatic(e, staticDir)
+
+	return e
+}

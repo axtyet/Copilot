@@ -1,0 +1,524 @@
+import type { MCPFeedConfig } from "@/types/mcp";
+
+export type ContentType =
+  | "article"
+  | "picture"
+  | "notification"
+  | "social"
+  | "video"
+  | "podcast";
+
+/** 推荐视图（混排全类型，不是订阅/文件夹类型）；不进订阅类型、规则范围选项 */
+export type RecommendedType = "recommended";
+
+/** 列表/切换器/路由层的视图标识：普通内容类型 + 推荐视图 */
+export type ListViewType = ContentType | RecommendedType;
+
+/** 推荐理由（后端模板生成，≤3 条，不带数字分数；时间/新鲜度只参与打分，不生成理由） */
+export interface RecommendationReason {
+  type:
+    | "interest"
+    | "interest_negative"
+    | "source"
+    | "feedback"
+    | "fallback"
+    | string;
+  label: string;
+  impact: "positive" | "negative" | "neutral";
+}
+
+/** 推荐视图元信息（列表响应 `recommendation` 字段） */
+export interface RecommendationMeta {
+  /** 当前列表里已出判定的条目数 */
+  decided: number;
+  /** 未读候选总数（7 天窗、未读、未静音、未折叠、未不感兴趣；侧栏角标 / 未读数口径） */
+  candidateTotal: number;
+  /** 当前列表（unreadOnly）的条目总数：true=未读候选数；false=7 天窗未读+已读全部（仅排除静音/折叠） */
+  total: number;
+  /** 自动学习画像为空（冷启动） */
+  profileEmpty: boolean;
+  /** 画像为空，走基础排序 */
+  basic: boolean;
+}
+
+
+export interface Folder {
+  id: string;
+  name: string;
+  parentId?: string;
+  type: ContentType;
+  /** 同级排序位（越小越靠前）；缺省表示尚未手动排序，按名称/日期兜底 */
+  sortOrder?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Feed {
+  id: string;
+  folderId?: string;
+  /** 同级排序位（越小越靠前）；缺省表示尚未手动排序，按名称/日期兜底 */
+  sortOrder?: number;
+  title: string;
+  url: string;
+  siteUrl?: string;
+  description?: string;
+  summaryPromptReminder?: string;
+  /** 订阅级覆盖：null/undefined = 跟随全局设置 */
+  autoTranslate?: boolean | null;
+  autoSummary?: boolean | null;
+  /** 订阅级质量打分覆盖（issue #12）：null/undefined = 跟随全局类型范围 */
+  qualityAutoScore?: boolean | null;
+  /** 正文打开方式：true=阅读模式 false=原文 空=跟随全局（订阅级覆盖） */
+  readerMode?: boolean | null;
+  /** R18 内容标记：该订阅的条目在列表/预览里会被整卡模糊（详情仍清晰） */
+  isR18?: boolean;
+  /** 代理覆盖（14 批）：inherit = 跟随文件夹链 → 全局 / proxy = 走代理 / direct = 直连 */
+  proxyMode?: ProxyMode;
+  /** 订阅单独指定的一套代理（密码是掩码）；缺省 = 用全局那套 */
+  proxyConfig?: ProxyOverrideConfig | null;
+  iconPath?: string;
+  type: ContentType;
+  etag?: string;
+  lastModified?: string;
+  errorMessage?: string;
+  /** 取数方式：rss（默认）/ mcp（MCP 工具或资源物化成条目） */
+  sourceType?: "rss" | "mcp";
+  /** MCP 源的取数配置（连接 id + 工具/资源 + 参数 + 字段映射 + 去重键）；rss 源为空 */
+  mcpConfig?: MCPFeedConfig;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---------- 14 批：代理按来源生效 ----------
+
+/** 四态：跟随上级 / 走代理 / 直连 / 智能（50 批 2.2：先直连不通再代理 + 按域记忆） */
+export type ProxyMode = "inherit" | "proxy" | "direct" | "smart";
+
+/** 某一层单独指定的一套代理（密码在接口返回里一律是掩码） */
+export interface ProxyOverrideConfig {
+  type: "http" | "socks5";
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+}
+
+/** 实际生效结果：决定它的那一层（feed/folder/global）与档位 */
+export interface ProxyEffective {
+  mode: "proxy" | "direct" | "smart";
+  source: "feed" | "folder" | "global";
+  sourceId?: string;
+  sourceName?: string;
+  /** 选了「走代理」但拿不到可用地址（全局没配/单独指定没填全）→ 实际直连 */
+  missing?: boolean;
+}
+
+export interface ProxyOverrideView {
+  mode: ProxyMode;
+  config?: ProxyOverrideConfig | null;
+}
+
+export interface ProxyFolderSource {
+  id: string;
+  parentId?: string;
+  name: string;
+  type: ContentType;
+  /** 直接挂在这个文件夹下的订阅数 */
+  feedCount: number;
+  override: ProxyOverrideView;
+  effective: ProxyEffective;
+}
+
+export interface ProxyFeedSource {
+  id: string;
+  folderId?: string;
+  title: string;
+  type: ContentType;
+  iconPath?: string;
+  override: ProxyOverrideView;
+  effective: ProxyEffective;
+}
+
+export interface ProxyGlobalConfig {
+  enabled: boolean;
+  type: "http" | "socks5";
+  host: string;
+  port: number;
+  username: string;
+  /** 掩码 */
+  password: string;
+  ipStack?: string;
+  /** 全局代理模式（50 批 2.2）：proxy = 全走代理（旧行为）；smart = 先直连不通再代理 + 按域记忆 */
+  mode?: "proxy" | "smart";
+}
+
+/** 域名级代理规则（代理作用域 · 迁移 45）：按请求目标域名生效，不依赖订阅 */
+export interface ProxyRule {
+  /** snowflake id：后端按字符串返回，避免 JS Number 精度丢失 */
+  id: string;
+  /** 精确主机名或 *.example.com（含本身与所有子域） */
+  pattern: string;
+  mode: "direct" | "proxy" | "smart";
+  config?: ProxyOverrideConfig | null;
+  enabled: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProxyRuleInput {
+  pattern: string;
+  mode: "direct" | "proxy" | "smart";
+  config?: ProxyOverrideConfig | null;
+  enabled?: boolean;
+  sortOrder?: number;
+}
+
+/** 智能代理按域学到的结论（50 批 2.2） */
+export interface ProxyDomainMemoryItem {
+  host: string;
+  mode: "direct" | "proxy";
+}
+
+export interface ProxySourceOverview {
+  global: ProxyGlobalConfig;
+  folders: ProxyFolderSource[];
+  feeds: ProxyFeedSource[];
+  counts: {
+    folders: number;
+    feeds: number;
+    proxiedFeeds: number;
+    globalEnabled: boolean;
+  };
+}
+
+export interface FeedProxyResponse {
+  feed: Feed;
+  effective: ProxyEffective;
+}
+
+export interface FolderProxyResponse {
+  folder: Folder & {
+    proxyMode: ProxyMode;
+    proxyConfig?: ProxyOverrideConfig | null;
+  };
+  effective: ProxyEffective;
+}
+
+export interface ProxyOverridePayload {
+  mode?: ProxyMode;
+  /** null = 清掉「单独指定」那套；不传 = 不动 */
+  config?: ProxyOverrideConfig | null;
+}
+
+export interface FeedPreviewEntry {
+  title?: string;
+  url?: string;
+  content?: string;
+  thumbnailUrl?: string;
+  author?: string;
+  publishedAt?: string;
+  /** 播客音频地址与 MIME（issue #13）；普通条目为空 */
+  enclosureUrl?: string;
+  enclosureType?: string;
+  durationSeconds?: number;
+}
+
+export interface FeedPreview {
+  url: string;
+  title: string;
+  description?: string;
+  siteUrl?: string;
+  imageUrl?: string;
+  itemCount?: number;
+  lastUpdated?: string;
+  /** 订阅前试看的前几条条目（不落库），用于按所选视图渲染真实效果 */
+  entries?: FeedPreviewEntry[];
+  /** 建议的内容类型（如 "podcast"）：添加订阅页据此默认选中对应视图 */
+  suggestedType?: ContentType;
+}
+
+export interface Entry {
+  id: string;
+  feedId: string;
+  title?: string;
+  url?: string;
+  content?: string;
+  readableContent?: string;
+  thumbnailUrl?: string;
+  /** 视频/播客时长（秒）；缺省 = 不显示时长角标 */
+  durationSeconds?: number;
+  /** 播客音频地址（issue #13）；普通条目为空 */
+  enclosureUrl?: string;
+  enclosureType?: string;
+  /** RSS 里自带 <podcast:transcript> 字幕来源（列表字幕角标） */
+  hasTranscript?: boolean;
+  author?: string;
+  publishedAt?: string;
+  read: boolean;
+  starred: boolean;
+  /** 被过滤规则静音：列表默认隐藏，可在「已静音」里回看、可撤销 */
+  muted: boolean;
+  /** 被规则折叠（默认列表隐藏，可在当前视图底部「查看折叠」展开） */
+  folded?: boolean;
+  /** 最后命中这条条目的规则 ID（用于显示「已静音 · 规则名」） */
+  filterId?: string;
+  /** 规则动作 translate/summarize 打的条目级标记：打开这条时自动翻译 / 自动摘要 */
+  autoTranslate?: boolean;
+  autoSummary?: boolean;
+  createdAt: string;
+  updatedAt: string;
+  /** 搜索命中片段：纯文本上下文（约 140 字符）；标题命中或片段为空时可能没有 */
+  snippet?: string;
+  /** 阅读反馈：感兴趣（可撤销；置真同时标已读，正信号参与画像与来源分） */
+  interested?: boolean;
+  /** 阅读反馈：不感兴趣（可撤销；置真同时标已读，仅从推荐未读候选剔除，普通视图与推荐「全部」仍显示） */
+  notInterested?: boolean;
+  /** 阅读反馈：读完（滚动到 ≥90% / 播客播放 ≥90% 后落库） */
+  readCompleted?: boolean;
+  /** 最近一次打开详情的时间（RFC3339）；未打开过为空 */
+  openedAt?: string;
+  /** 累计打开详情次数（仅统计） */
+  openCount?: number;
+  /** 推荐理由（仅推荐视图返回，≤3 条） */
+  reasons?: RecommendationReason[];
+}
+
+export interface EntryListResponse {
+  entries: Entry[];
+  hasMore: boolean;
+  /** 匹配总数；仅搜索接口返回（分页用），列表接口可能没有 */
+  total?: number;
+  /** 推荐视图元信息（仅 `contentType=recommended` 列表返回） */
+  recommendation?: RecommendationMeta;
+}
+
+export interface EntryCountResponse {
+  count: number;
+}
+
+export interface EntryListParams {
+  feedId?: string;
+  folderId?: string;
+  contentType?: ListViewType;
+  /** 按「保存筛选视图」取条目（作用域与条件都在视图里） */
+  viewId?: string;
+  unreadOnly?: boolean;
+  starredOnly?: boolean;
+  hasThumbnail?: boolean;
+  /** 连被规则静音的条目一起列出（默认隐藏） */
+  includeMuted?: boolean;
+  /** 只看被规则静音的条目 */
+  mutedOnly?: boolean;
+  /** 只看被规则折叠的条目（列表底部「查看折叠」） */
+  foldedOnly?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface UnreadCountsResponse {
+  counts: Record<string, number>;
+}
+
+/** 视图 id（字符串化）→ 该视图当前命中的条目数（GET /api/filters/view-counts）。 */
+export interface ViewCountsResponse {
+  counts: Record<string, number>;
+}
+
+export interface StarredCountResponse {
+  count: number;
+}
+
+export interface MarkAllReadParams {
+  feedId?: string;
+  folderId?: string;
+  contentType?: ListViewType;
+}
+
+export interface ApiErrorResponse {
+  error: string;
+}
+
+export interface ImportResult {
+  foldersCreated: number;
+  foldersSkipped: number;
+  feedsCreated: number;
+  feedsSkipped: number;
+}
+
+export interface ImportTask {
+  id?: string;
+  status: "idle" | "running" | "done" | "error" | "cancelled";
+  total: number;
+  current: number;
+  feed?: string;
+  result?: ImportResult;
+  error?: string;
+  createdAt?: string;
+}
+
+/** 单集播客收听进度（issue #13，秒） */
+export interface PodcastProgressItem {
+  entryId: string;
+  position: number;
+  duration: number;
+  updatedAt: string;
+}
+
+export interface PodcastProgressResponse {
+  progress: Record<string, PodcastProgressItem>;
+}
+
+export interface PodcastTranscriptSource {
+  url: string;
+  type: string;
+  language?: string;
+  rel?: string;
+}
+
+export interface PodcastTranscriptSegment {
+  start: number;
+  end: number;
+  text: string;
+  speaker?: string;
+}
+
+export interface PodcastTranscript {
+  entryId: string;
+  source: "feed" | "generated" | string;
+  format: string;
+  language: string;
+  text: string;
+  segments: PodcastTranscriptSegment[];
+  model?: string;
+  provider?: string;
+  updatedAt: string;
+}
+
+export interface PodcastTranscriptJob {
+  entryId: string;
+  status: "processing" | "failed" | string;
+  engine: string;
+  step: string;
+  progress: number;
+  error?: string;
+  language?: string;
+  model?: string;
+  provider?: string;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface PodcastTranscriptVariant {
+  source: "feed" | "generated" | string;
+  format: string;
+  language: string;
+  segmentCount: number;
+  updatedAt: string;
+}
+
+export interface PodcastTranscriptTranslation {
+  entryId: string;
+  source: string;
+  targetLang: string;
+  /** fast = 翻译（免费极速 / 单遍），polished = AI 语境精翻 */
+  mode: "fast" | "polished" | string;
+  /** 与字幕 segments 下标一一对齐 */
+  segments: string[];
+  text: string;
+  provider?: string;
+  model?: string;
+  /** false 表示取消时保存的部分译文，可继续翻译补齐；缺省视为完整 */
+  complete?: boolean;
+  updatedAt: string;
+}
+
+export interface PodcastTranscriptTranslationJob {
+  entryId: string;
+  status: "processing" | "failed" | string;
+  source: string;
+  targetLang: string;
+  mode: "fast" | "polished" | string;
+  step: string;
+  progress: number;
+  error?: string;
+  provider?: string;
+  model?: string;
+  /** 已译出的逐句快照（未译为空串），与字幕 segments 下标对齐，用于翻译中实时显示 */
+  segments?: string[];
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface PodcastTranscriptStatus {
+  entryId: string;
+  transcript: PodcastTranscript | null;
+  /** 已保存的字幕版本；feed 与 generated 同时存在时可切换 */
+  variants: PodcastTranscriptVariant[];
+  sources: PodcastTranscriptSource[];
+  job: PodcastTranscriptJob | null;
+  /** 当前字幕来源下已保存的译文（不同目标语言 / 模式） */
+  translations?: PodcastTranscriptTranslation[];
+  translationJob?: PodcastTranscriptTranslationJob | null;
+}
+
+export interface PodcastTranscriptProviderOption {
+  id: string;
+  name: string;
+  baseUrl?: string;
+  model?: string;
+}
+
+export interface PodcastTranscriptASRPreset {
+  id: string;
+  name: string;
+  protocol: string;
+  baseUrl: string;
+  defaultModel: string;
+  models: string[];
+  chunkSeconds?: number;
+  needsKey: boolean;
+}
+
+export interface PodcastTranscriptCloudConfig {
+  provider: string;
+  protocol: string;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+}
+
+export interface PodcastTranscriptOptions {
+  cloudReady: boolean;
+  activeProviderId?: string;
+  defaultCloudModel: string;
+  providers: PodcastTranscriptProviderOption[];
+  presets?: PodcastTranscriptASRPreset[];
+  cloudConfig?: PodcastTranscriptCloudConfig;
+  ffmpegAvailable: boolean;
+  localBinary?: string;
+  localModel?: string;
+  localReady: boolean;
+  localReason?: string;
+  /** 字幕翻译能力：「翻译」优先免费极速通道；「精翻」需要 AI 模型 */
+  translationFastReady?: boolean;
+  translationAIReady?: boolean;
+  translationModel?: string;
+}
+
+export interface PodcastTranscriptTranslationRequest {
+  targetLang: string;
+  mode: "fast" | "polished";
+}
+
+export interface PodcastTranscriptGenerationRequest {
+  engine: "cloud" | "local";
+  language?: string;
+  providerId?: string;
+  cloudModel?: string;
+  cloudProvider?: string;
+  cloudBaseUrl?: string;
+  cloudApiKey?: string;
+  localBinary?: string;
+  localModel?: string;
+}

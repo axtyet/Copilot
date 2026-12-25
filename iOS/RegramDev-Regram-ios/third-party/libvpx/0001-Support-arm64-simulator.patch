@@ -1,0 +1,61 @@
+From: Telegram
+Subject: [PATCH] Support the arm64 iOS simulator (arm64-iphonesimulator-gcc)
+
+Rebased on libvpx main 83cecfe89 (2026-11-18).
+---
+diff --git a/build/make/configure.sh b/build/make/configure.sh
+index b37b9986f..5e5a7ae3f 100644
+--- a/build/make/configure.sh
++++ b/build/make/configure.sh
+@@ -1181,9 +1181,14 @@ EOF
+           esac
+           ;;
+ 
+-        darwin)
++        darwin|iphonesimulator)
+           if ! enabled external_build; then
+-            XCRUN_FIND="xcrun --sdk iphoneos --find"
++            sdk_platform_name="iphoneos"
++            if [ "${tgt_os}" == "iphonesimulator" ]; then
++              sdk_platform_name="iphonesimulator"
++            fi
++
++            XCRUN_FIND="xcrun --sdk $sdk_platform_name --find"
+             CXX="$(${XCRUN_FIND} clang++)"
+             CC="$(${XCRUN_FIND} clang)"
+             AR="$(${XCRUN_FIND} ar)"
+@@ -1200,7 +1205,12 @@ EOF
+             add_cflags -arch ${tgt_isa}
+             add_ldflags -arch ${tgt_isa}
+ 
+-            alt_libc="$(show_darwin_sdk_path iphoneos)"
++            if [ "${tgt_os}" == "iphonesimulator" ]; then
++              add_cflags --target=arm64-apple-ios7.0-simulator
++              add_ldflags --target=arm64-apple-ios7.0-simulator
++            fi
++
++            alt_libc="$(show_darwin_sdk_path $sdk_platform_name)"
+             if [ -d "${alt_libc}" ]; then
+               add_cflags -isysroot ${alt_libc}
+             fi
+@@ -1229,7 +1239,7 @@ EOF
+                 ;;
+             esac
+ 
+-            if [ "$(show_darwin_sdk_major_version iphoneos)" -gt 8 ] \
++            if [ "$(show_darwin_sdk_major_version $sdk_platform_name)" -gt 8 ] \
+                && [ "$(show_xcode_version | cut -d. -f1)" -lt 16 ]; then
+               check_add_cflags -fembed-bitcode
+               check_add_asflags -fembed-bitcode
+diff --git a/configure b/configure
+index 9e9d80bba..215ecbdae 100755
+--- a/configure
++++ b/configure
+@@ -100,6 +100,7 @@ EOF
+ all_platforms="${all_platforms} arm64-android-gcc"
+ all_platforms="${all_platforms} arm64-darwin-gcc"
+ all_platforms="${all_platforms} arm64-darwin20-gcc"
++all_platforms="${all_platforms} arm64-iphonesimulator-gcc"
+ all_platforms="${all_platforms} arm64-darwin21-gcc"
+ all_platforms="${all_platforms} arm64-darwin22-gcc"
+ all_platforms="${all_platforms} arm64-darwin23-gcc"

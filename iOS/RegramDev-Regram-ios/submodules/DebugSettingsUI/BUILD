@@ -1,0 +1,62 @@
+# MARK: Regram — Regram source and dependency names.
+load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
+
+rgdeps = [
+    "//Reza/RGDebugUI:RGDebugUI",
+    "//Reza/RGLogging:RGLogging",
+    "//Reza/RGLoggingComposer:RGLoggingComposer",
+    "//Reza/RGSimpleSettings:RGSimpleSettings"
+]
+
+swift_library(
+    name = "DebugSettingsUI",
+    module_name = "DebugSettingsUI",
+    srcs = glob([
+		"Sources/**/*.swift",
+    ]),
+    copts = [
+        "-warnings-as-errors",
+    ],
+    deps = rgdeps + [
+        "//submodules/BuildConfig:BuildConfig",
+        "//submodules/CrashReporting:CrashReporting",
+        "//submodules/AsyncDisplayKit:AsyncDisplayKit",
+        "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
+        "//submodules/Display:Display",
+        "//submodules/TelegramCore:TelegramCore",
+        "//submodules/MtProtoKit:MtProtoKit",
+        "//submodules/TelegramPresentationData:TelegramPresentationData",
+        "//submodules/TelegramUIPreferences:TelegramUIPreferences",
+        "//submodules/ItemListUI:ItemListUI",
+        "//submodules/PresentationDataUtils:PresentationDataUtils",
+        "//submodules/OverlayStatusController:OverlayStatusController",
+        "//submodules/UndoUI:UndoUI",
+        "//submodules/ContextUI:ContextUI",
+        "//submodules/AccountContext:AccountContext",
+        "//submodules/TelegramUI/Components/MessageWidget/MessageWidget",
+        "//submodules/TelegramUI/Components/MessageWidget/MessageWidgetStress",
+        # Debug Settings ▸ "Widget extension self-test".
+        "//submodules/TelegramUI/Components/MessageWidget/WidgetExtensionProtocol",
+        "//submodules/TelegramUI/Components/MessageWidget/WidgetRuntimeExtension:WidgetRuntimeExtensionLib",
+        "//submodules/AppBundle:AppBundle",
+        "//submodules/GZip:GZip",
+        "//third-party/ZipArchive:ZipArchive",
+        "//submodules/InAppPurchaseManager:InAppPurchaseManager",
+        "//submodules/TelegramVoip",
+        "//submodules/ComponentFlow",
+        "//submodules/TelegramUI/Components/AlertComponent",
+        "//submodules/TelegramUI/Components/AlertComponent/AlertCheckComponent",
+        "//submodules/TelegramUI/Components/AlertComponent/AlertInputFieldComponent",
+        "//submodules/WalletContext",
+        "//submodules/CpuProfiler:CpuProfiler",
+        "//submodules/TelegramUI/Components/MediaEditor/ImageObjectSeparation",
+        "//submodules/TelegramUI/Components/MediaEditor/ImageInpainting",
+        "//submodules/TelegramUI/Components/FaceScanScreen",
+        "//submodules/TelegramUI/Components/Chat/ChatInputDictation",
+        "//submodules/TelegramUI/Components/Chat/ChatInputDictationEngine",
+        "//submodules/TelegramUI/Components/Chat/ChatMessageLocalTranscription",
+    ],
+    visibility = [
+        "//visibility:public",
+    ],
+)

@@ -1,0 +1,95 @@
+name: Build & Audit Gnoix Host (iOS)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  security-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Assert no private key or provisioning profile files
+        run: |
+          FOUND=$(find . -not -path './.git/*' \( -name '*.p12' -o -name '*.p8' -o -name '*.key' -o -name '*.mobileprovision' -o -name '*.env' ! -name '*.example.env' \))
+          if [ -n "$FOUND" ]; then
+            echo "::error::Forbidden credential files detected:"
+            echo "$FOUND"
+            exit 1
+          fi
+
+      - name: Run Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-ios:
+    runs-on: macos-15
+    needs: security-audit
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcodebuild -version
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            Pods
+            ~/Library/Caches/CocoaPods
+          key: ${{ runner.os }}-pods-${{ hashFiles('**/Podfile.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pods-
+
+      - name: Fetch pinned LiveContainer source (LCContainerModule)
+        run: |
+          PIN_REF=$(awk '/^Commit:/ {print $2; exit}' Frameworks/LC_CORE_VERSION.txt)
+          FULL_SHA=$(curl -fsSL "https://api.github.com/repos/LiveContainer/LiveContainer/commits/${PIN_REF}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["sha"])')
+          mkdir -p Vendor/LiveContainer
+          git -C Vendor/LiveContainer init
+          git -C Vendor/LiveContainer remote add origin https://github.com/LiveContainer/LiveContainer.git
+          git -C Vendor/LiveContainer fetch --depth 1 origin "$FULL_SHA"
+          git -C Vendor/LiveContainer checkout --detach FETCH_HEAD
+          git -C Vendor/LiveContainer submodule update --init --recursive --depth 1
+
+      - name: Install CocoaPods dependencies
+        run: |
+          pod install --repo-update
+
+      - name: Build Unsigned Gnoix Host & Test Targets (Debug)
+        run: |
+          xcodebuild \
+            -workspace Gnoix.xcworkspace \
+            -scheme Gnoix \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build-for-testing
+
+      - name: Build Unsigned Gnoix Host (Release)
+        run: |
+          xcodebuild \
+            -workspace Gnoix.xcworkspace \
+            -scheme Gnoix \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build

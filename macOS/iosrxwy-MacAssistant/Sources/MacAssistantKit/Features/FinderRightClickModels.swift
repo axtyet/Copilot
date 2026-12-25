@@ -310,6 +310,7 @@ public struct FinderRightClickConfig: Codable, Equatable, Sendable {
     public var enabledActions: [FinderRightClickActionID]
     public var topLevelActions: [FinderRightClickActionID]
     public var actionOrder: [FinderRightClickActionID]
+    public var hiddenIconActions: [FinderRightClickActionID]
 
     // 返回上一级专属增强
     public var showParentNameInMenu: Bool
@@ -340,6 +341,7 @@ public struct FinderRightClickConfig: Codable, Equatable, Sendable {
         enabledActions: [FinderRightClickActionID] = FinderRightClickActionID.defaultEnabled,
         topLevelActions: [FinderRightClickActionID] = FinderRightClickActionID.defaultPinnedTopLevel,
         actionOrder: [FinderRightClickActionID] = FinderRightClickActionID.defaultOrder,
+        hiddenIconActions: [FinderRightClickActionID] = [],
         showParentNameInMenu: Bool = true,
         selectPreviousFolderOnGoParent: Bool = true,
         enableBackspaceToParent: Bool = false,
@@ -361,6 +363,7 @@ public struct FinderRightClickConfig: Codable, Equatable, Sendable {
         self.enabledActions = enabledActions
         self.topLevelActions = topLevelActions
         self.actionOrder = Self.normalizedOrder(actionOrder)
+        self.hiddenIconActions = hiddenIconActions
         self.showParentNameInMenu = showParentNameInMenu
         self.selectPreviousFolderOnGoParent = selectPreviousFolderOnGoParent
         self.enableBackspaceToParent = enableBackspaceToParent
@@ -375,7 +378,7 @@ public struct FinderRightClickConfig: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, isEnabled, layoutMode, showIcons, expandFileTools
-        case monitorScope, customMonitoredFolders, enabledActions, topLevelActions, actionOrder
+        case monitorScope, customMonitoredFolders, enabledActions, topLevelActions, actionOrder, hiddenIconActions
         case showParentNameInMenu, selectPreviousFolderOnGoParent, enableBackspaceToParent, openPinnedInNewTab
         case revealAfterCreate, openAfterCreate, templates
         case disabledAppIDs, customApps, pinnedFolders
@@ -428,6 +431,7 @@ public struct FinderRightClickConfig: Codable, Equatable, Sendable {
         self.enabledActions = loadedEnabled
         self.topLevelActions = loadedTop
         self.actionOrder = Self.normalizedOrder(loadedOrder)
+        self.hiddenIconActions = try c.decodeIfPresent([FinderRightClickActionID].self, forKey: .hiddenIconActions) ?? []
         self.showParentNameInMenu = try c.decodeIfPresent(Bool.self, forKey: .showParentNameInMenu) ?? true
         self.selectPreviousFolderOnGoParent = try c.decodeIfPresent(Bool.self, forKey: .selectPreviousFolderOnGoParent) ?? true
         self.enableBackspaceToParent = try c.decodeIfPresent(Bool.self, forKey: .enableBackspaceToParent) ?? false
@@ -534,14 +538,39 @@ public struct FinderRightClickConfig: Codable, Equatable, Sendable {
         }
     }
 
+    public func isActionIconHidden(_ action: FinderRightClickActionID) -> Bool {
+        hiddenIconActions.contains(action)
+    }
+
+    public func showsIcon(for action: FinderRightClickActionID) -> Bool {
+        showIcons && !isActionIconHidden(action)
+    }
+
+    public mutating func setActionIconHidden(_ hidden: Bool, for action: FinderRightClickActionID) {
+        if hidden {
+            if !hiddenIconActions.contains(action) {
+                hiddenIconActions.append(action)
+            }
+        } else {
+            hiddenIconActions.removeAll { $0 == action }
+        }
+    }
+
     /// 实际需要传递给 `FIFinderSyncController.directoryURLs` 的目录列表。
+    /// macOS 的 FinderSync 按卷挂载点匹配，仅传 `/` 不会覆盖 `/Volumes/...` 下的外置硬盘，
+    /// 因此 `.allVolumes` 与 `.homeAndVolumes` 都必须显式附带当前挂载的外置卷路径。
     public func resolvedMonitoredPaths(homePath: String = NSHomeDirectory(), mountedVolumes: [String] = []) -> [String] {
+        let externalVolumes = Self.sanitizedExternalVolumes(mountedVolumes)
         switch monitorScope {
         case .allVolumes:
-            return ["/"]
+            var paths = ["/"]
+            for volume in externalVolumes where !paths.contains(volume) {
+                paths.append(volume)
+            }
+            return paths
         case .homeAndVolumes:
             var paths = [homePath, "/Applications"]
-            for volume in mountedVolumes where !paths.contains(volume) {
+            for volume in externalVolumes where !paths.contains(volume) {
                 paths.append(volume)
             }
             return paths
@@ -551,6 +580,25 @@ public struct FinderRightClickConfig: Codable, Equatable, Sendable {
                 .filter { !$0.isEmpty }
             return cleaned.isEmpty ? [homePath] : cleaned
         }
+    }
+
+    private static func sanitizedExternalVolumes(_ mountedVolumes: [String]) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for raw in mountedVolumes {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed != "/", !trimmed.hasPrefix("/System/Volumes/") else {
+                continue
+            }
+            let normalized = URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL.path
+            guard normalized != "/", !normalized.hasPrefix("/System/Volumes/") else {
+                continue
+            }
+            if seen.insert(normalized).inserted {
+                result.append(normalized)
+            }
+        }
+        return result
     }
 }
 
@@ -593,6 +641,7 @@ public struct FinderSyncPushFolder: Codable, Equatable, Sendable {
 public struct FinderSyncPushPayload: Codable, Equatable, Sendable {
     public let enabled: Bool
     public let layoutMode: String
+    public let monitorScope: String
     public let showIcons: Bool
     public let expandFileTools: Bool
     public let showParentName: Bool
@@ -600,6 +649,7 @@ public struct FinderSyncPushPayload: Codable, Equatable, Sendable {
     public let enabledActions: [String]
     public let topLevelActions: [String]
     public let actionOrder: [String]
+    public let hiddenIconActions: [String]
     public let templates: [FinderSyncPushTemplate]
     public let terminals: [FinderSyncPushApp]
     public let editors: [FinderSyncPushApp]
@@ -608,10 +658,12 @@ public struct FinderSyncPushPayload: Codable, Equatable, Sendable {
     public let quickFolderIcons: [FinderQuickFolderIconOption]
     public let cutItemCount: Int
     public let strings: [String: String]
+    public let authToken: String?
 
     public init(
         enabled: Bool,
         layoutMode: String,
+        monitorScope: String = FinderMonitorScope.allVolumes.rawValue,
         showIcons: Bool,
         expandFileTools: Bool = true,
         showParentName: Bool,
@@ -619,6 +671,7 @@ public struct FinderSyncPushPayload: Codable, Equatable, Sendable {
         enabledActions: [String],
         topLevelActions: [String],
         actionOrder: [String] = FinderRightClickActionID.defaultOrder.map(\.rawValue),
+        hiddenIconActions: [String] = [],
         templates: [FinderSyncPushTemplate],
         terminals: [FinderSyncPushApp],
         editors: [FinderSyncPushApp],
@@ -626,10 +679,12 @@ public struct FinderSyncPushPayload: Codable, Equatable, Sendable {
         pinnedFolders: [FinderSyncPushFolder],
         quickFolderIcons: [FinderQuickFolderIconOption] = [],
         cutItemCount: Int,
-        strings: [String: String]
+        strings: [String: String],
+        authToken: String? = nil
     ) {
         self.enabled = enabled
         self.layoutMode = layoutMode
+        self.monitorScope = monitorScope
         self.showIcons = showIcons
         self.expandFileTools = expandFileTools
         self.showParentName = showParentName
@@ -637,6 +692,7 @@ public struct FinderSyncPushPayload: Codable, Equatable, Sendable {
         self.enabledActions = enabledActions
         self.topLevelActions = topLevelActions
         self.actionOrder = actionOrder
+        self.hiddenIconActions = hiddenIconActions
         self.templates = templates
         self.terminals = terminals
         self.editors = editors
@@ -645,19 +701,21 @@ public struct FinderSyncPushPayload: Codable, Equatable, Sendable {
         self.quickFolderIcons = quickFolderIcons
         self.cutItemCount = cutItemCount
         self.strings = strings
+        self.authToken = authToken
     }
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, layoutMode, showIcons, expandFileTools, showParentName
-        case monitoredPaths, enabledActions, topLevelActions, actionOrder
+        case enabled, layoutMode, monitorScope, showIcons, expandFileTools, showParentName
+        case monitoredPaths, enabledActions, topLevelActions, actionOrder, hiddenIconActions
         case templates, terminals, editors, disassemblers, pinnedFolders, quickFolderIcons
-        case cutItemCount, strings
+        case cutItemCount, strings, authToken
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         self.layoutMode = try c.decodeIfPresent(String.self, forKey: .layoutMode) ?? "hybrid"
+        self.monitorScope = try c.decodeIfPresent(String.self, forKey: .monitorScope) ?? FinderMonitorScope.allVolumes.rawValue
         self.showIcons = try c.decodeIfPresent(Bool.self, forKey: .showIcons) ?? true
         self.expandFileTools = try c.decodeIfPresent(Bool.self, forKey: .expandFileTools) ?? true
         self.showParentName = try c.decodeIfPresent(Bool.self, forKey: .showParentName) ?? true
@@ -665,6 +723,7 @@ public struct FinderSyncPushPayload: Codable, Equatable, Sendable {
         self.enabledActions = try c.decodeIfPresent([String].self, forKey: .enabledActions) ?? []
         self.topLevelActions = try c.decodeIfPresent([String].self, forKey: .topLevelActions) ?? []
         self.actionOrder = try c.decodeIfPresent([String].self, forKey: .actionOrder) ?? FinderRightClickActionID.defaultOrder.map(\.rawValue)
+        self.hiddenIconActions = try c.decodeIfPresent([String].self, forKey: .hiddenIconActions) ?? []
         self.templates = try c.decodeIfPresent([FinderSyncPushTemplate].self, forKey: .templates) ?? []
         self.terminals = try c.decodeIfPresent([FinderSyncPushApp].self, forKey: .terminals) ?? []
         self.editors = try c.decodeIfPresent([FinderSyncPushApp].self, forKey: .editors) ?? []
@@ -673,6 +732,7 @@ public struct FinderSyncPushPayload: Codable, Equatable, Sendable {
         self.quickFolderIcons = try c.decodeIfPresent([FinderQuickFolderIconOption].self, forKey: .quickFolderIcons) ?? []
         self.cutItemCount = try c.decodeIfPresent(Int.self, forKey: .cutItemCount) ?? 0
         self.strings = try c.decodeIfPresent([String: String].self, forKey: .strings) ?? [:]
+        self.authToken = try c.decodeIfPresent(String.self, forKey: .authToken)
     }
 
     public func encodeBase64() -> String? {
@@ -691,17 +751,20 @@ public struct FinderSyncActionRequest: Codable, Equatable, Sendable {
     public let targetPath: String?
     public let itemPaths: [String]
     public let argument: String?
+    public let authToken: String?
 
     public init(
         action: String,
         targetPath: String? = nil,
         itemPaths: [String] = [],
-        argument: String? = nil
+        argument: String? = nil,
+        authToken: String? = nil
     ) {
         self.action = action
         self.targetPath = targetPath
         self.itemPaths = itemPaths
         self.argument = argument
+        self.authToken = authToken
     }
 
     public func encodeBase64URL() -> String? {

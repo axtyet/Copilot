@@ -1,0 +1,412 @@
+package handler_test
+
+import (
+	"context"
+	"krss/backend/internal/handler"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"krss/backend/internal/model"
+	"krss/backend/internal/service"
+	"krss/backend/internal/service/mock"
+)
+
+func TestFeedHandler_Create_Success(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	reqBody := map[string]interface{}{
+		"url":      "https://example.com/feed.xml",
+		"folderId": "123",
+		"type":     "article",
+	}
+	req := newJSONRequest(http.MethodPost, "/feeds", reqBody)
+	c, rec := newTestContext(e, req)
+
+	expectedFeed := model.Feed{
+		ID:    1,
+		Title: "Example Feed",
+		URL:   "https://example.com/feed.xml",
+	}
+
+	mockService.EXPECT().
+		Add(gomock.Any(), "https://example.com/feed.xml", gomock.Any(), "", "article", false).
+		Return(expectedFeed, nil)
+
+	err := h.Create(c)
+	require.NoError(t, err)
+
+	var resp handler.FeedResponse
+	assertJSONResponse(t, rec, http.StatusCreated, &resp)
+	require.Equal(t, "1", resp.ID)
+	require.Equal(t, "Example Feed", resp.Title)
+}
+
+func TestFeedHandler_Create_Conflict(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	reqBody := map[string]interface{}{
+		"url": "https://example.com/feed.xml",
+	}
+	req := newJSONRequest(http.MethodPost, "/feeds", reqBody)
+	c, rec := newTestContext(e, req)
+
+	conflictErr := &service.FeedConflictError{
+		ExistingFeed: model.Feed{ID: 999, Title: "Existing"},
+	}
+
+	mockService.EXPECT().
+		Add(gomock.Any(), "https://example.com/feed.xml", gomock.Any(), "", "article", false).
+		Return(model.Feed{}, conflictErr)
+
+	err := h.Create(c)
+	require.NoError(t, err)
+
+	require.Equal(t, http.StatusConflict, rec.Code)
+}
+
+func TestFeedHandler_Create_InvalidRequest(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodPost, "/feeds", map[string]interface{}{})
+	c, rec := newTestContext(e, req)
+
+	// Empty URL will be passed to service, which should return an error
+	mockService.EXPECT().
+		Add(gomock.Any(), "", gomock.Any(), "", "article", false).
+		Return(model.Feed{}, service.ErrInvalid)
+
+	err := h.Create(c)
+	require.NoError(t, err)
+
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestFeedHandler_List_Success(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/feeds", nil)
+	c, rec := newTestContext(e, req)
+
+	feeds := []model.Feed{
+		{ID: 1, Title: "Feed 1", URL: "https://example.com/1"},
+		{ID: 2, Title: "Feed 2", URL: "https://example.com/2"},
+	}
+
+	mockService.EXPECT().
+		List(gomock.Any(), gomock.Any()).
+		Return(feeds, nil)
+
+	err := h.List(c)
+	require.NoError(t, err)
+
+	var resp []handler.FeedResponse
+	assertJSONResponse(t, rec, http.StatusOK, &resp)
+	require.Len(t, resp, 2)
+	require.Equal(t, "1", resp[0].ID)
+	require.Equal(t, "Feed 1", resp[0].Title)
+}
+
+func TestFeedHandler_Update_Success(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	reqBody := map[string]interface{}{
+		"title":                 "Updated Title",
+		"summaryPromptReminder": "突出结论",
+	}
+	req := newJSONRequest(http.MethodPut, "/feeds/123", reqBody)
+	c, rec := newTestContext(e, req)
+	setPathParams(c, map[string]string{"id": "123"})
+
+	reminder := "突出结论"
+	updatedFeed := model.Feed{
+		ID:                    123,
+		Title:                 "Updated Title",
+		SummaryPromptReminder: &reminder,
+	}
+
+	mockService.EXPECT().
+		Update(gomock.Any(), int64(123), "Updated Title", gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(updatedFeed, nil)
+
+	err := h.Update(c)
+	require.NoError(t, err)
+
+	var resp handler.FeedResponse
+	assertJSONResponse(t, rec, http.StatusOK, &resp)
+	require.Equal(t, "123", resp.ID)
+	require.Equal(t, "Updated Title", resp.Title)
+	require.NotNil(t, resp.SummaryPromptReminder)
+	require.Equal(t, "突出结论", *resp.SummaryPromptReminder)
+}
+
+// 52-3：空标题不再是 400 —— 语义是「恢复默认名称」，服务端自己算（前端保存按钮因此能点）。
+func TestFeedHandler_Update_EmptyTitleRestoresDefault(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodPut, "/feeds/123", map[string]interface{}{
+		"title": "   ",
+		"summaryPromptReminder": "突出结论",
+	})
+	c, rec := newTestContext(e, req)
+	setPathParams(c, map[string]string{"id": "123"})
+
+	mockService.EXPECT().
+		Update(gomock.Any(), int64(123), "   ", (*int64)(nil), gomock.Any(), gomock.Any()).
+		Return(model.Feed{ID: 123, Title: "少数派", Type: "article"}, nil)
+
+	err := h.Update(c)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "少数派")
+}
+
+func TestFeedHandler_Update_InvalidID(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodPut, "/feeds/abc", map[string]interface{}{"title": "X"})
+	c, rec := newTestContext(e, req)
+	setPathParams(c, map[string]string{"id": "abc"})
+
+	require.NoError(t, h.Update(c))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestFeedHandler_Delete_Success(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodDelete, "/feeds/123", nil)
+	c, rec := newTestContext(e, req)
+	setPathParams(c, map[string]string{"id": "123"})
+
+	mockService.EXPECT().
+		Delete(gomock.Any(), int64(123)).
+		Return(nil)
+
+	err := h.Delete(c)
+	require.NoError(t, err)
+
+	require.Equal(t, http.StatusNoContent, rec.Code)
+}
+
+func TestFeedHandler_UpdateType_Success(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	reqBody := map[string]interface{}{
+		"type": "picture",
+	}
+	req := newJSONRequest(http.MethodPatch, "/feeds/123/type", reqBody)
+	c, rec := newTestContext(e, req)
+	setPathParams(c, map[string]string{"id": "123"})
+
+	mockService.EXPECT().
+		UpdateType(gomock.Any(), int64(123), "picture").
+		Return(nil)
+
+	err := h.UpdateType(c)
+	require.NoError(t, err)
+
+	require.Equal(t, http.StatusNoContent, rec.Code)
+}
+
+func TestFeedHandler_DeleteBatch_Success(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	reqBody := map[string]interface{}{
+		"ids": []string{"1", "2", "3"},
+	}
+	req := newJSONRequest(http.MethodDelete, "/feeds", reqBody)
+	c, rec := newTestContext(e, req)
+
+	mockService.EXPECT().
+		DeleteBatch(gomock.Any(), []int64{1, 2, 3}).
+		Return(nil)
+
+	err := h.DeleteBatch(c)
+	require.NoError(t, err)
+
+	require.Equal(t, http.StatusNoContent, rec.Code)
+}
+
+func TestFeedHandler_RefreshAll_Success(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodPost, "/feeds/refresh", nil)
+	c, rec := newTestContext(e, req)
+
+	// 现在刷新是后台跑的：接口立刻回 204，进度由 GET /feeds/refresh 报
+	mockRefreshService.EXPECT().IsRefreshing().Return(false)
+
+	done := make(chan struct{})
+	mockRefreshService.EXPECT().
+		RefreshAll(gomock.Any()).
+		DoAndReturn(func(context.Context) error {
+			close(done)
+			return nil
+		})
+
+	err := h.RefreshAll(c)
+	require.NoError(t, err)
+
+	require.Equal(t, http.StatusNoContent, rec.Code)
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("后台刷新没有被触发")
+	}
+}
+
+func TestFeedHandler_RefreshAll_AlreadyRefreshing(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodPost, "/feeds/refresh", nil)
+	c, rec := newTestContext(e, req)
+
+	mockRefreshService.EXPECT().IsRefreshing().Return(true)
+
+	err := h.RefreshAll(c)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusConflict, rec.Code)
+}
+
+func TestFeedHandler_Preview_Success(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/feeds/preview?url=https://example.com/feed.xml", nil)
+	c, rec := newTestContext(e, req)
+
+	siteURL := "https://example.com"
+	preview := service.FeedPreview{
+		Title:   "Example Feed",
+		SiteURL: &siteURL,
+	}
+
+	mockService.EXPECT().
+		Preview(gomock.Any(), "https://example.com/feed.xml").
+		Return(preview, nil)
+
+	err := h.Preview(c)
+	require.NoError(t, err)
+
+	var resp handler.FeedPreviewResponse
+	assertJSONResponse(t, rec, http.StatusOK, &resp)
+	require.Equal(t, "Example Feed", resp.Title)
+}
+
+// 拖动排序：Update 请求体带可选 sortOrder，应原样透传给 service。
+func TestFeedHandler_Update_WithSortOrder(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodPut, "/feeds/123", map[string]interface{}{
+		"title":     "New Title",
+		"sortOrder": 7,
+	})
+	c, rec := newTestContext(e, req)
+	setPathParams(c, map[string]string{"id": "123"})
+
+	var gotSort *int64
+	mockService.EXPECT().
+		Update(gomock.Any(), int64(123), "New Title", gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ int64, _ string, _ *int64, _ *string, sortOrder *int64) (model.Feed, error) {
+			gotSort = sortOrder
+			return model.Feed{ID: 123, Title: "New Title", SortOrder: 7}, nil
+		})
+
+	err := h.Update(c)
+	require.NoError(t, err)
+	require.NotNil(t, gotSort)
+	require.Equal(t, int64(7), *gotSort)
+
+	var resp handler.FeedResponse
+	assertJSONResponse(t, rec, http.StatusOK, &resp)
+	require.Equal(t, "New Title", resp.Title)
+	require.Equal(t, 7, resp.SortOrder)
+}

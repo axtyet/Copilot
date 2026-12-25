@@ -1,0 +1,11 @@
+{
+  "name": "linker-ui-smoke",
+  "private": true,
+  "description": "UI smoke test: the built UI against a real daemon in Chromium (see README.md)",
+  "scripts": {
+    "test": "node smoke.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

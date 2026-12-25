@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: the emulator test (scripts/android-e2e) puts the
+     shell (com.android.shell, which has no launcher entry) on the per-app
+     list, so it must be visible to Linker. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="com.android.shell" />
+    </queries>
+</manifest>

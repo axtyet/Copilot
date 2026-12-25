@@ -1,0 +1,32 @@
+/* Linker for iOS: Simplified Chinese. Wording follows web/src/i18n.tsx. */
+
+
+
+
+
+
+
+"Turn On Linker" = "开启 Linker";
+"Turn Off Linker" = "关闭 Linker";
+"Turn Linker On or Off" = "开启或关闭 Linker";
+"Set Linker Mode" = "切换 Linker 出站模式";
+"Choose Linker Line" = "选择 Linker 线路";
+"Connects through Linker. The first time, iOS asks to allow the VPN configuration." = "通过 Linker 连接。第一次使用时，iOS 会请你允许 VPN 配置。";
+"Disconnects Linker." = "断开 Linker。";
+"Turns Linker on when it is off, and off when it is on." = "Linker 关着时开启，开着时关闭。";
+"Rule follows your rules; Global sends everything through the chosen line; Direct sends nothing through it." = "规则：按规则分流；全局：全部走当前线路；直连：都不走线路。";
+"Chooses the line a group uses." = "选择一个策略组使用的线路。";
+"Linker is off" = "Linker 已关闭";
+"Set Linker mode to ${mode}" = "把 Linker 出站模式切换为 ${mode}";
+"Choose ${line}" = "选择 ${line}";
+"Turn On" = "开启";
+"Turn Off" = "关闭";
+"Set Mode" = "切换模式";
+"Choose Line" = "选择线路";
+"Group" = "策略组";
+
+"Rule" = "规则";
+"Global" = "全局";
+"Direct" = "直连";
+"Line" = "当前线路";
+"Mode" = "出站模式";

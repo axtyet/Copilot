@@ -1,0 +1,375 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Black, white and grey, with one accent colour (Settings → Appearance,
+     data-accent on <html>). Greys are neutral: no warm or blue tint. */
+  --bg: 246 246 247;
+  --panel: 255 255 255;
+  /* What floats (.floating): its ground, its lines and its quiet text. */
+  --float: var(--panel);
+  --float-line: var(--line);
+  --float-muted: 104 104 112;
+  --sidebar: 239 239 241;
+  --line: 226 226 230;
+  --fg: 18 18 20;
+  --muted: 113 113 122;
+  --soft: 161 161 170;   /* neutral highlight; used at low opacity */
+  --good: 92 150 112;
+  --warn: 190 146 80;
+  --bad: 192 98 88;
+  /* Light accents are dark enough for WCAG AA (4.5:1) both ways: light
+     text on an accent button and accent text on the panel or the page.
+     --accent2 is darker still. --accent-ink is text on an accent tint
+     (bg-accent/10-20): accent2 in light mode, the accent itself in dark
+     mode (as before). --accent-hover at --accent-hover-alpha is a primary
+     button under the pointer: accent2 in light mode (text stays 4.5:1),
+     the accent at 0.9 in dark mode (as before).
+     internal/webui/contrast_test.go checks every pair; docs/appearance.md
+     has the table. */
+  --accent: 95 115 134; /* mist blue (default): low saturation */
+  --accent2: 78 94 110;
+  --accent-ink: var(--accent2);
+  --accent-hover: var(--accent2);
+  --accent-hover-alpha: 1;
+  color-scheme: light;
+}
+
+/* Dark: when the system is dark (unless the user picked light), or when
+   the user picked dark. Settings → Appearance sets data-theme on <html>. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: 10 10 11;
+    --panel: 22 22 24;
+    /* A step up from the cards; what is on it steps up too. */
+    --float: var(--line);
+    --float-line: var(--soft);
+    --float-muted: 161 161 170;
+    --sidebar: 15 15 17;
+    --line: 40 40 44;
+    --fg: 236 236 238;
+    --muted: 142 142 150;
+    --soft: 90 90 98;
+    --good: 132 186 150;
+    --warn: 218 182 118;
+    --bad: 222 136 124;
+    --accent: 152 174 198;
+    --accent2: 178 196 216;
+    --accent-ink: var(--accent);
+    --accent-hover: var(--accent);
+    --accent-hover-alpha: 0.9;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: 10 10 11;
+  --panel: 22 22 24;
+  /* A step up from the cards; what is on it steps up too. */
+  --float: var(--line);
+  --float-line: var(--soft);
+  --float-muted: 161 161 170;
+  --sidebar: 15 15 17;
+  --line: 40 40 44;
+  --fg: 236 236 238;
+  --muted: 142 142 150;
+  --soft: 90 90 98;
+  --good: 132 186 150;
+  --warn: 218 182 118;
+  --bad: 222 136 124;
+  --accent: 152 174 198;
+  --accent2: 178 196 216;
+  --accent-ink: var(--accent);
+  --accent-hover: var(--accent);
+  --accent-hover-alpha: 0.9;
+  color-scheme: dark;
+}
+
+/* Accent colours: low saturation. Light mode uses a deep tone (light text
+   reads on it and it reads as text on white, both at 4.5:1 or more), dark
+   mode a lighter one. */
+:root[data-accent="sage"] { --accent: 94 118 101; --accent2: 77 97 83; }
+:root[data-accent="mint"] { --accent: 83 119 116; --accent2: 69 98 96; }
+:root[data-accent="clay"] { --accent: 138 105 88; --accent2: 113 86 72; }
+:root[data-accent="mono"] { --accent: var(--fg); --accent2: var(--fg); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-accent="sage"] { --accent: 150 182 158; --accent2: 176 204 182; }
+  :root:not([data-theme="light"])[data-accent="mint"] { --accent: 142 186 180; --accent2: 170 206 200; }
+  :root:not([data-theme="light"])[data-accent="clay"] { --accent: 212 170 148; --accent2: 226 192 174; }
+}
+:root[data-theme="dark"][data-accent="sage"] { --accent: 150 182 158; --accent2: 176 204 182; }
+:root[data-theme="dark"][data-accent="mint"] { --accent: 142 186 180; --accent2: 170 206 200; }
+:root[data-theme="dark"][data-accent="clay"] { --accent: 212 170 148; --accent2: 226 192 174; }
+
+html,
+body,
+#root {
+  height: 100%;
+  /* Only the sidebar list and the page content scroll; the window never does. */
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* The sidebar list scrolls only in a short window: a thin bar without
+   arrows, shown while the pointer is over it (Windows otherwise draws its
+   classic scrollbar). */
+.sidebar-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.sidebar-scroll::-webkit-scrollbar-button {
+  display: none;
+}
+.sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: transparent;
+}
+.sidebar-scroll:hover::-webkit-scrollbar-thumb {
+  background: rgb(128 128 128 / 0.35);
+}
+@supports not selector(::-webkit-scrollbar) {
+  .sidebar-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  .sidebar-scroll:hover {
+    scrollbar-color: rgb(128 128 128 / 0.35) transparent;
+  }
+}
+
+body {
+  @apply bg-bg text-fg font-sans antialiased;
+  font-size: 13px;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+/* Traditional Chinese uses Traditional fonts, so shared characters take
+   their Taiwan shapes (<html lang> follows the app's language). */
+html:lang(zh-TW) body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif;
+}
+
+input,
+textarea,
+select,
+.selectable {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* The top strip of the window is the drag area (hidden title bar on macOS). */
+.drag {
+  --wails-draggable: drag;
+}
+.no-drag {
+  --wails-draggable: no-drag;
+}
+
+/* A single selection surface follows navigation across both sidebar groups. */
+.sidebar-selection {
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), height 200ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-selection {
+    transition: none;
+  }
+}
+
+/* One visible focus ring for keyboard users in every webview (WebKit and
+   WebView2 draw different defaults, and some draw none on buttons). At
+   0.85 it keeps 3:1 against the panel and the page with every accent. */
+:focus-visible {
+  outline: 2px solid rgb(var(--accent) / 0.85);
+  outline-offset: 2px;
+}
+/* Fields that draw their own focus ring do not need a second one. */
+.field:focus-visible,
+[class*="focus:ring"]:focus-visible {
+  outline: none;
+}
+
+@layer components {
+  /* Settings while its search is on: cards without a row it found go, and
+     so do intros. */
+  [data-finding] > .card:not(:has([data-find-row]:not(.hidden))),
+  [data-finding] [data-find-hide] {
+    display: none;
+  }
+  [data-finding] [data-find-row]:not(:has(~ [data-find-row]:not(.hidden))) {
+    border-bottom-width: 0;
+  }
+  .card {
+    @apply bg-panel rounded-2xl shadow-card;
+  }
+  /* What floats over the page: toasts, popovers, menus and hover notes. A
+     ring strong enough to see on the cards under it and a deep shadow, and
+     in dark, where shadows hardly show, a lighter ground. (.card with
+     shadow-lg would have no ring: the shadow replaces shadow-card.) */
+  .floating {
+    @apply rounded-2xl;
+    background: rgb(var(--float));
+    box-shadow: 0 0 0 1px rgb(var(--fg) / 0.22), 0 2px 6px rgb(0 0 0 / 0.14), 0 10px 28px rgb(0 0 0 / 0.26);
+    --line: var(--float-line);
+    --muted: var(--float-muted);
+  }
+  .btn {
+    @apply inline-flex items-center gap-1.5 rounded-lg px-3.5 h-8 text-[13px] font-medium transition-colors disabled:opacity-50;
+  }
+  /* Off with a reason to show (ReasonButton): looks like a disabled one. */
+  .btn[aria-disabled="true"],
+  .btn-ghost[aria-disabled="true"] {
+    @apply cursor-default opacity-50 hover:bg-panel;
+  }
+  .btn-primary {
+    @apply btn bg-accent text-bg;
+  }
+  .btn-primary:hover {
+    background-color: rgb(var(--accent-hover) / var(--accent-hover-alpha));
+  }
+  .btn-ghost {
+    @apply btn text-fg hover:bg-fg/5 border border-line bg-panel;
+  }
+  .btn-icon {
+    @apply inline-flex items-center justify-center rounded-md w-7 h-7 text-muted hover:text-fg hover:bg-fg/5;
+  }
+  .field {
+    @apply h-8 rounded-lg border border-line bg-panel px-3 text-[13px] outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 placeholder:text-muted/70;
+  }
+  /* A drop-down is a field with the app's own arrow, not the system's. The
+     list it opens stays the system's: it can leave the window and has type
+     to select. The arrow's grey reads on the panel in both themes. */
+  select.field {
+    appearance: none;
+    padding-right: 28px;
+    text-overflow: ellipsis;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%2380808a' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+  }
+  select.field:disabled {
+    @apply opacity-50;
+  }
+  /* Checkbox and Radio (components/ui.tsx). The mark is a mask, so it takes
+     the theme's colour: bg on the accent, like a primary button. */
+  .check {
+    @apply relative inline-block h-4 w-4 shrink-0 cursor-pointer appearance-none rounded border border-muted/70 bg-panel align-middle transition-colors;
+  }
+  .check:hover:not(:disabled) {
+    @apply border-accent;
+  }
+  .check[type="radio"] {
+    @apply rounded-full;
+  }
+  .check:checked {
+    @apply border-accent bg-accent;
+  }
+  .check:disabled {
+    @apply cursor-not-allowed opacity-50;
+  }
+  .check:checked::after {
+    content: "";
+    @apply absolute inset-0 bg-bg;
+  }
+  .check[type="checkbox"]:checked::after {
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3.4 7.3 2.4 2.4 4.8-5.2'/%3E%3C/svg%3E") center / 14px no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3.4 7.3 2.4 2.4 4.8-5.2'/%3E%3C/svg%3E") center / 14px no-repeat;
+  }
+  .check[type="radio"]:checked::after {
+    inset: 4px;
+    border-radius: 9999px;
+  }
+  /* Forced colours (Windows high contrast) drop backgrounds: use the
+     system's own controls there. */
+  @media (forced-colors: active) {
+    .check,
+    select.field {
+      appearance: auto;
+      background-image: none;
+    }
+    .check::after {
+      display: none;
+    }
+  }
+  .label {
+    @apply text-[11px] font-semibold uppercase tracking-wide text-muted;
+  }
+}
+
+/* Flags keep their shapes but not their loud colours, so they sit quietly
+   in the grey interface. */
+.flag {
+  filter: saturate(0.42) contrast(0.92) brightness(1.04);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .flag {
+    filter: saturate(0.42) contrast(0.88) brightness(0.92);
+  }
+}
+:root[data-theme="dark"] .flag {
+  filter: saturate(0.42) contrast(0.88) brightness(0.92);
+}
+
+/* A page fades in when it is opened, and so does its skeleton; nothing
+   moves. Not from 0: the window would go blank for a frame. No fill: once done, the page is no stacking context of its own. */
+@keyframes page-in {
+  from {
+    opacity: 0.4;
+  }
+}
+.page-in {
+  animation: page-in 120ms ease-out;
+}
+/* A piece of a skeleton (PageLoad), with a soft light that runs across it;
+   --i is its row, so the light runs down the page. */
+@keyframes bone-light {
+  60%, 100% {
+    transform: translateX(100%);
+  }
+}
+.bone {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: rgb(var(--line) / 0.75);
+}
+.bone::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgb(var(--muted) / 0.2), transparent);
+  animation: bone-light 1.8s ease-in-out calc(var(--i, 0) * 90ms) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-in,
+  .bone::after {
+    animation: none;
+  }
+}
+
+/* A setting reached from a link on Home (goTo with an anchor): a short
+   accent glow that fades, in both themes. */
+@keyframes anchor-flash {
+  0%, 35% {
+    background-color: rgb(var(--accent) / 0.16);
+    box-shadow: inset 3px 0 0 rgb(var(--accent));
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 3px 0 0 transparent;
+  }
+}
+.anchor-flash {
+  animation: anchor-flash 1.8s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .anchor-flash {
+    animation-duration: 2.4s;
+    animation-timing-function: steps(1, end);
+  }
+}

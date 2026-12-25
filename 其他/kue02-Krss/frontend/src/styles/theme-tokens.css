@@ -1,0 +1,293 @@
+/* ==========================================================================
+ * 主题令牌层（配色 token 覆写 + 自定义阴影）
+ * 配色与柔影取值移植自 Nextflux 的 src/index.css（见 README 致谢）
+ * 用法：<html class="light|dark" data-theme="light|stone|leaf|dark|nord-dark">
+ * ========================================================================== */
+
+@layer base {
+  /* —— Nextflux 的多层柔影 token（石头/纸张质感的关键） —— */
+  :root {
+    --shadow-custom: 0 0 5px 0 rgba(0, 0, 0, 0.02),
+      0 2px 10px 0 rgba(0, 0, 0, 0.07), 0 0 1px 0 rgba(0, 0, 0, 0.3);
+    --shadow-custom-inner: inset 0 0 2px 0 rgba(0, 0, 0, 0.05),
+      inset 0 0 4px 0 rgba(0, 0, 0, 0.05), inset 0 0 2px 0 rgba(0, 0, 0, 0.05);
+    --shadow-custom-md: 0 24px 40px -12px rgb(0 0 0 / 0.08),
+      0 16px 28px -8px rgb(0 0 0 / 0.04), 0 4px 6px -2px rgb(0 0 0 / 0.04),
+      0 0 2px 0 rgb(0 0 0 / 0.04), 0 0 0 1px rgb(0 0 0 / 0.04);
+    --shadow-custom-btn: 0 1px 2px -0.5px rgba(255, 255, 255, 0.12) inset,
+      0 0.5px 0.5px rgba(255, 255, 255, 0.16) inset,
+      0 8px 24px -4px rgba(255, 255, 255, 0.16) inset,
+      0 8px 8px -3px rgba(0, 0, 0, 0.03), 0 5px 5px -2.5px rgba(0, 0, 0, 0.03),
+      0 3px 3px -1.5px rgba(0, 0, 0, 0.03), 0 2px 2px -1px rgba(0, 0, 0, 0.03),
+      0 1px 1px -0.5px rgba(0, 0, 0, 0.03), 0 0.5px 0.5px rgba(0, 0, 0, 0.03);
+  }
+
+  /* —— 可读强调色（--accent-ink）——
+     用户自选的主题色是直接内联写到 <html> 的 `--accent` 上的（内联压过一切 CSS），
+     而设置里默认就是 #000000：黑底（暗色主题）上再写黑字/黑点，等于隐身。
+     CSS 改不动内联值，所以这里另开一层「实际使用」的别名：亮色主题下原样跟随，
+     暗色主题下把过暗的颜色提亮到可读亮度（见 .dark 块）。所有界面取色都读这一层。 */
+  :root {
+    --accent-ink: var(--accent);
+    --accent-ink-foreground: var(--accent-foreground);
+  }
+
+  .dark {
+    --shadow-custom: 0 0 5px 0 rgba(0, 0, 0, 0.05),
+      0 2px 10px 0 rgba(0, 0, 0, 0.2), inset 0 0 1px 0 hsla(0, 0%, 100%, 0.15),
+      0 0 1px 0 rgba(255, 255, 255, 0.6);
+    --shadow-custom-inner: inset 0 1px 1px 0 rgba(255, 255, 255, 0.02),
+      inset 0 -0.5px 1px 0 rgba(255, 255, 255, 0.1),
+      inset 1px 1.5px 4px 0 rgba(0, 0, 0, 0.08),
+      inset 1px 1.5px 4px 0 rgba(0, 0, 0, 0.1);
+    --shadow-custom-md: 0 1px 3px #ffffff0f inset,
+      0 0.5px 0.5px #ffffff0f inset, 0 16px 56px #0000003d,
+      0 4px 16px #0000003d, 0 1px 2px #0000003d, 0 0 0 1px rgba(0, 0, 0, 0.1);
+
+    /* 次要文字色：HeroUI 暗色给的是 oklch(70.5%)，再叠 /70 之类的透明度后，
+       正文只有 4.24:1（WCAG AA 要 4.5），12–13px 的时间/摘要/分组标题实拍发灰。
+       抬到 0.8 后 /70 也有 5.9:1、/80 有 6.6:1，不必逐个改类名。 */
+    --muted: oklch(0.8 0.015 286.067);
+
+    /* 危险色：HeroUI 暗色给的是 oklch(59.4%)，当文字压在卡片上只有 3.97:1
+       （「失败」「检查失败」这类小字实测发暗），当按钮底色配白字也只有 4.35:1。
+       改用亮色主题那支（oklch(65.3%)）后两头都过：文字 4.96:1、深色字压底 5.58:1。 */
+    --danger: oklch(0.6532 0.2328 25.74);
+    --danger-foreground: var(--background);
+  }
+
+  /* 暗色下的可读强调色：设置里默认主题色是 #000000，黑底再写黑字/黑点等于隐身。
+     这里只抬亮度（max 只抬不降），色相与彩度不动 —— 蓝色仍是蓝、橙色仍是橙，
+     本来就够亮的颜色原样保留。相对颜色语法需要 Safari 16.4 / Chrome 119+，
+     不支持的浏览器走 :root 里的原样兜底，不会把颜色算坏。 */
+  @supports (color: oklch(from white max(l, 0.78) c h)) {
+    .dark {
+      --accent-ink: oklch(from var(--accent) max(l, 0.78) c h);
+      /* 提亮后的底色是浅色，压在上面的字必须是暗色（用背景色，天然成对） */
+      --accent-ink-foreground: var(--background);
+
+      /* HeroUI 组件内部吃的是这几个派生色（ToggleButton 选中态、Badge 的
+         soft/accent 两档、--focus 环），它们都由 --accent 现算，这里按提亮后的
+         ink 重算一遍，否则组件层依旧是「黑底黑字」。 */
+      --accent-hover: color-mix(in oklab, var(--accent-ink) 90%, var(--accent-ink-foreground) 10%);
+      --accent-soft: color-mix(in oklab, var(--accent-ink) 12%, transparent);
+      --accent-soft-foreground: color-mix(in oklab, var(--accent-ink) 80%, var(--foreground) 30%);
+      --accent-soft-hover: color-mix(in oklab, var(--accent-ink) 16%, transparent);
+
+      /* HeroUI 暗色的焦点环也是 `var(--accent)`，纯黑 accent 下同样看不见 */
+      --focus: var(--accent-ink);
+    }
+
+    /* HeroUI 有一批组件（button/badge/chip 的实心档、meter/progress 的填充、
+       switch 的选中轨道）直接读 `var(--accent)` / `var(--accent-foreground)`，
+       不经过上面那些派生色。内联在 <html> 上的纯黑压过一切 CSS，组件层于是
+       仍是「黑底黑按钮」。这里在 body 上再落一层：body 及其子树读到的
+       --accent 就是提亮后的 ink，而 <html> 上的内联值保持原样（设置页要显示
+       用户真正选的颜色）。html 与 body 各自解析，不会循环。 */
+    .dark body {
+      --accent: var(--accent-ink);
+      --accent-foreground: var(--accent-ink-foreground);
+    }
+  }
+
+  [data-theme="stone"] {
+    color-scheme: light;
+    /* Primitive Colors (Do not change between light and dark) */
+    --white: oklch(100% 0 0);
+    --black: oklch(0% 0 0);
+    --snow: oklch(0.9911 0 0);
+    --eclipse: rgb(66, 64, 59);
+    /* Base Colors */
+    --background: rgb(227, 224, 219);
+    --foreground: var(--eclipse);
+    /* Surface: Used for non-overlay components */
+    --surface: rgb(243, 241, 235);
+    --surface-foreground: var(--foreground);
+    /* Overlay: Used for floating/overlay components */
+    --overlay: rgb(244, 241, 236);
+    --overlay-foreground: var(--foreground);
+    --muted: rgb(122, 119, 115);
+    --scrollbar: oklch(87.1% 0.006 286.286);
+    --default: rgb(220, 217, 213);
+    --default-foreground: var(--eclipse);
+    /* Ocean accent */
+    --accent: rgb(216, 94.007, 74.996);
+    --accent-foreground: var(--snow);
+    /* Form Field Defaults */
+    --field-background: rgb(244, 241, 236);
+    --field-foreground: var(--foreground);
+    --field-placeholder: var(--muted);
+    --field-border: transparent;
+    /* Status (kept compatible) */
+    --success: oklch(0.7329 0.1935 150.81);
+    --success-foreground: var(--eclipse);
+    --warning: oklch(0.7819 0.1585 72.33);
+    --warning-foreground: var(--eclipse);
+    --danger: rgb(216, 94.007, 74.996);
+    --danger-foreground: var(--snow);
+    /* Component Colors */
+    --segment: var(--white);
+    --segment-foreground: var(--foreground);
+    /* Misc */
+    --border: rgb(197, 195, 190);
+    --separator: rgb(220, 217, 213);
+    --focus: var(--accent-ink);
+  }
+
+  [data-theme="leaf"] {
+    color-scheme: light;
+    /* Primitive Colors */
+    --white: oklch(100% 0 0);
+    --black: oklch(0% 0 0);
+    --snow: oklch(0.9911 0 0);
+    --eclipse: rgb(54, 67, 54);
+    /* Base Colors */
+    --background: rgb(223, 231, 225);
+    --foreground: var(--eclipse);
+    /* Surface: Used for non-overlay components */
+    --surface: rgb(236, 244, 238);
+    --surface-foreground: var(--foreground);
+    /* Overlay: Used for floating/overlay components */
+    --overlay: rgb(236, 244, 238);
+    --overlay-foreground: var(--foreground);
+    --muted: rgb(82, 92, 85);
+    --scrollbar: oklch(80% 0.03 145);
+    --default: rgba(0, 0, 0, 0.05);
+    --default-foreground: var(--eclipse);
+    /* Ocean accent */
+    --accent: rgb(53, 117, 74);
+    --accent-foreground: var(--snow);
+    /* Form Field Defaults */
+    --field-background: rgb(236, 244, 238);
+    --field-foreground: var(--foreground);
+    --field-placeholder: var(--muted);
+    --field-border: transparent;
+    /* Status (kept compatible) */
+    --success: oklch(0.65 0.2 145);
+    --success-foreground: var(--snow);
+    --warning: oklch(0.75 0.18 85);
+    --warning-foreground: var(--eclipse);
+    --danger: oklch(0.55 0.22 25);
+    --danger-foreground: var(--snow);
+    /* Component Colors */
+    --segment: var(--white);
+    --segment-foreground: var(--foreground);
+    /* Misc */
+    --border: rgba(0, 0, 0, 0.05);
+    --separator: rgba(0, 0, 0, 0.07);
+    --focus: var(--accent-ink);
+  }
+
+  [data-theme="nord-dark"] {
+    color-scheme: dark;
+    /* Base Colors */
+    --background: rgb(36.001, 41, 51);
+    --foreground: var(--snow);
+    /* Surface: Used for non-overlay components */
+    --surface: rgb(46.001, 52, 64);
+    --surface-foreground: var(--foreground);
+    /* Overlay: Used for floating/overlay components */
+    --overlay: rgb(46.001, 52, 64);
+    --overlay-foreground: var(--foreground);
+    --muted: rgb(216, 222, 233);
+    --scrollbar: oklch(70.5% 0.015 286.067);
+    --default: rgb(59.001, 65.999, 82.001);
+    --default-foreground: var(--snow);
+    /* Form Field Defaults */
+    --field-background: var(--default);
+    --field-foreground: var(--foreground);
+    /* Ocean accent */
+    --accent: rgb(135, 192, 208);
+    --accent-foreground: var(--snow);
+    /* Status */
+    --success: rgb(163, 190, 140);
+    --success-foreground: var(--eclipse);
+    --warning: rgb(235, 203, 139);
+    --warning-foreground: var(--eclipse);
+    --danger: rgb(191, 97.004, 106);
+    --danger-foreground: var(--snow);
+    /* Component Colors */
+    --segment: rgb(76.001, 85.999, 106);
+    --segment-foreground: var(--foreground);
+    /* Misc */
+    --border: rgb(54.001, 60, 74);
+    --separator: rgb(59.001, 65.999, 82.001);
+    --focus: var(--accent-ink);
+  }
+
+}
+
+/* ---------------------------------------------------------------------------
+ * Tailwind 工具类：把 Nextflux 的柔影接到 Tailwind 的 shadow-* 命名空间
+ * 用法：<div class="shadow-nf"> / shadow-nf-md / shadow-nf-inner / shadow-nf-btn
+ * ------------------------------------------------------------------------ */
+@utility shadow-nf {
+  box-shadow: var(--shadow-custom);
+}
+@utility shadow-nf-sm {
+  box-shadow: var(--shadow-custom-sm, 0 1px 2px rgba(0, 0, 0, 0.06), 0 1px 1px rgba(0, 0, 0, 0.04));
+}
+@utility shadow-nf-md {
+  box-shadow: var(--shadow-custom-md);
+}
+@utility shadow-nf-inner {
+  box-shadow: var(--shadow-custom-inner);
+}
+@utility shadow-nf-btn {
+  box-shadow: var(--shadow-custom-btn);
+}
+
+/* ---------------------------------------------------------------------------
+ * 补：Nextflux 的自定义主题没有覆盖 HeroUI 的 secondary/tertiary 表面色，
+ * 直接用会掉回 HeroUI 默认的冷灰。这里按各主题的 --default / --background 推导补上，
+ * 让侧栏、次级按钮、输入框等"次级表面"也保持同一套暖色/冷色基调。
+ * ------------------------------------------------------------------------ */
+@layer base {
+  [data-theme="stone"] {
+    --surface-secondary: rgb(220, 217, 213);
+    --surface-secondary-foreground: var(--foreground);
+    --surface-tertiary: rgb(213, 210, 205);
+    --surface-tertiary-foreground: var(--foreground);
+    --background-secondary: rgb(220, 217, 213);
+    --background-tertiary: rgb(213, 210, 205);
+  }
+
+  [data-theme="leaf"] {
+    --surface-secondary: rgb(226, 236, 229);
+    --surface-secondary-foreground: var(--foreground);
+    --surface-tertiary: rgb(216, 229, 221);
+    --surface-tertiary-foreground: var(--foreground);
+    --background-secondary: rgb(226, 236, 229);
+    --background-tertiary: rgb(216, 229, 221);
+  }
+
+  [data-theme="nord-dark"] {
+    --surface-secondary: rgb(59, 66, 82);
+    --surface-secondary-foreground: var(--foreground);
+    --surface-tertiary: rgb(67, 76, 94);
+    --surface-tertiary-foreground: var(--foreground);
+    --background-secondary: rgb(59, 66, 82);
+    --background-tertiary: rgb(67, 76, 94);
+  }
+}
+
+@layer components {
+  /* 主按钮：Nextflux 的主按钮样式（细强调色描边 + 内高光 + 柔影）
+     对应 Nextflux 的 `.button--primary`（@apply shadow-custom-btn border border-accent） */
+  button.bg-primary,
+  a.bg-primary {
+    border: 1px solid var(--accent-ink);
+    box-shadow: var(--shadow-custom-btn);
+    background-image: linear-gradient(
+      to bottom,
+      rgba(255, 255, 255, 0.06),
+      rgba(255, 255, 255, 0.02)
+    );
+  }
+
+  /* 危险按钮同款处理 */
+  button.bg-destructive {
+    border: 1px solid var(--danger);
+    box-shadow: var(--shadow-custom-btn);
+  }
+}

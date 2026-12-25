@@ -1,0 +1,63 @@
+load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
+
+rgdeps = [
+    "//Reza/RGStrings:RGStrings",
+    "//Reza/RGQrLoginSupport:RGQrLoginSupport", # MARK: Regram
+]
+
+swift_library(
+    name = "AuthorizationUI",
+    module_name = "AuthorizationUI",
+    srcs = glob([
+        "Sources/**/*.swift",
+    ]),
+    copts = [
+        "-warnings-as-errors",
+    ],
+    deps = rgdeps + [
+        "//submodules/AsyncDisplayKit:AsyncDisplayKit",
+        "//submodules/TelegramCore:TelegramCore",
+        "//submodules/Display:Display",
+        "//submodules/AppBundle:AppBundle", # MARK: Regram
+        "//submodules/SSignalKit/SSignalKit",
+        "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
+        "//submodules/TextFormat:TextFormat",
+        "//submodules/Markdown:Markdown",
+        "//submodules/TelegramPresentationData:TelegramPresentationData",
+        "//submodules/AccountContext:AccountContext",
+        "//submodules/CountrySelectionUI:CountrySelectionUI",
+        "//submodules/PhoneNumberFormat:PhoneNumberFormat",
+        "//submodules/LegacyComponents:LegacyComponents",
+        "//submodules/LegacyMediaPickerUI:LegacyMediaPickerUI",
+        "//submodules/PasswordSetupUI:PasswordSetupUI",
+        "//submodules/TelegramNotices:TelegramNotices",
+        "//submodules/ProgressNavigationButtonNode:ProgressNavigationButtonNode",
+        "//submodules/AnimatedStickerNode:AnimatedStickerNode",
+        "//submodules/TelegramAnimatedStickerNode:TelegramAnimatedStickerNode",
+        "//submodules/SolidRoundedButtonNode:SolidRoundedButtonNode",
+        "//submodules/ImageCompression:ImageCompression",
+        "//submodules/RMIntro:RMIntro",
+        "//submodules/QrCode:QrCode",
+        "//submodules/PhoneInputNode:PhoneInputNode",
+        "//submodules/CodeInputView:CodeInputView",
+        "//submodules/DebugSettingsUI:DebugSettingsUI",
+        "//submodules/InvisibleInkDustNode:InvisibleInkDustNode",
+        "//submodules/AuthorizationUtils:AuthorizationUtils",
+        "//submodules/ManagedAnimationNode:ManagedAnimationNode",
+        "//submodules/AlertUI:AlertUI",
+        "//submodules/TelegramUI/Components/TextNodeWithEntities:TextNodeWithEntities",
+        "//submodules/MoreButtonNode:MoreButtonNode",
+        "//submodules/ContextUI:ContextUI",
+        "//submodules/InAppPurchaseManager",
+        "//submodules/TelegramUI/Components/Premium/PremiumCoinComponent",
+        "//submodules/TelegramUI/Components/PlainButtonComponent",
+        "//submodules/Utils/DeviceModel",
+        "//submodules/PresentationDataUtils",
+        "//submodules/TelegramUI/Components/GlassBarButtonComponent",
+        "//submodules/ComponentFlow",
+        "//submodules/TelegramUI/Components/AlertComponent",
+    ],
+    visibility = [
+        "//visibility:public",
+    ],
+)

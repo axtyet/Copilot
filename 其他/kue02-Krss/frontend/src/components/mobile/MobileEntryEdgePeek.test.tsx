@@ -1,0 +1,312 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { useRef, useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Entry } from "@/types/api";
+
+const mocks = vi.hoisted(() => ({
+  selectEntry: vi.fn(),
+  pages: [] as { entries: Entry[] }[],
+  feeds: [] as { id: string; title: string }[],
+}));
+
+vi.mock("@tanstack/react-query", () => ({
+  useQueryClient: () => ({
+    getQueryCache: () => ({
+      findAll: () => [{ state: { data: { pages: mocks.pages } } }],
+    }),
+  }),
+}));
+
+vi.mock("@/hooks/useSelection", () => ({
+  useSelection: () => ({ selectEntry: mocks.selectEntry }),
+}));
+
+vi.mock("@/hooks/useFeeds", () => ({
+  useFeeds: () => ({ data: mocks.feeds }),
+}));
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+import { MobileEntryEdgePeek } from "./MobileEntryEdgePeek";
+import {
+  getMobileEntrySwitchDirection,
+  setMobileEntrySwitchDirection,
+} from "./mobile-entry-switch";
+
+function makeEntry(id: string, title: string, feedId = "feed-1"): Entry {
+  return {
+    id,
+    feedId,
+    title,
+    read: false,
+    starred: false,
+    muted: false,
+    createdAt: "2024-01-01T00:00:00.000Z",
+    updatedAt: "2024-01-01T00:00:00.000Z",
+  };
+}
+
+function Harness({
+  entryId = "b",
+  withScrollNode = true,
+}: {
+  entryId?: string;
+  withScrollNode?: boolean;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null);
+  return (
+    <div ref={rootRef} data-testid="root">
+      <div
+        data-testid="scroller"
+        ref={withScrollNode ? setScrollNode : undefined}
+      />
+      {withScrollNode ? (
+        <MobileEntryEdgePeek
+          entryId={entryId}
+          scrollNode={scrollNode}
+          rootRef={rootRef}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+let now = 1000;
+
+function makeTouchEvent(type: "touchstart" | "touchmove" | "touchend" | "touchcancel", y = 0, x = 100) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  const active = type === "touchstart" || type === "touchmove";
+  const touch = { clientX: x, clientY: y, identifier: 1 };
+  Object.defineProperty(event, "touches", { value: active ? [touch] : [] });
+  Object.defineProperty(event, "changedTouches", { value: [touch] });
+  return event;
+}
+
+function setScrollerMetrics(
+  scroller: HTMLElement,
+  metrics: { scrollTop?: number; scrollHeight?: number; clientHeight?: number } = {},
+) {
+  const { scrollTop = 0, scrollHeight = 1000, clientHeight = 500 } = metrics;
+  for (const [key, value] of Object.entries({ scrollTop, scrollHeight, clientHeight })) {
+    Object.defineProperty(scroller, key, {
+      configurable: true,
+      writable: true,
+      value,
+    });
+  }
+}
+
+function setup(metrics?: Parameters<typeof setScrollerMetrics>[1]) {
+  const utils = render(<Harness />);
+  const scroller = screen.getByTestId("scroller");
+  setScrollerMetrics(scroller, metrics);
+  return {
+    ...utils,
+    root: screen.getByTestId("root"),
+    scroller,
+    previous: utils.container.querySelector<HTMLElement>(
+      '[data-entry-peek-panel="previous"]',
+    )!,
+    next: utils.container.querySelector<HTMLElement>(
+      '[data-entry-peek-panel="next"]',
+    )!,
+  };
+}
+
+function touch(
+  target: HTMLElement,
+  type: "touchstart" | "touchmove" | "touchend" | "touchcancel",
+  y: number,
+  x = 100,
+  advanceMs = 0,
+) {
+  now += advanceMs;
+  fireEvent(target, makeTouchEvent(type, y, x));
+}
+
+beforeEach(() => {
+  now = 1000;
+  setMobileEntrySwitchDirection("next");
+  mocks.selectEntry.mockReset();
+  mocks.pages = [
+    {
+      entries: [
+        makeEntry("a", "Title A"),
+        makeEntry("b", "Title B"),
+        makeEntry("c", "Title C", "feed-2"),
+      ],
+    },
+  ];
+  mocks.feeds = [
+    { id: "feed-1", title: "少数派" },
+    { id: "feed-2", title: "阮一峰" },
+  ];
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("MobileEntryEdgePeek", () => {
+  it("不再渲染底部胶囊，并把上一篇 / 下一篇的克制预览挂在页边", () => {
+    const { previous, next } = setup();
+    expect(screen.queryByRole("button")).toBeNull();
+
+    expect(previous.textContent).toContain("entry.peek_previous");
+    expect(previous.textContent).toContain("少数派");
+    expect(previous.textContent).toContain("1 / 3");
+    expect(previous.textContent).toContain("Title A");
+
+    expect(next.textContent).toContain("entry.peek_next");
+    expect(next.textContent).toContain("阮一峰");
+    expect(next.textContent).toContain("3 / 3");
+    expect(next.textContent).toContain("Title C");
+  });
+
+  it("顶部继续下滑：跟手露出上一篇，未过阈值松手回弹且不切换", () => {
+    const { root, previous } = setup();
+    touch(root, "touchstart", 100);
+    touch(root, "touchmove", 130, 100, 100);
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("30px");
+    expect(previous.textContent).not.toContain("entry.peek_release");
+
+    touch(root, "touchend", 130, 100, 30);
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("0px");
+    expect(mocks.selectEntry).not.toHaveBeenCalled();
+  });
+
+  it("顶部滑过阈值显示松手切换，松手切到上一篇", () => {
+    const { root, previous } = setup();
+    touch(root, "touchstart", 100);
+    touch(root, "touchmove", 160, 100, 100);
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("60px");
+    expect(previous.textContent).toContain("entry.peek_release");
+
+    touch(root, "touchend", 160, 100, 30);
+    expect(mocks.selectEntry).toHaveBeenCalledTimes(1);
+    expect(mocks.selectEntry).toHaveBeenCalledWith("a");
+    expect(getMobileEntrySwitchDirection()).toBe("previous");
+    // 预览条瞬时收起，不再跟着旧文章被推走
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("0px");
+    expect(previous.dataset.dragging).toBe("true");
+  });
+
+  it("底部继续上滑：过阈值松手切到下一篇", () => {
+    const { root, next } = setup({
+      scrollTop: 500,
+      scrollHeight: 1000,
+      clientHeight: 500,
+    });
+    touch(root, "touchstart", 500);
+    touch(root, "touchmove", 440, 100, 100);
+    expect(next.style.getPropertyValue("--peek-offset")).toBe("60px");
+    expect(next.textContent).toContain("entry.peek_release");
+
+    touch(root, "touchend", 440, 100, 30);
+    expect(mocks.selectEntry).toHaveBeenCalledWith("c");
+    expect(getMobileEntrySwitchDirection()).toBe("next");
+  });
+
+  it("快速轻扫：位移未满阈值但速度够快也能切换", () => {
+    const { root, previous } = setup();
+    touch(root, "touchstart", 100);
+    touch(root, "touchmove", 128, 100, 20);
+    expect(previous.textContent).toContain("entry.peek_release");
+    touch(root, "touchend", 128, 100, 10);
+    expect(mocks.selectEntry).toHaveBeenCalledWith("a");
+  });
+
+  it("不在顶部时下滑只是列表滚动，不触发上一篇预览", () => {
+    const { root, previous } = setup({ scrollTop: 120 });
+    touch(root, "touchstart", 100);
+    touch(root, "touchmove", 180, 100, 100);
+    expect(previous.textContent).not.toContain("entry.peek_release");
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("");
+    touch(root, "touchend", 180, 100, 30);
+    expect(mocks.selectEntry).not.toHaveBeenCalled();
+  });
+
+  it("滑到顶部后继续下滑，从到达边界那一刻起算继续滑动量", () => {
+    const { root, scroller, previous } = setup({ scrollTop: 120 });
+    touch(root, "touchstart", 100);
+    // 还在往下滚：不接管
+    touch(root, "touchmove", 200, 100, 100);
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("");
+
+    // 模拟到达顶部后再继续往下拖 20px（先补 8px 接管余量）
+    setScrollerMetrics(scroller, { scrollTop: 0, scrollHeight: 1000, clientHeight: 500 });
+    touch(root, "touchmove", 200, 100, 50); // 首次到达边缘：锚点定在 200
+    touch(root, "touchmove", 220, 100, 50);
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("20px");
+    touch(root, "touchend", 220, 100, 30);
+    expect(mocks.selectEntry).not.toHaveBeenCalled();
+  });
+
+  it("手势被取消或中途离开边界时回弹且不切换", () => {
+    const { root, scroller, previous } = setup();
+    touch(root, "touchstart", 100);
+    touch(root, "touchmove", 160, 100, 100);
+    expect(previous.textContent).toContain("entry.peek_release");
+    touch(root, "touchcancel", 160, 100, 10);
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("0px");
+    expect(mocks.selectEntry).not.toHaveBeenCalled();
+
+    touch(root, "touchstart", 100);
+    touch(root, "touchmove", 160, 100, 100);
+    setScrollerMetrics(scroller, { scrollTop: 50, scrollHeight: 1000, clientHeight: 500 });
+    fireEvent.scroll(scroller);
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("0px");
+    touch(root, "touchend", 160, 100, 30);
+    expect(mocks.selectEntry).not.toHaveBeenCalled();
+  });
+
+  it("长按选字与横向手势不抢正文交互", () => {
+    const { root, previous } = setup();
+    touch(root, "touchstart", 100);
+    touch(root, "touchmove", 140, 100, 500);
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("");
+    touch(root, "touchend", 140, 100, 20);
+
+    touch(root, "touchstart", 100);
+    touch(root, "touchmove", 110, 150, 100);
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("");
+    touch(root, "touchend", 110, 150, 20);
+    expect(mocks.selectEntry).not.toHaveBeenCalled();
+  });
+
+  it("从浮层或输入控件上开始的拖动不抢手势", () => {
+    const { root, previous } = setup();
+    const overlay = document.createElement("div");
+    overlay.setAttribute("data-overlay", "");
+    root.appendChild(overlay);
+    touch(overlay, "touchstart", 100);
+    touch(overlay, "touchmove", 170, 100, 100);
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("");
+    touch(overlay, "touchend", 170, 100, 20);
+
+    const input = document.createElement("input");
+    root.appendChild(input);
+    touch(input, "touchstart", 100);
+    touch(input, "touchmove", 170, 100, 100);
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("");
+    touch(input, "touchend", 170, 100, 20);
+    expect(mocks.selectEntry).not.toHaveBeenCalled();
+  });
+
+  it("只有一条文章时不渲染预览，也不挂手势", () => {
+    mocks.pages = [{ entries: [makeEntry("only", "Only")] }];
+    const { container } = render(<Harness entryId="only" />);
+    expect(container.querySelector("[data-entry-peek-panel]")).toBeNull();
+  });
+
+  it("首尾文章只渲染存在的那一侧", () => {
+    const { container } = render(<Harness entryId="a" />);
+    expect(container.querySelector('[data-entry-peek-panel="previous"]')).toBeNull();
+    expect(container.querySelector('[data-entry-peek-panel="next"]')).not.toBeNull();
+  });
+});

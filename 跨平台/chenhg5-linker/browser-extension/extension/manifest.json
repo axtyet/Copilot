@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "Linker · 线路启动器",
+  "version": "0.5.0",
+  "description": "为当前 Profile 绑定 Linker 线路，检查通过后再打开网站。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0/pKG9fc+LTwGpy8QsojS3A1B3ezj1aqjel/3Z03v77z7OibXOw+dTHVDYxlOhM+W/GYPP8dkuQuPHifHuG5BAsKM+5+ydgHo18lXktz4k+8U38/wXkQ+tsGwTVL9wmFGMmX6yotOr+58pvCjK/9CbWb68Y45zvP35uQ85wxr+2Uic8KiJ4uDREgTQkXVLCzOv9L8f5Qw971VkGpmykp3Z4md0j7/dlRgFBL7F8wIBo0g14Kf2p+94r70NvW7EMj0AXOXQJDotABBmge7yBGJa7qsVxYdHiILy2QgBzeR/XPWVk9+ntnwi49RivdhKDAES3MbGWaBvZ+Loyz+0ncmQIDAQAB",
+  "permissions": [
+    "proxy",
+    "storage",
+    "tabs",
+    "nativeMessaging",
+    "webRequest",
+    "webRequestAuthProvider",
+    "privacy",
+    "declarativeNetRequest",
+    "alarms",
+    "webNavigation"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "打开 Linker 启动器",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  },
+  "incognito": "not_allowed",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'"
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark"><title>Linker · 启动器</title>
+  <link rel="icon" href="icons/icon-32.png"><link rel="stylesheet" href="launcher.css">
+</head>
+<body>
+<svg class="symbol-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+  <symbol id="i-logo" viewBox="0 0 1024 1024"><path d="M 0 0 L 117.029 0 L 117.029 546.133 C 117.029 641.834 155.045 733.614 222.716 801.284 C 290.386 868.955 382.166 906.971 477.867 906.971 L 1024 906.971 L 1024 1024 L 438.857 1024 C 196.483 1024 0 827.517 0 585.143 L 0 0 Z M 156.038 0 L 273.067 0 L 273.067 477.867 C 273.067 628.677 395.323 750.933 546.133 750.933 L 1024 750.933 L 1024 867.962 L 477.867 867.962 C 392.512 867.962 310.654 834.055 250.299 773.7 C 189.945 713.346 156.038 631.488 156.038 546.133 L 156.038 0 Z M 312.076 0 L 429.105 0 L 429.105 477.867 C 429.105 542.5 481.5 594.895 546.133 594.895 L 1024 594.895 L 1024 711.924 L 546.133 711.924 C 416.867 711.924 312.076 607.133 312.076 477.867 L 312.076 0 Z" fill="currentColor" fill-rule="evenodd" stroke="none"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="m10 14 4-4M8.5 16.5l-1 1a4.25 4.25 0 0 1-6-6l4-4a4.25 4.25 0 0 1 6 0m1 9a4.25 4.25 0 0 0 6 0l4-4a4.25 4.25 0 0 0-6-6l-1 1" transform="translate(1 0) scale(.92)"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1.5"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1.5"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1.5"/><rect x="14" y="14" width="6.5" height="6.5" rx="1.5"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h4m5 0h7M4 12h10m5 0h1M4 18h2m5 0h9"/><circle cx="10.5" cy="6" r="2.5"/><circle cx="16.5" cy="12" r="2.5"/><circle cx="8.5" cy="18" r="2.5"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v5c0 5-3.7 8.2-8 10-4.3-1.8-8-5-8-10V6l8-3Z"/><path d="m8.3 11.8 2.4 2.4 5-5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5.2 6.3h13.6M5.2 17.7h13.6"/></symbol>
+  <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a7 7 0 0 1 14 0v1"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 8.5a2.6 2.6 0 0 1 5 .8c0 2-2.5 2.2-2.5 4.2M12 17h.01"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M18 18H9l-5 3V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4Z" transform="translate(-1 0) scale(.95)"/><path d="M8 9h8M8 13h5"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M5 5l14 14M5 19 19 5M7.8 2.8l8.4 18.4M2.8 16.2l18.4-8.4"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 1C10.6 7.6 7.6 10.6 1 12c6.6 1.4 9.6 4.4 11 11 1.4-6.6 4.4-9.6 11-11C16.4 10.6 13.4 7.6 12 1Z"/></symbol>
+</defs></svg>
+
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="app-brand"><div class="app-mark"><svg class="icon"><use href="#i-logo"/></svg></div><div><strong>Linker</strong><span>线路启动器</span></div></div>
+    <nav aria-label="主导航"><span class="sidebar-caption">工作空间</span>
+      <button id="navSites" class="nav-item is-active" aria-current="page"><svg class="icon"><use href="#i-grid"/></svg><span>网站</span><span id="siteCount" class="nav-count">3</span></button>
+      <button id="navSettings" class="nav-item"><svg class="icon"><use href="#i-sliders"/></svg><span>设置</span></button>
+    </nav>
+    <div class="sidebar-bottom">
+      <button id="openProfile" class="profile-summary" title="设置当前 Profile 线路"><span class="profile-avatar"><svg class="icon"><use href="#i-person"/></svg></span><span class="profile-copy"><strong id="profileTitle">当前 Profile</strong><span id="profileRoute">尚未选择线路</span></span><svg class="icon small"><use href="#i-chevron"/></svg></button>
+      <button id="openHelp" class="help-button"><svg class="icon"><use href="#i-help"/></svg>守护范围<span>0.5.0</span></button>
+    </div>
+  </aside>
+
+  <main>
+    <header class="toolbar"><span class="toolbar-label">你的工作空间</span><span id="status" class="connection-status">正在连接本机组件</span></header>
+    <div class="content">
+      <div class="page-heading"><div><h1 id="viewTitle" tabindex="-1">网站</h1><p id="viewDescription">检查线路，然后安心打开。</p></div><div id="sitesTools" class="page-tools"><label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="siteSearch" type="search" placeholder="搜索网站" aria-label="搜索网站" autocomplete="off"></label><button id="addSite" class="primary"><svg class="icon small"><use href="#i-plus"/></svg>添加网站</button></div></div>
+
+      <section class="guard-panel" aria-label="持续守护状态"><div class="guard-icon"><svg class="icon"><use href="#i-shield"/></svg></div><div class="guard-copy"><div class="guard-heading"><h2>持续守护</h2><span id="guardCount">0 个标签页</span></div><p id="guardStatus">异常时阻断新请求，并关闭受保护页面。</p></div><label class="guard-toggle"><span>自动关页</span><input id="guardEnabled" class="switch" type="checkbox" role="switch" aria-label="异常时自动关闭守护页"></label></section>
+      <p id="guardIncident" class="guard-incident" role="status" hidden></p>
+
+      <section id="sitesView" aria-label="网站启动器"><div id="sites" class="site-grid"></div><p class="scope-note"><svg class="icon small"><use href="#i-shield"/></svg>仅守护从启动器打开的页面及可识别的子标签。<button id="scopeHelp" class="text-button">了解详情</button></p></section>
+
+      <section id="settingsView" hidden aria-label="偏好设置">
+        <section class="settings-section"><h2>Profile 线路</h2><p class="section-description">启用后，此 Profile 中的全部网页代理流量固定走这条线路，包含手动打开的网站。</p>
+          <p class="route-scope"><svg class="icon small"><use href="#i-person"/></svg><span>仅影响当前独立 Profile；不会再按普通域名规则自动直连或换线路。其他 Profile 需单独配置。</span></p>
+          <form id="routeForm"><div class="settings-group">
+            <label class="settings-row"><span><strong>名称</strong><small>用于区分不同的浏览环境</small></span><input id="profileLabel" maxlength="40" placeholder="例如：美国工作"></label>
+            <label class="settings-row"><span><strong>固定线路</strong><small>选择 Linker 中的一条具体线路</small></span><span class="route-picker-field"><input id="routeNode" type="hidden"><button id="routeNodeButton" class="node-trigger" type="button" aria-haspopup="dialog" aria-controls="nodeDialog" aria-label="选择 Profile 固定线路"><span>选择线路…</span><svg class="icon small"><use href="#i-chevron"/></svg></button></span></label>
+          </div><div class="settings-actions"><p>应用或切换线路会先关闭正在守护的页面。</p><div><button id="deactivate" class="secondary" type="button">恢复原代理</button><button id="activate" class="primary" type="submit">应用线路</button></div></div></form>
+        </section>
+        <section class="settings-section"><h2>Agent 接口</h2><p class="section-description">让这台电脑上的 Agent 读取状态、管理网站和设置线路。</p>
+          <div class="settings-group"><label class="settings-row"><span><strong>允许本机 Agent 操作</strong><small>仅同一系统账号可访问，可随时关闭</small></span><input id="agentEnabled" class="switch" type="checkbox" role="switch" aria-label="启用本机 Agent 接口"></label>
+          <div class="agent-details"><p id="agentStatus" role="status">接口已关闭</p><p>先让 Agent 运行 <code>linker-launcher guide</code>，再运行 <code>linker-launcher profiles</code> 找到当前 Profile。</p><p>修改默认先预览，加 <code>--apply</code> 才执行。切换线路或修改守护标准可能关闭受保护页面。</p><p id="agentProfile"></p></div></div>
+        </section>
+        <section class="settings-section"><h2>连接检查</h2><p class="section-description">启动前连续检测连接，检查通过后才打开网站。</p>
+          <form id="policyForm"><div class="settings-group">
+            <label class="settings-row"><span><strong>连续成功次数</strong><small>启动前需要全部成功 · 3–5 次</small></span><span class="number-control"><input id="samples" type="number" min="3" max="5" required><span>次</span></span></label>
+            <label class="settings-row"><span><strong>单次超时</strong><small>超过等待时间即视为连接失败</small></span><span class="number-control"><input id="timeout" type="number" min="2" max="10" required><span>秒</span></span></label>
+            <label class="settings-row"><span><strong>延迟上限</strong><small>每次检测允许的最长响应时间</small></span><span class="number-control"><input id="maxMs" type="number" min="100" max="10000" required><span>ms</span></span></label>
+            <label class="settings-row"><span><strong>波动上限</strong><small>响应时间的允许变化幅度</small></span><span class="number-control"><input id="maxJitter" type="number" min="50" max="5000" required><span>ms</span></span></label>
+          </div><div class="settings-actions"><p>修改标准后，需要重新检查打开守护页面。</p><button class="primary" type="submit">保存标准</button></div></form>
+        </section>
+      </section>
+    </div>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden><span id="noticeText"></span><button id="dismissNotice" class="icon-button" aria-label="关闭提示"><svg class="icon small"><use href="#i-close"/></svg></button></div>
+  </main>
+</div>
+
+<dialog id="siteDialog" aria-labelledby="dialogTitle"><form id="siteForm">
+  <div class="dialog-heading"><div class="dialog-icon"><svg class="icon"><use href="#i-globe"/></svg></div><h2 id="dialogTitle">添加网站</h2><p>为网站指定线路，检查通过后再打开。</p></div>
+  <input id="siteId" type="hidden"><label>网站名称<input id="siteName" maxlength="60" required placeholder="例如：ChatGPT 工作账号"></label><label>启动网址<input id="siteUrl" type="url" required placeholder="https://chatgpt.com/"></label><label>绑定线路<input id="siteNode" type="hidden"><button id="siteNodeButton" class="node-trigger" type="button" aria-haspopup="dialog" aria-controls="nodeDialog" aria-label="选择网站绑定线路"><span>选择线路…</span><svg class="icon small"><use href="#i-chevron"/></svg></button></label><label>要求出口国家 <span class="optional">可选</span><input id="siteCountry" maxlength="2" placeholder="US / TW / JP，留空不限"></label>
+  <details class="advanced"><summary>高级选项</summary><label>同源检查网址<input id="healthUrl" type="url" placeholder="留空使用启动网址"></label><p>只发送连接检查，不执行网页脚本。</p></details>
+  <p id="formError" class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" id="cancelSite" class="secondary">取消</button><button type="submit" class="primary">保存网站</button></div>
+</form></dialog>
+
+<dialog id="helpDialog" aria-labelledby="helpTitle"><div class="dialog-heading"><div class="dialog-icon"><svg class="icon"><use href="#i-shield"/></svg></div><h2 id="helpTitle">关于持续守护</h2><p>检查线路，保护当前浏览会话。</p></div><div class="help-content"><h3>线路影响哪些页面？</h3><p>启用后，当前独立 Profile 内经浏览器代理的网页流量统一走指定线路，包括手动打开的网站；其他独立 Profile 不受影响。固定身份规则优先于普通域名规则，不自动选择直连或其他线路。</p><h3>保护哪些页面？</h3><p>只管理从启动器打开的页面，以及能识别来源的子标签。其他手动打开的页面不受影响。</p><h3>什么时候会关页？</h3><p>约每 5 秒复核线路、连接质量和出口；代理变更与页面连接错误也会触发检查。检测到异常后，先阻断新请求，再请求关页。未保存的页面内容可能丢失。</p><h3>需要知道的边界</h3><p>检测和关页存在时间窗口，不能保证零泄漏，也不能覆盖所有在途连接和后台流量。完整重启浏览器或重载、更新扩展后，须从启动器重新检查打开。浏览器自动恢复的旧页面不会自动纳入守护。</p></div><div class="dialog-actions"><button id="closeHelp" class="primary">知道了</button></div></dialog>
+<dialog id="nodeDialog" aria-labelledby="nodeDialogTitle">
+  <div class="node-dialog-heading"><div><h2 id="nodeDialogTitle">选择线路</h2><p>搜索昵称、原名、国家、城市或订阅。</p></div><button id="cancelNode" class="icon-button" type="button" aria-label="关闭线路选择"><svg class="icon"><use href="#i-close"/></svg></button></div>
+  <label class="node-search"><svg class="icon"><use href="#i-search"/></svg><input id="nodeSearch" type="search" autocomplete="off" autofocus placeholder="搜索线路，例如：美国、HiNet、LA" aria-label="搜索线路"></label>
+  <div class="node-filterbar"><div class="node-tabs" role="group" aria-label="线路列表范围"><button type="button" data-node-tab="all" class="is-active" aria-pressed="true">全部</button><button type="button" data-node-tab="favorites" aria-pressed="false">收藏</button><button type="button" data-node-tab="recent" aria-pressed="false">最近</button></div><label><span class="sr-only">按出口地区筛选</span><select id="nodeCountry"></select></label><label><span class="sr-only">按订阅来源筛选</span><select id="nodeSource"></select></label></div>
+  <div class="node-results-heading"><span id="nodeResultCount" role="status" aria-live="polite"></span><span>↑↓ 定位 · Enter 选择</span></div>
+  <div id="nodeList" class="node-results" aria-label="可选线路"></div>
+  <p class="node-footnote">地区取自 Linker 上次出口探测，仅供筛选；选择不会立即切换代理，启动时仍会实时检查。</p>
+</dialog>
+<script type="module" src="launcher.js"></script>
+</body></html>

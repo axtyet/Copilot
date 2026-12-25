@@ -1,0 +1,114 @@
+# XcodeGen manifest — FPSync.xcodeproj is generated from this file in CI.
+name: FPSync
+options:
+  bundleIdPrefix: com.sociart
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+  developmentLanguage: zh-Hans
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "1.0.7"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  FPSync:
+    type: application
+    platform: iOS
+    sources:
+      - path: FPSync
+      - path: Shared
+      - path: Resources
+        buildPhase: resources
+    dependencies:
+      - framework: Vendor/IDevice.xcframework
+        embed: false
+      - sdk: libz.tbd
+      - sdk: libc++.tbd
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: ActivityKit.framework
+      - sdk: NetworkExtension.framework
+      - target: FPSyncWidgets
+        embed: true
+      - target: FPSyncTunnel
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sociart.fpsync
+        PRODUCT_NAME: FPSync
+        INFOPLIST_FILE: Support/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: Support/FPSync.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/Frameworks"
+
+  # Live Activity extension: shows the wireless-pairing PIN on the
+  # Dynamic Island / Lock Screen while the user confirms in Settings.
+  FPSyncWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: FPSyncWidgets
+      - path: Shared
+        excludes:
+          - TunnelConstants.swift
+    dependencies:
+      - sdk: ActivityKit.framework
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sociart.fpsync.widgets
+        PRODUCT_NAME: FPSyncWidgets
+        INFOPLIST_FILE: FPSyncWidgets/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/Frameworks @executable_path/../../Frameworks"
+        SKIP_INSTALL: YES
+
+  # Built-in loopback: reflects 10.7.0.1 back to this device so the probe no
+  # longer needs an external LocalDevVPN-style app.
+  FPSyncTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: FPSyncTunnel
+      - path: Shared
+        excludes:
+          - PairingActivityAttributes.swift
+    dependencies:
+      - sdk: NetworkExtension.framework
+      - sdk: Foundation.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sociart.fpsync.tunnel
+        PRODUCT_NAME: FPSyncTunnel
+        INFOPLIST_FILE: FPSyncTunnel/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: Support/FPSyncTunnel.entitlements
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/Frameworks @executable_path/../../Frameworks"
+        SKIP_INSTALL: YES
+
+schemes:
+  FPSync:
+    build:
+      targets:
+        FPSync: all
+    run:
+      config: Debug
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

@@ -1,0 +1,4 @@
+# Characters written only in Simplified Chinese; Traditional (zh-TW) text must not
+# contain them. Taken from the Simplified dictionary: characters OpenCC changes,
+# minus ones Traditional text uses too (台 只 里 后 干 系 面 …). One line below.
+与丢个临为么义书仅从们优会传体儿关内写决况几凭击则刚删别务动区协单占双发变吗听启员响围国图场块墙处备复头宝实对导将尝属帜带帮并广应开异强归当录态总戏户扫护报拟拦择换据数断无旧时显暂机权条来标栏样检欢残没浅测浏游满滤潜点状独环现电监盖盘码确离种称稳筛简类级线组细终经结绕给络绝统绪续维绿缀缓编网脑脚脱节苹荐获蓝虚补装见观规览觉计订认让议记许设访证识诉诊词试话询该详语误说请读谁调负败贴资赖跃踪转轮软轻载较辑输边达迁过运还这进远连迟适选采释钟钥钮链销错键长闭问闲间阅阶际险随隐雾页项顺须预题颜风验齐

@@ -1,0 +1,6 @@
+{
+  "log": {"level": "warn"},
+  "inbounds": [{"type": "shadowsocks", "listen": "127.0.0.1", "listen_port": 28388, "method": "aes-128-gcm", "password": "tun-test"}],
+  "outbounds": [{"type": "direct", "tag": "direct"}],
+  "route": {"rules": [{"action": "route-options", "override_address": "127.0.0.1"}], "final": "direct"}
+}

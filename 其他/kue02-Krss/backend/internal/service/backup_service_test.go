@@ -1,0 +1,284 @@
+package service_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"testing"
+
+	"krss/backend/internal/model"
+	"krss/backend/internal/repository"
+	"krss/backend/internal/repository/testutil"
+	"krss/backend/internal/service"
+
+	"github.com/stretchr/testify/require"
+)
+
+func boolPtr(v bool) *bool { return &v }
+
+// TestBackupService_RoundTrip 用一个含多层文件夹 + 多类型订阅（含 MCP）+ 覆盖项 + 设置的库，
+// 导出后再导入到空库，断言层级 / 类型 / 归属 / 覆盖项 / 设置都还原。
+func TestBackupService_RoundTrip(t *testing.T) {
+	ctx := context.Background()
+
+	// ---- 源库：造数据 ----
+	srcDB := testutil.NewTestDB(t)
+	srcFolders := repository.NewFolderRepository(srcDB)
+	srcFeeds := repository.NewFeedRepository(srcDB)
+	srcSettings := repository.NewSettingsRepository(srcDB)
+	srcPlugins := repository.NewPluginRepository(srcDB)
+	srcMCP := repository.NewMCPServerRepository(srcDB)
+
+	parent, err := srcFolders.Create(ctx, "Tech", nil, "picture")
+	require.NoError(t, err)
+	child, err := srcFolders.Create(ctx, "Go", &parent.ID, "social")
+	require.NoError(t, err)
+
+	// 子文件夹里的普通订阅（social 类型 + 自动摘要 + 代理覆盖）
+	socialFeed, err := srcFeeds.Create(ctx, model.Feed{
+		FolderID:   &child.ID,
+		Title:      "Go Weekly",
+		URL:        "https://go.example.com/rss",
+		Type:       "social",
+		SourceType: model.FeedSourceRSS,
+		SiteURL:    strPtr("https://go.example.com"),
+	})
+	require.NoError(t, err)
+	socialFeed.AutoSummary = boolPtr(true)
+	socialFeed.ProxyMode = proxyModePtr(model.ProxyModeProxy)
+	socialFeed.ProxyConfig = &model.ProxyOverrideConfig{Type: "http", Host: "127.0.0.1", Port: 8080, Username: "u", Password: "secret"}
+	_, err = srcFeeds.Update(ctx, socialFeed)
+	require.NoError(t, err)
+
+	// 根级图片订阅（R18：验证备份导出/导入保留该标记）
+	_, err = srcFeeds.Create(ctx, model.Feed{Title: "Pics", URL: "https://pics.example.com/rss", Type: "picture", SourceType: model.FeedSourceRSS, IsR18: true})
+	require.NoError(t, err)
+
+	// 父文件夹里的 MCP 订阅（带 mcp_config）
+	mcpCfg := `{"url":"mcp://mcp.example.com/sse"}`
+	_, err = srcFeeds.Create(ctx, model.Feed{
+		FolderID:   &parent.ID,
+		Title:      "MCP Feed",
+		URL:        "mcp://mcp.example.com/sse",
+		Type:       "article",
+		SourceType: model.FeedSourceMCP,
+		MCPConfig:  &mcpCfg,
+	})
+	require.NoError(t, err)
+
+	// 设置（含一个凭证键，应被排除）
+	require.NoError(t, srcSettings.Set(ctx, "ui.theme", "dark"))
+	require.NoError(t, srcSettings.Set(ctx, "ai.api_key", "top-secret"))
+	require.NoError(t, srcPlugins.Upsert(ctx, "com.example.plugin", true))
+	_, err = srcMCP.Create(ctx, model.MCPServer{Name: "srv", URL: "mcp://mcp.example.com/sse", Transport: model.MCPTransportAuto})
+	require.NoError(t, err)
+
+	// ---- 导出 ----
+	exporter := service.NewBackupService(srcFolders, srcFeeds, srcSettings, srcPlugins, srcMCP)
+	payload, err := exporter.Export(ctx)
+	require.NoError(t, err)
+
+	var doc service.BackupDocument
+	require.NoError(t, json.Unmarshal(payload, &doc))
+	require.Equal(t, "krss-backup", doc.Format)
+	require.Equal(t, 2, len(doc.Folders))
+	require.Equal(t, 3, len(doc.Feeds))
+	require.Contains(t, doc.Settings, "ui.theme")
+	require.NotContains(t, doc.Settings, "ai.api_key", "凭证键必须排除")
+	require.Len(t, doc.Plugins, 1)
+	require.Len(t, doc.MCPServers, 1)
+
+	// 导出给订阅的代理配置打了码（密码清空）。
+	var exportedSocial service.BackupFeed
+	for _, f := range doc.Feeds {
+		if f.URL == "https://go.example.com/rss" {
+			exportedSocial = f
+		}
+	}
+	require.NotNil(t, exportedSocial.ProxyConfig)
+	require.Empty(t, exportedSocial.ProxyConfig.Password, "备份不落代理密码")
+
+	// R18 标记随导出保留
+	var exportedPics service.BackupFeed
+	for _, f := range doc.Feeds {
+		if f.URL == "https://pics.example.com/rss" {
+			exportedPics = f
+		}
+	}
+	require.True(t, exportedPics.IsR18, "导出保留 R18 标记")
+
+	// ---- 导入到空库 ----
+	dstDB := testutil.NewTestDB(t)
+	dstFolders := repository.NewFolderRepository(dstDB)
+	dstFeeds := repository.NewFeedRepository(dstDB)
+	dstSettings := repository.NewSettingsRepository(dstDB)
+	dstPlugins := repository.NewPluginRepository(dstDB)
+	dstMCP := repository.NewMCPServerRepository(dstDB)
+
+	importer := service.NewBackupService(dstFolders, dstFeeds, dstSettings, dstPlugins, dstMCP)
+	result, err := importer.Import(ctx, bytes.NewReader(payload))
+	require.NoError(t, err)
+	require.Equal(t, 2, result.FoldersCreated)
+	require.Equal(t, 3, result.FeedsCreated)
+	require.Equal(t, 0, result.FeedsSkipped)
+	require.Equal(t, 1, result.MCPServersCreated)
+
+	// 文件夹层级 + 类型还原
+	dstFolderList, err := dstFolders.List(ctx)
+	require.NoError(t, err)
+	byName := map[string]model.Folder{}
+	for _, f := range dstFolderList {
+		byName[f.Name] = f
+	}
+	require.Equal(t, "picture", byName["Tech"].Type)
+	require.Equal(t, "social", byName["Go"].Type)
+	require.NotNil(t, byName["Go"].ParentID)
+	require.Equal(t, byName["Tech"].ID, *byName["Go"].ParentID)
+
+	// 订阅：类型 / 来源 / 归属 / 覆盖项 / MCP 配置还原
+	dstFeedList, err := dstFeeds.List(ctx, nil)
+	require.NoError(t, err)
+	byURL := map[string]model.Feed{}
+	for _, f := range dstFeedList {
+		byURL[f.URL] = f
+	}
+
+	social := byURL["https://go.example.com/rss"]
+	require.Equal(t, "social", social.Type)
+	require.Equal(t, model.FeedSourceRSS, social.SourceType)
+	require.NotNil(t, social.FolderID)
+	require.Equal(t, byName["Go"].ID, *social.FolderID)
+	require.NotNil(t, social.AutoSummary)
+	require.True(t, *social.AutoSummary)
+	require.NotNil(t, social.ProxyMode)
+	require.Equal(t, model.ProxyModeProxy, *social.ProxyMode)
+	require.NotNil(t, social.ProxyConfig)
+	require.Equal(t, "127.0.0.1", social.ProxyConfig.Host)
+	require.Empty(t, social.ProxyConfig.Password, "密码不随备份还原")
+
+	pics := byURL["https://pics.example.com/rss"]
+	require.Equal(t, "picture", pics.Type)
+	require.True(t, pics.IsR18, "导入保留 R18 标记")
+
+	mcp := byURL["mcp://mcp.example.com/sse"]
+	require.Equal(t, model.FeedSourceMCP, mcp.SourceType)
+	require.NotNil(t, mcp.MCPConfig)
+	require.Equal(t, `{"url":"mcp://mcp.example.com/sse"}`, *mcp.MCPConfig)
+	require.NotNil(t, mcp.FolderID)
+	require.Equal(t, byName["Tech"].ID, *mcp.FolderID)
+
+	// 设置还原（凭证键不还原）
+	theme, err := dstSettings.Get(ctx, "ui.theme")
+	require.NoError(t, err)
+	require.NotNil(t, theme)
+	require.Equal(t, "dark", theme.Value)
+	secret, err := dstSettings.Get(ctx, "ai.api_key")
+	require.NoError(t, err)
+	require.Nil(t, secret, "凭证键不应被导入")
+
+	// 插件启停还原
+	dstPluginsList, err := dstPlugins.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, dstPluginsList, 1)
+	require.Equal(t, "com.example.plugin", dstPluginsList[0].ID)
+	require.True(t, dstPluginsList[0].Enabled)
+
+	// MCP 连接还原（缺凭证默认禁用）
+	dstMCPList, err := dstMCP.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, dstMCPList, 1)
+	require.Equal(t, "mcp://mcp.example.com/sse", dstMCPList[0].URL)
+	require.False(t, dstMCPList[0].Enabled)
+
+	// ---- 幂等：再导入一次全部跳过 ----
+	result2, err := importer.Import(ctx, bytes.NewReader(payload))
+	require.NoError(t, err)
+	require.Equal(t, 0, result2.FoldersCreated)
+	require.Equal(t, 0, result2.FeedsCreated)
+	require.Equal(t, 3, result2.FeedsSkipped)
+	require.Equal(t, 0, result2.MCPServersCreated)
+}
+
+func TestBackupService_Import_InvalidFormat(t *testing.T) {
+	ctx := context.Background()
+	db := testutil.NewTestDB(t)
+	svc := service.NewBackupService(
+		repository.NewFolderRepository(db),
+		repository.NewFeedRepository(db),
+		repository.NewSettingsRepository(db),
+		repository.NewPluginRepository(db),
+		repository.NewMCPServerRepository(db),
+	)
+
+	_, err := svc.Import(ctx, bytes.NewReader([]byte(`{"format":"not-krss","version":1}`)))
+	require.ErrorIs(t, err, service.ErrInvalid)
+
+	_, err = svc.Import(ctx, bytes.NewReader([]byte(`not json`)))
+	require.ErrorIs(t, err, service.ErrInvalid)
+}
+
+// TestBackupService_Export_SensitiveAndNeverKeys 断言默认导出不含敏感凭证与永不出导键，
+// 勾选凭证后才带出敏感键，但永不出导键（password_hash / jwt_secret）永不出现。
+func TestBackupService_Export_SensitiveAndNeverKeys(t *testing.T) {
+	ctx := context.Background()
+	db := testutil.NewTestDB(t)
+	folders := repository.NewFolderRepository(db)
+	feeds := repository.NewFeedRepository(db)
+	settings := repository.NewSettingsRepository(db)
+	plugins := repository.NewPluginRepository(db)
+	mcp := repository.NewMCPServerRepository(db)
+
+	for _, kv := range [][2]string{
+		{"ui.theme", "dark"},
+		{"ai.api_key", "sk-secret"},
+		{"general.rsshub_access_key", "rh-secret"},
+		{"rsshub.access_key", "plugin-secret"},
+		{"plugin.rsshub.access_key", "plugin-secret"},
+		{"mcp.outbound_token", "mcp-secret"},
+		{"mcp.outbound_token_prefix", "mcp-prefix"},
+		{"notify.bark_url", "https://api.day.app/DEVICEKEY"},
+		{"user.password_hash", "HASH"},
+		{"user.jwt_secret", "JWTSECRET"},
+	} {
+		require.NoError(t, settings.Set(ctx, kv[0], kv[1]))
+	}
+
+	svc := service.NewBackupService(folders, feeds, settings, plugins, mcp)
+
+	// ---- 默认导出（不含敏感凭证）----
+	payload, err := svc.Export(ctx)
+	require.NoError(t, err)
+	var doc struct {
+		Settings map[string]string `json:"settings"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &doc))
+	for _, k := range []string{
+		"ai.api_key", "general.rsshub_access_key", "rsshub.access_key", "plugin.rsshub.access_key",
+		"mcp.outbound_token", "mcp.outbound_token_prefix", "notify.bark_url",
+		"user.password_hash", "user.jwt_secret",
+	} {
+		_, ok := doc.Settings[k]
+		require.Falsef(t, ok, "默认导出不应包含敏感/永不出导键 %q", k)
+	}
+	require.Equal(t, "dark", doc.Settings["ui.theme"], "普通设置应正常导出")
+
+	// ---- 显式勾选凭证 ----
+	opts := service.DefaultBackupExportOptions()
+	opts.Credentials = true
+	payload2, err := svc.ExportWithOptions(ctx, opts)
+	require.NoError(t, err)
+	var doc2 struct {
+		Settings map[string]string `json:"settings"`
+	}
+	require.NoError(t, json.Unmarshal(payload2, &doc2))
+	require.Equal(t, "sk-secret", doc2.Settings["ai.api_key"])
+	require.Equal(t, "rh-secret", doc2.Settings["general.rsshub_access_key"])
+	require.Equal(t, "plugin-secret", doc2.Settings["rsshub.access_key"])
+	require.Equal(t, "plugin-secret", doc2.Settings["plugin.rsshub.access_key"])
+	require.Equal(t, "mcp-secret", doc2.Settings["mcp.outbound_token"])
+	require.Equal(t, "https://api.day.app/DEVICEKEY", doc2.Settings["notify.bark_url"])
+	_, hasHash := doc2.Settings["user.password_hash"]
+	_, hasJWT := doc2.Settings["user.jwt_secret"]
+	require.False(t, hasHash, "永不出导键即使勾选凭证也不能导出")
+	require.False(t, hasJWT, "永不出导键即使勾选凭证也不能导出")
+}

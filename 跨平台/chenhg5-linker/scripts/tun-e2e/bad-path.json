@@ -1,0 +1,5 @@
+{
+  "log": {"level": "warn"},
+  "outbounds": [{"type": "direct"}],
+  "route": {"rule_set": [{"type": "local", "tag": "x", "format": "source", "path": "/etc/shadow"}]}
+}

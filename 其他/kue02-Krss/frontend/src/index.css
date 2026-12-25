@@ -1,0 +1,1300 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+@import "./styles/theme-tokens.css";
+@plugin "tailwindcss-motion";
+@plugin "@tailwindcss/typography";
+
+@theme {
+  /* Colors — 统一映射到 HeroUI v3 token（Nextflux 皮肤的真实色源） */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--surface-foreground);
+  --color-popover: var(--overlay);
+  --color-popover-foreground: var(--overlay-foreground);
+  --color-primary: var(--accent-ink);
+  --color-primary-foreground: var(--accent-ink-foreground);
+  --color-secondary: var(--surface-secondary);
+  --color-secondary-foreground: var(--surface-secondary-foreground);
+  /* muted = HeroUI 的「次要文字色」（它组件内部用它当 color），不能当底色 */
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted);
+  /* accent = HeroUI 的强调色（选中/悬浮态用它上色），底色场景请用 bg-secondary */
+  --color-accent: var(--accent-ink);
+  --color-accent-foreground: var(--accent-ink-foreground);
+  --color-destructive: var(--danger);
+  --color-destructive-foreground: var(--danger-foreground);
+  --color-border: var(--border);
+  --color-input: var(--border);
+  --color-ring: var(--focus);
+  --color-sidebar: var(--surface-secondary);
+  --color-sidebar-foreground: var(--foreground);
+  --color-default: var(--default);
+  --color-item-active: var(--item-active);
+  --color-item-hover: var(--item-hover);
+
+  /* Skeleton 的流光动画：@heroui/styles 的 .skeleton--shimmer 用 animate-skeleton，
+     项目主题没定义这个变量 → Tailwind 生不出 animate-skeleton 类 → 所有 Skeleton
+     的流光都是静止的（实测 computed animation-name 为 none）。按 HeroUI 官方定义补回。 */
+  --animate-skeleton: skeleton 2s linear infinite;
+
+  @keyframes skeleton {
+    100% {
+      transform: translateX(200%);
+    }
+  }
+
+  /* Border radius */
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+:root {
+  text-autospace: normal;
+  --app-dvh: 100dvh;
+  --radius: 0.5rem;
+  /* 移动端底栏实际高度（由 MobileTabBar 实测写入）；默认保留旧的单行档位。 */
+  --mobile-tab-bar-h: 4.5rem;
+
+  --item-active: color-mix(in oklch, var(--foreground) 12%, transparent);
+  --item-hover: color-mix(in oklch, var(--foreground) 8%, transparent);
+
+  /* iOS-style easing curves */
+  --ease-ios: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --duration-sidebar-expand: 260ms;
+  --duration-sidebar-collapse: 220ms;
+}
+
+/* 焦点环：HeroUI 默认主题的 --focus 直接等于蓝色 accent，点下拉框/按钮时会冒出一圈蓝框
+   （2026-09-17 用户要求去掉）。这里把**默认主题**的焦点环换成中性灰；
+   我们自定义的 [data-theme=stone] / [data-theme=nord-dark] 等各自定义了 --focus，不受影响。 */
+:root,
+.light,
+.default,
+[data-theme="light"],
+[data-theme="default"] {
+  --focus: color-mix(in oklab, var(--foreground) 32%, transparent);
+}
+
+/* HeroUI 弹层的点击恢复：
+   react-aria 打开 Modal/Drawer 时会把 <body> 设成 pointer-events:none（点外部由 overlay 兜住关闭），
+   而 HeroUI 的弹层是 portal 到 body 上的兄弟节点，于是继承了 none —— 表现就是「设置弹窗里下拉框弹出的
+   选项点不动 / 规则行 ⋯ 菜单每一项都没反应」（2026-09-17 用户报）。只给「打开中的弹层」恢复点击；
+   HeroUI 自己给 [data-entering]/[data-exiting] 写了 pointer-events:none，特异性更高，动画态不受影响。
+   2026-09-18 补上通用 `.popover`：设置弹窗里的「角标自定义面板」、抽屉里的「订阅多选」与「视图图标选择器」
+   全是 HeroUI `Popover`，之前整块继承 none，量到 `getComputedStyle(btn).pointerEvents === "none"`、
+   `elementFromPoint` 命中 `<html>` ⇒ **面板里的每一项都点不动**（用合成 `.click()` 验证会得到假绿：
+   它绕过 pointer-events）。 */
+:is(
+  .popover,
+  .dropdown__popover,
+  .select__popover,
+  .autocomplete__popover,
+  .combo-box__popover,
+  .color-picker__popover,
+  .date-picker__popover,
+  .date-range-picker__popover
+) {
+  pointer-events: auto;
+}
+
+/* 全站焦点环：浏览器默认的 UA 焦点环是蓝色（outline: auto → rgb(0,95,204)），
+   手写按钮/可聚焦元素上会冒蓝框（2026-09-17 用户要求去掉）。
+   注意**必须放在 @layer base 里**：HeroUI 给自家组件（菜单项/选项/下拉框…）在
+   `@layer components` 里写了 `outline: none`，靠的是「组件层 > 基础层」；
+   早前把这条写成未分层 CSS，反而盖过了 HeroUI，点开下拉时菜单项会出现一圈黑框
+   （用户 2026-09-17 截图报的就是这个，Nextflux 没有）。放进 base 层后两头都对：
+   我们的手写控件仍有中性环，HeroUI 组件恢复它自己的无框设计。 */
+@layer base {
+  :where(button, [role="button"], a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid color-mix(in oklab, var(--foreground) 35%, transparent);
+    outline-offset: 1px;
+  }
+}
+
+@media (display-mode: standalone) {
+  :root {
+    --app-dvh: 100lvh;
+  }
+}
+
+.dark {
+  --item-active: color-mix(in oklch, var(--foreground) 15%, transparent);
+  --item-hover: color-mix(in oklch, var(--foreground) 10%, transparent);
+}
+
+/* 注意：这条必须待在 @layer base 里 —— 否则未分层的 * 规则会压过所有 utility
+   （曾导致 border-transparent / border-* 工具类完全失效） */
+@layer base {
+  * {
+    border-color: theme(colors.border);
+  }
+}
+
+html {
+  /* 主题默认字体栈（正文阅读区固定用它，不受「界面字体」影响；body 在未设置界面
+     字体时也回落到它）。值与 reading-fonts.ts 的 THEME_READING_FONT_STACK 一致。 */
+  --krss-theme-font-family: system-ui, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, sans-serif;
+  /* Prevent pinch-to-zoom and browser default swipe navigation */
+  touch-action: pan-x pan-y;
+  overscroll-behavior: none;
+  background-color: theme(colors.background);
+  width: 100%;
+  height: var(--app-dvh);
+  overflow: hidden;
+}
+
+body {
+  background-color: theme(colors.background);
+  color: theme(colors.foreground);
+  /* 界面字体（设置 → 外观 → 界面字体）通过 --krss-ui-font-family 下发；未设置回落主题栈 */
+  font-family: var(--krss-ui-font-family, var(--krss-theme-font-family));
+  width: 100%;
+  height: var(--app-dvh);
+  margin: 0;
+  overflow: hidden;
+}
+
+#root {
+  width: 100%;
+  height: var(--app-dvh);
+  overflow: hidden;
+  background-color: theme(colors.background);
+}
+
+.app-shell {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: theme(colors.background);
+}
+
+/* Mobile article lists use the WKWebView document scroll view, like X/Twitter. */
+html.mobile-document-scroll {
+  height: auto;
+  min-height: var(--app-dvh);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+body.mobile-document-scroll {
+  height: auto;
+  min-height: var(--app-dvh);
+  overflow: visible;
+}
+
+html.mobile-document-scroll #root,
+html.mobile-document-scroll .app-shell {
+  height: auto;
+  min-height: var(--app-dvh);
+  overflow: visible;
+}
+
+html.mobile-document-scroll-locked,
+body.mobile-document-scroll-locked {
+  overflow: hidden;
+}
+
+.h-dvh {
+  height: var(--app-dvh);
+}
+
+/* PWA Safe Area Support —— 必须放在 @layer components：
+   未分层的规则会盖过所有 Tailwind 工具类（例如布局里给容器加的 pt-* 会失效） */
+@layer components {
+  .safe-area-inset {
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+
+  .safe-area-top {
+    padding-top: env(safe-area-inset-top);
+  }
+
+  .safe-area-bottom {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .safe-area-left {
+    padding-left: env(safe-area-inset-left);
+  }
+
+  .safe-area-x {
+    padding-left: max(0px, env(safe-area-inset-left, 0px));
+    padding-right: max(0px, env(safe-area-inset-right, 0px));
+  }
+
+  @media (min-width: 640px) {
+    .safe-area-x {
+      padding-left: max(1rem, env(safe-area-inset-left, 0px));
+      padding-right: max(1rem, env(safe-area-inset-right, 0px));
+    }
+  }
+
+  @media (min-width: 1024px) {
+    .safe-area-x {
+      padding-left: max(3rem, env(safe-area-inset-left, 0px));
+      padding-right: max(3rem, env(safe-area-inset-right, 0px));
+    }
+  }
+}
+
+.dropdown-content {
+  --dropdown-x: 0px;
+  --dropdown-y: 0px;
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin);
+  will-change: transform, opacity;
+}
+
+.dropdown-content[data-side="bottom"] {
+  --dropdown-y: -4px;
+}
+
+.dropdown-content[data-side="top"] {
+  --dropdown-y: 4px;
+}
+
+.dropdown-content[data-side="right"] {
+  --dropdown-x: -4px;
+}
+
+.dropdown-content[data-side="left"] {
+  --dropdown-x: 4px;
+}
+
+.dropdown-content[data-state="open"] {
+  animation: dropdown-in 150ms ease;
+}
+
+.dropdown-content[data-state="closed"] {
+  animation: dropdown-out 100ms ease;
+}
+
+@keyframes dropdown-in {
+  from {
+    opacity: 0;
+    transform: translate3d(var(--dropdown-x), var(--dropdown-y), 0) scale(0.9);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dropdown-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  to {
+    opacity: 0;
+    transform: translate3d(var(--dropdown-x), var(--dropdown-y), 0) scale(0.95);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dropdown-content[data-state="open"],
+  .dropdown-content[data-state="closed"] {
+    animation: none;
+  }
+}
+
+/* AI Summary Box Animation */
+@keyframes summary-reveal {
+  from {
+    opacity: 0;
+    clip-path: inset(0 0 100% 0);
+  }
+
+  to {
+    opacity: 1;
+    clip-path: inset(0);
+  }
+}
+
+.ai-summary-box {
+  animation: summary-reveal 0.4s cubic-bezier(0.23, 1, 0.32, 1) both;
+  /* Required for clip-path animation to work smoothly */
+  will-change: clip-path, opacity;
+  /* Isolate animation to prevent affecting parent layout */
+  contain: paint;
+}
+
+.ai-summary-box .ai-summary-grid {
+  display: grid;
+}
+
+.ai-summary-box .ai-summary-content {
+  overflow: hidden;
+}
+
+/* AI Summary Shimmer Loading Animation */
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.ai-shimmer {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent-ink) 6%, transparent) 0%,
+    color-mix(in srgb, var(--accent-ink) 15%, transparent) 20%,
+    color-mix(in srgb, var(--accent-ink) 6%, transparent) 40%,
+    color-mix(in srgb, var(--accent-ink) 6%, transparent) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+}
+
+/* AI Icon Thinking Animation */
+@keyframes ai-icon-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.ai-icon-thinking-wrapper {
+  position: relative;
+  display: flex;
+  overflow: hidden;
+}
+
+.ai-icon-thinking-wrapper::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(255 255 255 / 0.6) 50%,
+    transparent 100%
+  );
+  animation: ai-icon-sweep 1.5s linear infinite;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-icon-thinking-wrapper::after {
+    animation: none;
+  }
+}
+
+.dropdown-surface {
+  /* 照抄 NextFlux 的 .dropdown__popover：bg-overlay/90 + backdrop-blur-sm + shadow-custom-md */
+  background-color: color-mix(in srgb, var(--overlay) 90%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  /* Nextflux 的柔影（随主题切换明暗版本） */
+  box-shadow: var(--shadow-custom-md);
+}
+
+/* HeroUI v3 菜单行的过渡与按压反馈（数值取自 NextFlux 编译产物里的 .menu-item） */
+.dropdown-item {
+  transition:
+    transform 0.25s cubic-bezier(0.165, 0.84, 0.44, 1),
+    background-color 0.15s ease,
+    box-shadow 0.15s cubic-bezier(0, 0, 0.2, 1);
+}
+
+.dropdown-item:active {
+  transform: scale(0.98);
+}
+
+/* HeroUI 的 .dropdown__trigger：按压 0.97 */
+.dropdown-trigger:active {
+  transform: scale(0.97);
+}
+
+
+:root {
+  /* 外链小箭头图标（lucide arrow-up-right），用 mask 上色、颜色跟文字走 */
+  --icon-external-link: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'><path d='M7 17 17 7'/><path d='M8 7h9v9'/></svg>");
+}
+
+/* 正文外链加一个小箭头（对齐 Folo：光有下划线不够显眼）。
+   范围收紧：只在正文 prose 里、只给绝对 http(s) 链接、图片链接与已标注的不加。
+   标题链接在 <h1>（prose 之外）所以天然不会中招。 */
+.entry-content .prose a[href^="http"]:not(:has(> img)):not(:has(> picture)):not([data-no-ext-arrow])::after {
+  content: "";
+  display: inline-block;
+  inline-size: 0.7em;
+  block-size: 0.7em;
+  margin-inline-start: 0.18em;
+  vertical-align: -0.02em;
+  background-color: currentColor;
+  opacity: 0.45;
+  -webkit-mask: var(--icon-external-link) center / contain no-repeat;
+  mask: var(--icon-external-link) center / contain no-repeat;
+  transition: opacity 150ms var(--ease-ios);
+}
+
+.entry-content .prose a[href^="http"]:hover::after {
+  opacity: 0.8;
+}
+
+.entry-content .prose a[href^="http"]:not(:has(> img)):not(:has(> picture)):not([data-no-ext-arrow]) {
+  /* 箭头紧贴文字，避免长链接换行时箭头被孤立到下一行开头 */
+  text-decoration-skip-ink: auto;
+}
+
+/* 移动端列表卡片：长按卡片会弹 iOS/Android 原生文字选择（蓝框、放大镜、选择菜单），
+   和卡片自己的 useMobileLongPress（520ms）抢手势。这里只关**卡片根节点**的原生选择与
+   iOS 长按 callout；正文阅读区（EntryContent / .entry-content）不在 [data-entry-card]
+   里，桌面端也不命中这条媒体查询，复制能力不受影响。 */
+@media (max-width: 767px) {
+  [data-entry-card] {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+}
+
+/* HeroUI 的 toast 进场靠把整条提示从「自身高度 100% 的下方」推上来
+   （`.toast[data-entering] { --toast-enter: -100% }` + `--dir: -1`）。
+   移动端底部有 tab bar，toast 的落点就在 tab bar 上方，这段位移会先压在
+   tab bar 上、被屏幕裁掉一截，等 data-entering 摘掉后才升到位（实测首帧能
+   停留 1s 以上，用户看到的是「提示贴着屏幕底被切了一半」）。
+   移动端把位移缩到 8px：入场时就已在最终位置附近，也保留一点上浮手感。 */
+@media (max-width: 767px) {
+  .toast[data-entering="true"] {
+    --toast-enter: -0.5rem;
+  }
+}
+
+/* HeroUI 的 toast 关闭按钮只在 hover 时显形（`.toast__close-button` 默认
+   `opacity-0 pointer-events-none`，只有 `.toast[data-frontmost]:hover` 才放出来）。
+   版本提示是常驻的（timeout: 0），而触屏根本没有 hover —— 手机用户除了刷新页面
+   没有任何办法关掉它。键盘用户同样：Tab 到它时看不见，也没有焦点圈。
+   这里让关闭键常显，并给一个够大的点按区域（默认 20px，远小于 44px 的触控下限）。 */
+.toast[data-frontmost="true"] .toast__close-button,
+.toast[data-expanded="true"] .toast__close-button {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.toast__close-button:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+  outline: 2px solid color-mix(in oklab, var(--foreground) 35%, transparent);
+  outline-offset: 2px;
+}
+
+/* 20px 的按钮点起来太费劲，用伪元素把可点区域向外扩 8px（不影响布局）。 */
+.toast__close-button::after {
+  content: "";
+  position: absolute;
+  inset: -0.5rem;
+}
+
+.entry-content {
+  /* 正文阅读区默认字族独立于界面字体：UI 换字不改变正文「跟随主题」的外观 */
+  font-family: var(--krss-theme-font-family);
+  /* 正文外观自定义体系 · L0 令牌（--reading-*）。
+     每个令牌的默认值 = 改造前该属性实际渲染的值；改这里必须同步核对外观。
+     旧的一组 --entry-* 变量（--entry-border/--entry-muted/--entry-link/
+     --entry-code-bg/--entry-code-border/--entry-quote-bg/--entry-table-head）
+     全项目无人消费，已在 2026-12-02 的 L0 收口时删除，不要再加回来。 */
+  --reading-body-color: color-mix(in srgb, var(--foreground) 68%, transparent);
+  --reading-strong-color: var(--foreground);
+  --reading-strong-font-weight: 800;
+  --reading-code-font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo,
+    Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --reading-code-font-size: 0.875rem;
+  --reading-code-line-height: 1.6;
+  /* 标题（h1）：两档字号行高（原 Tailwind: text-[24px] sm:text-[28px] 等） */
+  --reading-title-font-size: 24px;
+  --reading-title-font-weight: 600;
+  --reading-title-line-height: 1.22;
+  --reading-title-letter-spacing: -0.02em;
+  --reading-title-sm-font-size: 28px;
+  --reading-title-sm-line-height: 1.2;
+  /* 元信息行（来源·作者·日期·阅读时长） */
+  --reading-meta-font-size: 13px;
+  --reading-meta-line-height: 1.25rem;
+  /* 语法高亮底/字（shiki，亮暗各一份） */
+  --shiki-foreground: #1f2328;
+  --shiki-background: #f6f8fa;
+}
+
+.dark .entry-content {
+  --shiki-foreground: #e6edf3;
+  --shiki-background: #0d1117;
+}
+
+/* L0：标题 / 元信息按角色读令牌。
+   这里只令牌化数值/结构属性；颜色暂留 Tailwind 工具类（phase③ 再令牌化并用 computed style 核对）。
+   与 Tailwind 工具类等价：text-[24px] sm:text-[28px] font-semibold leading-[1.22]
+   tracking-[-0.02em] / text-[13px] leading-5。 */
+.entry-title {
+  font-size: var(--reading-title-font-size, 24px);
+  font-weight: var(--reading-title-font-weight, 600);
+  line-height: var(--reading-title-line-height, 1.22);
+  letter-spacing: var(--reading-title-letter-spacing, -0.02em);
+}
+
+@media (min-width: 640px) {
+  .entry-title {
+    font-size: var(--reading-title-sm-font-size, 28px);
+    line-height: var(--reading-title-sm-line-height, 1.2);
+  }
+}
+
+.entry-meta {
+  font-size: var(--reading-meta-font-size, 13px);
+  line-height: var(--reading-meta-line-height, 1.25rem);
+}
+
+/* Custom prose styling to match shadcn/ui theme */
+.entry-content .prose {
+  --tw-prose-body: --foreground;
+  --tw-prose-headings: --foreground;
+  --tw-prose-lead: --muted;
+  --tw-prose-links: --accent;
+  --tw-prose-bold: --foreground;
+  --tw-prose-counters: --muted;
+  --tw-prose-bullets: --muted;
+  --tw-prose-hr: --border;
+  --tw-prose-quotes: color-mix(in srgb, var(--foreground) 80%, transparent);
+  --tw-prose-quote-borders: --border;
+  --tw-prose-captions: --muted;
+  --tw-prose-kbd: --foreground;
+  --tw-prose-kbd-shadows: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --tw-prose-code: --foreground;
+  --tw-prose-pre-code: var(--shiki-foreground);
+  --tw-prose-pre-bg: var(--shiki-background);
+  --tw-prose-th-borders: --border;
+  --tw-prose-td-borders: --border;
+  /* Invert colors for dark mode (prose-invert class uses these) */
+  --tw-prose-invert-body: --foreground;
+  --tw-prose-invert-headings: --foreground;
+  --tw-prose-invert-lead: --muted;
+  --tw-prose-invert-links: --accent;
+  --tw-prose-invert-bold: --foreground;
+  --tw-prose-invert-counters: --muted;
+  --tw-prose-invert-bullets: --muted;
+  --tw-prose-invert-hr: --border;
+  --tw-prose-invert-quotes: color-mix(in srgb, var(--foreground) 80%, transparent);
+  --tw-prose-invert-quote-borders: --border;
+  --tw-prose-invert-captions: --muted;
+  --tw-prose-invert-kbd: --foreground;
+  --tw-prose-invert-kbd-shadows: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --tw-prose-invert-code: --foreground;
+  --tw-prose-invert-pre-code: var(--shiki-foreground);
+  --tw-prose-invert-pre-bg: var(--shiki-background);
+  --tw-prose-invert-th-borders: --border;
+  --tw-prose-invert-td-borders: --border;
+}
+
+/* Code block internal styling - required for Shiki syntax highlighting */
+.entry-content
+  .prose
+  :where(pre code):not(:where([class~="not-prose"], [class~="not-prose"] *)) {
+  display: grid;
+  overflow-x: auto;
+  padding: 0.75rem 0;
+  font-family: var(--reading-code-font-family,
+    "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace);
+  font-size: var(--reading-code-font-size, 0.875rem);
+  line-height: var(--reading-code-line-height, 1.6);
+  background: transparent;
+  color: var(--shiki-foreground);
+}
+
+/* Line styling */
+/* 行号（对齐 Nextflux 的 .line-numbers：CSS 计数器画，不额外包一层 DOM）
+   —— 开关在 外观 → 阅读 → 代码块行号；整块代码统一处理，不做「超过 N 行才显示」的花活 */
+.entry-content .prose pre[data-line-numbers="true"] code {
+  counter-reset: shiki-line;
+}
+
+.entry-content .prose pre[data-line-numbers="true"] code > .line::before {
+  counter-increment: shiki-line;
+  content: counter(shiki-line);
+  display: inline-block;
+  width: 2ch;
+  margin-right: 1.25rem;
+  text-align: right;
+  color: color-mix(in oklab, currentColor 45%, transparent);
+  /* 行号不该被选中/复制走 —— 复制按钮给的是纯代码，选中的也应该是纯代码 */
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 代码块外观（「适配」的另一半）：原先 pre 是透明的、没有边框与圆角，
+   看起来就是一段等宽文字而不是「代码块」。这里给它块级外观，滚动交给内部的 code，
+   这样圆角不会被滚动的长行切掉。 */
+.entry-content .prose pre {
+  position: relative;
+  margin: 1.25rem 0;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--shiki-background);
+  overflow: hidden;
+  overscroll-behavior-x: contain;
+}
+
+.entry-content .prose pre > code {
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
+}
+
+/* 长行适配：窄屏横向滚动（滚动容器是 code，上面 pre 负责圆角裁剪），宽屏折行 */
+.entry-content .prose pre code {
+  overflow-x: auto;
+}
+
+.entry-content .prose pre,
+.entry-content .prose pre code {
+  white-space: pre;
+}
+
+@media (min-width: 768px) {
+  .entry-content .prose pre {
+    overflow-x: visible;
+  }
+  /* 宽屏折行：长行不会把正文拖出横向滚动条（与 Nextflux 的 pre code 表现一致）。
+     同时覆盖裸 <pre>（WP-Syntax 那类，还没有 code 壳的时候也不该溢出）。 */
+  .entry-content .prose pre,
+  .entry-content .prose pre code {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+}
+
+.entry-content .prose pre code > .line {
+  display: block;
+  padding: 0 1rem;
+}
+
+/* Line hover effect */
+.entry-content .prose pre code > .line:hover {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+
+/* Diff and highlight base styles */
+.entry-content .prose pre code > .line.highlighted,
+.entry-content .prose pre code > .line.diff {
+  position: relative;
+}
+
+.entry-content .prose pre code > .line.highlighted::before,
+.entry-content .prose pre code > .line.diff::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  width: 2px;
+}
+
+/* Diff add (+) */
+.entry-content .prose pre code > .line.diff.add {
+  background: hsl(142 76% 36% / 0.15);
+}
+
+.entry-content .prose pre code > .line.diff.add::before {
+  background: hsl(142 76% 36%);
+}
+
+/* Diff remove (-) */
+.entry-content .prose pre code > .line.diff.remove {
+  background: hsl(0 84% 60% / 0.15);
+}
+
+.entry-content .prose pre code > .line.diff.remove::before {
+  background: hsl(0 84% 60%);
+}
+
+/* Line highlight */
+.entry-content .prose pre code > .line.highlighted {
+  background: color-mix(in srgb, var(--accent-ink) 10%, transparent);
+}
+
+.entry-content .prose pre code > .line.highlighted::before {
+  background: var(--accent-ink);
+}
+
+/* Table wrapper - isolate layout calculation to prevent iOS Safari crash */
+.entry-content .prose .article-table-wrapper {
+  /* iOS 16+: isolate layout and paint to prevent tables from affecting outer layout */
+  contain: layout paint;
+}
+
+/* iOS 18+ progressive enhancement: skip rendering off-screen tables */
+@supports (content-visibility: auto) {
+  .entry-content .prose .article-table-wrapper {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 200px;
+  }
+}
+
+/* Shiki syntax highlighting - CSS variables mode for dual theme support */
+/* 代码块底 / 字色。
+   历史：这两条原本把 pre 与 span 一起设成透明，结果是代码块「没有底」，
+   看着就是一段等宽文字而不是代码块（Nextflux 的代码块是带主题底的）。现在：
+   - span 保持透明（每个 token 只带自己的前景色，底色由块统一给）
+   - 块本体用主题的 shiki 底（亮/暗各一份，见 --shiki-background） */
+.entry-content .prose pre.shiki {
+  color: var(--shiki-light);
+  background-color: var(--shiki-background);
+}
+
+.entry-content .prose pre.shiki span {
+  color: var(--shiki-light);
+  background-color: transparent;
+}
+
+.dark .entry-content .prose pre.shiki {
+  color: var(--shiki-dark);
+  background-color: var(--shiki-background);
+}
+
+.dark .entry-content .prose pre.shiki span {
+  color: var(--shiki-dark);
+  background-color: transparent;
+}
+
+@layer base {
+  /* 减少动态效果：设置里打开，或系统偏好 reduced motion 时，压掉动画与过渡 */
+  [data-reduce-motion="true"] *,
+  [data-reduce-motion="true"] *::before,
+  [data-reduce-motion="true"] *::after,
+  .reduce-motion * ,
+  .reduce-motion *::before,
+  .reduce-motion *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 1ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 1ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer components {
+  /* 打开文章的进场：淡入 + 极轻上浮（对齐 Nextflux 阅读区的观感）；
+     受「减少动态效果」与系统 prefers-reduced-motion 约束（上面已把 animation 压到 1ms） */
+  @keyframes nf-enter {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  .nf-enter {
+    animation: nf-enter 200ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  }
+}
+
+@layer components {
+  /* 社交媒体正文里的引用推文（RSSHub 的 .rsshub-quote 默认没有样式，
+     不处理的话会跟正文糊在一起，看起来就是「格式乱」） */
+  /* 引文（RSSHub 的 .rsshub-quote）：做成独立引块，作者名单独一行加粗，
+     文字压灰、左侧一条竖线 + 淡底，和正文拉开层次（不做成整块灰底卡片，免得抢正文）。
+     **刻意不挂在 .entry-content 下**（用户 11-22）：只要有引文，不管在文章、通知还是社媒视图里
+     都该套上引文样式 —— 挂在某个容器类下面时，换个容器（新视图 / 别的入口）就静默失效了。 */
+  .rsshub-quote {
+    margin-top: 10px;
+    padding: 8px 12px;
+    border-left: 2px solid color-mix(in srgb, var(--accent-ink) 45%, transparent);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--foreground) 4%, transparent);
+    color: color-mix(in srgb, var(--foreground) 78%, transparent);
+    font-size: 0.9375em;
+  }
+
+  /* 引文样式二选一（设置 → 外观）：
+     block   = 强调色竖线 + 淡底（默认，就是上面那条规则）
+     divider = Folo 那种「很浅的一条分割线」，不带底色、不带竖线 */
+  html[data-quote-style="divider"] .rsshub-quote {
+    margin-top: 12px;
+    padding: 0;
+    border-left: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  html[data-quote-style="divider"] .rsshub-quote::before {
+    content: "";
+    display: block;
+    width: 40%;
+    height: 1px;
+    /* 居中，且和引文上下都留出距离（用户：分割线居中而且和引文上下是有距离的） */
+    margin: 12px auto;
+    background: color-mix(in srgb, var(--foreground) 10%, transparent);
+  }
+
+  html[data-quote-style="divider"] .rsshub-quote-author {
+    display: inline;
+    margin-bottom: 0;
+    font-weight: 600;
+  }
+
+  /* 引文样式三：卡片（用户 11-10 要求新增）。
+     规格对齐本项目已有的卡片外观（rounded-xl + border + 淡底 + shadow-nf），
+     而不是随便画一个框；引文是正文 HTML，套不了 HeroUI 的 React Card 组件，所以取同一套 token 与圆角/阴影。 */
+  
+
+  html[data-quote-style="card"] .rsshub-quote {
+    margin-top: 12px;
+    padding: 12px 14px;
+    border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+    border-left: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+    border-radius: 12px; /* = rounded-xl，与站内卡片一致 */
+    /* 用 --surface-secondary（HeroUI token，与站内 --entry-quote-bg 同源）：
+       第一版写的 var(--card) 在这个作用域里没有定义，量出来背景是透明的 */
+    background: color-mix(in srgb, var(--surface-secondary) 45%, transparent);
+    box-shadow: var(--shadow-nf, 0 1px 2px rgb(0 0 0 / 0.05));
+    color: color-mix(in srgb, var(--foreground) 82%, transparent);
+    font-size: 0.9375em;
+  }
+
+  html[data-quote-style="card"] .rsshub-quote-author {
+    display: block;
+    margin-bottom: 4px;
+    font-weight: 600;
+    color: color-mix(in srgb, var(--foreground) 92%, transparent);
+  }
+
+  .rsshub-quote-author {
+    display: block;
+    margin-bottom: 2px;
+    font-weight: 600;
+    color: color-mix(in srgb, var(--foreground) 90%, transparent);
+  }
+
+  /* RSSHub 有时用 hr 做分隔，去掉后靠引用块的间距区分；万一还有 hr 也压一压默认外边距 */
+  .entry-content hr {
+    margin: 1em 0;
+    border-color: var(--border);
+  }
+}
+
+@layer components {
+  /* 16-17：MCP 警戒区斜纹底。gradient 不能走 Tailwind arbitrary —— 会被编成
+     非法的 `background-color:`（浏览器整条丢弃 ⇒ 无斜条无红底，dist CSS 实锤）。
+     取值照 mockups/mcp-rework.html .warnzone 原值 + mcp-heroui 注释口径；
+     dark 用返工代码里那组值（mcp-heroui 是纯浅色页，无 dark 口径可抄）。 */
+  .mcp-warn-zone {
+    background:
+      repeating-linear-gradient(-45deg, rgba(220, 38, 38, 0.13) 0 14px, rgba(220, 38, 38, 0.05) 14px 28px),
+      #fef2f2;
+  }
+
+  .dark .mcp-warn-zone {
+    background:
+      repeating-linear-gradient(-45deg, rgba(248, 113, 113, 0.14) 0 14px, rgba(248, 113, 113, 0.05) 14px 28px),
+      rgba(69, 10, 10, 0.35);
+  }
+}
+
+/* ===========================================================================
+ * 16-19 MCP 表定制（按 HeroUI Table 文档 BEM 口径：secondary 原生逻辑 + 自定义外观）。
+ * 目标（:5200 A 段）：薄框无填充（斜纹穿体）+ 表头 7% veil（条纹隐约穿过）+
+ *   无列竖线、无行 hairline，行只靠留白分隔。框/行/圆角是同一套盒模型，
+ *   不对称只可能来自框与填充之间的 padding（这里零 padding + overflow 裁切）。
+ * 层叠注意（实测）：@heroui 表格样式是未分层 CSS（@layer 数量 0），恒压一切
+ *   @layer 工具类 —— 所以这整块故意不放 @layer，外观也不写回 TSX 工具类
+ *   （之前 veil 罩/列透明类就是这么白给的）；覆盖一律用更高特异度硬超，
+ *   不依赖样式表顺序。
+ * ========================================================================== */
+.mcp-table-root.table-root {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+/* 表头 7% 前景 veil：条纹隐约穿过（全透明=没颜色，实心条=盖住警告条，都不对） */
+.mcp-table-root .table__content .table__header {
+  background-color: color-mix(in oklab, var(--foreground) 7%, transparent);
+}
+/* 列底掀透明：不然 veil 被 secondary 实心 surface 盖住等于白罩 */
+.mcp-table-root .table__content .table__column {
+  background-color: transparent;
+}
+/* 去表头列间竖线（:5200 没有这东西） */
+.mcp-table-root .table__content .table__column::after {
+  content: none;
+}
+/* 去所有行 hairline（条纹上压线显脏；:5200 行只靠留白分隔） */
+.mcp-table-root .table__content .table__row .table__cell {
+  border-bottom-width: 0;
+}
+
+/* ===========================================================================
+ * 16-23 A 段表格逐项抄数（:5200 `Documents/Test/mcp-heroui` 实测量值）。
+ * 每行右侧注释是「:5200 量到的值 → 我们原来的值」，改动都对着这张表。
+ * ========================================================================== */
+/* 表头：内边距 12px（量到 6px 12px；HeroUI 默认 6px 16px）+ 字重 400（量到 400；默认 500）
+   + 行高 1.5（量到 11px×1.5=16.5 ⇒ 表头高 29；原先 14.67 ⇒ 27） */
+.mcp-table-root .table__content .table__column {
+  padding: 6px 12px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+/* 行：内边距 10px 12px（量到 10px 12px；默认 12px 16px） */
+.mcp-table-root .table__content .table__cell {
+  padding: 10px 12px;
+}
+/* 用途列左右零内边距：量到该列 92px 全给内容（AI 33 + 间距 4 + Feed 48 = 85），
+   我们的 cell 左右各 12px 只剩 68 ⇒ 两枚 chip 被迫换行、行高 72（量到 58） */
+.mcp-table-root .table__content .mcp-col-purpose {
+  padding-inline: 0;
+}
+/* 失败/测试结果行：量到失败卡挂在同一行的 grid 第二行（行内 gap 12，卡本身无缩进）；
+   表里另起一行 ⇒ 上一行下内边距 10 + 本行上内边距 2 = 12 才对得上 */
+.mcp-table-root .table__content .mcp-row-detail {
+  padding: 2px 12px 10px;
+}
+
+/* ---------------------------------------------------------------------------
+ * 表内 Chip + 图标按钮（A 段列表专用锚点类）。
+ * 量到（:5200）：Chip 高 22 / 11px / 字重 500 / 圆角 6 / 左右 8px；状态实色底，
+ *   连上 emerald-50·200·700、失败 red-50·200·700；用途 = 6% 前景底 + 边框 + 前景色。
+ *   图标按钮 28×28 / 圆角 6 / 前景色 60% / 悬停 6% 前景底；按钮组间距 2px。
+ * 外观全写这里不写回 TSX（同表格口径：HeroUI 未分层恒压工具类）。
+ * 色值出处：light 三色直接抄 :5200 量到的 oklch（= Tailwind 色板 emerald/red 50·200·700）；
+ *   dark 草图是纯浅色页没有对位 → 按同族 950 / 900 / 300 推（与返工草图 B 版口径一致）。
+ * ------------------------------------------------------------------------- */
+.mcp-table-root .mcp-chip {
+  height: 22px;
+  min-height: 22px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
+  color: var(--foreground);
+}
+.mcp-table-root .mcp-chip--ok {
+  border-color: oklch(90.5% 0.093 164.15); /* emerald-200 */
+  background-color: oklch(97.9% 0.021 166.113); /* emerald-50 */
+  color: oklch(50.8% 0.118 165.612); /* emerald-700 */
+}
+.mcp-table-root .mcp-chip--bad {
+  border-color: oklch(88.5% 0.062 18.334); /* red-200 */
+  background-color: oklch(97.1% 0.013 17.38); /* red-50 */
+  color: oklch(50.5% 0.213 27.518); /* red-700 */
+}
+.dark .mcp-table-root .mcp-chip--ok {
+  border-color: oklch(37.8% 0.077 168.94); /* emerald-900 */
+  background-color: oklch(26.2% 0.051 172.552); /* emerald-950 */
+  color: oklch(84.5% 0.143 164.978); /* emerald-300 */
+}
+.dark .mcp-table-root .mcp-chip--bad {
+  border-color: oklch(39.6% 0.141 25.723); /* red-900 */
+  background-color: oklch(25.8% 0.092 26.042); /* red-950 */
+  color: oklch(80.8% 0.114 19.571); /* red-300 */
+}
+.mcp-table-root .mcp-icon-btn {
+  width: 28px;
+  height: 28px;
+  min-width: 0;
+  padding: 0;
+  border-radius: 6px;
+  background-color: transparent;
+  color: color-mix(in oklab, var(--foreground) 60%, transparent);
+}
+.mcp-table-root .mcp-icon-btn:hover {
+  background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
+}
+
+/* -------------------------------------------------------------------------
+ * 社交卡片（列表预览）里的引文媒体。
+ *
+ * 故意放在所有 @layer 之外：Tailwind 的 utilities 层排在 components 之后，
+ * prose 的 !h-auto / max-w-full 会把这里设的样式覆盖掉。
+ * 未分层的规则优先级高于任何 @layer —— 这也是本项目早先踩过的同一个坑。
+ *
+ * 12-11：引文里的媒体原来竖排（RSSHub 在图片之间放 `<br>`），改成并排。
+ * 把紧贴图片的 `<br>` 藏掉（不动正文里的其它换行）。
+ *
+ * 42-9：**尺寸不再由这里管**。原来写死 `max-width/max-height: 112px`（42-8 一度改成
+ * `width:auto + max-height`），等于给引文图单开一套 CSS 口径 —— 而引文内外的 `<img>`
+ * 走的是同一个 `ArticleImage`，逻辑本该一套，区别只剩外层那个引文框。
+ * 现在尺寸由 `useFittedImageBox`（量容器宽 + 按原图比例算盒子）统一负责，
+ * 这里只留「图片之间不换行」这一条排版规则。
+ * ------------------------------------------------------------------------ */
+.entry-card .rsshub-quote img + br,
+.entry-card .rsshub-quote br:has(+ img),
+.entry-card .rsshub-quote br:has(+ video) {
+  display: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * 24-6：正文强调（阅读区 + 时间线内展开共用 `.reading-prose` 挂载点）。
+ *
+ * 故意放在所有 @layer 之外（与上面社交卡片引文媒体同理）：未分层规则赢过
+ * utilities 层的 prose 系列，写进 components 层会被 `prose-strong:` 盖掉。
+ *   - 正文 body 变浅到约 68%，加粗保持 800 + 100% 最黑 —— 用明暗差突出加粗；
+ *   - strong 无衬底（背景清掉，免得跟随 mark/高亮底色）；
+ *   - blockquote 斜体**只动默认档**（data-quote-style="block"）：用户在外观里
+ *     切了 divider / card 就听他的，那两档一行不动。
+ * ------------------------------------------------------------------------ */
+.reading-prose {
+  /* 正文角色字族由 inline style / 按角色规则覆盖；默认仍用主题正文栈，不继承界面字体 */
+  font-family: var(--krss-theme-font-family);
+  color: var(--reading-body-color, color-mix(in srgb, var(--foreground) 68%, transparent));
+}
+
+/* `<b>` 与 `<strong>` 一起写：生产库里 1060 篇用 <b>、775 篇用 <strong>，
+   Tailwind typography 只覆盖 strong，<b> 会掉回浏览器默认的 bolder + 继承的
+   68% 正文色 —— 表现为「加粗设置对一部分文章不生效、颜色还偏浅」。 */
+.reading-prose :where(strong, b) {
+  font-weight: var(--reading-strong-font-weight, 800);
+  /* 「正文加粗字体颜色」有值时由 ArticleProse 以 --reading-strong-color 下发；
+     缺省回退到前景色，保持现状不变。 */
+  color: var(--reading-strong-color, var(--foreground));
+  background-color: transparent;
+  background-image: none;
+}
+
+/* ------------------------------------------------------------------------
+   正文各角色排版令牌（L0 第二批：标题/表格/行内代码/图片/链接/列表）。
+   默认值 = prose 插件当前实际渲染值，纯重构、改前改后像素一致。
+   两条设计约定：
+   1) 未分层规则赢过 @layer utilities 里的 prose-* 工具类（这是能覆盖的前提）。
+   2) 纵向 margin 与 prose 的 `> :first-child/:last-child` 归零逻辑纠缠，
+      故 set 纵向 margin 时一律加 `:not(:first-child)/:not(:last-child)` 守卫，
+      让首/末子的归零仍然生效（否则会把首元素顶出多余间距，跨文章出错）。
+   颜色/描边暂不在此处设（color 空间序列化易差、且属阶段③用户可调），保持继承。
+   h4–h6 因当前语料无样本，待补 fixture 实测后再加，避免凭肉眼估。
+   ------------------------------------------------------------------------ */
+.reading-prose :where(h2) {
+  font-size: var(--reading-h2-font-size, 1.5em);
+  font-weight: var(--reading-h2-font-weight, 700);
+  line-height: var(--reading-h2-line-height, 1.3333333);
+  letter-spacing: var(--reading-h2-letter-spacing, normal);
+}
+.reading-prose :where(h2):not(:first-child) {
+  margin-top: var(--reading-h2-margin-top, 2em);
+}
+.reading-prose :where(h2):not(:last-child) {
+  margin-bottom: var(--reading-h2-margin-bottom, 1em);
+}
+
+.reading-prose :where(h3) {
+  font-size: var(--reading-h3-font-size, 1.25em);
+  font-weight: var(--reading-h3-font-weight, 600);
+  line-height: var(--reading-h3-line-height, 1.6);
+  letter-spacing: var(--reading-h3-letter-spacing, normal);
+}
+.reading-prose :where(h3):not(:first-child) {
+  margin-top: var(--reading-h3-margin-top, 1.6em);
+}
+.reading-prose :where(h3):not(:last-child) {
+  margin-bottom: var(--reading-h3-margin-bottom, 0.6em);
+}
+
+/* h4（prose 定义为 1em/600/1.5，上下间距 1.5em/0.5em）。h5/h6 prose 未单独定义，
+   等同正文（1em/500/1.8、无间距），令牌化以便阶段③可调。 */
+.reading-prose :where(h4) {
+  font-size: var(--reading-h4-font-size, 1em);
+  font-weight: var(--reading-h4-font-weight, 600);
+  line-height: var(--reading-h4-line-height, 1.5);
+  letter-spacing: var(--reading-h4-letter-spacing, normal);
+}
+.reading-prose :where(h4):not(:first-child) {
+  margin-top: var(--reading-h4-margin-top, 1.5em);
+}
+.reading-prose :where(h4):not(:last-child) {
+  margin-bottom: var(--reading-h4-margin-bottom, 0.5em);
+}
+.reading-prose :where(h5) {
+  font-size: var(--reading-h5-font-size, inherit);
+  font-weight: var(--reading-h5-font-weight, inherit);
+  line-height: var(--reading-h5-line-height, inherit);
+  letter-spacing: var(--reading-h5-letter-spacing, normal);
+}
+.reading-prose :where(h6) {
+  font-size: var(--reading-h6-font-size, inherit);
+  font-weight: var(--reading-h6-font-weight, inherit);
+  line-height: var(--reading-h6-line-height, inherit);
+  letter-spacing: var(--reading-h6-letter-spacing, normal);
+}
+
+/* 表格：整体字号/行高随正文缩放；表头字重 600（单元格内外边距与首末列归零属
+   prose 流式规则，L0 不动，留待阶段③的表格控件统一处理）。 */
+.reading-prose :where(table) {
+  font-size: var(--reading-table-font-size, 0.875em);
+  line-height: var(--reading-table-line-height, 1.7142857);
+}
+.reading-prose :where(th) {
+  font-weight: var(--reading-table-head-font-weight, 600);
+}
+
+/* 行内代码（排除 pre 内代码，pre 的字体已单独令牌化）。 */
+.reading-prose :where(:not(pre) > code) {
+  font-size: var(--reading-inline-code-font-size, 0.875em);
+  font-weight: var(--reading-inline-code-font-weight, 600);
+  line-height: var(--reading-inline-code-line-height, 1.8);
+  padding: var(--reading-inline-code-padding, 2px 6px);
+  border-radius: var(--reading-inline-code-radius, 6px);
+}
+
+/* 图片圆角（外边距/阴影属布局与配色，留待阶段③）。 */
+.reading-prose :where(img) {
+  border-radius: var(--reading-img-radius, 4px);
+}
+
+/* 链接下划线偏移。 */
+.reading-prose :where(a) {
+  text-underline-offset: var(--reading-link-underline-offset, 3px);
+}
+
+/* 列表缩进。 */
+.reading-prose :where(ol, ul) {
+  padding-left: var(--reading-list-padding-left, 1.625em);
+}
+.reading-prose :where(li) {
+  padding-left: var(--reading-li-padding-left, 0.375em);
+}
+
+html[data-quote-style="block"] .reading-prose blockquote {
+  font-style: italic;
+}
+
+/* 正文就地编辑（阶段④）：编辑态禁选中、光标提示可点，悬浮角色打虚线框。
+   放在 @layer 之外，保证能压过 prose 工具类的 hover 效果。 */
+.reading-edit-mode {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.reading-edit-mode * {
+  cursor: crosshair;
+}
+.reading-role-hit {
+  outline: 2px dashed var(--accent-ink);
+  outline-offset: 3px;
+  border-radius: 3px;
+  background-color: color-mix(in srgb, var(--accent-ink) 9%, transparent);
+}
+
+/* 卡片里的视频与正文详情页一致：等比完整显示（contain），不再裁切放大。
+   16:9 皮肤由播放器 skinStyle 决定；原来的 `max-height: 320px` 会把竖屏视频
+   二次裁切/压扁，去掉。cover 会把竖屏视频裁掉两侧（用户报的「缩放有问题」）。 */
+.entry-card video {
+  max-height: none;
+  object-fit: contain;
+}
+
+.entry-card .rsshub-quote .article-video-badge {
+  width: 32px;
+  height: 32px;
+}
+
+.entry-card .rsshub-quote .article-video-badge svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---------------------------------------------------------------------------
+ * 12-16 / 12-17：超长标题的跑马灯（悬浮滚动）。
+ * HeroUI 没有对应组件（ScrollShadow 是滚动阴影），所以是自写 keyframes +
+ * 由组件按「内容宽 - 容器宽」写进的 --marquee-distance 变量。
+ * ------------------------------------------------------------------------ */
+@keyframes krss-marquee {
+  0%,
+  15% {
+    transform: translateX(0);
+  }
+  85%,
+  100% {
+    transform: translateX(var(--marquee-distance, 0px));
+  }
+}
+
+.marquee-track {
+  will-change: transform;
+}
+
+.marquee:hover .marquee-track,
+.marquee:focus-within .marquee-track {
+  animation: krss-marquee 5s linear infinite alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marquee:hover .marquee-track,
+  .marquee:focus-within .marquee-track {
+    animation: none;
+  }
+}
+
+/* ------------------------------------------------------------------
+ * 18 批：圆角统一（组件 / 表单 / 订阅图标 三个旋钮）
+ *
+ * 旋钮本身写的是 **HeroUI 自己的变量**（`--radius` / `--field-radius`，落在 <html> 上），
+ * 所有读它们的组件一起变，不必逐个组件改。这里只留两条「组件内部取的不是 --radius」的收口：
+ *
+ * 1) HeroUI 的 `Button` 自己用的是 `calc(var(--radius) * 3)`（出厂 24px），
+ *    不拉齐就会出现「组件圆角改了、按钮却没跟」。属性只在**非默认档**出现 ⇒ 默认状态一个字都不碰。
+ * 2) 订阅图标（12-18 的独立档位，用户要求与组件分开设）。
+ *
+ * 未分层书写是故意的：HeroUI 的组件样式在 @layer components 里，未分层优先级更高。
+ * ------------------------------------------------------------------ */
+html[data-component-radius] [data-slot="button"] {
+  border-radius: var(--radius);
+}
+
+html[data-icon-radius] [data-slot="feed-avatar"],
+html[data-icon-radius] [data-slot="feed-icon"] {
+  border-radius: var(--ui-icon-radius);
+}
+
+/* ------------------------------------------------------------------
+ * 合列正文栏的圆角裁剪：卡片档用 overflow:clip（裁剪边缘直接跟随
+ * border-radius，不会像 clip-path 那样出现两套圆角过渡不同步导致角上缺一块）。
+ * Safari 16 以下不支持 overflow:clip，退回 clip-path；老浏览器上过渡可能仍不同步，
+ * 但至少保证内容不会溢出圆角。
+ * ------------------------------------------------------------------ */
+@supports not (overflow: clip) {
+  /* 贴顶档是 rounded-none（直角），不能再用 12px 圆角裁，否则又露缺口 */
+  [data-testid="inline-article-pane"]:not(.rounded-none) {
+    clip-path: inset(0 round 12px);
+  }
+}
+
+/* ------------------------------------------------------------------
+ * 朗读当前段高亮（56 批 · 文本朗读）
+ * 朗读时给当前块级元素加 .tts-speaking，柔和高亮并留出滚动余量。
+ * ------------------------------------------------------------------ */
+.entry-content .prose .tts-speaking {
+  background-color: color-mix(in srgb, var(--accent-ink) 15%, transparent);
+  border-radius: 4px;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-ink) 15%, transparent);
+  scroll-margin-block: 30vh;
+  transition:
+    background-color 0.2s ease,
+    box-shadow 0.2s ease;
+}

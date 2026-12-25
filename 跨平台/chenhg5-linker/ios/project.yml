@@ -1,0 +1,119 @@
+# XcodeGen spec for Linker for iOS. `make ios-project` generates
+# Linker.xcodeproj (not committed). See ios/README.md.
+name: Linker
+options:
+  bundleIdPrefix: dev.linker
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    # iPhone only for the first TestFlight builds; iPad ("1,2") returns
+    # once its layouts are tested.
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    # Set with `xcodebuild DEVELOPMENT_TEAM=...` or in Xcode; empty builds
+    # unsigned for the simulator.
+    DEVELOPMENT_TEAM: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    # gomobile's framework is a static library built without bitcode.
+    ENABLE_BITCODE: NO
+targets:
+  Linker:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.linker.ios
+        PRODUCT_NAME: Linker
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Mist blue, the default accent: system alerts and anything drawn
+        # before Linker's own accent arrives (docs/ios-design.md).
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/Linker.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+    dependencies:
+      - target: LinkerTunnel
+      - target: LinkerWidgets
+      - framework: Frameworks/Linkerkit.xcframework
+        embed: false
+      - sdk: NetworkExtension.framework
+      # The Go library refers to UIKit (UIDevice) and libresolv; a static
+      # library does not link them by itself.
+      - sdk: UIKit.framework
+      - sdk: libresolv.tbd
+  LinkerTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Tunnel
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.linker.ios.tunnel
+        PRODUCT_NAME: LinkerTunnel
+        INFOPLIST_FILE: Tunnel/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Tunnel/LinkerTunnel.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+    dependencies:
+      - framework: Frameworks/Linkerkit.xcframework
+        embed: false
+      - sdk: NetworkExtension.framework
+      # The Go library refers to UIKit (UIDevice) and libresolv; a static
+      # library does not link them by itself.
+      - sdk: UIKit.framework
+      - sdk: libresolv.tbd
+  # The home screen widget and, on iOS 18, the Control Center control. It
+  # runs no Linker: it reads widget.json (the app writes it) and turns the
+  # Packet Tunnel on and off through NetworkExtension.
+  LinkerWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.linker.ios.widgets
+        PRODUCT_NAME: LinkerWidgets
+        INFOPLIST_FILE: Widgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Widgets/LinkerWidgets.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+    dependencies:
+      - sdk: NetworkExtension.framework
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+  # Screenshots of every screen from fixture data (ios/scripts/screenshots.sh,
+  # `make ios-screenshots`; CI uploads them). Hosted in the app, no UI
+  # automation.
+  LinkerScreenshots:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Screenshots
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.linker.ios.screenshots
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Linker.app/Linker"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: Linker
+schemes:
+  Linker:
+    build:
+      targets:
+        Linker: all
+        LinkerTunnel: all
+        LinkerWidgets: all
+    test:
+      config: Debug
+      targets:
+        - LinkerScreenshots

@@ -1,0 +1,12 @@
+services:
+  krss:
+    image: ghcr.io/kue02/krss:latest
+    container_name: krss
+    ports:
+      - "8090:8090"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - KRSS_LOG_LEVEL=info
+      # - KRSS_SWAGGER=true  # Enable Swagger API docs at /swagger/index.html
+    restart: always
