@@ -1,5 +1,7 @@
 import ApplicationServices
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 酷狗音乐的「喜欢」。它没有脚本接口(无 .sdef);菜单栏「播放控制」里「喜欢歌曲」(⌘L)按一下翻转当前这首,标题却一直不变,
 /// 状态读主窗口播放条上那颗心(辅助功能描述「取消收藏」= 喜欢了,「收藏」= 没喜欢)。窗口隐藏、最小化时照样读得到;主窗口关掉
@@ -28,7 +30,10 @@ public enum KugouMenuControl {
     public static func readFavorited() -> Bool? { favorite.read() }
 
     /// 设成喜欢 / 不喜欢,返回到没到(见 `MenuTitleFavorite.set`)。会阻塞,别在主线程调。
-    public static func setFavorited(_ value: Bool) -> Bool { favorite.set(value) }
+    /// `shown` 是点的时候屏上那一首,在放的已经换了就不按(见 `FavoriteTrackCheck`)。
+    public static func setFavorited(_ value: Bool, shown: PlaybackStateFile.Tags?) -> FavoriteWriteResult {
+        favorite.set(value) { FavoriteTrackCheck.stillPlaying(shown, player: .kugou) }
+    }
 
     /// 在各窗口里找总时长文字所在的那一层,读同层(含下一层)那颗心。
     static func playBarFavorited() -> Bool? {

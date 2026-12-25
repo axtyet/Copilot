@@ -1,8 +1,9 @@
 import Foundation
 
-/// 设置窗口节日彩蛋的判据:此刻是哪个节日、背景飘落什么时候播、侧栏换什么图标、连点 App 图标怎么算(14 章决策 291、294、295、302)。
+/// 节日彩蛋的判据:此刻是哪个节日、背景飘落什么时候播、侧栏换什么图标、连点 App 图标怎么算(14 章决策 291、294、295、302、346)。
 ///
-/// 界面在 App 一侧(`Settings/FestivalEasterEgg.swift`),这里只放能单测的纯判断。六段日期互不重叠,同一刻最多一个节日。
+/// 界面在 App 一侧(设置窗口 `Settings/FestivalEasterEgg.swift`,程序坞图标 `FestivalDockIcon` 和
+/// `Settings/FestivalDockIconController.swift`),这里只放能单测的纯判断。八段日期互不重叠,同一刻最多一个节日。
 public enum SeasonalEasterEgg {
     /// 有彩蛋的节日。原始值是调试深链 `debug/seasonal?festival=` 的写法。
     public enum Festival: String, CaseIterable, Equatable, Sendable {
@@ -18,6 +19,10 @@ public enum SeasonalEasterEgg {
         case halloween
         /// 愚人节:公历 4 月 1 日。
         case aprilFools = "aprilfools"
+        /// 中秋:农历八月十五(不含闰八月)。
+        case midAutumn = "midautumn"
+        /// 世界音乐日:公历 6 月 21 日。
+        case worldMusicDay = "worldmusicday"
     }
 
     /// 调试深链强制的结果:强制某个节日,或强制哪个都不是。不强制(跟日期走)用 nil 表示。
@@ -40,10 +45,13 @@ public enum SeasonalEasterEgg {
     public static let christmasDays: ClosedRange<Int> = 20...26
     /// 春节的最后一天是正月初几(从除夕起算,含两端)。
     public static let springFestivalLastDay = 7
-    /// 情人节、万圣节、愚人节是公历哪一天(各只有这一天)。
+    /// 情人节、万圣节、愚人节、世界音乐日是公历哪一天(各只有这一天)。
     public static let valentinesDay = (month: 2, day: 14)
     public static let halloweenDay = (month: 10, day: 31)
     public static let aprilFoolsDay = (month: 4, day: 1)
+    public static let worldMusicDay = (month: 6, day: 21)
+    /// 中秋是农历哪一天(只这一天)。
+    public static let midAutumnLunarDay = (month: 8, day: 15)
 
     /// 圣诞季:本机时区下 12 月 20 日 0 点起、到 12 月 26 日 23:59:59 止。
     ///
@@ -83,6 +91,20 @@ public enum SeasonalEasterEgg {
         isGregorianDay(aprilFoolsDay, date: date, calendar: calendar)
     }
 
+    /// 世界音乐日:本机时区下 6 月 21 日 0 点起、到 23:59:59 止,只这一天。按公历算、时区取 `calendar` 的(理由同圣诞)。
+    public static func isWorldMusicDay(date: Date, calendar: Calendar = .autoupdatingCurrent) -> Bool {
+        isGregorianDay(worldMusicDay, date: date, calendar: calendar)
+    }
+
+    /// 中秋:本机时区下农历八月十五 0 点起、到 23:59:59 止,只这一天;闰八月的十五不算(见 14 章决策 346)。
+    /// 农历换算同春节:用 `Calendar(identifier: .chinese)`,时区取 `calendar` 的。
+    public static func isMidAutumn(date: Date, calendar: Calendar = .autoupdatingCurrent) -> Bool {
+        var chinese = Calendar(identifier: .chinese)
+        chinese.timeZone = calendar.timeZone
+        let parts = chinese.dateComponents([.month, .day, .isLeapMonth], from: date)
+        return parts.month == midAutumnLunarDay.month && parts.day == midAutumnLunarDay.day && parts.isLeapMonth != true
+    }
+
     /// 春节:本机时区下农历除夕 0 点起、到正月初七 23:59:59 止。除夕是正月初一的前一天,腊月可能只有二十九天,
     /// 所以按「哪一天之后紧接着正月初一」推,不写死腊月三十。
     ///
@@ -113,6 +135,8 @@ public enum SeasonalEasterEgg {
         if isValentinesDay(date: date, calendar: calendar) { return .valentine }
         if isHalloween(date: date, calendar: calendar) { return .halloween }
         if isAprilFools(date: date, calendar: calendar) { return .aprilFools }
+        if isMidAutumn(date: date, calendar: calendar) { return .midAutumn }
+        if isWorldMusicDay(date: date, calendar: calendar) { return .worldMusicDay }
         return nil
     }
 
@@ -177,19 +201,81 @@ public enum SeasonalEasterEgg {
         case .valentine?: return .symbol("heart.fill")
         case .halloween?: return .bat
         case .aprilFools?: return .symbol("theatermasks.fill")
+        case .midAutumn?: return .symbol("moon.stars.fill")
+        case .worldMusicDay?: return .symbol("music.mic")
         case nil: return nil
         }
     }
 
-    /// 侧栏底部的节日装饰放得下才画:最后一行的下沿到装饰的上沿至少隔 `gap`。两个位置取同一个坐标系(往下为正);
-    /// 最后一行还没量到时传 `.infinity`,不画。侧栏矮到放不下时让位,不压导航项。
-    public static func sidebarDecorationFits(lastRowBottom: Double, decorationTop: Double, gap: Double) -> Bool {
-        lastRowBottom + gap <= decorationTop
+    /// 侧栏底部的节日摆件画多大:先试原尺寸,不够换缩小版,再不够不画,不压导航项。
+    public enum SidebarOrnamentFit: String, Equatable, Sendable {
+        case full, compact, hidden
+
+        /// 原尺寸的高、最后一行下面至少留多少、缩小版的倍数。
+        public static let fullHeight: Double = 136
+        public static let gap: Double = 12
+        public static let compactScale: Double = 0.7
+
+        /// `space`:最后一行的下沿到侧栏下沿的距离。最后一行还没量到时是负无穷,不画。
+        public static func pick(space: Double) -> SidebarOrnamentFit {
+            if space >= fullHeight + gap { return .full }
+            return space >= fullHeight * compactScale + gap ? .compact : .hidden
+        }
+
+        public var scale: Double {
+            switch self {
+            case .full: return 1
+            case .compact: return Self.compactScale
+            case .hidden: return 0
+            }
+        }
+
+        public var height: Double { Self.fullHeight * scale }
+    }
+
+    /// 调试深链 `debug/seasonal?ornament=` 让侧栏的摆件做什么:点一下、按减弱动态效果点一下、当作指针移上去、移开,
+    /// 以及不看余高、直接当作缩小版 / 不画 / 交还给余高(设置窗口有最小高度,真机上平时拉不到那两档)。
+    public enum OrnamentAct: String, CaseIterable, Equatable, Sendable {
+        case click, reduced, hover, leave, compact, hidden, auto
+
+        /// 要不要动档位,动的话强制成哪一档(nil 是交还给余高)。
+        public var fit: (changes: Bool, forced: SidebarOrnamentFit?) {
+            switch self {
+            case .compact: return (true, .compact)
+            case .hidden: return (true, .hidden)
+            case .auto: return (true, nil)
+            case .click, .reduced, .hover, .leave: return (false, nil)
+            }
+        }
+    }
+
+    /// 调试深链 `debug/seasonal?pile=` 让设置卡片边上的堆积做什么:定死在百分之几、交还给它自己长(从头来)、
+    /// 当作鼠标沿着看得见的卡扫一遍。
+    public enum PileAct: Equatable, Sendable {
+        case thickness(Int), auto, shake
+
+        public init?(query: String) {
+            switch query {
+            case "auto": self = .auto
+            case "shake": self = .shake
+            default:
+                guard let percent = Double(query), percent >= 0, percent <= 100 else { return nil }
+                self = .thickness(Int(percent))
+            }
+        }
+
+        public var queryValue: String {
+            switch self {
+            case let .thickness(percent): return String(percent)
+            case .auto: return "auto"
+            case .shake: return "shake"
+            }
+        }
     }
 
     /// 连点图标凑够之后给什么反馈。
     public enum BurstStyle: Equatable, Sendable {
-        /// 来一阵节日的粒子(雪和彩带、金红碎屑、烟花、爱心、一群蝙蝠、问号和彩纸),同时飘一句祝福。
+        /// 来一阵节日的粒子(雪和彩带、金红碎屑、烟花、爱心、一群蝙蝠、问号和彩纸、升起的满月、四角喷出的音符),同时飘一句祝福。
         case particles
         /// 只出祝福,不带动画。
         case greetingOnly
@@ -199,9 +285,23 @@ public enum SeasonalEasterEgg {
         reduceMotion ? .greetingOnly : .particles
     }
 
-    /// 连点凑够时关于页的 App 图标(连同戴着的配件)要不要原地转一整圈:只有愚人节,而且没开「减弱动态效果」。
+    /// 连点凑够时关于页的 App 图标要不要原地转一整圈:只有愚人节,而且没开「减弱动态效果」。
     public static func burstSpinsIcon(festival: Festival?, reduceMotion: Bool) -> Bool {
         festival == .aprilFools && !reduceMotion
+    }
+
+    /// 连点那一阵换成金色版的概率是 1 / `goldenBurstOdds`:全金碎屑,加一张金唱片从上沿转着落下(见 14 章决策 346)。
+    public static let goldenBurstOdds = 50
+
+    /// 这一阵是不是金色版。随机源可注入,单测用固定种子;只在节日里的连点 / 调试来一阵时问。
+    /// 只取一次 `next()` 取模:别换成 `Int.random(in:using:)`,它拒绝采样,随机源恒为 0 时永远取不完。
+    public static func isGoldenBurst<R: RandomNumberGenerator>(using rng: inout R) -> Bool {
+        rng.next() % UInt64(goldenBurstOdds) == 0
+    }
+
+    public static func isGoldenBurst() -> Bool {
+        var rng = SystemRandomNumberGenerator()
+        return isGoldenBurst(using: &rng)
     }
 
     /// 关于页连点 App 图标的计数:`window` 秒内点满 `requiredTaps` 下算一次,算完清零重新数。

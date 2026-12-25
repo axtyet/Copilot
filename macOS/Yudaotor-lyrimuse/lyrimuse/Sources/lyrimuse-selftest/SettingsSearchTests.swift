@@ -71,6 +71,8 @@ func runSettingsSearchTests() {
                 "设置搜索: Last.fm 页分段键名与源码一致")
     let discordSectionCases = enumCaseNames(after: "private enum DiscordSection:", in: accountTab)
     expectEqual(discordSectionCases, ["display", "buttons", "privacy"], "设置搜索: Discord 页三个分段")
+    let listenBrainzSectionCases = enumCaseNames(after: "private enum ListenBrainzSection:", in: accountTab)
+    expectEqual(listenBrainzSectionCases, ["stats", "chart", "footprint", "settings"], "设置搜索: ListenBrainz 页四个分段")
     expectEqual(accountTab.contains("@AppStorage(SettingsSearchCatalog.discordSectionKey)"), true,
                 "设置搜索: Discord 页分段键取目录常量")
     let playerSectionCases: [String] = {
@@ -105,7 +107,10 @@ func runSettingsSearchTests() {
     expectEqual(LyricsSurface.overlay.appearanceSectionRawValue, appearanceSectionCases.first,
                 "设置搜索: 「歌词显示」页默认分段 = 枚举第一个 case")
 
-    // 有页内分段的面板一共五处。再加一处时这条会红 —— 提醒除了往目录里登记,还要接上设置窗的
+    expectEqual(SettingsSearchCatalog.listenBrainzSectionDefault, listenBrainzSectionCases.first,
+                "设置搜索: ListenBrainz 页默认分段 = 枚举第一个 case")
+
+    // 有页内分段的面板一共六处。再加一处时这条会红 —— 提醒除了往目录里登记,还要接上设置窗的
     // 前进 / 后退(SettingsView 的 `section(of:)` / `applySection`),漏了不报错、只表现成后退键
     // 把那几步整个跳过。
     let catalogSectionKeys = Set(entries.compactMap(\.sectionKey))
@@ -113,13 +118,15 @@ func runSettingsSearchTests() {
                                      LyricsSurface.appearanceSectionStorageKey,
                                      SettingsSearchCatalog.lastfmSectionKey,
                                      SettingsSearchCatalog.discordSectionKey,
+                                     SettingsSearchCatalog.listenBrainzSectionKey,
                                      SettingsSearchCatalog.playerSectionKey],
-                "设置搜索: 页内分段只有这五处(新加一处要一并接上前进/后退)")
+                "设置搜索: 页内分段只有这六处(新加一处要一并接上前进/后退)")
     let sectionKeyTokens = [
         LyricsSurface.appearanceSectionStorageKey: "LyricsSurface.appearanceSectionStorageKey",
         SettingsSearchCatalog.lyricsSectionKey: "SettingsSearchCatalog.lyricsSectionKey",
         SettingsSearchCatalog.lastfmSectionKey: "SettingsSearchCatalog.lastfmSectionKey",
         SettingsSearchCatalog.discordSectionKey: "SettingsSearchCatalog.discordSectionKey",
+        SettingsSearchCatalog.listenBrainzSectionKey: "SettingsSearchCatalog.listenBrainzSectionKey",
         SettingsSearchCatalog.playerSectionKey: "SettingsSearchCatalog.playerSectionKey",
     ]
     for key in catalogSectionKeys {
@@ -148,6 +155,8 @@ func runSettingsSearchTests() {
             if !lastfmSectionCases.contains(value) { badSections.append("\(entry.titleKey)→\(value)") }
         case (SettingsSearchCatalog.discordSectionKey?, let value?):
             if !discordSectionCases.contains(value) { badSections.append("\(entry.titleKey)→\(value)") }
+        case (SettingsSearchCatalog.listenBrainzSectionKey?, let value?):
+            if !listenBrainzSectionCases.contains(value) { badSections.append("\(entry.titleKey)→\(value)") }
         case (SettingsSearchCatalog.playerSectionKey?, let value?):
             if !playerSectionCases.contains(value) { badSections.append("\(entry.titleKey)→\(value)") }
         default:
@@ -286,8 +295,8 @@ func runSettingsSearchTests() {
     }
     expectEqual(contentGroupTitles(LyricsSurface.overlay.appearanceSectionRawValue), ["读音", "译文", "下一句", "下一句排法"],
                 "设置搜索: 悬浮歌词「内容」几行都登记在悬浮歌词那一段")
-    expectEqual(contentGroupTitles(SettingsSearchCatalog.lyricsWindowSectionValue), ["读音", "进度条", "译文"],
-                "设置搜索: 歌词窗口「内容」三行都登记在歌词窗口那一段(进度条只在迷你)")
+    expectEqual(contentGroupTitles(SettingsSearchCatalog.lyricsWindowSectionValue), ["读音", "进度条", "译文", "统计来源"],
+                "设置搜索: 歌词窗口「内容」几行都登记在歌词窗口那一段(进度条只在迷你,统计来源在两个账号都连着时才有)")
     let allowlistedButIndexed = intentionallyUnindexed.filter { indexedTitles.contains($0) }.sorted()
     expectEqual(allowlistedButIndexed, [], "设置搜索: 白名单与目录不重叠")
 
@@ -378,6 +387,46 @@ func runSettingsSearchTests() {
     expectEqual(lastfmHits.count == SettingsSearchMatcher.ranked(entries, query: "Last.fm", title: { $0.titleKey }, secondary: { $0.keywords + $0.pathKeys }).count
                 && lastfmHits.contains { $0.titleKey == "Scrobble 规则" }, true,
                 "目录: 搜「lastfm」跟搜「Last.fm」命中同样多条,含 Last.fm 页的 Scrobble 规则")
+    // 大模型「服务」菜单里的每一家(按预设表取英文名,外加中文名和公司名)都能把「翻译来源」搜出来,新加预设漏了关键词会红。
+    func findsTranslationEngines(_ query: String) -> Bool {
+        SettingsSearchMatcher.ranked(entries, query: query, title: { $0.titleKey }, secondary: { $0.keywords + $0.pathKeys })
+            .contains { $0.titleKey == "翻译来源" }
+    }
+    let vendorQueries = TranslationLLM.presets.map(\.name)
+        + ["通义千问", "智谱", "硅基流动", "豆包", "Anthropic", "Moonshot", "月之暗面", "GLM", "zai", "火山方舟", "byteplus", "claude"]
+    expectEqual(vendorQueries.filter { !findsTranslationEngines($0) }, [],
+                "目录: 大模型的各家服务名(Claude、通义千问、Kimi、智谱 / Z.ai、硅基流动、豆包 / BytePlus 等)都搜得到翻译来源")
+    // 两个收听账号的「榜单」「足迹」都搜得到,落到各自那一段;热力图在「足迹」段,不在 ListenBrainz「统计」段的收听历史里。
+    func accountHits(_ query: String) -> [String] {
+        SettingsSearchMatcher.ranked(entries, query: query, title: { $0.titleKey }, secondary: { $0.keywords + $0.pathKeys })
+            .compactMap { entry in
+                guard case .account(let name) = entry.destination, name == "lastfm" || name == "listenBrainz" else { return nil }
+                return "\(name)/\(entry.sectionValue ?? "-")/\(entry.titleKey)"
+            }
+    }
+    expectEqual(accountHits("榜单"), ["listenBrainz/chart/收听最多", "lastfm/chart/收听最多"], "目录: 搜「榜单」落到两个账号页的「收听最多」")
+    expectEqual(Set(accountHits("足迹")),
+                Set(["收听足迹", "收听时段", "歌手地区分布", "那年今日"].flatMap { ["listenBrainz/footprint/\($0)", "lastfm/onThisDay/\($0)"] }),
+                "目录: 搜「足迹」落到两个账号页「足迹」段的四张卡")
+    expectEqual(accountHits("热力图"), ["listenBrainz/footprint/收听足迹", "lastfm/onThisDay/收听足迹"],
+                "目录: 搜「热力图」落到两个账号页的「收听足迹」,不再落到 ListenBrainz 的收听历史")
+    expectEqual([accountHits("最近记录"), accountHits("最近收听")],
+                [["lastfm/stats/最近记录", "listenBrainz/stats/最近收听"], ["listenBrainz/stats/最近收听", "lastfm/stats/最近记录"]],
+                "目录: 最近收听(ListenBrainz)和最近记录(Last.fm)两种叫法都落到两个账号页的统计段,标题对上的那页在前")
+    expectEqual(accountHits("统计来源"), [], "目录: 「统计来源」不在账号页")
+    expectEqual(entries.filter { $0.titleKey == "统计来源" }.map { $0.pathKeys + [$0.sectionValue ?? "-"] },
+                [["歌词显示", "歌词窗口", "内容", SettingsSearchCatalog.lyricsWindowSectionValue]], "目录: 「统计来源」在歌词窗口那一段「全部设置」抽屉的「内容」组")
+    expectEqual(accountHits("补交").contains("listenBrainz/-/待补交的收听") && accountHits("补交").contains("lastfm/-/待补交的收听"), true,
+                "目录: 搜「补交」落到两个账号页页头的待补交")
+    // 「补交」作别名标题(各语言的叫法都进搜索,英文 Backfill);常见英文同义词写进关键词。
+    let backfillEntries = entries.filter { $0.titleKey == "待补交的收听" }
+    expectEqual(backfillEntries.count == 2
+                && backfillEntries.allSatisfy { $0.alternateTitleKeys == ["补交"] && ["pending", "unsent", "offline"].allSatisfy($0.keywords.contains) },
+                true, "目录: 两个账号页的待补交都带别名「补交」和 pending / unsent / offline")
+    expectEqual(entries.filter { ["从 Last.fm 同步", "从 ListenBrainz 同步"].contains($0.titleKey) }
+                    .allSatisfy { ["import", "migrate"].allSatisfy($0.keywords.contains) }, true,
+                "目录: 两个「从 X 同步」带 import / migrate")
+    expectEqual(entries.first { $0.titleKey == "收听里程碑" }?.keywords.contains("ListenBrainz"), true, "目录: 收听里程碑搜 ListenBrainz 也找得到")
     let qqHits = SettingsSearchMatcher.ranked(entries, query: "QQ", title: { $0.titleKey }, secondary: { $0.keywords + $0.pathKeys })
     expectEqual(qqHits.map(\.titleKey).contains("歌词来源"), true, "目录: 搜「QQ」能落到「歌词来源」卡")
     expectEqual(qqHits.map(\.titleKey).contains("音乐 App"), true, "目录: 搜「QQ」也能落到「音乐 App」卡")
@@ -388,6 +437,10 @@ func runSettingsSearchTests() {
         let hits = SettingsSearchMatcher.ranked(entries, query: query, title: { $0.titleKey }, secondary: { $0.keywords + $0.pathKeys })
         expectEqual(hits.contains { $0.sectionValue == "notch" && $0.titleKey == "歌词颜色" }, true,
                     "目录: 搜「\(query)」能落到灵动岛的歌词颜色(有自定义档和取色器)")
+    }
+    for query in ["闽南语", "台语", "台語", "Taiwanese", "Hokkien"] {
+        let hits = SettingsSearchMatcher.ranked(entries, query: query, title: { $0.titleKey }, secondary: { $0.keywords + $0.pathKeys })
+        expectEqual(hits.contains { $0.titleKey == "标注读音的语言" }, true, "目录: 搜「\(query)」能落到「标注读音的语言」")
     }
     // 用户嫌歌词不准时多半照抱怨的原话搜,不会搜「时间轴偏移」。
     for query in ["歌词太快", "太慢", "不同步", "out of sync"] {
@@ -502,6 +555,28 @@ func runSettingsSearchTests() {
         expectEqual(gate(lastfm, "歌名", false: ["lastfm.matchCustom"]), "匹配模式", "搜索门: Last.fm 歌名落到「匹配模式」")
         expectEqual(gate(lastfm, "歌名", false: ["lastfm.mirror", "lastfm.matchCustom"]), "Scrobble 规则",
                     "搜索门: Scrobble 关着时落到「Scrobble 规则」")
+        let listenBrainz = ["ListenBrainz", "规则"]
+        expectEqual(["匹配模式", "歌名", "歌手", "提交时机", "提交短于 30 秒的曲目", "提交收听的播放器"].map { gate(listenBrainz, $0, false: ["listenBrainz.submit"]) },
+                    Array(repeating: "提交规则", count: 6), "搜索门: ListenBrainz 提交关着时规则几行落到卡头「提交规则」")
+        expectEqual([gate(listenBrainz, "歌名", false: ["listenBrainz.matchCustom"]), gate(listenBrainz, "歌手", false: ["listenBrainz.matchCustom"]),
+                     gate(listenBrainz, "歌名", false: ["lastfm.matchCustom"])],
+                    ["匹配模式", "匹配模式", nil], "搜索门: ListenBrainz 歌名、歌手没选自定义时落到「匹配模式」,只看自己那一页的档位")
+        expectEqual([gate(listenBrainz, "匹配模式", false: ["lastfm.mirror"]), gate(lastfm, "匹配模式", false: ["listenBrainz.submit"])],
+                    [nil, nil], "搜索门: 两页同名的「匹配模式」各看各的开关")
+        expectEqual([gate(["ListenBrainz"], "提交收听到 ListenBrainz", false: ["listenBrainz.linked"]),
+                     gate(["ListenBrainz"], "提交收听到 ListenBrainz", false: [])],
+                    ["账号信息", nil], "搜索门: 没连账号时「提交收听到 ListenBrainz」落到「账号信息」")
+        expectEqual([gate(["ListenBrainz"], "待补交的收听", false: ["listenBrainz.linked"]), gate(["Last.fm"], "待补交的收听", false: ["lastfm.linked"]),
+                     gate(["Last.fm"], "Scrobble 到 Last.fm", false: ["lastfm.linked"]), gate(["Last.fm"], "待补交的收听", false: [])],
+                    ["账号信息", "账号信息", "账号信息", nil], "搜索门: 没连账号时两页页头的开关、待补交落到「账号信息」卡")
+        expectEqual([gate(["歌词显示", "歌词窗口"], "统计来源", false: ["listening.bothConnected"]), gate(["歌词显示", "歌词窗口"], "统计来源", false: [])],
+                    ["读音", nil], "搜索门: 只连一个账号时「统计来源」落到抽屉「内容」组里的「读音」")
+        let searchGates = source("Settings/SettingsSearch.swift")
+        expectEqual(sourceHas(searchGates, "case \"listenBrainz.submit\": return features.listenBrainzSubmit")
+                    && sourceHas(searchGates, "case \"listenBrainz.linked\": return !ConfigStore.shared.listenbrainzToken.isEmpty")
+                    && sourceHas(searchGates, "case \"lastfm.linked\": return !ConfigStore.shared.lastfmScrobbleSessionKey.isEmpty")
+                    && sourceHas(searchGates, "case \"listening.bothConnected\": return ListeningStatsHub.shared.bothConnected"),
+                    true, "搜索门(契约): 账号页、歌词窗口页这几个门跟那几行自己的显隐同一个判据")
         let window = ["歌词显示", "歌词窗口"]
         let overlay = ["歌词显示", "悬浮歌词"]
         for title in ["访问链接", "备用链接（IP 地址）", "重置访问密钥"] {
@@ -510,6 +585,12 @@ func runSettingsSearchTests() {
         }
         expectEqual(gate(["歌词", "语言"], "翻译语言包", false: ["translation.machine"]), "无译文时自动翻译",
                     "搜索门: 语言包落到「无译文时自动翻译」")
+        expectEqual([gate(["歌词", "语言"], "翻译来源", false: ["translation.machine"]),
+                     gate(["歌词", "语言"], "Bergamot 翻译模型", false: ["translation.machine", "translation.bergamot"])],
+                    ["无译文时自动翻译", "无译文时自动翻译"], "搜索门: 翻译来源、Bergamot 模型落到「无译文时自动翻译」")
+        expectEqual([gate(["歌词", "语言"], "翻译语言包", false: ["translation.apple"]),
+                     gate(["歌词", "语言"], "Bergamot 翻译模型", false: ["translation.bergamot"])],
+                    ["翻译来源", "翻译来源"], "搜索门: 那一家在列表里关着时落到「翻译来源」")
         let menuBarColor = ["歌词显示", "菜单栏", "颜色"]
         expectEqual(gate(menuBarColor, "文字颜色", false: ["menuBar.colorRowsShown"]), "彩虹",
                     "搜索门: 彩虹且没开图标时菜单栏文字颜色落到「彩虹」")
@@ -546,4 +627,58 @@ func runSettingsSearchTests() {
     expectEqual(sourceHas(lyricsPage, "VStack(spacing: 14) {\ntranslationCard\nif showsChineseVariant { chineseVariantCard }\nreadingCard\n}")
                 && !lyricsPage.contains("displayPlacementLink"),
                 true, "歌词语言页: 译文 / 繁简 / 读音三张卡,没有顶上那颗链接")
+    expectEqual(sourceHas(lyricsPage, "ChineseVariant.settingsCardShown(readsChinese: AppSettings.userReadsChinese, uiLanguage: L10n.current,"),
+                true, "歌词语言页: 繁简卡按系统语言和界面语言判显隐")
+    do {
+        let catalogData = (try? Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Localization/Localizable.xcstrings"))) ?? Data()
+        let catalog = ((try? JSONSerialization.jsonObject(with: catalogData)) as? [String: Any])?["strings"] as? [String: Any] ?? [:]
+        func values(_ key: String) -> [String: String] {
+            let units = (catalog[key] as? [String: Any])?["localizations"] as? [String: Any] ?? [:]
+            return units.compactMapValues { (($0 as? [String: Any])?["stringUnit"] as? [String: Any])?["value"] as? String }
+        }
+        let card = values("繁简"), row = values("繁简转换")
+        expectEqual(card.count >= 15 && row.count >= 15, true, "歌词语言页: 读到了繁简卡标题和行名的各语言译文")
+        expectEqual(row.keys.filter { row[$0]?.lowercased() == card[$0]?.lowercased() }.sorted(), [],
+                    "歌词语言页: 繁简卡标题和「繁简转换」行名在各界面语言里不是同一个词")
+    }
+    let featureStore = source("Settings/FeatureSettingsStore.swift")
+    expectEqual(sourceHas(featureStore, "let chineseUI = UILanguage.isChineseFamilyTag(L10n.current)")
+                && sourceHas(featureStore, "return translationEngines.compactMap(\\.engine).filter(listed.contains)")
+                && sourceHas(featureStore, "TranslationEngineList.moved(translationEngines, visible: listedTranslationEngines, from: from, to: to)"),
+                true, "歌词语言页: 翻译来源列表和拖动排序都按界面语言收起小牛")
+    let searchSource = source("Settings/SettingsSearch.swift")
+    expectEqual(sourceHas(searchSource, "let showsNiuTrans = FeatureSettingsStore.shared.listedTranslationEngines.contains(.niutrans)")
+                && sourceHas(searchSource, "showsNiuTrans ? hit.secondary : hit.secondary.filter { $0 != SettingsSearchCatalog.niuTransKeyword }")
+                && SettingsSearchCatalog.entries.contains { $0.titleKey == "翻译来源" && $0.keywords.contains(SettingsSearchCatalog.niuTransKeyword) }
+                && SettingsSearchCatalog.entries.allSatisfy { $0.titleKey == "翻译来源" || !$0.keywords.contains { $0.contains("小牛") } },
+                true, "设置搜索: 小牛翻译那一行收起时,「小牛翻译」这个关键词不把翻译来源卡搜出来")
+    let appSettings = source("Settings/AppSettings.swift")
+    expectEqual(sourceHas(appSettings, "UserLanguagePreference.readsChinese(appLanguageOverride: L10n.languageOverride,\npreferredLanguages: Locale.preferredLanguages)")
+                && sourceHas(appSettings, "showTranslation = (defaults.object(forKey: Keys.showTranslation) as? Bool) ?? translationDefault")
+                && sourceHas(appSettings, "overlayShowTranslation = (defaults.object(forKey: Keys.overlayShowTranslation) as? Bool) ?? translationDefault")
+                && sourceHas(appSettings, "let translationDefault = Self.showTranslationDefault")
+                && !appSettings.contains("?? Self.userReadsChinese"),
+                true, "界面语言优先: 显示译文两份的默认值按界面语言优先算")
+    expectEqual(sourceHas(appSettings, "Self.pinLegacyTranslationDefault(Keys.showTranslation, in: defaults, migrated: translationDefaultPinned,")
+                && sourceHas(appSettings, "Self.pinLegacyTranslationDefault(Keys.overlayShowTranslation, in: defaults, migrated: translationDefaultPinned,")
+                && sourceHas(appSettings, "migrated: migrated, legacy: userReadsChinese, current: current) else { return }")
+                && (appSettings.range(of: "defaults.set(true, forKey: Keys.overlayContentTogglesMigrated)").map { a in
+                    appSettings.range(of: "Self.pinLegacyTranslationDefault(Keys.overlayShowTranslation").map { a.lowerBound < $0.lowerBound } ?? false
+                } ?? false),
+                true, "界面语言优先: 老用户两份显示译文都补存旧默认值,悬浮歌词那份在照抄歌词窗口之后补")
+    expectEqual(sourceHas(appSettings, "UserLanguagePreference.prefersSimplifiedChinese(appLanguageOverride: L10n.languageOverride,\npreferredLanguages: systemLanguages)")
+                && sourceHas(appSettings, "private static let systemLanguages = Locale.preferredLanguages")
+                && sourceHas(featureStore, "AppSettings.userReadsSimplifiedChinese ? displayOrderForSimplifiedChinese : displayOrderDefault")
+                && [featureStore, source("Settings/ConfigStore.swift")].allSatisfy {
+                    sourceHas($0, "LyricsSourceRegion.prefersChineseSources(\nappLanguageOverride: L10n.languageOverride, preferredLanguages: Locale.preferredLanguages)")
+                },
+                true, "界面语言优先: 播放器图标网格、歌词来源卡、推送平台下拉都把界面语言传进判断")
+    expectEqual(sourceHas(featureStore, "case en, zh, zhHant = \"zh-hant\", ja, ko, es, fr, de, pt, it, ru, uk, ar, vi, th, hi, id, nl, pl, tr")
+                && sourceHas(featureStore, "case .zhHant: return \"繁體中文\"") && sourceHas(featureStore, "case .uk: return \"Українська\"")
+                && sourceHas(featureStore, "case .hi: return \"हिन्दी\""),
+                true, "歌词语言页: 译文语言下拉有繁體中文、乌克兰语、印地语,各用本族语名")
+    expectEqual(["zh-hant", "uk", "hi"].filter { code in
+                    !(TelemetrySettingChoices.values.first { $0.setting == "lyricsTranslationLanguage" }?.values.contains(code) ?? false)
+                }, [], "歌词语言页: 新加的三种译文语言在遥测取值名单里,不被当成陌生值丢掉")
 }

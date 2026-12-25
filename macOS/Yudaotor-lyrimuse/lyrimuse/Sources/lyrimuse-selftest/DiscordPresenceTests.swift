@@ -5,6 +5,11 @@ import LyrimuseCore
 // Discord「正在听」:帧编解码与消息、activity 组装、暂停宽限、节流去重,再起一个假 Discord(临时 Unix 套接字,
 // 路径带 pid 和 UUID)走一遍握手 → 发状态 → 被拒 → 清空 → 心跳 → 断开重连,最后是接线契约。
 
+private typealias A = DiscordPresence.Application
+private typealias C = PresenceCover
+private typealias K = KasetPlayerInfo
+private typealias M = MusicCatalogSearch
+
 func runDiscordPresenceTests() {
     do {
         // 刚从暂停恢复先等 resumeSettleSecs 再发(02 章决策 119)。
@@ -30,24 +35,35 @@ func runDiscordPresenceTests() {
     checkDiscordWiring()
 }
 
+private struct Track: Decodable {
+    let artist: String
+    let title: String
+}
+
+private struct Spec: Decodable {
+    let artist_prefixes: [String]
+    let artists: [String]
+    let untagged_titles: [String]
+    let match: [String]
+    let keep: [String]
+    let match_untagged: [String]
+    let keep_tracks: [Track]
+}
+
+private struct Case: Decodable {
+    let name: String
+    let now: Int64
+    let holds: [ScrobbleHold.Lease]
+    let until: Int64
+}
+
+private struct Cases: Decodable { let cases: [Case] }
+
 /// 测试播放不显示(12 章决策 98、99):名单和例句读 `shared/test-tracks.json`,租约样例读 `shared/testdata/scrobble-hold`,
 /// 引擎 scrobblehold_test.go 跑同一批。
 private func checkDiscordTestHold() {
     let repo = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    struct Track: Decodable {
-        let artist: String
-        let title: String
-    }
-    struct Spec: Decodable {
-        let artist_prefixes: [String]
-        let artists: [String]
-        let untagged_titles: [String]
-        let match: [String]
-        let keep: [String]
-        let match_untagged: [String]
-        let keep_tracks: [Track]
-    }
     let spec = (try? Data(contentsOf: repo.appendingPathComponent("shared/test-tracks.json")))
         .flatMap { try? JSONDecoder().decode(Spec.self, from: $0) }
     expectEqual(spec.map { [$0.artist_prefixes, $0.artists, $0.untagged_titles] },
@@ -70,13 +86,6 @@ private func checkDiscordTestHold() {
                     "测试曲名单: \(track.artist) - \(track.title) 不认")
     }
 
-    struct Case: Decodable {
-        let name: String
-        let now: Int64
-        let holds: [ScrobbleHold.Lease]
-        let until: Int64
-    }
-    struct Cases: Decodable { let cases: [Case] }
     let cases = (try? Data(contentsOf: repo.appendingPathComponent("shared/testdata/scrobble-hold/cases.json")))
         .flatMap { try? JSONDecoder().decode(Cases.self, from: $0) }?.cases ?? []
     expectEqual(cases.isEmpty, false, "测试期开关: 共用样例读得到")
@@ -88,19 +97,104 @@ private func checkDiscordTestHold() {
     let t0 = Date(timeIntervalSince1970: 1_800_000_000)
     let open = [ScrobbleHold.Lease(id: "t", since: 1_800_000_000, until: 1_800_000_600)]
     var gate = ScrobbleHold.TrackGate()
-    expectEqual(gate.isHeld(track: "浮夸", artist: "陈奕迅", title: "浮夸", leases: [], now: t0), false, "Discord 测试播放: 真歌、开关关着照常显示")
-    expectEqual(gate.isHeld(track: "对时", artist: "Lyrimuse测试", title: "对时", leases: [], now: t0), true, "Discord 测试播放: 测试曲不显示")
-    expectEqual(gate.isHeld(track: "浮夸", artist: "陈奕迅", title: "浮夸", leases: open, now: t0), true, "Discord 测试播放: 开关开着真歌也不显示")
-    expectEqual(gate.isHeld(track: "浮夸", artist: "陈奕迅", title: "浮夸", leases: [], now: t0.addingTimeInterval(60)), true,
+    expectEqual(gate.isHeld(track: "浮夸", bundle: "b", artist: "陈奕迅", title: "浮夸", playing: true, leases: [], now: t0), false, "Discord 测试播放: 真歌、开关关着照常显示")
+    expectEqual(gate.isHeld(track: "对时", bundle: "b", artist: "Lyrimuse测试", title: "对时", playing: true, leases: [], now: t0), true, "Discord 测试播放: 测试曲不显示")
+    expectEqual(gate.isHeld(track: "浮夸", bundle: "b", artist: "陈奕迅", title: "浮夸", playing: true, leases: open, now: t0), true, "Discord 测试播放: 开关开着真歌也不显示")
+    expectEqual(gate.isHeld(track: "浮夸", bundle: "b", artist: "陈奕迅", title: "浮夸", playing: true, leases: [], now: t0.addingTimeInterval(60)), true,
                 "Discord 测试播放: 认上之后开关收掉,这一首照旧不显示")
-    expectEqual(gate.isHeld(track: "浮夸", artist: "陈奕迅", title: "浮夸", leases: open, now: t0.addingTimeInterval(600)), true,
+    expectEqual(gate.isHeld(track: "浮夸", bundle: "b", artist: "陈奕迅", title: "浮夸", playing: true, leases: open, now: t0.addingTimeInterval(600)), true,
                 "Discord 测试播放: 认上之后开关到期,这一首照旧不显示")
-    expectEqual(gate.isHeld(track: "十年", artist: "陈奕迅", title: "十年", leases: open, now: t0.addingTimeInterval(600)), false,
+    expectEqual(gate.isHeld(track: "十年", bundle: "b", artist: "陈奕迅", title: "十年", playing: true, leases: open, now: t0.addingTimeInterval(600)), false,
                 "Discord 测试播放: 开关到期后的下一首照常显示")
-    expectEqual(gate.isHeld(track: "浮夸", artist: "陈奕迅", title: "浮夸", leases: [], now: t0.addingTimeInterval(700)), false,
+    expectEqual(gate.isHeld(track: "浮夸", bundle: "b", artist: "陈奕迅", title: "浮夸", playing: true, leases: [], now: t0.addingTimeInterval(700)), false,
                 "Discord 测试播放: 换过一首再回来重新判")
-    expectEqual(gate.isHeld(track: "ToneClick", artist: "", title: "ToneClick", leases: [], now: t0.addingTimeInterval(800)), true,
+    expectEqual(gate.isHeld(track: "ToneClick", bundle: "b", artist: "", title: "ToneClick", playing: true, leases: [], now: t0.addingTimeInterval(800)), true,
                 "Discord 测试播放: 没写歌手标签的测试素材不显示")
+    parkedTestTrackGateTests(t0: t0, open: open)
+    pausedUnderHoldGateTests(t0: t0, open: open)
+}
+
+/// 开关打开时已经停着、开关期间一直没放的歌(12 章决策 175):开关开着那段照挡,但不棘轮、不记成停着的测试曲;
+/// 开关期间放了才认上。`dropParked` 放掉停着的测试曲,正因为它挡着的那一首一起放掉。
+private func pausedUnderHoldGateTests(t0: Date, open: [ScrobbleHold.Lease]) {
+    let later = t0.addingTimeInterval(900)
+    var gate = ScrobbleHold.TrackGate()
+    expectEqual(gate.isHeld(track: "春风吹", bundle: "m", artist: "方大同", title: "春风吹", playing: false, leases: open, now: t0), true,
+                "停着没放: 开关开着那段照样不显示")
+    expectEqual(gate.parked, ScrobbleHold.ParkedTracks(), "停着没放: 不记成停着的测试曲")
+    expectEqual(gate.isHeld(track: "春风吹", bundle: "m", artist: "方大同", title: "春风吹", playing: false, leases: [], now: later), false,
+                "停着没放: 收掉开关之后照常显示(没棘轮)")
+    expectEqual(gate.isHeld(track: "春风吹", bundle: "m", artist: "方大同", title: "春风吹", playing: true, leases: [], now: later), false,
+                "停着没放: 收掉开关之后按播放照常显示")
+    var restarted = ScrobbleHold.TrackGate(parked: ScrobbleHold.ParkedTracks(json: gate.parked.json))
+    expectEqual(restarted.isHeld(track: "春风吹", bundle: "m", artist: "方大同", title: "春风吹", playing: false, leases: [], now: later), false,
+                "停着没放: 重启之后照常显示")
+
+    var played = ScrobbleHold.TrackGate()
+    _ = played.isHeld(track: "浮夸", bundle: "x", artist: "陈奕迅", title: "浮夸", playing: false, leases: open, now: t0)
+    expectEqual(played.isHeld(track: "浮夸", bundle: "x", artist: "陈奕迅", title: "浮夸", playing: true, leases: open, now: t0), true,
+                "开关期间放了: 不显示")
+    expectEqual(played.parked.holds(bundle: "x", artist: "陈奕迅", title: "浮夸"), true, "开关期间放了: 记成停着的测试曲")
+    expectEqual(played.isHeld(track: "浮夸", bundle: "x", artist: "陈奕迅", title: "浮夸", playing: false, leases: [], now: later), true,
+                "开关期间放了: 收掉开关停着照旧不显示")
+
+    var other = ScrobbleHold.ParkedTracks(json: played.parked.json)
+    other.park(bundle: "y", artist: "Kenny Loggins", title: "Footloose", now: t0)
+    var dropping = ScrobbleHold.TrackGate(parked: other)
+    expectEqual(dropping.isHeld(track: "浮夸", bundle: "x", artist: "陈奕迅", title: "浮夸", playing: false, leases: [], now: later), true,
+                "放掉: 放掉之前按停着的测试曲不显示")
+    expectEqual(dropping.dropParked(bundle: "x"), true, "放掉: 记着的返回 true")
+    expectEqual(dropping.isHeld(track: "浮夸", bundle: "x", artist: "陈奕迅", title: "浮夸", playing: false, leases: [], now: later), false,
+                "放掉: 正挡着的那一首一起放掉,照常显示")
+    expectEqual(dropping.parked.holds(bundle: "y", artist: "Kenny Loggins", title: "Footloose"), true, "放掉: 别的播放器那份不动")
+    expectEqual(dropping.dropParked(bundle: "x"), false, "放掉: 没记的返回 false")
+    var named = ScrobbleHold.TrackGate(parked: other)
+    _ = named.isHeld(track: "对时", bundle: "x", artist: "Lyrimuse测试", title: "对时", playing: false, leases: [], now: later)
+    named.dropParked(bundle: "x")
+    expectEqual(named.isHeld(track: "对时", bundle: "x", artist: "Lyrimuse测试", title: "对时", playing: false, leases: [], now: later), true,
+                "放掉: 名单里的测试曲照旧不显示")
+}
+
+/// 停着的测试曲(12 章决策 164):开关期认上的那一首,开关收掉、App 重启后那个播放器还停在这首就照旧不显示;那个播放器换歌才放掉。
+private func parkedTestTrackGateTests(t0: Date, open: [ScrobbleHold.Lease]) {
+    let later = t0.addingTimeInterval(900)
+    var gate = ScrobbleHold.TrackGate()
+    _ = gate.isHeld(track: "浮夸|U87", bundle: "x", artist: "陈奕迅", title: "浮夸", playing: true, leases: open, now: t0)
+    expectEqual(gate.parked.holds(bundle: "x", artist: "陈奕迅", title: "浮夸"), true, "停着的测试曲: 开关开着认上的那一首记下")
+    // App 重启:从落盘那份接着认。
+    var restarted = ScrobbleHold.TrackGate(parked: ScrobbleHold.ParkedTracks(json: gate.parked.json))
+    expectEqual(restarted.isHeld(track: "浮夸|U87", bundle: "x", artist: "陈奕迅", title: "浮夸", playing: true, leases: [], now: later), true,
+                "停着的测试曲: 开关收掉、重启后还停在这首,照旧不显示")
+    expectEqual(restarted.isHeld(track: "浮夸|", bundle: "x", artist: " 陈奕迅 ", title: "浮夸", playing: true, leases: [], now: later), true,
+                "停着的测试曲: 专辑晚到、歌手带空白还是这一首")
+    expectEqual(restarted.isHeld(track: "好久不见", bundle: "y", artist: "陈奕迅", title: "好久不见", playing: true, leases: [], now: later), false,
+                "停着的测试曲: 别的播放器的歌照常显示")
+    expectEqual(restarted.isHeld(track: "浮夸|U87", bundle: "x", artist: "陈奕迅", title: "浮夸", playing: true, leases: [], now: later), true,
+                "停着的测试曲: 别的播放器换歌不放掉,切回来照旧不显示")
+    _ = restarted.isHeld(track: "", bundle: "x", artist: "", title: "", playing: true, leases: [], now: later)
+    expectEqual(restarted.parked.holds(bundle: "x", artist: "陈奕迅", title: "浮夸"), true, "停着的测试曲: 空读数不算换歌,还记着")
+    expectEqual(restarted.isHeld(track: "浮夸|U87", bundle: "x", artist: "陈奕迅", title: "浮夸", playing: true, leases: [], now: later), true,
+                "停着的测试曲: 空读数之后回到这首照旧不显示")
+    expectEqual(restarted.isHeld(track: "十年", bundle: "x", artist: "陈奕迅", title: "十年", playing: true, leases: [], now: later), false,
+                "停着的测试曲: 那个播放器换成别的歌恢复显示")
+    expectEqual(restarted.isHeld(track: "浮夸|U87", bundle: "x", artist: "陈奕迅", title: "浮夸", playing: true, leases: [], now: later), false,
+                "停着的测试曲: 换过歌再切回原来那首照常显示")
+    expectEqual(restarted.parked, ScrobbleHold.ParkedTracks(), "停着的测试曲: 换歌之后放掉")
+
+    var named = ScrobbleHold.TrackGate()
+    _ = named.isHeld(track: "对时", bundle: "x", artist: "Lyrimuse测试", title: "对时", playing: true, leases: open, now: t0)
+    expectEqual(named.parked, ScrobbleHold.ParkedTracks(), "停着的测试曲: 名单里的测试曲不另记")
+
+    var full = ScrobbleHold.ParkedTracks()
+    for i in 0..<ScrobbleHold.ParkedTracks.maxPlayers {
+        full.park(bundle: "b\(i)", artist: "Pet Shop Boys", title: "West End Girls", now: t0.addingTimeInterval(Double(i)))
+    }
+    full.park(bundle: "b-new", artist: "Pet Shop Boys", title: "West End Girls", now: later)
+    expectEqual(full.byBundle.count == ScrobbleHold.ParkedTracks.maxPlayers && full.byBundle["b0"] == nil && full.byBundle["b1"] != nil
+                && full.holds(bundle: "b-new", artist: "pet shop boys", title: "WEST END GIRLS"), true,
+                "停着的测试曲: 满了丢最早的,不分大小写")
+    expectEqual(ScrobbleHold.ParkedTracks(json: "{坏"), ScrobbleHold.ParkedTracks(), "停着的测试曲: 读不了当没有")
+    expectEqual(ScrobbleHold.ParkedTracks(json: full.json), full, "停着的测试曲: 落盘再读回一致")
 }
 
 private func jsonString(_ data: Data) -> String {
@@ -324,7 +418,6 @@ private func checkDiscordActivity() {
                 DiscordPresence.iconURL(of: .lyrimuse), "Discord activity: 封面只认 https")
 
     // ---- 每个播放器一个应用 ----
-    typealias A = DiscordPresence.Application
     func app(_ player: PlaybackPlayer) -> A { DiscordPresence.application(forBundleID: player.bundleIdentifier, webPlatformID: nil) }
     expectEqual([app(.appleMusic), app(.kaset), app(.spotify), app(.qqMusic), app(.netease), app(.kugou), app(.soda),
                  app(.kkbox), app(.amazonMusic), app(.reamp), app(.lxMusic), app(.vox)],
@@ -345,14 +438,27 @@ private func checkDiscordActivity() {
                  DiscordPresence.Application.iina.registeredName], ["iina", "1576850152323424318", "IINA"],
                 "Discord 应用: IINA 归自己的应用")
     expectEqual([app(.anyListen).rawValue, DiscordPresence.applicationID(forBundleID: PlaybackPlayer.anyListen.bundleIdentifier, webPlatformID: nil),
-                 DiscordPresence.Application.anyListen.registeredName], ["anyListen", "1577627372096847922", "any-listen"],
-                "Discord 应用: any-listen 归自己的应用")
+                 DiscordPresence.Application.anyListen.registeredName], ["anyListen", "1577627372096847922", "Any Listen"],
+                "Discord 应用: Any Listen 归自己的应用")
+    expectEqual([app(.vlc).rawValue, DiscordPresence.applicationID(forBundleID: PlaybackPlayer.vlc.bundleIdentifier, webPlatformID: nil),
+                 DiscordPresence.Application.vlc.registeredName], ["vlc", "1578448383008317500", "VLC"],
+                "Discord 应用: VLC 归自己的应用")
+    expectEqual([app(.ytmRs).rawValue, DiscordPresence.applicationID(forBundleID: PlaybackPlayer.ytmRs.bundleIdentifier, webPlatformID: nil),
+                 DiscordPresence.Application.ytmRs.registeredName], ["ytmRs", "1580803972791533640", "ytm-rs"],
+                "Discord 应用: ytm-rs 归自己的应用")
+    expectEqual([app(.streetVoiceCN).rawValue, DiscordPresence.applicationID(forBundleID: PlaybackPlayer.streetVoiceCN.bundleIdentifier, webPlatformID: nil),
+                 DiscordPresence.Application.streetVoice.registeredName], ["streetVoice", "1583359584959991941", "街声"],
+                "Discord 应用: 街声归自己的应用")
+    expectEqual([app(.bodian).rawValue, DiscordPresence.applicationID(forBundleID: PlaybackPlayer.bodian.bundleIdentifier, webPlatformID: nil),
+                 DiscordPresence.Application.bodian.registeredName], ["bodian", "1585198596482015264", "波点音乐"],
+                "Discord 应用: 波点归自己的应用")
     expectEqual(DiscordPresence.application(forBundleID: "com.example.player", webPlatformID: nil), .lyrimuse,
                 "Discord 应用: 认不出的播放器用 Lyrimuse 那个")
     expectEqual(DiscordPresence.applicationID(forBundleID: "com.example.player", webPlatformID: nil), DiscordPresence.applicationID,
                 "Discord 应用: Lyrimuse 那个的 ID")
-    // 歌手栏装字幕的播放器(听书)放的全是有声内容,从不推 Discord(isCurrentTrackSpokenAudio),不建应用。
-    let neverPresented = Set(PlaybackPlayer.allCases.filter(\.subtitlesInArtist))
+    // 歌手栏装字幕的播放器(听书)放的全是有声内容,从不推 Discord(isCurrentTrackSpokenAudio),不建应用;「播客」没有文字稿的
+    // 单集整个当没在放音乐(MediaControlClient.applePodcastsContent),有的当有声内容,同样不建。
+    let neverPresented = Set(PlaybackPlayer.allCases.filter(\.subtitlesInArtist)).union([.applePodcasts])
     for player in neverPresented {
         expectEqual(DiscordPresence.applicationID(forBundleID: player.bundleIdentifier, webPlatformID: nil),
                     DiscordPresence.applicationID, "Discord 应用: \(player) 只放有声内容、不推 Discord,不建应用")
@@ -514,16 +620,15 @@ private func checkDiscordPaused() {
 }
 
 private func checkDiscordArtistLinks() {
-    typealias P = PlatformLinks
     let kkPage = "https://www.kkbox.com/tw/tc/song/PXNNjXTb8IwsAGWavd"
-    expectEqual(P.kkboxArtistWebURL(songPage: kkPage, artistID: "8q3_xzjl89Yakn_7GB")?.absoluteString,
+    expectEqual(PlatformLinks.kkboxArtistWebURL(songPage: kkPage, artistID: "8q3_xzjl89Yakn_7GB")?.absoluteString,
                 "https://www.kkbox.com/tw/tc/artist/8q3_xzjl89Yakn_7GB", "Discord 歌手链接: KKBOX 歌手网页沿用歌曲页的地区和语言")
-    expectEqual(P.kkboxArtistWebURL(songPage: "https://www.kkbox.com/tw/tc/album/X", artistID: "A"), nil,
+    expectEqual(PlatformLinks.kkboxArtistWebURL(songPage: "https://www.kkbox.com/tw/tc/album/X", artistID: "A"), nil,
                 "Discord 歌手链接: KKBOX 歌曲页形状不对不给")
-    expectEqual(P.kkboxArtistWebURL(songPage: "https://www.kkbox.com/tw%2Fx/tc/song/X", artistID: "A"), nil,
+    expectEqual(PlatformLinks.kkboxArtistWebURL(songPage: "https://www.kkbox.com/tw%2Fx/tc/song/X", artistID: "A"), nil,
                 "Discord 歌手链接: KKBOX 地区那一段不像地区不给")
-    expectEqual(P.kkboxArtistWebURL(songPage: kkPage, artistID: "a b"), nil, "Discord 歌手链接: KKBOX 歌手 id 形状不对不给")
-    expectEqual(P.kkboxArtistWebURL(songPage: kkPage, artistID: ""), nil, "Discord 歌手链接: KKBOX 没有歌手 id 不给")
+    expectEqual(PlatformLinks.kkboxArtistWebURL(songPage: kkPage, artistID: "a b"), nil, "Discord 歌手链接: KKBOX 歌手 id 形状不对不给")
+    expectEqual(PlatformLinks.kkboxArtistWebURL(songPage: kkPage, artistID: ""), nil, "Discord 歌手链接: KKBOX 没有歌手 id 不给")
 
     func page(_ name: String) -> URL? { URL(string: "https://example.com/" + name) }
     let links = PlatformLinks(appleMusic: nil, qqSong: nil, qqAlbum: nil, qqArtist: page("qq"), neteaseSong: nil,
@@ -537,6 +642,8 @@ private func checkDiscordArtistLinks() {
         (PlaybackPlayer.kkbox.bundleIdentifier, nil, "kkbox"),
         (PlaybackPlayer.amazonMusic.bundleIdentifier, nil, "amazon"),
         (PlaybackPlayer.kaset.bundleIdentifier, nil, "ytm"),
+        (PlaybackPlayer.pearDesktop.bundleIdentifier, nil, "ytm"),
+        (PlaybackPlayer.ytmRs.bundleIdentifier, nil, "ytm"),
         (PlaybackPlayer.soda.bundleIdentifier, nil, "soda"),
         ("com.google.Chrome", "spotifyWeb", "spotify"),
         (PlaybackPlayer.appleMusic.bundleIdentifier, nil, nil),
@@ -547,6 +654,12 @@ private func checkDiscordArtistLinks() {
     for c in cases {
         expectEqual(links.artistWebLink(forPlayerBundleID: c.bundleID, webPlatformID: c.web), c.want.flatMap(page),
                     "Discord 歌手链接: \(c.bundleID ?? "nil") / \(c.web ?? "nil") 取它自己那个平台的网页歌手页")
+    }
+    let ytmSong = PlatformLinks(appleMusic: nil, qqSong: nil, qqAlbum: nil, qqArtist: nil, neteaseSong: nil,
+                                youtubeMusicSong: page("ytm-song"))
+    for player in [PlaybackPlayer.kaset, .pearDesktop, .ytmRs] {
+        expectEqual(ytmSong.songWebLink(forPlayerBundleID: player.bundleIdentifier), page("ytm-song"),
+                    "Discord 歌曲链接: \(player) 放时给引擎存的 YouTube Music 歌曲页")
     }
 }
 
@@ -954,6 +1067,8 @@ private func checkDiscordConnection() {
     pickyLink.waitUntilIdle()
 }
 
+private final class Box: @unchecked Sendable { var result: (hit: C.Hit?, relayMissing: Bool, unreached: Bool) = (nil, false, false) }
+
 private func checkDiscordCover() {
     // ---- 中继上的本机封面 ----
     let file = URL(fileURLWithPath: "/Users/x/.config/lyrimuse/artwork/0ee35579d4f15def.jpg")
@@ -973,7 +1088,6 @@ private func checkDiscordCover() {
                 nil, "Discord 封面: 本来就是公网地址的不经中继")
 
     // ---- 分档 ----
-    typealias C = PresenceCover
     let own = URL(string: "https://i.scdn.co/image/own")!
     let local = URL(string: "https://p1.music.126.net/local.jpg")!
     let relayHit = C.Hit(url: URL(string: "https://np.example.com/artwork/0ee35579d4f15def.jpg")!, tier: .relay)
@@ -1001,7 +1115,6 @@ private func checkDiscordCover() {
     let cooling = ITunesSearchGate(store: nil)
     cooling.note(status: 429, retryAfter: "120", now: Date())
     func blockedLookUp(_ request: C.Request) -> (hit: C.Hit?, relayMissing: Bool, unreached: Bool) {
-        final class Box: @unchecked Sendable { var result: (hit: C.Hit?, relayMissing: Bool, unreached: Bool) = (nil, false, false) }
         let box = Box()
         let sem = DispatchSemaphore(value: 0)
         Task.detached {
@@ -1027,17 +1140,15 @@ private func checkDiscordCover() {
     expectEqual(blockedLookUp(nothing).unreached, false, "Discord 封面(补查): 没有要联网的档不算没问成")
 
     // ---- YouTube Music 网页版页面上的专辑图(浏览器探针第三段) ----
-    typealias P = BrowserPositionProbe
-    let ytm = P.parseReading(fromOsascriptOutput:
+    let ytm = BrowserPositionProbe.parseReading(fromOsascriptOutput:
         "57|0|https://lh3.googleusercontent.com/abc=w544-h544-l90-rj|@57.1,1790000000000|#e-ORhEE9VVg,MUSIC_VIDEO_TYPE_ATV")
     expectEqual(ytm?.artworkURL?.absoluteString, "https://lh3.googleusercontent.com/abc=w1200-h1200-l90-rj",
                 "Discord 封面: YouTube Music 网页版的专辑图换成 1200 档")
     expectEqual(ytm?.video?.videoID, "e-ORhEE9VVg", "Discord 封面: 第三段带了专辑图,后面两段照旧解")
-    expectEqual(P.parseReading(fromOsascriptOutput: "57|0|https://i.ytimg.com/vi/e-ORhEE9VVg/sddefault.jpg||")?.artworkURL, nil,
+    expectEqual(BrowserPositionProbe.parseReading(fromOsascriptOutput: "57|0|https://i.ytimg.com/vi/e-ORhEE9VVg/sddefault.jpg||")?.artworkURL, nil,
                 "Discord 封面: MV 的视频截图不当封面")
 
     // ---- 放的是视频:没有专辑图时用这支视频的截图兜底(Kaset、YouTube Music 网页版) ----
-    typealias K = KasetPlayerInfo
     let shot = "https://i.ytimg.com/vi/aGsrg1NO1cM/hqdefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCggAEOADGC0guwJIWg&rs=AMzJL3k6"
     expectEqual(K.videoFrameURL(videoID: "aGsrg1NO1cM", reportedArtwork: shot)?.absoluteString, shot,
                 "Discord 封面(视频): 报来的就是这支视频的截图,照用")
@@ -1049,13 +1160,13 @@ private func checkDiscordCover() {
                 "https://i.ytimg.com/vi/aGsrg1NO1cM/hqdefault.jpg", "Discord 封面(视频): 不是 https 的不照用")
     expectEqual(K.videoFrameURL(videoID: "aGsrg1NO1c", reportedArtwork: shot), nil, "Discord 封面(视频): videoId 不是 11 位不给")
     expectEqual(K.videoFrameURL(videoID: nil, reportedArtwork: shot), nil, "Discord 封面(视频): 没有 videoId 不给")
-    let mv = P.parseReading(fromOsascriptOutput:
+    let mv = BrowserPositionProbe.parseReading(fromOsascriptOutput:
         "57|0|https://i.ytimg.com/vi/e-ORhEE9VVg/sddefault.jpg|@57.1,1790000000000|#e-ORhEE9VVg,MUSIC_VIDEO_TYPE_OMV")
     expectEqual(mv?.artworkURL, nil, "Discord 封面(视频): 网页版放 MV,截图仍不当封面")
     expectEqual(mv?.videoFrameURL?.absoluteString, "https://i.ytimg.com/vi/e-ORhEE9VVg/sddefault.jpg",
                 "Discord 封面(视频): 网页版放 MV,截图留给 Discord 兜底")
     expectEqual(ytm?.videoFrameURL, nil, "Discord 封面(视频): 有专辑图就不另给截图")
-    expectEqual(P.parseReading(fromOsascriptOutput: "57|0|https://i.ytimg.com/vi/e-ORhEE9VVg/sddefault.jpg||")?.videoFrameURL, nil,
+    expectEqual(BrowserPositionProbe.parseReading(fromOsascriptOutput: "57|0|https://i.ytimg.com/vi/e-ORhEE9VVg/sddefault.jpg||")?.videoFrameURL, nil,
                 "Discord 封面(视频): 认不出视频身份不给截图")
     let frame = URL(string: "https://i.ytimg.com/vi/e-ORhEE9VVg/hq720.jpg")!
     expectEqual(C.pick(own: nil, hit: nil, local: nil, videoFrame: frame), frame, "Discord 封面(视频): 别的都没有时用视频截图")
@@ -1089,7 +1200,6 @@ private func checkDiscordCover() {
     expectEqual(C.anchoredAlbumMatches(playing: "petal [Explicit]", catalog: "petal"), true, "Discord 封面(专辑): 写法差异照样认")
     expectEqual(C.anchoredAlbumMatches(playing: "", catalog: "The Life of a Showgirl"), true, "Discord 封面(专辑): 没报专辑比不了,信链接")
     expectEqual(C.anchoredAlbumMatches(playing: "Timeless", catalog: nil), false, "Discord 封面(专辑): 目录没给专辑名不认")
-    typealias M = MusicCatalogSearch
     func song(_ album: String, _ art: String) -> M.Item {
         M.Item(trackName: "Wood", artistName: "Taylor Swift", collectionName: album,
                trackViewUrl: nil, artistViewUrl: nil, collectionViewUrl: nil, artworkUrl100: art)
@@ -1142,45 +1252,44 @@ private func checkDiscordCover() {
 }
 
 private func checkDiscordLyrics() {
-    typealias L = DiscordLyricLine
     // ---- 每句唱到哪 ----
-    let spans = L.spans(starts: [1_000, 3_000, 4_000, 10_000, 20_000], texts: ["第一句", "  ", "第三句", "第四句", "最后"],
+    let spans = DiscordLyricLine.spans(starts: [1_000, 3_000, 4_000, 10_000, 20_000], texts: ["第一句", "  ", "第三句", "第四句", "最后"],
                         gapStarts: [3: 12_000], trackDurationMs: 25_000)
-    expectEqual(spans, [L.Span(startMs: 1_000, endMs: 3_000, text: "第一句"), L.Span(startMs: 4_000, endMs: 10_000, text: "第三句"),
-                        L.Span(startMs: 10_000, endMs: 12_000, text: "第四句"), L.Span(startMs: 20_000, endMs: 25_000, text: "最后")],
+    expectEqual(spans, [DiscordLyricLine.Span(startMs: 1_000, endMs: 3_000, text: "第一句"), DiscordLyricLine.Span(startMs: 4_000, endMs: 10_000, text: "第三句"),
+                        DiscordLyricLine.Span(startMs: 10_000, endMs: 12_000, text: "第四句"), DiscordLyricLine.Span(startMs: 20_000, endMs: 25_000, text: "最后")],
                 "Discord 歌词: 唱到下一句开始或间奏开始,空白句不要,最后一句到整首结束")
-    expectEqual(L.spans(starts: [5_000], texts: ["只有一句"], gapStarts: [:], trackDurationMs: nil).first?.endMs, 10_000,
+    expectEqual(DiscordLyricLine.spans(starts: [5_000], texts: ["只有一句"], gapStarts: [:], trackDurationMs: nil).first?.endMs, 10_000,
                 "Discord 歌词: 不知道整首多长时最后一句按 5 秒算")
     // 最后一句唱完就算完(12 章决策 88):实测《I'm Yours》最后一句只唱 0.5 秒,原来在资料卡上挂了 164 秒。
-    let tail = L.spans(starts: [10_000, 138_474], texts: ["前一句", "I'm yours"], gapStarts: [:], trackDurationMs: 301_000,
+    let tail = DiscordLyricLine.spans(starts: [10_000, 138_474], texts: ["前一句", "I'm yours"], gapStarts: [:], trackDurationMs: 301_000,
                        lastSungEndMs: 139_027)
     expectEqual(tail.last?.endMs, 139_027, "Discord 歌词: 有逐字时最后一句到最后一个字唱完")
-    expectEqual(L.pick(tail, atMs: 160_000, windowMs: 4_000), nil, "Discord 歌词: 尾奏里不再挂着最后一句")
-    expectEqual(L.spans(starts: [10_000, 138_474], texts: ["前一句", "I'm yours"], gapStarts: [:], trackDurationMs: 301_000)
+    expectEqual(DiscordLyricLine.pick(tail, atMs: 160_000, windowMs: 4_000), nil, "Discord 歌词: 尾奏里不再挂着最后一句")
+    expectEqual(DiscordLyricLine.spans(starts: [10_000, 138_474], texts: ["前一句", "I'm yours"], gapStarts: [:], trackDurationMs: 301_000)
                     .last?.endMs, 138_474 + LyricsSyncEngine.GapRule.plainAssumedSingingCapMs,
                 "Discord 歌词: 没有逐字时最后一句最多唱 8 秒(同间奏判据)")
-    expectEqual(L.spans(starts: [298_000], texts: ["唱到最后"], gapStarts: [:], trackDurationMs: 301_000, lastSungEndMs: 305_000)
+    expectEqual(DiscordLyricLine.spans(starts: [298_000], texts: ["唱到最后"], gapStarts: [:], trackDurationMs: 301_000, lastSungEndMs: 305_000)
                     .first?.endMs, 301_000, "Discord 歌词: 唱完的时刻不超过整首结束")
     // ---- 挑哪一句 ----
-    let lines = [L.Span(startMs: 0, endMs: 1_500, text: "短"), L.Span(startMs: 1_500, endMs: 6_000, text: "长"),
-                 L.Span(startMs: 6_000, endMs: 7_000, text: "一秒"), L.Span(startMs: 9_000, endMs: 12_000, text: "间奏后")]
-    expectEqual(L.pick(lines, atMs: 0, windowMs: 4_000), "长", "Discord 歌词: 挑这一段里唱得最久的那句,不是此刻这句")
-    expectEqual(L.pick(lines, atMs: 1_000, windowMs: 4_000), "长", "Discord 歌词: 此刻那句快唱完了,挑下一句")
-    expectEqual(L.pick(lines, atMs: 7_200, windowMs: 4_000), "间奏后", "Discord 歌词: 间奏快完时挑下一句(进得去 1 秒以上)")
-    expectEqual(L.pick(lines, atMs: 7_000, windowMs: 2_500), nil, "Discord 歌词: 只进得去半秒的下一句不提前亮出来")
-    expectEqual(L.pick([L.Span(startMs: 100, endMs: 600, text: "整句")], atMs: 0, windowMs: 4_000), "整句",
+    let lines = [DiscordLyricLine.Span(startMs: 0, endMs: 1_500, text: "短"), DiscordLyricLine.Span(startMs: 1_500, endMs: 6_000, text: "长"),
+                 DiscordLyricLine.Span(startMs: 6_000, endMs: 7_000, text: "一秒"), DiscordLyricLine.Span(startMs: 9_000, endMs: 12_000, text: "间奏后")]
+    expectEqual(DiscordLyricLine.pick(lines, atMs: 0, windowMs: 4_000), "长", "Discord 歌词: 挑这一段里唱得最久的那句,不是此刻这句")
+    expectEqual(DiscordLyricLine.pick(lines, atMs: 1_000, windowMs: 4_000), "长", "Discord 歌词: 此刻那句快唱完了,挑下一句")
+    expectEqual(DiscordLyricLine.pick(lines, atMs: 7_200, windowMs: 4_000), "间奏后", "Discord 歌词: 间奏快完时挑下一句(进得去 1 秒以上)")
+    expectEqual(DiscordLyricLine.pick(lines, atMs: 7_000, windowMs: 2_500), nil, "Discord 歌词: 只进得去半秒的下一句不提前亮出来")
+    expectEqual(DiscordLyricLine.pick([DiscordLyricLine.Span(startMs: 100, endMs: 600, text: "整句")], atMs: 0, windowMs: 4_000), "整句",
                 "Discord 歌词: 整句都落在这一段里的短句照样算")
-    expectEqual(L.pick(lines, atMs: 12_500, windowMs: 4_000), nil, "Discord 歌词: 唱完了为 nil")
-    expectEqual(L.pick([L.Span(startMs: 0, endMs: 2_000, text: "前"), L.Span(startMs: 2_000, endMs: 4_000, text: "后")],
+    expectEqual(DiscordLyricLine.pick(lines, atMs: 12_500, windowMs: 4_000), nil, "Discord 歌词: 唱完了为 nil")
+    expectEqual(DiscordLyricLine.pick([DiscordLyricLine.Span(startMs: 0, endMs: 2_000, text: "前"), DiscordLyricLine.Span(startMs: 2_000, endMs: 4_000, text: "后")],
                        atMs: 0, windowMs: 4_000), "前", "Discord 歌词: 一样久挑先唱的")
     // ---- 下一次该看的时刻 ----
-    expectEqual(L.nextChangeMs(lines, atMs: 0, windowMs: 4_000), 5_100,
+    expectEqual(DiscordLyricLine.nextChangeMs(lines, atMs: 0, windowMs: 4_000), 5_100,
                 "Discord 歌词: 「长」在这一段里剩不到 1 秒的那一刻换成「一秒」")
-    expectEqual(L.nextChangeMs(lines, atMs: 7_100, windowMs: 4_000), 4_000, "Discord 歌词: 唱到只剩不到 1 秒时变成没有")
-    expectEqual(L.nextChangeMs(lines, atMs: 5_000, windowMs: 4_000), 100, "Discord 歌词: 下一步就换句时返回一步")
-    expectEqual(L.nextChangeMs(lines, atMs: 7_100, windowMs: 4_000, horizonMs: 3_000), nil,
+    expectEqual(DiscordLyricLine.nextChangeMs(lines, atMs: 7_100, windowMs: 4_000), 4_000, "Discord 歌词: 唱到只剩不到 1 秒时变成没有")
+    expectEqual(DiscordLyricLine.nextChangeMs(lines, atMs: 5_000, windowMs: 4_000), 100, "Discord 歌词: 下一步就换句时返回一步")
+    expectEqual(DiscordLyricLine.nextChangeMs(lines, atMs: 7_100, windowMs: 4_000, horizonMs: 3_000), nil,
                 "Discord 歌词: 看的范围里一直不变为 nil")
-    expectEqual(L.nextChangeMs(lines, atMs: 12_500, windowMs: 4_000), nil, "Discord 歌词: 唱完了一直不变")
+    expectEqual(DiscordLyricLine.nextChangeMs(lines, atMs: 12_500, windowMs: 4_000), nil, "Discord 歌词: 唱完了一直不变")
 
     // ---- 进 activity ----
     let now = Date(timeIntervalSince1970: 1_000_000)
@@ -1277,10 +1386,9 @@ private func checkDiscordButtons() {
 }
 
 private func checkDiscordLayout() {
-    typealias L = DiscordPresence.Layout
     let now = Date(timeIntervalSince1970: 1_000_000)
     let plain = DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now)
-    expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, layout: L()), plain,
+    expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, layout: DiscordPresence.Layout()), plain,
                 "Discord 排法: 默认的排法跟不传一模一样")
 
     // ---- 不显示是哪首歌 ----
@@ -1290,7 +1398,7 @@ private func checkDiscordLayout() {
     let get = DiscordActivity.Button(label: "获取 Lyrimuse", url: DiscordPresence.websiteURL)
     track.buttons = [listen, get]
     let hidden = DiscordPresence.activity(track, statusLine: .title, listeningName: .title, now: now, smallImage: .lyrimuse,
-                                          layout: L(hidesSong: true))
+                                          layout: DiscordPresence.Layout(hidesSong: true))
     expectEqual(hidden.details == nil && hidden.state == nil && hidden.detailsURL == nil && hidden.stateURL == nil, true,
                 "Discord 隐私: 不显示是哪首歌时不发歌名、歌手和链接")
     expectEqual(hidden.name, "Apple Music", "Discord 隐私: 「正在收听」后面写播放器名,不按设置写歌名")
@@ -1304,17 +1412,17 @@ private func checkDiscordLayout() {
     expectEqual(hiddenJSON.contains("\"details\"") || hiddenJSON.contains("\"state\"") || hiddenJSON.contains("晴天"), false,
                 "Discord 隐私: 发出去的里面没有歌名、歌手字段")
     expectEqual(DiscordPresence.pausedActivity(track, statusLine: .title, now: now, pausedNameFormat: "%@ (Paused)",
-                                               layout: L(hidesSong: true)).details, nil,
+                                               layout: DiscordPresence.Layout(hidesSong: true)).details, nil,
                 "Discord 隐私: 暂停保留的那份同样不写歌名")
 
     // ---- 三行各写什么 ----
-    expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, layout: L(third: .none)).assets?.largeText, nil,
+    expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, layout: DiscordPresence.Layout(third: .none)).assets?.largeText, nil,
                 "Discord 排法: 第三行选不显示时没有那一行")
-    expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, layout: L(showsProgress: false)).timestamps,
+    expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, layout: DiscordPresence.Layout(showsProgress: false)).timestamps,
                 DiscordActivity.Timestamps(start: 999_970_000, end: nil), "Discord 排法: 不显示进度条时只给开始时间")
     var lyricTrack = sampleTrack()
     lyricTrack.lyric = "这一句"
-    let merged = L(first: .titleArtist, second: .album, third: .lyric)
+    let merged = DiscordPresence.Layout(first: .titleArtist, second: .album, third: .lyric)
     let oneLine = DiscordPresence.activity(lyricTrack, statusLine: .artist, now: now, layout: merged)
     expectEqual(oneLine.details, "晴天 - 周杰伦", "Discord 排法: 第一行「歌名 - 歌手」")
     expectEqual(oneLine.detailsURL, plain.detailsURL, "Discord 排法: 写着歌名的合并行链到歌曲页")
@@ -1324,85 +1432,84 @@ private func checkDiscordLayout() {
     expectEqual(DiscordPresence.statusText(of: oneLine), "晴天 - 周杰伦", "Discord 排法: 用户名下方选歌手时写合并的那一行")
     expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, layout: merged).assets?.largeText, nil,
                 "Discord 排法: 歌词那一行没歌词、专辑已经占了一行时空着,不重复专辑")
-    expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, layout: L(third: .lyric)).assets?.largeText,
+    expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, layout: DiscordPresence.Layout(third: .lyric)).assets?.largeText,
                 "叶惠美", "Discord 排法: 歌词那一行没歌词、专辑没占一行时写专辑")
-    expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, layout: L(first: .artistTitle)).details,
+    expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, layout: DiscordPresence.Layout(first: .artistTitle)).details,
                 "周杰伦 - 晴天", "Discord 排法: 「歌手 - 歌名」")
-    let lyricFirst = DiscordPresence.activity(lyricTrack, statusLine: .title, now: now, layout: L(first: .lyric, second: .titleArtist))
+    let lyricFirst = DiscordPresence.activity(lyricTrack, statusLine: .title, now: now, layout: DiscordPresence.Layout(first: .lyric, second: .titleArtist))
     expectEqual(lyricFirst.details, "\u{266A} 这一句", "Discord 排法: 歌词也能放第一行")
     expectEqual(lyricFirst.detailsURL, nil, "Discord 排法: 歌词那一行不挂链接")
     expectEqual(DiscordPresence.statusText(of: lyricFirst), "晴天 - 周杰伦", "Discord 排法: 用户名下方选歌名时找写着歌名的那一行")
-    expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .player, now: now, layout: L(first: .none)).details, nil,
+    expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .player, now: now, layout: DiscordPresence.Layout(first: .none)).details, nil,
                 "Discord 排法: 第一行选不显示时不发 details")
 
-    let swapped = DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, layout: L(first: .artist, second: .title))
+    let swapped = DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, layout: DiscordPresence.Layout(first: .artist, second: .title))
     expectEqual(swapped.details, "周杰伦", "Discord 排法: 第一行写歌手")
     expectEqual(swapped.state, "晴天", "Discord 排法: 第二行写歌名")
     expectEqual(swapped.detailsURL, plain.stateURL, "Discord 排法: 歌手页链接跟着歌手走")
     expectEqual(swapped.stateURL, plain.detailsURL, "Discord 排法: 歌曲页链接跟着歌名走")
     expectEqual(DiscordPresence.statusText(of: swapped), "晴天", "Discord 排法: 歌手在前时用户名下方选歌名仍写歌名")
     expectEqual(DiscordPresence.statusText(of: DiscordPresence.activity(sampleTrack(), statusLine: .artist, now: now,
-                                                                          layout: L(first: .artist, second: .title))),
+                                                                          layout: DiscordPresence.Layout(first: .artist, second: .title))),
                 "周杰伦", "Discord 排法: 歌手在前时用户名下方选歌手仍写歌手")
     expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now,
-                                         layout: L(first: .artistTitle, second: .title)).statusDisplayType,
+                                         layout: DiscordPresence.Layout(first: .artistTitle, second: .title)).statusDisplayType,
                 DiscordPresence.StatusLine.artist.displayType, "Discord 排法: 单写歌名的那一行比合并的那一行优先")
 
     let labeled = DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now,
-                                           layout: L(artistFormat: "by %@", albumFormat: "on %@"))
+                                           layout: DiscordPresence.Layout(artistFormat: "by %@", albumFormat: "on %@"))
     expectEqual(labeled.state, "by 周杰伦", "Discord 排法: 歌手前加说明")
     expectEqual(labeled.assets?.largeText, "on 叶惠美", "Discord 排法: 专辑前加说明")
     expectEqual(labeled.details, "晴天", "Discord 排法: 歌名不加")
     let labeledOneLine = DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now,
-                                                  layout: L(first: .titleArtist, second: .album, third: .none,
+                                                  layout: DiscordPresence.Layout(first: .titleArtist, second: .album, third: .none,
                                                             artistFormat: "by %@", albumFormat: "on %@"))
     expectEqual(labeledOneLine.details, "晴天 - 周杰伦", "Discord 排法: 合在一起的那一行不加说明")
     expectEqual(labeledOneLine.state, "on 叶惠美", "Discord 排法: 别的行写专辑照样加说明")
     expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now,
-                                         layout: L(third: .lyric, albumFormat: "on %@")).assets?.largeText,
+                                         layout: DiscordPresence.Layout(third: .lyric, albumFormat: "on %@")).assets?.largeText,
                 "on 叶惠美", "Discord 排法: 歌词那一行退回专辑时也加说明")
-    expectEqual([L().followsLyrics, L(second: .lyric).followsLyrics, L(hidesSong: true, third: .lyric).followsLyrics],
+    expectEqual([DiscordPresence.Layout().followsLyrics, DiscordPresence.Layout(second: .lyric).followsLyrics, DiscordPresence.Layout(hidesSong: true, third: .lyric).followsLyrics],
                 [false, true, false], "Discord 排法: 有一行写歌词、没选不显示是哪首歌时才跟歌词")
 
     // ---- 设置之间互相压着时,界面显示实际生效的那一档 ----
-    typealias P = DiscordPresence
-    expectEqual(P.effectiveListeningName(.title, layout: L(hidesSong: true)), .player, "Discord 设置: 不显示是哪首歌时「正在收听」后面算播放器")
-    expectEqual(P.effectiveListeningName(.title, layout: L()), .title, "Discord 设置: 平时照存着的")
-    expectEqual(P.effectiveStatusLine(.title, listeningName: .player, layout: L(hidesSong: true)), .player,
+    expectEqual(DiscordPresence.effectiveListeningName(.title, layout: DiscordPresence.Layout(hidesSong: true)), .player, "Discord 设置: 不显示是哪首歌时「正在收听」后面算播放器")
+    expectEqual(DiscordPresence.effectiveListeningName(.title, layout: DiscordPresence.Layout()), .title, "Discord 设置: 平时照存着的")
+    expectEqual(DiscordPresence.effectiveStatusLine(.title, listeningName: .player, layout: DiscordPresence.Layout(hidesSong: true)), .player,
                 "Discord 设置: 不显示是哪首歌时用户名下方算播放器")
-    expectEqual(P.statusLines(for: .player, layout: L()), [.title, .artist, .player], "Discord 设置: 平时三档都能选")
-    expectEqual(P.statusLines(for: .player, layout: L(second: .album)), [.title, .player],
+    expectEqual(DiscordPresence.statusLines(for: .player, layout: DiscordPresence.Layout()), [.title, .artist, .player], "Discord 设置: 平时三档都能选")
+    expectEqual(DiscordPresence.statusLines(for: .player, layout: DiscordPresence.Layout(second: .album)), [.title, .player],
                 "Discord 设置: 前两行都没写歌手时「歌手」那档不能选")
-    expectEqual(P.statusLines(for: .artist, layout: L(second: .album)), [.title, .artist],
+    expectEqual(DiscordPresence.statusLines(for: .artist, layout: DiscordPresence.Layout(second: .album)), [.title, .artist],
                 "Discord 设置: 「正在收听」后面写着歌手时「歌手」那档用它")
-    expectEqual(P.statusLines(for: .player, layout: merged), [.title, .artist, .player],
+    expectEqual(DiscordPresence.statusLines(for: .player, layout: merged), [.title, .artist, .player],
                 "Discord 设置: 合在一起的那一行歌名、歌手两档都能选")
-    expectEqual(P.statusLines(for: .player, layout: L(first: .album, second: .lyric, third: .title)), [.player],
+    expectEqual(DiscordPresence.statusLines(for: .player, layout: DiscordPresence.Layout(first: .album, second: .lyric, third: .title)), [.player],
                 "Discord 设置: 歌名只在第三行时放不到用户名下方")
-    expectEqual(P.effectiveStatusLine(.artist, listeningName: .player, layout: L(second: .album)), .player,
+    expectEqual(DiscordPresence.effectiveStatusLine(.artist, listeningName: .player, layout: DiscordPresence.Layout(second: .album)), .player,
                 "Discord 设置: 存的那档写不出来时退到「正在收听」后面那一样")
-    expectEqual(P.effectiveStatusLine(.artist, listeningName: .title, layout: L(second: .album)), .title,
+    expectEqual(DiscordPresence.effectiveStatusLine(.artist, listeningName: .title, layout: DiscordPresence.Layout(second: .album)), .title,
                 "Discord 设置: 「正在收听」后面写歌名时退到歌名")
-    let layouts = [L(), merged, L(first: .artist, second: .title), L(first: .album, second: .lyric, third: .title),
-                   L(second: .none), L(first: .artistTitle, second: .title), L(hidesSong: true)]
+    let layouts = [DiscordPresence.Layout(), merged, DiscordPresence.Layout(first: .artist, second: .title), DiscordPresence.Layout(first: .album, second: .lyric, third: .title),
+                   DiscordPresence.Layout(second: .none), DiscordPresence.Layout(first: .artistTitle, second: .title), DiscordPresence.Layout(hidesSong: true)]
     for stored in DiscordPresence.StatusLine.allCases {
         for name in DiscordPresence.ListeningName.allCases {
             for layout in layouts {
-                let sent = P.activity(sampleTrack(), statusLine: stored, listeningName: name, now: now, layout: layout)
-                let shown = P.effectiveStatusLine(stored, listeningName: name, layout: layout)
-                let viaShown = P.activity(sampleTrack(), statusLine: shown, listeningName: P.effectiveListeningName(name, layout: layout),
+                let sent = DiscordPresence.activity(sampleTrack(), statusLine: stored, listeningName: name, now: now, layout: layout)
+                let shown = DiscordPresence.effectiveStatusLine(stored, listeningName: name, layout: layout)
+                let viaShown = DiscordPresence.activity(sampleTrack(), statusLine: shown, listeningName: DiscordPresence.effectiveListeningName(name, layout: layout),
                                           now: now, layout: layout)
-                expectEqual(P.statusText(of: sent), P.statusText(of: viaShown),
+                expectEqual(DiscordPresence.statusText(of: sent), DiscordPresence.statusText(of: viaShown),
                             "Discord 设置: 界面显示的那一档跟实际发出去的一致(\(stored) / \(name) / \(layout))")
-                expectEqual(P.statusLines(for: name, layout: layout).contains(shown), true,
+                expectEqual(DiscordPresence.statusLines(for: name, layout: layout).contains(shown), true,
                             "Discord 设置: 界面显示的那一档不是灰的(\(stored) / \(name) / \(layout))")
             }
         }
     }
-    let hiddenPlayerBadge = P.activity(sampleTrack(), statusLine: .title, now: now, smallImage: .player(.appleMusic),
-                                       layout: L(hidesSong: true))
+    let hiddenPlayerBadge = DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, smallImage: .player(.appleMusic),
+                                       layout: DiscordPresence.Layout(hidesSong: true))
     expectEqual(hiddenPlayerBadge.assets?.smallImage, nil, "Discord 隐私: 大图已是播放器图标时不再放播放器角标")
-    expectEqual(P.activity(sampleTrack(), statusLine: .title, now: now, smallImage: .paused, layout: L(hidesSong: true))
+    expectEqual(DiscordPresence.activity(sampleTrack(), statusLine: .title, now: now, smallImage: .paused, layout: DiscordPresence.Layout(hidesSong: true))
                     .assets?.smallImage, DiscordPresence.pausedBadgeURL, "Discord 隐私: 暂停图标照放")
 }
 
@@ -1413,14 +1520,26 @@ private func checkDiscordWiring() {
     }
     expectEqual(sourceBytes(code("lyrimuse/AppDelegate.swift"), contain: "DiscordPresenceController.shared.start()"), true,
                 "Discord(接线): App 启动时开始盯")
+    // 12 章决策 120:头像在 App 启动时就开始取,不等 Discord 页画出来;单例一建就盯连接状态,连上就取。
+    let avatarChrome = code("lyrimuse/Settings/SettingsSidebarChrome.swift")
+    let avatarStoreBody = sourceBody("final class DiscordAvatarStore", in: avatarChrome)
+    expectEqual(sourceBytes(code("lyrimuse/AppDelegate.swift"), contain: "DiscordAvatarStore.warmUp()")
+                && sourceHas(sourceBody("static func warmUp()", in: avatarStoreBody), "_ = shared")
+                && sourceHas(sourceBody("private init()", in: avatarStoreBody), "DiscordPresenceController.shared.$status")
+                && sourceHas(sourceBody("private init()", in: avatarStoreBody), "self?.load(user.avatarURL(), .avatar)"), true,
+                "Discord(接线): 头像和横幅色在 App 启动时就开始取,进 Discord 页头一帧不先画蓝紫横幅再换")
     let controller = code("lyrimuse/Settings/DiscordPresenceController.swift")
     // 12 章决策 99:测试播放在组曲目时就挡掉(预览同一条路);租约启动时读一次,深链改完送进来。
     let makeTrackBody = sourceBody("private func makeTrack(", in: controller)
     expectEqual(sourceBytes(makeTrackBody, contain: "testHold.isHeld(track:")
-                && sourceBytes(makeTrackBody, contain: "artist: playback.artist,")
+                && sourceBytes(makeTrackBody, contain: "artist: playback.artist, title: playback.title, playing: playback.isPlayingNow,")
                 && sourceBytes(makeTrackBody, contain: "leases: holdLeases, now: now)")
                 && makeTrackBody.range(of: "testHold.isHeld(")!.lowerBound < makeTrackBody.range(of: "return DiscordPresence.Track(")!.lowerBound,
                 true, "Discord 接线: 测试播放(名单、测试期开关)不组曲目")
+    expectEqual(sourceBytes(makeTrackBody, contain: "bundle: reported ?? \"\",")
+                && sourceBytes(makeTrackBody, contain: "if testHold.parked != parkedBefore {\n            UserDefaults.standard.set(testHold.parked.json, forKey: Self.parkedTestTracksKey)")
+                && sourceBytes(controller, contain: "ScrobbleHold.ParkedTracks(json: UserDefaults.standard.string(forKey: DiscordPresenceController.parkedTestTracksKey))"),
+                true, "Discord 接线: 停着的测试曲按当前播放器判,启动时读回、改了就存")
     expectEqual(sourceBytes(controller, contain: "ScrobbleHold.leases(from: FileIO.read(holdURL))")
                 && sourceBytes(code("lyrimuse/Settings/DebugDeepLinks.swift"),
                                contain: "if saved {\n            DiscordPresenceController.shared.scrobbleHoldChanged(leases)"), true,
@@ -1521,6 +1640,21 @@ private func checkDiscordWiring() {
     for (path, source) in [("AppIconResolver", resolver), ("WebPlatformIcon", webIcons)] {
         expectEqual(sourceBytes(source, contain: "flipped: false) {"), false, "Discord(接线): \(path) 不用按需绘制的图")
     }
+    // 随包 PNG 最多 256 见方:图标最大画到 64pt,Discord 预览 2x 屏约 156 像素,再大只占安装包体积(15 章决策 169)。
+    // 节日程序坞图标不在此列:图块 128pt,2x 屏放大时要 512(festival-dock-icon 组另查)。
+    // 读 IHDR 的宽高(第 16～23 字节,大端),不解码。
+    let resourcesDir = sourcesRoot.appendingPathComponent("lyrimuse/Resources")
+    let pngNames = ((try? FileManager.default.contentsOfDirectory(atPath: resourcesDir.path)) ?? []).filter { $0.hasSuffix(".png") }.sorted()
+    let oversized = pngNames.filter { name in
+        if name.hasPrefix("FestivalDockIcon-") { return false }
+        guard let head = FileManager.default.contents(atPath: resourcesDir.appendingPathComponent(name).path)?.prefix(24), head.count == 24
+        else { return true }
+        let bytes = [UInt8](head)
+        let side = { (at: Int) in bytes[at ..< at + 4].reduce(0) { $0 << 8 | Int($1) } }
+        return side(16) > 256 || side(20) > 256
+    }
+    expectEqual(pngNames.count >= 30, true, "随包图标: Resources 里读到 \(pngNames.count) 张 PNG")
+    expectEqual(oversized, [], "随包图标: PNG 最多 256 见方,新加的图标缩到 256 再放进来")
     let playbackSource = code("LyrimuseCore/Local/LocalPlaybackSource.swift")
     expectEqual(sourceBytes(playbackSource, contain: "BrowserPositionProbe.shared.setPageVideoFrameSink"), true,
                 "Discord(接线): 网页版的视频截图接到播放源")
@@ -1532,6 +1666,6 @@ private func checkDiscordWiring() {
                             contain: "case .found(let match) where anchoredAlbumMatches(playing: request.album, catalog: match.matchedAlbum)"),
                 true, "Discord(接线): 按专辑 ID 取到的先核对专辑,对不上接着搜")
     expectEqual(sourceBytes(controller, contain: "link.disconnect(clearing: true)"), true, "Discord(接线): 关掉时清空并断开")
-    expectEqual(sourceBytes(controller, contain: "discordExcludedBundles.contains(host)"), true,
-                "Discord(接线): 排除的播放器按宿主 App 判")
+    expectEqual(sourceBytes(controller, contain: "excluded.contains(host) || reported.map(excluded.contains) == true"), true,
+                "Discord(接线): 排除的播放器按宿主 App 或报上来的 bundle id 判")
 }

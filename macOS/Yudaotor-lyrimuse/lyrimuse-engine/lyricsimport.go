@@ -26,6 +26,7 @@ type parsedLyricsFile struct {
 	artist, title, album string
 	source               string
 	manual               bool
+	credit               lyricsCreditRecord
 	body                 string
 	ok                   bool // 头部按固定行号完整读到 ar/ti/al 三行、且 title 非空才算 true(artist、album 内容允许是空字符串)
 }
@@ -36,7 +37,7 @@ type parsedLyricsFile struct {
 // 按"固定行号"读头部,不能按"这行长得像不像标签"来扫描:有些歌词源原文第一行就是
 // "[ti:xxx]" 这类它自己的 ID 标签(不是我们写的头),扫描式判断会把这种内容行误吞成
 // 头部,导致正文缺行且每次重启都被悄悄裁掉。头部结构固定为 [ar:]/[ti:]/[al:] 三行、
-// 可选 [source:]/[manual:1]、之后必须紧跟一个空行分隔符,因此只按行号消费,不做"像不像
+// 可选 [source:]/[manual:1]、要注明出处时的两行(lyricsCreditRecord.fileHeader)、之后必须紧跟一个空行分隔符,因此只按行号消费,不做"像不像
 // 标签"的判断。老版本(改动前导出、完全没有头)文件第 1 行就匹配不上 [ar:],直接判
 // ok=false,调用方(importLyricsFromFiles)据此跳过整组、沿用 JSON 里的旧值。
 func parseLyricsBytes(data []byte) parsedLyricsFile {
@@ -87,6 +88,18 @@ func parseLyricsBytes(data []byte) parsedLyricsFile {
 		if lyricsHeaderManualRe.MatchString(line) {
 			p.manual = true
 			i++
+		}
+	}
+	if line, ok = get(i); ok {
+		if credit, is := lyricsCreditPageLine(line); is {
+			i++
+			if line, ok = get(i); ok {
+				if with, is := credit.withSubmitterLine(line); is {
+					credit = with
+					i++
+				}
+			}
+			p.credit = credit.verified()
 		}
 	}
 
@@ -446,15 +459,19 @@ func importLyricsRun(dir string, persist, cleanTemps bool) (adopted, restored []
 		}
 		if v, ok := variantBody(".tr.lrc"); ok {
 			if !e.LyricsTr.EqualString(v) {
+				// 译文被文件里的内容顶替了,原来记的语言和来源不再描述它 —— 清掉,让 translationUsable 退回文本判别,
+				// 按用户自己的译文对待(来源留着「machine」的话,之后改正文会被当成旧机翻删掉,见 10 章决策 92)。
+				// 只挪了时间戳、每行文字没变的不算换内容。
+				if !sameLRCLineTexts(e.LyricsTr.String(), v) {
+					e.LyricsTrLang, e.LyricsTrSource = "", ""
+				}
 				e.LyricsTr, changed = bt(v), true
-				// 译文被文件里的内容顶替了,原来记的语言不再描述它 —— 清掉,让
-				// translationUsable 退回文本判别,别拿旧语言给新内容背书。
-				e.LyricsTrLang = ""
 			}
 		}
 		// 文件是这边写出去的那份(原样,或屏上规则算出的导出读音)就是没改;别的是在文件夹里手改的,读进来,照原样导出。
 		romaFromFile := false
 		if v, ok := variantBody(".roma.lrc"); ok && !slices.Contains(exportRomaFileForms(e), v) {
+			e.LyricsRomaUser = userRomaLines(v, e.LyricsRomaUser, exportRomaFileForms(e)...)
 			e.LyricsRoma, changed, romaFromFile = bt(v), true, true
 		}
 		if lrcReplacedParenBG && !hasWordFile && fileYRC != "" && !e.LyricsYRC.EqualString(fileYRC) {
@@ -474,14 +491,17 @@ func importLyricsRun(dir string, persist, cleanTemps bool) (adopted, restored []
 			}
 		}
 		// 正文被文件换了、译文 / 罗马音那两个文件却没动:它们描述的是旧正文(同歌词管理保存那条规则,见 applySaveEdit)。
-		// 机翻清掉、留给机翻重翻;罗马音清掉,导出时同步删掉 .roma.lrc。用户自己的、歌词源自带的译文不动。
+		// 机翻清掉、留给机翻重翻;罗马音只留用户手改过、那一句正文没变的,没有就清掉,导出时同步删掉 .roma.lrc。用户自己的、
+		// 歌词源自带的译文不动。
+		keptUserRoma := false
 		if !prevLyrics.IsZero() && !e.Lyrics.Equal(prevLyrics) {
 			if !e.LyricsTr.IsZero() && e.LyricsTr.Equal(prevTr) && e.LyricsTrSource == lyricsTrSourceMachine {
 				e.LyricsTr, e.LyricsTrLang, e.LyricsTrSource = bodyText{}, "", ""
 				e.TranslationTS, e.TranslationRetryCount = 0, 0
 			}
 			if !e.LyricsRoma.IsZero() && e.LyricsRoma.Equal(prevRoma) {
-				e.LyricsRoma = bodyText{}
+				e.LyricsRoma = bt(userRomaForNewLyrics(e.LyricsRoma.String(), e.LyricsRomaUser, prevLyrics.String(), e.Lyrics.String()))
+				keptUserRoma = !e.LyricsRoma.IsZero()
 			}
 		}
 		// 正文或逐字被文件换了:借来的假名标注对到新正文上,对不上的行去掉(同 applySaveEdit)。
@@ -501,6 +521,13 @@ func importLyricsRun(dir string, persist, cleanTemps bool) (adopted, restored []
 			if e.LyricsRefetch.Source != e.LyricsSource {
 				e.LyricsRefetch = lyricsRefetchRecord{}
 			}
+			if !e.LyricsCredit.fits(e.LyricsSource) {
+				e.LyricsCredit = lyricsCreditRecord{}
+			}
+		}
+		// 条目里没记出处、文件头部写着的(缓存丢了、换了机器拿文件补回来),照文件的来;条目里有的不动,它还带着复查要用的东西。
+		if e.LyricsCredit.IsZero() && !parsed.credit.IsZero() && parsed.credit.fits(e.LyricsSource) {
+			e.LyricsCredit, changed = parsed.credit, true
 		}
 		if e.ManualLyrics != parsed.manual {
 			e.ManualLyrics, changed = parsed.manual, true
@@ -516,7 +543,7 @@ func importLyricsRun(dir string, persist, cleanTemps bool) (adopted, restored []
 			(!e.Lyrics.Equal(prevLyrics) || !e.LyricsYRC.Equal(prevYRC) || e.LyricsSource != prevSource) {
 			e.LyricsDecisionApplied, changed = nil, true
 		}
-		if romaFromFile && !e.LyricsRoma.IsZero() {
+		if (romaFromFile || keptUserRoma) && !e.LyricsRoma.IsZero() {
 			pinExportRoma(key, &e)
 		}
 		if changed {

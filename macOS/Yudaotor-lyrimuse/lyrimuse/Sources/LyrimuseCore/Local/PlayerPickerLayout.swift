@@ -1,4 +1,6 @@
 import AppKit
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 「选择播放器」网格(设置页「播放器」卡 + 引导页「选择播放器」那一步)的具体播放器摆哪几张卡。
 /// 画法在 App 侧的 `PlayerPicker`,这里只放纯判断。
@@ -29,6 +31,13 @@ public enum PlayerPickerLayout {
         let main = concrete.filter { installed.contains($0) || selected.contains($0) }
         let shown = Set(main)
         return Tiles(main: main, more: concrete.filter { !shown.contains($0) })
+    }
+
+    /// 设置页方块格哪几行要在名字下面空出一行写版本:`main` 依次排、每行 `columns` 格,行里有几个版本的播放器
+    /// (`PlayerVariants`)才空,整行都没有的照常高。返回从 0 起的行号。
+    public static func sublineRows(main: [PlaybackPlayer], columns: Int) -> Set<Int> {
+        guard columns > 0 else { return [] }
+        return Set(main.indices.filter { !PlayerVariants.variants(of: main[$0]).isEmpty }.map { $0 / columns })
     }
 
     /// 这台 Mac 上装了哪些内置播放器。按 bundle id 问 LaunchServices,装在哪个目录都算;只装了别的版本(`PlayerBundleAliases`)也算。

@@ -545,6 +545,8 @@ type isrcSweepDeps struct {
 	pace    time.Duration
 	backoff time.Duration
 	tries   int
+	// foreground:替正在放的那首补,不等低电量模式关掉。
+	foreground bool
 }
 
 // isrcSweepLiveDeps:启动后那一轮补扫用。正在放的那首当场补号只问一次(runPlaybackISRCJob),没问成隔 isrcPlaybackRetry 再试。
@@ -616,7 +618,7 @@ func runISRCSweepJobs(ctx context.Context, jobs []isrcSweepJob, deps isrcSweepDe
 				case <-time.After(wait):
 				}
 			}
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || (!deps.foreground && !waitLowPowerOff(ctx)) {
 				return out, requests
 			}
 			batch := group[start:min(start+isrcSweepBatch, len(group))]
@@ -660,10 +662,8 @@ func runISRCSweepJobs(ctx context.Context, jobs []isrcSweepJob, deps isrcSweepDe
 // 分批问曲库,时长跟播放器报的对得上才记(没有播放器时长的不记,只标成补过);在 Apple Music 上放过、链接就是它报的目录锚点的,
 // 号记 player。没问成、没轮到(引擎在退出)的那几条不写,下次起来再补。
 func startRecordingISRCSweep(ctx context.Context) {
-	select {
-	case <-ctx.Done():
+	if !waitBackgroundStart(ctx, isrcSweepDelay) {
 		return
-	case <-time.After(isrcSweepDelay):
 	}
 	enrichMu.Lock()
 	jobs := isrcSweepJobsLocked()
@@ -752,6 +752,7 @@ func runPlaybackISRCJob(job isrcSweepJob) {
 // runPlaybackISRCJobWith 同 runPlaybackISRCJob,取号的几支由 deps 给(单测换成不联网的)。写回走带 key 的存盘
 // (requestEnrichSaveFor):这一条当场进单条快照和待落盘小文件,App 和一次性子命令不用等整份落盘就读得到这个号。
 func runPlaybackISRCJobWith(job isrcSweepJob, deps isrcSweepDeps) {
+	deps.foreground = true
 	outcomes, _ := runISRCSweepJobs(context.Background(), []isrcSweepJob{job}, deps)
 	o := outcomes[job.key]
 	enrichMu.Lock()

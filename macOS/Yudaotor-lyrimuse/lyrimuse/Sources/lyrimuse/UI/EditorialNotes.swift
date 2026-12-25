@@ -76,10 +76,11 @@ struct EditorialCard: Equatable, Codable {
 /// **歌曲简介没有 Apple 那一档**(Apple Music 不给单曲写介绍):中文界面先问 QQ 音乐(`QQSongInfo`,这首在缓存里的
 /// QQ 歌曲页 → 歌曲详情里的「简介」),再问 Last.fm `track.getInfo`;别的界面只问 Last.fm。按 songmid、「歌手|歌名」记结论。
 /// 专辑按专辑 ID、歌手按歌手 ID 记住结果,同一个只取一次;所有店面都 404 记成「没有」;
-/// 网络失败 / 页面形状不对不记,下次换歌 / 消费方再来时重试。各来源的结论都落盘(`EditorialMemo`):有正文的 30 天、
+/// 网络失败 / 页面形状不对不记,下次换歌 / 消费方再来时重试(Last.fm 那一路发出去了没问成的歇一阵再问,
+/// `LastfmEditorialInfo.RetryGate`)。各来源的结论都落盘(`EditorialMemo`):有正文的 30 天、
 /// 明确没有的 7 天内重启也不再问(18 章决策 54)。同一张专辑 / 同一位歌手在飞时不重复发,
 /// 请求回来时已经换歌,就按此刻在放的曲目再查一次(命中刚记下的结果,不多发请求)。
-/// 没有消费方时一个请求都不发。
+/// 没有消费方时一个请求都不发。有声内容(播客单集、听书)不查:单集名、节目名不是歌名、歌手(见 12 章决策 213)。
 /// **借歌词来源接口的三路跟着「歌词来源」开关走**(`LyricsSource.borrowStep` / `borrowAllowed`):QQ 音乐的歌曲简介跟 QQ 音乐,
 /// 网易云的歌曲详情、专辑介绍、歌手介绍跟网易云,Apple Music 曲库里歌手的出生日期与类型跟 Apple Music。来源关着时不发请求,
 /// 记着的结论照用,没记着就当这一家给不出、交给下一个来源,不记成「明确没有」。见 05 章决策 181。
@@ -177,6 +178,13 @@ final class EditorialNotesStore: ObservableObject {
             .debounce(for: .milliseconds(600), scheduler: DispatchQueue.main)
             .sink { [weak self] t in self?.refresh(t) }
             .store(in: &cancellables)
+        // 是不是有声内容比歌名晚定:定成有声就撤掉已经查到的,定回歌就补查。
+        ListeningStatsHub.shared.$nowPlayingIsSpoken
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshCurrent() }
+            .store(in: &cancellables)
         // enrich 缓存换了内容(启动后第一次加载完、引擎给这首补上了 apple_music_url):按新内容重查一次,
         // 之前因为「还没有」记下的找不到作废。
         LocalPlaybackSource.shared.$enrichContentVersion
@@ -213,7 +221,14 @@ final class EditorialNotesStore: ObservableObject {
             Self.logger.debug("refresh skipped: demand \(self.demand, privacy: .public) title empty \(track.title.isEmpty, privacy: .public)")
             return
         }
-        currentKey = track.key
+        // 有声内容的键跟曲目的键不同:晚到的结果按键对不上作废,不会把卡片填回来。
+        currentKey = ListeningStatsHub.shared.nowPlayingIsSpoken ? "spoken|" + track.key : track.key
+        guard !ListeningStatsHub.shared.nowPlayingIsSpoken else {
+            song = nil
+            album = nil
+            artist = nil
+            return
+        }
         // 歌曲简介没有 Apple 那一档,直接走兜底链(结论都记着,重查时同步命中,不闪)。
         song = nil
         fallback(.song, track)
@@ -543,7 +558,7 @@ final class EditorialNotesStore: ObservableObject {
 
     // MARK: - 酷我
 
-    /// 酷我的专辑、歌手介绍:按这首的酷我歌曲页(酷我在放的歌、洛雪里来自酷我的歌才有,`PlatformLinks.kuwoSong`)换专辑 / 歌手 id 再取
+    /// 酷我的专辑、歌手介绍:按这首的酷我歌曲页(酷我、波点在放的歌,洛雪里来自酷我的歌才有,`PlatformLinks.kuwoSong`)换专辑 / 歌手 id 再取
     /// (`KuwoEditorialInfo`),不按名字搜。id 按曲目记,介绍按专辑 / 歌手 id 记,"" = 酷我没有。见 05 章决策 92。
     private let kuwoIDs = EditorialMemo<String, KuwoEditorialInfo.IDs>("kuwo-ids")
     private let kuwoInfos = EditorialMemo<String, String>("kuwo", missing: { $0.isEmpty })
@@ -551,14 +566,18 @@ final class EditorialNotesStore: ObservableObject {
 
     private func kuwoIntro(_ kind: KuwoEditorialInfo.Kind, _ track: Track, then: @escaping (EditorialCard?) -> Void) {
         let links = EnrichCacheReader.platformLinks(artist: track.artist, title: track.title, album: track.album)
+        // 波点不报专辑,用引擎从它历史库登记的那张;介绍按酷我的专辑 id 取,专辑名只用来显示。
+        let album = LocalPlaybackSource.albumOrListed(
+            album: track.album,
+            youtubeMusicAlbum: EnrichCacheReader.youtubeMusicAlbum(artist: track.artist, title: track.title, album: track.album) ?? "")
         guard let songID = KuwoEditorialInfo.songID(fromSongPage: links?.kuwoSong),
-              kind == .artist || !track.album.isEmpty else { return then(nil) }
+              kind == .artist || !album.isEmpty else { return then(nil) }
         withKuwoIDs(songID, for: track) { [weak self] ids in
             guard let self, let id = kind == .album ? ids.albumID : ids.artistID else { return then(nil) }
             self.withKuwoInfo(kind, id: id, for: track) { text in
                 guard !text.isEmpty else { return then(nil) }
                 then(kind == .album
-                     ? EditorialCard(kind: .album, title: track.album, subtitle: track.artist, facts: [], text: text, source: .kuwo)
+                     ? EditorialCard(kind: .album, title: album, subtitle: track.artist, facts: [], text: text, source: .kuwo)
                      : EditorialCard(kind: .artist, title: track.artist, subtitle: "", facts: [], text: text, source: .kuwo))
             }
         }
@@ -658,6 +677,8 @@ final class EditorialNotesStore: ObservableObject {
     /// 按「album|歌手|专辑」「artist|歌手」「track|歌手|歌名」(`cleanTag`)记结论;值为 nil = Last.fm 明确没有。
     private let lastfmCards = EditorialMemo<String, EditorialCard>("lastfm")
     private var lastfmInFlight: Set<String> = []
+    /// 没问成的键歇多久(`LastfmEditorialInfo.RetryGate`)。
+    private var lastfmRetry = LastfmEditorialInfo.RetryGate()
 
     private func lastfmAlbum(_ track: Track, then: @escaping (EditorialCard?) -> Void) {
         let artistName = track.artist, albumName = track.album
@@ -703,7 +724,7 @@ final class EditorialNotesStore: ObservableObject {
     }
 
     /// 记过结论就地套用;没有就问一次。回来时已经换歌,按当前曲目重查(命中刚记下的结论,不多发请求)。
-    /// 失败(没连 Last.fm 账号 / 网络 / 形状不对)不记,下次换歌 / 消费方再来时重试。
+    /// 失败不落盘;发出去了没问成(key 被拒 / 网络 / 形状不对)按 `RetryGate` 歇一阵再问,没连 Last.fm 账号的不发也不记。
     private func lastfmCard(key: String, method: String, variants: [[String: String]], for track: Track,
                             parse: @escaping ([String: Any]) -> LastfmEditorialInfo.Parsed?,
                             make: @escaping (String) -> EditorialCard,
@@ -713,6 +734,10 @@ final class EditorialNotesStore: ObservableObject {
             return
         }
         guard !lastfmInFlight.contains(key) else { return }
+        guard lastfmRetry.mayAsk(key, now: Date()) else {
+            Self.logger.debug("lastfm fallback \(method, privacy: .public): held after a failed request")
+            return
+        }
         lastfmInFlight.insert(key)
         let lang = LastfmEditorialInfo.preferredLang(uiLanguage: L10n.current)
         Self.logger.notice("lastfm fallback \(method, privacy: .public) lang \(lang ?? "default", privacy: .public)")
@@ -720,7 +745,14 @@ final class EditorialNotesStore: ObservableObject {
             let text = await Self.lastfmText(method: method, variants: variants, lang: lang, parse: parse)
             guard let self else { return }
             self.lastfmInFlight.remove(key)
-            guard let text else { return }
+            guard let text else {
+                let stats = LastfmStatsService.shared
+                guard stats.credentialUser != nil else { return }
+                self.lastfmRetry.noteFailure(key, keyRejected: stats.keyRejected, now: Date())
+                Self.logger.notice("lastfm fallback \(method, privacy: .public): failed, key rejected \(stats.keyRejected, privacy: .public), held")
+                return
+            }
+            self.lastfmRetry.noteAnswered(key)
             let card = text.isEmpty ? nil : make(text)
             self.lastfmCards[key] = .some(card)
             Self.logger.notice("lastfm fallback \(method, privacy: .public): \(card == nil ? "none" : "\(text.count) chars", privacy: .public)")

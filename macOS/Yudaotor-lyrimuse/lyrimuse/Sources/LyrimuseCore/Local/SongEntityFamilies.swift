@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 歌曲实体并进「第 N 次收听」的写法族(18 章决策 9)。引擎给每条写法记了所在实体的 id(缓存条目的 `song`);
 /// 同一个实体里各写法按现有规则算出的族键(`PlayCountFold.baseFamilyKey`)并成一组,组里的键都指向同一个代表键。
@@ -31,6 +33,8 @@ public enum SongEntityFamilies {
     /// withdrawals 判两块写法时长对得上的容差(秒)。
     public static let withdrawalToleranceSecs = 2.0
 
+    private struct Block { var songs: Set<String> = []; var durations: [Double] = []; var writings = 0 }
+
     /// 旧别名表(歌手、歌名两张)并起来、录音却对不上的写法撤出来(18 章决策 19)。同一个族里按 plainFamilyKey 分块;
     /// 两块之间有同一个实体的写法,或者各有一条时长差在 withdrawalToleranceSecs 以内,就算连着。跟族键本身那一块连着的
     /// 留在族里(族键那一块没有时长、或者族键不是哪一块的原始族键时,留写法最多的那一片,一样多取字典序小的);其余有时长的各片撤出去,
@@ -38,7 +42,6 @@ public enum SongEntityFamilies {
     /// 结果按原始族键给:原始族键 → 撤出记录。
     public static func withdrawals(_ entries: [EnrichTitleAliases.Entry], artists: [String: String],
                                    titles: [String: [String: String]]) -> [String: AliasWithdrawal] {
-        struct Block { var songs: Set<String> = []; var durations: [Double] = []; var writings = 0 }
         var byFamily: [String: [String: Block]] = [:]
         for e in entries {
             guard let song = e.song, !song.isEmpty else { continue }
@@ -109,10 +112,11 @@ public enum SongEntityFamilies {
         public var countKeyOnly = false
     }
 
+    private struct Row { var plain: String; var writing: AliasOnlyMerge.Writing }
+
     public static func aliasOnlyMerges(_ entries: [EnrichTitleAliases.Entry], artists: [String: String],
                                        titles: [String: [String: String]],
                                        withdrawals: [String: AliasWithdrawal] = [:]) -> [AliasOnlyMerge] {
-        struct Row { var plain: String; var writing: AliasOnlyMerge.Writing }
         var byFamily: [String: [Row]] = [:]
         let regroup = withdrawals.mapValues(\.key)
         for e in entries {

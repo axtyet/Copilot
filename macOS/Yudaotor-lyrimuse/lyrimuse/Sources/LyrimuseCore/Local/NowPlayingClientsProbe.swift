@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 按 bundle id **直接问系统**"那个播放器自己在报什么" —— 绕开「系统级 Now Playing 只有一个焦点」。
 ///
@@ -76,6 +78,10 @@ public enum NowPlayingClientsProbe {
         // iPad 版网易云的歌名按记住的真名还原(见 NetEaseIPadNowPlaying),iPad 版 QQ 音乐的去掉改写的那一截(见 QQIPadNowPlaying)。
         var (title, artist) = NetEaseIPadNowPlaying.names(title: decoded.title, artist: decoded.artist, bundleID: foundID)
         (title, artist) = QQIPadNowPlaying.names(title: title, artist: artist, bundleID: foundID)
+        // 酷狗概念版的「歌手 - 歌名」拆开(见 KugouLiteNowPlaying)。
+        (title, artist) = KugouLiteNowPlaying.names(title: title, artist: artist, bundleID: foundID)
+        // 波点歌手里夹的零宽空格去掉(见 BodianPlayerInfo)。
+        artist = BodianPlayerInfo.cleaned(artist, bundleID: foundID)
         if bundleID == VoxPlayerInfo.bundleID {
             (title, artist, _) = VoxPlayerInfo.artworkIdentity(title: title, artist: artist)
         } else if bundleID == PinePlayerInfo.bundleID {
@@ -144,6 +150,24 @@ public enum NowPlayingClientsProbe {
         let sent: Bool
         let answered: Bool?
         let error: Int?
+    }
+
+    /// 问某个 bundle id 的每份会话登记的上一首 / 下一首 / 跳转此刻可不可用(helper 的 commands 模式),原样返回加载器的输出,
+    /// 解析见 `PlayerCommandAvailability.blocked`。先问常驻的 helper,用不上再起一个 perl。没装 helper、跑失败、超时返回 nil。
+    /// 会阻塞,别在主线程上调。
+    public static func commandSessions(forBundleID bundleID: String) -> Data? {
+        guard let paths = helperPaths(), let request = commandSessionsRequest(bundleID: bundleID),
+              let r = snapshotServer.request(request, timeout: timeout)
+                ?? ProcessRunner.run("/usr/bin/perl", [paths.script, paths.library, bundleID, "commands"], timeout: timeout),
+              r.succeeded
+        else { return nil }
+        return r.stdout
+    }
+
+    /// 上面那条发给常驻 helper 的请求行;bundle id 是空的或带空白(拆不开)时为 nil。
+    public static func commandSessionsRequest(bundleID: String) -> String? {
+        guard !bundleID.isEmpty, bundleID.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
+        return bundleID + " commands"
     }
 
     /// 系统里每个注册过 now playing 的 App 各自报的一份里,认人用得上的几个字段。
@@ -268,7 +292,9 @@ public enum NowPlayingClientsProbe {
             answers.append((id, found))
             if found.snapshot.playing == true { break }
         }
-        if answers.isEmpty, let found = genericClientSnapshot(forBundleID: main) { answers.append((main, found)) }
+        if answers.isEmpty, !PlayerVariants.isExcluded(main), let found = genericClientSnapshot(forBundleID: main) {
+            answers.append((main, found))
+        }
         guard let index = preferredAnswer(answers.map { ($0.id, $0.found.snapshot.playing == true) },
                                           remembered: MediaControlClient.reportingClient(forBundleID: main))
         else { return nil }
@@ -325,8 +351,11 @@ public enum NowPlayingClientsProbe {
     /// 焦点被别的 App 占走时每拍都要单问一份:helper 常驻在一个 perl 里,不再每拍起一个。每答一次进程涨约 2KB,
     /// 答满这么多次换一个。
     static let snapshotServerRecycleAfterRequests = 1000
+    /// 这么久没被问就关掉:只有焦点被占、焦点那家暂停着(扫全部会话最慢 20 秒一次)或当前播放器要单问时才有人问它,
+    /// 平时闲着。比最慢的那个节拍长,问着的时候不会反复关了又起。见 02 章决策 366。
+    public static let snapshotServerIdleStop: TimeInterval = 60
 
-    /// 常驻 helper 跑的 perl:加载 dylib 一次,每读到一行请求(`<bundle id> [rate-playing]`)就先清掉 helper 认的全部开关、
+    /// 常驻 helper 跑的 perl:加载 dylib 一次,每读到一行请求(`<bundle id> [rate-playing|commands]`)就先清掉 helper 认的全部开关、
     /// 再按请求设好(同 nowplaying-clients.pl 单问那条),调一次 `nowplaying_clients`(回答由它直接写 stdout 并刷出),
     /// 再写结束行。stdin 读到 EOF 就退出。
     public static let snapshotServerScript = #"""
@@ -339,9 +368,11 @@ public enum NowPlayingClientsProbe {
     while (my $line = <STDIN>) {
         my ($bundle, $mode) = split ' ', $line;
         delete @ENV{qw(LYRIMUSE_NOWPLAYING_BUNDLE LYRIMUSE_NOWPLAYING_ARTWORK LYRIMUSE_NOWPLAYING_QUEUE LYRIMUSE_NOWPLAYING_WATCH
-                       LYRIMUSE_NOWPLAYING_SEEK LYRIMUSE_NOWPLAYING_RATE_PLAYING LYRIMUSE_NOWPLAYING_FORMAT)};
+                       LYRIMUSE_NOWPLAYING_SEEK LYRIMUSE_NOWPLAYING_RATE_PLAYING LYRIMUSE_NOWPLAYING_FORMAT
+                       LYRIMUSE_NOWPLAYING_COMMANDS)};
         $ENV{LYRIMUSE_NOWPLAYING_BUNDLE} = $bundle if defined $bundle && length $bundle;
         $ENV{LYRIMUSE_NOWPLAYING_RATE_PLAYING} = 1 if defined $mode && $mode eq 'rate-playing';
+        $ENV{LYRIMUSE_NOWPLAYING_COMMANDS} = 1 if defined $mode && $mode eq 'commands';
         main::nowplaying_clients();
         print "\n\#(MediaControlClient.scriptServerEndMarker) 0\n";
     }
@@ -349,7 +380,7 @@ public enum NowPlayingClientsProbe {
 
     static let snapshotServer = PersistentScriptServer(
         label: "nowplaying-clients server", endMarker: MediaControlClient.scriptServerEndMarker,
-        recycleAfterRequests: snapshotServerRecycleAfterRequests,
+        recycleAfterRequests: snapshotServerRecycleAfterRequests, idleStop: snapshotServerIdleStop,
         launch: { helperPaths().map { .init(executable: "/usr/bin/perl", arguments: ["-e", snapshotServerScript, $0.library]) } })
 
     /// 单问一份的请求行。bundle id 里带空白(拆不开)时为 nil,走起子进程那条。

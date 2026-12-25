@@ -88,12 +88,16 @@ type enrichEditRequest struct {
 	Roma   string  `json:"roma,omitempty"`
 	YRC    *string `json:"yrc,omitempty"`
 	Source string  `json:"source,omitempty"`
-	// SourceURL:采纳的候选在源网站上的页面(候选的 source_url,只有 megalobiz、amll 给,按 verifiedLyricSourcePageURL 再核一遍)。
+	// SourceURL:采纳的候选在源网站上的页面(候选的 source_url,只有 megalobiz、amll、unison 给,按 verifiedLyricSourcePageURL 再核一遍)。
 	// 采纳候选时没给或核不过就清掉原来的(那是上一份的页);别的保存来源没变时留着,换了来源时清掉。
-	SourceURL      string  `json:"source_url,omitempty"`
-	MarkManual     bool    `json:"mark_manual,omitempty"`
-	SourceChoice   *string `json:"source_choice,omitempty"`
-	FromManualPick bool    `json:"from_manual_pick,omitempty"`
+	SourceURL string `json:"source_url,omitempty"`
+	// Credit:采纳的候选要跟着显示的出处(候选的 credit),写回前再核一遍(lyricsCreditRecord.verified)。save_edit 写进正文的
+	// 出处,save_plain_text 写进纯文本的出处。采纳候选时没给就清掉原来的;别的保存来源没变时留着,换了来源时清掉;手改的
+	// (不报来源)照 creditAfterHandEdit。
+	Credit         lyricsCreditRecord `json:"credit,omitzero"`
+	MarkManual     bool               `json:"mark_manual,omitempty"`
+	SourceChoice   *string            `json:"source_choice,omitempty"`
+	FromManualPick bool               `json:"from_manual_pick,omitempty"`
 	// OnDevice:采纳的那条候选的正文读自本机(候选的 on_device)。nil = 没给:来源没变、也不是采纳候选时 LyricsOrigin 留着原值,
 	// 否则记成不知道。
 	OnDevice *bool `json:"on_device,omitempty"`
@@ -103,6 +107,8 @@ type enrichEditRequest struct {
 	// TrFrom:采纳的候选的译文是从哪个源借来的(候选的 lyrics_tr_from);空 = 候选自带的。借来的照自动选中时那样
 	// 记成 borrowed:<源>,不然存下之后被当成自带译文,重新打分时白加分(10 章决策 42)。
 	TrFrom string `json:"tr_from,omitempty"`
+	// KanaUser:用户手改的假名标注(整份,格式同 lyrics_kana)。nil = 没改,不动;正文换了时对到新正文上(refitUserKana)。
+	KanaUser *string `json:"kana_user,omitempty"`
 
 	// save_plain_text
 	PlainLyrics       string `json:"plain_lyrics,omitempty"`
@@ -149,6 +155,8 @@ type enrichEditResult struct {
 	ErrorCode     string `json:"error_code,omitempty"`
 	FilePath      string `json:"file_path,omitempty"`
 	FileHasLyrics bool   `json:"file_has_lyrics,omitempty"`
+	// ReplacedForeign:write_file_lyrics 写成了、换掉的是别的软件写的歌词(已先备份),App 给遥测记 overwritten。
+	ReplacedForeign bool `json:"replaced_foreign,omitempty"`
 	// UndoID:带 undoable 的改动成功后,undo_edit 撤这一笔用的 id(enrichundo.go);撤销失败时 ErrorCode 是 undo_expired / undo_changed。
 	UndoID string `json:"undo_id,omitempty"`
 }
@@ -345,8 +353,14 @@ func applyEnrichEditLocked(req enrichEditRequest) enrichEditOutcome {
 			undo = beginEnrichUndoLocked(req.Key, false)
 		}
 		e, existed := enrichCache[req.Key]
-		e.PlainLyrics = bt(req.PlainLyrics)
-		e.PlainLyricsSource = req.PlainLyricsSource
+		credit := req.Credit.verified()
+		if req.PlainLyricsSource == "" && credit.IsZero() {
+			credit = creditAfterHandEdit(e.LyricsCredit, e.Lyrics.String(), req.PlainLyrics)
+			if credit.IsZero() {
+				credit = creditAfterHandEdit(e.PlainLyricsCredit, e.PlainLyrics.String(), req.PlainLyrics)
+			}
+		}
+		e.setPlainLyrics(bt(req.PlainLyrics), req.PlainLyricsSource, credit)
 		// 同 save_edit:存进来一份纯文本就撤掉纯音乐标记。
 		if strings.TrimSpace(req.PlainLyrics) != "" {
 			e.Instrumental = false
@@ -459,16 +473,30 @@ func applySaveEdit(e *enrichEntry, req enrichEditRequest) error {
 			req.YRC = &yrc
 		}
 	}
-	oldLyrics, oldYRC := e.Lyrics, e.LyricsYRC
+	oldLyrics, oldYRC, oldRoma := e.Lyrics, e.LyricsYRC, e.LyricsRoma
+	oldRomaUser := e.LyricsRomaUser
+	// 正文的字改了、机翻原样交回来(用户没动那一格,或只跟着正文挪了时间戳):那份机翻对的是旧正文,清掉留给重翻,
+	// 同 lyrics/ 文件夹导入那条规则(importLyricsFrom,10 章决策 92)。只挪了正文时间戳的不清。
+	if req.Tr != "" && req.TrFrom == "" && e.LyricsTrSource == lyricsTrSourceMachine &&
+		!e.Lyrics.EqualString(req.Lyrics) && !sameLRCLineTexts(e.Lyrics.String(), req.Lyrics) &&
+		(e.LyricsTr.EqualString(req.Tr) || sameLRCLineTexts(e.LyricsTr.String(), req.Tr)) {
+		req.Tr, req.TrLang = "", nil
+	}
 	// 译文换了内容:描述旧译文的语言、来源、机翻节流与重试计数一起清掉,别拿旧译文的记录给新内容背书。
+	// 只挪了时间戳、每行文字没变(歌词管理改正文时间戳,译文跟着挪)不算换内容,语言和来源留着。
 	if !e.LyricsTr.EqualString(req.Tr) {
-		e.LyricsTrLang, e.LyricsTrSource = "", ""
+		if !sameLRCLineTexts(e.LyricsTr.String(), req.Tr) {
+			e.LyricsTrLang, e.LyricsTrSource = "", ""
+		}
 		e.TranslationTS, e.TranslationRetryCount = 0, 0
 	}
-	// 正文改了、罗马音原样交回来(用户没动那一格):那份罗马音描述的是旧正文,清掉。
+	// 正文改了、罗马音原样交回来(用户没动那一格):那份罗马音描述的是旧正文,清掉;用户手改过、那一句正文没变的留着。
 	roma := req.Roma
 	if roma != "" && !e.Lyrics.EqualString(req.Lyrics) && e.LyricsRoma.EqualString(roma) {
 		roma = ""
+		if !req.FromManualPick {
+			roma = userRomaForNewLyrics(req.Roma, oldRomaUser, e.Lyrics.String(), req.Lyrics)
+		}
 	}
 	// 背景人声挂在旧正文的行头上:采纳候选时换成候选自己那一份(取的就是当前的 TTML 附属内容解析器);
 	// 别的保存,正文或逐字换了、背景人声的行头又挂不上新正文了才清掉 —— 只改字时行头都在,留着。
@@ -508,6 +536,20 @@ func applySaveEdit(e *enrichEntry, req enrichEditRequest) error {
 			e.LyricsKanaChecked = 0
 		}
 	}
+	if req.KanaUser != nil {
+		e.LyricsKanaUser = *req.KanaUser
+	} else if req.FromManualPick {
+		e.LyricsKanaUser = ""
+	} else if !oldLyrics.Equal(e.Lyrics) || !oldYRC.Equal(e.LyricsYRC) {
+		e.LyricsKanaUser = refitUserKana(e.LyricsKanaUser, e.Lyrics.String(), e.LyricsYRC.String())
+	}
+	e.LyricsRomaUser = ""
+	if req.MarkManual && !req.FromManualPick {
+		e.LyricsRomaUser = userRomaLines(roma, oldRomaUser, oldRoma.String())
+	}
+	if e.LyricsRomaUser != "" {
+		pinExportRoma(req.Key, e)
+	}
 	switch page := verifiedLyricSourcePageURL(req.Source, req.SourceURL); {
 	case page != "":
 		e.LyricsSourceURL = page
@@ -517,6 +559,12 @@ func applySaveEdit(e *enrichEntry, req enrichEditRequest) error {
 	// 采纳的候选、手改的正文都不是当时记下的那一条取回来的了。
 	if req.FromManualPick || req.Source != e.LyricsSource {
 		e.LyricsRefetch = lyricsRefetchRecord{}
+	}
+	switch credit := req.Credit.verified(); {
+	case !req.FromManualPick && req.Source == "" && credit.IsZero():
+		e.LyricsCredit = creditAfterHandEdit(e.LyricsCredit, oldLyrics.String(), req.Lyrics)
+	case req.FromManualPick || req.Source != e.LyricsSource:
+		e.LyricsCredit = credit
 	}
 	switch {
 	case req.OnDevice != nil:
@@ -535,7 +583,7 @@ func applySaveEdit(e *enrichEntry, req enrichEditRequest) error {
 		// 演唱者标注按新正文重新问一次。
 		e.dropHokkienRoma()
 		e.dropUnusableCantoneseRoma()
-		e.maybeGenerateJyutpingRoma()
+		e.maybeGenerateLookupRoma()
 	}
 	return nil
 }

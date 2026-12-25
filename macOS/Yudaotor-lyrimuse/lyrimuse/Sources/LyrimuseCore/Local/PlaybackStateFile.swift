@@ -1,6 +1,8 @@
 import CryptoKit
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// App → 引擎的播放状态文件:「此刻在放什么、放到哪」由 App 整份写出,引擎只读、从不删改。
 ///
@@ -14,6 +16,7 @@ import os
 /// - 内容没变时按 `heartbeatInterval(for:)` 重写(`seq` 与 `written_at_ms` 前进),读方据此判 App 还在。
 /// - `holding`:App 这几拍读不到播放器、还在宽限期里按住上一份状态(单拍读空、焦点被别的 App 占走),
 ///   内容是旧的,读方不该按它继续累计收听时长。
+/// - `low_power`:系统开着低电量模式(只在开着时有这个键),引擎据此停下后台批量补歌词。
 public enum PlaybackStateFile {
     public static let fileName = "lyrimuse-playback-state.json"
     public static let artworkFileName = "lyrimuse-now-playing-artwork"
@@ -30,6 +33,8 @@ public enum PlaybackStateFile {
 
     /// 位置跟上一份写出的外推值差出这么多才重写位置(并让 `anchor_seq` 加一)。
     public static let positionRepublishToleranceSecs = 0.25
+    /// 在放时速率变了不到这么多不为它重写(量出来的速度末位会来回跳一格);位置偏出上面那个量时照样重写。
+    public static let rateRepublishTolerance = 0.02
     /// 单曲循环判据:上一拍放到曲长的这个比例之后、这一拍回到开头这么多秒以内,算同一首重新起播(play_seq 加一)。
     public static let loopRestartMinElapsedFrac = 0.9
     public static let loopRestartMaxNewElapsedSecs = 10.0
@@ -96,9 +101,12 @@ public enum PlaybackStateFile {
         /// Pine Player 在它开着的文件里按标签认,`PinePlayerInfo`;QQ 音乐、网易云、酷狗、Spotify 放本机文件时按进程号找,`PlayerOpenFile`),
         /// 引擎读同目录同名的 .lrc 和内嵌歌词;别的播放器、放在线歌时为 nil。
         public var localFile: String? = nil
-        /// QQ 音乐、酷狗、酷我这一条是不是有声书 / 有声节目(`LocalPlaybackSource.isCurrentTrackSpokenAudio`)。还没判出来、不是这几家为
+        /// QQ 音乐、酷狗、酷我、波点这一条是不是有声书 / 有声节目(`LocalPlaybackSource.isCurrentTrackSpokenAudio`)。还没判出来、不是这几家为
         /// nil(不写这个键;QQ 的引擎按「还在判」等一会,酷狗、酷我的引擎自己判)。
         public var spoken: Bool? = nil
+        /// Spotify 网页版这一条是歌还是播客单集还没认出来(`SpotifyWebEpisodeProbe.undecided`):引擎先不报正在播放、歌词搜了先不存。
+        /// 有结论、不用等时为 nil(不写这个键)。
+        public var spokenPending: Bool? = nil
         /// Apple Music 从资料库放的这首是它目录里的音频(订阅 / 购买,`AppleMusicLocalFile`),引擎据此按锚点认目录 ID。
         /// 别的播放器、带目录 ID、还没问出来、不是目录音频时为 nil(不写这个键)。
         public var appleCatalogStream: Bool? = nil
@@ -121,6 +129,7 @@ public enum PlaybackStateFile {
             case youtubeMusicVideoID = "youtube_music_video_id"
             case localFile = "local_file"
             case spoken
+            case spokenPending = "spoken_pending"
             case appleCatalogStream = "apple_catalog_stream"
             case stream
         }
@@ -165,6 +174,7 @@ public enum PlaybackStateFile {
         public var position: Position?
         public var artwork: Artwork?
         public var holding = false
+        public var lowPower = false
 
         public static let idle = Content(state: .idle, player: "", track: nil, position: nil, artwork: nil)
         public static let exiting = Content(state: .exiting, player: "", track: nil, position: nil, artwork: nil)
@@ -183,6 +193,8 @@ public enum PlaybackStateFile {
         public var artwork: Artwork?
         /// 只在为真时写出(见 `Content.holding`)。
         public var holding: Bool?
+        /// 只在为真时写出(见 `Content.lowPower`)。
+        public var lowPower: Bool?
 
         enum CodingKeys: String, CodingKey {
             case schema
@@ -191,6 +203,7 @@ public enum PlaybackStateFile {
             case seq
             case writtenAtMs = "written_at_ms"
             case state, player, track, position, artwork, holding
+            case lowPower = "low_power"
         }
 
         public init(content: Content, appPID: Int32, appStartedAtMs: Int64, seq: Int64, writtenAtMs: Int64) {
@@ -205,6 +218,7 @@ public enum PlaybackStateFile {
             position = content.position
             artwork = content.artwork
             holding = content.holding ? true : nil
+            lowPower = content.lowPower ? true : nil
         }
     }
 
@@ -246,11 +260,14 @@ public enum PlaybackStateFile {
         public var ad: Bool
         /// 此刻的播放位置(秒);没有位置(播着但还没有时长的那一拍)为 nil。
         public var positionSecs: Double?
+        /// 在放时的播放速度;nil 按 1 倍。只有核过速率的播放器才给(`playbackRate(bundleID:anchorRate:)`)。
+        public var rate: Double?
         public var spotifyTrackID: String?
         public var amazonTrackID: String?
         public var youtubeMusicVideoID: String?
         public var localFile: String?
         public var spoken: Bool?
+        public var spokenPending: Bool?
         public var appleCatalogStream: Bool?
         public var stream: Bool?
 
@@ -259,7 +276,8 @@ public enum PlaybackStateFile {
                     catalogTrackID: Int64? = nil, trackNumber: Int? = nil, mediaType: String? = nil,
                     musicVideo: Bool = false, radio: Radio? = nil, ad: Bool = false, positionSecs: Double?,
                     spotifyTrackID: String? = nil, amazonTrackID: String? = nil, youtubeMusicVideoID: String? = nil,
-                    localFile: String? = nil, spoken: Bool? = nil, appleCatalogStream: Bool? = nil, stream: Bool? = nil) {
+                    localFile: String? = nil, spoken: Bool? = nil, spokenPending: Bool? = nil,
+                    appleCatalogStream: Bool? = nil, stream: Bool? = nil, rate: Double? = nil) {
             self.player = player
             self.title = title
             self.artist = artist
@@ -280,8 +298,10 @@ public enum PlaybackStateFile {
             self.youtubeMusicVideoID = youtubeMusicVideoID
             self.localFile = localFile
             self.spoken = spoken
+            self.spokenPending = spokenPending
             self.appleCatalogStream = appleCatalogStream
             self.stream = stream
+            self.rate = rate
         }
 
         public static func idle() -> Input {
@@ -291,6 +311,22 @@ public enum PlaybackStateFile {
 
         /// 身份比较用的 key,与引擎会话 key(`Title|Artist|Album`)同形。
         var identityKey: String { "\(title)|\(artist)|\(album)" }
+    }
+
+    /// 锚点速率可以写给引擎的播放器:非 1 倍时锚点速率就是真实速度,有真机测量。ytm-rs、foobar2000、Cog 是 App 自己量的
+    /// (它们照报 1 倍或不报);洛雪、any-listen 是系统会话照报、中途改速按配置文件修正;IINA、VLC、Apple Podcasts 是系统会话照报。
+    /// 别的播放器没逐家核过,别放开成不分播放器;要加一家先按 02 章决策 358 核过再加。
+    public static let playbackRatePlayers: Set<String> = [
+        PlaybackPlayer.ytmRs.bundleIdentifier, PlaybackPlayer.foobar2000.bundleIdentifier, PlaybackPlayer.cog.bundleIdentifier,
+        PlaybackPlayer.lxMusic.bundleIdentifier, PlaybackPlayer.anyListen.bundleIdentifier, PlaybackPlayer.iina.bundleIdentifier,
+        PlaybackPlayer.vlc.bundleIdentifier, PlaybackPlayer.applePodcasts.bundleIdentifier,
+    ]
+
+    /// 写给引擎的播放速度:`playbackRatePlayers` 里的播放器照锚点速率写,引擎和网页按它外推;别的一律 nil(按 1 倍)。
+    /// Spotify 只有播客单集照写(`spotifyEpisode`,速率是系统会话报的,见 `SpotifyEpisodes`)。见 02 章决策 356、358。纯函数,selftest 覆盖。
+    public static func playbackRate(bundleID: String, anchorRate: Double?, spotifyEpisode: Bool = false) -> Double? {
+        guard playbackRatePlayers.contains(bundleID) || spotifyEpisode, let anchorRate, anchorRate > 0, anchorRate != 1 else { return nil }
+        return anchorRate
     }
 
     /// 把每拍的输入推成要写出的内容:序号、位置要不要重写、封面对应哪一首。纯状态机,selftest 直接覆盖。
@@ -325,7 +361,7 @@ public enum PlaybackStateFile {
             }
             lastObservedSecs = input.positionSecs
             if let secs = input.positionSecs {
-                let rate = input.playing ? 1.0 : 0.0
+                let rate = input.playing ? input.rate ?? 1.0 : 0.0
                 if restarted || Self.needsRepublish(published, secs: secs, rate: rate, now: now) {
                     anchorSeq += 1
                     published = Position(secs: (secs * 1000).rounded() / 1000, atMs: PlaybackStateFile.millis(now),
@@ -340,8 +376,8 @@ public enum PlaybackStateFile {
                 catalogTrackID: input.catalogTrackID, trackNumber: input.trackNumber, mediaType: input.mediaType,
                 musicVideo: input.musicVideo, radio: input.radio, ad: input.ad, spotifyTrackID: input.spotifyTrackID,
                 amazonTrackID: input.amazonTrackID, youtubeMusicVideoID: input.youtubeMusicVideoID,
-                localFile: input.localFile, spoken: input.spoken, appleCatalogStream: input.appleCatalogStream,
-                stream: input.stream)
+                localFile: input.localFile, spoken: input.spoken, spokenPending: input.spokenPending,
+                appleCatalogStream: input.appleCatalogStream, stream: input.stream)
             return Content(state: input.playing ? .playing : .paused, player: input.player, track: track,
                            position: published, artwork: artwork)
         }
@@ -362,7 +398,7 @@ public enum PlaybackStateFile {
 
         static func needsRepublish(_ published: Position?, secs: Double, rate: Double, now: Date) -> Bool {
             guard let published else { return true }
-            if published.rate != rate { return true }
+            if (published.rate == 0) != (rate == 0) || abs(published.rate - rate) > rateRepublishTolerance { return true }
             let elapsed = Double(PlaybackStateFile.millis(now) - published.atMs) / 1000
             let expected = published.secs + elapsed * published.rate
             return abs(secs - expected) > positionRepublishToleranceSecs
@@ -431,11 +467,18 @@ public final class PlaybackStatePublisher {
     private var writtenArtworkSHA: String?
     /// 放歌期间持有的系统活动,不放歌时为 nil。
     private var playbackActivity: NSObjectProtocol?
+    /// 系统此刻开没开低电量模式,变化时由 `setLowPower` 更新。
+    private var lowPower = false
 
     private init() {
         writesEnabled = Bundle.main.bundleIdentifier == LyrimuseIdentity.bundleIdentifier
         sink = nil
         fileWriter = PlaybackStateFileWriter(url: PlaybackStateFile.url)
+        // 先读一次再订阅:系统只给读过这一项的进程发变化通知。
+        lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.setLowPower(ProcessInfo.processInfo.isLowPowerModeEnabled) }
+        }
     }
 
     /// 测试用:每写出一份记录就交给 `sink`。不碰文件(状态文件、封面文件),不起保活计时器,不持有系统活动。
@@ -447,7 +490,8 @@ public final class PlaybackStatePublisher {
 
     public func publish(_ input: PlaybackStateFile.Input, now: Date = Date()) {
         guard !exiting else { return }
-        let content = tracker.advance(input, now: now)
+        var content = tracker.advance(input, now: now)
+        content.lowPower = lowPower
         syncHeartbeat(for: content.state)
         updateActivity(for: content.state)
         guard content != lastContent else { return }
@@ -511,6 +555,16 @@ public final class PlaybackStatePublisher {
         guard !exiting, var content = lastContent, content.state == .playing || content.state == .paused,
               content.holding != holding else { return }
         content.holding = holding
+        lastContent = content
+        write(content, now: Date())
+    }
+
+    /// 低电量模式开了 / 关了:当场写给引擎,不等下一拍。
+    public func setLowPower(_ on: Bool) {
+        guard lowPower != on else { return }
+        lowPower = on
+        guard !exiting, var content = lastContent else { return }
+        content.lowPower = on
         lastContent = content
         write(content, now: Date())
     }

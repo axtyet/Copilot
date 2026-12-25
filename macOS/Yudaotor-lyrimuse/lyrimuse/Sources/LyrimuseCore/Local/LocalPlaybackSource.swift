@@ -3,6 +3,8 @@ import Combine
 import CoreImage
 import CoreGraphics
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 private let logger = Logger(subsystem: LyrimuseIdentity.logSubsystem, category: "local")
 
@@ -34,6 +36,9 @@ public final class LocalPlaybackSource: ObservableObject {
     /// 播放控制此刻会被拦下时,屏上这首是哪个播放器的(bundle id,认不出是空串);不拦下是 nil。判据见
     /// `MusicPlaybackController.controlsWithheld`,每拍轮询收尾时刷新。
     @Published public private(set) var playbackControlsWithheldBundleID: String?
+    /// 在放的播放器此刻把上一首 / 下一首 / 跳转里的哪几条标成了不可用(只看内置播放器表以外的 App 和网页,已过防抖,见
+    /// `PlayerCommandAvailability`、`PlayerCommandGate`)。这几条不发,各展示面画灰、进度条不能拖。
+    @Published public private(set) var blockedCommands: Set<PlayerCommand> = []
     @Published public private(set) var currentLine: SyncedLyricLine?
     @Published public private(set) var nextLineText: String?
     /// 下一行摆在哪一边(见 SyncedLyricLine.side)——**独立于 currentLine?.side**,不能假定
@@ -67,10 +72,11 @@ public final class LocalPlaybackSource: ObservableObject {
     @Published public private(set) var menuBarLyrics = LyricsSyncEngine.SurfaceLyrics.empty
     @Published public private(set) var touchBarLyrics = LyricsSyncEngine.SurfaceLyrics.empty
     /// 菜单栏自适应宽度给整首定的起步槽宽(文字部分):开了按宽度断句是整首最宽的一行(LyricsSyncEngine.widestRow),
-    /// 没开是按 `MenuBarSlotPolicy.songRowQuantile` 取的那一行(LyricsSyncEngine.rowWidth)。nil = 还不知道。
+    /// 没开是按 `MenuBarSlotPolicy.songRowQuantile` 取的那一行(LyricsSyncEngine.rowWidth)。nil = 还不知道,或此刻没人用
+    /// (`trackSongWidth`)。
     @Published public private(set) var menuBarSongRowWidth: CGFloat?
     /// 悬浮歌词整首最宽的那一段:主行,开着读音 / 译文时连它的整行罗马音和译文行一起量(不算下一句)。「上下交替」拿它定两行那一块的宽,
-    /// 每句带译文时块宽也一首歌里不变,见 04 章决策 91、98。nil = 还不知道。
+    /// 每句带译文时块宽也一首歌里不变,见 04 章决策 91、98。nil = 还不知道,或此刻没人用(`trackSongWidth`)。
     @Published public private(set) var overlayWidestMainRow: CGFloat?
     /// 单行展示面(灵动岛 / 菜单栏)该显示的那一行(「唱完就切到下一句,
     /// 好提前看到歌词跟唱」)。跟 currentLine 的区别是**唱完就切走**;长间奏中段为 nil,
@@ -126,6 +132,10 @@ public final class LocalPlaybackSource: ObservableObject {
     /// 所以那一档单独判、并且排在前面(见各 View 的分支顺序)。
     @Published public private(set) var currentTrackHasNoLyrics: Bool = false
 
+    /// 这一条的词只来自播放器推来的字幕或单集自带的文字稿(微信读书、「播客」、Spotify 播客单集),不查歌词缓存:没有就是没有文字稿,
+    /// 搜到的歌词也显示不出来,各处不给「搜索歌词…」、「暂无歌词」换成「暂无文字稿」。QQ 音乐、酷狗、酷我的有声节目字幕来自歌词缓存,不算。
+    @Published public private(set) var currentTrackUsesTranscript: Bool = false
+
     /// 没有时间戳的纯文本歌词兜底——加,只在"这首歌真的没有能同步显示的版本,
     /// 但用户在「搜索候选歌词」弹窗里采纳过一条明确标了 PlainTextOnly 的候选"时非空(见
     /// EnrichCacheReader.EnrichCacheLyrics.plainLyrics / 引擎侧
@@ -138,6 +148,8 @@ public final class LocalPlaybackSource: ObservableObject {
     /// 完整歌词窗口末尾「创作者：…」的名单(`LyricSongwriters.shown`):引擎存的 Apple 名单优先,没有时取
     /// 歌词正文署名行里的作词 / 作曲者(`LyricsSyncEngine.creditSongwriters`)。没有能同步显示的歌词时为空。
     @Published public private(set) var currentTrackSongwriters: [String] = []
+    /// 正在显示的这份歌词(播放器自家那份、主歌词、纯文本兜底里实际显示的那个)要跟着显示的出处,没有为 nil。见 `LyricsCredit`。
+    @Published public private(set) var currentLyricsCredit: LyricsCredit?
 
     /// 引擎报告"这一轮什么都没查到,是因为网络不通"(见 EngineStatus)。
     ///
@@ -160,12 +172,14 @@ public final class LocalPlaybackSource: ObservableObject {
     // (广告的标题/歌手压根不会被写进歌词缓存,见 lyrimuse-engine/enrich.go trackEnrichment
     // 的对应守卫,hasLyricsContent 永远拿不到内容)。
     @Published public private(set) var isCurrentTrackAdBreak: Bool = false
-    /// QQ 音乐、酷狗、酷我这一首判成了有声书 / 有声节目(QQ 见 QQSpokenAudio,酷狗、酷我见 EnrichCacheReader.kugouSpokenVerdict、
-    /// kuwoSpokenVerdict):字幕照常显示,Discord 不显示,引擎不当歌。
+    /// QQ 音乐、酷狗、酷我、波点这一首判成了有声书 / 有声节目(QQ 见 QQSpokenAudio,另外三家见 EnrichCacheReader.kugouSpokenVerdict、
+    /// kuwoSpokenVerdict、bodianSpokenVerdict):字幕照常显示,Discord 不显示,引擎不当歌。
     @Published public private(set) var isCurrentTrackSpokenAudio: Bool = false
-    /// 会判有声内容的播放器。歌手栏装字幕的听书播放器(`PlayerSubtitles`)放的都是有声内容,不用等结论。
+    /// 会判有声内容的播放器。歌手栏装字幕的听书播放器(`PlayerSubtitles`)放的都是有声内容,「播客」报过来的只有带本机文字稿的单集
+    /// (`ApplePodcastTranscripts`),都不用等结论。Spotify 不在这里:它只有播客单集算,按 `SpotifyEpisodes` 认。
     static let spokenAudioPlayers: Set<String> = [PlaybackPlayer.qqMusic.bundleIdentifier, PlaybackPlayer.kugou.bundleIdentifier,
-                                                  PlaybackPlayer.kuwo.bundleIdentifier, PlaybackPlayer.weread.bundleIdentifier]
+                                                  PlaybackPlayer.kuwo.bundleIdentifier, PlaybackPlayer.weread.bundleIdentifier,
+                                                  PlaybackPlayer.applePodcasts.bundleIdentifier, BodianPlayerInfo.bundleID]
     /// 这一首(身份)的结论;nil = 还没判出来。不是上面那几家时 key 为 nil。
     private var spokenAudioKey: String?
     private var spokenAudioVerdict: Bool?
@@ -176,7 +190,9 @@ public final class LocalPlaybackSource: ObservableObject {
 
     /// QQ、酷狗这一首还在等是不是有声节目的结论:等到什么时候;不在等为 nil。Discord 这段时间保持上一份,别先把一集有声节目
     /// 显示出去(见 DiscordPresenceController)。
+    /// Spotify 网页版放的是歌还是播客单集没认出来时同样要等。
     public func spokenAudioPendingUntil(now: Date) -> Date? {
+        if let until = SpotifyWebEpisodeProbe.shared.pendingUntil(bundleID: lastSnapshot?.bundleIdentifier, now: now) { return until }
         guard spokenAudioKey != nil, spokenAudioVerdict == nil, let since = spokenAudioKeySince else { return nil }
         let until = since.addingTimeInterval(Self.spokenAudioPendingSecs)
         return now < until ? until : nil
@@ -308,15 +324,60 @@ public final class LocalPlaybackSource: ObservableObject {
         retickSoon()
     }
 
+    /// 要把整首逐行量一遍才有的两个宽度。
+    public enum SongWidth: Hashable, Sendable {
+        /// `overlayWidestMainRow`。
+        case overlayBlock
+        /// `menuBarSongRowWidth`。
+        case menuBarSlot
+    }
+
+    private var songWidthUsers: [SongWidth: Set<UUID>] = [:]
+
+    private func wantsSongWidth(_ width: SongWidth) -> Bool { songWidthUsers[width]?.isEmpty == false }
+
+    /// 登记一处要用整首宽度的地方:`wanted` 为真时算用着,返回的凭据放掉就算不用了。一处都没用着时不量、值是 nil;
+    /// 有人开始用的那一刻当场量好。整首在主线程上量,几千句的文字稿要几秒,别绕开它直接量(04 章决策 136)。
+    public func trackSongWidth(_ width: SongWidth, while wanted: some Publisher<Bool, Never>) -> AnyCancellable {
+        let user = UUID()
+        let subscription = wanted.removeDuplicates().sink { [weak self] in
+            self?.setSongWidth(width, wanted: $0, by: user)
+        }
+        return AnyCancellable { [weak self] in
+            subscription.cancel()
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.setSongWidth(width, wanted: false, by: user) }
+            } else {
+                Task { @MainActor [weak self] in self?.setSongWidth(width, wanted: false, by: user) }
+            }
+        }
+    }
+
+    private func setSongWidth(_ width: SongWidth, wanted: Bool, by user: UUID) {
+        let before = wantsSongWidth(width)
+        if wanted { songWidthUsers[width, default: []].insert(user) } else { songWidthUsers[width]?.remove(user) }
+        guard wantsSongWidth(width) != before else { return }
+        switch width {
+        case .overlayBlock: updateOverlayWidestMainRow()
+        case .menuBarSlot: updateMenuBarSongRowWidth()
+        }
+    }
+
+    /// 换了一份歌词:两个整首宽度重算。
+    private func refreshSongWidths() {
+        updateMenuBarSongRowWidth()
+        updateOverlayWidestMainRow()
+    }
+
     private func updateMenuBarSongRowWidth() {
-        let width = lineBreaks.isActive
+        let width = !wantsSongWidth(.menuBarSlot) ? nil : lineBreaks.isActive
             ? syncEngine.widestRow(.menuBar)
             : syncEngine.rowWidth(.menuBar, atQuantile: MenuBarSlotPolicy.songRowQuantile)
         if width != menuBarSongRowWidth { menuBarSongRowWidth = width }
     }
 
     private func updateOverlayWidestMainRow() {
-        let width = lineBreaks.isActive
+        let width = !wantsSongWidth(.overlayBlock) ? nil : lineBreaks.isActive
             ? syncEngine.widestRow(.overlay, mainOnly: true, withSecondaryRows: true)
             : syncEngine.rowWidth(.overlay, atQuantile: 1, mainOnly: true, withSecondaryRows: true)
         if width != overlayWidestMainRow { overlayWidestMainRow = width }
@@ -324,7 +385,12 @@ public final class LocalPlaybackSource: ObservableObject {
 
     /// 按悬浮歌词断好的整首歌词(长句拆分 / 短句合并之后),每段带开始时刻。网页歌词 OBS 那条用。
     public func overlayWindowLines() -> [LyricsWindowLine] {
-        syncEngine.surfaceWindowLines(.overlay, idPrefix: currentOffsetKey)
+        syncEngine.surfaceWindowLines(.overlay, idPrefix: currentOffsetKey, trackEndMs: currentDurationMs)
+    }
+
+    /// 没有按悬浮歌词断句、直接用 `allLines` 的地方拿它插上署名行(`LyricsCredit.line`),不用署名的原样交回。
+    public func addingCreditLines(_ lines: [LyricsWindowLine]) -> [LyricsWindowLine] {
+        syncEngine.addingCreditLines(lines, idPrefix: currentOffsetKey, trackEndMs: currentDurationMs)
     }
 
     private func publishSurfaceLyrics(atRawMs pos: Int) {
@@ -402,6 +468,10 @@ public final class LocalPlaybackSource: ObservableObject {
     private var lastSnapshotReportsStream = false
     /// `lastSnapshot` 是怎么来的(原始标签、套用的署名纠正版本、系统原始标识),写播放状态文件用。
     private var lastProvenance: MediaControlClient.SnapshotProvenance?
+    /// 屏上这一首播放器原样报的标签(套用引擎纠正之前)。写「喜欢」时交给播放器那边核对点的是不是还在放的这首。
+    public var shownRawTags: PlaybackStateFile.Tags? {
+        lastProvenance.flatMap { $0.bundleID == lastSnapshot?.bundleIdentifier ? $0.raw : nil }
+    }
     private var tornHold = TornTrackHold()
     /// 这一拍系统推的是不是电台的台名卡片(见 RadioStationCard),写播放状态文件用。
     private var radioStationCardActive = false
@@ -434,15 +504,16 @@ public final class LocalPlaybackSource: ObservableObject {
         return id.isEmpty ? nil : id
     }
 
-    /// 这一刻能不能拖进度:在播的播放器吃外部的跳转指令(`PlaybackPlayer.ignoresSeekCommand`),而且放的不是广告(广告跳不了)。
+    /// 这一刻能不能拖进度:在播的播放器吃外部的跳转指令(`PlaybackPlayer.ignoresSeekCommand`),放的不是广告(广告跳不了),
+    /// 播放器也没把跳转标成不可用(`blocked`,见 `blockedCommands`)。
     /// 不能拖的,各处进度条只显示不能拖、点歌词不跳,`seek(toMs:)` 什么都不做 —— 发出去它没反应,我们这边先挪过去、
     /// 下一拍又被它的真实位置拉回来。纯函数。
-    public nonisolated static func acceptsSeek(bundleID: String?, adBreak: Bool = false) -> Bool {
-        !adBreak && PlaybackPlayer.builtin(forBundleID: bundleID)?.ignoresSeekCommand != true
+    public nonisolated static func acceptsSeek(bundleID: String?, adBreak: Bool = false, blocked: Set<PlayerCommand> = []) -> Bool {
+        !adBreak && !blocked.contains(.seek) && PlaybackPlayer.builtin(forBundleID: bundleID)?.ignoresSeekCommand != true
     }
 
     public var acceptsSeek: Bool {
-        Self.acceptsSeek(bundleID: lastSnapshot?.bundleIdentifier, adBreak: isCurrentTrackAdBreak)
+        Self.acceptsSeek(bundleID: lastSnapshot?.bundleIdentifier, adBreak: isCurrentTrackAdBreak, blocked: blockedCommands)
     }
 
     /// 当前这首 Kaset 自己报的封面地址;在放的不是 Kaset、或还没读到这首的为 nil。
@@ -475,6 +546,7 @@ public final class LocalPlaybackSource: ObservableObject {
         switch bundleID {
         case PlaybackPlayer.kaset.bundleIdentifier: return MediaControlClient.kasetVideoID(forTrackKey: trackKey)
         case PlaybackPlayer.pearDesktop.bundleIdentifier: return PearDesktopAPI.shared.videoID(forTrackKey: trackKey)
+        case PlaybackPlayer.ytmRs.bundleIdentifier: return YtmRsRemote.shared.videoID(forTrackKey: trackKey)
         default: return nil
         }
     }
@@ -539,6 +611,8 @@ public final class LocalPlaybackSource: ObservableObject {
     /// 洛雪、any-listen 中途改速度(见 configRateCorrected):这一拍按哪次改速度修正过读数,`lxRateAnchoredChange` 是已经按它重锚过的那次。
     private var lxRateChange: Date?
     private var lxRateAnchoredChange: Date?
+    /// 网页版单集约好的页面重读。
+    private var webEpisodeRereads = WebEpisodeRereads()
     /// 这一拍的位置用的是洛雪开放 API 推的(见 lxMusicOpenAPISnapshot);`lxOpenAPILogged` 记上一次日志里说的是哪种,变了才记。
     private var lxOpenAPIActive = false
     private var lxOpenAPILogged: Bool?
@@ -767,6 +841,57 @@ public final class LocalPlaybackSource: ObservableObject {
     /// 见 flooredSeekMidpoint。
     public nonisolated static let flooredSeekMidpointSecs: Double = 0.5
 
+    /// Lyrimuse 自己发跳转之后,播放器回的那一帧跳转帧怎么用(见 `ownSeekFrame(bundleID:client:)`)。
+    public struct OwnSeekFrame: Equatable, Sendable {
+        /// 跳转帧比真声超前多少(秒,正 = 超前),对齐时从读数里扣掉。
+        public let leadSecs: Double
+        public init(leadSecs: Double) {
+            self.leadSecs = leadSecs
+        }
+    }
+
+    /// Lyrimuse 自己发跳转那一刻按目标重锚,可声音要过 0.2～0.7 秒才在目标上响起来;播放器回的跳转帧比这准,但跟重锚值差在
+    /// 伺服门槛以下,不对齐的话整段快这一截,直到下一次暂停。读到跳转帧就对齐一次(同 iPad 版酷狗,02 章决策 292)。
+    /// 按实测(跳转帧时间戳对暂停帧回推的真声,每家 3 次):
+    ///  - 网易云 +0.05～+0.06、汽水 +0.00～+0.01:帧就是真声,不挪;
+    ///  - 酷狗 Mac 版 +0.11～+0.15:扣 `kugouMacOwnSeekLeadSecs`。
+    /// QQ 不在这里:它的跳转帧进度是目标下取整、时间戳离发出时刻 0.2～0.7 秒不等,不能当钟用,见 `ownSeekStartDelay`。
+    /// 只认本体报的(iPad 版、概念版借名报的不算,它们各有各的跳转帧处理)。别家 nil。见 02 章决策 364。纯函数,selftest 覆盖。
+    public nonisolated static func ownSeekFrame(bundleID: String?, client: String?) -> OwnSeekFrame? {
+        guard let bundleID, client == nil || client == bundleID else { return nil }
+        switch bundleID {
+        case PlaybackPlayer.netease.bundleIdentifier, PlaybackPlayer.soda.bundleIdentifier:
+            return OwnSeekFrame(leadSecs: 0)
+        case PlaybackPlayer.kugou.bundleIdentifier:
+            return OwnSeekFrame(leadSecs: kugouMacOwnSeekLeadSecs)
+        default:
+            return nil
+        }
+    }
+
+    /// 见 ownSeekFrame。
+    public nonisolated static let kugouMacOwnSeekLeadSecs: Double = 0.13
+    /// QQ Mac 版在放时 Lyrimuse 自己发跳转:声音在发出后 0.40～0.46 秒从目标(带小数)响起,跳转帧不可用(见 ownSeekFrame),
+    /// 发出那一刻就按「目标 − 起播延迟」重锚,之后跟正常播放一样处理。延迟取的是对正常恢复播放那档屏上位置的差
+    /// (跳转轮减对照,两次实测 0.32 / 0.35),不是对真声的绝对值。只认本体报的,别家 0。见 02 章决策 364。纯函数,selftest 覆盖。
+    public nonisolated static func ownSeekStartDelay(bundleID: String?, client: String?) -> Double {
+        guard bundleID == PlaybackPlayer.qqMusic.bundleIdentifier, client == nil || client == bundleID else { return 0 }
+        return qqOwnSeekStartDelaySecs
+    }
+    /// 见 ownSeekStartDelay。
+    public nonisolated static let qqOwnSeekStartDelaySecs: Double = 0.33
+    /// 跳转帧最晚这么久之后读到还认,过了就当别的拖动(网易云的跳转帧实测有晚 9 秒才进事件流的)。
+    public nonisolated static let ownSeekFrameWindowSecs: TimeInterval = 12
+
+    /// 这一份锚点是不是那次跳转回的跳转帧:锚点换了(不是发跳转时那份),进度落在目标上。纯函数,selftest 覆盖。
+    public nonisolated static func isOwnSeekFrame(anchorElapsed: Double?, target: Double, preSeekAnchor: Double?) -> Bool {
+        guard let anchorElapsed, !MediaControlMicros.sameSeconds(anchorElapsed, preSeekAnchor) else { return false }
+        return abs(anchorElapsed - target) <= ownSeekFrameTargetToleranceSecs
+    }
+
+    /// 见 isOwnSeekFrame。目标按毫秒发出去,播放器回的进度实测就是目标本身;留一点余量给取整。
+    public nonisolated static let ownSeekFrameTargetToleranceSecs: Double = 0.3
+
     /// QQ 自然放完时先把**旧歌**的位置归零发一个锚点,约 0.5 秒后才换歌名。读数回到开头、外推还在曲尾的这一段按住旧歌的位置
     /// 等换歌名,最多 `trackEndZeroHoldSecs`,到点还是这一首才当成重播;不按住的话这几拍会被写成「同一首从头放」,引擎记成
     /// 单曲循环。只认 QQ。见 02 章决策 118。纯函数,selftest 直接覆盖。
@@ -804,10 +929,12 @@ public final class LocalPlaybackSource: ObservableObject {
     /// 换歌时先报在放、约 0.4 秒后才发新歌的锚点,真起点就在报在放那一刻:锚点比这一段在放的起点晚到
     /// `lateStartAnchorGapRange` 之内,起点挪到在放信号那一刻,返回要补上的那一截。锚点 elapsed 不一定是 0
     /// (从上次停下的地方恢复开播、试听片段从中段放起时是那个位置)。`playingSince` 是这一段在放开始到这一拍过了多久。
-    /// 只认 `lateStartAnchorPlayers`。见 02 章决策 121、123。纯函数,selftest 直接覆盖。
-    public nonisolated static func lateStartAnchorLead(bundleID: String?, anchorElapsed: Double?, rawReported: Double,
-                                                       playingSince: TimeInterval?) -> Double {
-        guard let bundleID, lateStartAnchorPlayers.contains(bundleID), let anchorElapsed, let playingSince,
+    /// 只认 `lateStartAnchorPlayers`;这份会话是酷狗概念版报的(`client`)不补:它晚到的锚点已经在 `KugouLiteNowPlaying.lateStart` 挪过。
+    /// 见 02 章决策 121、123、361。纯函数,selftest 直接覆盖。
+    public nonisolated static func lateStartAnchorLead(bundleID: String?, client: String? = nil, anchorElapsed: Double?,
+                                                       rawReported: Double, playingSince: TimeInterval?) -> Double {
+        guard let bundleID, lateStartAnchorPlayers.contains(bundleID), client != KugouLiteNowPlaying.bundleID,
+              let anchorElapsed, let playingSince,
               playingSince <= resumeSignalMaxAgeSecs else { return 0 }
         let gap = playingSince - (rawReported - anchorElapsed)
         return lateStartAnchorGapRange.contains(gap) ? gap : 0
@@ -864,7 +991,7 @@ public final class LocalPlaybackSource: ObservableObject {
     /// 才放洛雪)按很久以前的转起来时刻算,整首会错开那么多秒。
     public nonisolated static func lxMusicColdStartPosition(anchorElapsed: Double?, signalAnchor: Double?, audioAt: Date?,
                                                             rate: Double, now: Date) -> Double? {
-        guard let anchorElapsed, let audioAt, anchorElapsed != signalAnchor,
+        guard let anchorElapsed, let audioAt, !MediaControlMicros.sameSeconds(anchorElapsed, signalAnchor),
               now.timeIntervalSince(audioAt) <= lxMusicColdStartMaxAgeSecs else { return nil }
         return anchorElapsed + max(0, now.timeIntervalSince(audioAt)) * rate
     }
@@ -1075,7 +1202,9 @@ public final class LocalPlaybackSource: ObservableObject {
             if let anchorElapsed { watch.distrustedAnchorElapsed = anchorElapsed }
             return (watch, true)
         }
-        guard let distrusted = watch.distrustedAnchorElapsed, anchorElapsed == distrusted else { return (nil, false) }
+        guard let distrusted = watch.distrustedAnchorElapsed, MediaControlMicros.sameSeconds(anchorElapsed, distrusted) else {
+            return (nil, false)
+        }
         return (watch, true)
     }
 
@@ -1109,6 +1238,34 @@ public final class LocalPlaybackSource: ObservableObject {
 
     /// 见 pausedReadingReplacesShown。
     public nonisolated static let pausedReadingSeekSecs: Double = 1.5
+
+    /// 暂停事件没冻住外推、是轮询读到才知道停了的那一拍(焦点被别家占着时只能靠按 bundle id 单问),QQ 停在哪:
+    /// 它那份暂停读数是这一段开播时的旧锚点(实测停在 37 秒时报 25),交回焦点补来的暂停帧还是那份、时间戳也旧,
+    /// 照读数停会少十几秒、照交回时刻外推又多出整段占用。暂停只能发生在上一拍还在放到这一拍之间,取中点当暂停时刻,
+    /// 按屏上外推停在那里(之后按 QQ 的停住规则,见 holdsShownPositionAtPause)。上一拍太久以前(轮询卡过)就不估。
+    /// 只认 QQ Mac 版。纯函数,selftest 覆盖。见 02 章决策 363。
+    public nonisolated static func unseenPauseInstant(bundleID: String?, frozenByEvent: Bool, readingAnchor: Double?,
+                                                      lastPlayingAnchor: Double?, lastPlayingAt: Date?,
+                                                      observedAt: Date) -> Date? {
+        guard bundleID == PlaybackPlayer.qqMusic.bundleIdentifier, !frozenByEvent, let lastPlayingAt,
+              let readingAnchor, let lastPlayingAnchor, MediaControlMicros.sameSeconds(readingAnchor, lastPlayingAnchor)
+        else { return nil }
+        let gap = observedAt.timeIntervalSince(lastPlayingAt)
+        guard gap >= 0, gap <= unseenPauseMaxGapSecs else { return nil }
+        return lastPlayingAt.addingTimeInterval(gap / 2)
+    }
+
+    /// 见 unseenPauseInstant。播放档轮询 2 秒一拍,留两拍余量。
+    public nonisolated static let unseenPauseMaxGapSecs: TimeInterval = 4.5
+
+    /// 焦点被别家占着、QQ 在放时轮询加快到这个间隔:暂停只能靠单问发现,间隔越短 unseenPauseInstant 估的暂停时刻越准
+    /// (中点误差 ≤ 半个间隔)。见 02 章决策 363。
+    public nonisolated static let focusLostQQPollInterval: TimeInterval = 0.5
+
+    /// 这一拍该不该按 `focusLostQQPollInterval` 轮询:QQ Mac 版在放,而且焦点在别家、正靠单问取它的数。纯函数,selftest 覆盖。
+    public nonisolated static func pollsFastWhileFocusLost(bundleID: String?, playing: Bool, directQueryTarget: PlaybackPlayer?) -> Bool {
+        playing && bundleID == PlaybackPlayer.qqMusic.bundleIdentifier && directQueryTarget == .qqMusic
+    }
 
     /// 报在放之后多久才真出声:恢复那一拍的前跳上界扣掉这一截。QQ 实测 0.05~0.21 秒、平均约 0.12,别的播放器 0。
     /// 见 02 章决策 118。纯函数,selftest 直接覆盖。
@@ -1194,6 +1351,8 @@ public final class LocalPlaybackSource: ObservableObject {
     /// Audirvana 的位置是它脚本报的播放头,跟真实出声差 0.01~0.03 秒、暂停期间不走,同样原样采信。
     /// Cog 的位置是 `CogPlayhead` 从它恢复那份锚点补上固定量、再按 Position 滑块校准的,同样原样采信。
     /// IINA 的位置是 `IINAPlayhead` 从它恢复那份锚点(差 0.02 秒内)起算的,同样原样采信。
+    /// VLC 的位置是 `VLCPlayhead` 按恢复后的整秒读数收窄出来的,同样原样采信。
+    /// 波点音乐的位置是 `BodianPlayhead` 从出声那一份锚点倒推的(停住的位置接上),同样原样采信。
     /// Serato DJ 的位置是从上台那一刻自己计时的(`SeratoPlayerInfo`),没有锚点可削,同样原样采信。
     /// Plexamp 暂停那条锚点比实际停下处少约 0.3 秒,恢复那条是准的:按暂停位置封顶会把恢复后的位置压慢 0.2 秒、直到下一份
     /// 锚点,同样原样采信(见 02 章决策 242)。
@@ -1202,6 +1361,7 @@ public final class LocalPlaybackSource: ObservableObject {
     /// iPad 版 QQ 音乐开播后那一帧改写帧带着准的进度,常正好落在速率翻 1 那一拍,同样原样采信。见 02 章决策 204。
     /// iPad 版酷狗暂停帧报的就是停住的位置,按「播放」恢复时补成的在放锚点从恢复那一刻起算(`KugouIPadNowPlaying`),同样原样采信。
     /// 见 02 章决策 292。
+    /// 酷狗概念版恢复那一帧多半不报,补成的在放锚点从输出重新打开或 Lyrimuse 发出播放那一刻起算(`KugouLiteNowPlaying`),同样原样采信。
     /// any-listen 恢复那一拍的锚点不超前(对出声 −0.02~−0.08 秒);暂停中跳转不发锚点,恢复那份才带着跳到的位置,
     /// 按暂停位置封顶会整段慢掉跳过去的那一截,同样原样采信。见 02 章决策 323。
     /// 别的播放器照旧削。纯函数,selftest 覆盖。
@@ -1211,14 +1371,16 @@ public final class LocalPlaybackSource: ObservableObject {
             || bundleID == PlaybackPlayer.plexamp.bundleIdentifier || bundleID == PlaybackPlayer.mygoMusic.bundleIdentifier
             || bundleID == PlaybackPlayer.audirvana.bundleIdentifier || bundleID == PlaybackPlayer.cog.bundleIdentifier
             || bundleID == PlaybackPlayer.seratoDJ.bundleIdentifier || bundleID == PlaybackPlayer.iina.bundleIdentifier
-            || bundleID == PlaybackPlayer.anyListen.bundleIdentifier
+            || bundleID == PlaybackPlayer.anyListen.bundleIdentifier || bundleID == PlaybackPlayer.vlc.bundleIdentifier
+            || bundleID == PlaybackPlayer.ytmRs.bundleIdentifier || bundleID == BodianPlayhead.bundleID
             || client == NetEaseIPadNowPlaying.bundleID || client == QQIPadNowPlaying.bundleID
-            || client == KugouIPadNowPlaying.bundleID
+            || client == KugouIPadNowPlaying.bundleID || client == KugouLiteNowPlaying.bundleID
     }
 
     /// iPad 版酷狗(`client`:这份会话实际是谁报的)按「播放」恢复时,恢复那一拍按只换时间戳的那一帧播种(长停后实测早 0.12~0.17 秒),
     /// 补来的晚锚点挪过之后才准(`KugouIPadNowPlaying.lateResumeAnchor`),两者差在伺服门槛以下、它播放中又不重发锚点,
-    /// 不对齐就整段偏早到下次暂停。读数换成这份晚锚点就对齐一次,同一份不再对齐。见 02 章决策 292。纯函数,selftest 覆盖。
+    /// 不对齐就整段偏早到下次暂停。读数换成这份晚锚点就对齐一次,同一份不再对齐。跳转帧(`KugouIPadNowPlaying.seekAnchor`)同一个判法。
+    /// 见 02 章决策 292。纯函数,selftest 覆盖。
     public nonisolated static func adoptsKugouLateResume(client: String?, lateResumeAt: Date?, adopted: Date?) -> Bool {
         guard client == KugouIPadNowPlaying.bundleID, let lateResumeAt else { return false }
         return lateResumeAt != adopted
@@ -1321,6 +1483,7 @@ public final class LocalPlaybackSource: ObservableObject {
         if bundleID == PlaybackPlayer.lxMusic.bundleIdentifier { return false }
         if bundleID == PlaybackPlayer.pearDesktop.bundleIdentifier { return false }
         if bundleID == PlaybackPlayer.anyListen.bundleIdentifier { return false }
+        if bundleID == PlaybackPlayer.ytmRs.bundleIdentifier { return false }
         return tier == .cleanExtrapolated || bundleID == PlaybackPlayer.spotify.bundleIdentifier
     }
 
@@ -1339,6 +1502,16 @@ public final class LocalPlaybackSource: ObservableObject {
         guard anchorElapsedTime == nil, bias > 0 else { return false }
         return error <= -(bias - playerClockResyncToleranceSecs) && error < -playerClockResyncMinDropSecs
     }
+
+    /// `playerClockResynced` 命中时偏置留不留:Lyrimuse 自己跳转(`ownSeek` 档)之后 `ownSeekResyncWindowSecs` 内那一次退回是
+    /// Spotify 的钟从目标退回出声位置,它之后仍领先出声这一档,留着;别的照旧清。纯函数,selftest 覆盖。见 02 章决策 364。
+    public nonisolated static func resyncKeepsOwnSeekBias(startKind: SpotifyStartKind?, sinceSeek: TimeInterval?) -> Bool {
+        guard startKind == .ownSeek, let sinceSeek else { return false }
+        return sinceSeek >= 0 && sinceSeek <= ownSeekResyncWindowSecs
+    }
+
+    /// 见 resyncKeepsOwnSeekBias。实测退回在跳转后 0.4 秒左右,轮询慢时晚到 2 秒一拍。
+    public nonisolated static let ownSeekResyncWindowSecs: TimeInterval = 3
     /// Spotify 同一首歌里读数换了钟(AppleScript `player position` ⇄ media-control)时怎么处置。
     public enum SpotifyClockAction: Equatable {
         /// 跟这一首采信的钟一致,照常。
@@ -1400,8 +1573,11 @@ public final class LocalPlaybackSource: ObservableObject {
     public enum SpotifyStartKind: String, CaseIterable, Sendable {
         /// 手动点播 / 没预载的换歌(新曲的钟晚于旧曲名义结尾才开始走)。
         case fresh
-        /// 播放中拖动。
+        /// 播放中在 Spotify 里拖动。
         case seek
+        /// 播放中 Lyrimuse 自己发的跳转(AppleScript `set player position`)。跟在 Spotify 里拖动不是一回事:Spotify 的钟
+        /// 先按目标走、约 0.4 秒后退回出声位置(`player clock resync`),之后仍领先出声一截(暂停样本实测 0.17～0.26,6 次,02 章决策 364)。
+        case ownSeek
         /// 预载好的无缝换歌(新曲的钟在旧曲名义结尾那一刻就开始走),含单曲循环回绕。
         case gapless
         /// 广告放完接着放的那首。广告报的时长不准(实测报 29.99、29.09 就结束),"钟接不接得上"那道判据
@@ -1429,6 +1605,7 @@ public final class LocalPlaybackSource: ObservableObject {
         switch kind {
         case .fresh: return spotifyStartLeadFloorSecs
         case .seek: return 0.22
+        case .ownSeek: return 0.2
         case .gapless: return 0.23
         case .afterAd: return 0.25
         }
@@ -1480,6 +1657,71 @@ public final class LocalPlaybackSource: ObservableObject {
     public nonisolated static let spotifyStartLeadFloorSecs = 0.02
     /// 反推出的领先量比 0 还低这么多就不学(多半是暂停前拖过)。
     public nonisolated static let leadNegativeSlackSecs = 0.1
+
+    /// Spotify 的暂停冻结值比声音停下的地方早这么多:它是收到暂停那一刻的读数,声音淡完才停,恢复后从停下的地方接着放。
+    public nonisolated static let spotifyPauseTailSecs = 0.27
+
+    /// 屏上位置要不要补上淡出那一截(`spotifyPauseTailSecs`)。不补时整套位置以冻结值为准、比送出的声音晚这么多:
+    /// 蓝牙耳机自己的延迟差不多抵掉它,内建输出(延迟约 0.01 秒)抵不掉。只在内建输出、原速时补,别的输出和倍速照冻结值那套钟;
+    /// 学习表(np:spotifyStartLeadByKind)各种输出共用,一律按冻结值那套钟存。纯函数,selftest 直接覆盖。见 02 章决策 381。
+    public nonisolated static func spotifyPauseTail(transport: AudioOutputRoute.Transport?, rate: Double) -> Double {
+        transport == .builtIn && abs(rate - 1) < 0.01 ? spotifyPauseTailSecs : 0
+    }
+
+    /// 桌面版 Spotify 在不在遥控别的设备(见 SpotifyRemotePlayback)。
+    private var spotifyRemote = SpotifyRemotePlayback()
+
+    private var spotifyPauseTailNow: Double {
+        spotifyRemote.isRemote ? 0 : Self.spotifyPauseTail(transport: currentOutputRoute?.transport, rate: posLastPlayingRate)
+    }
+
+    /// 喂一拍 Spotify 读数给遥控判定,返回这一拍翻没翻转。
+    private func noteSpotifyRemote(_ snapshot: MediaControlSnapshot, playing: Bool, isSpotifyNative: Bool,
+                                   key: String, now: Date) -> Bool {
+        guard isSpotifyNative else {
+            spotifyRemote = SpotifyRemotePlayback()
+            return false
+        }
+        let raw = Self.reportedSeconds(snapshot, rate: 1, now: now)
+        guard spotifyRemote.update(key: key, raw: raw, playing: playing,
+                                   output: playing ? env.spotifyOutputState() : .unavailable, now: now) else { return false }
+        logger.notice("spotify remote playback: \(self.spotifyRemote.isRemote ? "began" : "ended", privacy: .public) (raw \(raw, format: .fixed(precision: 3)), bias \(self.posReportedBiasSecs, format: .fixed(precision: 3)))")
+        return true
+    }
+
+    /// 这次暂停补上的淡出量,只对这一个冻结值有效:暂停中拖动之后声音就从新读数起放,不补。没看到播放翻暂停的(启动时已经停着)为 nil。
+    private var posSpotifyPauseTail: (key: String, frozen: Double, tail: Double)?
+
+    private func spotifyPauseTail(key: String, raw: Double) -> Double {
+        guard let held = posSpotifyPauseTail, held.key == key, abs(held.frozen - raw) < 0.05 else { return 0 }
+        return held.tail
+    }
+
+    /// 默认输出换了、该不该补淡出量跟着变:正在放的把偏置和屏上位置一起挪过去,停着的改冻结位置。只挪偏置的话,
+    /// 下一拍读数落后一截,会被当成钟已对齐把偏置清掉(playerClockResynced)。
+    private func refoldSpotifyPauseTail(from old: Double, to new: Double) {
+        guard old != new, lastSnapshot?.bundleIdentifier == PlaybackPlayer.spotify.bundleIdentifier,
+              lastSnapshot?.anchorElapsedTime == nil else { return }
+        if let held = posSpotifyPauseTail {
+            posSpotifyPauseTail?.tail = new
+            pausedPositionMs = pausedPositionMs.map { $0 + Int(((new - held.tail) * 1000).rounded()) }
+        }
+        guard posWasPlaying, let current = anchor else { return }
+        let bias = max(posReportedBiasSecs + old - new, posBiasStartKind == nil ? 0 : Self.spotifyStartLeadFloorSecs)
+        let shift = bias - posReportedBiasSecs
+        guard shift != 0 else { return }
+        logger.notice("spotify pause tail \(old, format: .fixed(precision: 3)) -> \(new, format: .fixed(precision: 3)): bias \(self.posReportedBiasSecs, format: .fixed(precision: 3)) -> \(bias, format: .fixed(precision: 3))")
+        setReportedBias(bias, anchorElapsed: nil, startKind: posBiasStartKind)
+        trackPosSeconds = max(0, trackPosSeconds - shift)
+        lastPublishedBias = nil
+        // 在走的锚点挪它的起点时刻:从曲首起的锚点进度接近 0,挪进度会被 0 截住。
+        let running = current.rate > 0
+        anchor = ProgressAnchor(durationMs: current.durationMs,
+                                progressMs: running ? current.progressMs : max(0, current.progressMs - Int((shift * 1000).rounded())),
+                                rate: current.rate, progressTs: current.progressTs, baseAgeMs: current.baseAgeMs,
+                                fetchedAt: running ? current.fetchedAt.addingTimeInterval(shift / current.rate) : current.fetchedAt,
+                                isFrozen: current.isFrozen)
+    }
 
     /// 学到的领先量怎么更新:EMA,这一档学过的样本不到 `startLeadFastSamples` 个时 α=0.5,之后 α=0.3。
     /// 先验只在一台机器上量过几次,离这台机器的真值可以差出 0.3~0.4s,而样本只在暂停时才有一个;全程 α=0.3
@@ -1598,8 +1840,12 @@ public final class LocalPlaybackSource: ObservableObject {
         return migrated
     }
 
+    /// 这一档此刻要从读数里扣多少:表里的值,补淡出量时减掉那一截(见 spotifyPauseTail)。
     private func spotifyStartLead(_ kind: SpotifyStartKind) -> Double {
-        loadStartLeadTable()[kind.rawValue] ?? Self.spotifyStartLeadPrior(kind)
+        if spotifyRemote.isRemote { return 0 }
+        let lead = loadStartLeadTable()[kind.rawValue] ?? Self.spotifyStartLeadPrior(kind)
+        let tail = spotifyPauseTailNow
+        return tail == 0 ? lead : max(lead - tail, Self.spotifyStartLeadFloorSecs)
     }
 
     private func learnSpotifyStartLead(kind: SpotifyStartKind, sample: Double) {
@@ -2025,6 +2271,8 @@ public final class LocalPlaybackSource: ObservableObject {
     ///
     /// Cog 不走:每份新锚点都按 Position 滑块校准(`CogPlayhead`),锚点早晚多少已经量掉了。IINA 同理(`IINAPlayhead`)。
     ///
+    /// VLC 不走:锚点只到整秒,位置是 `VLCPlayhead` 逐份收窄起点区间得来的,再学一遍是扣两次。波点音乐同理(`BodianPlayhead`)。
+    ///
     /// Serato DJ 不走:没有锚点,位置是从上台那一刻自己计时的(`SeratoPlayerInfo`)。
     ///
     /// 听书播放器(`PlayerSubtitles`)不走:字幕按它发的锚点对时,补上锚点比出声晚的那截反而跟字幕错开。
@@ -2034,6 +2282,7 @@ public final class LocalPlaybackSource: ObservableObject {
             && bundleID != PlaybackPlayer.swinsian.bundleIdentifier && bundleID != PlaybackPlayer.mygoMusic.bundleIdentifier
             && bundleID != PlaybackPlayer.audirvana.bundleIdentifier && bundleID != PlaybackPlayer.cog.bundleIdentifier
             && bundleID != PlaybackPlayer.seratoDJ.bundleIdentifier && bundleID != PlaybackPlayer.iina.bundleIdentifier
+            && bundleID != PlaybackPlayer.vlc.bundleIdentifier && bundleID != BodianPlayhead.bundleID
             && !PlayerSubtitles.carriesSubtitles(bundleID: bundleID)
     }
 
@@ -2051,7 +2300,7 @@ public final class LocalPlaybackSource: ObservableObject {
     /// 加上位置是按它自己的日志算出来的 Amazon Music(读数就是干净的时钟,界面校准改提前量时一步到位,别被 EMA 拆成
     /// 每拍半秒的几次小跳),和位置是 `PinePlayhead` 那块表的 Pine Player(进度条校准改的零点几秒要当拍到屏上),
     /// Swinsian 同理(`SwinsianPlayhead` 按整秒跳变对时改的那一截),Cog 同理(`CogPlayhead` 按 Position 滑块校准改的那一截),
-    /// IINA 同理(`IINAPlayhead` 按进度滑块校准改的那一截)。
+    /// IINA 同理(`IINAPlayhead` 按进度滑块校准改的那一截),VLC 同理(`VLCPlayhead` 起点区间收窄时改的那一截),波点音乐同理(`BodianPlayhead`)。
     /// iPad 版网易云(`client`:这份会话实际是谁报的)也是:「锁屏歌词」开着时它每换一句都带着准的进度重报一次,开播那个锚点却
     /// 早晚不定(实测早 0.1~0.3 秒或晚 0.45 秒),按网易云 Mac 版那档(只往前纠)早了的整首纠不回来。见 02 章决策 198。
     /// iPad 版 QQ 音乐也是:开播那一帧有时比紧跟的改写帧早 0.58 秒,改写帧和之后的重报才准。见 02 章决策 204。
@@ -2060,6 +2309,8 @@ public final class LocalPlaybackSource: ObservableObject {
         followsRepublishedAnchors(bundleID: bundleID) || bundleID == PlaybackPlayer.amazonMusic.bundleIdentifier
             || bundleID == PlaybackPlayer.pinePlayer.bundleIdentifier || bundleID == PlaybackPlayer.swinsian.bundleIdentifier
             || bundleID == PlaybackPlayer.cog.bundleIdentifier || bundleID == PlaybackPlayer.iina.bundleIdentifier
+            || bundleID == PlaybackPlayer.vlc.bundleIdentifier || bundleID == PlaybackPlayer.ytmRs.bundleIdentifier
+            || bundleID == BodianPlayhead.bundleID
             || client == NetEaseIPadNowPlaying.bundleID || client == QQIPadNowPlaying.bundleID
     }
 
@@ -2077,6 +2328,11 @@ public final class LocalPlaybackSource: ObservableObject {
 
     /// 暂停那一拍按屏上位置停住时记下的(那个陈旧锚点的 elapsed, 停住的位置);锚点一变或恢复播放就清掉。
     private var posHeldPause: (anchorElapsed: Double, ms: Int)?
+    /// 街声不报时长时的位置表(开播挑锚点、换歌带过来的旧进度、自己跳转不回帧),见 StreetVoiceClock。
+    private var streetVoiceClock = StreetVoiceClock()
+    /// 最近一拍读到在放的时刻和那一拍的锚点值(见 unseenPauseInstant)。
+    private var posLastPlayingTickAt: Date?
+    private var posLastPlayingAnchorElapsed: Double?
     /// QQ 曲尾归零那一段从什么时候开始按住的(见 holdsTrackEndZero);不在那一段里为 nil。
     private var posTrackEndZeroSince: Date?
     /// QQ 恢复播放时读数掉回开头、按住暂停位置的那一段从什么时候开始的(见 resumeDropsToTrackStart);不在那一段里为 nil。
@@ -2093,6 +2349,10 @@ public final class LocalPlaybackSource: ObservableObject {
     private var posTickAnchorSettleFrom: Date?
     /// 已经对齐过的那份 iPad 版酷狗恢复晚锚点(挪过之后的时刻),见 `adoptsKugouLateResume`。
     private var posKugouLateResumeAdopted: Date?
+    /// 已经对齐过的那份 iPad 版酷狗跳转帧(挪过之后的时刻),见 `KugouIPadNowPlaying.seekAnchor`。
+    private var posKugouSeekAdopted: Date?
+    /// Lyrimuse 自己发的、还在等跳转帧的那次跳转(见 ownSeekFrame)。读到、超时、换歌、暂停、再跳转都清掉。
+    private var posOwnSeekWatch: (target: Double, sentAt: Date, preSeekAnchor: Double?, frame: OwnSeekFrame)?
 
     /// 换歌 / 恢复 / 拖动那一刻:这时的锚点是跟着操作发的,记成看过;之后 `tickAnchorSettleSecs` 内的锚点也不看。
     private func noteTickAnchorSettle(anchorElapsed: Double?, now: Date) {
@@ -2169,11 +2429,13 @@ public final class LocalPlaybackSource: ObservableObject {
     private func outputRouteChanged(to route: AudioOutputRoute.Current?) {
         guard route != currentOutputRoute else { return }
         let before = probeLeadSecs
+        let tailBefore = spotifyPauseTailNow
         currentOutputRoute = route
         if pendingPauseLearn != nil {
             pendingPauseLearn = nil
             logger.notice("pause samples dropped: output route changed before playback resumed")
         }
+        refoldSpotifyPauseTail(from: tailBefore, to: spotifyPauseTailNow)
         logger.notice("output route changed: \(route?.name ?? "-", privacy: .private) (\(route?.transport.rawValue ?? "-", privacy: .public)) probe lead \(before, format: .fixed(precision: 3)) -> \(self.probeLeadSecs, format: .fixed(precision: 3))")
         if posBiasFromProbe, posWasPlaying,
            lastSnapshot?.bundleIdentifier == PlaybackPlayer.spotify.bundleIdentifier {
@@ -2255,6 +2517,8 @@ public final class LocalPlaybackSource: ObservableObject {
         public var tier: String
         public var posErrEMASecs: Double
         public var reportedBiasSecs: Double
+        /// 桌面版 Spotify 在遥控别的设备。
+        public var spotifyRemote: Bool
         public var anchorRate: Double?
         public var anchorAgeSecs: Double?
         public var effectiveLyricsOffsetMs: Int
@@ -2270,6 +2534,7 @@ public final class LocalPlaybackSource: ObservableObject {
             tier: String(describing: tier),
             posErrEMASecs: posErrEMA,
             reportedBiasSecs: posReportedBiasSecs,
+            spotifyRemote: spotifyRemote.isRemote,
             anchorRate: anchor?.rate,
             anchorAgeSecs: anchor.map { Date().timeIntervalSince($0.fetchedAt) },
             effectiveLyricsOffsetMs: currentLyricsOffsetMs,
@@ -2304,7 +2569,7 @@ public final class LocalPlaybackSource: ObservableObject {
     ///   - YouTube Music 探针判成广告 → 广告(`showsAdBadge`:只有 `.ad` 算,nil 不算);
     ///   - Spotify **网页版**:只认 `SpotifyWebAdProbe` 的正向证据 `.ad`,nil / `.song` 都不算 ——
     ///     配对关系不等于此刻在放 Spotify,不能按配对套下面那套启发式;
-    ///   - Spotify **原生**客户端:字段启发式(album 空 / artist 空 / 标题「—」),另有 AppleScript `spotify url`
+    ///   - Spotify **原生**客户端:字段启发式(album 空 / artist 空 / 标题「—」;已经认出是播客单集的不套),另有 AppleScript `spotify url`
     ///     异步复核兜底;引擎不另判,只认写进播放状态的结论;
     ///   - 播放器自己给了广告结论的(Kaset,`MediaControlSnapshot.isAd`):说是广告就是;
     ///   - 其它播放器一律不是广告。
@@ -2373,6 +2638,16 @@ public final class LocalPlaybackSource: ObservableObject {
             spotifyArtworkURL = url
             logger.notice("spotify artwork url: \(url.lastPathComponent, privacy: .public) for key=\(key, privacy: .public)")
         }
+        rememberEpisodeCover(url)
+    }
+
+    /// 播客单集不进歌词缓存,停播后查不到封面:把图床地址连同是哪一集另存一份。读的一侧(`EpisodeCover.url`)按歌名歌手核对,
+    /// 换了别的歌、广告撤回之后对不上就不用,所以不用跟「上次在听」那几个键一起清。
+    private func rememberEpisodeCover(_ url: URL) {
+        guard let episode = SpotifyEpisodes.episode(lastSnapshot), !PlaybackSimulation.isActive else { return }
+        let value = EpisodeCover.encode(title: episode.title, artist: episode.show, url: url)
+        guard UserDefaults.standard.dictionary(forKey: EpisodeCover.defaultsKey) as? [String: String] != value else { return }
+        UserDefaults.standard.set(value, forKey: EpisodeCover.defaultsKey)
     }
 
     /// 浏览器位置探针带回 YouTube Music 网页版这首的专辑图;还是这首才收(同 noteSpotifyArtwork)。
@@ -2519,8 +2794,8 @@ public final class LocalPlaybackSource: ObservableObject {
 
     /// 同一份母带(立体声 / 无损)Music.app 报的时长跟目录时长只差几十毫秒,空间音频版差得多。
     public nonisolated static let spatialDurationToleranceSecs: Double = 0.5
-    /// 同一首歌两版混音的时长差的上限,超过就不是这回事。
-    public nonisolated static let spatialDurationMaxSecs: Double = 15
+    /// 同一首歌两版混音的时长差的上限,超过就不是这回事(`ProgressAnchor.spatialDurationMaxSecs`)。
+    public nonisolated static let spatialDurationMaxSecs: Double = ProgressAnchor.spatialDurationMaxSecs
 
     /// 按此刻的快照与歌词算空间音频偏移(spatialAudioOffsetMs 的输入取自哪里,只在这一处)。
     private func currentSpatialAudioOffsetMs() -> Int {
@@ -2622,12 +2897,23 @@ public final class LocalPlaybackSource: ObservableObject {
     private var lastPlayedAtWrite: (key: String, at: Date) = ("", .distantPast)
 
     /// 测试播放(测试期开关开着、或歌手在测试曲名单里)不记成「上次在听」。租约在 `start()` 里后台读一次,
-    /// `debug/scrobble-hold` 改完送进来(`scrobbleHoldChanged`)。见 12 章决策 102。
-    private var lastTrackRecordGate = ScrobbleHold.RecordGate()
+    /// `debug/scrobble-hold` 改完送进来(`scrobbleHoldChanged`)。见 12 章决策 102。停着的测试曲(`ScrobbleHold.ParkedTracks`)
+    /// 存在 `parkedTestTracksDefaultsKey`,App 重启后接着认。
+    private var lastTrackRecordGate = ScrobbleHold.RecordGate(
+        parked: ScrobbleHold.ParkedTracks(json: UserDefaults.standard.string(forKey: LocalPlaybackSource.parkedTestTracksDefaultsKey)))
+    public static let parkedTestTracksDefaultsKey = "np:lastTrackParkedTestTracks"
 
     /// 测试期开关的租约表改了(`debug/scrobble-hold` 写完调这里)。
     public func scrobbleHoldChanged(_ leases: [ScrobbleHold.Lease]) {
         lastTrackRecordGate.leasesChanged(leases)
+    }
+
+    /// 放掉 `bundle` 那个播放器停着的测试曲(`debug/scrobble-hold-parked?drop=`),改了就存。原来没记返回 false。
+    @discardableResult
+    public func dropParkedTestTrack(bundle: String) -> Bool {
+        guard lastTrackRecordGate.dropParked(bundle: bundle) else { return false }
+        UserDefaults.standard.set(lastTrackRecordGate.parked.json, forKey: Self.parkedTestTracksDefaultsKey)
+        return true
     }
 
     /// 「上次在听」这一拍写进去之前的样子(见 apply 里 np:lastTrack* 那一段)。只留最近一次。
@@ -2653,11 +2939,12 @@ public final class LocalPlaybackSource: ObservableObject {
         logger.notice("spotify ad confirmed late; last-played track reverted")
     }
 
-    /// 问一次 `spotify url`,按 URI 类型处置这一条:广告 → 置「广告中」并撤回「上次在听」;不是音乐(播客单集、DJ 口播)→
-    /// 按通知的格式补记一条给 `MediaControlClient`(它只认通知),再补查一次,这一条就当没在放。歌不动。
+    /// 问一次 `spotify url`,按 URI 类型处置这一条:广告 → 置「广告中」并撤回「上次在听」;播客单集、
+    /// DJ 口播这类 → 按通知的格式补记一条给 `MediaControlClient`(它只认通知),再补查一次:单集照有声内容显示,别的当没在放。歌不动。
     /// 权威广告判据:AppleScript 的 `spotify url` 对广告返回 "spotify:ad:…"。每次换曲最多一次、后台异步,失败静默退回字段启发式。
     /// 结果回来时先核对还是不是同一首:广告只有二三十秒,晚到的 true 不能扣在下一首真歌头上。
     private func classifySpotifyViaAppleScript(forKey key: String, title: String?, artist: String?) {
+        let album = lastSnapshot?.album ?? ""
         Task.detached(priority: .utility) {
             guard let r = ProcessRunner.run(
                 "/usr/bin/osascript",
@@ -2676,7 +2963,7 @@ public final class LocalPlaybackSource: ObservableObject {
                     return
                 }
                 MediaControlClient.noteSpotifyNotice(
-                    SpotifyNotificationHint(trackID: uri, name: title ?? "", artist: artist ?? ""))
+                    SpotifyNotificationHint(trackID: uri, name: title ?? "", artist: artist ?? "", album: album))
                 self.handlePlayerInfoChanged(freezeExtrapolation: false, stateSignal: false)
             }
         }
@@ -2721,10 +3008,7 @@ public final class LocalPlaybackSource: ObservableObject {
         // seek 后 1.2s 内恰好换歌)不能被整拍拒收——否则新曲第一拍被吞、apply() 末尾又
         // 已把 posTrackingKey 推进成新曲,换歌分支(含自然切歌校正)被永久跳过。
         if key == posTrackingKey,
-           let target = lastSeekTargetSecs, let prev = lastSeekPrevSecs, let at = lastSeekAt,
-           Self.shouldRejectStalePositionAfterSeek(
-               reported: reported, target: target, previous: prev, elapsedSinceSeek: now.timeIntervalSince(at)
-           ) {
+           rejectsReadingAfterSeek(reported, now: now) {
             return (trackPosSeconds, false)
         }
         // 默认作废,只有下面几条"位置是连续的"路径把它放回来 —— 新增分支忘了放回来只会
@@ -2822,8 +3106,9 @@ public final class LocalPlaybackSource: ObservableObject {
                     bundleID: qqMacQuirkBundleID, anchorElapsed: anchorElapsedTime, rawReported: rawReported,
                     resumeSignalAge: playingSince)
                     + Self.lateStartAnchorLead(
-                        bundleID: lastSnapshot?.bundleIdentifier, anchorElapsed: anchorElapsedTime, rawReported: rawReported,
-                        playingSince: playingSince)
+                        bundleID: lastSnapshot?.bundleIdentifier,
+                        client: MediaControlClient.reportingClient(forBundleID: lastSnapshot?.bundleIdentifier),
+                        anchorElapsed: anchorElapsedTime, rawReported: rawReported, playingSince: playingSince)
                     + Self.lxMusicNaturalStartLead(
                         bundleID: lastSnapshot?.bundleIdentifier, anchorElapsed: anchorElapsedTime, rawReported: rawReported,
                         playingSince: playingSince, previousPlayedToEnd: previousPlayedToEnd)
@@ -2872,9 +3157,10 @@ public final class LocalPlaybackSource: ObservableObject {
                 let awaitingAudio = coldStartWaitsForOutputDevice(bundleID: lastSnapshot?.bundleIdentifier) && !lxOpenAPIActive
                     && lxColdStart.map { $0.audioAt == nil } ?? false
                 // 洛雪开放 API 推的是它音频元素的进度,恢复时声音没走起来它也停着,跟 Kaset 一样原样采信。
+                // Spotify 遥控别的设备时也采信读数:恢复通知本身晚到约一秒,拿它算起点会晚这么多(见 02 章决策 394)。
                 trackPosSeconds = Self.resumeReadingNeverLeads(
                     bundleID: lastSnapshot?.bundleIdentifier,
-                    client: MediaControlClient.reportingClient(forBundleID: lastSnapshot?.bundleIdentifier)) || lxOpenAPIActive
+                    client: MediaControlClient.reportingClient(forBundleID: lastSnapshot?.bundleIdentifier)) || lxOpenAPIActive || spotifyRemote.isRemote
                     ? reported
                     : Self.resumeSeedSeconds(
                         reported: reported,
@@ -2895,7 +3181,7 @@ public final class LocalPlaybackSource: ObservableObject {
                                                                     anchorElapsed: anchorElapsedTime, now: now)
                 }
                 // Spotify 自己的钟恢复播放后重新领先(见 resumeLead):差值折进偏置,屏上从播种值接着走。
-                if gaplessLeadBundleID != nil, anchorElapsedTime == nil, resumeSignalAge != nil || freshSignalAge != nil,
+                if gaplessLeadBundleID != nil, !spotifyRemote.isRemote, anchorElapsedTime == nil, resumeSignalAge != nil || freshSignalAge != nil,
                    pausedPositionMs != nil,
                    let lead = Self.resumeLead(raw: rawReported, seed: trackPosSeconds) {
                     logger.notice("resume lead: seed \(self.trackPosSeconds, format: .fixed(precision: 3))s, player clock leads audio by \(lead, format: .fixed(precision: 3))s (raw \(rawReported, format: .fixed(precision: 3)))")
@@ -2925,6 +3211,19 @@ public final class LocalPlaybackSource: ObservableObject {
             trackPosSeconds = rawReported
             posErrEMA = 0
             return (trackPosSeconds, true)
+        }
+        // Lyrimuse 自己发的跳转:读到播放器回的跳转帧就按它对齐一次(见 ownSeekFrame)。
+        if let watch = posOwnSeekWatch {
+            if now.timeIntervalSince(watch.sentAt) > Self.ownSeekFrameWindowSecs {
+                posOwnSeekWatch = nil
+            } else if Self.isOwnSeekFrame(anchorElapsed: anchorElapsedTime, target: watch.target,
+                                          preSeekAnchor: watch.preSeekAnchor) {
+                posOwnSeekWatch = nil
+                logger.notice("own seek frame: reported=\(reported, format: .fixed(precision: 3)) predicted=\(predicted, format: .fixed(precision: 3)) lead=\(watch.frame.leadSecs, format: .fixed(precision: 3)) sinceSeek=\(now.timeIntervalSince(watch.sentAt), format: .fixed(precision: 3))")
+                trackPosSeconds = reported - watch.frame.leadSecs
+                posErrEMA = 0
+                return (trackPosSeconds, true)
+            }
         }
         // 探针的一次性地面真值:不走 EMA,超过门槛直接重锚。
         //
@@ -3165,6 +3464,15 @@ public final class LocalPlaybackSource: ObservableObject {
         }
         // 读的是 Spotify 自己的钟、偏置在位,读数退回了约一个偏置量:钟已对回出声位置(没看到的暂停 /
         // 往回小拖),见 playerClockResynced。必须排在伺服之前 —— precise 档一拍就会吸附到"慢一个偏置"的值上。
+        if Self.playerClockResynced(error: reported - predicted, bias: posReportedBiasSecs, anchorElapsedTime: anchorElapsedTime),
+           Self.resyncKeepsOwnSeekBias(startKind: posBiasStartKind, sinceSeek: lastSeekAt.map { now.timeIntervalSince($0) }) {
+            // Lyrimuse 自己发的跳转:Spotify 的钟退回出声位置后仍领先出声 ownSeek 那一档,偏置留着,按扣过的读数对齐。
+            logger.notice("player clock resync after own seek: reported=\(reported, format: .fixed(precision: 3)) predicted=\(predicted, format: .fixed(precision: 3)) raw=\(rawReported, format: .fixed(precision: 3)) bias=\(self.posReportedBiasSecs, format: .fixed(precision: 3)) kept")
+            trackPosSeconds = reported
+            posErrEMA = 0
+            lastPublishedBias = nil
+            return (trackPosSeconds, true)
+        }
         if Self.playerClockResynced(error: reported - predicted, bias: posReportedBiasSecs, anchorElapsedTime: anchorElapsedTime) {
             logger.notice("player clock resync: reported=\(reported, format: .fixed(precision: 3)) predicted=\(predicted, format: .fixed(precision: 3)) raw=\(rawReported, format: .fixed(precision: 3)) bias=\(self.posReportedBiasSecs, format: .fixed(precision: 3))")
             setReportedBias(0, anchorElapsed: nil)
@@ -3176,7 +3484,7 @@ public final class LocalPlaybackSource: ObservableObject {
         // 长这个样子,机制与取值见 shouldProbeLateAnchor。只问探针,位置照旧往下走伺服。
         if Self.shouldProbeLateAnchor(reported: reported, predicted: predicted, tier: tier,
                                       bundleID: lastSnapshot?.bundleIdentifier),
-           anchorElapsedTime != posLateAnchorProbedElapsed {
+           !MediaControlMicros.sameSeconds(anchorElapsedTime, posLateAnchorProbedElapsed) {
             posLateAnchorProbedElapsed = anchorElapsedTime
             logger.notice("late anchor suspected: reported=\(reported, format: .fixed(precision: 3)) predicted=\(predicted, format: .fixed(precision: 3)) behind=\(predicted - reported, format: .fixed(precision: 3)) anchorElapsed=\(anchorElapsedTime ?? -1, format: .fixed(precision: 3))")
             env.spotifyProbeRequestConfirmation(key)
@@ -3192,10 +3500,21 @@ public final class LocalPlaybackSource: ObservableObject {
             posErrEMA = 0
             return (trackPosSeconds, true)
         }
+        // iPad 版酷狗的跳转帧挪过之后才是真起点;Lyrimuse 自己发的跳转在发出那一刻已按目标重锚,差在伺服门槛以下,读到它就对齐一次。
+        let kugouSeek = KugouIPadNowPlaying.seekAnchor(elapsed: anchorElapsedTime, now: now)
+        if Self.adoptsKugouLateResume(
+            client: MediaControlClient.reportingClient(forBundleID: lastSnapshot?.bundleIdentifier),
+            lateResumeAt: kugouSeek, adopted: posKugouSeekAdopted) {
+            posKugouSeekAdopted = kugouSeek
+            logger.notice("kugou ipad seek anchor: reported=\(reported, format: .fixed(precision: 3)) predicted=\(predicted, format: .fixed(precision: 3))")
+            trackPosSeconds = reported
+            posErrEMA = 0
+            return (trackPosSeconds, true)
+        }
         // QQ 发了一个新锚点(值不小于 1、跟上次看过的不同),一个锚点只看一次:从开播锚点一路外推下来时按 correctsEarlyStartAnchor
         // 看开播锚点有没有打早(对齐之后这首不再算「从开播锚点外推下来」,闸保持关着,上面已置 false);离上一次换歌 / 恢复 /
         // 拖动够久的是整秒跳变那一刻发的,按 tickAnchorError 两个方向都纠。见 02 章决策 115、118。
-        if let anchorElapsed = anchorElapsedTime, anchorElapsed >= 1, anchorElapsed != posTickCheckedAnchorElapsed {
+        if let anchorElapsed = anchorElapsedTime, anchorElapsed >= 1, !MediaControlMicros.sameSeconds(anchorElapsed, posTickCheckedAnchorElapsed) {
             posTickCheckedAnchorElapsed = anchorElapsed
             let bundle = qqMacQuirkBundleID
             if anchorLagSampleWasValid,
@@ -3357,8 +3676,12 @@ public final class LocalPlaybackSource: ObservableObject {
         LocalPlaybackSource(environment: environment)
     }
 
+    /// 回放:默认输出设备换了。
+    public func replayOutputRoute(_ route: AudioOutputRoute.Current?) { outputRouteChanged(to: route) }
+
     /// 回放一拍快照:key 与换歌的算法同 `apply`,只跑位置状态机。
-    public func replayPosition(_ snapshot: MediaControlSnapshot, now: Date, isAdBreak: Bool = false) {
+    public func replayPosition(_ reported: MediaControlSnapshot, now: Date, isAdBreak: Bool = false) {
+        let snapshot = holdingPausedSeek(reported, now: now)
         let key = snapshot.identityKey
         let trackChanged = key != lastKey
         let previousKey = lastKey
@@ -3550,6 +3873,12 @@ public final class LocalPlaybackSource: ObservableObject {
         clearLXMusicColdStart()
     }
 
+    /// 回放:换上一份歌词。只装进引擎、重算整首宽度,不查缓存、不发布歌词行。
+    public func replayLyrics(_ lyrics: String, wordLyrics: String = "") {
+        syncEngine.load(lyrics: lyrics, lyricsTr: "", lyricsRoma: "", lyricsYRC: wordLyrics, lineBreaks: lineBreaks)
+        refreshSongWidths()
+    }
+
     /// 回放:一条「恢复播放」信号到达(线上是 handlePlayerInfoChanged 的 resumeSignal)。
     public func replayResumeSignal(at date: Date) {
         pauseOutputProbeGeneration.withLock { $0 &+= 1 }
@@ -3565,6 +3894,14 @@ public final class LocalPlaybackSource: ObservableObject {
 
     /// 回放:当前在用的锚点偏置(正 = 读数超前真声)。
     public var replayReportedBiasSecs: Double { posReportedBiasSecs }
+
+    /// 回放:解算用的轨道位置(下一拍按它外推、判差)。
+    public var replayTrackPosSeconds: Double { trackPosSeconds }
+
+    /// 回放:Lyrimuse 自己发出一次跳转(线上是 `seek(toMs:)` 发出成功之后那一段)。
+    public func replaySentSeek(toSeconds seconds: Double, at now: Date) {
+        applySentSeek(seconds: seconds, clampedMs: Int((seconds * 1000).rounded()), now: now)
+    }
 
     public func start() {
         reschedulePollTimer()
@@ -3670,9 +4007,25 @@ public final class LocalPlaybackSource: ObservableObject {
         SpotifyWebAdProbe.shared.setResultSink { [weak self] _ in
             Task { @MainActor [weak self] in self?.poll() }
         }
+        // Spotify 网页版这一条是歌还是播客单集认出来了、文字稿读到了,同样马上补一拍。
+        SpotifyWebEpisodeProbe.shared.setResultSink { [weak self] in
+            Task { @MainActor [weak self] in self?.poll() }
+        }
+        // Firefox 系浏览器的页面读数由扩展送来(`BrowserExtensionStore`):页面状态一变就补查,广告边界、换歌不等下一拍。
+        BrowserExtensionStore.shared.setReportSink { [weak self] in
+            Task { @MainActor [weak self] in self?.poll() }
+        }
         // Kaset 这一条是不是播客单集问出结论了:马上补查一次,开播被按住的这一条不用等下一拍(见 KasetVideoKind)。
         KasetVideoKind.setResultSink { [weak self] in
             Task { @MainActor [weak self] in self?.poll() }
+        }
+        // 「播客」这一集的文字稿引擎刚写好:马上补一拍,不等下一拍(没在放音乐时一拍 10 秒,02 章决策 351)。
+        ApplePodcastTranscripts.setReplySink { [weak self] in
+            Task { @MainActor [weak self] in self?.poll() }
+        }
+        // 酷狗概念版不报恢复、靠输出重新打开或自己发出的播放认出来:认出或撤回就补一拍(见 KugouLiteNowPlaying)。
+        KugouLiteNowPlaying.setResumeSink { [weak self] resumed in
+            Task { @MainActor [weak self] in self?.handlePlayerInfoChanged(resumeSignal: resumed) }
         }
         // 默认输出设备一换,探针领先量跟着换(见 probeLeadByDevice 一带注释)。
         AudioOutputRoute.startObserving { [weak self] route in
@@ -3708,11 +4061,12 @@ public final class LocalPlaybackSource: ObservableObject {
                 }
             }
         // VOX 只在开播、换歌时发这一条(开始放之后 0.8~1.2 秒,userInfo 为空;暂停、恢复、跳转都不发,见 02 章决策 153):
-        // 只当提前 poll 一次的信号,不冻结外推、不记成状态变化。
+        // 当提前 poll 一次的信号,不冻结外推、不记成状态变化;另记下时刻,重开同一个文件时靠它认(`VoxPlayerInfo.unpublishedRestart`)。
         voxTrackObserver = center.addObserver(
             forName: NSNotification.Name(VoxPlayerInfo.trackChangedNotification),
             object: nil, queue: .main) { [weak self] _ in
                 guard !SourceKnockout.isOut(.voxNotice) else { return }
+                VoxPlayerInfo.noteTrackChange(at: Date())
                 MainActor.assumeIsolated { self?.handlePlayerInfoChanged(freezeExtrapolation: false, stateSignal: false) }
             }
         // Swinsian 开播、恢复、暂停、换歌、循环绕回都发(跳转不发),带精确的位置:记下当锚点(SwinsianPlayhead),
@@ -3758,6 +4112,19 @@ public final class LocalPlaybackSource: ObservableObject {
             Task { @MainActor [weak self] in
                 switch event {
                 case .trackChanged:
+                    self?.handlePlayerInfoChanged(freezeExtrapolation: false, stateSignal: false)
+                case .playState(let playing):
+                    self?.handlePlayerInfoChanged(freezeExtrapolation: !playing, stateSignal: true, resumeSignal: playing)
+                case .seeked:
+                    self?.handlePlayerInfoChanged(freezeExtrapolation: false, stateSignal: true)
+                }
+            }
+        }
+        // ytm-rs 的遥控接口:换歌、加载完开播 / 暂停、拖进度、量出来的速度变了同样补查一次 poll()(见 YtmRsRemote;拔腿开关在它保活那一处)。
+        YtmRsRemote.shared.setEventHandler { [weak self] event in
+            Task { @MainActor [weak self] in
+                switch event {
+                case .trackChanged, .rateChanged:
                     self?.handlePlayerInfoChanged(freezeExtrapolation: false, stateSignal: false)
                 case .playState(let playing):
                     self?.handlePlayerInfoChanged(freezeExtrapolation: !playing, stateSignal: true, resumeSignal: playing)
@@ -3845,8 +4212,10 @@ public final class LocalPlaybackSource: ObservableObject {
             // 不看上一份是不是洛雪:打开洛雪点歌时 App 记着的还是别的播放器。只在洛雪、foobar2000 的读数上用,见调用处。洛雪在它设置里
             // 选了别的输出设备时不等默认设备:那台可能一直闲着,等满 3 秒歌词就定住 3 秒(见 02 章决策 134)。
             // 设备报没在转、送声进程却是暂停后一直开着输出的(在转信号不可信的设备上的热恢复):当场出声,不等。
+            // 这两个播放器都没在跑时不问 CoreAudio:那是跟 coreaudiod 的同步往返,问到的也只给它们用(见 15 章决策 182)。
             dropStaleLXMusicColdStart(now: Date())
-            if lxColdStart == nil, let device = ProcessAudioOutput.defaultOutputDeviceState(), !device.running {
+            if lxColdStart == nil, env.pauseOutputProbe.coldStartPlayersRunning() != false,
+               let device = ProcessAudioOutput.defaultOutputDeviceState(), !device.running {
                 let signalAt = Date()
                 lxColdStartSkipsLXMusic = !LXMusicOpenAPI.outputsToDefaultDevice(LXMusicOpenAPI.shared.currentConfig())
                 let watched = Self.coldStartWatchedProcesses(lxOutputsToDefault: !lxColdStartSkipsLXMusic)
@@ -3948,6 +4317,10 @@ public final class LocalPlaybackSource: ObservableObject {
     /// Serato DJ 有一台载入了、在等按播放(`SeratoPlayerInfo.watchingForPress`)也按 2s 档:它不发任何通知,开播时刻要靠
     /// 前后两次读库夹出来,隔得久了库里读到的是周期改写的时刻(02 章决策 301)。
     private var desiredPollInterval: TimeInterval {
+        if Self.pollsFastWhileFocusLost(bundleID: qqMacQuirkBundleID, playing: isPlayingNow,
+                                        directQueryTarget: MediaControlClient.focusControlContext().directQueryTarget) {
+            return Self.focusLostQQPollInterval
+        }
         if isPlayingNow || lastSnapshot?.isWaitingToPlay == true { return PollInterval.playing }
         if SeratoPlayerInfo.watchingForPress() { return PollInterval.playing }
         if !title.isEmpty, Self.pollsFastWhilePaused(bundleID: lastSnapshot?.bundleIdentifier,
@@ -3965,9 +4338,9 @@ public final class LocalPlaybackSource: ObservableObject {
     public nonisolated static let fastPausedPollWindow: TimeInterval = 600
 
     /// 恢复播放只有 media-control 事件流一条即时信号的播放器:VOX 的通知只在换歌时发,reAMP、Pine、汽水、KKBOX、foobar2000、酷我、
-    /// any-listen 不发分布式通知(16 章第 21 节各自的 A4)。见 02 章决策 179、323。
+    /// any-listen、波点音乐不发分布式通知(16 章第 21 节各自的 A4)。见 02 章决策 179、323。
     nonisolated static let singleResumeSignalBundleIDs: Set<String> = [
-        PlaybackPlayer.vox, .reamp, .pinePlayer, .soda, .kkbox, .foobar2000, .kuwo, .anyListen,
+        PlaybackPlayer.vox, .reamp, .pinePlayer, .soda, .kkbox, .foobar2000, .kuwo, .anyListen, .bodian,
     ].reduce(into: []) { $0.insert($1.bundleIdentifier) }
 
     /// 刚暂停的这一段要不要按播放档(2 秒)轮询:只对 `singleResumeSignalBundleIDs`,事件流漏了也在 2 秒内认出恢复,
@@ -4011,7 +4384,10 @@ public final class LocalPlaybackSource: ObservableObject {
         logger.notice("screen \(locked ? "locked" : "unlocked", privacy: .public); word-level tick \(locked ? "paused" : "resumed", privacy: .public)")
         if locked {
             stopFastTimer()
-        } else if anchor != nil {
+            return
+        }
+        refreshBlockedCommands()
+        if anchor != nil {
             fastTick() // 立刻补一拍,由它排后面的拍
         }
     }
@@ -4032,7 +4408,7 @@ public final class LocalPlaybackSource: ObservableObject {
             stopFastTimer()
             return
         }
-        var next = syncEngine.nextChangeMs(afterRaw: pos)
+        var next = syncEngine.nextChangeMs(afterRaw: pos, trackEndMs: currentDurationMs)
         if !currentLineFillSettled {
             let settle = settledThresholdMs - syncEngine.effectiveOffsetMs
             if settle > pos { next = min(next ?? settle, settle) }
@@ -4209,7 +4585,7 @@ public final class LocalPlaybackSource: ObservableObject {
         let pos = anchor.extrapolatedPositionMs() + leadMs
         let r = syncEngine.tickQuery(atMs: pos, trackEndMs: currentDurationMs)
         return LyricsLookahead(index: r.index, scrollIndex: r.scrollIndex, overlappingIndices: r.overlappingIndices,
-                               gapIndex: r.gapIndex, nextChangeInMs: syncEngine.nextChangeMs(afterRaw: pos).map { $0 - pos })
+                               gapIndex: r.gapIndex, nextChangeInMs: syncEngine.nextChangeMs(afterRaw: pos, trackEndMs: currentDurationMs).map { $0 - pos })
     }
 
     private func fastTick() {
@@ -4331,6 +4707,8 @@ public final class LocalPlaybackSource: ObservableObject {
                                       talkBreak: isRadioTalkBreak, stationCard: radioStationCardActive)
             : nil
         let tags = PlaybackStateFile.Tags(title: clean(title), artist: clean(artist), album: clean(album))
+        // 单集换到的那一拍就写明是有声内容,不等收尾那次判定:引擎看到没有这一位的先当歌去搜词。
+        let spotifyEpisode = SpotifyEpisodes.episode(snapshot) != nil
         let trackPrefix = "spotify:track:"
         let spotifyTrackID = spotifyNotificationHint.flatMap { hint -> String? in
             guard bundleID == PlaybackPlayer.spotify.bundleIdentifier,
@@ -4341,11 +4719,14 @@ public final class LocalPlaybackSource: ObservableObject {
         } ?? webSpotifyTrackID.flatMap { web -> String? in
             web.key == snapshot.identityKey && web.bundleID == bundleID ? web.id : nil
         }
+        // Spotify 网页版这一条是歌还是播客单集还没认出来:照常立刻写给引擎,只标上「还没认出来」。拿到曲目 ID 就一定是歌。
+        let spokenPending = !spotifyEpisode && spotifyTrackID == nil
+            && SpotifyWebEpisodeProbe.shared.undecided(bundleID: snapshot.bundleIdentifier, now: now)
         let appleLibraryTrack = bundleID == PlaybackPlayer.appleMusic.bundleIdentifier
             ? AppleMusicLocalFile.current(artist: snapshot.artist ?? "", title: snapshot.title ?? "",
                                           catalogTrackID: provenance?.identifiers?.catalogTrackID)
             : nil
-        let input = PlaybackStateFile.Input(
+        var input = PlaybackStateFile.Input(
             player: bundleID, title: tags.title, artist: tags.artist, album: tags.album,
             raw: provenance?.raw ?? tags, appliedFixRev: provenance?.appliedFixRev ?? 0,
             playing: isPlayingNow, durationSecs: snapshot.duration,
@@ -4381,11 +4762,17 @@ public final class LocalPlaybackSource: ObservableObject {
                                                       title: snapshot.title ?? "")
                     ?? (bundleID == SwinsianPlayerInfo.bundleID
                         ? SwinsianPlayerInfo.currentFilePath(rawTitle: snapshot.title) : nil),
-            spoken: Self.spokenAudioPlayers.contains(bundleID) && spokenAudioKey == snapshot.identityKey
+            spoken: spotifyEpisode
+                ? true : Self.spokenAudioPlayers.contains(bundleID) && spokenAudioKey == snapshot.identityKey
                 ? spokenAudioVerdict : nil,
+            spokenPending: spokenPending ? true : nil,
             appleCatalogStream: appleLibraryTrack?.catalogStream == true ? true : nil,
-            stream: lastSnapshotReportsStream ? true : nil)
+            stream: lastSnapshotReportsStream ? true : nil,
+            rate: PlaybackStateFile.playbackRate(bundleID: bundleID, anchorRate: anchor?.rate, spotifyEpisode: spotifyEpisode))
+        // 换歌途中算在放、位置停着:引擎照 1 倍推会多计几秒收听。
+        if snapshot.isChangingTrack == true { input.rate = 0 }
         NowPlayingLocalFileModel.shared.update(input.localFile.map { NowPlayingLocalFile(player: bundleID, path: $0) })
+        followLocalFileArtwork(path: input.localFile, snapshot: snapshot)
         PlaybackStatePublisher.shared.publish(input, now: now)
     }
 
@@ -4451,6 +4838,7 @@ public final class LocalPlaybackSource: ObservableObject {
             if hasLyricsContent { hasLyricsContent = false }
             if isCurrentTrackInstrumental { isCurrentTrackInstrumental = false }
             if currentTrackHasNoLyrics { currentTrackHasNoLyrics = false }
+            if currentTrackUsesTranscript { currentTrackUsesTranscript = false }
             if isCurrentTrackAdBreak { isCurrentTrackAdBreak = false }
             if adCountdown != .track { adCountdown = .track }
             // 等值闸快照必须一起失效:上面把 allLines 等发布状态清空了,而引擎/缓存文件
@@ -4515,6 +4903,7 @@ public final class LocalPlaybackSource: ObservableObject {
     /// 一轮 poll 收尾:放开单飞,期间有人要过就立刻补跑。
     private func finishPoll() {
         refreshPlaybackControlsWithheld()
+        refreshBlockedCommands()
         refreshSpokenAudio()
         refreshPlayerSubtitles()
         syncKasetWebWatch()
@@ -4523,8 +4912,9 @@ public final class LocalPlaybackSource: ObservableObject {
 
     /// QQ 音乐这一首是不是有声节目:每拍轮询收尾看一次。缓存里有了这首的 QQ 歌曲页才问得了;判出来就当场重写一次播放状态。
     private func refreshSpokenAudio() {
+        let spotifyEpisode = SpotifyEpisodes.episode(lastSnapshot) != nil
         guard !title.isEmpty, let snapshot = lastSnapshot,
-              Self.spokenAudioPlayers.contains(snapshot.bundleIdentifier ?? "") else {
+              spotifyEpisode || Self.spokenAudioPlayers.contains(snapshot.bundleIdentifier ?? "") else {
             spokenAudioKey = nil
             spokenAudioVerdict = nil
             if isCurrentTrackSpokenAudio { isCurrentTrackSpokenAudio = false }
@@ -4538,7 +4928,8 @@ public final class LocalPlaybackSource: ObservableObject {
             if isCurrentTrackSpokenAudio { isCurrentTrackSpokenAudio = false }
         }
         guard spokenAudioVerdict == nil else { return }
-        if PlayerSubtitles.carriesSubtitles(bundleID: snapshot.bundleIdentifier) {
+        if spotifyEpisode || PlayerSubtitles.carriesSubtitles(bundleID: snapshot.bundleIdentifier)
+            || snapshot.bundleIdentifier == PlaybackPlayer.applePodcasts.bundleIdentifier {
             applySpokenAudio(true, mid: "subtitles")
             publishPlaybackState()
             return
@@ -4557,6 +4948,12 @@ public final class LocalPlaybackSource: ObservableObject {
             if verdict { publishPlaybackState() }
             return
         }
+        if snapshot.bundleIdentifier == BodianPlayerInfo.bundleID {
+            guard let verdict = EnrichCacheReader.bodianSpokenVerdict(artist: artist, title: title, album: album) else { return }
+            applySpokenAudio(verdict, mid: "bodian")
+            if verdict { publishPlaybackState() }
+            return
+        }
         guard let mid = EnrichCacheReader.platformLinks(artist: artist, title: title, album: album)?.qqSong
                 .flatMap({ PlatformLinks.qqSongMID(songPage: $0.absoluteString) }) else { return }
         if let known = QQSpokenAudio.shared.cached(mid: mid) { return applySpokenAudio(known, mid: mid) }
@@ -4569,11 +4966,19 @@ public final class LocalPlaybackSource: ObservableObject {
         }
     }
 
-    /// 听书播放器又来了一句字幕(`PlayerSubtitles.revision` 变了):按新拼的 LRC 重载这一集的歌词。
+    /// 听书播放器又来了一句字幕(`PlayerSubtitles.revision` 变了)、「播客」放行的单集、Spotify 的播客单集换了文字稿(`ApplePodcastTranscripts.revision`):
+    /// 按新的重载这一集的歌词。
     private var playerSubtitlesRevision = -1
     private func refreshPlayerSubtitles() {
-        guard PlayerSubtitles.carriesSubtitles(bundleID: lastSnapshot?.bundleIdentifier) else { return }
-        let revision = PlayerSubtitles.revision
+        let bundleID = lastSnapshot?.bundleIdentifier
+        let revision: Int
+        if PlayerSubtitles.carriesSubtitles(bundleID: bundleID) {
+            revision = PlayerSubtitles.revision
+        } else if bundleID == PlaybackPlayer.applePodcasts.bundleIdentifier || SpotifyEpisodes.episode(lastSnapshot) != nil {
+            revision = ApplePodcastTranscripts.revision
+        } else {
+            return
+        }
         guard revision != playerSubtitlesRevision else { return }
         playerSubtitlesRevision = revision
         reloadCurrentLyrics()
@@ -4592,6 +4997,70 @@ public final class LocalPlaybackSource: ObservableObject {
         let withheld = (playbackControlsWithheldOverride ?? MusicPlaybackController.controlsWithheld()) ? (lastResolvedBundleID ?? "") : nil
         if withheld != playbackControlsWithheldBundleID { playbackControlsWithheldBundleID = withheld }
     }
+
+    private nonisolated static let commandQueue = DispatchQueue(label: "lyrimuse.playback.commands", qos: .utility)
+    private var commandGate = PlayerCommandGate()
+    /// 正在后台读指令标记,读完才读下一次。
+    private var commandReadInFlight = false
+    private var blockedCommandsOverride: Set<PlayerCommand>?
+
+    /// 每拍轮询收尾看一次播放器把哪几条指令标成了不可用,变了才发布。读在后台队列上,不占轮询那条;在放的不归它管
+    /// (内置播放器、内置网页平台、模拟播放、没有曲目)就清空、不读。
+    private func refreshBlockedCommands() {
+        if let blockedCommandsOverride {
+            publishBlockedCommands(blockedCommandsOverride)
+            return
+        }
+        guard !title.isEmpty, !PlaybackSimulation.isActive, let bundleID = lastResolvedBundleID,
+              PlayerCommandAvailability.applies(
+                toBundleID: bundleID, webPlatformID: BrowserPositionProbe.shared.playingPlatformID(forBundleID: bundleID)) else {
+            commandGate = PlayerCommandGate()
+            publishBlockedCommands([])
+            return
+        }
+        let track = lastKey
+        commandGate.follow(player: bundleID, track: track, playing: isPlayingNow, locked: screenLocked, now: Date())
+        publishBlockedCommands(commandGate.blocked)
+        guard !commandReadInFlight, commandGate.needsRead(now: Date()) else { return }
+        commandReadInFlight = true
+        let reportedTitle = shownRawTags?.title ?? EnrichCacheKeys.cleanTag(title)
+        Task {
+            let reading = await Self.runOffPool(Self.commandQueue) {
+                NowPlayingClientsProbe.commandSessions(forBundleID: bundleID)
+                    .flatMap { PlayerCommandAvailability.blocked(in: $0, title: reportedTitle) }
+            }
+            self.finishCommandRead(reading, player: bundleID, track: track)
+        }
+    }
+
+    /// 读回来时已经换了播放器或换了歌,这份不用。等确认的不等下一拍轮询(暂停时 6 秒才一拍),满 `confirmAfter` 就再读一次。
+    private func finishCommandRead(_ reading: Set<PlayerCommand>?, player: String, track: String) {
+        commandReadInFlight = false
+        guard blockedCommandsOverride == nil, player == lastResolvedBundleID, track == lastKey else { return }
+        let wasConfirming = commandGate.isConfirming
+        commandGate.note(reading, now: Date())
+        publishBlockedCommands(commandGate.blocked)
+        guard commandGate.isConfirming, !wasConfirming else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(PlayerCommandGate.confirmAfter + 0.05))
+            self?.refreshBlockedCommands()
+        }
+    }
+
+    private func publishBlockedCommands(_ next: Set<PlayerCommand>) {
+        guard next != blockedCommands else { return }
+        blockedCommands = next
+        logger.notice("player commands unavailable: [\(next.map(\.name).sorted().joined(separator: ","), privacy: .public)] player=\(self.lastResolvedBundleID ?? "-", privacy: .public)")
+    }
+
+    /// 本机验证用(`debug/player-commands`):当作播放器把这几条标成了不可用,不看是哪个播放器、不等防抖;nil 交还给真实读数。
+    /// 当场刷新一次。这几条真发指令时同样不发。
+    public func setBlockedCommandsOverride(_ blocked: Set<PlayerCommand>?) {
+        blockedCommandsOverride = blocked
+        refreshBlockedCommands()
+    }
+
+    public var hasBlockedCommandsOverride: Bool { blockedCommandsOverride != nil }
 
     private var playbackControlsWithheldOverride: Bool?
 
@@ -4768,7 +5237,8 @@ public final class LocalPlaybackSource: ObservableObject {
             }
             logger.debug("snapshot ok: playing=\(snapshot.playing == true)")
             self.lastProvenance = provenance
-            self.apply(snapshot)
+            self.apply(self.holdingPausedSeek(snapshot, now: Date()))
+            self.pollAfterPausedSeekHold(snapshot)
             self.publishPlaybackState()
             // 状态落定后按播放态调轮询档位(播放 2s/暂停 6s/空闲 10s,见 PollInterval)。
             self.adjustPollCadence()
@@ -4927,6 +5397,8 @@ public final class LocalPlaybackSource: ObservableObject {
         // YT Music 的广告会走到这里(为了让 UI 能显示「广告中」,见 YouTubeMusicAdProbe.Gate.acceptAsAd),所以这道保护要在这里做。
         // 判定语义见下面 isCurrentTrackAdBreak 那一段。
         let isSpotifyNative = snapshot.bundleIdentifier == PlaybackPlayer.spotify.bundleIdentifier
+        // 播客单集认出来时就知道不是广告,也没有专辑名:不套字段启发式,换曲那一拍也不用再问 URI。
+        let isSpotifyEpisode = isSpotifyNative && SpotifyEpisodes.episode(snapshot) != nil
         let isSpotifyWeb = BrowserPositionProbe.shared.isPaired(bundleID: snapshot.bundleIdentifier, platformID: "spotifyWeb")
         // YouTube Music 网页版的广告:它的字段形状跟"真歌但没报专辑名"分不开
         // (广告的 artist 是**广告主频道名**、非空,album 空),所以下面那套 adByFields 启发式
@@ -4950,7 +5422,7 @@ public final class LocalPlaybackSource: ObservableObject {
                 forKey: SpotifyWebAdProbe.trackKey(artist: snapshot.artist, title: snapshot.title))
             : nil
         let adByFields = Self.adBreakByFields(
-            isSpotifyNative: isSpotifyNative, title: newTitle, artist: newArtist, album: newAlbum,
+            isSpotifyNative: isSpotifyNative && !isSpotifyEpisode, title: newTitle, artist: newArtist, album: newAlbum,
             youTubeMusicVerdict: youTubeMusicVerdict, spotifyWebVerdict: spotifyWebVerdict,
             playerSaysAd: snapshot.isAd)
         // 原生 Spotify 的广告常常伪装成正常歌曲字段,字段启发式认不出:Spotify 刚广播的通知(同步,换曲那一拍就在)
@@ -4960,8 +5432,13 @@ public final class LocalPlaybackSource: ObservableObject {
             && (spotifyNotificationHint.map { $0.isAd && $0.matches(title: snapshot.title, artist: snapshot.artist) } ?? false)
         let knownAdThisTrack = isCurrentTrackAdBreak && snapshot.identityKey == lastKey
         // 测试播放同样不记成「上次在听」,下面两处落盘共用这一拍的判定(见 12 章决策 102)。
+        let parkedBefore = lastTrackRecordGate.parked
         let recordsLastTrack = !newTitle.isEmpty
-            && lastTrackRecordGate.allows(track: snapshot.trackKey, artist: newArtist, title: newTitle, now: Date())
+            && lastTrackRecordGate.allows(track: snapshot.trackKey, bundle: bid, artist: newArtist, title: newTitle,
+                                          playing: newIsPlayingNow, now: Date())
+        if lastTrackRecordGate.parked != parkedBefore {
+            UserDefaults.standard.set(lastTrackRecordGate.parked.json, forKey: Self.parkedTestTracksDefaultsKey)
+        }
         if !newTitle.isEmpty, !adByFields, !spotifyNoticeSaysAd, !knownAdThisTrack, recordsLastTrack,
            newTitle != lastPersistedTrackTitle || (!bid.isEmpty && bid != lastPersistedTrackPlayerBundleID),
            !PlaybackSimulation.isActive {
@@ -5060,11 +5537,11 @@ public final class LocalPlaybackSource: ObservableObject {
         // 权威复核只对原生客户端有意义(`spotify url` 与通知里的 Track ID 都是原生 App 才有,网页版没有这
         // 两个接口)——网页版只吃字段启发式本身的结果。先问 Spotify 自己刚广播的通知、对不上
         // 才退回 osascript,见 spotifyNativeAdCheckForNewTrack。
-        if snapshot.identityKey != lastKey, isSpotifyNative {
+        if snapshot.identityKey != lastKey, isSpotifyNative, !isSpotifyEpisode {
             if !adByFields {
                 spotifyNativeAdCheckForNewTrack(snapshot: snapshot)
             } else if !(spotifyNotificationHint?.matches(title: snapshot.title, artist: snapshot.artist) ?? false) {
-                // 字段启发式判中、又没有这一条的通知(App 启动时它已经在放):播客单集 / DJ 口播也长这样(歌手空),
+                // 字段启发式判中、又没有这一条的通知(App 启动时它已经在放):没认出来的播客单集 / DJ 口播也长这样(歌手空),
                 // 问一次 URI 才分得清,见 classifySpotifyViaAppleScript。
                 classifySpotifyViaAppleScript(forKey: snapshot.trackKey, title: snapshot.title, artist: snapshot.artist)
             }
@@ -5140,7 +5617,10 @@ public final class LocalPlaybackSource: ObservableObject {
         // 这里只补"没换歌但换了播放器"这一种情况,不重复跑。
         let bundleID = snapshot.bundleIdentifier
         // 换歌、换播放器都记一笔(同一天同一个播放器在 TelemetryActivity 里去重):只在换播放器时记,连着几天只用一个播放器就只记到第一天。
-        if trackChanged || bundleID != lastAppliedBundleID { TelemetryActivity.shared.notePlayer(bundleID: bundleID) }
+        if trackChanged || bundleID != lastAppliedBundleID {
+            TelemetryActivity.shared.notePlayer(bundleID: bundleID)
+            TelemetryFirstDay.shared.notePlayerDetected()
+        }
         if bundleID != lastAppliedBundleID {
             lastAppliedBundleID = bundleID
             // 同一首换了播放器:这个播放器有它自家那份时换成它(PlayerLyricsVersion),正文没变时 reload 自己早退。
@@ -5171,6 +5651,7 @@ public final class LocalPlaybackSource: ObservableObject {
             // 重试几轮加起来更久,这段时间里旧封面一直挂着。所以再加一道超时兜底,见 scheduleArtworkStaleTimeout;
             // 第一次取图还在路上,期限按 artworkInFlightBackstop 排。
             scheduleArtworkStaleTimeout(forKey: key, after: Self.artworkInFlightBackstop)
+            artworkLocalFile = nil
             fetchArtworkForCurrentTrack(expectedKey: key, album: snapshot.album, bundleID: snapshot.bundleIdentifier)
         }
 
@@ -5221,6 +5702,29 @@ public final class LocalPlaybackSource: ObservableObject {
         if duration != currentDurationMs { currentDurationMs = duration }
     }
 
+    /// 换歌途中(`MediaControlSnapshot.isChangingTrack`)停在这一份报的位置上,锚点标成冻住的,逐字填色跟着停。
+    /// 离屏上停着的位置不到 `changingTrackKeepSecs` 就不动它:上一首停住的那一份跟通知冻住的差零点几秒,换过去会抖一下。
+    /// 报的是 0 秒时照样回到 0:新歌还没出声,屏上走过的那零点几秒是凭开播读数推的。
+    private func holdPositionWhileChangingTrack(_ snapshot: MediaControlSnapshot, now: Date) {
+        let positionMs = Int(max(0, snapshot.elapsedTime ?? 0) * 1000)
+        let durationMs = Self.durationMs(playingDuration(snapshot))
+        if pausedPositionMs != nil { pausedPositionMs = nil }
+        if durationMs != currentDurationMs { currentDurationMs = durationMs }
+        let shownMs = anchor?.extrapolatedPositionMs(now: now)
+        let keeps = shownMs.map { $0 == positionMs || (positionMs > 0 && abs($0 - positionMs) < Int(Self.changingTrackKeepSecs * 1000)) } ?? false
+        if let anchor, anchor.isFrozen, keeps, anchor.durationMs == durationMs ?? 0 { return }
+        anchor = ProgressAnchor(durationMs: durationMs ?? 0, progressMs: keeps ? shownMs ?? positionMs : positionMs, rate: 0,
+                                progressTs: nil, baseAgeMs: nil, fetchedAt: now, isFrozen: true)
+    }
+
+    nonisolated static let changingTrackKeepSecs: Double = 1
+
+    /// 街声这一首没报时长(它多半整首都不报):位置走 `streetVoiceClock`,不过下面那套按锚点学习的修正。
+    static func isStreetVoiceWithoutDuration(_ snapshot: MediaControlSnapshot) -> Bool {
+        snapshot.bundleIdentifier == PlaybackPlayer.streetVoiceCN.bundleIdentifier
+            && (snapshot.duration == nil || snapshot.duration == 0)
+    }
+
     /// 位置状态机:这一拍的快照 → 锚点 / 暂停位置 / 偏置,以及各项学习。`apply` 每拍调一次;
     /// 回放测试经 `replayPosition` 直接调它(外部依赖全走 `env`,见 PlaybackPositionEnvironment)。
     /// - isAdBreak: 这一首此刻是不是广告(`isCurrentTrackAdBreak`),下一次换歌时当"上一首是不是广告"用。
@@ -5242,12 +5746,43 @@ public final class LocalPlaybackSource: ObservableObject {
         // 网页探针的每首额度换歌就重开,不管这一拍在不在播、有没有时长。别挪进下面 `if playing, let duration` 那支:
         // 页面内换歌的头一拍常常还没有时长,跳过这一步,探针就还记着上一次探过的 key,A → B → A 切回来时一次都不探。
         if trackChanged { env.browserProbeTrackChanged(previousKey, key) }
+        // 正在换歌:位置停住,别的什么都不记,新歌走起来那一拍按换歌处理(同下面没有时长那一支)。
+        if snapshot.isChangingTrack == true {
+            holdPositionWhileChangingTrack(snapshot, now: now)
+            return
+        }
         // 在播、但这一拍没有时长(网页播放器、汽水换歌的头一两拍常这样,见 MediaControlSnapshot.duration;网络流报的无限长同样算没有,
         // 见 `trackDuration`):位置这一拍
         // 算不了,也不是暂停。别落进下面的暂停分支 —— 那一支清掉锚点之后,末尾照样把 posTrackingKey / posWasPlaying 推到
         // 新曲,下一拍有了时长就被当成「同曲稳定播放」,换歌那一支(锚点滞后预置、自然切歌校正)整首都不跑。这一拍什么都
         // 不记:同一首留着原来的锚点接着外推;换了歌先拿掉上一首的锚点,等有时长的那一拍按换歌处理。
         if playing, snapshot.trackDuration == nil {
+            // 街声可能整首都不报时长,但系统提供了可用的已播秒数。只驱动歌词,不伪造进度条分母。
+            if Self.isStreetVoiceWithoutDuration(snapshot),
+               let elapsed = snapshot.elapsedTime, elapsed.isFinite, elapsed >= 0,
+               elapsed < MediaControlSnapshot.endlessDurationSecs {
+                let rawRate = snapshot.playbackRate ?? 1
+                let rate = rawRate.isFinite && rawRate > 0 && rawRate <= 16 ? rawRate : 1
+                let position = streetVoiceClock.playingPosition(
+                    key: key, anchorElapsed: snapshot.anchorElapsedTime,
+                    reported: Self.reportedSeconds(snapshot, rate: rate, now: now), rate: rate, now: now)
+                let ms = Int(position * 1000)
+                if trackChanged || anchor?.durationMs != 0 || anchor?.rate != rate
+                    || abs((anchor?.extrapolatedPositionMs(now: now) ?? 0) - ms) > 100 {
+                    anchor = ProgressAnchor(durationMs: 0, progressMs: ms, rate: rate,
+                                            progressTs: nil, baseAgeMs: 0, fetchedAt: now)
+                }
+                if pausedPositionMs != nil { pausedPositionMs = nil }
+                if currentDurationMs != nil { currentDurationMs = nil }
+                if posReportedBiasSecs != 0 { setReportedBias(0, anchorElapsed: nil) }
+                posTrackingKey = key
+                posWasPlaying = true
+                posPrevWall = now
+                posPrevDurationSecs = 0
+                posPrevGaplessLeadBundleID = nil
+                trackPosSeconds = position
+                return
+            }
             if key != posTrackingKey { dropPreviousTrackPosition(snapshot) }
             return
         }
@@ -5258,6 +5793,7 @@ public final class LocalPlaybackSource: ObservableObject {
             logger.notice("stale snapshot skipped for position: captured \(now.timeIntervalSince(snapshot.capturedAt ?? now), format: .fixed(precision: 3))s ago")
             return
         }
+        let spotifyRemoteFlipped = noteSpotifyRemote(snapshot, playing: playing, isSpotifyNative: isSpotifyNative, key: key, now: now)
         // 暂停/恢复那一拍的诊断:用户看到"一按暂停歌词进度变一下",要量的就是
         // "暂停前一刻屏上外推到哪"与"冻结值"之差、以及"冻结值"与"恢复后第一笔"之差。两个
         // 变量只在状态翻转的那一拍非 nil,日志也只在那一拍打一行。
@@ -5269,6 +5805,8 @@ public final class LocalPlaybackSource: ObservableObject {
         // 锚点(暂停冻结 / 恢复 / 拖动,原始 elapsedTime 变了)就作废;读的是 Spotify 自己的钟时暂停即作废。
         // 见 biasSurvivesAnchor。放在播放/暂停两个分支之前 —— 暂停分支的 pausedPositionMs 和播放分支的
         // resolvePositionSeconds 都要看到清零后的值。
+        // 暂停、换歌了,还没等到的跳转帧不等了(见 ownSeekFrame)。
+        if !playing || key != posTrackingKey { posOwnSeekWatch = nil }
         if isSpotifyNative || posBiasFromBrowserProbe || posBiasHeldToAnchor, key == posTrackingKey, posReportedBiasSecs != 0,
            !Self.biasSurvivesAnchor(anchorElapsedTime: snapshot.anchorElapsedTime, measuredAgainst: posBiasAnchorElapsed, playing: playing) {
             logger.notice("anchor bias dropped: elapsed=\(snapshot.anchorElapsedTime ?? -1, format: .fixed(precision: 3)) (-1 = player clock) measuredAgainst=\(self.posBiasAnchorElapsed ?? -1, format: .fixed(precision: 3)) bias=\(self.posReportedBiasSecs, format: .fixed(precision: 3)) playing=\(playing)")
@@ -5307,7 +5845,10 @@ public final class LocalPlaybackSource: ObservableObject {
         // 本身是准的(与 biasSurvivesAnchor 同一条理由)。
         // 电台必须排除:电台那份快照的 `anchorElapsedTime` 装的是**整档节目的位置**
         // (`radioPosition ?? raw.elapsedTime`),每拍都在变,"锚点重发"这条判据对它每拍都成立。
-        if !isSpotifyNative, key == posTrackingKey, posAnchorLagSampleValid, snapshot.isRadio != true,
+        // 网页版单集不学:它的锚点是跟着拖动、变速重发的,跟开播滞后无关。
+        let isWebEpisode = SpotifyEpisodes.episode(bundleID: snapshot.bundleIdentifier, title: snapshot.title,
+                                                   artist: snapshot.artist)?.webBundleID != nil
+        if !isSpotifyNative, !isWebEpisode, key == posTrackingKey, posAnchorLagSampleValid, snapshot.isRadio != true,
            Self.positionSourceTier(forBundleID: snapshot.bundleIdentifier) == .cleanExtrapolated,
            let republished = snapshot.anchorElapsedTime, republished > 0,
            let previousAnchor = posPrevAnchorElapsed, abs(republished - previousAnchor) > 0.001 {
@@ -5338,17 +5879,22 @@ public final class LocalPlaybackSource: ObservableObject {
             // 重发之后这一首的位置已经换了基准,后面再量的都不是开播锚点的滞后。
             posAnchorLagSampleValid = false
         }
+        let webEpisodeAnchorMoved = isWebEpisode && playing && (key != posTrackingKey || !posWasPlaying
+            || !MediaControlMicros.sameSeconds(snapshot.anchorElapsedTime, posPrevAnchorElapsed))
         posPrevAnchorElapsed = snapshot.anchorElapsedTime
         let isFirstObservationSinceLaunch = !posBiasRestoreChecked
         posBiasRestoreChecked = true
         if playing, let duration = snapshot.trackDuration {
             commitPendingPauseLearn()
+            posLastPlayingTickAt = now
+            posLastPlayingAnchorElapsed = snapshot.anchorElapsedTime
             // 切歌/加载瞬间 Spotify 会短暂报 rate=0(playing 仍 true),按 1 计——与
             // 引擎的 reconcile 规则一致。不归一的话 predicted 停走,下一拍正常
             // 前进的读数会被误判成 seek 跳变,顺手把自然切歌偏置也清了(
             // 对抗审查抓出)。真暂停走的是下面的 else 分支,不经过这里。
             var rate = snapshot.playbackRate ?? 1
             if rate <= 0 { rate = 1 }
+            let webEpisodeRateChanged = webEpisodeAnchorMoved && key == posTrackingKey && posWasPlaying && rate != posLastPlayingRate
             posLastPlayingRate = rate
             // 数据源三档画像(见 PositionSourceTier):Apple Music / Spotify=AppleScript
             // 播放头(precise);酷狗 / 汽水音乐=干净的 media-control 外推
@@ -5372,6 +5918,15 @@ public final class LocalPlaybackSource: ObservableObject {
             // 是不是同一首歌"(见 `BrowserPositionProbe.pageDurationToleranceSecs`),
             // YouTube Music 插播广告、同一浏览器里开着第二个 Spotify 标签页都靠它认出来。
             // 这里的 `duration` 已经被外层 `if playing, let duration = snapshot.trackDuration` 保证是有限的真实曲长。
+            if webEpisodeAnchorMoved {
+                // 新锚点之前读到的页面位置是拖动 / 变速之前的,不能再交出来。
+                env.browserProbeSeeked(now)
+                webEpisodeRereads.anchorMoved(at: now)
+            } else if !isWebEpisode {
+                webEpisodeRereads.cancel()
+            } else if webEpisodeRereads.takeDue(now: now) {
+                env.browserProbeReread(key)
+            }
             env.browserProbeKick(snapshot.bundleIdentifier, key, duration)
             let rawReportedForResolve: Double
             let effectiveTier: PositionSourceTier
@@ -5449,6 +6004,8 @@ public final class LocalPlaybackSource: ObservableObject {
                 clockAction = Self.spotifyClockAction(
                     acceptedPlayerClock: posSpotifyAcceptedPlayerClock, readsPlayerClock: readsPlayerClock,
                     foreignSince: posSpotifyForeignClockSince, now: now)
+                // 进出遥控:本机声音量的偏置作废,按这一拍读数重锚,跟换钟同一条路。
+                if spotifyRemoteFlipped { clockAction = .switchClock }
                 switch clockAction {
                 case .accept:
                     posSpotifyForeignClockSince = nil
@@ -5480,6 +6037,15 @@ public final class LocalPlaybackSource: ObservableObject {
                 trackPosSeconds = started
                 posErrEMA = 0
                 positionSeconds = started
+                didReanchor = true
+            }
+            if webEpisodeRateChanged, !usedBrowserProbe {
+                // 上一拍到现在有一截按旧倍速走,拿新倍速乘整段会多算;变速时会话重发的锚点是准的,按它重锚。
+                setReportedBias(0, anchorElapsed: nil)
+                logger.notice("web episode rate change: \(rate, format: .fixed(precision: 2))x, \(positionSeconds, format: .fixed(precision: 3)) -> \(rawReportedForResolve, format: .fixed(precision: 3))")
+                trackPosSeconds = rawReportedForResolve
+                posErrEMA = 0
+                positionSeconds = rawReportedForResolve
                 didReanchor = true
             }
             if let change = lxRateChange, change != lxRateAnchoredChange {
@@ -5519,6 +6085,11 @@ public final class LocalPlaybackSource: ObservableObject {
                 )
             }
         } else {
+            // 换了歌、新歌的第一帧就没在放(QQ 音乐按「下一首」时常这样):屏上的位置是上一首的,不拿来当这次暂停停住的地方。
+            if key != posTrackingKey, anchor != nil {
+                posResumeSignalAt = nil
+                anchor = nil
+            }
             if let anchor {
                 // 屏上此刻显示的位置:通知已把锚点冻住(rate=0)就是冻住那一刻的值,否则是
                 // 还在往前跑的外推值 —— 两种形态的"暂停跳变"成因不同,一起记下来。
@@ -5527,12 +6098,25 @@ public final class LocalPlaybackSource: ObservableObject {
                 // 之前的恢复信号作废:恢复那一拍只认这次暂停之后到的(见 resumeSignalAge)。
                 posResumeSignalAt = nil
                 self.anchor = nil
+                if isSpotifyNative, snapshot.anchorElapsedTime == nil, posWasPlaying, key == posTrackingKey,
+                   let frozen = snapshot.elapsedTime {
+                    posSpotifyPauseTail = (key, frozen, spotifyPauseTailNow)
+                }
                 if let shown = pauseShownMs, let stale = snapshot.anchorElapsedTime,
                    Self.pauseAnchorIsStale(bundleID: snapshot.bundleIdentifier, frozenByEvent: pauseAnchorWasFrozenByEvent,
                                            latestAnchorPublishedWhilePaused: env.latestAnchorPublishedWhilePaused())
                     || Self.holdsShownPositionAtPause(bundleID: Self.qqMacQuirkBundleID(snapshot), frozenByEvent: pauseAnchorWasFrozenByEvent) {
                     posHeldPause = (stale, shown)
                     logger.notice("pause hold: snapshot still carries the last playing anchor \(stale, format: .fixed(precision: 3)), keeping the shown position \(Double(shown) / 1000, format: .fixed(precision: 3)) until the pause anchor lands")
+                }
+                if posHeldPause == nil, let stale = snapshot.anchorElapsedTime,
+                   let pauseAt = Self.unseenPauseInstant(bundleID: Self.qqMacQuirkBundleID(snapshot),
+                                                         frozenByEvent: pauseAnchorWasFrozenByEvent, readingAnchor: stale,
+                                                         lastPlayingAnchor: posLastPlayingAnchorElapsed,
+                                                         lastPlayingAt: posLastPlayingTickAt, observedAt: now) {
+                    let held = anchor.extrapolatedPositionMs(now: pauseAt)
+                    posHeldPause = (stale, held)
+                    logger.notice("pause hold (unseen pause): reading \(snapshot.elapsedTime ?? -1, format: .fixed(precision: 3)) carries an old anchor, stopping at \(Double(held) / 1000, format: .fixed(precision: 3)) (midpoint \(now.timeIntervalSince(pauseAt), format: .fixed(precision: 3))s ago)")
                 }
             }
             // 暂停态里换了曲目(暂停中点了另一首):没有走 resolvePositionSeconds,自然
@@ -5567,10 +6151,13 @@ public final class LocalPlaybackSource: ObservableObject {
             // 冻结的 elapsedTime 带着同一个超前锚点的值——自然切歌偏置在暂停态同样要扣
             // (不扣的话,暂停看歌词那一眼恰恰是偏快 ~0.9s 的)。
             let reported = max(0, (snapshot.elapsedTime ?? 0) - posReportedBiasSecs)
-            if let target = lastSeekTargetSecs, let prev = lastSeekPrevSecs, let at = lastSeekAt,
-               Self.shouldRejectStalePositionAfterSeek(
-                   reported: reported, target: target, previous: prev, elapsedSinceSeek: now.timeIntervalSince(at)
-               ) {
+                + spotifyPauseTail(key: key, raw: snapshot.elapsedTime ?? 0)
+            if Self.isStreetVoiceWithoutDuration(snapshot) {
+                let position = streetVoiceClock.pausedPosition(
+                    key: key, anchorElapsed: snapshot.anchorElapsedTime, reported: reported, now: now)
+                return Int(position * 1000)
+            }
+            if let target = lastSeekTargetSecs, rejectsReadingAfterSeek(reported, now: now) {
                 return pausedPositionMs ?? Int(target * 1000)
             }
             if let held = posHeldPause {
@@ -5595,7 +6182,9 @@ public final class LocalPlaybackSource: ObservableObject {
             }
             // 屏上位置得是被暂停事件当场冻住的那一刻(frozenByEvent),跟冻结值比才有意义。
             if pauseAnchorWasFrozenByEvent, let learn = pauseLearnStart,
-               let sample = Self.pauseResidualLead(bias: learn.bias, pauseDelta: Double(paused - shown) / 1000) {
+               let sample = Self.pauseResidualLead(
+                   bias: learn.bias,
+                   pauseDelta: Double(paused - shown) / 1000 - spotifyPauseTail(key: key, raw: snapshot.elapsedTime ?? 0)) {
                 queuePauseLearn(startLead: (learn.kind, sample))
             }
         }
@@ -5615,6 +6204,7 @@ public final class LocalPlaybackSource: ObservableObject {
             tier: Self.positionSourceTier(forBundleID: snapshot.bundleIdentifier),
             bundleID: snapshot.bundleIdentifier) ? snapshot.bundleIdentifier : nil
         if playing, posPausedRawSecs != nil { posPausedRawSecs = nil }
+        if playing, posSpotifyPauseTail != nil { posSpotifyPauseTail = nil }
     }
 
     // 供外部(EnrichCacheStore 保存/删除歌词后)强制重新读取当前曲目的歌词——正常情况
@@ -5633,6 +6223,8 @@ public final class LocalPlaybackSource: ObservableObject {
     private var lastSeekTargetSecs: Double?
     private var lastSeekPrevSecs: Double?
     private var lastSeekAt: Date?
+    /// 跳的是哪一首:换了歌,新歌的读数不跟上一首的目标比。
+    private var lastSeekKey: String?
     public nonisolated static let seekSettleWindow: TimeInterval = 1.2
 
     /// seek 刚发出去之后,这一份位置读数是不是"还是 seek 之前的播放器状态"、该整份丢弃。
@@ -5644,6 +6236,17 @@ public final class LocalPlaybackSource: ObservableObject {
     ) -> Bool {
         guard elapsedSinceSeek >= 0, elapsedSinceSeek < seekSettleWindow else { return false }
         return abs(reported - previous) < abs(reported - target)
+    }
+
+    /// 最近这一串发给 Apple Music 的跳转,别家不记。
+    private var appleSeekTrail: AppleSeekTrail?
+
+    /// 跳转之后这份读数是不是旧的(见 shouldRejectStalePositionAfterSeek、AppleSeekTrail)。
+    private func rejectsReadingAfterSeek(_ reported: Double, now: Date) -> Bool {
+        guard let target = lastSeekTargetSecs, let prev = lastSeekPrevSecs, let at = lastSeekAt, lastSeekKey == lastKey else { return false }
+        return Self.shouldRejectStalePositionAfterSeek(
+            reported: reported, target: target, previous: prev, elapsedSinceSeek: now.timeIntervalSince(at))
+            || appleSeekTrail?.isEarlierReading(reported, trackKey: lastKey, now: now) == true
     }
 
     /// 跳转发出后多久核一次「播放器到没到」。只记日志,不改任何状态;要比 `seekSettleWindow` 长,才读得到跳转之后的那份。
@@ -5719,17 +6322,20 @@ public final class LocalPlaybackSource: ObservableObject {
     /// 基准)、posErrEMA(清零,拖动不是需要伺服慢慢校正的漂移)。anchor 也当场重建,让 UI 这一帧就跳过去,不等 apply()。
     ///
     /// 暂停状态下也允许拖:此时 anchor 是 nil、pausedPositionMs 才是显示源,所以只更新它。
-    public func seek(toMs targetMs: Int) {
+    /// 返回发没发出去。
+    @discardableResult
+    public func seek(toMs targetMs: Int) -> Bool {
         guard acceptsSeek else {
-            logger.notice("seek ignored: \(self.isCurrentTrackAdBreak ? "an ad is playing" : "the current player does not accept seek commands", privacy: .public)")
-            return
+            logger.notice("seek ignored: \(self.isCurrentTrackAdBreak ? "an ad is playing" : self.blockedCommands.contains(.seek) ? "the player marks seeking as unavailable" : "the current player does not accept seek commands", privacy: .public)")
+            return false
         }
         let clampedMs = max(0, min(targetMs, currentDurationMs ?? targetMs))
         let seconds = Double(clampedMs) / 1000
         // 模拟播放跳的是模拟那一份,不发给真实播放器。
         if PlaybackSimulation.seek(toSeconds: seconds) {
+            recentSeek = RecentSeek(trackKey: lastKey, targetMs: clampedMs, at: Date())
             simulationChanged()
-            return
+            return true
         }
         // .auto/多选模式下要按"这一刻实际在播的是谁"选后端,不能只看设置值——只要不是排他地
         // 选了 Apple Music 一个(PlaybackPlayerPreference.isExclusivelyAppleMusic 为 false),
@@ -5739,21 +6345,20 @@ public final class LocalPlaybackSource: ObservableObject {
         // Kaset 的跳转定向发给它本体,跳完停了要补播放,所以带上跳转前在不在放(见 MusicPlaybackController.seekRoute)。
         let kasetWasPlaying = lastSnapshot?.bundleIdentifier == PlaybackPlayer.kaset.bundleIdentifier
             ? (lastSnapshot?.playing ?? false) : nil
-        // QQ 暂停中收到跳转会自己放起来,跳完要停回去(见 MusicPlaybackController.seek)。
-        let qqWasPaused = lastSnapshot?.bundleIdentifier == PlaybackPlayer.qqMusic.bundleIdentifier
-            && !(lastSnapshot?.playing ?? false)
+        // 有几家暂停中收到跳转会自己放起来,跳完要停回去(见 MusicPlaybackController.seek)。
+        let pausedBundleID = lastSnapshot?.playing == true ? nil : lastSnapshot?.bundleIdentifier
         // 没发出去(焦点被别的 App 占着)就别把屏上位置挪到目标:播放器没动,挪了要等下一拍才被拽回来。
         guard let route = MusicPlaybackController.seek(toSeconds: seconds, preferAppleScript: resolvedIsAppleMusic,
-                                                       kasetWasPlaying: kasetWasPlaying, qqWasPaused: qqWasPaused) else { return }
+                                                       kasetWasPlaying: kasetWasPlaying, pausedBundleID: pausedBundleID) else { return false }
 
         let now = Date()
+        appleSeekTrail = resolvedIsAppleMusic
+            ? AppleSeekTrail(after: appleSeekTrail, trackKey: lastKey, from: trackPosSeconds, to: seconds, at: now) : nil
+        recentSeek = RecentSeek(trackKey: lastKey, targetMs: clampedMs, at: now)
         lineSelectionHeldMs = nil
         noteSeekSent(target: seconds, previous: trackPosSeconds, route: route, at: now)
-        // 记下"从哪跳到哪",用来在接下来一小段时间里识别并丢弃 seek 之前采样的陈旧读数。
-        lastSeekPrevSecs = trackPosSeconds
-        lastSeekTargetSecs = seconds
-        lastSeekAt = now
         env.browserProbeSeeked(now)
+        MediaControlClient.noteOwnSeek(to: seconds, at: now)
         // 作废所有在飞的 poll:它们的快照是 seek **之前**抓的(子进程往返几十到几百毫秒),
         // 落地后会被 resolvePositionSeconds 当成"真实 seek 跳变"硬重锚回旧位置,表现成
         // 松手跳过去、一瞬间又弹回来。这一行只治"已经在飞"的那次;seek 本身还有 ~300ms
@@ -5763,40 +6368,175 @@ public final class LocalPlaybackSource: ObservableObject {
         pollInvalidatedThrough = pollGeneration
         // 在飞的那一轮作废了,回来后补跑一轮拿拖动之后的状态(单飞,见 PollSingleFlight)。
         pollFlight.invalidateInFlight()
-        trackPosSeconds = seconds
+        applySentSeek(seconds: seconds, clampedMs: clampedMs, now: now)
+        // 歌词高亮跟着立刻走到新位置,不等下一拍(排好的下一拍按旧位置算,那一拍之前
+        // 屏幕上仍是旧的一句,拖动时看着像没反应)。
+        fastTick()
+        publishPlaybackState(now: now)
+        return true
+    }
+
+    /// 暂停中发给 `MusicPlaybackController.startsPlayingAfterPausedSeek` 那几家的跳转:它会自己放起来,`checkAfterPausedSeek` 随后把它停回去。
+    private var pausedSeekHold: (key: String, target: Double, at: Date)?
+    /// 挡过在放的读数、已经排好到点再读一轮的那次跳转(`pausedSeekHold.at`)。
+    private var pausedSeekRecheckAt: Date?
+
+    /// 播放器自己放起来到停回去的那一截照停在目标上处理。照读数走的话,播放键闪一下;停住的位置按它报的下取整的整秒往回退,落到上一句;
+    /// 这一截里再按一次跳转会当成在放、不再停回去,歌就一直放下去。见 02 章决策 410。
+    private func holdingPausedSeek(_ reported: MediaControlSnapshot, now: Date) -> MediaControlSnapshot {
+        guard let hold = pausedSeekHold else { return reported }
+        guard hold.key == reported.identityKey, now.timeIntervalSince(hold.at) < Self.pausedSeekHoldSecs else {
+            pausedSeekHold = nil
+            return reported
+        }
+        return reported.playing == true ? reported.paused(at: hold.target) : reported
+    }
+
+    /// 比 `checkAfterPausedSeek` 问完的 2 秒稍长;到点还在放就照读数走。
+    public nonisolated static let pausedSeekHoldSecs: TimeInterval = 2.4
+
+    /// 这一截里挡掉了在放的读数时,隔多久再读一轮;不用再读为 nil,每次跳转只给一次。用户可能已经用媒体键或在播放器里恢复了,
+    /// 屏上停着就按暂停档轮询,不补这一轮要多停几秒才动。见 02 章决策 415。
+    public func pausedSeekRecheckDelay(_ reported: MediaControlSnapshot, now: Date = Date()) -> TimeInterval? {
+        guard let hold = pausedSeekHold, reported.playing == true, pausedSeekRecheckAt != hold.at else { return nil }
+        pausedSeekRecheckAt = hold.at
+        return max(0, Self.pausedSeekHoldSecs - now.timeIntervalSince(hold.at)) + 0.05
+    }
+
+    private func pollAfterPausedSeekHold(_ reported: MediaControlSnapshot) {
+        guard let delay = pausedSeekRecheckDelay(reported) else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            self?.poll()
+        }
+    }
+
+    /// 用户自己按了播放 / 暂停:不再当成停着。返回按下时是不是正这么当着:那一截播放器可能已经自己放起来,这一下要发「播放」,
+    /// 发切换会把它停住。
+    @discardableResult
+    public func endPausedSeekHold(now: Date = Date()) -> Bool {
+        defer { pausedSeekHold = nil }
+        return pausedSeekHold.map { $0.key == lastKey && now.timeIntervalSince($0.at) < Self.pausedSeekHoldSecs } ?? false
+    }
+
+    /// 上一次发出的跳转(拖进度条、点歌词、快捷键都算),连按时接着它数(`RecentSeek`)。
+    private var recentSeek: RecentSeek?
+
+    /// 此刻的播放位置和在不在走;没有曲目为 nil。连着按时按上一次的目标算。
+    private func hotkeySeekOrigin(now: Date) -> (positionMs: Int, advancing: Bool)? {
+        guard !title.isEmpty, let shown = anchor?.extrapolatedPositionMs(now: now) ?? pausedPositionMs else { return nil }
+        let advancing = anchor.map { !$0.isFrozen } ?? false
+        let position = recentSeek?.position(reportedMs: shown, trackKey: lastKey, advancing: advancing, now: now) ?? shown
+        return (position, advancing)
+    }
+
+    /// 快退 / 快进一步(步长和落点同灵动岛那两颗,`NotchQuickAction.seekTarget`)。
+    public func seekStep(forward: Bool, now: Date = Date()) -> LyricLineSeek.Outcome {
+        guard let origin = hotkeySeekOrigin(now: now) else { return .notPlaying }
+        guard acceptsSeek else { return isCurrentTrackAdBreak ? .adBreak : .unsupported }
+        let target = NotchQuickAction.seekTarget(
+            from: origin.positionMs, forward: forward,
+            durationMs: ProgressAnchor.shownDurationMs(anchor: anchor, playingDurationMs: currentDurationMs))
+        return seek(toMs: target) ? .sent : .withheld
+    }
+
+    /// 重听这句 / 上一句 / 下一句。`surface`、`revealsNextEarly` 说明照哪个面上显示的句子算(见 `LyricsSyncEngine.seekLines`)。
+    public func seekLyricLine(_ command: LyricLineSeek.Command, surface: LineBreakSurface?, revealsNextEarly: Bool,
+                              now: Date = Date()) -> LyricLineSeek.Outcome {
+        guard let origin = hotkeySeekOrigin(now: now) else { return .notPlaying }
+        guard acceptsSeek else { return isCurrentTrackAdBreak ? .adBreak : .unsupported }
+        guard syncEngine.hasContent, !lyricLinesSuppressed else { return .noLyrics }
+        let duration = currentDurationMs
+        let clock = lyricsClock()
+        let lines = LyricLineSeek.playable(
+            syncEngine.seekLines(surface: surface, revealsNextEarly: revealsNextEarly, trackEndMs: duration,
+                                 seekMs: clock.playbackMs(atLyricsMs:)),
+            durationMs: duration)
+        switch LyricLineSeek.resolve(command, in: lines, atMs: clock.lyricsMs(atPlaybackMs: origin.positionMs),
+                                     recentLine: recentSeek?.lineIndex(in: lines, trackKey: lastKey, now: now)) {
+        case let .jump(toMs): return seek(toMs: toMs) ? .sent : .withheld
+        case let .refused(reason): return reason
+        }
+    }
+
+    /// 从歌词时间轴上的这一刻开始放(各处点一句歌词都走这里,进度条用的是播放位置,走 `seek(toMs:)`)。
+    /// `totalOffsetMs` 是这份歌词此刻叠在播放位置上的总偏移,nil = 正在用的那份(`currentLyricsOffsetMs`)。
+    @discardableResult
+    public func seek(toLyricsMs ms: Int, totalOffsetMs: Int? = nil) -> Bool {
+        seek(toMs: lyricsClock(totalOffsetMs: totalOffsetMs).playbackMs(atLyricsMs: ms))
+    }
+
+    private func lyricsClock(totalOffsetMs: Int? = nil) -> LyricsPlaybackClock {
+        LyricsPlaybackClock(totalOffsetMs: totalOffsetMs ?? currentLyricsOffsetMs, musicVideoOffsetMs: musicVideoOffsetMs,
+                            timeline: activeMusicVideoTimeline)
+    }
+
+    private var activeMusicVideoTimeline: MusicVideoTimeline? {
+        guard let mv = musicVideoTimeline, mv.trackKey == lastSnapshot?.trackKey else { return nil }
+        return mv.timeline
+    }
+
+    /// 跳转发出去之后位置状态机这一侧的改动(回放测试经 `replaySentSeek` 走同一段)。
+    private func applySentSeek(seconds: Double, clampedMs: Int, now: Date) {
+        // 在放时 QQ 发出后要过一截才在目标上出声,按「目标 − 起播延迟」重锚(见 ownSeekStartDelay)。
+        let startDelay = anchor == nil ? 0 : Self.ownSeekStartDelay(
+            bundleID: lastSnapshot?.bundleIdentifier,
+            client: MediaControlClient.reportingClient(forBundleID: lastSnapshot?.bundleIdentifier ?? ""))
+        let startMs = max(0, clampedMs - Int((startDelay * 1000).rounded()))
+        // 记下"从哪跳到哪",用来在接下来一小段时间里识别并丢弃 seek 之前采样的陈旧读数。
+        lastSeekPrevSecs = trackPosSeconds
+        lastSeekTargetSecs = seconds
+        lastSeekAt = now
+        lastSeekKey = lastKey
+        trackPosSeconds = startDelay == 0 ? seconds : Double(startMs) / 1000
         posPrevWall = now
         posErrEMA = 0
         noteTickAnchorSettle(anchorElapsed: lastSnapshot?.anchorElapsedTime, now: now)
         // 我们主动发的 seek 同样会让 Spotify 重打锚点(与真声对齐)——锚点偏置作废。
         setReportedBias(0, anchorElapsed: nil)
-        // 例外:读的是 Spotify 自己的钟、且正在放 —— 拖完它照样先于出声跑一截(SpotifyStartKind.seek),
+        // 例外:读的是 Spotify 自己的钟、且正在放 —— 跳完它照样先于出声跑一截(SpotifyStartKind.ownSeek),
         // 这里不预置的话,下一拍读数领先这一截,伺服一拍就吸附过去。暂停中拖的,恢复那一拍当场量。
         if anchor != nil, lastSnapshot?.bundleIdentifier == PlaybackPlayer.spotify.bundleIdentifier,
            lastSnapshot?.anchorElapsedTime == nil {
-            setReportedBias(spotifyStartLead(.seek), anchorElapsed: nil, startKind: .seek)
+            setReportedBias(spotifyStartLead(.ownSeek), anchorElapsed: nil, startKind: .ownSeek)
         }
+        // 在放时等播放器回的跳转帧,读到对齐一次(见 ownSeekFrame)。这次跳转回的锚点不是开播锚点,别当滞后量样本学。
+        posOwnSeekWatch = nil
+        pausedSeekHold = anchor == nil && MusicPlaybackController.startsPlayingAfterPausedSeek(bundleID: qqMacQuirkBundleID)
+            ? (lastKey, seconds, now) : nil
+        if anchor != nil, let snapshot = lastSnapshot,
+           let frame = Self.ownSeekFrame(bundleID: snapshot.bundleIdentifier,
+                                         client: MediaControlClient.reportingClient(forBundleID: snapshot.bundleIdentifier ?? "")) {
+            posOwnSeekWatch = (seconds, now, snapshot.anchorElapsedTime, frame)
+        }
+        if let snapshot = lastSnapshot, Self.isStreetVoiceWithoutDuration(snapshot) {
+            streetVoiceClock.noteOwnSeek(to: seconds, playing: anchor != nil, now: now)
+        }
+        if lastSnapshot?.bundleIdentifier == VLCPlayhead.bundleID { VLCPlayhead.noteOwnSeek(to: seconds) }
+        if lastSnapshot?.bundleIdentifier == BodianPlayhead.bundleID { BodianPlayhead.noteOwnSeek(to: seconds) }
+        if lastSnapshot?.bundleIdentifier == CogPlayhead.bundleID { CogPlayhead.noteOwnSeek(to: seconds) }
+        if lastSnapshot?.bundleIdentifier == PlaybackPlayer.pinePlayer.bundleIdentifier { PinePlayhead.noteOwnSeek(to: seconds, at: now) }
         if let existing = anchor {
             anchor = ProgressAnchor(
                 durationMs: existing.durationMs,
-                progressMs: clampedMs,
+                progressMs: startMs,
                 rate: existing.rate,
                 progressTs: nil,
                 baseAgeMs: 0,
                 fetchedAt: now,
                 isFrozen: existing.isFrozen
             )
-        } else if currentDurationMs != nil {
+        } else if currentDurationMs != nil || lastSnapshot.map(Self.isStreetVoiceWithoutDuration) == true {
             // 暂停态:显示源是 pausedPositionMs(见 apply() 里那段注释),没有锚点可改。
             pausedPositionMs = clampedMs
+            posSpotifyPauseTail = nil
             // QQ 回报的是拖到的目标下取整,按屏上位置停住的规则停在目标上(见 pausedReadingReplacesShown)。
-            if Self.holdsShownPositionAtPause(bundleID: qqMacQuirkBundleID, frozenByEvent: true) {
+            // any-listen 停着时跳转不重发锚点,快照一直带着跳转前那份,停在目标上等锚点换。
+            if Self.holdsShownPositionAtPause(bundleID: qqMacQuirkBundleID, frozenByEvent: true)
+                || lastSnapshot?.bundleIdentifier == PlaybackPlayer.anyListen.bundleIdentifier {
                 posHeldPause = (lastSnapshot?.anchorElapsedTime ?? -1, clampedMs)
             }
         }
-        // 歌词高亮跟着立刻走到新位置,不等下一拍(排好的下一拍按旧位置算,那一拍之前
-        // 屏幕上仍是旧的一句,拖动时看着像没反应)。
-        fastTick()
-        publishPlaybackState(now: now)
     }
 
     // 单曲歌词时间轴微调——只对"当前正在播的这首歌"生效,立即体现在下一次 fastTick()
@@ -5814,7 +6554,7 @@ public final class LocalPlaybackSource: ObservableObject {
             LyricsOffsetStore.shared.nudge(by: deltaMs, forKey: currentOffsetKey, pinKey: offsetPinKey,
                                            siblings: currentOffsetSiblings)
         }
-        applyOffsets()
+        applyOffsets(userChanged: true)
         // 返回**这首歌**那部分,不是总和:调用方(快捷键的提示条、菜单标题)说的是
         // "这首歌调到了多少",全局基准不该混进那个数字里。
         return trackLyricsOffsetMs
@@ -5832,7 +6572,7 @@ public final class LocalPlaybackSource: ObservableObject {
         } else {
             LyricsOffsetStore.shared.reset(forKey: currentOffsetKey, pinKey: offsetPinKey, siblings: currentOffsetSiblings)
         }
-        applyOffsets()
+        applyOffsets(userChanged: true)
     }
 
     /// 改全局基准(设置页那个控件)。所有歌都受影响,正在播的这首立刻跟上。
@@ -5849,22 +6589,29 @@ public final class LocalPlaybackSource: ObservableObject {
     /// 这一档是用户显式配置的(见 LyricsOffsetStore.playerOffsets)。
     public func setPlayerLyricsOffset(_ ms: Int, forBundleID bundleID: String) {
         LyricsOffsetStore.shared.setPlayerOffset(ms, forBundleID: bundleID)
-        guard lastSnapshot?.bundleIdentifier == bundleID else { return }
+        guard playsUnder(bundleID) else { return }
         applyOffsets()
     }
 
     /// 撤掉某个播放器单独那档、改回跟随「全部播放器」(设置页那颗 ×)。重算的条件同上。
     public func clearPlayerLyricsOffset(forBundleID bundleID: String) {
         LyricsOffsetStore.shared.removePlayerOffset(forBundleID: bundleID)
-        guard lastSnapshot?.bundleIdentifier == bundleID else { return }
+        guard playsUnder(bundleID) else { return }
         applyOffsets()
+    }
+
+    /// 正在播的是不是这个 App,两边都换成宿主再比:设置页改的是 Safari 那一行,快照报的是它的媒体进程。
+    private func playsUnder(_ bundleID: String) -> Bool {
+        guard let playing = lastSnapshot?.bundleIdentifier else { return false }
+        return (TrustedPlayers.mediaProxyOwner(of: playing) ?? playing) == (TrustedPlayers.mediaProxyOwner(of: bundleID) ?? bundleID)
     }
 
     /// 把「全局基准 + 这个播放器那档 + 这首歌的微调」算出来灌进引擎,并把两个对外属性刷成一致。
     ///
     /// 所有入口(换歌词内容、nudge、reset、改全局基准/从 store 重读)都走这里。
     /// 别让它们各自赋值:分散写迟早漏掉一处,漏掉的表现是"某条路径下全局偏移不生效",只在特定操作顺序下复现,极难归因。
-    private func applyOffsets() {
+    /// `userChanged`:用户刚调过这首的偏移(菜单、快捷键、歌词管理的输入框),遥测据此分手调和沿用(`noteOffsetTelemetry`)。
+    private func applyOffsets(userChanged: Bool = false) {
         // 播放到这首歌时把 pin 状态跟当前校正值重新对一遍(双向,见那个方法的注释)。只看这条写法自己键下的值,
         // 读穿来的不算。幂等,状态已经一致时是纯内存判断。
         LyricsOffsetStore.shared.syncPinToOffset(forKey: currentOffsetKey, pinKey: offsetPinKey)
@@ -5888,9 +6635,8 @@ public final class LocalPlaybackSource: ObservableObject {
         // 对外报的是**引擎真正在用的那个数**,含这份歌词自己带的 `[offset:]`
         // (`syncEngine.lrcOffsetMs`,见 LRCParser.parseOffsetMs)。
         //
-        // 必须含它:这个属性的唯一用途是"把歌词时间轴换算到播放位置",而歌词窗口点某一行
-        // 反算 seek 目标用的就是 `行时间 − currentLyricsOffsetMs`。漏掉 LRC 那一层的话,带
-        // 非零 offset 的歌点行会跳到隔壁行。
+        // 必须含它:这个属性的唯一用途是"把歌词时间轴换算到播放位置",点一句歌词跳转(`seek(toLyricsMs:)`)
+        // 也按它反算。漏掉 LRC 那一层的话,带非零 offset 的歌点行会跳到隔壁行。
         // 用户可见的那两个数(设置页的基准、菜单里的单曲值)都不含它,那是对的:LRC offset
         // 不是用户调出来的,不该出现在"你调了多少"里。
         let effectiveWithLRC = effective + musicVideoOffsetMs + spatialAudioOffsetMs + syncEngine.lrcOffsetMs
@@ -5903,10 +6649,23 @@ public final class LocalPlaybackSource: ObservableObject {
         let shown = radioKey.isEmpty ? track : radio
         if trackLyricsOffsetMs != shown { trackLyricsOffsetMs = shown }
         lyricsBoundOffsetMs = track + radio
+        noteOffsetTelemetry(songMs: radioKey.isEmpty ? track : track + radio, radio: !radioKey.isEmpty, userChanged: userChanged)
         // 前奏那个间奏点的起点跟着总偏移走(见 LyricsSyncEngine.gapWindow),偏移变了要重算。
         let newMarkers = syncEngine.gapMarkers()
         if newMarkers != lyricsGapMarkers { lyricsGapMarkers = newMarkers }
         retickSoon()
+    }
+
+    /// 显示着带时间轴的歌词时给遥测记这首歌此刻的偏移(单曲 + 电台那一层,和这个播放器用的基准),广告、还没有正文时不记。
+    /// 分档与去重在 `TelemetryActivity.noteLyricsOffset`,见 14 章决策 311。
+    private func noteOffsetTelemetry(songMs: Int, radio: Bool, userChanged: Bool) {
+        guard TelemetryActivity.shared.isRecording, syncEngine.hasContent, !isCurrentTrackAdBreak,
+              let snapshot = lastSnapshot, snapshot.trackKey != "|", !currentOffsetKey.hasSuffix("|") else { return }
+        let bundleID = snapshot.bundleIdentifier
+        let store = LyricsOffsetStore.shared
+        TelemetryActivity.shared.noteLyricsOffset(
+            track: snapshot.trackKey, bundleID: bundleID, songMs: songMs, radio: radio, userChanged: userChanged,
+            baseMs: store.baseOffsetMs(forBundleID: bundleID), playerBase: store.hasPlayerOffset(forBundleID: bundleID))
     }
 
     // 供"歌词管理"窗口的偏移输入框用——那边直接写 LyricsOffsetStore(不经过
@@ -5916,7 +6675,7 @@ public final class LocalPlaybackSource: ObservableObject {
     // 空操作。
     public func refreshOffsetFromStore() {
         guard lastSnapshot != nil else { return }
-        applyOffsets()
+        applyOffsets(userChanged: true)
     }
 
     // 跟 syncEngine 实际加载的歌词内容(lyrics+lyricsYRC)绑在一起算出来的 key——见
@@ -5986,16 +6745,24 @@ public final class LocalPlaybackSource: ObservableObject {
         let songwriters: [String]
         // 借来的假名标注同理(存量条目播放时才补问)。
         let kanaDonor: String
+        // 用户手改的假名标注、哪几句读音是用户写的:歌词管理保存后正文可能没变,只变它们也得重算。
+        let kanaUser: String
+        let romaUser: String
         // 认歌词开头抬头用的同曲条目歌名、歌手:引擎在缓存落盘几秒后才给新写法记上实体,正文没变、这一份变了也得重载。
         let headerAliases: [LRCParser.HeaderIdentity]
+        let credit, plainCredit: LyricsCredit?
     }
     private var lastReloadSnapshot: LyricsReloadSnapshot?
 
     private func reloadCurrentLyrics() {
         guard let snapshot = lastSnapshot else { return }
-        // 听书播放器的歌词是它推过来的字幕(见 PlayerSubtitles),不查缓存。
-        let found = PlayerSubtitles.lyrics(bundleID: snapshot.bundleIdentifier, album: snapshot.album, title: snapshot.title)
-            ?? EnrichCacheReader.lookup(
+        // 听书播放器的歌词是它推过来的字幕(见 PlayerSubtitles),「播客」和 Spotify 播客单集的是本机文字稿(见 ApplePodcastTranscripts),不查缓存。
+        let transcript = PlayerSubtitles.lyrics(bundleID: snapshot.bundleIdentifier, album: snapshot.album, title: snapshot.title)
+            ?? ApplePodcastTranscripts.lyrics(bundleID: snapshot.bundleIdentifier, title: snapshot.title, artist: snapshot.artist)
+        // 放在等值闸之前:一条先按歌查缓存、随后才认出是单集时,两次都是空内容,闸会早退。
+        let usesTranscript = transcript != nil
+        if usesTranscript != currentTrackUsesTranscript { currentTrackUsesTranscript = usesTranscript }
+        let found = transcript ?? EnrichCacheReader.lookup(
             artist: snapshot.artist ?? "",
             title: snapshot.title ?? "",
             album: snapshot.album ?? ""
@@ -6050,8 +6817,12 @@ public final class LocalPlaybackSource: ObservableObject {
             plainLyrics: found?.plainLyrics ?? "",
             songwriters: found?.songwriters ?? [],
             kanaDonor: found?.kanaDonor ?? "",
+            kanaUser: found?.kanaUser ?? "",
+            romaUser: playerVersion == nil ? found?.romaUser ?? "" : "",
             headerAliases: EnrichCacheReader.headerAliases(
-                artist: snapshot.artist ?? "", title: snapshot.title ?? "", album: snapshot.album ?? ""))
+                artist: snapshot.artist ?? "", title: snapshot.title ?? "", album: snapshot.album ?? ""),
+            credit: (playerVersion == nil ? found?.lyricsCredit : playerVersion?.credit).flatMap { $0.isShown ? $0 : nil },
+            plainCredit: found?.plainLyricsCredit.flatMap { $0.isShown ? $0 : nil })
         if reloadSnapshot == lastReloadSnapshot {
             logger.debug("lyrics reload skipped: content unchanged (mtime-only churn)")
             // 正文没变,读穿的兄弟写法却可能变了(缓存重建完才拿得到、引擎给这条补上了实体):单独对一次。
@@ -6092,6 +6863,9 @@ public final class LocalPlaybackSource: ObservableObject {
             // 借来的假名标注按行文字对上正文,所以跟正文做同样的变换。
             kanaDonor: variant.converted(JapaneseKanjiRepair.repair(
                 HanCompatibility.normalized(found?.kanaDonor ?? ""), japaneseSong: japaneseSong)),
+            kanaUser: variant.converted(JapaneseKanjiRepair.repair(
+                HanCompatibility.normalized(reloadSnapshot.kanaUser), japaneseSong: japaneseSong)),
+            romaUser: reloadSnapshot.romaUser,
             // 用来认出歌词文件开头那行「曲名 - 歌手」抬头,见 looksLikeHeaderLine;同曲条目里别的写法的歌名、歌手也算。
             trackTitle: snapshot.title ?? "",
             trackArtist: snapshot.artist ?? "",
@@ -6100,10 +6874,11 @@ public final class LocalPlaybackSource: ObservableObject {
             japaneseReading: japaneseReading,
             songIsCantonese: found?.isCantonese ?? false,
             songIsHokkien: found?.isHokkien ?? false,
-            lineBreaks: lineBreaks
+            lineBreaks: lineBreaks,
+            creditLine: reloadSnapshot.credit?.line ?? "",
+            spokenText: found?.lyricsSource == TelemetryLyricSource.subtitles
         )
-        updateMenuBarSongRowWidth()
-        updateOverlayWidestMainRow()
+        refreshSongWidths()
         // 以前按带 BOM 的正文算过指纹、存下的校正值,先挪到新 key 上(见 LyricsOffsetStore.adoptLegacyKey)。
         // 单曲校正值按显示的这份正文算 key:换用播放器自家那份时它有自己的校正值,不跟主歌词的混。
         LyricsOffsetStore.shared.adoptLegacyKey(
@@ -6155,6 +6930,8 @@ public final class LocalPlaybackSource: ObservableObject {
                 credits: syncEngine.creditSongwriters)
             : []
         if newSongwriters != currentTrackSongwriters { currentTrackSongwriters = newSongwriters }
+        let newCredit = newHasContent ? reloadSnapshot.credit : newPlainLyrics.isEmpty ? nil : reloadSnapshot.plainCredit
+        if newCredit != currentLyricsCredit { currentLyricsCredit = newCredit }
         // "歌词窗口"的全部行只在换歌词内容这一刻重新构造一次——同一首歌播放期间歌词
         // 本身不变,不需要每一拍都重算。idPrefix 用 currentOffsetKey(已经是
         // 按当前曲目算出来的标识),保证换歌后这里产出的每个 LyricsWindowLine.id 整体
@@ -6178,14 +6955,21 @@ public final class LocalPlaybackSource: ObservableObject {
         logger.debug("lyrics reloaded: hasContent=\(self.syncEngine.hasContent) found=\(found != nil)")
     }
 
-    /// 这首歌的歌词落定了(有词、纯音乐、或搜完确实没有)就给遥测记一笔;还在搜、广告不记。`source` 是显示的那份主歌词的来源
+    /// 词只来自字幕、文字稿的节目(见 `currentTrackUsesTranscript`)没有词时不算「没找到歌词」:没有去搜过。有词的照记。
+    /// 纯函数,selftest 覆盖。
+    public nonisolated static func countsLyricsResult(hasContent: Bool, usesTranscript: Bool) -> Bool {
+        hasContent || !usesTranscript
+    }
+
+    /// 这首歌的歌词落定了(有词、纯音乐、或搜完确实没有)就给遥测记一笔;还在搜、广告、没有文字稿的单集不记。`source` 是显示的那份主歌词的来源
     /// (换用了播放器自家那份时是那份的),`origin` 是那份正文从哪来,`plainSource` 是纯文本兜底的来源(纯文本档不分本机 / 联网)。
     /// 判语言和记账在 `telemetryQueue` 上按交来的顺序做:拉丁字母这类要系统认语言(`NLLanguageRecognizer`),每次都现装一遍
     /// 语言识别模型、读模型文件,不能放在主线程上。见 14 章决策 237。
     private func noteLyricsTelemetry(trackKey: String, hasContent: Bool, instrumental: Bool, noLyrics: Bool,
                                      plain: String, isCantonese: Bool, source: String?, origin: String?, plainSource: String?) {
         guard TelemetryActivity.shared.isRecording, !isCurrentTrackAdBreak, trackKey != "||",
-              hasContent || instrumental || noLyrics else { return }
+              hasContent || instrumental || noLyrics,
+              Self.countsLyricsResult(hasContent: hasContent, usesTranscript: currentTrackUsesTranscript) else { return }
         let result = TelemetryLyricsResult(LyricsKind.classify(
             hasWordTiming: syncEngine.showsWordTiming, hasLyrics: hasContent,
             hasPlainTextFallback: !plain.isEmpty, isInstrumental: instrumental))
@@ -6209,8 +6993,10 @@ public final class LocalPlaybackSource: ObservableObject {
             } else {
                 language = sample.map { TelemetrySongLanguage(script: $0.script, text: $0.text) }
             }
-            TelemetryActivity.shared.noteLyricsResult(track: trackKey, result: result, source: shown, origin: shownOrigin,
-                                                      language: language, now: now)
+            let counts = TelemetryActivity.shared.noteLyricsResult(track: trackKey, result: result, source: shown, origin: shownOrigin,
+                                                                   language: language, now: now)
+            if let counts { TelemetryFirstDay.shared.noteSongs(day: Telemetry.day(now), lyrics: counts) }
+            if TelemetryLyricSource.results.contains(result) { TelemetryFirstDay.shared.noteLyricsShown() }
         }
     }
     /// 歌词结果记账的串行队列,同一首后到的那笔晚记,`noteLyricsResult` 按它挪档。
@@ -6356,7 +7142,49 @@ public final class LocalPlaybackSource: ObservableObject {
     /// 每起一轮取图加一。同一首重新开播(快照断过一拍、切走又切回)会另起一轮,上一轮还在等晚到的封面就让给它。
     private var artworkFetchGeneration = 0
 
-    private func fetchArtworkForCurrentTrack(expectedKey: String, album: String?, bundleID: String?) {
+    /// 这一首最近一拍报的本地文件(`local_file`)。换歌时清空。
+    private var artworkLocalFile: ArtworkLocalFile?
+
+    public struct ArtworkLocalFile: Equatable, Sendable {
+        public var key: String
+        public var path: String
+        public init(key: String, path: String) {
+            self.key = key
+            self.path = path
+        }
+    }
+
+    /// 这一拍的本地文件要不要让封面重取:同一首(`key` 跟记下的一样)换成了另一个文件才要;头一次记下、换了歌都不要
+    /// (换歌那一拍 apply 已经取过)。纯函数,selftest 覆盖。
+    public nonisolated static func localFileSwitchRefetchesArtwork(previous: ArtworkLocalFile?, key: String, path: String) -> Bool {
+        guard let previous else { return false }
+        return previous.key == key && previous.path != path
+    }
+
+    public enum FileSwitchArtworkOutcome: Equatable, Sendable { case hold, unchanged, replace }
+
+    /// 换文件那一轮取到的封面怎么落:没取到就留着现在挂着的、交给确认循环(到 `artworkHoldLimit` 那一档还没有才清);
+    /// 跟挂着的逐字节相同就不重发(不重画、不重新取色);不同才换。纯函数,selftest 覆盖。
+    public nonisolated static func fileSwitchArtworkOutcome(fetched: Data?, shown: Data?) -> FileSwitchArtworkOutcome {
+        guard let fetched else { return .hold }
+        return fetched == shown ? .unchanged : .replace
+    }
+
+    /// 同一首换了本地文件(几份拷贝嵌的封面不一样):按正在放的那份重取封面。只起取图这一件事,不算换歌:歌词、收听、
+    /// 换歌动效、位置都不动;只读系统会话和文件,不联网。publishPlaybackState 每拍带着算好的 `local_file` 调。见 03 章决策 74。
+    private func followLocalFileArtwork(path: String?, snapshot: MediaControlSnapshot) {
+        let key = snapshot.identityKey
+        guard let path, !key.isEmpty, key == lastKey else { return }
+        let previous = artworkLocalFile
+        let now = ArtworkLocalFile(key: key, path: path)
+        if previous != now { artworkLocalFile = now }
+        guard Self.localFileSwitchRefetchesArtwork(previous: previous, key: key, path: path) else { return }
+        logger.notice("artwork: local file changed for \(key, privacy: .public) to \(URL(fileURLWithPath: path).lastPathComponent, privacy: .public), refetching its cover")
+        fetchArtworkForCurrentTrack(expectedKey: key, album: snapshot.album, bundleID: snapshot.bundleIdentifier, fileSwitch: true)
+    }
+
+    /// `fileSwitch`:同一首换了本地文件那一轮(`followLocalFileArtwork`)。现在挂着的就是这首的封面,只在取到不一样的图时换。
+    private func fetchArtworkForCurrentTrack(expectedKey: String, album: String?, bundleID: String?, fileSwitch: Bool = false) {
         artworkFetchGeneration += 1
         let generation = artworkFetchGeneration
         let previousData = artworkData
@@ -6432,13 +7260,15 @@ public final class LocalPlaybackSource: ObservableObject {
             // 还没更新完(见 artworkRetryDelays 的注释);拿到了但标识对不上 = 系统侧整个
             // Now Playing 条目还是上一首的,这份图是**上一首的封面**,同样按"还没更新完"
             // 重试,绝不能直接挂上(举例:网易云云盘歌若直接挂上,会沿用上一首封面)。
+            // 换文件那一轮读到的还是挂着的那张时也按重试表再读几次:播放器可能还没把新文件的图报上来。
             func isFinal(_ data: Data?, _ payloadKey: String?) -> Bool {
                 guard data != nil, let payloadKey else { return false }
-                return Self.artworkKeyMatches(payloadKey, expectedKey) && !isPrevious(data)
+                return Self.artworkKeyMatches(payloadKey, expectedKey) && !isPrevious(data) && !(fileSwitch && data == previousData)
             }
+            // 换文件那一轮还是同一首,挂着的那张就是这首的,不按「上一首的图」认。
             func isPrevious(_ data: Data?) -> Bool {
-                Self.lxMusicArtworkIsPrevious(bundleID: bundleID, data: data, previousData: previousData,
-                                              previousAlbum: previousAlbum, album: album)
+                !fileSwitch && Self.lxMusicArtworkIsPrevious(bundleID: bundleID, data: data, previousData: previousData,
+                                                             previousAlbum: previousAlbum, album: album)
             }
             var (data, payloadKey, miss) = await attempt()
             // 没定案就重试几次。每次重试前都重新核对 expectedKey——期间用户可能又切了
@@ -6474,6 +7304,8 @@ public final class LocalPlaybackSource: ObservableObject {
                 logger.notice("artwork placeholder recognized: bytes=\(data.count), keeping previous cover")
                 holdingPrevious = true
                 self.artworkIsPlaceholder = true
+            } else if fileSwitch, Self.fileSwitchArtworkOutcome(fetched: data, shown: self.artworkData) == .hold {
+                holdingPrevious = true
             }
             if holdingPrevious {
                 // 清旧封面由确认循环在 artworkHoldLimit 那一档做;兜底任务只防子进程卡死(确认循环跑不下去),
@@ -6487,14 +7319,21 @@ public final class LocalPlaybackSource: ObservableObject {
                 // 覆盖,白闪一跳。
                 self.artworkStaleTimeoutTask?.cancel()
                 self.artworkStaleTimeoutTask = nil
-                // 定案才取色(后台),丢弃路径一次都不算。
-                let averageHex = await hexFor(data)
-                guard current() else { return }
-                if data != nil, self.artworkIsPlaceholder { self.artworkIsPlaceholder = false }
-                self.artworkData = data
-                self.artworkAverageHex = averageHex
-                self.noteRadioStationArtwork(data, forKey: expectedKey)
-                logger.debug("artwork fetched: bytes=\(data?.count ?? 0) retries=\(round) average=\(averageHex ?? "nil")")
+                if fileSwitch, Self.fileSwitchArtworkOutcome(fetched: data, shown: self.artworkData) == .unchanged {
+                    logger.notice("artwork: the new local file of \(expectedKey, privacy: .public) carries the cover already shown")
+                } else {
+                    // 定案才取色(后台),丢弃路径一次都不算。
+                    let averageHex = await hexFor(data)
+                    guard current() else { return }
+                    if data != nil, self.artworkIsPlaceholder { self.artworkIsPlaceholder = false }
+                    self.artworkData = data
+                    self.artworkAverageHex = averageHex
+                    self.noteRadioStationArtwork(data, forKey: expectedKey)
+                    if fileSwitch {
+                        logger.notice("artwork: switched to the cover of the new local file of \(expectedKey, privacy: .public): bytes=\(data?.count ?? 0)")
+                    }
+                    logger.debug("artwork fetched: bytes=\(data?.count ?? 0) retries=\(round) average=\(averageHex ?? "nil")")
+                }
             }
 
             // 二次确认,理由见 artworkConfirmDelays 的注释。换上一次就收工——占位图换成
@@ -6521,8 +7360,8 @@ public final class LocalPlaybackSource: ObservableObject {
                     self.artworkStaleTimeoutTask?.cancel()
                     self.artworkStaleTimeoutTask = nil
                     // 字节没变也重新发布一次:交给引擎的设备封面按发布那一刻的 play_seq 认这首,不发布就还记在上一首名下;
-                    // 留旧封面期间按「播放器没有封面」铺上的高清图也靠这一下重新判。
-                    self.artworkData = confirmData
+                    // 留旧封面期间按「播放器没有封面」铺上的高清图也靠这一下重新判。换文件那一轮这首本来就挂着它,不重发。
+                    if !fileSwitch { self.artworkData = confirmData }
                     continue
                 }
                 guard let confirmData = confirm.data, let confirmKey = confirm.payloadKey,
@@ -6615,25 +7454,8 @@ public final class LocalPlaybackSource: ObservableObject {
         computeAverageHex(ciImage: CIImage(cgImage: cgImage))
     }
 
-    // CIContext 创建不便宜(~15ms)且线程安全,进程级复用一个,跟 PlaybackCoordinator.blurBakeContext 同一个理由/写法。
-    nonisolated(unsafe) private static let averageHexContext =
-        CIContext(options: [.workingColorSpace: NSNull()])
-
     nonisolated private static func computeAverageHex(ciImage: CIImage) -> String? {
-        guard let filter = CIFilter(name: "CIAreaAverage") else { return nil }
-        filter.setValue(ciImage, forKey: kCIInputImageKey)
-        filter.setValue(CIVector(cgRect: ciImage.extent), forKey: kCIInputExtentKey)
-        guard let outputImage = filter.outputImage else { return nil }
-        // 不指定 workingColorSpace ——只是要把一整张图迅速塌缩成一个像素
-        // 的均值,不需要色彩管理带来的准确性,换来的是渲染更快。
-        let context = averageHexContext
-        var bitmap = [UInt8](repeating: 0, count: 4)
-        context.render(
-            outputImage, toBitmap: &bitmap, rowBytes: 4,
-            bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-            format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()
-        )
-        return averageHex(premultipliedRGBA: bitmap)
+        CoverPixelAverage.premultipliedRGBA(of: ciImage, in: ciImage.extent).flatMap(averageHex(premultipliedRGBA:))
     }
 
     /// 把 CIAreaAverage 渲染出的那一个像素(预乘 alpha 的 RGBA8)写成不透明的 `#RRGGBBFF`。带透明区的封面(网页、同目录 PNG)
@@ -6645,308 +7467,49 @@ public final class LocalPlaybackSource: ObservableObject {
         return String(format: "#%02X%02X%02XFF", channel(px[0]), channel(px[1]), channel(px[2]))
     }
 
-    /// 把封面均值色调整成"能当文字色用"的亮度。纯函数,selftest 直接覆盖。
-    ///
-    /// 这条规则**只服务于永远深色的表面**(灵动岛)。它保证的是"够亮",
-    /// 而桌面悬浮歌词压在壁纸/任意窗口上,"够亮"在浅色背景下正好是最坏的选择 ——
-    /// 那一侧改走 accentAgainstStroke,见那里的注释。
-    ///
-    /// 不能在 RGB 空间按亮度整体乘一个 boost,两个毛病:
-    ///  ① 近黑封面(纯黑背景专辑)均值可能只有 (2,1,3)/255,boost 达到 11 倍,于是把
-    ///    JPEG 噪点放大成一个饱和的随机色 —— 同一张黑封面每次取到的颜色都不一样;
-    ///  ② 乘法保持 RGB 比例 = 保持饱和度,一个暗而浓的酒红被提到该亮度后依然浓,
-    ///    贴在歌词上非常刺眼。
-    ///
-    /// 在 HSB 空间处理:
-    ///  - 近黑直接兜底成中性灰,不试图从噪点里"抢救"色相;
-    ///  - 提亮多少,就按同一比例压低多少饱和度 —— 被提亮的颜色天然该更淡,这正是
-    ///    人眼对"亮色"的预期,也避免了上面第 ② 条的刺眼。
-    ///
-    /// 手写 RGB与HSB 而不是用 NSColor:LyrimuseCore 这一层刻意不引入 AppKit
-    /// (见 Package.swift 的单向依赖注释)。
+    // 取色纯函数在 `CoverAccentMath`(底层),这里按原名转发给既有调用方。
     nonisolated public static func brightenedAccent(
         r: Double, g: Double, b: Double, floor: Double = 0.62
     ) -> (r: Double, g: Double, b: Double) {
-        // 近黑:三个通道都低到这个程度时,色相完全由压缩噪点决定,没有任何可信信息。
-        // 给一个固定的中性灰,至少保证"同一张封面每次结果一样"。
-        if r < 0.03, g < 0.03, b < 0.03 { return (0.72, 0.72, 0.72) }
-
-        let maxC = max(r, max(g, b))
-        let minC = min(r, min(g, b))
-        let brightness = maxC
-        let saturation = maxC <= 0 ? 0 : (maxC - minC) / maxC
-        guard brightness < floor else { return (r, g, b) }
-
-        let ratio = brightness / floor  // < 1
-        return hsbToRGB(
-            hue: hueOf(r: r, g: g, b: b, maxC: maxC, minC: minC),
-            saturation: saturation * ratio,
-            brightness: floor)
+        CoverAccentMath.brightenedAccent(r: r, g: g, b: b, floor: floor)
     }
 
-    /// 在 brightenedAccent 的结果之上,再保一道**感知亮度**(Rec.709 luma)下限——
-    /// 专供永远深色背景的表面(灵动岛:纯黑/深色渐变/封面模糊+压黑,三种风格全是暗的)。
-    ///
-    /// 为什么 brightenedAccent 不够:它保的是 HSB 的 brightness(= RGB 最大分量),
-    /// 而人眼对三个通道的敏感度差一个数量级(绿 0.7152 vs 蓝 0.0722)——一个饱和纯蓝
-    /// brightness 满格 1.0、luma 却只有 0.07,原样通过 0.62 的地板,贴在深色背景上
-    /// 就是"看得见但区分度差"。冷色(蓝/紫/深红)封面全中这一条。
-    ///
-    /// 提法是朝白色线性混合:luma 随混合比例线性上升,可以解析地一步到位;混白天然
-    /// 保色相族、按比例减饱和,跟 brightenedAccent"提亮多少就压淡多少"是同一个哲学。
-    /// 桌面悬浮歌词**不要**用这个——壁纸可能是浅色,朝白提亮反而毁掉那边的对比度。
-    ///
-    /// luma 用 gamma 空间的 Rec.709 加权近似感知明度,对"设一个下限"这个用途足够,
-    /// 不值得为它引入 sRGB 线性化。
     nonisolated public static func accentForDarkBackdrop(
         r: Double, g: Double, b: Double, lumaFloor: Double = 0.62
     ) -> (r: Double, g: Double, b: Double) {
-        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        guard luma < lumaFloor, luma < 1 else { return (r, g, b) }
-        // luma(c + t*(1-c)) = luma(c) + t*(1-luma(c)),反解出恰好到地板的 t。
-        let t = min(1, max(0, (lumaFloor - luma) / (1 - luma)))
-        return (r + t * (1 - r), g + t * (1 - g), b + t * (1 - b))
+        CoverAccentMath.accentForDarkBackdrop(r: r, g: g, b: b, lumaFloor: lumaFloor)
     }
 
-    /// `NotchCardStyle.coverArt` 背景上那层黑色叠加的不透明度——`NotchLyricsView.
-    /// backgroundLayer` 拿它铺 `Color.black.opacity(...)`,`accentForCoverArtBackground`
-    /// (下面)拿它推算背景实际有多亮。两处必须用同一个数,所以提成命名常量:各写一遍 0.45 的话,一处改动没同步,contrast 的估算值
-    /// 就会跟渲染出来的背景对不上,静默失效。
-    nonisolated public static let notchCoverArtOverlayOpacity: Double = 0.45
+    nonisolated public static let notchCoverArtOverlayOpacity: Double = CoverAccentMath.notchCoverArtOverlayOpacity
 
-    /// 亮区压暗之后的 Rec.709 luma 上限:模糊封面的亮区(`NotchBackdropTone`)叠完黑色压暗不超过这个值,唱过的字(白)
-    /// 对它的对比度 ≥ 4.5,没唱到的字(半透明)也跟深色风格下差不多看得清。
-    nonisolated public static let notchCoverArtBackdropLumaCap: Double = 0.30
+    nonisolated public static let notchCoverArtBackdropLumaCap: Double = CoverAccentMath.notchCoverArtBackdropLumaCap
 
-    /// coverArt 背景该叠多深的黑色压暗:亮区 luma 为 `brightLuma` 时压到 `notchCoverArtBackdropLumaCap`,不低于
-    /// `notchCoverArtOverlayOpacity`(暗、中等亮度的封面不变)。纯白封面是 0.70。见 05 章决策 84。
     nonisolated public static func notchCoverArtOverlayOpacity(brightLuma: Double) -> Double {
-        guard brightLuma > 0 else { return notchCoverArtOverlayOpacity }
-        return max(notchCoverArtOverlayOpacity, 1 - notchCoverArtBackdropLumaCap / brightLuma)
+        CoverAccentMath.notchCoverArtOverlayOpacity(brightLuma: brightLuma)
     }
 
-    /// coverArt 卡片风格下,给灵动岛文字保足够对比度。
-    ///
-    /// `accentForDarkBackdrop` 假设灵动岛背景永远接近纯黑(纯黑/深色渐变两种风格确实是),
-    /// 但 coverArt 背景是「模糊封面 + `notchCoverArtOverlayOpacity` 黑叠加」——亮度**正比于
-    /// 封面本身的亮度**,不是恒定的暗。亮封面(举例一张黄底专辑封面,均值
-    /// #BBA45E、Rec.709 luma 0.645)已经在 accentForDarkBackdrop 的地板之上、不会被再提亮,
-    /// 叠加 45% 黑之后背景仍有 luma 0.355(不暗),文字跟这个背景的 WCAG 对比度实测只有
-    /// 2.78,连大号文字的门槛(3.0)都够不到,灵动岛字号(9~13.5pt)按 WCAG 还够不上"大号
-    /// 文字"这一档,该按 4.5 的门槛要求。
-    ///
-    /// 跟 accentAgainstStroke 修桌面悬浮歌词描边对比度是同一个哲学:量**真实相邻色**的
-    /// 对比度,不是赌一个"背景反正很暗"的假设——这里直接复用 accentAgainstStroke,把
-    /// "描边色"换成按封面自身算出来的 coverArt 背景色估计值。只在 `.coverArt` 风格时调用,
-    /// 纯黑/深色渐变两种风格背景是真的暗,原有的 accentForDarkBackdrop 地板已经够用,
-    /// 不该为它们多算一次。
-    ///
-    /// - Parameters:
-    ///   - r/g/b: `accentForDarkBackdrop` 处理过的候选文字色。
-    ///   - rawR/rawG/rawB: 封面**原始**均值色(未经 brightenedAccent/accentForDarkBackdrop
-    ///     提亮)——背景是拿这份原始色乘 `(1 - notchCoverArtOverlayOpacity)` 得出的,不能拿
-    ///     已经被提亮过的文字色去算,那样估出来的背景会比实际渲染的亮得多。
-    ///   - overlayOpacity: 背景实际叠的黑色压暗,按 `NotchBackdropTone.overlayOpacity` 传;raw 传的是亮区色时两者配套。
     nonisolated public static func accentForCoverArtBackground(
         r: Double, g: Double, b: Double,
         rawR: Double, rawG: Double, rawB: Double,
         overlayOpacity: Double = notchCoverArtOverlayOpacity,
         minContrast: Double = 4.5
     ) -> (r: Double, g: Double, b: Double) {
-        let dim = 1 - overlayOpacity
-        return accentAgainstStroke(
-            r: r, g: g, b: b,
-            strokeR: rawR * dim, strokeG: rawG * dim, strokeB: rawB * dim,
-            minContrast: minContrast)
+        CoverAccentMath.accentForCoverArtBackground(r: r, g: g, b: b, rawR: rawR, rawG: rawG, rawB: rawB, overlayOpacity: overlayOpacity, minContrast: minContrast)
     }
 
-    // MARK: - 桌面悬浮歌词的封面取色(跟描边拉开对比)
-
-    /// 把封面均值色调成"在描边包围下一定看得清"的文字色。桌面悬浮歌词专用,纯函数。
-    ///
-    /// ### 为什么不能沿用 brightenedAccent
-    ///
-    /// 那条规则保证"够亮",前提是背景永远深(灵动岛)。桌面悬浮歌词压在壁纸和任意窗口上,
-    /// 背景可能是任何颜色 —— 近黑封面被兜底成 0.72 的浅灰,用户又开着不透明
-    /// 白描边,于是浅灰字被白描边整个吃掉,压在浅色窗口上几乎看不见(实测:屏幕上最暗的
-    /// 不透明像素 #ADABA6,相对亮度 0.671,而描边是纯白)。 别在这一侧套那条亮度地板:
-    /// 不兜底时同一张近黑封面算出来是 #160B21,深字配白边非常清楚。
-    ///
-    /// ### 判据是"跟描边的对比度"
-    ///
-    /// 描边是紧贴字形外沿的那一圈,字**直接相邻**的永远是它,不是背景 —— 字幕类显示靠
-    /// 描边在任意背景上都能读,正是这个道理。所以这一侧要保证的不是"够亮"而是"跟描边
-    /// 够对比":只要这一条成立,背景是白墙纸还是黑墙纸都不影响可读性。
-    ///
-    /// 对比度用 WCAG 的定义(相对亮度做 sRGB 线性化后取 (L₁+0.05)/(L₂+0.05))。这里
-    /// **要**做线性化,跟 accentForDarkBackdrop 里那句"设个下限用 gamma 空间近似就够"
-    /// 不一样 —— 那边只要一个单调的阈值,这边要的是两色之间的真实可读性判据。
-    /// 默认 3.0 取 WCAG 对**大号文字**的门槛,歌词字号(默认 31pt 粗体)远在其上。
-    ///
-    /// ### 怎么调
-    ///
-    /// 1. 近黑先换成**同亮度的中性灰**:三个通道都低到这个程度时色相完全来自压缩噪点
-    ///    (brightenedAccent 那条注释里的老问题),但"它很暗"这个信息是真的,不该像那边
-    ///    一样连亮度一起丢掉换成固定浅灰。
-    /// 2. 已经够对比就原样返回 —— 绝大多数封面走这一条,不动用户看惯的颜色。
-    /// 3. 不够就沿"离开描边亮度"的方向走到**刚好达标**为止:描边偏亮就压暗(RGB 整体
-    ///    乘系数,保色相保饱和;压暗不像提亮那样刺眼),描边偏暗就朝白混合(同
-    ///    accentForDarkBackdrop,天然降饱和)。两个方向都够不到时取更好的那个端点。
-    ///
-    /// 目标亮度是解析求出的,沿着方向找系数用二分 —— sRGB 的分段传递函数没有好看的
-    /// 闭式反解,而这个函数每首歌只跑一次,24 次二分的开销可以忽略。
-    ///
-    /// - Parameter minContrast: 目标对比度,默认 3.0(WCAG 大号文字门槛)。
     nonisolated public static func accentAgainstStroke(
         r: Double, g: Double, b: Double,
         strokeR: Double, strokeG: Double, strokeB: Double,
         minContrast: Double = 3.0
     ) -> (r: Double, g: Double, b: Double) {
-        // ① 近黑去噪:保留亮度,只丢掉不可信的色相。
-        var (r, g, b) = (r, g, b)
-        if r < 0.03, g < 0.03, b < 0.03 {
-            let mean = (r + g + b) / 3
-            (r, g, b) = (mean, mean, mean)
-        }
-
-        let strokeLum = relativeLuminance(r: strokeR, g: strokeG, b: strokeB)
-        let ownLum = relativeLuminance(r: r, g: g, b: b)
-
-        // ② 够对比就别动。
-        if contrastRatio(strokeLum, ownLum) >= minContrast { return (r, g, b) }
-
-        // ③ 解析出两侧的目标相对亮度:比描边亮要到 upper,比描边暗要到 lower。
-        //    (L+0.05)/(S+0.05) = minContrast → L = (S+0.05)*minContrast - 0.05
-        let upper = (strokeLum + 0.05) * minContrast - 0.05
-        let lower = (strokeLum + 0.05) / minContrast - 0.05
-
-        // 优先往"自己本来就在的那一侧"走,动得最少;那一侧够不到(比如描边是纯白,
-        // 再亮也不可能比它亮 3 倍)才换另一侧。两侧都够不到时取端点里更好的那个。
-        let canGoUp = upper <= 1.0
-        let canGoDown = lower >= 0.0
-        let preferUp = ownLum >= strokeLum
-        if preferUp, canGoUp {
-            return blendToLuminance(r: r, g: g, b: b, target: upper, towardWhite: true)
-        }
-        if !preferUp, canGoDown {
-            return blendToLuminance(r: r, g: g, b: b, target: lower, towardWhite: false)
-        }
-
-        // 优先方向差一点点够不到边界(灵动岛「封面偏白、歌词却是全黑」很突兀):贴着边界(纯白/纯黑)已经接近达标时,宁可就地
-        // 收下这个"差一点点"的结果,也不要为了凑够数值目标翻到对面走极端。翻方向在几何上总能精确命中 minContrast,数值上永远
-        // "更好",但对一张偏白的封面,翻过去意味着把文字砸成近乎纯黑。
-        //
-        // 容忍度取 80%,不取 95%:大面积白底配一角深色人像的真实封面,coverArt 背景估出来 luma≈0.207,贴纯白只能到对比度 4.08,
-        // 是 minContrast=4.5 的 90.7%,95% 会把它卡在外面、照样翻成近黑(selftest 钉着这组真实数字和一组假设场景)。
-        //
-        // 判据双重限定,不能只看"离目标够不够近":① 贴边界的实际对比度必须先过 WCAG 大号文字基线 3.0(所有调用方字号都够格用这条
-        // 基线),这保证 minContrast 本来就是默认值 3.0 的调用方(比如下面的全区间扫描)永远不会走进这条分支:canGoUp 为 false 在
-        // minContrast==3.0 时数学上等价于贴边界对比度 <3.0,必然过不了这道闸,这条关系不随下面这个比例常数变化。② 贴边界还要接近
-        // minContrast 本身(取 80%):只有 minContrast 明显高于基线(比如 coverArt 那条路的 4.5)、且贴边界的结果离那个更高目标也
-        // 没差太远时才生效;selftest 的 mid-gray 反例(minContrast=7.0,贴边界只够到目标的 57%)离得足够远,仍然老实翻方向或取更好
-        // 端点。80% 卡在两者中间,两头都留了余量。
-        let closeEnoughFloor = 3.0
-        let closeEnoughRatio = 0.80
-        if preferUp, !canGoUp {
-            let clamped = contrastRatio(strokeLum, 1)
-            if clamped >= closeEnoughFloor, clamped >= minContrast * closeEnoughRatio {
-                return blendToLuminance(r: r, g: g, b: b, target: 1.0, towardWhite: true)
-            }
-        }
-        if !preferUp, !canGoDown {
-            let clamped = contrastRatio(strokeLum, 0)
-            if clamped >= closeEnoughFloor, clamped >= minContrast * closeEnoughRatio {
-                return blendToLuminance(r: r, g: g, b: b, target: 0.0, towardWhite: false)
-            }
-        }
-
-        if canGoUp {
-            return blendToLuminance(r: r, g: g, b: b, target: upper, towardWhite: true)
-        }
-        if canGoDown {
-            return blendToLuminance(r: r, g: g, b: b, target: lower, towardWhite: false)
-        }
-        // 两侧都够不到 —— 取黑/白里对比更好的那个端点,别返回一个"差一点点"的中间值。
-        //
-        // 默认的 minContrast = 3.0 走不到这里:两侧都够不到要同时满足
-        // strokeLum < 0.05(mc−1) 和 strokeLum > 1.05/mc − 0.05,有解的条件是
-        // mc > √21 ≈ 4.58。这条分支是给传更严目标的调用方留的,不是死代码,
-        // selftest 里用 7.0 显式覆盖它。
-        return contrastRatio(strokeLum, 0) >= contrastRatio(strokeLum, 1)
-            ? (0, 0, 0) : (1, 1, 1)
+        CoverAccentMath.accentAgainstStroke(r: r, g: g, b: b, strokeR: strokeR, strokeG: strokeG, strokeB: strokeB, minContrast: minContrast)
     }
 
-    /// WCAG 相对亮度:先把 sRGB 分量线性化,再按 Rec.709 加权。
     nonisolated public static func relativeLuminance(r: Double, g: Double, b: Double) -> Double {
-        func linear(_ c: Double) -> Double {
-            let c = min(1, max(0, c))
-            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        CoverAccentMath.relativeLuminance(r: r, g: g, b: b)
     }
 
-    /// WCAG 对比度,恒 ≥ 1。参数顺序无关。
     nonisolated public static func contrastRatio(_ l1: Double, _ l2: Double) -> Double {
-        let hi = max(l1, l2), lo = min(l1, l2)
-        return (hi + 0.05) / (lo + 0.05)
-    }
-
-    /// 沿"朝白"或"朝黑"的方向混合，直到相对亮度达到 target。二分求混合比例。
-    ///
-    /// 朝白 = 线性插值到 (1,1,1)(提亮同时天然降饱和);朝黑 = RGB 整体乘系数
-    /// (等价于线性插值到 (0,0,0),保色相保饱和)。两者沿方向都是单调的,二分成立。
-    nonisolated private static func blendToLuminance(
-        r: Double, g: Double, b: Double, target: Double, towardWhite: Bool
-    ) -> (r: Double, g: Double, b: Double) {
-        func at(_ t: Double) -> (Double, Double, Double) {
-            towardWhite
-                ? (r + t * (1 - r), g + t * (1 - g), b + t * (1 - b))
-                : (r * (1 - t), g * (1 - t), b * (1 - t))
-        }
-        var lo = 0.0, hi = 1.0
-        for _ in 0 ..< 24 {
-            let mid = (lo + hi) / 2
-            let c = at(mid)
-            let lum = relativeLuminance(r: c.0, g: c.1, b: c.2)
-            // 朝白亮度递增、朝黑亮度递减 —— 两种方向下"还没到 target"的判据正好相反。
-            if towardWhite ? (lum < target) : (lum > target) { lo = mid } else { hi = mid }
-        }
-        let c = at(hi)
-        return (c.0, c.1, c.2)
-    }
-
-    /// 色相(0~1)。maxC==minC(灰)时色相无意义,返回 0。
-    nonisolated private static func hueOf(
-        r: Double, g: Double, b: Double, maxC: Double, minC: Double
-    ) -> Double {
-        let delta = maxC - minC
-        guard delta > 0 else { return 0 }
-        let h: Double
-        switch maxC {
-        case r: h = (g - b) / delta + (g < b ? 6 : 0)
-        case g: h = (b - r) / delta + 2
-        default: h = (r - g) / delta + 4
-        }
-        return h / 6
-    }
-
-    nonisolated private static func hsbToRGB(
-        hue: Double, saturation: Double, brightness: Double
-    ) -> (r: Double, g: Double, b: Double) {
-        guard saturation > 0 else { return (brightness, brightness, brightness) }
-        let sector = (hue - hue.rounded(.down)) * 6
-        let i = Int(sector)
-        let f = sector - Double(i)
-        let p = brightness * (1 - saturation)
-        let q = brightness * (1 - saturation * f)
-        let t = brightness * (1 - saturation * (1 - f))
-        switch i % 6 {
-        case 0: return (brightness, t, p)
-        case 1: return (q, brightness, p)
-        case 2: return (p, brightness, t)
-        case 3: return (p, q, brightness)
-        case 4: return (t, p, brightness)
-        default: return (brightness, p, q)
-        }
+        CoverAccentMath.contrastRatio(l1, l2)
     }
 }

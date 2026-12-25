@@ -21,6 +21,7 @@ import (
 //   - play_seq:每开始播一首加一,同一首重新起播也加一;从停播回到同一首不加。只在同一个 app_pid 内比较。
 //   - anchor_seq:位置每出现一次不连续(拖动、恢复、校准跳变)加一。
 //   - holding:App 读不到播放器、还在宽限期里按住上一份状态,内容是旧的;引擎不按它计收听时长。
+//   - low_power:系统开着低电量模式,引擎据此停下后台批量活(lowpower.go)。
 //   - App 放歌时每 5 秒、别的状态每 30 秒重写一次;超过 appStateFreshnessFor 没更新(写出时刻落在此刻之后同样多也算)、进程不在、
 //     写着 exiting、契约版本不认识,都算不可用。
 //
@@ -64,6 +65,8 @@ type appStateTrack struct {
 	// Spoken:QQ 音乐、酷狗这一条是不是有声书 / 有声节目(QQ 是 App 按歌曲详情判的,酷狗是 App 转述引擎记在条目里的
 	// PlayerSpoken);App 还没判出来、或者不是这两家时没有这个键。
 	Spoken *bool `json:"spoken,omitempty"`
+	// SpokenPending:Spotify 网页版这一条是歌还是播客单集,App 还没认出来(平时一两秒内有结论)。有结论、不用等时没有这个键。
+	SpokenPending bool `json:"spoken_pending,omitempty"`
 	// AppleCatalogStream:Apple Music 从资料库放的这首是它目录里的音频(订阅 / 购买),App 问过 Music.app;CatalogTrackID 这时是
 	// 资料库 persistent ID,不是目录 ID。别的情形没有这个键。
 	AppleCatalogStream bool `json:"apple_catalog_stream,omitempty"`
@@ -108,6 +111,8 @@ type appStateRecord struct {
 	Position       *appStatePosition `json:"position,omitempty"`
 	Artwork        *appStateArtwork  `json:"artwork,omitempty"`
 	Holding        bool              `json:"holding,omitempty"`
+	// LowPower:系统开着低电量模式,只在开着时有这个键(见 lowpower.go)。
+	LowPower bool `json:"low_power,omitempty"`
 }
 
 // hasTrack:App 此刻认下了一首在放 / 暂停着的歌。
@@ -243,7 +248,7 @@ func appStateSnapshot(rec appStateRecord, now time.Time) snapshot {
 	s := snapshot{
 		Title: t.Title, Artist: t.Artist, Album: t.Album, Bundle: rec.Player,
 		Playing: rec.State == "playing", Radio: t.Radio != nil, NotAudio: t.MusicVideo,
-		Spoken: t.Spoken != nil && *t.Spoken, SpokenPending: rec.Player == qqMusicBundleID && t.Spoken == nil,
+		Spoken: t.Spoken != nil && *t.Spoken, SpokenPending: t.SpokenPending || (rec.Player == qqMusicBundleID && t.Spoken == nil),
 		SpotifyTrackID: t.SpotifyTrackID, Stream: t.Stream,
 	}
 	if t.DurationSecs != nil {

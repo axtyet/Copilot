@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 /// `lyrimuse://settings/<路径>` 指向的设置页。路径是对外契约:发版说明、支持回复、本机不点界面
 /// 核对某一页外观都用它;改名要同步 14 章「深链」那条与 lyrimuse-verify-ui skill。
@@ -7,6 +8,8 @@ import Foundation
 ///     /account/listenbrainz /account/lastfm /account/relay /account/bark /account/discord    账号页
 ///     /software-update       软件更新页(App 侧另认 ?check=1)
 ///     /lastfm-suggestions    Last.fm 账号建议页
+///     /linked-platforms      「关联平台」:没有自己的页面,进上次停留的平台页(ListenBrainz 或 Discord,没有记录时 ListenBrainz),
+///                            同点侧栏那一行;两页各自仍是 /account/listenbrainz、/account/discord
 ///     /labs                  「实验室」总览页
 ///     /labs/lyric-plugins    「实验室 › 自定义歌词来源」列表页;/labs/lyric-plugins/add 另弹添加面板(先弹系统文件选择框),
 ///                            /labs/lyric-plugins/add-url 另弹粘贴地址的面板(不带地址参数,地址由用户在面板里填),
@@ -19,11 +22,14 @@ import Foundation
 public enum SettingsDeepLink: Equatable {
     /// 自定义歌词来源列表页的路径。
     public static let lyricPluginsPath = "labs/lyric-plugins"
+    /// 「关联平台」的路径(进上次停留的平台页,App 侧 `AccountDestination.linkedPlatformTarget`)。
+    public static let linkedPlatformsPath = "linked-platforms"
 
     case tab(String)
     case account(Account)
     case softwareUpdate
     case lastfmSuggestions
+    case linkedPlatforms
     case labs
     case lyricPlugins(LyricPluginsTarget)
 
@@ -49,6 +55,7 @@ public enum SettingsDeepLink: Equatable {
             switch parts[0] {
             case "software-update": self = .softwareUpdate
             case "lastfm-suggestions": self = .lastfmSuggestions
+            case Self.linkedPlatformsPath: self = .linkedPlatforms
             case "labs": self = .labs
             default:
                 guard Self.tabNames.contains(parts[0]) else { return nil }
@@ -70,5 +77,57 @@ public enum SettingsDeepLink: Equatable {
         } else {
             return nil
         }
+    }
+}
+
+extension SettingsDeepLink {
+    /// `settings/<页>/<分段>` 里的分段:写进哪个 UserDefaults 键、写什么值(设置页各分段选择器读的就是这几个键)。
+    /// 分段名在链接里用小写加连字符(`menu-bar`),存的值是 App 里各 `Section` 枚举的 rawValue(`menuBar`)。
+    /// 认不出的分段返回 nil,App 只翻到那一页、停在上次的分段。表里的取值 selftest 对着 App 的枚举逐个核对。
+    public struct Section: Equatable, Sendable {
+        public let storageKey: String
+        public let value: String
+
+        public init(storageKey: String, value: String) {
+            self.storageKey = storageKey
+            self.value = value
+        }
+    }
+
+    /// 每一页的分段:链接里的名字 → 存的值。
+    public static let sectionTable: [String: (key: String, values: [String: String])] = [
+        "lyrics": (SettingsSearchCatalog.lyricsSectionKey,
+                   ["fetch": "fetch", "translation": "translation", "display": "display", "manage": "manage",
+                    "sources": "fetch", "language": "translation", "timing": "display", "library": "manage"]),
+        "player": (SettingsSearchCatalog.playerSectionKey,
+                   ["players": "players", "linkage": "linkage", "permissions": "permissions"]),
+        "appearance": (LyricsSurface.appearanceSectionStorageKey,
+                       ["overlay": "overlay", "notch": "notch", "menu-bar": "menuBar", "touch-bar": "touchBar",
+                        "lyrics-window": "lyricsWindow", "web-lyrics": "lyricsWindow", "obs": "overlay"]),
+        "account/lastfm": (SettingsSearchCatalog.lastfmSectionKey,
+                           ["stats": "stats", "chart": "chart", "on-this-day": "onThisDay", "settings": "settings"]),
+        "account/listenbrainz": (SettingsSearchCatalog.listenBrainzSectionKey,
+                                 ["stats": "stats", "chart": "chart", "footprint": "footprint", "settings": "settings"]),
+        "account/discord": (SettingsSearchCatalog.discordSectionKey,
+                            ["display": "display", "buttons": "buttons", "privacy": "privacy"]),
+    ]
+
+    /// 路径本身不是一页、去掉最后一段恰好是一页时,返回那一页(`/lyrics/manage` → `/lyrics`;认不出的分段同样翻到那一页,
+    /// 见 14 章决策 92);别的原样。给 `init(path:)` 用。
+    public static func pagePath(of path: String) -> String {
+        var parts = path.lowercased().split(separator: "/").map(String.init)
+        guard parts.count >= 2, SettingsDeepLink(path: path) == nil else { return path }
+        parts.removeLast()
+        let page = "/" + parts.joined(separator: "/")
+        return SettingsDeepLink(path: page) == nil ? path : page
+    }
+
+    /// 路径里带的分段;没带、或者这一页没有这个分段时是 nil。
+    public static func section(in path: String) -> Section? {
+        let parts = path.lowercased().split(separator: "/").map(String.init)
+        guard parts.count >= 2, let name = parts.last else { return nil }
+        let page = parts.dropLast().joined(separator: "/")
+        guard let entry = sectionTable[page], let value = entry.values[name] else { return nil }
+        return Section(storageKey: entry.key, value: value)
     }
 }

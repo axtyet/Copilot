@@ -16,7 +16,7 @@ import LyrimuseCore
 // 代价可以忽略)、autoenablesItems = false(这里每一项都常驻可点,没有需要变灰的场景)。
 //
 // 排法(04 章决策 60):最上面「歌词偏移」「字号」两行是嵌在菜单里的 − / + 控件,点了菜单不关、
-// 可以连着调;下面依次是译文 / 读音 / 下一句,繁简 / 配色 / 位置,搜索歌词 / 更多设置。
+// 可以连着调;下面依次是译文 / 读音 / 下一句,繁简 / 配色 / 位置,搜索歌词 / 更多设置,要署名的歌词最后还有两个署名链接。
 //
 // 同 MenuBarStatusMenu 的那条不变量:构建菜单时只读 AppSettings/PlaybackCoordinator,
 // 不碰其它 `static let shared` 单例的构造路径——不过这个类本身就是
@@ -91,13 +91,23 @@ final class OverlayQuickSettingsMenu: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         // 没歌在播时不给这一项——跟 LyricsWindowView 的「⋯」菜单同一条件
         // (`if !playback.title.isEmpty`),搜索面板本身就是按"当前播放的这首歌"算的,
-        // 没有曲目信息搜什么都没意义。
-        if !PlaybackCoordinator.shared.title.isEmpty {
+        // 没有曲目信息搜什么都没意义。词只来自文字稿的(播客单集、听书)搜到了也不显示,同样不给。
+        if !PlaybackCoordinator.shared.title.isEmpty, !PlaybackCoordinator.shared.currentTrackUsesTranscript {
             menu.addItem(action(L10n.t("搜索歌词…"), symbol: "magnifyingglass",
                                selector: #selector(searchLyrics)))
         }
         menu.addItem(action(L10n.t("更多设置…"), symbol: "gearshape",
                            selector: #selector(openMoreSettings)))
+        // 要署名的歌词(LyricsCredit):悬浮歌词上那行署名点不到,两个链接放这里。
+        if let credit = PlaybackCoordinator.shared.currentLyricsCredit {
+            menu.addItem(.separator())
+            for row in credit.rows {
+                let item = makeItem(row.text, symbol: row.url == nil ? "person" : "link", selector: row.url == nil ? nil : #selector(openCreditLink))
+                item.representedObject = row.url
+                item.isEnabled = row.url != nil
+                menu.addItem(item)
+            }
+        }
     }
 
     /// 「简繁转换」子菜单——lyrimuse 是三态(不转换/简体/繁体),跟参考图里看起来的单行不一样,
@@ -266,6 +276,11 @@ final class OverlayQuickSettingsMenu: NSObject, NSMenuDelegate {
     /// 曲目快照/写回逻辑全在那扇窗口自己的 `.task` 里,这里只管把窗口叫出来。
     @objc private func searchLyrics() {
         AppActions.shared.openLyricsQuickSearch?()
+    }
+
+    @objc private func openCreditLink(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        LyricsSourceLinkOpener.open(url)
     }
 
     /// 「更多设置…」——跳到设置页「悬浮歌词」子段,照抄

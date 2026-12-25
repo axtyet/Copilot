@@ -4,11 +4,13 @@ import ImageIO
 import LyrimuseCore
 import UniformTypeIdentifiers
 
+private typealias A = LocalAudioFileArtwork
+private typealias O = PlayerOpenFile
+
 /// 本地音频文件里嵌着的封面(`LocalAudioFileArtwork`)、「正在放的文件自带的封面」的先后(`PlayerTitleSplit.fileCover`)、
 /// 取封面时认哪个文件(`PlayerOpenFile.playingFile`)和退路的曲目标识(`MediaControlClient.localFileArtwork`)。
 /// 文件按格式在测试里现造,不依赖 ffmpeg。cover-art 组调。
 func checkLocalAudioFileArtwork() {
-    typealias A = LocalAudioFileArtwork
     let red = testImage(red: 255, type: UTType.png), blue = testImage(red: 0, type: UTType.png)
     let jpeg = testImage(red: 128, type: UTType.jpeg)
     let broken: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] + Array(repeating: 0x41, count: 40)
@@ -267,7 +269,6 @@ func checkLocalAudioFileArtwork() {
                 "退路: 没认出文件为空")
 
     // ---- 取封面时认哪个文件:同名同歌手的两个文件、在线放同名的歌 ----
-    typealias O = PlayerOpenFile
     var lookUps = 0
     func playing(_ cachedPath: String, _ open: [String], found: String? = "/m/album.mp3") -> String? {
         O.playingFile(cachedPath: cachedPath, openAudioPaths: open) { lookUps += 1; return found }
@@ -279,6 +280,18 @@ func checkLocalAudioFileArtwork() {
     expectEqual(playing("/m/single.mp3", ["/m/unrelated.mp3"], found: nil), nil, "同名双文件: 开着的都对不上为空")
     expectEqual(playing("/m/single.mp3", []), nil, "同名双文件: 一个音频文件都没开着(在线放同名的歌)不挂记下的那张")
     expectEqual(lookUps, 2, "同名双文件: 什么都没开着不重找")
+    func again(_ open: [String], last: O.ArtworkLookUp, found: String? = "/m/fresh.mp3") -> String? {
+        O.playingFile(cachedPath: "/m/single.mp3", openAudioPaths: open, last: last) { lookUps += 1; return found }
+    }
+    let unmatched = O.ArtworkLookUp(open: ["/m/same-tags.wma"], path: nil)
+    expectEqual(again(["/m/same-tags.wma"], last: unmatched), nil, "同名双文件: 开着的还是上次对不上的那一组为空")
+    expectEqual(again(["/m/same-tags.wma"], last: O.ArtworkLookUp(open: ["/m/album.mp3"], path: "/m/album.mp3")), "/m/fresh.mp3",
+                "同名双文件: 开着的换了一组就重找")
+    expectEqual(again(["/m/album.mp3"], last: O.ArtworkLookUp(open: ["/m/album.mp3"], path: "/m/album.mp3")), "/m/album.mp3",
+                "同名双文件: 开着的还是上次对上的那一组用上次那个")
+    expectEqual(again(["/m/single.mp3"], last: unmatched), "/m/single.mp3", "同名双文件: 记下的又开着就用它")
+    expectEqual(again([], last: O.ArtworkLookUp(open: [], path: "/m/album.mp3")), nil, "同名双文件: 一个都没开着仍为空")
+    expectEqual(lookUps, 3, "同名双文件: 只有开着的换了一组才重找")
     expectEqual(O.cachedFileMatches(fileDuration: 40, reportedDuration: 55), false, "同名双文件: 报的时长对不上记下的文件就重找")
     expectEqual(O.cachedFileMatches(fileDuration: 40, reportedDuration: 41.2), true, "同名双文件: 时长差 1.5 秒以内算同一个")
     expectEqual(O.cachedFileMatches(fileDuration: nil, reportedDuration: 55), true, "同名双文件: 文件没有时长不判")
@@ -298,6 +311,10 @@ func checkLocalAudioFileArtwork() {
     expectEqual(sourceHas(sourceBody("static func fileIdentity(artist: String?", in: openFile),
                           "hit.path == nil || cachedFileMatches(fileDuration: hit.identity?.duration, reportedDuration: duration)"),
                 true, "同名双文件 接线: 命中缓存时报的时长对不上记下的文件就重找")
+    let artworkBody = sourceBody("public static func playingFilePath(bundleID: String?", in: openFile)
+    expectEqual([sourceHas(artworkBody, "return playingFile(cachedPath: cached, openAudioPaths: audio, last: entry.artworkLookUp) {"),
+                 sourceHas(artworkBody, "guard entries[key]?.path == cached else { return }\nentries[key]?.artworkLookUp = ArtworkLookUp(open: audio, path: found)")],
+                [true, true], "同名双文件 接线: 取封面重找的结果按开着的那组文件记下,同一组不再重读标签、写日志(02 章决策 348)")
 }
 
 private func testImage(red: UInt8, type: UTType) -> [UInt8] {

@@ -105,7 +105,10 @@ final class DiscordPresenceController: ObservableObject {
     /// 测试播放(租约开着、或歌手在测试曲名单里)不显示,按曲目棘轮(`testHold`),见 12 章决策 99。
     private var holdLeases: [ScrobbleHold.Lease] = []
     private var holdLeasesKnown = false
-    private var testHold = ScrobbleHold.TrackGate()
+    private var testHold = ScrobbleHold.TrackGate(
+        parked: ScrobbleHold.ParkedTracks(json: UserDefaults.standard.string(forKey: DiscordPresenceController.parkedTestTracksKey)))
+    /// 停着的测试曲(`testHold.parked`),App 重启后接着认。
+    static let parkedTestTracksKey = "np:discordParkedTestTracks"
     /// Discord 桌面版装没装、开没开,最近一次在后台问到的结论;还没问回来为 nil。
     private var desktopWaitingKnown: DiscordPresence.Waiting?
     /// 每派一次后台查询、每在主线程上直接定一次「卡在哪一步」都加一;查询回来时号变了就丢掉,不拿旧结论盖掉后来的。
@@ -176,6 +179,15 @@ final class DiscordPresenceController: ObservableObject {
         holdLeases = leases
         holdLeasesKnown = true
         if !observers.isEmpty { refresh() }
+    }
+
+    /// 放掉 `bundle` 那个播放器停着的测试曲(`debug/scrobble-hold-parked?drop=`),改了就存、重算一次。原来没记返回 false。
+    @discardableResult
+    func dropParkedTestTrack(bundle: String) -> Bool {
+        guard testHold.dropParked(bundle: bundle) else { return false }
+        UserDefaults.standard.set(testHold.parked.json, forKey: Self.parkedTestTracksKey)
+        if !observers.isEmpty { refresh() }
+        return true
     }
 
     private func signal<P: Publisher>(_ publisher: P) -> AnyPublisher<Void, Never> where P.Failure == Never {
@@ -565,7 +577,8 @@ final class DiscordPresenceController: ObservableObject {
     }
 
     nonisolated private static func desktopWaiting() -> DiscordPresence.Waiting {
-        let running = DiscordPresence.desktopBundleIDs.contains { PlayerProcess.isRunning(bundleID: $0) }
+        let table = PlayerProcess.ProcessTable()
+        let running = DiscordPresence.desktopBundleIDs.contains { PlayerProcess.isRunning(bundleID: $0, table: table) }
         let installed = running
             || DiscordPresence.desktopBundleIDs.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
         return DiscordPresence.waiting(installed: installed, running: running)
@@ -591,21 +604,29 @@ final class DiscordPresenceController: ObservableObject {
 
     private func makeTrack(now: Date, lookingUp: Bool) -> DiscordPresence.Track? {
         let playback = PlaybackCoordinator.shared
-        // QQ 音乐、酷狗、酷我的有声节目不显示成在听歌(见 LocalPlaybackSource.isCurrentTrackSpokenAudio)。
+        // QQ 音乐、酷狗、酷我、波点的有声节目不显示成在听歌(见 LocalPlaybackSource.isCurrentTrackSpokenAudio)。
         guard !playback.title.isEmpty, !playback.isCurrentTrackAdBreak, !playback.isRadioTalkBreak,
               !LocalPlaybackSource.shared.isCurrentTrackSpokenAudio else { return nil }
         // 测试播放不显示,判定跟引擎挡打卡、中继的同一套(12 章决策 98、99)。
+        let reported = LocalPlaybackSource.shared.lastResolvedBundleID
         let wasHeld = testHold.heldTrack
-        if testHold.isHeld(track: "\(playback.title)\u{1F}\(playback.artist)\u{1F}\(playback.album)", artist: playback.artist,
-                           title: playback.title, leases: holdLeases, now: now) {
+        let parkedBefore = testHold.parked
+        let held = testHold.isHeld(track: "\(playback.title)\u{1F}\(playback.artist)\u{1F}\(playback.album)", bundle: reported ?? "",
+                                   artist: playback.artist, title: playback.title, playing: playback.isPlayingNow,
+                                   leases: holdLeases, now: now)
+        if testHold.parked != parkedBefore {
+            UserDefaults.standard.set(testHold.parked.json, forKey: Self.parkedTestTracksKey)
+        }
+        if held {
             if wasHeld != testHold.heldTrack {
                 discordLogger.notice("presence held for test: \(playback.artist, privacy: .public) - \(playback.title, privacy: .public)")
             }
             return nil
         }
-        let reported = LocalPlaybackSource.shared.lastResolvedBundleID
         let host = BrowserPositionProbe.probeTargetBundleID(forReported: reported)
-        if let host, AppSettings.shared.discordExcludedBundles.contains(host) { return nil }
+        // 名单里可能是宿主,也可能是报上来的那个(直接信任过媒体进程、网页应用时芯片用的就是它),同引擎的 bundleInExclusion。
+        let excluded = AppSettings.shared.discordExcludedBundles
+        if let host, excluded.contains(host) || reported.map(excluded.contains) == true { return nil }
         let extras = trackExtras(reportedBundleID: reported)
         let anchor = playback.anchor
         let applicationID = DiscordPresence.applicationID(forBundleID: reported, webPlatformID: playback.resolvedWebPlatformID)
@@ -647,6 +668,8 @@ final class DiscordPresenceController: ObservableObject {
 
     private func currentLyricSpans() -> [DiscordLyricLine.Span] {
         let playback = PlaybackCoordinator.shared
+        // 要署名的歌词不送:资料卡是公开的,又放不下带链接的署名(14 章决策 366)。
+        guard playback.currentLyricsCredit?.isShown != true else { return [] }
         let lines = playback.allLines
         let gaps = playback.lyricsGapMarkers
         // 拆成几段、写明类型:一整个数组字面量连着几个 `??`,CI 的编译器会在限时内推不出类型而报错。

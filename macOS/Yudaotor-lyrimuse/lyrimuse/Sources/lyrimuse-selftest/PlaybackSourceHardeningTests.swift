@@ -7,6 +7,14 @@ import LyrimuseCore
 // 播放源(LyrimuseCore/Local)审计之后的加固:轮询单飞、停播清理、焦点宽限的归类、最近记录的计次与拼页、
 // 广告探针 / 跳过复核、资料库删除、缓存读取与退避。
 
+private typealias C = LastfmPageComposer
+private typealias N = NowPlayingNotice
+private typealias NPC = NowPlayingClientsProbe
+private typealias O = RecentPlayOrdinal
+private typealias S = YouTubeMusicAdSkipper
+private typealias Stall = PlayerScriptStall
+private typealias Y = YouTubeMusicWebControls
+
 @MainActor
 func runPlaybackSourceHardeningTests() {
     pollSingleFlightTests()
@@ -31,41 +39,71 @@ private func lastTrackTestHoldTests() {
     let t0 = Date(timeIntervalSince1970: 1_800_000_000)
     let open = [ScrobbleHold.Lease(id: "t", since: 1_800_000_000, until: 1_800_000_600)]
     var gate = ScrobbleHold.RecordGate()
-    expectEqual(gate.allows(track: "k1", artist: "陈奕迅", title: "浮夸", now: t0), false,
+    expectEqual(gate.allows(track: "k1", bundle: "b", artist: "陈奕迅", title: "浮夸", playing: true, now: t0), false,
                 "上次在听(测试播放): 租约还没读回来时真歌也先不写")
     gate.leasesChanged([])
-    expectEqual(gate.allows(track: "k1", artist: "陈奕迅", title: "浮夸", now: t0), true,
+    expectEqual(gate.allows(track: "k1", bundle: "b", artist: "陈奕迅", title: "浮夸", playing: true, now: t0), true,
                 "上次在听(测试播放): 租约读回来、开关关着,真歌照写")
-    expectEqual(gate.allows(track: "k2", artist: "Lyrimuse Test", title: "Clean Local LRC", now: t0), false,
+    expectEqual(gate.allows(track: "k2", bundle: "b", artist: "Lyrimuse Test", title: "Clean Local LRC", playing: true, now: t0), false,
                 "上次在听(测试播放): 测试曲(Lyrimuse Test)不写")
-    expectEqual(gate.allows(track: "k3", artist: "Lyrimuse测试", title: "对时", now: t0), false,
+    expectEqual(gate.allows(track: "k3", bundle: "b", artist: "Lyrimuse测试", title: "对时", playing: true, now: t0), false,
                 "上次在听(测试播放): 测试曲(Lyrimuse测试)不写")
-    expectEqual(gate.allows(track: "k4", artist: "", title: "ToneClick", now: t0), false,
+    expectEqual(gate.allows(track: "k4", bundle: "b", artist: "", title: "ToneClick", playing: true, now: t0), false,
                 "上次在听(测试播放): 没写歌手标签的测试素材不写")
     gate.leasesChanged(open)
-    expectEqual(gate.allows(track: "k1", artist: "陈奕迅", title: "浮夸", now: t0), false,
+    expectEqual(gate.allows(track: "k1", bundle: "b", artist: "陈奕迅", title: "浮夸", playing: true, now: t0), false,
                 "上次在听(测试播放): 测试期开关开着,真歌也不写")
     gate.leasesChanged([])
-    expectEqual(gate.allows(track: "k1", artist: "陈奕迅", title: "浮夸", now: t0.addingTimeInterval(60)), false,
+    expectEqual(gate.allows(track: "k1", bundle: "b", artist: "陈奕迅", title: "浮夸", playing: true, now: t0.addingTimeInterval(60)), false,
                 "上次在听(测试播放): 认上之后开关收掉,这一首照旧不写")
-    expectEqual(gate.allows(track: "k5", artist: "陈奕迅", title: "十年", now: t0.addingTimeInterval(60)), true,
+    expectEqual(gate.allows(track: "k5", bundle: "b", artist: "陈奕迅", title: "十年", playing: true, now: t0.addingTimeInterval(60)), true,
                 "上次在听(测试播放): 开关收掉后的下一首照写")
+    // 停着的测试曲(12 章决策 164):开关期认上的那一首,重启后那个播放器还停在这首照旧不写,换歌之后照写。
+    var before = ScrobbleHold.RecordGate()
+    before.leasesChanged(open)
+    _ = before.allows(track: "k1", bundle: "b", artist: "陈奕迅", title: "浮夸", playing: true, now: t0)
+    var restarted = ScrobbleHold.RecordGate(parked: ScrobbleHold.ParkedTracks(json: before.parked.json))
+    restarted.leasesChanged([])
+    expectEqual(restarted.allows(track: "k1", bundle: "b", artist: "陈奕迅", title: "浮夸", playing: true, now: t0.addingTimeInterval(600)), false,
+                "上次在听(测试播放): 开关收掉、重启后还停在开关期那一首,照旧不写")
+    expectEqual(restarted.allows(track: "k5", bundle: "b", artist: "陈奕迅", title: "十年", playing: true, now: t0.addingTimeInterval(600)), true,
+                "上次在听(测试播放): 那个播放器换歌之后照写")
+    expectEqual(restarted.allows(track: "k1", bundle: "b", artist: "陈奕迅", title: "浮夸", playing: true, now: t0.addingTimeInterval(600)), true,
+                "上次在听(测试播放): 换过歌再切回原来那首照写")
+    // 开关打开时已经停着、开关期间一直没放的歌:开关开着那段不写,收掉开关之后照写,不记成停着的测试曲(12 章决策 175)。
+    var paused = ScrobbleHold.RecordGate()
+    paused.leasesChanged(open)
+    expectEqual(paused.allows(track: "k6", bundle: "m", artist: "方大同", title: "春风吹", playing: false, now: t0), false,
+                "上次在听(测试播放): 开关开着时停着的歌也不写")
+    paused.leasesChanged([])
+    expectEqual(paused.allows(track: "k6", bundle: "m", artist: "方大同", title: "春风吹", playing: false, now: t0.addingTimeInterval(60)), true,
+                "上次在听(测试播放): 开关期间没放过的,收掉开关照写")
+    expectEqual(paused.parked, ScrobbleHold.ParkedTracks(), "上次在听(测试播放): 停着没放的不记成停着的测试曲")
+    expectEqual(restarted.dropParked(bundle: "b"), false, "上次在听(测试播放): 换歌已经放掉的再放返回 false")
+    var dropped = ScrobbleHold.RecordGate(parked: before.parked)
+    dropped.leasesChanged([])
+    expectEqual(dropped.dropParked(bundle: "b"), true, "上次在听(测试播放): 放掉停着的测试曲")
+    expectEqual(dropped.allows(track: "k1", bundle: "b", artist: "陈奕迅", title: "浮夸", playing: false, now: t0.addingTimeInterval(600)), true,
+                "上次在听(测试播放): 放掉之后这一首照写")
 
     let sourcesRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     func code(_ path: String) -> String {
         guard let text = try? String(contentsOfFile: sourcesRoot.appendingPathComponent(path).path, encoding: .utf8) else { return "" }
-        return text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+        return strippingCommentLines(text)
     }
     let source = code("LyrimuseCore/Local/LocalPlaybackSource.swift")
     let apply = sourceBody("private func apply(_ rawSnapshot: MediaControlSnapshot) {", in: source)
-    let gateLine = "let recordsLastTrack = !newTitle.isEmpty\n&& lastTrackRecordGate.allows(track: snapshot.trackKey, artist: newArtist, title: newTitle, now: Date())"
+    let gateLine = "let recordsLastTrack = !newTitle.isEmpty\n&& lastTrackRecordGate.allows(track: snapshot.trackKey, bundle: bid, artist: newArtist, title: newTitle,\nplaying: newIsPlayingNow, now: Date())"
     let titleWriteHead = "if !newTitle.isEmpty, !adByFields, !spotifyNoticeSaysAd, !knownAdThisTrack, recordsLastTrack,\n"
     let titleWrite = titleWriteHead
         + "newTitle != lastPersistedTrackTitle || (!bid.isEmpty && bid != lastPersistedTrackPlayerBundleID),\n!PlaybackSimulation.isActive {"
     let playedAtWrite = "if newIsPlayingNow, !newTitle.isEmpty, !adByFields, !spotifyNoticeSaysAd, !knownAdThisTrack, recordsLastTrack,"
     let playerWrite = "if !bid.isEmpty {\nUserDefaults.standard.set(bid, forKey: \"np:lastTrackPlayerBundleID\")\nlastPersistedTrackPlayerBundleID = bid\n}"
     func at(_ s: String) -> String.Index? { apply.range(of: s)?.lowerBound }
+    let parkedSave = "if lastTrackRecordGate.parked != parkedBefore {\nUserDefaults.standard.set(lastTrackRecordGate.parked.json, forKey: Self.parkedTestTracksDefaultsKey)\n}"
+    expectEqual(sourceHas(apply, "let parkedBefore = lastTrackRecordGate.parked\n" + gateLine + "\n" + parkedSave)
+                && sourceBytes(source, contain: "ScrobbleHold.ParkedTracks(json: UserDefaults.standard.string(forKey: LocalPlaybackSource.parkedTestTracksDefaultsKey))"),
+                true, "上次在听(接线): 停着的测试曲启动时读回、改了就存")
     expectEqual(sourceHas(apply, gateLine) && sourceHas(apply, titleWrite) && sourceHas(apply, playedAtWrite)
                 && (at("let recordsLastTrack").map { g in [titleWriteHead, playedAtWrite].allSatisfy { at($0).map { g < $0 } ?? false } } ?? false)
                 && (at(titleWriteHead).map { w in at("UserDefaults.standard.set(newTitle, forKey: \"np:lastTrackTitle\")").map { w < $0 } ?? false } ?? false),
@@ -94,22 +132,17 @@ private func lastTrackTestHoldTests() {
                 true, "上次在听(接线): 停播页指「上次播放」那首的播放器,「切换到播放器」仍按当前 / 最后认下来的那家")
 
     // 读的一侧:有「上次播放」的播放器就用它,还没写过(旧安装)退回最后认下来的那家。
-    let suite = "lyrimuse-selftest-last-played-player-\(getpid())"
-    if let d = UserDefaults(suiteName: suite) {
-        expectEqual(PlaybackPlayerPreference.lastPlayedPlayerBundleID(in: d), nil, "上次播放的播放器: 两个键都没有时不猜")
-        d.set("com.spotify.client", forKey: "np:lastPlayerBundleID")
-        expectEqual(PlaybackPlayerPreference.lastPlayedPlayerBundleID(in: d), "com.spotify.client",
-                    "上次播放的播放器: 旧安装还没有新键,退回最后认下来的那家")
-        d.set("", forKey: "np:lastTrackPlayerBundleID")
-        expectEqual(PlaybackPlayerPreference.lastPlayedPlayerBundleID(in: d), "com.spotify.client",
-                    "上次播放的播放器: 新键是空串当没有")
-        d.set("com.apple.Music", forKey: "np:lastTrackPlayerBundleID")
-        expectEqual(PlaybackPlayerPreference.lastPlayedPlayerBundleID(in: d), "com.apple.Music",
-                    "上次播放的播放器: 测完停播,指「上次播放」那首的播放器,不指刚测过的那家")
-        d.removePersistentDomain(forName: suite)
-    } else {
-        expectEqual(false, true, "上次播放的播放器: 建不出临时 UserDefaults")
-    }
+    let d = InMemoryUserDefaults.make()!
+    expectEqual(PlaybackPlayerPreference.lastPlayedPlayerBundleID(in: d), nil, "上次播放的播放器: 两个键都没有时不猜")
+    d.set("com.spotify.client", forKey: "np:lastPlayerBundleID")
+    expectEqual(PlaybackPlayerPreference.lastPlayedPlayerBundleID(in: d), "com.spotify.client",
+                "上次播放的播放器: 旧安装还没有新键,退回最后认下来的那家")
+    d.set("", forKey: "np:lastTrackPlayerBundleID")
+    expectEqual(PlaybackPlayerPreference.lastPlayedPlayerBundleID(in: d), "com.spotify.client",
+                "上次播放的播放器: 新键是空串当没有")
+    d.set("com.apple.Music", forKey: "np:lastTrackPlayerBundleID")
+    expectEqual(PlaybackPlayerPreference.lastPlayedPlayerBundleID(in: d), "com.apple.Music",
+                "上次播放的播放器: 测完停播,指「上次播放」那首的播放器,不指刚测过的那家")
     let start = sourceBody("public func start() {", in: source)
     expectEqual(sourceBytes(start, contain: "ScrobbleHold.leases(from: FileIO.read(holdURL))")
                 && sourceBytes(start, contain: "guard let self, !self.lastTrackRecordGate.leasesKnown else { return }")
@@ -155,74 +188,69 @@ private func pollSingleFlightTests() {
 
 @MainActor
 private func playbackStateTests() {
-    typealias P = LocalPlaybackSource
-    expectEqual(P.hasTrackStateToClear(isPlaying: false, title: "暂停中的歌", lastKey: "k", pausedPositionMs: 12_000, hasAnchor: false), true,
+    expectEqual(LocalPlaybackSource.hasTrackStateToClear(isPlaying: false, title: "暂停中的歌", lastKey: "k", pausedPositionMs: 12_000, hasAnchor: false), true,
                 "停播清理: 先暂停再退出播放器 —— 没在播,但还挂着这首歌,要清")
-    expectEqual(P.hasTrackStateToClear(isPlaying: true, title: "", lastKey: "", pausedPositionMs: nil, hasAnchor: false), true,
+    expectEqual(LocalPlaybackSource.hasTrackStateToClear(isPlaying: true, title: "", lastKey: "", pausedPositionMs: nil, hasAnchor: false), true,
                 "停播清理: 在播时照旧清")
-    expectEqual(P.hasTrackStateToClear(isPlaying: false, title: "", lastKey: "", pausedPositionMs: nil, hasAnchor: false), false,
+    expectEqual(LocalPlaybackSource.hasTrackStateToClear(isPlaying: false, title: "", lastKey: "", pausedPositionMs: nil, hasAnchor: false), false,
                 "停播清理: 清过一次之后什么都不剩,不再重复清")
 
-    typealias M = MediaControlClient
-    expectEqual(M.isFocusHeldElsewhere(.targetNotPlayingMusic), false,
+    expectEqual(MediaControlClient.isFocusHeldElsewhere(.targetNotPlayingMusic), false,
                 "焦点宽限: 选中的播放器自己在放播客,不是焦点被占,不给 300 秒宽限")
-    expectEqual(M.nilSnapshotClearsState(consecutiveNilCount: 2, failure: .targetNotPlayingMusic, nilStreakSeconds: 4), true,
+    expectEqual(MediaControlClient.nilSnapshotClearsState(consecutiveNilCount: 2, failure: .targetNotPlayingMusic, nilStreakSeconds: 4), true,
                 "焦点宽限: 播放器在放非音乐 → 按短宽限清(跟引擎约 3 拍清一致)")
-    expectEqual(M.isFocusHeldElsewhere(.targetLoading), false, "加载宽限: 播放器在加载下一首不是焦点被占")
-    expectEqual(M.nilSnapshotClearsState(consecutiveNilCount: 5, failure: .targetLoading,
-                                         nilStreakSeconds: M.loadingGraceSeconds - 0.5), false,
+    expectEqual(MediaControlClient.isFocusHeldElsewhere(.targetLoading), false, "加载宽限: 播放器在加载下一首不是焦点被占")
+    expectEqual(MediaControlClient.nilSnapshotClearsState(consecutiveNilCount: 5, failure: .targetLoading,
+                                         nilStreakSeconds: MediaControlClient.loadingGraceSeconds - 0.5), false,
                 "加载宽限: 播放器在加载下一首,拍数够了也留着上一首")
-    expectEqual(M.nilSnapshotClearsState(consecutiveNilCount: 5, failure: .targetLoading,
-                                         nilStreakSeconds: M.loadingGraceSeconds), true,
+    expectEqual(MediaControlClient.nilSnapshotClearsState(consecutiveNilCount: 5, failure: .targetLoading,
+                                         nilStreakSeconds: MediaControlClient.loadingGraceSeconds), true,
                 "加载宽限: 一直报加载,到上限清")
-    expectEqual(M.isFocusHeldElsewhere(.notASong), true, "焦点宽限: 别的 App(浏览器)在放非歌曲内容仍算焦点被占")
-    expectEqual(M.failureWithoutFallbackTarget(targetConfirmedGone: true), .appleScriptUnavailable,
+    expectEqual(MediaControlClient.isFocusHeldElsewhere(.notASong), true, "焦点宽限: 别的 App(浏览器)在放非歌曲内容仍算焦点被占")
+    expectEqual(MediaControlClient.failureWithoutFallbackTarget(targetConfirmedGone: true), .appleScriptUnavailable,
                 "焦点宽限: 回退已确认目标播放器不在 → 之后几拍记成问不到,不停在焦点被占那一档")
-    expectEqual(M.failureWithoutFallbackTarget(targetConfirmedGone: false), nil,
+    expectEqual(MediaControlClient.failureWithoutFallbackTarget(targetConfirmedGone: false), nil,
                 "焦点宽限: 从没有过回退目标时不改失败原因")
 
-    expectEqual(P.lyricsLookupDuration(isRadio: false, isMusicVideo: true, bundleID: nil, duration: 245), nil,
+    expectEqual(LocalPlaybackSource.lyricsLookupDuration(isRadio: false, isMusicVideo: true, bundleID: nil, duration: 245), nil,
                 "查歌词时长: MV 当未知(引擎只用基条目,不建时长变体)")
-    expectEqual(P.lyricsLookupDuration(isRadio: true, isMusicVideo: false, bundleID: nil, duration: 3390), nil,
+    expectEqual(LocalPlaybackSource.lyricsLookupDuration(isRadio: true, isMusicVideo: false, bundleID: nil, duration: 3390), nil,
                 "查歌词时长: 电台当未知")
-    expectEqual(P.lyricsLookupDuration(isRadio: false, isMusicVideo: false, bundleID: nil, duration: 200), 200,
+    expectEqual(LocalPlaybackSource.lyricsLookupDuration(isRadio: false, isMusicVideo: false, bundleID: nil, duration: 200), 200,
                 "查歌词时长: 普通曲目照报")
-    expectEqual(P.lyricsLookupDuration(isRadio: false, isMusicVideo: false,
+    expectEqual(LocalPlaybackSource.lyricsLookupDuration(isRadio: false, isMusicVideo: false,
                                        bundleID: PlaybackPlayer.qqMusic.bundleIdentifier, duration: 60), nil,
                 "查歌词时长: QQ 音乐试听段(60 秒)当未知,用整首那条")
-    expectEqual(P.lyricsLookupDuration(isRadio: false, isMusicVideo: false,
+    expectEqual(LocalPlaybackSource.lyricsLookupDuration(isRadio: false, isMusicVideo: false,
                                        bundleID: PlaybackPlayer.qqMusic.bundleIdentifier, duration: 324), 324,
                 "查歌词时长: QQ 音乐整首照报")
-    expectEqual(P.lyricsLookupDuration(isRadio: false, isMusicVideo: false,
+    expectEqual(LocalPlaybackSource.lyricsLookupDuration(isRadio: false, isMusicVideo: false,
                                        bundleID: PlaybackPlayer.netease.bundleIdentifier, duration: 60), 60,
                 "查歌词时长: 别的播放器报 60 秒照报")
 
     let t0 = Date(timeIntervalSince1970: 1_790_400_000)
-    expectEqual(P.freshResumeSignalAge(signalAt: t0, now: t0.addingTimeInterval(0.4)).map { abs($0 - 0.4) < 0.001 }, true,
+    expectEqual(LocalPlaybackSource.freshResumeSignalAge(signalAt: t0, now: t0.addingTimeInterval(0.4)).map { abs($0 - 0.4) < 0.001 }, true,
                 "恢复信号: 刚到的信号(0.4s)照用")
-    expectEqual(P.freshResumeSignalAge(signalAt: t0, now: t0.addingTimeInterval(40)), nil,
+    expectEqual(LocalPlaybackSource.freshResumeSignalAge(signalAt: t0, now: t0.addingTimeInterval(40)), nil,
                 "恢复信号: 靠轮询发现恢复时手上是暂停那一刻的旧信号 → 当没拿到,不拿它砍起点")
-    expectEqual(P.freshResumeSignalAge(signalAt: nil, now: t0), nil, "恢复信号: 没有信号")
+    expectEqual(LocalPlaybackSource.freshResumeSignalAge(signalAt: nil, now: t0), nil, "恢复信号: 没有信号")
     // 「恢复播放」那一份晚于这次暂停,轮询晚了多久都照用(真机 media-control 卡满超时,晚了 5.6s)。
-    expectEqual(P.resumeSignalAge(resumeSignalAt: t0, now: t0.addingTimeInterval(5.597)).map { abs($0 - 5.597) < 0.001 }, true,
+    expectEqual(LocalPlaybackSource.resumeSignalAge(resumeSignalAt: t0, now: t0.addingTimeInterval(5.597)).map { abs($0 - 5.597) < 0.001 }, true,
                 "恢复信号: 只记恢复的那一份,晚了 5.6s 照用")
-    expectEqual(P.resumeSignalAge(resumeSignalAt: t0, now: t0.addingTimeInterval(61)), nil, "恢复信号: 超过一分钟的不认")
-    expectEqual(P.resumeSignalAge(resumeSignalAt: t0, now: t0.addingTimeInterval(-1)), nil, "恢复信号: 时刻在后的不认")
-    expectEqual(P.resumeSignalAge(resumeSignalAt: nil, now: t0), nil, "恢复信号: 没有恢复信号")
-    expectEqual(M.pollSnapshotTimeout(fallbackPlayer: .spotify), 2, "状态查询超时: Spotify 卡住 2s 就改问它的 AppleScript")
-    expectEqual(M.pollSnapshotTimeout(fallbackPlayer: .appleMusic), 2, "状态查询超时: Apple Music 同上")
-    expectEqual(M.pollSnapshotTimeout(fallbackPlayer: .kaset), 2, "状态查询超时: Kaset 同上")
-    expectEqual(M.pollSnapshotTimeout(fallbackPlayer: .qqMusic), 5, "状态查询超时: 没有 AppleScript 字典的照旧 5s")
-    expectEqual(M.pollSnapshotTimeout(fallbackPlayer: nil), 5, "状态查询超时: 还没接受过快照照旧 5s")
+    expectEqual(LocalPlaybackSource.resumeSignalAge(resumeSignalAt: t0, now: t0.addingTimeInterval(61)), nil, "恢复信号: 超过一分钟的不认")
+    expectEqual(LocalPlaybackSource.resumeSignalAge(resumeSignalAt: t0, now: t0.addingTimeInterval(-1)), nil, "恢复信号: 时刻在后的不认")
+    expectEqual(LocalPlaybackSource.resumeSignalAge(resumeSignalAt: nil, now: t0), nil, "恢复信号: 没有恢复信号")
+    expectEqual(MediaControlClient.pollSnapshotTimeout(fallbackPlayer: .spotify), 2, "状态查询超时: Spotify 卡住 2s 就改问它的 AppleScript")
+    expectEqual(MediaControlClient.pollSnapshotTimeout(fallbackPlayer: .appleMusic), 2, "状态查询超时: Apple Music 同上")
+    expectEqual(MediaControlClient.pollSnapshotTimeout(fallbackPlayer: .kaset), 2, "状态查询超时: Kaset 同上")
+    expectEqual(MediaControlClient.pollSnapshotTimeout(fallbackPlayer: .qqMusic), 5, "状态查询超时: 没有 AppleScript 字典的照旧 5s")
+    expectEqual(MediaControlClient.pollSnapshotTimeout(fallbackPlayer: nil), 5, "状态查询超时: 还没接受过快照照旧 5s")
 }
 
 /// 在播但头一拍没有时长(网页 / 汽水换歌常这样):那一拍不记账,下一拍有了时长按换歌处理 —— 学到的锚点滞后照样预置。
 @MainActor
 private func replayNoDurationFirstTick() {
-    let suite = "lyrimuse-selftest.playback-source.no-duration"
-    let defaults = UserDefaults(suiteName: suite)!
-    defaults.removePersistentDomain(forName: suite)
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = InMemoryUserDefaults.make()!
     let env = PlaybackPositionEnvironment(
         defaults: defaults, readPositionBias: { nil }, writePositionBias: { _ in }, outputRoute: { nil },
         browserProbeTrackChanged: { _, _ in }, browserProbeKick: { _, _, _ in }, browserProbeConsume: { _, _, _ in nil },
@@ -255,7 +283,6 @@ private func replayNoDurationFirstTick() {
 
 @MainActor
 private func recentListensTests() {
-    typealias O = RecentPlayOrdinal
     let key: (String, String) -> String = { "\($0)|\($1)" }
     let totals = ["A|循环": 21, "B|别的": 5]
     let page2 = [(artist: "A", title: "循环"), (artist: "B", title: "别的")]
@@ -266,7 +293,6 @@ private func recentListensTests() {
                 "第 N 次听: 前几页拼不齐 → 这一页不显示次数")
     expectEqual(O.ordinals(rows: page2, totals: totals, playCountKey: key), [21, 5], "第 N 次听: 第 1 页(默认)照旧")
 
-    typealias C = LastfmPageComposer
     let a = C.Source(firstPosition: 0, rows: Array(0..<50))
     let b = C.Source(firstPosition: 40, rows: Array(40..<60))
     expectEqual(C.composeRange(lo: 0, hi: 60, sources: [a, b], identity: { String($0) }), Array(0..<60),
@@ -298,7 +324,6 @@ private func recentListensTests() {
 
 @MainActor
 private func browserProbeTests() {
-    typealias S = YouTubeMusicAdSkipper
     expectEqual(S.normalizedBadgeCount("赞助商广告 1/2 · 0:20"), "1/2", "徽章归一: 剔掉倒计时")
     expectEqual(S.normalizedBadgeCount("Ad 2 of 2 · 0:05"), "2/2", "徽章归一: 英文写法")
     expectEqual(S.normalizedBadgeCount("广告 · 0:20"), "", "徽章归一: 只有倒计时没有计数")
@@ -405,8 +430,7 @@ private func wiringContracts() {
     let sourcesRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     func code(_ path: String) -> String {
         guard let text = try? String(contentsOfFile: sourcesRoot.appendingPathComponent(path).path, encoding: .utf8) else { return "" }
-        return text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+        return strippingCommentLines(text)
     }
     // 「网络不通」状态文件(EngineStatus)和引擎常驻进程在后台看,apply 本身不 stat、不列进程(14 章决策 194)。
     do {
@@ -450,9 +474,28 @@ private func wiringContracts() {
                 "在出声却没报: 有开关的播放器持续满时长发提示信号")
     expectEqual(sourceBody("private func finishPoll() {", in: source).contains("if pollFlight.finish() { poll() }"), true,
                 "单飞接线: 收尾时期间有人要过就补跑")
-    let seek = sourceBody("public func seek(toMs targetMs: Int) {", in: source)
+    let seek = sourceBody("public func seek(toMs targetMs: Int) -> Bool {", in: source)
     expectEqual(seek.contains("pollFlight.invalidateInFlight()"), true, "单飞接线: 拖动作废在飞那一轮、回来后补跑")
     expectEqual(seek.contains("env.browserProbeSeeked(now)"), true, "拖动作废读数: 拖动时通知浏览器探针")
+    expectEqual(seek.contains("MediaControlClient.noteOwnSeek(to: seconds, at: now)")
+                && sourceHas(source, "self.apply(self.holdingPausedSeek(snapshot, now: Date())) self.pollAfterPausedSeekHold(snapshot)")
+                && sourceHas(source, "guard let delay = pausedSeekRecheckDelay(reported) else { return } Task { @MainActor [weak self] in try? await Task.sleep(for: .seconds(delay)) self?.poll() }")
+                && appCodeOccurrences(of: "ownSeek: lastOwnSeek) {").count == 1, true,
+                "自己跳转接线: 判陈旧重发时认得自己跳的;暂停中跳转自己放起来那一截照停着处理")
+    let seekSender = code("LyrimuseCore/Local/MusicPlaybackController.swift")
+    expectEqual(sourceHas(seek, "let pausedBundleID = lastSnapshot?.playing == true ? nil : lastSnapshot?.bundleIdentifier")
+                && sourceHas(seekSender, "if route == .mediaControl, let pausedBundleID, startsPlayingAfterPausedSeek(bundleID: pausedBundleID) {")
+                && sourceHas(seekSender, "guard NowPlayingClientsProbe.snapshot(forBundleID: bundleID)?.playing == true else {"), true,
+                "自己跳转接线: 暂停中跳转之后核一次放没放起来,只核、只停发跳转的那一家")
+    expectEqual([PlaybackPlayer.qqMusic, .pinePlayer, .soda, .cog, .netease, .vlc].map {
+                    MusicPlaybackController.startsPlayingAfterPausedSeek(bundleID: $0.bundleIdentifier) }
+                + [MusicPlaybackController.startsPlayingAfterPausedSeek(bundleID: QQIPadNowPlaying.bundleID),
+                   MusicPlaybackController.startsPlayingAfterPausedSeek(bundleID: nil)],
+                [true, true, true, false, false, false, false, false], "暂停中跳转会自己放起来的: QQ、Pine Player、汽水")
+    expectEqual(sourceBody("func userTogglePlayPause() {", in: code("lyrimuse/PlaybackCoordinator.swift")).contains("let resumeOnly = LocalPlaybackSource.shared.endPausedSeekHold()")
+                && code("LyrimuseCore/Local/MusicPlaybackController.swift").contains("mediaControlCommand: \"toggle-play-pause\", sentAs: resumeOnly ? \"play\" : nil, completion: completion)")
+                && code("LyrimuseCore/Local/MusicPlaybackController.swift").contains("runMediaControl(sentAs ?? mediaControlCommand, arguments: mediaControlArguments, unless: superseded)"), true,
+                "自己跳转接线: 用户按播放 / 暂停就不再当成停着,那一截里发的是「播放」不是切换")
     expectEqual(sourceBody("private func reloadCurrentLyrics() {", in: source).contains("searchIncomplete: found?.searchIncomplete ?? false"),
                 true, "歌词重载等值闸: 补搜跑完只翻 searchIncomplete 时也重算,不停在「搜索歌词中…」")
 
@@ -542,7 +585,7 @@ private func wiringContracts() {
         expectEqual(true, false, "深页缓存(契约): 读不到回填成功那段(改名了?)")
     }
 
-    let trusted = code("LyrimuseCore/Local/TrustedPlayers.swift")
+    let trusted = code("LyrimuseCore/Playback/TrustedPlayers.swift")
     let accepted = sourceBody("public static func isAccepted(_ bundleID: String?) -> Bool {", in: trusted)
     expectEqual(before("PlaybackPlayer.allCases.contains(", "trusted: current)", in: accepted), true,
                 "信任名单: 内置播放器先判掉,不在轮询热路径上每次读盘解码 features.json")
@@ -602,7 +645,7 @@ private func wiringContracts() {
 
     // 换歌后取图还在路上时不清旧封面:兜底期限按"一次取图最多能跑多久"定(子进程超时 + 宽限)。从换歌 / 每次重试前
     // 起算 3 秒的话,机器满载时取图本身就能超过它,同一张专辑的下一首也会先把封面清掉、几秒后才回来。
-    let fetchArtwork = sourceBody("private func fetchArtworkForCurrentTrack(expectedKey: String, album: String?, bundleID: String?) {", in: source)
+    let fetchArtwork = sourceBody("private func fetchArtworkForCurrentTrack(expectedKey: String, album: String?, bundleID: String?, fileSwitch: Bool = false) {", in: source)
     expectEqual(source.contains("artworkInFlightBackstop: TimeInterval = MediaControlClient.artworkTimeout + artworkStaleTimeout"), true,
                 "封面兜底: 取图在路上时的期限 = 子进程超时 + 宽限")
     expectEqual(source.contains("scheduleArtworkStaleTimeout(forKey: key, after: Self.artworkInFlightBackstop)"), true,
@@ -637,7 +680,8 @@ private func wiringContracts() {
                 [true, true, 1] as [AnyHashable],
                 "洛雪冷恢复: 洛雪选了别的输出设备时只有洛雪的读数不等默认设备,foobar2000 照等;两处用读数的地方都走这一条")
     expectEqual([sourceHas(source, "if !resumeSignal {\n                lastPauseSignalAt = Date()\n                learnOutputFlagReliability()"),
-                 sourceHas(source, "if lxColdStart == nil, let device = ProcessAudioOutput.defaultOutputDeviceState(), !device.running {"),
+                 sourceHas(source, "if lxColdStart == nil, env.pauseOutputProbe.coldStartPlayersRunning() != false,\n"
+                           + "let device = ProcessAudioOutput.defaultOutputDeviceState(), !device.running {"),
                  sourceHas(source, "if let warm = open.first(where: { Self.coldStartOutputStillOpen(\n"
                                    + "                    pauseAt: lastPauseSignalAt, outputtingAtPause: pauseOutputProcesses.contains($0.process),")
                     && sourceHas(source, "pauseOutputProcesses = Set(sample.outputting)"),
@@ -737,7 +781,7 @@ private func wiringContracts() {
         ("lyrimuse/UI/LyricsOverlayView.swift", ["self?.controlsWithheldReason = $0", "case .next: return playback.controlsWithheldReason ?? L10n.t(\"下一首\")"]),
         ("lyrimuse/MenuBar/MenuBarPanel.swift", ["self?.controlsWithheldReason = $0", ".help(playback.controlsWithheldReason ?? \"\")"]),
         ("lyrimuse/MenuBar/MenuBarStatusItem.swift", ["self?.hoverControls.setWithheld(on)"]),
-        ("lyrimuse/TouchBar/TouchBarLyricsController.swift", ["updateTransportEnabled(p.playbackControlsWithheldReason == nil)"]),
+        ("lyrimuse/TouchBar/TouchBarLyricsController.swift", ["updateTransportEnabled(p.playbackControlsWithheldReason == nil, blocked: p.blockedCommands)"]),
     ] {
         let text = file.hasSuffix("/NotchLyricsView.swift") ? notchCardSource { code("lyrimuse/UI/" + $0) } : code(file)
         expectEqual(needles.allSatisfy { text.contains($0) }, true, "拦下置灰: \(file) 接上了")
@@ -795,7 +839,7 @@ private func wiringContracts() {
     let gone = sourceBody("public static func webHostSessionGone(now: Date = Date()) -> Bool {", in: client)
     expectEqual(gone.contains("if webGap { return true }") && gone.contains("return webHostDropUnseen(onScreenBundleID: onScreen, onScreenSeenAt: onScreenReadAt,"), true,
                 "网页撤会话未读到: 起子进程前的复核同时看换歌空档保持和事件流")
-    let runMC = sourceBody("private static func runMediaControl(_ command: String, arguments: [String] = []) {",
+    let runMC = sourceBody("private static func runMediaControl(_ command: String, arguments: [String] = [],\n                                        unless superseded: (@Sendable () -> Bool)? = nil) {",
                            in: code("LyrimuseCore/Local/MusicPlaybackController.swift"))
     expectEqual(sourceHas(runMC, "if MediaControlClient.webHostSessionGone() {\n _ = withhold(command, reason: \"web player dropped its session\")\n return\n }")
                 && before("MediaControlClient.webHostSessionGone()", "ProcessRunner.run(binaryPath", in: runMC), true,
@@ -840,59 +884,72 @@ private func wiringContracts() {
     expectEqual(before("writeLock.lock()", "readSettings(logPath: logPath)", in: amazonSet)
                 && amazonSet.contains("pressUntilConfirmed(from: start, to: target"), true,
                 "Amazon 写入: 先排队再读当前档,逐下按、等日志确认")
-    expectEqual(before("guard AXIsProcessTrusted() else { return nil }", "readSettings(logPath: logPath)",
+    expectEqual(before("guard AccessibilityAccess.allows(bundleID) else { return nil }", "readSettings(logPath: logPath)",
                        in: sourceBody("public static func readMode(", in: amazon)), true,
                 "Amazon 读档: 没有辅助功能权限不报档位,两颗键不出现(按不了)")
-    let menuFavorite = sourceBody("public func set(_ value: Bool) -> Bool {", in: code("LyrimuseCore/Local/MenuTitleFavorite.swift"))
+    let menuFavorite = sourceBody("public func set(_ value: Bool, stillSame:", in: code("LyrimuseCore/Local/MenuTitleFavorite.swift"))
     expectEqual(before("lock.lock()", "item()", in: menuFavorite)
-                && menuFavorite.contains("return Self.write(value, read: { state(after: found) }, press: { MenuBarAX.press(found.element) },"), true,
+                && menuFavorite.contains("return Self.attempt(value, stillSame: stillSame, read: { state(after: found) }, press: { MenuBarAX.press(found.element) },"), true,
                 "菜单标题喜欢(QQ、网易云): 先排队再读标题,按完等标题翻过来")
     // 换歌后标题可能还是上一首的(07 章决策 147):写之前等到标题换好、等的时候又换了歌就作废;换歌后过一会儿再读一次;
     // 按了标题没翻(没登录弹登录窗口)这一首不再显示心、不再按。
     let coordinator = code("lyrimuse/PlaybackCoordinator.swift")
     expectEqual(coordinator.contains("let delay = MusicPlaybackController.favoriteWriteDelay(for: player,")
-                    && coordinator.contains("guard await MainActor.run(body: { [weak self] in self?.currentTrackKey == trackKey }) else {")
+                    && coordinator.contains("guard await MainActor.run(body: { [weak self] in self?.isCurrentTrack(trackKey) == true }) else {")
                     && coordinator.contains("self.scheduleSettledFavoriteRefresh()")
-                    && coordinator.contains("self.favoriteUnavailableTrackKey = trackKey")
+                    && coordinator.contains("waited == 0 || (self.isFavorited == nil && !self.favoriteBlockedForTrack) else { return }")
+                    && coordinator.contains("self.favoriteUnavailableTrackKey = self.currentTrackKey")
                     && coordinator.contains("guard let player = favoritePlayer, !favoriteBlockedForTrack else {\n            written?(false)\n            return")
                     && coordinator.contains("let value = includeFavorited && !self.favoriteBlockedForTrack ? state.favorited : nil"), true,
                 "菜单标题喜欢: 换歌后推迟读写、没写成这一首藏起心")
     // Music.app 的写入要好几秒才生效,期间反向再写会被吞掉(07 章决策 175):写完过了滞后期、仍是最后一次写时回读补写;
     // 快捷键回读时刚写过的这一首信本地那份。
     expectEqual(coordinator.contains("guard MusicPlaybackController.reconcilesFavoriteAfterWrite(player) else { return }")
-                    && coordinator.contains("self?.lastFavoriteWrite?.at == writtenAt && self?.currentTrackKey == trackKey")
+                    && coordinator.contains("self?.lastFavoriteWrite?.at == writtenAt && self?.isCurrentTrack(trackKey) == true")
                     && coordinator.contains("MusicPlaybackController.adoptsFavoriteReadback(current, local: self.isFavorited,"), true,
                 "喜欢对账: 写完过了滞后期回读补写,快捷键回读不盖刚写的")
+    expectEqual([sourceHas(coordinator, "guard !MusicPlaybackController.favoriteRereadWaitsForWrite(player, writing: pendingFavoriteWrite?.trackKey == currentTrackKey) else { return }\nlet seq = favoritedActionSeq"),
+                 sourceHas(coordinator, "let favoriteWaits = MusicPlaybackController.favoriteRereadWaitsForWrite(player, writing: pendingFavoriteWrite?.trackKey == currentTrackKey)"),
+                 sourceHas(coordinator, "if self.favoritedActionSeq == favSeq, !favoriteWaits {"),
+                 sourceHas(coordinator, "pendingFavoriteWrite = (trackKey, writtenAt)"),
+                 sourceHas(coordinator, "if pendingFavoriteWrite?.at == at { pendingFavoriteWrite = nil }"),
+                 coordinator.components(separatedBy: "ettleFavoriteWrite(writtenAt)").count == 5], Array(repeating: true, count: 6),
+                "喜欢回读: 写入没落定时单读和合并读都不采信,每条出路都清掉")
+    expectEqual([sourceHas(coordinator, "let shown = LocalPlaybackSource.shared.shownRawTags\nlet writtenAt = Date()"),
+                 sourceHas(coordinator, "let result = MusicPlaybackController.setFavorited(target, for: player, shown: shown)\nguard result != .landed else {"),
+                 sourceHas(sourceBody("private func noteTrackKey(", in: coordinator),
+                           "if let write = pendingFavoriteWrite, write.trackKey == old { pendingFavoriteWrite = (key, write.at) }")], [true, true, true],
+                "喜欢: 点的那一刻记下屏上是哪首,交给写的那边核对")
     expectEqual(coordinator.contains("if MusicPlaybackController.shortcutFavoriteUnknown(readback: current, local: self.isFavorited) {\n                    return done(.unsupported)"), true,
                 "快捷键喜欢: 回读和本地都没有这一首的状态时回报不支持,不报「已喜欢」")
-    expectEqual(coordinator.contains("if MusicPlaybackController.hidesFavoriteWhenWriteIgnored(player), self.currentTrackKey == trackKey {")
-                    && coordinator.contains("self.toggleFavorited { ok in done(ok ? result : .unsupported) }")
+    expectEqual(coordinator.contains("if result == .ignored, MusicPlaybackController.hidesFavoriteWhenWriteIgnored(player), self.isCurrentTrack(trackKey) {")
+                    && coordinator.contains("let failure: ShortcutFavoriteResult = MusicPlaybackController.hidesFavoriteWhenWriteIgnored(player) ? .unsupported : .failed")
+                    && coordinator.contains("self.toggleFavorited { ok in done(ok ? result : failure) }")
                     && coordinator.contains("guard MusicPlaybackController.shortcutAwaitsFavoriteWrite(player) else {")
                     && coordinator.contains("if let written { await MainActor.run { written(true) } }"), true,
-                "喜欢没生效: 按名单藏心;快捷键对等得起结果的播放器写成了才报喜欢、没成报不支持")
+                "喜欢没生效: 按名单藏心;快捷键对等得起结果的播放器写成了才报喜欢,没成的藏心的报不支持、不藏的报写入失败")
 }
 
 // ---- 桌面版 Spotify 的 Connect 镜像 ----
 
 @MainActor
 private func spotifyConnectMirrorTests() {
-    typealias M = SpotifyConnectMirror
     let spotify = PlaybackPlayer.spotify.bundleIdentifier
     let webkit = "com.apple.WebKit.GPU"
-    expectEqual(M.shouldAskWebPlayer(focusBundleID: spotify, webSourceBundleID: webkit, desktopOutputting: false), true,
+    expectEqual(SpotifyConnectMirror.shouldAskWebPlayer(focusBundleID: spotify, webSourceBundleID: webkit, desktopOutputting: false), true,
                 "Spotify 镜像: 上一份来自网页版、焦点跳到没在出声的桌面版 → 问一次网页版")
-    expectEqual(M.shouldAskWebPlayer(focusBundleID: spotify, webSourceBundleID: webkit, desktopOutputting: true), false,
+    expectEqual(SpotifyConnectMirror.shouldAskWebPlayer(focusBundleID: spotify, webSourceBundleID: webkit, desktopOutputting: true), false,
                 "Spotify 镜像: 桌面版自己在本机输出音频 → 是它在出声,不问")
-    expectEqual(M.shouldAskWebPlayer(focusBundleID: spotify, webSourceBundleID: nil, desktopOutputting: false), false,
+    expectEqual(SpotifyConnectMirror.shouldAskWebPlayer(focusBundleID: spotify, webSourceBundleID: nil, desktopOutputting: false), false,
                 "Spotify 镜像: 上一份不是网页版(遥控音箱、手机) → 不问,照旧用桌面版")
-    expectEqual(M.shouldAskWebPlayer(focusBundleID: webkit, webSourceBundleID: webkit, desktopOutputting: false), false,
+    expectEqual(SpotifyConnectMirror.shouldAskWebPlayer(focusBundleID: webkit, webSourceBundleID: webkit, desktopOutputting: false), false,
                 "Spotify 镜像: 焦点上就是网页版 → 不问")
-    expectEqual(M.shouldAskWebPlayer(focusBundleID: PlaybackPlayer.appleMusic.bundleIdentifier, webSourceBundleID: webkit,
+    expectEqual(SpotifyConnectMirror.shouldAskWebPlayer(focusBundleID: PlaybackPlayer.appleMusic.bundleIdentifier, webSourceBundleID: webkit,
                                      desktopOutputting: false), false,
                 "Spotify 镜像: 焦点上是别的播放器 → 不问")
-    expectEqual(M.shouldAskWebPlayer(focusBundleID: spotify, webSourceBundleID: spotify, desktopOutputting: false), false,
+    expectEqual(SpotifyConnectMirror.shouldAskWebPlayer(focusBundleID: spotify, webSourceBundleID: spotify, desktopOutputting: false), false,
                 "Spotify 镜像: 记下的来源就是桌面版自己 → 不问")
-    expectEqual(M.shouldAskWebPlayer(focusBundleID: spotify, webSourceBundleID: "", desktopOutputting: false), false,
+    expectEqual(SpotifyConnectMirror.shouldAskWebPlayer(focusBundleID: spotify, webSourceBundleID: "", desktopOutputting: false), false,
                 "Spotify 镜像: 空来源 → 不问")
 
     func snap(_ title: String, artist: String, playing: Bool, bundle: String) -> MediaControlSnapshot {
@@ -900,27 +957,27 @@ private func spotifyConnectMirrorTests() {
                    playing: playing, playbackRate: playing ? 1 : 0, bundleIdentifier: bundle, anchorElapsedTime: 230)
     }
     let desktop = snap("Renegade", artist: "Big Red Machine", playing: true, bundle: spotify)
-    expectEqual(M.webPlayerWins(desktop: desktop, web: snap("Renegade", artist: "Big Red Machine, Taylor Swift", playing: true,
+    expectEqual(SpotifyConnectMirror.webPlayerWins(desktop: desktop, web: snap("Renegade", artist: "Big Red Machine, Taylor Swift", playing: true,
                                                              bundle: webkit)), true,
                 "Spotify 镜像: 网页版报的是同一首 → 用网页版(两边歌手写法不同不影响)")
-    expectEqual(M.webPlayerWins(desktop: desktop, web: snap("Renegade", artist: "Big Red Machine, Taylor Swift", playing: false,
+    expectEqual(SpotifyConnectMirror.webPlayerWins(desktop: desktop, web: snap("Renegade", artist: "Big Red Machine, Taylor Swift", playing: false,
                                                              bundle: webkit)), true,
                 "Spotify 镜像: 网页版刚暂停、桌面版还报在播 → 仍用网页版")
-    expectEqual(M.webPlayerWins(desktop: desktop, web: snap("WHERE IS MY HUSBAND!", artist: "RAYE", playing: true, bundle: webkit)), false,
+    expectEqual(SpotifyConnectMirror.webPlayerWins(desktop: desktop, web: snap("WHERE IS MY HUSBAND!", artist: "RAYE", playing: true, bundle: webkit)), false,
                 "Spotify 镜像: 网页版报的是另一首 → 用桌面版")
-    expectEqual(M.webPlayerWins(desktop: desktop, web: nil), false, "Spotify 镜像: 问不到网页版 → 用桌面版")
-    expectEqual(M.webPlayerWins(desktop: snap("", artist: "Big Red Machine", playing: true, bundle: spotify),
+    expectEqual(SpotifyConnectMirror.webPlayerWins(desktop: desktop, web: nil), false, "Spotify 镜像: 问不到网页版 → 用桌面版")
+    expectEqual(SpotifyConnectMirror.webPlayerWins(desktop: snap("", artist: "Big Red Machine", playing: true, bundle: spotify),
                                 web: snap("", artist: "Big Red Machine", playing: true, bundle: webkit)), false,
                 "Spotify 镜像: 曲名为空不算同一首")
-    expectEqual(M.webPlayerWins(desktop: desktop, web: snap("Renegade\u{200B} ", artist: "Big Red Machine", playing: true,
+    expectEqual(SpotifyConnectMirror.webPlayerWins(desktop: desktop, web: snap("Renegade\u{200B} ", artist: "Big Red Machine", playing: true,
                                                              bundle: webkit)), true,
                 "Spotify 镜像: 曲名按清洗后的比(零宽字符、首尾空白)")
 
-    expectEqual(M.nextWebSource(acceptedBundleID: webkit, acceptedIsSpotifyWebBrowser: true), webkit,
+    expectEqual(SpotifyConnectMirror.nextWebSource(acceptedBundleID: webkit, acceptedIsSpotifyWebBrowser: true), webkit,
                 "Spotify 镜像: 接受了配对网页版的浏览器 → 记下它")
-    expectEqual(M.nextWebSource(acceptedBundleID: spotify, acceptedIsSpotifyWebBrowser: false), nil,
+    expectEqual(SpotifyConnectMirror.nextWebSource(acceptedBundleID: spotify, acceptedIsSpotifyWebBrowser: false), nil,
                 "Spotify 镜像: 接受了别的来源 → 清掉")
-    expectEqual(M.nextWebSource(acceptedBundleID: "", acceptedIsSpotifyWebBrowser: true), nil, "Spotify 镜像: 空 bundle id 不记")
+    expectEqual(SpotifyConnectMirror.nextWebSource(acceptedBundleID: "", acceptedIsSpotifyWebBrowser: true), nil, "Spotify 镜像: 空 bundle id 不记")
 
     expectEqual(ProcessAudioOutput.isRunningOutput(bundleID: ""), false, "进程音频输出: 空 bundle id 当没在输出")
     expectEqual(ProcessAudioOutput.isRunningOutput(bundleID: "me.yudaotor.lyrimuse.no-such-app"), false,
@@ -931,7 +988,6 @@ private func spotifyConnectMirrorTests() {
 
 @MainActor
 private func nowPlayingNoticeTests() {
-    typealias N = NowPlayingNotice
     func announce(enabled: Bool = true, title: String = "晴天", isPlaying: Bool = true, isBreak: Bool = false,
                   appIsActive: Bool = false, isFirstSighting: Bool = false, sinceStart: TimeInterval = 60) -> Bool {
         N.shouldAnnounce(enabled: enabled, title: title, isPlaying: isPlaying, isBreak: isBreak,
@@ -1016,28 +1072,32 @@ private func nowPlayingNoticeTests() {
 
 // ---- 常驻脚本进程(02 章决策 111) ----
 
+private final class ScriptHoldBox: @unchecked Sendable {
+    var result: ProcessRunner.Result?
+    let done = DispatchSemaphore(value: 0)
+}
+
 @MainActor
 private func scriptServerTests() {
-    typealias P = PersistentScriptServer
     let marker = "__END__"
     func text(_ d: Data?) -> String? { d.map { String(decoding: $0, as: UTF8.self) } }
 
-    let whole = P.parseResponse(Data("{\"a\":1}\n\n__END__ 0\nnext".utf8), endMarker: marker)
+    let whole = PersistentScriptServer.parseResponse(Data("{\"a\":1}\n\n__END__ 0\nnext".utf8), endMarker: marker)
     expectEqual(text(whole?.body), "{\"a\":1}\n", "常驻脚本: 结束行之前的是回答")
     expectEqual(whole?.status, 0, "常驻脚本: 结束行里是状态码")
     expectEqual(text(whole?.rest), "next", "常驻脚本: 结束行之后的字节留给下一次")
-    expectEqual(P.parseResponse(Data("{\"a\":1}\n__END__ 0".utf8), endMarker: marker) == nil, true,
+    expectEqual(PersistentScriptServer.parseResponse(Data("{\"a\":1}\n__END__ 0".utf8), endMarker: marker) == nil, true,
                 "常驻脚本: 结束行没读完整时还不算答完")
-    expectEqual(P.parseResponse(Data("x\n__END__ 1\n".utf8), endMarker: marker)?.status, 1, "常驻脚本: 非零状态码照传")
-    expectEqual(P.parseResponse(Data("x\n__END__ ?\n".utf8), endMarker: marker)?.status, -1, "常驻脚本: 状态码不是整数按失败")
-    expectEqual(text(P.parseResponse(Data("\n__END__ 0\n".utf8), endMarker: marker)?.body), "", "常驻脚本: 空回答")
+    expectEqual(PersistentScriptServer.parseResponse(Data("x\n__END__ 1\n".utf8), endMarker: marker)?.status, 1, "常驻脚本: 非零状态码照传")
+    expectEqual(PersistentScriptServer.parseResponse(Data("x\n__END__ ?\n".utf8), endMarker: marker)?.status, -1, "常驻脚本: 状态码不是整数按失败")
+    expectEqual(text(PersistentScriptServer.parseResponse(Data("\n__END__ 0\n".utf8), endMarker: marker)?.body), "", "常驻脚本: 空回答")
 
     expectEqual(MediaControlClient.getServerRequest(for: ["--now", "--no-artwork", "--micros"]), "now no_artwork micros",
                 "常驻取数: get 的参数换成适配器的选项名")
     expectEqual(MediaControlClient.getServerRequest(for: []), "", "常驻取数: 不带参数就是空请求")
     expectEqual(MediaControlClient.getServerRequest(for: ["--now", "--human-readable"]), nil, "常驻取数: 不认的参数走子进程")
 
-    // 假脚本:回答「pid 第几次 请求」;hang 卡住、die 直接退出、fail 回状态码 1。
+    // 假脚本:回答「pid 第几次 请求」;hang 卡住、die 直接退出、fail 回状态码 1;hold 等到第一个参数指的文件出现才答。
     let fake = #"""
     $| = 1;
     my $n = 0;
@@ -1045,13 +1105,14 @@ private func scriptServerTests() {
         chomp $line;
         $n++;
         sleep 30 if $line eq 'hang';
+        select(undef, undef, undef, 0.01) until $line ne 'hold' || -e $ARGV[0];
         exit 1 if $line eq 'die';
         my $status = $line eq 'fail' ? 1 : 0;
         print "$$ $n $line\n__END__ $status\n";
     }
     """#
-    func server(recycle: Int) -> P {
-        P(label: "selftest", endMarker: marker, recycleAfterRequests: recycle, disableAfterFailures: 2,
+    func server(recycle: Int) -> PersistentScriptServer {
+        PersistentScriptServer(label: "selftest", endMarker: marker, recycleAfterRequests: recycle, disableAfterFailures: 2,
           launch: { .init(executable: "/usr/bin/perl", arguments: ["-e", fake]) })
     }
     func fields(_ r: ProcessRunner.Result?) -> [String] { (text(r?.stdout) ?? "").split(separator: " ").map(String.init) }
@@ -1066,10 +1127,10 @@ private func scriptServerTests() {
                 "常驻脚本: 答满次数换新进程")
     let failed = s.request("fail", timeout: 5)
     expectEqual(failed?.status == 1 && failed?.succeeded == false, true, "常驻脚本: 脚本报的状态码照子进程退出码交回")
-    let started = Date()
+    // hang 要 30 秒后才答:答了就是 timedOut == false,所以 timedOut 本身说明没等它。
     let hung = s.request("hang", timeout: 0.15)
     let launchesAfterHang = s.launchCount
-    expectEqual(hung?.timedOut == true && Date().timeIntervalSince(started) < 2, true, "常驻脚本: 超时按 timedOut 交回")
+    expectEqual(hung?.timedOut == true, true, "常驻脚本: 超时按 timedOut 交回")
     let afterHang = fields(s.request("d", timeout: 5))
     expectEqual(afterHang.count == 3 && afterHang[1] == "1" && s.launchCount == launchesAfterHang + 1, true,
                 "常驻脚本: 超时杀掉、下次重开")
@@ -1077,7 +1138,7 @@ private func scriptServerTests() {
     s.stop()
 
     // 按回答字节数换:每次回答约二十字节,累计过 30 字节的那一次答完就换。
-    let bySize = P(label: "selftest", endMarker: marker, recycleAfterRequests: 100, recycleAfterBytes: 30,
+    let bySize = PersistentScriptServer(label: "selftest", endMarker: marker, recycleAfterRequests: 100, recycleAfterBytes: 30,
                    disableAfterFailures: 2, launch: { .init(executable: "/usr/bin/perl", arguments: ["-e", fake]) })
     let s1 = fields(bySize.request("aaaaaaaaaa", timeout: 5))
     let s2 = fields(bySize.request("bbbbbbbbbb", timeout: 5))
@@ -1085,21 +1146,53 @@ private func scriptServerTests() {
     expectEqual(s1.count == 3 && s2.count == 3 && s3.count == 3 && s1[0] == s2[0] && s3[0] != s1[0] && s3[1] == "1"
                 && bySize.launchCount == 2, true, "常驻脚本: 回答累计到字节上限换新进程")
     bySize.stop()
+
+    // 闲置关进程:判法是纯函数;真进程闲够了被关掉,下次问再起一个。
+    let idleT0 = Date(timeIntervalSince1970: 1_000_000)
+    expectEqual(PersistentScriptServer.idleCheck(lastUsed: idleT0, now: idleT0.addingTimeInterval(30), idleStop: 30, running: true), .stop,
+                "常驻脚本闲置: 闲满时长就关")
+    expectEqual(PersistentScriptServer.idleCheck(lastUsed: idleT0, now: idleT0.addingTimeInterval(10), idleStop: 30, running: true),
+                .recheck(after: 20), "常驻脚本闲置: 中途又被问过,按最后一次用的时刻补齐差的那段再查")
+    expectEqual(PersistentScriptServer.idleCheck(lastUsed: idleT0, now: idleT0.addingTimeInterval(99), idleStop: 30, running: false), .done,
+                "常驻脚本闲置: 进程已经没了(换新、超时杀掉)就不再查")
+    expectEqual(PersistentScriptServer.idleCheck(lastUsed: nil, now: idleT0, idleStop: 30, running: true), .done,
+                "常驻脚本闲置: 没问过不查")
+    let idler = PersistentScriptServer(label: "selftest idle", endMarker: marker, recycleAfterRequests: 100, idleStop: 0.1,
+                   disableAfterFailures: 2, launch: { .init(executable: "/usr/bin/perl", arguments: ["-e", fake]) })
+    let firstIdle = fields(idler.request("a", timeout: 5))
+    let idleDeadline = Date().addingTimeInterval(3)
+    while idler.currentPID != nil, Date() < idleDeadline { Thread.sleep(forTimeInterval: 0.02) }
+    let afterIdle = fields(idler.request("b", timeout: 5))
+    expectEqual(firstIdle.count == 3 && afterIdle.count == 3 && afterIdle[0] != firstIdle[0] && afterIdle[1] == "1"
+                && idler.idleStopCount == 1 && idler.launchCount == 2, true, "常驻脚本闲置: 闲够了关掉,下次问再起")
+    idler.stop()
     // 进程被前一个请求占着:等锁也算在 timeout 里,等不到交 nil(调用方起子进程),不排到前一个答完。
-    let busy = server(recycle: 100)
+    // hold 占着进程直到测试建出放行文件:它照常答完(没超时)就说明下面两次都是在它占着时交回的,没排到它后面。
+    // 等钩子报 hold 拿到锁再开第二个调用,别按固定时长猜;5 秒上限只在被测代码真去排队时才等得满。见 15 章决策 151。
+    let releaseFile = NSTemporaryDirectory() + "lyrimuse-selftest-hold-\(UUID().uuidString)"
+    let holding = DispatchSemaphore(value: 0)
+    let busy = PersistentScriptServer(label: "selftest", endMarker: marker, recycleAfterRequests: 100, disableAfterFailures: 2,
+                                      onAcquired: { if $0 == "hold" { holding.signal() } },
+                                      launch: { .init(executable: "/usr/bin/perl", arguments: ["-e", fake, releaseFile]) })
     _ = busy.request("warm", timeout: 5)
-    let launchesBeforeHang = busy.launchCount
-    // 占锁的请求要比断言窗口长得多:CI 机器慢,线程起来、拿到锁都可能要上百毫秒。
-    let hanging = Thread { _ = busy.request("hang", timeout: 2) }
-    hanging.start()
-    Thread.sleep(forTimeInterval: 0.3)
-    let waitStarted = Date()
+    let launchesBeforeHold = busy.launchCount
+    let held = ScriptHoldBox()
+    let holder = Thread {
+        held.result = busy.request("hold", timeout: 5)
+        held.done.signal()
+    }
+    holder.start()
+    let holdStarted = holding.wait(timeout: .now() + 5) == .success
     let queued = busy.request("x", timeout: 0.1)
-    expectEqual(queued == nil && Date().timeIntervalSince(waitStarted) < 1, true, "常驻脚本: 等锁超时交 nil")
     let whileBusy = busy.send("y", timeout: 0.1)
+    FileManager.default.createFile(atPath: releaseFile, contents: nil)
+    _ = held.done.wait(timeout: .now() + 10)
+    try? FileManager.default.removeItem(atPath: releaseFile)
+    let heldThroughout = held.result.map { !$0.timedOut && $0.status == 0 } == true
+    expectEqual(holdStarted && queued == nil && heldThroughout, true, "常驻脚本: 等锁超时交 nil")
     if case .busy = whileBusy {
-        // launchCount 要等占锁的那次超时放手才读得到。
-        expectEqual(busy.launchCount, launchesBeforeHang, "常驻脚本: 被占着交 busy,不另起进程")
+        // launchCount 要等占锁的那次放手才读得到。
+        expectEqual(busy.launchCount, launchesBeforeHold, "常驻脚本: 被占着交 busy,不另起进程")
     } else {
         expectEqual("\(whileBusy)", "busy", "常驻脚本: 被占着交 busy,不另起进程")
     }
@@ -1109,7 +1202,6 @@ private func scriptServerTests() {
     }
 
     // 播放器读数:每家一个常驻 osascript,一家卡住只杀它自己那个;被占着不另起 osascript;实测会卡的几家卡住后退避。
-    typealias Stall = PlayerScriptStall
     expectEqual([Stall.stalled(succeeded: false, elapsed: 10.0, timeout: 5), Stall.stalled(succeeded: false, elapsed: 4.6, timeout: 5),
                  Stall.stalled(succeeded: false, elapsed: 0.2, timeout: 5), Stall.stalled(succeeded: true, elapsed: 6, timeout: 5)],
                 [true, true, false, false],
@@ -1156,9 +1248,32 @@ private func scriptServerTests() {
                 "常驻取封面(契约): 先问取封面的常驻进程,用不上再起子进程")
     expectEqual(sourceBytes(clientSource, contain: "recycleAfterRequests: artworkServerRecycleAfterRequests, recycleAfterBytes: artworkServerRecycleAfterBytes,"), true,
                 "常驻取封面(契约): 取封面的常驻进程按次数和字节数换新")
+    expectEqual(sourceBytes(clientSource, contain: "idleStop: artworkServerIdleStop, launch: { getServerLaunch() })"), true,
+                "常驻取封面(契约): 取封面的常驻进程闲置就关")
+    let getServerDecl = sourceBody("static let getServer = PersistentScriptServer(", in: clientSource)
+    expectEqual(!getServerDecl.isEmpty && !sourceBytes(getServerDecl, contain: "idleStop"), true,
+                "常驻取数(契约): 每拍轮询那个不闲置关")
+    expectEqual(MediaControlClient.artworkServerIdleStop > 15, true, "常驻取封面: 闲置阈值比取封面重试的最长间隔(15 秒)长")
+    expectEqual(MediaControlClient.appleScriptServerNames.allSatisfy { MediaControlClient.appleScriptServerPlayers[$0] != nil }, true,
+                "播放器 osascript: 每个请求名都对得上一个播放器")
+    expectEqual(MediaControlClient.appleScriptServerName(forPlayerBundleID: "com.apple.Music"), "music",
+                "播放器 osascript: Apple Music 退出关 music 那个")
+    expectEqual(MediaControlClient.appleScriptServerName(
+        forPlayerBundleID: PlayerBundleAliases.canonical("com.audirvana.Audirvana-Origin")), "audirvana",
+                "播放器 osascript: Audirvana 别的版本按本体认")
+    expectEqual(MediaControlClient.appleScriptServerName(forPlayerBundleID: "com.netease.163music"), nil,
+                "播放器 osascript: 没有常驻 osascript 的播放器不关什么")
+    let playerExitedBody = sourceBody("public static func playerExited(bundleID: String, pid: pid_t) {", in: clientSource)
+    expectEqual(sourceHas(playerExitedBody, "DispatchQueue.global(qos: .utility).async {")
+                && sourceHas(playerExitedBody, "!PlayerProcess.isRunning(bundleID: bundleID, excludingPID: pid)"), true,
+                "播放器 osascript(契约): 退出时在后台队列关,同一播放器还有进程在跑不关")
+    let quitWatcherSource = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("lyrimuse/Settings/PlayerQuitWatcher.swift"), encoding: .utf8)) ?? ""
+    expectEqual(sourceHas(sourceBody("private func exited(_ bundleID: String, pid: pid_t) {", in: quitWatcherSource),
+                          "MediaControlClient.playerExited(bundleID: bundleID, pid: pid)"), true,
+                "播放器 osascript(契约): 播放器退出的汇合处通知关它的 osascript")
 
     // 常驻 helper(焦点被占时单问那一份):请求行拼法;本机装着 helper 时真跑一次脚本,问一个没在报的 App 答 null。
-    typealias NPC = NowPlayingClientsProbe
     expectEqual(NPC.snapshotServerRequest(bundleID: "com.netease.163music", ratePlaying: false), "com.netease.163music",
                 "常驻 helper: 请求行就是 bundle id")
     expectEqual(NPC.snapshotServerRequest(bundleID: "com.kugou.mac", ratePlaying: true), "com.kugou.mac rate-playing",
@@ -1170,9 +1285,13 @@ private func scriptServerTests() {
         .appendingPathComponent("LyrimuseCore/Local/NowPlayingClientsProbe.swift"), encoding: .utf8)) ?? ""
     expectEqual(sourceHas(probeSource, ".flatMap({ snapshotServer.request($0, timeout: timeout) }) ?? ProcessRunner.run(\"/usr/bin/perl\", arguments, timeout: timeout),"), true,
                 "常驻 helper(契约): 单问那一份先问常驻进程,用不上再起 perl")
+    expectEqual(sourceBytes(probeSource, contain: "recycleAfterRequests: snapshotServerRecycleAfterRequests, idleStop: snapshotServerIdleStop,"),
+                true, "常驻 helper(契约): 常驻 helper 闲置就关")
+    expectEqual(NPC.snapshotServerIdleStop > MediaControlClient.pausedFocusSlowScanInterval, true,
+                "常驻 helper: 闲置阈值比扫全部会话的最慢节拍长,问着时不反复关了又起")
     let installedHelper = "/Applications/Lyrimuse.app/Contents/Resources/nowplaying-clients/libnowplaying-clients.dylib"
     if FileManager.default.isReadableFile(atPath: installedHelper) {
-        let npc = P(label: "selftest npc", endMarker: "__LYRIMUSE_SCRIPT_END__", recycleAfterRequests: 10,
+        let npc = PersistentScriptServer(label: "selftest npc", endMarker: "__LYRIMUSE_SCRIPT_END__", recycleAfterRequests: 10,
                     launch: { .init(executable: "/usr/bin/perl", arguments: ["-e", NPC.snapshotServerScript, installedHelper]) })
         let none = npc.request("com.example.selftest.none", timeout: 5)
         expectEqual(text(none?.stdout)?.trimmingCharacters(in: .whitespacesAndNewlines) == "null" && none?.succeeded == true,
@@ -1194,7 +1313,7 @@ private func scriptServerTests() {
         let stat = r.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines)
         return stat.isEmpty || stat.hasPrefix("Z")
     }
-    let jxa = P(label: "selftest jxa", endMarker: "__LYRIMUSE_SCRIPT_END__", recycleAfterRequests: 100,
+    let jxa = PersistentScriptServer(label: "selftest jxa", endMarker: "__LYRIMUSE_SCRIPT_END__", recycleAfterRequests: 100,
                 launch: { .init(executable: "/usr/bin/osascript",
                                 arguments: ["-l", "JavaScript", "-e", MediaControlClient.appleScriptServerScript]) })
     let unknown = jxa.request("selftest-no-such-player", timeout: 10)
@@ -1401,8 +1520,7 @@ private func runSpotifyWebProbeJS(_ js: String, _ page: SpotifyWebPageStub) -> S
 
 @MainActor
 private func spotifyWebProbeScriptTests() {
-    typealias P = BrowserPositionProbe
-    guard let js = P.filledSiteScript(platformID: "spotifyWeb", expectedDuration: 215.4) else {
+    guard let js = BrowserPositionProbe.filledSiteScript(platformID: "spotifyWeb", expectedDuration: 215.4) else {
         expectEqual(true, false, "Spotify 网页版探针: 站点规则里没有 spotifyWeb")
         return
     }
@@ -1410,14 +1528,17 @@ private func spotifyWebProbeScriptTests() {
     expectEqual(["__EXPECT__", "__TOL__", "__CT_SLACK__", "__SP_SLACK__"].contains { js.contains($0) }, false,
                 "Spotify 网页版探针: 占位符都填掉了")
     func read(_ page: SpotifyWebPageStub) -> BrowserPositionProbe.Reading? {
-        runSpotifyWebProbeJS(js, page).flatMap { P.parseReading(fromOsascriptOutput: $0) }
+        runSpotifyWebProbeJS(js, page).flatMap { BrowserPositionProbe.parseReading(fromOsascriptOutput: $0) }
     }
 
+    let beforeRead = Date()
     let playing = read(SpotifyWebPageStub())
+    let afterRead = Date()
     expectEqual(playing?.seconds, 45, "Spotify 网页版探针: 整秒文字照旧交出")
     expectEqual(playing.flatMap { $0.precise.map { abs($0.seconds - 45.5) < 0.1 } }, true,
                 "Spotify 网页版探针: 播放器状态外推出毫秒位置(45.3 秒 + 状态过去的 0.2 秒)")
-    expectEqual(playing.flatMap { $0.precise.map { abs($0.readAt.timeIntervalSinceNow) < 5 } }, true,
+    // 读数时刻是 JS 的 Date.now() 整毫秒,比读之前那一刻最多早 1 毫秒。
+    expectEqual(playing.flatMap { $0.precise.map { $0.readAt >= beforeRead.addingTimeInterval(-0.002) && $0.readAt <= afterRead } }, true,
                 "Spotify 网页版探针: 精确读数带读它那一刻的墙钟")
     expectEqual(playing?.spotifyTrackID, "4uLU6hMCjMI75M1A2tKUQC", "Spotify 网页版探针: 交出曲目 ID")
 
@@ -1465,53 +1586,51 @@ private func spotifyWebProbeScriptTests() {
     expectEqual(runSpotifyWebProbeJS(js, pausedPage)?.contains("|1|"), true, "Spotify 网页版探针: 标题没有分隔符判暂停")
     expectEqual(read(pausedPage) == nil, true, "Spotify 网页版探针: 暂停的页面整条不采信")
 
-    expectEqual(P.parseReading(fromOsascriptOutput: "45|0||@45.5,1790000000000|spotify:track:short")?.spotifyTrackID, nil,
+    expectEqual(BrowserPositionProbe.parseReading(fromOsascriptOutput: "45|0||@45.5,1790000000000|spotify:track:short")?.spotifyTrackID, nil,
                 "Spotify 网页版探针: ID 不是 22 位 base62 就不认")
-    expectEqual(P.parseReading(fromOsascriptOutput: "57|0|||#e-ORhEE9VVg,MUSIC_VIDEO_TYPE_OMV")?.spotifyTrackID, nil,
+    expectEqual(BrowserPositionProbe.parseReading(fromOsascriptOutput: "57|0|||#e-ORhEE9VVg,MUSIC_VIDEO_TYPE_OMV")?.spotifyTrackID, nil,
                 "Spotify 网页版探针: YouTube Music 的第五段不当成曲目 ID")
 }
 
 @MainActor
 private func webProbeTitleGuardTests() {
-    typealias P = YouTubeMusicAdProbe
-    typealias Y = YouTubeMusicWebControls
     let song = "Already Gone"
     let video = "Blender - Big Buck Bunny 60fps 4K"
 
     // 契约:模板仍不含双引号 / 反斜杠,填过的那份也一样(标题按 UTF-16 码元写成 String.fromCharCode)。
-    let filled = P.probeJS(title: "Live at \"Budokan\" \\ 'x' | y", playing: true)
+    let filled = YouTubeMusicAdProbe.probeJS(title: "Live at \"Budokan\" \\ 'x' | y", playing: true)
     expectEqual(filled.contains("\""), false, "标题核对: 填进标题之后 JS 里仍没有双引号")
     expectEqual(filled.contains("\\"), false, "标题核对: 填进标题之后 JS 里仍没有反斜杠")
-    expectEqual(P.probeJS.contains("__TITLEGUARD__") && P.probeJS.contains("__PLAYING__"), true,
+    expectEqual(YouTubeMusicAdProbe.probeJS.contains("__TITLEGUARD__") && YouTubeMusicAdProbe.probeJS.contains("__PLAYING__"), true,
                 "标题核对: 探针模板留着标题核对和在不在放两个占位")
     expectEqual(filled.contains("__"), false, "标题核对: 注入的那份占位都填上了")
-    expectEqual(P.jsString(""), "''", "标题核对: 空标题写成空串")
+    expectEqual(YouTubeMusicAdProbe.jsString(""), "''", "标题核对: 空标题写成空串")
 
     // ① 探针:页面放的就是这一首 → 照常读数;放的是别的(普通视频那次)→ NOTFOUND,模板接着找、找不到就按没有 YT Music 页处理。
-    expectEqual(runPageJS(P.probeJS(title: song, playing: true), mediaTitle: song, documentTitle: "\(song) | YouTube Music",
+    expectEqual(runPageJS(YouTubeMusicAdProbe.probeJS(title: song, playing: true), mediaTitle: song, documentTitle: "\(song) | YouTube Music",
                           paused: false), "0|0|0||", "标题核对: 页面上放的就是这一首 → 照常读数")
-    let mismatch = runPageJS(P.probeJS(title: video, playing: true), mediaTitle: "Liese 全新登場",
+    let mismatch = runPageJS(YouTubeMusicAdProbe.probeJS(title: video, playing: true), mediaTitle: "Liese 全新登場",
                              documentTitle: "YouTube Music", paused: true)
     expectEqual(mismatch, "NOTFOUND", "标题核对: 另一页暂停在广告上、快照是普通视频 → 这一页不答(真机复现那次)")
-    expectEqual(P.parse(mismatch ?? ""), nil, "标题核对: 不答就没有读数,广告闸 fail-closed 拒掉普通视频")
-    expectEqual(P.isNotFound(mismatch ?? ""), true, "标题核对: 不答按 NOTFOUND 记,30 秒内同一条不再遍历标签页(决策 53)")
-    expectEqual(runPageJS(P.probeJS(title: song, playing: true), mediaTitle: " already gone ", documentTitle: "",
+    expectEqual(YouTubeMusicAdProbe.parse(mismatch ?? ""), nil, "标题核对: 不答就没有读数,广告闸 fail-closed 拒掉普通视频")
+    expectEqual(YouTubeMusicAdProbe.isNotFound(mismatch ?? ""), true, "标题核对: 不答按 NOTFOUND 记,30 秒内同一条不再遍历标签页(决策 53)")
+    expectEqual(runPageJS(YouTubeMusicAdProbe.probeJS(title: song, playing: true), mediaTitle: " already gone ", documentTitle: "",
                           paused: false), "0|0|0||", "标题核对: 首尾空白、大小写不论")
-    expectEqual(runPageJS(P.probeJS(title: song, playing: true), mediaTitle: nil, documentTitle: "\(song) | YouTube Music",
+    expectEqual(runPageJS(YouTubeMusicAdProbe.probeJS(title: song, playing: true), mediaTitle: nil, documentTitle: "\(song) | YouTube Music",
                           paused: false), "0|0|0||", "标题核对: 没有 mediaSession 时退回 document.title 去掉「 | YouTube Music」")
-    expectEqual(runPageJS(P.probeJS(title: song, playing: true), mediaTitle: nil, documentTitle: "\(song) - YouTube Music",
+    expectEqual(runPageJS(YouTubeMusicAdProbe.probeJS(title: song, playing: true), mediaTitle: nil, documentTitle: "\(song) - YouTube Music",
                           paused: false), "0|0|0||", "标题核对: 「 - YouTube Music」后缀同样去掉")
-    expectEqual(runPageJS(P.probeJS(title: "YouTube Music", playing: true), mediaTitle: nil, documentTitle: "YouTube Music",
+    expectEqual(runPageJS(YouTubeMusicAdProbe.probeJS(title: "YouTube Music", playing: true), mediaTitle: nil, documentTitle: "YouTube Music",
                           paused: false), "NOTFOUND", "标题核对: 只有裸的「YouTube Music」标题当拿不到,不拿它去配")
-    expectEqual(runPageJS(P.probeJS(title: "", playing: true), mediaTitle: song, documentTitle: "", paused: false),
+    expectEqual(runPageJS(YouTubeMusicAdProbe.probeJS(title: "", playing: true), mediaTitle: song, documentTitle: "", paused: false),
                 "NOTFOUND", "标题核对: 快照没有标题 → 不答")
 
     // ② 暂停页:快照在放时暂停着的那一页不算(交回 STALE,parse 不认、不进缓存);快照也暂停着时照常交回(「暂停中」)。
-    let stale = runPageJS(P.probeJS(title: song, playing: true), mediaTitle: song, documentTitle: "", paused: true)
+    let stale = runPageJS(YouTubeMusicAdProbe.probeJS(title: song, playing: true), mediaTitle: song, documentTitle: "", paused: true)
     expectEqual(stale, "PAUSED:STALE", "暂停页: 快照在放、这一页暂停着 → 只给一个认不出的备选")
-    expectEqual(P.parse("STALE"), nil, "暂停页: 模板交回的 STALE 解不出读数,不拿它判广告、补专辑")
-    expectEqual(P.isNotFound("STALE"), false, "暂停页: STALE 不按 NOTFOUND 记(走失败退避,用户刚按暂停那一拍很快会再探)")
-    expectEqual(runPageJS(P.probeJS(title: song, playing: false), mediaTitle: song, documentTitle: "", paused: true),
+    expectEqual(YouTubeMusicAdProbe.parse("STALE"), nil, "暂停页: 模板交回的 STALE 解不出读数,不拿它判广告、补专辑")
+    expectEqual(YouTubeMusicAdProbe.isNotFound("STALE"), false, "暂停页: STALE 不按 NOTFOUND 记(走失败退避,用户刚按暂停那一拍很快会再探)")
+    expectEqual(runPageJS(YouTubeMusicAdProbe.probeJS(title: song, playing: false), mediaTitle: song, documentTitle: "", paused: true),
                 "PAUSED:0|0|0||", "暂停页: 快照也暂停着 → 照常交回读数,「暂停中」不被当成没探到")
 
     // ③ 网页版控制:读写都只认放着这一首的页面。

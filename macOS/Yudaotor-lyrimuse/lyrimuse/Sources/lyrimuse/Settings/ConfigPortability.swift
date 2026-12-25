@@ -92,13 +92,19 @@ enum ConfigPortability {
         TelemetryService.Keys.enabledSince,
         TelemetryService.Keys.installOrigin,
         TelemetryActivity.storageKey,
+        TelemetryActivity.performanceKey,
+        TelemetryFirstDay.storageKey,
         // 更新后的提示(WhatsNewCenter):上次启动的版本、基准、面板横条出过哪一版,都是这台机器的。
         WhatsNewCenter.Keys.lastLaunchedVersion,
         WhatsNewCenter.Keys.baseline,
         WhatsNewCenter.Keys.bannerShown,
         WhatsNewCenter.Keys.knownLanguagePacks,
         WhatsNewCenter.Keys.languageOffer,
+        // 「点个 star」那一行从哪天、哪些歌起算是这台机器的;处理过没有(`handled`)跟着人走,不列在这里。
+        StarPromptCenter.Keys.since,
+        StarPromptCenter.Keys.songs,
         "np:romanizationDefaultMigrated",
+        "np:translationDefaultPinned",
         // 验证脚本切界面语言期间钉住听歌报告语言用的,脚本跑完就删。
         ReportLanguage.debugPinKey,
         "np:hasShownAutomationOnboarding",
@@ -124,13 +130,16 @@ enum ConfigPortability {
         "np:accessibilityEverGranted",
         // 查到的内置 Last.fm key 开没开通 Pro(LastfmMirrorStatusWatcher.builtinProDefaultsKey):只是几小时的缓存,新机器自己再问。
         "np:lastfmBuiltinPro",
+        // 镜像上读到的内置 key Pro 到期日(LastfmMirrorStatusWatcher.builtinProTermDefaultsKey):同上一条。
+        "np:lastfmBuiltinProTerm",
         // 用个人 key 时已连接账号开没开通 Pro(LastfmMirrorStatusWatcher.ownProDefaultsKey):同上一条。
         "np:lastfmOwnPro",
-        // 已连接页 Pro 与赞助说明点过「隐藏」(LastfmMirrorStatusWatcher.sponsorNoteDismissedDefaultsKey):这台机器上的提示状态。
-        "np:lastfmSponsorNoteDismissed",
         // 收听里程碑报过哪几档、累计数上次看到多少(ListenMilestoneCenter)—— 跟上面
         // np:unknownPlayerNotices 同一类「这台机器报过没有」。
         "np:listenMilestoneLedger",
+        // 各浏览器的 Lyrimuse 扩展最近一次连上的时刻:说的是这台机器上的浏览器装没装扩展。
+        BrowserExtensionBridge.lastSeenDefaultsKey,
+        BrowserExtensionBridge.installHintedDefaultsKey,
         // 网页歌词局域网链接的密钥:换一台机器就该是另一把,也不该随备份、镜像、诊断带出去。
         "np:webLyricsToken",
         "np:obsLyricsToken",
@@ -156,6 +165,11 @@ enum ConfigPortability {
         LyricsWindowOpenRecord.invisibleOpenKey,
         // Discord「暂时隐藏」到几点(DiscordPresenceController.hiddenUntilKey):眼下这一段的状态,不是偏好。
         "np:discordHiddenUntil",
+        // 这台机器各播放器停着的测试曲(ScrobbleHold.ParkedTracks,Discord 与「上次在听」各一份):播放器状态是这台机器的。
+        "np:discordParkedTestTracks",
+        "np:lastTrackParkedTestTracks",
+        // 停播前那一集播客的封面地址,跟「上次在听」一样是这台机器此刻的状态。
+        EpisodeCover.defaultsKey,
         "np:launchAtLoginEnabled",
         // launchAtLoginEnabled 的同类,补上 —— 判据(见本组注释末尾"装没装
         // LaunchAgent 是机器状态")对它一字不差地成立:它记的是"这台机器上装没装引擎
@@ -171,6 +185,8 @@ enum ConfigPortability {
         // 让那台机器默认收测试版,正好把这道闸绕开;而且它开着时 Sparkle 会多查一次 GitHub Release 列表,
         // 新机器上的人未必知道自己在收什么。宁可在新机器上自己再开一次。
         "np:receiveBetaUpdates",
+        // 「更新源」跟这台机器所在的网络有关,换到别的网络下的机器未必合适;新机器默认自动档按地区挑。
+        "np:updateSource",
         // 「这台机器上哪个浏览器的 JS 自检通过过、在什么时候」。是这台机器上那几个浏览器的状态,不是偏好:
         // 带去新机器的话,那边从没开过 JS 开关的浏览器也会显示「上次检测已生效」。
         "np:browserJSVerifiedAtJSON",
@@ -245,7 +261,31 @@ enum ConfigPortability {
         // 「标注读音的语言」的两个一次性标记:新加的语言要不要默认打开,由 np:romanizationScriptsKnown 判。
         "np:romanizationWorldMigrated",
         "np:romanizationScriptsWorldAware",
+        // Last.fm 已连接页 Pro 与赞助说明卡点过「隐藏」:那张卡撤掉了,赞助入口并进统计、榜单的说明卡(12 章决策 174)。
+        "np:lastfmSponsorNoteDismissed",
     ]
+
+    /// 改了名的键:旧键 → 新键。启动时旧值搬到新键(新键已有值时以新键为准)、删掉旧键。
+    /// ListenBrainz 页的界面状态原先用 `settings:`(不导出),跟 Last.fm 页对齐改成 `np:`。见 12 章决策 137。
+    static let renamedDefaultsKeys: [String: String] = [
+        "settings:listenBrainzSection": SettingsSearchCatalog.listenBrainzSectionKey,
+        "settings:listenBrainzChartCollapsed": ListeningChartCardKeys.listenBrainz.collapsed,
+        "settings:listenBrainzChartKind": ListeningChartCardKeys.listenBrainz.kind,
+        "settings:listenBrainzChartPeriod": ListeningChartCardKeys.listenBrainz.period,
+        "settings:listenBrainzChartRows": ListeningChartCardKeys.listenBrainz.rows,
+        "settings:listenBrainzHoursSpan": ListeningFootprintKeys.listenBrainz.span,
+        "settings:listenBrainzFootprintDetail": ListeningFootprintKeys.listenBrainz.detail,
+    ]
+
+    /// 按 `renamedDefaultsKeys` 搬一次。启动时调,幂等。
+    static func migrateRenamedDefaults(_ defaults: UserDefaults = .standard) {
+        for (old, new) in renamedDefaultsKeys {
+            guard let value = defaults.object(forKey: old) else { continue }
+            if defaults.object(forKey: new) == nil { defaults.set(value, forKey: new) }
+            defaults.removeObject(forKey: old)
+            logger.notice("migrated renamed default key \(old, privacy: .public)")
+        }
+    }
 
     /// 导出/导入都要跳过的键 = 机器专属的 + 已经死掉的。
     private static let excludedDefaultsKeys: Set<String> =
@@ -354,7 +394,8 @@ enum ConfigPortability {
             if let fileObj = configObj as? [String: Any] {
                 let vault = CredentialVaultStore.shared.load()
                 lastExportOmittedCredentials = vault == nil
-                bundle["config"] = CredentialVault.overlay(fileObj, vault: vault ?? [:])
+                // 翻译服务的密钥不随包走(包是明文、会自动写进 iCloud),换机器后重新填。
+                bundle["config"] = CredentialVault.strippingKeychainOnly(CredentialVault.overlay(fileObj, vault: vault ?? [:]))
             } else {
                 bundle["config"] = configObj
             }
@@ -435,7 +476,7 @@ enum ConfigPortability {
                     // 导入的这份就是全部账号:本机钥匙串里的旧凭据清掉,否则包里没有的账号会被叠回来、照旧连着。
                     // 清不掉(钥匙串锁着)时包里有值的照样生效(文件优先),只报这一部分没成。
                     do {
-                        try CredentialVaultStore.shared.clearAccountCredentials()
+                        try CredentialVaultStore.shared.clearAccountCredentials(keepingKeychainOnly: true)
                     } catch {
                         logger.error("importData: clearing keychain credentials failed — \(String(describing: error), privacy: .public)")
                         lastImportFailures.append(L10n.t("钥匙串"))
@@ -541,8 +582,9 @@ enum ConfigPortability {
             FeatureSettingsStore.shared.suspendWritesForReset()
             AppSettingsMirror.writesSuspended = true
         }
-        // 遥测活动同理:先停记,删完偏好键再清内存里那份(14 章决策 230)。
+        // 遥测活动、装机当天小结同理:先停记,删完偏好键再清内存里那份(14 章决策 230)。
         TelemetryActivity.shared.isRecording = false
+        TelemetryFirstDay.shared.enabled = false
         var ok = true
         if FileManager.default.fileExists(atPath: configURL.path) {
             do { try FileManager.default.removeItem(at: configURL) }
@@ -571,6 +613,7 @@ enum ConfigPortability {
             clearedCount += 1
         }
         TelemetryActivity.shared.clear()
+        TelemetryFirstDay.shared.forget()
         // 镜像也要删。留着它下次启动就会被 restoreIfPristine 原样恢复回来 —— 用户点的
         // 那个"恢复到刚装完时的样子"等于白点。
         AppSettingsMirror.remove()

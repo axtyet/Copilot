@@ -26,7 +26,7 @@ enum NotchCardStyle: String, Codable, Hashable, CaseIterable {
 /// NotchLyricsView.swift(跟卡片本身的 UI 强相关),这里只负责持久化用的 rawValue。
 ///
 /// **只管稳态/展开那一套耳朵,管不到收起态**(没在播放且没 hover 时的 iPhone 灵动岛式
-/// 极简形态:左封面、右音浪)。收起态单侧耳宽是 `NotchMetrics.collapsedEarWidth` = 34pt,
+/// 极简形态:左封面、右音浪)。收起态单侧耳宽是 `NotchMetrics.collapsedEarWidth`(约 34pt),
 /// 11.5pt 字号下连两个汉字都装不下,不单独给它配一套。
 ///
 /// **音浪(EqualizerBars)不在这个列表里**,它恒定钉在右耳外缘 —— 它是播放指示灯不是内容,
@@ -100,8 +100,8 @@ enum MenuBarLyricsWidthMode: String, Codable, Hashable, CaseIterable {
 // 「歌词旁边那枚带播放进度的图标摆哪边」—— 仿酷狗菜单栏歌词:图标可选摆在最左或最右,
 // 图标上逐渐染色代表当前播放进度。
 //
-// 图标本身就是 `menuBarIconStyle` 那 12 款里当前选中的那一款:它是这个软件在菜单栏上的脸,
-// 而且是**模板图**,染色能直接复用歌词那套互补裁剪管线、跟旁边的歌词共用同两个颜色设置。
+// 图标本身就是 `menuBarIconStyle` 当前选中的那一款:它是这个软件在菜单栏上的脸,
+// 单色款又是**模板图**,染色能直接复用歌词那套互补裁剪管线、跟旁边的歌词共用同两个颜色设置。
 //
 // **只在显示歌词时出现**,跟"歌词收成小图标"那一态是两回事:那一态里图标本来就独占整格、
 // 还带着「图标动画」的 12 套动画,再叠一层进度染色要另定一条优先级规则,而暂停时进度本来
@@ -315,6 +315,8 @@ final class AppSettings: ObservableObject {
         static let showInDock = "np:showInDock"
         // 换歌时弹一条系统通知(NowPlayingNotifier)。
         static let nowPlayingNotifications = "np:nowPlayingNotifications"
+        // 「统计来源」:共用展示面读 Last.fm 还是 ListenBrainz(ListeningStatsHub)。
+        static let listeningStatsSource = ListeningStatsSourcePreference.storageKey
         // Discord「正在听」(DiscordPresenceController)。
         static let discordPresenceEnabled = "np:discordPresenceEnabled"
         static let discordStatusDisplay = "np:discordStatusDisplay"
@@ -375,7 +377,9 @@ final class AppSettings: ObservableObject {
         static let touchBarHidesControlStrip = "np:touchBarHidesControlStrip"
         static let touchBarExpandOnPlay = "np:touchBarExpandOnPlay"
         static let touchBarShowsMoreKey = "np:touchBarShowsMoreKey"
+        static let touchBarHidesCollapseKey = "np:touchBarHidesCollapseKey"
         static let touchBarCollapseWhenPaused = "np:touchBarCollapseWhenPaused"
+        static let touchBarPauseCollapseDelaySecs = "np:touchBarPauseCollapseDelaySecs"
         static let touchBarCollapseWhenNoLyrics = "np:touchBarCollapseWhenNoLyrics"
         static let touchBarCollapseWhileTyping = "np:touchBarCollapseWhileTyping"
         static let menuBarLyricsMaxChars = "np:menuBarLyricsMaxChars"
@@ -423,6 +427,7 @@ final class AppSettings: ObservableObject {
         static let notchCornerRadius = "np:notchCornerRadius"
         static let notchExpandedCornerRadius = "np:notchExpandedCornerRadius"
         static let foregroundColorHex = "np:foregroundColorHex"
+        static let overlayTranslationColorHex = "np:overlayTranslationColorHex"
         static let backgroundColorHex = "np:backgroundColorHex"
         // 悬浮歌词的字换成流动彩虹(配色主题的一项,`ColorTheme.rainbow`)。
         static let overlayRainbow = "np:overlayRainbow"
@@ -486,6 +491,8 @@ final class AppSettings: ObservableObject {
         static let hasCompletedOnboarding = "np:hasCompletedOnboarding"
         /// 罗马音默认值改为跟界面语言走时,老用户保留四项全开的那次迁移做过没有。机器状态,不随配置导出。
         static let romanizationDefaultMigrated = "np:romanizationDefaultMigrated"
+        /// 「显示译文」默认值改按界面语言判时,老用户补存只看系统的默认值那次做过没有。机器状态,不随配置导出。
+        static let translationDefaultPinned = "np:translationDefaultPinned"
         /// 随配置导出:存 `romanizationScripts` 的那一版认得哪些语言(`RomanizationScripts.addingNewLanguages`)。
         static let romanizationScriptsKnown = "np:romanizationScriptsKnown"
         static let hasOfferedICloudImport = "np:hasOfferedICloudImport"
@@ -510,6 +517,7 @@ final class AppSettings: ObservableObject {
         static let lyricsWindowHDRHighlight = "np:lyricsWindowHDRHighlight"
         static let lyricsWindowLyricsAlignment = "np:lyricsWindowLyricsAlignment"
         static let lyricsWindowControlScalePercent = "np:lyricsWindowControlScalePercent"
+        static let lyricsWindowTitleScalePercent = "np:lyricsWindowTitleScalePercent"
         static let lyricsWindowFontScalePercent = "np:lyricsWindowFontScalePercent"
         static let lyricsWindowRomanizationSizePercent = "np:lyricsWindowRomanizationSizePercent"
         static let lyricsWindowTranslationSizePercent = "np:lyricsWindowTranslationSizePercent"
@@ -624,6 +632,7 @@ final class AppSettings: ObservableObject {
         static let browserJSVerifiedAtJSON = "np:browserJSVerifiedAtJSON"
         /// 「接收测试版更新」。这台机器的偏好,不随配置搬家(见 ConfigPortability.machineLocalDefaultsKeys)。
         static let receiveBetaUpdates = "np:receiveBetaUpdates"
+        static let updateSource = "np:updateSource"
         static let youTubeMusicAutoSkipAds = "np:youTubeMusicAutoSkipAds"
         /// 「发送匿名使用数据」。随配置搬家;安装 ID 等遥测记账键是机器专属的(TelemetryService.Keys)。
         static let telemetryEnabled = "np:telemetryEnabled"
@@ -699,7 +708,7 @@ final class AppSettings: ObservableObject {
     static let defaultNotchHideInFullScreen = true
     /// 默认关:锁屏上的灵动岛谁路过都看得到在听什么。
     static let defaultNotchShowOnLockScreen = false
-    /// 默认开:某首歌第 100 / 1,000…… 次、累计跨过一档时灵动岛报一次喜(连着 Last.fm 才有)。
+    /// 默认开:某首歌第 100 / 1,000…… 次、累计跨过一档时灵动岛报一次喜(连着 Last.fm 或 ListenBrainz 才有,读统计来源那一边)。
     static let defaultNotchListenMilestones = true
     /// 默认开:换歌时新歌名从刘海里掉出来停几秒。
     static let defaultNotchShowsTrackDrop = true
@@ -820,7 +829,8 @@ final class AppSettings: ObservableObject {
     static let defaultMenuBarLyricsFontSize: CGFloat = 0
     /// 菜单栏歌词的副行。默认 `.nextLine`(提前看到下一句),跟灵动岛的 `defaultNotchSecondaryLine` 各管各的。
     /// 代价:开副行要把主行从 13pt 压到 10pt(项高不变,仍是 22pt)、「字号」滑杆随之让位,
-    /// 见 `LyricSecondaryLine` 与 06 章「副行:双排歌词」。
+    /// 见 `LyricSecondaryLine` 与 06 章「副行:双排歌词」。别改成 `.off`:没存过这个键的存量配置升级后第二行会消失,
+    /// 见 06 章决策 130。
     static let defaultMenuBarSecondaryLine = LyricSecondaryLine.nextLine
     static let defaultMenuBarSecondaryFallback = LyricSecondaryFallback.nextLine
 
@@ -840,7 +850,9 @@ final class AppSettings: ObservableObject {
     static let defaultTouchBarHidesControlStrip = true
     static let defaultTouchBarExpandOnPlay = false
     static let defaultTouchBarShowsMoreKey = true
+    static let defaultTouchBarHidesCollapseKey = false
     static let defaultTouchBarCollapseWhenPaused = false
+    static let defaultTouchBarPauseCollapseDelaySecs = TouchBarAutoPresent.defaultPauseCollapseDelaySecs
     static let defaultTouchBarCollapseWhenNoLyrics = false
     static let defaultTouchBarCollapseWhileTyping = false
 
@@ -888,6 +900,16 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// 「更新源」:检查更新读镜像还是 GitHub,自动档按系统地区挑、取不到再换另一个(Core `UpdateSource`、15 章决策 167)。
+    /// didSet 让 SparkleUpdaterManager 换源后在后台查一次。
+    @Published var updateSource: UpdateSource.Preference {
+        didSet {
+            guard updateSource != oldValue else { return }
+            defaults.set(updateSource.rawValue, forKey: Keys.updateSource)
+            SparkleUpdaterManager.shared.updateSourcePreferenceChanged()
+        }
+    }
+
     /// 「发送匿名使用数据」,默认开。didSet 通知 TelemetryService:关掉时清空记下的活动、不再发,打开时排一次检查。
     /// 发什么见 Core `Telemetry` 头注、14 章决策 149。
     @Published var telemetryEnabled: Bool {
@@ -904,26 +926,37 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(youTubeMusicAutoSkipAds, forKey: Keys.youTubeMusicAutoSkipAds) }
     }
 
-    /// 这台机器的用户读不读中文 —— 用系统的**首选语言列表**判,不是只看 App 界面语言:
-    /// 一个把系统语言设成英文、但语言列表里加了中文的用户,照样在听中文歌。
+    /// 系统首选语言列表里有没有中文(系统设成英文、列表里加了中文的人照样在听中文歌)。只看系统、不看界面语言,
+    /// 给繁简卡的显隐用(`ChineseVariant.settingsCardShown` 另外看界面语言);默认值和排列用 `UserLanguagePreference`。
     /// 只在启动时算一次就够了(系统语言不会在 App 运行期间变)。
-    static let userReadsChinese: Bool = Locale.preferredLanguages.contains(where: UILanguage.isChineseFamilyTag)
+    static let userReadsChinese: Bool = UserLanguagePreference.legacyReadsChinese(preferredLanguages: Locale.preferredLanguages)
 
-    /// 首选语言的**第一项**具体是不是简体中文(引导页"选择播放器"排序用,见
-    /// `PlaybackPlayer.onboardingDisplayOrder`)——跟上面 `userReadsChinese` 不是同一件事:
-    /// 那个问的是"这个人读不读中文"(列表里任意一项含中文就算,常用来决定要不要显示某个
-    /// 功能),这个问的是"排在最前面的偏好到底是简体还是繁体/别的",繁体中文(台/港/澳)
-    /// 地区用户在国内三家播放器上的使用率跟英文用户更接近,不该被并进简体那一档。
-    /// 判据是字符串前缀/子串匹配(跟 L10n.current 同一套朴素写法,不依赖
-    /// Locale.Language.script 这类新引入 API 在不同系统版本上的推断是否可靠):
-    /// 含 "hant"/"-tw"/"-hk"/"-mo" 里任意一个、或没写 Hans 的粤语 → 认成繁体;剩下的中文标签(裸 "zh"、
-    /// "zh-cn"、"zh-hans"、"zh-sg"、"yue-hans" 等)→ 简体。
-    static let userReadsSimplifiedChinese: Bool = {
-        guard let first = Locale.preferredLanguages.first, UILanguage.isChineseFamilyTag(first) else { return false }
-        // 判据本体在 LyrimuseCore 的 UILanguage(跟 L10n 的语言协商同一份):含 hans 一定简体、
-        // 含 hant 一定繁体,都没写才看 -TW / -HK / -MO 地区码。
-        return !UILanguage.isTraditionalChineseTag(first)
-    }()
+    /// 「显示译文」(歌词窗口、悬浮歌词两份)没改过时的默认值:界面语言手动选了就看它是不是中文,跟随系统时
+    /// 看系统首选语言列表里有没有中文。老用户升级时的处理见 init 里 `translationDefaultPinned`。
+    static var showTranslationDefault: Bool {
+        UserLanguagePreference.readsChinese(appLanguageOverride: L10n.languageOverride,
+                                            preferredLanguages: Locale.preferredLanguages)
+    }
+
+    /// 首选的是不是简体中文(播放器图标网格的排序用,见 `PlaybackPlayer.displayOrder`):界面实际用的是不是简体包
+    /// (`UserLanguagePreference.prefersSimplifiedChinese`,跟随系统时同 `L10n.current` 按首选语言列表协商)。跟「读不读中文」
+    /// 不是同一件事:繁体中文(台/港/澳)用户在国内三家播放器上的使用率跟英文用户更接近,不并进简体那一档。
+    /// 系统标签的简繁判据在 `UILanguage.isTraditionalChineseTag`:含 hans 一定简体,含 hant 或没写 Hans 的粤语认成繁体,
+    /// 都没写才看 -TW / -HK / -MO 地区码。
+    nonisolated static var userReadsSimplifiedChinese: Bool {
+        UserLanguagePreference.prefersSimplifiedChinese(appLanguageOverride: L10n.languageOverride,
+                                                        preferredLanguages: systemLanguages)
+    }
+    private static let systemLanguages = Locale.preferredLanguages
+
+    /// 老用户没碰过的「显示译文」开关补存只看系统的旧默认值(`UserLanguagePreference.pinnedLegacyDefault`)。
+    private static func pinLegacyTranslationDefault(_ key: String, in defaults: UserDefaults, migrated: Bool, current: Bool) {
+        guard let keep = UserLanguagePreference.pinnedLegacyDefault(
+            stored: defaults.object(forKey: key) as? Bool,
+            completedOnboarding: defaults.bool(forKey: Keys.hasCompletedOnboarding),
+            migrated: migrated, legacy: userReadsChinese, current: current) else { return }
+        defaults.set(keep, forKey: key)
+    }
 
     /// 歌词正文显示成简体还是繁体。默认 .off:原样显示歌词源给的写法,不做任何转换。
     @Published var lyricsChineseVariant: ChineseVariant {
@@ -1037,6 +1070,7 @@ final class AppSettings: ObservableObject {
         didSet {
             defaults.set(showInDock, forKey: Keys.showInDock)
             NSApp.setActivationPolicy(showInDock ? .regular : .accessory)
+            if showInDock { FestivalDockIconController.shared.dockTileAppeared() }
         }
     }
     /// 换歌时弹一条系统通知(`NowPlayingNotifier`,投递时现读)。通知授权由设置页打开开关时请求。
@@ -1090,6 +1124,10 @@ final class AppSettings: ObservableObject {
         let token = WebLyricsAccess.makeToken()
         defaults.set(token, forKey: Keys.obsLyricsToken)
         obsLyricsToken = token
+    }
+    /// 「统计来源」:两个账号都连着时停播页、播放记录、菜单栏「今日收听」读哪一边(`ListeningStatsHub`)。默认自动。
+    @Published var listeningStatsSource: ListeningStatsSourcePreference {
+        didSet { defaults.set(listeningStatsSource.rawValue, forKey: Keys.listeningStatsSource) }
     }
     /// Discord「正在听」(`DiscordPresenceController`)。默认关。
     @Published var discordPresenceEnabled: Bool {
@@ -1278,12 +1316,21 @@ final class AppSettings: ObservableObject {
     @Published var touchBarShowsMoreKey: Bool {
         didSet { defaults.set(touchBarShowsMoreKey, forKey: Keys.touchBarShowsMoreKey) }
     }
+    /// 隐藏收起键:占满整条时歌词那一页左端不放收起键,「更多」页照旧放。默认关;要还有别的收起入口才生效
+    /// (Core `TouchBarSlot.hidesCollapseKey`)。
+    @Published var touchBarHidesCollapseKey: Bool {
+        didSet { defaults.set(touchBarHidesCollapseKey, forKey: Keys.touchBarHidesCollapseKey) }
+    }
     /// 触控栏歌词的自动展开 / 收起(「行为」那三项,默认都关),怎么判见 Core `TouchBarAutoPresent`。
     @Published var touchBarExpandOnPlay: Bool {
         didSet { defaults.set(touchBarExpandOnPlay, forKey: Keys.touchBarExpandOnPlay) }
     }
     @Published var touchBarCollapseWhenPaused: Bool {
         didSet { defaults.set(touchBarCollapseWhenPaused, forKey: Keys.touchBarCollapseWhenPaused) }
+    }
+    /// 「暂停时自动收起」暂停多久收起(秒),取 `TouchBarAutoPresent.pauseCollapseDelayChoices` 里的一档。
+    @Published var touchBarPauseCollapseDelaySecs: Int {
+        didSet { defaults.set(touchBarPauseCollapseDelaySecs, forKey: Keys.touchBarPauseCollapseDelaySecs) }
     }
     @Published var touchBarCollapseWhenNoLyrics: Bool {
         didSet { defaults.set(touchBarCollapseWhenNoLyrics, forKey: Keys.touchBarCollapseWhenNoLyrics) }
@@ -2046,6 +2093,10 @@ final class AppSettings: ObservableObject {
     @Published var lyricsWindowControlScalePercent: Double {
         didSet { defaults.set(lyricsWindowControlScalePercent, forKey: Keys.lyricsWindowControlScalePercent) }
     }
+    /// 完整尺寸左栏歌名、「歌手 — 专辑」两行多大,网页歌词跟着同一档。迷你尺寸没有这一项(它有「顶部信息」的高度)。
+    @Published var lyricsWindowTitleScalePercent: Double {
+        didSet { defaults.set(lyricsWindowTitleScalePercent, forKey: Keys.lyricsWindowTitleScalePercent) }
+    }
     // 完整尺寸歌词列表的排版与景深(「字体」「布局」「景深」里那九根滑杆),各存一个百分数;合起来读写走
     // `lyricsWindowListTuning`。迷你尺寸没有这几项,网页歌词跟完整尺寸同一套。见 07 章决策 216。
     @Published var lyricsWindowFontScalePercent: Double {
@@ -2658,6 +2709,11 @@ final class AppSettings: ObservableObject {
             foregroundColor = Color(hexWithAlpha: foregroundColorHex, fallback: .white)
         }
     }
+
+    /// 悬浮歌词自己的译文色。空串跟随正文,指定颜色自带不透明度。
+    @Published var overlayTranslationColorHex: String {
+        didSet { defaults.set(overlayTranslationColorHex, forKey: Keys.overlayTranslationColorHex) }
+    }
     // #RRGGBBAA。默认 alpha=0(全透明),保留"没有背景、文字直接浮在桌面上"的原有观感——
     // 没主动去设置面板改过的人,悬浮窗外观应该跟改动前逐像素一致。
     @Published var backgroundColorHex: String {
@@ -2938,13 +2994,14 @@ final class AppSettings: ObservableObject {
         romanizationScripts = (defaults.object(forKey: Keys.romanizationScripts) as? Int)
             .map(RomanizationScripts.init(rawValue:))
             ?? RomanizationScripts.defaultScripts(chineseUI: L10n.current.hasPrefix("zh"))
-        // 默认值跟 App 界面语言联动——译文这几个歌词源(网易云/QQ 音乐)给的固定是
-        // 中文翻译,不是"任意语言译文",界面语言不是中文的人默认看到一堆看不懂的
-        // 中文字没有意义。L10n.current 直接读 np:appLanguage 这个 UserDefaults key
-        // (不经过 self.appLanguage,那个要到下面几行才被赋值),只影响"从没手动碰过
-        // 这个开关"的默认值——已经手动开过/关过的人,defaults.object(forKey:) 能读到
-        // 已持久化的值,不会被默认值的变化覆盖。
-        showTranslation = (defaults.object(forKey: Keys.showTranslation) as? Bool) ?? Self.userReadsChinese
+        // 默认值见 `showTranslationDefault`,只管从没碰过这个开关的人。L10n.languageOverride 直接读 np:appLanguage
+        // (不经过 self.appLanguage,那个要到下面几行才被赋值)。走完过引导的老用户第一次带这条逻辑启动时,
+        // 没存过、且只看系统算出的默认值跟它不同的那份,补存只看系统的值,升级后照旧(14 章决策 344)。
+        let translationDefault = Self.showTranslationDefault
+        let translationDefaultPinned = defaults.bool(forKey: Keys.translationDefaultPinned)
+        Self.pinLegacyTranslationDefault(Keys.showTranslation, in: defaults, migrated: translationDefaultPinned,
+                                         current: translationDefault)
+        showTranslation = (defaults.object(forKey: Keys.showTranslation) as? Bool) ?? translationDefault
         // 悬浮歌词那份读音 / 译文:第一次跑到这里时,歌词窗口那份存过值的照抄一次、打上标记,之后两份各管各的。
         // 别写成"没存过就读歌词窗口那份":没碰过悬浮歌词开关的人改了歌词窗口,下次启动悬浮歌词也会跟着变。
         if !defaults.bool(forKey: Keys.overlayContentTogglesMigrated) {
@@ -2956,7 +3013,11 @@ final class AppSettings: ObservableObject {
             defaults.set(true, forKey: Keys.overlayContentTogglesMigrated)
         }
         overlayShowRomanization = (defaults.object(forKey: Keys.overlayShowRomanization) as? Bool) ?? true
-        overlayShowTranslation = (defaults.object(forKey: Keys.overlayShowTranslation) as? Bool) ?? Self.userReadsChinese
+        // 悬浮歌词那份放在上面的照抄之后补存:先补存会挡掉照抄,用户在歌词窗口改过的值就抄不过来。
+        Self.pinLegacyTranslationDefault(Keys.overlayShowTranslation, in: defaults, migrated: translationDefaultPinned,
+                                         current: translationDefault)
+        if !translationDefaultPinned { defaults.set(true, forKey: Keys.translationDefaultPinned) }
+        overlayShowTranslation = (defaults.object(forKey: Keys.overlayShowTranslation) as? Bool) ?? translationDefault
         // 默认开。 只改这个兜底值是**不够**的:init() 里的赋值不触发 didSet,而真正去
         // 注册登录项的是 didSet 里那句 LoginItemManager.setEnabled —— 光改这里会变成
         // "开关显示开着、系统里其实没注册"的假象。补的那一步在
@@ -2964,6 +3025,7 @@ final class AppSettings: ObservableObject {
         launchAtLoginEnabled = (defaults.object(forKey: Keys.launchAtLoginEnabled) as? Bool) ?? true
         silentLaunch = (defaults.object(forKey: Keys.silentLaunch) as? Bool) ?? false
         receiveBetaUpdates = (defaults.object(forKey: Keys.receiveBetaUpdates) as? Bool) ?? false
+        updateSource = defaults.string(forKey: Keys.updateSource).flatMap(UpdateSource.Preference.init(rawValue:)) ?? .auto
         youTubeMusicAutoSkipAds = (defaults.object(forKey: Keys.youTubeMusicAutoSkipAds) as? Bool) ?? false
         telemetryEnabled = (defaults.object(forKey: Keys.telemetryEnabled) as? Bool) ?? true
         if let raw = defaults.array(forKey: Keys.launchPlayersOnLyrimuseOpen) as? [String] {
@@ -3013,6 +3075,8 @@ final class AppSettings: ObservableObject {
             defaults.set(token, forKey: Keys.webLyricsToken)
             webLyricsToken = token
         }
+        listeningStatsSource = defaults.string(forKey: Keys.listeningStatsSource)
+            .flatMap(ListeningStatsSourcePreference.init(rawValue:)) ?? .defaultValue
         discordPresenceEnabled = (defaults.object(forKey: Keys.discordPresenceEnabled) as? Bool) ?? false
         discordStatusDisplay = defaults.string(forKey: Keys.discordStatusDisplay)
             .flatMap(DiscordPresence.StatusLine.init(rawValue:)) ?? .title
@@ -3084,10 +3148,14 @@ final class AppSettings: ObservableObject {
             ?? Self.defaultTouchBarHidesControlStrip
         touchBarShowsMoreKey = (defaults.object(forKey: Keys.touchBarShowsMoreKey) as? Bool)
             ?? Self.defaultTouchBarShowsMoreKey
+        touchBarHidesCollapseKey = (defaults.object(forKey: Keys.touchBarHidesCollapseKey) as? Bool)
+            ?? Self.defaultTouchBarHidesCollapseKey
         touchBarExpandOnPlay = (defaults.object(forKey: Keys.touchBarExpandOnPlay) as? Bool)
             ?? Self.defaultTouchBarExpandOnPlay
         touchBarCollapseWhenPaused = (defaults.object(forKey: Keys.touchBarCollapseWhenPaused) as? Bool)
             ?? Self.defaultTouchBarCollapseWhenPaused
+        touchBarPauseCollapseDelaySecs = TouchBarAutoPresent.normalizedPauseCollapseDelaySecs(
+            defaults.object(forKey: Keys.touchBarPauseCollapseDelaySecs) as? Int)
         touchBarCollapseWhenNoLyrics = (defaults.object(forKey: Keys.touchBarCollapseWhenNoLyrics) as? Bool)
             ?? Self.defaultTouchBarCollapseWhenNoLyrics
         touchBarCollapseWhileTyping = (defaults.object(forKey: Keys.touchBarCollapseWhileTyping) as? Bool)
@@ -3296,6 +3364,10 @@ final class AppSettings: ObservableObject {
             (defaults.object(forKey: Keys.lyricsWindowControlScalePercent) as? Double)
                 ?? LyricsWindowControlScale.defaultPercent,
             to: LyricsWindowControlScale.percentRange)
+        lyricsWindowTitleScalePercent = Self.clamped(
+            (defaults.object(forKey: Keys.lyricsWindowTitleScalePercent) as? Double)
+                ?? LyricsWindowTitleScale.defaultPercent,
+            to: LyricsWindowTitleScale.percentRange)
         lyricsWindowFontScalePercent = LyricsWindowListTuning.Item.fontScale.clamped(
             (defaults.object(forKey: Keys.lyricsWindowFontScalePercent) as? Double) ?? LyricsWindowListTuning.Item.fontScale.defaultPercent)
         lyricsWindowRomanizationSizePercent = LyricsWindowListTuning.Item.romanizationSize.clamped(
@@ -3495,6 +3567,7 @@ final class AppSettings: ObservableObject {
         notchCornerRadius = (defaults.object(forKey: Keys.notchCornerRadius) as? Double) ?? Self.defaultNotchCornerRadius
         notchExpandedCornerRadius = (defaults.object(forKey: Keys.notchExpandedCornerRadius) as? Double) ?? Self.defaultNotchExpandedCornerRadius
         foregroundColorHex = defaults.string(forKey: Keys.foregroundColorHex) ?? ColorTheme.defaultTheme.foregroundColorHex
+        overlayTranslationColorHex = ColorTheme.translationHex(defaults.string(forKey: Keys.overlayTranslationColorHex))
         backgroundColorHex = defaults.string(forKey: Keys.backgroundColorHex) ?? ColorTheme.defaultTheme.backgroundColorHex
         followsCoverArt = (defaults.object(forKey: Keys.followsCoverArt) as? Bool) ?? Self.defaultFollowsCoverArt
         // 没存过时:全新安装取默认值;升级上来的老用户(存过未唱色 = 启动过)沿用当时的缺省 false,
@@ -3578,6 +3651,7 @@ final class AppSettings: ObservableObject {
         // 顺手把功能改名/删除之后遗留下来的死键清掉(名单和理由见
         // ConfigPortability.obsoleteDefaultsKeys)。放在最后:上面那些读取全部完成之后再动
         // UserDefaults,不会影响本次启动读到的任何值。
+        if defaults === UserDefaults.standard { ConfigPortability.migrateRenamedDefaults() }
         if defaults === UserDefaults.standard { ConfigPortability.pruneObsoleteDefaults() }
         // 老版本启动过必然存过未唱色(那时 init 末尾那次赋值会落盘),拿它区分"升级"和"全新安装"。
         migrateLegacyBuiltInTheme(hadPriorLaunch: storedKaraokeUnsungColorHex != nil)

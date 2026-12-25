@@ -293,7 +293,7 @@ func TestBridgeSkipsListensWithLocalReceipt(t *testing.T) {
 	t.Cleanup(lbSrv.Close)
 	dir := t.TempDir()
 	now := time.Now()
-	uts := now.Unix() - 120
+	uts := now.Add(-bridgeEchoSettle - 5*time.Minute).Unix()
 	markBackfilled(uts)
 	p := &poller{
 		ctx:                 context.Background(),
@@ -428,7 +428,7 @@ func TestMirrorScrobbleSyncWithExhaustedContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	uts := time.Now().Add(-3 * time.Minute).Unix()
-	env.p.mirrorScrobbleSync(ctx, "A", "S", "", uts, "Raw", 200, true)
+	env.p.mirrorScrobbleSync(ctx, "A", "S", "", uts, "Raw", 200, true, "")
 	if env.requests.Load() != 0 || !env.p.lfmMirrored[uts] {
 		t.Fatalf("不该发请求、要标记:requests=%d", env.requests.Load())
 	}
@@ -449,7 +449,7 @@ func TestMirrorScrobbleSyncDeadButAlreadyMirrored(t *testing.T) {
 	uts := time.Now().Add(-3 * time.Minute).Unix()
 	env.p.lfm.dead.Store(true)
 	env.p.lfmMirrored[uts] = true
-	env.p.mirrorScrobbleSync(context.Background(), "A", "S", "", uts, "Raw", 200, false)
+	env.p.mirrorScrobbleSync(context.Background(), "A", "S", "", uts, "Raw", 200, false, "")
 	if k := logKinds(uts); k != "" {
 		t.Errorf("已处理过的不该再留痕,got %q", k)
 	}
@@ -583,7 +583,7 @@ func TestLBListensBeforeEscapesUser(t *testing.T) {
 		w.Write([]byte(`{"payload":{"listens":[]}}`))
 	}))
 	t.Cleanup(srv.Close)
-	if _, _, err := lbListensBefore(context.Background(), srv.URL, "a b#c?d", 0, 100); err != nil {
+	if _, _, err := lbListensBefore(context.Background(), srv.URL, "a b#c?d", 100, lbListensPageSize); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()

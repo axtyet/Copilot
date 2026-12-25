@@ -31,7 +31,7 @@ const (
 var songEntityFieldClasses = map[string]songFieldClass{
 	"lyrics": songFieldLyricsChoice, "lyrics_tr": songFieldLyricsChoice, "lyrics_roma": songFieldLyricsChoice,
 	"lyrics_yrc": songFieldLyricsChoice, "lyrics_bg": songFieldLyricsChoice, "lyrics_bg_checked": songFieldLyricsChoice,
-	"body_crc": songFieldLyricsChoice, "body_fields": songFieldLyricsChoice, "lyrics_source": songFieldLyricsChoice, "lyrics_source_url": songFieldLyricsChoice, "lyrics_refetch": songFieldLyricsChoice, "lyrics_origin": songFieldLyricsChoice,
+	"body_crc": songFieldLyricsChoice, "body_fields": songFieldLyricsChoice, "lyrics_source": songFieldLyricsChoice, "lyrics_source_url": songFieldLyricsChoice, "lyrics_refetch": songFieldLyricsChoice, "lyrics_credit": songFieldLyricsChoice, "plain_lyrics_credit": songFieldLyricsChoice, "lyrics_origin": songFieldLyricsChoice,
 	"lyrics_score": songFieldLyricsChoice, "lyrics_scoring_version": songFieldLyricsChoice,
 	"lyrics_scoring_revision": songFieldLyricsChoice,
 	"resolved_duration_secs":  songFieldLyricsChoice,
@@ -41,7 +41,8 @@ var songEntityFieldClasses = map[string]songFieldClass{
 	"lyrics_roma_export": songFieldVariant, "lyrics_roma_export_src": songFieldVariant, "lyrics_roma_export_rules": songFieldVariant,
 	"plain_lyrics":        songFieldLyricsChoice,
 	"plain_lyrics_source": songFieldLyricsChoice, "lyrics_kana": songFieldLyricsChoice,
-	"lyrics_kana_checked": songFieldLyricsChoice, "lyrics_kana_roma_for": songFieldLyricsChoice,
+	"lyrics_kana_checked": songFieldLyricsChoice, "lyrics_kana_roma_for": songFieldLyricsChoice, "lyrics_word_lookup": songFieldLyricsChoice,
+	"lyrics_kana_user": songFieldLyricsChoice, "lyrics_roma_user": songFieldLyricsChoice,
 
 	"manual_lyrics": songFieldUserJudgment, "manual_pick_sha": songFieldUserJudgment,
 	"lyrics_source_choice": songFieldUserJudgment, "instrumental": songFieldUserJudgment,
@@ -60,8 +61,8 @@ var songEntityFieldClasses = map[string]songFieldClass{
 
 	"apple_music_url": songFieldTrackID, "netease_url": songFieldTrackID, "qq_music_url": songFieldTrackID,
 	"spotify_url": songFieldTrackID, "spotify_track_id": songFieldTrackID, "kkbox_url": songFieldTrackID,
-	"amazon_url": songFieldTrackID, "youtube_music_url": songFieldTrackID, "soda_url": songFieldTrackID,
-	"kugou_url": songFieldTrackID, "kuwo_url": songFieldTrackID, "spotify_canvas_url": songFieldTrackID,
+	"amazon_url": songFieldTrackID, "youtube_music_url": songFieldTrackID, "youtube_music_link_only": songFieldTrackID, "soda_url": songFieldTrackID,
+	"kugou_url": songFieldTrackID, "kuwo_url": songFieldTrackID, "streetvoice_url": songFieldTrackID, "spotify_canvas_url": songFieldTrackID,
 	"isrc_lookup": songFieldTrackID, "player_song_ids": songFieldTrackID,
 
 	"cover_url": songFieldAlbum, "cover_source": songFieldAlbum, "cover_album": songFieldAlbum, "accent_color": songFieldAlbum,
@@ -85,6 +86,8 @@ var songEntityFieldClasses = map[string]songFieldClass{
 	"lyrics_search_title": songFieldVariant, "ts": songFieldVariant, "peripheral_ts": songFieldVariant,
 	"peripheral_retry_count": songFieldVariant, "peripheral_pending": songFieldVariant, "song": songFieldVariant, "song_share": songFieldVariant, "players": songFieldVariant,
 	"reported": songFieldVariant,
+	// 收起来的别的语言的机翻各写法各留各的,按自己正文的指纹认(translationshelf.go),不跟着同步。
+	"lyrics_tr_shelf": songFieldVariant,
 
 	"lyrics_decision": songFieldDecision, "lyrics_decision_applied": songFieldDecision,
 	"lyrics_sources_seen": songFieldDecision, "lyrics_sources_responded": songFieldDecision,

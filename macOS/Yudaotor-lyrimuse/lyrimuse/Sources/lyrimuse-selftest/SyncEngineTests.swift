@@ -5,6 +5,9 @@ import Foundation
 // 由 main.swift 的注册表按组调用;往这一组加断言就写进下面这个函数体里(顺序执行,失败只计
 // 数不中断)。要开新的一组见 main.swift 顶部说明。
 
+private typealias G = GapDotsCurve
+private typealias L = CompactLyricLead
+
 @MainActor
 func runSyncEngineTests() {
     checkSyncEngineAudit3()
@@ -74,6 +77,9 @@ func runSyncEngineTests() {
         let lrc = "[00:01.00]aa\n[00:04.00]\n[00:13.00]bb\n[00:15.00]cc\n"
         expectEqual(LRCParser.parseEndMarks(lrc), [4000], "空戳行: 解析出时间")
         expectEqual(LRCParser.parse(lrc).map(\.text), ["aa", "bb", "cc"], "空戳行: 不算一句歌词")
+        let both = LRCParser.parseWithEndMarks(lrc)
+        expectEqual(both.lines, LRCParser.parse(lrc), "空戳行: 一次扫出来的句子跟单取的一样")
+        expectEqual(both.endMarks, LRCParser.parseEndMarks(lrc), "空戳行: 一次扫出来的时间跟单取的一样")
         let engine = LyricsSyncEngine()
         engine.load(lyrics: lrc, lyricsTr: "", lyricsRoma: "", lyricsYRC: "")
         // 起点差只有 12s(不到行级的 15s 门槛),但知道第一句 4s 就唱完了:静默 9s ≥ 6s,按逐字的规则标。
@@ -675,10 +681,10 @@ func runSyncEngineTests() {
             for (name, breaks, surfaces) in [("断句开", LineBreakOptions.all, true), ("断句关", LineBreakOptions.off, true),
                                              ("展示面都没开", LineBreakOptions.all, false)] {
                 let words = tickEngine(lyrics: "", yrc: tickYRC, bg: tickBG, breaks: breaks, offset: offset, surfaces: surfaces)
-                expectEqual(nextChangeViolations(words, from: -1500, through: 47000, step: 10, trackEndMs: 47000), [],
+                expectEqual(nextChangeViolations(words, from: -1500, through: 47000, step: 10, snapStep: 50, trackEndMs: 47000), [],
                             "下一个会变的时刻(逐字,\(name),偏移 \(offset)): 只会早不会晚")
                 let plain = tickEngine(lyrics: tickLRC, yrc: "", bg: "", breaks: breaks, offset: offset, surfaces: surfaces)
-                expectEqual(nextChangeViolations(plain, from: -1500, through: 33000, step: 10, trackEndMs: 33000), [],
+                expectEqual(nextChangeViolations(plain, from: -1500, through: 33000, step: 10, snapStep: 50, trackEndMs: 33000), [],
                             "下一个会变的时刻(整行,\(name),偏移 \(offset)): 只会早不会晚")
             }
         }
@@ -726,7 +732,7 @@ func runSyncEngineTests() {
             expectEqual(shown, [nil, "first", "first", "first", "first", "second"],
                         "选句小退保持: 开播钟往回拉跨过第一句起点时,第一句不收回去")
         }
-        expectEqual(sourceBytes(playbackSource, contain: "var next = syncEngine.nextChangeMs(afterRaw: pos)")
+        expectEqual(sourceBytes(playbackSource, contain: "var next = syncEngine.nextChangeMs(afterRaw: pos, trackEndMs: currentDurationMs)")
                     && sourceBytes(playbackSource, contain: "let settle = settledThresholdMs - syncEngine.effectiveOffsetMs")
                     && sourceBytes(playbackSource, contain: "if mv.timeline.holdsSong(atVideoMs: pos) {"), true,
                     "歌词那一拍(契约): 下一拍取引擎的时刻、这一行填完的时刻、MV 插段里的节奏里最早的")
@@ -1721,6 +1727,54 @@ func runSyncEngineTests() {
         expectEqual(mergedLines.dropFirst().first?.translation, "我充满放克狂热",
                     "内容匹配: 独立的逐字行照常按单句键命中,不受拼接键影响")
 
+        // 同一句原文出现几次、每次配的译文不一样:每次挂自己那一次的,不挂最后一次的。逐字行起点比整行早一点也照样分得开。
+        let engineRepeat = LyricsSyncEngine()
+        engineRepeat.load(lyrics: "[00:10.00]I miss you so\n[00:20.00]Other\n[00:30.00]I miss you so",
+                          lyricsTr: "[00:10.00]译文一\n[00:20.00]别的\n[00:30.00]译文二",
+                          lyricsRoma: "", lyricsYRC: "")
+        expectEqual(engineRepeat.allLines(idPrefix: "t").map(\.line.translation), ["译文一", "别的", "译文二"],
+                    "内容匹配: 重复的原文句各挂自己那一次的译文(08 章决策 76)")
+        let engineRepeatWords = LyricsSyncEngine()
+        engineRepeatWords.load(lyrics: "[00:10.00]I miss you so\n[00:20.00]Other\n[00:30.00]I miss you so",
+                               lyricsTr: "[00:10.00]译文一\n[00:20.00]别的\n[00:30.00]译文二",
+                               lyricsRoma: "",
+                               lyricsYRC: "[8800,1000](8800,1000,0)I miss you so\n[19000,1000](19000,1000,0)Other\n" +
+                                   "[28800,1000](28800,1000,0)I miss you so")
+        expectEqual(engineRepeatWords.allLines(idPrefix: "t").map(\.line.translation), ["译文一", "别的", "译文二"],
+                    "内容匹配: 逐字行起点漂开超过容差时,重复句仍按离得最近的那次挂译文")
+        let engineRepeatRoma = LyricsSyncEngine()
+        engineRepeatRoma.load(lyrics: "[00:10.00]あい\n[00:20.00]こい\n[00:30.00]あい",
+                              lyricsTr: "", lyricsRoma: "[00:10.00]ai one\n[00:20.00]koi\n[00:30.00]ai two",
+                              lyricsYRC: "")
+        expectEqual(engineRepeatRoma.allLines(idPrefix: "t").map(\.line.romanization), ["ai one", "koi", "ai two"],
+                    "内容匹配: 重复句的读音同样各挂自己那一次的")
+
+        // 同一时间戳几行整行、几条译文:显示时并成一行,挂这一时刻的全部译文、按先后、不重复。
+        let engineSameStart = LyricsSyncEngine()
+        engineSameStart.load(lyrics: "[00:10.00]Hello my friend\n[00:10.00]Goodbye my love\n[00:14.00]Next",
+                             lyricsTr: "[00:10.00]你好朋友\n[00:10.00]再见爱人\n[00:14.00]下一句",
+                             lyricsRoma: "", lyricsYRC: "")
+        expectEqual(engineSameStart.allLines(idPrefix: "t").map(\.line.translation), ["你好朋友 再见爱人", "下一句"],
+                    "内容匹配: 同一时刻的两行并成一行时带上两条译文,不是最后一条重复两遍(08 章决策 76)")
+        let engineSameStart3 = LyricsSyncEngine()
+        engineSameStart3.load(lyrics: "[00:10.00]Aa\n[00:10.00]Bb\n[00:10.00]Cc\n[00:14.00]Next",
+                              lyricsTr: "[00:10.00]甲\n[00:10.00]乙\n[00:10.00]丙\n[00:14.00]下一句",
+                              lyricsRoma: "", lyricsYRC: "")
+        expectEqual(engineSameStart3.allLines(idPrefix: "t").first?.line.translation, "甲 乙 丙",
+                    "内容匹配: 同一时刻三行并成一行,三条译文都在")
+        // 纯 ASCII 走按字节的快路径:补一个不进键的非 ASCII 标点就走通用路径,两条得一样。
+        let ascii = (0..<128).map { String(UnicodeScalar(UInt8($0))) }.joined()
+        for text in [ascii, "U're (My) Star-Light, 1999!", "  ", ""] {
+            expectEqual(LyricsSyncEngine.contentMatchKey(text), LyricsSyncEngine.contentMatchKey(text + "…"),
+                        "对键: 纯 ASCII 的快路径跟通用路径同一个键")
+        }
+        expectEqual(LyricsSyncEngine.contentMatchKey("U're (My) Star, 19!"), "uremystar19", "对键: 只留字母数字、转小写")
+        expectEqual(LyricsSyncEngine.pairedSecondary(
+            lines: [LyricLine(timeMs: 10, text: "a"), LyricLine(timeMs: 10, text: "b"), LyricLine(timeMs: 20, text: "c")],
+            secondary: [LyricLine(timeMs: 10, text: "一"), LyricLine(timeMs: 20, text: "三"), LyricLine(timeMs: 20, text: "三")]),
+                    ["一", "一", "三"],
+                    "内容匹配: 同一时刻条数对不上时这一时刻的副行拼成一条给每一行,相邻重复的只留一份")
+
         // ③.6c 内容匹配还要对"标点差异"免疫(现象是 Prince《Cream (Without Rap
         // Monologue)》里带括号和声的句子全都没有译文)。真实缓存坐实:网易云整行 LRC 写
         // "U're so fine (U're so fine)"(ASCII 括号),YRC 逐字数据同一句写 "U're so fine （U're so
@@ -1978,7 +2032,6 @@ func runSyncEngineTests() {
     // 好提前看到下一句跟唱。这套规则跟歌词窗口的 scrollLeadIndex **不是同一套**(那个服务
     // 多行列表、间奏里有「•••」可停靠),两者的差别正是这些断言要钉住的东西。
     do {
-        typealias L = CompactLyricLead
         let reveal = L.revealMs   // 5000
 
         // ① 还在唱这一句 → 显示本行
@@ -2308,7 +2361,6 @@ func runSyncEngineTests() {
     // 曲线必须是同一份,否则两套渲染的节奏迟早各漂各的 —— 下面这些断言就是钉这件事。
     // 歌词窗口走 window 那一份,断言在最后。
     do {
-        typealias G = GapDotsCurve
 
         // 进度:线性、夹在 0…1、零长窗口不炸
         expectEqual(G.progress(posMs: 1_000, startMs: 1_000, endMs: 5_000), 0, "三点进度: 窗口起点 = 0")

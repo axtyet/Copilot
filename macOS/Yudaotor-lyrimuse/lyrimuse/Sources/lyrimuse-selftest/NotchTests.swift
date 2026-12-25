@@ -7,6 +7,35 @@ import CoreGraphics
 // 由 main.swift 的注册表按组调用;往这一组加断言就写进下面这个函数体里(顺序执行,失败只计
 // 数不中断)。要开新的一组见 main.swift 顶部说明。
 
+private typealias B = NotchWidthBounds
+private typealias D = NotchWidthRangeDrag
+private typealias DR = NotchTrackDropRules
+private typealias EQ = NotchEarEqualizer
+private typealias H = NotchHoverHit
+private typealias L = NotchCardLayout
+private typealias Loc = NotchLyricsLocation
+private typealias M = NotchExpandedMetrics
+private typealias MR = ListenMilestoneRules
+private typealias Motion = NotchEarProgressMotion
+private typealias N = NoLyricsAutoHide
+private typealias O = NotchOutline
+private typealias Q = NotchQuickAction
+private typealias R = NotchLyricRowMetrics
+private typealias RG = NotchTrackRevealGate
+private typealias Rule = NotchCornerRule
+private typealias V = NotchVisibility
+private typealias X = NotchTopRowAcrossNotch
+
+private typealias NotchEarStringPair = NotchEarPair<String>
+private typealias NotchStringLyricsStorage = NotchLyricsStorage<String>
+private typealias NotchStringHiddenMemory = NotchLyricsHiddenMemory<String>
+private typealias NotchIntFlipPlanner = NotchArtworkFlipPlanner<Int>
+
+private final class FeedSink {
+    var line: String? { didSet { writes += 1 } }
+    var writes = 0
+}
+
 @MainActor
 func runNotchTests() {
     // ---- 灵动岛展开区高度:按里面真正会渲染的东西算 ----
@@ -18,7 +47,6 @@ func runNotchTests() {
     // 这一组断言守两件事:①三样齐时**跟改动前逐字相等**(76),不是顺手改了既有布局;
     // ②每一段的增量正好是当初推出 76 时用的那几个数,不能被随手调松。
     do {
-        typealias M = NotchExpandedMetrics
         expectEqual(M.height(hasLyricPreview: true, hasScrubber: true), 76,
                     "岛展开区: 有歌词有时长 = 76(必须跟改动前逐字相等)")
         expectEqual(M.height(hasLyricPreview: true, hasScrubber: true),
@@ -46,7 +74,6 @@ func runNotchTests() {
     // 所以 maxHeight 不必再像 hasScrubber 那样按"最坏情况"钉死——这组断言守的正是这条
     // 不对称:hasLyricPreviewPossible 能让 maxHeight 真的变小,trackInfoHeight 能让它真的变大。
     do {
-        typealias M = NotchExpandedMetrics
 
         // trackInfoHeight 本身:0 = 四个开关全关,不占地方( 封面并回歌词行过
         // 一轮、后来又被要求重新加回头部自己一枚——现在**参与**这个函数的算术,固定贴文字块
@@ -126,7 +153,6 @@ func runNotchTests() {
     // 必须逐字维持改动前的既有契约,不能因为加了这个参数悄悄改变默认行为;②关掉之后正好
     // 省下 controlsBlock 这一整块,不多不少;③maxHeight 的新维度跟 height(...) 严丝合缝。
     do {
-        typealias M = NotchExpandedMetrics
         // 默认参数(不传 hasControls)必须跟改动前逐字相等——这两条是上面第一组断言已经
         // 覆盖过的数字,这里重复断言是为了明确"加新参数没有偷偷改默认值"这件事本身。
         expectEqual(M.height(hasLyricPreview: true, hasScrubber: true), 76,
@@ -153,15 +179,23 @@ func runNotchTests() {
 
     // ---- 没有曲目时的空闲面板(05 章决策 #31、05 章决策 127)----
     //
-    // 三档:两行字 49、上次那首(封面 32)54、再加一句歌词 62。编辑台舞台按「顶行 + 歌词行上限 + maxHeight」留,
+    // 三档:两行字 49、上次那首(封面 32)54、再加一句歌词 62;右边那排键用了两行(或在编辑)时按 46 留,68。
+    // 编辑台舞台按「顶行 + 歌词行上限 + maxHeight」留,
     // 最省配置(下一句预览关、控制键关、头部全关 → maxHeight 只剩进度条 24pt)下最高那档也得放得进;真窗口的高度里单独有一项兜着它。
     do {
-        typealias M = NotchExpandedMetrics
         expectEqual(M.idlePanelHeight(showsLastTrack: false, showsQuote: false), 49, "空闲面板: 两行字那一档")
         expectEqual(M.idlePanelHeight(showsLastTrack: false, showsQuote: true), 49, "空闲面板: 没有上次那首时不留歌词那一行")
         expectEqual(M.idlePanelHeight(showsLastTrack: true, showsQuote: false), 54, "空闲面板: 上次那首按封面高度留")
         expectEqual(M.idlePanelHeight(showsLastTrack: true, showsQuote: true), 62, "空闲面板: 再加一句歌词,行高同歌手那一行")
-        expectEqual(M.idlePanelMaxHeight, 62, "空闲面板: 最高那一档")
+        expectEqual(M.idlePanelHeight(showsLastTrack: true, showsQuote: true, actionRows: 2), 68, "空闲面板: 两行键比三行字高,按两行键留")
+        expectEqual(M.idlePanelHeight(showsLastTrack: false, showsQuote: false, actionRows: 2), 68, "空闲面板: 没有上次那首时两行键同样按 46 留")
+        expectEqual(M.idlePanelMaxHeight, 68, "空闲面板: 最高那一档按两行键算")
+        expectEqual(M.quickActionMaxRows, NotchQuickSlots.rowCount, "空闲面板: 最高那档的行数跟格子行数一致")
+        let shape = NotchIdlePanelShape(showsLastTrack: true, showsQuote: true, promptShowing: false)
+        expectEqual([shape.height(actionRows: 1), shape.height(actionRows: 2)], [62, 68], "空闲面板: 形状并上键的行数定高度")
+        let prompt = NotchIdlePanelShape(showsLastTrack: true, showsQuote: true, promptShowing: true)
+        expectEqual([prompt.showsLastTrack, prompt.showsQuote, prompt.height(actionRows: 2) == 49], [false, false, true],
+                    "空闲面板: 挂着新播放器提议时按两行字那档,不画上次那首、不按格子行数留")
         let stageFloor = NotchLyricRowMetrics.rowHeight
             + M.maxHeight(hasLyricPreviewPossible: false, hasControlsPossible: false, trackInfoHeight: 0)
         expectEqual(M.idlePanelMaxHeight <= stageFloor, true,
@@ -177,24 +211,44 @@ func runNotchTests() {
         let view = ui("NotchLyricsView.swift"), topRow = ui("NotchLyricsView+TopRow.swift"), preview = ui("NotchPreviewChrome.swift")
         expectEqual(sourceHas(view, "height: controller.idlePanelHeight, alignment: .top)"), true,
                     "空闲面板(契约): 面板的框跟卡片高度读同一个 idlePanelHeight")
-        expectEqual(sourceHas(controller, "NotchIdleLastTrack.panelHeight(track: track, quote: quote, promptShowing: offer != nil)")
-                    && sourceHas(preview, "NotchIdleLastTrack.panelHeight(track: track, quote: quote, promptShowing: false)"), true,
+        expectEqual(sourceHas(controller, "NotchIdleLastTrack.panelShape(track: track, quote: quote, promptShowing: offer != nil)")
+                    && sourceHas(preview, "NotchIdleLastTrack.panelShape(track: track, quote: quote, promptShowing: false)"), true,
                     "空闲面板(契约): 真窗口和编辑台预览按同一份「上次那首」定高度,真窗口另看新播放器提议")
+        let chrome = ui("NotchChromeSource.swift")
+        expectEqual(sourceHas(sourceBody("var idlePanelHeight: CGFloat {", in: chrome),
+                              "idlePanelShape.height(actionRows: NotchQuickEdit.shownRowCount(idleQuickSlots, visibleSlots: idleQuickVisibleSlots,\nediting: quickEditing && !hasTrack),\nhintHeight: hasTrack ? 0 : quickEditHintHeight)"), true,
+                    "空闲面板(契约): 高度并上那排键用了几行,在空闲卡片上编辑时按两行、加按钮行下面那句说明")
         expectEqual(sourceHas(controller, "if hoverOpening, !hasTrack { NotchIdleLastTrack.shared.rerollQuote() }"), true,
                     "空闲面板(契约): 每次悬停展开换一句")
         expectEqual(sourceHas(topRow, "let equalizerOnLeft = !isIdleNoTrack &&")
                     && sourceHas(topRow, "let equalizerOnRight = !isIdleNoTrack && (collapsed ||"), true,
                     "空闲面板(契约): 没有曲目时两只耳朵都不画音浪")
-        // 「打开菜单栏面板」常驻在分组线右边第一颗,面板开在这颗键正下方(05 章决策 167);不看展开快捷操作的开关和格子。
-        let idlePanel = sourceBody("var idleExpandedPanel: some View", in: ui("NotchLyricsView+Expanded.swift"))
-        expectEqual(sourceHas(idlePanel, ".padding(.horizontal, 3)\n"
-                              + "quickActionButton(LyrimuseAction.toggleMenuBarPanelHotkey.iconName, label: L10n.t(\"打开菜单栏面板\")) {\n"
-                              + "controller.toggleMenuBarPanel(from: idleMenuBarPanelProbe.view)\n}\n"
-                              + ".background(NotchViewProbeView(probe: idleMenuBarPanelProbe))\n"
-                              + "quickActionButton(\"gearshape.fill\""), true,
-                    "空闲面板(契约): 分组线右边第一颗是「打开菜单栏面板」,点了按这颗键的位置开面板")
-        expectEqual(idlePanel.contains("expandedShowsQuickActions") || idlePanel.contains("quickSlots"), false,
-                    "空闲面板(契约): 这排键常驻,不读展开快捷操作的开关和格子")
+        // 右边那排跟展开卡头部同一份格子、同一套排法和就地编辑入口(05 章决策 204)。
+        let expandedSource = ui("NotchLyricsView+Expanded.swift")
+        let idleRow = sourceBody("private var idleQuickActions: some View", in: expandedSource)
+        expectEqual([sourceHas(sourceBody("var idleExpandedPanel: some View", in: expandedSource), "idleQuickActions"),
+                     sourceHas(idleRow, "let slots = controller.idleQuickSlots"),
+                     sourceHas(idleRow, "let visibleSlots = controller.idleQuickVisibleSlots"),
+                     sourceHas(idleRow, "NotchQuickEditGrid(controller: controller, slots: slots, visibleSlots: visibleSlots"),
+                     sourceHas(idleRow, "quickActionRows(slots: slots, visibleSlots: visibleSlots, favorited: nil, idle: true,"),
+                     sourceHas(idleRow, ".background(NotchQuickEditMarker(kind: .row).padding(-6))"),
+                     sourceHas(idleRow, "let lead = controller.idleQuickLead")],
+                    [true, true, true, true, true, true, true],
+                    "空闲面板(契约): 那排读同一份格子、平时和编辑时各走头部那排同一份画法,垫着同一个编辑标记")
+        expectEqual(sourceHas(idleRow, "available: { NotchQuickIdle.role($0) != .same || quickActionAvailable($0, favorited: nil) })")
+                    && sourceHas(idleRow, "available: { NotchQuickIdle.role($0) != .dimmed && quickActionAvailable($0, favorited: nil) }"), true,
+                    "空闲面板(契约): 调灰的键平时照画(不当空格),编辑时按画不出调淡")
+        let idleCell = sourceBody("private func idleQuickActionCell(_ action: NotchQuickAction) -> some View", in: expandedSource)
+        expectEqual([sourceHas(idleCell, "case .same:\nquickActionCell(action, favorited: false)"),
+                     sourceHas(idleCell, "case .resume:\nidleResumeButton"),
+                     sourceHas(idleCell, "withheldReason: \"\\(action.displayName) · \\(L10n.t(\"未在播放\"))\") {}")],
+                    [true, true, true], "空闲面板(契约): 三种画法:同放歌时、继续播放、调灰点了不动")
+        let resume = sourceBody("private var idleResumeButton: some View", in: expandedSource)
+        expectEqual(sourceHas(resume, "IdlePlaybackActions.resume(player: player)") && sourceHas(resume, "IdlePlaybackActions.openPlayerApp(player)"),
+                    true, "空闲面板(契约): 继续播放走停播页同一套动作")
+        let rows = sourceBody("private func quickActionRows(", in: expandedSource)
+        expectEqual(sourceHas(rows, "if let cell = visible.action, idle {\nidleQuickActionCell(cell)"), true,
+                    "空闲面板(契约): 空闲卡片那排每格按 idleQuickActionCell 画")
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let runner = (try? String(contentsOf: sources.appendingPathComponent("lyrimuse/Settings/LyrimuseActionRunner.swift"),
                                   encoding: .utf8)) ?? ""
@@ -376,24 +430,22 @@ func runNotchTests() {
 
     // ---- 「收起时显示歌词」三档与顶行歌词的几何(NotchLyricsPlacement / NotchTopRowLyrics,05 章决策 158)----
     do {
-        typealias P = NotchLyricsPlacement
-        expectEqual([P(showsLyrics: true, inTopRow: false), P(showsLyrics: false, inTopRow: false),
-                     P(showsLyrics: true, inTopRow: true), P(showsLyrics: false, inTopRow: true)],
+        expectEqual([NotchLyricsPlacement(showsLyrics: true, inTopRow: false), NotchLyricsPlacement(showsLyrics: false, inTopRow: false),
+                     NotchLyricsPlacement(showsLyrics: true, inTopRow: true), NotchLyricsPlacement(showsLyrics: false, inTopRow: true)],
                     [.belowRow, .hidden, .topRow, .hidden],
                     "歌词三档: 旧配置开 = 歌词行、关 = 不显示;关着时不看放在哪")
-        expectEqual(P.allCases.map { P(showsLyrics: $0.storage.showsLyrics, inTopRow: $0.storage.inTopRow ?? true) }, P.allCases,
+        expectEqual(NotchLyricsPlacement.allCases.map { NotchLyricsPlacement(showsLyrics: $0.storage.showsLyrics, inTopRow: $0.storage.inTopRow ?? true) }, NotchLyricsPlacement.allCases,
                     "歌词三档: 存回两个设置再读出来不变")
-        expectEqual(P.hidden.storage.inTopRow == nil, true, "歌词三档: 选不显示不改放在哪,再打开回到原处")
-        expectEqual([P.topRow.presentation(currentLineInEar: false), P.belowRow.presentation(currentLineInEar: false),
-                     P.hidden.presentation(currentLineInEar: false)],
+        expectEqual(NotchLyricsPlacement.hidden.storage.inTopRow == nil, true, "歌词三档: 选不显示不改放在哪,再打开回到原处")
+        expectEqual([NotchLyricsPlacement.topRow.presentation(currentLineInEar: false), NotchLyricsPlacement.belowRow.presentation(currentLineInEar: false),
+                     NotchLyricsPlacement.hidden.presentation(currentLineInEar: false)],
                     [.topRow, .belowRow, .hidden], "歌词三档: 选「中间」照画顶行,有没有刘海都一样(有刘海时跨过刘海)")
         // 耳朵歌词(05 章决策 159):有一只耳朵放着当前句时,下面的歌词行和顶行都不再画当前句。
-        expectEqual([P.belowRow.presentation(currentLineInEar: true), P.topRow.presentation(currentLineInEar: true),
-                     P.hidden.presentation(currentLineInEar: true)],
+        expectEqual([NotchLyricsPlacement.belowRow.presentation(currentLineInEar: true), NotchLyricsPlacement.topRow.presentation(currentLineInEar: true),
+                     NotchLyricsPlacement.hidden.presentation(currentLineInEar: true)],
                     [.hidden, .hidden, .hidden],
                     "耳朵歌词: 耳朵里放着当前句时歌词行、顶行一律按不显示画,不重复画当前句")
         // 「歌词放在」四档(NotchLyricsLocation,05 章决策 172):由三档和左右耳合成,有耳朵画当前句就是「耳朵」。
-        typealias Loc = NotchLyricsLocation
         expectEqual([Loc(placement: .belowRow, left: nil, right: nil), Loc(placement: .topRow, left: nil, right: nil),
                      Loc(placement: .hidden, left: nil, right: nil), Loc(placement: .hidden, left: .alternating, right: .alternating),
                      Loc(placement: .belowRow, left: .current, right: nil), Loc(placement: .topRow, left: nil, right: .alternating),
@@ -407,77 +459,74 @@ func runNotchTests() {
         func lyric(_ m: String) -> NotchEarLyricModule? {
             switch m { case "lyrics": return .alternating; case "currentLine": return .current; case "nextLine": return .next; default: return nil }
         }
-        typealias Pair = NotchEarPair<String>
-        let fallback = Pair(left: "artwork", right: "none")
-        func go(_ to: Loc, _ l: String, _ r: String, remembered: Pair?) -> NotchLyricsEarSwitch<String> {
-            to.earSwitch(current: Pair(left: l, right: r), remembered: remembered, lyrics: "lyrics", fallback: fallback, lyric: lyric)
+        let fallback = NotchEarStringPair(left: "artwork", right: "none")
+        func go(_ to: Loc, _ l: String, _ r: String, remembered: NotchEarStringPair?) -> NotchLyricsEarSwitch<String> {
+            to.earSwitch(current: NotchEarStringPair(left: l, right: r), remembered: remembered, lyrics: "lyrics", fallback: fallback, lyric: lyric)
         }
         expectEqual(go(.ears, "title", "artist", remembered: nil),
-                    NotchLyricsEarSwitch(ears: Pair(left: "lyrics", right: "lyrics"), remembered: Pair(left: "title", right: "artist")),
+                    NotchLyricsEarSwitch(ears: NotchEarStringPair(left: "lyrics", right: "lyrics"), remembered: NotchEarStringPair(left: "title", right: "artist")),
                     "歌词放在: 选耳朵时两耳都设成歌词,记住原来的模块")
-        expectEqual(go(.ears, "nextLine", "title", remembered: nil).remembered, Pair(left: "nextLine", right: "title"),
+        expectEqual(go(.ears, "nextLine", "title", remembered: nil).remembered, NotchEarStringPair(left: "nextLine", right: "title"),
                     "歌词放在: 只放下一句时还不是耳朵档,选耳朵照样换成两耳歌词并记住")
-        expectEqual(go(.ears, "currentLine", "nextLine", remembered: Pair(left: "title", right: "none")),
-                    NotchLyricsEarSwitch(ears: Pair(left: "currentLine", right: "nextLine"), remembered: Pair(left: "title", right: "none")),
+        expectEqual(go(.ears, "currentLine", "nextLine", remembered: NotchEarStringPair(left: "title", right: "none")),
+                    NotchLyricsEarSwitch(ears: NotchEarStringPair(left: "currentLine", right: "nextLine"), remembered: NotchEarStringPair(left: "title", right: "none")),
                     "歌词放在: 已经是耳朵档(自己配的组合)时再选耳朵不动")
-        expectEqual([go(.lyricRow, "lyrics", "lyrics", remembered: Pair(left: "title", right: "artist")),
-                     go(.hidden, "lyrics", "lyrics", remembered: Pair(left: "title", right: "artist")),
-                     go(.topRow, "lyrics", "lyrics", remembered: Pair(left: "title", right: "artist"))].map(\.ears),
-                    Array(repeating: Pair(left: "title", right: "artist"), count: 3),
+        expectEqual([go(.lyricRow, "lyrics", "lyrics", remembered: NotchEarStringPair(left: "title", right: "artist")),
+                     go(.hidden, "lyrics", "lyrics", remembered: NotchEarStringPair(left: "title", right: "artist")),
+                     go(.topRow, "lyrics", "lyrics", remembered: NotchEarStringPair(left: "title", right: "artist"))].map(\.ears),
+                    Array(repeating: NotchEarStringPair(left: "title", right: "artist"), count: 3),
                     "歌词放在: 从耳朵切回别的档,两耳回到切换前的模块")
-        expectEqual(go(.lyricRow, "lyrics", "lyrics", remembered: Pair(left: "title", right: "artist")).remembered == nil, true,
+        expectEqual(go(.lyricRow, "lyrics", "lyrics", remembered: NotchEarStringPair(left: "title", right: "artist")).remembered == nil, true,
                     "歌词放在: 用过的记忆清掉")
         expectEqual([go(.lyricRow, "lyrics", "lyrics", remembered: nil).ears,
                      go(.lyricRow, "currentLine", "title", remembered: nil).ears,
-                     go(.lyricRow, "lyrics", "nextLine", remembered: Pair(left: "currentLine", right: "player")).ears,
-                     go(.lyricRow, "player", "lyrics", remembered: Pair(left: "title", right: "lyrics")).ears],
-                    [Pair(left: "artwork", right: "none"), Pair(left: "artwork", right: "title"),
-                     Pair(left: "artwork", right: "nextLine"), Pair(left: "player", right: "none")],
+                     go(.lyricRow, "lyrics", "nextLine", remembered: NotchEarStringPair(left: "currentLine", right: "player")).ears,
+                     go(.lyricRow, "player", "lyrics", remembered: NotchEarStringPair(left: "title", right: "lyrics")).ears],
+                    [NotchEarStringPair(left: "artwork", right: "none"), NotchEarStringPair(left: "artwork", right: "title"),
+                     NotchEarStringPair(left: "artwork", right: "nextLine"), NotchEarStringPair(left: "player", right: "none")],
                     "歌词放在: 只换画当前句的那只耳朵;没记住或记住的也画当前句时换成默认模块,下一句和别的模块不动")
-        expectEqual([go(.topRow, "title", "nextLine", remembered: Pair(left: "album", right: "none")),
+        expectEqual([go(.topRow, "title", "nextLine", remembered: NotchEarStringPair(left: "album", right: "none")),
                      go(.hidden, "artwork", "none", remembered: nil)],
-                    [NotchLyricsEarSwitch(ears: Pair(left: "title", right: "nextLine"), remembered: Pair(left: "album", right: "none")),
-                     NotchLyricsEarSwitch(ears: Pair(left: "artwork", right: "none"), remembered: nil)],
+                    [NotchLyricsEarSwitch(ears: NotchEarStringPair(left: "title", right: "nextLine"), remembered: NotchEarStringPair(left: "album", right: "none")),
+                     NotchLyricsEarSwitch(ears: NotchEarStringPair(left: "artwork", right: "none"), remembered: nil)],
                     "歌词放在: 别的档之间切时耳朵和记忆都不动")
-        func edited(_ before: Pair, _ after: Pair, _ remembered: Pair?) -> Pair? {
+        func edited(_ before: NotchEarStringPair, _ after: NotchEarStringPair, _ remembered: NotchEarStringPair?) -> NotchEarStringPair? {
             Loc.rememberedAfterEarEdit(before: before, after: after, remembered: remembered, lyric: lyric)
         }
-        expectEqual([edited(Pair(left: "title", right: "artist"), Pair(left: "currentLine", right: "artist"), nil),
-                     edited(Pair(left: "lyrics", right: "lyrics"), Pair(left: "title", right: "lyrics"), Pair(left: "album", right: "none")),
-                     edited(Pair(left: "currentLine", right: "artist"), Pair(left: "title", right: "artist"), Pair(left: "album", right: "none")),
-                     edited(Pair(left: "title", right: "artist"), Pair(left: "nextLine", right: "artist"), Pair(left: "album", right: "none"))],
-                    [Pair(left: "title", right: "artist"), Pair(left: "album", right: "none"), nil, Pair(left: "album", right: "none")],
+        expectEqual([edited(NotchEarStringPair(left: "title", right: "artist"), NotchEarStringPair(left: "currentLine", right: "artist"), nil),
+                     edited(NotchEarStringPair(left: "lyrics", right: "lyrics"), NotchEarStringPair(left: "title", right: "lyrics"), NotchEarStringPair(left: "album", right: "none")),
+                     edited(NotchEarStringPair(left: "currentLine", right: "artist"), NotchEarStringPair(left: "title", right: "artist"), NotchEarStringPair(left: "album", right: "none")),
+                     edited(NotchEarStringPair(left: "title", right: "artist"), NotchEarStringPair(left: "nextLine", right: "artist"), NotchEarStringPair(left: "album", right: "none"))],
+                    [NotchEarStringPair(left: "title", right: "artist"), NotchEarStringPair(left: "album", right: "none"), nil, NotchEarStringPair(left: "album", right: "none")],
                     "歌词放在: 在耳朵浮层里改出耳朵档时记住改之前的两耳,改出耳朵档时清掉,不进不出时不动")
         // 快捷操作「显示 / 隐藏歌词」(NotchLyricsLocation.toggledHidden,05 章决策 173):记住那一档切到不显示,再按回到那一档。
-        typealias Store = NotchLyricsStorage<String>
-        typealias Hidden = NotchLyricsHiddenMemory<String>
-        func press(_ s: Store) -> Store { Loc.toggledHidden(s, lyrics: "lyrics", fallback: fallback, lyric: lyric) }
-        func store(_ placement: NotchLyricsPlacement, _ l: String, _ r: String, remembered: Pair? = nil, hidden: Hidden? = nil) -> Store {
-            Store(placement: placement, ears: Pair(left: l, right: r), earsBeforeEarLyrics: remembered, beforeHidden: hidden)
+        func press(_ s: NotchStringLyricsStorage) -> NotchStringLyricsStorage { Loc.toggledHidden(s, lyrics: "lyrics", fallback: fallback, lyric: lyric) }
+        func store(_ placement: NotchLyricsPlacement, _ l: String, _ r: String, remembered: NotchEarStringPair? = nil, hidden: NotchStringHiddenMemory? = nil) -> NotchStringLyricsStorage {
+            NotchStringLyricsStorage(placement: placement, ears: NotchEarStringPair(left: l, right: r), earsBeforeEarLyrics: remembered, beforeHidden: hidden)
         }
         let rowStore = store(.belowRow, "artwork", "none")
         expectEqual([press(rowStore), press(press(rowStore))],
-                    [store(.hidden, "artwork", "none", hidden: Hidden(placement: .belowRow, ears: nil)), rowStore],
+                    [store(.hidden, "artwork", "none", hidden: NotchStringHiddenMemory(placement: .belowRow, ears: nil)), rowStore],
                     "隐藏歌词: 歌词行档按一下记住歌词行、切到不显示,两耳不动;再按回到歌词行、记忆清掉")
         let topStore = store(.topRow, "title", "nextLine")
         expectEqual([press(topStore), press(press(topStore))],
-                    [store(.hidden, "title", "nextLine", hidden: Hidden(placement: .topRow, ears: nil)), topStore],
+                    [store(.hidden, "title", "nextLine", hidden: NotchStringHiddenMemory(placement: .topRow, ears: nil)), topStore],
                     "隐藏歌词: 顶行档(耳朵只放下一句不算耳朵档)往返回到顶行,两耳不动")
-        let earStore = store(.belowRow, "lyrics", "lyrics", remembered: Pair(left: "title", right: "artist"))
+        let earStore = store(.belowRow, "lyrics", "lyrics", remembered: NotchEarStringPair(left: "title", right: "artist"))
         expectEqual([press(earStore), press(press(earStore))],
-                    [store(.hidden, "title", "artist", hidden: Hidden(placement: .belowRow, ears: Pair(left: "lyrics", right: "lyrics"))),
+                    [store(.hidden, "title", "artist", hidden: NotchStringHiddenMemory(placement: .belowRow, ears: NotchEarStringPair(left: "lyrics", right: "lyrics"))),
                      earStore],
                     "隐藏歌词: 耳朵档按一下两耳换回进耳朵前的模块、切到不显示;再按两耳都回到歌词、三档和进耳朵前的记忆都跟按之前一样")
         let mixedEars = store(.topRow, "currentLine", "nextLine")
         expectEqual(press(mixedEars),
-                    store(.hidden, "artwork", "nextLine", hidden: Hidden(placement: .topRow, ears: Pair(left: "currentLine", right: "nextLine"))),
+                    store(.hidden, "artwork", "nextLine", hidden: NotchStringHiddenMemory(placement: .topRow, ears: NotchEarStringPair(left: "currentLine", right: "nextLine"))),
                     "隐藏歌词: 自己配的耳朵组合(没有进耳朵前的记忆)藏起时画当前句的那只换默认,下一句那只不动,记住三档和两耳")
-        expectEqual(press(press(mixedEars)), store(.topRow, "currentLine", "nextLine", remembered: Pair(left: "artwork", right: "nextLine")),
+        expectEqual(press(press(mixedEars)), store(.topRow, "currentLine", "nextLine", remembered: NotchEarStringPair(left: "artwork", right: "nextLine")),
                     "隐藏歌词: 再按两耳和三档原样回来,藏着时的两耳记成进耳朵前的模块")
-        expectEqual([press(store(.hidden, "artwork", "none")), press(store(.hidden, "title", "none", hidden: Hidden(placement: .hidden, ears: nil)))],
+        expectEqual([press(store(.hidden, "artwork", "none")), press(store(.hidden, "title", "none", hidden: NotchStringHiddenMemory(placement: .hidden, ears: nil)))],
                     [store(.belowRow, "artwork", "none"), store(.belowRow, "title", "none")],
                     "隐藏歌词: 不显示又没有记忆(在设置里选的)时按一下回到歌词行")
-        expectEqual(press(store(.hidden, "album", "player", hidden: Hidden(placement: .belowRow, ears: nil))),
+        expectEqual(press(store(.hidden, "album", "player", hidden: NotchStringHiddenMemory(placement: .belowRow, ears: nil))),
                     store(.belowRow, "album", "player"),
                     "隐藏歌词: 藏着时在耳朵浮层改了别的模块,回到歌词行时两耳照改过的样子")
         expectEqual([Loc.keepsHiddenMemory(from: .hidden, to: .hidden), Loc.keepsHiddenMemory(from: .hidden, to: .lyricRow),
@@ -485,23 +534,22 @@ func runNotchTests() {
                     [true, false, false, false],
                     "隐藏歌词: 藏着时在设置里选了别的档就清掉记忆,再选一次不显示留着")
 
-        typealias T = NotchTopRowLyrics
-        expectEqual(T.fit(steadyWidth: 322, earWidth: 28, cardPadding: 10, notchWidth: 0),
-                    T.Fit(cardWidth: 322, lyricWidth: 246), "顶行歌词: 按稳态宽,中间 = 宽 − 两耳 − 两侧内边距")
-        expectEqual(T.fit(steadyWidth: 800, earWidth: 28, cardPadding: 10, notchWidth: 0),
-                    T.Fit(cardWidth: 800, lyricWidth: 724), "顶行歌词: 设定再宽也按设定画,不按菜单栏两侧占用收窄")
-        expectEqual(T.fit(steadyWidth: 100, earWidth: 28, cardPadding: 10, notchWidth: 0),
-                    T.Fit(cardWidth: 136, lyricWidth: 60), "顶行歌词: 稳态宽太窄时抬到放得下最窄的一段歌词")
+        expectEqual(NotchTopRowLyrics.fit(steadyWidth: 322, earWidth: 28, cardPadding: 10, notchWidth: 0),
+                    NotchTopRowLyrics.Fit(cardWidth: 322, lyricWidth: 246), "顶行歌词: 按稳态宽,中间 = 宽 − 两耳 − 两侧内边距")
+        expectEqual(NotchTopRowLyrics.fit(steadyWidth: 800, earWidth: 28, cardPadding: 10, notchWidth: 0),
+                    NotchTopRowLyrics.Fit(cardWidth: 800, lyricWidth: 724), "顶行歌词: 设定再宽也按设定画,不按菜单栏两侧占用收窄")
+        expectEqual(NotchTopRowLyrics.fit(steadyWidth: 100, earWidth: 28, cardPadding: 10, notchWidth: 0),
+                    NotchTopRowLyrics.Fit(cardWidth: 136, lyricWidth: 60), "顶行歌词: 稳态宽太窄时抬到放得下最窄的一段歌词")
         // 有刘海的屏(05 章决策 174):歌词段扣掉刘海,刘海左右各一半;太窄时抬到放得下刘海加最窄一段。
-        expectEqual([T.fit(steadyWidth: 406, earWidth: 28, cardPadding: 10, notchWidth: 185),
-                     T.fit(steadyWidth: 200, earWidth: 28, cardPadding: 10, notchWidth: 185)],
-                    [T.Fit(cardWidth: 406, lyricWidth: 145), T.Fit(cardWidth: 321, lyricWidth: 60)],
+        expectEqual([NotchTopRowLyrics.fit(steadyWidth: 406, earWidth: 28, cardPadding: 10, notchWidth: 185),
+                     NotchTopRowLyrics.fit(steadyWidth: 200, earWidth: 28, cardPadding: 10, notchWidth: 185)],
+                    [NotchTopRowLyrics.Fit(cardWidth: 406, lyricWidth: 145), NotchTopRowLyrics.Fit(cardWidth: 321, lyricWidth: 60)],
                     "跨刘海: 刘海屏上歌词段 = 宽 − 两耳 − 两侧内边距 − 刘海,太窄时抬到放得下刘海和最窄一段")
         expectEqual([NotchTopRowAcrossNotch.segments(lyricWidth: 145).left, NotchTopRowAcrossNotch.segments(lyricWidth: 145).right],
                     [72.5, 72.5], "跨刘海: 刘海左右两段等宽,卡片以刘海为中心")
         // 耳朵里的模块跟歌词段之间的空(05 章决策 176):封面 22 / 音浪 16 + 间距 5,两耳取较宽的 22 再加 10;刘海屏稳态 496 时歌词段 233。
-        expectEqual([T.earLyricGap, T.earWidth(leftContent: 22, rightContent: 21),
-                     T.fit(steadyWidth: 496, earWidth: T.earWidth(leftContent: 22, rightContent: 21), cardPadding: 10, notchWidth: 179).lyricWidth],
+        expectEqual([NotchTopRowLyrics.earLyricGap, NotchTopRowLyrics.earWidth(leftContent: 22, rightContent: 21),
+                     NotchTopRowLyrics.fit(steadyWidth: 496, earWidth: NotchTopRowLyrics.earWidth(leftContent: 22, rightContent: 21), cardPadding: 10, notchWidth: 179).lyricWidth],
                     [10, 32, 233], "中间档耳朵: 封面左、音浪右时耳宽 32、歌词段 233,封面跟歌词空 10")
         // 扫表:封面、音浪、播放控制、时长、播放器图标、播放次数、文字模块各种组合(左右互换也算),两侧的空都不小于 10,
         // 较宽那只正好 10;耳宽 + 歌词段 + 内边距 + 刘海正好铺满卡片;稳态宽太窄时下限把空一起算进去。
@@ -509,12 +557,12 @@ func runNotchTests() {
         var earGapMisses: [String] = []
         for l in earContents {
             for r in earContents {
-                let ear = T.earWidth(leftContent: l, rightContent: r)
+                let ear = NotchTopRowLyrics.earWidth(leftContent: l, rightContent: r)
                 for notch: CGFloat in [0, 179] {
-                    let fit = T.fit(steadyWidth: 496, earWidth: ear, cardPadding: 10, notchWidth: notch)
-                    let narrow = T.fit(steadyWidth: 100, earWidth: ear, cardPadding: 10, notchWidth: notch)
-                    if min(ear - l, ear - r) != T.earLyricGap || 2 * ear + fit.lyricWidth + 20 + notch != fit.cardWidth
-                        || narrow.cardWidth != 2 * (max(l, r) + 10) + 20 + notch + T.minimumLyricWidth {
+                    let fit = NotchTopRowLyrics.fit(steadyWidth: 496, earWidth: ear, cardPadding: 10, notchWidth: notch)
+                    let narrow = NotchTopRowLyrics.fit(steadyWidth: 100, earWidth: ear, cardPadding: 10, notchWidth: notch)
+                    if min(ear - l, ear - r) != NotchTopRowLyrics.earLyricGap || 2 * ear + fit.lyricWidth + 20 + notch != fit.cardWidth
+                        || narrow.cardWidth != 2 * (max(l, r) + 10) + 20 + notch + NotchTopRowLyrics.minimumLyricWidth {
                         earGapMisses.append("\(l)/\(r)/\(notch)")
                     }
                 }
@@ -522,7 +570,6 @@ func runNotchTests() {
         }
         expectEqual(earGapMisses, [], "中间档耳朵(扫表): 模块跟歌词段至少空 10,较宽那只正好 10,几何铺满卡片,下限算上这段空")
         // 跨刘海那一句的字缝与摆位(NotchTopRowAcrossNotch,05 章决策 174)。
-        typealias X = NotchTopRowAcrossNotch
         let cjkMeasure: (String) -> CGFloat = { CGFloat($0.count) * 13 }
         let latinMeasure: (String) -> CGFloat = { CGFloat($0.count) * 7 }
         let cjk5 = X.boundaries(words: ["我们在一起"], measure: cjkMeasure)
@@ -644,7 +691,7 @@ func runNotchTests() {
             }
         }
         expectEqual(sweepFails, [], "跨刘海(不劈字): 1～16 个字、三种对齐,静止时跨过刘海边的都落在字缝上、句子不出带;滚动的两头停住时也落在字缝上")
-        expectEqual(T.minimumLyricWidth, MenuBarCenterLayout.minimumSpan, "顶行歌词: 最窄一段跟菜单栏正中歌词同一个数")
+        expectEqual(NotchTopRowLyrics.minimumLyricWidth, MenuBarCenterLayout.minimumSpan, "顶行歌词: 最窄一段跟菜单栏正中歌词同一个数")
 
         let earLayout = NotchCardLayout(
             metrics: .init(cardPadding: 10, contentInset: 16, collapsedEarWidth: 34, milestonePanelHeight: 76,
@@ -664,7 +711,6 @@ func runNotchTests() {
                     [true, false, false, false, false], "耳朵歌词: 只在稳态画,展开、收起、没曲目、广告时不画")
         // 歌词耳朵与音浪并存(05 章决策 165):音浪画在外沿,歌词槽扣掉音浪那一截;只有播放控制让位。
         // 音浪宽 16、歌词挨音浪 10(别的模块 5)、朝刘海内缩 6 住在 app target,下面「耳朵歌词 + 音浪(契约)」钉着取值处读的是同一份常量。
-        typealias EQ = NotchEarEqualizer
         let eqBars: CGFloat = 16, eqSpacing: CGFloat = 10, moduleEqSpacing: CGFloat = 5, notchInset: CGFloat = 6
         expectEqual([EQ.draws(showsEqualizer: true, onThisEar: true, yieldsToModule: false),
                      EQ.draws(showsEqualizer: true, onThisEar: true, yieldsToModule: true),
@@ -714,7 +760,7 @@ func runNotchTests() {
             + ["../MenuBar/MenuBarPanelQuickSettings.swift", "../SettingsView.swift"]
         let readsOccupancy = notchSources.filter { name in
             let text = app("UI/" + name)
-            return text.contains("MenuBarOccupancy") || text.contains("occupiedSpan(") || text.contains("usableSpan(")
+            return ["MenuBarOccupancy", "occupiedSpan(", "usableSpan("].contains { sourceBytes(text, contain: $0) }
         }
         expectEqual([notchSources.count > 20 ? "ok" : "\(notchSources.count)"] + readsOccupancy, ["ok"],
                     "灵动岛宽度(守卫): 灵动岛、编辑台、快捷面板都不登记也不读菜单栏两侧占用,宽度按设定画")
@@ -864,7 +910,7 @@ func runNotchTests() {
                     && sourceHas(controller, "NotchEarEqualizer.allowance(draws: drawn, barsWidth: EqualizerBars.width, spacing: module.equalizerSpacing)")
                     && sourceHas(controller, "case .title, .artist, .album, .lyrics, .currentLine, .nextLine: floor = textEarWidth")
                     && sourceHas(controller, "\"leftEarSlotWidth\": steadyEarSlotWidth(.left), \"rightEarSlotWidth\": steadyEarSlotWidth(.right),")
-                    && sourceHas(app("UI/NotchChromeSource.swift"), "static let earNotchInset: CGFloat = 6")
+                    && sourceHas(app("UI/NotchChromeSource.swift"), "static let earNotchInset: CGFloat = NotchEarMetrics.innerInset") && NotchEarMetrics.innerInset == 6
                     && sourceHas(app("UI/NotchChromeSource.swift"), "static let earWaveSpacing: CGFloat = 5")
                     && sourceHas(topRowView, "-> Bool {\n module.drawsEqualizer(showsEqualizer: controller.showsEqualizer, equalizerEar: controller.equalizerEar, side: side)\n }")
                     && sourceHas(stage, "guard module.drawsEqualizer(showsEqualizer: settings.notchShowsEqualizer, equalizerEar: settings.notchEqualizerEar,\n side: side == .left ? .left : .right) else { return module.displayName }"), true,
@@ -911,33 +957,32 @@ func runNotchTests() {
                     && sourceHas(debugLinks, "if let module = rightEar.flatMap(NotchEarModule.init(rawValue:)) { AppSettings.shared.setNotchEarModule(module, left: false) }"), true,
                     "耳朵歌词(契约): 歌词在耳朵里时「歌词放在」直接是耳朵档、下面一句说两耳组合,不再写「此项不生效」;调试深链能改左右耳,跟耳朵浮层走同一个方法")
         // 耳朵「歌词」两耳轮流(05 章决策 163)。
-        typealias E = NotchEarLyricLines
-        expectEqual([E.currentOnLeft(shownIndex: 0, lineIndex: nil, hasFollowingLine: true),
-                     E.currentOnLeft(shownIndex: 1, lineIndex: 0, hasFollowingLine: true),
-                     E.currentOnLeft(shownIndex: 2, lineIndex: 1, hasFollowingLine: false),
-                     E.currentOnLeft(shownIndex: 7, lineIndex: 7, hasFollowingLine: true)],
+        expectEqual([NotchEarLyricLines.currentOnLeft(shownIndex: 0, lineIndex: nil, hasFollowingLine: true),
+                     NotchEarLyricLines.currentOnLeft(shownIndex: 1, lineIndex: 0, hasFollowingLine: true),
+                     NotchEarLyricLines.currentOnLeft(shownIndex: 2, lineIndex: 1, hasFollowingLine: false),
+                     NotchEarLyricLines.currentOnLeft(shownIndex: 7, lineIndex: 7, hasFollowingLine: true)],
                     [true, false, true, false], "耳朵轮流: 偶数句在左耳、奇数句在右耳,认主行显示的那句(提前亮出的也算)")
-        expectEqual([E.currentOnLeft(shownIndex: nil, lineIndex: 3, hasFollowingLine: true),
-                     E.currentOnLeft(shownIndex: nil, lineIndex: 4, hasFollowingLine: true),
-                     E.currentOnLeft(shownIndex: nil, lineIndex: nil, hasFollowingLine: true),
-                     E.currentOnLeft(shownIndex: nil, lineIndex: nil, hasFollowingLine: false)],
+        expectEqual([NotchEarLyricLines.currentOnLeft(shownIndex: nil, lineIndex: 3, hasFollowingLine: true),
+                     NotchEarLyricLines.currentOnLeft(shownIndex: nil, lineIndex: 4, hasFollowingLine: true),
+                     NotchEarLyricLines.currentOnLeft(shownIndex: nil, lineIndex: nil, hasFollowingLine: true),
+                     NotchEarLyricLines.currentOnLeft(shownIndex: nil, lineIndex: nil, hasFollowingLine: false)],
                     [false, true, false, true],
                     "耳朵轮流: 间奏 / 前奏占位画在刚唱完那句的耳朵,接下来那句在它自己那侧;整首没有歌词时占位放左耳")
-        let both = E.resolve(left: .alternating, right: .alternating, currentOnLeft: true)
-        let bothRight = E.resolve(left: .alternating, right: .alternating, currentOnLeft: false)
+        let both = NotchEarLyricLines.resolve(left: .alternating, right: .alternating, currentOnLeft: true)
+        let bothRight = NotchEarLyricLines.resolve(left: .alternating, right: .alternating, currentOnLeft: false)
         expectEqual([both.left, both.right, bothRight.left, bothRight.right], [.current, .next, .next, .current],
                     "耳朵轮流: 两耳都选歌词时一只画当前句、另一只画下一句,随序号对调")
-        let mixed = [E.resolve(left: .alternating, right: nil, currentOnLeft: false),
-                     E.resolve(left: nil, right: .alternating, currentOnLeft: true),
-                     E.resolve(left: .alternating, right: .current, currentOnLeft: true),
-                     E.resolve(left: .next, right: .alternating, currentOnLeft: true),
-                     E.resolve(left: .current, right: .next, currentOnLeft: false)]
+        let mixed = [NotchEarLyricLines.resolve(left: .alternating, right: nil, currentOnLeft: false),
+                     NotchEarLyricLines.resolve(left: nil, right: .alternating, currentOnLeft: true),
+                     NotchEarLyricLines.resolve(left: .alternating, right: .current, currentOnLeft: true),
+                     NotchEarLyricLines.resolve(left: .next, right: .alternating, currentOnLeft: true),
+                     NotchEarLyricLines.resolve(left: .current, right: .next, currentOnLeft: false)]
         expectEqual(mixed.map { "\($0.left?.rawValue ?? "-")/\($0.right?.rawValue ?? "-")" },
                     ["current/-", "-/current", "next/current", "next/current", "current/next"],
                     "耳朵轮流: 只有一只耳朵选歌词时等同当前句,另一只已是当前句就补下一句,同一句不画两遍;不选歌词照旧")
-        expectEqual([E.showsCurrentLine(left: .alternating, right: nil), E.showsCurrentLine(left: .next, right: .alternating),
-                     E.showsCurrentLine(left: .alternating, right: .alternating), E.showsCurrentLine(left: .next, right: .next),
-                     E.showsCurrentLine(left: nil, right: nil), E.alternates(left: .alternating, right: .current)],
+        expectEqual([NotchEarLyricLines.showsCurrentLine(left: .alternating, right: nil), NotchEarLyricLines.showsCurrentLine(left: .next, right: .alternating),
+                     NotchEarLyricLines.showsCurrentLine(left: .alternating, right: .alternating), NotchEarLyricLines.showsCurrentLine(left: .next, right: .next),
+                     NotchEarLyricLines.showsCurrentLine(left: nil, right: nil), NotchEarLyricLines.alternates(left: .alternating, right: .current)],
                     [true, true, true, false, false, false], "耳朵轮流: 有歌词耳朵就有当前句,下面的歌词行照旧去重")
         do {
             // 整首扫一遍:每句从亮出到唱完只出现在它序号那一侧(偶左奇右),副行开 / 关两种取句都试;最后一句时等待那只耳朵空着。
@@ -951,8 +996,8 @@ func runNotchTests() {
                     let tick = engine.surfaceTick(.notch, atMs: ms, trackEndMs: 22000)
                     let current = secondary.displayedLine(compactLine: tick.compactLine, currentLine: tick.line)?.plainText
                     let next = secondary.expandedNextLine(next: tick.nextText, afterCompact: tick.compactNextText)
-                    let ears = E.resolve(left: .alternating, right: .alternating,
-                                         currentOnLeft: E.currentOnLeft(tick, secondary: secondary, showsCurrentLine: tick.line != nil))
+                    let ears = NotchEarLyricLines.resolve(left: .alternating, right: .alternating,
+                                         currentOnLeft: NotchEarLyricLines.currentOnLeft(tick, secondary: secondary, showsCurrentLine: tick.line != nil))
                     let left = ears.left == .current ? current : next, right = ears.right == .current ? current : next
                     for (text, onLeft) in [(left, true), (right, false)] {
                         guard let text, let n = Int(text.dropFirst()) else { continue }
@@ -981,12 +1026,12 @@ func runNotchTests() {
                 for ms in stride(from: 0, through: 22000, by: 50) {
                     let tick = engine.surfaceTick(.notch, atMs: ms, trackEndMs: 22000)
                     let current = secondary.displayedLine(compactLine: tick.compactLine, currentLine: tick.line)
-                    let following = E.followingLine(tick, secondary: secondary)
+                    let following = NotchEarLyricLines.followingLine(tick, secondary: secondary)
                     if following?.plainText != secondary.expandedNextLine(next: tick.nextText, afterCompact: tick.compactNextText) {
                         mismatched.append("\(secondary.rawValue)@\(ms)")
                     }
-                    let ears = E.resolve(left: .alternating, right: .alternating,
-                                         currentOnLeft: E.currentOnLeft(tick, secondary: secondary, showsCurrentLine: tick.line != nil))
+                    let ears = NotchEarLyricLines.resolve(left: .alternating, right: .alternating,
+                                         currentOnLeft: NotchEarLyricLines.currentOnLeft(tick, secondary: secondary, showsCurrentLine: tick.line != nil))
                     func text(_ kind: NotchLyricLineKind?) -> String? { kind == .current ? current?.plainText : following?.plainText }
                     let now = (left: (text(ears.left), ears.left), right: (text(ears.right), ears.right))
                     if let previous {
@@ -1008,9 +1053,9 @@ func runNotchTests() {
         do {
             // 怎么动:等着的不滚不填色;当前句有逐字跟唱,没有逐字按时长配速,配不出时长交回单行视图。
             let window = LyricDisplayWindow(startMs: 1000, dwellMs: 3000)
-            expectEqual([E.motion(kind: .next, hasWords: true, window: window), E.motion(kind: .next, hasWords: false, window: nil),
-                         E.motion(kind: .current, hasWords: true, window: nil), E.motion(kind: .current, hasWords: false, window: window),
-                         E.motion(kind: .current, hasWords: false, window: nil)],
+            expectEqual([NotchEarLyricLines.motion(kind: .next, hasWords: true, window: window), NotchEarLyricLines.motion(kind: .next, hasWords: false, window: nil),
+                         NotchEarLyricLines.motion(kind: .current, hasWords: true, window: nil), NotchEarLyricLines.motion(kind: .current, hasWords: false, window: window),
+                         NotchEarLyricLines.motion(kind: .current, hasWords: false, window: nil)],
                         [.waiting, .waiting, .follow, .paced(window), nil],
                         "耳朵滚动: 没唱到的那句不滚;当前句逐字跟唱,整行歌词按显示时长配速(同菜单栏 / 悬浮歌词)")
             // 配速窗口从开唱算起:副行关着时提前亮出的那句在提前量里不滚,时长扣掉提前量。窗口只看时间戳,跟有没有逐字无关;
@@ -1020,9 +1065,9 @@ func runNotchTests() {
             engine.load(lyrics: "", lyricsTr: "", lyricsRoma: "", lyricsYRC: yrc)
             let lead = engine.surfaceTick(.notch, atMs: 3_500, trackEndMs: 12_000)
             let sung = engine.surfaceTick(.notch, atMs: 4_500, trackEndMs: 12_000)
-            let compactLead = E.pacedWindow(lead, secondary: .off), compactSung = E.pacedWindow(sung, secondary: .off)
+            let compactLead = NotchEarLyricLines.pacedWindow(lead, secondary: .off), compactSung = NotchEarLyricLines.pacedWindow(sung, secondary: .off)
             expectEqual([lead.compactLine?.plainText, compactLead.map { "\($0.startMs)" }, compactSung.map { "\($0.startMs)" },
-                         E.pacedWindow(sung, secondary: .nextLine).map { "\($0.startMs)/\($0.dwellMs ?? -1)" }],
+                         NotchEarLyricLines.pacedWindow(sung, secondary: .nextLine).map { "\($0.startMs)/\($0.dwellMs ?? -1)" }],
                         ["第二句很长很长很长很长", "4000", "4000", "4000/5000"],
                         "耳朵滚动: 整行歌词的配速窗口从这一句开唱算起,提前亮出时也一样;副行开着时取正在唱的那段")
             expectEqual([compactLead == compactSung, (compactLead?.dwellMs ?? 0) > 0,
@@ -1035,10 +1080,9 @@ func runNotchTests() {
         }
         do {
             // 「耳朵里对齐」:靠中间 = 左耳靠右、右耳靠左(加这一项之前的样子,默认);靠两侧 = 左耳靠左、右耳靠右。
-            typealias A = NotchEarLyricsAlignment
-            expectEqual([A.inner.side(leftEar: true), A.inner.side(leftEar: false), A.outer.side(leftEar: true), A.outer.side(leftEar: false)],
+            expectEqual([NotchEarLyricsAlignment.inner.side(leftEar: true), NotchEarLyricsAlignment.inner.side(leftEar: false), NotchEarLyricsAlignment.outer.side(leftEar: true), NotchEarLyricsAlignment.outer.side(leftEar: false)],
                         [.trailing, .leading, .leading, .trailing], "耳朵歌词对齐: 靠中间贴刘海一侧,靠两侧贴屏幕外侧")
-            expectEqual([A.default, A(rawValue: "inner"), A(rawValue: "outer"), A(rawValue: "center")], [.inner, .inner, .outer, nil],
+            expectEqual([NotchEarLyricsAlignment.default, NotchEarLyricsAlignment(rawValue: "inner"), NotchEarLyricsAlignment(rawValue: "outer"), NotchEarLyricsAlignment(rawValue: "center")], [.inner, .inner, .outer, nil],
                         "耳朵歌词对齐: 默认靠中间,存 rawValue,认不出的值为 nil")
             let settingsSrc = app("Settings/AppSettings.swift"), rowsSrc = app("UI/NotchSettingsRows.swift")
             let rowSrc = app("UI/NotchLyricsView+LyricRow.swift"), topSrc = app("UI/NotchLyricsView+TopRow.swift")
@@ -1166,7 +1210,6 @@ func runNotchTests() {
     // 数字按 NotchExpandedMetrics 现行尺寸手算:展开区满配 = 三键 35 + 下一句 17 + 进度条 24 = 76;头部三行字 14+12+11+2、
     // 封面 32、快捷操作 22,上 12 下 14 两份间距;空闲面板 = 27 + 12 + 10 = 49。
     do {
-        typealias L = NotchCardLayout
         let m = L.Metrics(cardPadding: 10, contentInset: 16, collapsedEarWidth: 34,
                           milestonePanelHeight: 76, trackDropHeight: 26, progressLineStrip: 4)
         let base = L(metrics: m, isCollapsed: false, isExpanded: false, notchWidth: 180, contentTopInset: 32,
@@ -1276,26 +1319,25 @@ func runNotchTests() {
         expectEqual([ears { $0.isExpanded = true }.showsEarProgressLine, ears { $0.isCollapsed = true }.showsEarProgressLine,
                      ears { $0.hasMilestone = true }.showsEarProgressLine, ears { $0.hasTrack = false }.showsEarProgressLine],
                     [false, false, false, false], "进度线耳朵: 展开、收起、报喜、没曲目时不画")
-        typealias E = NotchEarProgressPath
         // 卡片 360 宽,刘海 180 宽 32 高;肩膀 4、卡片底角 8,线心内缩 1(2pt 线贴着外沿)。
-        let low = E(width: 360, height: 32, notchWidth: 180, notchHeight: 32, shoulder: 4, cardCornerRadius: 8, inset: 1)
+        let low = NotchEarProgressPath(width: 360, height: 32, notchWidth: 180, notchHeight: 32, shoulder: 4, cardCornerRadius: 8, inset: 1)
         expectEqual([low.startX, low.shoulderRadius, low.x, low.bottomY, low.cornerRadius, low.endX], [3, 5, 5, 31, 7, 90],
                     "进度线耳朵: 关着歌词行时从屏幕上沿顺着肩膀弯进侧边、贴着外沿走,停在刘海左沿")
         expectEqual(abs(low.length - (5 * asin(0.8) + 20 + .pi / 2 * 7 + 78)) < 1e-9, true,
                     "进度线耳朵: 半边长 = 肩膀弧 + 竖段 + 底角四分之一圆弧 + 底边段")
-        let noShoulder = E(width: 360, height: 24, notchWidth: 0, notchHeight: 24, shoulder: 0, cardCornerRadius: 6, inset: 1)
+        let noShoulder = NotchEarProgressPath(width: 360, height: 24, notchWidth: 0, notchHeight: 24, shoulder: 0, cardCornerRadius: 6, inset: 1)
         expectEqual([noShoulder.startX, noShoulder.shoulderRadius, noShoulder.shoulderSweep], [1, 0, 0],
                     "进度线耳朵: 没有肩膀时从竖段顶端直接起笔")
-        expectEqual(E(width: 360, height: 76, notchWidth: 180, notchHeight: 32, shoulder: 4, cardCornerRadius: 19,
+        expectEqual(NotchEarProgressPath(width: 360, height: 76, notchWidth: 180, notchHeight: 32, shoulder: 4, cardCornerRadius: 19,
                       inset: 1.75).endX, 180, "进度线耳朵: 开着歌词行时底边露在刘海下面,走到正中")
         expectEqual([32, 38, 44, 60].map {
-            E(width: 360, height: $0, notchWidth: 180, notchHeight: 32, shoulder: 4, cardCornerRadius: 8, inset: 1).endX
+            NotchEarProgressPath(width: 360, height: $0, notchWidth: 180, notchHeight: 32, shoulder: 4, cardCornerRadius: 8, inset: 1).endX
         }, [90, 135, 180, 180], "进度线耳朵: 卡片变形时底边露出刘海的头 12pt 里终点从刘海边平滑挪到正中,不跳")
-        expectEqual(E(width: 360, height: 24, notchWidth: 0, notchHeight: 24, shoulder: 3, cardCornerRadius: 6,
+        expectEqual(NotchEarProgressPath(width: 360, height: 24, notchWidth: 0, notchHeight: 24, shoulder: 3, cardCornerRadius: 6,
                       inset: 1.75).endX, 180, "进度线耳朵: 无刘海屏走到正中")
-        expectEqual(E(width: 360, height: 32, notchWidth: 180, notchHeight: 32, shoulder: 4, cardCornerRadius: 1,
+        expectEqual(NotchEarProgressPath(width: 360, height: 32, notchWidth: 180, notchHeight: 32, shoulder: 4, cardCornerRadius: 1,
                       inset: 1.75).cornerRadius, 0, "进度线耳朵: 卡片底角比内缩还小时直角拐弯")
-        expectEqual(E(width: 196, height: 32, notchWidth: 180, notchHeight: 32, shoulder: 4, cardCornerRadius: 8,
+        expectEqual(NotchEarProgressPath(width: 196, height: 32, notchWidth: 180, notchHeight: 32, shoulder: 4, cardCornerRadius: 8,
                       inset: 1.75).endX, 12, "进度线耳朵: 耳朵窄到刘海左沿在圆弧里时终点停在圆弧末端,不倒退")
         // 卡片外形和沿外沿的线自己把圆弧拆成折线:每段弦的拱高不超过 0.005pt,正负扫角一样,退化情形 1 段。
         let arcCases: [(CGFloat, CGFloat)] = [(4, .pi / 2), (14.5, .pi / 2), (30, -.pi / 2), (0.5, .pi / 2), (60, .pi)]
@@ -1308,7 +1350,6 @@ func runNotchTests() {
         expectEqual([ArcFlattening.segments(radius: 0, sweep: 1), ArcFlattening.segments(radius: 10, sweep: 0),
                      ArcFlattening.segments(radius: 1e6, sweep: 2 * .pi)], [1, 1, ArcFlattening.maxSegments],
                     "外形圆弧拆折线: 半径或扫角为 0 时 1 段,封顶 maxSegments")
-        typealias Motion = NotchEarProgressMotion
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
         let playing = ProgressAnchor(durationMs: 200_000, progressMs: 30_000, rate: 1, progressTs: nil, baseAgeMs: 0, fetchedAt: t0)
         let seeked = ProgressAnchor(durationMs: 200_000, progressMs: 90_000, rate: 1, progressTs: nil, baseAgeMs: 0,
@@ -1324,11 +1365,10 @@ func runNotchTests() {
                      Motion.jumpKey(anchor: frozen, now: t0.addingTimeInterval(5.2)) == nil,
                      Motion.jumpKey(anchor: nil, now: t0) == nil], [true, true, true, true, true],
                     "进度线耳朵: 正常往前走、重新对表时判据不变(不补间),跳了进度会变(滑过去),暂停为 nil")
-        typealias C = NotchProgressLineChoice
-        expectEqual([C(shows: false, style: .ears), C(shows: true, style: .bottom), C(shows: true, style: .ears)],
+        expectEqual([NotchProgressLineChoice(shows: false, style: .ears), NotchProgressLineChoice(shows: true, style: .bottom), NotchProgressLineChoice(shows: true, style: .ears)],
                     [.off, .bottom, .ears], "进度线: 开关关着就是不显示,开着按样式分底边 / 耳朵")
-        expectEqual(C.allCases.map(\.shows), [false, true, true], "进度线: 选底边 / 耳朵时打开开关")
-        expectEqual(C.allCases.map(\.style), [nil, .bottom, .ears], "进度线: 选不显示时样式留着上一次的")
+        expectEqual(NotchProgressLineChoice.allCases.map(\.shows), [false, true, true], "进度线: 选底边 / 耳朵时打开开关")
+        expectEqual(NotchProgressLineChoice.allCases.map(\.style), [nil, .bottom, .ears], "进度线: 选不显示时样式留着上一次的")
         // 多行歌词:展开时歌词那一格换成列表,不画下一句预览;广告时退回一行歌词。
         let list = with { $0.isExpanded = true; $0.expandedLyricListHeight = 120 }
         expectEqual(list.showsExpandedLyricList, true, "卡片布局: 开着多行歌词时展开换成列表")
@@ -1402,7 +1442,6 @@ func runNotchTests() {
     // 时候的宽度」。唯一的不变量是**展开 ≥ 稳态**;这组断言守的是它在读侧(真窗口 / 编辑台)、
     // 写侧(三个入口落盘前的归一)、以及编辑台双滑块的两条交互规则上都成立。
     do {
-        typealias B = NotchWidthBounds
         expectEqual(B.expandedWidth(steady: 360, expandedSetting: 460), 460,
                     "宽度对: 展开设定比稳态宽就用展开设定")
         expectEqual(B.expandedWidth(steady: 420, expandedSetting: 360), 420,
@@ -1435,7 +1474,6 @@ func runNotchTests() {
         expectEqual(B.normalized(steady: 360, expanded: 300) == (360, 360), true,
                     "宽度对: 展开拖到稳态以下停在稳态")
 
-        typealias D = NotchWidthRangeDrag
         expectEqual(D.thumb(pressX: 40, steadyX: 30, expandedX: 120, dx: 0), .steady,
                     "双滑块: 按下点离哪只近就认领哪只(左)")
         expectEqual(D.thumb(pressX: 110, steadyX: 30, expandedX: 120, dx: -5), .expanded,
@@ -1498,7 +1536,6 @@ func runNotchTests() {
                     "副行回退: 有一句带译文就照旧(没译文的句子副行空着、展开区照常预览下一句)")
         expectEqual(LyricSecondaryLine.allCases.map { $0.expandedPreviewText(next: "B", afterCompact: "C") }, ["C", nil, "B", "B"],
                     "副行回退: 展开区预览只在副行就是下一句时留空")
-        typealias R = NotchLyricRowMetrics
         expectEqual(R.rowHeight, 44, "副行: 歌词行高度的上限仍是 44(加「高度」这项之前的固定高度)")
         expectEqual(R.twoLineStackHeight, 31, "副行: 15 + 3 + 13 = 31")
         expectEqual(R.twoLineStackHeight <= R.rowHeight, true,
@@ -1622,7 +1659,6 @@ func runNotchTests() {
     // 于是卡片下方那片透明区(压在用户自己的窗口上)也能把它捅开。判据因此改成自己拿
     // 坐标比,理由与那四条实测记录在 `NotchHoverHit` 头注里。
     do {
-        typealias H = NotchHoverHit
         let steady = (w: CGFloat(257), h: CGFloat(77))   // 实测的稳态卡片
         expectEqual(H.isInside(point: CGPoint(x: 127, y: 40), cardWidth: steady.w, cardHeight: steady.h),
                     true, "灵动岛命中: 卡片正中算在里面")
@@ -1712,9 +1748,8 @@ func runNotchTests() {
     // 整块不画(状态与倒计时由歌词行接管);② 歌词行右端一颗「跳过广告」,去点 YT Music 页面自己的跳过按钮;
     // ③ 时间行不画歌词校准控件。下面钉的是 JS 契约(同 YouTubeMusicAdProbe 那套的规矩)和几条源码契约。
     do {
-        typealias S = YouTubeMusicAdSkipper
-        let skipJS = S.skipJS
-        for js in [skipJS, S.verifyJS] {
+        let skipJS = YouTubeMusicAdSkipper.skipJS
+        for js in [skipJS, YouTubeMusicAdSkipper.verifyJS] {
             expectEqual(js.contains("\""), false, "跳过广告 JS: 不含双引号(要嵌进 AppleScript 的双引号字符串)")
             expectEqual(js.contains("\\"), false, "跳过广告 JS: 不含反斜杠(AppleScript 会先当转义吃掉)")
         }
@@ -1723,13 +1758,13 @@ func runNotchTests() {
             expectEqual(skipJS.contains(marker), true, "跳过广告 JS: 含 \(marker)")
         }
         for marker in ["ad-showing", "'STILL|'", "'CLEAR'", "'NOTFOUND'", ".ytp-ad-simple-ad-badge"] {
-            expectEqual(S.verifyJS.contains(marker), true, "跳过广告复核 JS: 含 \(marker)")
+            expectEqual(YouTubeMusicAdSkipper.verifyJS.contains(marker), true, "跳过广告复核 JS: 含 \(marker)")
         }
         // 门槛脚本必须**只读**:不派事件、不点、不 seek(前五版试过的路,DOM 事件 YouTube 不认、seek 会让广告从头重放)。
         for forbidden in ["click()", "dispatchEvent", "currentTime =", "onAdUxClicked"] {
             expectEqual(skipJS.contains(forbidden), false, "跳过广告门槛 JS: 只读,不含 \(forbidden)")
         }
-        expectEqual(S.verifyJS.contains("currentTime ="), false, "跳过广告复核 JS: 只读,不给 video.currentTime 赋值")
+        expectEqual(YouTubeMusicAdSkipper.verifyJS.contains("currentTime ="), false, "跳过广告复核 JS: 只读,不给 video.currentTime 赋值")
         // AX 侧按 DOM class 认键,前缀要跟门槛脚本的选择器同源
         for prefix in AccessibilitySkipPress.skipButtonClassPrefixes {
             expectEqual(skipJS.contains("." + prefix), true, "跳过广告: AX class 前缀 \(prefix) 在门槛脚本的选择器里")
@@ -1738,6 +1773,8 @@ func runNotchTests() {
                     "AX 认键: 真机抓到的那颗按钮的 class 命中")
         expectEqual(AccessibilitySkipPress.matchesSkipClass(["ytp-skip-ad-button"]), true, "AX 认键: 新版命名命中")
         expectEqual(AccessibilitySkipPress.matchesSkipClass(["ytp-ad-skip-button"]), true, "AX 认键: 旧版命名命中")
+        expectEqual(AccessibilitySkipPress.matchesSkipIdentifier("skip-button:7"), true, "AX 认键: Firefox 按 DOM id 命中")
+        expectEqual(AccessibilitySkipPress.matchesSkipIdentifier("button"), false, "AX 认键: 别的 id 不算")
         for wrapper in [["ytp-ad-skip-button-slot"], ["ytp-ad-skip-button-container", "ytp-ad-skip-button-container-detached"],
                         ["ytp-ad-text", "ytp-ad-skip-button-text"], ["ytp-skip-ad-button__text"], ["style-scope", "yt-icon-button"], []] {
             expectEqual(AccessibilitySkipPress.matchesSkipClass(wrapper), false, "AX 认键: 包裹 / 子元素 / 无关 class 不命中 \(wrapper)")
@@ -1748,34 +1785,34 @@ func runNotchTests() {
 
         // 「不可跳过的广告不画那颗键」(「如果当前广告不支持跳过的话就不要显示那个
         // 跳过的按钮」)。门槛脚本的三种返回 → 该不该画,是纯映射,钉在这里。
-        expectEqual(S.skippability(from: .skippable(desc: "BUTTON.ytp-ad-skip-button-modern", badge: "赞助商广告 1/2 ·", videoTime: 6)),
+        expectEqual(YouTubeMusicAdSkipper.skippability(from: .skippable(desc: "BUTTON.ytp-ad-skip-button-modern", badge: "赞助商广告 1/2 ·", videoTime: 6)),
                     .ready, "跳过键门槛: 键有尺寸 = 现在就能跳")
-        expectEqual(S.skippability(from: .notYet(seconds: 5)), .after(seconds: 5), "跳过键门槛: 读到倒计时 = 可跳,还没到点")
+        expectEqual(YouTubeMusicAdSkipper.skippability(from: .notYet(seconds: 5)), .after(seconds: 5), "跳过键门槛: 读到倒计时 = 可跳,还没到点")
         // 这一条是**核心判据**:页面那句「N 秒后可跳过」是可跳过广告独有的,
         // 读不到不是"读失败"、是"这条广告没有跳过这回事"。
-        expectEqual(S.skippability(from: .notYet(seconds: nil)), .never, "跳过键门槛: 没键也没倒计时 = 这条广告不给跳")
-        expectEqual(S.skippability(from: .notFound), .notInAd, "跳过键门槛: 没有标签页在放广告")
+        expectEqual(YouTubeMusicAdSkipper.skippability(from: .notYet(seconds: nil)), .never, "跳过键门槛: 没键也没倒计时 = 这条广告不给跳")
+        expectEqual(YouTubeMusicAdSkipper.skippability(from: .notFound), .notInAd, "跳过键门槛: 没有标签页在放广告")
 
-        expectEqual(S.showsSkipButton(.ready), true, "画不画: 能跳才画")
-        expectEqual(S.showsSkipButton(.after(seconds: 3)), false, "画不画: 倒计时期间不画(按了也只会得到一句「还不能跳过」)")
-        expectEqual(S.showsSkipButton(.never), false, "画不画: 不可跳过的广告不画 —— 这次改动要的就是这一条")
-        expectEqual(S.showsSkipButton(.notInAd), false, "画不画: 广告已经结束就不画")
-        expectEqual(S.showsSkipButton(nil), false, "画不画: 门槛脚本没跑成时不画 —— 没确认能跳就不给键")
-        expectEqual(S.gateRetryDelay(after: nil, round: 0), S.fastStartDelay, "门槛节奏: 脚本没跑成也继续探(开头快探)")
-        expectEqual(S.gateRetryDelay(after: nil), YouTubeMusicAdProbe.adRefreshInterval, "门槛节奏: 脚本没跑成之后按心跳重试,不放弃")
+        expectEqual(YouTubeMusicAdSkipper.showsSkipButton(.ready), true, "画不画: 能跳才画")
+        expectEqual(YouTubeMusicAdSkipper.showsSkipButton(.after(seconds: 3)), false, "画不画: 倒计时期间不画(按了也只会得到一句「还不能跳过」)")
+        expectEqual(YouTubeMusicAdSkipper.showsSkipButton(.never), false, "画不画: 不可跳过的广告不画 —— 这次改动要的就是这一条")
+        expectEqual(YouTubeMusicAdSkipper.showsSkipButton(.notInAd), false, "画不画: 广告已经结束就不画")
+        expectEqual(YouTubeMusicAdSkipper.showsSkipButton(nil), false, "画不画: 门槛脚本没跑成时不画 —— 没确认能跳就不给键")
+        expectEqual(YouTubeMusicAdSkipper.gateRetryDelay(after: nil, round: 0), YouTubeMusicAdSkipper.fastStartDelay, "门槛节奏: 脚本没跑成也继续探(开头快探)")
+        expectEqual(YouTubeMusicAdSkipper.gateRetryDelay(after: nil), YouTubeMusicAdProbe.adRefreshInterval, "门槛节奏: 脚本没跑成之后按心跳重试,不放弃")
 
-        expectEqual(S.gateRetryDelay(after: .after(seconds: 5)), 5.4, "门槛节奏: 倒计时那一档等到点再问(多给 0.4s 渲染)")
-        expectEqual(S.gateRetryDelay(after: .after(seconds: 0)), 1.4, "门槛节奏: 秒数为 0 也至少等 1s,不打转")
-        expectEqual(S.gateRetryDelay(after: .after(seconds: 999)), 20.4, "门槛节奏: 离谱秒数被 20s 封顶")
-        expectEqual(S.gateRetryDelay(after: .ready), YouTubeMusicAdProbe.adRefreshInterval, "门槛节奏: 已经能跳也继续心跳(一次插播可能连放两条)")
-        expectEqual(S.gateRetryDelay(after: .never), YouTubeMusicAdProbe.adRefreshInterval,
+        expectEqual(YouTubeMusicAdSkipper.gateRetryDelay(after: .after(seconds: 5)), 5.4, "门槛节奏: 倒计时那一档等到点再问(多给 0.4s 渲染)")
+        expectEqual(YouTubeMusicAdSkipper.gateRetryDelay(after: .after(seconds: 0)), 1.4, "门槛节奏: 秒数为 0 也至少等 1s,不打转")
+        expectEqual(YouTubeMusicAdSkipper.gateRetryDelay(after: .after(seconds: 999)), 20.4, "门槛节奏: 离谱秒数被 20s 封顶")
+        expectEqual(YouTubeMusicAdSkipper.gateRetryDelay(after: .ready), YouTubeMusicAdProbe.adRefreshInterval, "门槛节奏: 已经能跳也继续心跳(一次插播可能连放两条)")
+        expectEqual(YouTubeMusicAdSkipper.gateRetryDelay(after: .never), YouTubeMusicAdProbe.adRefreshInterval,
                     "门槛节奏: 问出「不给跳」也继续心跳 —— 下一条可能就给跳")
         // 广告开头那几拍的 `never` 是"页面还没渲染出来",不是"这条不给跳"(真机时间线:
         // t+0.2 never → 按 5s 心跳等 → t+8.4 才 ready,而页面第 5 秒就放出了键)。
-        expectEqual(S.gateRetryDelay(after: .never, round: 0), S.fastStartDelay, "门槛节奏: 开头第一拍的「不给跳」快探")
-        expectEqual(S.gateRetryDelay(after: .never, round: S.fastStartRounds - 1), S.fastStartDelay,
+        expectEqual(YouTubeMusicAdSkipper.gateRetryDelay(after: .never, round: 0), YouTubeMusicAdSkipper.fastStartDelay, "门槛节奏: 开头第一拍的「不给跳」快探")
+        expectEqual(YouTubeMusicAdSkipper.gateRetryDelay(after: .never, round: YouTubeMusicAdSkipper.fastStartRounds - 1), YouTubeMusicAdSkipper.fastStartDelay,
                     "门槛节奏: 快探窗口内都按快节奏")
-        expectEqual(S.gateRetryDelay(after: .never, round: S.fastStartRounds), YouTubeMusicAdProbe.adRefreshInterval,
+        expectEqual(YouTubeMusicAdSkipper.gateRetryDelay(after: .never, round: YouTubeMusicAdSkipper.fastStartRounds), YouTubeMusicAdProbe.adRefreshInterval,
                     "门槛节奏: 出了快探窗口,「不给跳」才当真、退回心跳")
 
         // 灵动岛审计那一批的几处接线(契约)。
@@ -1817,6 +1854,8 @@ func runNotchTests() {
                         "灵动岛接线: 没有逐字时间的歌词行走图层跑马灯、滚到句尾就停,按窗口可见性停,字体在里面再写一次(05 章决策 99)")
             expectEqual(sourceHas(view, "return LayerMarquee(id: text, restingAlignment: alignment, isActive: surfaceVisible) {"), true,
                         "灵动岛接线: 耳朵里的歌名 / 歌手走图层跑马灯、按窗口可见性停(05 章决策 99)")
+            expectEqual(sourceHas(view, ".environment(\\.marqueePaused, !playback.isPlayingNow)"), true,
+                        "灵动岛接线: 暂停 / 停播时耳朵和歌词行的图层跑马灯原地冻住(不再无限循环提交帧)")
             expectEqual(sourceBytes(view, contain: "MarqueeText("), false,
                         "灵动岛接线: 灵动岛里不再有 SwiftUI 跑马灯 —— 逐帧 SwiftUI 动画每帧带整窗布局、提交(05 章决策 99)")
             expectEqual(sourceHas(view, "fallback()\n .modifier(NotchCardLayerActive(active: transients.banner == nil))")
@@ -1896,7 +1935,6 @@ func runNotchTests() {
         }
 
         // 卡片外轮廓:照机器刘海 —— 跟刘海一样高时底部圆角 = 高 × 0.25,展开封顶 20;顶边两侧内凹肩膀 = 刘海高 × 0.125。
-        typealias O = NotchOutline
         expectEqual(O.bottomRadius(height: 32, bodyWidth: 300), 8, "外轮廓: 32pt 高(14 寸刘海)底部圆角 8pt")
         expectEqual(O.bottomRadius(height: 38, bodyWidth: 300), 9.5, "外轮廓: 38pt 高(16 寸刘海)按比例 9.5pt")
         expectEqual(O.bottomRadius(height: 190, bodyWidth: 460), O.maxBottomRadius, "外轮廓: 展开态封顶 20pt")
@@ -1911,7 +1949,6 @@ func runNotchTests() {
         expectEqual(O.shoulder(width: 0, height: 0, notchHeight: 32), 0, "外轮廓: 零尺寸不出负数")
         expectEqual(O.shoulder(width: 256, height: 32, notchHeight: 0), 0, "外轮廓: 刘海高度未知(0)时没有肩膀")
         // 「圆角 / 展开圆角」:三种规则(默认按高度 / 跟随刘海 / 固定),圆角只由这一帧的卡片高度决定。
-        typealias Rule = NotchCornerRule
         expectEqual(Rule(setting: O.defaultRadiusSetting), .proportional, "圆角: 默认的存盘值 → 按高度算")
         expectEqual(Rule(setting: O.notchRadiusSetting), .notch, "圆角: 跟随刘海的存盘值 → 刘海本身的底角")
         expectEqual(Rule(setting: 12), .fixed(12), "圆角: 非负数 → 固定值")
@@ -1969,7 +2006,6 @@ func runNotchTests() {
                         "圆角夹取: 默认那套(高 \(h))不会被新上限夹")
         }
         // 换歌翻牌:掉歌名只认真的换了一首。
-        typealias DR = NotchTrackDropRules
         let songA = DR.key(title: "晴天", artist: "周杰伦", isAdBreak: false)
         expectEqual(DR.shouldDrop(previousKey: nil, title: "晴天", artist: "周杰伦", isAdBreak: false), false,
                     "换歌翻牌: 这个实例看到的第一首不掉")
@@ -2047,35 +2083,34 @@ func runNotchTests() {
         expectEqual(dropOutcomes([("夜曲", false, false), ("晴天", true, false), ("晴天", false, false)]),
                     [.clear, .clear, .drop], "换歌翻牌: 广告期间暂停着(不算在等)也只在回到歌时掉")
         // 换歌翻牌:封面等新图到了才翻,旧图(含退回来的上一首系统封面)不算;同一张画面不翻。
-        typealias FP = NotchArtworkFlipPlanner<Int>
         let t0 = Date(timeIntervalSince1970: 1_000)
         let samePicture: (Int, Int) -> Bool = { $0 / 10 == $1 / 10 }  // 十位相同 = 同一张画面
-        var flipper = FP(shown: .artwork(10))
+        var flipper = NotchIntFlipPlanner(shown: .artwork(10))
         flipper.trackChanged(staleArtwork: [10, 11], now: t0)
         expectEqual(flipper.update(target: .artwork(11), now: t0, samePicture: samePicture), nil,
                     "翻牌: 换歌后退回上一首的系统封面(旧图),先不换")
         expectEqual(flipper.shown, .artwork(10), "翻牌: 等新封面期间接着显示原来那张")
-        expectEqual(flipper.recheckAt, t0.addingTimeInterval(FP.awaitWindow), "翻牌: 等不来就到点再看一眼")
+        expectEqual(flipper.recheckAt, t0.addingTimeInterval(NotchIntFlipPlanner.awaitWindow), "翻牌: 等不来就到点再看一眼")
         flipper.reveal()
         expectEqual(flipper.update(target: .artwork(20), now: t0 + 0.5, samePicture: samePicture), .flip,
                     "翻牌: 新封面到了翻")
         expectEqual(flipper.update(target: .artwork(21), now: t0 + 1, samePicture: samePicture), .cut,
                     "翻牌: 之后换上的高清版原地换,不再翻")
-        var sameAlbum = FP(shown: .artwork(30))
+        var sameAlbum = NotchIntFlipPlanner(shown: .artwork(30))
         sameAlbum.trackChanged(staleArtwork: [30], now: t0)
         sameAlbum.reveal()
         expectEqual(sameAlbum.update(target: .artwork(31), now: t0 + 0.4, samePicture: samePicture), .cut,
                     "翻牌: 同一张专辑的下一首(同一张画面)不翻")
-        var noArtwork = FP(shown: .artwork(40))
+        var noArtwork = NotchIntFlipPlanner(shown: .artwork(40))
         noArtwork.trackChanged(staleArtwork: [40], now: t0)
         noArtwork.reveal()
         expectEqual(noArtwork.update(target: .empty, now: t0 + 1, samePicture: samePicture), nil,
                     "翻牌: 刚换歌就没图了,先留几秒等新封面")
-        expectEqual(noArtwork.update(target: .empty, now: t0 + FP.shortHold, samePicture: samePicture), .fade,
+        expectEqual(noArtwork.update(target: .empty, now: t0 + NotchIntFlipPlanner.shortHold, samePicture: samePicture), .fade,
                     "翻牌: 等不来就淡出")
         expectEqual(noArtwork.update(target: .artwork(50), now: t0 + 6, samePicture: samePicture), .fade,
                     "翻牌: 从没图到有图淡入,不翻")
-        var adBreak = FP(shown: .artwork(60))
+        var adBreak = NotchIntFlipPlanner(shown: .artwork(60))
         adBreak.trackChanged(staleArtwork: [60], now: t0)
         expectEqual(adBreak.update(target: .adIcon, now: t0, samePicture: samePicture), .cut,
                     "翻牌: 进广告直接换成喇叭")
@@ -2085,20 +2120,20 @@ func runNotchTests() {
                     "翻牌: 广告刚结束、封面还是旧图,先留着喇叭")
         expectEqual(adBreak.update(target: .artwork(70), now: t0 + 31, samePicture: samePicture), .flip,
                     "翻牌: 新封面到了,喇叭翻成封面")
-        var adLate = FP(shown: .adIcon)
+        var adLate = NotchIntFlipPlanner(shown: .adIcon)
         adLate.trackChanged(staleArtwork: [61], now: t0)
         adLate.reveal()
-        expectEqual(adLate.update(target: .artwork(61), now: t0 + FP.shortHold, samePicture: samePicture), .flip,
+        expectEqual(adLate.update(target: .artwork(61), now: t0 + NotchIntFlipPlanner.shortHold, samePicture: samePicture), .flip,
                     "翻牌: 新封面迟迟不来,喇叭最多留几秒")
-        var expired = FP(shown: .artwork(80))
+        var expired = NotchIntFlipPlanner(shown: .artwork(80))
         expired.trackChanged(staleArtwork: [80], now: t0)
-        expectEqual(expired.update(target: .artwork(90), now: t0 + FP.awaitWindow + 1, samePicture: samePicture), .cut,
+        expectEqual(expired.update(target: .artwork(90), now: t0 + NotchIntFlipPlanner.awaitWindow + 1, samePicture: samePicture), .cut,
                     "翻牌: 换歌太久之后才来的图原地换")
-        var steady = FP(shown: .artwork(100))
+        var steady = NotchIntFlipPlanner(shown: .artwork(100))
         expectEqual(steady.update(target: .artwork(110), now: t0, samePicture: samePicture), .cut,
                     "翻牌: 没换歌时换图原地换")
         // 前贴片广告报的就是接下来那首(Kaset):广告结束回到的还是这首,广告期间到的封面不算旧图。
-        var preRoll = FP(shown: .artwork(120))
+        var preRoll = NotchIntFlipPlanner(shown: .artwork(120))
         preRoll.trackChanged(staleArtwork: [120], now: t0)
         expectEqual(preRoll.update(target: .adIcon, now: t0 + 2, samePicture: samePicture), .cut,
                     "翻牌: 前贴片广告开始换成喇叭")
@@ -2108,7 +2143,7 @@ func runNotchTests() {
         preRoll.reveal()
         expectEqual(preRoll.update(target: .artwork(121), now: t0 + 8.3, samePicture: samePicture), .flip,
                     "翻牌: 前贴片广告结束、这首的封面广告期间就到了,正片揭晓那一拍翻成封面")
-        var preRollEarly = FP(shown: .artwork(140))
+        var preRollEarly = NotchIntFlipPlanner(shown: .artwork(140))
         preRollEarly.trackChanged(staleArtwork: [140], now: t0)
         expectEqual(preRollEarly.update(target: .artwork(141), now: t0 + 0.5, samePicture: samePicture), nil,
                     "翻牌: 加载时这首的封面先到了,还没揭晓先不翻")
@@ -2117,18 +2152,18 @@ func runNotchTests() {
         preRollEarly.reveal()
         expectEqual(preRollEarly.update(target: .artwork(141), now: t0 + 20.3, samePicture: samePicture), .flip,
                     "翻牌: 封面进广告前就到了,正片揭晓那一拍翻回来")
-        var preRollLate = FP(shown: .artwork(130))
+        var preRollLate = NotchIntFlipPlanner(shown: .artwork(130))
         preRollLate.trackChanged(staleArtwork: [130], now: t0)
         _ = preRollLate.update(target: .adIcon, now: t0 + 2, samePicture: samePicture)
         preRollLate.adBreakEnded(now: t0 + 8)
         expectEqual(preRollLate.update(target: .artwork(130), now: t0 + 8, samePicture: samePicture), nil,
                     "翻牌: 前贴片广告结束、手上还是上一首的封面,先留着喇叭")
-        expectEqual(preRollLate.recheckAt, t0.addingTimeInterval(8 + FP.shortHold), "翻牌: 广告结束后从结束那一刻重新计时")
+        expectEqual(preRollLate.recheckAt, t0.addingTimeInterval(8 + NotchIntFlipPlanner.shortHold), "翻牌: 广告结束后从结束那一刻重新计时")
         preRollLate.reveal()
         expectEqual(preRollLate.update(target: .artwork(131), now: t0 + 9, samePicture: samePicture), .flip,
                     "翻牌: 广告结束后新封面到了翻成封面")
         // 换歌翻牌的揭晓:换歌后封面等控制器揭晓(歌名掉下来的那一拍)才换;换成喇叭不等;揭晓等满 awaitWindow 还没来就原地换。
-        var revealLater = FP(shown: .artwork(150))
+        var revealLater = NotchIntFlipPlanner(shown: .artwork(150))
         revealLater.trackChanged(staleArtwork: [150], now: t0)
         expectEqual(revealLater.update(target: .artwork(160), now: t0 + 0.2, samePicture: samePicture), nil,
                     "揭晓: 新封面比揭晓先到,先不翻")
@@ -2136,31 +2171,30 @@ func runNotchTests() {
         revealLater.reveal()
         expectEqual(revealLater.update(target: .artwork(160), now: t0 + 0.3, samePicture: samePicture), .flip,
                     "揭晓: 揭晓那一拍翻")
-        var revealFirst = FP(shown: .artwork(170))
+        var revealFirst = NotchIntFlipPlanner(shown: .artwork(170))
         revealFirst.trackChanged(staleArtwork: [170], now: t0)
         revealFirst.reveal()
         expectEqual(revealFirst.update(target: .artwork(180), now: t0 + 1.2, samePicture: samePicture), .flip,
                     "揭晓: 先揭晓的,新封面一到就翻")
-        var adNotGated = FP(shown: .artwork(190))
+        var adNotGated = NotchIntFlipPlanner(shown: .artwork(190))
         adNotGated.trackChanged(staleArtwork: [190], now: t0)
         expectEqual(adNotGated.update(target: .adIcon, now: t0 + 0.1, samePicture: samePicture), .cut,
                     "揭晓: 换成喇叭不等揭晓")
-        var fadeIn = FP(shown: .empty)
+        var fadeIn = NotchIntFlipPlanner(shown: .empty)
         fadeIn.trackChanged(staleArtwork: [], now: t0)
         expectEqual(fadeIn.update(target: .artwork(200), now: t0 + 0.2, samePicture: samePicture), nil,
                     "揭晓: 上一首没封面,这首的封面也等揭晓再淡入")
         fadeIn.reveal()
         expectEqual(fadeIn.update(target: .artwork(200), now: t0 + 0.3, samePicture: samePicture), .fade,
                     "揭晓: 揭晓那一拍淡入")
-        var neverRevealed = FP(shown: .artwork(210))
+        var neverRevealed = NotchIntFlipPlanner(shown: .artwork(210))
         neverRevealed.trackChanged(staleArtwork: [210], now: t0)
         expectEqual(neverRevealed.update(target: .artwork(220), now: t0 + 1, samePicture: samePicture), nil,
                     "揭晓: 迟迟不揭晓,先不翻")
-        expectEqual(neverRevealed.recheckAt, t0.addingTimeInterval(FP.awaitWindow), "揭晓: 等不来揭晓,到点再看一眼")
-        expectEqual(neverRevealed.update(target: .artwork(220), now: t0 + FP.awaitWindow, samePicture: samePicture), .cut,
+        expectEqual(neverRevealed.recheckAt, t0.addingTimeInterval(NotchIntFlipPlanner.awaitWindow), "揭晓: 等不来揭晓,到点再看一眼")
+        expectEqual(neverRevealed.update(target: .artwork(220), now: t0 + NotchIntFlipPlanner.awaitWindow, samePicture: samePicture), .cut,
                     "揭晓: 等满 awaitWindow 还没揭晓,原地换")
         // 控制器那一侧:判成要掉时等这首的封面,封面到了跟掉歌名同一拍;最多等 artworkWait;判成不掉当场揭晓。
-        typealias RG = NotchTrackRevealGate
         var gate = RG()
         gate.trackChanged()
         expectEqual(gate.decided(key: "B", wantsDrop: true, now: t0), nil, "揭晓: 判成要掉、封面还没到,先等")
@@ -2345,7 +2379,6 @@ func runNotchTests() {
             expectEqual(false, true, "音符色: 金色封面应该取得到")
         }
         // 收听里程碑:单曲 100 / 1,000 / 10,000……;累计不到 1 万时 1,000、5,000,之后每满 1 万。
-        typealias MR = ListenMilestoneRules
         expectEqual([99, 100, 101, 500, 1_000, 5_000, 10_000, 100_000].map(MR.isTrackMilestone),
                     [false, true, false, false, true, false, true, true], "里程碑: 单曲只认 100 起的 10 的整数次幂")
         expectEqual([999, 1_000, 2_000, 5_000, 9_000, 10_000, 15_000, 20_000, 30_000].map(MR.isTotalMilestone),
@@ -2555,8 +2588,10 @@ func runNotchTests() {
             expectEqual(stageSrc.contains("var milestone: ListenMilestone? { nil }"), true, "里程碑契约: 预览不报里程碑")
             expectEqual(centerSrc.contains("settings.notchOverlayEnabled && settings.notchListenMilestones")
                         && centerSrc.contains("!playback.isCurrentTrackAdBreak")
-                        && centerSrc.contains("guard stats.isConnected else { return }"), true,
-                        "里程碑契约: 灵动岛开着、开关开着、连着 Last.fm、不在广告里才报")
+                        && centerSrc.contains("guard let stats = ListeningStatsHub.shared.nowPlayingSource else { return }")
+                        && !centerSrc.contains("ListeningStatsHub.shared.source")
+                        && centerSrc.contains("CombineLatest3(playback.$title, playback.$artist, ListeningStatsHub.shared.$nowPlayingIsSpoken)"), true,
+                        "里程碑契约: 灵动岛开着、开关开着、有统计来源(Last.fm 或 ListenBrainz 连着)、不在广告里、放的不是有声内容才报")
             expectEqual(centerSrc.contains("NotchLyricsWindowController.shared"), false,
                         "里程碑契约: 里程碑中心不碰灵动岛控制器的 .shared(碰一下就会建窗口)")
             expectEqual(centerSrc.contains("guard surfaces.values.contains(where: { $0() }) else { return }")
@@ -2572,8 +2607,8 @@ func runNotchTests() {
                         "图层主行契约: 暂停通知先到、锚点已冻时也停表;倍速按速率排")
             expectEqual(notchView.contains("if !playback.isPlayingNow {\n                    Text(adRemainingText(total: clock.durationMs, position: clock.positionMs))"), true,
                         "广告倒计时契约: Kaset 广告暂停时停在取样那一刻,不按墙钟往下走")
-            expectEqual(notchView.contains("Text(playback.hasPlainLyrics ? L10n.t(\"仅有纯文本，无时间戳\") : L10n.t(\"暂无歌词\"))"), true,
-                        "占位文字契约: 只有纯文本歌词时同悬浮歌词说「仅有纯文本，无时间戳」")
+            expectEqual(notchView.components(separatedBy: "NoLyricsStatusText.text(hasPlainLyrics: playback.hasPlainLyrics, usesTranscript: playback.currentTrackUsesTranscript)").count - 1, 2,
+                        "占位文字契约: 只有纯文本歌词、没有文字稿时说的话同悬浮歌词")
             expectEqual(ctrlSrc.contains("let shrinking = frame.width < window.frame.width - 0.5")
                         && ctrlSrc.contains("DispatchQueue.main.asyncAfter(deadline: .now() + Self.windowShrinkDelay, execute: work)"), true,
                         "几何契约: 窗口变窄等卡片的弹簧收完再缩,卡片两侧不被窗口切成直边")
@@ -2670,33 +2705,32 @@ func runNotchTests() {
         }
 
         // 自动跳过:只在页面确认能跳时按,一条广告最多两次,跳过了 / 缺权限就不再试。
-        typealias A = YouTubeMusicAdAutoSkip
-        expectEqual(A.shouldAttempt(enabled: true, state: .ready, attempts: 0, stopped: false), true, "自动跳过: 开着 + 能跳 = 按")
-        expectEqual(A.shouldAttempt(enabled: false, state: .ready, attempts: 0, stopped: false), false, "自动跳过: 关着不按")
-        expectEqual(A.shouldAttempt(enabled: true, state: .after(seconds: 3), attempts: 0, stopped: false), false,
+        expectEqual(YouTubeMusicAdAutoSkip.shouldAttempt(enabled: true, state: .ready, attempts: 0, stopped: false), true, "自动跳过: 开着 + 能跳 = 按")
+        expectEqual(YouTubeMusicAdAutoSkip.shouldAttempt(enabled: false, state: .ready, attempts: 0, stopped: false), false, "自动跳过: 关着不按")
+        expectEqual(YouTubeMusicAdAutoSkip.shouldAttempt(enabled: true, state: .after(seconds: 3), attempts: 0, stopped: false), false,
                     "自动跳过: 倒计时期间不按(按了也只是「还不能跳过」)")
-        expectEqual(A.shouldAttempt(enabled: true, state: .never, attempts: 0, stopped: false), false, "自动跳过: 不可跳过的广告不按")
-        expectEqual(A.shouldAttempt(enabled: true, state: nil, attempts: 0, stopped: false), false, "自动跳过: 门槛没跑成不按")
-        expectEqual(A.shouldAttempt(enabled: true, state: .notInAd, attempts: 0, stopped: false), false, "自动跳过: 广告已结束不按")
-        expectEqual(A.shouldAttempt(enabled: true, state: .ready, attempts: A.maxAttemptsPerAd - 1, stopped: false), true,
+        expectEqual(YouTubeMusicAdAutoSkip.shouldAttempt(enabled: true, state: .never, attempts: 0, stopped: false), false, "自动跳过: 不可跳过的广告不按")
+        expectEqual(YouTubeMusicAdAutoSkip.shouldAttempt(enabled: true, state: nil, attempts: 0, stopped: false), false, "自动跳过: 门槛没跑成不按")
+        expectEqual(YouTubeMusicAdAutoSkip.shouldAttempt(enabled: true, state: .notInAd, attempts: 0, stopped: false), false, "自动跳过: 广告已结束不按")
+        expectEqual(YouTubeMusicAdAutoSkip.shouldAttempt(enabled: true, state: .ready, attempts: YouTubeMusicAdAutoSkip.maxAttemptsPerAd - 1, stopped: false), true,
                     "自动跳过: 第一次没成还能再试一次")
-        expectEqual(A.shouldAttempt(enabled: true, state: .ready, attempts: A.maxAttemptsPerAd, stopped: false), false,
+        expectEqual(YouTubeMusicAdAutoSkip.shouldAttempt(enabled: true, state: .ready, attempts: YouTubeMusicAdAutoSkip.maxAttemptsPerAd, stopped: false), false,
                     "自动跳过: 一条广告按满次数就停(不对按不动的页面反复发 AppleEvent)")
-        expectEqual(A.shouldAttempt(enabled: true, state: .ready, attempts: 0, stopped: true), false, "自动跳过: 判定不必再试就不按")
-        expectEqual(A.stopsRetrying(after: .skipped), true, "自动跳过: 跳过了就不再试")
-        expectEqual(A.stopsRetrying(after: .needsAccessibility), true, "自动跳过: 缺辅助功能权限再按也一样,不再试")
-        expectEqual(A.stopsRetrying(after: .clickedNoEffect), false, "自动跳过: 按了没生效可以再试")
-        expectEqual(A.stopsRetrying(after: .tabNotFrontmost), false, "自动跳过: 标签页不在前面,用户切过去之后还能再试")
-        expectEqual(A.stopsRetrying(after: nil), false, "自动跳过: 脚本没跑成可以再试")
-        expectEqual(A.feedback(for: .skipped, alreadyPromptedAccessibility: false), .skipped, "自动跳过反馈: 跳过了要说一声")
-        expectEqual(A.feedback(for: .needsAccessibility, alreadyPromptedAccessibility: false), .needsAccessibility,
+        expectEqual(YouTubeMusicAdAutoSkip.shouldAttempt(enabled: true, state: .ready, attempts: 0, stopped: true), false, "自动跳过: 判定不必再试就不按")
+        expectEqual(YouTubeMusicAdAutoSkip.stopsRetrying(after: .skipped), true, "自动跳过: 跳过了就不再试")
+        expectEqual(YouTubeMusicAdAutoSkip.stopsRetrying(after: .needsAccessibility), true, "自动跳过: 缺辅助功能权限再按也一样,不再试")
+        expectEqual(YouTubeMusicAdAutoSkip.stopsRetrying(after: .clickedNoEffect), false, "自动跳过: 按了没生效可以再试")
+        expectEqual(YouTubeMusicAdAutoSkip.stopsRetrying(after: .tabNotFrontmost), false, "自动跳过: 标签页不在前面,用户切过去之后还能再试")
+        expectEqual(YouTubeMusicAdAutoSkip.stopsRetrying(after: nil), false, "自动跳过: 脚本没跑成可以再试")
+        expectEqual(YouTubeMusicAdAutoSkip.feedback(for: .skipped, alreadyPromptedAccessibility: false), .skipped, "自动跳过反馈: 跳过了要说一声")
+        expectEqual(YouTubeMusicAdAutoSkip.feedback(for: .needsAccessibility, alreadyPromptedAccessibility: false), .needsAccessibility,
                     "自动跳过反馈: 第一次缺权限提示授权")
-        expectEqual(A.feedback(for: .needsAccessibility, alreadyPromptedAccessibility: true), .none,
+        expectEqual(YouTubeMusicAdAutoSkip.feedback(for: .needsAccessibility, alreadyPromptedAccessibility: true), .none,
                     "自动跳过反馈: 缺权限每段运行只提示一次,不每条广告弹一次框")
-        expectEqual(A.feedback(for: .clickedNoEffect, alreadyPromptedAccessibility: false), .none, "自动跳过反馈: 没按成不打扰")
-        expectEqual(A.feedback(for: .tabNotFrontmost, alreadyPromptedAccessibility: false), .none,
+        expectEqual(YouTubeMusicAdAutoSkip.feedback(for: .clickedNoEffect, alreadyPromptedAccessibility: false), .none, "自动跳过反馈: 没按成不打扰")
+        expectEqual(YouTubeMusicAdAutoSkip.feedback(for: .tabNotFrontmost, alreadyPromptedAccessibility: false), .none,
                     "自动跳过反馈: 标签页不在前面不打扰(手动那颗键才提示切过去)")
-        expectEqual(A.feedback(for: .notYetSkippable(secondsUntilSkippable: 2), alreadyPromptedAccessibility: false), .none,
+        expectEqual(YouTubeMusicAdAutoSkip.feedback(for: .notYetSkippable(secondsUntilSkippable: 2), alreadyPromptedAccessibility: false), .none,
                     "自动跳过反馈: 还不能跳不打扰")
 
         expectEqual(YouTubeMusicAdSkipper.isKnownNonBrowser(reportedBundleID: "com.spotify.client"), true,
@@ -2708,20 +2742,19 @@ func runNotchTests() {
         expectEqual(YouTubeMusicAdSkipper.isKnownNonBrowser(reportedBundleID: ""), false, "门槛: 空串同上")
 
         // 后台标签页:临时切过去按、按完切回;用户正在看的那扇窗口不切。
-        typealias F = BrowserTabFocus
-        expectEqual(F.parse("ALREADY"), .alreadyCurrent, "切标签页: 本来就是当前页")
-        expectEqual(F.parse("\"FRONTWINDOW\"\n"), .frontWindow, "切标签页: 用户正在看的窗口(脱掉 AppleScript 的引号)")
-        expectEqual(F.parse("NOTFOUND"), .notFound, "切标签页: 没有标签页在放广告")
-        expectEqual(F.parse("SWITCHED|4127|2|5"), .switched(windowID: "4127", previousIndex: 2, tabIndex: 5), "切标签页: 切过去了,记下怎么切回")
-        expectEqual(F.parse("SWITCHED|x|y|5"), nil, "切标签页: 字段坏了不当成切过去(不然会拿垃圾值去切回)")
-        expectEqual(F.parse("SWITCHED|A1B2-C3|2|5"), .switched(windowID: "A1B2-C3", previousIndex: 2, tabIndex: 5),
+        expectEqual(BrowserTabFocus.parse("ALREADY"), .alreadyCurrent, "切标签页: 本来就是当前页")
+        expectEqual(BrowserTabFocus.parse("\"FRONTWINDOW\"\n"), .frontWindow, "切标签页: 用户正在看的窗口(脱掉 AppleScript 的引号)")
+        expectEqual(BrowserTabFocus.parse("NOTFOUND"), .notFound, "切标签页: 没有标签页在放广告")
+        expectEqual(BrowserTabFocus.parse("SWITCHED|4127|2|5"), .switched(windowID: "4127", previousIndex: 2, tabIndex: 5), "切标签页: 切过去了,记下怎么切回")
+        expectEqual(BrowserTabFocus.parse("SWITCHED|x|y|5"), nil, "切标签页: 字段坏了不当成切过去(不然会拿垃圾值去切回)")
+        expectEqual(BrowserTabFocus.parse("SWITCHED|A1B2-C3|2|5"), .switched(windowID: "A1B2-C3", previousIndex: 2, tabIndex: 5),
                     "切标签页: Arc 的窗口 id 是文本,照样认")
-        expectEqual(F.parse("garbage"), nil, "切标签页: 看不懂的返回是 nil")
-        expectEqual(F.adTabJS.contains("\"") || F.adTabJS.contains("\\"), false,
+        expectEqual(BrowserTabFocus.parse("garbage"), nil, "切标签页: 看不懂的返回是 nil")
+        expectEqual(BrowserTabFocus.adTabJS.contains("\"") || BrowserTabFocus.adTabJS.contains("\\"), false,
                     "切标签页: JS 里没有双引号 / 反斜杠(要嵌进 AppleScript 双引号串)")
-        let safariFocus = F.focusScript(bundleID: "com.apple.Safari", family: .safari, hostMarker: "music.youtube.com",
+        let safariFocus = BrowserTabFocus.focusScript(bundleID: "com.apple.Safari", family: .safari, hostMarker: "music.youtube.com",
                                         avoidFrontWindow: true, eventTimeoutSeconds: 4)
-        let chromeFocus = F.focusScript(bundleID: "com.google.Chrome", family: .chromium, hostMarker: "music.youtube.com",
+        let chromeFocus = BrowserTabFocus.focusScript(bundleID: "com.google.Chrome", family: .chromium, hostMarker: "music.youtube.com",
                                         avoidFrontWindow: false, eventTimeoutSeconds: 4)
         expectEqual(safariFocus.contains("if true and wi is 1 then return \"FRONTWINDOW\""), true,
                     "切标签页: 浏览器在前台时,最前面那扇窗口不切")
@@ -2732,12 +2765,12 @@ func runNotchTests() {
         expectEqual(chromeFocus.contains("set active tab index of window wi to ti"), true, "切标签页: Chromium 用 active tab index")
         expectEqual(safariFocus.contains("activate") || chromeFocus.contains("activate"), false,
                     "切标签页: 只换当前标签页,不激活浏览器")
-        let safariRestore = F.restoreScript(bundleID: "com.apple.Safari", family: .safari, windowID: "7", previousIndex: 2, tabIndex: 5)
-        let chromeRestore = F.restoreScript(bundleID: "com.google.Chrome", family: .chromium, windowID: "7", previousIndex: 2, tabIndex: 5)
+        let safariRestore = BrowserTabFocus.restoreScript(bundleID: "com.apple.Safari", family: .safari, windowID: "7", previousIndex: 2, tabIndex: 5)
+        let chromeRestore = BrowserTabFocus.restoreScript(bundleID: "com.google.Chrome", family: .chromium, windowID: "7", previousIndex: 2, tabIndex: 5)
         // Arc:字典里没有 `active tab index`(编译不过),窗口 id 是文本。
-        let arcFocus = F.focusScript(bundleID: F.arcBundleID, family: .chromium, hostMarker: "music.youtube.com",
+        let arcFocus = BrowserTabFocus.focusScript(bundleID: BrowserTabFocus.arcBundleID, family: .chromium, hostMarker: "music.youtube.com",
                                      avoidFrontWindow: false, eventTimeoutSeconds: 4)
-        let arcRestore = F.restoreScript(bundleID: F.arcBundleID, family: .chromium, windowID: "A1B2", previousIndex: 2, tabIndex: 5)
+        let arcRestore = BrowserTabFocus.restoreScript(bundleID: BrowserTabFocus.arcBundleID, family: .chromium, windowID: "A1B2", previousIndex: 2, tabIndex: 5)
         expectEqual(arcFocus.contains("active tab index") || arcRestore.contains("active tab index"), false,
                     "切标签页: Arc 不用 active tab index")
         expectEqual(arcFocus.contains("select tab ti of window wi") && arcRestore.contains("set w to window id \"A1B2\""), true,
@@ -2760,40 +2793,40 @@ func runNotchTests() {
         } else {
             expectEqual(true, false, "切标签页: skip 里找不到切过去 / 切回 / 复核三处(改名了?)")
         }
-        expectEqual(S.fastStartDelay * Double(S.fastStartRounds) < YouTubeMusicAdProbe.adRefreshInterval, true,
+        expectEqual(YouTubeMusicAdSkipper.fastStartDelay * Double(YouTubeMusicAdSkipper.fastStartRounds) < YouTubeMusicAdProbe.adRefreshInterval, true,
                     "门槛节奏: 整个快探窗口要短于一个心跳,否则等于把心跳改快了")
-        expectEqual(S.gateRetryDelay(after: .after(seconds: 5), round: 0), 5.4,
+        expectEqual(YouTubeMusicAdSkipper.gateRetryDelay(after: .after(seconds: 5), round: 0), 5.4,
                     "门槛节奏: 读到倒计时就精确等到点,不受快探窗口影响")
-        expectEqual(S.gateMaxRounds >= 6, true, "门槛节奏: 轮数上限够覆盖一整条插播")
+        expectEqual(YouTubeMusicAdSkipper.gateMaxRounds >= 6, true, "门槛节奏: 轮数上限够覆盖一整条插播")
         expectEqual(AccessibilitySkipPress.matchesSkipTitle("播放"), false, "AX 认键(标题兜底): 无关标题不命中")
-        expectEqual(S.verifyDelay >= 0.3 && S.verifyDelay <= 2, true, "跳过广告复核: 等待时长在 0.3～2s 之间")
-        expectEqual(S.parseClick("SKIPPABLE|BUTTON.ytp-ad-skip-button-modern|赞助商广告 1/2 ·|8"),
+        expectEqual(YouTubeMusicAdSkipper.verifyDelay >= 0.3 && YouTubeMusicAdSkipper.verifyDelay <= 2, true, "跳过广告复核: 等待时长在 0.3～2s 之间")
+        expectEqual(YouTubeMusicAdSkipper.parseClick("SKIPPABLE|BUTTON.ytp-ad-skip-button-modern|赞助商广告 1/2 ·|8"),
                     .skippable(desc: "BUTTON.ytp-ad-skip-button-modern", badge: "赞助商广告 1/2 ·", videoTime: 8),
                     "跳过广告 parseClick: SKIPPABLE 四段")
-        expectEqual(S.parseClick("SKIPPABLE|x"), nil, "跳过广告 parseClick: SKIPPABLE 段数不够给 nil")
-        expectEqual(S.parseClick("SKIPPED|BUTTON.x|b|8"), nil, "跳过广告 parseClick: 旧版 SKIPPED 形状不再认")
-        expectEqual(S.parseClick("NOTYET|3"), .notYet(seconds: 3), "跳过广告 parseClick: NOTYET 带秒数")
-        expectEqual(S.parseClick("\"NOTYET|\"\n"), .notYet(seconds: nil), "跳过广告 parseClick: 带引号带换行也能解,没有秒数是 nil")
-        expectEqual(S.parseClick("NOTFOUND"), .notFound, "跳过广告 parseClick: NOTFOUND")
-        expectEqual(S.parseClick("garbage"), nil, "跳过广告 parseClick: 不认识的形状给 nil(不猜)")
-        expectEqual(S.parseClick(""), nil, "跳过广告 parseClick: 空串给 nil")
-        expectEqual(S.parseVerify("STILL|赞助商广告 2/2 ·|0"), .still(badge: "赞助商广告 2/2 ·", videoTime: 0), "跳过广告 parseVerify: STILL 三段")
-        expectEqual(S.parseVerify("CLEAR"), .clear, "跳过广告 parseVerify: CLEAR")
-        expectEqual(S.parseVerify("NOTFOUND"), .notFound, "跳过广告 parseVerify: NOTFOUND")
-        expectEqual(S.parseVerify("STILL"), nil, "跳过广告 parseVerify: STILL 缺段给 nil")
+        expectEqual(YouTubeMusicAdSkipper.parseClick("SKIPPABLE|x"), nil, "跳过广告 parseClick: SKIPPABLE 段数不够给 nil")
+        expectEqual(YouTubeMusicAdSkipper.parseClick("SKIPPED|BUTTON.x|b|8"), nil, "跳过广告 parseClick: 旧版 SKIPPED 形状不再认")
+        expectEqual(YouTubeMusicAdSkipper.parseClick("NOTYET|3"), .notYet(seconds: 3), "跳过广告 parseClick: NOTYET 带秒数")
+        expectEqual(YouTubeMusicAdSkipper.parseClick("\"NOTYET|\"\n"), .notYet(seconds: nil), "跳过广告 parseClick: 带引号带换行也能解,没有秒数是 nil")
+        expectEqual(YouTubeMusicAdSkipper.parseClick("NOTFOUND"), .notFound, "跳过广告 parseClick: NOTFOUND")
+        expectEqual(YouTubeMusicAdSkipper.parseClick("garbage"), nil, "跳过广告 parseClick: 不认识的形状给 nil(不猜)")
+        expectEqual(YouTubeMusicAdSkipper.parseClick(""), nil, "跳过广告 parseClick: 空串给 nil")
+        expectEqual(YouTubeMusicAdSkipper.parseVerify("STILL|赞助商广告 2/2 ·|0"), .still(badge: "赞助商广告 2/2 ·", videoTime: 0), "跳过广告 parseVerify: STILL 三段")
+        expectEqual(YouTubeMusicAdSkipper.parseVerify("CLEAR"), .clear, "跳过广告 parseVerify: CLEAR")
+        expectEqual(YouTubeMusicAdSkipper.parseVerify("NOTFOUND"), .notFound, "跳过广告 parseVerify: NOTFOUND")
+        expectEqual(YouTubeMusicAdSkipper.parseVerify("STILL"), nil, "跳过广告 parseVerify: STILL 缺段给 nil")
         // 「广告走了没」判据:离开广告态算走了;仍在广告态但徽章翻页 / 视频时间倒回也算(插播里的下一条接上了)。
-        let clicked = S.ClickResult.skippable(desc: "b", badge: "赞助商广告 1/2 ·", videoTime: 9)
-        expectEqual(S.adAdvanced(afterClick: clicked, verify: .clear), true, "跳过广告判据: 离开广告态 = 走了")
-        expectEqual(S.adAdvanced(afterClick: clicked, verify: .notFound), true, "跳过广告判据: 播放器没了也算走了")
-        expectEqual(S.adAdvanced(afterClick: clicked, verify: .still(badge: "赞助商广告 1/2 ·", videoTime: 10)), false,
+        let clicked = YouTubeMusicAdSkipper.ClickResult.skippable(desc: "b", badge: "赞助商广告 1/2 ·", videoTime: 9)
+        expectEqual(YouTubeMusicAdSkipper.adAdvanced(afterClick: clicked, verify: .clear), true, "跳过广告判据: 离开广告态 = 走了")
+        expectEqual(YouTubeMusicAdSkipper.adAdvanced(afterClick: clicked, verify: .notFound), true, "跳过广告判据: 播放器没了也算走了")
+        expectEqual(YouTubeMusicAdSkipper.adAdvanced(afterClick: clicked, verify: .still(badge: "赞助商广告 1/2 ·", videoTime: 10)), false,
                     "跳过广告判据: 同一条广告继续走 = 没生效")
-        expectEqual(S.adAdvanced(afterClick: clicked, verify: .still(badge: "赞助商广告 2/2 ·", videoTime: 10)), true,
+        expectEqual(YouTubeMusicAdSkipper.adAdvanced(afterClick: clicked, verify: .still(badge: "赞助商广告 2/2 ·", videoTime: 10)), true,
                     "跳过广告判据: 徽章 1/2 → 2/2 = 跳到下一条了")
-        expectEqual(S.adAdvanced(afterClick: clicked, verify: .still(badge: "赞助商广告 1/2 ·", videoTime: 0)), false,
+        expectEqual(YouTubeMusicAdSkipper.adAdvanced(afterClick: clicked, verify: .still(badge: "赞助商广告 1/2 ·", videoTime: 0)), false,
                     "跳过广告判据: 同一条广告视频时间倒回 0 = 被重放,不算跳过(第五版 seek 真机坐实)")
-        expectEqual(S.adAdvanced(afterClick: clicked, verify: .still(badge: "", videoTime: -1)), false,
+        expectEqual(YouTubeMusicAdSkipper.adAdvanced(afterClick: clicked, verify: .still(badge: "", videoTime: -1)), false,
                     "跳过广告判据: 徽章为空时只认离开广告态")
-        expectEqual(S.adAdvanced(afterClick: .notFound, verify: .still(badge: "x", videoTime: 0)), false,
+        expectEqual(YouTubeMusicAdSkipper.adAdvanced(afterClick: .notFound, verify: .still(badge: "x", videoTime: 0)), false,
                     "跳过广告判据: 没点到就谈不上生效")
         let script = BrowserTabProbeScript.build(
             bundleID: "com.google.Chrome", family: .chromium,
@@ -2802,7 +2835,7 @@ func runNotchTests() {
         expectEqual(script.contains("music.youtube.com"), true, "跳过广告 AppleScript: 按 YT Music 域名找标签页")
         expectEqual(script.contains("with timeout of"), true, "跳过广告 AppleScript: 套 with timeout")
         // isYouTubeMusicAd 只读探针缓存:没探过的曲目身份一定是 false —— Spotify 的广告走的就是这一条,键不出现。
-        expectEqual(S.isYouTubeMusicAd(artist: "selftest-artist-\(UUID().uuidString)", title: "selftest"), false,
+        expectEqual(YouTubeMusicAdSkipper.isYouTubeMusicAd(artist: "selftest-artist-\(UUID().uuidString)", title: "selftest"), false,
                     "跳过广告: 没有探针判定的曲目不算 YT Music 广告")
 
         let ui = URL(fileURLWithPath: #filePath)
@@ -2902,7 +2935,7 @@ func runNotchTests() {
            let earEnd = view.range(of: "private var showsAdSkipHint") {
             let ear = String(view[earStart.lowerBound ..< earEnd.lowerBound])
             let glyphs = sourceBody("struct NotchEarAdIconGlyphs: View {", in: view)
-            expectEqual(sourceHas(ear, "NotchEarAdIconGlyphs(side: NotchMetrics.earAdIconSize(contentTopInset: controller.contentTopInset), hint: hint)")
+            expectEqual(sourceHas(ear, "NotchEarAdIconGlyphs(side: controller.adEarIconSize(hint: hint), hint: hint)")
                         && glyphs.contains("megaphone.fill"), true, "广告态契约: 左耳那枚喇叭还在(提示是加在它旁边,不是顶掉它)")
             expectEqual(glyphs.contains("forward.end.fill"), true,
                         "广告态契约: 提示用的是跟「跳过广告」键同一枚 forward.end.fill(同一件事不画两种)")
@@ -2912,7 +2945,7 @@ func runNotchTests() {
             expectEqual(true, false, "广告态契约: 找不到 adBreakEarIcon / showsAdSkipHint(改名了?)")
         }
         expectEqual(center.contains("guard !skipInFlight else { return }"), true, "广告态契约: 跳过广告同一时刻只跑一份(手动与自动共用)")
-        expectEqual(center.contains("case .needsAccessibility?:") && center.contains("AccessibilitySkipPress.promptForTrust()"), true,
+        expectEqual(center.contains("case .needsAccessibility?:") && center.contains("AccessibilitySkipPress.promptForTrust(AccessibilityPermission.adSkipApps)"), true,
                     "广告态契约: 没有辅助功能权限时弹系统授权对话框")
         expectEqual(center.contains("case .tabNotFrontmost?:"), true, "广告态契约: 标签页不在前面有专门的提示")
         expectEqual(view.contains(".disabled(playback.skipAdInFlight)"), true, "广告态契约: 跑着的时候键不接第二下")
@@ -2981,7 +3014,6 @@ func runNotchTests() {
     // 那正是卡片顶在下限上的状态 —— 居中修的就是彼时 2.25pt 的偏心;宽度一放开,居中就成了
     // 「飘在中间」,一律贴外缘。
     do {
-        typealias B = NotchWidthBounds
         // 这两个数住在 app target(NotchMetrics / EqualizerBars),selftest 够不着,所以这里
         // 抄一份**并在下面用源码契约钉住它们没被改** —— 只抄不钉的话,哪天常量动了这一组会
         // 悄悄变成在测一组不存在的几何。
@@ -3090,7 +3122,6 @@ func runNotchTests() {
 
     // ---- 时间类模块的秒表节拍:相位对齐曲目位置的整秒,不对齐墙钟 ----
     do {
-        typealias C = NotchClockPhase
         let t0 = Date(timeIntervalSince1970: 1_000_000)
         let epoch = Date(timeIntervalSince1970: 0)
         // baseAgeMs: 0 = 锚点刚收到;外推只看 fetchedAt 之后走过的相对时间,测试不受本机时钟影响。
@@ -3101,7 +3132,7 @@ func runNotchTests() {
         func secondAt(_ a: ProgressAnchor, _ date: Date) -> Int { a.extrapolatedPositionMs(now: date) / 1000 }
 
         let a = anchor(1234)
-        let tick = C.tick(for: a, epoch: epoch)
+        let tick = NotchClockPhase.tick(for: a, epoch: epoch)
         expectEqual(abs(tick.start.timeIntervalSince(t0) - 0.766) < 1e-6, true, "秒表节拍: 第一次跳秒 = 位置走到下一个整秒(1.234s → 2s,差 0.766s)")
         expectEqual(tick.interval, 1, "秒表节拍: 1 倍速每秒跳一次")
         expectEqual(secondAt(a, tick.start.addingTimeInterval(-0.002)), 1, "秒表节拍: 跳秒前一刻位置还在 1s")
@@ -3109,32 +3140,32 @@ func runNotchTests() {
         expectEqual(secondAt(a, tick.start.addingTimeInterval(tick.interval + 0.002)), 3, "秒表节拍: 下一拍正好到 3s")
 
         let fast = anchor(1234, rate: 2)
-        let fastTick = C.tick(for: fast, epoch: epoch)
+        let fastTick = NotchClockPhase.tick(for: fast, epoch: epoch)
         expectEqual(abs(fastTick.interval - 0.5) < 1e-12, true, "秒表节拍: 2 倍速半秒跳一次")
         expectEqual(secondAt(fast, fastTick.start.addingTimeInterval(-0.002)), 1, "秒表节拍: 2 倍速跳秒前一刻还在 1s")
         expectEqual(secondAt(fast, fastTick.start.addingTimeInterval(0.002)), 2, "秒表节拍: 2 倍速跳秒后一刻到 2s")
 
         // 倒计时:显示 (总长 − 位置) / 1000 向下取整,跳在位置 ≡ 总长 (mod 1000) 上。
         func remainingAt(_ a: ProgressAnchor, _ total: Int, _ date: Date) -> Int { (total - a.extrapolatedPositionMs(now: date)) / 1000 }
-        let down = C.tick(for: a, epoch: epoch, countdownFromMs: 215_500)
+        let down = NotchClockPhase.tick(for: a, epoch: epoch, countdownFromMs: 215_500)
         expectEqual(abs(down.start.timeIntervalSince(t0) - 0.266) < 1e-6, true, "倒计时节拍: 总长 215.5s、位置 1.234s → 第一次跳在位置 1.5s(差 0.266s)")
         expectEqual(remainingAt(a, 215_500, down.start.addingTimeInterval(-0.002)), 214, "倒计时节拍: 跳秒前一刻还剩 214s")
         expectEqual(remainingAt(a, 215_500, down.start.addingTimeInterval(0.002)), 213, "倒计时节拍: 跳秒后一刻还剩 213s")
         expectEqual(remainingAt(a, 215_500, down.start.addingTimeInterval(1.002)), 212, "倒计时节拍: 下一拍还剩 212s")
-        expectEqual(C.tick(for: a, epoch: epoch, countdownFromMs: 215_000), tick, "倒计时节拍: 总长是整秒时跟正计时同相")
-        expectEqual(C.msSinceBoundary(positionMs: 300, countdownFromMs: 215_500), 800, "倒计时节拍: 位置还没到总长的零头时往回绕一秒")
-        expectEqual(C.msSinceBoundary(positionMs: 1234, countdownFromMs: nil), 234, "正计时: 走过整秒的毫秒数")
+        expectEqual(NotchClockPhase.tick(for: a, epoch: epoch, countdownFromMs: 215_000), tick, "倒计时节拍: 总长是整秒时跟正计时同相")
+        expectEqual(NotchClockPhase.msSinceBoundary(positionMs: 300, countdownFromMs: 215_500), 800, "倒计时节拍: 位置还没到总长的零头时往回绕一秒")
+        expectEqual(NotchClockPhase.msSinceBoundary(positionMs: 1234, countdownFromMs: nil), 234, "正计时: 走过整秒的毫秒数")
 
-        let onBoundary = C.tick(for: anchor(3000), epoch: epoch)
+        let onBoundary = NotchClockPhase.tick(for: anchor(3000), epoch: epoch)
         expectEqual(abs(onBoundary.start.timeIntervalSince(t0) - 1) < 1e-6, true, "秒表节拍: 正好在整秒上时下一拍排在 1s 之后")
-        expectEqual(C.tick(for: anchor(1234, rate: 0), epoch: epoch), C.Tick(start: epoch, interval: 1),
+        expectEqual(NotchClockPhase.tick(for: anchor(1234, rate: 0), epoch: epoch), NotchClockPhase.Tick(start: epoch, interval: 1),
                     "秒表节拍: 暂停(速率 0)钉在兜底起点上按 1 秒走")
 
-        expectEqual(C.mmss(ms: 0), "0:00", "时间格式: 0")
-        expectEqual(C.mmss(ms: 999), "0:00", "时间格式: 不足一秒向下取整")
-        expectEqual(C.mmss(ms: 61_999), "1:01", "时间格式: 秒两位补零")
-        expectEqual(C.mmss(ms: -5), "0:00", "时间格式: 负数按 0")
-        expectEqual(C.mmss(ms: 3_600_000), "60:00", "时间格式: 超过一小时仍按分钟累计")
+        expectEqual(NotchClockPhase.mmss(ms: 0), "0:00", "时间格式: 0")
+        expectEqual(NotchClockPhase.mmss(ms: 999), "0:00", "时间格式: 不足一秒向下取整")
+        expectEqual(NotchClockPhase.mmss(ms: 61_999), "1:01", "时间格式: 秒两位补零")
+        expectEqual(NotchClockPhase.mmss(ms: -5), "0:00", "时间格式: 负数按 0")
+        expectEqual(NotchClockPhase.mmss(ms: 3_600_000), "60:00", "时间格式: 超过一小时仍按分钟累计")
     }
 
     // ---- 主行显示哪一句:副行开着看当前句,关着看提前亮出的那句(灵动岛与菜单栏共用) ----
@@ -3219,22 +3250,21 @@ func runNotchTests() {
 
     // ---- 跳过广告门槛的短缓存 ----
     do {
-        typealias G = YouTubeMusicAdSkipper.GateCache
         let t0 = Date(timeIntervalSince1970: 2_000_000)
-        var cache = G()
+        var cache = YouTubeMusicAdSkipper.GateCache()
         expectEqual(cache.lookup(host: "com.google.Chrome", now: t0), nil, "门槛缓存: 空缓存查不到")
         cache.store(.ready, host: "com.google.Chrome", now: t0)
-        expectEqual(cache.lookup(host: "com.google.Chrome", now: t0.addingTimeInterval(G.ttl - 0.01)), .ready,
+        expectEqual(cache.lookup(host: "com.google.Chrome", now: t0.addingTimeInterval(YouTubeMusicAdSkipper.GateCache.ttl - 0.01)), .ready,
                     "门槛缓存: TTL 以内同一浏览器复用")
-        expectEqual(cache.lookup(host: "com.google.Chrome", now: t0.addingTimeInterval(G.ttl)), nil,
+        expectEqual(cache.lookup(host: "com.google.Chrome", now: t0.addingTimeInterval(YouTubeMusicAdSkipper.GateCache.ttl)), nil,
                     "门槛缓存: 到 TTL 就失效")
         expectEqual(cache.lookup(host: "com.apple.Safari", now: t0), nil, "门槛缓存: 换了浏览器不复用")
         cache.invalidate()
         expectEqual(cache.lookup(host: "com.google.Chrome", now: t0), nil,
                     "门槛缓存: 插播换到下一条时清掉,上一条的「能跳」不延续")
-        expectEqual(G.ttl < YouTubeMusicAdProbe.adRefreshInterval, true,
+        expectEqual(YouTubeMusicAdSkipper.GateCache.ttl < YouTubeMusicAdProbe.adRefreshInterval, true,
                     "门槛缓存: TTL 必须短于 5 秒心跳,否则心跳会读到上一拍的旧判定")
-        expectEqual(G.ttl < YouTubeMusicAdSkipper.fastStartDelay * 2, true,
+        expectEqual(YouTubeMusicAdSkipper.GateCache.ttl < YouTubeMusicAdSkipper.fastStartDelay * 2, true,
                     "门槛缓存: TTL 盖不住两拍快探,开头快探不会全被缓存吃掉")
     }
 
@@ -3315,10 +3345,6 @@ func runNotchTests() {
         // 关掉的、自动收起的显示面换句时不重求 body:窄订阅代理换句才变的那几项按窗口摆没摆出来停发,摆出来之前同一拍补发
         // 最新一份(05 章决策 157)。
         do {
-            final class FeedSink {
-                var line: String? { didSet { writes += 1 } }
-                var writes = 0
-            }
             let source = CurrentValueSubject<String?, Never>("a")
             let gate = SurfaceFeedGate()
             let sink = FeedSink()
@@ -3447,8 +3473,8 @@ func runNotchTests() {
         }()
         let oldCloseAt = replacementBody.range(of: "oldPanel.close()")?.lowerBound
         let controllerAssignmentAt = replacementBody.range(of: "window = replacement")?.lowerBound
-        expectEqual(replacementBody.contains("let hostingView = oldPanel.contentView")
-                    && replacementBody.contains("replacement.contentView = hostingView")
+        expectEqual(replacementBody.contains("let hostContainer = oldPanel.contentView")
+                    && replacementBody.contains("replacement.contentView = hostContainer")
                     && oldCloseAt != nil && controllerAssignmentAt != nil && oldCloseAt! < controllerAssignmentAt!
                     && replacementBody.contains("replacement.onScrollWheel = { [weak self] event in self?.handleScrollWheel(event) }")
                     && replacementBody.contains("replacement.setFrame(frame, display: false)")
@@ -3525,11 +3551,11 @@ func runNotchTests() {
         expectEqual(sourceHas(center, "autoAttempts = 0\n        autoStopped = false"), true,
                     "自动跳过契约: 换到下一条广告时按键次数清零")
 
-        // 快捷操作:Last.fm 那颗只在连着账号时出现,落点是设置 › Last.fm。
-        expectEqual(sourceHas(view, "case .lastfm: return LastfmStatsService.shared.isConnected"), true,
-                    "快捷操作契约: Last.fm 键只在连着账号时画")
-        expectEqual(view.contains("AppActions.shared.requestSettings(.account(.lastfm))"), true,
-                    "快捷操作契约: Last.fm 键翻到设置 › Last.fm 详情页")
+        // 快捷操作:收听统计那颗(枚举值 lastfm)连着任一个账号时出现,落点是统计来源那一边的详情页(12 章决策 128)。
+        expectEqual(sourceHas(view, "case .lastfm: return ListeningStatsHub.shared.source != nil"), true,
+                    "快捷操作契约: 收听统计键连着 Last.fm 或 ListenBrainz 时画")
+        expectEqual(view.contains("AppActions.shared.requestSettings(.account(ListeningStatsHub.shared.source?.accountDestination ?? .lastfm))"), true,
+                    "快捷操作契约: 收听统计键翻到统计来源那一边的详情页")
 
         // 快捷操作:喜欢那颗只在播放器有「喜欢」、不在广告里时画,排最左(出现 / 消失时别的键不挪),展开时回读状态。
         expectEqual(sourceHas(view, "case .favorite: return favorited != nil && !controller.isAdBreakNow"), true,
@@ -3566,10 +3592,10 @@ func runNotchTests() {
                     "快捷操作契约: 随机、循环只在播放器此刻两样都能切时画")
         expectEqual(sourceHas(view, "case .lockOverlay: return controller.classicOverlayOn"), true,
                     "快捷操作契约: 锁定位置只在悬浮歌词开着时画")
-        expectEqual(sourceHas(view, "quickActionButton(action.symbolName, label: L10n.t(\"上一首\"), withheldReason: playback.controlsWithheldReason) {\ntransport { MusicPlaybackController.previousTrack() }"), true,
+        expectEqual(sourceHas(view, "quickActionButton(action.symbolName, label: L10n.t(\"上一首\"), command: .previous, withheldReason: playback.controlsWithheldReason) {\ntransport { MusicPlaybackController.previousTrack() }"), true,
                     "快捷操作契约: 快捷操作里的播放键先查自动化权限")
         expectEqual(sourceHas(view, "label: L10n.t(\"播放/暂停\"),\nwithheldReason: playback.controlsWithheldReason) {\ntransport { PlaybackCoordinator.shared.userTogglePlayPause() }")
-                    && sourceHas(view, "quickActionButton(action.symbolName, label: L10n.t(\"下一首\"), withheldReason: playback.controlsWithheldReason) {")
+                    && sourceHas(view, "quickActionButton(action.symbolName, label: L10n.t(\"下一首\"), command: .next, withheldReason: playback.controlsWithheldReason) {")
                     && view.components(separatedBy: "withheldReason: playback.controlsWithheldReason").count - 1 == 3, true,
                     "快捷操作契约: 只有上一首 / 播放暂停 / 下一首三颗跟播放控制被拦下(05 章决策 186)")
         let quickButton = sourceBody("private func quickActionButton(", in: view)
@@ -3587,21 +3613,20 @@ func runNotchTests() {
         expectEqual(sourceHas(view, "case .volumeDown, .volumeUp, .mute: return controller.soundVolume != nil"), true,
                     "快捷操作契约: 音量三颗只在播放器报得出音量时画")
         expectEqual(sourceHas(view, "case .copyLine: return !(playback.currentLine?.plainText ?? \"\").isEmpty"), true,
-                    "快捷操作契约: 复制当前歌词只在这句有文字时画")
-        expectEqual(sourceHas(view, "case .lastfmLove: return controller.lastfmLoveAvailable"), true,
-                    "快捷操作契约: 在 Last.fm 上喜欢只在连着 Last.fm、在放歌时画")
+                    "快捷操作契约: 拷贝当前歌词只在这句有文字时画")
+        expectEqual(sourceHas(view, "case .lastfmLove: return controller.loveAvailable"), true,
+                    "快捷操作契约: 喜欢只在统计来源那一边写得了、在放歌时画")
         expectEqual(sourceHas(view, "AppSettings.shared.notchSecondaryLine = NotchQuickAction.nextSecondaryLine(after: AppSettings.shared.notchSecondaryLine)"), true,
                     "快捷操作契约: 切换副行按点下去那一刻的档位往后轮")
-        expectEqual([sourceHas(controller, "$isVisible\n .combineLatest($expandedShowsQuickActions, $quickSlots)\n .map { visible, shows, slots in visible && shows && slots.placed.contains(.lastfmLove) }\n .removeDuplicates()\n .sink { [weak self] wants in self?.setLastfmLoveDemand(wants) }"),
-                     sourceHas(controller, "private func setLastfmLoveDemand(_ wants: Bool) {\n guard wants != retainsLastfmLove else { return }"),
+        expectEqual([sourceHas(controller, "$isVisible\n .combineLatest($expandedShowsQuickActions, $quickSlots)\n .map { visible, shows, slots in visible && shows && slots.placed.contains(.lastfmLove) }\n .removeDuplicates()\n .sink { [weak self] wants in self?.setLoveDemand(wants) }"),
+                     sourceHas(controller, "private func setLoveDemand(_ wants: Bool) {\n guard wants != retainsLove else { return }"),
                      controller.contains("slots.placed.contains(.lastfmLove)\n        guard"),
                      sourceBody("AppSettings.shared.$notchQuickSlots.removeDuplicates().sink", in: controller).contains("Lastfm")],
                     [true, true, false, false],
                     "快捷操作契约: 这扇灵动岛开着、展开画快捷操作、格子里放了 Last.fm 喜欢才去读状态,retain / release 成对;关掉、锁屏那份藏起来就放手(05 章决策 185)")
-        expectEqual(sourceHas(controller, "setEditorialDemand(false)\n        if retainsLastfmLove {\n            retainsLastfmLove = false\n            LastfmLoveModel.shared.release()"), true,
-                    "快捷操作契约: 副本 / 锁屏实例拆掉时放掉自己那份 Last.fm 喜欢")
+        expectEqual(sourceHas(controller, "setEditorialDemand(false)\n        if retainsLove {\n            retainsLove = false\n            ListeningLoveCoordinator.shared.release()"), true,
+                    "快捷操作契约: 副本 / 锁屏实例拆掉时放掉自己那份喜欢")
         do {
-            typealias Q = NotchQuickAction
             expectEqual(Q.seekTarget(from: 30_000, forward: true, durationMs: 200_000), 40_000, "快进: 往后 10 秒")
             expectEqual(Q.seekTarget(from: 5_000, forward: false, durationMs: 200_000), 0, "快退: 不早于开头")
             expectEqual(Q.seekTarget(from: 195_000, forward: true, durationMs: 200_000), 200_000, "快进: 不晚于结尾")
@@ -3611,7 +3636,6 @@ func runNotchTests() {
                         "切换副行: 按顺序往后轮,最后一档回到第一档")
         }
         do {
-            typealias Q = NotchQuickAction
             expectEqual(Set(Q.paletteOrder), Set(Q.allCases), "可添加: 每一种都在候选栏里")
             expectEqual(Q.paletteOrder.count, Q.allCases.count, "可添加: 候选栏里不重复")
             let order = Q.PaletteGroup.allCases
@@ -3650,38 +3674,36 @@ func runNotchTests() {
                                   + "controller.toggleMenuBarPanel(from: quickMenuBarPanelProbe.view)\n}\n"
                                   + ".background(NotchViewProbeView(probe: quickMenuBarPanelProbe))"), true,
                         "打开菜单栏面板(契约): 展开卡上那颗按这颗键的位置开面板")
-            let availableBody = sourceBody("let available: (NotchQuickAction) -> Bool = { action in", in: view)
+            let availableBody = sourceBody("private func quickActionAvailable(_ action: NotchQuickAction, favorited: Bool?) -> Bool {", in: view)
             expectEqual(availableBody.isEmpty, false, "打开菜单栏面板(契约): 读到 available")
             expectEqual(availableBody.contains(".menuBarPanel"), false, "打开菜单栏面板(契约): 不设显示条件,放进格子就画")
         }
         do {
-            typealias S = NotchQuickSlots
-            typealias Q = NotchQuickAction
-            let n = S.slotsPerRow
+            let n = NotchQuickSlots.slotsPerRow
             func row(_ items: [Q?]) -> [Q?] { items + Array(repeating: nil, count: n - items.count) }
             // 读设置
-            expectEqual(S.fromStored(nil, legacy: nil), .default, "格子: 都没存过用默认")
-            expectEqual(S.fromStored([["close", "", "settings"], ["favorite"]], legacy: nil).rows,
+            expectEqual(NotchQuickSlots.fromStored(nil, legacy: nil), .default, "格子: 都没存过用默认")
+            expectEqual(NotchQuickSlots.fromStored([["close", "", "settings"], ["favorite"]], legacy: nil).rows,
                         [row([.close, nil, .settings]), row([.favorite])], "格子: 空格是 \"\",中间能留空")
-            expectEqual(S.fromStored([["close", "bogus", "close"], []], legacy: nil).rows[0], row([.close]),
+            expectEqual(NotchQuickSlots.fromStored([["close", "bogus", "close"], []], legacy: nil).rows[0], row([.close]),
                         "格子: 认不出的当空格,同一颗键只留先出现的")
-            expectEqual(S.fromStored([[]], legacy: nil).rows.map(\.count), [n, n], "格子: 补齐到两行、每行固定格数")
-            expectEqual(S.fromStored([Array(repeating: "divider", count: n + 4)], legacy: nil).rows[0].count, n, "格子: 超出的格子截掉")
-            expectEqual(S.fromStored(nil, legacy: ["favorite", "search-lyrics", "divider", "settings", "close"]).rows[0],
+            expectEqual(NotchQuickSlots.fromStored([[]], legacy: nil).rows.map(\.count), [n, n], "格子: 补齐到两行、每行固定格数")
+            expectEqual(NotchQuickSlots.fromStored([Array(repeating: "divider", count: n + 4)], legacy: nil).rows[0].count, n, "格子: 超出的格子截掉")
+            expectEqual(NotchQuickSlots.fromStored(nil, legacy: ["favorite", "search-lyrics", "divider", "settings", "close"]).rows[0],
                         row([.close, .settings, .divider, .searchLyrics, .favorite]), "格子: 旧的一串排法靠右摆、顺序不变")
-            expectEqual(S.fromStored(nil, legacy: ["favorite", "row-break", "settings", "close"]).rows,
+            expectEqual(NotchQuickSlots.fromStored(nil, legacy: ["favorite", "row-break", "settings", "close"]).rows,
                         [row([.favorite]), row([.close, .settings])], "格子: 旧排法的换行变成第二行")
-            expectEqual(S.fromStored(S.default.stored, legacy: nil), .default, "格子: 存了再读回来一样")
-            expectEqual(S.fromStored([], legacy: ["close"]).rows[0], row([]), "格子: 有格子就不看旧排法")
+            expectEqual(NotchQuickSlots.fromStored(NotchQuickSlots.default.stored, legacy: nil), .default, "格子: 存了再读回来一样")
+            expectEqual(NotchQuickSlots.fromStored([], legacy: ["close"]).rows[0], row([]), "格子: 有格子就不看旧排法")
             // 行数与已放的键
-            expectEqual(S.default.usedRowCount(visibleSlots: 12), 1, "格子: 第二行空着是一行")
-            expectEqual(S(rows: [[], [nil, nil, .close]]).usedRowCount(visibleSlots: 12), 2, "格子: 第二行看得见的格子里有东西就是两行")
-            expectEqual(S(rows: [[], [nil, nil, .close]]).usedRowCount(visibleSlots: 2), 1,
+            expectEqual(NotchQuickSlots.default.usedRowCount(visibleSlots: 12), 1, "格子: 第二行空着是一行")
+            expectEqual(NotchQuickSlots(rows: [[], [nil, nil, .close]]).usedRowCount(visibleSlots: 12), 2, "格子: 第二行看得见的格子里有东西就是两行")
+            expectEqual(NotchQuickSlots(rows: [[], [nil, nil, .close]]).usedRowCount(visibleSlots: 2), 1,
                         "格子: 第二行的键全在看不见的格子里(卡片调窄后)不空留一行(05 章决策 143)")
-            expectEqual(S.default.placed, [.close, .settings, .lastfm, .toggleLyrics, .searchLyrics, .favorite], "格子: 已放的键不算分隔线")
-            expectEqual(S(rows: [[nil, .close, nil, .settings]]).lastFilled(row: 0), 3, "格子: 最左一格有东西的位置")
+            expectEqual(NotchQuickSlots.default.placed, [.close, .settings, .lastfm, .toggleLyrics, .searchLyrics, .favorite], "格子: 已放的键不算分隔线")
+            expectEqual(NotchQuickSlots(rows: [[nil, .close, nil, .settings]]).lastFilled(row: 0), 3, "格子: 最左一格有东西的位置")
             // 放、挪、清
-            let base = S(rows: [[.close, nil, .settings]])
+            let base = NotchQuickSlots(rows: [[.close, nil, .settings]])
             expectEqual(base.placing(.favorite, row: 0, slot: 1).rows[0], row([.close, .favorite, .settings]), "格子: 放进空格")
             expectEqual(base.placing(.close, row: 1, slot: 4).rows, [row([nil, nil, .settings]), row([nil, nil, nil, nil, .close])],
                         "格子: 放已经在别处的键是挪过来,原处空出")
@@ -3695,21 +3717,21 @@ func runNotchTests() {
             expectEqual(base.placing(.favorite, row: 5, slot: 0), base, "格子: 越界不动")
             expectEqual(base.addingToFirstEmpty(.favorite, visibleSlots: 6).rows[0], row([.close, .favorite, .settings]),
                         "格子: 点一下放进第一行从右数第一个空格")
-            let fullFirst = S(rows: [[.close, .settings]])
+            let fullFirst = NotchQuickSlots(rows: [[.close, .settings]])
             expectEqual(fullFirst.addingToFirstEmpty(.favorite, visibleSlots: 2).rows, [row([.close, .settings]), row([.favorite])],
                         "格子: 第一行看得见的格子满了放第二行")
-            expectEqual(S(rows: [[.close], [.settings]]).addingToFirstEmpty(.favorite, visibleSlots: 1),
-                        S(rows: [[.close], [.settings]]), "格子: 看得见的格子都满了不放")
+            expectEqual(NotchQuickSlots(rows: [[.close], [.settings]]).addingToFirstEmpty(.favorite, visibleSlots: 1),
+                        NotchQuickSlots(rows: [[.close], [.settings]]), "格子: 看得见的格子都满了不放")
             // 灵动岛上画什么(从左往右)
             let all: (Q) -> Bool = { _ in true }
-            let gappy = S(rows: [[.close, nil, .settings, .divider, .favorite]])
+            let gappy = NotchQuickSlots(rows: [[.close, nil, .settings, .divider, .favorite]])
             expectEqual(gappy.visibleRow(0, visibleSlots: 10, available: all), [.favorite, .divider, .settings, nil, .close],
                         "画法: 从左往右,中间空格保留,左边起头的空格不画")
             expectEqual(gappy.visibleRow(0, visibleSlots: 3, available: all), [.settings, nil, .close],
                         "画法: 窄了少的是最左边那几格,右边位置不挪")
             expectEqual(gappy.visibleRow(0, visibleSlots: 10, available: { $0 != .favorite }), [.divider, .settings, nil, .close],
                         "画法: 画不出的键当空格,落到最左的不占宽")
-            expectEqual(S(rows: [[.close, .favorite, .settings]]).visibleRow(0, visibleSlots: 10, available: { $0 != .favorite }),
+            expectEqual(NotchQuickSlots(rows: [[.close, .favorite, .settings]]).visibleRow(0, visibleSlots: 10, available: { $0 != .favorite }),
                         [.settings, nil, .close], "画法: 中间画不出的键留空,别的键不挪位置")
             expectEqual(gappy.visibleRow(1, visibleSlots: 10, available: all), [], "画法: 空行什么都不画")
             expectEqual(gappy.visibleRow(0, visibleSlots: 0, available: all), [], "画法: 一格都放不下就不画")
@@ -3794,7 +3816,6 @@ func runNotchTests() {
 
     // ---- 窗口显示 / 隐藏决策 ----
     do {
-        typealias V = NotchVisibility
         // 该不该在屏上
         expectEqual(V.shouldShow(isVisible: false, hideWhenNotPlaying: false, isPlaying: true, alertHold: true, coveredByFullScreen: false), false,
                     "显隐: 灵动岛关着,什么都不显示")
@@ -3820,7 +3841,6 @@ func runNotchTests() {
         expectEqual(V.showsLyrics(setting: false, collapsedForNoLyrics: false), false, "歌词行: 「显示歌词」关着 = 不画")
         expectEqual(V.showsLyrics(setting: false, collapsedForNoLyrics: true), false, "歌词行: 两个都收 = 不画")
 
-        typealias N = NoLyricsAutoHide
         expectEqual(N.lacksLyrics(isInstrumental: true, hasNoLyrics: false), true, "无歌词隐藏: 纯音乐算没有歌词")
         expectEqual(N.lacksLyrics(isInstrumental: false, hasNoLyrics: true), true, "无歌词隐藏: 搜完没词算没有歌词")
         expectEqual(N.lacksLyrics(isInstrumental: false, hasNoLyrics: false), false,
@@ -3836,7 +3856,6 @@ func runNotchTests() {
         expectEqual(V.fullScreenHides(enabled: true, coveredByFullScreenApp: false), false, "全屏处理: 不在全屏 Space 不处理")
 
         // 哪块屏的当前 Space 是全屏(CGSCopyManagedDisplaySpaces 的形状)
-        typealias F = FullScreenSpaces
         func space(_ id: Int, full: Bool) -> [String: Any] {
             full ? ["ManagedSpaceID": id, "TileLayoutManager": ["TileSpaces": []]] : ["ManagedSpaceID": id]
         }
@@ -3844,23 +3863,23 @@ func runNotchTests() {
             ["Display Identifier": id, "Current Space": ["ManagedSpaceID": current], "Spaces": spaces]
         }
         let spaces = [space(1, full: false), space(1124, full: true), space(14, full: false)]
-        expectEqual(F.fullScreenDisplays(in: [display("abcd-1", current: 1, spaces)]), [],
+        expectEqual(FullScreenSpaces.fullScreenDisplays(in: [display("abcd-1", current: 1, spaces)]), [],
                     "全屏判定: 当前是普通桌面,别的 Space 里有全屏 App 不算")
-        expectEqual(F.fullScreenDisplays(in: [display("abcd-1", current: 1124, spaces)]), ["ABCD-1"],
+        expectEqual(FullScreenSpaces.fullScreenDisplays(in: [display("abcd-1", current: 1124, spaces)]), ["ABCD-1"],
                     "全屏判定: 当前 Space 带 TileLayoutManager = 全屏,标识转大写")
-        expectEqual(F.fullScreenDisplays(in: [display("A", current: 1124, spaces), display("B", current: 14, spaces)]), ["A"],
+        expectEqual(FullScreenSpaces.fullScreenDisplays(in: [display("A", current: 1124, spaces), display("B", current: 14, spaces)]), ["A"],
                     "全屏判定: 各屏各算,只收当前是全屏的那块")
-        expectEqual(F.fullScreenDisplays(in: [["Display Identifier": "A"], display("B", current: 99, spaces)]), [],
+        expectEqual(FullScreenSpaces.fullScreenDisplays(in: [["Display Identifier": "A"], display("B", current: 99, spaces)]), [],
                     "全屏判定: 字段缺失 / 当前 Space 不在列表里 = 不算全屏")
-        expectEqual(F.covers(screenID: "a", isMainScreen: false, fullScreenDisplays: ["A"]), true,
+        expectEqual(FullScreenSpaces.covers(screenID: "a", isMainScreen: false, fullScreenDisplays: ["A"]), true,
                     "全屏判定: 屏幕 UUID 大小写不敏感")
-        expectEqual(F.covers(screenID: "B", isMainScreen: true, fullScreenDisplays: ["A"]), false,
+        expectEqual(FullScreenSpaces.covers(screenID: "B", isMainScreen: true, fullScreenDisplays: ["A"]), false,
                     "全屏判定: 别的屏全屏,这块屏照常显示")
-        expectEqual(F.covers(screenID: "B", isMainScreen: true, fullScreenDisplays: ["MAIN"]), true,
+        expectEqual(FullScreenSpaces.covers(screenID: "B", isMainScreen: true, fullScreenDisplays: ["MAIN"]), true,
                     "全屏判定: 不分屏幕 Space 时的 Main 对应主屏")
-        expectEqual(F.covers(screenID: "B", isMainScreen: false, fullScreenDisplays: ["MAIN"]), false,
+        expectEqual(FullScreenSpaces.covers(screenID: "B", isMainScreen: false, fullScreenDisplays: ["MAIN"]), false,
                     "全屏判定: Main 只对应主屏")
-        expectEqual(F.covers(screenID: nil, isMainScreen: false, fullScreenDisplays: ["A"]), false,
+        expectEqual(FullScreenSpaces.covers(screenID: nil, isMainScreen: false, fullScreenDisplays: ["A"]), false,
                     "全屏判定: 取不到屏幕标识 = 不隐藏")
 
         func step(_ show: Bool, visible: Bool = true, last: Bool?, vanished: Bool = false,
@@ -4070,16 +4089,15 @@ func runNotchTests() {
 
     // ---- 按音量键时提示:关着时音量横幅只弹灵动岛自己调的(NotchVolumeBannerPolicy) ----
     do {
-        typealias P = NotchVolumeBannerPolicy
-        expectEqual([P.shows(forVolumeKeys: true, sinceOwnAdjust: nil),
-                     P.shows(forVolumeKeys: true, sinceOwnAdjust: 30)], [true, true],
+        expectEqual([NotchVolumeBannerPolicy.shows(forVolumeKeys: true, sinceOwnAdjust: nil),
+                     NotchVolumeBannerPolicy.shows(forVolumeKeys: true, sinceOwnAdjust: 30)], [true, true],
                     "音量键提示: 开着时音量怎么变的都弹")
-        expectEqual([P.shows(forVolumeKeys: false, sinceOwnAdjust: nil),
-                     P.shows(forVolumeKeys: false, sinceOwnAdjust: 0.05),
-                     P.shows(forVolumeKeys: false, sinceOwnAdjust: P.ownAdjustWindow - 0.01),
-                     P.shows(forVolumeKeys: false, sinceOwnAdjust: P.ownAdjustWindow),
-                     P.shows(forVolumeKeys: false, sinceOwnAdjust: 5),
-                     P.shows(forVolumeKeys: false, sinceOwnAdjust: -1)],
+        expectEqual([NotchVolumeBannerPolicy.shows(forVolumeKeys: false, sinceOwnAdjust: nil),
+                     NotchVolumeBannerPolicy.shows(forVolumeKeys: false, sinceOwnAdjust: 0.05),
+                     NotchVolumeBannerPolicy.shows(forVolumeKeys: false, sinceOwnAdjust: NotchVolumeBannerPolicy.ownAdjustWindow - 0.01),
+                     NotchVolumeBannerPolicy.shows(forVolumeKeys: false, sinceOwnAdjust: NotchVolumeBannerPolicy.ownAdjustWindow),
+                     NotchVolumeBannerPolicy.shows(forVolumeKeys: false, sinceOwnAdjust: 5),
+                     NotchVolumeBannerPolicy.shows(forVolumeKeys: false, sinceOwnAdjust: -1)],
                     [false, true, true, false, false, false],
                     "音量键提示: 关着时只认灵动岛刚写过音量的那一下,没写过、隔久了、时钟倒退都不弹")
         let appDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -4101,9 +4119,8 @@ func runNotchTests() {
 
     // ---- 触控板手势:左右滑切歌、上下滑调音量(NotchScrollGesture) ----
     do {
-        typealias G = NotchScrollGesture
         // 自然滚动开着时 scrollingDelta 跟手指同向:手指往左 dx < 0。
-        var g = G()
+        var g = NotchScrollGesture()
         expectEqual(g.feed(dx: 0, dy: 0, phase: .began, invertedFromDevice: true), nil, "手势: 刚放上手指不动作")
         expectEqual(g.feed(dx: -10, dy: 0, phase: .changed, invertedFromDevice: true), nil, "手势: 没过切歌距离不切")
         expectEqual(g.feed(dx: -35, dy: 0, phase: .changed, invertedFromDevice: true), .nextTrack, "手势: 手指往左滑够了切下一首")
@@ -4113,21 +4130,21 @@ func runNotchTests() {
         expectEqual(g.feed(dx: 50, dy: 0, phase: .changed, invertedFromDevice: true), .previousTrack,
                     "手势: 下一次滑动重新计,手指往右是上一首")
         // 自然滚动关着:scrollingDelta 跟手指反向,手指往左 dx > 0,照样是下一首。
-        var off = G()
+        var off = NotchScrollGesture()
         _ = off.feed(dx: 0, dy: 0, phase: .began, invertedFromDevice: false)
         expectEqual(off.feed(dx: 45, dy: 0, phase: .changed, invertedFromDevice: false), .nextTrack,
                     "手势: 关了自然滚动,手指往左仍是下一首")
         // 上下滑:手指往上(自然滚动下 dy < 0)调大。
-        var v = G()
+        var v = NotchScrollGesture()
         _ = v.feed(dx: 0, dy: 0, phase: .began, invertedFromDevice: true)
-        expectEqual(v.feed(dx: 0, dy: -10, phase: .changed, invertedFromDevice: true), .volume(10 * G.volumePerPoint),
+        expectEqual(v.feed(dx: 0, dy: -10, phase: .changed, invertedFromDevice: true), .volume(10 * NotchScrollGesture.volumePerPoint),
                     "手势: 手指往上调大音量,按位移连续调")
-        expectEqual(v.feed(dx: 0, dy: 5, phase: .changed, invertedFromDevice: true), .volume(-5 * G.volumePerPoint),
+        expectEqual(v.feed(dx: 0, dy: 5, phase: .changed, invertedFromDevice: true), .volume(-5 * NotchScrollGesture.volumePerPoint),
                     "手势: 往回滑调小")
         expectEqual(v.feed(dx: -100, dy: 0, phase: .changed, invertedFromDevice: true), nil,
                     "手势: 认成上下滑之后,横向位移不切歌")
         // 斜着滑:前几 pt 里哪个方向位移大就是哪个。
-        var d = G()
+        var d = NotchScrollGesture()
         _ = d.feed(dx: 0, dy: 0, phase: .began, invertedFromDevice: true)
         expectEqual(d.feed(dx: -5, dy: -2, phase: .changed, invertedFromDevice: true), nil, "手势: 没过认方向的距离先不动")
         expectEqual(d.feed(dx: -4, dy: -1, phase: .changed, invertedFromDevice: true), nil, "手势: 认成左右滑、还没到切歌距离")
@@ -4135,7 +4152,7 @@ func runNotchTests() {
         expectEqual(d.feed(dx: -35, dy: 0, phase: .changed, invertedFromDevice: true), .nextTrack,
                     "手势: 认方向前的横向位移也算进切歌距离")
         // 中途作废(换歌那一下没曲目、指针离开卡片)之后剩下的位移不算,等下一个 began:一次快速滑动不会连切两首。
-        var inv = G()
+        var inv = NotchScrollGesture()
         _ = inv.feed(dx: 0, dy: 0, phase: .began, invertedFromDevice: true)
         expectEqual(inv.feed(dx: -45, dy: 0, phase: .changed, invertedFromDevice: true), .nextTrack, "手势作废: 先切一首")
         inv.invalidate()
@@ -4143,22 +4160,22 @@ func runNotchTests() {
         expectEqual(inv.feed(dx: 0, dy: -20, phase: .changed, invertedFromDevice: true), nil, "手势作废: 也不调音量")
         _ = inv.feed(dx: 0, dy: 0, phase: .began, invertedFromDevice: true)
         expectEqual(inv.feed(dx: -45, dy: 0, phase: .changed, invertedFromDevice: true), .nextTrack, "手势作废: 下一次 began 照常认")
-        var noBegin = G()
+        var noBegin = NotchScrollGesture()
         expectEqual(noBegin.feed(dx: -60, dy: 0, phase: .changed, invertedFromDevice: true), nil, "手势: 没见过 began 的滑动不认")
         // 惯性余势不算。
-        var m = G()
+        var m = NotchScrollGesture()
         _ = m.feed(dx: 0, dy: 0, phase: .began, invertedFromDevice: true)
         _ = m.feed(dx: 0, dy: 0, phase: .ended, invertedFromDevice: true)
         expectEqual(m.feed(dx: -200, dy: 0, phase: .momentum, invertedFromDevice: true), nil, "手势: 惯性阶段不切歌")
         expectEqual(m.feed(dx: 0, dy: -200, phase: .momentum, invertedFromDevice: true), nil, "手势: 惯性阶段不调音量")
         // 鼠标滚轮:一格一档调音量,不切歌。
-        var w = G()
-        expectEqual(w.feed(dx: 0, dy: -3, phase: .none, invertedFromDevice: true), .volume(G.wheelStep), "手势: 滚轮往上一格调大一档")
-        expectEqual(w.feed(dx: 0, dy: 1, phase: .none, invertedFromDevice: false), .volume(G.wheelStep),
+        var w = NotchScrollGesture()
+        expectEqual(w.feed(dx: 0, dy: -3, phase: .none, invertedFromDevice: true), .volume(NotchScrollGesture.wheelStep), "手势: 滚轮往上一格调大一档")
+        expectEqual(w.feed(dx: 0, dy: 1, phase: .none, invertedFromDevice: false), .volume(NotchScrollGesture.wheelStep),
                     "手势: 关了自然滚动,滚轮往上仍是调大")
         expectEqual(w.feed(dx: 6, dy: 0, phase: .none, invertedFromDevice: true), nil, "手势: 滚轮横向不切歌")
         expectEqual(w.feed(dx: 0, dy: -2, phase: .none, invertedFromDevice: true, preciseDeltas: true),
-                    .volume(2 * G.volumePerPoint), "手势: 带精确位移的滚动(平滑滚动鼠标)按位移调,不按一格一档")
+                    .volume(2 * NotchScrollGesture.volumePerPoint), "手势: 带精确位移的滚动(平滑滚动鼠标)按位移调,不按一格一档")
     }
 
     // ---- 灵动岛五项(手势、输出设备、耳朵新模块、进度线、临时展开)的接线 ----
@@ -4207,6 +4224,11 @@ func runNotchTests() {
                     "歌词行穿透: 穿透结束时清掉模拟的指针,下次真指针进来不再按它判")
         expectEqual(sourceHas(sourceBody("private func animateBand(", in: pass), "CATransaction.setDisableActions(true)"), true,
                     "歌词行穿透: 淡化只走显式动画,关掉独立 layer 改模型值自带的隐式动画")
+        expectEqual(sourceHas(sourceBody("private func fade(bandTop: CGFloat, cardSize: CGSize)", in: pass),
+                              "let applied = appliedMaskGeometry, applied == geometry")
+                    && sourceHas(sourceBody("private func fade(bandTop: CGFloat, cardSize: CGSize)", in: pass),
+                                 "appliedMaskGeometry = geometry"), true,
+                    "歌词行穿透: 4Hz 兜底每拍进来时几何与状态没变就跳过,不白发一次遮罩几何、白让 WindowServer 重合成")
         expectEqual(sourceHas(sourceBody("private func installMask(on layer: CALayer)", in: pass), "layer.mask = container")
                         && !root.contains(".mask"), true,
                     "歌词行穿透: 淡化只在穿透期间挂在 layer 上,SwiftUI 里不常驻遮罩")
@@ -4241,7 +4263,7 @@ func runNotchTests() {
                     && volume.contains("adjustBurst = (device, next, now)"), true,
                     "灵动岛五项: 一次滑动里音量在上一次写下的目标上累加,不每次重读设备(粗分档设备慢滑会不动)")
         let ears = app("UI/NotchEarExtras.swift")
-        expectEqual(ears.contains(".task(id: \"\\(artist)|\\(title)\") {\n            try? await Task.sleep(for: .milliseconds(300))"), true,
+        expectEqual(ears.contains(".task(id: \"\\(artist)|\\(title)|\\(hub.currentService?.rawValue ?? \"\")|\\(hub.nowPlayingIsSpoken)\") {\n            try? await Task.sleep(for: .milliseconds(300))"), true,
                     "灵动岛五项: 收听次数耳朵换歌放稳 0.3 秒再取数")
         expectEqual(ears.contains(".id(\"\\(trackKey)|\\(sourceKey ?? \"\")\")"), true,
                     "灵动岛五项: 播放器耳朵按来源刷新,不只按曲目")
@@ -4312,16 +4334,14 @@ func runNotchTests() {
         expectEqual(v.contains("case .playCount: return NotchEarPlayCount.minWidth")
                     && v.contains("case .player: return NotchMetrics.earAppIconSide(contentTopInset: contentTopInset)"), true,
                     "灵动岛五项: 收听次数、播放器两个模块不跑马灯,参与宽度下限")
-        typealias T = NotchProgressLineTiming
-        expectEqual(T.interval(durationMs: 240_000, width: 200), 0.6, "进度线: 4 分钟的歌、200pt 宽,0.6 秒重画一次")
-        expectEqual(T.interval(durationMs: 10_000, width: 400), 0.25, "进度线: 重画间隔下限 0.25 秒")
-        expectEqual(T.interval(durationMs: 3_600_000, width: 100), 2, "进度线: 重画间隔上限 2 秒")
-        expectEqual(T.interval(durationMs: 0, width: 100), 2, "进度线: 时长未知按上限")
+        expectEqual(NotchProgressLineTiming.interval(durationMs: 240_000, width: 200), 0.6, "进度线: 4 分钟的歌、200pt 宽,0.6 秒重画一次")
+        expectEqual(NotchProgressLineTiming.interval(durationMs: 10_000, width: 400), 0.25, "进度线: 重画间隔下限 0.25 秒")
+        expectEqual(NotchProgressLineTiming.interval(durationMs: 3_600_000, width: 100), 2, "进度线: 重画间隔上限 2 秒")
+        expectEqual(NotchProgressLineTiming.interval(durationMs: 0, width: 100), 2, "进度线: 时长未知按上限")
     }
 
     // ---- 展开态多行歌词 ----
     do {
-        typealias M = NotchExpandedMetrics
         expectEqual(M.lyricListPitch(secondaryRow: false), 23, "多行歌词: 一行 16 + 行距 7")
         expectEqual(M.lyricListPitch(secondaryRow: true), 44, "多行歌词: 带译文 / 读音每行再加 8 + 13")
         expectEqual(M.lyricListHeight(lineCount: 5, secondaryRow: false), 115, "多行歌词: 5 行高 115")
@@ -4466,7 +4486,7 @@ func runNotchTests() {
                     && sourceHas(layerList, "let gapHeight = placement.gapHeight(fontSize: fontSize)")
                     && sourceHas(layerList, "return aligned(gapY, placement.gapHeight(fontSize: s.style.fontSize), placement.activeAnchor)")
                     && sourceHas(layerList, "y: gapY + (placement.gapHeight(fontSize: s.style.fontSize) - dot) / 2")
-                    && sourceHas(layerList, "if !rowY.isEmpty, s.gapMarkers[-1] != nil || placement.anchorsIntroWithoutMarker {\n return aligned(rowY[0], rows[0].size.height, placement.introAnchor)"),
+                    && sourceHas(layerList, "if !rowY.isEmpty, s.gapMarkers[-1] != nil || placement.anchorsIntroWithoutMarker {\n return aligned(rowY[0], rowHeights[0], placement.introAnchor)"),
                     true, "多行歌词: 「•••」那一排的高度、开场锚位由灵动岛的摆法给,排版、滚动、点的位置读同一份")
         expectEqual(sourceHas(layerList, "static let window = LyricsLayerListPlacement(activeAnchor: 0.37, topClear: 0.075, topOpaque: 0.2,\n bottomOpaque: 0.9, bottomClear: 1)")
                     && sourceHas(layerList, "var introAnchor: CGFloat = 0.52")
@@ -4486,8 +4506,8 @@ func runNotchTests() {
                     && sourceHas(list, "surfaceVisible: layerActive,"), true,
                     "多行歌词: 不做景深模糊、所在那一层看不见时停表")
         expectEqual(sourceHas(list, "guard PlaybackCoordinator.shared.acceptsSeek, lines.indices.contains(index) else { return }")
-                    && sourceHas(list, "toMs: max(0, lines[index].timeMs - PlaybackCoordinator.shared.currentLyricsOffsetMs))")
-                    && sourceHas(list, "if PlaybackCoordinator.shared.acceptsSeek {\n Color.clear\n .contentShape(Rectangle())"), true,
+                    && sourceHas(list, "PlaybackCoordinator.shared.seek(toLyricsMs: lines[index].timeMs)")
+                    && sourceHas(list, "if PlaybackCoordinator.shared.acceptsSeek || feed.credit != nil {\n Color.clear\n .contentShape(Rectangle())"), true,
                     "多行歌词: 点一句跳过去(减回歌词偏移),播放器不能挪进度时只看不点")
         expectEqual(sourceHas(list, "case .active(let point): listHandle.view?.hoverLine(at: point)")
                     && sourceHas(list, "guard let index = listHandle.view?.lineIndex(at: value.location) else { return }"), true,
@@ -4523,11 +4543,25 @@ func runNotchTests() {
                         && initBody.contains("if presentsOnLockScreen {")
                         && sourceHas(initBody, "isVisible = false\n panel.ignoresMouseEvents = true\n }"), true,
                     "锁屏显示: 锁屏那份先藏着(挪进锁屏那层之前不露面)、不接鼠标")
-        expectEqual(sourceHas(presenter, "let instance = NotchLyricsWindowController(pinnedScreenID: screenID, presentsOnLockScreen: true)\n guard let window = instance.window, LockScreenSpace.adopt(window) else {")
-                        && presenter.components(separatedBy: ".teardown()").count - 1 == 1
-                        && sourceHas(presenter, "instances[screenID] = instance"), true,
-                    "锁屏显示: 挪进锁屏那层的窗口留着不销毁,只有没挪进去的才拆")
-        expectEqual(sourceHas(presenter, "instances[shownScreenID]?.syncStateFromSettings(notchEnabled: false)")
+        let adoptBody = sourceBody("private static func instance(for screenID: String) -> NotchLyricsWindowController? {", in: presenter)
+        let debugBody = sourceBody("private static func debugInstance(for screenID: String) -> NotchLyricsWindowController? {", in: presenter)
+        let dropBody = sourceBody("private static func dropDebugInstance() {", in: presenter)
+        func teardowns(_ text: String) -> Int { text.components(separatedBy: ".teardown()").count - 1 }
+        expectEqual(sourceHas(adoptBody, "let instance = NotchLyricsWindowController(pinnedScreenID: screenID, presentsOnLockScreen: true)\n guard let window = instance.window, LockScreenSpace.adopt(window) else {")
+                        && teardowns(adoptBody) == 1
+                        && teardowns(presenter) == teardowns(adoptBody) + teardowns(debugBody) + teardowns(dropBody)
+                        && !presenter.contains("instances[screenID]?.teardown()")
+                        && sourceHas(adoptBody, "instances[screenID] = instance"), true,
+                    "锁屏显示: 挪进锁屏那层的窗口留着不销毁,只有没挪进去的才拆(另外只拆模拟用的那份)")
+        expectEqual(!debugBody.contains("LockScreenSpace.adopt") && !debugBody.contains("instances[")
+                        && sourceHas(debugBody, "WindowActivation.hideOwned(window)\n debugInstance = (screenID, instance)")
+                        && sourceHas(presenter, "let instance = debugLocked != nil ? debugInstance(for: wanted) : instance(for: wanted)")
+                        && sourceHas(sourceBody("static func setDebug(", in: presenter), "if debugLocked == nil { dropDebugInstance() }")
+                        && sourceHas(dropBody, "WindowActivation.releaseOwned(window)"), true,
+                    "锁屏显示: debug/notch-lock-screen 露的那份不挪进锁屏那层(没锁时那层盖在最上面)、上屏前压到墙纸后面,交还时拆掉")
+        expectEqual(sourceHas(presenter, "shownInstance(shownScreenID)?.syncStateFromSettings(notchEnabled: false)")
+                        && sourceHas(sourceBody("private static func shownInstance(", in: presenter),
+                                     "debugLocked != nil ? debugInstance?.controller : instances[screenID]")
                         && sourceHas(presenter, "instance.syncStateFromSettings(notchEnabled: true)")
                         && !presenter.contains("NotchLyricsWindowController.shared"), true,
                     "锁屏显示: 显隐经 syncStateFromSettings 定,不碰灵动岛 .shared")
@@ -4547,16 +4581,25 @@ func runNotchTests() {
                         && sourceHas(appDelegate, "let lockScreenShowsLyrics = NotchLockScreenPresenter.isPresenting && !screensAreAsleep\n LocalPlaybackSource.shared.setScreenLocked(hidden && !lockScreenShowsLyrics)")
                         && appDelegate.contains("NotchLockScreenPresenter.start()"), true,
                     "锁屏显示: 先定锁屏那份露不露,再按它决定歌词那一拍停不停")
+        let poll = sourceBody("private static func syncUnlockPoll() {", in: presenter)
+        let pollSession = sourceBody("private static func pollSession() {", in: presenter)
+        expectEqual(!presenter.contains("CGSessionCopyCurrentDictionary")
+                        && sourceHas(presenter, "private static let sessionReads = SingleFlightBackgroundRead<Bool>()")
+                        && sourceHas(poll, "Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in\n MainActor.assumeIsolated { pollSession() }\n }")
+                        && sourceHas(pollSession, "sessionReads.start(priority: .userInitiated, read: { MainThreadThrottle.screenIsLocked() }) { sessionLocked in")
+                        && sourceHas(pollSession, "guard unlockPoll != nil, unlockWatch.observe(sessionLocked: debugSession ?? sessionLocked) else { return }\n log.notice(\"session unlocked before the unlock notification\")\n if debugLocked != nil { setDebug(state: .unlocked, session: nil) } else { setLocked(false) }"), true,
+                    "锁屏显示: 解锁兜底轮询照旧 0.5 秒一拍,会话锁没锁在后台问(单飞:上一拍没回来不叠),回主线程交给 unlockWatch")
+        expectEqual(sourceHas(poll, "unlockPoll?.invalidate()\n unlockPoll = nil\n sessionReads.invalidate()\n return"), true,
+                    "锁屏显示: 轮询停下时作废还在飞的那次,旧的一拍回来不会在下一轮锁屏里误判解锁")
     }
 
     // ---- 歌词颜色「自定义」(05 章决策 153):只管歌词字,默认仍跟强调色;自定义也管展开时的多行歌词列表,彩虹不管 ----
     do {
-        typealias C = NotchLyricsColor
-        expectEqual(C.allCases.map(\.rawValue), ["accent", "custom", "rainbow"], "歌词颜色: 三档,顺序同设置页")
-        expectEqual(C.resolved(stored: "custom", fallback: .accent).rawValue, "custom", "歌词颜色: 存过自定义就是自定义")
-        expectEqual(C.resolved(stored: nil, fallback: .accent), .accent, "歌词颜色: 没存过仍是跟随强调色")
+        expectEqual(NotchLyricsColor.allCases.map(\.rawValue), ["accent", "custom", "rainbow"], "歌词颜色: 三档,顺序同设置页")
+        expectEqual(NotchLyricsColor.resolved(stored: "custom", fallback: .accent).rawValue, "custom", "歌词颜色: 存过自定义就是自定义")
+        expectEqual(NotchLyricsColor.resolved(stored: nil, fallback: .accent), .accent, "歌词颜色: 没存过仍是跟随强调色")
         func rgb(_ hex: String) -> [Int] {
-            let c = C.customRGB(hex: hex)
+            let c = NotchLyricsColor.customRGB(hex: hex)
             return [c.r, c.g, c.b].map { Int(($0 * 255).rounded()) }
         }
         expectEqual(rgb("#FF8000FF"), [255, 128, 0], "歌词颜色: 取色器存的 #RRGGBBAA 取 RGB")
@@ -4564,16 +4607,16 @@ func runNotchTests() {
         expectEqual(rgb("3366CC"), [51, 102, 204], "歌词颜色: 不带井号、不带不透明度也认")
         expectEqual([rgb(""), rgb("#XYZ")], [[255, 255, 255], [255, 255, 255]], "歌词颜色: 没选过或认不出时是白色")
         func luma(_ c: (r: Double, g: Double, b: Double)) -> Double { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
-        let orange = C.customRGB(hex: "#FF8000FF")
-        let orangeUnsung = C.customUnsungRGB(hex: "#FF8000FF", opacity: 0.35)
+        let orange = NotchLyricsColor.customRGB(hex: "#FF8000FF")
+        let orangeUnsung = NotchLyricsColor.customUnsungRGB(hex: "#FF8000FF", opacity: 0.35)
         expectEqual(luma(orangeUnsung) >= 0.35 - 0.001 && luma(orangeUnsung) > luma((orange.r * 0.35, orange.g * 0.35, orange.b * 0.35)),
                     true, "歌词颜色: 自定义色未唱的部分不暗于白字打同一个折,比直接打折亮")
         expectEqual(luma(orangeUnsung) < luma(orange) && orangeUnsung.r > orangeUnsung.g && orangeUnsung.g > orangeUnsung.b, true,
                     "歌词颜色: 未唱仍比已唱暗,色相族不变")
-        let whiteUnsung = C.customUnsungRGB(hex: "", opacity: 0.35)
+        let whiteUnsung = NotchLyricsColor.customUnsungRGB(hex: "", opacity: 0.35)
         expectEqual([whiteUnsung.r, whiteUnsung.g, whiteUnsung.b].allSatisfy { abs($0 - 0.35) < 0.001 }, true,
                     "歌词颜色: 白色未唱就是同一个折的灰,跟强调色档白字时一样")
-        expectEqual(C.allCases.filter(\.tintsExpandedLyricList).map(\.rawValue), ["custom"],
+        expectEqual(NotchLyricsColor.allCases.filter(\.tintsExpandedLyricList).map(\.rawValue), ["custom"],
                     "歌词颜色: 展开时的多行歌词列表只跟自定义,彩虹、强调色两档照旧跟强调色")
 
         let appDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -4658,8 +4701,7 @@ func runNotchTests() {
                     "展开进度条: 占不占位跟展开区留不留这一段高度读同一个判据")
 
         // 快捷操作格号:左边起头那颗时有时无,其余各格的格号不变。
-        typealias S = NotchQuickSlots
-        let slots = S(rows: [[.close, .settings, nil, .favorite, .copyLine]])
+        let slots = NotchQuickSlots(rows: [[.close, .settings, nil, .favorite, .copyLine]])
         let withCopy = slots.visibleCells(0, visibleSlots: 10, available: { _ in true })
         let withoutCopy = slots.visibleCells(0, visibleSlots: 10, available: { $0 != .copyLine })
         expectEqual(withCopy.map(\.slot), [4, 3, 2, 1, 0], "快捷操作格号: 从左往右,格号是从右数的")
@@ -4689,13 +4731,94 @@ func runNotchTests() {
                 guard let text = try? String(contentsOf: url, encoding: .utf8),
                       sourceBytes(text, contain: "durationMs") else { continue }
                 for pattern in ["anchor?.durationMs ?? ", "[anchor?.durationMs,", "anchor?.durationMs).flatMap"]
-                where text.contains(pattern) {
+                where sourceBytes(text, contain: pattern) {
                     hits.append("\(url.lastPathComponent): \(pattern)")
                 }
             }
         }
-        // 快捷操作的快退 / 快进只拿时长来夹取,`LocalPlaybackSource.seek` 会按 `currentDurationMs` 再夹一次。
-        expectEqual(hits.sorted(), ["NotchLyricsView+Expanded.swift: anchor?.durationMs ?? "],
+        expectEqual(hits.sorted(), [],
                     "总时长: 进度条、剩余时间、拖动换算、Discord、菜单栏图标都走 ProgressAnchor.shownDurationMs")
+    }
+
+    // ---- 灵动岛窗口改帧先夹在屏幕内(崩溃 C12) ----
+    //
+    // 27.2.1 上 SwiftUI 宿主的窗口尺寸桥把灵动岛窗口宽度一趟趟放大到 20 多亿,撞上 AppKit 帧范围断言中止。
+    // 行为:超大、无穷、NaN、负值、0 都夹回屏幕内或拿当前帧顶上;正常值一个字不改、不算被夹。
+    // 契约:灵动岛窗口三个改帧入口都走 WindowFrameClamp,被夹时记诊断。
+    do {
+        print("\n== 灵动岛窗口改帧夹在屏幕内(崩溃 C12) ==")
+        let main = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let side = CGRect(x: 1512, y: 0, width: 2560, height: 1440)
+        let screens = [main, side]
+        let current = CGRect(x: 1426, y: 688, width: 660, height: 294)
+        let normal = CGRect(x: 426, y: 688, width: 660, height: 294)
+        expectEqual(WindowFrameClamp.clamp(normal, current: current, screens: screens),
+                    WindowFrameClamp.Result(frame: normal, clamped: false), "帧夹取: 正常值原样放行、不算被夹")
+        let edge = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        expectEqual(WindowFrameClamp.clamp(edge, current: current, screens: screens).clamped, false,
+                    "帧夹取: 正好等于屏幕尺寸不算越界")
+        // 崩溃现场那一帧:原点不变,宽度 1.5·w − h 滚到 30 亿。
+        let runaway = CGRect(x: 1426, y: 1146, width: 3_095_069_649, height: 294)
+        expectEqual(WindowFrameClamp.clamp(runaway, current: CGRect(x: 1426, y: 1146, width: 2_063_379_962, height: 294),
+                                           screens: [CGRect(x: 0, y: 0, width: 3008, height: 1440)]),
+                    WindowFrameClamp.Result(frame: CGRect(x: 1426, y: 1146, width: 3008, height: 294), clamped: true),
+                    "帧夹取: 崩溃现场的超大宽度夹到所在屏幕宽,原点、高度不动")
+        expectEqual(WindowFrameClamp.clamp(CGRect(x: 1600, y: 0, width: 9000, height: 5000), current: current, screens: screens).frame,
+                    CGRect(x: 1600, y: 0, width: 2560, height: 1440), "帧夹取: 上限按目标原点所在的那块屏")
+        expectEqual(WindowFrameClamp.clamp(CGRect(x: 426, y: 688, width: CGFloat.infinity, height: 294), current: current, screens: screens).frame,
+                    CGRect(x: 426, y: 688, width: 660, height: 294), "帧夹取: 宽度无穷拿当前宽顶上")
+        expectEqual(WindowFrameClamp.clamp(CGRect(x: 426, y: 688, width: 660, height: CGFloat.nan), current: current, screens: screens).frame,
+                    CGRect(x: 426, y: 688, width: 660, height: 294), "帧夹取: 高度 NaN 拿当前高顶上")
+        expectEqual(WindowFrameClamp.clamp(CGRect(x: 426, y: 688, width: -20, height: -1), current: current, screens: screens).frame,
+                    CGRect(x: 426, y: 688, width: 660, height: 294), "帧夹取: 负宽、负高拿当前帧顶上")
+        expectEqual(WindowFrameClamp.clamp(CGRect(x: 426, y: 688, width: 0, height: 0), current: current, screens: screens).clamped, false,
+                    "帧夹取: 零尺寸照常放行(面板先按 .zero 建再摆位)")
+        expectEqual(WindowFrameClamp.clamp(CGRect(x: CGFloat.nan, y: -CGFloat.infinity, width: 660, height: 294), current: current, screens: screens).frame,
+                    CGRect(x: 1426, y: 688, width: 660, height: 294), "帧夹取: 原点非有限拿当前原点顶上")
+        expectEqual(WindowFrameClamp.clamp(CGRect(x: 0, y: 0, width: CGFloat.infinity, height: CGFloat.nan),
+                                           current: CGRect(x: CGFloat.nan, y: 0, width: CGFloat.infinity, height: -1), screens: screens).frame,
+                    CGRect(x: 0, y: 0, width: 1512, height: 982), "帧夹取: 要设的和当前的都坏,落到所在屏幕尺寸")
+        expectEqual(WindowFrameClamp.clamp(CGRect(x: 99_999, y: 0, width: 99_999, height: 300), current: current, screens: screens).frame,
+                    CGRect(x: 99_999, y: 0, width: 2560, height: 300), "帧夹取: 原点不在任何屏上,按各屏最大宽高夹")
+        expectEqual(WindowFrameClamp.clamp(CGRect(x: 0, y: 0, width: 1e12, height: 1e12), current: .zero, screens: []).frame.size,
+                    WindowFrameClamp.fallbackLimit, "帧夹取: 一块屏都没有时按兜底上限")
+        let sized = WindowFrameClamp.clamp(size: CGSize(width: 1e10, height: 294), current: current, screens: screens)
+        expectEqual([sized.size.width, sized.size.height], [1512, 294], "帧夹取: setContentSize 那一路按当前原点所在屏夹")
+        expectEqual(sized.clamped, true, "帧夹取: setContentSize 被夹时报出来")
+        expectEqual(WindowFrameClamp.clamp(size: CGSize(width: 660, height: 294), current: current, screens: screens).clamped, false,
+                    "帧夹取: setContentSize 正常值不算被夹")
+
+        let ui = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("lyrimuse/UI")
+        func uiText(_ name: String) -> String { (try? String(contentsOf: ui.appendingPathComponent(name), encoding: .utf8)) ?? "" }
+        let window = uiText("NotchLyricsWindow.swift"), clampedPanel = uiText("ScreenClampedPanel.swift")
+        expectEqual(sourceHas(sourceBody("override func setFrame(_ frameRect: NSRect, display flag: Bool)", in: clampedPanel),
+                              "super.setFrame(guardedFrame(frameRect, via: \"setFrame\"), display: flag)")
+                    && sourceHas(sourceBody("override func setFrame(_ frameRect: NSRect, display displayFlag: Bool, animate animateFlag: Bool)", in: clampedPanel),
+                                 "super.setFrame(guardedFrame(frameRect, via: \"setFrameAnimate\"), display: displayFlag, animate: animateFlag)")
+                    && sourceHas(sourceBody("override func setContentSize(_ size: NSSize)", in: clampedPanel),
+                                 "WindowFrameClamp.clamp(size: size, current: frame, screens: NSScreen.screens.map(\\.frame))")
+                    && sourceHas(sourceBody("override func setContentSize(_ size: NSSize)", in: clampedPanel), "super.setContentSize(guarded.size)"), true,
+                    "帧夹取(契约): 三个改帧入口都先夹再交给 super")
+        expectEqual(sourceHas(sourceBody("private func guardedFrame(_ frameRect: NSRect, via entry: String) -> NSRect", in: clampedPanel),
+                              "WindowFrameClamp.clamp(frameRect, current: frame, screens: NSScreen.screens.map(\\.frame))")
+                    && sourceHas(sourceBody("private func guardedFrame(_ frameRect: NSRect, via entry: String) -> NSRect", in: clampedPanel),
+                                 "if result.clamped { noteClamp(via: entry, requested: frameRect) }"), true,
+                    "帧夹取(契约): 被夹住时记一条诊断")
+        expectEqual([sourceHas(window, "final class NotchLyricsWindow: ScreenClampedPanel {"),
+                     sourceHas(uiText("NotchEditorialPanel.swift"), "let panel = ScreenClampedPanel(contentRect: frame,"),
+                     sourceHas(uiText("NotchSoundPanelWindow.swift"), "let panel = ScreenClampedPanel(contentRect: .zero,"),
+                     sourceHas(uiText("NotchQuickEdit.swift"), "let panel = ScreenClampedPanel(contentRect: .zero,")],
+                    [true, true, true, true], "帧夹取(契约): 灵动岛窗口和编辑面板、声音面板、快捷「+」面板都走夹取入口")
+
+        // 根因:SwiftUI App 生命周期下宿主做 contentView 就装窗口尺寸桥,跟 sizingOptions 无关;做子视图不装。
+        let controller = (try? String(contentsOf: ui.appendingPathComponent("NotchLyricsWindowController.swift"), encoding: .utf8)) ?? ""
+        expectEqual(sourceHas(controller, "let container = NotchHostContainerView(frame: NSRect(origin: .zero, size: panel.frame.size)) "
+                                          + "container.addSubview(hosting) panel.contentView = container hostingView = hosting")
+                    && !sourceHas(controller, "panel.contentView = hosting")
+                    && !sourceHas(controller, "replacement.contentView = hostingView"), true,
+                    "宿主不做 contentView(契约): 灵动岛窗口的 contentView 是容器,宿主是它的子视图(SwiftUI 不装窗口尺寸桥)")
+        expectEqual(sourceHas(sourceBody("final class NotchHostContainerView: NSView", in: window), "return hit === self ? nil : hit"), true,
+                    "宿主不做 contentView(契约): 点中容器自己时返回 nil,命中结果跟宿主直接做 contentView 时一样")
     }
 }

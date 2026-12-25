@@ -4,7 +4,7 @@
 
 [English](feature-list.md) · [简体中文](feature-list.zh-CN.md) · [繁體中文](feature-list.zh-Hant.md) · [日本語](feature-list.ja.md) · [한국어](feature-list.ko.md) · [Español](feature-list.es.md) · [Français](feature-list.fr.md) · [Deutsch](feature-list.de.md) · [Italiano](feature-list.it.md) · [Português (Brasil)](feature-list.pt-BR.md) · [Tiếng Việt](feature-list.vi.md) · [Русский](feature-list.ru.md) · [Українська](feature-list.uk.md) · [ไทย](feature-list.th.md) · Türkçe · [हिन्दी](feature-list.hi.md)
 
-Lyrimuse, kelime kelime eşzamanlı şarkı sözleri için açık kaynaklı (GPL-3.0) bir Mac uygulamasıdır; Apple Silicon ve Intel işlemcili Mac’lerde macOS 14 veya sonraki sürümlerde çalışır. Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Soda Music, KKBOX, Amazon Music, LX Music, Kaset, Pear Desktop, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, MyGo Music, Audirvana, Serato DJ, IINA, any-listen ile tarayıcıda çalan YouTube Music veya Spotify Web için şarkı sözlerini gösterir: masaüstünde yüzen, çentiğin yanında, menü çubuğunda, Touch Bar’da veya tam sayfa bir şarkı sözü penceresinde; çeviri ve telaffuzla birlikte (pinyin, Kantonca Jyutping, Japonca romaji, Korece Latin harfleriyle yazım). Last.fm ve ListenBrainz’e skroplar, çaldığınız parçayı Discord’da gösterebilir. Arayüz dilleri: İngilizce, Basitleştirilmiş Çince, Geleneksel Çince, Japonca, Korece, İspanyolca, Fransızca, Almanca, İtalyanca, Brezilya Portekizcesi, Vietnamca, Rusça, Ukraynaca, Tayca, Türkçe ve Hintçe.
+Lyrimuse, kelime kelime eşzamanlı şarkı sözleri için açık kaynaklı (GPL-3.0) bir Mac uygulamasıdır; Apple Silicon ve Intel işlemcili Mac’lerde macOS 14 veya sonraki sürümlerde çalışır. Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Bodian Music, Soda Music, KKBOX, StreetVoice, Amazon Music, LX Music, Kaset, Pear Desktop, ytm-rs, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, MyGo Music, Audirvana, Serato DJ, IINA, Any Listen, VLC ile tarayıcıda çalan YouTube Music veya Spotify Web için şarkı sözlerini gösterir: masaüstünde yüzen, çentiğin yanında, menü çubuğunda, Touch Bar’da veya tam sayfa bir şarkı sözü penceresinde; çeviri ve telaffuzla birlikte (pinyin, Kantonca Jyutping, Güney Min Tâi-lô, Japonca romaji, Korece Latin harfleriyle yazım). Last.fm ve ListenBrainz’e skroplar, çaldığınız parçayı Discord’da gösterebilir. Arayüz dilleri: İngilizce, Basitleştirilmiş Çince, Geleneksel Çince, Japonca, Korece, İspanyolca, Fransızca, Almanca, İtalyanca, Brezilya Portekizcesi, Vietnamca, Rusça, Ukraynaca, Tayca, Türkçe ve Hintçe.
 
 Lyrimuse’un tüm özellikleri burada: her birinin ne yaptığı, ayarlarda nerede olduğu ve yüklendikten sonra açık olup olmadığı; sonda Ayarlar penceresindeki tüm ayarlar listelenir. Liste kaynak kodla birlikte tutulur ve her değişiklikte güncellenir.
 
@@ -58,8 +58,8 @@ Bu özellikler yüklendikten sonra kapalıdır. Önce ayarlardan açın (bazıla
 | [Tarayıcınızda YouTube Music ve Spotify Web](#feature-web-players) | Ayarlar › Çalar › Web |
 | [YouTube Music reklamlarını otomatik atlama](#feature-skip-youtube-ads) | Ayarlar › Çalar › Web › YouTube Music Reklamlarını Otomatik Atla |
 | [Çalarınızla birlikte açılma ve kapanma](#feature-player-linkage) | Ayarlar › Çalar › Açılış ve Çıkış › Açılışta Çalarları Aç |
-| [Last.fm skroplama ve dinleme profili](#feature-lastfm) | Ayarlar › Last.fm › Kurallar › Skroplama Kuralları |
-| [ListenBrainz’e de skroplama](#feature-listenbrainz) | Ayarlar › Deneysel › ListenBrainz › Hesap Bilgileri |
+| [Last.fm skroplama ve dinleme profili](#feature-lastfm) | Ayarlar › Last.fm › Hesap Bilgileri |
+| [ListenBrainz’e de skroplama](#feature-listenbrainz) | Ayarlar › ListenBrainz › Hesap Bilgileri |
 | [Çaldığınızı Discord’da gösterme](#feature-discord) | Ayarlar › Discord › Discord’da Göster |
 | [Ne dinlediğinizi gösteren paylaşılabilir bir web sayfası](#feature-now-playing-page) | Ayarlar › Deneysel › Web Anlık Bildirimleri › Bağlantı Bilgileri |
 | [Günlük, haftalık, aylık ve yıllık dinleme raporları](#feature-digests) | Ayarlar › Anlık Bildirimler › Kanallar |
@@ -73,9 +73,9 @@ Bu özellikler yüklendikten sonra kapalıdır. Önce ayarlardan açın (bazıla
 
 <a id="feature-lyric-sources"></a>
 
-### 16 şarkı sözü kaynağı, otomatik arama
+### 18 şarkı sözü kaynağı, otomatik arama
 
-NetEase Cloud Music, QQ Music, Kugou, Kuwo, Migu, LRCLIB, LyricFind, Deezer, AMLL, Soda Music, VIBE, Genie, PetitLyrics, Zing MP3, Megalobiz ve Apple Music. Her kaynak kapatılabilir, yeniden sıralanabilir veya şu an erişilebilir olup olmadığı test edilebilir.
+NetEase Cloud Music, QQ Music, Kugou, Kuwo, Migu, LRCLIB, LyricFind, Deezer, AMLL, Soda Music, VIBE, Genie, PetitLyrics, Zing MP3, Megalobiz, Better Lyrics, Unison ve Apple Music. Her kaynak kapatılabilir, yeniden sıralanabilir veya şu an erişilebilir olup olmadığı test edilebilir.
 
 - Saptanmış olarak açık
 - Ayarlar: Şarkı Sözleri › Kaynak › Şarkı Sözü Kaynakları
@@ -129,7 +129,7 @@ Yeni bir sürüm eşleştirmeyi veya puanlamayı iyileştirdiğinde, mevcut şar
 
 ### Çalarınızın kaydettiği şarkı sözlerini kullanma
 
-Apple Music, Spotify, Kugou, Kuwo, KKBOX, Amazon Music, LX Music ve any-listen’in bu Mac’e zaten kaydettiği şarkı sözleri doğrudan kullanılabilir: çaların gösterdiği sürümün aynısı, üstelik daha hızlı (Apple Music ve Spotify’da yalnızca çaların sözlerini gösterdiği parçalar için). QQ Music ve NetEase Cloud Music’te parça, çaların yerel arşivinden tanınır; böylece tam o sürüm arama yapılmadan alınır. reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, MyGo Music, Audirvana, Serato DJ ve IINA’da, ayrıca Apple Music, LX Music veya any-listen arşivinizden ya da yerel listenizden yerel bir dosya çaldığında, çalan dosyanın içindeki şarkı sözleri veya aynı adlı .lrc dosyası kullanılır. QQ Music, Kuwo, NetEase Cloud Music ve Kugou için Sistem Ayarları’nda Lyrimuse’a Tam Disk Erişimi verilmesi gerekir; verilmezse şarkı sözleri yine çevrimiçi bulunur.
+Apple Music, Spotify, Kugou, Kuwo, Bodian Music, KKBOX, Amazon Music, LX Music ve Any Listen’in bu Mac’e zaten kaydettiği şarkı sözleri doğrudan kullanılabilir: çaların gösterdiği sürümün aynısı, üstelik daha hızlı (Apple Music ve Spotify’da yalnızca çaların sözlerini gösterdiği parçalar için). QQ Music, QQ istemcisinin yerel önbelleğindeki sözcük sözcük şarkı sözlerini okur. NetEase Cloud Music’te parça, çaların yerel arşivinden tanınır; böylece tam o sürüm arama yapılmadan alınır. reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, MyGo Music, Audirvana, Serato DJ, IINA ve VLC’de, ayrıca Apple Music, LX Music veya Any Listen arşivinizden ya da yerel listenizden yerel bir dosya çaldığında, çalan dosyanın içindeki şarkı sözleri veya aynı adlı .lrc dosyası kullanılır. QQ Music, Kuwo, NetEase Cloud Music ve Kugou için Sistem Ayarları’nda Lyrimuse’a Tam Disk Erişimi verilmesi gerekir; verilmezse şarkı sözleri yine çevrimiçi bulunur.
 
 - Saptanmış olarak kapalı
 - Ayarlar: Çalar › İzinler ve Hizmetler › Tam Disk Erişimi
@@ -228,7 +228,7 @@ Bulunan her şarkı sözü Mac’inizde önbelleğe alınır ve bağlantı olmad
 
 ### Çeviriler
 
-Şarkı sözleriyle birlikte gelen çeviriler her satırın altında görünür. NetEase Cloud Music, QQ Music ve Kugou’nun çevirileri Çincedir; makine çevirisi ise 17 dil arasından seçtiğiniz çeviri diline göre yapılır. Yüzen sözlerde, şarkı sözü penceresinde, çentikte, menü çubuğunda ve Touch Bar’da çevirinin gösterilip gösterilmeyeceği ayrı ayrı seçilir. Mac’inizin dilleri arasında Çince varsa saptanmış olarak gösterilir.
+Şarkı sözleriyle birlikte gelen çeviriler her satırın altında görünür. NetEase Cloud Music, QQ Music ve Kugou’nun çevirileri Çincedir; makine çevirisi ise 20 dil arasından seçtiğiniz çeviri diline göre yapılır. Yüzen sözlerde, şarkı sözü penceresinde, çentikte, menü çubuğunda ve Touch Bar’da çevirinin gösterilip gösterilmeyeceği ayrı ayrı seçilir. Uygulama dili Çince ise ya da sistemi izliyorsa ve Mac’inizin dilleri arasında Çince varsa saptanmış olarak gösterilir.
 
 - Ayarlar: Şarkı Sözleri › Dil › Çeviri Dili
 - Ayarlar: Şarkı Sözü Görünümü › Yüzen Sözler › İçerik › Çeviri
@@ -238,17 +238,19 @@ Bulunan her şarkı sözü Mac’inizde önbelleğe alınır ve bağlantı olmad
 
 ### Çeviri yoksa makine çevirisi
 
-Hiçbir kaynakta çeviri yoksa şarkı sözleri makineyle çevrilir. macOS 15 veya sonraki sürümlerde dil indirilmişse çeviriyi Apple Translation Mac’inizde yapar ve şarkı sözleri Mac’inizden çıkmaz; aksi takdirde çevrilecek satırlar önce Google Çeviri’ye, ardından MyMemory’ye gönderilir. Çeviri dilleri aynı karttan indirilir.
+Hiçbir kaynakta çeviri yoksa şarkı sözleri makineyle çevrilir. macOS 15 veya sonraki sürümlerde dil indirilmişse çeviriyi Apple Translation Mac’inizde yapar ve şarkı sözleri Mac’inizden çıkmaz; aksi takdirde çevrilecek satırlar önce Google Çeviri’ye, ardından MyMemory’ye gönderilir. Çeviri dilleri aynı karttan indirilir. “Çeviri Kaynakları” altında her kaynağı açıp kapatabilir ve sürükleyerek sıralayabilirsiniz. Listede kendi API anahtarınızı gerektiren Microsoft Translator, DeepL ve Niutrans ile Firefox’un çeviri modelleriyle Mac’inizde çeviri yapan Bergamot da vardır. Google Çeviri kendi Google Cloud API anahtarınızı da kullanabilir. Yapay Zekâ Modeli, sözleri girdiğiniz OpenAI uyumlu hizmete (OpenAI, Gemini, Claude, DeepSeek, OpenRouter, Groq, Qwen, Kimi, Zhipu GLM / Z.ai, SiliconFlow, Doubao / BytePlus) ya da Mac’inizde Ollama veya LM Studio ile çalışan bir modele gönderir; bu durumda sözler Mac’inizden çıkmaz. Yalnızca Apple Translation ve Bergamot açıkken şarkı sözleri hiçbir zaman çevrimiçi bir çevirmene gönderilmez.
 
 - Saptanmış olarak kapalı
 - Ayarlar: Şarkı Sözleri › Dil › Çeviri Yoksa Otomatik Çevir
+- Ayarlar: Şarkı Sözleri › Dil › Çeviri Kaynakları
 - Ayarlar: Şarkı Sözleri › Dil › Çeviri Dilleri
+- Ayarlar: Şarkı Sözleri › Dil › Bergamot Modelleri
 
 <a id="feature-romanization"></a>
 
 ### Telaffuz
 
-Japonca romaji, Korece Latin harfleriyle yazım, Mandarin Çincesi için pinyin ve Kantonca Jyutping, şarkı sözlerinin altında veya üstünde kelime kelime; ayrıca Rusça, Tayca, Yunanca ve Hintçe gibi 18 dil daha, her dilin resmî sistemine veya bir ISO standardına göre. Dil satır satır belirlenir, bu yüzden Çince bir parçanın içindeki Japonca bir satır, işaretlenen tek satır olur. Hangi dillerin işaretleneceğini burada seçin; arayüz Çinceyse pinyin başta kapalıdır. Telaffuzun gösterilip gösterilmeyeceği her görünümde ayrı seçilir.
+Japonca romaji, Korece Latin harfleriyle yazım, Mandarin Çincesi için pinyin, Kantonca Jyutping ve Güney Min Tâi-lô, şarkı sözlerinin altında veya üstünde kelime kelime; ayrıca Rusça, Tayca, Yunanca ve Hintçe gibi 18 dil daha, her dilin resmî sistemine veya bir ISO standardına göre. Dil satır satır belirlenir, bu yüzden Çince bir parçanın içindeki Japonca bir satır, işaretlenen tek satır olur. Hangi dillerin işaretleneceğini burada seçin; arayüz Çinceyse pinyin başta kapalıdır. Telaffuzun gösterilip gösterilmeyeceği her görünümde ayrı seçilir.
 
 - Saptanmış olarak açık
 - Ayarlar: Şarkı Sözleri › Dil › Telaffuz Dilleri
@@ -263,7 +265,7 @@ Japonca romaji, Korece Latin harfleriyle yazım, Mandarin Çincesi için pinyin 
 
 Uygulamanın kendi dili ne olursa olsun, tüm Çince şarkı sözlerini Basitleştirilmiş veya Geleneksel karakterlerle gösterir.
 
-- Ayarlar: Şarkı Sözleri › Dil › Çince Yazı Biçimi
+- Ayarlar: Şarkı Sözleri › Dil › Çince Metni Dönüştür
 
 <a id="feature-split-join-lines"></a>
 
@@ -360,13 +362,14 @@ Touch Bar’lı bir MacBook Pro’da geçerli satır söylendikçe kayar; isters
 
 ### Şarkı sözü penceresi
 
-Apple Music’in şarkı sözü görünümünden esinlenen tam sayfa şarkı sözleri: arkada bulanık kapak, geçerli satıra kayan parçanın tamamı, şarkıcılara göre ayrılan düetler, kendi satırında arka vokaller, uzatılan notalarda büyüyüp parlayan sözler. Arka plan kapağa göre olabilir ya da düz renk, gradyan veya buzlu cam; metin kalınlığı ve boyutu, söylenmiş kısmın rengi, hizalama, satır aralığı ile diğer satırların kararması ve bulanıklığı değiştirilebilir. Telaffuz ve çeviri için ayrı font, kalınlık ve renk seçilebilir. Menü çubuğu simgesinden veya bir kestirmeyle açın. Sağ sütun Dinleme Geçmişi’ne geçebilir: Last.fm bağlıyken son dinlemeleriniz, bağlı değilken bekleyen skroplamalar. Pencere hep üstte kalabilir veya tam ekrana geçebilir; desteklenen çalarlarda sağ üstte ses denetimi vardır. Apple Music çalarken ⋯ menüsünde Arşiv’e Ekle ve Daha Az Öner de bulunur.
+Apple Music’in şarkı sözü görünümünden esinlenen tam sayfa şarkı sözleri: arkada bulanık kapak, geçerli satıra kayan parçanın tamamı, şarkıcılara göre ayrılan düetler, kendi satırında arka vokaller, uzatılan notalarda büyüyüp parlayan sözler. Arka plan kapağa göre olabilir ya da düz renk, gradyan veya buzlu cam; metin kalınlığı ve boyutu, söylenmiş kısmın rengi, hizalama, satır aralığı ile diğer satırların kararması ve bulanıklığı değiştirilebilir. Telaffuz ve çeviri için ayrı font, kalınlık ve renk seçilebilir. Menü çubuğu simgesinden veya bir kestirmeyle açın. Sağ sütun Dinleme Geçmişi’ne geçebilir: Last.fm veya ListenBrainz bağlıyken son dinlemeleriniz, bağlı değilken bekleyen skroplamalar. Pencere hep üstte kalabilir veya tam ekrana geçebilir; desteklenen çalarlarda sağ üstte ses denetimi vardır. Apple Music çalarken ⋯ menüsünde Arşiv’e Ekle ve Daha Az Öner de bulunur.
 
 - Ayarlar: Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › Şarkı Sözü Penceresi
 - Ayarlar: Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › Arka Plan › Arka Plan
 - Ayarlar: Klavye Kestirmeleri › Şarkı Sözü Penceresini Aç
 - Ayarlar: Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › Yerleşim › Hizalama
 - Ayarlar: Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › Yerleşim › Denetim Boyutu
+- Ayarlar: Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › Yerleşim › Parça Adı Boyutu
 - Ayarlar: Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › Font › Yazı Ölçeği
 - Ayarlar: Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › Yerleşim › Satır Aralığı
 - Ayarlar: Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › Derinlik › Söylenmemişi Karart
@@ -431,7 +434,7 @@ Bir parçanın Spotify’da döngüsel bir Canvas videosu varsa tam boyutlu şar
 
 ### Parçalar arasında dinleme özeti
 
-Hiçbir şey çalmıyorken şarkı sözü penceresi son parçayı, sözlerinden bir satırla ve “Sürdür” düğmesiyle gösterir. Last.fm bağlıysa bugün, son 7 günde ve toplamda ne kadar dinlediğinizi, 30 günlük eğilimi, “Geçmişte Bugün” bölümünü ve kapaklarıyla son dinlediklerinizi de gösterir.
+Hiçbir şey çalmıyorken şarkı sözü penceresi son parçayı, sözlerinden bir satırla ve “Sürdür” düğmesiyle gösterir. Last.fm veya ListenBrainz bağlıysa bugün, son 7 günde ve toplamda ne kadar dinlediğinizi, 30 günlük eğilimi, “Geçmişte Bugün” bölümünü ve kapaklarıyla son dinlediklerinizi de gösterir.
 
 <a id="feature-look"></a>
 
@@ -609,7 +612,7 @@ Her yeni parçanın adı ve sanatçısı kısa bir süre çentikten kayarak çı
 
 ### Dinleme dönüm noktaları
 
-Bir parça 100., 1.000. veya 10.000. dinlemesine ulaştığında ya da Last.fm toplamınız bir dönüm noktasını geçtiğinde çentik kutlamak için açılır. Last.fm bağlı olmalıdır.
+Bir parça 100., 1.000. veya 10.000. dinlemesine ulaştığında ya da toplam dinleme sayınız bir dönüm noktasını geçtiğinde çentik kutlamak için açılır. Last.fm veya ListenBrainz bağlı olmalıdır.
 
 - Saptanmış olarak açık
 - Ayarlar: Şarkı Sözü Görünümü › Çentik › Davranış › Dinleme Dönüm Noktaları
@@ -671,17 +674,18 @@ Web tarayıcısında şarkı sözleri. “Tarayıcıda Şarkı Sözleri” şark
 
 <a id="feature-players"></a>
 
-### 25 çalar; birkaçını seçin veya otomatik algılayın
+### 30 çalar; birkaçını seçin veya otomatik algılayın
 
-Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Soda Music, LX Music, any-listen, KKBOX, Amazon Music, Winamp tarzı reAMP, kayıpsız ve yüksek çözünürlüklü yerel çalar VOX, neredeyse her biçimi çalan ücretsiz yerel çalar Pine Player, Windows’tan taşınan klasik yerel çalar foobar2000, chiptune ve tracker biçimlerini de çalan açık kaynaklı yerel çalar Cog, büyük arşivler için yapılmış yerel çalar Swinsian, Plex’in kendi sunucunuz için müzik çaları Plexamp, yerel dosyaları çalan ve eklentilerle başka kaynaklar ekleyen açık kaynaklı MyGo Music, odyofillere yönelik yüksek çözünürlüklü çalar Audirvana, profesyonel DJ’lerin sık kullandığı DJ yazılımı Serato DJ, mpv tabanlı açık kaynaklı medya oynatıcı IINA, YouTube Music uygulaması Kaset, açık kaynaklı YouTube Music masaüstü uygulaması Pear Desktop ve sesli kitaplar için WeRead. Aynı anda birkaçını seçin ya da macOS’in Şu An Çalınan olarak gösterdiğini izlemesi için otomatikte bırakın. Apple Music radyosu da çalışır; program sunucusu konuşurken istasyon adını ve logosunu gösterir.
+Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Bodian Music, Soda Music, LX Music, Any Listen, KKBOX, StreetVoice, Amazon Music, Winamp tarzı reAMP, kayıpsız ve yüksek çözünürlüklü yerel çalar VOX, neredeyse her biçimi çalan ücretsiz yerel çalar Pine Player, Windows’tan taşınan klasik yerel çalar foobar2000, chiptune ve tracker biçimlerini de çalan açık kaynaklı yerel çalar Cog, büyük arşivler için yapılmış yerel çalar Swinsian, Plex’in kendi sunucunuz için müzik çaları Plexamp, yerel dosyaları çalan ve eklentilerle başka kaynaklar ekleyen açık kaynaklı MyGo Music, odyofillere yönelik yüksek çözünürlüklü çalar Audirvana, profesyonel DJ’lerin sık kullandığı DJ yazılımı Serato DJ, mpv tabanlı açık kaynaklı medya oynatıcı IINA, VideoLAN’ın açık kaynaklı medya oynatıcısı VLC, YouTube Music uygulaması Kaset, açık kaynaklı YouTube Music masaüstü uygulaması Pear Desktop, Rust ile yazılmış yerel YouTube Music istemcisi ytm-rs, sesli kitaplar için WeRead ve macOS’te yerleşik Apple Podcasts (bölümler şarkı sayılmaz, ama Podcasts bir bölümün dökümünü önbelleğe almışsa kelime kelime gösterilir). Aynı anda birkaçını seçin ya da macOS’in Şu An Çalınan olarak gösterdiğini izlemesi için otomatikte bırakın. Apple Music radyosu da çalışır; program sunucusu konuşurken istasyon adını ve logosunu gösterir. Spotify podcast bölümlerinde bölüm adı, program adı ve kapak gösterilir; Spotify’da eşzamanlı döküm varsa kelime kelime gösterilir.
 
 - Ayarlar: Çalar › Müzik Uygulamaları
+- Ayarlar: Çalar › Müzik Uygulamaları › Algılanacak sürümleri seç
 
 <a id="feature-web-players"></a>
 
 ### Tarayıcınızda YouTube Music ve Spotify Web
 
-Tarayıcınızı bir kez eşleyin; içinde çalan müzik de sayfanın kendi ilerlemesini izleyerek şarkı sözü alır. Tek tıklamalı bir denetim, o tarayıcının denetlenip denetlenemeyeceğini önceden söyler. Reklamlar sırasında çentik kalan süreyi ve kaçıncı reklam olduğunu gösterir. Chrome, Edge veya Brave'den uygulama olarak yüklenen YouTube Music ve Spotify eşleme olmadan tanınır.
+Tarayıcınızı bir kez eşleyin; içinde çalan müzik de sayfanın kendi ilerlemesini izleyerek şarkı sözü alır. Tek tıklamalı bir denetim, o tarayıcının denetlenip denetlenemeyeceğini önceden söyler. Reklamlar sırasında çentik kalan süreyi ve kaçıncı reklam olduğunu gösterir. Chrome, Edge veya Brave’den uygulama olarak yüklenen YouTube Music ve Spotify eşleme olmadan tanınır. Firefox’ta ve Firefox tabanlı tarayıcılarda (Zen, LibreWolf, Floorp, Waterfox) eşleme yapmak yerine Lyrimuse uzantısını yükleyin: https://addons.mozilla.org/firefox/addon/lyrimuse-bridge/
 
 - Saptanmış olarak kapalı
 - Ayarlar: Çalar › Web
@@ -710,18 +714,19 @@ Listede olmayan çalarlar Uygulamalar klasöründen güvenilen çalarlarınıza 
 
 ### İzinler, yalnızca gerektiği yerde
 
-Apple Music, Spotify, Kaset, VOX, Swinsian ve Audirvana’da çalanı okumak için Otomasyon izni gerekir. QQ Music, Kuwo, NetEase Cloud Music ve Kugou’da kaydedilmiş şarkı sözleri ve çalma sıraları için, Soda Music, VOX ve Cog’da ise çalma sıraları için Tam Disk Erişimi gerekir; Kuwo bu izni favorileri ve yerel kapakları için de kullanır. Amazon Music, Pine Player, Cog ve IINA’da ilerleme kalibrasyonu, Pine Player’ın çalma listesi; QQ Music, Kuwo Music, NetEase Cloud Music, Kugou Music, Soda Music, Amazon Music, reAMP, Pine Player, foobar2000, Cog, any-listen ve IINA’da karıştırma, yineleme ve beğenme düğmeleri; foobar2000 ve Cog’da ses yüksekliği ve başka bir uygulama Şu An Çalınan’ı tutarken QQ Music, Kuwo Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, any-listen ve IINA’da çalma düğmeleri için Erişilebilirlik gerekir. Web çalarlar için tarayıcıda Otomasyon izni ve tarayıcının “Apple Olayları’ndan JavaScript’e izin ver” seçeneği gerekir. Serato DJ ilk kullanımda Yerel Ağ erişimi ister. Pear Desktop’ta API sunucusunu açıp İzin Ver’e tıkladığınızda Lyrimuse müzik videolarını ve podcast’leri ayırt eder, sıradaki birkaç şarkının sözlerini önceden hazırlar. Diğer çalarlar hiçbir şey gerektirmez. Ayarlar her birinin güncel durumunu gösterir.
+Apple Music, Spotify, Kaset, VOX, Swinsian ve Audirvana’da çalanı okumak için Otomasyon izni gerekir. QQ Music, Kuwo, NetEase Cloud Music ve Kugou’da kaydedilmiş şarkı sözleri ve çalma sıraları için, Soda Music, VOX ve Cog’da ise çalma sıraları için Tam Disk Erişimi gerekir; Kuwo bu izni favorileri ve yerel kapakları için de kullanır. Apple Podcasts bu izni bölüm dökümlerini kelime kelime göstermek için kullanır. StreetVoice bu izni şarkı süreleri, şarkı sözleri ve şarkı sayfaları için kullanır. Amazon Music, Pine Player, Cog ve IINA’da ilerleme kalibrasyonu, Pine Player’ın çalma listesi; QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Kugou Music, Soda Music, Amazon Music, reAMP, Pine Player, foobar2000, Cog, Any Listen ve IINA’da karıştırma, yineleme ve beğenme düğmeleri; foobar2000 ve Cog’da ses yüksekliği ve başka bir uygulama Şu An Çalınan’ı tutarken QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, Any Listen ve IINA’da çalma düğmeleri için Erişilebilirlik gerekir. Web çalarlar için tarayıcıda Otomasyon izni ve tarayıcının “Apple Olayları’ndan JavaScript’e izin ver” seçeneği gerekir. Firefox ve Firefox tabanlı tarayıcılarda bunların ikisi de gerekmez, Lyrimuse uzantısı yeterlidir. Serato DJ ilk kullanımda Yerel Ağ erişimi ister. Pear Desktop’ta API sunucusunu açıp İzin Ver’e tıkladığınızda Lyrimuse müzik videolarını ve podcast’leri ayırt eder, sıradaki birkaç şarkının sözlerini önceden hazırlar. ytm-rs ayarlarında Bağlantılar altında Stream Deck’i açtığınızda Lyrimuse karıştırma, yineleme, beğenme ve ses yüksekliğini okur ve değiştirir, zamanlama da daha doğru olur. Diğer çalarlar hiçbir şey gerektirmez. Ayarlar her birinin güncel durumunu gösterir. VLC, Otomasyon iznini yalnızca ses düzeyi ve Şu An Çalınan başka bir uygulamadayken oynatma düğmeleri için kullanır. VLC’nin karıştırma ve yineleme düğmeleri ile sonraki sözleri hazırlamak için çalma listesinin okunması yalnızca Lyrimuse’un Erişilebilirlik izni zaten varsa çalışır.
 
 - Ayarlar: Çalar › İzinler ve Hizmetler › Otomasyon İzni
 - Ayarlar: Çalar › İzinler ve Hizmetler › Tam Disk Erişimi
 - Ayarlar: Çalar › İzinler ve Hizmetler › Erişilebilirlik
 - Ayarlar: Çalar › İzinler ve Hizmetler › Pear Desktop API
+- Ayarlar: Çalar › İzinler ve Hizmetler › ytm-rs API
 
 <a id="feature-controls"></a>
 
 ### Oynatma denetimleri ve sarma
 
-Şarkı sözü penceresinden veya genişletilmiş çentikten çalın, duraklatın, parça atlayın ve ilerleme çubuğunu sürükleyin. Karıştırma, yineleme, beğenme ve ses yüksekliği çalara bağlıdır: Apple Music, Spotify, Kaset, QQ Music, Kuwo Music, Amazon Music, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, Pear Desktop, IINA, any-listen ve tarayıcıdaki YouTube Music bunların bir kısmını ya da tümünü destekler; NetEase Cloud Music, Kugou Music, Soda Music, LX Music ve MyGo Music’te beğenme vardır, LX Music’te ayrıca kendi ayarlarında Open API açılınca ses yüksekliği de vardır. Çalma, duraklatma, parça atlama ve beğenmeye sistem genelinde klavye kestirmeleri atanabilir. Tarayıcıdaki bir video gibi başka bir şey Şu An Çalınan’ı tutarken QQ Music, Kuwo Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, any-listen ve IINA’da çalma, duraklatma ve parça atlama bu çalarların kendi menüleri veya çalma çubuğu üzerinden yapılır ve sarma kullanılamaz.
+Şarkı sözü penceresinden veya genişletilmiş çentikten çalın, duraklatın, parça atlayın ve ilerleme çubuğunu sürükleyin. Karıştırma, yineleme, beğenme ve ses yüksekliği çalara bağlıdır: Apple Music, Spotify, Kaset, QQ Music, Kuwo Music, Bodian Music, Amazon Music, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, Pear Desktop, ytm-rs, IINA, Any Listen, VLC ve tarayıcıdaki YouTube Music bunların bir kısmını ya da tümünü destekler; NetEase Cloud Music, Kugou Music, Soda Music, LX Music ve MyGo Music’te beğenme vardır, LX Music’te ayrıca kendi ayarlarında Open API açılınca ses yüksekliği de vardır. Çalma, duraklatma, parça atlama ve beğenmeye sistem genelinde klavye kestirmeleri atanabilir. Tarayıcıdaki bir video gibi başka bir şey Şu An Çalınan’ı tutarken QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, Any Listen ve IINA’da çalma, duraklatma ve parça atlama bu çalarların kendi menüleri veya çalma çubuğu üzerinden yapılır ve sarma kullanılamaz. VLC’de bunlar onun AppleScript’i üzerinden gider.
 
 - Ayarlar: Şarkı Sözü Görünümü › Çentik › Genişletildiğinde › Denetimleri Göster
 - Ayarlar: Klavye Kestirmeleri › Çal/Duraklat
@@ -734,7 +739,7 @@ Apple Music, Spotify, Kaset, VOX, Swinsian ve Audirvana’da çalanı okumak iç
 
 ### Parçanın sayfasını tek tıkla açma
 
-⋯ menüsünde tek tıklama, parçayı, albümünü veya sanatçısını çaldığınız platformda açar. Apple Music ve KKBOX kendi uygulamalarında açılır, Spotify da uygulamasında parçaya atlar; diğerleri web’de açılır: Spotify albüm ve sanatçıları, QQ Music, Soda Music, Amazon Music ve YouTube Music. Kuwo, NetEase Cloud Music ve Kugou’da yalnızca parça sayfası vardır.
+⋯ menüsünde tek tıklama, parçayı, albümünü veya sanatçısını çaldığınız platformda açar. Apple Music ve KKBOX kendi uygulamalarında açılır, Spotify da uygulamasında parçaya atlar; diğerleri web’de açılır: Spotify albüm ve sanatçıları, QQ Music, Soda Music, Amazon Music ve YouTube Music. Kuwo, Bodian Music, NetEase Cloud Music ve Kugou’da yalnızca parça sayfası vardır.
 
 <a id="feature-about-panels"></a>
 
@@ -761,9 +766,17 @@ Her çalar için ayrı: Lyrimuse açılınca çaları açma, çalar açılınca 
 
 ### Last.fm skroplama ve dinleme profili
 
-Last.fm’i tek tıkla bağlayın, kopyalanacak jeton yok. Bugünkü, bu haftaki ve tüm zamanların dinlemelerini, sıralama değişimleriyle sanatçı, albüm ve parça listelerini ve Geçmişe Bakış’ı görün: bir güne tıklayınca o günün en çok çalınan parçalarını listeleyen yıllık ısı haritası, dinleme saatleri, sanatçılarınızın nereden geldiği ve Geçmişte Bugün. Son parçalardan herhangi birini tek tıkla beğenin.
+Last.fm’i tek tıkla bağlayın, kopyalanacak jeton yok. Bugünkü, son 7 günün ve tüm zamanların dinlemelerini, sıralama değişimleriyle sanatçı, albüm ve parça listelerini ve Geçmişe Bakış’ı görün: bir güne tıklayınca o günün en çok çalınan parçalarını listeleyen yıllık ısı haritası, dinleme saatleri, sanatçılarınızın nereden geldiği ve Geçmişte Bugün. Son parçalardan herhangi birini tek tıkla beğenin. İstatistikler kullanılamadığında Son Skroplamalar bu Mac’ten gönderilenleri listeler; Bugün ve Son 7 gün de bu Mac’ten gönderilenleri sayar.
 
 - Saptanmış olarak kapalı
+- Ayarlar: Last.fm › Hesap Bilgileri
+- Ayarlar: Last.fm › Last.fm’e Skropla
+- Ayarlar: Last.fm › İstatistikler › Son Skroplamalar
+- Ayarlar: Last.fm › Listeler › En Çok Dinlenenler
+- Ayarlar: Last.fm › Geçmişe Bakış › Geçmişe Bakış
+- Ayarlar: Last.fm › Geçmişe Bakış › Dinleme Saatleri
+- Ayarlar: Last.fm › Geçmişe Bakış › Sanatçı Bölgeleri
+- Ayarlar: Last.fm › Geçmişe Bakış › Geçmişte Bugün
 - Ayarlar: Last.fm › Kurallar › Skroplama Kuralları
 
 <a id="feature-scrobble-rules"></a>
@@ -781,16 +794,38 @@ Bir dinlemeyi parçanın %50, %75 veya %90’ı çalınınca ya da yalnızca son
 
 ### Her dinleme önce yerel olarak kaydedilir
 
-Last.fm bağlı değilken yapılan dinlemeler Mac’inizde kaydedilir; bağlandıktan sonra Last.fm sayfasında “Bekleyen Skroplamalar” altındaki “Sonradan Gönder” düğmesini tıklayın. Bağlıyken Last.fm’e ulaşmamış olabilecek bir dinleme Last.fm’le karşılaştırılır ve otomatik olarak yeniden gönderilir. Last.fm’in okuma API’si kullanılamadığında karşılaştırılamazlar: Last.fm sayfasında listelenir ve yalnızca “Yine de Gönder” tıklandığında gönderilir; bu kopyalar oluşturabilir. Last.fm yalnızca yaklaşık son iki haftanın dinlemelerini kabul eder.
+Last.fm bağlı değilken yapılan dinlemeler Mac’inizde kaydedilir; bağlandıktan sonra Last.fm sayfasında “Bekleyen Skroplamalar” altındaki “Sonradan Gönder” düğmesini tıklayın. Bağlıyken Last.fm’e ulaşmamış olabilecek bir dinleme Last.fm’le karşılaştırılır ve otomatik olarak yeniden gönderilir. Last.fm’in okuma API’si kullanılamadığında karşılaştırılamazlar: Last.fm sayfasında listelenir ve yalnızca “Yine de Gönder” tıklandığında gönderilir; bu kopyalar oluşturabilir. Last.fm yalnızca yaklaşık son iki haftanın dinlemelerini kabul eder. ListenBrainz için de aynısı geçerli: gönderme duraklatıldığında veya belirteç girilmediğinde dinlemeler Mac’inizde tutulur ve daha sonra ListenBrainz sayfasındaki “Bekleyen Skroplamalar” bölümünden gönderilebilir.
+
+- Ayarlar: Last.fm › Sonradan Gönderilecek Dinlemeler
+- Ayarlar: ListenBrainz › Sonradan Gönderilecek Dinlemeler
 
 <a id="feature-listenbrainz"></a>
 
 ### ListenBrainz’e de skroplama
 
-Her dinleme aynı okumadan Last.fm’e ve ListenBrainz’e gider, böylece ikisi tutarlı kalır. iPhone’unuzun Last.fm’e gönderdiği dinlemeler de ListenBrainz’e kopyalanabilir. Kenar çubuğunda Deneysel altında.
+Her dinleme aynı okumadan Last.fm’e ve ListenBrainz’e gider, böylece ikisi tutarlı kalır. Last.fm Pro ile iPhone’unuzun Last.fm’e gönderdiği dinlemeler de ListenBrainz’e kopyalanabilir. Sayfası bugünkü, son 7 gündeki ve toplam dinlemelerinizi, ayrıca kapaklarıyla son dinlemeleri de gösterir. Last.fm sayfasındaki gibi bir satır kaydın sayfasını açar, aynı şarkının art arda dinlemeleri tek satırda toplanır ve sağ tıklayarak müzik uygulamanızda açabilir ya da çalabilirsiniz. Ayrıca ListenBrainz’de şarkıları beğenebilir, çalan şarkıyı kaçıncı kez dinlediğinizi görebilir ve tüm geçmişinizden oluşan bir dinleme ısı haritasına göz atabilirsiniz. Son 7 gün, son 30 gün, son 1 yıl veya tüm zamanlar için en çok dinlediğiniz sanatçı, albüm ve şarkı listeleri ile dinleme saatleri, sanatçı bölgeleri ve Geçmişte Bugün de Last.fm sayfasıyla aynı görünümlerle burada; listeler, dinleme saatleri ve sanatçı bölgeleri, Last.fm ile aynı yöntemle bu Mac’te dinleme geçmişinizden hesaplanır. Last.fm’den ayrı olarak hangi çalarların ListenBrainz’e gönderileceğini seçebilir, bu Mac’te kayıtlı dinlemeleri sonradan gönderebilir ve ListenBrainz Spotify’a bağlıyken ya da Last.fm’den içe aktarırken şarkılar iki kez kaydedilecekse uyarı alırsınız. Gönderim zamanı ve 30 saniyeden kısa parçalar Last.fm’den ayrı ayarlanır; eşleştirme modu Last.fm’deki gibi Akıllı, Özel ve Ham seçeneklerine sahiptir; sanatçı ve parça adı aynı yazımla gönderilir, dinlemeler ayrıca MusicBrainz kayıt ve sanatçı kimliklerini taşır. Göndermeyi duraklatabilirsiniz; dinlemeler bu Mac’te tutulur ve sonra gönderilebilir. Her dinlemenin tarihini görmek için dinleme sayısına tıklayın, bir dinlemeyi silmek için sağ tıklayın. ListenBrainz artık Spotify’dan içe aktarmadığı hâlde Spotify burada hariç tutulduğunda da uyarı alırsınız. Bağlanmadan önce sayfa, bağlanınca neler yapabileceğinizi listeler. Sonradan göndermeden önce “Bekleyen Skroplamalar” gönderilecek dinlemeleri gösterir. İki hesap da bağlıyken yalnızca bir tarafta olan dinlemeleri diğer tarafa elle eşitleyebilirsiniz; Last.fm’den eşitleme Last.fm Pro gerektirir, Last.fm’e eşitlemeden önce onay istenir. Her yön saatte bir otomatik olarak da eşitlenebilir, yalnızca açtıktan sonraki dinlemelerle; durduğunda nedeni o satırda ve kenar çubuğunda görünür. lastfm.ghan.nl veya lastfmstats.com ile dışa aktarılan bir Last.fm geçmişi (JSON veya CSV) de içe aktarılabilir: önizlemeden sonra yalnızca ListenBrainz’de olmayan dinlemeler gönderilir ve dosya yalnızca bu Mac’te okunur. Last.fm bağlıyken ve henüz bir şey içe aktarılmadıysa sayfa bu adımı önerir. ListenBrainz’de henüz az dinleme varsa ListenBrainz’in kendi Last.fm içe aktarıcısı da sunulur; beş adımlık rehber (göndermeyi duraklat, bağla, “Synced” bekle, bağlantıyı kes, sonradan gönder) ve içe aktarma ilerlemesiyle hiçbir şey iki kez kaydedilmez. Bağlı Hizmetler altında.
 
 - Saptanmış olarak kapalı
-- Ayarlar: Deneysel › ListenBrainz › Hesap Bilgileri
+- Ayarlar: ListenBrainz › Hesap Bilgileri
+- Ayarlar: ListenBrainz › Dinlemeleri ListenBrainz’e Gönder
+- Ayarlar: ListenBrainz › İstatistikler › Son Dinlemeler
+- Ayarlar: ListenBrainz › İstatistikler › Dinleme Geçmişi
+- Ayarlar: ListenBrainz › Listeler › En Çok Dinlenenler
+- Ayarlar: ListenBrainz › Geçmişe Bakış › Geçmişe Bakış
+- Ayarlar: ListenBrainz › Geçmişe Bakış › Dinleme Saatleri
+- Ayarlar: ListenBrainz › Geçmişe Bakış › Sanatçı Bölgeleri
+- Ayarlar: ListenBrainz › Geçmişe Bakış › Geçmişte Bugün
+- Ayarlar: Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › İçerik › İstatistik kaynağı
+- Ayarlar: ListenBrainz › Kurallar › Gönderme Kuralları
+- Ayarlar: ListenBrainz › Kurallar › Eşleştirme Modu
+- Ayarlar: ListenBrainz › Kurallar › Gönderme Zamanı
+- Ayarlar: ListenBrainz › Kurallar › 30 Saniyeden Kısa Parçaları Gönder
+- Ayarlar: ListenBrainz › Kurallar › Gönderilecek Çalarlar
+- Ayarlar: ListenBrainz › Kurallar › Last.fm’den eşitle
+- Ayarlar: Last.fm › Kurallar › ListenBrainz’den eşitle
+- Ayarlar: ListenBrainz › Kurallar › Otomatik eşitle
+- Ayarlar: Last.fm › Kurallar › Otomatik eşitle
+- Ayarlar: ListenBrainz › Kurallar › Dosyadan İçe Aktar
 
 <a id="feature-discord"></a>
 
@@ -864,12 +899,18 @@ Ayarlar, Şarkı Sözü Penceresi, Şarkı Sözü Yöneticisi ve menü çubuğu 
 
 ### Sistem genelinde klavye kestirmeleri
 
-Her tür şarkı sözünü (ya da toplantılar ve ekran paylaşımı için hepsini birden) gösterme veya gizleme, şarkı sözü penceresini ve Şarkı Sözü Yöneticisi’ni açma, arama, zamanlama, çalma, beğenme ve çalara geçme işlemlerinin hepsine kestirme atanabilir. Saptanmış olarak hiçbiri atanmamıştır.
+Her tür şarkı sözünü (ya da toplantılar ve ekran paylaşımı için hepsini birden) gösterme veya gizleme, şarkı sözü penceresini ve Şarkı Sözü Yöneticisi’ni açma, arama, zamanlama, çalma, 10 saniye ya da satır satır atlama, geçerli satırı kopyalama, beğenme ve çalara geçme işlemlerinin hepsine kestirme atanabilir. Saptanmış olarak hiçbiri atanmamıştır.
 
 - Ayarlar: Klavye Kestirmeleri › Ayarları Aç
 - Ayarlar: Klavye Kestirmeleri › Tüm Sözleri Gizle/Geri Getir
 - Ayarlar: Klavye Kestirmeleri › Çalara Geç
 - Ayarlar: Klavye Kestirmeleri › Menü Çubuğu Panelini Aç/Kapat
+- Ayarlar: Klavye Kestirmeleri › 10 Saniye Geri
+- Ayarlar: Klavye Kestirmeleri › 10 Saniye İleri
+- Ayarlar: Klavye Kestirmeleri › Önceki Satır
+- Ayarlar: Klavye Kestirmeleri › Sonraki Satır
+- Ayarlar: Klavye Kestirmeleri › Satırı Yeniden Çal
+- Ayarlar: Klavye Kestirmeleri › Şu Anki Sözü Kopyala
 
 <a id="feature-deep-links"></a>
 
@@ -900,10 +941,11 @@ macOS Denetim Merkezi’nden esinlenen bir panel için menü çubuğu simgesini 
 
 ### Menü çubuğu simgesi
 
-Üç boyutta 12 simge; çalarken müzikle birlikte hareket eder ya da çalan parçanın albüm kapağını gösterir. Gündelik işlemler simgenin menüsündedir.
+Üç boyutta 12 simge; çalarken müzikle birlikte hareket eder ya da renkli uygulama simgesini veya çalan parçanın albüm kapağını gösterir. Gündelik işlemler simgenin menüsündedir.
 
 - Saptanmış olarak açık
 - Ayarlar: Genel › Menü Çubuğu ve Dock › Menü Çubuğu Simgesi
+- Ayarlar: Genel › Menü Çubuğu ve Dock › Uygulama Simgesi
 - Ayarlar: Genel › Menü Çubuğu ve Dock › Albüm Kapağı
 - Ayarlar: Genel › Menü Çubuğu ve Dock › Simge Boyutu
 - Ayarlar: Genel › Menü Çubuğu ve Dock › Simge Animasyonu
@@ -972,6 +1014,14 @@ Yeni özellikleri önce denemek için yayın öncesi sürümleri erkenden alın.
 - Saptanmış olarak kapalı
 - Ayarlar: Yazılım Güncelleme › Güncelleme Ayarları › Beta Güncellemeleri
 
+<a id="feature-update-source"></a>
+
+### Güncelleme kaynağı
+
+Güncellemeleri GitHub’dan veya Cloudflare’deki bir yansıdan alın. Otomatik modda Çin anakarasında önce Cloudflare, diğer bölgelerde önce GitHub kullanılır; biri erişilemezse diğeri denetlenir.
+
+- Ayarlar: Yazılım Güncelleme › Güncelleme Ayarları › Güncelleme Kaynağı
+
 <a id="feature-diagnostics"></a>
 
 ### Tek tıkla tanılar ve hata raporları
@@ -993,7 +1043,7 @@ Neyin önce düzeltileceğine karar vermek için günde en fazla bir kez sürüm
 
 ## Tüm Ayarlar
 
-Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 354. Bir ayara hemen gitmek için adını kenar çubuğunun üstündeki arama alanına yazın.
+Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 401. Bir ayara hemen gitmek için adını kenar çubuğunun üstündeki arama alanına yazın.
 
 ### Şarkı Sözleri › Kaynak
 
@@ -1008,9 +1058,11 @@ Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 354. Bir ayara 
 ### Şarkı Sözleri › Dil
 
 - **Çeviri Dili**
-- **Çeviri Yoksa Otomatik Çevir**: Önce bu Mac’te çevirir, bu mümkün değilse çevrimiçi çevirir
+- **Çeviri Yoksa Otomatik Çevir**: Belirlenen sırayla çevirir
+- **Çeviri Kaynakları**: Yukarıdan aşağıya sırayla denenir
 - **Çeviri Dilleri**: Aygıt üzerinde çeviri için gereken sistem dilleri
-- **Çince Yazı Biçimi**
+- **Bergamot Modelleri**: Firefox’un çeviri modellerini kullanır, her dil ayrı indirilir
+- **Çince Metni Dönüştür**
 - **Telaffuz Dilleri**
 - **Japonca Telaffuz**: Romaji ya da yalnızca kanjiler için hiragana
 - **Telaffuz konumu**: Telaffuzu metnin üstünde veya altında gösterir
@@ -1042,6 +1094,10 @@ Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 354. Bir ayara 
 - **Uygulama Ekle…**: “Uygulamalar” klasöründen seçin; çalmaya başlamasını beklemenize gerek yok
 - **Yeni Çalar Uyarıları**
 
+### Çalar › Müzik Uygulamaları
+
+- **Algılanacak sürümleri seç**
+
 ### Çalar › Web
 
 - **YouTube Music Reklamlarını Otomatik Atla**: Atlanabilir reklamlar göründüğü anda atlanır
@@ -1053,6 +1109,7 @@ Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 354. Bir ayara 
 - **Erişilebilirlik**
 - **LX Music Open API**: Lyrimuse, LX Music’in çalma konumunu bu API üzerinden okur ve ses yüksekliğini ayarlar
 - **Pear Desktop API**: Lyrimuse bu API üzerinden Pear Desktop’tan geçerli parçanın kimliğini, türünü ve çalma sırasını okur
+- **ytm-rs API**: Lyrimuse, ytm-rs’in çalma durumunu bu API üzerinden okur; karıştırma, yineleme, beğenme ve ses yüksekliğini denetler
 - **Şarkı Sözü Motoru**: Oynatma durumunu okur; şarkı sözlerini ve kapağı alır
 
 ### Çalar › Açılış ve Çıkış
@@ -1104,6 +1161,7 @@ Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 354. Bir ayara 
 - **Kontur Kalınlığı**
 - **Metin Opaklığı**
 - **Söylenmemiş Kısım Rengi**
+- **Çeviri Rengi**
 - **Arka Plan Rengi**
 - **Buzlu Cam Arka Plan**
 - **Cam Yoğunluğu**
@@ -1283,6 +1341,7 @@ Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 354. Bir ayara 
 - **Denetimlerin Konumu**
 - **“Daha Fazla” Düğmesini Göster**: Dokununca çalma konumu, şarkı sözü kalibrasyonu, Favori, Karıştır/Yinele ve Ses Yüksekliği arasında geçiş yapar. Geçerli çaların desteklemediği öğeler gizlenir
 - **Genişletilmişken Control Strip’i Gizle**: Şarkı sözleri tüm Touch Bar’ı kaplar. Parlaklık, ses ve diğer sistem düğmelerine ulaşmak için önce soldaki ✕ simgesine dokunarak sözleri daraltın
+- **Daralt Düğmesini Gizle**: Sözlerin solunda Daralt düğmesi gösterilmez. “Daha Fazla” sayfasının sol ucundan veya kestirmeyle daraltabilirsiniz
 - **Sistem Control Strip’i**: Touch Bar’ın sağındaki parlaklık, ses ve diğer sistem düğmelerini “Sistem Ayarları › Klavye › Touch Bar Ayarları…” bölümünden ekleyin, kaldırın veya yeniden sıralayın
 
 ### Şarkı Sözü Görünümü › Touch Bar › Renk
@@ -1294,7 +1353,8 @@ Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 354. Bir ayara 
 ### Şarkı Sözü Görünümü › Touch Bar › Davranış
 
 - **Çalma Başlayınca Genişlet**: Duraklatmadan sürdürüldüğünde şarkı sözlerini gösterir. Çalarken parça değişince genişlemez; daralttığınız sözler daraltılmış kalır
-- **Duraklatınca Daralt**: 10 saniye duraklatıldıktan sonra Control Strip düğmesine daralır, çalma sürdürülünce yeniden genişler
+- **Duraklatınca Daralt**: Seçilen süre boyunca duraklatıldıktan sonra Control Strip düğmesine daralır, çalma sürdürülünce yeniden genişler
+- **Daraltma Gecikmesi**
 - **Söz Yoksa Daralt**: Yalnızca şarkı sözü olmadığı doğrulandıktan sonra daralır, sözler bulununca yeniden genişler. Arama sırasında gösterilmeye devam eder
 - **Yazarken Daralt**: İmleç bir metin alanındayken daralır, böylece giriş yöntemi adayları ve yazma önerileri görünür; alandan çıkınca yeniden genişler. Erişilebilirlik izni gerekir
 
@@ -1303,6 +1363,13 @@ Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 354. Bir ayara 
 - **Şarkı Sözü Penceresi**
 - **Tarayıcıda Şarkı Sözleri**: Şarkı Sözü Penceresi’ni web tarayıcısında gösterir
 - **Saptanmışlara Dön**
+
+### Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › İçerik
+
+- **İstatistik kaynağı**
+- **Telaffuz**
+- **Çeviri**
+- **İlerleme Çubuğu** (yalnızca Mini): Kapalıyken yalnızca imleç üzerindeyken çalma denetimleriyle birlikte görünür
 
 ### Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › Tarayıcıda Şarkı Sözleri
 
@@ -1344,6 +1411,7 @@ Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 354. Bir ayara 
 - **Çeviri Aralığı** (yalnızca Tam Boyut)
 - **Hizalama** (yalnızca Tam Boyut): Tam Boyut’ta sözlerin hizalaması; “Otomatik” düet seslerine göre hizalar
 - **Denetim Boyutu** (yalnızca Tam Boyut): Çalma denetimlerini ve diğer düğmeleri büyütür; tarayıcıdaki şarkı sözlerinde de geçerlidir
+- **Parça Adı Boyutu** (yalnızca Tam Boyut): Parça adını ve sanatçıyı büyütür; tarayıcıdaki şarkı sözlerinde de geçerlidir
 
 ### Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › Davranış
 
@@ -1371,12 +1439,6 @@ Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 354. Bir ayara 
 - **Söylenmemişi Karart** (yalnızca Tam Boyut): Henüz söylenmemiş satırların geçerli satırdan ne kadar koyu olacağı
 - **Söyleneni Karart** (yalnızca Tam Boyut): Söylenmiş satırların geçerli satırdan ne kadar koyu olacağı
 - **Bulanıklık** (yalnızca Tam Boyut)
-
-### Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › İçerik
-
-- **Telaffuz**
-- **Çeviri**
-- **İlerleme Çubuğu** (yalnızca Mini): Kapalıyken yalnızca imleç üzerindeyken çalma denetimleriyle birlikte görünür
 
 ### Şarkı Sözü Görünümü › Şarkı Sözü Penceresi › Üst Bilgi
 
@@ -1420,13 +1482,20 @@ Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 354. Bir ayara 
 - **Şarkı Sözü Kaydırmasını Sıfırla**
 - **Adım**: Her basışta ayarlanan miktar
 - **Çal/Duraklat**
-- **Sonraki Parça**
-- **Önceki Parça**
 - **Favorilere Ekle/Çıkar**
+- **Önceki Parça**
+- **Sonraki Parça**
+- **10 Saniye Geri**
+- **10 Saniye İleri**
+- **Önceki Satır**
+- **Sonraki Satır**
+- **Satırı Yeniden Çal**
+- **Şu Anki Sözü Kopyala**
 
 ### Genel › Menü Çubuğu ve Dock
 
 - **Menü Çubuğu Simgesi**
+- **Uygulama Simgesi**
 - **Albüm Kapağı**
 - **Simge Boyutu**
 - **Simge Animasyonu**
@@ -1472,6 +1541,7 @@ Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 354. Bir ayara 
 - **Otomatik Olarak Denetle**: Günde bir kez yeni sürümü denetler
 - **Otomatik Olarak İndir ve Yükle**: Arka planda indirir, bilgisayardan uzaktayken yükler
 - **Beta Güncellemeleri**: Yayın öncesi sürümler; kararsız olabilir
+- **Güncelleme Kaynağı**
 
 ### Hakkında › Güncellemeler ve Yardım
 
@@ -1494,22 +1564,76 @@ Ayarlar penceresindeki tüm ayarlar, konumlarına göre; toplam: 354. Bir ayara 
 - **Tanıları Dışa Aktar**: Günlükler, çökme raporları ve uygulama durumu tek dosyada; hesap kimlik bilgileri çıkarılmıştır. Parça adları ve yerel yollar içinde kalır, herkese açık paylaşmadan önce gözden geçirin
 - **Etkinlik Günlüğü**: Şarkı sözü motorunun ham günlüğü, kendi sorun gidermeniz için
 - **Veri Klasörü**: Düz metin. Hesap kimlik bilgileri, görünüş ve kestirmeler dahil değildir; her şeyi taşımak için “Yedekleme ve Taşıma” bölümünü kullanın
-- **Anonim Kullanım Verilerini Paylaş**: Lyrimuse’u geliştirmeye yardımcı olur: sürüm, sistem, kullanılan özellikler ve çökme raporları. Parça adları ve hesaplar asla gönderilmez
+- **Anonim Kullanım Verilerini Paylaş**: Lyrimuse’u geliştirmeye yardımcı olur: sürüm, sistem, kullanılan özellikler, performans ve çökme raporları. Parça adları ve hesaplar asla gönderilmez
 - **Önbellek**: Yeniden alınabilen kapaklar ve sorgu sonuçları
 
-### Deneysel › ListenBrainz
+### ListenBrainz
 
 - **Hesap Bilgileri**
+- **Dinlemeleri ListenBrainz’e Gönder**
+- **Sonradan Gönderilecek Dinlemeler**
+
+### ListenBrainz › İstatistikler
+
+- **Son Dinlemeler**
+- **Dinleme Geçmişi**: Eşitleme ilerlemesi sayfa başlığında görünür; yeniden okumak için istatistik kartına sağ tıklayın
+
+### ListenBrainz › Listeler
+
+- **En Çok Dinlenenler**
+
+### ListenBrainz › Geçmişe Bakış
+
+- **Geçmişe Bakış**
+- **Dinleme Saatleri**
+- **Sanatçı Bölgeleri**
+- **Geçmişte Bugün**
+
+### ListenBrainz › Kurallar
+
+- **Gönderme Kuralları**
+- **Eşleştirme Modu**
+- **Parça Adı**
+- **Sanatçı**
+- **Gönderme Zamanı**
+- **30 Saniyeden Kısa Parçaları Gönder**: Açıkken bu parçalar yarısı çalınınca gönderilir
+- **Gönderilecek Çalarlar**
+- **Last.fm’den eşitle**
+- **Otomatik eşitle**
+- **Dosyadan İçe Aktar**: Bir dışa aktarma sitesiyle dışa aktarılan JSON veya CSV dosyasından ListenBrainz’de olmayan dinlemeleri ekler; dosya yalnızca bu Mac’te okunur
+
+### Last.fm
+
+- **Hesap Bilgileri**
+- **Last.fm’e Skropla**
+- **Sonradan Gönderilecek Dinlemeler**
+
+### Last.fm › İstatistikler
+
+- **Son Skroplamalar**
+
+### Last.fm › Listeler
+
+- **En Çok Dinlenenler**
+
+### Last.fm › Geçmişe Bakış
+
+- **Geçmişe Bakış**
+- **Dinleme Saatleri**
+- **Sanatçı Bölgeleri**
+- **Geçmişte Bugün**
 
 ### Last.fm › Kurallar
 
 - **Skroplama Kuralları**
-- **Eşleştirme Modu**: Last.fm’e gönderilen sanatçı ve parça adı Akıllı: Last.fm’de en çok dinlenen yazımı kullanır, eşleşme yoksa olduğu gibi gönderir. Albüm adlarından “ - Single” / “ - EP” çıkarılır Özel: parça adını ve sanatçıyı ayrı ayrı ayarlayın Ham: çaların bildirdiğini aynen gönderir
+- **Eşleştirme Modu**
 - **Parça Adı**
 - **Sanatçı**
 - **Skroplama Zamanı**
 - **30 Saniyeden Kısa Parçaları Skropla**: Açıkken bu parçalar yarısı çalınınca skroplanır. Last.fm’in resmi kuralları bunları skroplamaz
 - **Skroplanacak Çalarlar**
+- **ListenBrainz’den eşitle**
+- **Otomatik eşitle**
 
 ### Deneysel › Web Anlık Bildirimleri
 

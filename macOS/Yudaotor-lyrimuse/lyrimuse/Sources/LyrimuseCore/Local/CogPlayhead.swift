@@ -1,6 +1,8 @@
 import ApplicationServices
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// Cog 的位置。系统那份的锚点带小数,自然连播、循环回到开头、跳转都准(差 0.1 秒以内),这几种不准:
 ///
@@ -62,6 +64,8 @@ public enum CogPlayhead {
         public var sampleAt: Date?
         /// 量速率的起点:这一段第一次读到的跳格。
         public var rateFrom: Tick?
+        /// 停着时 Lyrimuse 自己跳到的目标(秒),见 `sought`。恢复播放、换歌时作废。
+        public var soughtPosition: Double?
 
         public init(anchor: Anchor, kind: Kind, base: Double, baseAt: Date, rate: Double = 1, precise: Bool = false,
                     pausedPosition: Double? = nil, sampleAt: Date? = nil, rateFrom: Tick? = nil) {
@@ -101,11 +105,23 @@ public enum CogPlayhead {
     /// 比停住的位置小、差在这以内算恢复,不算暂停中跳转。见 02 章决策 275。
     static let resumeStaleSecs: Double = 0.8
 
+    /// 停着时自己跳转之后报的位置离目标在这以内,就是那次跳转的结果。
+    static let ownSeekMatchSecs: Double = 0.05
+
     // MARK: 纯函数
+
+    /// 停着时 Lyrimuse 自己发了跳转:停住的位置当场换成目标。在走的表不动。纯函数,selftest 覆盖。
+    public static func sought(_ clock: Clock, to seconds: Double) -> Clock {
+        guard !clock.anchor.playing else { return clock }
+        var out = clock
+        out.pausedPosition = seconds
+        out.soughtPosition = seconds
+        return out
+    }
 
     /// 两份锚点是不是同一份。纯函数,selftest 覆盖。
     public static func sameAnchor(_ a: Anchor, _ b: Anchor) -> Bool {
-        a.track == b.track && a.elapsed == b.elapsed && a.playing == b.playing
+        a.track == b.track && MediaControlMicros.sameSeconds(a.elapsed, b.elapsed) && a.playing == b.playing
             && abs(a.at.timeIntervalSince(b.at)) <= anchorJitterSecs
     }
 
@@ -116,13 +132,21 @@ public enum CogPlayhead {
         let rate = clock?.rate ?? 1
         guard anchor.playing else {
             // 刚报停、锚点还是在放时那一份(暂停锚点晚 0.4~0.5 秒才到):停在这块表推到现在的位置。
-            if let same, same.anchor.playing, same.anchor.elapsed == anchor.elapsed,
+            if let same, same.anchor.playing, MediaControlMicros.sameSeconds(same.anchor.elapsed, anchor.elapsed),
                abs(same.anchor.at.timeIntervalSince(anchor.at)) <= anchorJitterSecs {
                 var out = same
                 out.anchor = anchor
                 out.kind = .paused
                 out.pausedPosition = position(same, now: now)
                 out.sampleAt = nil
+                return out
+            }
+            // 停着时自己发的跳转,报的就是目标:原样用,不当补发的旧值再补一截。
+            if let same, let target = same.soughtPosition, abs(anchor.elapsed - target) <= ownSeekMatchSecs {
+                var out = same
+                out.anchor = anchor
+                (out.base, out.baseAt) = (anchor.elapsed, anchor.at)
+                out.pausedPosition = target
                 return out
             }
             // 已经停着又来一份、离停住的位置远(不是补发的旧值):暂停中跳转,值就是停住的位置,不补。
@@ -297,6 +321,11 @@ public enum CogPlayhead {
             }
         }
         return true
+    }
+
+    /// Lyrimuse 自己发了跳转,见 `sought`。
+    public static func noteOwnSeek(to seconds: Double) {
+        state.withLock { $0 = $0.map { sought($0, to: seconds) } }
     }
 
     /// 回放测试用:清空这块表。

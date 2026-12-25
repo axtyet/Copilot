@@ -86,12 +86,39 @@ step "Localizable.strings 一致性"
 step "面板 / 灵动岛按钮台账"
 /usr/bin/python3 -B scripts/check-quick-controls.py
 
-# 可选数组用 + 连成三段以上的长链,本机编得过、CI 上类型检查超时(本地 swift build 拦不住)。只读、不到一秒。
-step "Swift 可选数组 + 链"
+# 可选数组用 + 连成三段以上的长链、同一层里六个以上 ?? 的长链,本机编得过、CI 上类型检查可能超时(本地 swift build
+# 拦不住)。只读、不到一秒。
+step "Swift 可选数组 + 链、?? 长链"
 /usr/bin/python3 -B scripts/check-swift-plus-chains.py
+
+# selftest 和 LyrimuseCore 的函数体里不许声明局部类型 / typealias:有了它 emit-module 就跳不过那个函数体(15 章决策 149)。
+# 只读、两三秒 CPU。
+step "函数体里的局部类型"
+/usr/bin/python3 -B scripts/check-swift-local-types.py
+
+# selftest 里拿实际耗时做上限的断言(`Date().timeIntervalSince(t0) < 2` 这类),机器忙时误红(15 章决策 152)。
+# 只读、不到一秒,先跑脚本自检。校验的树早于这个脚本时跳过。
+if [ -f scripts/check-selftest-wallclock.py ]; then
+  step "selftest 的墙钟上限断言"
+  /usr/bin/python3 -B scripts/check-selftest-wallclock.py
+fi
 
 step "补丁版发布说明合并脚本自测"
 /usr/bin/python3 -B .github/scripts/compose_release_notes.py --self-test
+
+step "R2 镜像脚本自测"
+/usr/bin/python3 -B .github/scripts/test_mirror_to_r2.py
+
+# 校验的树早于这个脚本时跳过。
+if [ -f .github/scripts/test_check_appcast.py ]; then
+  step "appcast 自检脚本自测"
+  /usr/bin/python3 -B .github/scripts/test_check_appcast.py
+fi
+
+if [ -f lyrimuse/scripts/runner-gpu_test.sh ]; then
+  step "Intel 启动自检的显卡判断自测"
+  bash lyrimuse/scripts/runner-gpu_test.sh
+fi
 
 step "发布版写过的偏好键删掉后登记成死键"
 /usr/bin/python3 -B scripts/check-retired-defaults.py --repo "${PRIVATE_COMMIT_REPO:-.}"
@@ -121,6 +148,21 @@ if [ -n "${PRIVATE_COMMIT_CHANGED:-}" ] && [ -f "$PRIVATE_COMMIT_CHANGED" ] \
   fi
 else
   /usr/bin/python3 -B scripts/check-comment-hygiene.py
+fi
+
+# 没填号的决策占位(两个问号)和「已知坑」写法的指针:跟 pre-commit 闸 3 同一道检查,verify 时就报,别等提交时才被拦、
+# 改完再整轮重跑。校验目录里没有 docs/features 时脚本只查这两样,指针指没指对留给 pre-commit。
+step "决策号占位"
+if [ -n "${PRIVATE_COMMIT_CHANGED:-}" ] && [ -f "$PRIVATE_COMMIT_CHANGED" ]; then
+  decision_files=()
+  while IFS= read -r f; do
+    if [ -f "$f" ]; then decision_files+=("$f"); fi
+  done < "$PRIVATE_COMMIT_CHANGED"
+  if [ "${#decision_files[@]}" -gt 0 ]; then
+    /usr/bin/python3 -B scripts/decision-number.py check "${decision_files[@]}"
+  fi
+else
+  /usr/bin/python3 -B scripts/decision-number.py check
 fi
 
 # 新声明插进原有文档注释和它的声明之间(注释挂到新声明上):只看这次新增的行,规则见脚本头注。
@@ -156,6 +198,13 @@ if [ -n "${PRIVATE_COMMIT_CHANGED:-}" ] && [ -f "$PRIVATE_COMMIT_CHANGED" ] \
     && /usr/bin/grep -qxE 'lyrimuse/scripts/dsym-archive(_test)?\.sh' "$PRIVATE_COMMIT_CHANGED"; then
   step "dSYM 留存自测"
   bash lyrimuse/scripts/dsym-archive_test.sh
+fi
+
+# 改到装机 / 打包架构检查用的 Mach-O 清单脚本或它的自测时跑一遍自测:几秒、只用临时目录(15 章决策 156)。
+if [ -n "${PRIVATE_COMMIT_CHANGED:-}" ] && [ -f "$PRIVATE_COMMIT_CHANGED" ] \
+    && /usr/bin/grep -qxE 'lyrimuse/scripts/macho-files(\.py|_test\.sh)' "$PRIVATE_COMMIT_CHANGED"; then
+  step "Mach-O 清单自测"
+  bash lyrimuse/scripts/macho-files_test.sh
 fi
 
 step "等全机重活闸"
@@ -219,8 +268,9 @@ if [ "$engine_changed" = 1 ]; then
 fi
 
 # 下面两个函数在 `||` 后面调用,函数体里 set -e 不生效,每条要判成败的命令自己带 `|| return 1`。
+# selftest 用 --skip-build:上面那步 swift build 已经编好全部产品,swift run 再隐式编一遍只多一轮规划(15 章决策 156)。
 swift_tests() {
-  (cd lyrimuse && swift run lyrimuse-selftest -q) || return 1
+  (cd lyrimuse && swift run --skip-build lyrimuse-selftest -q) || return 1
   sh scripts/test-nowplaying-clients.sh || return 1
 }
 
@@ -322,7 +372,7 @@ elif tests_in_parallel; then
 else
   step "selftest"
   echo "    跟 go test 一个接一个跑:$tests_serial_why"
-  (cd lyrimuse && swift run lyrimuse-selftest -q)
+  (cd lyrimuse && swift run --skip-build lyrimuse-selftest -q)
 
   step "nowplaying-clients 原生测试"
   sh scripts/test-nowplaying-clients.sh

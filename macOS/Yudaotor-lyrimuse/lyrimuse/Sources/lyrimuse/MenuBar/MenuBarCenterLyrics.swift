@@ -7,7 +7,7 @@ import os
 private let logger = Logger(subsystem: "me.yudaotor.lyrimuse", category: "menubar-center")
 
 /// 菜单栏上两侧已经被占掉的地方:前台 App 的菜单(左边)、各家的状态栏图标(右边)。「菜单栏正中」那一档
-/// 据此让开(`MenuBarCenterLayout`)。
+/// 据此让开(`MenuBarCenterLayout`);图标旁那一格被系统藏掉、收窄或只留图标时,也按它数左边还有哪几家(`MenuBarStatusItemFit.neighbors`)。
 ///
 /// 两样都只能经辅助功能读:状态栏项从 macOS 27 起由系统 MenuBarAgent 托管,窗口列表里已经没有它们的窗口。
 /// 读状态栏项要挨个问每个 App 要 `AXExtrasMenuBar`,全量问一遍约 3 秒(一部分进程到超时才回),所以:
@@ -25,12 +25,18 @@ final class MenuBarOccupancy {
     private(set) var frontMenuFrames: [CGRect] = []
     /// 读数变了(值真的变了才调;打开后第一轮全量扫完也调一次)。
     var onChange: (() -> Void)?
+    /// 读得到所有 App 的菜单和状态栏项。只放行了部分 App 时当没授权:漏读的那些不知道在哪,按读到的让位会盖住它们。
+    private static var mayReadEveryApp: Bool { AccessibilityAccess.scope() == .full }
     /// 打开后第一轮全量扫完了(或没授权、不扫)。没扫完之前右侧按屏幕边缘算,刘海屏上会先落到刘海右边、扫完再跳到左边,
     /// 所以正中那几扇等它为真再出来。
-    var isReady: Bool { firstScanDone || !AXIsProcessTrusted() }
+    var isReady: Bool { firstScanDone || !Self.mayReadEveryApp }
     private var firstScanDone = false
+    /// 读数落定过几轮(全量、复查都算,值没变也算)。用的一方记下这个数,等它变大就知道手上的读数是那之后读的。
+    private(set) var completedScans = 0
     /// 有一轮全量扫描在后台跑着(`scanIfNotReady` 不重复发)。
     private var fullScanInFlight = false
+    /// 最近一轮全量扫描问了哪几家(`debug/state`)。
+    private var lastFullScanPIDs: [pid_t] = []
     private var pendingRescan: DispatchWorkItem?
 
     private var active = false
@@ -120,9 +126,34 @@ final class MenuBarOccupancy {
 
     /// 首轮还没读完时当场补一轮全量(刚授权的那一刻 `isReady` 变假,别等下一次轮询)。已经有一轮在跑就不重复发。
     func scanIfNotReady() {
-        guard active, !firstScanDone, !fullScanInFlight, AXIsProcessTrusted() else { return }
+        guard active, !firstScanDone, !fullScanInFlight, Self.mayReadEveryApp else { return }
         readFrontMenus()
         scanAll()
+    }
+
+    /// 第 `mark` 轮之后又读完过一轮、首轮全量也扫过了。没授权时什么都读不到,不用等,也算。
+    func hasReadings(since mark: Int) -> Bool {
+        !Self.mayReadEveryApp || (firstScanDone && completedScans > mark)
+    }
+
+    /// `debug/menubar-occupancy?on=1|0`:当作有一方要读数,不动设置、不出正中那几扇。只给验证用。
+    func setDebugActive(_ on: Bool) {
+        setActive(on, client: ObjectIdentifier(DebugClient.self))
+    }
+
+    private enum DebugClient {}
+
+    /// `debug/state` 的 `menuBarOccupancy`:开没开、首轮扫完没有、落定过几轮、最近一轮全量问了哪几家、哪几家有图标(各几个)、前台菜单几项。
+    var debugState: [String: Any] {
+        [
+            "active": active,
+            "ready": isReady,
+            "accessibility": AccessibilityAccess.scope().rawValue,
+            "completedScans": completedScans,
+            "lastFullScanPIDs": lastFullScanPIDs,
+            "statusItems": Dictionary(uniqueKeysWithValues: statusItemFrames.map { (String($0.key), $0.value.count) }),
+            "frontMenus": frontMenuFrames.count,
+        ]
     }
 
     /// 屏幕排列变了、自己那一格重建了:半秒后补读已知那几家(含自己)和前台菜单。系统摆好新位置要一会儿。
@@ -141,7 +172,7 @@ final class MenuBarOccupancy {
 
     /// 授权被撤销:旧读数作废(不清的话一直按撤销那一刻的位置让),两侧回到按屏幕边缘算。
     private func dropReadingsIfUntrusted() -> Bool {
-        guard !AXIsProcessTrusted() else { return false }
+        guard !Self.mayReadEveryApp else { return false }
         if !statusItemFrames.isEmpty || !frontMenuFrames.isEmpty || firstScanDone {
             statusItemFrames = [:]
             frontMenuFrames = []
@@ -163,20 +194,26 @@ final class MenuBarOccupancy {
         readFrontMenus()
     }
 
+    /// 主线程只取 App 列表,激活策略、进程号在后台队列上读:读它们要同步等系统服务(06 章决策 128)。取列表别挪进后台:
+    /// 后台线程上查 App 表偶尔返回空,一次全量少了 App 会清掉它的图标位置(02 章决策 262)。
     private func scanAll() {
-        let pids = NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy != .prohibited }
-            .map(\.processIdentifier)
-        scan(pids: pids, full: true)
+        let apps = NSWorkspace.shared.runningApplications
+        scan(full: true) { apps.filter { $0.activationPolicy != .prohibited }.map(\.processIdentifier) }
     }
 
-    /// `full`:这一批是全部有界面的 App,没出现在结果里的旧记录一并清掉。
     private func scan(pids: [pid_t], full: Bool) {
-        guard active, AXIsProcessTrusted(), !pids.isEmpty else { return }
+        guard !pids.isEmpty else { return }
+        scan(full: full) { pids }
+    }
+
+    /// `full`:这一批是全部有界面的 App,没出现在结果里的旧记录一并清掉。问哪几家由 `resolvePIDs` 在后台队列上给,空表什么都不动。
+    private func scan(full: Bool, resolvePIDs: @escaping @Sendable () -> [pid_t]) {
+        guard active, Self.mayReadEveryApp else { return }
         let started = Date()
         let generation = generation
         if full { fullScanInFlight = true }
         queue.async { [weak self] in
+            let pids = resolvePIDs()
             var found: [pid_t: [CGRect]] = [:]
             // 读失败(超时、卡住)的那家沿用上一次的读数:当成没有图标的话歌词会铺过去、盖住它的图标还吞掉点击。
             var failed: [pid_t] = []
@@ -192,6 +229,9 @@ final class MenuBarOccupancy {
                 MainActor.assumeIsolated {
                     guard let self, self.active, self.generation == generation else { return }
                     if full { self.fullScanInFlight = false }
+                    guard !pids.isEmpty else { return }
+                    if full { self.lastFullScanPIDs = pids.sorted() }
+                    self.completedScans += 1
                     var next = self.statusItemFrames
                     if full {
                         next = found
@@ -216,10 +256,11 @@ final class MenuBarOccupancy {
     }
 
     private func readFrontMenus() {
-        guard active, AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else { return }
-        let pid = app.processIdentifier
+        guard active, Self.mayReadEveryApp, let app = NSWorkspace.shared.frontmostApplication else { return }
         let generation = generation
         queue.async { [weak self] in
+            // 进程号也在后台读:读它要同步等系统服务(04 章决策 130)。
+            let pid = app.processIdentifier
             // 读失败沿用上一次的读数,同上。
             guard let frames = Self.menuBarFrames(pid: pid) else { return }
             DispatchQueue.main.async {
@@ -369,6 +410,9 @@ final class MenuBarCenterLyrics {
               right.minX > left.maxX else { return nil }
         return left.maxX...right.minX
     }
+
+    /// 菜单栏歌词归不归居中的窗口画(选了「菜单栏正中」且有能用的屏,不管菜单栏歌词开没开),由菜单栏那一项每次刷新时报。
+    static let inUse = CurrentValueSubject<Bool, Never>(false)
 
     /// 居中歌词这一刻放哪几块屏(按「显示在」那一项)。空 = 一块都不放,歌词照旧在图标旁。
     static func targetScreens() -> [NSScreen] {
@@ -564,7 +608,7 @@ final class MenuBarCenterLyrics {
     /// 那一格装不下三个键就不换、返回 false。窗口一点不动;收起的倒计时作废,退出时调用方补一次重算再定收不收。
     /// 歌词格的算式跟状态栏那一格同一份(`MenuBarHoverControls.lyricsSlot`),内容宽按窗口宽减 `slotPadding` 反推。
     func engageHoverControls(icon: MenuBarScrollingLabel.IconBadge?, slotPadding: CGFloat,
-                             playing: Bool, withheld: Bool) -> Bool {
+                             playing: Bool, withheld: Bool, blocked: Set<PlayerCommand>) -> Bool {
         guard engagedKey == nil, let key = hoveredKey, let slot = slots[key], slot.panel.isVisible else { return false }
         let bounds = slot.content.bounds
         guard let lyrics = MenuBarHoverControls.lyricsSlot(
@@ -585,6 +629,7 @@ final class MenuBarCenterLyrics {
         }
         slot.hoverControls.setPlaying(playing)
         slot.hoverControls.setWithheld(withheld)
+        slot.hoverControls.setBlocked(blocked)
         slot.hoverControls.setEngaged(true)
         engagedKey = key
         return true
@@ -605,6 +650,7 @@ final class MenuBarCenterLyrics {
 
     func setHoverPlaying(_ on: Bool) { slots.values.forEach { $0.hoverControls.setPlaying(on) } }
     func setHoverWithheld(_ on: Bool) { slots.values.forEach { $0.hoverControls.setWithheld(on) } }
+    func setHoverBlocked(_ commands: Set<PlayerCommand>) { slots.values.forEach { $0.hoverControls.setBlocked(commands) } }
 
     // MARK: - 调试(`debug/menubar-center?hover=…&click=…`)
 

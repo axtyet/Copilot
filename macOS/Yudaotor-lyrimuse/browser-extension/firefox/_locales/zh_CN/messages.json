@@ -1,0 +1,23 @@
+{
+  "extName": {
+    "message": "Lyrimuse Bridge"
+  },
+  "extDescription": {
+    "message": "让这台 Mac 上的 Lyrimuse 显示 YouTube Music 或 Spotify 网页版正在播放的歌词，并保持同步"
+  },
+  "statusConnected": {
+    "message": "已连接 Lyrimuse"
+  },
+  "statusDisconnected": {
+    "message": "未连接，请在这台 Mac 上打开 Lyrimuse"
+  },
+  "statusChecking": {
+    "message": "正在连接 Lyrimuse…"
+  },
+  "permissionMissing": {
+    "message": "无法读取 YouTube Music 或 Spotify，请允许此扩展访问这两个网站"
+  },
+  "permissionGrant": {
+    "message": "允许访问"
+  }
+}

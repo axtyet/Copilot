@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 /// 译文 / 罗马音按原文内容配不上的那几行,「就近兜底」怎么处理。`LyricsSyncEngine.load` 对整首各算一次。
 ///
@@ -23,6 +24,13 @@ public struct SecondaryLineFallback: Equatable {
     /// 补上的行:行起点 → 这一行的内容键与补上的那一条。
     public private(set) var adopted: [Int: Adoption] = [:]
 
+    /// 只留补上的里面 `keep` 认的那几条,不挂的清空。
+    public func keepingAdopted(_ keep: (String) -> Bool) -> SecondaryLineFallback {
+        var out = SecondaryLineFallback()
+        out.adopted = adopted.filter { keep($0.value.text) }
+        return out
+    }
+
     public static let unrelatedBelow = 0.5
     public static let adoptAtLeast = 0.8
     public static let adoptWindowMs = 5000
@@ -46,7 +54,11 @@ public struct SecondaryLineFallback: Equatable {
             keysByTime[b.timeMs, default: []].append(b.key)
             timesByKey[b.key, default: []].append(b.timeMs)
         }
-        // 相邻两句的拼接键(同 LyricsSyncEngine.addAdjacentPairKeys,已有同名的单句键不覆盖)。
+        // 同一起点几行并起来的键、相邻两句的拼接键(同 LyricsSyncEngine.addSameStartKeys / addAdjacentPairKeys,
+        // 已有同名的单句键不覆盖)。
+        for (t, keys) in keysByTime where keys.count > 1 && timesByKey[keys.joined()] == nil {
+            timesByKey[keys.joined()] = [t]
+        }
         for i in base.indices.dropLast() {
             let a = base[i], c = base[i + 1]
             guard !a.key.isEmpty, !c.key.isEmpty, timesByKey[a.key + c.key] == nil else { continue }

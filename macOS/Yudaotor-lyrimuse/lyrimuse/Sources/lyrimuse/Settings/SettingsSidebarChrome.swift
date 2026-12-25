@@ -4,7 +4,7 @@ import LyrimuseCore
 import SwiftUI
 
 // 设置侧栏的"chrome"组件(整张侧栏按系统「设置」的侧栏重排):
-// 顶部身份区(Last.fm 与其下「关联平台」那一行)、有更新时的提示行、红色计数徽标,以及身份区头像的取图。分类行本身仍在
+// 顶部身份区(Last.fm;其下「关联平台」那一行在 LinkedPlatformsRow.swift)、有更新时的提示行、红色计数徽标,以及身份区头像的取图。分类行本身仍在
 // SettingsView.sidebarLabel,账号行仍是 AccountSidebarRow —— 这里只放系统设置侧栏有、
 // 我们原来没有的那几样东西。
 //
@@ -27,11 +27,13 @@ import SwiftUI
 ///  - 未连接:灰底白人像的占位圆 + 「连接 Last.fm」+ 「同步播放记录」。副标题必须够短:这一列只有
 ///    130pt 左右给文字:Last.fm 页头那句「把你播放的歌记录到 Last.fm」在这里尾巴会被截成省略号、
 ///    很难看;系统设置未登录时那行也是一句极短的话(「设置 iCloud、App Store 等」)。
-/// 账户出问题(授权失效 / 连接失败)不在头像上挂标记,在身份区下面那一行「Last.fm 账号建议」里计数(仿系统设置
-/// 「Apple 账户建议」,见 `LastfmSuggestionsSidebarRow`)。
+/// 连着账号、Last.fm 不正常时行尾挂一枚提示(`LastfmIdentityAlertBadge`):Scrobble 停了要用户动手的红色,只是降级的橙色,
+/// 悬停和旁白说是哪种问题,点了照旧进 Last.fm 页;判据在 Core `LastfmAccountAlert`。头像上不挂标记;要处理的建议另在身份区下面
+/// 那一行「Last.fm 账号建议」里计数(仿系统设置「Apple 账户建议」,见 `LastfmSuggestionsSidebarRow`)。见 14 章决策 308。
 struct LastfmIdentityRow: View {
     @ObservedObject private var config = ConfigStore.shared
     @ObservedObject private var avatars = LastfmAvatarStore.shared
+    @ObservedObject private var alerts = LastfmAccountAlertStore.shared
     // 手动切语言时让这一行重画(理由同 AccountSidebarRow)。
     @ObservedObject private var languageSettings = AppSettings.shared
 
@@ -60,6 +62,9 @@ struct LastfmIdentityRow: View {
                     .truncationMode(.tail)
             }
             Spacer(minLength: 0)
+            if connected, let alert = alerts.alert {
+                LastfmIdentityAlertBadge(alert: alert)
+            }
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())
@@ -91,33 +96,6 @@ struct LastfmIdentityRow: View {
                     .offset(y: 1)
             }
         }
-    }
-}
-
-// MARK: - 关联平台
-
-/// 身份区 Last.fm 下面那一行,仿系统设置 Apple 账户下面的「家人」:图标位是一排圆形平台标志(现在只有 Discord),文字「关联平台」。
-/// Last.fm 是主账号,其余平台都排进这一行;圆圈里只放平台标志,不放你的头像。List 里 tag 为 `.account(.discord)`,点了直接进
-/// Discord 页;再接平台时这一行改成先进一页总览。见 14 章决策 51、53。
-struct LinkedPlatformsRow: View {
-    // 手动切语言时这一行要重画。
-    @ObservedObject private var languageSettings = AppSettings.shared
-
-    static let circleSize: CGFloat = 20
-    /// 侧栏宽度按它算(SettingsSidebarWidth)。
-    static var title: String { L10n.t("关联平台") }
-
-    var body: some View {
-        Label {
-            Text(Self.title)
-                .lineLimit(1)
-        } icon: {
-            HStack(spacing: -Self.circleSize * 0.3) {
-                accountIconBadge(.discord, size: Self.circleSize, cornerRadius: Self.circleSize / 2)
-            }
-        }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -269,6 +247,8 @@ final class SettingsSidebarCollapseGuard: NSObject {
 /// 选中(高亮底)时保持红色 —— 系统设置里「有软件更新可用」被选中时那枚也还是红的。
 struct SidebarCountBadge: View {
     let count: Int
+    /// 一位数时的直径;侧栏宽度按它留位(SettingsSidebarWidth)。
+    static let diameter: CGFloat = 18
 
     var body: some View {
         Text(count > 99 ? "99+" : String(count))
@@ -276,9 +256,25 @@ struct SidebarCountBadge: View {
             .monospacedDigit()
             .foregroundStyle(.white)
             .padding(.horizontal, 5)
-            .frame(minWidth: 18, minHeight: 18)
+            .frame(minWidth: Self.diameter, minHeight: Self.diameter)
             .background(Capsule().fill(.red))
             .accessibilityHidden(true)
+    }
+}
+
+/// 身份区 Last.fm 那一行行尾的提示(「关联平台」那一行的 `LinkedPlatformAlertBadge` 照它画):跟 `SidebarCountBadge` 同样大小的圆,里面一个白色感叹号,红色 = Scrobble 停了、要用户动手,
+/// 橙色 = 只是降级。悬停说明和旁白是同一句(`LastfmAccountAlert.message`),整行合并朗读时接在副标题后面。
+struct LastfmIdentityAlertBadge: View {
+    let alert: LastfmAccountAlert
+
+    var body: some View {
+        Image(systemName: "exclamationmark")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: SidebarCountBadge.diameter, height: SidebarCountBadge.diameter)
+            .background(Circle().fill(alert.tint))
+            .help(alert.message)
+            .accessibilityLabel(alert.message)
     }
 }
 
@@ -387,12 +383,18 @@ struct DiscordAvatarImage: View {
     }
 }
 
-/// 身份区 Discord 那一行的头像,以及 Discord 页预览里的头像框。连上 Discord 时按握手拿到的账号各取一次
+/// Discord 页页头账号胶囊和预览里的头像、横幅色、头像框。连上 Discord 时按握手拿到的账号各取一次
 /// (`DiscordUser.avatarURL`、`avatarDecorationURL`),只在内存里缓存,不落盘、不加 UserDefaults 键;失败后 10 分钟内
-/// 不重试。下载记进 NetworkAuditLog。
+/// 不重试。下载记进 NetworkAuditLog。单例在 App 启动时建好(`warmUp`),连上就取,不等 Discord 页画出来。
 @MainActor
 final class DiscordAvatarStore: ObservableObject {
     static let shared = DiscordAvatarStore()
+
+    /// App 启动时调一次(AppDelegate):建好单例、开始盯连接状态。别改成等 Discord 页第一次用到才建:那样进页面的头一帧
+    /// 横幅是 Discord 蓝紫、头像是 Discord 标志,取到头像后才换成头像和它的平均色,看着是闪了一下(12 章决策 120)。
+    static func warmUp() {
+        _ = shared
+    }
 
     @Published private(set) var image: NSImage?
     /// 头像的平均色:没设横幅的人,Discord 用头像的主色画资料卡横幅,预览照这个画。

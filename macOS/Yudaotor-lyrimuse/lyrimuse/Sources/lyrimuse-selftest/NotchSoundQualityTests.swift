@@ -5,8 +5,9 @@ import LyrimuseCore
 // 声音面板顶行的音质信息(05 章决策 199):Apple Music 档位 → 徽标、有损不显示、补读间隔与徽标记忆、显示来源只认 Apple Music
 // 和本地文件播放器、文件格式文字、采样率格式化、真文件读格式;源码契约钉住 helper 的 format 模式、面板接线、文案。
 
+private typealias Q = NotchSoundQuality
+
 func runNotchSoundQualityTests() {
-    typealias Q = NotchSoundQuality
 
     // ---- 档位 → 徽标 ----
     do {
@@ -162,7 +163,7 @@ func runNotchSoundQualityTests() {
                     && sourceHas(helper, #"return [metadata valueForKey:@"activeFormat"];"#), true,
                     "helper: format 模式读队列当前这条的 metadata.activeFormat")
         expectEqual(sourceHas(probe, #"[paths.script, paths.library, bundleID, "format"], timeout: timeout)"#)
-                    && sourceHas(probe, "LYRIMUSE_NOWPLAYING_SEEK LYRIMUSE_NOWPLAYING_RATE_PLAYING LYRIMUSE_NOWPLAYING_FORMAT)};"), true,
+                    && sourceHas(probe, "LYRIMUSE_NOWPLAYING_SEEK LYRIMUSE_NOWPLAYING_RATE_PLAYING LYRIMUSE_NOWPLAYING_FORMAT\nLYRIMUSE_NOWPLAYING_COMMANDS)};"), true,
                     "helper: App 按 bundle id 问 format,常驻 helper 每次请求清掉这个开关")
         let apply = sourceBody("private func applyAppleMusic(", in: model)
         expectEqual(sourceHas(apply, "if let report, NotchSoundQuality.reportAnswers(report),\nNotchSoundQuality.reportMatches(reportTitle: report.title, currentTitle: PlaybackCoordinator.shared.title) {"),

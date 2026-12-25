@@ -1,5 +1,7 @@
 import ApplicationServices
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// Cog 的随机 / 循环。系统媒体遥控的随机 / 循环命令它不接,通道是菜单栏「Playlist」里的 Repeat、Shuffle 两个子菜单:
 /// Repeat 依次是 All、Album、One、None,Shuffle 依次是 All、Albums、Off,各恰好一项打勾,对那一项 `AXPress` 切过去。
@@ -79,6 +81,10 @@ public enum CogMenuControl {
     /// 「Playlist」菜单里 Repeat、Shuffle 两个子菜单的各项。
     private static func submenus() -> (repeat: [AXUIElement], shuffle: [AXUIElement])? {
         guard let bar = MenuBarAX.menuBar(bundleID: bundleID) else { return nil }
+        return submenus(in: bar).notingMenu(bundleID, .mode, in: bar)
+    }
+
+    private static func submenus(in bar: AXUIElement) -> (repeat: [AXUIElement], shuffle: [AXUIElement])? {
         for top in MenuBarAX.menuChildren(bar) {
             let entries = MenuBarAX.menuChildren(top)
             let titled = { (titles: Set<String>) in
@@ -190,6 +196,10 @@ public enum CogVolume {
     /// 菜单「Control」里的 Volume Up / Down 两项(按标题认,英文、西班牙文两套)。
     private static func stepItems() -> (up: AXUIElement, down: AXUIElement)? {
         guard let bar = MenuBarAX.menuBar(bundleID: PlaybackPlayer.cog.bundleIdentifier) else { return nil }
+        return stepItems(in: bar).notingMenu(PlaybackPlayer.cog.bundleIdentifier, .volumeSteps, in: bar)
+    }
+
+    private static func stepItems(in bar: AXUIElement) -> (up: AXUIElement, down: AXUIElement)? {
         for top in MenuBarAX.menuChildren(bar) {
             let entries = MenuBarAX.menuChildren(top)
             let titled = { (titles: Set<String>) in

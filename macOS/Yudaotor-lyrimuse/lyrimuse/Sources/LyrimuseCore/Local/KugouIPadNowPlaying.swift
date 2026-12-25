@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// iPad 版酷狗(iOS 应用跑在 Apple 芯片 Mac 上,bundle id `com.kugou.kugou1002`)报给系统的 Now Playing,在按酷狗 Mac 版认
 /// (`PlayerBundleAliases`)之前补上它漏报、晚报的恢复播放。
@@ -17,8 +19,9 @@ import Foundation
 /// 0.455 秒(真实从开播整帧之后约 0.12 秒起放):开播整帧之后 `resumeJumpWindowSecs` 之内同一首跳到 1 秒以后的那一帧,时刻往前挪
 /// `lateResumeJumpSecs`(`resumedJump`)。
 ///
-/// 放着歌拖进度时,跳转那一帧比真实从那个位置放起早 0.12~0.17 秒:进度跟上一帧对不上的那一帧(不是开播、换歌、续播那几种),
-/// 时刻往后挪 `seekFrameLeadSecs`(`seekedWhilePlaying`)。
+/// 放着歌跳转时,跳转那一帧比真实从那个位置放起早:系统跳转指令(Lyrimuse 发的 `seek`)那一帧早 0.12~0.17 秒,在它界面上点进度条
+/// 那一帧早 0.04~0.06 秒。进度跟上一帧对不上的那一帧(不是开播、换歌、续播那几种)当跳转,对得上 Lyrimuse 刚发出的跳转指令
+/// (`noteCommandSent`)的时刻往后挪 `seekFrameLeadSecs`,别的挪 `tappedSeekFrameLeadSecs`(`seekedWhilePlaying`)。
 ///
 /// 单曲循环回到开头时报的那一帧(进度 0,歌名、时长不变)比真实从头放起早约 0.115 秒,iPad 版和 Mac 版一样:同一首、在放、
 /// 进度报的正好是 0(带着一点进度的那种回绕帧本来就只早约 0.03 秒,不挪),上一帧也在放、按它推到这一刻离它的时长不超过 `loopRestartWindowSecs`,两帧时长都有且相差不超过
@@ -26,15 +29,17 @@ import Foundation
 /// 下一首的时长,按时长排除(它本来准)。Mac 版(`PlaybackPlayer.kugou`)只走这一步,在放按速率判(它循环后一直报 `playing:false`)。
 ///
 /// 轮询、媒体事件流、单问会话三条路都过这里,记住的那份共用;同一帧再过一次结果不变,先后到也一样(同一个进度只记最早的时刻)。
+/// 单问那份是原始浮点、另两条按整微秒解码,暂停帧、跳转帧、回绕帧、挪过的晚锚点都按 `MediaControlMicros.sameInstant` /
+/// `sameSeconds` 认同一份,别写 `==`。
 /// 见 02 章决策 292、294。
 public enum KugouIPadNowPlaying {
     public static let bundleID = "com.kugou.kugou1002"
     /// 单曲循环回到开头那一帧也要挪的 Mac 版。
     static let macBundleID = PlaybackPlayer.kugou.bundleIdentifier
 
-    /// 这一份会话是不是要经这里整理:iPad 版全套,Mac 版只认单曲循环回到开头。
+    /// 这一份会话是不是要经这里整理:iPad 版全套,Mac 版只认单曲循环回到开头,概念版交给 `KugouLiteNowPlaying`。
     public static func normalizes(bundleID: String?) -> Bool {
-        bundleID == Self.bundleID || bundleID == macBundleID
+        bundleID == Self.bundleID || bundleID == macBundleID || bundleID == KugouLiteNowPlaying.bundleID
     }
 
     /// 只换时间戳的那一帧离这个进度第一次出现隔了多久以上才算恢复。暂停中跳转后的那一次实测 0.57 秒,恢复最快见过 0.93 秒。
@@ -49,8 +54,15 @@ public enum KugouIPadNowPlaying {
     public static let lateResumeJumpSecs: TimeInterval = 0.455
     /// 跳过去那一帧在开播整帧之后多久之内到(实测 0.57 秒)。
     static let resumeJumpWindowSecs: TimeInterval = 1.0
-    /// 放着歌拖进度时跳转那一帧早多少:0.123~0.167 秒(5 次,中位 0.143)。
+    /// 放着歌按系统跳转指令跳转时那一帧早多少:0.123~0.167 秒(5 次,中位 0.143)。
     public static let seekFrameLeadSecs: TimeInterval = 0.14
+    /// 放着歌在它界面上点进度条跳转时那一帧早多少:按暂停帧推出的真起点早 0.041~0.063 秒(3 次,中位 0.053)。
+    public static let tappedSeekFrameLeadSecs: TimeInterval = 0.05
+    /// 跳转帧算 Lyrimuse 发出的那条指令跳的:进度离指令目标不超过这么多。
+    static let commandSeekTargetSlackSecs: Double = 0.5
+    /// 跳转帧算 Lyrimuse 发出的那条指令跳的:时刻在指令发出之后这么久以内(早于发出不超过 `commandSeekEarlySecs`)。
+    static let commandSeekWindowSecs: TimeInterval = 2
+    static let commandSeekEarlySecs: TimeInterval = 0.1
     /// 进度跟按上一帧推出来的差多少以上才算跳转。
     static let seekJumpSecs: Double = 1.0
     /// 单曲循环回到开头那一帧早多少:iPad 版 0.107~0.120 秒(7 次,中位 0.115),Mac 版 0.10~0.14 秒(6 次)。
@@ -102,6 +114,23 @@ public enum KugouIPadNowPlaying {
         }
     }
 
+    /// Lyrimuse 发出的一条跳转指令:目标进度、发出时刻。
+    public struct CommandSeek: Equatable, Sendable {
+        var target: Double
+        var at: Date
+
+        public init(target: Double, at: Date) {
+            self.target = target
+            self.at = at
+        }
+    }
+
+    /// 认成跳转的一帧:时刻、往后挪了多少。
+    public struct SeekFrame: Equatable, Sendable {
+        var at: Date
+        var lead: TimeInterval
+    }
+
     /// 见到的最新一帧(原样报的):哪一首、进度、时刻、速率、时长,以及最近几份认成跳转、认成单曲循环回到开头的帧的时刻
     /// (轮询晚一步再读到它、事件流紧跟着来的那行 `{playing:false}` 照样挪)。
     public struct Last: Equatable, Sendable {
@@ -110,11 +139,11 @@ public enum KugouIPadNowPlaying {
         var at: Date
         var rate: Double
         var duration: Double?
-        var seeks: [Date]
+        var seeks: [SeekFrame]
         var loops: [Date]
 
         public init(title: String, elapsed: Double, at: Date, rate: Double, duration: Double? = nil,
-                    seeks: [Date] = [], loops: [Date] = []) {
+                    seeks: [SeekFrame] = [], loops: [Date] = []) {
             self.title = title
             self.elapsed = elapsed
             self.at = at
@@ -135,21 +164,40 @@ public enum KugouIPadNowPlaying {
     nonisolated(unsafe) private static var macLast: Last?
     /// 最近几份挪过时刻的恢复晚锚点:挪过之后的时刻和它的进度。
     nonisolated(unsafe) private static var lateResumes: [(at: Date, elapsed: Double)] = []
+    /// 最近几条 Lyrimuse 发出的跳转指令。
+    nonisolated(unsafe) private static var commandSeeks: [CommandSeek] = []
+    /// 最近几份认成跳转的帧:挪过之后的时刻和它的进度。
+    nonisolated(unsafe) private static var seekAnchors: [(at: Date, elapsed: Double)] = []
     /// 挪过的晚锚点在它的时刻之后多久之内还交给位置那一侧去对齐(读到它要等事件流去抖再轮询一次)。
     public static let lateResumeAdoptWindowSecs: TimeInterval = 3
 
-    /// 是 iPad 版报上来的就整理,Mac 版只挪单曲循环回到开头那一帧,别的原样交回。
+    /// 是 iPad 版报上来的就整理,Mac 版只挪单曲循环回到开头那一帧,概念版按 `KugouLiteNowPlaying`,别的原样交回。
     public static func normalized(_ frame: Frame, bundleID: String?) -> Frame {
         guard normalizes(bundleID: bundleID) else { return frame }
+        if bundleID == KugouLiteNowPlaying.bundleID { return KugouLiteNowPlaying.normalized(frame) }
         lock.lock()
         defer { lock.unlock() }
         if bundleID == macBundleID { return restartedLoop(frame, last: &macLast) }
         let late = normalized(frame, memory: &memory)
-        if let at = late.timestamp, at != frame.timestamp, let elapsed = frame.elapsed, !lateResumes.contains(where: { $0.at == at }) {
+        if let at = late.timestamp, at != frame.timestamp, let elapsed = frame.elapsed, !lateResumes.contains(where: { MediaControlMicros.sameInstant($0.at, at) }) {
             lateResumes = Array((lateResumes + [(at, elapsed)]).suffix(rememberedSeeks))
         }
         let resumed = resumedJump(late, start: &start)
-        return seekedWhilePlaying(frame, normalized: resumed, last: &last)
+        let out = seekedWhilePlaying(frame, normalized: resumed, last: &last, commandSeeks: commandSeeks)
+        if let raw = frame.timestamp, let at = out.timestamp, let elapsed = frame.elapsed,
+           last?.seeks.contains(where: { MediaControlMicros.sameInstant($0.at, raw) }) == true,
+           !seekAnchors.contains(where: { MediaControlMicros.sameInstant($0.at, at) }) {
+            seekAnchors = Array((seekAnchors + [(at, elapsed)]).suffix(rememberedSeeks))
+        }
+        return out
+    }
+
+    /// Lyrimuse 往系统当前会话发了一条 media-control 指令:跳转的记下目标和时刻,认跳转帧是谁跳的(`seekedWhilePlaying`)。
+    public static func noteCommandSent(_ command: String, arguments: [String], at: Date = Date()) {
+        guard command == "seek", let target = arguments.first.flatMap(Double.init) else { return }
+        lock.lock()
+        commandSeeks = Array((commandSeeks + [CommandSeek(target: target, at: at)]).suffix(rememberedSeeks))
+        lock.unlock()
     }
 
     /// 这个锚点时刻是不是挪过的恢复晚锚点。时间戳经微秒字符串转过一道,按 2 微秒以内算同一个。
@@ -157,23 +205,47 @@ public enum KugouIPadNowPlaying {
         guard let timestamp else { return false }
         lock.lock()
         defer { lock.unlock() }
-        return lateResumes.contains { abs($0.at.timeIntervalSince(timestamp)) < 0.000002 }
+        return lateResumes.contains { MediaControlMicros.sameInstant($0.at, timestamp) }
     }
 
     /// 进度是这个值、挪过时刻还不到 `lateResumeAdoptWindowSecs` 的那份恢复晚锚点的时刻;没有为 nil。
     public static func lateResumeAnchor(elapsed: Double?, now: Date) -> Date? {
-        guard let elapsed else { return nil }
         lock.lock()
         defer { lock.unlock() }
-        return lateResumes.last {
+        return recentAnchor(in: lateResumes, elapsed: elapsed, now: now)
+    }
+
+    /// 进度是这个值、挪过时刻还不到 `lateResumeAdoptWindowSecs` 的那份跳转帧的时刻;没有为 nil。Lyrimuse 自己发的跳转在发出那一刻
+    /// 就按目标重锚了(`LocalPlaybackSource.seek(toMs:)`),真起点在这一帧挪过之后,两者差在伺服门槛以下,位置那一侧读到它要对齐一次。
+    public static func seekAnchor(elapsed: Double?, now: Date) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return recentAnchor(in: seekAnchors, elapsed: elapsed, now: now)
+    }
+
+    private static func recentAnchor(in anchors: [(at: Date, elapsed: Double)], elapsed: Double?, now: Date) -> Date? {
+        guard let elapsed else { return nil }
+        return anchors.last {
             abs($0.elapsed - elapsed) < 0.0005 && now.timeIntervalSince($0.at) >= 0 && now.timeIntervalSince($0.at) <= lateResumeAdoptWindowSecs
         }?.at
     }
 
-    /// 放着歌拖进度的那一帧、单曲循环回到开头那一帧时刻往后挪。`frame` 是原样报的(记住的那份按它算),`normalized` 是前面几步
-    /// 整理过的:前面已经挪过时刻的(续播跳转、恢复晚锚点)不再挪。纯函数(状态由调用方给),selftest 覆盖。
-    public static func seekedWhilePlaying(_ frame: Frame, normalized: Frame, last: inout Last?) -> Frame {
-        shiftedAnchor(frame, normalized: normalized, last: &last, detectsSeeks: true)
+    /// 放着歌跳转的那一帧、单曲循环回到开头那一帧时刻往后挪。`frame` 是原样报的(记住的那份按它算),`normalized` 是前面几步
+    /// 整理过的:前面已经挪过时刻的(续播跳转、恢复晚锚点)不再挪。`commandSeeks` 是 Lyrimuse 最近发出的跳转指令,对得上的按指令挪。
+    /// 纯函数(状态由调用方给),selftest 覆盖。
+    public static func seekedWhilePlaying(_ frame: Frame, normalized: Frame, last: inout Last?,
+                                          commandSeeks: [CommandSeek] = []) -> Frame {
+        shiftedAnchor(frame, normalized: normalized, last: &last, detectsSeeks: true, commandSeeks: commandSeeks)
+    }
+
+    /// 这一份跳转帧往后挪多少:对得上 Lyrimuse 发出的跳转指令(进度离目标、时刻离发出都够近)按指令的挪,对不上的按界面上点的挪。
+    public static func seekLead(elapsed: Double, at: Date, commandSeeks: [CommandSeek]) -> TimeInterval {
+        let byCommand = commandSeeks.contains {
+            let sinceSent = at.timeIntervalSince($0.at)
+            return abs($0.target - elapsed) <= commandSeekTargetSlackSecs
+                && sinceSent >= -commandSeekEarlySecs && sinceSent <= commandSeekWindowSecs
+        }
+        return byCommand ? seekFrameLeadSecs : tappedSeekFrameLeadSecs
     }
 
     /// Mac 版:只认单曲循环回到开头那一帧。纯函数(状态由调用方给),selftest 覆盖。
@@ -181,12 +253,15 @@ public enum KugouIPadNowPlaying {
         shiftedAnchor(frame, normalized: frame, last: &last, detectsSeeks: false)
     }
 
-    private static func shiftedAnchor(_ frame: Frame, normalized: Frame, last: inout Last?, detectsSeeks: Bool) -> Frame {
+    private static func shiftedAnchor(_ frame: Frame, normalized: Frame, last: inout Last?, detectsSeeks: Bool,
+                                      commandSeeks: [CommandSeek] = []) -> Frame {
         guard let title = frame.title, !title.isEmpty, let elapsed = frame.elapsed, let at = frame.timestamp else { return normalized }
         let rate = normalized.rate ?? 0
         if let known = last {
-            if known.seeks.contains(at) { return shifted(normalized, to: at.addingTimeInterval(seekFrameLeadSecs)) }
-            if known.loops.contains(at) { return shifted(normalized, to: at.addingTimeInterval(loopRestartLeadSecs)) }
+            if let seen = known.seeks.first(where: { MediaControlMicros.sameInstant($0.at, at) }) {
+                return shifted(normalized, to: at.addingTimeInterval(seen.lead))
+            }
+            if known.loops.contains(where: { MediaControlMicros.sameInstant($0, at) }) { return shifted(normalized, to: at.addingTimeInterval(loopRestartLeadSecs)) }
             if at <= known.at { return normalized }
         }
         var seek = false
@@ -198,10 +273,11 @@ public enum KugouIPadNowPlaying {
         }
         var seeks = last?.seeks ?? []
         var loops = last?.loops ?? []
-        if seek { seeks = Array((seeks + [at]).suffix(rememberedSeeks)) }
+        let lead = seek ? seekLead(elapsed: elapsed, at: at, commandSeeks: commandSeeks) : 0
+        if seek { seeks = Array((seeks + [SeekFrame(at: at, lead: lead)]).suffix(rememberedSeeks)) }
         if loop { loops = Array((loops + [at]).suffix(rememberedSeeks)) }
         last = Last(title: title, elapsed: elapsed, at: at, rate: rate, duration: frame.duration, seeks: seeks, loops: loops)
-        if seek { return shifted(normalized, to: at.addingTimeInterval(seekFrameLeadSecs)) }
+        if seek { return shifted(normalized, to: at.addingTimeInterval(lead)) }
         if loop { return shifted(normalized, to: at.addingTimeInterval(loopRestartLeadSecs)) }
         return normalized
     }
@@ -242,7 +318,7 @@ public enum KugouIPadNowPlaying {
         guard let title = frame.title, !title.isEmpty, let elapsed = frame.elapsed, let at = frame.timestamp else { return frame }
         let stopped = (frame.rate ?? 0) == 0 && frame.playing != true
         if stopped {
-            if var known = memory, known.title == title, known.elapsed == elapsed {
+            if var known = memory, known.title == title, MediaControlMicros.sameSeconds(known.elapsed, elapsed) {
                 if at < known.since { known.since = at }
                 if at.timeIntervalSince(known.since) >= resumeGapSecs {
                     if known.resumedAt.map({ at < $0 }) ?? true { known.resumedAt = at }
@@ -266,10 +342,16 @@ public enum KugouIPadNowPlaying {
         return out
     }
 
-    /// 事件流合并状态里的速率、在放、时刻换成整理过的,别的键原样留着。
+    /// 事件流合并状态里的速率、在放、时刻换成整理过的,概念版拼在一起的歌名拆开,别的键原样留着。
     public static func normalizedFields(_ fields: [String: Any]) -> [String: Any] {
         let bundleID = fields["bundleIdentifier"] as? String
         guard normalizes(bundleID: bundleID) else { return fields }
+        var fields = fields
+        if let names = KugouLiteNowPlaying.split(title: fields["title"] as? String, artist: fields["artist"] as? String,
+                                                 bundleID: bundleID) {
+            fields["title"] = names.title
+            fields["artist"] = names.artist
+        }
         let raw = Frame(title: fields["title"] as? String, elapsed: (fields["elapsedTime"] as? NSNumber)?.doubleValue,
                         timestamp: MediaControlClient.parseTimestamp(fields["timestamp"] as? String),
                         rate: (fields["playbackRate"] as? NSNumber)?.doubleValue, playing: fields["playing"] as? Bool,
@@ -286,17 +368,26 @@ public enum KugouIPadNowPlaying {
     }
 
     /// 单问会话那一份(整份 JSON 载荷,解出来的快照字段不能改)换成整理过的:速率、在放、锚点时刻,以及按它们重算的此刻进度
-    /// (`elapsedTime`,helper 按报上来的速率外推过)。不是酷狗(`normalizes`)报的、解不开的原样交回。
+    /// (`elapsedTime`,helper 按报上来的速率外推过),概念版拼在一起的歌名拆开。不是酷狗(`normalizes`)报的、解不开的原样交回。
     public static func normalizedPayload(_ data: Data, now: Date = Date()) -> Data {
         guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let bundleID = object["bundleIdentifier"] as? String, normalizes(bundleID: bundleID),
-              let anchor = (object["anchorElapsedTime"] as? NSNumber)?.doubleValue,
-              let seconds = (object["timestamp"] as? NSNumber)?.doubleValue else { return data }
+              let bundleID = object["bundleIdentifier"] as? String, normalizes(bundleID: bundleID) else { return data }
+        var renamed = false
+        if let names = KugouLiteNowPlaying.split(title: object["title"] as? String, artist: object["artist"] as? String,
+                                                 bundleID: bundleID) {
+            object["title"] = names.title
+            object["artist"] = names.artist
+            renamed = true
+        }
+        guard let anchor = (object["anchorElapsedTime"] as? NSNumber)?.doubleValue,
+              let seconds = (object["timestamp"] as? NSNumber)?.doubleValue else {
+            return renamed ? SafeSerialization.jsonData(object) ?? data : data
+        }
         let raw = Frame(title: object["title"] as? String, elapsed: anchor, timestamp: Date(timeIntervalSince1970: seconds),
                         rate: (object["playbackRate"] as? NSNumber)?.doubleValue, playing: object["playing"] as? Bool,
                         duration: (object["duration"] as? NSNumber)?.doubleValue)
         let frame = normalized(raw, bundleID: bundleID)
-        guard frame != raw, let at = frame.timestamp else { return data }
+        guard frame != raw, let at = frame.timestamp else { return renamed ? SafeSerialization.jsonData(object) ?? data : data }
         object["playbackRate"] = frame.rate
         object["playing"] = frame.playing
         object["timestamp"] = at.timeIntervalSince1970
@@ -312,6 +403,8 @@ public enum KugouIPadNowPlaying {
         last = nil
         macLast = nil
         lateResumes = []
+        commandSeeks = []
+        seekAnchors = []
         lock.unlock()
     }
 }

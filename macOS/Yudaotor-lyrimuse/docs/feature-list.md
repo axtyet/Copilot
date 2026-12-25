@@ -4,7 +4,7 @@
 
 English · [简体中文](feature-list.zh-CN.md) · [繁體中文](feature-list.zh-Hant.md) · [日本語](feature-list.ja.md) · [한국어](feature-list.ko.md) · [Español](feature-list.es.md) · [Français](feature-list.fr.md) · [Deutsch](feature-list.de.md) · [Italiano](feature-list.it.md) · [Português (Brasil)](feature-list.pt-BR.md) · [Tiếng Việt](feature-list.vi.md) · [Русский](feature-list.ru.md) · [Українська](feature-list.uk.md) · [ไทย](feature-list.th.md) · [Türkçe](feature-list.tr.md) · [हिन्दी](feature-list.hi.md)
 
-Lyrimuse is an open-source (GPL-3.0) Mac app for word-by-word synced lyrics, for macOS 14 or later on Apple Silicon and Intel. It shows lyrics for Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Soda Music, KKBOX, Amazon Music, LX Music, Kaset, Pear Desktop, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, MyGo Music, Audirvana, Serato DJ, IINA, any-listen, and YouTube Music or Spotify Web playing in a browser: floating on the desktop, beside the notch, in the menu bar, on the Touch Bar or in a full lyrics window, with translations and romanization (pinyin, Cantonese Jyutping, Japanese romaji, Korean romanization). It scrobbles to Last.fm and ListenBrainz and can show what you play on Discord. The interface is in English, Simplified Chinese, Traditional Chinese, Japanese, Korean, Spanish, French, German, Italian, Brazilian Portuguese, Vietnamese, Russian, Ukrainian, Thai, Turkish and Hindi.
+Lyrimuse is an open-source (GPL-3.0) Mac app for word-by-word synced lyrics, for macOS 14 or later on Apple Silicon and Intel. It shows lyrics for Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Bodian Music, Soda Music, KKBOX, StreetVoice, Amazon Music, LX Music, Kaset, Pear Desktop, ytm-rs, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, MyGo Music, Audirvana, Serato DJ, IINA, Any Listen, VLC, and YouTube Music or Spotify Web playing in a browser: floating on the desktop, beside the notch, in the menu bar, on the Touch Bar or in a full lyrics window, with translations and romanization (pinyin, Cantonese Jyutping, Hokkien Tâi-lô, Japanese romaji, Korean romanization). It scrobbles to Last.fm and ListenBrainz and can show what you play on Discord. The interface is in English, Simplified Chinese, Traditional Chinese, Japanese, Korean, Spanish, French, German, Italian, Brazilian Portuguese, Vietnamese, Russian, Ukrainian, Thai, Turkish and Hindi.
 
 This list covers every Lyrimuse feature: what it does, where it lives in Settings, and whether it is on or off after you install; every setting in the Settings window is listed at the end. It is kept with the code and updated whenever features change.
 
@@ -58,8 +58,8 @@ These features stay off after you install. Turn them on in Settings first (some 
 | [YouTube Music and Spotify Web in your browser](#feature-web-players) | Settings › Player › Web |
 | [Skip YouTube Music ads automatically](#feature-skip-youtube-ads) | Settings › Player › Web › Skip YouTube Music Ads Automatically |
 | [Start and quit together with your player](#feature-player-linkage) | Settings › Player › Launch & Quit › Open Players at Launch |
-| [Last.fm scrobbling and listening profile](#feature-lastfm) | Settings › Last.fm › Rules › Scrobble Rules |
-| [Scrobble to ListenBrainz too](#feature-listenbrainz) | Settings › Labs › ListenBrainz › Account Info |
+| [Last.fm scrobbling and listening profile](#feature-lastfm) | Settings › Last.fm › Account Info |
+| [Scrobble to ListenBrainz too](#feature-listenbrainz) | Settings › ListenBrainz › Account Info |
 | [Show what you're playing on Discord](#feature-discord) | Settings › Discord › Show on Discord |
 | [A shareable now-playing web page](#feature-now-playing-page) | Settings › Labs › Web Push › Connection Info |
 | [Daily, weekly, monthly and yearly listening digests](#feature-digests) | Settings › Push Alerts › Push Channels |
@@ -73,9 +73,9 @@ These features stay off after you install. Turn them on in Settings first (some 
 
 <a id="feature-lyric-sources"></a>
 
-### Sixteen lyric sources, searched automatically
+### Eighteen lyric sources, searched automatically
 
-NetEase Cloud Music, QQ Music, Kugou, Kuwo, Migu, LRCLIB, LyricFind, Deezer, AMLL, Soda Music, VIBE, Genie, PetitLyrics, Zing MP3, Megalobiz and Apple Music. Each source can be turned off, reordered, or tested to see whether it is reachable right now.
+NetEase Cloud Music, QQ Music, Kugou, Kuwo, Migu, LRCLIB, LyricFind, Deezer, AMLL, Soda Music, VIBE, Genie, PetitLyrics, Zing MP3, Megalobiz, Better Lyrics, Unison and Apple Music. Each source can be turned off, reordered, or tested to see whether it is reachable right now.
 
 - On by default
 - Settings: Lyrics › Source › Lyrics Sources
@@ -129,7 +129,7 @@ Reads your player's queue and finds lyrics for the next few songs ahead of time;
 
 ### Use the lyrics your player already saved
 
-Lyrics that Apple Music, Spotify, Kugou, Kuwo, KKBOX, Amazon Music, LX Music and any-listen already saved on this Mac can be used directly: the same version the player shows, and faster (for Apple Music and Spotify, only songs whose lyrics the player has shown). For QQ Music and NetEase Cloud Music, the song is recognized from the player's local library, so that exact version is fetched without searching. For reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, MyGo Music, Audirvana, Serato DJ and IINA, and with Apple Music, LX Music or any-listen when it plays a local file from your library or local list, the lyrics inside the playing file or a .lrc file of the same name are used. QQ Music, Kuwo, NetEase Cloud Music and Kugou need Full Disk Access for Lyrimuse in System Settings; without it lyrics are still found online.
+Lyrics that Apple Music, Spotify, Kugou, Kuwo, Bodian Music, KKBOX, Amazon Music, LX Music and Any Listen already saved on this Mac can be used directly: the same version the player shows, and faster (for Apple Music and Spotify, only songs whose lyrics the player has shown). QQ Music uses the word-by-word lyrics in the QQ client's local cache. For NetEase Cloud Music, the song is recognized from the player's local library, so that exact version is fetched without searching. For reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, MyGo Music, Audirvana, Serato DJ, IINA and VLC, and with Apple Music, LX Music or Any Listen when it plays a local file from your library or local list, the lyrics inside the playing file or a .lrc file of the same name are used. QQ Music, Kuwo, NetEase Cloud Music and Kugou need Full Disk Access for Lyrimuse in System Settings; without it lyrics are still found online.
 
 - Off by default
 - Settings: Player › Permissions & Services › Full Disk Access
@@ -228,7 +228,7 @@ Every lyric found is cached on your Mac and shows without a connection. Each son
 
 ### Translations
 
-Translations that come with the lyrics appear under each line. NetEase Cloud Music, QQ Music and Kugou translate into Chinese; machine translation follows the translation language you pick, from 17. Floating lyrics, the lyrics window, the notch, the menu bar and the Touch Bar each decide whether to show them. Shown by default when your Mac's languages include Chinese.
+Translations that come with the lyrics appear under each line. NetEase Cloud Music, QQ Music and Kugou translate into Chinese; machine translation follows the translation language you pick, from 20. Floating lyrics, the lyrics window, the notch, the menu bar and the Touch Bar each decide whether to show them. Shown by default when the app language is Chinese or, if it follows the system, when your Mac's languages include Chinese.
 
 - Settings: Lyrics › Language › Translation Language
 - Settings: Lyrics Display › Floating Lyrics › Content › Translation
@@ -238,17 +238,19 @@ Translations that come with the lyrics appear under each line. NetEase Cloud Mus
 
 ### Translate when none is provided
 
-When no source has a translation, the lyrics are translated by machine. On macOS 15 or later with the language downloaded, Apple Translation does it on your Mac and the lyrics stay there; otherwise the lines to translate are sent to Google Translate, then MyMemory. Translation languages are downloaded from the same card.
+When no source has a translation, the lyrics are translated by machine. On macOS 15 or later with the language downloaded, Apple Translation does it on your Mac and the lyrics stay there; otherwise the lines to translate are sent to Google Translate, then MyMemory. Translation languages are downloaded from the same card. Under Translation Sources you turn each source on or off and drag them into the order you want. The list also has Microsoft Translator, DeepL and Niutrans, which need your own API key, and Bergamot, which uses Firefox’s translation models to translate on your Mac. Google Translate can also use your own Google Cloud API key. The AI Model source sends the lyrics to an OpenAI-compatible service you fill in (OpenAI, Gemini, Claude, DeepSeek, OpenRouter, Groq, Qwen, Kimi, Zhipu GLM / Z.ai, SiliconFlow, Doubao / BytePlus), or to a model running on your Mac with Ollama or LM Studio, where they stay on your Mac. With only Apple Translation and Bergamot on, lyrics are never sent to an online translator.
 
 - Off by default
 - Settings: Lyrics › Language › Translate When None Is Provided
+- Settings: Lyrics › Language › Translation Sources
 - Settings: Lyrics › Language › Translation Languages
+- Settings: Lyrics › Language › Bergamot Models
 
 <a id="feature-romanization"></a>
 
 ### Romanization
 
-Japanese romaji, Korean romanization, Mandarin pinyin and Cantonese Jyutping, word by word below or above the lyrics, plus eighteen more languages such as Russian, Thai, Greek and Hindi under each language's official system or an ISO standard. Language is judged line by line, so a Japanese line inside a Chinese song is the only one marked. Choose which languages to mark here; with a Chinese interface, pinyin starts off. Each display decides whether to show them.
+Japanese romaji, Korean romanization, Mandarin pinyin, Cantonese Jyutping and Hokkien Tâi-lô, word by word below or above the lyrics, plus eighteen more languages such as Russian, Thai, Greek and Hindi under each language's official system or an ISO standard. Language is judged line by line, so a Japanese line inside a Chinese song is the only one marked. Choose which languages to mark here; with a Chinese interface, pinyin starts off. Each display decides whether to show them.
 
 - On by default
 - Settings: Lyrics › Language › Romanization Languages
@@ -263,7 +265,7 @@ Japanese romaji, Korean romanization, Mandarin pinyin and Cantonese Jyutping, wo
 
 Shows all Chinese lyrics in Simplified or Traditional characters, whatever language the app itself is in.
 
-- Settings: Lyrics › Language › Chinese Script
+- Settings: Lyrics › Language › Convert Chinese Text
 
 <a id="feature-split-join-lines"></a>
 
@@ -360,13 +362,14 @@ While the cursor is in a text field, the Touch Bar lyrics can collapse so input 
 
 ### Lyrics window
 
-Full-page lyrics modelled on Apple Music's lyrics view: blurred artwork behind, the whole song scrolling to the current line, duets split by singer, background vocals on their own line, held notes that swell and glow. The background can follow the artwork or be solid, a gradient or frosted glass, and the text weight and size, sung color, alignment, line spacing and the dimming and blur of other lines can be changed. Romanization and translation can each have their own font, weight and color. Open it from the menu bar icon or a shortcut. The right column can switch to Play History: your recent Last.fm plays when connected, pending scrobbles when not. The window can stay on top or go full screen, and supported players get a volume control at the top right. While Apple Music plays, the ⋯ menu also offers Add to Library and Suggest Less.
+Full-page lyrics modelled on Apple Music's lyrics view: blurred artwork behind, the whole song scrolling to the current line, duets split by singer, background vocals on their own line, held notes that swell and glow. The background can follow the artwork or be solid, a gradient or frosted glass, and the text weight and size, sung color, alignment, line spacing and the dimming and blur of other lines can be changed. Romanization and translation can each have their own font, weight and color. Open it from the menu bar icon or a shortcut. The right column can switch to Play History: your recent plays on Last.fm or ListenBrainz when connected, pending scrobbles when not. The window can stay on top or go full screen, and supported players get a volume control at the top right. While Apple Music plays, the ⋯ menu also offers Add to Library and Suggest Less.
 
 - Settings: Lyrics Display › Lyrics Window › Lyrics Window
 - Settings: Lyrics Display › Lyrics Window › Background › Background
 - Settings: Keyboard Shortcuts › Open Lyrics Window
 - Settings: Lyrics Display › Lyrics Window › Layout › Alignment
 - Settings: Lyrics Display › Lyrics Window › Layout › Control Size
+- Settings: Lyrics Display › Lyrics Window › Layout › Title Size
 - Settings: Lyrics Display › Lyrics Window › Font › Font Scale
 - Settings: Lyrics Display › Lyrics Window › Layout › Line Spacing
 - Settings: Lyrics Display › Lyrics Window › Depth › Unsung Dimming
@@ -431,7 +434,7 @@ When a song has a looping Canvas video on Spotify, the full-size lyrics window p
 
 ### Listening overview between songs
 
-When nothing is playing, the lyrics window shows the last song with a line from its lyrics and a Resume button. With Last.fm connected it also shows how much you listened today, in the last 7 days and in total, a 30-day trend, On This Day and your recent plays with artwork.
+When nothing is playing, the lyrics window shows the last song with a line from its lyrics and a Resume button. With Last.fm or ListenBrainz connected it also shows how much you listened today, in the last 7 days and in total, a 30-day trend, On This Day and your recent plays with artwork.
 
 <a id="feature-look"></a>
 
@@ -609,7 +612,7 @@ Each new song's title and artist slide out of the notch for a moment, then tuck 
 
 ### Listening milestones
 
-When a song reaches its 100th, 1,000th or 10,000th play, or your Last.fm total passes a milestone, the notch opens up to celebrate. Needs Last.fm connected.
+When a song reaches its 100th, 1,000th or 10,000th play, or your total plays pass a milestone, the notch opens up to celebrate. Needs Last.fm or ListenBrainz connected.
 
 - On by default
 - Settings: Lyrics Display › Notch › Behavior › Listening Milestones
@@ -671,17 +674,18 @@ Lyrics in a web browser. Web Lyrics shows exactly what the lyrics window shows; 
 
 <a id="feature-players"></a>
 
-### Twenty-five players, pick several or detect automatically
+### Thirty players, pick several or detect automatically
 
-Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Soda Music, LX Music, any-listen, KKBOX, Amazon Music, the Winamp-style reAMP, the lossless and hi-res local player VOX, the free local player Pine Player, which plays nearly every format, the classic local player foobar2000, ported from Windows, the open-source local player Cog, which handles chiptune and tracker formats too, the local player Swinsian, built for large libraries, Plexamp, Plex's music player for your own server, the open-source MyGo Music, which plays local files and adds other sources through plugins, the audiophile hi-res player Audirvana, the DJ software Serato DJ, widely used by professional DJs, the open-source mpv-based media player IINA, the YouTube Music app Kaset, the open-source YouTube Music desktop app Pear Desktop, and WeRead for audiobooks. Choose several at once, or leave it on automatic to follow whatever macOS shows as Now Playing. Apple Music radio works too, showing the station name and logo while the host talks.
+Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Bodian Music, Soda Music, LX Music, Any Listen, KKBOX, StreetVoice, Amazon Music, the Winamp-style reAMP, the lossless and hi-res local player VOX, the free local player Pine Player, which plays nearly every format, the classic local player foobar2000, ported from Windows, the open-source local player Cog, which handles chiptune and tracker formats too, the local player Swinsian, built for large libraries, Plexamp, Plex's music player for your own server, the open-source MyGo Music, which plays local files and adds other sources through plugins, the audiophile hi-res player Audirvana, the DJ software Serato DJ, widely used by professional DJs, the open-source mpv-based media player IINA, the open-source media player VLC from VideoLAN, the YouTube Music app Kaset, the open-source YouTube Music desktop app Pear Desktop, the native YouTube Music client ytm-rs, written in Rust, WeRead for audiobooks, and Apple Podcasts, built into macOS (its episodes aren’t treated as songs, but when Podcasts has cached an episode’s transcript, it shows word by word). Choose several at once, or leave it on automatic to follow whatever macOS shows as Now Playing. Apple Music radio works too, showing the station name and logo while the host talks. Spotify podcast episodes show the episode title, show name and artwork, and if Spotify has a synced transcript, it shows word by word.
 
 - Settings: Player › Music Apps
+- Settings: Player › Music Apps › Choose which versions to detect
 
 <a id="feature-web-players"></a>
 
 ### YouTube Music and Spotify Web in your browser
 
-Pair your browser once and music playing in it gets lyrics too, following the page's own progress. A one-click check tells you first whether that browser can be controlled. During ads the notch shows the time left and which ad it is. YouTube Music and Spotify installed as apps from Chrome, Edge or Brave are recognized without pairing.
+Pair your browser once and music playing in it gets lyrics too, following the page's own progress. A one-click check tells you first whether that browser can be controlled. During ads the notch shows the time left and which ad it is. YouTube Music and Spotify installed as apps from Chrome, Edge or Brave are recognized without pairing. In Firefox and browsers based on it (Zen, LibreWolf, Floorp, Waterfox), install the Lyrimuse extension instead of pairing: https://addons.mozilla.org/firefox/addon/lyrimuse-bridge/
 
 - Off by default
 - Settings: Player › Web
@@ -710,18 +714,19 @@ Players not on the list can be added to your trusted players from Applications, 
 
 ### Permissions, only where needed
 
-Apple Music, Spotify, Kaset, VOX, Swinsian and Audirvana need Automation permission to read what is playing. QQ Music, Kuwo, NetEase Cloud Music and Kugou need Full Disk Access for their saved lyrics and queues, and Soda Music, VOX and Cog for their queues; Kuwo also needs it for its favorites and local artwork. Progress calibration for Amazon Music, Pine Player, Cog and IINA, Pine Player's playlist, the shuffle, repeat and like buttons of QQ Music, Kuwo Music, NetEase Cloud Music, Kugou Music, Soda Music, Amazon Music, reAMP, Pine Player, foobar2000, Cog, any-listen and IINA, the volume of foobar2000 and Cog, and the playback buttons of QQ Music, Kuwo Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, any-listen and IINA while another app holds Now Playing need Accessibility. Web players need Automation for the browser and its Allow JavaScript from Apple Events option. Serato DJ needs Local Network access the first time. Once you turn on Pear Desktop's API server and click Allow in Pear Desktop, Lyrimuse can tell music videos and podcasts apart and prepare lyrics for the next few songs. The other players need nothing. Settings shows the current state of each.
+Apple Music, Spotify, Kaset, VOX, Swinsian and Audirvana need Automation permission to read what is playing. QQ Music, Kuwo, NetEase Cloud Music and Kugou need Full Disk Access for their saved lyrics and queues, and Soda Music, VOX and Cog for their queues; Kuwo also needs it for its favorites and local artwork. Apple Podcasts needs it to show episode transcripts word by word. StreetVoice uses it for song lengths, lyrics, and song pages. Progress calibration for Amazon Music, Pine Player, Cog and IINA, Pine Player's playlist, the shuffle, repeat and like buttons of QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Kugou Music, Soda Music, Amazon Music, reAMP, Pine Player, foobar2000, Cog, Any Listen and IINA, the volume of foobar2000 and Cog, and the playback buttons of QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, Any Listen and IINA while another app holds Now Playing need Accessibility. Web players need Automation for the browser and its Allow JavaScript from Apple Events option. Firefox and browsers based on it need neither, only the Lyrimuse extension. Serato DJ needs Local Network access the first time. Once you turn on Pear Desktop's API server and click Allow in Pear Desktop, Lyrimuse can tell music videos and podcasts apart and prepare lyrics for the next few songs. Once you turn on Stream Deck under Connections in ytm-rs's settings, Lyrimuse can read and set its shuffle, repeat, like and volume, and its timing gets more accurate. The other players need nothing. Settings shows the current state of each. VLC needs Automation only for its volume and for its playback buttons while another app holds Now Playing. VLC's shuffle and repeat buttons, and reading its playlist to fetch upcoming lyrics, work only if Lyrimuse already has Accessibility.
 
 - Settings: Player › Permissions & Services › Automation Permission
 - Settings: Player › Permissions & Services › Full Disk Access
 - Settings: Player › Permissions & Services › Accessibility
 - Settings: Player › Permissions & Services › Pear Desktop API
+- Settings: Player › Permissions & Services › ytm-rs API
 
 <a id="feature-controls"></a>
 
 ### Playback controls and seeking
 
-Play, pause, skip and drag the progress bar from the lyrics window or the expanded notch. Shuffle, repeat, like and volume depend on the player: Apple Music, Spotify, Kaset, QQ Music, Kuwo Music, Amazon Music, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, Pear Desktop, IINA, any-listen and YouTube Music in a browser each support some or all of them, and NetEase Cloud Music, Kugou Music, Soda Music, LX Music and MyGo Music have like, with LX Music volume too once Open API is on in its settings. Play, pause, skipping and like can have global shortcuts. While something like a browser video holds Now Playing, play, pause and skipping for QQ Music, Kuwo Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, any-listen and IINA go through their own menus or play bar, and seeking isn't available.
+Play, pause, skip and drag the progress bar from the lyrics window or the expanded notch. Shuffle, repeat, like and volume depend on the player: Apple Music, Spotify, Kaset, QQ Music, Kuwo Music, Bodian Music, Amazon Music, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, Pear Desktop, ytm-rs, IINA, Any Listen, VLC and YouTube Music in a browser each support some or all of them, and NetEase Cloud Music, Kugou Music, Soda Music, LX Music and MyGo Music have like, with LX Music volume too once Open API is on in its settings. Play, pause, skipping and like can have global shortcuts. While something like a browser video holds Now Playing, play, pause and skipping for QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, Any Listen and IINA go through their own menus or play bar, and seeking isn't available. For VLC they go through its AppleScript instead.
 
 - Settings: Lyrics Display › Notch › Expanded › Show Playback Controls
 - Settings: Keyboard Shortcuts › Play/Pause
@@ -734,7 +739,7 @@ Play, pause, skip and drag the progress bar from the lyrics window or the expand
 
 ### Open the song's page in one click
 
-One click in the ⋯ menu opens the song, its album or its artist on the platform you are playing from. Apple Music and KKBOX open in their own apps, and Spotify jumps to the song in its app; the rest open on the web: Spotify albums and artists, QQ Music, Soda Music, Amazon Music and YouTube Music. Kuwo, NetEase Cloud Music and Kugou have the song page only.
+One click in the ⋯ menu opens the song, its album or its artist on the platform you are playing from. Apple Music and KKBOX open in their own apps, and Spotify jumps to the song in its app; the rest open on the web: Spotify albums and artists, QQ Music, Soda Music, Amazon Music and YouTube Music. Kuwo, Bodian Music, NetEase Cloud Music and Kugou have the song page only.
 
 <a id="feature-about-panels"></a>
 
@@ -761,9 +766,17 @@ Per player: open the player when Lyrimuse opens, open Lyrimuse when the player o
 
 ### Last.fm scrobbling and listening profile
 
-Connect Last.fm in one click, no token to copy. See today's, this week's and all-time listening, artist, album and track charts with movement, and Footprints: a year heatmap where clicking a day lists its most played songs, listening hours, where your artists come from, and On This Day. Love any recent track with a click.
+Connect Last.fm in one click, no token to copy. See today's, last-7-days and all-time listening, artist, album and track charts with movement, and Footprints: a year heatmap where clicking a day lists its most played songs, listening hours, where your artists come from, and On This Day. Love any recent track with a click. When stats are unavailable, Recent Scrobbles lists what this Mac has scrobbled, and Today and Past 7 Days count scrobbles from this Mac.
 
 - Off by default
+- Settings: Last.fm › Account Info
+- Settings: Last.fm › Scrobble to Last.fm
+- Settings: Last.fm › Stats › Recent Scrobbles
+- Settings: Last.fm › Charts › Most Played
+- Settings: Last.fm › Footprint › Listening Footprint
+- Settings: Last.fm › Footprint › Listening Hours
+- Settings: Last.fm › Footprint › Artist Regions
+- Settings: Last.fm › Footprint › On This Day
 - Settings: Last.fm › Rules › Scrobble Rules
 
 <a id="feature-scrobble-rules"></a>
@@ -781,16 +794,38 @@ Count a play at 50%, 75%, 90% or only at the end; decide on tracks under 30 seco
 
 ### Every play is logged locally first
 
-Plays made while Last.fm is not connected are recorded on your Mac; once connected, click Backfill under Pending Scrobbles on the Last.fm page. A play that may not have reached Last.fm while connected is checked against Last.fm and resent automatically. When Last.fm’s read access is unavailable they can’t be checked: they are listed on the Last.fm page and sent only when you click Backfill Anyway, which may create duplicates. Last.fm only accepts plays from about the last two weeks.
+Plays made while Last.fm is not connected are recorded on your Mac; once connected, click Backfill under Pending Scrobbles on the Last.fm page. A play that may not have reached Last.fm while connected is checked against Last.fm and resent automatically. When Last.fm’s read access is unavailable they can’t be checked: they are listed on the Last.fm page and sent only when you click Backfill Anyway, which may create duplicates. Last.fm only accepts plays from about the last two weeks. The same goes for ListenBrainz: while submitting is paused or no token is set, listens are kept on your Mac and can be sent later from Pending Scrobbles on the ListenBrainz page.
+
+- Settings: Last.fm › Listens to Backfill
+- Settings: ListenBrainz › Listens to Backfill
 
 <a id="feature-listenbrainz"></a>
 
 ### Scrobble to ListenBrainz too
 
-Each play goes to Last.fm and ListenBrainz from the same reading, so the two agree. Plays your iPhone sends to Last.fm can be copied into ListenBrainz as well. Under Labs in the sidebar.
+Each play goes to Last.fm and ListenBrainz from the same reading, so the two agree. With Last.fm Pro, plays your iPhone sends to Last.fm can be copied into ListenBrainz as well. Its page also shows your listens today, in the last 7 days and in total, plus recent listens with covers. As on the Last.fm page, a row opens its recording page, back-to-back plays of the same song fold into one row, and right-clicking opens or plays it in your music app. You can also love songs on ListenBrainz, see how many times you've played the current song, and browse a listening heatmap built from your full history. Charts of your top artists, albums and songs for the last 7 days, 30 days, year or all time, plus listening hours, artist regions and On This Day, use the same views as the Last.fm page; charts, listening hours and artist regions are counted on this Mac from your listening history, the same way as Last.fm. You can choose which players submit to ListenBrainz (separately from Last.fm), backfill listens kept on this Mac, and get a warning when ListenBrainz is connected to Spotify or importing from Last.fm, which would record songs twice. Submission timing and tracks under 30 seconds are set separately from Last.fm; the matching mode has the same Smart, Custom and Raw options as Last.fm and sends the same artist and title spelling, and listens also carry MusicBrainz recording and artist IDs. You can pause submitting; listens are kept on this Mac and can be backfilled later. Click a play count to see the date of every listen, and right-click a listen to delete it. You also get a warning when ListenBrainz no longer imports Spotify but Spotify is excluded here. Before you connect, the page lists what connecting brings. Before backfilling, “Pending Scrobbles” lists the listens that will be sent. With both accounts connected, you can manually sync listens that are only on one side to the other; syncing from Last.fm needs Last.fm Pro, and syncing to Last.fm asks you to confirm first. Each direction can also sync automatically once an hour, only listens from after you turn it on; when it stops, the reason shows on that row and in the sidebar. A Last.fm history file exported with lastfm.ghan.nl or lastfmstats.com (JSON or CSV) can be imported too: after a preview, only the listens missing from ListenBrainz are sent, and the file is read only on this Mac. The page suggests this step while Last.fm is connected and nothing has been imported yet. When ListenBrainz has only a few listens, ListenBrainz's own Last.fm importer is offered as well, with five guided steps (pause submitting, connect, wait for Synced, disconnect, backfill) and the import progress, so nothing is recorded twice. Under Linked Platforms.
 
 - Off by default
-- Settings: Labs › ListenBrainz › Account Info
+- Settings: ListenBrainz › Account Info
+- Settings: ListenBrainz › Submit Listens to ListenBrainz
+- Settings: ListenBrainz › Stats › Recent Listens
+- Settings: ListenBrainz › Stats › Listening History
+- Settings: ListenBrainz › Charts › Most Played
+- Settings: ListenBrainz › Footprint › Listening Footprint
+- Settings: ListenBrainz › Footprint › Listening Hours
+- Settings: ListenBrainz › Footprint › Artist Regions
+- Settings: ListenBrainz › Footprint › On This Day
+- Settings: Lyrics Display › Lyrics Window › Content › Stats Source
+- Settings: ListenBrainz › Rules › Submission Rules
+- Settings: ListenBrainz › Rules › Matching Mode
+- Settings: ListenBrainz › Rules › Submit At
+- Settings: ListenBrainz › Rules › Submit Tracks Under 30 Seconds
+- Settings: ListenBrainz › Rules › Players to Submit
+- Settings: ListenBrainz › Rules › Sync from Last.fm
+- Settings: Last.fm › Rules › Sync from ListenBrainz
+- Settings: ListenBrainz › Rules › Sync automatically
+- Settings: Last.fm › Rules › Sync automatically
+- Settings: ListenBrainz › Rules › Import from File
 
 <a id="feature-discord"></a>
 
@@ -864,12 +899,18 @@ Settings, the Lyrics Window, Lyrics Manager and the menu bar panel can stay ligh
 
 ### Global keyboard shortcuts
 
-Showing or hiding each kind of lyrics (or all of them at once, for meetings and screen sharing), opening the lyrics window and Lyrics Manager, searching, timing, playback, like and switching to the player can all have shortcuts. None are assigned by default.
+Showing or hiding each kind of lyrics (or all of them at once, for meetings and screen sharing), opening the lyrics window and Lyrics Manager, searching, timing, playback, seeking by 10 seconds or by lyric line, copying the current line, like and switching to the player can all have shortcuts. None are assigned by default.
 
 - Settings: Keyboard Shortcuts › Open Settings
 - Settings: Keyboard Shortcuts › Hide/Restore All Lyrics
 - Settings: Keyboard Shortcuts › Switch to Player
 - Settings: Keyboard Shortcuts › Open/Close Menu Bar Panel
+- Settings: Keyboard Shortcuts › Back 10 Seconds
+- Settings: Keyboard Shortcuts › Forward 10 Seconds
+- Settings: Keyboard Shortcuts › Previous Line
+- Settings: Keyboard Shortcuts › Next Line
+- Settings: Keyboard Shortcuts › Replay Line
+- Settings: Keyboard Shortcuts › Copy Current Lyric
 
 <a id="feature-deep-links"></a>
 
@@ -900,10 +941,11 @@ Click the menu bar icon for a panel modeled on macOS Control Center: a now-playi
 
 ### Menu bar icon
 
-Twelve icons in three sizes, moving with the music while it plays, or the album art of what's playing. Everyday actions live in its menu.
+Twelve icons in three sizes, moving with the music while it plays, or the app icon in color, or the album art of what's playing. Everyday actions live in its menu.
 
 - On by default
 - Settings: General › Menu Bar & Dock › Menu Bar Icon
+- Settings: General › Menu Bar & Dock › App Icon
 - Settings: General › Menu Bar & Dock › Album Artwork
 - Settings: General › Menu Bar & Dock › Icon Size
 - Settings: General › Menu Bar & Dock › Animate Icon
@@ -972,6 +1014,14 @@ Get prerelease versions early to try new features first.
 - Off by default
 - Settings: Software Update › Update Settings › Beta Updates
 
+<a id="feature-update-source"></a>
+
+### Update source
+
+Get updates from GitHub or from a mirror on Cloudflare. On Automatic, Cloudflare is tried first in mainland China and GitHub elsewhere, and if one can't be reached the other is checked.
+
+- Settings: Software Update › Update Settings › Update Source
+
 <a id="feature-diagnostics"></a>
 
 ### One-click diagnostics and bug reports
@@ -993,7 +1043,7 @@ At most once a day, sends the version, macOS, which features are on and crash su
 
 ## Every setting
 
-Every setting in the Settings window, by where it lives: 354 in all. Type a name into the search field at the top of the Settings sidebar to jump straight to it.
+Every setting in the Settings window, by where it lives: 401 in all. Type a name into the search field at the top of the Settings sidebar to jump straight to it.
 
 ### Lyrics › Source
 
@@ -1008,9 +1058,11 @@ Every setting in the Settings window, by where it lives: 354 in all. Type a name
 ### Lyrics › Language
 
 - **Translation Language**
-- **Translate When None Is Provided**: Translates on this Mac first, and online when that isn’t possible
+- **Translate When None Is Provided**: Translates in the order you set
+- **Translation Sources**: Tried in order, top to bottom
 - **Translation Languages**: System languages used for on-device translation
-- **Chinese Script**
+- **Bergamot Models**: Uses Firefox’s translation models, downloaded per language
+- **Convert Chinese Text**
 - **Romanization Languages**
 - **Japanese Romanization Style**: Romaji, or hiragana for kanji only
 - **Reading Position**: Show readings above or below the text
@@ -1042,6 +1094,10 @@ Every setting in the Settings window, by where it lives: 354 in all. Type a name
 - **Add App…**: Pick one from Applications — no need to wait until it’s playing
 - **New Player Alerts**
 
+### Player › Music Apps
+
+- **Choose which versions to detect**
+
 ### Player › Web
 
 - **Skip YouTube Music Ads Automatically**: Skippable ads are skipped as soon as they appear
@@ -1053,6 +1109,7 @@ Every setting in the Settings window, by where it lives: 354 in all. Type a name
 - **Accessibility**
 - **LX Music Open API**: Lyrimuse reads LX Music’s playback position and adjusts its volume through this API
 - **Pear Desktop API**: Lyrimuse reads the current song’s ID and type and the play queue from Pear Desktop through this API
+- **ytm-rs API**: Lyrimuse reads ytm-rs’s playback state and controls shuffle, repeat, favorite and volume through this API
 - **Lyrics Engine**: Reads playback state and fetches lyrics and artwork
 
 ### Player › Launch & Quit
@@ -1104,6 +1161,7 @@ Every setting in the Settings window, by where it lives: 354 in all. Type a name
 - **Outline Width**
 - **Text Opacity**
 - **Unsung Color**
+- **Translation Color**
 - **Background Color**
 - **Frosted Glass Background**
 - **Glass Density**
@@ -1283,6 +1341,7 @@ Every setting in the Settings window, by where it lives: 354 in all. Type a name
 - **Controls Position**
 - **Show More Button**: Tap it to switch to playback position, lyrics calibration, Favorite, Shuffle/Repeat and Volume. Items the current player doesn’t support are hidden
 - **Hide Control Strip While Expanded**: Lyrics fill the whole Touch Bar. To reach brightness, volume and other system buttons, tap ✕ on the left to collapse the lyrics first
+- **Hide Collapse Button**: The collapse button no longer appears left of the lyrics. Collapse from the left end of the More page or with the shortcut
 - **System Control Strip**: Add, remove or reorder the brightness, volume and other system buttons on the right of the Touch Bar in System Settings › Keyboard › Touch Bar Settings…
 
 ### Lyrics Display › Touch Bar › Color
@@ -1294,7 +1353,8 @@ Every setting in the Settings window, by where it lives: 354 in all. Type a name
 ### Lyrics Display › Touch Bar › Behavior
 
 - **Expand When Playback Starts**: Shows the lyrics when playback resumes from pause. Switching songs during playback doesn’t expand them, and lyrics you collapsed stay collapsed
-- **Collapse When Paused**: Collapses to the Control Strip button after 10 seconds paused, and expands again when playback resumes
+- **Collapse When Paused**: Collapses to the Control Strip button after being paused for the chosen time, and expands again when playback resumes
+- **Delay Before Collapsing**
 - **Collapse for Instrumentals & No Lyrics**: Collapses only after confirming there are no lyrics, and expands again once lyrics are found. Stays shown while searching
 - **Collapse While Typing**: Collapses while the cursor is in a text field so input method candidates and typing suggestions show, and expands after you leave it. Requires Accessibility permission
 
@@ -1303,6 +1363,13 @@ Every setting in the Settings window, by where it lives: 354 in all. Type a name
 - **Lyrics Window**
 - **Web Lyrics**: Show the Lyrics Window in a web browser
 - **Reset to Defaults**
+
+### Lyrics Display › Lyrics Window › Content
+
+- **Stats Source**
+- **Romanization**
+- **Translation**
+- **Progress Bar** (mini size only): When off, appears only while the playback controls show on hover
 
 ### Lyrics Display › Lyrics Window › Web Lyrics
 
@@ -1344,6 +1411,7 @@ Every setting in the Settings window, by where it lives: 354 in all. Type a name
 - **Translation Spacing** (full size only)
 - **Alignment** (full size only): Lyrics alignment in the full size; Auto follows the duet parts
 - **Control Size** (full size only): Enlarges the playback controls and other buttons, Web Lyrics included
+- **Title Size** (full size only): Enlarges the title and artist, Web Lyrics included
 
 ### Lyrics Display › Lyrics Window › Behavior
 
@@ -1371,12 +1439,6 @@ Every setting in the Settings window, by where it lives: 354 in all. Type a name
 - **Unsung Dimming** (full size only): How much dimmer upcoming lines are than the current line
 - **Sung Dimming** (full size only): How much dimmer sung lines are than the current line
 - **Blur** (full size only)
-
-### Lyrics Display › Lyrics Window › Content
-
-- **Romanization**
-- **Translation**
-- **Progress Bar** (mini size only): When off, appears only while the playback controls show on hover
 
 ### Lyrics Display › Lyrics Window › Header
 
@@ -1420,13 +1482,20 @@ Every setting in the Settings window, by where it lives: 354 in all. Type a name
 - **Reset Lyrics Offset**
 - **Step**: Amount per press
 - **Play/Pause**
-- **Next Track**
-- **Previous Track**
 - **Favorite/Remove Favorite**
+- **Previous Track**
+- **Next Track**
+- **Back 10 Seconds**
+- **Forward 10 Seconds**
+- **Previous Line**
+- **Next Line**
+- **Replay Line**
+- **Copy Current Lyric**
 
 ### General › Menu Bar & Dock
 
 - **Menu Bar Icon**
+- **App Icon**
 - **Album Artwork**
 - **Icon Size**
 - **Animate Icon**
@@ -1472,6 +1541,7 @@ Every setting in the Settings window, by where it lives: 354 in all. Type a name
 - **Check Automatically**: Checks for a new version once a day
 - **Download and Install Automatically**: Downloads in the background and installs when you’re away
 - **Beta Updates**: Pre-release builds; may be unstable
+- **Update Source**
 
 ### About › Updates & Help
 
@@ -1494,22 +1564,76 @@ Every setting in the Settings window, by where it lives: 354 in all. Type a name
 - **Export Diagnostics**: Logs, crash reports and app state in one file, with account credentials removed. Track names and local paths stay in, so review it before posting publicly
 - **Activity Log**: The lyrics engine’s raw log, for your own troubleshooting
 - **Data Folder**: Plain text. Account credentials, appearance and shortcuts aren’t included; to migrate everything, use Backup & Migration
-- **Share Anonymous Usage Data**: Helps improve Lyrimuse: version, system, features in use and crash reports. Never song titles or accounts
+- **Share Anonymous Usage Data**: Helps improve Lyrimuse: version, system, features in use, performance and crash reports. Never song titles or accounts
 - **Cache**: Artwork and lookups that can be fetched again
 
-### Labs › ListenBrainz
+### ListenBrainz
 
 - **Account Info**
+- **Submit Listens to ListenBrainz**
+- **Listens to Backfill**
+
+### ListenBrainz › Stats
+
+- **Recent Listens**
+- **Listening History**: Sync progress shows in the page header; right-click the stats card to reload it
+
+### ListenBrainz › Charts
+
+- **Most Played**
+
+### ListenBrainz › Footprint
+
+- **Listening Footprint**
+- **Listening Hours**
+- **Artist Regions**
+- **On This Day**
+
+### ListenBrainz › Rules
+
+- **Submission Rules**
+- **Matching Mode**
+- **Title**
+- **Artist**
+- **Submit At**
+- **Submit Tracks Under 30 Seconds**: When on, these tracks are submitted once half played
+- **Players to Submit**
+- **Sync from Last.fm**
+- **Sync automatically**
+- **Import from File**: Adds listens that aren’t on ListenBrainz from a JSON or CSV exported with an export site; the file is read only on this Mac
+
+### Last.fm
+
+- **Account Info**
+- **Scrobble to Last.fm**
+- **Listens to Backfill**
+
+### Last.fm › Stats
+
+- **Recent Scrobbles**
+
+### Last.fm › Charts
+
+- **Most Played**
+
+### Last.fm › Footprint
+
+- **Listening Footprint**
+- **Listening Hours**
+- **Artist Regions**
+- **On This Day**
 
 ### Last.fm › Rules
 
 - **Scrobble Rules**
-- **Matching Mode**: The artist and title sent to Last.fm Smart: uses the most-listened spelling on Last.fm, or sends it as-is when there’s no match. Albums drop “ - Single” / “ - EP” Custom: set title and artist separately Raw: sends exactly what the player reports
+- **Matching Mode**
 - **Title**
 - **Artist**
 - **Scrobble At**
 - **Scrobble Tracks Under 30 Seconds**: When on, these tracks are scrobbled once half played. Last.fm’s official rules skip them
 - **Players to Scrobble**
+- **Sync from ListenBrainz**
+- **Sync automatically**
 
 ### Labs › Web Push
 

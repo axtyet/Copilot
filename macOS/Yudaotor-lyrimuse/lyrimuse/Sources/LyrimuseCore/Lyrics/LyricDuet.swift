@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 // 对唱歌词的左右分栏 —— Apple Music 歌词页上那种"男声靠左、女声靠右"的排版。
 //
@@ -306,6 +307,9 @@ public enum LyricDuet {
         // 一进去就再也不看别的判据了。表现:一首每句都带人名标记的对唱歌里,`版权方：…` 原样
         // 显示在第一行,而同一条 `matchesRoleWordCredit` 本来判得出它是署名。
         if LyricsSyncEngine.labelLooksLikeCreditRole(label) { return false }
+        // 英文那半边:标签整个由英文角色词组成(「Bass」「Keyboard」「Background Vocal」)。职员表整段重复一遍时
+        // 它们凑得够下面的整份闸,认成演唱者就进了署名过滤的豁免。见 08 章决策 77。
+        if LyricsSyncEngine.isLatinRoleWordLabel(label) { return false }
         if label.contains(where: { nonNameCharacters.contains($0) }) { return false }
         // 纯数字/纯符号不是名字(「2000瓦：」这种)。
         if !label.contains(where: { $0.isLetter || $0.unicodeScalars.first?.properties.isIdeographic == true }) {
@@ -334,6 +338,11 @@ public enum LyricDuet {
     private static let minUnknownOccurrences = 3
     private static let minUnknownRepeat = 2
 
+    /// 既是职员表角色、又会当声部标签用的词。`plausibleSpeakerName` 一律不认它们;`speakers(in:)` 另外计数:自己出现
+    /// ≥2 次、同一份里还有一个普通演唱者标签也出现 ≥2 次,才跟着算(「Kirk：」「Choir：」轮流唱)。
+    /// 引擎 lyricChoralVoiceLabels 是同一张表。见 08 章决策 79。
+    private static let choralVoiceLabels: Set<String> = ["choir", "choirs", "singer", "singers"]
+
     /// 这份歌词里,哪些行首标签是演唱者。
     ///
     /// 必须拿**署名行过滤之前**的原始行来算,而且算出来的结果要回头喂给署名行过滤当
@@ -343,13 +352,19 @@ public enum LyricDuet {
     public static func speakers(in lineTexts: [String]) -> Set<String> {
         var known = Set<String>()
         var unknownCounts: [String: Int] = [:]
+        var choralCounts: [String: Int] = [:]
         for text in lineTexts {
             guard let (label, _, _) = splitLabel(text) else { continue }
             if knownMarkerSet.contains(label) {
                 known.insert(label)
             } else if plausibleSpeakerName(label) {
                 unknownCounts[label, default: 0] += 1
+            } else if choralVoiceLabels.contains(label.lowercased()) {
+                choralCounts[label, default: 0] += 1
             }
+        }
+        if unknownCounts.values.contains(where: { $0 >= minUnknownRepeat }) {
+            unknownCounts.merge(choralCounts.filter { $0.value >= minUnknownRepeat }) { $0 + $1 }
         }
         var speakers = known
         if unknownCounts.count >= minDistinctUnknown,

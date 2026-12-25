@@ -38,6 +38,8 @@ enum IdlePlaybackActions {
     /// 没开着只给「打开」;不按它的菜单(菜单项不在前台时灰着,按不了,02 章决策 316)。
     /// any-listen 同理:它没有脚本字典、没有本机接口,开着时经 media-control 发裸 `play`(`resumeAnyListenPlayback`),
     /// 没开着只给「打开」。它的 mediaSession 注册了 play 处理器,实测能从暂停起放。
+    /// VLC 同理:开着时发它的脚本,没在放才按 `play`(它是切换,`resumeVLCPlayback`),没开着只给「打开」。
+    /// 波点同理:开着时按播放条上的播放键;冷启动停在一首新推荐的歌上、不接上次那首,没开着只给「打开」(02 章决策 388)。
     /// Plexamp 不给:停播页只在它整个列表放完、撤掉会话时出现,这时它已清掉播放队列,接口发 play 也放不起来(02 章决策 242)。
     static func canResume(_ player: PlaybackPlayer) -> Bool {
         guard !PlayerProcess.sessionIsOtherClient(bundleID: player.bundleIdentifier) else { return false }
@@ -46,7 +48,7 @@ enum IdlePlaybackActions {
         case .pearDesktop: PearDesktopAPI.shared.canControl()
         case .swinsian, .kuwo, .cog: PlayerProcess.pid(bundleID: player.bundleIdentifier) != nil
         case .iina: IINAControls.resumableFile() != nil
-        case .anyListen: PlayerProcess.pid(bundleID: player.bundleIdentifier) != nil
+        case .anyListen, .vlc, .bodian: PlayerProcess.pid(bundleID: player.bundleIdentifier) != nil
         default: false
         }
     }
@@ -84,6 +86,10 @@ enum IdlePlaybackActions {
                 ok = await IINAControls.resume()
             case .anyListen:
                 ok = MusicPlaybackController.resumeAnyListenPlayback()
+            case .vlc:
+                ok = MusicPlaybackController.resumeVLCPlayback()
+            case .bodian:
+                ok = BodianControls.press(.playPause) == .pressed
             default:
                 ok = false
             }
@@ -131,12 +137,13 @@ enum IdlePlaybackActions {
     /// 没开着就后台启动(不激活、隐藏窗口)。开着、启动成了为 true。
     nonisolated static func launchHiddenIfNeeded(_ player: PlaybackPlayer) async -> Bool {
         guard PlayerProcess.pid(bundleID: player.bundleIdentifier) == nil else { return true }
-        guard let url = PlayerBundleAliases.applicationURL(forBundleID: player.bundleIdentifier, includingOtherClients: false) else {
+        guard let url = PlayerBundleAliases.applicationURL(forBundleID: player.bundleIdentifier, includingOtherClients: false, launching: true) else {
             return false
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.hides = true
+        if player == .pinePlayer { configuration.arguments = PineMenuControl.hiddenLaunchArguments }
         return (try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)) != nil
     }
 
@@ -144,7 +151,7 @@ enum IdlePlaybackActions {
     static func openPlayerApp(_ player: PlaybackPlayer) {
         let id = PlayerProcess.otherClient(reporting: MediaControlClient.reportingClient(forBundleID: player.bundleIdentifier))
             ?? player.bundleIdentifier
-        guard let url = PlayerBundleAliases.applicationURL(forBundleID: id) else { return }
+        guard let url = PlayerBundleAliases.applicationURL(forBundleID: id, launching: true) else { return }
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
     }
 }

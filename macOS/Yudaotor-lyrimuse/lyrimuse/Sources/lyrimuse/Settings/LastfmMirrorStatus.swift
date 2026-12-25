@@ -50,7 +50,7 @@ enum LastfmMirrorStatus {
     static var current: Info? {
         lock.lock()
         defer { lock.unlock() }
-        let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        let mtime = FileIO.modificationDate(url)
         guard let mtime else {
             cachedMTime = nil
             cached = nil
@@ -61,6 +61,26 @@ enum LastfmMirrorStatus {
         let decoded = FileIO.decodeJSON(Info.self, from: url)
         cached = decoded?.by == Info.legacyReadTag ? nil : decoded
         return cached
+    }
+
+    private static let retryURL = LyrimusePaths.configFile(LastfmRetryQueue.fileName)
+    nonisolated(unsafe) private static var retryMTime: Date?
+    nonisolated(unsafe) private static var retryCached: [LastfmRetryQueue.Entry] = []
+
+    /// 引擎待重发队列里的条目;文件不在(常态)是空。按 mtime 缓存,同 `current`,只由观察器在后台读。
+    static var retryEntries: [LastfmRetryQueue.Entry] {
+        lock.lock()
+        defer { lock.unlock() }
+        let mtime = FileIO.modificationDate(retryURL)
+        guard let mtime else {
+            retryMTime = nil
+            retryCached = []
+            return []
+        }
+        if mtime == retryMTime { return retryCached }
+        retryMTime = mtime
+        retryCached = LastfmRetryQueue.decode(FileIO.read(retryURL))
+        return retryCached
     }
 
     /// 重新连接成功/主动断开时清掉 —— 旧错误描述的是上一把钥匙,留着会让新连接顶着
@@ -101,6 +121,16 @@ final class LastfmMirrorStatusWatcher: ObservableObject {
     private(set) var debugOverride: LastfmMirrorStatus.Info?
     /// 第一次后台读已经落下。
     @Published private(set) var loaded = false
+    /// 侧栏提示判积压用的待重发队列:有调试覆盖时是覆盖值,否则是引擎队列文件里读到的。
+    @Published private(set) var retryQueue: [LastfmRetryQueue.Entry] = []
+    private var fileRetryQueue: [LastfmRetryQueue.Entry] = []
+    /// 当前账号名下积压的待重发条数(`LastfmRetryQueue.backlog`:最早一条排了 30 分钟以上时是全部条数,否则 0)。侧栏提示
+    /// (`LastfmAccountAlertStore`)和页头 / 菜单栏底栏的状态(`destinationStatus` 的 `lastfmBacklog`)读这同一份。
+    var scrobbleBacklog: Int {
+        LastfmRetryQueue.backlog(retryQueue, user: lastfmDisplayName(config: ConfigStore.shared), now: Date())
+    }
+    /// `debug/lastfm-retry` 盖上去的那一份;nil = 没盖。不落盘,App 重启即撤。
+    private(set) var retryDebugOverride: [LastfmRetryQueue.Entry]?
 
     /// 内置 key 能不能用来登录(auth.getToken / getSession,跟 scrobble 同在免 Pro 的那组方法里),账号页按它给「登录 Last.fm」
     /// 还是「使用自己的 API Key」。不另外探:登录第一步就是 auth.getToken,点「登录」被拒时当场报错、记成 `rejected`,
@@ -131,7 +161,20 @@ final class LastfmMirrorStatusWatcher: ObservableObject {
     private(set) var builtinProDebugOverride: Bool?
     /// `debug/lastfm-key-source` 盖上去的账号卡标注:true = 当作内置 key 换的 session,false = 当作自己的 key,nil = 没盖。
     @Published private(set) var keySourceDebugOverride: Bool?
+    /// `debug/lastfm-link?state=disconnected` 盖上去的:Last.fm 页当作没连接来画(不动配置、不断开,打卡照常)。
+    @Published private(set) var connectionDebugHidden = false
     static let builtinProDefaultsKey = "np:lastfmBuiltinPro"
+
+    /// 内置 key 已开通 Pro 时页头写的到期日(镜像上的发布文件,`LastfmBuiltinProTerm`);调试覆盖盖着时是它。nil = 没有。
+    @Published private(set) var builtinProTerm: LastfmBuiltinProTerm.Term?
+    /// 读到的那份,落在偏好里跨启动沿用;上次读(读到或确认没有)的时刻、上次没读成的时刻。
+    private var fetchedBuiltinProTerm: LastfmBuiltinProTerm.Term?
+    private var builtinProTermFetchedAt: Date?
+    private var builtinProTermFailedAt: Date?
+    private var builtinProTermInFlight = false
+    /// `debug/lastfm-builtin-pro?state=pro&until=…` 盖上去的到期日;nil = 没盖。
+    private var builtinProTermDebugOverride: LastfmBuiltinProTerm.Term?
+    static let builtinProTermDefaultsKey = "np:lastfmBuiltinProTerm"
 
     /// 用个人 key 时已连接账号开没开通 Pro,问到的结论(跟内置 key 所属账号那份分开存,`ownProDefaultsKey`);账号卡按
     /// 现在的账号和 key 用 `ownPro(account:ownKey:)` 认。
@@ -142,10 +185,8 @@ final class LastfmMirrorStatusWatcher: ObservableObject {
     /// `debug/lastfm-own-pro` 盖上去的:true = 当作已开通,false = 当作未开通,nil = 没盖。
     @Published private(set) var ownProDebugOverride: Bool?
     static let ownProDefaultsKey = "np:lastfmOwnPro"
-    /// 已连接页账号卡下面那段 Pro 与赞助说明点过「隐藏」(账号页 `@AppStorage` 读写,机器专属)。
-    static let sponsorNoteDismissedDefaultsKey = "np:lastfmSponsorNoteDismissed"
 
-    private var timer: Timer?
+    private lazy var poller = HiddenAwarePoller(.lastfmMirror) { [weak self] in self?.refresh() }
     /// 派出的那次后台读还没回来;没回来就不再派(磁盘卡住时不堆积)。
     private var readInFlight = false
     /// 每次后台读按派出顺序编号,只采用比已采用的更新的那次;`noteCleared` 把还在飞的那次作废。
@@ -153,17 +194,17 @@ final class LastfmMirrorStatusWatcher: ObservableObject {
     private var readsApplied = 0
 
     private init() {
-        let t = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
-        }
-        // 差几秒无所谓,让系统合并唤醒。
-        t.tolerance = 2
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        poller.start()
         if let data = UserDefaults.standard.data(forKey: Self.builtinProDefaultsKey) {
             builtinProVerdict = try? JSONDecoder().decode(LastfmAccountPro.Verdict.self, from: data)
         }
         publishBuiltinPro()
+        if let data = UserDefaults.standard.data(forKey: Self.builtinProTermDefaultsKey),
+           let term = try? JSONDecoder().decode(LastfmBuiltinProTerm.Term.self, from: data) {
+            fetchedBuiltinProTerm = term
+            builtinProTermFetchedAt = Date(timeIntervalSince1970: term.fetchedAt)
+        }
+        publishBuiltinProTerm()
         if let data = UserDefaults.standard.data(forKey: Self.ownProDefaultsKey) {
             ownProVerdict = try? JSONDecoder().decode(LastfmAccountPro.Verdict.self, from: data)
         }
@@ -179,15 +220,19 @@ final class LastfmMirrorStatusWatcher: ObservableObject {
         Task.detached(priority: .utility) { [weak self] in
             let latest = LastfmMirrorStatus.current
             let keys = LastfmAppKeys.reload()
-            await self?.finishRead(latest, keys: keys, read: read)
+            let retry = LastfmMirrorStatus.retryEntries
+            await self?.finishRead(latest, keys: keys, retry: retry, read: read)
         }
     }
 
-    private func finishRead(_ latest: LastfmMirrorStatus.Info?, keys: [String: LastfmKeyHealth], read: Int) {
+    private func finishRead(_ latest: LastfmMirrorStatus.Info?, keys: [String: LastfmKeyHealth],
+                            retry: [LastfmRetryQueue.Entry], read: Int) {
         readInFlight = false
         guard read > readsApplied else { return }
         readsApplied = read
         if latest != fileInfo { fileInfo = latest }
+        fileRetryQueue = retry
+        publishRetryQueue()
         if keys != keyHealth {
             let wasRejected = engineBuiltinReadRejected
             keyHealth = keys
@@ -266,6 +311,7 @@ final class LastfmMirrorStatusWatcher: ObservableObject {
     /// 账号卡标着「内置 API Key」时调:Pro 结论没有、旧过 `LastfmAccountPro.ttl`、或内置 key 的只读请求刚从被拒恢复,
     /// 就问 Last.fm 一次(`LastfmAppKeys.checkBuiltinPro`)。被拒记成未开通 Pro。见 12 章决策 104、110。
     func refreshBuiltinProIfStale() {
+        refreshBuiltinProTermIfStale()
         guard let fp = builtinFingerprint, builtinProDebugOverride == nil, !builtinProInFlight else { return }
         let account = LastfmAppKeys.builtinAccount
         guard LastfmAccountPro.due(cached: builtinProVerdict, fp: fp, account: account, lastFailure: builtinProFailedAt,
@@ -299,13 +345,54 @@ final class LastfmMirrorStatusWatcher: ObservableObject {
             }
             self.publishBuiltinKeyState()
             self.publishBuiltinPro()
+            self.refreshBuiltinProTermIfStale()
         }
     }
 
+    /// 内置 key 已开通 Pro 时读一次镜像上的到期日文件,跟 Pro 查询同频(`LastfmBuiltinProTerm.due`)。只发一个不带任何
+    /// 用户信息的 GET。读到落偏好;文件没有或格式不对清掉旧的;没读成沿用旧的,10 分钟后再试。见 12 章决策 205。
+    private func refreshBuiltinProTermIfStale() {
+        guard builtinPro == true, builtinProTermDebugOverride == nil, !builtinProTermInFlight,
+              LastfmBuiltinProTerm.due(lastFetch: builtinProTermFetchedAt, lastFailure: builtinProTermFailedAt, now: Date())
+        else { return }
+        builtinProTermInFlight = true
+        Task { [weak self] in
+            let answer = await LastfmAppKeys.fetchBuiltinProTerm()
+            guard let self else { return }
+            self.builtinProTermInFlight = false
+            let now = Date()
+            switch answer {
+            case let .published(term):
+                self.builtinProTermFailedAt = nil
+                self.builtinProTermFetchedAt = now
+                self.fetchedBuiltinProTerm = term
+                if let data = try? JSONEncoder().encode(term) {
+                    UserDefaults.standard.set(data, forKey: Self.builtinProTermDefaultsKey)
+                }
+            case .absent:
+                self.builtinProTermFailedAt = nil
+                self.builtinProTermFetchedAt = now
+                self.fetchedBuiltinProTerm = nil
+                UserDefaults.standard.removeObject(forKey: Self.builtinProTermDefaultsKey)
+            case nil:
+                self.builtinProTermFailedAt = now
+            }
+            self.publishBuiltinProTerm()
+        }
+    }
+
+    private func publishBuiltinProTerm() {
+        let shown = builtinProTermDebugOverride ?? fetchedBuiltinProTerm
+        if shown != builtinProTerm { builtinProTerm = shown }
+    }
+
     /// 本机验证用(`debug/lastfm-builtin-pro`):true = 当作已开通 Pro,false = 当作未开通,nil = 撤掉、交还查到的结论。
-    func setBuiltinProDebugOverride(pro: Bool?) {
+    /// `term` 是同一条链接带的到期日(只跟 true 一起来),nil = 用读到的那份。
+    func setBuiltinProDebugOverride(pro: Bool?, term: LastfmBuiltinProTerm.Term? = nil) {
         builtinProDebugOverride = pro
+        builtinProTermDebugOverride = pro == true ? term : nil
         publishBuiltinPro()
+        publishBuiltinProTerm()
     }
 
     /// 用个人 key 时已连接账号开没开通 Pro:调试覆盖优先,其次是跟这个账号、这把 key 对得上的结论;nil = 还没问到。
@@ -352,6 +439,11 @@ final class LastfmMirrorStatusWatcher: ObservableObject {
         keySourceDebugOverride = builtin
     }
 
+    /// 本机验证用(`debug/lastfm-link`):true = Last.fm 页当作没连接,false = 交还。
+    func setConnectionDebugHidden(_ hidden: Bool) {
+        connectionDebugHidden = hidden
+    }
+
     /// 什么时候问的 Pro 结论(Unix 秒);没有就 nil。`debug/state` 用。
     var builtinProCheckedAt: Double? { builtinProVerdict?.at }
 
@@ -376,6 +468,22 @@ final class LastfmMirrorStatusWatcher: ObservableObject {
                                          reason: "session", status: 200)
         }
         publishInfo()
+    }
+
+    private func publishRetryQueue() {
+        let shown = retryDebugOverride ?? fileRetryQueue
+        if shown != retryQueue { retryQueue = shown }
+    }
+
+    /// 本机验证用(`debug/lastfm-retry`):当作当前账号名下有 `count` 首、最早一首 `minutes` 分钟前入队的待重发收听;nil = 撤掉、
+    /// 交还引擎的队列文件。只改 App 内存里那一份,不写队列文件、不碰引擎。
+    func setRetryDebugOverride(count: Int?, minutes: Int = 0) {
+        retryDebugOverride = count.map { n in
+            let user = lastfmDisplayName(config: ConfigStore.shared)
+            let queued = Int64(Date().timeIntervalSince1970) - Int64(minutes) * 60
+            return (0..<n).map { i in LastfmRetryQueue.Entry(user: user, queuedAt: queued + Int64(i)) }
+        }
+        publishRetryQueue()
     }
 
     /// `LastfmMirrorStatus.clear()` 删掉状态文件之后:当场发布「没有错误」,还在飞的那次读(可能读到删之前的文件)作废。

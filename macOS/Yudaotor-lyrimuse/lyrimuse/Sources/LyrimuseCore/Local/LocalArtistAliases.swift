@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 歌手写法归并(罗马字艺名 与 中文本名、乐队别名)的**通用推断**,取代此前手写的
 /// `romanizedArtistAliases` 静态表 —— 「尽可能去掉手工表,一切由通用逻辑覆盖,不要特殊化」。
@@ -234,13 +236,14 @@ public enum ArtistIdentityCaches {
     static let identityFileName = "lyrimuse-artist-identity-cache.json"
     static let primaryFileName = "lyrimuse-artist-primary-cache.json"
 
+    private struct Identity: Decodable { var zh: String? }
+
     public static func load(directory: URL = LyrimusePaths.cachesDir) -> LocalArtistAliases.MusicBrainzCaches {
         var out = LocalArtistAliases.MusicBrainzCaches()
         if let data = FileIO.read(directory.appendingPathComponent(aliasFileName)),
            let m = FileIO.decodeJSON([String: String].self, from: data, source: directory.appendingPathComponent(aliasFileName)) {
             out.aliasCache = m
         }
-        struct Identity: Decodable { var zh: String? }
         if let data = FileIO.read(directory.appendingPathComponent(identityFileName)),
            let m = FileIO.decodeJSON([String: Identity].self, from: data, source: directory.appendingPathComponent(identityFileName)) {
             out.identityZh = m.compactMapValues { $0.zh }.filter { !$0.value.isEmpty }
@@ -266,9 +269,8 @@ public enum ArtistIdentityCaches {
     /// 看一眼三份缓存(三次 stat,不读内容)。
     public static func stamp(directory: URL = LyrimusePaths.cachesDir) -> Stamp {
         Stamp(files: [aliasFileName, identityFileName, primaryFileName].map { name in
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(name).path),
-                  let modified = attrs[.modificationDate] as? Date else { return nil }
-            return Stamp.File(modified: modified, size: (attrs[.size] as? NSNumber)?.intValue ?? 0)
+            guard let info = FileIO.fileStat(directory.appendingPathComponent(name)) else { return nil }
+            return Stamp.File(modified: info.modified, size: info.size)
         })
     }
 }

@@ -4,8 +4,6 @@ import LyrimuseCore
 // 拿 Token 反查用户名 —— 用户不用再手抄一遍自己的用户名。
 //
 // ListenBrainz 有个专门干这件事的接口:GET /1/validate-token,带上 Token 就会返回它属于谁。
-// 原来「账户信息」里除了 Token 还有一个"用户名(听歌报告需要)"输入框,那是把服务端已经
-// 知道的东西再让用户手打一遍 —— 打错了还只会在几天后的听歌报告里才暴露出来。
 //
 // 校验结果同时兼作这张卡的连接状态:填对了当场显示"已连接:某某",填错了当场说 Token 无效,
 // 不用等到下一次真正提交播放记录时才知道。
@@ -54,6 +52,7 @@ final class ListenBrainzTokenCheck: ObservableObject {
             hasSeenToken = true
             lastChecked = trimmed
             state = .valid(user: knownUser)
+            if Self.memo.isFresh(root: ConfigStore.shared.listenBrainzAPIRoot, token: trimmed, user: knownUser) { return }
             // 仍然在后台**静默**复核一次(不置 .checking、不转圈):Token 可能是从别处导进来的,
             // 跟存着的用户名对不上;真对不上时下面会把 state 纠正过来。
             task = Task { [weak self] in
@@ -98,39 +97,24 @@ final class ListenBrainzTokenCheck: ObservableObject {
         state = .valid(user: user)
     }
 
+    /// 校验通过过的 Token(进程内),`recheckInterval` 内快速路径不再静默复核。
+    private static var memo = ListenBrainzTokenValidation.Memo()
+
+    /// 经 ListenBrainz 那条限速队列发(记请求审计),发往配置里的 `api_root`。
     private static func validate(token: String) async -> State {
-        guard let url = URL(string: "https://api.listenbrainz.org/1/validate-token") else {
-            return .unreachable
+        let root = ConfigStore.shared.listenBrainzAPIRoot
+        let request = ListenBrainzTokenValidation.request(root: root, token: token)
+        let outcome: State
+        switch await ListenBrainzStatsService.send(request, operation: "validate-token", limiter: ListenBrainzStatsService.shared.limiter) {
+        case .success(let r): outcome = ListenBrainzTokenValidation.outcome(status: r.status, data: r.data)
+        case .failure: outcome = .unreachable
         }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 10
-        request.setValue("Token \(token)", forHTTPHeaderField: "Authorization")
-        let start = Date()
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode
-            NetworkAuditLog.record(service: "listenbrainz", operation: "validate-token", host: url.host ?? "api.listenbrainz.org",
-                                   statusCode: status, durationMs: Date().timeIntervalSince(start) * 1000, error: nil)
-            // 实测(直接打这个接口核对过):Token 不对时服务端回的是
-            // **HTTP 200 + {"valid":false}**,不是 401。所以真正的判据是下面那个 valid 字段,
-            // 这一行只是兜底 —— 万一哪天它改成标准的鉴权失败,也别把 401 当成"网络没问到"。
-            if status == 401 { return .invalid }
-            // 限流、服务端出错:问不出 Token 对不对,不能说成「无效」(那会让人白白去重新生成一个)。
-            if let status, status == 429 || status >= 500 { return .unreachable }
-            guard
-                let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return .unreachable }
-            guard object["valid"] as? Bool == true else { return .invalid }
-            // valid 为真却没给用户名,当成没问到 —— 别把空字符串写进配置。
-            guard let user = object["user_name"] as? String, !user.isEmpty else {
-                return .unreachable
-            }
-            return .valid(user: user)
-        } catch {
-            NetworkAuditLog.record(service: "listenbrainz", operation: "validate-token", host: url.host ?? "api.listenbrainz.org",
-                                   statusCode: nil, durationMs: Date().timeIntervalSince(start) * 1000, error: error)
-            return .unreachable
+        switch outcome {
+        case .valid(let user): memo.remember(root: root, token: token, user: user)
+        case .invalid: memo.forget(root: root, token: token)
+        default: break
         }
+        return outcome
     }
 }
 

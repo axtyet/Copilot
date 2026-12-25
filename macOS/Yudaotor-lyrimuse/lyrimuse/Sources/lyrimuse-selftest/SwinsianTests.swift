@@ -1,12 +1,14 @@
 import Foundation
 import LyrimuseCore
 
+private typealias C = MusicPlaybackController
+private typealias H = SwinsianPlayhead
+private typealias I = SwinsianPlayerInfo
+
 /// Swinsian:通知与脚本读数的解法、位置表(两份锚点取最新、脚本整秒核对出跳转、盯整秒跳变对时)、按开着的文件认曲目、接线契约。
 /// 时刻照真机录到的数(咔哒文件 2 秒一声,声音从 0 秒起出在 11.049;`t(x)` = 1793959900 + x)。
 @MainActor
 func runSwinsianTests() {
-    typealias I = SwinsianPlayerInfo
-    typealias H = SwinsianPlayhead
     func t(_ x: Double) -> Date { Date(timeIntervalSince1970: 1_793_959_900 + x) }
     func near(_ a: Double, _ b: Double, _ tol: Double = 0.03) -> Bool { abs(a - b) <= tol }
 
@@ -85,6 +87,10 @@ func runSwinsianTests() {
         let a = H.Anchor(track: "k", elapsed: 0, at: t(10.8548), playing: true)
         let b = H.Anchor(track: "k", elapsed: 0, at: t(11.3032), playing: true)
         expectEqual(H.newest([a, b, nil], track: "k", playing: true), b, "Swinsian 表: 两份锚点取最新的")
+        let micro = H.Anchor(track: "k", elapsed: 1.2, at: t(12.3), playing: true)
+        expectEqual([H.sameAnchor(micro, H.Anchor(track: "k", elapsed: 1.2 + 0.0000004, at: t(12.3), playing: true)),
+                     H.sameAnchor(micro, H.Anchor(track: "k", elapsed: 1.20001, at: t(12.3), playing: true))],
+                    [true, false], "Swinsian 表: 单问那份进度是原始浮点,跟整微秒差不到 2 微秒算同一份,差 10 微秒不算")
         expectEqual(H.newest([a, H.Anchor(track: "other", elapsed: 0, at: t(20), playing: true)], track: "k", playing: true), a,
                     "Swinsian 表: 别的曲目的锚点不算")
         expectEqual(H.newest([a, H.Anchor(track: "k", elapsed: 3, at: t(20), playing: false)], track: "k", playing: true), a,
@@ -215,7 +221,6 @@ func runSwinsianTests() {
 
     // ---- 循环、随机、音量 ----
     do {
-        typealias C = MusicPlaybackController
         func parsed(_ out: String) -> String {
             guard let r = C.swinsianControls(fromScriptOutput: out) else { return "nil" }
             return "\(r.mode.map { "\($0)" } ?? "nil")/\(r.volume.map(String.init) ?? "nil")"
@@ -236,7 +241,6 @@ func runSwinsianTests() {
 
     // ---- 焦点被占时的播放控制 ----
     do {
-        typealias C = MusicPlaybackController
         func route(_ command: String) -> C.ControlRoute {
             C.controlRoute(exclusivelyAppleMusic: false, focusFallback: nil, focusHeldElsewhere: true,
                            directQueryFallback: .swinsian, mediaControlCommand: command)
@@ -292,7 +296,7 @@ func runSwinsianTests() {
                     "Swinsian 接线: 开着的文件认不到时按通知、脚本给的路径写 local_file")
         let client = src("LyrimuseCore/Local/MediaControlClient.swift")
         expectEqual(sourceHas(client, "swinsian: () => \\(SwinsianPlayerInfo.script)"), true, "Swinsian 接线: 常驻 osascript 能跑它的脚本")
-        expectEqual(sourceHas(client, "reportedElapsed = amazonPosition ?? radioPosition ?? pine?.position ?? cog?.position ?? iina?.position ?? swinsian?.position ?? foobarLoop ?? stretched")
+        expectEqual(sourceHas(client, "let positions: [Double?] = [amazonPosition, radioPosition, pine?.position, cog?.position, iina?.position, vlc?.position, bodian?.position, swinsian?.position, foobarLoop, stretched]")
                     && sourceHas(client, "if pine?.precise == true || cog?.precise == true || swinsian?.precise == true { snapshot.positionIsPrecise = true }"),
                     true, "Swinsian 接线: 主路径的位置换成那块表,量准了标精确")
         expectEqual(sourceHas(client, "if target.bundleID == SwinsianPlayerInfo.bundleID {\nsnapshot = swinsianProbedSnapshot(probed.snapshot, anchor: probed.anchor, now: now)"),

@@ -218,7 +218,9 @@ final class OverlayLyricScrollView: NSView {
         let imagesChanged = spec.map { !OverlayScrollingLyricRow.Spec.sameImages($0, next) } ?? true
         let timingChanged = spec?.paused != next.paused || spec?.pacedWindow != next.pacedWindow
             || spec?.timingEpoch != next.timingEpoch || spec?.rate != next.rate || spec?.still != next.still
-            || spec?.rainbowPaused != next.rainbowPaused
+            || spec?.rainbowPaused != next.rainbowPaused || spec?.restsAtLineStart != next.restsAtLineStart
+        // 居中偏移只改摆位、不算换图,同一句显示着时换了排法也要当场挪过去。
+        let placementChanged = spec?.centerShift != next.centerShift
         spec = next
         if imagesChanged { rebuildImages(spec: next) }
         // 在跑时动画不在(首次装上 / 上一轮判成不用滚)要重装;停着时本来就不装动画,不算缺。
@@ -227,7 +229,7 @@ final class OverlayLyricScrollView: NSView {
         let missing = !next.paused && !nothingToAnimate
             && contentLayer.animation(forKey: Self.scrollKey) == nil
             && fillClipLayer.animation(forKey: Self.fillKey) == nil
-        guard imagesChanged || timingChanged || missing || drifted(nowMs: nowMs) else { return }
+        guard imagesChanged || timingChanged || placementChanged || missing || drifted(nowMs: nowMs) else { return }
         place(nowMs: nowMs, reinstall: true)
     }
 
@@ -456,12 +458,32 @@ final class OverlayLyricScrollView: NSView {
             layer.removeAnimation(forKey: key)
         }
         let running = reinstall && !spec.paused && !spec.still
-        applyEdgeFade(viewWidth: viewW, layoutWidth: layoutW, offset: offset, nowMs: nowMs, running: running)
+        let restsAtStart = spec.paused && spec.restsAtLineStart && !spec.still && offset > 0
+        if restsAtStart { easeToLineStart(from: restingX - pixelAligned(offset), to: restingX) }
+        applyEdgeFade(viewWidth: viewW, layoutWidth: layoutW, offset: restsAtStart ? 0 : offset, nowMs: nowMs, running: running)
         applyRainbowFlow(period: pixelAligned(RainbowLyrics.cycleWidth(textWidth: layoutW, viewWidth: viewW)),
                          flowing: !(spec.rainbowPaused ?? spec.paused) && !spec.still)
         guard running else { return }
         installFill(nowMs: nowMs)
         installScroll(nowMs: nowMs, restingX: restingX)
+    }
+
+    /// 暂停时停在滚到半截的这一句回到句首(`Spec.restsAtLineStart`):模型值放句首,一条延后 `pausedRestDelay` 起步的
+    /// 缓动盖着,延后的那一段停在原处。挂在滚动那个键上,恢复播放重装时一起摘掉。
+    private func easeToLineStart(from: CGFloat, to: CGFloat) {
+        let y = restingY
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        contentLayer.position = CGPoint(x: to, y: y)
+        CATransaction.commit()
+        let ease = CABasicAnimation(keyPath: "position")
+        ease.fromValue = CGPoint(x: from, y: y)
+        ease.toValue = CGPoint(x: to, y: y)
+        ease.beginTime = contentLayer.convertTime(CACurrentMediaTime(), from: nil) + MarqueeMath.pausedRestDelay
+        ease.duration = MarqueeMath.pausedRestDuration
+        ease.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        ease.fillMode = .backwards
+        contentLayer.add(ease, forKey: Self.scrollKey)
     }
 
     /// 长图在视图里垂直居中的落点,对齐到整像素。按不含出框加高的高度居中、再往下挪 `inkPadBottom`:
@@ -470,11 +492,15 @@ final class OverlayLyricScrollView: NSView {
         pixelAligned((bounds.height - (boxHeight - inkPadTop - inkPadBottom)) / 2) - inkPadBottom
     }
 
-    /// 从右往左的行在翻转过的坐标里摆,左右对调,落在用户选的那一侧。
+    /// 从右往左的行在翻转过的坐标里摆,左右对调,落在用户选的那一侧;居中偏移(`Spec.centerShift`)按看到的方向给,
+    /// 翻转过的坐标里取反。
     private func restingOriginX(viewWidth: CGFloat, layoutWidth: CGFloat) -> CGFloat {
         switch spec?.alignment ?? .center {
         case .leading: return rightToLeft ? viewWidth - layoutWidth : 0
-        case .center: return (viewWidth - layoutWidth) / 2
+        case .center:
+            let shift = spec?.centerShift ?? 0
+            return OverlayScrollingLyricRow.Spec.centeredOriginX(viewWidth: viewWidth, layoutWidth: layoutWidth,
+                                                                 shift: rightToLeft ? -shift : shift)
         case .trailing: return rightToLeft ? 0 : viewWidth - layoutWidth
         }
     }

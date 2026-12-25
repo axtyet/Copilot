@@ -22,8 +22,9 @@ import (
 // (含单曲循环重开)改写这一行,比系统报这一项早 0.3～0.5 秒。这一行是 JSON 数组,第一个元素的 rawJsonString 是整条曲目 JSON
 // (id、name、ar、al、duration;节目多一个非空的 clientDjProgram,ar 是主播)。
 //
-// 引擎拿它做两件事:放的是节目时写一份单集名单 lyrimuse-netease-ipad-episodes.json(约定同 neteasepodcast.go 的名单,
-// App 两份一起认);Mac 版队列里认不出这首时,按它给出歌曲 id(neteasePlayingSong / neteasePlayingTrack)。见 02 章决策 199。
+// 引擎拿它做两件事:写一份 lyrimuse-netease-ipad-episodes.json 给 App,放的是节目时里面是这一集(约定同 neteasepodcast.go 的
+// 名单,App 两份一起认),放的是歌时里面是这首歌的歌名歌手(App 靠它认出「锁屏歌词」的歌词帧);Mac 版队列里认不出这首时,
+// 按它给出歌曲 id(neteasePlayingSong / neteasePlayingTrack)。见 02 章决策 199、405。
 
 // neteaseIPadKVOverride 让单测把库指到临时路径。空 = 用真实路径。
 var neteaseIPadKVOverride string
@@ -144,18 +145,18 @@ func neteaseIPadQuery(path, query string) ([]byte, error) {
 	return exec.CommandContext(ctx, "/usr/bin/sqlite3", "-json", uri, neteaseIPadNowPlayingSQL).Output()
 }
 
-// neteaseIPadStamp:库和 -wal 的修改时间、大小,两份都没变就是那一行没变。
-type neteaseIPadStamp struct {
+// sqliteWALStamp:WAL 模式的库和它 -wal 的修改时间、大小,两份都没变就是内容没变。只看主文件不行:检查点之前新写的只在 -wal 里。
+type sqliteWALStamp struct {
 	dbMod, walMod   time.Time
 	dbSize, walSize int64
 }
 
-func neteaseIPadStampOf(path string) (neteaseIPadStamp, error) {
+func sqliteWALStampOf(path string) (sqliteWALStamp, error) {
 	st, err := os.Stat(path)
 	if err != nil {
-		return neteaseIPadStamp{}, err
+		return sqliteWALStamp{}, err
 	}
-	s := neteaseIPadStamp{dbMod: st.ModTime(), dbSize: st.Size()}
+	s := sqliteWALStamp{dbMod: st.ModTime(), dbSize: st.Size()}
 	if wal, err := os.Stat(path + "-wal"); err == nil {
 		s.walMod, s.walSize = wal.ModTime(), wal.Size()
 	}
@@ -165,7 +166,7 @@ func neteaseIPadStampOf(path string) (neteaseIPadStamp, error) {
 var (
 	neteaseIPadMu        sync.Mutex
 	neteaseIPadSeenPath  string
-	neteaseIPadSeenStamp neteaseIPadStamp
+	neteaseIPadSeenStamp sqliteWALStamp
 	neteaseIPadSeenItem  neteaseIPadItem
 	neteaseIPadSeenOK    bool
 )
@@ -177,7 +178,7 @@ func neteaseIPadNowPlaying() (neteaseIPadItem, bool) {
 	if path == "" {
 		return neteaseIPadItem{}, false
 	}
-	stamp, err := neteaseIPadStampOf(path)
+	stamp, err := sqliteWALStampOf(path)
 	if err != nil {
 		return neteaseIPadItem{}, false
 	}
@@ -238,18 +239,32 @@ func neteaseIPadPlayingTrack(artist, title, album string, durationSecs float64) 
 	return t, true
 }
 
+// neteaseIPadSong 是此刻放的这首歌:歌名(不带别名)和全部歌手(系统那份 artist 按这个顺序用「/」连)。App 的
+// NetEaseIPadNowPlaying.current(fromStateJSON:) 读它,键名两边要一致。
+type neteaseIPadSong struct {
+	Title   string   `json:"title"`
+	Artists []string `json:"artists"`
+}
+
+type neteaseIPadState struct {
+	UpdatedAt int64            `json:"updatedAt"`
+	Episodes  []neteaseEpisode `json:"episodes"`
+	// Song:放的是歌才有;节目、没有歌手的不写。
+	Song *neteaseIPadSong `json:"song,omitempty"`
+}
+
 // neteaseIPadEpisodesPublisher 照 neteaseEpisodesPublisher 的约定写 iPad 版的单集名单:读得到那一行就有这份文件,
-// 是节目时里面是这一集(单集名 + 主播),是歌时是空数组;读不到时删掉。库没变、内容没变都不重写。
+// 是节目时里面是这一集(单集名 + 主播),是歌时单集是空数组、另带这首歌;读不到时删掉。库没变、内容没变都不重写。
 type neteaseIPadEpisodesPublisher struct {
 	statePath string
 	dbPath    string
 	seen      bool
-	stamp     neteaseIPadStamp
+	stamp     sqliteWALStamp
 	written   []byte
 }
 
 func (p *neteaseIPadEpisodesPublisher) refresh() bool {
-	stamp, err := neteaseIPadStampOf(p.dbPath)
+	stamp, err := sqliteWALStampOf(p.dbPath)
 	if err == nil && p.seen && stamp == p.stamp {
 		return p.written != nil
 	}
@@ -263,15 +278,18 @@ func (p *neteaseIPadEpisodesPublisher) refresh() bool {
 		p.withdraw()
 		return false
 	}
-	episodes := []neteaseEpisode{}
+	state := neteaseIPadState{Episodes: []neteaseEpisode{}}
 	if it.Program {
-		episodes = append(episodes, neteaseEpisode{Title: it.Name, Host: strings.Join(it.Artists, "/")})
+		state.Episodes = append(state.Episodes, neteaseEpisode{Title: it.Name, Host: strings.Join(it.Artists, "/")})
+	} else if len(it.Artists) > 0 {
+		state.Song = &neteaseIPadSong{Title: it.Name, Artists: it.Artists}
 	}
-	key, _ := json.Marshal(episodes)
+	key, _ := json.Marshal(state)
 	if p.written != nil && bytes.Equal(p.written, key) {
 		return true
 	}
-	body, _ := json.Marshal(neteaseEpisodesState{UpdatedAt: time.Now().Unix(), Episodes: episodes})
+	state.UpdatedAt = time.Now().Unix()
+	body, _ := json.Marshal(state)
 	if writeFileAtomic(p.statePath, body) != nil {
 		p.forget()
 		return false

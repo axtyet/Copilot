@@ -66,9 +66,10 @@ final class PlayerHealthMonitor: ObservableObject {
     }
 
     /// 这几家里自动化权限缺着的(查询不弹窗,超时当没被拒)。不在主线程上跑:挑查哪个版本、判在不在跑都可能要问
-    /// launchservicesd,`refresh` 每 2 秒一拍。见 02 章决策 262。
+    /// launchservicesd,`refresh` 每 2 秒一拍。见 02 章决策 262。只有问不出结论的那几家才判在不在跑,整轮最多翻一遍进程表(02 章决策 382)。
     nonisolated static func automationMissing(_ targets: [PlaybackPlayer]) async -> Set<PlaybackPlayer> {
         var missing: Set<PlaybackPlayer> = []
+        let table = PlayerProcess.ProcessTable()
         for player in targets {
             let bundleID = PlayerBundleAliases.automationBundleID(for: player)
             let status = await MusicAutomationPermission.status(bundleID: bundleID, askIfNeeded: false)
@@ -79,7 +80,7 @@ final class PlayerHealthMonitor: ObservableObject {
             case nil: nil
             }
             if PlayerHealth.automationIsMissing(
-                grant, isRunning: MusicAutomationPermission.isRunning(bundleID: bundleID)) {
+                grant, isRunning: MusicAutomationPermission.isRunning(bundleID: bundleID, table: table)) {
                 missing.insert(player)
             }
         }
@@ -99,7 +100,7 @@ final class PlayerHealthMonitor: ObservableObject {
         let accessibility = AccessibilityPermission.shared
         accessibility.refresh()
         let accessibilityMissing = PlayerHealth.accessibilityMissingPlayers(
-            visible: accessibility.visiblePlayers(for: selection), trusted: accessibility.trusted)
+            visible: accessibility.visiblePlayers(for: selection), allows: { accessibility.missing([$0]).isEmpty })
         let automation = await automationMissing(targets)
         return targets.filter { automation.contains($0) }.map { Telemetry.permissionTag(.automation, $0) }
             + fullDiskDenied.map { Telemetry.permissionTag(.fullDisk, $0) }
@@ -122,7 +123,7 @@ final class PlayerHealthMonitor: ObservableObject {
         let accessibility = AccessibilityPermission.shared
         accessibility.refresh()
         let accessibilityMissing = PlayerHealth.accessibilityMissingPlayers(
-            visible: accessibility.visiblePlayers(for: selection), trusted: accessibility.trusted)
+            visible: accessibility.visiblePlayers(for: selection), allows: { accessibility.missing([$0]).isEmpty })
         // 跨进程的查询和读文件都下到后台:launchctl 在 Task.detached 里,AE 权限走
         // `MusicAutomationPermission.status`(专用线程 + 超时,超时当"没被拒"),完全磁盘访问的状态文件走
         // `FullDiskAccessPermission.reload`;结果回到主 actor 再碰 self。askIfNeeded 必须是 false——这里绝不能弹系统授权框。
@@ -181,6 +182,14 @@ final class PlayerHealthMonitor: ObservableObject {
             if !queue.isEmpty {
                 parts.append(String(format: L10n.t("未获得完全磁盘访问权限，无法读取 %@ 的播放队列"), names(queue)))
             }
+            let transcripts = fullDiskAccessDeniedPlayers.filter { $0.fullDiskAccessUse == .readsTranscripts }
+            if !transcripts.isEmpty {
+                parts.append(String(format: L10n.t("未获得完全磁盘访问权限，无法读取 %@ 的单集文字稿"), names(transcripts)))
+            }
+            let songCache = fullDiskAccessDeniedPlayers.filter { $0.fullDiskAccessUse == .readsSongCache }
+            if !songCache.isEmpty {
+                parts.append(String(format: L10n.t("未获得完全磁盘访问权限，无法读取 %@ 的歌曲时长、歌词和歌曲页"), names(songCache)))
+            }
             return parts.joined(separator: L10n.t("；"))
         case .accessibilityMissing:
             // 按用途分开说(`accessibilityUse`):读进度的那几家校准不了,按菜单项的那几家不显示随机、循环、喜欢键,只按喜欢的那几家没有喜欢键,reAMP 没有随机、循环键、失焦时也控制不了。
@@ -221,7 +230,7 @@ final class PlayerHealthMonitor: ObservableObject {
             if !windowControls.isEmpty {
                 parts.append(String(format: L10n.t("未获得辅助功能权限，%@ 不显示随机、循环按钮和音量调节"), names(windowControls)))
             }
-            let modeKey = accessibilityMissingPlayers.filter { [.switchesModeAndTransport, .pressesWebPlayBar].contains($0.accessibilityUse) }
+            let modeKey = accessibilityMissingPlayers.filter { [.switchesModeAndTransport, .pressesPlayBar].contains($0.accessibilityUse) }
             if !modeKey.isEmpty {
                 parts.append(String(format: L10n.t("未获得辅助功能权限，%@ 不显示随机、循环与喜欢按钮，失去系统媒体焦点时也无法控制暂停、恢复和切换上一首或下一首"), names(modeKey)))
             }

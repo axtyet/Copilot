@@ -60,6 +60,16 @@ struct TouchBarPreviewStage: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var hoveredHotspot: Hotspot?
     @State private var presentedHotspot: Hotspot?
+    /// 「展开/收起触控栏歌词」快捷键录了没有,「隐藏收起键」生不生效要看它(同本体)。
+    @State private var collapseHotkeyRecorded = TouchBarCollapseHotkey.isRecorded
+
+    /// 「隐藏收起键」此刻生效没有,判据同本体(`TouchBarSlot.hidesCollapseKey`):生效时不画左端的收起键,后面那一排贴左缘。
+    private var hidesCollapseKey: Bool {
+        TouchBarSlot.hidesCollapseKey(
+            requested: settings.touchBarHidesCollapseKey,
+            fullWidth: settings.touchBarHidesControlStrip && TouchBarPrivateAPI.supportsHidingControlStrip,
+            showsMoreKey: settings.touchBarShowsMoreKey, hotkeyRecorded: collapseHotkeyRecorded)
+    }
 
     /// 预览上能点的几块:歌词那一格开「内容」,封面、三键、「⋯」键、收起键、右边的功能栏开「布局」。「颜色」管整条的颜色,
     /// 没有单独一块,从工具栏进。
@@ -97,7 +107,8 @@ struct TouchBarPreviewStage: View {
         let lyricsWidth = CGFloat(TouchBarLyricsStyle.lyricsWidth(showsArtwork: settings.touchBarShowsArtwork,
                                                                   showsControls: settings.touchBarShowsControls,
                                                                   hidesControlStrip: hidesStrip, escapeKey: escapeKey,
-                                                                  showsMoreKey: settings.touchBarShowsMoreKey))
+                                                                  showsMoreKey: settings.touchBarShowsMoreKey,
+                                                                  hidesCollapseKey: hidesCollapseKey))
         let inputs = TouchBarLyricsCell.Inputs(
             startMs: snapshot.startMs, dwellMs: snapshot.dwellMs, isPlaying: snapshot.lyricsClockRunning,
             timingEpoch: snapshot.timingEpoch, rate: snapshot.rate, font: font,
@@ -108,7 +119,14 @@ struct TouchBarPreviewStage: View {
             karaoke: settings.touchBarLyricsKaraoke,
             alignment: settings.touchBarLyricsAlignment,
             still: reduceMotion,
-            rainbow: settings.touchBarLyricsColorMode == .rainbow)
+            rainbow: settings.touchBarLyricsColorMode == .rainbow,
+            centerShift: TouchBarLyricsStyle.centerShift(
+                slots: TouchBarSlot.order(artworkSide: settings.touchBarArtworkSide,
+                                          controlsSide: settings.touchBarControlsSide,
+                                          showsArtwork: settings.touchBarShowsArtwork,
+                                          showsControls: settings.touchBarShowsControls,
+                                          showsCollapseKey: false, showsMoreKey: settings.touchBarShowsMoreKey),
+                escapeKey: escapeKey, fullWidth: hidesStrip, hidesCollapseKey: hidesCollapseKey))
         var spec = TouchBarLyricsCell.spec(for: content, inputs)
         var secondarySpec = TouchBarLyricsCell.secondarySpec(
             for: content, kind: snapshot.secondary,
@@ -121,7 +139,8 @@ struct TouchBarPreviewStage: View {
         let scrolls = !reduceMotion && (TouchBarLyricsCell.text(for: content).map {
             MenuBarMarqueeRenderer.width(of: $0, font: font) > lyricsWidth + 0.5
         } ?? false)
-        let rows = LyricRows(main: spec, secondary: secondarySpec, twoRows: snapshot.secondary.showsSecondaryRow)
+        let rows = LyricRows(main: spec, secondary: secondarySpec, twoRows: snapshot.secondary.showsSecondaryRow,
+                             readingOnTop: snapshot.secondary.readingSitsAboveMain(settings.perWordReadingPosition))
         return VStack(spacing: SectionPreviewMetrics.captionSpacing) {
             stage(rows: rows, lyricsWidth: lyricsWidth, hidesStrip: hidesStrip, escapeKey: escapeKey, snapshot: snapshot)
             Text(scrolls ? L10n.t("预览 · 左右滚动查看完整内容 · 本句较长，将横向滚动") : L10n.t("预览 · 左右滚动查看完整内容"))
@@ -132,6 +151,9 @@ struct TouchBarPreviewStage: View {
         }
         .frame(maxWidth: .infinity)
         .onAppear { feed.restart() }
+        .onReceive(NotificationCenter.default.publisher(for: TouchBarCollapseHotkey.changeNotification)) { _ in
+            collapseHotkeyRecorded = TouchBarCollapseHotkey.isRecorded
+        }
     }
 
     /// 示例句带上译文和读音(下一句在 `body` 里给),副行切到哪一档都有字。
@@ -140,11 +162,12 @@ struct TouchBarPreviewStage: View {
                                mainText: L10n.t("这里是一句歌词示例"), words: nil, wordGroups: nil, side: nil))
     }
 
-    /// 歌词那一格的两行规格;一行时 `secondary` 恒为 nil。
+    /// 歌词那一格的两行规格;一行时 `secondary` 恒为 nil。`readingOnTop` 同本体:副行是读音、「注音位置」选上方时两格对调。
     private struct LyricRows {
         var main: OverlayScrollingLyricRow.Spec?
         var secondary: OverlayScrollingLyricRow.Spec?
         var twoRows: Bool
+        var readingOnTop: Bool
     }
 
     private func stage(rows: LyricRows, lyricsWidth: CGFloat, hidesStrip: Bool, escapeKey: Bool,
@@ -187,7 +210,8 @@ struct TouchBarPreviewStage: View {
     private func bar(rows: LyricRows, lyricsWidth: CGFloat, hidesStrip: Bool, escapeKey: Bool,
                      snapshot: TouchBarPreviewFeed.Snapshot) -> some View {
         let escapeSlot = escapeKey ? CGFloat(TouchBarLyricsStyle.escapeSlotWidth) : 0
-        // 收起键一直画在同一个位置(系统的 ✕,或者本体自己那颗样子相同的),不进下面这一排。
+        // 收起键画在同一个位置(系统的 ✕,或者本体自己那颗样子相同的),不进下面这一排;「隐藏收起键」生效时不画。
+        let hidesCollapse = hidesCollapseKey
         let slots = TouchBarSlot.order(
             artworkSide: settings.touchBarArtworkSide, controlsSide: settings.touchBarControlsSide,
             showsArtwork: settings.touchBarShowsArtwork, showsControls: settings.touchBarShowsControls,
@@ -198,14 +222,16 @@ struct TouchBarPreviewStage: View {
                 escapeKeyCap
                     .accessibilityHidden(true)
             }
-            closeBox
-                .offset(x: escapeSlot + TouchBarLyricsCell.closeBoxCenterX - TouchBarLyricsCell.closeBoxDiameter / 2)
-                .accessibilityHidden(true)
-            // 收起键那一段的可点区域:宽同自己那颗收起键,贴左缘(第一代跟在 esc 键后面)。
-            Color.clear
-                .frame(width: CGFloat(TouchBarLyricsStyle.collapseItemWidth), height: Self.barSize.height)
-                .overlay { hotspot(.collapse) }
-                .padding(.leading, escapeSlot)
+            if !hidesCollapse {
+                closeBox
+                    .offset(x: escapeSlot + TouchBarLyricsCell.closeBoxCenterX - TouchBarLyricsCell.closeBoxDiameter / 2)
+                    .accessibilityHidden(true)
+                // 收起键那一段的可点区域:宽同自己那颗收起键,贴左缘(第一代跟在 esc 键后面)。
+                Color.clear
+                    .frame(width: CGFloat(TouchBarLyricsStyle.collapseItemWidth), height: Self.barSize.height)
+                    .overlay { hotspot(.collapse) }
+                    .padding(.leading, escapeSlot)
+            }
             HStack(spacing: TouchBarLyricsCell.itemSpacing) {
                 ForEach(slots, id: \.self) { slot in
                     item(slot, rows: rows, lyricsWidth: lyricsWidth, snapshot: snapshot)
@@ -213,7 +239,7 @@ struct TouchBarPreviewStage: View {
             }
             // 用 padding 不用 offset 摆到第一项的位置:浮层认的是布局 frame,offset 是几何效果、挪不动它
             // (同 `LyricsWindowPreviewStage` 那块顶部信息)。
-            .padding(.leading, escapeSlot + CGFloat(TouchBarLyricsStyle.firstItemX))
+            .padding(.leading, escapeSlot + (hidesCollapse ? 0 : CGFloat(TouchBarLyricsStyle.firstItemX)))
             if !hidesStrip {
                 controlStrip
                     .accessibilityHidden(true)
@@ -254,18 +280,19 @@ struct TouchBarPreviewStage: View {
         }
     }
 
-    /// 歌词那一格:一行时占满整条高、垂直居中;副行开着时两行各占一格,落点同本体(`TouchBarLyricsStyle.twoRow*`,
-    /// 两格上下叠一点、各探出触控栏一点,探出去的只是位图的留白)。
+    /// 歌词那一格:一行时占满整条高、垂直居中;副行开着时两行各占一格,落点同本体(`TouchBarLyricsStyle.twoRowTops`,
+    /// 两格上下叠一点、各探出触控栏一点,探出去的只是位图的留白;读音在上时两格对调)。
     @ViewBuilder
     private func lyricCell(_ rows: LyricRows) -> some View {
         if rows.twoRows {
+            let tops = TouchBarLyricsStyle.twoRowTops(readingOnTop: rows.readingOnTop)
             ZStack(alignment: .topLeading) {
                 lyricRow(rows.main)
                     .frame(height: CGFloat(TouchBarLyricsStyle.twoRowMainHeight))
-                    .offset(y: CGFloat(TouchBarLyricsStyle.twoRowMainTop))
+                    .offset(y: CGFloat(tops.main))
                 lyricRow(rows.secondary)
                     .frame(height: CGFloat(TouchBarLyricsStyle.twoRowSecondaryHeight))
-                    .offset(y: CGFloat(TouchBarLyricsStyle.twoRowSecondaryTop))
+                    .offset(y: CGFloat(tops.secondary))
             }
         } else {
             lyricRow(rows.main)

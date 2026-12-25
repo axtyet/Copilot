@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import LyrimuseCoreBase
 
 /// 跑马灯(MarqueeText)的纯几何判定。
 ///
@@ -14,6 +15,12 @@ public enum MarqueeMath {
 
     /// 值得滚的死区。差这么一点点滚起来只是抖一下,不如不动;留给测量误差。
     public static let deadZone: CGFloat = 4
+
+    /// 宿主暂停多久之后,放不下、停在滚到半截的那一句回到句首(面板「正在播放」卡、设置页菜单栏预览,06 章决策 123)。
+    /// 状态栏那一格不回(决策 108)。
+    public static let pausedRestDelay: Double = 1
+    /// 回到句首那一下缓动多久(图层行;SwiftUI 跑马灯照它一贯的规矩瞬时归位)。
+    public static let pausedRestDuration: Double = 0.5
 
     public static func isOverflowing(contentWidth: CGFloat, containerWidth: CGFloat) -> Bool {
         containerWidth > 0
@@ -183,5 +190,31 @@ public struct MarqueeCycle: Equatable {
         guard period > 0 else { return 0 }
         let r = time.truncatingRemainder(dividingBy: period)
         return r < 0 ? r + period : r
+    }
+}
+
+/// 图层跑马灯什么时候停在原地(App 侧 `LayerMarqueeNSView`):暂停 / 停播,或开着悬停暂停时光标压在上面。两样任一还在就
+/// 接着停,都没了才从停住的偏移接着滚(`MarqueeCycle.resumeTime`),不跳回句首。见 07 章决策 229。
+public struct MarqueeHold: Equatable, Sendable {
+    public var paused: Bool
+    public var pausesOnHover: Bool
+    public var hovering: Bool
+
+    public init(paused: Bool = false, pausesOnHover: Bool = false, hovering: Bool = false) {
+        self.paused = paused
+        self.pausesOnHover = pausesOnHover
+        self.hovering = hovering
+    }
+
+    public var holds: Bool { paused || (pausesOnHover && hovering) }
+
+    public enum Change: Equatable, Sendable {
+        case none, freeze, resume
+    }
+
+    /// 从 `old` 变到现在该停住、接着滚,还是不动。
+    public func change(from old: MarqueeHold) -> Change {
+        guard old.holds != holds else { return .none }
+        return holds ? .freeze : .resume
     }
 }

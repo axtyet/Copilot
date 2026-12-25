@@ -56,6 +56,8 @@ var (
 	catalogNoiseExplicitRe = regexp.MustCompile(`^explicit(\s+version)?$`)
 )
 
+var catalogAmbientSoundsRe = regexp.MustCompile(`\bsounds\b`)
+
 // 客串署名前缀。 前缀后必须跟点或空格、且署名非空 —— 这道守卫挡的是
 // `(Feathers)` / `(Without You)` / `(Within Temptation)` 这类只是巧合同头的词组。
 var catalogCreditPrefixes = []string{"featuring", "feat", "ft", "with"}
@@ -78,7 +80,9 @@ var catalogNonCreditHeadWords = map[string]bool{
 // 混着别的词的副题(`(Live 2014 Remaster)`)也不动 —— 宁可漏合,也不能把两份不同的
 // 音频折成一首后把收听记到错的条目上(写进 Last.fm 的 scrobble 基本删不掉)。
 //
-// 口径与 App 侧 `PlayCountVariants.isCatalogNoiseSubtitle` 一致,共用样例 shared/testdata/catalog-noise-subtitles.json
+// 影视出处(`(From "Top Gun")`)也剥,曲名只剩配乐的通用叫法时除外,见 strippableSubtitle。
+//
+// 口径与 App 侧 `PlayCountVariants.strippableSubtitle` 一致,共用样例 shared/testdata/catalog-noise-subtitles.json
 // 两边一起跑,两侧一起改。刻意不收的
 // (`(Clean)` / `(original version)` / `(single version)` / `(國)`/`(粵)`)见那边头注。
 func stripCatalogNoiseSubtitle(title string) string {
@@ -88,10 +92,10 @@ func stripCatalogNoiseSubtitle(title string) string {
 		if m == nil {
 			return t
 		}
-		if !isCatalogNoiseSubtitle(t[m[2]:m[3]]) {
+		stripped := strings.TrimSpace(t[:m[0]])
+		if !strippableSubtitle(stripped, t[m[2]:m[3]]) {
 			return t
 		}
-		stripped := strings.TrimSpace(t[:m[0]])
 		if stripped == "" {
 			return t // 整个曲名就是一对括号,剥完什么都不剩:原样留着
 		}
@@ -128,6 +132,10 @@ func isCatalogNoiseSubtitle(sub string) bool {
 		if prefix == "with" && catalogNonCreditHeadWords[strings.TrimFunc(strings.Fields(credit)[0], func(r rune) bool {
 			return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
 		})] {
+			continue
+		}
+		// 混进环境声的另一份音频:「(with Ocean Sounds)」。
+		if prefix == "with" && catalogAmbientSoundsRe.MatchString(credit) {
 			continue
 		}
 		return true

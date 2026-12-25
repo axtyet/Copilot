@@ -1,11 +1,13 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// Spotify 原生客户端广播的 `com.spotify.client.PlaybackStateChanged` 通知里,能拿来给**这一条曲目分类**
 /// 的那几个键。键名从 Spotify.app 二进制的字符串表核实过:Player State / Track ID / Name /
 /// Artist / Album / Album Artist / Duration / Playback Position / Has Artwork / Popularity / Play Count /
 /// Track Number / Disc Number;**没有** Artwork URL。
 ///
-/// 用途是按 `Track ID` 的类型前缀给这一条分类(`contentKind(ofURI:)`):广告、歌、不是音乐(播客单集、DJ 口播等)。
+/// 用途是按 `Track ID` 的类型前缀给这一条分类(`contentKind(ofURI:)`):广告、歌、播客单集、不是音乐(DJ 口播等)。
 /// 它跟 AppleScript `spotify url` 是同一个值,但通知在换曲那一刻就到(实测比 MediaRemote 那份 now-playing 早,
 /// 广告后开播那首早了约 2.4s),而且不用 fork 子进程。标题不从这里喂状态(02 章决策 1;这是它的第二个窄例外),
 /// 分类结果只在按快照的歌名/歌手核对过之后才生效:广告在 `LocalPlaybackSource.apply()`,不是音乐在
@@ -13,6 +15,9 @@ import Foundation
 ///
 /// 第三个窄例外:问不到 Spotify 的 AppleScript(没授权 / 弹窗挂着)时,`Playback Position` + 收到的时刻当
 /// Spotify 自己的钟用,替掉开播时晚一截的 MediaRemote 锚点(见 `MediaControlClient.spotifyNoticeReading`、02 章决策 63)。
+///
+/// 第四个:播客单集的单集名、节目名(单集的 `Album` 是节目名、`Artist` 空)和原来的时长,问不到脚本时靠它认出这一集
+/// (见 `SpotifyEpisodes`)。
 public struct SpotifyNotificationHint: Equatable, Sendable {
     public let trackID: String
     public let name: String
@@ -23,15 +28,21 @@ public struct SpotifyNotificationHint: Equatable, Sendable {
     /// `Playback Position`(秒):Spotify 自己的钟在发这条通知那一刻的读数。只给问不到 AppleScript 时的位置兜底用,
     /// 见 `MediaControlClient.spotifyNoticeReading`。
     public let position: Double?
+    /// `Album`;播客单集是节目名。
+    public let album: String
+    /// `Duration` 换成秒。
+    public let duration: Double?
 
     public init(trackID: String, name: String, artist: String, receivedAt: Date = Date(),
-                playing: Bool? = nil, position: Double? = nil) {
+                playing: Bool? = nil, position: Double? = nil, album: String = "", duration: Double? = nil) {
         self.trackID = trackID
         self.name = name
         self.artist = artist
         self.receivedAt = receivedAt
         self.playing = playing
         self.position = position
+        self.album = album
+        self.duration = duration
     }
 
     /// 从通知 userInfo 构造。没有 Track ID 的通知 → nil,别拿空串去分类。
@@ -44,7 +55,9 @@ public struct SpotifyNotificationHint: Equatable, Sendable {
                   artist: (info["Artist"] as? String) ?? "",
                   receivedAt: receivedAt,
                   playing: (info["Player State"] as? String).map { $0 == "Playing" },
-                  position: (info["Playback Position"] as? NSNumber)?.doubleValue)
+                  position: (info["Playback Position"] as? NSNumber)?.doubleValue,
+                  album: (info["Album"] as? String) ?? "",
+                  duration: (info["Duration"] as? NSNumber).map { $0.doubleValue / 1000 })
     }
 
     /// `spotify:ad:…` 是广告;其它一律不是(曲目 / 播客节目 / 本地文件)。
@@ -53,16 +66,18 @@ public struct SpotifyNotificationHint: Equatable, Sendable {
     public enum ContentKind: Equatable, Sendable {
         case music
         case ad
+        case episode
         case notMusic
     }
 
-    /// 按 Spotify URI 的类型段分类:`spotify:track:` / `spotify:local:` 是歌,`spotify:ad:` 是广告,其余 `spotify:` 开头的
-    /// (`spotify:episode:` 播客单集、`spotify:media:` DJ 口播,以及有声书等别的类型)都不是音乐。不是 `spotify:` 开头的
+    /// 按 Spotify URI 的类型段分类:`spotify:track:` / `spotify:local:` 是歌,`spotify:ad:` 是广告,
+    /// `spotify:episode:` 是播客单集(见 `SpotifyEpisodes`),其余 `spotify:` 开头的(`spotify:media:` DJ 口播,以及有声书等别的类型)都不是音乐。不是 `spotify:` 开头的
     /// 认不出类型,按歌算,不拦。通知里的 `Track ID` 和 AppleScript 的 `spotify url` 都用这一条。
     public static func contentKind(ofURI uri: String) -> ContentKind {
         let uri = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         if uri.hasPrefix("spotify:ad") { return .ad }
         if uri.hasPrefix("spotify:track:") || uri.hasPrefix("spotify:local:") { return .music }
+        if uri.hasPrefix("spotify:episode:") { return .episode }
         return uri.hasPrefix("spotify:") ? .notMusic : .music
     }
 
@@ -76,6 +91,16 @@ public struct SpotifyNotificationHint: Equatable, Sendable {
         guard !a.isEmpty, a == b else { return false }
         let x = Self.fold(artist), y = Self.fold(snapshotArtist ?? "")
         return x.isEmpty || y.isEmpty || x == y || x.hasPrefix(y) || y.hasPrefix(x)
+    }
+
+    /// 这一条是播客单集。
+    public var isEpisode: Bool { trackID.hasPrefix("spotify:episode:") }
+
+    /// 系统会话这一拍说的是不是这条通知里的单集。单集的会话没有歌手,歌名却不总是单集名:视频单集起播后写成
+    /// 「单集名 • 节目名」,在 Spotify 里翻别的节目页时换成那一页的网页标题。通知在换到下一条时先到,所以通知还是单集、
+    /// 会话又没有歌手,就是它,不看歌名;会话带着歌手的(歌、上一首还没换掉)一律不算。见 02 章决策 378。
+    public func describesEpisode(title: String?, artist snapshotArtist: String?) -> Bool {
+        isEpisode && !Self.fold(title ?? "").isEmpty && Self.fold(snapshotArtist ?? "").isEmpty
     }
 
     static func fold(_ s: String) -> String {

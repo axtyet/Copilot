@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import LyrimuseCore
 import SwiftUI
 
 /// 预览列表要滚到哪一行。`serial` 每发一次加一:同一行再滚一次也算新请求。
@@ -9,6 +10,8 @@ struct LyricsPreviewScrollRequest: Equatable {
         case center
         /// 回到最顶上(还没唱到第一句时)。
         case top
+        /// 视口顶边落在这一行顶边往下这么多的地方:没在跟随时换显示档,留住读到的那一行。
+        case reading(offset: CGFloat)
     }
 
     var row: Int
@@ -26,13 +29,22 @@ struct LyricsPreviewScrollRequest: Equatable {
 ///
 /// 行的位置和内容总高都由内容自己上报(`lyricsPreviewRowFrame`、`LyricsPreviewContentHeightKey`);还没量到就先记着,量到了再滚。
 /// 嵌套的托管视图不继承外面的 SwiftUI 环境,行里要用的环境值由调用方挂在 `content` 上。
-struct LyricsPreviewScrollView<Content: View>: NSViewRepresentable {
+///
+/// `content` 跟上一次交进来的 `==` 时不换托管视图的根视图:换一次就是整份行重新求值、重新排版。换句这类只动一两行的刷新由
+/// 内容自己订阅播放状态去重算,别把它们做进 `==` 比的字段里(见 11 章决策 196)。
+///
+/// 长内容(`rowPlan` 非 nil)只建视口附近的行:容器按滚动位置定建哪几行,经环境交给内容里的 `LyricsPreviewRowColumn`;各行的
+/// 位置记在 `rowBox` 里,没建过的按估算占位。`rowPlan` 为 nil(普通歌曲)时整份常驻,下面这些一概不走。见 11 章决策 204。
+struct LyricsPreviewScrollView<Content: View & Equatable>: NSViewRepresentable {
     var scrollRequest: LyricsPreviewScrollRequest?
     /// 顶边渐隐多高:滚上去的行在顶边淡出,不在上面那排控件底下被齐刷刷切掉。滚动条那一列不渐隐。
     var topFadeHeight: CGFloat
     /// 用户自己滚了一下(滚轮、触控板、拖滚动条);程序滚动不算。
     var onUserScroll: () -> Void
-    @ViewBuilder var content: () -> Content
+    var rowsID: LyricsPreviewRowsID
+    var rowPlan: LyricsPreviewRowPlan?
+    var rowBox: LyricsPreviewRowBox
+    var content: Content
 
     static var scrollAnimationDuration: TimeInterval { 0.45 }
 
@@ -60,13 +72,15 @@ struct LyricsPreviewScrollView<Content: View>: NSViewRepresentable {
         coordinator.scrollView = scrollView
         coordinator.document = document
         coordinator.host = host
+        coordinator.rowBox = rowBox
+        coordinator.watchClip(scrollView.contentView)
         scrollView.shownOffset = { [weak coordinator] in coordinator?.shownOffset() }
         scrollView.onUserScroll = { [weak coordinator] in
             coordinator?.cancelAnimation()
             coordinator?.settle = nil
             coordinator?.onUserScroll()
         }
-        scrollView.onLayout = { [weak coordinator] in coordinator?.relayout() }
+        scrollView.onLayout = { [weak coordinator] in coordinator?.viewportChanged() }
         return scrollView
     }
 
@@ -74,35 +88,30 @@ struct LyricsPreviewScrollView<Content: View>: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.onUserScroll = onUserScroll
         scrollView.topFadeHeight = topFadeHeight
-        // 纵向按理想高度排,总高由内容自己报上来(不在这里量整份内容,见 11 章决策 187);不固定的话 VStack 每一行都要按弹性试排
-        //(见 11 章决策 172)。文档视图比内容高时(新高度还没报到)内容贴顶,行的位置跟画出来的一致。
-        coordinator.host?.rootView = AnyView(
-            content()
-                .fixedSize(horizontal: false, vertical: true)
-                .coordinateSpace(name: LyricsPreviewRowFrameKey.space)
-                .background(GeometryReader { proxy in
-                    Color.clear.preference(key: LyricsPreviewContentHeightKey.self, value: proxy.size.height)
-                })
-                .onPreferenceChange(LyricsPreviewRowFrameKey.self) { [weak coordinator] frames in
-                    coordinator?.rowFramesChanged(frames)
-                }
-                .onPreferenceChange(LyricsPreviewContentHeightKey.self) { [weak coordinator] height in
-                    coordinator?.contentHeightChanged(height)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
+        if coordinator.shownContent != content {
+            coordinator.shownContent = content
+            coordinator.contentStale = true
+        }
+        let keepsPlace = coordinator.adopt(rowPlan, id: rowsID)
+        if rowPlan == nil { coordinator.showContent() }
+        coordinator.syncing = true
         coordinator.relayout()
+        if keepsPlace { coordinator.holdAnchor() }
         if let request = scrollRequest, request.serial != coordinator.handledSerial {
             coordinator.handledSerial = request.serial
             coordinator.pending = request
             coordinator.settle = request.animated ? nil : request
             coordinator.applyPending()
         }
+        coordinator.syncing = false
+        coordinator.buildRows()
     }
 
     static func dismantleNSView(_ scrollView: LyricsPreviewNSScrollView, coordinator: Coordinator) {
         scrollView.onUserScroll = nil
         scrollView.onLayout = nil
         scrollView.shownOffset = { nil }
+        coordinator.stopWatchingClip()
     }
 
     @MainActor
@@ -110,6 +119,9 @@ struct LyricsPreviewScrollView<Content: View>: NSViewRepresentable {
         weak var scrollView: LyricsPreviewNSScrollView?
         weak var document: LyricsPreviewDocumentView?
         var host: QuietHostingView<AnyView>?
+        /// 交进来的最新那份内容;`contentStale` = 还没换进托管视图。
+        var shownContent: Content?
+        var contentStale = false
         var onUserScroll: () -> Void = {}
         var handledSerial: Int?
         var pending: LyricsPreviewScrollRequest?
@@ -117,21 +129,175 @@ struct LyricsPreviewScrollView<Content: View>: NSViewRepresentable {
         /// 用户自己滚、或来了带动画的定位(换句)就作废。
         var settle: LyricsPreviewScrollRequest?
         private var rowFrames: [Int: CGRect] = [:]
+        private var rowsID: LyricsPreviewRowsID?
         /// 内容在当前宽度下排出来的总高(内容自己报的);还没报到时 nil。
         private var contentHeight: CGFloat?
         private var laidOutWidth: CGFloat = -1
         private var laidOutHeight: CGFloat = -1
 
+        // 长内容(`plan` 非 nil)才用的几样。
+        var rowBox = LyricsPreviewRowBox()
+        private var plan: LyricsPreviewRowPlan?
+        /// 各行重估了几次:布局带着它,行没变、只是重估时也重新量一遍。
+        private var rowGeneration = 0
+        private var retryScheduled = false
+        /// 视口顶上那一行:上面的行量到真高、宽度变了时按它把滚动位置挪回来。
+        private var anchor: LyricsPreviewRowStack.Anchor?
+        /// 正在按 `anchor` 挪、或文档在变长变短:这时的滚动不改 `anchor`。
+        private var holdingAnchor = false
+        /// 正在按定位请求滚(或停住滑动)。不是这两种的滚动都算有人在翻:键盘、读屏、选字拖到边上的自动滚动不经过 `onUserScroll`。
+        private var placing = false
+        private var lastScroll: CGFloat = 0
+        /// 正在一起处理新内容和定位请求,处理完统一补建,途中的滚动不各建一次。
+        var syncing = false
+        private var clipObserver: NSObjectProtocol?
+
+        /// 把 `shownContent` 换进托管视图。纵向按理想高度排,总高由内容自己报上来(不在这里量整份内容,见 11 章决策 187);不固定的话
+        /// VStack 每一行都要按弹性试排(见 11 章决策 172)。文档视图比内容高时(新高度还没报到)内容贴顶,行的位置跟画出来的一致。
+        func showContent() {
+            guard contentStale, let content = shownContent else { return }
+            contentStale = false
+            host?.rootView = AnyView(
+                content
+                    .fixedSize(horizontal: false, vertical: true)
+                    .coordinateSpace(name: LyricsPreviewRowFrameKey.space)
+                    .background(GeometryReader { proxy in
+                        Color.clear.preference(key: LyricsPreviewContentHeightKey.self, value: proxy.size.height)
+                    })
+                    .onPreferenceChange(LyricsPreviewRowFrameKey.self) { [weak self] frames in
+                        self?.rowFramesChanged(frames)
+                    }
+                    .onPreferenceChange(LyricsPreviewContentHeightKey.self) { [weak self] height in
+                        self?.contentHeightChanged(height)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .environment(\.lyricsPreviewBuiltRows, plan == nil ? nil : LyricsPreviewBuiltRows(
+                        rows: rowBox.stack?.built ?? [], box: rowBox, generation: rowGeneration)))
+        }
+
         func rowFramesChanged(_ frames: [Int: CGRect]) {
             rowFrames = frames
+            rowsMeasured()
             if pending == nil, let settle { pending = settle }
             applyPending()
+        }
+
+        // MARK: 长内容
+
+        /// 换了内容(歌、显示档、对照):长内容按新的行从头估,`id` 没变时留着量到的高度。返回要不要留住读到的那一行
+        /// (`LyricsPreviewRowsID.keepsPlace`);跟随时随后到的定位请求照样滚到当前句。
+        func adopt(_ new: LyricsPreviewRowPlan?, id: LyricsPreviewRowsID) -> Bool {
+            guard id != rowsID else { return false }
+            let keepsPlace = id.keepsPlace(from: rowsID)
+            rowsID = id
+            if new == nil, plan == nil {
+                if keepsPlace, let place = readingPlace() { settle = place }
+                return false
+            }
+            plan = new
+            rowBox.stack = nil
+            if !keepsPlace { anchor = nil }
+            laidOutWidth = -1
+            return keepsPlace
+        }
+
+        /// 普通歌曲此刻视口顶边压着的那一行。停在最顶上时 nil。
+        private func readingPlace() -> LyricsPreviewScrollRequest? {
+            guard let y = scrollView?.contentView.bounds.origin.y, y > 0,
+                  let row = rowFrames.filter({ $0.value.maxY > y }).min(by: { $0.key < $1.key }) else { return nil }
+            return LyricsPreviewScrollRequest(row: row.key, anchor: .reading(offset: y - row.value.minY), animated: false,
+                                              serial: handledSerial ?? 0)
+        }
+
+        /// 建视口附近的行、拆掉滚远了的;要滚去的那一处还没量到时先把那附近建出来(`applyPending` 等着它)。
+        private func fillRows() {
+            guard rowBox.stack != nil, let clip = scrollView?.contentView else { return }
+            let viewport = clip.bounds.height
+            guard viewport > 0 else { return }
+            if anchor == nil { anchor = rowBox.stack?.anchor(at: clip.bounds.origin.y) }
+            var scrolls = [clip.bounds.origin.y]
+            if let pending, pending.anchor == .center, let target = rowBox.stack?.scroll(centering: pending.row, viewport: viewport) {
+                scrolls.append(clamped(target, clip))
+            }
+            if rowBox.stack?.show(scrolls: scrolls, viewport: viewport, trims: true) == true { contentStale = true }
+        }
+
+        /// 补建并换进托管视图。普通歌曲什么都不做。
+        func buildRows() {
+            guard rowBox.stack != nil else { return }
+            fillRows()
+            showContent()
+            guard pending != nil, !retryScheduled else { return }
+            // 新行的位置跟上一份内容一模一样时 preference 不报,等着的定位在下一轮补做。
+            retryScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                self?.retryScheduled = false
+                self?.applyPending()
+            }
+        }
+
+        /// 可视区大小变了。
+        func viewportChanged() {
+            relayout()
+            holdAnchor()
+            buildRows()
+        }
+
+        /// 建出来的行量到了真高(`LyricsPreviewRowsLayout` 记的):内容总高跟着变,视口顶上那一行留在原处。
+        private func rowsMeasured() {
+            guard rowBox.stack != nil else { return }
+            relayout()
+            holdAnchor()
+        }
+
+        func holdAnchor() {
+            guard let anchor, let y = rowBox.stack?.y(of: anchor), let scrollView else { return }
+            let clip = scrollView.contentView
+            // 先比没收过的:没挪的时候原样留着,拉过头回弹中的滚动位置不碰。
+            guard abs(y - clip.bounds.origin.y) >= 0.5 else { return }
+            let target = clamped(y.rounded(), clip)
+            guard target != clip.bounds.origin.y else { return }
+            holdingAnchor = true
+            clip.scroll(to: NSPoint(x: 0, y: target))
+            scrollView.reflectScrolledClipView(clip)
+            holdingAnchor = false
+        }
+
+        private func clamped(_ y: CGFloat, _ clip: NSClipView) -> CGFloat {
+            min(max(0, y), max(0, (scrollView?.documentView?.frame.height ?? 0) - clip.bounds.height))
+        }
+
+        func watchClip(_ clip: NSClipView) {
+            clip.postsBoundsChangedNotifications = true
+            clipObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification, object: clip, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clipMoved() }
+            }
+        }
+
+        func stopWatchingClip() {
+            if let clipObserver { NotificationCenter.default.removeObserver(clipObserver) }
+            clipObserver = nil
+        }
+
+        private func clipMoved() {
+            guard let stack = rowBox.stack, let clip = scrollView?.contentView else { return }
+            let scroll = clip.bounds.origin.y
+            if !holdingAnchor {
+                anchor = stack.anchor(at: scroll)
+                // 长内容滚一下就有新行报位置,不作废的话马上又被拉回最近那次定位。
+                if !placing, !syncing, scroll != lastScroll { settle = nil }
+            }
+            lastScroll = scroll
+            if !syncing { buildRows() }
         }
 
         /// 行的高度变了(换显示模式、换歌、换宽度),文档视图跟着长短,再按新位置对一次。
         func contentHeightChanged(_ height: CGFloat) {
             contentHeight = height
             relayout()
+            rowsMeasured()
             if pending == nil, let settle { pending = settle }
             applyPending()
         }
@@ -142,13 +308,30 @@ struct LyricsPreviewScrollView<Content: View>: NSViewRepresentable {
             guard let scrollView, let document, let host else { return }
             let width = Self.documentWidth(scrollView)
             guard width > 0 else { return }
-            let height = ceil(contentHeight ?? scrollView.contentSize.height)
+            if let plan, width != laidOutWidth { restack(plan, width: width) }
+            let height = ceil(rowBox.stack?.contentHeight ?? contentHeight ?? scrollView.contentSize.height)
             guard width != laidOutWidth || height != laidOutHeight else { return }
             laidOutWidth = width
             laidOutHeight = height
             let size = CGSize(width: width, height: max(height, 1))
+            holdingAnchor = true
+            defer { holdingAnchor = false }
             if document.frame.size != size { document.setFrameSize(size) }
             if host.frame != document.bounds { host.frame = document.bounds }
+        }
+
+        /// 长内容按新宽度重估各行,建着的行随后按新宽度重新量。
+        private func restack(_ plan: LyricsPreviewRowPlan, width: CGFloat) {
+            rowBox.width = max(0, width - 2 * plan.horizontalInset)
+            let estimates = plan.estimates(rowBox.width)
+            if rowBox.stack == nil {
+                rowBox.stack = LyricsPreviewRowStack(estimates: estimates, spacing: plan.spacing, top: plan.topInset,
+                                                     bottom: plan.bottomInset)
+            } else {
+                rowBox.stack?.replaceEstimates(estimates)
+            }
+            rowGeneration += 1
+            contentStale = true
         }
 
         /// 按「竖滚动条一直占着位置」的宽度排:传统滚动条出没会改 `contentSize.width`,按它排的话内容高度跟着变,
@@ -162,14 +345,26 @@ struct LyricsPreviewScrollView<Content: View>: NSViewRepresentable {
 
         func applyPending() {
             guard let request = pending, let scrollView else { return }
+            placing = true
+            defer { placing = false }
             let clip = scrollView.contentView
             let target: CGFloat
             switch request.anchor {
             case .top:
                 target = 0
-            case .center:
+            case .reading(let offset):
                 guard let frame = rowFrames[request.row] else { return }
-                target = frame.midY - clip.bounds.height / 2
+                target = frame.minY + offset
+            case .center:
+                if let stack = rowBox.stack {
+                    // 落点那一屏都量过才滚:只有这一行量过的话,周围的行换上真高又把它挤偏。
+                    guard let y = stack.scroll(centering: request.row, viewport: clip.bounds.height),
+                          stack.isMeasured(from: clamped(y, clip), viewport: clip.bounds.height) else { return }
+                    target = y
+                } else {
+                    guard let frame = rowFrames[request.row] else { return }
+                    target = frame.midY - clip.bounds.height / 2
+                }
             }
             pending = nil
             let maxY = max(0, (scrollView.documentView?.frame.height ?? 0) - clip.bounds.height)
@@ -181,7 +376,7 @@ struct LyricsPreviewScrollView<Content: View>: NSViewRepresentable {
             cancelAnimation()
             clip.scroll(to: origin)
             scrollView.reflectScrolledClipView(clip)
-            if animated { slide(clip, by: shown - origin.y) }
+            if animated { slide(clip, by: slideDistance(shown - origin.y, clip)) }
             if DebugDeepLinks.isEnabled, animated, let probe = LyricsPreviewClickProbe.take() {
                 DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(probe.delayMs)) { [weak self] in
                     self?.probeClick(dy: probe.dy)
@@ -248,6 +443,13 @@ struct LyricsPreviewScrollView<Content: View>: NSViewRepresentable {
             clip.layer?.presentation()?.bounds.origin.y ?? clip.bounds.origin.y
         }
 
+        /// 长内容只有落点上下 `buildMargin` 屏里有行:更远的跳转从那么远处滑进来,不经过没建的地方。
+        private func slideDistance(_ distance: CGFloat, _ clip: NSClipView) -> CGFloat {
+            guard rowBox.stack != nil else { return distance }
+            let limit = clip.bounds.height * LyricsLayerRowWindow.buildMargin
+            return min(max(distance, -limit), limit)
+        }
+
         /// 已经落到目标位置的 clip view 挂一条加法动画:从差 `delta` 的地方走回 0,时长和曲线不变。起步时刻是这一轮提交那一刻,
         /// 之后主线程再卡也不影响,渲染服务逐帧插值。
         private func slide(_ clip: NSClipView, by delta: CGFloat) {
@@ -270,6 +472,9 @@ struct LyricsPreviewScrollView<Content: View>: NSViewRepresentable {
                   layer.animation(forKey: Self.slideKey) != nil else { return }
             let clip = scrollView.contentView
             let shown = shownOriginY(clip)
+            let wasPlacing = placing
+            placing = true
+            defer { placing = wasPlacing }
             layer.removeAnimation(forKey: Self.slideKey)
             clip.scroll(to: NSPoint(x: 0, y: shown.rounded()))
             scrollView.reflectScrolledClipView(clip)
@@ -312,13 +517,32 @@ struct LyricsPreviewContentHeightKey: PreferenceKey {
     }
 }
 
-/// 嵌在别的 SwiftUI 窗口里的托管视图:自己刷新时不置 `needsUpdateConstraints`。NSHostingView 每次刷新都置它,
-/// 这一下沿父视图一路报到窗口根的 SwiftUI 宿主,整扇窗跟着重排、重算最小尺寸(逐字染色每帧一次就是整窗每帧重排)。
-/// 只给 `sizingOptions = []`、尺寸由外面定的宿主用:约束那一趟对它没有活可干,刷新照样走 layout。见 11 章决策 187。
+/// 嵌在别的 SwiftUI 窗口里的托管视图:自己刷新时不往父视图报约束失效。NSHostingView 每次刷新都置 `needsUpdateConstraints`,
+/// 父类那份标志一置就沿父视图一路报到窗口根的 SwiftUI 宿主,整扇窗跟着重排、重算最小尺寸(逐字染色每帧一次就是整窗每帧重排)。
+/// 只给 `sizingOptions = []`、尺寸由外面定的宿主用。见 11 章决策 187。
+/// 自己那一趟约束更新不能省:NSHostingView 在那一趟里推进隐式动画,省掉的话换值照样刷新、动画却停在起点(换句的颜色、
+/// 逐字染色那一层的退场淡出都停住)。所以待更新只记在这里、getter 照报,自己 layout 时先跑完这一子树的约束更新;
+/// 别置父类那份标志,也别直接调 `updateConstraints()`(不推进动画)。见 11 章决策 199。
 class QuietHostingView<Content: View>: NSHostingView<Content> {
+    private var updatePending = false
+
     override var needsUpdateConstraints: Bool {
-        get { super.needsUpdateConstraints }
-        set { if !newValue { super.needsUpdateConstraints = false } }
+        get { updatePending || super.needsUpdateConstraints }
+        set {
+            if newValue {
+                updatePending = true
+                needsLayout = true
+            } else {
+                updatePending = false
+                super.needsUpdateConstraints = false
+            }
+        }
+    }
+
+    override func layout() {
+        if updatePending { updateConstraintsForSubtreeIfNeeded() }
+        updatePending = false
+        super.layout()
     }
 }
 

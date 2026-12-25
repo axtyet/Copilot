@@ -41,8 +41,9 @@ Quelli più comuni si possono copiare da **Deep link**, in fondo a Impostazioni 
 | `/shortcuts` | Scorciatoie da tastiera | — |
 | `/general` | Generali | — |
 | `/about` | Info | — |
+| `/linked-platforms` | Servizi collegati: l’ultima pagina aperta tra ListenBrainz e Discord (la prima volta ListenBrainz) | — |
 | `/account/lastfm` | Last.fm | `/stats` Statistiche, `/chart` Classifiche, `/on-this-day` Impronta, `/settings` Regole |
-| `/account/listenbrainz` | ListenBrainz | — |
+| `/account/listenbrainz` | ListenBrainz | `/stats` Statistiche, `/chart` Classifiche, `/footprint` Impronta, `/settings` Regole |
 | `/account/discord` | Discord | `/display` Mostra, `/buttons` Pulsanti, `/privacy` Privacy |
 | `/account/relay` | Push web | — |
 | `/account/bark` | Avvisi push | — |
@@ -100,6 +101,12 @@ Sono le stesse azioni delle scorciatoie in Impostazioni › Scorciatoie da tasti
 | `next-track` | Brano successivo | — |
 | `previous-track` | Brano precedente | — |
 | `toggle-favorite` | Aggiunge o rimuove il brano attuale dai preferiti (se il player lo supporta) | `on` (`1` aggiunge, `0` rimuove) |
+| `seek-backward` | Indietro di 10 secondi | — |
+| `seek-forward` | Avanti di 10 secondi | — |
+| `previous-line` | Passa alla riga precedente del testo | — |
+| `next-line` | Passa alla riga successiva del testo | — |
+| `replay-line` | Torna all’inizio della riga attuale del testo | — |
+| `copy-lyric` | Copia negli appunti la riga attuale del testo | `translation` (`1` include la traduzione) |
 
 Ad esempio `lyrimuse://action/toggle-overlay?on=0` o `lyrimuse://action/lyrics-advance?step=0.5`.
 
@@ -107,7 +114,6 @@ Ad esempio `lyrimuse://action/toggle-overlay?on=0` o `lyrimuse://action/lyrics-a
 
 | Link | Cosa fa |
 |---|---|
-| `lyrimuse://action/copy-lyric` | Copia negli appunti la riga attuale del testo; aggiungi `?translation=1` per includere la traduzione |
 | `lyrimuse://action/surfaces?overlay=1&notch=0&menubar=1` | Imposta in un colpo solo quali testi sono visibili: `overlay` (testo fluttuante), `notch`, `menubar`, ciascuno `1` per mostrarlo o `0` per nasconderlo. Includi solo quelli che vuoi cambiare |
 | `lyrimuse://action/lyrics-offset?ms=-300` | Imposta l’offset del testo di questo brano su un valore esatto in millisecondi: positivo anticipa, negativo ritarda, entro ±10000 |
 | `lyrimuse://action/play-mode?mode=shuffle` | Imposta la modalità di riproduzione: `mode` è `list`, `shuffle`, `repeat-all` o `repeat-one`. Le modalità che il player non supporta ripiegano su `list` |

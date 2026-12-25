@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 /// 「歌词管理」逐句编辑用的一份正文:按行拆成「行首时间戳 + 文字」,改一句只换那一句的文字或时间戳。
 ///
@@ -93,10 +94,42 @@ public struct LyricsEditableLines: Equatable, Sendable {
         return out
     }
 
+    /// 正文改了时间戳,这一份(译文 / 读音)跟着挪:按 `pairing(to: oldMain)` 挂在某一句下面的那一行,换成 `newMain`
+    /// 里同一句的时间戳。跟正文时间戳一模一样的照抄新的;只差几百毫秒的(都只有一个时间戳)按正文挪了多少平移同样多。
+    /// 新旧正文按文字对行(`alignment(to:)`,不看时间戳),整段文本里增删过行也对得上。已经在新时间戳上的不动。
+    /// 不挪的话,播放和逐句格子都按时间戳把译文挂到正文那一句下面,改过时间戳的那句就没了译文、或挂上隔壁那句的。
+    public func restamped(from oldMain: LyricsEditableLines, to newMain: LyricsEditableLines) -> LyricsEditableLines {
+        let pairs = pairing(to: oldMain)
+        guard !pairs.isEmpty else { return self }
+        func textOnly(_ body: LyricsEditableLines) -> LyricsEditableLines {
+            LyricsEditableLines(lines: body.lines.map { Line(stamps: "", text: $0.text) })
+        }
+        let map = textOnly(newMain).alignment(to: textOnly(oldMain))
+        var copy = lines
+        for (newIndex, oldIndex) in map.enumerated() {
+            guard let oldIndex, let own = pairs[oldIndex] else { continue }
+            let from = oldMain.lines[oldIndex], to = newMain.lines[newIndex]
+            guard from.stamps != to.stamps, !to.stamps.isEmpty, copy[own].stamps != to.stamps else { continue }
+            if copy[own].stamps == from.stamps {
+                copy[own] = Line(stamps: to.stamps, text: copy[own].text)
+            } else if from.timesMs.count == 1, to.timesMs.count == 1, copy[own].timesMs.count == 1,
+                      let old = from.timeMs, let new = to.timeMs, let mine = copy[own].timeMs {
+                copy[own] = Line(stamps: Self.stamp(ms: max(0, mine + new - old)), text: copy[own].text)
+            }
+        }
+        return copy == lines ? self : LyricsEditableLines(lines: copy)
+    }
+
     /// 跟 `base`(打开编辑时那份)比,哪几行改过或是新加的。按 `alignment(to:)` 对行,不按下标。
     public func changedIndices(from base: LyricsEditableLines) -> [Int] {
         let map = alignment(to: base)
         return lines.indices.filter { index in map[index].map { base.lines[$0] != lines[index] } ?? true }
+    }
+
+    /// 同 `changedIndices`,只认文字改了的和新加的行:跟着正文挪了时间戳的不算。
+    public func textChangedIndices(from base: LyricsEditableLines) -> [Int] {
+        let map = alignment(to: base)
+        return lines.indices.filter { index in map[index].map { base.lines[$0].text != lines[index].text } ?? true }
     }
 
     /// 跟 `base` 比改了几句:改过的、新加的、删掉的各算一句。
@@ -201,11 +234,11 @@ public struct LyricsEditableLines: Equatable, Sendable {
     static func stampsMs(_ stamps: String) -> [Int] { stampsMs(Substring(stamps)) }
 
     /// `m:ss`、`mm:ss`,秒后面可带 `.x`～`.xxx` 或 `:xx` 的毫秒数;不是时间戳为 nil。口径跟播放时读 LRC 一样
-    /// (LRCParser `tagRegex`:分钟一到两位、秒正好两位),这里认了、播放那边不认的话,这一句保存之后在播放和预览里就没了。
+    /// (LRCParser `tagRegex`:分钟一到三位、秒正好两位),这里认了、播放那边不认的话,这一句保存之后在播放和预览里就没了。
     private static func stampInnerMs(_ inner: Substring) -> Int? {
         let parts = inner.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2 || parts.count == 3 else { return nil }
-        guard let minutes = digits(parts[0], maxCount: 2) else { return nil }
+        guard let minutes = digits(parts[0], maxCount: 3) else { return nil }
         var secondsPart = parts[1]
         var fraction: Substring = ""
         if parts.count == 3 {

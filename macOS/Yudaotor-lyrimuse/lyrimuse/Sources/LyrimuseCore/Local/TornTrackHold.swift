@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 换曲时系统先发布新标题、歌手 / 专辑 / 时长 / 播放器还停在上一首的那种快照(「撕裂快照」),按住不采纳。
 ///
@@ -56,6 +58,10 @@ public struct TornTrackHold: Sendable {
     /// 歌名、歌手、专辑、时长都在里面。Swinsian、Plexamp、Cog 也是。Audirvana 的曲目是 AppleScript 一次读齐的(AudirvanaPlayerInfo),
     /// Serato DJ 的是历史库里同一行读齐的(SeratoPlayerInfo)。IINA 换文件时新的一份也是整帧;之前那一帧过渡另按在加载留住上一首
     /// (IINAPlayerInfo)。any-listen 换歌先撤会话约 0.5 秒,再一拍报齐新歌的歌名、歌手、专辑、时长(02 章决策 323、328)。
+    /// 波点音乐换歌也是整帧(歌名、歌手、时长、封面同一份)。VLC 换歌也是整帧;第一次放某个文件时先报的那一帧文件名另按在加载留住上一首(VLCPlayerInfo)。
+    /// Amazon Music 每次换歌发一份整包,歌名、歌手、专辑、时长、时间戳一起换;它的时长只到整秒,同专辑相邻两首一样长很常见
+    /// (09 章决策 545)。从别家切过来时它先发的旧曲目那一帧另按日志认(`AmazonMusicPlayhead.metadataIsStale`)。
+    /// QQ 音乐(Mac 版)同样:先发一帧没在放,再发一份整包,时长也只到整秒(09 章决策 551)。
     public static func arrivesWhole(bundle: String) -> Bool {
         bundle == PlaybackPlayer.kaset.bundleIdentifier || bundle == PlaybackPlayer.reamp.bundleIdentifier
             || bundle == PlaybackPlayer.vox.bundleIdentifier || bundle == PlaybackPlayer.pinePlayer.bundleIdentifier
@@ -63,6 +69,8 @@ public struct TornTrackHold: Sendable {
             || bundle == PlaybackPlayer.plexamp.bundleIdentifier || bundle == PlaybackPlayer.audirvana.bundleIdentifier
             || bundle == PlaybackPlayer.cog.bundleIdentifier || bundle == PlaybackPlayer.seratoDJ.bundleIdentifier
             || bundle == PlaybackPlayer.iina.bundleIdentifier || bundle == PlaybackPlayer.anyListen.bundleIdentifier
+            || bundle == PlaybackPlayer.vlc.bundleIdentifier || bundle == PlaybackPlayer.bodian.bundleIdentifier
+            || bundle == PlaybackPlayer.amazonMusic.bundleIdentifier || bundle == PlaybackPlayer.qqMusic.bundleIdentifier
     }
 
     public static func isTorn(current: Fields, next: Fields) -> Bool {
@@ -72,6 +80,7 @@ public struct TornTrackHold: Sendable {
         }
         if isLyricLineOfNext(current: current, next: next) { return false }
         if durationLags(current: current, next: next) { return true }
+        if isTrial(next) { return false }
         if current.artist.isEmpty || current.artist != next.artist || current.album != next.album
             || current.bundle != next.bundle {
             return false
@@ -95,14 +104,22 @@ public struct TornTrackHold: Sendable {
             return false
         }
         switch next.bundle {
-        case PlaybackPlayer.netease.bundleIdentifier:
-            return !neteaseTrialLength.contains(next.duration)
-        case PlaybackPlayer.soda.bundleIdentifier:
-            return !sodaPreviewLengths.contains { $0.contains(next.duration) }
+        case PlaybackPlayer.netease.bundleIdentifier, PlaybackPlayer.soda.bundleIdentifier:
+            return !isTrial(next)
         case PlaybackPlayer.lxMusic.bundleIdentifier:
             return true
         default:
             return false
+        }
+    }
+
+    /// 网易云、汽水、酷我的非会员试听段:时长是固定的几档,两首一样长说明不了什么,同歌手同专辑的也不判。见 02 章决策 412。
+    static func isTrial(_ fields: Fields) -> Bool {
+        switch fields.bundle {
+        case PlaybackPlayer.netease.bundleIdentifier: return neteaseTrialLength.contains(fields.duration)
+        case PlaybackPlayer.soda.bundleIdentifier: return sodaPreviewLengths.contains { $0.contains(fields.duration) }
+        case PlaybackPlayer.kuwo.bundleIdentifier: return kuwoTrialLength.contains(fields.duration)
+        default: return false
         }
     }
 
@@ -111,6 +128,9 @@ public struct TornTrackHold: Sendable {
 
     /// 汽水非会员试听段报的时长(30 / 60 秒)。跟引擎 sodapreview.go 的 sodaPreviewDurationTolerance 必须一起改。
     static let sodaPreviewLengths: [ClosedRange<Double>] = [28.5...31.5, 58.5...61.5]
+
+    /// 酷我非会员试听段报的时长:每首都是 8.281 秒,比 `maxHold` 还短,按住的话整段都不换。
+    static let kuwoTrialLength: ClosedRange<Double> = 8.27...8.29
 
     public mutating func decide(current: Fields?, next: Fields, now: Date) -> Decision {
         guard let current, Self.isTorn(current: current, next: next) else {

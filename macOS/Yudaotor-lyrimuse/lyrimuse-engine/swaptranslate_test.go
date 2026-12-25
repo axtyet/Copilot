@@ -31,7 +31,7 @@ func setupSwapE2E(t *testing.T, googleDelay time.Duration) *int32 {
 	resetDeezerCacheForTest(t)
 	featuresRef().LyricsSources = map[string]bool{"deezer": true}
 	featuresRef().LyricsAutoUpgrade = true
-	onDeviceTranslator = func(context.Context, string, []string) ([]string, error) { return nil, errOnDeviceUnavailable }
+	onDeviceTranslator = func(context.Context, string, string, []string) ([]string, error) { return nil, errOnDeviceUnavailable }
 	googleCalls := new(int32)
 	useFakeGoogle(t, func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(googleCalls, 1)
@@ -216,6 +216,10 @@ func TestPrepareSwapTranslationSkips(t *testing.T) {
 
 // 锁外翻好、锁内发现正文又被换过(或已经有能用的译文)时不挂。
 func TestSwapTranslationApplyChecksLyrics(t *testing.T) {
+	saved := features()
+	t.Cleanup(func() { setFeatures(saved) })
+	featuresRef().LyricsMachineTranslation = true
+	featuresRef().LyricsTranslationLanguage = "zh"
 	s := swapTranslation{lyrics: swapNewBody, lrc: "[00:05.00]谷:Brand new first line", target: "zh-CN"}
 	other := enrichEntry{Lyrics: bt("[00:05.00]Somebody else")}
 	s.applyLocked(&other)
@@ -233,4 +237,28 @@ func TestSwapTranslationApplyChecksLyrics(t *testing.T) {
 		t.Fatalf("该挂的没挂上: %+v", fresh)
 	}
 	(swapTranslation{}).applyLocked(&fresh)
+	// 新正文自带别的语言的非机翻译文:机翻顶掉它之前连同来源收进架子,切回那门语言时找得回来(10 章决策 99)。
+	en := enrichEntry{Lyrics: bt(swapNewBody), LyricsTr: bt("[00:05.00]Community line"), LyricsTrLang: "en", LyricsTrSource: "netease"}
+	s.applyLocked(&en)
+	shelved, ok := en.LyricsTrShelf["en"]
+	if !en.LyricsTr.EqualString(s.lrc) || !ok || shelved.Tr != "[00:05.00]Community line" || !shelved.NotMachine || shelved.Source != "netease" {
+		t.Fatalf("被顶掉的非机翻译文没收进架子: tr=%q shelf=%+v", en.LyricsTr, en.LyricsTrShelf)
+	}
+}
+
+// 大模型这一级开着、账号凑齐时预翻译跟补翻译一整轮等一样久(大模型一次请求最多等 60 秒,按 30 秒掐断会花两遍钱);
+// 关着、凑不齐时照旧 30 秒。
+func TestSwapTranslationWaitCoversLLM(t *testing.T) {
+	useFakeLLM(t, "", func(http.ResponseWriter, *http.Request) {})
+	if got := swapTranslationWait(); got != translationRoundTimeout || got < llmRequestTimeout {
+		t.Errorf("大模型开着: %v", got)
+	}
+	userKeyTranslateAccount = func(string) (userKeyAccount, bool) { return userKeyAccount{}, false }
+	if got := swapTranslationWait(); got != swapTranslationTimeout {
+		t.Errorf("大模型凑不齐: %v", got)
+	}
+	setTranslationEngine(userKeyServiceLLM, false)
+	if got := swapTranslationWait(); got != swapTranslationTimeout {
+		t.Errorf("大模型关着: %v", got)
+	}
 }

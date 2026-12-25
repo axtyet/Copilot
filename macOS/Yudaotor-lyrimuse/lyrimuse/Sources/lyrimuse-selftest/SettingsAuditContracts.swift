@@ -1,6 +1,8 @@
 import Foundation
 import LyrimuseCore
 
+private typealias Spacing = MixedScriptSpacing
+
 /// 设置与配置整模块审计(14 章决策 135)那一轮修复的源码契约。挂在 settings-ui 组末尾。
 func runSettingsAuditContracts() {
     let appDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -98,7 +100,7 @@ func runSettingsAuditContracts() {
                 && sourceHas(view, "Button { selection = .labs } label: {"), true,
                 "侧栏: 会被当成上一级亮着的三行包在按钮里,亮着时点它照样回到它自己那一页")
     let sidebarRows = sourceBody("@ViewBuilder private var sidebarSections: some View", in: view)
-    expectEqual(sourceHas(app("AccountLinkingTab.swift"), "case .listenBrainz, .stateRelay: return true\n        case .lastfm, .discord, .bark: return false")
+    expectEqual(sourceHas(app("AccountLinkingTab.swift"), "case .stateRelay: return true\n        case .listenBrainz, .lastfm, .discord, .bark: return false")
                 && sourceHas(sidebarRows, "sidebarLabel(.shortcuts)\n            AccountSidebarRow(destination: .bark)\n                .tag(SettingsSidebarItem.account(.bark))\n            sidebarLabel(.general)"), true,
                 "侧栏: 推送提醒不在实验室,是分类组里「通用」前面的一行")
     let deleteCopies = sourceBody("private func confirmDeleteLyricsWordFormatCopies()", in: view)
@@ -126,9 +128,10 @@ func runSettingsAuditContracts() {
     expectEqual(sourceHas(app("Settings/WebLyricsSettingsCard.swift"), "if armToken == token { armed = false }"), true,
                 "重置访问密钥: 4 秒复原带令牌")
     let coverage = app("UI/WindowCoverageMonitor.swift")
-    expectEqual(sourceHas(sourceBody("private func tick()", in: coverage), "guard let window, window.isVisible else {")
-                && sourceHas(coverage, "self?.resumeTimerIfNeeded()"), true,
-                "遮挡检测: 窗口收起就停 2 秒那个计时器,再露面接上")
+    expectEqual(sourceHas(sourceBody("private func tick()", in: coverage), "guard let window, window.isVisible, !WindowSurfaceState.screenHidden(window) else {")
+                && sourceHas(sourceBody("private func resumeTimerIfNeeded()", in: coverage), "!WindowSurfaceState.screenHidden(window) else { return }")
+                && sourceHas(coverage, "WindowSurfaceState.screenChanges.sink { [weak self] in\nMainActor.assumeIsolated {\nself?.resumeTimerIfNeeded()\nself?.tick()"), true,
+                "遮挡检测: 窗口收起、屏幕看不见就停补查的计时器,再露面 / 解锁接上")
     let recomputeBody = sourceBody("private func recompute()", in: coverage)
     expectEqual(sourceHas(recomputeBody, "Self.windowServerQueue.async") && !sourceHas(recomputeBody, "CGWindowListCopyWindowInfo")
                 && sourceHas(sourceBody("private nonisolated static func coveredByWindowsAbove(_ id: CGWindowID) -> Bool", in: coverage),
@@ -198,7 +201,6 @@ func runSettingsAuditContracts() {
                 "诊断导出: 系统日志库打不开时退到本次启动的记录")
 
     // ---- 名字填进中文句子时的中英文间距 ----
-    typealias Spacing = MixedScriptSpacing
     expectEqual(Spacing.format("自动化权限可提高%@播放进度的准确性", ["Apple Music"]), "自动化权限可提高 Apple Music 播放进度的准确性",
                 "中英文间距: 拉丁名两侧挨着汉字都补空格")
     expectEqual(Spacing.format("自动化权限可提高%@播放进度的准确性", ["网易云音乐"]), "自动化权限可提高网易云音乐播放进度的准确性",
@@ -238,15 +240,24 @@ func runSettingsAuditContracts() {
     expectEqual(sourceHas(settingsPage, "SettingsRawRow {\nsourceGrid(LyricsSource.settingsDisplayOrder, plugins: lyricPluginStore.installed)")
                 && sourceHas(settingsPage, "SettingsRawRow {\nVStack(alignment: .leading, spacing: 6) {\nText(L10n.t(\"未启用的来源\"))")
                 && sourceHas(settingsPage, "SettingsRawRow {\nLyricsTextSample(")
-                && sourceHas(settingsPage, "SettingsRawRow {\nSettingsEqualColumns(columns: 2, spacing: 6) {")
+                && sourceHas(settingsPage, "SettingsRawRow {\nVStack(alignment: .leading, spacing: 6) {\nreadingGroupTitle(L10n.t(\"汉字与韩文\"))\nSettingsEqualColumns(columns: 2, spacing: 6) {")
                 && sourceHas(sourceBody("private func readingGroupBlock(_ group: ReadingGroup) -> some View {", in: settingsPage), "return SettingsRawRow {")
                 && sourceHas(sourceBody("private func priorityRow(index: Int, source: LyricsPriorityEntry, visible: [LyricsPriorityEntry]) -> some View {", in: settingsPage),
                              "return SettingsRawRow {")
                 && sourceHas(app("Settings/LanguagePackRow.swift"), "SettingsRawRow { packGrid }"), true,
-                "SettingsRawRow: 来源格子、读音示例与格子、语言包格子、顺序列表按整张卡宽排,不带 insetToText(14 章决策 203)")
+                "SettingsRawRow: 来源格子、读音示例与格子(连同组名,14 章决策 333)、语言包格子、顺序列表按整张卡宽排,不带 insetToText(14 章决策 203)")
     expectEqual(sourceHas(sourceBody("struct SettingsNote<Content: View>: View {", in: designSource),
                           ".fixedSize(horizontal: false, vertical: true)"), true,
                 "SettingsNote: 整块按理想高度排,文字 + 按钮的说明里文字不被外层压成一行截尾(14 章决策 204)")
+    let toggleTile = sourceBody("struct SettingsToggleTile<Accessory: View>: View {", in: designSource)
+    expectEqual(sourceHas(toggleTile, ".settingsTitleFit(title)\n.lineLimit(3)\n.fixedSize(horizontal: false, vertical: true)")
+                && sourceHas(toggleTile, ".font(.system(size: 10.5))\n.foregroundStyle(isEnabled ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))\n.lineLimit(2)"), true,
+                "SettingsToggleTile: 名字最多三行(设置窗口最窄时两列小块里长语言要三行),detail 仍两行(17 章决策 64)")
+    expectEqual(sourceHas(toggleTile, "HStack(alignment: .toggleTileTitleRow, spacing: 6) {\nViewThatFits(in: .horizontal) {\nHStack(spacing: 6) {\niconView\ntitleStack(measuresDetail: false)")
+                && sourceHas(toggleTile, "VStack(alignment: .trailing, spacing: 4) {\nHStack(spacing: 6) {\niconView\ntitleStack(measuresDetail: true)")
+                && sourceHas(toggleTile, ".alignmentGuide(.toggleTileTitleRow) { $0[VerticalAlignment.center] }\naccessory()\n.fixedSize()")
+                && sourceHas(toggleTile, ".frame(idealWidth: measuresDetail ? nil : 0)"), true,
+                "SettingsToggleTile: 附加控件跟名字、开关排不下一行时换到名字下面靠右;开关在 ViewThatFits 外、两行时对齐名字那一行;detail 不参与判断(17 章决策 65)")
 
     // ---- 编辑台工具栏胶囊:摘要读得完(悬浮歌词 / 灵动岛) ----
     let designSystem = app("Settings/SettingsDesignSystem.swift")
@@ -343,7 +354,8 @@ func runSettingsAuditContracts() {
                 "触控栏: 组名「内容 / 颜色 / 布局 / 行为」,颜色那一行叫文字颜色,布局图标同另外几个形态")
     let settingsRowBody = sourceBody("struct SettingsRow<Trailing: View>: View {", in: designSystem)
     expectEqual(sourceHas(touchBarRows, "? L10n.t(\"歌词使用封面主色；无法获取时为白色\") : nil,\ntrailingWrapsBelow: true) {")
-                && sourceHas(settingsRowBody, "ViewThatFits(in: .horizontal) {\ninlineRow(measuringTitleOnly: true)\nstackedRow\n}")
+                && sourceHas(settingsRowBody, "ViewThatFits(in: .horizontal) {\ninlineRow(measuringTitleOnly: !subtitleKeepsLine)\nstackedRow\n}")
+                && sourceHas(settingsRowBody, "var subtitleKeepsLine = false")
                 && sourceHas(settingsRowBody, ".frame(minWidth: 0, idealWidth: 0, alignment: .leading)"), true,
                 "触控栏「文字颜色」: 四档跟标题排不下一行时换到标题下面,判据只拿标题单行宽去比(17 章决策 57)")
     expectEqual(sourceHas(app("SettingsView.swift"), "SettingsRow(icon: \"character.bubble\", title: L10n.t(\"繁简转换\"), trailingWrapsBelow: true) {"), true,
@@ -413,7 +425,7 @@ func runSettingsAuditContracts() {
         ("歌词窗口", app("SettingsView.swift"), "lyricsWindowPopover != nil", 1),
     ]
     let contentWidthHosts = (FileManager.default.enumerator(atPath: appDir.path)?.allObjects as? [String] ?? [])
-        .filter { $0.hasSuffix(".swift") && $0 != "UI/EditorToolbarButtonLabel.swift" && app($0).contains("EditorToolbarContentWidthRow(") }
+        .filter { $0.hasSuffix(".swift") && $0 != "UI/EditorToolbarButtonLabel.swift" && sourceBytes(app($0), contain: "EditorToolbarContentWidthRow(") }
         .sorted()
     expectEqual(contentWidthHosts, ["SettingsView.swift", "UI/NotchEditorStage.swift", "UI/OverlayEditorStage.swift"],
                 "编辑台工具栏摘要停住: 按内容分宽的工具栏都要接上 EditorToolbarHeldSummary,新加一段就补进下面的名单(04 章决策 101)")

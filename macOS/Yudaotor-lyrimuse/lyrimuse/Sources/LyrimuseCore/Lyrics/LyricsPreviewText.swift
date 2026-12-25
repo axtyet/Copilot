@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 /// 「搜索候选歌词」右侧那只预览框里显示的文本。
 ///
@@ -47,10 +48,11 @@ public enum LyricsPreviewText {
         let kind: Kind
     }
 
+    // 一行的两副面孔:`raw` 是原样(带时间戳,要显示的就是它),`body` 是剥掉行首所有
+    // `[...]` 之后的正文(喂给署名判据的就是它 —— 那套规则认的是词,不是时间戳)。
+    private struct Line { let raw: String; let body: String; let isBlank: Bool }
+
     static func classify(_ lyrics: String, title: String, artist: String) -> [ClassifiedLine] {
-        // 一行的两副面孔:`raw` 是原样(带时间戳,要显示的就是它),`body` 是剥掉行首所有
-        // `[...]` 之后的正文(喂给署名判据的就是它 —— 那套规则认的是词,不是时间戳)。
-        struct Line { let raw: String; let body: String; let isBlank: Bool }
         var lines: [Line] = []
         // 按 Unicode 标量切,不能 `split(separator: "\n")`:`\r\n` 是单个字素簇、跟 `"\n"`
         // 不相等,CRLF 的社区歌词(酷狗尤其常见)会整份切不开。同 ManualPickLock.canonicalLyrics
@@ -81,7 +83,7 @@ public enum LyricsPreviewText {
             drop = LyricsSyncEngine.creditLineDropDecisions(
                 bodies, trackTitle: title, trackArtist: artist,
                 speakerExemptions: LyricDuet.speakers(in: bodies),
-                startsMs: bodyLines.map { LRCParser.firstTimestampMs($0.raw) ?? -1 })
+                startsMs: ParallelLineMap.map(bodyLines) { LRCParser.firstTimestampMs($0.raw) ?? -1 })
         }
 
         var out: [ClassifiedLine] = []
@@ -171,6 +173,15 @@ public struct LyricsBodyEdit: Equatable, Sendable {
         hiddenSuffix = suffix
     }
 
+    /// 预览时用的:不摘行,正文就是原文。摘行要把整份歌词过一遍署名规则,预览里没有编辑框、用不到;
+    /// 进编辑前按 `init(lyrics:title:artist:)` 重拆(LyricsManagerView.discardStalePreviewBuffer)。见 11 章决策 205。
+    public init(unsplit lyrics: String) {
+        original = lyrics
+        body = lyrics
+        hiddenPrefix = []
+        hiddenSuffix = []
+    }
+
     /// 把编辑框里的正文拼回完整歌词。正文没变 → 原文原样;变了 → 前缀 + 新正文(逐行原样,用户加的空行也留着)+ 后缀,
     /// 原文以换行收尾的话拼出来也以换行收尾。
     public func reassembled(body newBody: String) -> String {
@@ -225,6 +236,19 @@ public struct LyricsRubyGroup: Equatable, Sendable {
     }
 }
 
+/// 预览按哪种汉字读音处理这首歌:引擎记的语种(条目的 `song_language`、候选的 `song_language`)。
+public enum PreviewSongLanguage: Sendable, Equatable {
+    case cantonese, hokkien, other
+
+    public init(engineCode: String) {
+        switch engineCode {
+        case "yue": self = .cantonese
+        case "nan": self = .hokkien
+        default: self = .other
+        }
+    }
+}
+
 extension LyricsPreviewText {
     /// 「时间 | 正文」两栏预览的行。带时间戳的候选走播放引擎同一条路(`LyricsSyncEngine.load` → `allLines`):
     /// 署名过滤、多时间戳展开、对唱标记、译文挂靠都跟歌词窗口一致,预览就是采纳之后看到的那些行。
@@ -232,16 +256,20 @@ extension LyricsPreviewText {
     /// 只交整行 LRC、译文和读音:逐字轨不交,时间列就是这份 LRC 自己的时间戳,也不会为预览打时间轴归一化的
     /// 日志。读音默认不显示(`romanizationScripts` 空集,源自带的也不挂),「歌词管理」的「原文 + 读音」传缓存里那份
     /// 和用户设置里的文字种类,跟歌词窗口显示的一样。一行都解析不出(没有时间戳的纯文本)时退回 `forPreview` 的
-    /// 原样文本,不带时间。`title` / `artist` 只用于署名过滤。`kanaDonor`(条目借来的假名标注)和 `japaneseReading`
-    /// 跟播放时一样传,读音才对得上歌词窗口。
+    /// 原样文本,不带时间。`title` / `artist` 只用于署名过滤。`kanaDonor`(条目借来的假名标注)、`japaneseReading`
+    /// 和这首歌是不是粤语 / 台语(`songLanguage`,引擎记的语种)跟播放时一样传,读音才对得上歌词窗口。
     public static func rows(lyrics: String, translation: String, romanization: String = "",
                             romanizationScripts: RomanizationScripts = [],
-                            kanaDonor: String = "", japaneseReading: JapaneseReadingStyle = .romaji,
+                            kanaDonor: String = "", kanaUser: String = "", romaUser: String = "",
+                            japaneseReading: JapaneseReadingStyle = .romaji,
+                            songLanguage: PreviewSongLanguage = .other,
                             title: String = "", artist: String = "") -> [LyricsPreviewRow] {
         let engine = LyricsSyncEngine()
         engine.load(lyrics: lyrics, lyricsTr: translation, lyricsRoma: romanization, lyricsYRC: "", kanaDonor: kanaDonor,
+                    kanaUser: kanaUser, romaUser: romaUser,
                     trackTitle: title, trackArtist: artist, romanizationScripts: romanizationScripts,
-                    japaneseReading: japaneseReading)
+                    japaneseReading: japaneseReading, songIsCantonese: songLanguage == .cantonese,
+                    songIsHokkien: songLanguage == .hokkien)
         let lines = engine.allLines(idPrefix: "")
         if !lines.isEmpty {
             return lines.map {
@@ -288,10 +316,16 @@ extension LyricsPreviewText {
         }
     }
 
-    /// 这份歌词里有没有可能标出读音的字(假名、谚文,或者设置里开了中文 / 粤语读音时的汉字)。只用来决定
-    /// 「原文 + 读音」能不能点,宁宽勿严:真正显示什么还是按 `rows` 算出来的那份。
-    public static func mayHaveRomanization(_ text: String, scripts: RomanizationScripts) -> Bool {
-        let wantsHan = scripts.contains(.chinese) || scripts.contains(.cantonese) || scripts.contains(.japanese)
+    /// 这份歌词里有没有可能标出读音的字(假名、谚文,或者设置里开了这首歌的汉字读音时的汉字)。只用来决定
+    /// 「原文 + 读音」能不能点,宁宽勿严:真正显示什么还是按 `rows` 算出来的那份。粤语 / 台语歌的汉字只看粤语 / 台语那一格。
+    public static func mayHaveRomanization(_ text: String, scripts: RomanizationScripts,
+                                           songLanguage: PreviewSongLanguage = .other) -> Bool {
+        let hanOption: RomanizationScripts = switch songLanguage {
+        case .cantonese: .cantonese
+        case .hokkien: .hokkien
+        case .other: [.chinese, .cantonese]
+        }
+        let wantsHan = !scripts.isDisjoint(with: hanOption) || scripts.contains(.japanese)
         for scalar in text.unicodeScalars {
             switch scalar.value {
             case 0x3040...0x30FF: if scripts.contains(.japanese) { return true }

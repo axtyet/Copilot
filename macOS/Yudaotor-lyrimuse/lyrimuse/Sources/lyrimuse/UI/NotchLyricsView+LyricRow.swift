@@ -260,15 +260,22 @@ extension NotchLyricsView {
     /// 主行那一格的高度随「字号」走(`playback.mainLineHeight`,11…17pt → 13…19pt),两行最多 35pt,
     /// 仍在 44 里、上下各余 ≥ 4pt —— 字号范围就是按这条倒推的,Core 有 selftest 钉着。
     /// 排一行还是两行看这首实际用的那一档(`shownSecondaryLine`):整首没有译文 / 读音、选了只显示歌词时只排主行,
-    /// 行高仍按设置,主行在里面竖直居中。
+    /// 行高仍按设置,主行在里面竖直居中。副行是读音、「注音位置」选上方时两行对调,读音在上(同悬浮歌词的整行读音)。
     @ViewBuilder
     private var lyricTextColumn: some View {
         if playback.shownSecondaryLine.showsSecondaryRow {
+            let readingOnTop = playback.shownSecondaryLine.readingSitsAboveMain(readingAbove: playback.readingAbove)
             VStack(alignment: .leading, spacing: NotchLyricRowMetrics.lineSpacing) {
+                if readingOnTop {
+                    secondaryLyricLine
+                        .frame(height: NotchLyricRowMetrics.secondaryLineHeight)
+                }
                 mainLyricLine(restingAlignment: playback.mainLyricAlignment)
                     .frame(height: playback.mainLineHeight)
-                secondaryLyricLine
-                    .frame(height: NotchLyricRowMetrics.secondaryLineHeight)
+                if !readingOnTop {
+                    secondaryLyricLine
+                        .frame(height: NotchLyricRowMetrics.secondaryLineHeight)
+                }
             }
         } else {
             mainLyricLine(restingAlignment: playback.mainLyricAlignment)
@@ -551,7 +558,7 @@ extension NotchLyricsView {
             } else if playback.currentTrackHasNoLyrics {
                 // 搜完了、确实一句都没有,同 LyricsOverlayView.mainLine 的同名分支——
                 // 必须排在下面那个"搜索歌词中…"前面。
-                Text(playback.hasPlainLyrics ? L10n.t("仅有纯文本，无时间戳") : L10n.t("暂无歌词"))
+                Text(NoLyricsStatusText.text(hasPlainLyrics: playback.hasPlainLyrics, usesTranscript: playback.currentTrackUsesTranscript))
                     .foregroundStyle(accentOrWhite.opacity(0.7))
                     .notchTextShadow()
             } else if playback.engineNotRunning && playback.isPlayingNow && !playback.hasLyricsContent {
@@ -624,7 +631,7 @@ extension NotchLyricsView {
         if playback.isRadioTalkBreak { return L10n.t("口白") }
         if playback.isCurrentTrackInstrumental { return L10n.t("纯音乐") }
         if playback.currentTrackHasNoLyrics {
-            return playback.hasPlainLyrics ? L10n.t("仅有纯文本，无时间戳") : L10n.t("暂无歌词")
+            return NoLyricsStatusText.text(hasPlainLyrics: playback.hasPlainLyrics, usesTranscript: playback.currentTrackUsesTranscript)
         }
         if playback.engineNotRunning && playback.isPlayingNow && !playback.hasLyricsContent { return L10n.t("歌词引擎未运行") }
         if playback.engineNetworkDown && !playback.hasLyricsContent { return L10n.t("网络连接失败") }

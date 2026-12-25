@@ -3,7 +3,7 @@ import LyrimuseCore
 import SwiftUI
 
 /// 停播前最后那首。LocalPlaybackSource 停播时把曲目清掉,只有这三个键还记得
-/// (完整停播页 `IdleLastTrackHero` 读的是同三个键)。
+/// (完整停播页 `IdleLeftColumn` 读的是同三个键)。
 struct IdleLastTrack: Equatable {
     let title: String
     let artist: String
@@ -14,6 +14,25 @@ struct IdleLastTrack: Equatable {
 
     var key: String { artist + "|" + title + "|" + album }
 
+    /// 「今天 17:44」「昨天 09:02」,再早写日期:相对日期 + 时刻,跟界面语言走。格式器按语言缓存(同停播页 `dayFormatter`):
+    /// 停播页、菜单栏面板每次重画都写这一行,别每次新建。
+    @MainActor static func playedAtText(_ date: Date) -> String {
+        playedAtFormatter.string(from: date)
+    }
+
+    @MainActor private static var playedAtFormatterCache: (id: String, formatter: DateFormatter)?
+    @MainActor private static var playedAtFormatter: DateFormatter {
+        let locale = L10n.locale
+        if let cached = playedAtFormatterCache, cached.id == locale.identifier { return cached.formatter }
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        formatter.doesRelativeDateFormatting = true
+        playedAtFormatterCache = (locale.identifier, formatter)
+        return formatter
+    }
+
     static var current: IdleLastTrack {
         let d = UserDefaults.standard
         return IdleLastTrack(title: d.string(forKey: "np:lastTrackTitle") ?? "",
@@ -22,10 +41,11 @@ struct IdleLastTrack: Equatable {
                              playedAt: (d.object(forKey: "np:lastTrackPlayedAt") as? Double).map(Date.init(timeIntervalSince1970:)))
     }
 
-    /// 缓存里这首的封面地址。EnrichCacheReader 只许在主线程用(静态缓存没有锁)。
+    /// 缓存里这首的封面地址;播客单集不进缓存,用停播前另存的那份。EnrichCacheReader 只许在主线程用(静态缓存没有锁)。
     @MainActor
     func coverURL() -> URL? {
         EnrichCacheReader.coverURL(artist: artist, title: title, album: album)
+            ?? EpisodeCover.url(title: title, artist: artist, in: UserDefaults.standard.dictionary(forKey: EpisodeCover.defaultsKey))
     }
 
     /// 从这首歌词里挑出的候选乐句(每条 1~3 行原文)。歌词正文在主线程读,解析与选句放后台。

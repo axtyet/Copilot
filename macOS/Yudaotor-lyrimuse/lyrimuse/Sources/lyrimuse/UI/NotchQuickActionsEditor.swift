@@ -54,7 +54,7 @@ extension NotchQuickAction {
         case .shareLyrics: return L10n.t("分享歌词")
         case .toggleOverlay: return L10n.t("悬浮歌词")
         case .openPlayer: return L10n.t("切换到播放器")
-        case .lastfm: return "Last.fm"
+        case .lastfm: return L10n.t("收听统计（Last.fm / ListenBrainz）")
         case .settings: return L10n.t("设置")
         case .close: return L10n.t("关闭灵动岛歌词")
         case .previous: return L10n.t("上一首")
@@ -73,11 +73,11 @@ extension NotchQuickAction {
         case .volumeDown: return L10n.t("调低音量")
         case .volumeUp: return L10n.t("调高音量")
         case .mute: return L10n.t("静音")
-        case .copyLine: return L10n.t("复制当前歌词")
+        case .copyLine: return L10n.t("拷贝当前歌词")
         case .secondaryLine: return L10n.t("副行")
         case .karaoke: return L10n.t("卡拉OK效果")
         case .lyricsWindowMini: return L10n.t("切换迷你/完整尺寸")
-        case .lastfmLove: return L10n.t("在 Last.fm 上喜欢")
+        case .lastfmLove: return L10n.t("喜欢（Last.fm / ListenBrainz）")
         case .menuBarPanel: return L10n.t("打开菜单栏面板")
         case .divider: return L10n.t("分隔线")
         }
@@ -107,13 +107,13 @@ extension NotchQuickAction {
     var conditionNote: String? {
         switch self {
         case .favorite: return L10n.t("播放器支持「喜欢」时才显示")
-        case .lastfm: return L10n.t("连接 Last.fm 后才显示")
+        case .lastfm: return L10n.t("连接 Last.fm 或 ListenBrainz 后才显示")
         case .shuffle, .repeatMode: return L10n.t("播放器支持随机和循环时才显示")
         case .lockOverlay: return L10n.t("悬浮歌词开着时才显示")
         case .seekBackward, .seekForward: return L10n.t("播放器能拖动进度时才显示")
         case .volumeDown, .volumeUp, .mute: return L10n.t("播放器能调音量时才显示")
         case .copyLine: return L10n.t("当前这句有歌词时才显示")
-        case .lastfmLove: return L10n.t("连接 Last.fm 后才显示")
+        case .lastfmLove: return L10n.t("连接 Last.fm 或 ListenBrainz 后才显示")
         default: return nil
         }
     }
@@ -179,6 +179,8 @@ struct NotchQuickActionsEditor: View {
                             // 按动画改窗口尺寸、布局循环超限崩溃(05 章决策 134)。
                             Button(L10n.t("恢复默认")) { settings.notchQuickSlots = .default }
                             .controlSize(.small)
+                            .settingsGlassButtons()
+                            .buttonBorderShape(.capsule)
                         }
                     }
                 }

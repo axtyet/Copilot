@@ -11,6 +11,11 @@
 # 排队(15 章决策 121):
 # - 先来先到:排队的登记 wait.<pid>(开始时刻、优先级、说明,排队时每轮刷新修改时间),同优先级里有更早来、还在排的,
 #   就不去拿空出来的令牌。
+# - 变异测试让路(15 章决策 189):有别的排队者(装机、校验、普通探针)在等时,变异测试不拿新令牌,已经在跑的不打断;让够
+#   LYRIMUSE_HEAVY_MUT_YIELD_MAX 秒(默认 1200,0 = 不让;不超过排队上限的一半)就改按普通任务排,先后仍按开始排队的时刻算。
+#   怎么认:LYRIMUSE_HEAVY_PRIORITY=mutation / normal(heavy-run.sh 的 --mutation / --normal 设的就是它)说了算;没设时看说明里有没有
+#   mut 这类词(heavy_gate_label_is_mut)。wait.<pid> 第一行的优先级写 mut,第二行写 class=…;没有第二行的是旧版脚本登记的,
+#   优先级一律是 check,只能看说明认。旧版只跟同优先级的比先后,看到 mut 会略过,所以两版混着排也不会互相等。
 # - 有上限:排了 LYRIMUSE_HEAVY_WAIT_MAX 秒(默认 3600,0 = 不限)还没轮到就报错退出(返回 75),打出谁占着、各跑了
 #   多久;每 60 秒打一行还在排、前面几个、谁占着,跑过 LYRIMUSE_HEAVY_HOLD_WARN 秒(默认 1800)的持有者标出来。
 # - 可重入:拿到令牌后导出 LYRIMUSE_HEAVY_GATE_TOKEN=<令牌>:<pid>,子进程里再来排(heavy-run.sh 里的脚本又调
@@ -25,7 +30,7 @@
 #   收紧状态也只在发放闸里改(存在 $HEAVY_GATE_DIR/limit),份数变了记一行 limit 到 events.log(写明原因),拿到令牌那行
 #   也带当时的上限。陈旧令牌照旧交给接管闸回收,不算在跑。
 # - 发放闸、接管闸里跟令牌一样写 owner(pid、说明、开始时刻),持有进程不在了(或 pid 已被复用)才算陈旧,活着的照等;
-#   拿着发放闸时被 TERM / INT,EXIT trap 里的 heavy_gate_release 连发放闸一起放回。
+#   拿着发放闸、接管闸时被 TERM / INT,EXIT trap 里的 heavy_gate_release 连这两把闸一起放回(只放 owner 是自己的)。
 # 不生效的情况:LYRIMUSE_HEAVY_GATE=0、建不了令牌目录。
 # 用法:heavy_gate_acquire <说明> install|check || exit $?;退出前 heavy_gate_release(放进调用方自己的 EXIT trap)。
 
@@ -34,6 +39,7 @@ HEAVY_GATE_SLOTS="${LYRIMUSE_HEAVY_SLOTS:-2}"
 HEAVY_GATE_WAIT_MAX="${LYRIMUSE_HEAVY_WAIT_MAX:-3600}"
 HEAVY_GATE_HOLD_WARN="${LYRIMUSE_HEAVY_HOLD_WARN:-1800}"
 HEAVY_GATE_POLL="${LYRIMUSE_HEAVY_POLL:-2}"
+HEAVY_GATE_MUT_YIELD_MAX="${LYRIMUSE_HEAVY_MUT_YIELD_MAX:-1200}"
 HEAVY_GATE_TIGHT_FREE_GB="${LYRIMUSE_HEAVY_TIGHT_FREE_GB:-10}"
 HEAVY_GATE_TIGHT_LOAD="${LYRIMUSE_HEAVY_TIGHT_LOAD:-40}"
 HEAVY_GATE_RELAX_FREE_GB="${LYRIMUSE_HEAVY_RELAX_FREE_GB:-12}"
@@ -45,6 +51,7 @@ HEAVY_GATE_WANT=""
 HEAVY_GATE_WAITFILE=""
 HEAVY_GATE_T0=""
 HEAVY_GATE_ISSUE_HELD=""
+HEAVY_GATE_TAKEOVER_HELD=""
 
 # 取不到(owner 还没写、目录已经没了)时输出空串、返回 0:调用方开着 set -e,赋值里的非零会让整个脚本退出。
 heavy_gate_owner_pid() { sed -n 1p "$1/owner" 2>/dev/null || true; }
@@ -95,18 +102,29 @@ heavy_gate_drop_stale_lock() {
 # heavy_gate_take_over_stale <令牌目录> <判陈旧时读到的 pid>:删陈旧令牌(发放闸也用它)。先进接管闸($HEAVY_GATE_DIR/takeover,
 # mkdir 原子),闸里再读一遍 owner,还是判定时那一个才删(没写 pid 的,目录仍是一分钟前建的);别的排队者刚回收重建过的
 # pid 变了或还没写上,不删。闸被占着时返回 1。同 build.sh 的接管闸,见 15 章决策 120。
+# 拿着闸时被 TERM / INT,调用方 EXIT trap 里的 heavy_gate_release 放回(HEAVY_GATE_TAKEOVER_HELD 记着),同 build.sh 的
+# release_build_takeover_gate,见 15 章决策 148。
 heavy_gate_take_over_stale() {
   local tok="$1" holder="$2" gate="$HEAVY_GATE_DIR/takeover" now
   if ! mkdir "$gate" 2>/dev/null; then
     heavy_gate_drop_stale_lock "$gate"
     return 1
   fi
+  HEAVY_GATE_TAKEOVER_HELD=1
   printf '%s\ntakeover\n%s\n' "$$" "$(date +%s)" > "$gate/owner" 2>/dev/null || true
   now="$(heavy_gate_owner_pid "$tok")"
   if [ "$now" = "$holder" ] && heavy_gate_stale "$tok" "$now"; then
     rm -rf "$tok"
   fi
-  rm -f "$gate/owner"
+  heavy_gate_takeover_unlock
+}
+# 只放自己拿着的接管闸(heavy_gate_release 在 EXIT trap 里也调它,没拿着时什么都不做):owner 不是自己的不删,
+# 这时 rmdir 也删不掉非空目录。
+heavy_gate_takeover_unlock() {
+  local gate="$HEAVY_GATE_DIR/takeover"
+  [ "$HEAVY_GATE_TAKEOVER_HELD" = 1 ] || return 0
+  HEAVY_GATE_TAKEOVER_HELD=""
+  if [ "$(heavy_gate_owner_pid "$gate")" = "$$" ]; then rm -f "$gate/owner"; fi
   rmdir "$gate" 2>/dev/null || true
 }
 
@@ -125,10 +143,39 @@ heavy_gate_install_waiting() {
   return $found
 }
 
-# heavy_gate_ahead <自己的开始时刻> <优先级>:输出同优先级里比自己先来、还在排的个数(先来先到用),顺手清掉进程已经
-# 不在的登记。30 秒没刷新的(进程被停住)不算,免得一个挂起的排队者堵住后面所有人。
+# heavy_gate_label_is_mut <说明>:说明里有 mut、appmut、mut2、mutate、mutants、mutation、mutrun、变异 这类词;mute、mutex、
+# permutation 不算。提交校验的说明里带着状态目录的路径,一律不算。
+heavy_gate_label_is_mut() {
+  local re='[Mm]ut[0-9]*([^A-Za-z0-9]|$)|(^|[^A-Za-z])[Mm]ut(ate|ation|ant|run)|变异'
+  case "$1" in 提交校验*) return 1 ;; esac
+  [[ "$1" =~ $re ]]
+}
+
+# heavy_gate_is_mutation <说明>:这一次排队算不算变异测试(见头注「变异测试让路」)。
+heavy_gate_is_mutation() {
+  case "${LYRIMUSE_HEAVY_PRIORITY:-}" in
+    mutation) return 0 ;;
+    normal) return 1 ;;
+  esac
+  heavy_gate_label_is_mut "$1"
+}
+
+# heavy_gate_register <开始时刻> <优先级> <说明>:写排队登记。先写临时文件再换上去,别人不会读到半行。
+heavy_gate_register() {
+  local tmp="$HEAVY_GATE_DIR/.wait.$$" cls=normal
+  if [ "$2" = mut ]; then cls=mut; fi
+  HEAVY_GATE_WAITFILE="$HEAVY_GATE_DIR/wait.$$"
+  if ! { printf '%s %s %s\nclass=%s\n' "$1" "$2" "$3" "$cls" > "$tmp" && mv -f "$tmp" "$HEAVY_GATE_WAITFILE"; } 2>/dev/null; then
+    rm -f "$tmp" "$HEAVY_GATE_WAITFILE" 2>/dev/null || true
+    HEAVY_GATE_WAITFILE=""
+  fi
+}
+
+# heavy_gate_ahead <自己的开始时刻> <优先级>:输出排在自己前面的个数,顺手清掉进程已经不在的登记。install、check 只数同优先级里
+# 比自己先来的;mut 数所有不是变异测试的(不管先后),加上比自己先来的变异测试。30 秒没刷新的(进程被停住)不算,免得一个
+# 挂起的排队者堵住后面所有人。
 heavy_gate_ahead() {
-  local me_t="$1" me_prio="$2" f pid t prio now n=0 mtime
+  local me_t="$1" me_prio="$2" f pid t prio label cls now n=0 mtime
   now="$(date +%s)"
   for f in "$HEAVY_GATE_DIR"/wait.*; do
     [ -e "$f" ] || continue
@@ -137,9 +184,11 @@ heavy_gate_ahead() {
     if ! kill -0 "$pid" 2>/dev/null; then rm -f "$f"; continue; fi
     mtime="$(stat -f %m "$f" 2>/dev/null || echo 0)"
     [ $((now - ${mtime:-0})) -le 30 ] || continue
-    t=""; prio=""
-    { read -r t prio _ < "$f"; } 2>/dev/null || true
+    t=""; prio=""; label=""; cls=""
+    { { read -r t prio label; read -r cls; } < "$f"; } 2>/dev/null || true
     case "$t" in ''|*[!0-9]*) continue ;; esac
+    if [ "$prio" = check ] && [ -z "$cls" ] && heavy_gate_label_is_mut "$label"; then prio=mut; fi
+    if [ "$me_prio" = mut ] && [ "$prio" != mut ]; then n=$((n + 1)); continue; fi
     [ "$prio" = "$me_prio" ] || continue
     if [ "$t" -lt "$me_t" ] || { [ "$t" = "$me_t" ] && [ "$pid" -lt "$$" ]; }; then n=$((n + 1)); fi
   done
@@ -241,7 +290,7 @@ heavy_gate_issue_unlock() {
 }
 
 heavy_gate_acquire() {
-  local label="$1" prio="$2" waited=0 start now i tok pid ahead last_note live free_tok measured busy_retry=0
+  local label="$1" prio="$2" waited=0 start now i tok pid ahead last_note live free_tok measured busy_retry=0 yield_max=0 mut="" yield_note=""
   if [ "${LYRIMUSE_HEAVY_GATE:-1}" = 0 ] || [ -n "$HEAVY_GATE_HELD" ]; then
     return 0
   fi
@@ -256,9 +305,24 @@ heavy_gate_acquire() {
     HEAVY_GATE_WANT="$HEAVY_GATE_DIR/want-install.$$"
     : > "$HEAVY_GATE_WANT" 2>/dev/null || HEAVY_GATE_WANT=""
   fi
-  HEAVY_GATE_WAITFILE="$HEAVY_GATE_DIR/wait.$$"
-  printf '%s %s %s\n' "$start" "$prio" "$label" > "$HEAVY_GATE_WAITFILE" 2>/dev/null || HEAVY_GATE_WAITFILE=""
+  if [ "$prio" = check ] && heavy_gate_is_mutation "$label"; then
+    case "$HEAVY_GATE_MUT_YIELD_MAX" in ''|*[!0-9]*) yield_max=1200 ;; *) yield_max="$HEAVY_GATE_MUT_YIELD_MAX" ;; esac
+    if [ "$HEAVY_GATE_WAIT_MAX" -gt 0 ] 2>/dev/null && [ "$yield_max" -gt $((HEAVY_GATE_WAIT_MAX / 2)) ]; then
+      yield_max=$((HEAVY_GATE_WAIT_MAX / 2))
+    fi
+    prio=mut
+    mut=" class=mut"
+    yield_note=";变异测试,给普通任务让路,最多让 $yield_max 秒"
+  fi
+  heavy_gate_register "$start" "$prio" "$label"
   while :; do
+    if [ "$prio" = mut ] && [ $(( $(date +%s) - start )) -ge "$yield_max" ]; then
+      prio=check
+      mut=" class=mut,promoted"
+      yield_note=";变异测试,已经让了 $yield_max 秒,改按普通任务排"
+      heavy_gate_register "$start" "$prio" "$label"
+      heavy_gate_log promote "$label" "yielded=$(( $(date +%s) - start ))"
+    fi
     if [ -n "$HEAVY_GATE_WAITFILE" ]; then touch "$HEAVY_GATE_WAITFILE" 2>/dev/null || true; fi
     if [ -n "$HEAVY_GATE_WANT" ]; then touch "$HEAVY_GATE_WANT" 2>/dev/null || true; fi
     measured=0
@@ -298,12 +362,12 @@ heavy_gate_acquire() {
       if [ "$live" -lt "$HEAVY_GATE_LIMIT" ] && [ -n "$free_tok" ] && mkdir "$free_tok" 2>/dev/null; then
         tok="$free_tok"
         printf '%s\n%s\n%s\n' "$$" "$label" "$(date +%s)" > "$tok/owner"
-        heavy_gate_issue_unlock
         HEAVY_GATE_HELD="$tok"
+        heavy_gate_issue_unlock
         HEAVY_GATE_T0="$(date +%s)"
         export LYRIMUSE_HEAVY_GATE_TOKEN="$tok:$$"
         heavy_gate_drop_wait
-        heavy_gate_log acquire "$label" "waited=$((HEAVY_GATE_T0 - start)) limit=$HEAVY_GATE_LIMIT${HEAVY_GATE_LIMIT_WHY:+($HEAVY_GATE_LIMIT_WHY)}"
+        heavy_gate_log acquire "$label" "waited=$((HEAVY_GATE_T0 - start)) limit=$HEAVY_GATE_LIMIT${HEAVY_GATE_LIMIT_WHY:+($HEAVY_GATE_LIMIT_WHY)}$mut"
         if [ "$waited" = 1 ]; then
           echo "==> 全机重活闸:排了 $((HEAVY_GATE_T0 - start)) 秒,轮到 $label"
         fi
@@ -315,10 +379,10 @@ heavy_gate_acquire() {
     # 这一轮没进发放闸(前面有人排、让装机、闸被占)就没量过,提示里的上限要现量一次(只读,不改收紧状态)。
     if [ "$measured" = 0 ] && { [ "$waited" = 0 ] || [ $((now - last_note)) -ge 60 ]; }; then heavy_gate_measure_limit; fi
     if [ "$waited" = 0 ]; then
-      echo "==> 全机重活闸满了(同时最多 $HEAVY_GATE_LIMIT 份${HEAVY_GATE_LIMIT_WHY:+,机器紧时收紧:$HEAVY_GATE_LIMIT_WHY}),$label 排队(前面还有 $ahead 个)。正在跑:$(heavy_gate_holders)"
+      echo "==> 全机重活闸满了(同时最多 $HEAVY_GATE_LIMIT 份${HEAVY_GATE_LIMIT_WHY:+,机器紧时收紧:$HEAVY_GATE_LIMIT_WHY}),$label 排队(前面还有 $ahead 个$yield_note)。正在跑:$(heavy_gate_holders)"
       waited=1
     elif [ $((now - last_note)) -ge 60 ]; then
-      echo "==> 全机重活闸还在排(已等 $((now - start)) 秒,前面还有 $ahead 个,同时最多 $HEAVY_GATE_LIMIT 份${HEAVY_GATE_LIMIT_WHY:+,机器紧时收紧:$HEAVY_GATE_LIMIT_WHY})。正在跑:$(heavy_gate_holders)"
+      echo "==> 全机重活闸还在排(已等 $((now - start)) 秒,前面还有 $ahead 个$yield_note,同时最多 $HEAVY_GATE_LIMIT 份${HEAVY_GATE_LIMIT_WHY:+,机器紧时收紧:$HEAVY_GATE_LIMIT_WHY})。正在跑:$(heavy_gate_holders)"
       last_note="$now"
     fi
     if [ "$HEAVY_GATE_WAIT_MAX" -gt 0 ] 2>/dev/null && [ $((now - start)) -ge "$HEAVY_GATE_WAIT_MAX" ]; then
@@ -335,11 +399,12 @@ heavy_gate_acquire() {
 
 heavy_gate_drop_wait() {
   if [ -n "$HEAVY_GATE_WANT" ]; then rm -f "$HEAVY_GATE_WANT"; HEAVY_GATE_WANT=""; fi
-  if [ -n "$HEAVY_GATE_WAITFILE" ]; then rm -f "$HEAVY_GATE_WAITFILE"; HEAVY_GATE_WAITFILE=""; fi
+  if [ -n "$HEAVY_GATE_WAITFILE" ]; then rm -f "$HEAVY_GATE_WAITFILE" "$HEAVY_GATE_DIR/.wait.$$"; HEAVY_GATE_WAITFILE=""; fi
 }
 
 heavy_gate_release() {
   heavy_gate_drop_wait
+  heavy_gate_takeover_unlock
   heavy_gate_issue_unlock
   if [ -n "$HEAVY_GATE_HELD" ] && [ "$(heavy_gate_owner_pid "$HEAVY_GATE_HELD")" = "$$" ]; then
     heavy_gate_log release "$(sed -n 2p "$HEAVY_GATE_HELD/owner" 2>/dev/null || true)" "held=$(( $(date +%s) - ${HEAVY_GATE_T0:-0} ))"

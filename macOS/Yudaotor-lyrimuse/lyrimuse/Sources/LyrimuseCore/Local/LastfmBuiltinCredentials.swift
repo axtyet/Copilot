@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 发版构建放进 .app 的内置 Last.fm API key(`Contents/Resources/lastfm-app.dat`,lyrimuse/scripts/lastfm-app-blob.py 写)。
 /// 文件是轻度混淆、不是加密:base64 的「v1\n<key>\n<secret>[\n<account>]」异或一段 SHA-256 密钥流,`account` 是这把 key
@@ -168,6 +170,53 @@ public enum LastfmKeyPolicy {
         return ReadBlock(blocked: ownRejected && builtinRejected, builtin: false,
                          fallback: ownRejected && !builtinRejected, builtinAlsoRejected: ownRejected && builtinRejected)
     }
+
+    /// 统计这边的只读请求此刻歇着、一个都不发:引擎结论里能用的 key 都被拒(`engineBlocked`;引擎歇满 `recheck` 自己去探,读通就撤),
+    /// 或这边的请求被拒(`rejectedByRequestAt`)还不到 `recheck`,到点放出去的那一个就是探测,还被拒就从那一刻再歇一轮。
+    /// 盖着 `debug/lastfm-reads`(`overridden`)时这边请求的真实结果不算。时钟回拨(那一刻在未来)按没歇算。见 12 章决策 168。纯函数。
+    public static func readsPaused(engineBlocked: Bool, rejectedByRequestAt: Date?, overridden: Bool, now: Date) -> Bool {
+        if engineBlocked { return true }
+        guard !overridden, let at = rejectedByRequestAt else { return false }
+        let age = now.timeIntervalSince(at)
+        return age >= 0 && age < recheck
+    }
+
+    /// 一轮只读请求(那年今日、历史同步、热力图上点开的那一天)没拿全时算什么:`answered` 个回来了、计划 `planned` 个。
+    /// 没回来的赶上只读请求被拒(`readsRejected`,要 Pro)是 `paused`:不记失败、不占 TTL,界面写要 Pro 的说明,读通后照常再取;
+    /// 否则是 `failed`(界面写未响应、给重试)。见 12 章决策 168。纯函数。
+    public enum ReadRound: Equatable, Sendable {
+        case complete, paused, failed
+
+        public static func classify(answered: Int, planned: Int, readsRejected: Bool) -> ReadRound {
+            if answered >= planned { return .complete }
+            return readsRejected ? .paused : .failed
+        }
+    }
+
+    /// 统计这边按首发的只读请求(`track.getinfo` 取收听次数、封面)在 key 被拒后歇多久(只在内存):被拒就歇 `recheck`,
+    /// 期间不发;问成了(有应答或明确没有)撤掉。按「账号|key」认:换了账号或 key 的请求不算歇着,它被拒时改记它。
+    /// 别的失败(超时、限速重试用完)不在这里记,调用处照旧下一轮重问。见 12 章决策 119。纯值类型,selftest 覆盖。
+    public struct RejectionHold: Sendable {
+        private var holder = ""
+        private var until: Date?
+
+        public init() {}
+
+        public func held(_ holder: String, now: Date) -> Bool {
+            guard holder == self.holder, let until else { return false }
+            return now < until
+        }
+
+        public mutating func noteRejected(_ holder: String, now: Date) {
+            self.holder = holder
+            until = now.addingTimeInterval(recheck)
+        }
+
+        public mutating func noteAnswered(_ holder: String) {
+            guard holder == self.holder else { return }
+            until = nil
+        }
+    }
 }
 
 /// 一个 Last.fm 账号有没有订阅 Pro:查 `user.getInfo`(只读、不签名),看应答里的 `subscriber`。账号卡查两份、分开缓存:
@@ -250,15 +299,28 @@ public enum LastfmKeyBadge: Equatable, Sendable {
             : .own(pro(rejected: ownRejected, ownReadsRejected ? false : ownPro))
     }
 
-    /// 已连接时账号卡下面那段 Pro 与赞助说明显不显示:构建里有内置 key、用户没点过「隐藏」,且不是「个人 key 已开通 Pro」。
-    /// 内置 key 开没开通、个人 key 被拒或还没问到,都照样显示。见 12 章决策 104。
-    public func showsSponsorNote(hasBuiltinKey: Bool, dismissed: Bool) -> Bool {
-        hasBuiltinKey && !dismissed && self != .own(.pro)
+    /// 页头 key 那行小字带不带「赞助」:标的是内置 key 且它没开通 Pro(只读被拒或写入 / 登录被拒),或已开通
+    /// (有没有到期日都带),统计、榜单两段顶部又没有要 Pro 的说明卡(`statsNeedPro`,
+    /// 赞助入口在卡上)。个人 key 查的是已连接账号自己,不带。见 12 章决策 104、174 和 12 章决策 207。
+    public func showsSponsorLink(statsNeedPro: Bool) -> Bool {
+        !statsNeedPro && (self == .builtin(.notPro) || self == .builtin(.rejected) || self == .builtin(.pro))
     }
 
-    /// 账号卡副标题里「显示 Pro 说明」那颗按钮出不出:说明被隐藏了,且没隐藏时本该显示。见 12 章决策 104。
-    public func showsSponsorNoteRestore(hasBuiltinKey: Bool, dismissed: Bool) -> Bool {
-        dismissed && showsSponsorNote(hasBuiltinKey: hasBuiltinKey, dismissed: false)
+    /// 页头「赞助」前那颗 ⓘ 的浮层写哪一种说明:跟「赞助」同进同出(`showsSponsorLink`),不带「赞助」时为 nil。
+    /// 已开通写赞助付的订阅和到期后怎样,未开通写还没开通,写入被拒写 Last.fm 暂停接收。见 12 章决策 208。
+    public func sponsorNote(statsNeedPro: Bool) -> SponsorNote? {
+        guard showsSponsorLink(statsNeedPro: statsNeedPro) else { return nil }
+        switch pro {
+        case .pro: return .pro
+        case .rejected: return .rejected
+        case .notPro, .unknown: return .notPro
+        }
+    }
+
+    public enum SponsorNote: Equatable, Sendable {
+        case pro
+        case notPro
+        case rejected
     }
 
     private static func pro(rejected: Bool, _ pro: Bool?) -> Pro {

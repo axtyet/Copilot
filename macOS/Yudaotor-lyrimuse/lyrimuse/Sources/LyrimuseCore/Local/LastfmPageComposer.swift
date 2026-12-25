@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 按**绝对位置**把「最近记录」的第 N 页从已知行里拼出来。
 ///
@@ -73,6 +75,26 @@ public enum LastfmPageComposer {
     public static func pagesCovering(positions: [Int], pageSize: Int) -> [Int] {
         guard pageSize > 0 else { return [] }
         return Array(Set(positions.filter { $0 >= 0 }.map { $0 / pageSize + 1 })).sorted()
+    }
+
+    /// 从位置 0 起连续拼得出的最长一段,最多 `limit` 条:遇到没有来源覆盖的位置、或同一条第二次出现(错位)就停。
+    /// 唱片墙按它取「手上从最新起连续的收听」,同 `composeRange` 一套位置模型、先到先占。
+    public static func composePrefix<Row>(limit: Int, sources: [Source<Row>], identity: (Row) -> String) -> [Row] {
+        guard limit > 0 else { return [] }
+        var slots: [Int: Row] = [:]
+        for src in sources where src.firstPosition >= 0 && src.firstPosition < limit {
+            for (j, row) in src.rows.enumerated() {
+                let pos = src.firstPosition + j
+                guard pos < limit else { break }
+                if slots[pos] == nil { slots[pos] = row }
+            }
+        }
+        var out: [Row] = []
+        var seen = Set<String>()
+        while out.count < limit, let row = slots[out.count], seen.insert(identity(row)).inserted {
+            out.append(row)
+        }
+        return out
     }
 
     /// 拼绝对位置 `[lo, hi)` 这一段(0 起)。拼不齐、有重复、区间为空返回 nil。`compose` 按页取的就是它;

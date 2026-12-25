@@ -1,11 +1,17 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
-/// 「歌手来自哪里」卡的数据:引擎后台汇总好的缓存(`lyrimuse-artist-regions.json`,引擎 artistregions.go 写)。
+/// 「歌手来自哪里」卡的数据:引擎后台汇总好的缓存(Last.fm 是 `lyrimuse-artist-regions.json`,引擎 artistregions.go 写;
+/// ListenBrainz 本机算榜时是 `listenBrainzFileName`)。
 /// 每个时段是歌手榜前若干位按 MusicBrainz 登记的所属国家或地区(不是出生地)加权汇总的结果。只读,不联网。
 public enum ArtistRegions {
     public static let fileName = "lyrimuse-artist-regions.json"
+    /// ListenBrainz 本机口径那份(引擎 lbartistregions.go 写,形状同上,`parse` 照读),和 App 写给它的输入。
+    public static let listenBrainzFileName = "lyrimuse-listenbrainz-artist-regions.json"
+    public static let listenBrainzInputFileName = "lyrimuse-listenbrainz-artist-regions-input.json"
 
-    public struct Region: Decodable, Equatable, Sendable {
+    public struct Region: Codable, Equatable, Sendable {
         /// ISO 3166-1 两位代码。
         public let code: String
         public let plays: Int
@@ -20,9 +26,16 @@ public enum ArtistRegions {
             plays = try c.decodeIfPresent(Int.self, forKey: .plays) ?? 0
             artists = try c.decodeIfPresent([String].self, forKey: .artists) ?? []
         }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(code, forKey: .code)
+            try c.encode(plays, forKey: .plays)
+            try c.encode(artists, forKey: .artists)
+        }
     }
 
-    public struct Period: Decodable, Equatable, Sendable {
+    public struct Period: Codable, Equatable, Sendable {
         /// 按歌手榜前多少位统计(引擎 artistRegionsTopArtists 写进文件的);老文件没写是 0。
         public let topArtists: Int
         /// 统计到的歌手合计播放次数(各地区 + pending + unresolved)。
@@ -51,6 +64,17 @@ public enum ArtistRegions {
             unresolved = try c.decodeIfPresent(Int.self, forKey: .unresolved) ?? 0
             unresolvedArtists = try c.decodeIfPresent([String].self, forKey: .unresolvedArtists) ?? []
             regions = try c.decodeIfPresent([Region].self, forKey: .regions) ?? []
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(topArtists, forKey: .topArtists)
+            try c.encode(covered, forKey: .covered)
+            try c.encode(pending, forKey: .pending)
+            try c.encode(pendingArtists, forKey: .pendingArtists)
+            try c.encode(unresolved, forKey: .unresolved)
+            try c.encode(unresolvedArtists, forKey: .unresolvedArtists)
+            try c.encode(regions, forKey: .regions)
         }
     }
 

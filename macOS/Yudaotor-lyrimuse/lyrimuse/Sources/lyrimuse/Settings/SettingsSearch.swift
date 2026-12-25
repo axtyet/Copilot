@@ -58,6 +58,8 @@ final class SettingsSearchIndex {
         // 点过去找不到对应的行。系统录不了音频时灵动岛没有「跟随音乐跳动」按钮,同理不进结果(05 章决策 152)。
         let showsTouchBarRows = TouchBarAvailability.shared.isPresent
         let showsFollowsAudio = RealAudioMeter.isSupported
+        // 小牛翻译那一行收起时(非中文界面、没开也没填 Key),这个关键词不再把「翻译来源」卡搜出来。
+        let showsNiuTrans = FeatureSettingsStore.shared.listedTranslationEngines.contains(.niutrans)
         let all = hits().filter {
             (showsTouchBarRows
                 || ($0.entry.sectionValue != SettingsSearchCatalog.touchBarSectionValue
@@ -65,7 +67,9 @@ final class SettingsSearchIndex {
                 || $0.entry.titleKey == SettingsSearchCatalog.touchBarToggleTitleKey)
                 && (showsFollowsAudio || $0.entry.titleKey != SettingsSearchCatalog.notchFollowsAudioTitleKey)
         }
-        return SettingsSearchMatcher.ranked(all, query: query, title: { $0.title }, secondary: { $0.secondary })
+        return SettingsSearchMatcher.ranked(all, query: query, title: { $0.title }, secondary: { hit in
+            showsNiuTrans ? hit.secondary : hit.secondary.filter { $0 != SettingsSearchCatalog.niuTransKeyword }
+        })
     }
 
     /// 目录里标题键为 `titleKey` 的那一条(本地化好的);不止一条时取第一条。给了 `sectionValue` 只认落在那一段的。
@@ -186,6 +190,15 @@ final class SettingsSearchRouter: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: drawerWork)
     }
 
+    /// 同一页里点亮几行并滚过去,不翻页、不经搜索目录(那几行挂着 `.settingsSearchHighlight(title:)`)。
+    func flash(titles: Set<String>) {
+        clearHighlight?.cancel()
+        highlightedTitles = titles
+        let highlightWork = DispatchWorkItem { [weak self] in self?.highlightedTitles = [] }
+        clearHighlight = highlightWork
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.highlightDuration, execute: highlightWork)
+    }
+
     /// 从设置窗里别的地方跳到目录里的某一行:写分段 → 翻面板 → 高亮,同搜索命中那一套(SettingsView.openSettingsSearchHit,
     /// 那边是私有的;翻面板走 AppActions.requestSettings,窗口开着时当场生效)。只处理落在某个设置分类里的条目。
     /// `alsoHighlighting`:同一张卡里一起点亮的别的行(标题键)。同名的行不止一处时用 `sectionValue` 指定哪一段。
@@ -264,8 +277,15 @@ final class SettingsSearchRouter: ObservableObject {
         case "web.lan": return s.webLyricsAllowLAN
         case "obs.lan": return s.obsLyricsAllowLAN
         case "translation.machine": return features.lyricsMachineTranslation
+        case "translation.apple": return features.isTranslationEngineOn(.apple)
+        case "translation.bergamot": return features.isTranslationEngineOn(.bergamot)
         case "lastfm.mirror": return features.lastfmMirrorScrobble
         case "lastfm.matchCustom": return features.lastfmMatchMode == .custom
+        case "listenBrainz.submit": return features.listenBrainzSubmit
+        case "listenBrainz.matchCustom": return features.listenBrainzWriteMode == .custom
+        case "listenBrainz.linked": return !ConfigStore.shared.listenbrainzToken.isEmpty
+        case "lastfm.linked": return !ConfigStore.shared.lastfmScrobbleSessionKey.isEmpty
+        case "listening.bothConnected": return ListeningStatsHub.shared.bothConnected
         case "romanization.japanese": return s.romanizationScripts.contains(.japanese)
         default: return true
         }

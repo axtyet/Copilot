@@ -1,5 +1,7 @@
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// any-listen 自己存下的状态,只读:设置在 `AnyListenDatas/config.json`(`setting` 里的播放顺序、音量、静音、速度),播放队列、列表和
 /// 「我喜欢」在 `anylisten.data.db`(SQLite,WAL)。它没有脚本接口、不让系统开着在放的本机文件,模式、音量、喜欢、正在放的本机文件都从
@@ -172,7 +174,7 @@ public enum AnyListenPlayerInfo {
               let raw = object["filePath"] as? String, raw.hasPrefix("/") else { return nil }
         let path = (raw as NSString).standardizingPath
         guard (path as NSString).pathExtension.lowercased() != "strm" else { return nil }
-        guard (try? FileManager.default.attributesOfItem(atPath: path))?[.type] as? FileAttributeType == .typeRegular else { return nil }
+        guard FileIO.fileStat(atPath: path)?.isRegularFile == true else { return nil }
         return path
     }
 
@@ -234,8 +236,8 @@ public enum AnyListenPlayerInfo {
     static let queryTimeout: TimeInterval = 2
 
     /// 只读跑一条查询,`-json` 的每一行。先按 `mode=ro` 开(读得到还没并回主库的改动);它退出时删了 -wal 的话只读连接打不开,
-    /// 改用 `mode=ro&immutable=1`(同引擎 anyListenSQL)。空结果是空数组;库不在、读不动为 nil。
-    static func query(_ sql: String, databasePath: String) -> [[String: Any]]? {
+    /// 改用 `mode=ro&immutable=1`(同引擎 anyListenSQL)。空结果是空数组;库不在、读不动为 nil。`label` 是日志里写的哪一家。
+    static func query(_ sql: String, databasePath: String, label: String = "any-listen") -> [[String: Any]]? {
         guard FileManager.default.fileExists(atPath: databasePath) else { return nil }
         func run(_ mode: String) -> [[String: Any]]? {
             // 路径里的空格、#、? 要转义,不然 sqlite 按 URI 拆开,打开的是别的文件。
@@ -254,7 +256,7 @@ public enum AnyListenPlayerInfo {
         }
         if let rows = run("mode=ro") { return rows }
         guard !FileManager.default.fileExists(atPath: databasePath + "-wal") else {
-            logger.notice("any-listen library: read-only query failed")
+            logger.notice("\(label, privacy: .public) library: read-only query failed")
             return nil
         }
         return run("mode=ro&immutable=1")
@@ -309,8 +311,8 @@ public enum AnyListenPlayerInfo {
     /// 库的改写标记:主文件和 -wal 的修改时间、大小。读不到的部分为空。
     static func databaseStamp(_ databasePath: String) -> String {
         [databasePath, databasePath + "-wal"].map { path -> String in
-            guard let a = try? FileManager.default.attributesOfItem(atPath: path) else { return "-" }
-            return "\((a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)/\((a[.size] as? NSNumber)?.int64Value ?? -1)"
+            guard let info = FileIO.fileStat(atPath: path) else { return "-" }
+            return "\(info.modified.timeIntervalSince1970)/\(info.size)"
         }.joined(separator: ";")
     }
 

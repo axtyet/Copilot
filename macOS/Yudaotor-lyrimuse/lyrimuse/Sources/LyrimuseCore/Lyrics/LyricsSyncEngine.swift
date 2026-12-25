@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 public struct SyncedLyricWord: Equatable {
     public let text: String
@@ -132,7 +133,7 @@ public struct SyncedLyricLine: Equatable {
 
 extension CharacterSet {
     /// 汉字 + 假名。给 LyricsSyncEngine 的抬头分段判定用(见 scriptRuns)。
-    static let hanLike: CharacterSet = {
+    package static let hanLike: CharacterSet = {
         var s = CharacterSet()
         s.insert(charactersIn: "\u{3040}"..."\u{30FF}")   // 平假名 + 片假名
         s.insert(charactersIn: "\u{3400}"..."\u{4DBF}")   // 扩展 A
@@ -231,6 +232,9 @@ public final class LyricsSyncEngine {
     /// 容差导致查不到译文的问题。查找时按内容优先,查不到才退回 nearestText 时间最近邻。
     private var trTextByPlainText: [String: String] = [:]
     private var romaTextByPlainText: [String: String] = [:]
+    /// 同一句原文几次出现配的译文 / 罗马音不一样时,每次出现的(起点, 副行);查的时候取起点离这一行最近的那次。
+    private var trVariantsByKey: [String: [SecondaryOccurrence]] = [:]
+    private var romaVariantsByKey: [String: [SecondaryOccurrence]] = [:]
     /// 内容键查不到的行怎么就近兜底(不挂重复的 / 补漏),load 时按整首算好,见 `SecondaryLineFallback`。
     private var trFallback = SecondaryLineFallback()
     private var romaFallback = SecondaryLineFallback()
@@ -245,9 +249,20 @@ public final class LyricsSyncEngine {
     /// 排版细节,跟空白一样不该参与内容比对——引擎侧配对 LRC与YRC 行的
     /// normTimelineText 同样只留字母数字,这里跟它同一口径。大小写也折掉(同一句词一边
     /// "U're" 一边 "u're" 不该算两句)。只留字母数字后两句本来只差标点的词会撞同一个
-    /// 键——那两句的译文本来就该一样,`uniquingKeysWith` 取后者,不是问题。
-    private static func contentMatchKey(_ text: String) -> String {
-        String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+    /// 键——那两句的译文本来就该一样,按 `contentDictionary` 的取法处理,不是问题。
+    ///
+    /// 纯 ASCII 的行直接按字节挑,结果一样:这个键每一行要算好几遍,几千行的英文转录逐个标量查字符集要在主线程上花掉一百多毫秒。
+    public static func contentMatchKey(_ text: String) -> String {
+        if text.utf8.allSatisfy({ $0 < 0x80 }) {
+            return String(decoding: text.utf8.compactMap { b -> UInt8? in
+                switch b {
+                case 0x30...0x39, 0x61...0x7A: return b
+                case 0x41...0x5A: return b + 0x20
+                default: return nil
+                }
+            }, as: UTF8.self)
+        }
+        return String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
     }
 
     // 单曲歌词时间轴微调——毫秒,由 LyricsOffsetStore 按当前曲目 key 灌进来(见
@@ -719,18 +734,29 @@ public final class LyricsSyncEngine {
         "recorded", "mixed", "mix", "mastered", "engineered", "edited", "produced", "written", "writer", "writers",
         "composed", "arranged", "programmed", "performed",
         "title", "album", "singer", "artist",
+        "conducted", "conductor", "orchestrated", "orchestration", "orchestrator", "coordination", "coordinator",
+        "arrangements", "choir", "choirs", "whistling", "bells", "wurli", "saxophones", "instrument", "instruments",
+        "mellotron",
     ]
     private static let latinRoleModifierWords: Set<String> = [
         "lead", "background", "backing", "additional", "rhythm", "electric", "acoustic", "upright",
         "digital", "audio", "computer", "solo", "fx", "noise", "assistant", "executive", "co", "by", "slide",
         "for", "in", "dolby", "atmos", "original", "song", "songs",
+        "string", "orchestral", "rhodes", "moog", "pad", "nylon", "grand", "pump", "tubular", "beat", "hand",
+        "studio", "studios", "ep", "lap", "steel", "program", "bv", "tweaks", "live",
     ]
 
     public static func matchesLatinRoleWordLabel(_ text: String) -> Bool {
         guard let colon = text.firstIndex(where: { $0 == ":" || $0 == "：" }) else { return false }
-        let label = text[..<colon].trimmingCharacters(in: .whitespaces)
         let rest = text[text.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        guard !label.isEmpty, label.count <= 60, !rest.isEmpty,
+        return !rest.isEmpty && isLatinRoleWordLabel(text[..<colon].trimmingCharacters(in: .whitespaces))
+    }
+
+    /// 标签每个词都在 `latinRoleCoreWords` / `latinRoleModifierWords` 里、且至少一个核心词。
+    /// 冒号版(`matchesLatinRoleWordLabel`)、by 版(`matchesLatinRoleWordByCredit`)和
+    /// `LyricDuet.plausibleSpeakerName` 共用。长度上限只防病态输入,精度靠逐词查表。
+    static func isLatinRoleWordLabel(_ label: String) -> Bool {
+        guard !label.isEmpty, label.count <= 120,
               label.allSatisfy({ ($0.isASCII && $0.isLetter) || " &/,-".contains($0) })
         else { return false }
         let words = label.lowercased()
@@ -740,6 +766,55 @@ public final class LyricsSyncEngine {
             && words.allSatisfy { latinRoleCoreWords.contains($0) || latinRoleModifierWords.contains($0) }
             && words.contains { latinRoleCoreWords.contains($0) }
     }
+
+    private static let latinByPattern = try! NSRegularExpression(pattern: #"\s+by\s+"#, options: [.caseInsensitive])
+
+    /// 没有冒号的「英文角色词标签 + by + 名字」(`Strings Arranged & Conducted by 陈珀`、`Mastering by Alex Psaroudakis`、
+    /// `Beat Programming, Synthesizers, Hand Percussion and Drums by James McAlister`)。
+    ///
+    /// 标签按第一个 by 切,判词跟冒号版同一套(`isLatinRoleWordLabel`),不限起头词、不限长度;`matchesEnglishCredit`
+    /// 只认那几个起头词、到 by 不超过 20 个字符。by 右边必须以大写字母或非拉丁字符起头(名字),
+    /// 再过 `latinCreditRestLooksLikeSentence`:「Piano by the window」这类小写起头的介词短语不认。
+    /// 标签是一件乐器、by 是介词的句子(`Bells By The River`、`Loop by Loop`)由 `latinByReadsAsPhrase` 放过。
+    /// 过否决闸前先剥掉括注:地名缩写「(Portland, ME)」「(Cincinnati, OH)」会撞上停用词 me / oh。见 08 章决策 77。
+    public static func matchesLatinRoleWordByCredit(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        let r = NSRange(t.startIndex..., in: t)
+        guard let m = latinByPattern.firstMatch(in: t, range: r),
+              let byRange = Range(m.range, in: t) else { return false }
+        let rest = t[byRange.upperBound...].trimmingCharacters(in: .whitespaces)
+        guard let first = rest.first, !(first.isASCII && first.isLowercase),
+              isLatinRoleWordLabel(String(t[..<byRange.lowerBound])),
+              !latinByReadsAsPhrase(label: String(t[..<byRange.lowerBound]), rest: rest)
+        else { return false }
+        let unparenthesized = latinParenPattern.stringByReplacingMatches(
+            in: rest, range: NSRange(rest.startIndex..., in: rest), withTemplate: " ")
+        return !latinCreditRestLooksLikeSentence(unparenthesized.trimmingCharacters(in: .whitespaces))
+    }
+
+    /// 能出现在歌词句子里、后面跟 by 当介词用的乐器 / 人物名词。不收 guitar / bass(`Guitar by The Edge` 是真署名)
+    /// 和动作词(`Written by The Weeknd`、`Mastering by The Lodge`)。
+    private static let latinPhraseNouns: Set<String> = [
+        "bells", "strings", "horns", "keys", "drum", "drums", "piano", "organ", "harp", "violin", "violins", "flute",
+        "trumpet", "whistle", "loop", "loops", "claps", "handclaps", "choir", "singer", "artist",
+    ]
+    private static let latinPossessives: Set<String> = ["my", "your", "our", "his", "her", "their", "its"]
+
+    /// 「标签 by 右边」读起来是一句话而不是署名。只管标签是一个词的:
+    /// - by 两边是同一个词(「Loop by Loop」);
+    /// - 标签是 `latinPhraseNouns` 里的名词,右边以物主词起头(「Piano By My Window」),或者正好是冠词加一个词
+    ///   (「Bells By The River」)。冠词后面不止一个词的照旧当署名:「Horns by The Memphis Horns」。见 08 章决策 79。
+    static func latinByReadsAsPhrase(label: String, rest: String) -> Bool {
+        let noun = label.trimmingCharacters(in: .whitespaces).lowercased()
+        let words = rest.lowercased().split(separator: " ").map { $0.trimmingCharacters(in: .punctuationCharacters) }
+            .filter { !$0.isEmpty }
+        guard !noun.contains(" "), let first = words.first else { return false }
+        if words == [noun] { return true }
+        guard latinPhraseNouns.contains(noun) else { return false }
+        return latinPossessives.contains(first) || (["the", "a", "an"].contains(first) && words.count == 2)
+    }
+
+    private static let latinParenPattern = try! NSRegularExpression(pattern: #"[(（][^()（）]*[)）]"#)
 
     private static func matchesLatinCreditPattern(_ text: String) -> Bool {
         let r = NSRange(text.startIndex..., in: text)
@@ -1457,7 +1532,7 @@ public final class LyricsSyncEngine {
         guard !texts.isEmpty else { return false }
         // 豁免行既不被删、也不算 hits。两者缺一不可:只做前者的话,一首每句都带人名标记的对唱歌会靠这些行把闸门顶过线,
         // 连累同一份里真正长成这个形状的歌词句子(selftest 里那句「他说：我不走」)跟着被删。
-        let hits = texts.filter { matchesStructuralCreditPattern($0, exemptions: exemptions) }.count
+        let hits = ParallelLineMap.map(texts) { matchesStructuralCreditPattern($0, exemptions: exemptions) }.filter { $0 }.count
         return hits >= 3 && hits * 2 > texts.count
     }
 
@@ -1581,13 +1656,13 @@ public final class LyricsSyncEngine {
         tags: LRCParser.HeaderTags = LRCParser.HeaderTags(), speakerExemptions: Set<String> = [],
         startsMs: [Int]? = nil
     ) -> [Bool] {
-        let texts = texts.map(creditProbeText)
+        let texts = ParallelLineMap.map(texts, creditProbeText)
         let useStructural = shouldApplyStructuralCreditFilter(texts, exemptions: speakerExemptions)
         // 免词表的双语形状:整份 ≥2 行才认(理由见 matchesBilingualCreditShape)。
-        let bilingualHits = texts.filter(matchesBilingualCreditShape).count
+        let bilingualHits = ParallelLineMap.map(texts, matchesBilingualCreditShape).filter { $0 }.count
         let useBilingualShape = bilingualHits >= 2
         // 免词表的「标签 + 名字串」形状:同样整份 ≥2 行才认(理由见 matchesNameListCreditShape)。
-        let nameListHits = texts.filter(matchesNameListCreditShape).count
+        let nameListHits = ParallelLineMap.map(texts, matchesNameListCreditShape).filter { $0 }.count
         let useNameListShape = nameListHits >= 2
         let performers = performerKeys(trackArtist: trackArtist, tags: tags)
         // 0 秒处只写歌名的第一行,见 looksLikeTitleOnlyHeaderLine。
@@ -1599,7 +1674,7 @@ public final class LyricsSyncEngine {
             guard let (label, rest, _) = LyricDuet.splitLabel(text), speakerExemptions.contains(label) else { return text }
             return rest
         }
-        var base = texts.enumerated().map { i, text -> Bool in
+        var base = ParallelLineMap.map(Array(texts.enumerated())) { i, text -> Bool in
             // 演唱者标签行一律放行。放在所有规则**最前面**,而不是只补进
             // 结构化那一条:人名标签同时够得着好几条规则,逐条打补丁迟早漏。
             //
@@ -1621,6 +1696,8 @@ public final class LyricsSyncEngine {
             // 纯英文、没有冒号的那类("Mixed by X at Y")。同样逐行生效:它要求整行以角色词
             // 开头且紧跟 by/at,误杀面很小。
             if matchesEnglishCredit(text) { return true }
+            // 同上没有冒号,标签整个由英文角色词组成、起头词和长度不限(「Strings Arranged & Conducted by 陈珀」)。
+            if matchesLatinRoleWordByCredit(text) { return true }
             // 源塞进来的声明行:版权 / 授权 / 译文版权 / 来源说明(「未经著作权人许可不得翻录翻唱或使用」
             // 「本字幕由AI语音对齐技术生成」)。规则跟引擎共用 shared/lyric-notices.json,见 LyricNotices。
             if LyricNotices.matchesBody(text) { return true }
@@ -1759,10 +1836,11 @@ public final class LyricsSyncEngine {
 
     public init() {}
 
-    /// load 的 7 个入参的完整快照。它们是 load 输出的**全部**输入(load 不读引擎其它
+    /// load 全部入参的完整快照。它们是 load 输出的**全部**输入(load 不读引擎其它
     /// 状态),快照相等 到 解析/过滤/派生状态必然相等 到 可以整段跳过。
     private struct LoadFingerprint: Equatable {
-        let lyrics, lyricsTr, lyricsRoma, lyricsYRC, lyricsBG, kanaDonor: String
+        let lyrics, lyricsTr, lyricsRoma, lyricsYRC, lyricsBG, kanaDonor, kanaUser: String
+        let romaUser: String
         let trackTitle, trackArtist: String
         let headerAliases: [LRCParser.HeaderIdentity]
         let romanizationScripts: RomanizationScripts
@@ -1770,6 +1848,8 @@ public final class LyricsSyncEngine {
         let songIsCantonese: Bool
         let songIsHokkien: Bool
         let lineBreaks: LineBreakOptions
+        let creditLine: String
+        let spokenText: Bool
     }
     private var loadedFingerprint: LoadFingerprint?
 
@@ -1782,24 +1862,26 @@ public final class LyricsSyncEngine {
     @discardableResult
     public func load(
         lyrics: String, lyricsTr: String, lyricsRoma: String, lyricsYRC: String, lyricsBG: String = "",
-        kanaDonor: String = "",
+        kanaDonor: String = "", kanaUser: String = "", romaUser: String = "",
         trackTitle: String = "", trackArtist: String = "", headerAliases: [LRCParser.HeaderIdentity] = [],
         romanizationScripts: RomanizationScripts = .default, japaneseReading: JapaneseReadingStyle = .romaji,
         songIsCantonese: Bool = false,
-        songIsHokkien: Bool = false, lineBreaks: LineBreakOptions = .off
+        songIsHokkien: Bool = false, lineBreaks: LineBreakOptions = .off, creditLine: String = "",
+        spokenText: Bool = false
     ) -> Bool {
         let fingerprint = LoadFingerprint(
             lyrics: lyrics, lyricsTr: lyricsTr, lyricsRoma: lyricsRoma, lyricsYRC: lyricsYRC, lyricsBG: lyricsBG,
-            kanaDonor: kanaDonor,
+            kanaDonor: kanaDonor, kanaUser: kanaUser, romaUser: romaUser,
             trackTitle: trackTitle, trackArtist: trackArtist, headerAliases: headerAliases,
             romanizationScripts: romanizationScripts, japaneseReading: japaneseReading, songIsCantonese: songIsCantonese,
-            songIsHokkien: songIsHokkien, lineBreaks: lineBreaks)
+            songIsHokkien: songIsHokkien, lineBreaks: lineBreaks, creditLine: creditLine, spokenText: spokenText)
         if fingerprint == loadedFingerprint { return false }
         loadedFingerprint = fingerprint
         self.romanizationScripts = romanizationScripts
         self.japaneseReading = japaneseReading
         self.songIsHokkien = songIsHokkien
         self.lineBreaks = lineBreaks
+        self.creditLine = creditLine
         // 逐字时间轴先过一遍合法性归一化(LyricTimelineNormalizer):字起点早于行首 /
         // 落在下一行开始之后的小偏差夹回来,乱序或偏差太大的行退化成均匀扫过。放在署名过滤之前——
         // 归一化要看相邻行的时间戳,得在完整的行列表上做。每次加载只记一行汇总日志。
@@ -1830,7 +1912,8 @@ public final class LyricsSyncEngine {
         }()
         spatialAudioCue = LRCParser.parseSpatialAudioCue(lyrics) ?? LRCParser.parseSpatialAudioCue(lyricsYRC)
         // 整行这份跟逐字那份同样把行首的组合符号并回上一行:译文、罗马音按整行文字配到逐字行上,两边得是同一口径。
-        let parsedBase = LyricWordClusters.mergingLineStarts(LRCParser.parse(lyrics))
+        let scannedBase = LRCParser.parseWithEndMarks(lyrics)
+        let parsedBase = LyricWordClusters.mergingLineStarts(scannedBase.lines)
         // 演唱者标签要在署名过滤**之前**认出来,再回头当豁免喂给它 —— 顺序不能反:
         // 「每句都带标记」的对唱歌天然满足署名过滤"命中 ≥3 行且过半"的闸门,先过滤就是
         // 整首被删空(speakerLabels 那份写死名单也是同一个理由)。
@@ -1841,7 +1924,8 @@ public final class LyricsSyncEngine {
         // 抬头里的歌名 / 歌手也认这份歌词自己的 [ti:] / [ar:](整行那份优先,缺的从逐字那份补)。
         var lrcHeaderTags = LRCParser.headerTags(lyrics, lyricsYRC)
         lrcHeaderTags.aliases = headerAliases
-        let baseDrop = Self.strippingCreditLines(
+        // 说话内容的转录(spokenText)没有署名块:不过滤,每一句都留着。一集有几千句,逐行过一遍规则要在主线程上花很久。见 08 章决策 80
+        let baseDrop = spokenText ? baseTexts.map { _ in false } : Self.strippingCreditLines(
             baseTexts, trackTitle: trackTitle, trackArtist: trackArtist, tags: lrcHeaderTags,
             speakerExemptions: baseSpeakers, startsMs: parsedBase.map(\.timeMs))
         let filteredBase = zip(parsedBase, baseDrop).compactMap { $0.1 ? nil : $0.0 }
@@ -1856,7 +1940,7 @@ public final class LyricsSyncEngine {
             // 译文/罗马音要拿这一份去剥标签,而这两样**未必**跟着 LRC 走:只有逐字数据的
             // 条目 baseTexts 是空的,baseSpeakers 也就是空集。两边并起来才不会漏。
             allSpeakers.formUnion(wordSpeakers)
-            let drop = Self.strippingCreditLines(
+            let drop = spokenText ? texts.map { _ in false } : Self.strippingCreditLines(
                 texts, trackTitle: trackTitle, trackArtist: trackArtist, tags: lrcHeaderTags,
                 speakerExemptions: wordSpeakers, startsMs: yrc.map(\.timeMs))
             candidateWords = zip(yrc, drop).compactMap { $0.1 ? nil : $0.0 }
@@ -1888,7 +1972,7 @@ public final class LyricsSyncEngine {
             (baseLines, baseSides) = Self.mergingSameStart(
                 kept.map { LyricLine(timeMs: $0.0.0.0.timeMs, text: $0.0.0.1) }, sides: kept.map { $0.0.1 })
         }
-        baseEndMarks = usingWords ? [] : LRCParser.parseEndMarks(lyrics)
+        baseEndMarks = usingWords ? [] : scannedBase.endMarks
         // 译文和罗马音也要剥掉演唱者标签(理由见 LyricDuet.strippingKnownLabel):这两条
         // 是独立于正文的路径,`plan`/`planWords` 剥标签那一步它们走不到,不在这儿剥就没人剥。
         //
@@ -1916,6 +2000,8 @@ public final class LyricsSyncEngine {
         // 署名行被删掉的那几行主句,它们的背景人声按行头挂不上任何一行,自然就不显示。
         bgLines = LyricWordClusters.merging(YRCParser.parse(lyricsBG))
         overlapHoldEndMs = overlapHoldEnds()
+        userRomaTexts = Set(UserReading.userLines(roma: lyricsRoma, digests: romaUser)
+            .map { LyricDuet.strippingKnownLabel($0, speakers: allSpeakers) })
         romaLines = LRCParser.parse(lyricsRoma).filter { !creditTimesMs.contains($0.timeMs) }.map {
             LyricLine(timeMs: $0.timeMs, text: LyricDuet.strippingKnownLabel($0.text, speakers: allSpeakers))
         }
@@ -1935,25 +2021,18 @@ public final class LyricsSyncEngine {
         // 键用原文;带演唱者标签的行另按剥掉标签的文字补一个(见下面 addStrippedLabelKeys):显示行(plan / planWords 的输出)
         // 已经剥过标签,只按原文建的话对唱歌的带标签行查不到,只能退回就近兜底。
         do {
-            let trByTime = Dictionary(trLines.map { ($0.timeMs, $0.text) }, uniquingKeysWith: { _, new in new })
-            let romaByTime = Dictionary(romaLines.map { ($0.timeMs, $0.text) }, uniquingKeysWith: { _, new in new })
-            trTextByPlainText = Dictionary(
-                filteredBase.compactMap { line -> (String, String)? in
-                    let key = Self.contentMatchKey(line.text)
-                    guard !key.isEmpty, let tr = trByTime[line.timeMs], !tr.isEmpty else { return nil }
-                    return (key, tr)
-                }, uniquingKeysWith: { _, new in new })
-            romaTextByPlainText = Dictionary(
-                filteredBase.compactMap { line -> (String, String)? in
-                    let key = Self.contentMatchKey(line.text)
-                    guard !key.isEmpty, let roma = romaByTime[line.timeMs], !roma.isEmpty else { return nil }
-                    return (key, roma)
-                }, uniquingKeysWith: { _, new in new })
+            let trPaired = Self.pairedSecondary(lines: filteredBase, secondary: trLines)
+            let romaPaired = Self.pairedSecondary(lines: filteredBase, secondary: romaLines)
+            (trTextByPlainText, trVariantsByKey) = Self.contentDictionary(lines: filteredBase, paired: trPaired)
+            (romaTextByPlainText, romaVariantsByKey) = Self.contentDictionary(lines: filteredBase, paired: romaPaired)
+            // 同一起点的几行显示时并成一行,先登记并起来那一行的键,下面的相邻两句拼接键不再盖它。
+            Self.addSameStartKeys(into: &trTextByPlainText, lines: filteredBase, paired: trPaired)
+            Self.addSameStartKeys(into: &romaTextByPlainText, lines: filteredBase, paired: romaPaired)
             // 逐字数据偶尔把相邻两句整行并成一行,它的键是两句键拼起来的:单句键查不到,
             // nearestText 又会挂上其中一句、甚至别的句子的译文。单句键登记完之后再补相邻两句的
             // 拼接键,已有同名键的不覆盖(真实单句永远优先)。见决策 18。
-            Self.addAdjacentPairKeys(into: &trTextByPlainText, lines: filteredBase, byTime: trByTime)
-            Self.addAdjacentPairKeys(into: &romaTextByPlainText, lines: filteredBase, byTime: romaByTime)
+            Self.addAdjacentPairKeys(into: &trTextByPlainText, lines: filteredBase, paired: trPaired)
+            Self.addAdjacentPairKeys(into: &romaTextByPlainText, lines: filteredBase, paired: romaPaired)
             Self.addStrippedLabelKeys(into: &trTextByPlainText, lines: filteredBase, secondary: trLines, speakers: allSpeakers)
             Self.addStrippedLabelKeys(into: &romaTextByPlainText, lines: filteredBase, secondary: romaLines, speakers: allSpeakers,
                                       transform: Self.droppingSpokenLabel)
@@ -1977,7 +2056,7 @@ public final class LyricsSyncEngine {
                 adoptLengthRatio: 1...1)
             // 源自带的罗马音给到的行不够多(romaSourceMinCoverage)时整首不用它、全部现算:缺的行不补是为了不混两种写法(见
             // romanizationText),可缺得多了整段副歌都没有读音,还不如统一换成现算的那份(10 章决策 41)。
-            // 台语歌不现算(songIsHokkien),照旧。粤语歌也不清:客户端没有粤拼,清掉之后现算出来的是普通话拼音。
+            // 台语歌、粤语歌不清:客户端没有台罗和粤拼,清掉之后现算出来的是普通话拼音。
             if !songIsHokkien, !songIsCantonese, !romaLines.isEmpty {
                 let displayTexts = usingWords
                     ? wordLines.map { ($0.timeMs, $0.words.map(\.text).joined()) }
@@ -1993,9 +2072,12 @@ public final class LyricsSyncEngine {
                         return Self.nearestLine(romaSource, timeMs) != nil
                     })
                 if let coverage, coverage < Self.romaSourceMinCoverage {
+                    // 用户手改过的那几句留着。
+                    let mine = userRomaTexts
                     romaLines = []
-                    romaTextByPlainText = [:]
-                    romaFallback = SecondaryLineFallback()
+                    romaTextByPlainText = romaTextByPlainText.filter { mine.contains($0.value) }
+                    romaVariantsByKey = romaVariantsByKey.filter { romaTextByPlainText[$0.key] != nil }
+                    romaFallback = romaFallback.keepingAdopted(mine.contains)
                 }
             }
         }
@@ -2031,6 +2113,7 @@ public final class LyricsSyncEngine {
         // 整首歌的文字种类,给"按语言开关罗马音"兜底用(逐行判不出来的纯汉字行)。
         // 粒度/样本跟上面完全一致。
         songScript = Romanizer.songScript(of: scriptSample)
+        hanLinesJapanese = songLooksJapanese && !Romanizer.hanLinesLookChinese(scriptSample)
         songTextSample = scriptSample
         // 粤语汉字跟普通话汉字长得一模一样,songScript(of:) 纯靠文字分析永远只会判成
         // .chinese——粤语这一档必须由调用方喂进来的外部信号(引擎的 SongLanguage
@@ -2044,7 +2127,8 @@ public final class LyricsSyncEngine {
         if songScript == .thai || ThaiRomanization.containsThai(lyrics) { ThaiRomanization.prewarm() }
         // 歌词源自带的假名标注(酷狗的 [kana:] 标签),不带时用引擎从别的源借来的那份(kanaDonor)。对不齐时
         // parse 返回 nil,读音自动退回形态分析 —— 见 KanaAnnotation 顶部注释里"半对半错比不标更糟"那段。
-        kanaAnnotation = KanaAnnotation.parse(lrc: lyrics, donor: kanaDonor)
+        // 用户在歌词管理里手改的那份(kanaUser)逐行优先。
+        kanaAnnotation = KanaAnnotation.parse(lrc: lyrics, donor: kanaDonor, user: kanaUser)
         // 换歌词内容清空——见 romanizationText() 的缓存注释,纯粹是内存卫生考虑(避免
         // 常年挂着的进程把每一句听过的歌词文本都无限期缓存下去),不清空也不会算错,
         // 只是没必要让它跨曲目继续增长。
@@ -2071,12 +2155,15 @@ public final class LyricsSyncEngine {
     }
 
     private var songLooksJapanese = false
+    /// 纯汉字行按日文读:日文歌,而且纯汉字行不是对照的中文翻译(`Romanizer.hanLinesLookChinese`)。
+    /// 带假名的行的分词上下文仍看 `songLooksJapanese`。
+    private var hanLinesJapanese = false
     private var songScript: LyricScript = .other
     /// 判 `songScript` 用的那份正文(去掉了署名行)。
     private var songTextSample = ""
-    /// 台语(闽南语)歌:汉字行不标罗马音。汉字罗马音只有普通话拼音和粤拼两套,按普通话读台语是错的读音
-    /// (「袂」台语读 bē,拼音是 mèi);台罗要带文白异读的台语词典,没有接。引擎那边同样不生成、
-    /// 不留(见 lyrimuse-engine/hokkien.go),这里管的是客户端现算那一路。日文 / 韩文行照常。
+    /// 台语(闽南语)歌:汉字行只显示条目里的台语读音(歌词源自带的,没有时引擎按词典标的台罗),开关是 `.hokkien`;
+    /// 客户端不现算:这边的汉字罗马音只有普通话拼音和粤拼,按普通话读台语是错的读音(「袂」台语读 bē,拼音是 mèi)。
+    /// 引擎那边普通话拼音不留(见 lyrimuse-engine/hokkien.go、hokkienroma.go、tailo.go)。日文 / 韩文行照常。
     private var songIsHokkien = false
     private var romanizationScripts: RomanizationScripts = .default
     private var japaneseReading: JapaneseReadingStyle = .romaji
@@ -2088,7 +2175,7 @@ public final class LyricsSyncEngine {
     /// Romanizer.script(ofLine:song:)。
     private func romanizationAllowed(for line: String) -> Bool {
         let script = Romanizer.script(ofLine: line, song: songScript)
-        if songIsHokkien, script == .chinese { return false }
+        if songIsHokkien, script == .chinese { return romanizationScripts.contains(.hokkien) }
         guard let option = script.option else {
             return true
         }
@@ -2098,7 +2185,7 @@ public final class LyricsSyncEngine {
     /// 这一行按假名标读音:读音样式选了假名、这一行走日文读音(判据同 `Romanizer.lineReading`)。混排行里要换回原文的
     /// 中文片段(`masksHanRuns`)不带假名,整行、逐词都照抄原文,日文片段照样标。
     private func readsAsKana(_ line: String) -> Bool {
-        japaneseReading == .kana && Romanizer.readsAsJapanese(line, songLooksJapanese: songLooksJapanese)
+        japaneseReading == .kana && Romanizer.readsAsJapanese(line, songLooksJapanese: hanLinesJapanese)
     }
 
     /// 这一行里的**中文片段**要不要换回原文 —— 只对混排行(行内既有假名又有汉字)有意义。
@@ -2119,6 +2206,9 @@ public final class LyricsSyncEngine {
         return songIsHokkien || !romanizationScripts.contains(songScript == .cantonese ? .cantonese : .chinese)
     }
     private var kanaAnnotation: KanaAnnotation?
+    /// 用户在歌词管理 / 歌词文件夹里手改过的那几句读音(`lyrics_roma_user` 指纹对得上的):照原样显示,不套源读音那几道修正,
+    /// 整份因覆盖不够弃用时也留着;日文逐字行的逐词读音按它标。没改的句子照旧。见 10 章决策 119。
+    private var userRomaTexts: Set<String> = []
 
     public var hasContent: Bool { usingWords ? !wordLines.isEmpty : !baseLines.isEmpty }
     /// 现在显示的是逐字时间轴。
@@ -2141,7 +2231,9 @@ public final class LyricsSyncEngine {
     /// 复用 speakerLabels(职员表过滤那份豁免名单,同一个"合/男/女/…"集合),但这里用途
     /// 相反:那边判定"这行该不该被当署名删掉",这里判定"这行有没有资格去抢一条近邻词条"。
     private static func isBareSpeakerTag(_ text: String) -> Bool {
-        guard let sep = text.firstIndex(where: { $0 == ":" || $0 == "：" }) else { return false }
+        // 先按字节筛掉没有冒号的行(0x9A 是「：」的末字节),逐字符找只留给剩下的。
+        guard text.utf8.contains(where: { $0 == 0x3A || $0 == 0x9A }),
+              let sep = text.firstIndex(where: { $0 == ":" || $0 == "：" }) else { return false }
         let label = text[text.startIndex..<sep].trimmingCharacters(in: .whitespaces)
         let rest = text[text.index(after: sep)...].trimmingCharacters(in: .whitespaces)
         return rest.isEmpty && speakerLabels.contains(String(label))
@@ -2229,18 +2321,89 @@ public final class LyricsSyncEngine {
         return rest.isEmpty ? roma : rest
     }
 
-    /// 把相邻两句整行的拼接键登记进内容匹配字典,值是两句各自的译文 / 罗马音用空格连起来(只有一句有就只用那一句)。
-    /// 已有同名键的不覆盖。
-    static func addAdjacentPairKeys(into dict: inout [String: String], lines: [LyricLine], byTime: [Int: String]) {
-        guard lines.count >= 2 else { return }
+    /// 把相邻两句整行的拼接键登记进内容匹配字典,值是两句各自配到的译文 / 罗马音用空格连起来(只有一句有就只用那一句,
+    /// 两句配到的是同一条只留一份)。已有同名键的不覆盖。`paired` 是 `pairedSecondary` 的输出。
+    static func addAdjacentPairKeys(into dict: inout [String: String], lines: [LyricLine], paired: [String?]) {
+        guard lines.count >= 2, paired.count == lines.count else { return }
         for i in 0..<(lines.count - 1) {
+            guard let joined = joinedDistinct([paired[i], paired[i + 1]].compactMap { $0 }) else { continue }
             let a = contentMatchKey(lines[i].text), b = contentMatchKey(lines[i + 1].text)
             guard !a.isEmpty, !b.isEmpty, dict[a + b] == nil else { continue }
-            let parts = [byTime[lines[i].timeMs], byTime[lines[i + 1].timeMs]]
-                .compactMap { $0 }.filter { !$0.isEmpty }
-            guard !parts.isEmpty else { continue }
-            dict[a + b] = parts.joined(separator: " ")
+            dict[a + b] = joined
         }
+    }
+
+    /// 同一句原文某一次出现时配到的副行。
+    struct SecondaryOccurrence: Equatable {
+        let timeMs: Int
+        let text: String
+    }
+
+    /// 每一行整行按精确起点配到的副行(译文 / 罗马音),跟 `lines` 一一对应。同一起点有几行整行、副行也是几条时按先后
+    /// 一一配(引擎生成副行时同一起点的几行各写一条);条数对不上时这一起点的副行按先后拼成一条(相邻重复的只留一份),
+    /// 给这一起点的每一行。
+    public static func pairedSecondary(lines: [LyricLine], secondary: [LyricLine]) -> [String?] {
+        guard !secondary.isEmpty else { return Array(repeating: nil, count: lines.count) }
+        var byTime: [Int: [String]] = [:]
+        for line in secondary { byTime[line.timeMs, default: []].append(line.text) }
+        var linesAt: [Int: Int] = [:]
+        for line in lines { linesAt[line.timeMs, default: 0] += 1 }
+        var seen: [Int: Int] = [:]
+        return lines.map { line -> String? in
+            guard let texts = byTime[line.timeMs] else { return nil }
+            let k = seen[line.timeMs, default: 0]
+            seen[line.timeMs] = k + 1
+            if texts.count == linesAt[line.timeMs], k < texts.count {
+                return texts[k].isEmpty ? nil : texts[k]
+            }
+            return joinedDistinct(texts)
+        }
+    }
+
+    /// 内容键 → 副行(同一句出现几次时取最后一次的),以及几次出现配的副行不止一种的那些键每次出现的(起点, 副行)。
+    static func contentDictionary(lines: [LyricLine], paired: [String?])
+        -> (byKey: [String: String], variants: [String: [SecondaryOccurrence]])
+    {
+        var byKey: [String: String] = [:]
+        var occurrences: [String: [SecondaryOccurrence]] = [:]
+        for (line, value) in zip(lines, paired) {
+            guard let value else { continue }
+            let key = contentMatchKey(line.text)
+            guard !key.isEmpty else { continue }
+            byKey[key] = value
+            occurrences[key, default: []].append(SecondaryOccurrence(timeMs: line.timeMs, text: value))
+        }
+        return (byKey, occurrences.filter { Set($0.value.map(\.text)).count > 1 })
+    }
+
+    /// 同一起点的几行整行显示时并成一行(`mergingSameStart`),它的内容键是这几行的键接起来;登记成这几行配到的副行
+    /// 按先后用空格连起来(相邻重复的只留一份)。已有同名键的不覆盖。
+    static func addSameStartKeys(into dict: inout [String: String], lines: [LyricLine], paired: [String?]) {
+        guard paired.count == lines.count else { return }
+        var i = 0
+        while i < lines.count {
+            var j = i + 1
+            while j < lines.count, lines[j].timeMs == lines[i].timeMs { j += 1 }
+            if j - i > 1 {
+                let key = lines[i..<j].map { contentMatchKey($0.text) }.joined()
+                if !key.isEmpty, dict[key] == nil, let joined = joinedDistinct(paired[i..<j].compactMap { $0 }) {
+                    dict[key] = joined
+                }
+            }
+            i = j
+        }
+    }
+
+    /// 几条副行用空格连起来,空的跳过、相邻重复的只留一份;一条都不剩时为 nil。
+    static func joinedDistinct(_ parts: [String]) -> String? {
+        var out: [String] = []
+        for part in parts where !part.isEmpty && part != out.last { out.append(part) }
+        return out.isEmpty ? nil : out.joined(separator: " ")
+    }
+
+    /// 同一句原文几次出现里,起点离 `timeMs` 最近的那次配的副行。
+    static func nearestOccurrence(_ occurrences: [SecondaryOccurrence], to timeMs: Int) -> String? {
+        occurrences.min { abs($0.timeMs - timeMs) < abs($1.timeMs - timeMs) }?.text
     }
 
     /// 译文查找的统一入口,说话人标签行不认领(理由见 isBareSpeakerTag 的注释)。先按这一行的原文精确查 trTextByPlainText
@@ -2257,7 +2420,7 @@ public final class LyricsSyncEngine {
     private func translationCandidate(timeMs: Int, plainText: String) -> String? {
         let key = Self.contentMatchKey(plainText)
         if let byContent = trTextByPlainText[key] {
-            return byContent
+            return trVariantsByKey[key].flatMap { Self.nearestOccurrence($0, to: timeMs) } ?? byContent
         }
         // 补上的先查:被判不挂的行也会进补漏,补上了就用补上的那条。
         if let adopted = trFallback.adopted[timeMs], adopted.key == key { return adopted.text }
@@ -2359,6 +2522,7 @@ public final class LyricsSyncEngine {
         guard lineNeedsRomanization(plainText) else { return nil }
         // 读音样式选了假名:日文行一律现算假名,源自带 / 预生成的那份是罗马字,不用。
         if readsAsKana(plainText) { return computedReading(plainText) }
+        if let written = userRoma(timeMs: timeMs, plainText: plainText) { return written }
         // 混排行要把中文片段换回原文时,源自带/预生成那份整行罗马音用不了:它是**完整版**
         // (生成侧一律按拼音渲染中文片段、不看开关 —— 开关随时能改,按开关生成的话用户
         // 一打开拼音,存量几千首就得全部回补),而且是拼好的一整个字符串,事后切不出
@@ -2368,15 +2532,11 @@ public final class LyricsSyncEngine {
         if !masksHanRuns(in: plainText) {
             // 内容匹配优先,理由跟 translationText 那段一致(同一个 trTextByPlainText/
             // romaTextByPlainText 的建法,对称处理)。
-            let key = Self.contentMatchKey(plainText)
-            if let byContent = romaTextByPlainText[key] {
-                return sourceReading(byContent, for: plainText)
+            switch storedRoma(timeMs: timeMs, plainText: plainText) {
+            case .line(let stored): return sourceReading(stored, for: plainText)
+            case .suppressed: return nil
+            case .none: break
             }
-            if let adopted = romaFallback.adopted[timeMs], adopted.key == key {
-                return sourceReading(adopted.text, for: plainText)
-            }
-            if romaFallback.suppressed[timeMs] == key { return nil }
-            if let fromSource = nearestText(romaLines, timeMs) { return sourceReading(fromSource, for: plainText) }
             // 中文 / 粤语歌的读音轨只管汉字行(粤拼查不到假名、谚文),里面一行日文 / 韩文 / 泰文这些没有对应,照常现算。
             let foreignLine = (songScript == .cantonese || songScript == .chinese)
                 && (Romanizer.looksJapanese(plainText) || Romanizer.containsHangul(plainText)
@@ -2386,6 +2546,27 @@ public final class LyricsSyncEngine {
         // 不在这里替用户决定"中文不要拼音":那是用户自己的开关(上面的 romanizationAllowed,中文默认关)。绝大多数中文歌没有
         // 服务端 lyrics_roma,用户打开中文罗马音时,能出拼音的唯一途径就是这里的客户端兜底。
         return computedReading(plainText)
+    }
+
+    private enum StoredRoma { case line(String), suppressed, none }
+
+    /// 缓存里挂在这一行上的读音:内容匹配优先,再看兜底计划(采用 / 压掉),最后按时间就近。
+    private func storedRoma(timeMs: Int, plainText: String) -> StoredRoma {
+        let key = Self.contentMatchKey(plainText)
+        if let byContent = romaTextByPlainText[key] {
+            let occurrence = romaVariantsByKey[key].flatMap { Self.nearestOccurrence($0, to: timeMs) }
+            return .line(occurrence ?? byContent)
+        }
+        if let adopted = romaFallback.adopted[timeMs], adopted.key == key { return .line(adopted.text) }
+        if romaFallback.suppressed[timeMs] == key { return .suppressed }
+        return nearestText(romaLines, timeMs).map(StoredRoma.line) ?? .none
+    }
+
+    /// 挂在这一行上的读音是用户手改过的那句时给它,不是给 nil。
+    private func userRoma(timeMs: Int, plainText: String) -> String? {
+        guard !userRomaTexts.isEmpty, case .line(let stored) = storedRoma(timeMs: timeMs, plainText: plainText),
+              userRomaTexts.contains(stored) else { return nil }
+        return stored
     }
 
     /// 源给这一行的读音:照源给的,补上没转的原文片段。没有中文成分的日文、韩文行(没有汉字;带假名的行在日文歌里
@@ -2404,7 +2585,7 @@ public final class LyricsSyncEngine {
         }
         // 日文行源给的 / 存着的预生成读音里单独成词的标点贴到相邻的词上,跟现算同一个写法;缓存里的原样不动。
         // 韩文、中文行不动:逐词读音按整行罗马音的词跟原文对(`readingSpans`)。见 10 章决策 76。
-        guard Romanizer.readsAsJapanese(line, songLooksJapanese: songLooksJapanese) else { return filled }
+        guard Romanizer.readsAsJapanese(line, songLooksJapanese: hanLinesJapanese) else { return filled }
         return Romanizer.attachingPunctuation(filled)
     }
 
@@ -2414,7 +2595,7 @@ public final class LyricsSyncEngine {
     /// 日文歌里按日文读的行,片段里的汉字、假名按日文分词读,开关跟整行走(调用方已按整行判过):孤立的一个简体字
     /// 单独判会判成中文写的(`looksChineseWritten`),拼音关着时留原文、开着时补成普通话。其余片段单独判开关、单独现算。
     private func fillingResidue(_ source: String, line: String) -> String {
-        let japaneseLine = songLooksJapanese && Romanizer.readsAsJapanese(line, songLooksJapanese: true)
+        let japaneseLine = songLooksJapanese && Romanizer.readsAsJapanese(line, songLooksJapanese: hanLinesJapanese)
         let cacheKey = japaneseLine ? "ja\u{1F}" + source : source
         if let cached = residueCache[cacheKey] { return cached }
         let patched = SourceReadingResidue.patched(source) { residue in
@@ -2444,6 +2625,7 @@ public final class LyricsSyncEngine {
 
     /// 客户端现算的整行读音:读音样式选了假名的日文行出假名,其余走 `Romanizer.lineReading`。按行文本缓存。
     private func computedReading(_ plainText: String) -> String? {
+        if songIsHokkien, Romanizer.script(ofLine: plainText, song: songScript) == .chinese { return nil }
         if let cached = romanizerFallbackCache[plainText] { return cached }
         if readsAsKana(plainText) {
             let result = Romanizer.kanaReading(plainText, segments: cachedJapaneseSegments(for: plainText))
@@ -2461,7 +2643,7 @@ public final class LyricsSyncEngine {
         // `cachedJapaneseSegments(for:)` 作为 @autoclosure 传进去,只有真的走日语分支时才求值。
         let result = Romanizer.lineReading(
             plainText,
-            songLooksJapanese: songLooksJapanese,
+            songLooksJapanese: hanLinesJapanese,
             songScript: songScript,
             segments: cachedJapaneseSegments(for: plainText))
         romanizerFallbackCache[plainText] = result
@@ -2469,8 +2651,8 @@ public final class LyricsSyncEngine {
     }
 
     // 行文本 → 分词片段。romanizationText(整行读音兜底)和 wordGroups(逐词罗马音)各要一份同一行的分词结果,按行缓存一份共用。
-    // 两个消费方的启用门不一样(wordGroups 要求行内有假名,整行读音只要有汉字即可,见 buildWordGroups 的 guard),所以缓存必须
-    // 放在两道门之前、由各自的门决定用不用,不能拿 wordGroupCache 的结果互相顶替:纯汉字的日文行那样会把整行罗马音弄丢。
+    // 两个消费方各有自己的门(整行读音走 Romanizer.lineReading 的判据,逐词走 wordGroups 里的 japaneseLine),缓存放在两道门
+    // 之前、由各自的门决定用不用,不能拿 wordGroupCache 的结果顶替分词结果:逐词分不出组(nil)时整行读音照样要分词。
     private var segmentsCache: [String: [Romanizer.JapaneseSegment]] = [:]
 
     /// 缓存 key 只有行文本,而片段读音还取决于 `romanizationScripts`(见 masksHanRuns)——
@@ -2530,9 +2712,25 @@ public final class LyricsSyncEngine {
         // 也不该再标读音。哪种语言能真的标出来(日文分词 / 中文粤语一字一音节)由
         // buildWordGroups 内部按 segments/hanRomanization 是否非空决定。
         let allowed = romanizationAllowed(for: line)
+        let script = Romanizer.script(ofLine: line, song: songScript)
+        // 按日文分词逐词标:有假名,或者没有假名但这一行归日文(日文歌里的纯汉字行、汉字夹英文的行,
+        // `looksChineseWritten` 判成中文写的除外,那种归 .chinese)。没有假名的行还要整行有读音:源自带读音轨却没给这一行
+        // (标题行、源当中文跳过的句子)时整行不标,逐词也不标。见 10 章决策 80。
+        let japaneseLine = Romanizer.looksJapanese(line)
+            || (Romanizer.containsHan(line) && script == .japanese
+                && romanizationText(timeMs: lookupMs, plainText: line) != nil)
         // 分词结果与 romanizationText 共用 segmentsCache;门先于分词,门不开就不白分。
-        let segments: [Romanizer.JapaneseSegment]? =
-            (allowed && Romanizer.looksJapanese(line)) ? cachedJapaneseSegments(for: line) : nil
+        var segments: [Romanizer.JapaneseSegment]? =
+            (allowed && japaneseLine) ? cachedJapaneseSegments(for: line) : nil
+        // 这一句读音是用户写的:逐词按它标,对不上就不分组、整行显示用户写的。
+        if let segs = segments, !readsAsKana(line), let written = userRoma(timeMs: lookupMs, plainText: line)
+        {
+            guard let adopted = UserReading.segments(segs, adoptingReading: written) else {
+                wordGroupCache[key] = .some(nil)
+                return nil
+            }
+            segments = adopted
+        }
         // 中文/粤语/韩语的逐字(逐词)对齐:只在这一行确证不是日文行时
         // (segments 为 nil,日文优先)才取整行罗马音——直接复用 romanizationText 那套
         // "内容匹配优先 + 时间兜底 + ICU 现算兜底"完整优先级链,不能自己另起一份简化版,
@@ -2541,7 +2739,6 @@ public final class LyricsSyncEngine {
         var hanRoma: String?
         var koreanRoma: String?
         if allowed, segments == nil {
-            let script = Romanizer.script(ofLine: line, song: songScript)
             if script == .chinese || script == .cantonese {
                 hanRoma = romanizationText(timeMs: lookupMs, plainText: line)
             } else if script == .korean {
@@ -2549,7 +2746,7 @@ public final class LyricsSyncEngine {
             }
         }
         let result = Self.buildWordGroups(
-            words: words, line: line, japanese: allowed,
+            words: words, line: line, japanese: allowed, japaneseLine: japaneseLine,
             marks: kanaAnnotation?.marks(forLine: line) ?? [],
             segments: segments, hanRomanization: hanRoma, koreanRomanization: koreanRoma,
             songLooksJapanese: songLooksJapanese, kana: readsAsKana(line))
@@ -2570,8 +2767,11 @@ public final class LyricsSyncEngine {
     //   (`hanSyllableCount`),两种数法都对不上时保守放弃,让视图退回整行罗马音,不猜、不硬凑。
     // - 韩语(koreanRomanization):一个谚文音节一个片段(Romanizer.koreanSegments),
     //   逐字词横跨几个音节时复用同一套合并算法。
+    //
+    // `japaneseLine`:这一行按日文分词,调用方按整首歌判过(没有假名的纯汉字行要看整首歌);不给时只认行内有假名。
     public static func buildWordGroups(
         words: [SyncedLyricWord], line: String, japanese: Bool,
+        japaneseLine: Bool? = nil,
         marks: [KanaAnnotation.Mark] = [],
         segments: [Romanizer.JapaneseSegment]? = nil,
         hanRomanization: String? = nil,
@@ -2579,7 +2779,7 @@ public final class LyricsSyncEngine {
         songLooksJapanese: Bool = true,
         kana: Bool = false
     ) -> [SyncedLyricWordGroup]? {
-        if japanese, Romanizer.looksJapanese(line) {
+        if japanese, japaneseLine ?? Romanizer.looksJapanese(line) {
             // segments 非 nil 时是调用方(引擎的 segmentsCache)预分好的同一行结果,别再分一遍。
             let segs = segments ?? Romanizer.japaneseSegments(
                 line, marks: marks, songLooksJapanese: songLooksJapanese)
@@ -2747,7 +2947,7 @@ public final class LyricsSyncEngine {
                 continue
             }
             // 标点片段不标读音:只有标点的组读音格留空,词带着标点(「よ」」)只标词的读音。见 10 章决策 76。
-            let latins = inGroup.map(\.latin).filter { !Romanizer.isPunctuationOnly($0) }
+            let latins = inGroup.map(\.latin).filter { !$0.isEmpty && !Romanizer.isPunctuationOnly($0) }
             let joined = latins.isEmpty ? nil : Romanizer.joinLatin(latins)
             // 组里混进的纯拉丁词(中日韩歌词夹的英文单词)读音就是它自己 —— 跟原文一模一样
             // 没有信息增量,不该占一行重复自己。这条判据在整行罗马音那一层本来就有
@@ -3037,7 +3237,7 @@ public final class LyricsSyncEngine {
     /// 播放位置时间轴);nil = 往后再也不会变。歌词那一拍按它排下一拍(见 08 章决策 47)。只会早不会晚:两边判据
     /// 用到的时刻全列在这里,取第一个晚于此刻的 —— 列早了只是白醒一次,漏列一个,那一样就要等别的原因醒来才变。
     /// 两边的判据加了新的时刻,这里要跟着加(selftest 沿时间轴细扫核对)。
-    public func nextChangeMs(afterRaw rawPosMs: Int) -> Int? {
+    public func nextChangeMs(afterRaw rawPosMs: Int, trackEndMs: Int? = nil) -> Int? {
         let posMs = rawPosMs + effectiveOffsetMs
         var best = Int.max
         func consider(_ t: Int?) {
@@ -3069,6 +3269,10 @@ public final class LyricsSyncEngine {
             let k = Self.segmentIndex(starts: starts, atOrBefore: posMs)
             consider(segmentStart(surface, k + 1))
             considerLead(end: segmentSungEndMs(surface, k), next: segmentStart(surface, k + 1))
+        }
+        for window in creditWindows(trackEndMs: trackEndMs.map { $0 + effectiveOffsetMs }) {
+            consider(window.lowerBound)
+            consider(window.upperBound == Int.max ? nil : window.upperBound)
         }
         return best == Int.max ? nil : best - effectiveOffsetMs
     }
@@ -3344,6 +3548,9 @@ public final class LyricsSyncEngine {
         /// 没有逐字时间轴的句子按它配速滚动,开唱之前不滚(同菜单栏 `MenuBarMarquee.pacing` 的提前量下限)。
         public var compactLineWindow: LyricDisplayWindow?
 
+        /// 此刻显示的是唱完之后的署名行(见 `creditLine`),不是歌词。
+        public var isCredit = false
+
         public init() {}
         public static let empty = SurfaceLyrics()
 
@@ -3371,6 +3578,61 @@ public final class LyricsSyncEngine {
     }
 
     private var displayLineCount: Int { usingWords ? wordLines.count : baseLines.count }
+
+    // MARK: - 收尾的署名行
+
+    /// 只显示一两行的展示面唱完最后一句后显示的署名行(`LyricsCredit.line`),这份歌词不用署名时为空串。它不是歌词:
+    /// `allLines`、`tickQuery` 里都没有,只出现在 `surfaceTick` 和 `surfaceWindowLines`。
+    private var creditLine = ""
+
+    /// 唱完再等这么久才换成署名行。
+    static let creditAfterSungMs = 500
+    /// 曲子快放完了还没轮到时,最晚在离曲终这么久的时候换上。
+    static let creditBeforeEndMs = 2_500
+    /// 换上之前最后那一句至少显示这么久。
+    static let creditMinLineMs = 1_000
+
+    /// 署名行显示的时段(歌词时间轴毫秒)。最后一句唱完之后一直显示到曲终;不知道唱到哪一刻的(没有逐字、也没有收尾标记)按字数估。
+    /// 曲长已知时保证曲终之前显示得到。歌词比曲子长(试听片段)、放不到最后一句的,另在曲终前显示一段,遇到下一句就让回去。
+    private func creditWindows(trackEndMs: Int?) -> [Range<Int>] {
+        guard !creditLine.isEmpty, displayLineCount > 0, let lastStart = gapLineStartMs(at: displayLineCount - 1) else { return [] }
+        let last = displayLineCount - 1
+        let sung = gapLineEndMs(at: last) ?? lastStart + min(8_000, max(3_000, displayLineText(last).count * 250))
+        var start = max(lastStart + Self.creditMinLineMs, sung + Self.creditAfterSungMs)
+        var out: [Range<Int>] = []
+        if let trackEndMs, trackEndMs > 0 {
+            if trackEndMs > lastStart + Self.creditMinLineMs {
+                start = min(start, max(lastStart + Self.creditMinLineMs, trackEndMs - Self.creditBeforeEndMs))
+            } else {
+                let cut = activeIndexCorrected(trackEndMs - Self.creditMinLineMs)
+                if let from = gapLineStartMs(at: cut), let next = gapLineStartMs(at: cut + 1) {
+                    let lower = max(from + Self.creditMinLineMs, trackEndMs - Self.creditBeforeEndMs)
+                    if lower < next { out.append(lower..<next) }
+                }
+            }
+        }
+        out.append(start..<Int.max)
+        return out
+    }
+
+    private var creditSyncedLine: SyncedLyricLine {
+        SyncedLyricLine(romanization: nil, translation: nil, mainText: creditLine, words: nil, wordGroups: nil,
+                        side: nil, plainText: creditLine)
+    }
+
+    /// 署名行那一刻一个展示面显示什么;`index` 是它接在第几段后面。
+    private func creditTick(startMs: Int, index: Int, trackEndMs: Int?) -> SurfaceLyrics {
+        var out = SurfaceLyrics()
+        out.isCredit = true
+        out.line = creditSyncedLine
+        out.compactLine = out.line
+        out.lineIndex = index
+        out.compactLineIndex = index
+        out.lineWindow = LyricDisplayWindow.of(index: 0, starts: [startMs], trackDurationMs: trackEndMs)
+        out.compactLineWindow = out.lineWindow
+        out.compactDwellMs = out.lineWindow?.dwellMs
+        return out
+    }
 
     private func displayLineText(_ i: Int) -> String {
         usingWords ? wordLines[i].words.map(\.text).joined() : baseLines[i].text
@@ -3510,12 +3772,69 @@ public final class LyricsSyncEngine {
     }
 
     /// 一个展示面断好的全部段,带每段的开始时刻(歌词时间轴,同 `allLines` 的 `timeMs`)。网页歌词 OBS 那条照悬浮歌词断句用。
-    public func surfaceWindowLines(_ surface: LineBreakSurface, idPrefix: String) -> [LyricsWindowLine] {
+    /// 要署名的歌词带上署名行(见 `addingCreditLines`)。
+    public func surfaceWindowLines(_ surface: LineBreakSurface, idPrefix: String, trackEndMs: Int? = nil) -> [LyricsWindowLine] {
         extendSegments(surface, coveringMs: nil)
         guard let starts = surfaceBreaks[surface]?.starts else { return [] }
-        return starts.indices.compactMap { k in
+        let out = starts.indices.compactMap { k in
             segmentLine(surface, k).map { LyricsWindowLine(id: "\(idPrefix)-s\(k)", timeMs: starts[k], line: $0) }
         }
+        return addingCreditLines(out, idPrefix: idPrefix, trackEndMs: trackEndMs)
+    }
+
+    /// 按句跳(`LyricLineSeek`)用的整首句子。`surface` 给了就按那个面断好的段,没给、或那个面没在断句时按歌词行
+    /// (同 `allLines`)。`revealsNextEarly`:那个面唱完就提前亮出下一句(`CompactLyricLead`),否则这一句停到间奏开始。
+    /// `seekMs` 把歌词时间换成发给播放器的位置。
+    public func seekLines(surface: LineBreakSurface?, revealsNextEarly: Bool, trackEndMs: Int?,
+                          seekMs: (Int) -> Int) -> [LyricLineSeek.Line] {
+        var starts: [Int] = []
+        if let surface {
+            extendSegments(surface, coveringMs: nil)
+            starts = surfaceBreaks[surface]?.starts ?? []
+        }
+        let segmented = starts.isEmpty ? nil : surface
+        if segmented == nil { starts = (0 ..< displayLineCount).compactMap(gapLineStartMs) }
+        let credits = segmented == nil ? [] : creditWindows(trackEndMs: trackEndMs.map { $0 + effectiveOffsetMs })
+        return starts.indices.map { k in
+            let start = starts[k]
+            let next = k + 1 < starts.count ? starts[k + 1] : nil
+            // 拆开的前几段后面紧跟着同一行的下一段,没有间奏;整行、合成句、最后一段看它末行后面。
+            let segment = segmented.flatMap { surfaceBreaks[$0]?.segments[k] }
+            let isLinePart = segment?.part.map { $0.index + 1 < $0.count } ?? false
+            let sungEnd = segmented.map { segmentSungEndMs($0, k) } ?? gapLineEndMs(at: k)
+            var leaves: Int?
+            if revealsNextEarly {
+                if let sungEnd, let next {
+                    leaves = max(sungEnd, min(sungEnd + CompactLyricLead.tailHoldMs, next - CompactLyricLead.revealMs))
+                }
+            } else if !isLinePart {
+                leaves = gapWindow(after: segment?.lastLine ?? k)?.start
+            }
+            for credit in credits where credit.lowerBound > start && credit.lowerBound < next ?? .max {
+                leaves = min(leaves ?? .max, credit.lowerBound)
+            }
+            let text = displayLineText(segment?.firstLine ?? k)
+            let blank = text.allSatisfy(\.isWhitespace) || Self.isSymbolOnlyLine(text)
+            return LyricLineSeek.Line(startMs: start, leavesAtMs: leaves, seekMs: seekMs(start), isBlank: blank)
+        }
+    }
+
+    /// 整首的行里插上署名行:`creditWindows` 的每一段各一行,落在那一段里的原句去掉,那一段过后回到原句。显示方按时刻取
+    /// 最后一个已开始的行,就跟 `surfaceTick` 逐刻一致。`lines` 按时刻升序;空的、不用署名的原样交回。
+    public func addingCreditLines(_ lines: [LyricsWindowLine], idPrefix: String, trackEndMs: Int?) -> [LyricsWindowLine] {
+        guard !lines.isEmpty else { return lines }
+        var out = lines
+        for (n, window) in creditWindows(trackEndMs: trackEndMs.map { $0 + effectiveOffsetMs }).enumerated() {
+            let resumed = out.last { $0.timeMs <= window.upperBound }
+            out.removeAll { window.contains($0.timeMs) }
+            let at = out.firstIndex { $0.timeMs >= window.upperBound } ?? out.count
+            var added = [LyricsWindowLine(id: "\(idPrefix)-credit\(n)", timeMs: window.lowerBound, line: creditSyncedLine)]
+            if window.upperBound != .max, let resumed, resumed.timeMs != window.upperBound {
+                added.append(LyricsWindowLine(id: "\(resumed.id)-resumed", timeMs: window.upperBound, line: resumed.line))
+            }
+            out.insert(contentsOf: added, at: at)
+        }
+        return out
     }
 
     /// 一个展示面整首里最宽的一行:每一段的主行,和这个面显示的下一句 / 译文 / 罗马音那一行,按它的预算量,
@@ -3600,6 +3919,9 @@ public final class LyricsSyncEngine {
         extendSegments(surface, coveringMs: posMs)
         guard let starts = surfaceBreaks[surface]?.starts, !starts.isEmpty else { return .empty }
         let k = Self.segmentIndex(starts: starts, atOrBefore: posMs)
+        if let credit = creditWindows(trackEndMs: trackEndMs).first(where: { $0.contains(posMs) }) {
+            return creditTick(startMs: credit.lowerBound, index: k + 1, trackEndMs: trackEndMs)
+        }
         var out = SurfaceLyrics()
         out.line = k >= 0 ? segmentLine(surface, k) : nil
         out.lineIndex = k >= 0 ? k : nil

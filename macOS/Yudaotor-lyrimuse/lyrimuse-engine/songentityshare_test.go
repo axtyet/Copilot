@@ -109,6 +109,8 @@ func TestSongShareFieldsCoverLyricsChoice(t *testing.T) {
 				f.Set(reflect.ValueOf(bt("x")))
 			case reflect.TypeOf(lyricsRefetchRecord{}):
 				f.Set(reflect.ValueOf(lyricsRefetchRecord{Source: key, Item: "{}", Revision: 7}))
+			case reflect.TypeOf(lyricsCreditRecord{}):
+				f.Set(reflect.ValueOf(lyricsCreditRecord{By: key, ID: 7}))
 			default:
 				t.Fatalf("%s: 没处理的类型 %s", key, f.Type())
 			}
@@ -1471,4 +1473,25 @@ func TestShareLatestDecisionMigrationIsWired(t *testing.T) {
 func calibratedNow(key string) bool {
 	pins, content := lyricsPinSnapshot()
 	return lyricsCalibratedLocked(key, pins, content)
+}
+
+// 副本跟原件比的是搬过去的每一样:只差假名标注或手改读音的记录也算没跟上。
+func TestSongShareCopyCurrentComparesReadings(t *testing.T) {
+	src := enrichEntry{Lyrics: bt("[00:01.00]明日"), LyricsRoma: bt("[00:01.00]asu"), LyricsKana: "k", LyricsKanaUser: "ku", LyricsRomaUser: "ru"}
+	var copied enrichEntry
+	songShareCopyManual(&copied, src, "o", time.Now())
+	if !songShareCopyCurrent(copied, src, "o") {
+		t.Fatal("刚搬完就该算跟上了")
+	}
+	for name, change := range map[string]func(*enrichEntry){
+		"借来的假名标注": func(e *enrichEntry) { e.LyricsKana = "" },
+		"手改的假名标注": func(e *enrichEntry) { e.LyricsKanaUser = "" },
+		"手改的罗马音":  func(e *enrichEntry) { e.LyricsRomaUser = "" },
+	} {
+		e := copied
+		change(&e)
+		if songShareCopyCurrent(e, src, "o") {
+			t.Errorf("%s变了,副本该重搬", name)
+		}
+	}
 }

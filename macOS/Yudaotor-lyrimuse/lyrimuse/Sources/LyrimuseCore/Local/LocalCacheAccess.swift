@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// App 与引擎的「客户端缓存被系统挡住了」状态通道(见 lyrimuse-engine/localcachefs.go 头注)。
 ///
@@ -89,7 +91,7 @@ public enum LocalCacheAccess {
     public static var current: State? {
         lock.lock()
         defer { lock.unlock() }
-        let mtime = (try? FileManager.default.attributesOfItem(atPath: stateURL.path))?[.modificationDate] as? Date
+        let mtime = FileIO.modificationDate(stateURL)
         guard let mtime else {
             cachedMTime = nil
             cached = nil

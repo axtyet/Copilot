@@ -65,6 +65,9 @@ final class ScrobbleBackfillService: ObservableObject {
             case items, eligible, accepted, ignored, skippedTooOld, quarantined, abortedReason, unverifiable, leftToCheck
         }
 
+        /// 全是默认值的一份(`setDebugPending` 造清单用)。
+        init() {}
+
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             items = try c.decodeIfPresent([Item].self, forKey: .items) ?? []
@@ -79,14 +82,49 @@ final class ScrobbleBackfillService: ObservableObject {
         }
     }
 
-    /// 空跑得到的待补条数(nil = 还没查过)。
+    /// 空跑得到的待补条数(nil = 还没查过)。`debug/lastfm-backfill` 开着时是造出来的那一份,空跑的结果不覆盖它。
     @Published private(set) var pending: Outcome? {
         didSet { pendingGeneration &+= 1 }
     }
+    private var debugPendingCount: Int?
+
+    /// `debug/lastfm-backfill?state=pending&count=N`:待补清单当作 N 条测试曲(歌手 `Lyrimuse测试`),同时收掉造出来的补交进度和结果,
+    /// 同 `debug/listenbrainz-backfill` 一次只造一档;nil = 交还,重新空跑一次。
+    func setDebugPending(count: Int?) {
+        debugProgress = nil
+        debugLastRun = nil
+        guard let count else {
+            debugPendingCount = nil
+            refreshPending()
+            return
+        }
+        applyDebugPending(count)
+    }
+
+    private func applyDebugPending(_ count: Int) {
+        debugPendingCount = count
+        let now = Int64(Date().timeIntervalSince1970)
+        var out = Outcome()
+        out.items = (0..<count).map { Item(uts: now - Int64($0 + 1) * 600, artist: "Lyrimuse测试", title: "Debug \($0 + 1)", album: nil, dur: 200) }
+        out.eligible = count
+        pending = out
+    }
+
+    private func setPending(_ out: Outcome?) {
+        guard debugPendingCount == nil else { return }
+        pending = out
+    }
     /// `pending` 换过几次。界面按它记住从这份清单派生出来的东西(排序、按天分组),不用每次 body 都比一遍整份清单。
     private(set) var pendingGeneration = 0
-    /// 真跑之后的结果,用来显示"已补 N 条"。
+    /// 真跑之后的结果,用来显示"已补交 N 次收听"。
     @Published private(set) var lastRun: Outcome?
+    /// `debug/lastfm-backfill?state=done|aborted` 盖着的上一次结果;nil = 照真的。
+    @Published private(set) var debugLastRun: Outcome?
+    /// 此刻页头小字要报的上一次结果和「没跑成」(盖着 `debug/lastfm-backfill?state=done|aborted` 时取那一份)。
+    var shownLastRun: (run: Outcome?, failed: Bool) {
+        if let debugLastRun { return (debugLastRun, false) }
+        return (lastRun, lastRunFailed)
+    }
     /// 真跑那次**根本没跑成**(子进程起不来/非零退出/输出解不出来)。
     ///
     /// 跟 `lastRun == nil` 分开表示,是因为那个值在"还没跑过"和"跑了但失败了"两种情形下
@@ -95,14 +133,61 @@ final class ScrobbleBackfillService: ObservableObject {
     /// 最糟的一种:失败得毫无声息)。
     @Published private(set) var lastRunFailed = false
     @Published private(set) var busy = false
-    /// 真补交跑着时处理到第几首(子命令写的进度文件,见 `progressURL`);没在补交、或子命令还没写出第一份时是 nil。
+    /// 真补交跑着时的进度(子命令写的进度文件,见 `progressURL`);没在补交、或子命令还没写出第一份时是 nil。
     @Published private(set) var progress: Progress?
+    /// 真补交的子命令在跑(从点「补交」到拿到结果),进度文件还没写出第一份时也算。
+    @Published private(set) var running = false
+    /// `debug/lastfm-backfill?state=running|lookup` 盖着的进度;nil = 照真的。
+    @Published private(set) var debugProgress: Progress?
     /// `debug/lastfm-unverifiable?action=dry-run` 问到的「补交会交哪几条」(引擎空跑,不写不发);nil = 没问过。
     @Published private(set) var unverifiableDryRun: Outcome?
+    /// Last.fm 页头待补交胶囊的清单浮层开着没有;`debug/lastfm-backfill?list=1` 也能开。清单就是 `pending` 的条目,不另读。
+    @Published var listPresented = false
 
+    /// 进度文件一份(引擎 `backfillProgress`),字段同 ListenBrainz 补交那份。`phase` 为 `ListenBrainzBackfillRunning.lookupPhase` 时
+    /// 交这一批之前在查匹配条目,这一批要查 `lookupTotal` 首、查完 `lookupDone` 首;`done` 是已有着落的条数。Last.fm 补交不读
+    /// Last.fm 上已有的收听,没有 `readPhase`。
     struct Progress: Decodable, Equatable {
         var total: Int
         var done: Int
+        var phase: String?
+        var lookupDone: Int?
+        var lookupTotal: Int?
+
+        var running: ListenBrainzBackfillRunning {
+            ListenBrainzBackfillRunning.state(total: total, done: done, phase: phase, read: 0, lookupDone: lookupDone ?? 0,
+                                              lookupTotal: lookupTotal ?? 0)
+        }
+    }
+
+    /// 此刻界面上要画的补交进度(盖着 `debug/lastfm-backfill?state=running|lookup` 时取那一份)。
+    var shownProgress: (running: Bool, progress: Progress?) {
+        if let debugProgress { return (true, debugProgress) }
+        return (running, progress)
+    }
+
+    /// `debug/lastfm-backfill?state=running|lookup`:页头待补交胶囊当作正在补交(5/12)/ 在查匹配条目(4/9,已有着落 3/12),
+    /// 同 `debug/listenbrainz-backfill` 那两档;nil = 交还。只改 App 内存,不跑引擎。
+    func setDebugProgress(lookingUp: Bool?) {
+        debugLastRun = nil
+        debugProgress = lookingUp.map {
+            $0 ? Progress(total: 12, done: 3, phase: ListenBrainzBackfillRunning.lookupPhase, lookupDone: 4, lookupTotal: 9)
+                : Progress(total: 12, done: 5)
+        }
+    }
+
+    /// `debug/lastfm-backfill?state=done|aborted`:页头当作刚补交完(补上 12 次、一次不剩)/ 补交完一部分、有拒收、中途中断(还剩 5 次),
+    /// 同 `debug/listenbrainz-backfill` 那两档;同时收掉造出来的进度。只改 App 内存,不跑引擎;`state=auto` 一并交还。
+    func setDebugResult(aborted: Bool) {
+        debugProgress = nil
+        var run = Outcome()
+        run.accepted = 12
+        if aborted {
+            run.ignored = 2
+            run.abortedReason = "last.fm error 29"
+        }
+        debugLastRun = run
+        applyDebugPending(aborted ? 5 : 0)
     }
 
     /// 子命令 `backfill-lastfm` 写进度的文件(lyrimuse-engine/backfillcli.go 的 backfillProgressPath,两边必须一致),
@@ -136,7 +221,7 @@ final class ScrobbleBackfillService: ObservableObject {
         busy = true
         Task { @MainActor in
             let out = await Self.run(dryRun: true)
-            pending = out
+            setPending(out)
             finishBusy()
         }
     }
@@ -157,6 +242,7 @@ final class ScrobbleBackfillService: ObservableObject {
     func runBackfill(unverifiable: Bool = false) {
         guard !busy else { return }
         busy = true
+        running = true
         // 上一次的结果先清掉:跑的过程中还挂着"已补 3 条"会让人以为那是这一次的结果。
         lastRun = nil
         lastRunFailed = false
@@ -177,10 +263,11 @@ final class ScrobbleBackfillService: ObservableObject {
             let out = await Self.run(dryRun: false, unverifiable: unverifiable)
             poll.cancel()
             progress = nil
+            running = false
             lastRun = out
             lastRunFailed = (out == nil)
             refreshQueued = false
-            pending = await Self.run(dryRun: true)
+            setPending(await Self.run(dryRun: true))
             finishBusy()
             logger.notice("""
                 backfill finished: accepted=\(out?.accepted ?? -1, privacy: .public) \
@@ -240,39 +327,56 @@ final class ScrobbleBackfillService: ObservableObject {
         lastRunFailed = false
     }
 
-    /// 从本地收听日志里删掉一条(按 uts)。删完顺手刷新清单。
-    ///
-    /// 走引擎的 `delete-listen` 子命令,不在这边直接改那个 jsonl:那份文件是
-    /// 引擎的,它一边还在往里追加(每首播完写一行),格式和折叠语义也都在那边。
-    /// 让 App 去读-改-写一个正在被追加的文件是在自找竞态。
+    /// 从 Last.fm 的待补里拿掉一条(按 uts),ListenBrainz 那边的待补不动。删完顺手刷新清单。
+    /// 盖着 `debug/lastfm-backfill` 时只从造出来的清单里拿掉,不碰引擎。
     func deleteListen(uts: Int64) {
+        if debugPendingCount != nil, var out = pending {
+            out.items.removeAll { $0.uts == uts }
+            out.eligible = out.items.count
+            debugPendingCount = out.items.count
+            pending = out
+            return
+        }
         guard !busy else { return }
         busy = true
         Task { @MainActor in
-            let ok = await Self.runDelete(uts: uts)
+            let ok = await Self.runDismiss(service: "lastfm", uts: uts)
             // 不管成没成都重新拉一次清单 —— 界面显示的必须是磁盘上的真实状态,
             // 而不是我们以为删掉之后的样子。
             refreshQueued = false
-            pending = await Self.run(dryRun: true)
+            setPending(await Self.run(dryRun: true))
             finishBusy()
-            logger.notice("delete listen uts=\(uts, privacy: .public) ok=\(ok, privacy: .public)")
+            logger.notice("dismiss listen lastfm uts=\(uts, privacy: .public) ok=\(ok, privacy: .public)")
         }
     }
 
-    private static func runDelete(uts: Int64) async -> Bool {
+    /// `debug/pending-listen?page=lastfm&delete=N`:清单第 N 行(0 起,界面上的顺序)走删除按钮。
+    func debugDelete(index: Int) {
+        guard let items = pending?.items, items.indices.contains(index) else {
+            logger.notice("debug pending delete lastfm index=\(index, privacy: .public) out of range")
+            return
+        }
+        deleteListen(uts: items[index].uts)
+    }
+
+    /// 引擎 `dismiss-listen`:把这次收听从 `service`(lastfm / listenbrainz)那一边的待补里拿掉,两页的待补清单共用。
+    ///
+    /// 走引擎子命令,不在这边直接改那个 jsonl:那份文件是引擎的,它一边还在往里追加(每首播完写一行),
+    /// 格式和折叠语义也都在那边。
+    static func runDismiss(service: String, uts: Int64) async -> Bool {
         let path = enginePath
         return await Task.detached(priority: .userInitiated) { () -> Bool in
             // 用 ProcessRunner:带超时,而且 stdout 会被先读空再等退出(见它的注释)。
             //
-            // **environment 必须显式传**:delete-listen 要跟 App 读的是同一份收听日志,不传就按引擎自己的
-            // 默认规则找配置目录(见 LyrimusePaths.engineEnvironment)。删错了目录的表现是 deleted:0 →
+            // **environment 必须显式传**:dismiss-listen 要跟 App 读的是同一份收听日志,不传就按引擎自己的
+            // 默认规则找配置目录(见 LyrimusePaths.engineEnvironment)。写错了目录的表现是 dismissed:0 →
             // ok=false → 列表原样重拉一遍,界面上就是"点了没反应"。
             guard let r = ProcessRunner.run(
-                path, ["delete-listen", "-uts", String(uts)], timeout: 15,
+                path, ["dismiss-listen", "-service", service, "-uts", String(uts)], timeout: 15,
                 environment: LyrimusePaths.engineProcessEnvironment()), r.succeeded
             else { return false }
-            struct Result: Decodable { let deleted: Int }
-            return (try? JSONDecoder().decode(Result.self, from: r.stdout))?.deleted ?? 0 > 0
+            struct Result: Decodable { let dismissed: Int }
+            return ((try? JSONDecoder().decode(Result.self, from: r.stdout))?.dismissed ?? 0) > 0
         }.value
     }
 

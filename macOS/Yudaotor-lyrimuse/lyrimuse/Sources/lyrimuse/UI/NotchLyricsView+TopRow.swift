@@ -376,7 +376,7 @@ extension NotchLyricsView {
     ///
     /// 没有封面数据时**整块不画**(不摆占位方块)—— 跟歌词行末尾那枚同一个取舍,理由见那边。
     private func flippingEarArtwork(alignment: Alignment, showsAdIcon: Bool) -> some View {
-        let side = NotchMetrics.earArtworkSide(contentTopInset: controller.contentTopInset)
+        let side = controller.earArtworkSide
         return NotchEarArtworkFlip(
             title: playback.title, artist: playback.artist,
             artworkImage: playback.artworkImage, highResImage: playback.highResArtworkImage,
@@ -405,7 +405,7 @@ extension NotchLyricsView {
     @ViewBuilder
     private var adBreakEarIconContent: some View {
         let hint = showsAdSkipHint
-        NotchEarAdIconGlyphs(side: NotchMetrics.earAdIconSize(contentTopInset: controller.contentTopInset), hint: hint)
+        NotchEarAdIconGlyphs(side: controller.adEarIconSize(hint: hint), hint: hint)
         .foregroundStyle(accentOrWhite.opacity(0.7))
         .notchTextShadow()
         // 喇叭本身是装饰(同一行的「广告中 · 还剩 0:20」已经说清楚了);带上提示之后这一组就有了
@@ -431,19 +431,19 @@ extension NotchLyricsView {
 
     /// 没有曲目时左耳里的 App 图标。
     ///
-    /// 图标是 bundle 里的 AppIcon.icns(`NotchOwnAppIcon` 在后台读,读好之前这一格空着),但**不**直接
+    /// 图标是 bundle 里的 AppIcon.icns(节日里是跟程序坞同一张节日图;`NotchOwnAppIcon` 在后台读,读好之前这一格空着),但**不**直接
     /// `Image(nsImage:).resizable()` 缩 —— 那样 1024px 那档位图会被
     /// SwiftUI 一步线性采样到 ~52px,圆角和音符边缘全是台阶("很有锯齿感")。现在按「pt 边长 × 显示倍率」预先光栅化
     /// 一次(`NotchIdleAppIcon.rasterize`,高质量重采样、按像素边长缓存),`Image(decorative:scale:)` 逐像素
     /// 贴上去,运行期零缩放。不裁圆角、不描边、不投影 —— 它自己就是一枚带圆角方块的 macOS 图标,再套
-    /// 一层 `artworkThumbnail` 那圈处理会把它的形状裁掉一截。
+    /// 一层 `artworkThumbnail` 那圈处理会把它的形状裁掉一截。节日图的帽子会伸到这一格外面,同样不许裁。
     ///
     /// 只是一个"我在这儿"的标记,不接点击:没有曲目时点它能做的事(打开歌词窗口 / 设置)在
     /// hover 展开卡和菜单栏里都有,这里再接一遍是重复目标;读屏也不念(装饰元素)。
-    /// 尺寸见 `NotchMetrics.earAppIconSide`。
+    /// 尺寸见 `NotchChromeSource.idleEarIconSide`。
     @ViewBuilder
     func idleAppIcon(alignment: Alignment) -> some View {
-        let side = NotchMetrics.earAppIconSide(contentTopInset: controller.contentTopInset)
+        let side = controller.idleEarIconSide
         let scale = max(1, displayScale)
         NotchOwnAppIconImage(pixelSide: Int((side * scale).rounded()), scale: scale)
             .frame(width: side, height: side)
@@ -463,12 +463,12 @@ extension NotchLyricsView {
     /// —— 放不下,所以右耳选控制键时**音浪让位**(见 topRow)。
     private func earControls(alignment: Alignment) -> some View {
         HStack(spacing: 0) {
-            controlButton("backward.fill") { MusicPlaybackController.previousTrack() }
+            controlButton("backward.fill", command: .previous) { MusicPlaybackController.previousTrack() }
             controlButton(playback.isPlayingNow ? "pause.fill" : "play.fill", primary: true) {
                 // 乐观回声版:歌词窗封面缩放/图标点击即动(见 userTogglePlayPause)。
                 PlaybackCoordinator.shared.userTogglePlayPause()
             }
-            controlButton("forward.fill") { MusicPlaybackController.nextTrack() }
+            controlButton("forward.fill", command: .next) { MusicPlaybackController.nextTrack() }
         }
         .frame(maxWidth: .infinity, alignment: alignment)
     }
@@ -596,6 +596,10 @@ struct NotchEarAdIconGlyphs: View {
             }
         }
     }
+
+    /// 排出来的宽跟字号的比(取各档字号里最大的),不带 / 带「可跳过」提示。收字号时按它估宽,不在视图更新途中现量。
+    static let widthPerSide: CGFloat = 1.5
+    static let hintWidthPerSide: CGFloat = 2.66
 
     @MainActor private static var widths: [String: CGFloat] = [:]
 

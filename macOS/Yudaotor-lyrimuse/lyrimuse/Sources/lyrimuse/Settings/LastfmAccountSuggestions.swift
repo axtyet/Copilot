@@ -43,6 +43,81 @@ final class LastfmSuggestionsStore: ObservableObject {
     }
 }
 
+/// 此刻侧栏身份区 Last.fm 那一行行尾要不要挂提示、挂哪一种。判据在 Core `LastfmAccountAlert.current`,这里只盯来源:
+/// 写入状态文件、待重发队列、只读请求结论、账号与 Scrobble 开关、ListenBrainz → Last.fm 自动同步最近一轮;积压按时间算,每分钟再判一次。
+/// 见 14 章决策 308、12 章决策 161。
+@MainActor
+final class LastfmAccountAlertStore: ObservableObject {
+    static let shared = LastfmAccountAlertStore()
+
+    @Published private(set) var alert: LastfmAccountAlert?
+
+    private var observer: AnyCancellable?
+
+    private init() {
+        let watcher = LastfmMirrorStatusWatcher.shared
+        let stats = LastfmStatsService.shared
+        let sources: [AnyPublisher<Void, Never>] = [
+            watcher.$info.map { _ in () }.eraseToAnyPublisher(),
+            watcher.$retryQueue.map { _ in () }.eraseToAnyPublisher(),
+            stats.$keyRejectedByRequest.map { _ in () }.eraseToAnyPublisher(),
+            stats.$engineReadBlock.map { _ in () }.eraseToAnyPublisher(),
+            FeatureSettingsStore.shared.$lastfmMirrorScrobble.map { _ in () }.eraseToAnyPublisher(),
+            FeatureSettingsStore.shared.$listenSyncAutoListenBrainzToLastfmSince.map { _ in () }.eraseToAnyPublisher(),
+            ListenSyncService.listenBrainzToLastfm.$autoRun.map { _ in () }.eraseToAnyPublisher(),
+            ConfigStore.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            Timer.publish(every: 60, tolerance: 10, on: .main, in: .common).autoconnect().map { _ in () }.eraseToAnyPublisher(),
+        ]
+        // 这几个都在改之前发,延一拍再读。
+        observer = Publishers.MergeMany(sources)
+            .debounce(for: .milliseconds(100), scheduler: RunLoop.main)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.refresh() }
+            }
+        refresh()
+    }
+
+    private func refresh() {
+        let config = ConfigStore.shared
+        let info = LastfmMirrorStatusWatcher.shared.info
+        let next = LastfmAccountAlert.current(
+            connected: !config.lastfmScrobbleSessionKey.isEmpty,
+            authRevoked: info.map { !$0.keyRejected } ?? false,
+            keyRejected: info?.keyRejected == true,
+            ownKeyNeedsRelogin: info?.ownKeyNeedsRelogin == true,
+            builtinKeyRejected: info?.builtinKeyRejected == true,
+            scrobbling: FeatureSettingsStore.shared.lastfmMirrorScrobble,
+            scrobbleBacklog: LastfmMirrorStatusWatcher.shared.scrobbleBacklog,
+            readsBlocked: LastfmStatsService.shared.keyRejected,
+            listenSync: ListenSyncService.listenBrainzToLastfm.autoState(lastfmReadsBlocked: false).problem)
+        if next != alert { alert = next }
+    }
+}
+
+extension LastfmAccountAlert {
+    /// 悬停说明和旁白:先说是哪种问题,再说 Scrobble 怎样了。
+    var message: String {
+        switch self {
+        case .authRevoked: return L10n.t("授权已失效，Scrobble 已暂停")
+        case .keyRejected: return L10n.t("需要 Last.fm Pro，Scrobble 已暂停")
+        case .relogin: return L10n.t("需重新登录，Scrobble 已暂停")
+        case .builtinKeyRejected: return L10n.t("内置 API Key 未开通 Pro，Scrobble 已暂停")
+        case .scrobbleBacklog(let count):
+            return String(format: L10n.plural("Scrobble 发送失败，%@ 首待重发", count: count), "\(count)")
+        case .listenSyncPaused(let problem): return problem.sidebarText
+        case .readsNeedPro: return L10n.t("统计类功能已暂停，Scrobble 照常")
+        }
+    }
+
+    /// 要用户动手的红色,只是降级的橙色。
+    var tint: Color {
+        switch level {
+        case .actionNeeded: return .red
+        case .degraded: return .orange
+        }
+    }
+}
+
 extension String {
     /// 「API Key」「Last.fm Pro」中间的空格换成不换行空格,折行时这几个词组不拆到两行。只给显示出来的文字用,
     /// 别用在要比对、拼请求或写进文件的字符串上。
@@ -57,49 +132,84 @@ extension String {
 }
 
 /// 一条建议的排法(仿系统设置「Apple 账户建议」里的一行):左边彩色方块图标,中间标题和一句说明,右边按钮并排、同一种样式。
+/// 按钮跟文字排一行放不下时(标题单行宽、说明至少 `detailMinWidth`,加上按钮宽超出行宽),按钮挪到说明下面、跟文字左对齐,
+/// 同 `SettingsRow(trailingWrapsBelow:)`(12 章决策 165)。
 struct LastfmSuggestionRowLayout<Actions: View>: View {
     let icon: String
     let tint: Color
     let title: String
     let detail: String
+    /// 图标画成淡橙圆底的锁(`LastfmProLockIcon`),不用 `icon` / `tint` 的实色块。
+    var proLock = false
     @ViewBuilder let actions: () -> Actions
 
+    /// 并排时说明至少留这么宽,再窄就一两个词一行。
+    static var detailMinWidth: CGFloat { 220 }
+
     var body: some View {
-        HStack(spacing: 12) {
-            iconBadge(icon, tint: tint, size: 28, cornerRadius: 7)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title.keepingLastfmTermsTogether)
-                    .font(.system(size: 13))
-                Text(detail.keepingLastfmTermsTogether)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+        // 判据靠并排那一档里说明的理想宽度是固定的 detailMinWidth(只拿标题单行宽和它去比),别去掉那个 idealWidth。
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                badge
+                VStack(alignment: .leading, spacing: 2) {
+                    titleText
+                    detailText
+                        .frame(minWidth: 0, idealWidth: Self.detailMinWidth, alignment: .leading)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                buttons
             }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            HStack(spacing: 8) {
-                actions()
+            HStack(alignment: .top, spacing: 12) {
+                badge
+                VStack(alignment: .leading, spacing: 2) {
+                    titleText
+                    detailText
+                    buttons
+                        .padding(.top, 6)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
             }
-            .fixedSize()
         }
         .padding(.horizontal, SettingsRowMetrics.horizontalPadding)
         .padding(.vertical, SettingsRowMetrics.verticalPadding)
     }
-}
 
-/// 说明里写着「也可改用 ListenBrainz」的那几处,旁边放这颗:翻到 ListenBrainz 页。
-struct SwitchToListenBrainzButton: View {
-    /// 点了先做的事(关掉连接向导这类),再翻页。
-    var before: () -> Void = {}
-
-    var body: some View {
-        Button(L10n.t("改用 ListenBrainz")) {
-            before()
-            AppActions.shared.requestSettings(.account(.listenBrainz))
+    @ViewBuilder
+    private var badge: some View {
+        if proLock {
+            LastfmProLockIcon()
+        } else {
+            iconBadge(icon, tint: tint, size: 28, cornerRadius: 7)
         }
+    }
+
+    private var titleText: some View {
+        Text(title.keepingLastfmTermsTogether)
+            .font(.system(size: 13))
+    }
+
+    /// 说明折成多行时按均衡宽度排(`SettingsBalancedLines`),末行不只剩一两个字。
+    private var detailText: some View {
+        SettingsBalancedLines {
+            Text(detail.keepingLastfmTermsTogether)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 8) {
+            actions()
+        }
+        .fixedSize()
+        .settingsGlassButtons()
+        .buttonBorderShape(.capsule)
     }
 }
 
-/// 授权失效 / 连接失败那一条:要重新连接。连接失败的原因是个人 key 被拒时另有「改用 ListenBrainz」。
+/// 授权失效 / 连接失败那一条:要重新连接。
 struct LastfmReconnectSuggestionRow: View {
     let title: String
     let detail: String
@@ -107,7 +217,6 @@ struct LastfmReconnectSuggestionRow: View {
 
     var body: some View {
         LastfmSuggestionRowLayout(icon: "exclamationmark", tint: .red, title: title, detail: detail) {
-            if LastfmAuthError.suggestsListenBrainz(detail) { SwitchToListenBrainzButton() }
             // 切到 Last.fm 页并直接打开连接向导(向导是那一页的 sheet,见 AppActions.requestLastfmWizard);
             // 用内置 key 还是自己的 key 由那一页按 lastfmPrefersBuiltin 定。
             Button(button) {
@@ -118,44 +227,75 @@ struct LastfmReconnectSuggestionRow: View {
     }
 }
 
-/// 写入用的个人 key 被 Last.fm 拒了(状态文件说的)那一条:出路是订阅 Pro 或改用 ListenBrainz,不给「重新连接」。只在账号建议里。
+/// 写入用的个人 key 被 Last.fm 拒了(状态文件说的)那一条:出路是订阅 Pro,不给「重新连接」,也不推荐别的服务(12 章决策 152)。只在账号建议里。
 struct LastfmKeyRejectedSuggestionRow: View {
     var body: some View {
         LastfmSuggestionRowLayout(icon: "exclamationmark", tint: .red, title: L10n.t("Last.fm 拒绝了 API Key"),
-                                  detail: L10n.t("你的 API Key 没有开通 Pro，Last.fm 已停止接收。订阅 Pro 后自动恢复，也可改用 ListenBrainz")) {
+                                  detail: L10n.t("你的 API Key 没有开通 Pro，Last.fm 已停止接收。订阅 Pro 后自动恢复")) {
             Button(L10n.t("了解 Last.fm Pro")) { openLastfmPro() }
-            SwitchToListenBrainzButton()
         }
     }
 }
 
-/// 只读请求被拒(统计类接口要 key 的所有者订阅 Last.fm Pro)时统计、榜单两段顶部那一条:统计类功能已暂停、Scrobble 照常。
-/// 内置 key 的出路是等它开通或换个人 key,个人 key 的是订阅 Pro;个人 key 被拒时内置 key 也被拒就写明两把都没开通,
-/// 免得用户以为换回内置 key 就能恢复。橙色,不是写入被拒那种红色。见 12 章决策 110、115。
+/// 只读请求被拒(统计类接口要 key 的所有者订阅 Last.fm Pro)时统计、榜单两段顶部那一张卡:统计类功能要 Pro、Scrobble 照常,
+/// 恢复靠赞助给内置 key 开通 Pro。赞助入口只在这张卡上(这时页头 key 那行不带「赞助」),右边「赞助」是强调色玻璃按钮、
+/// 「了解 Last.fm Pro」普通按钮。哪把 key 被拒都是同一张;个人 key 被拒而内置 key 能读时那处换成 `LastfmReadsUseBuiltinRow`。
+/// 没有内置 key 的构建只剩个人 key,不提赞助,写个人 key 那句。图标是淡橙圆底的锁(`LastfmProLockIcon`),不是写入被拒那种
+/// 红色实色块。见 12 章决策 110、168、174。
 struct LastfmReadsNeedProRow: View {
-    let builtin: Bool
-    var builtinAlsoRejected = false
-
-    /// 说明句,最近记录空着时同一句。
-    static func detail(builtin: Bool, builtinAlsoRejected: Bool) -> String {
-        if builtin { return L10n.t("内置 API Key 未开通 Pro，统计类功能已暂停，Scrobble 照常。开通后自动恢复，Pro 会员可改用个人 API Key") }
-        return builtinAlsoRejected ? L10n.t("你的 API Key 和内置 API Key 都未开通 Pro，统计类功能已暂停，Scrobble 照常。订阅 Pro 后自动恢复")
-            : L10n.t("你的 API Key 未开通 Pro，统计类功能已暂停，Scrobble 照常。订阅 Pro 后自动恢复")
-    }
+    var hasBuiltinKey = LastfmAppKeys.builtin != nil
 
     var body: some View {
-        LastfmSuggestionRowLayout(icon: "exclamationmark", tint: .orange,
-                                  title: builtin ? L10n.t("内置 API Key 未开通 Pro") : L10n.t("需要 Last.fm Pro"),
-                                  detail: Self.detail(builtin: builtin, builtinAlsoRejected: builtinAlsoRejected)) {
-            if builtin {
-                Button(L10n.t("使用自己的 API Key")) {
-                    AppActions.shared.requestLastfmWizard(editingKeys: true)
-                    AppActions.shared.requestSettings(.account(.lastfm))
-                }
-            } else {
-                Button(L10n.t("了解 Last.fm Pro")) { openLastfmPro() }
+        LastfmSuggestionRowLayout(icon: "lock.fill", tint: .orange, title: L10n.t("统计类功能需要 Last.fm Pro"),
+                                  detail: hasBuiltinKey ? L10n.t("Scrobble 照常，内置 API Key 靠赞助开通 Pro 后自动恢复")
+                                      : L10n.t("你的 API Key 未开通 Pro，统计类功能已暂停，Scrobble 照常。订阅 Pro 后自动恢复"),
+                                  proLock: true) {
+            if hasBuiltinKey {
+                Button(L10n.t("赞助")) { openLyrimuseSponsorPage() }
+                    .settingsProminentGlassButton(tint: .accentColor)
             }
+            Button(L10n.t("了解 Last.fm Pro")) { openLastfmPro() }
         }
+    }
+}
+
+/// 只读请求被拒时「足迹」段整段换成的这一句:跟统计、榜单两段说明卡同一个锁图标,没有标题和按钮(为什么、怎么办那两段的卡上有)。
+/// 不提改用 ListenBrainz(12 章决策 152)。见 12 章决策 168。
+struct LastfmFootprintNeedsProRow: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            LastfmProLockIcon()
+            Text(L10n.t("收听足迹需要读取 Last.fm 收听记录，开通 Pro 后自动显示").keepingLastfmTermsTogether)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, SettingsRowMetrics.horizontalPadding)
+        .padding(.vertical, SettingsRowMetrics.verticalPadding)
+    }
+}
+
+/// 「需要 Last.fm Pro」一类说明的图标:淡橙圆底 + 锁。只是降级、不是报错,不用实色警示块。淡彩画法同自定义歌词来源的首字母块
+/// (14 章决策 290):浅色外观底 15%、描边 28%、锁用橙色;深色外观底 34%、描边取上端色 55%、锁用白 92%;不加渐变和阴影。见 12 章决策 168。
+struct LastfmProLockIcon: View {
+    var size: CGFloat = 28
+    @Environment(\.colorScheme) private var scheme
+
+    static let tint = settingsHex(0xFF9100)
+    static let top = settingsHex(0xFFA21F)
+
+    var body: some View {
+        let dark = scheme == .dark
+        Image(systemName: "lock.fill")
+            .font(.system(size: size * 0.46, weight: .semibold))
+            .foregroundStyle(dark ? Color.white.opacity(0.92) : Self.tint)
+            .frame(width: size, height: size)
+            .background {
+                Circle().fill(Self.tint.opacity(dark ? 0.34 : 0.15))
+                    .overlay(Circle().strokeBorder(Self.top.opacity(dark ? 0.55 : 0.28), lineWidth: max(0.5, size / 40)))
+            }
+            .accessibilityHidden(true)
     }
 }
 
@@ -185,7 +325,13 @@ struct LastfmBuiltinKeyRejectedSuggestionRow: View {
 /// 打开 Last.fm Pro 的订阅页。
 @MainActor
 func openLastfmPro() {
-    NSWorkspace.shared.open(URL(string: "https://www.last.fm/pro")!)
+    ExternalOpener.open(URL(string: "https://www.last.fm/pro")!)
+}
+
+/// Lyrimuse 的赞助页(按界面语言)。Last.fm 欢迎卡、页头 key 那行、统计 / 榜单要 Pro 的说明卡共用。
+@MainActor
+func openLyrimuseSponsorPage() {
+    ExternalOpener.open(FeedbackLinks.donatePageURL(language: L10n.current))
 }
 
 /// Last.fm 跟 Spotify 的连接让 Spotify 重复记或漏记时的那一条建议,按钮点了才改,不替用户改勾选。Last.fm 账号页的「建议」
@@ -225,7 +371,7 @@ struct LastfmSpotifySuggestionRow: View {
     /// Last.fm 网站上管 Spotify 连接的那一页。在那边改完回到这里时重查一次,提示跟着变,不等每天那一次。
     private func openLastfmApplications() {
         LastfmSpotifyLinkMonitor.shared.recheckWhenBack()
-        NSWorkspace.shared.open(URL(string: "https://www.last.fm/settings/applications")!)
+        ExternalOpener.open(URL(string: "https://www.last.fm/settings/applications")!)
     }
 }
 

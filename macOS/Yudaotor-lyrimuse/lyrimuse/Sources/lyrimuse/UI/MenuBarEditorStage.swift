@@ -346,11 +346,11 @@ struct MenuBarLyricsIconRow: View {
     var body: some View {
         VStack(spacing: 0) {
             iconRow
-            // 图标长什么样(12 款图标或专辑封面)在 通用 ›「菜单栏与 Dock」设,这里只给一个跳过去的入口:
+            // 图标长什么样(哪款图标或专辑封面)在 通用 ›「菜单栏与 Dock」设,这里只给一个跳过去的入口:
             // 那枚图标没在显示歌词时也在(菜单栏歌词关着时只剩它),设置留在一处,不在这里再放一份开关。
             SettingsSubRow(title: L10n.t("图标样式")) {
                 Button {
-                    SettingsSearchRouter.shared.revealEntry(titleKey: "菜单栏图标", alsoHighlighting: ["专辑封面"])
+                    SettingsSearchRouter.shared.revealEntry(titleKey: "菜单栏图标", alsoHighlighting: ["App 图标", "专辑封面"])
                 } label: {
                     HStack(spacing: 3) {
                         Text(styleSummary)
@@ -557,6 +557,7 @@ struct MenuBarContentRows: View {
 }
 
 /// 「显示内容」行 —— 菜单栏那一格显示歌词、歌名,还是「歌名 — 歌手」(见 MenuBarLyricsContent)。
+/// 四档用下拉(同面板快捷设置那一行):四档胶囊在 470 宽的浮层里放不下英文等语言,标题会被挤没。
 struct MenuBarContentRow: View {
     @ObservedObject private var settings = AppSettings.shared
 
@@ -577,10 +578,11 @@ struct MenuBarContentRow: View {
                 ? L10n.t("显示每一句的译文，没有译文的句子显示原文")
                 : L10n.t("歌名、歌名和歌手：不随歌词切换，暂停时仍收起为图标")
         ) {
-            SettingsPillSegmentedControl(
+            SettingsGlassMenuPicker(
                 selection: $settings.menuBarLyricsContent,
                 options: MenuBarLyricsContent.allCases,
-                label: Self.label(for:)
+                label: Self.label(for:),
+                compact: true
             )
         }
     }
@@ -713,7 +715,27 @@ struct MenuBarPlacementRow: View {
         return L10n.t("菜单栏右侧放不下歌词")
     }
 
-    private var needsPermission: Bool { Self.centerInUse(settings) && !permission.trusted }
+    /// 橙字下面那句怎么腾地方:状态栏项的位置只能由用户按住 ⌘ 拖(代码定不了);macOS 26 起系统设置的「菜单栏」里
+    /// 还能藏掉别家的图标。只给文字,不放按钮。
+    private var withdrawnHint: AnyView? {
+        guard withdrawnNote != nil else { return nil }
+        let hint: String
+        if #available(macOS 26.0, *) {
+            hint = L10n.t("按住 ⌘ 拖动可调整菜单栏图标的顺序，或在系统设置中隐藏部分图标")
+        } else {
+            hint = L10n.t("按住 ⌘ 拖动可调整菜单栏图标的顺序")
+        }
+        return AnyView(Text(hint)
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true))
+    }
+
+    private var permissionNote: String {
+        permission.trusted ? L10n.t("仅获授权访问部分 App，可能会盖住 App 菜单") : L10n.t("未获得「辅助功能」权限，可能会盖住 App 菜单")
+    }
+
+    private var needsPermission: Bool { Self.centerInUse(settings) && !permission.coversAllApps }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -721,9 +743,10 @@ struct MenuBarPlacementRow: View {
                 icon: "menubar.rectangle",
                 title: L10n.t("歌词位置"),
                 subtitle: unavailableNote ?? withdrawnNote
-                    ?? (needsPermission ? L10n.t("未获得「辅助功能」权限，可能会盖住 App 菜单") : nil),
+                    ?? (needsPermission ? permissionNote : nil),
                 help: L10n.t("菜单栏正中：歌词显示在菜单栏中间，避开 App 菜单、右侧图标和刘海"),
-                subtitleTint: withdrawnNote != nil || (needsPermission && unavailableNote == nil) ? .orange : nil
+                subtitleTint: withdrawnNote != nil || (needsPermission && unavailableNote == nil) ? .orange : nil,
+                footer: withdrawnHint
             ) {
                 SettingsPillSegmentedControl(
                     selection: $settings.menuBarLyricsPlacement,
@@ -732,7 +755,7 @@ struct MenuBarPlacementRow: View {
                 )
             }
             if needsPermission && unavailableNote == nil {
-                Button(permission.actionTitle) { permission.handleAction() }
+                Button(permission.actionTitle) { permission.handleAction(.everything) }
                     .controlSize(.small)
                     .settingsGlassButtons()
                     .buttonBorderShape(.capsule)

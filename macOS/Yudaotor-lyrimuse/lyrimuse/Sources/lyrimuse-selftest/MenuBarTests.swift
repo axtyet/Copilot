@@ -6,6 +6,13 @@ import Foundation
 // 由 main.swift 的注册表按组调用;往这一组加断言就写进下面这个函数体里(顺序执行,失败只计
 // 数不中断)。要开新的一组见 main.swift 顶部说明。
 
+private typealias H = MenuBarHoverControls
+private typealias M = MarqueeMath
+private typealias Rows = MenuBarLyricRows
+private typealias S = PanelVolumeScroll
+private typealias T = MenuBarLyricText
+private typealias V = SystemVolumeStep
+
 @MainActor
 func runMenuBarTests() {
     // ---- 单行长图的框高装得下墨迹(高棉、藏文、缅甸、卡纳达、泰卢固的叠字出框),不超过状态栏按钮的高 ----
@@ -865,7 +872,6 @@ func runMenuBarTests() {
     // 歌词行右边紧挨一枚封面时,长歌词停在开头 hold 的那段时间里末端被硬切在间隙上,分不清是裁掉了还是被封面盖住;
     // 所以给那一端一条渐隐带,判据下沉到这里以便钉死边界。
     do {
-        typealias M = MarqueeMath
 
         // ① 溢出判定与 4pt 死区
         expectEqual(M.overflow(contentWidth: 400, containerWidth: 286), 114, "overflow: 正数=装不下")
@@ -1003,7 +1009,6 @@ func runMenuBarTests() {
     // 所以按 AGENTS.md 那条"把判据下沉进 Core + selftest 钉死"办:排在哪、点中哪一个全在
     // MenuBarHoverControls 里,UI 层只剩一层薄绑定。
     do {
-        typealias H = MenuBarHoverControls
         // 用 98pt 的窄歌词槽检查三键的居中与命中;接管门槛另在下面检查。
         let fixedSlot = CGRect(x: 0, y: 0, width: 98, height: 22)
 
@@ -1345,11 +1350,10 @@ func runMenuBarTests() {
     // 判据在 MenuBarSlotPolicy.displayText,三条边界是刻意保留的:暂停不占宽、
     // 广告不显示广告标题、没歌名不做品牌兜底。
     do {
-        typealias P = MenuBarSlotPolicy
         func t(_ lyric: String, _ title: String, playing: Bool = true, ad: Bool = false,
                on: Bool = true, icon: Bool = false)
             -> (text: String, isFallback: Bool)? {
-            P.displayText(lyricText: lyric, title: title, isPlaying: playing, isAdBreak: ad,
+            MenuBarSlotPolicy.displayText(lyricText: lyric, title: title, isPlaying: playing, isAdBreak: ad,
                           showsTitleWhenNoLyrics: on, placeholderGlyph: "♪", iconBesideLyrics: icon)
         }
         // 前奏/间奏那一档进来的记号串。`MenuBarMarqueeRenderer` 住在 app target、selftest
@@ -1380,7 +1384,7 @@ func runMenuBarTests() {
         // 「显示内容」选了歌名:不看歌词,恒显示「歌名 — 歌手」;暂停、广告、没歌名照旧收回图标。
         func song(_ lyric: String, _ title: String, _ artist: String, playing: Bool = true, ad: Bool = false)
             -> (text: String, isFallback: Bool)? {
-            P.displayText(lyricText: lyric, title: title, isPlaying: playing, isAdBreak: ad,
+            MenuBarSlotPolicy.displayText(lyricText: lyric, title: title, isPlaying: playing, isAdBreak: ad,
                           showsTitleWhenNoLyrics: false, placeholderGlyph: "♪", iconBesideLyrics: false,
                           songTitleOnly: true, artist: artist)
         }
@@ -1390,12 +1394,12 @@ func runMenuBarTests() {
         expectEqual(song("有词", "稻香", "周杰伦", playing: false) == nil, true, "只显示歌名: 暂停收回图标")
         expectEqual(song("", "Ad Title", "Brand", ad: true) == nil, true, "只显示歌名: 广告不显示")
         expectEqual(song("有词", "", "周杰伦") == nil, true, "只显示歌名: 没歌名收回图标,不退回歌词")
-        expectEqual(P.songTitleText(title: "稻香", artist: "周杰伦"), "稻香 — 周杰伦", "只显示歌名: 歌名在前、歌手在后")
+        expectEqual(MenuBarSlotPolicy.songTitleText(title: "稻香", artist: "周杰伦"), "稻香 — 周杰伦", "只显示歌名: 歌名在前、歌手在后")
 
         // 「暂停时保留歌词」(06 章决策 106):暂停时只留歌词句,别的边界不变。
         func paused(_ lyric: String, _ title: String = "稻香", keep: Bool = true, ad: Bool = false, on: Bool = true,
                     songOnly: Bool = false) -> (text: String, isFallback: Bool)? {
-            P.displayText(lyricText: lyric, title: title, isPlaying: false, isAdBreak: ad,
+            MenuBarSlotPolicy.displayText(lyricText: lyric, title: title, isPlaying: false, isAdBreak: ad,
                           showsTitleWhenNoLyrics: on, placeholderGlyph: "♪", iconBesideLyrics: false,
                           songTitleOnly: songOnly, artist: "周杰伦", keepsLyricsWhenPaused: keep)
         }
@@ -1406,10 +1410,10 @@ func runMenuBarTests() {
         expectEqual(paused("") == nil, true, "暂停保留: 没有歌词句(还在搜 / 没词)时不拿「♪ 歌名」占槽,照旧收回")
         expectEqual(paused("", "") == nil, true, "暂停保留: 停播清空了曲目和歌词行,照旧收回")
         expectEqual(paused("有词", songOnly: true) == nil, true, "暂停保留: 「显示内容」选歌名时照旧收回")
-        expectEqual(P.displayText(lyricText: "有词", title: "稻香", isPlaying: true, isAdBreak: false,
+        expectEqual(MenuBarSlotPolicy.displayText(lyricText: "有词", title: "稻香", isPlaying: true, isAdBreak: false,
                                   showsTitleWhenNoLyrics: true, placeholderGlyph: "♪", iconBesideLyrics: false,
                                   keepsLyricsWhenPaused: true)?.text, "有词", "暂停保留: 播放中不受影响")
-        expectEqual(P.displayText(lyricText: "", title: "稻香", isPlaying: true, isAdBreak: false,
+        expectEqual(MenuBarSlotPolicy.displayText(lyricText: "", title: "稻香", isPlaying: true, isAdBreak: false,
                                   showsTitleWhenNoLyrics: true, placeholderGlyph: "♪", iconBesideLyrics: false,
                                   keepsLyricsWhenPaused: true)?.text, "♪ 稻香", "暂停保留: 播放中「♪ 歌名」兜底照旧")
 
@@ -1520,8 +1524,8 @@ func runMenuBarTests() {
             // 反推内容宽的两处必须跟申请用**同一个**常量,差一截就是
             // 「点暂停生效上一首」的形状。
             let lyricsUses = text.components(separatedBy: "Self.lyricsSlotPadding").count - 1
-            expectEqual(lyricsUses, 10,
-                        "内边距: 歌词态十处(text 申请 / fixed 申请 / 两处反推 / 地板槽宽反推歌词格 / 菜单栏正中两处 / 正中悬停三键反推 / 收窄上限反推歌词格 / 藏掉时最窄整格)同源,实际 \(lyricsUses)")
+            expectEqual(lyricsUses, 11,
+                        "内边距: 歌词态十一处(text 申请 / fixed 申请 / 两处反推 / 地板槽宽反推歌词格 / 菜单栏正中两处 / 正中悬停三键反推 / 收窄上限反推歌词格 / 藏掉时最窄整格 / 往后看峰值)同源,实际 \(lyricsUses)")
         } else {
             expectEqual(true, false, "内边距: 读不到 MenuBarStatusItem.swift(路径挪了?)")
         }
@@ -1582,64 +1586,249 @@ func runMenuBarTests() {
     // 放行(平均 16 秒一次),而且方向来回摆 —— 抓到过 106.1 → 113.1 → 106.1 三秒内一个来回。
     // 只涨不缩之后「缩了又扩」从根上不存在,重建只剩"出现了更长的句子"那几次,永远同一个方向。
     do {
-        typealias F = MenuBarSlotFloor
-        var f = F()
-        expectEqual(f.width(target: 100, trackKey: "A"), 100, "地板: 第一句定基线")
-        expectEqual(f.width(target: 80, trackKey: "A"), 100, "地板: 小幅变窄不缩(差 20 < 容差 30)")
-        expectEqual(f.width(target: 130, trackKey: "A"), 130, "地板: 更宽就涨")
-        expectEqual(f.width(target: 110, trackKey: "A"), 130, "地板: 涨上去之后小幅回缩仍不缩(差 20)")
-        // 被实际使用打回:一律不缩会让某一句顶满「最大宽度」之后
-        // **整首歌都顶满**(双排模式槽宽取 max(当前句, 下一句),下一句长就占满),
-        // 主行短的时候中间空一大片。超过容差的收缩必须照缩。
-        expectEqual(f.width(target: 95, trackKey: "A"), 95,
-                    "地板: 明显变窄照缩(差 35 > 容差 30)——不然就是占着不放")
+        // 每句一个换句键、时刻往前走 1 秒:同一句反复求值只算一句(`lineKey` 相同)。
+        let t0 = Date(timeIntervalSinceReferenceDate: 0)
+        var clock = 0.0
+        func at(_ seconds: Double) -> Date { t0.addingTimeInterval(seconds) }
+        func w(_ fl: inout MenuBarSlotFloor, _ target: CGFloat, _ track: String, _ line: String) -> CGFloat {
+            clock += 1
+            return fl.width(target: target, trackKey: track, lineKey: line, now: at(clock))
+        }
+        var f = MenuBarSlotFloor()
+        expectEqual(w(&f, 100, "A", "1"), 100, "地板: 第一句定基线")
+        expectEqual(w(&f, 80, "A", "2"), 100, "地板: 小幅变窄不缩(差 20 < 容差 30)")
+        expectEqual(w(&f, 130, "A", "3"), 130, "地板: 更宽就涨")
+        expectEqual(w(&f, 110, "A", "4"), 130, "地板: 涨上去之后小幅回缩仍不缩(差 20)")
+        // 明显变窄(差 35 > 容差 30)也不急着缩:连着两句都这么窄才缩,只窄一句(唱完就是用得上这个宽度的句子)不缩。
+        expectEqual(w(&f, 95, "A", "5"), 130, "地板: 撑宽后只窄了一句不缩")
+        expectEqual(w(&f, 95, "A", "5"), 130, "地板: 同一句反复求值仍算一句")
+        expectEqual(w(&f, 95, "A", "6"), 95, "地板: 连着第二句也窄过容差才缩——不然就是占着不放")
+        expectEqual(MenuBarSlotFloor.shrinkAfterLines, 2, "地板: 连着两句才缩")
+        expectEqual(MenuBarSlotFloor.shrinkAfterSeconds, 10, "地板: 或连着窄满 10 秒")
+        // 中间夹一句用得上这个宽度的(差不到容差)就重新数:离群长句和起步宽度交替时槽停在撑宽后的宽度。
+        var alt = MenuBarSlotFloor()
+        _ = w(&alt, 231.6, "BG", "1")
+        expectEqual(w(&alt, 289.5, "BG", "2"), 289.5, "地板: 离群长句撑宽")
+        expectEqual(w(&alt, 231.6, "BG", "3"), 289.5, "地板: 撑宽后第一句窄句不缩")
+        expectEqual(w(&alt, 289.5, "BG", "4"), 289.5, "地板: 又一句长句")
+        expectEqual(w(&alt, 231.6, "BG", "5"), 289.5, "地板: 交替出现时一直不缩(实测《Blue Gangsta》15 秒里重建 4 次)")
+        expectEqual(w(&alt, 265, "BG", "6"), 289.5, "地板: 用得上这个宽度的句子(差 24.5)不缩")
+        expectEqual(w(&alt, 231.6, "BG", "7"), 289.5, "地板: 夹了一句用得上的,窄句重新从一数起")
+        // 一句很长的窄句:不等到下一句,连着窄满 10 秒就缩;nextDecisionAt 报出那一刻,调用方按它醒一次。
+        var long = MenuBarSlotFloor()
+        _ = long.width(target: 200, trackKey: "L", lineKey: "1", now: at(0))
+        _ = long.width(target: 280, trackKey: "L", lineKey: "2", now: at(1))
+        expectEqual(long.nextDecisionAt == nil, true, "地板: 没有在数的窄句时不用醒")
+        expectEqual(long.width(target: 200, trackKey: "L", lineKey: "3", now: at(2)), 280, "地板: 长窄句刚开始不缩")
+        expectEqual(long.nextDecisionAt == at(12), true, "地板: 窄句开始后 10 秒要醒一次")
+        expectEqual(long.width(target: 200, trackKey: "L", lineKey: "3", now: at(11.9)), 280, "地板: 不到 10 秒不缩")
+        expectEqual(long.width(target: 200, trackKey: "L", lineKey: "3", now: at(12)), 200, "地板: 同一句连着窄满 10 秒就缩")
+        expectEqual(long.nextDecisionAt == nil, true, "地板: 缩完不用再醒")
+        // 缺口 B:要滚的长句(.fixed,槽 = 最大宽度)也记进地板,下一句装得下、只窄了不到容差时不缩回
+        // (实测《Chicago (Original Version)》在 274.8 和 289.5 之间来回,差 14.7)。
+        var fx = MenuBarSlotFloor()
+        _ = w(&fx, 274.8, "C", "1")
+        expectEqual(w(&fx, 289.5, "C", "2"), 289.5, "地板: 要滚的长句按最大宽度记进地板")
+        expectEqual(w(&fx, 274.8, "C", "3"), 289.5, "地板: fixed 之后装得下、差不到 30pt 不缩(不重建)")
+        expectEqual(w(&fx, 289.5, "C", "4"), 289.5, "地板: 再来一句要滚的长句,槽宽没变")
         // 这一条正是实测抓到的那个乒乓:106 → 113 → 106,改后第三步不再重建。
-        var pingpong = F()
-        _ = pingpong.width(target: 106.1, trackKey: "S")
-        _ = pingpong.width(target: 113.1, trackKey: "S")
-        expectEqual(pingpong.width(target: 106.1, trackKey: "S"), 113.1,
+        var pingpong = MenuBarSlotFloor()
+        _ = w(&pingpong, 106.1, "S", "1")
+        _ = w(&pingpong, 113.1, "S", "2")
+        expectEqual(w(&pingpong, 106.1, "S", "3"), 113.1,
                     "地板: 实测那个 106→113→106 的来回(差 7),第三步不再改宽")
         // 另一次实测的抖动幅度是 17pt,同样要被吸收。
-        var pp2 = F()
-        _ = pp2.width(target: 96.0, trackKey: "S2")
-        _ = pp2.width(target: 113.0, trackKey: "S2")
-        expectEqual(pp2.width(target: 96.0, trackKey: "S2"), 113.0, "地板: 17pt 的来回也吸收")
-        expectEqual(F.shrinkTolerance, 30, "地板: 容差 30pt ≈ 两个汉字(取绝对值不取百分比)")
+        var pp2 = MenuBarSlotFloor()
+        _ = w(&pp2, 96.0, "S2", "1")
+        _ = w(&pp2, 113.0, "S2", "2")
+        expectEqual(w(&pp2, 96.0, "S2", "3"), 113.0, "地板: 17pt 的来回也吸收")
+        expectEqual(MenuBarSlotFloor.shrinkTolerance, 30, "地板: 容差 30pt ≈ 两个汉字(取绝对值不取百分比)")
         // 换歌重置 —— 不继承上一首的地板,新歌按它自己的第一句定宽。
-        expectEqual(f.width(target: 70, trackKey: "B"), 70, "地板: 换歌重置成新歌第一句的宽")
-        expectEqual(f.width(target: 60, trackKey: "B"), 70, "地板: 新歌内照样只涨不缩")
+        expectEqual(w(&f, 70, "B", "1"), 70, "地板: 换歌重置成新歌第一句的宽")
+        expectEqual(w(&f, 60, "B", "2"), 70, "地板: 新歌内照样只涨不缩")
         expectEqual(f.currentFloor, 70, "地板: currentFloor 跟得上")
         // 换歌那一刻的目标是过渡值(currentLineIndex 已清空、currentLine 还停在旧值),
         // 所以地板要把「这次是重置」报出来,让调用方等一个落定窗再建。
-        var r = F()
-        _ = r.width(target: 100, trackKey: "X")
+        var r = MenuBarSlotFloor()
+        _ = w(&r, 100, "X", "1")
         expectEqual(r.didResetOnLastCall, true, "地板: 第一次(没有历史)也算重置")
-        _ = r.width(target: 120, trackKey: "X")
+        _ = w(&r, 120, "X", "2")
         expectEqual(r.didResetOnLastCall, false, "地板: 同曲内涨不算重置")
-        _ = r.width(target: 80, trackKey: "X")
+        _ = w(&r, 80, "X", "3")
         expectEqual(r.didResetOnLastCall, false, "地板: 同曲内被地板挡住也不算重置")
-        _ = r.width(target: 90, trackKey: "Y")
+        _ = w(&r, 90, "Y", "1")
         expectEqual(r.didResetOnLastCall, true, "地板: 换歌才算重置")
         // 重置判的是**换歌**不是换行:同一首歌里任何时候都不缩,包括间奏 / 暂停回来 /
         // 「♪ 歌名」占位 —— 那几档正是老写法里"缩了又扩"的来源。
-        var gap = F()
-        _ = gap.width(target: 150, trackKey: "T")
-        // 这一条随容差一起改了口径:目标缩到图标宽(150 → 38.5,差 111)**远超容差**,
-        // 现在会缩。「暂停/间隙期间零重建」不再靠地板兜,靠的是 slotReleaseSecs 那 8 秒
-        // (歌词消失后槽宽先不动)——两条各管一段,别再指望地板替它挡。
-        expectEqual(gap.width(target: 38.5, trackKey: "T"), 38.5,
+        var gap = MenuBarSlotFloor()
+        _ = w(&gap, 150, "T", "1")
+        // 目标缩到图标宽(150 → 38.5,差 111)**远超容差**,连着两句就缩。「暂停/间隙期间零重建」不靠地板兜,
+        // 靠的是 slotReleaseSecs 那 8 秒(歌词消失后槽宽先不动)——两条各管一段,别再指望地板替它挡。
+        _ = w(&gap, 38.5, "T", "2")
+        expectEqual(w(&gap, 38.5, "T", "3"), 38.5,
                     "地板: 目标远小于地板时照缩(间隙期间的保持改由 slotReleaseSecs 负责)")
 
-        // 接线契约:只套在**自适应**那条分支上,固定宽度模式的槽宽本来就是常量。
+        // 换歌时新歌的歌词还在路上:保持原来的歌词槽、地板不重置,歌词出来只建一次
+        // (实测换歌后约 0.13 秒先按「♪ 歌名」建窄槽,3 秒多后歌词出来再建一次,12-08 有 10 对)。
+        let P = MenuBarSlotPolicy.self
+        expectEqual(P.waitsForLyrics(isPlaceholder: true, upcomingWidth: 0, hasLyricsContent: false,
+                                     lacksLyrics: false, onLyricSlot: true), true, "等歌词: 占位、量不到下一句、还在搜、已是歌词槽")
+        expectEqual(P.waitsForLyrics(isPlaceholder: true, upcomingWidth: 0, hasLyricsContent: false,
+                                     lacksLyrics: true, onLyricSlot: true), false, "等歌词: 确定没有歌词 / 纯音乐照旧收成占位宽度")
+        expectEqual(P.waitsForLyrics(isPlaceholder: true, upcomingWidth: 0, hasLyricsContent: true,
+                                     lacksLyrics: false, onLyricSlot: true), false, "等歌词: 歌词已经出来了就不等")
+        expectEqual(P.waitsForLyrics(isPlaceholder: true, upcomingWidth: 180, hasLyricsContent: false,
+                                     lacksLyrics: false, onLyricSlot: true), false, "等歌词: 量得到下一句就按它定宽(占位槽按下一句)")
+        expectEqual(P.waitsForLyrics(isPlaceholder: false, upcomingWidth: 0, hasLyricsContent: false,
+                                     lacksLyrics: false, onLyricSlot: true), false, "等歌词: 不是占位不等")
+        expectEqual(P.waitsForLyrics(isPlaceholder: true, upcomingWidth: 0, hasLyricsContent: false,
+                                     lacksLyrics: false, onLyricSlot: false), false, "等歌词: 从图标槽出来那一次本来就要建")
+        var h = MenuBarSlotFloor()
+        expectEqual(h.holdsForPendingLyrics(trackKey: "old", waiting: true, now: at(0)), false, "等歌词: 头一首没有原来的槽可保持")
+        _ = h.width(target: 265, trackKey: "old", lineKey: "9", now: at(0))
+        expectEqual(h.holdsForPendingLyrics(trackKey: "old", waiting: true, now: at(1)), false, "等歌词: 同一首歌不保持")
+        expectEqual(h.holdsForPendingLyrics(trackKey: "new", waiting: true, now: at(2)), true, "等歌词: 换歌后歌词还在路上,保持原来的槽")
+        expectEqual(h.nextDecisionAt == at(12), true, "等歌词: 等满 10 秒那一刻要醒一次")
+        expectEqual(h.holdsForPendingLyrics(trackKey: "new", waiting: true, now: at(5)), true, "等歌词: 等的起点不因重算后移")
+        expectEqual(h.currentFloor, 265, "等歌词: 保持期间地板不重置")
+        expectEqual(h.holdsForPendingLyrics(trackKey: "new", waiting: false, now: at(5.5)), false, "等歌词: 歌词出来就不再保持")
+        expectEqual(h.width(target: 210, trackKey: "new", lineKey: "0", now: at(5.5)), 210, "等歌词: 歌词出来按真实宽度建")
+        expectEqual(h.didResetOnLastCall, true, "等歌词: 那一下才算换歌重置(调用方照旧等落定窗再建)")
+        var timeout = MenuBarSlotFloor()
+        _ = timeout.width(target: 265, trackKey: "old", lineKey: "9", now: at(0))
+        expectEqual(timeout.holdsForPendingLyrics(trackKey: "new", waiting: true, now: at(1)), true, "等歌词: 开始等")
+        expectEqual(timeout.holdsForPendingLyrics(trackKey: "new", waiting: true, now: at(11)), false,
+                    "等歌词: 等满 10 秒(引擎没跑、断网)就按占位宽度建")
+        expectEqual(MenuBarSlotFloor.pendingLyricsHoldSecs, 10, "等歌词: 最多等 10 秒")
+
+        // 缩回之前往后看(06 章决策 127):窄够了要缩的那一刻,往后 30 秒里还有用得上当前槽宽的句子就不缩、重新数。
+        expectEqual(MenuBarSlotPolicy.lookaheadSecs, 30, "往后看: 看 30 秒")
+        var look = MenuBarSlotFloor()
+        _ = w(&look, 231.6, "LA", "1")
+        _ = w(&look, 289.5, "LA", "2")
+        expectEqual(look.width(target: 231.6, trackKey: "LA", lineKey: "3", now: at(clock + 1), aheadPeak: 289.5), 289.5,
+                    "往后看: 窄了一句照旧不缩")
+        clock += 1
+        expectEqual(look.width(target: 231.6, trackKey: "LA", lineKey: "4", now: at(clock + 1), aheadPeak: 265), 289.5,
+                    "往后看: 窄够两句、后面有差不到容差的句子(差 24.5)就不缩")
+        clock += 1
+        expectEqual(look.nextDecisionAt == nil, true, "往后看: 不缩之后重新数,不用醒")
+        expectEqual(look.width(target: 231.6, trackKey: "LA", lineKey: "5", now: at(clock + 1), aheadPeak: 240), 289.5,
+                    "往后看: 重新数,第一句窄句不缩")
+        clock += 1
+        expectEqual(look.width(target: 231.6, trackKey: "LA", lineKey: "6", now: at(clock + 1), aheadPeak: 240), 231.6,
+                    "往后看: 后面最宽那句也窄过容差(差 49.5)就照决策 126 缩")
+        clock += 1
+        var none = MenuBarSlotFloor()
+        _ = w(&none, 231.6, "LN", "1")
+        _ = w(&none, 289.5, "LN", "2")
+        _ = none.width(target: 231.6, trackKey: "LN", lineKey: "3", now: at(clock + 1), aheadPeak: nil)
+        expectEqual(none.width(target: 231.6, trackKey: "LN", lineKey: "4", now: at(clock + 2), aheadPeak: nil), 231.6,
+                    "往后看: 后面 30 秒没有句子(nil)照决策 126 缩")
+        clock += 2
+        // 缩不下去的短句不落定:菜单栏那头不为它改槽宽(skipsResize),等下一句真改得动的再缩、再往后看。
+        var defer1 = MenuBarSlotFloor()
+        _ = defer1.width(target: 231.6, trackKey: "D", lineKey: "1", now: at(0))
+        _ = defer1.width(target: 289.5, trackKey: "D", lineKey: "2", now: at(1))
+        expectEqual(defer1.width(target: 231.6, trackKey: "D", lineKey: "3", now: at(2), dwellSeconds: 1.5, quietSecs: 3), 289.5,
+                    "延后缩回: 短句")
+        expectEqual(defer1.width(target: 231.6, trackKey: "D", lineKey: "4", now: at(3), dwellSeconds: 1.5, quietSecs: 3), 289.5,
+                    "延后缩回: 窄够两句、这一句只显示 1.5 秒(菜单栏不为它改槽宽)先不缩")
+        expectEqual(defer1.nextDecisionAt == nil, true, "延后缩回: 等下一句时不报醒点(不然一直醒)")
+        expectEqual(defer1.width(target: 231.6, trackKey: "D", lineKey: "4", now: at(13), dwellSeconds: 1.5, quietSecs: 3), 289.5,
+                    "延后缩回: 满 10 秒也不缩")
+        expectEqual(defer1.width(target: 231.6, trackKey: "D", lineKey: "5", now: at(14), aheadPeak: 289.5,
+                                 dwellSeconds: 5, quietSecs: 3), 289.5,
+                    "延后缩回: 改得动的一句来了,那一刻往后看,后面还有长句就不缩")
+        expectEqual(defer1.width(target: 231.6, trackKey: "D", lineKey: "6", now: at(15), dwellSeconds: 5, quietSecs: 3), 289.5,
+                    "延后缩回: 不缩之后重新数")
+        expectEqual(defer1.width(target: 231.6, trackKey: "D", lineKey: "7", now: at(16), dwellSeconds: 5, quietSecs: 3), 231.6,
+                    "延后缩回: 再窄够两句、后面没有长句就缩")
+        var big = MenuBarSlotFloor()
+        _ = big.width(target: 289.5, trackKey: "BD", lineKey: "1", now: at(0))
+        _ = big.width(target: 100, trackKey: "BD", lineKey: "2", now: at(1), dwellSeconds: 1, quietSecs: 3)
+        expectEqual(big.width(target: 100, trackKey: "BD", lineKey: "3", now: at(2), dwellSeconds: 1, quietSecs: 3), 100,
+                    "延后缩回: 差到短句上限(120)的短句菜单栏照改,地板照缩")
+        // 换歌重置:起步宽度取这一句和后面 30 秒里最宽那句里宽的。
+        var rs = MenuBarSlotFloor()
+        _ = rs.width(target: 150, trackKey: "R1", lineKey: "1", now: at(0))
+        expectEqual(rs.width(target: 200, trackKey: "R2", lineKey: "1", now: at(1), aheadPeak: 260), 260,
+                    "换歌起步: 后面 30 秒有更宽的句子就按它起步,别先窄后宽")
+        expectEqual(rs.didResetOnLastCall, true, "换歌起步: 照旧算重置(等落定窗)")
+        expectEqual(rs.width(target: 200, trackKey: "R3", lineKey: "1", now: at(2), aheadPeak: 150), 200,
+                    "换歌起步: 后面都更窄就按这一句")
+
+        // 往后看的峰值:窗口 (此刻, 此刻 + 30 秒],每句从起步宽度起、上限最大宽度,空行不算。
+        let starts = [0, 10_000, 20_000, 40_000, 41_000]
+        let natural: [CGFloat?] = [300, 120, nil, 250, 90]
+        func peak(_ now: Int, songRow: CGFloat? = 150, maxW: CGFloat = 260) -> CGFloat? {
+            P.lookaheadPeakWidth(startsMs: starts, nowMs: now, songRowWidth: songRow, maxWidth: maxW) { natural[$0] }
+        }
+        expectEqual(peak(0), 150, "往后看峰值: 正在显示的这一句(开始时刻 = 此刻)不算;窄句按起步宽度算")
+        expectEqual(peak(-1), 260, "往后看峰值: 装不下的句子按最大宽度算")
+        expectEqual(peak(10_000, songRow: nil), 250, "往后看峰值: 恰好 30 秒处那句算进去")
+        expectEqual(peak(9_999, songRow: nil), 120, "往后看峰值: 30 秒外一点的那句不算;没有起步宽度时就是那句自己的宽")
+        expectEqual(P.lookaheadPeakWidth(startsMs: [5_000], nowMs: 0, songRowWidth: 150, maxWidth: 260) { _ in nil }, nil,
+                    "往后看峰值: 30 秒内只有空行就是 nil")
+        expectEqual(peak(41_000), nil, "往后看峰值: 后面没有句子就是 nil")
+        // 「♪ 歌名」兜底:歌词已经有了时最多占到第一句歌词要的宽,更长的歌名在里面滚。
+        expectEqual(P.titleFallbackWidth(maxWidth: 260, songRowWidth: 180, upcomingWidth: 200, lyricsKnown: true), 200,
+                    "歌名兜底: 不超过起步宽度和下一句里宽的那个")
+        expectEqual(P.titleFallbackWidth(maxWidth: 260, songRowWidth: 300, upcomingWidth: 0, lyricsKnown: true), 260,
+                    "歌名兜底: 上限仍是最大宽度")
+        expectEqual(P.titleFallbackWidth(maxWidth: 260, songRowWidth: 180, upcomingWidth: 0, lyricsKnown: false), 260,
+                    "歌名兜底: 歌词还没有时不夹")
+        expectEqual(P.titleFallbackWidth(maxWidth: 260, songRowWidth: nil, upcomingWidth: 0, lyricsKnown: true), 260,
+                    "歌名兜底: 量不到歌词宽度时不夹")
+        // 收窄上限(06 章决策 119～123):地板撑着、保持原来的槽,出来的长度都还要过 `slotLength` 的上限。
+        expectEqual(MenuBarStatusItemFit.slotLength(fx.currentFloor, debugMinimum: 0, cap: 200), 200,
+                    "收窄上限: 地板撑到的宽度照样夹进上限")
+        expectEqual(MenuBarStatusItemFit.slotLength(265, debugMinimum: 0, cap: 180), 180,
+                    "收窄上限: 等歌词时保持的旧槽宽照样夹进上限")
+        expectEqual(MenuBarStatusItemFit.slotLength(look.currentFloor, debugMinimum: 0, cap: 200), 200,
+                    "收窄上限: 往后看撑着的地板照样夹进上限")
+        expectEqual(MenuBarStatusItemFit.slotLength(rs.currentFloor, debugMinimum: 0, cap: 180), 180,
+                    "收窄上限: 换歌按后面最宽那句起步也夹进上限")
+
+        // 接线契约:自适应下 .text 和 .fixed 两条分支共用一个地板;等歌词保持的长度跟地板一样过上限。
         let item = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/lyrimuse/MenuBar/MenuBarStatusItem.swift")
         if let text = try? String(contentsOfFile: item.path, encoding: .utf8) {
             expectEqual(text.contains("slotFloor.width("), true, "地板: 自适应分支确实走了它")
-            expectEqual(text.contains("trackKey: coordinator.title"), true,
+            expectEqual(text.contains("let slotTrackKey = coordinator.title"), true,
                         "地板: 用歌名+歌手当 trackKey,换歌才重置")
             let hits = text.components(separatedBy: "slotFloor.width(").count - 1
-            expectEqual(hits, 1, "地板: 只有一处调用(.fixed 那条不许也套上),实际 \(hits)")
+            expectEqual(hits, 2, "地板: .text 和 .fixed 各一处调用,实际 \(hits)")
+            let refresh = sourceBody("private func refresh()", in: text)
+            expectEqual(sourceHas(refresh, """
+                if settings.menuBarLyricsWidthMode == .adaptive {
+                _ = slotFloor.width(target: fixedLength, trackKey: slotTrackKey, lineKey: slotLineKey, now: slotNow)
+                """), true, "地板: .fixed 在自适应下按夹上限之前的长度记进地板(固定宽度模式不记)")
+            expectEqual(sourceHas(refresh, "targetIsProvisional: fixedProvisional,"), true,
+                        "地板: .fixed 那条换歌重置时同样等落定窗")
+            expectEqual(sourceHas(refresh, """
+                let floored = heldLength ?? slotFloor.width(
+                target: naturalSlotW, trackKey: slotTrackKey, lineKey: slotLineKey, now: slotNow,
+                aheadPeak: aheadPeak, dwellSeconds: dwell, quietSecs: Self.rebuildQuietSecs)
+                scheduleSlotFloorWake()
+                """), true, "等歌词: 保持的长度和地板走同一个出口;往后看峰值、这一句显示多久、静默窗都喂给地板")
+            expectEqual(sourceHas(refresh, "lookaheadPeakWidth(secondaryKind: secondaryKind, maxWidth: maxWidth).map { $0 + reserved + Self.lyricsSlotPadding }"),
+                        true, "往后看: 峰值按跟这一句同一口径的槽长度喂(加图标与边距)")
+            expectEqual(sourceHas(refresh, "windowWidth: presentWidth,"), true, "歌名兜底: 装得下还是要滚按夹过的宽度判")
+            expectEqual(sourceHas(refresh, "lyricsKnown: coordinator.hasLyricsContent)"), true, "歌名兜底: 歌词有了才夹")
+            let lookBody = sourceBody("private func lookaheadPeakWidth(", in: text)
+            expectEqual(sourceHas(lookBody, "!settings.splitLongLyricLines, !settings.mergeShortLyricLines, coordinator.hasLyricsContent"),
+                        true, "往后看: 开了按宽度断句、歌词还没有时不看(allLines 是没断开的原句)")
+            expectEqual(sourceHas(lookBody, "startsMs: lines.map(\\.timeMs), nowMs: coordinator.lyricsTimelineMs(),"),
+                        true, "往后看: 开始时刻和此刻在同一条歌词时间轴上")
+            expectEqual(sourceHas(refresh, "let w = MenuBarStatusItemFit.slotLength(floored, debugMinimum: debugMinSlotLength, cap: fitCap)"),
+                        true, "收窄上限: 保持 / 地板之后再夹上限")
+            expectEqual(sourceHas(refresh, "hasLyricsContent: coordinator.hasLyricsContent, lacksLyrics: coordinator.currentTrackLacksLyrics,"),
+                        true, "等歌词: 还在搜 / 确定没有读的是协调器那两项")
+            expectEqual(sourceHas(text, "Publishers.Merge(coordinator.$hasLyricsContent.removeDuplicates(), coordinator.$currentTrackLacksLyrics.removeDuplicates())"),
+                        true, "等歌词: 歌词出来 / 确定没有时重算(那一刻「♪ 歌名」的字不变)")
+            expectEqual(sourceCount(refresh, "scheduleSlotFloorWake()"), 2, "地板: 两条分支求值后都按 nextDecisionAt 排醒")
         } else {
             expectEqual(true, false, "地板: 读不到 MenuBarStatusItem.swift(路径挪了?)")
         }
@@ -1648,9 +1837,9 @@ func runMenuBarTests() {
     // ---- 菜单栏双排(副行，用户选 B 方案:主 10pt / 副 9pt)----
     //
     // 几何在 Core(MenuBarLyricRows),渲染侧只是照着摆图层。钉住的是:字号常量、两行落位(装不下时
-    // 主行贴顶副行贴底、重叠恰 1pt;装得下时整块居中)、副行透明度的梯度、以及跟灵动岛共用的取值规则。
+    // 原文贴顶读音贴底、重叠恰 1pt;读音在上时两格各往外让 1pt;装得下时整块居中)、副行透明度的梯度、
+    // 以及跟灵动岛共用的取值规则。
     do {
-        typealias Rows = MenuBarLyricRows
         expectEqual(Rows.buttonHeight, 22, "双排: 状态栏项按钮恒 22pt")
         expectEqual(Rows.mainPointSize, 10, "双排: 主行 10pt(B 方案)")
         expectEqual(Rows.secondaryPointSize, 9, "双排: 副行 9pt(B 方案)")
@@ -1674,6 +1863,94 @@ func runMenuBarTests() {
             expectEqual(l.secondaryY >= 0, true, "双排: 副行不出按钮底 \(m)/\(s)")
             expectEqual(l.mainHeight, m, "双排: 主行位图高原样带回 \(m)")
             expectEqual(l.secondaryHeight, s, "双排: 副行位图高原样带回 \(s)")
+        }
+        // 读音在上(副行是罗马音 +「注音位置」上方):两格对调,各往按钮外让 readingAboveOverhang
+        let above = Rows.layout(mainHeight: 12, secondaryHeight: 11, buttonHeight: 22, secondaryOnTop: true)
+        expectEqual(above.secondaryY, 22 - 11 + Rows.readingAboveOverhang, "双排读音在上: 读音那一格往上让 1pt")
+        expectEqual(above.mainY, -Rows.readingAboveOverhang, "双排读音在上: 原文那一格往下让 1pt")
+        expectEqual(above.secondaryY - (above.mainY + above.mainHeight), 1,
+                    "双排读音在上: 两格之间空 1pt(不再重叠)")
+        expectEqual([above.mainHeight, above.secondaryHeight], [12, 11], "双排读音在上: 两格的高不变")
+        let aboveLoose = Rows.layout(mainHeight: 10, secondaryHeight: 8, buttonHeight: 22, secondaryOnTop: true)
+        expectEqual([aboveLoose.secondaryY, aboveLoose.mainY], [12, 2],
+                    "双排读音在上: 装得下时整块照旧居中、只换上下,不往外让")
+        for (m, s): (CGFloat, CGFloat) in [(12, 11), (10, 8), (13, 12), (16, 9), (11, 11)] {
+            let l = Rows.layout(mainHeight: m, secondaryHeight: s, buttonHeight: 22, secondaryOnTop: true)
+            expectEqual(l.secondaryY >= l.mainY, true, "双排读音在上: 读音在原文之上 \(m)/\(s)")
+            expectEqual(l.mainHeight, m, "双排读音在上: 原文位图高原样带回 \(m)")
+            expectEqual(l.secondaryHeight, s, "双排读音在上: 读音位图高原样带回 \(s)")
+        }
+        // 两格对调之后两行墨迹还碰不碰:照渲染侧的画法(格子和基线恒按同字号系统字体,字画在基线上)离屏画一遍,
+        // 量上面那行的墨迹底到下面那行的墨迹顶。原文在上时那 1pt 重叠落在两头的留白里;对调之后挨着的换成
+        // 读音的 g / y / p 下伸(位图底下不留白)和原文的汉字顶(位图顶上不留白),不往外让就会叠 1pt。
+        // 字体取系统的和两款中文字体(冬青黑体格子比墨迹小;宋体的墨迹余量跟楷体一致),各两档字重。
+        // 只用文件在 /System/Library/Fonts 下的预装字体:楷体、兰亭黑这类按需下载的字体,按族名一取就当场同步下载,
+        // 没下过的机器(CI)上整组卡到子进程超时。见 15 章决策 178。
+        do {
+            func metrics(_ size: CGFloat) -> (height: CGFloat, baseline: CGFloat) {
+                let system = NSFont.menuBarFont(ofSize: size)
+                return Rows.rowMetrics(ascender: system.ascender, descender: system.descender)
+            }
+            /// 一串字画进那一格后,墨迹离格顶 / 格底各多少点(格高按 `metrics`,字画在它给的基线上)。
+            func pads(_ texts: [String], font: NSFont) -> (top: CGFloat, bottom: CGFloat)? {
+                let m = metrics(font.pointSize)
+                let scale: CGFloat = 2
+                let width = 320
+                let height = Int(m.height * scale)
+                guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                      let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+                ctx.scaleBy(x: scale, y: scale)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+                for text in texts {
+                    NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white])
+                        .draw(with: NSRect(x: 0, y: m.baseline, width: CGFloat(width), height: m.height), options: [])
+                }
+                NSGraphicsContext.restoreGraphicsState()
+                guard let data = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+                let inked = (0..<height).filter { row in (0..<width).contains { data[(row * width + $0) * 4 + 3] > 20 } }
+                guard let first = inked.first, let last = inked.last else { return nil }
+                return (CGFloat(first) / scale, m.height - CGFloat(last + 1) / scale)
+            }
+            let originals = ["歌詞の光が", "我们的歌词", "사랑해요"]
+            let readings = ["kagayaku hikari ga", "jypg quietly"]
+            let families: [(family: String?, file: String?)] = [
+                (nil, nil),
+                ("Hiragino Sans GB", "/System/Library/Fonts/Hiragino Sans GB.ttc"),
+                ("Songti SC", "/System/Library/Fonts/Supplemental/Songti.ttc"),
+            ]
+            for (family, file) in families {
+                if let file, !FileManager.default.fileExists(atPath: file) {
+                    expectEqual(true, false, "双排读音在上: \(family ?? "") 是预装字体(\(file) 在),不会触发下载")
+                    continue
+                }
+                for weight: NSFont.Weight in [.regular, .bold] {
+                    func font(_ size: CGFloat) -> NSFont {
+                        guard let family else { return NSFont.systemFont(ofSize: size, weight: weight) }
+                        let desc = NSFontDescriptor(fontAttributes: [
+                            .family: family, .traits: [NSFontDescriptor.TraitKey.weight: weight],
+                        ])
+                        return NSFont(descriptor: desc, size: size) ?? NSFont.menuBarFont(ofSize: size)
+                    }
+                    let name = "\(family ?? "系统")/\(weight == .bold ? "bold" : "regular")"
+                    guard let main = pads(originals, font: font(Rows.mainPointSize)),
+                          let reading = pads(readings, font: font(Rows.secondaryPointSize)) else {
+                        expectEqual(true, false, "双排读音在上: 量到了墨迹(\(name))")
+                        continue
+                    }
+                    let l = Rows.layout(mainHeight: metrics(Rows.mainPointSize).height,
+                                        secondaryHeight: metrics(Rows.secondaryPointSize).height,
+                                        buttonHeight: Rows.buttonHeight, secondaryOnTop: true)
+                    // 视图坐标 y 向上:读音的墨迹底 = 它那一格的 y + 底下那截留白;原文的墨迹顶 = 格顶 − 上面那截留白。
+                    let gap = (l.secondaryY + reading.bottom) - (l.mainY + l.mainHeight - main.top)
+                    expectEqual(gap >= 1, true, "双排读音在上: 两行墨迹之间至少空 1pt(\(name) \(gap))")
+                    let readingInkTop = l.secondaryY + l.secondaryHeight - reading.top
+                    expectEqual(readingInkTop <= Rows.buttonHeight, true,
+                                "双排读音在上: 读音的字顶没被按钮顶裁掉(\(name) \(readingInkTop))")
+                }
+            }
         }
         // 行高与基线(按系统字体的上伸 / 下伸):本机 SF 10pt 9.67 / -2.11 → 12 / 3,9pt 8.70 / -1.90 → 11 / 2
         // (系统字体 draw(at:) 的实际落点,逐字节比对过)
@@ -1762,12 +2039,12 @@ func runMenuBarTests() {
     // ---- 歌词旁的图标律动叠进度(06 章决策 104) ----
     do {
         func animates(_ on: Bool, _ playing: Bool, _ artwork: Bool) -> Bool {
-            MenuBarSlotPolicy.lyricsIconAnimates(iconAnimates: on, playing: playing, drawsArtwork: artwork)
+            MenuBarSlotPolicy.lyricsIconAnimates(iconAnimates: on, playing: playing, drawsPicture: artwork)
         }
-        expectEqual(animates(true, true, false), true, "歌词旁律动: 动画开着、在放、画款式图标时律动")
+        expectEqual(animates(true, true, false), true, "歌词旁律动: 动画开着、在放、画单色款时律动")
         expectEqual(animates(false, true, false), false, "歌词旁律动: 「图标动画」关着是原来的静止进度填充")
         expectEqual(animates(true, false, false), false, "歌词旁律动: 暂停静止")
-        expectEqual(animates(true, true, true), false, "歌词旁律动: 画封面时不动(同只剩图标那一态)")
+        expectEqual(animates(true, true, true), false, "歌词旁律动: 画封面、「App 图标」时不动(同只剩图标那一态)")
 
         let menuBar = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("lyrimuse/MenuBar")
@@ -1775,7 +2052,7 @@ func runMenuBarTests() {
             (try? String(contentsOfFile: menuBar.appendingPathComponent(name).path, encoding: .utf8)) ?? ""
         }
         let label = src("MenuBarScrollingLabel.swift")
-        expectEqual(sourceHas(label, "animates: MenuBarSlotPolicy.lyricsIconAnimates(\niconAnimates: settings.menuBarIconAnimates,\nplaying: PlaybackCoordinator.shared.isPlayingNow,\ndrawsArtwork: artwork != nil))")
+        expectEqual(sourceHas(label, "animates: MenuBarSlotPolicy.lyricsIconAnimates(\niconAnimates: settings.menuBarIconAnimates,\nplaying: PlaybackCoordinator.shared.isPlayingNow,\ndrawsPicture: artwork != nil || !settings.menuBarIconStyle.hasAnimation))")
                     && sourceHas(label, "&& a.size == b.size && a.animates == b.animates"), true,
                     "歌词旁律动: 本体、正中、预览共用 IconBadge.current 的判据,律动与否进判等(换态要重画)")
         let progress = sourceBody("private func applyProgressFill()", in: label)
@@ -1816,7 +2093,6 @@ func runMenuBarTests() {
 
     // ---- 主行显示译文 / 原文接着译文(06 章决策 70) ----
     do {
-        typealias T = MenuBarLyricText
         expectEqual([T.mode(translationOnly: true, secondary: .nextLine, inline: false),
                      T.mode(translationOnly: false, secondary: .translation, inline: true),
                      T.mode(translationOnly: false, secondary: .translation, inline: false),
@@ -1904,7 +2180,7 @@ func runMenuBarTests() {
         expectEqual(sourceBytes(panel, contain: "paused: !playback.lyricsClockRunning || playback.currentLineFillSettled,"), true,
                     "面板逐字行(契约): 没在放、这一行填完就停表")
         expectEqual(sourceBytes(panel, contain: "timingEpoch: LyricsTimingEpoch.of(anchor: playback.anchor, pausedPositionMs: playback.pausedPositionMs,")
-                        && sourceBytes(panel, contain: "rate: playback.playbackRate),"), true,
+                        && sourceBytes(panel, contain: "rate: playback.playbackRate,"), true,
                     "面板逐字行(契约): 调了歌词偏移、重锚当场按新基准重装,倍速按速率排")
     }
 
@@ -2002,151 +2278,248 @@ func runMenuBarTests() {
 
     // ---- 菜单栏左键面板摆在哪(06 章决策 102) ----
     do {
-        typealias P = MenuBarPanelPlacement
         // 内建屏 1470×956、可用区 y 64…923,菜单栏图标在顶上;外接屏在它正上方。
         let visible = CGRect(x: 0, y: 64, width: 1470, height: 859)
         let anchor = CGRect(x: 1000, y: 923, width: 30, height: 33)
-        let normal = P.frame(fitting: CGSize(width: 336, height: 384), anchor: anchor, visible: visible)
+        let normal = MenuBarPanelPlacement.frame(fitting: CGSize(width: 336, height: 384), anchor: anchor, visible: visible)
         expectEqual(normal, CGRect(x: 847, y: 535, width: 336, height: 384), "面板摆位: 顶边贴锚点下沿留 4、水平居中在锚点下面")
-        let tall = P.frame(fitting: CGSize(width: 336, height: 1500), anchor: anchor, visible: visible)
-        expectEqual(tall.maxY <= visible.maxY && tall.maxY == 919 && tall.minY == visible.minY + P.margin, true,
+        let tall = MenuBarPanelPlacement.frame(fitting: CGSize(width: 336, height: 1500), anchor: anchor, visible: visible)
+        expectEqual(tall.maxY <= visible.maxY && tall.maxY == 919 && tall.minY == visible.minY + MenuBarPanelPlacement.margin, true,
                     "面板摆位: 比可用区高时截短到可用区里,顶边不往上推到上面那块屏")
-        let half = P.frame(fitting: CGSize(width: 336.5, height: 383.5), anchor: anchor, visible: visible)
+        let half = MenuBarPanelPlacement.frame(fitting: CGSize(width: 336.5, height: 383.5), anchor: anchor, visible: visible)
         expectEqual(half.size, CGSize(width: 337, height: 384), "面板摆位: 宽高按整点向上取整(窗口尺寸落在整点上)")
-        let edge = P.frame(fitting: CGSize(width: 336, height: 200), anchor: CGRect(x: 1450, y: 923, width: 20, height: 33), visible: visible)
-        expectEqual(edge.maxX, visible.maxX - P.margin, "面板摆位: 锚点贴屏幕右边时左挪到可用区里")
+        let edge = MenuBarPanelPlacement.frame(fitting: CGSize(width: 336, height: 200), anchor: CGRect(x: 1450, y: 923, width: 20, height: 33), visible: visible)
+        expectEqual(edge.maxX, visible.maxX - MenuBarPanelPlacement.margin, "面板摆位: 锚点贴屏幕右边时左挪到可用区里")
         // 冷启动后状态栏项窗口先在 (0, 0) 高 0,再挪到屏幕下沿外面,最后才到菜单栏上(06 章决策 109)。
         let screens = [CGRect(x: 0, y: 0, width: 1470, height: 956)]
-        expectEqual(P.anchorIsPlaced(CGRect(x: 1155, y: 923, width: 38, height: 33), screens: screens), true, "面板锚点: 菜单栏上的图标窗口算摆好了")
-        expectEqual(P.anchorIsPlaced(CGRect(x: 0, y: 0, width: 38, height: 0), screens: screens)
-                    || P.anchorIsPlaced(CGRect(x: 0, y: -33, width: 54, height: 33), screens: screens), false,
+        expectEqual(MenuBarPanelPlacement.anchorIsPlaced(CGRect(x: 1155, y: 923, width: 38, height: 33), screens: screens), true, "面板锚点: 菜单栏上的图标窗口算摆好了")
+        expectEqual(MenuBarPanelPlacement.anchorIsPlaced(CGRect(x: 0, y: 0, width: 38, height: 0), screens: screens)
+                    || MenuBarPanelPlacement.anchorIsPlaced(CGRect(x: 0, y: -33, width: 54, height: 33), screens: screens), false,
                     "面板锚点: 窗口高 0、在屏幕下沿外面的都不算摆好")
-        expectEqual(P.frame(fitting: CGSize(width: 336, height: 384), anchor: CGRect(x: 0, y: 0, width: 38, height: 0), visible: visible).height, 1,
+        expectEqual(MenuBarPanelPlacement.frame(fitting: CGSize(width: 336, height: 384), anchor: CGRect(x: 0, y: 0, width: 38, height: 0), visible: visible).height, 1,
                     "面板锚点: 按没摆好的锚点摆,面板只剩 1 点高(所以要先判)")
-        let fallback = P.frame(fitting: CGSize(width: 336, height: 384),
-                               anchor: P.fallbackAnchor(screen: screens[0], visible: visible), visible: visible)
+        let fallback = MenuBarPanelPlacement.frame(fitting: CGSize(width: 336, height: 384),
+                               anchor: MenuBarPanelPlacement.fallbackAnchor(screen: screens[0], visible: visible), visible: visible)
         expectEqual(fallback, CGRect(x: 567, y: 535, width: 336, height: 384), "面板锚点: 没摆好时摆在菜单栏下沿正中,高度照内容")
         // 灵动岛上的键当锚点(05 章决策 167):居中在键下面、顶边贴卡片下沿留 4,贴屏幕边时夹进可用区。
         let key = CGRect(x: 760, y: 868, width: 22, height: 22)
-        let underKey = P.frame(fitting: CGSize(width: 336, height: 384), anchor: P.notchAnchor(button: key, cardBottom: 840), visible: visible)
+        let underKey = MenuBarPanelPlacement.frame(fitting: CGSize(width: 336, height: 384), anchor: MenuBarPanelPlacement.notchAnchor(button: key, cardBottom: 840), visible: visible)
         expectEqual(underKey, CGRect(x: 603, y: 452, width: 336, height: 384), "面板挂灵动岛: 水平居中在键下面、顶边在卡片下沿下面 4")
-        expectEqual(underKey.midX == key.midX && underKey.maxY == 840 - P.gap, true, "面板挂灵动岛: 不跟展开卡叠")
-        let nearEdge = P.frame(fitting: CGSize(width: 336, height: 384),
-                               anchor: P.notchAnchor(button: CGRect(x: 1440, y: 900, width: 22, height: 22), cardBottom: 880), visible: visible)
-        expectEqual(nearEdge.maxX, visible.maxX - P.margin, "面板挂灵动岛: 键贴屏幕右边时左挪到可用区里")
-        expectEqual(P.notchAnchor(button: key, cardBottom: 900).height, 0, "面板挂灵动岛: 键在卡片下沿以下时高度不为负")
-        expectEqual(P.frame(fitting: CGSize(width: 336, height: 384), anchor: P.notchAnchor(button: key, cardBottom: 950), visible: visible).maxY,
+        expectEqual(underKey.midX == key.midX && underKey.maxY == 840 - MenuBarPanelPlacement.gap, true, "面板挂灵动岛: 不跟展开卡叠")
+        let nearEdge = MenuBarPanelPlacement.frame(fitting: CGSize(width: 336, height: 384),
+                               anchor: MenuBarPanelPlacement.notchAnchor(button: CGRect(x: 1440, y: 900, width: 22, height: 22), cardBottom: 880), visible: visible)
+        expectEqual(nearEdge.maxX, visible.maxX - MenuBarPanelPlacement.margin, "面板挂灵动岛: 键贴屏幕右边时左挪到可用区里")
+        expectEqual(MenuBarPanelPlacement.notchAnchor(button: key, cardBottom: 900).height, 0, "面板挂灵动岛: 键在卡片下沿以下时高度不为负")
+        expectEqual(MenuBarPanelPlacement.frame(fitting: CGSize(width: 336, height: 384), anchor: MenuBarPanelPlacement.notchAnchor(button: key, cardBottom: 950), visible: visible).maxY,
                     visible.maxY, "面板挂灵动岛: 卡片下沿高过菜单栏下沿时顶边夹在可用区里")
-        expectEqual(P.needsReport(fitting: CGSize(width: 336.5, height: 383.5), current: CGSize(width: 337, height: 384)), false,
+        expectEqual(MenuBarPanelPlacement.needsReport(fitting: CGSize(width: 336.5, height: 383.5), current: CGSize(width: 337, height: 384)), false,
                     "面板报尺寸: 跟摆位同一个整点口径,摆好之后不再觉得差半点")
-        expectEqual(P.needsReport(fitting: CGSize(width: 336, height: 385), current: CGSize(width: 336, height: 384)), true,
+        expectEqual(MenuBarPanelPlacement.needsReport(fitting: CGSize(width: 336, height: 385), current: CGSize(width: 336, height: 384)), true,
                     "面板报尺寸: 差到一点就报")
     }
 
     // ---- 状态栏那一格被系统藏掉:判位置、收窄一次、只留图标、地方回来了放宽(06 章决策 114、117) ----
     do {
-        typealias F = MenuBarStatusItemFit
         // 1470×956 的刘海屏,刘海 645.5～824.5(auxiliaryTopLeftArea / auxiliaryTopRightArea 实测)。
         let screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
-        let notched = [F.Screen(frame: screen, notch: 645.5...824.5)]
-        let plain = [F.Screen(frame: screen, notch: nil)]
+        let notched = [MenuBarStatusItemFit.Screen(frame: screen, notch: 645.5...824.5)]
+        let plain = [MenuBarStatusItemFit.Screen(frame: screen, notch: nil)]
         // 新建 40 / 400 / 900pt 的状态栏项、停稳之后的按钮窗口(探针实测的 frame):40 报在刘海右边,窗口左缘比刘海右沿早 1.5、
         // 内容 831～871;400 和 900 都被挪到主屏下沿外面。只看 frame 的判法,不带「显示隐藏菜单栏项目」按钮。
-        expectEqual(F.placement(window: CGRect(x: 823, y: 923, width: 56, height: 33), length: 40, screens: notched), .onMenuBar,
+        expectEqual(MenuBarStatusItemFit.placement(window: CGRect(x: 823, y: 923, width: 56, height: 33), length: 40, screens: notched), .onMenuBar,
                     "状态栏放不下: 40pt 在菜单栏上,窗口两侧的边距压到刘海不算")
-        expectEqual(F.placement(window: CGRect(x: 0, y: -33, width: 416, height: 33), length: 400, screens: notched), .offScreen,
+        expectEqual(MenuBarStatusItemFit.placement(window: CGRect(x: 0, y: -33, width: 416, height: 33), length: 400, screens: notched), .offScreen,
                     "状态栏放不下: 400pt 被挪到屏幕下沿外")
-        expectEqual(F.placement(window: CGRect(x: 0, y: -33, width: 916, height: 33), length: 900, screens: notched), .offScreen,
+        expectEqual(MenuBarStatusItemFit.placement(window: CGRect(x: 0, y: -33, width: 916, height: 33), length: 900, screens: notched), .offScreen,
                     "状态栏放不下: 900pt 被挪到屏幕下沿外")
-        expectEqual(F.placement(window: CGRect(x: 600, y: 923, width: 416, height: 33), length: 400, screens: notched), .underNotch,
+        expectEqual(MenuBarStatusItemFit.placement(window: CGRect(x: 600, y: 923, width: 416, height: 33), length: 400, screens: notched), .underNotch,
                     "状态栏放不下: 400pt 摆在菜单栏那一行但横跨刘海")
-        expectEqual(F.placement(window: CGRect(x: 600, y: 923, width: 416, height: 33), length: 400, screens: plain), .onMenuBar,
+        expectEqual(MenuBarStatusItemFit.placement(window: CGRect(x: 600, y: 923, width: 416, height: 33), length: 400, screens: plain), .onMenuBar,
                     "状态栏放不下: 没有刘海的屏同一个位置算在菜单栏上")
-        expectEqual(F.placement(window: CGRect(x: 0, y: 0, width: 38, height: 0), length: 22, screens: notched), .pending,
+        expectEqual(MenuBarStatusItemFit.placement(window: CGRect(x: 0, y: 0, width: 38, height: 0), length: 22, screens: notched), .pending,
                     "状态栏放不下: 冷启动头几秒窗口在 (0, 0) 高 0,不下结论")
-        expectEqual(F.placement(window: CGRect(x: -2000, y: 923, width: 56, height: 33), length: 40, screens: plain), .offScreen,
+        expectEqual(MenuBarStatusItemFit.placement(window: CGRect(x: -2000, y: 923, width: 56, height: 33), length: 40, screens: plain), .offScreen,
                     "状态栏放不下: 被推到屏幕左边外面也算藏掉")
-        let stacked = notched + [F.Screen(frame: CGRect(x: -300, y: 956, width: 2560, height: 1440), notch: nil)]
-        expectEqual(F.placement(window: CGRect(x: 1900, y: 2363, width: 56, height: 33), length: 40, screens: stacked), .onMenuBar,
+        let stacked = notched + [MenuBarStatusItemFit.Screen(frame: CGRect(x: -300, y: 956, width: 2560, height: 1440), notch: nil)]
+        expectEqual(MenuBarStatusItemFit.placement(window: CGRect(x: 1900, y: 2363, width: 56, height: 33), length: 40, screens: stacked), .onMenuBar,
                     "状态栏放不下: 摆在上面那块外接屏的菜单栏上")
-        expectEqual([F.Placement.pending, .onMenuBar, .offScreen, .underNotch, .overflowed].map(\.isHidden),
+        // 状态栏窗口全机一个高度:本机外接屏菜单栏 30pt(上沿 2396),窗口仍是内建屏那 33pt,实测 2365～2398,顶边高出上沿 2。
+        // 内建屏菜单栏 38pt、外接屏 24pt 时同一扇窗口 2365～2403,顶边高出 7,按顶边判会当成屏外(06 章决策 118)。
+        let external = notched + [MenuBarStatusItemFit.Screen(frame: CGRect(x: -553, y: 956, width: 2560, height: 1440), notch: nil)]
+        expectEqual([MenuBarStatusItemFit.placement(window: CGRect(x: 1432, y: 2365, width: 306, height: 33), length: 289.5, screens: external),
+                     MenuBarStatusItemFit.placement(window: CGRect(x: 1432, y: 2365, width: 306, height: 38), length: 289.5, screens: external),
+                     MenuBarStatusItemFit.placement(window: CGRect(x: 1432, y: 2358.5, width: 306, height: 46), length: 289.5, screens: external)],
+                    [.onMenuBar, .onMenuBar, .onMenuBar], "状态栏放不下: 窗口比这块屏的菜单栏高、上下各探出一截也算在菜单栏上")
+        expectEqual([MenuBarStatusItemFit.placement(window: CGRect(x: 1432, y: 2398, width: 306, height: 33), length: 289.5, screens: external),
+                     MenuBarStatusItemFit.placement(window: CGRect(x: 1432, y: 2300, width: 306, height: 33), length: 289.5, screens: external),
+                     MenuBarStatusItemFit.placement(window: CGRect(x: 0, y: -33, width: 316, height: 33), length: 300, screens: external)],
+                    [.offScreen, .offScreen, .offScreen], "状态栏放不下: 整扇在屏幕上沿外、在菜单栏下面、在主屏下沿外都不算在菜单栏上")
+        // 主屏是 1920×1080@1x 外接屏、内建 14 寸刘海屏 1800×1169@2x 在右边(上沿 945)时诊断包里读到的窗口:全机 39pt,
+        // 外接屏上 1046～1085 顶边高出 5,按顶边判会当成屏外;内建屏上 906～945(06 章决策 118)。
+        let reporter = [MenuBarStatusItemFit.Screen(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080), notch: nil),
+                        MenuBarStatusItemFit.Screen(frame: CGRect(x: 1920, y: -224, width: 1800, height: 1169), notch: 2710...2930)]
+        expectEqual([MenuBarStatusItemFit.placement(window: CGRect(x: 1384, y: 1046, width: 38, height: 39), length: 22, screens: reporter),
+                     MenuBarStatusItemFit.placement(window: CGRect(x: 1229, y: 1046, width: 193, height: 39), length: 177.385992, screens: reporter),
+                     MenuBarStatusItemFit.placement(window: CGRect(x: 2930, y: 906, width: 266, height: 39), length: 250, screens: reporter),
+                     MenuBarStatusItemFit.placement(window: CGRect(x: 0, y: -39, width: 38, height: 39), length: 22, screens: reporter)],
+                    [.onMenuBar, .onMenuBar, .onMenuBar, .offScreen], "状态栏放不下: 主屏是外接屏、窗口顶边高出它 5pt 也算在菜单栏上,挪到主屏下沿外不算")
+        expectEqual(MenuBarStatusItemFit.fittingLength(content: MenuBarStatusItemFit.contentRect(window: CGRect(x: 1432, y: 2365, width: 306, height: 38), length: 289.5),
+                                    screens: external, menusMaxX: nil, reservesOverflowButton: true), 2226,
+                    "状态栏放不下: 窗口比菜单栏高时照样认出在哪块屏、按那块屏估长")
+        expectEqual([MenuBarStatusItemFit.Placement.pending, .onMenuBar, .offScreen, .underNotch, .overflowed].map(\.isHidden),
                     [false, false, true, true, true], "状态栏放不下: 屏外、压刘海、在「显示隐藏菜单栏项目」按钮左边算藏掉")
         // MenuBarAgent 排的菜单栏(实测):305pt 窗口 872～1193 画得出来,「显示隐藏菜单栏项目」按钮在它左边 847～864.5;
         // 310pt 画面上没有,窗口却报 859～1185,按钮挪到 1168～1185.5。辅助功能坐标 y 1、高 30,换成 AppKit 是 925。
         let buttonLeft = CGRect(x: 847, y: 925, width: 17.5, height: 30)
         let buttonRight = CGRect(x: 1168, y: 925, width: 17.5, height: 30)
-        expectEqual(F.placement(window: CGRect(x: 872, y: 923, width: 321, height: 33), length: 305, screens: notched,
+        expectEqual(MenuBarStatusItemFit.placement(window: CGRect(x: 872, y: 923, width: 321, height: 33), length: 305, screens: notched,
                                 overflowButton: buttonLeft), .onMenuBar, "状态栏放不下: 在那颗按钮右边算在菜单栏上")
-        expectEqual(F.placement(window: CGRect(x: 859, y: 923, width: 326, height: 33), length: 310, screens: notched,
+        expectEqual(MenuBarStatusItemFit.placement(window: CGRect(x: 859, y: 923, width: 326, height: 33), length: 310, screens: notched,
                                 overflowButton: buttonRight), .overflowed, "状态栏放不下: 窗口报在菜单栏上、压在那颗按钮底下算藏掉")
-        expectEqual(F.placement(window: CGRect(x: 859, y: 923, width: 326, height: 33), length: 310, screens: notched,
+        expectEqual(MenuBarStatusItemFit.placement(window: CGRect(x: 859, y: 923, width: 326, height: 33), length: 310, screens: notched,
                                 overflowButton: CGRect(x: 1168, y: 2360, width: 17.5, height: 30)), .onMenuBar,
                     "状态栏放不下: 那颗按钮在别的屏上不看它")
-        expectEqual(F.placement(window: CGRect(x: 872, y: 923, width: 321, height: 33), length: 305, screens: notched,
+        expectEqual(MenuBarStatusItemFit.placement(window: CGRect(x: 872, y: 923, width: 321, height: 33), length: 305, screens: notched,
                                 overflowButton: CGRect(x: 1250, y: 925, width: 17.5, height: 30)), .onMenuBar,
                     "状态栏放不下: 整颗在内容右边的按钮不算压着它")
         // 290pt 那一格窗口 887～1193(实测),内容右缘 1185:1185 - (刘海右沿 824.5 + 那颗按钮 40) - 16 = 304,放得下的 305 以内。
-        let last = F.contentRect(window: CGRect(x: 887, y: 923, width: 306, height: 33), length: 290)
+        let last = MenuBarStatusItemFit.contentRect(window: CGRect(x: 887, y: 923, width: 306, height: 33), length: 290)
         expectEqual(last, CGRect(x: 895, y: 923, width: 290, height: 33), "状态栏放不下: 内容那一段去掉窗口两侧边距")
-        expectEqual(F.fittingLength(content: last, screens: notched, menusMaxX: 300, reservesOverflowButton: true), 304,
+        expectEqual(MenuBarStatusItemFit.fittingLength(content: last, screens: notched, menusMaxX: 300, reservesOverflowButton: true), 304,
                     "状态栏放不下: MenuBarAgent 上按刘海右沿加上那颗按钮要占的那一截估")
-        expectEqual(F.fittingLength(content: last, screens: notched, menusMaxX: 300), 344,
+        expectEqual(MenuBarStatusItemFit.fittingLength(content: last, screens: notched, menusMaxX: 300), 344,
                     "状态栏放不下: 老系统有刘海时按刘海右沿估,不看 App 菜单")
-        expectEqual(F.fittingLength(content: last, screens: plain, menusMaxX: 400), 769,
+        expectEqual(MenuBarStatusItemFit.fittingLength(content: last, screens: plain, menusMaxX: 400), 769,
                     "状态栏放不下: 没有刘海时按前台 App 菜单的右缘估")
-        expectEqual(F.fittingLength(content: last, screens: plain, menusMaxX: nil), 1169,
+        expectEqual(MenuBarStatusItemFit.fittingLength(content: last, screens: plain, menusMaxX: nil), 1169,
                     "状态栏放不下: 读不到 App 菜单按屏幕左缘估")
-        expectEqual(F.fittingLength(content: CGRect(x: 0, y: -33, width: 40, height: 33), screens: notched, menusMaxX: nil), nil,
+        expectEqual(MenuBarStatusItemFit.fittingLength(content: CGRect(x: 0, y: -33, width: 40, height: 33), screens: notched, menusMaxX: nil), nil,
                     "状态栏放不下: 不在菜单栏上的位置估不出")
         // 本机实测:283.6pt 那一格窗口 893～1193,那颗按钮贴着它摆在 876～894;右边别家的项变宽把它挤到 851～1149(282pt)
         // 被藏掉。按此刻的位置估 1141 - 864.5 - 16 = 260 放得下;拿那颗按钮的右缘估会得出 282,跟现在一样长,收窄等于没收。
-        let squeezed = F.contentRect(window: CGRect(x: 851, y: 923, width: 298, height: 33), length: 282)
-        expectEqual(F.fittingLength(content: squeezed, screens: notched, menusMaxX: nil, reservesOverflowButton: true), 260,
+        let squeezed = MenuBarStatusItemFit.contentRect(window: CGRect(x: 851, y: 923, width: 298, height: 33), length: 282)
+        expectEqual(MenuBarStatusItemFit.fittingLength(content: squeezed, screens: notched, menusMaxX: nil, reservesOverflowButton: true), 260,
                     "状态栏放不下: 被挤走时按此刻的位置估,收窄到真放得下的长度")
-        expectEqual(F.screen(of: squeezed, in: stacked)?.frame, screen, "状态栏放不下: 内容在哪块屏的菜单栏上")
-        expectEqual(F.fallback(hiddenLength: 900, fittingLength: 352, narrowedBefore: false, minimumLength: 111), .narrow(352),
+        expectEqual(MenuBarStatusItemFit.screen(of: squeezed, in: stacked)?.frame, screen, "状态栏放不下: 内容在哪块屏的菜单栏上")
+        expectEqual(MenuBarStatusItemFit.fallback(hiddenLength: 900, fittingLength: 352, narrowedBefore: false, halvedBefore: false, minimumLength: 111), .narrow(352),
                     "状态栏放不下: 头一次藏掉收窄到估出来的长度")
-        expectEqual(F.fallback(hiddenLength: 352, fittingLength: 300, narrowedBefore: true, minimumLength: 111), .iconOnly,
-                    "状态栏放不下: 收窄过仍藏掉就只留图标,估出来更窄也不再试")
-        expectEqual(F.fallback(hiddenLength: 300, fittingLength: 100, narrowedBefore: false, minimumLength: 111), .iconOnly,
+        expectEqual(MenuBarStatusItemFit.fallback(hiddenLength: 352, fittingLength: 300, narrowedBefore: true, halvedBefore: true, minimumLength: 111), .iconOnly,
+                    "状态栏放不下: 收窄过、减过半仍藏掉就只留图标,估出来更窄也不再试")
+        expectEqual([MenuBarStatusItemFit.fallback(hiddenLength: 304, fittingLength: 304, narrowedBefore: true, halvedBefore: false, minimumLength: 111),
+                     MenuBarStatusItemFit.fallback(hiddenLength: 200, fittingLength: nil, narrowedBefore: true, halvedBefore: false, minimumLength: 111),
+                     MenuBarStatusItemFit.fallback(hiddenLength: 111, fittingLength: 90, narrowedBefore: true, halvedBefore: false, minimumLength: 111)],
+                    [.narrow(152), .narrow(111), .iconOnly], "状态栏放不下: 收窄后的那一格也藏掉(估长偏大)再减半一次,不窄于最窄的歌词格")
+        expectEqual(MenuBarStatusItemFit.fallback(hiddenLength: 300, fittingLength: 100, narrowedBefore: false, halvedBefore: false, minimumLength: 111), .iconOnly,
                     "状态栏放不下: 估出来放不下最窄的歌词格就只留图标")
-        expectEqual(F.fallback(hiddenLength: 300, fittingLength: nil, narrowedBefore: false, minimumLength: 111), .iconOnly,
+        expectEqual(MenuBarStatusItemFit.fallback(hiddenLength: 300, fittingLength: nil, narrowedBefore: false, halvedBefore: false, minimumLength: 111), .iconOnly,
                     "状态栏放不下: 估不出就只留图标")
-        expectEqual(F.fallback(hiddenLength: 300, fittingLength: 400, narrowedBefore: false, minimumLength: 111), .iconOnly,
-                    "状态栏放不下: 估出来不比现在短(左边还有别家的项)就只留图标")
+        expectEqual([MenuBarStatusItemFit.fallback(hiddenLength: 300, fittingLength: 400, narrowedBefore: false, halvedBefore: false, minimumLength: 111),
+                     MenuBarStatusItemFit.fallback(hiddenLength: 289.5, fittingLength: 304, narrowedBefore: false, halvedBefore: false, minimumLength: 111),
+                     MenuBarStatusItemFit.fallback(hiddenLength: 180, fittingLength: 304, narrowedBefore: false, halvedBefore: false, minimumLength: 111),
+                     MenuBarStatusItemFit.fallback(hiddenLength: 111, fittingLength: 304, narrowedBefore: false, halvedBefore: false, minimumLength: 111),
+                     MenuBarStatusItemFit.fallback(hiddenLength: 289.5, fittingLength: 304, narrowedBefore: true, halvedBefore: true, minimumLength: 111)],
+                    [.narrow(150), .narrow(144), .narrow(111), .iconOnly, .iconOnly],
+                    "状态栏放不下: 估出来不比现在短(估长不可信)先试一次整格减半,不窄于最窄的歌词格;收窄过就只留图标")
+        // 左边要让给别家的宽度(06 章决策 119)。本机 12-05 实测:290pt 那一格(窗口 887～1193)被收进「显示隐藏菜单栏项目」按钮,
+        // 按钮在 998.5～1016;RunCat、cmux、Dropover、Snug 右缘对齐按钮压在它底下,按钮右边还有两组系统项(26、22)
+        // 和 LemonMonitor(44),右边是输入法、Siri、时钟那几组。辅助功能 y 换成 AppKit:高 24 的 927.5,高 33 的 923,高 22 的 928.5。
+        let hiddenWide = MenuBarStatusItemFit.contentRect(window: CGRect(x: 887, y: 923, width: 306, height: 33), length: 289.5)
+        let overflow = CGRect(x: 998.5, y: 925, width: 17.5, height: 30)
+        let menuBarAgent: Int32 = 1, lemon: Int32 = 2, runCat: Int32 = 3, cmux: Int32 = 4, dropover: Int32 = 5, snug: Int32 = 6,
+            input: Int32 = 7, siri: Int32 = 8
+        let squeezedItems: [Int32: [CGRect]] = [
+            menuBarAgent: [overflow, CGRect(x: 1031, y: 923, width: 26, height: 33), CGRect(x: 1073, y: 923, width: 22, height: 33),
+                           CGRect(x: 1253, y: 923, width: 26, height: 33), CGRect(x: 1325, y: 923, width: 125, height: 33)],
+            lemon: [CGRect(x: 1111, y: 928.5, width: 44, height: 22)],
+            runCat: [CGRect(x: 942, y: 927.5, width: 74, height: 24)], cmux: [CGRect(x: 980, y: 927.5, width: 36, height: 24)],
+            dropover: [CGRect(x: 984, y: 927.5, width: 24, height: 24)], snug: [CGRect(x: 984, y: 927.5, width: 24, height: 24)],
+            input: [CGRect(x: 1200, y: 927.5, width: 46, height: 24)], siri: [CGRect(x: 1294, y: 927.5, width: 16, height: 24)],
+        ]
+        let kept = MenuBarStatusItemFit.neighbors(itemsByOwner: squeezedItems, content: hiddenWide, screens: notched,
+                                                  overflowButton: overflow, remembered: nil)
+        expectEqual(kept.width == 140 && kept.kept == [menuBarAgent, lemon], true,
+                    "状态栏放不下: 有那颗按钮时只数按钮右边、自己右缘以左的别家(每项加 16 的间距),收进按钮的、右边的都不数")
+        let keptRoom = MenuBarStatusItemFit.fittingLength(content: hiddenWide, screens: notched, menusMaxX: nil,
+                                                          reservesOverflowButton: true, neighbors: kept.width)
+        expectEqual(keptRoom, 164, "状态栏放不下: 估长扣掉左边让不出的别家,1184.75 - 864.5 - 16 - 140 = 164")
+        expectEqual(MenuBarStatusItemFit.fallback(hiddenLength: 289.5, fittingLength: keptRoom, narrowedBefore: false, halvedBefore: false, minimumLength: 111),
+                    .narrow(164), "状态栏放不下: 按扣掉别家的估长收窄,不直接只留图标")
+        // 只留图标之后那颗按钮不在了,收进去的几家都放回菜单栏上(本机同一时刻 Snug 866、cmux 896、Dropover 938、RunCat 968)。
+        let iconContent = CGRect(x: 1171, y: 923, width: 22, height: 33)
+        var openItems = squeezedItems
+        openItems[menuBarAgent] = squeezedItems[menuBarAgent]?.filter { $0 != overflow }
+        openItems[runCat] = [CGRect(x: 968, y: 927.5, width: 55, height: 24)]
+        openItems[cmux] = [CGRect(x: 896, y: 927.5, width: 36, height: 24)]
+        openItems[dropover] = [CGRect(x: 938, y: 927.5, width: 24, height: 24)]
+        openItems[snug] = [CGRect(x: 866, y: 927.5, width: 24, height: 24)]
+        let remembered = MenuBarStatusItemFit.neighbors(itemsByOwner: openItems, content: iconContent, screens: notched,
+                                                        overflowButton: nil, remembered: kept.kept)
+        expectEqual([remembered.width, MenuBarStatusItemFit.neighbors(itemsByOwner: openItems, content: iconContent, screens: notched,
+                                                                     overflowButton: nil, remembered: nil).width],
+                    [140, 0], "状态栏放不下: 没有那颗按钮时只数上次记下的那几家,没记过不扣")
+        expectEqual(remembered.kept == nil, true, "状态栏放不下: 没有那颗按钮时不改记下的那几家")
+        expectEqual(MenuBarStatusItemFit.fittingLength(content: iconContent, screens: notched, menusMaxX: nil,
+                                                       reservesOverflowButton: true, neighbors: remembered.width), 172,
+                    "状态栏放回来: 只留图标时按记下的那几家估,1193 - 864.5 - 16 - 140 = 172")
+        expectEqual(MenuBarStatusItemFit.neighbors(itemsByOwner: squeezedItems, content: hiddenWide, screens: notched,
+                                                   overflowButton: CGRect(x: 1250, y: 925, width: 17.5, height: 30), remembered: [lemon]).width,
+                    60, "状态栏放不下: 整颗在自己右边的按钮不算,按没有按钮数")
+        expectEqual(MenuBarStatusItemFit.neighbors(itemsByOwner: squeezedItems, content: CGRect(x: 0, y: -33, width: 290, height: 33),
+                                                   screens: notched, overflowButton: overflow, remembered: nil).width,
+                    0, "状态栏放不下: 不在菜单栏上的位置不数")
+        // 体验审查那组读数:估长 304、左边还有 234 让不出,剩 70 放不下最窄的歌词格,只留图标;只留图标后估长 312 - 234 也不放宽。
+        let crowded = MenuBarStatusItemFit.fittingLength(content: last, screens: notched, menusMaxX: nil,
+                                                         reservesOverflowButton: true, neighbors: 234)
+        expectEqual(crowded, 70, "状态栏放不下: 估长 304 扣掉别家 234")
+        expectEqual(MenuBarStatusItemFit.fallback(hiddenLength: 289.5, fittingLength: crowded, narrowedBefore: false, halvedBefore: false, minimumLength: 111),
+                    .iconOnly, "状态栏放不下: 扣掉别家放不下最窄的歌词格就只留图标")
+        expectEqual(MenuBarStatusItemFit.widening(room: MenuBarStatusItemFit.fittingLength(content: iconContent, screens: notched, menusMaxX: nil,
+                                                                                          reservesOverflowButton: true, neighbors: 234),
+                                                  cap: nil, iconOnly: true, fullLength: 305.5, minimumLength: 111), nil,
+                    "状态栏放回来: 只留图标后估长扣掉别家仍放不下,不再试")
         // 地方回来了放宽(06 章决策 117):整格 283.6 是「最大宽度」260 加歌词旁图标和余量,最窄 111。
-        expectEqual(F.widening(room: 311, cap: nil, iconOnly: true, fullLength: 283.6, minimumLength: 111, blockedRoom: nil), .uncap,
+        expectEqual(MenuBarStatusItemFit.widening(room: 311, cap: nil, iconOnly: true, fullLength: 283.6, minimumLength: 111), .uncap,
                     "状态栏放回来: 只留图标时放得下整格就撤掉上限")
-        expectEqual(F.widening(room: 260, cap: nil, iconOnly: true, fullLength: 283.6, minimumLength: 111, blockedRoom: nil), .cap(260),
+        expectEqual(MenuBarStatusItemFit.widening(room: 260, cap: nil, iconOnly: true, fullLength: 283.6, minimumLength: 111), .cap(260),
                     "状态栏放回来: 只留图标时放得下最窄的歌词格就放宽到估出来的长度")
-        expectEqual(F.widening(room: 100, cap: nil, iconOnly: true, fullLength: 283.6, minimumLength: 111, blockedRoom: nil), nil,
+        expectEqual(MenuBarStatusItemFit.widening(room: 100, cap: nil, iconOnly: true, fullLength: 283.6, minimumLength: 111), nil,
                     "状态栏放回来: 放不下最窄的歌词格就还只留图标")
-        expectEqual(F.widening(room: 270, cap: 260, iconOnly: false, fullLength: 283.6, minimumLength: 111, blockedRoom: nil), nil,
+        expectEqual(MenuBarStatusItemFit.widening(room: 270, cap: 260, iconOnly: false, fullLength: 283.6, minimumLength: 111), nil,
                     "状态栏放回来: 比现在的上限多不出 16 不重建")
-        expectEqual(F.widening(room: 280, cap: 260, iconOnly: false, fullLength: 300, minimumLength: 111, blockedRoom: nil), .cap(280),
+        expectEqual(MenuBarStatusItemFit.widening(room: 280, cap: 260, iconOnly: false, fullLength: 300, minimumLength: 111), .cap(280),
                     "状态栏放回来: 收窄过时多出 16 以上就放宽")
-        expectEqual(F.widening(room: 290, cap: 282, iconOnly: false, fullLength: 283.6, minimumLength: 111, blockedRoom: nil), .uncap,
+        expectEqual(MenuBarStatusItemFit.widening(room: 290, cap: 282, iconOnly: false, fullLength: 283.6, minimumLength: 111), .uncap,
                     "状态栏放回来: 收窄过时放得下整格就撤掉上限")
-        expectEqual([F.widening(room: 900, cap: nil, iconOnly: false, fullLength: 283.6, minimumLength: 111, blockedRoom: nil),
-                     F.widening(room: nil, cap: nil, iconOnly: true, fullLength: 283.6, minimumLength: 111, blockedRoom: nil)],
+        expectEqual([MenuBarStatusItemFit.widening(room: 900, cap: nil, iconOnly: false, fullLength: 283.6, minimumLength: 111),
+                     MenuBarStatusItemFit.widening(room: nil, cap: nil, iconOnly: true, fullLength: 283.6, minimumLength: 111)],
                     [nil, nil], "状态栏放回来: 没收窄过、估不出都不动")
-        expectEqual([F.widening(room: 311, cap: nil, iconOnly: true, fullLength: 283.6, minimumLength: 111, blockedRoom: 311),
-                     F.widening(room: 326, cap: nil, iconOnly: true, fullLength: 283.6, minimumLength: 111, blockedRoom: 311),
-                     F.widening(room: 327, cap: nil, iconOnly: true, fullLength: 283.6, minimumLength: 111, blockedRoom: 311)],
-                    [nil, nil, .uncap], "状态栏放回来: 放宽后又被藏掉,估长不比那次多出 16 就先不试")
-        expectEqual([1, 2, 3, 5, 6, 40].map { F.widenBackoff(failures: $0) }, [60, 120, 240, 960, 1800, 1800],
-                    "状态栏放回来: 放宽后又被藏掉,等 1 分钟起翻倍,最多 30 分钟")
-        expectEqual([F.slotLength(200, debugMinimum: 0, cap: nil), F.slotLength(200, debugMinimum: 900, cap: nil),
-                     F.slotLength(200, debugMinimum: 900, cap: 352), F.slotLength(400, debugMinimum: 0, cap: 352)],
+        let failed: (length: CGFloat, room: CGFloat, neighbors: CGFloat) = (312, 312, 0)
+        expectEqual([MenuBarStatusItemFit.widenBlocked(attempt: 312, room: 312, neighbors: 0, failed: failed),
+                     MenuBarStatusItemFit.widenBlocked(attempt: 312, room: 327, neighbors: 0, failed: failed),
+                     MenuBarStatusItemFit.widenBlocked(attempt: 312, room: 328, neighbors: 0, failed: failed),
+                     MenuBarStatusItemFit.widenBlocked(attempt: 297, room: 312, neighbors: 0, failed: failed),
+                     MenuBarStatusItemFit.widenBlocked(attempt: 296, room: 312, neighbors: 0, failed: failed),
+                     MenuBarStatusItemFit.widenBlocked(attempt: 312, room: 312, neighbors: 16, failed: failed)],
+                    [true, true, false, true, false, false],
+                    "状态栏放回来: 放不下过的那次,排的不比它短 16、估长不比它多 16、别家宽度没变就先不试")
+        expectEqual([MenuBarStatusItemFit.attemptLength(.uncap, fullLength: 289.5), MenuBarStatusItemFit.attemptLength(.cap(312), fullLength: 360)],
+                    [289.5, 312], "状态栏放回来: 撤掉上限排整格,放宽到估长就排估长")
+        expectEqual([1, 2, 3, 40].map { MenuBarStatusItemFit.widenRetryDelay(failures: $0) }, [60, nil, nil, nil],
+                    "状态栏放回来: 同一个估长头一次失败等 1 分钟再试,两次起不按时间试")
+        expectEqual([MenuBarStatusItemFit.neighborsChanged(140, since: 140), MenuBarStatusItemFit.neighborsChanged(130, since: 140),
+                     MenuBarStatusItemFit.neighborsChanged(124, since: 140), MenuBarStatusItemFit.neighborsChanged(156, since: 140)],
+                    [false, false, true, true], "状态栏放回来: 别家让出的宽度变了 16 以上才算邻居变了")
+        expectEqual([MenuBarStatusItemFit.slotLength(200, debugMinimum: 0, cap: nil), MenuBarStatusItemFit.slotLength(200, debugMinimum: 900, cap: nil),
+                     MenuBarStatusItemFit.slotLength(200, debugMinimum: 900, cap: 352), MenuBarStatusItemFit.slotLength(400, debugMinimum: 0, cap: 352)],
                     [200, 900, 352, 352], "状态栏放不下: 调试撑宽之后再夹进收窄后的上限")
-        expectEqual([F.lyricsWidth(maxWidth: 260, cap: nil, reserved: 31), F.lyricsWidth(maxWidth: 260, cap: 200, reserved: 31),
-                     F.lyricsWidth(maxWidth: 260, cap: 100, reserved: 31)],
+        expectEqual([MenuBarStatusItemFit.lyricsWidth(maxWidth: 260, cap: nil, reserved: 31), MenuBarStatusItemFit.lyricsWidth(maxWidth: 260, cap: 200, reserved: 31),
+                     MenuBarStatusItemFit.lyricsWidth(maxWidth: 260, cap: 100, reserved: 31)],
                     [260, 169, 80], "状态栏放不下: 收窄后「最大宽度」夹到那一格里,不窄于最窄的歌词格")
 
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         func source(_ rel: String) -> String { (try? String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)) ?? "" }
         let item = source("lyrimuse/MenuBar/MenuBarStatusItem.swift")
-        expectEqual(F.minimumLyricsWidth == 80
+        expectEqual(MenuBarStatusItemFit.minimumLyricsWidth == 80
                     && sourceHas(source("lyrimuse/Settings/AppSettings.swift"), "static let menuBarLyricsWidthRange: ClosedRange<Double> = 80...600"),
                     true, "状态栏放不下: 最窄的歌词格跟「最大宽度」滑杆的下限相同")
         // 每次重建都盯新窗口;窗口每挪一次重新计时,停稳 1.5 秒才判;判成藏掉要隔一个稳定窗再判一次、frame 没变才退。
@@ -2166,38 +2539,62 @@ func runMenuBarTests() {
                     && !sourceHas(schedule, "refreshOverflowButton()\nplacementCheck?.cancel()"), true,
                     "状态栏放不下(契约): 停稳之后才读那颗按钮,读完再判,读的期间又排了一次就不判旧的")
         let check = sourceBody("private func checkPlacement()", in: item)
-        expectEqual(sourceHas(check, "case .offScreen, .underNotch, .overflowed:\nguard hiddenCandidate == frame else {\nhiddenCandidate = frame\nschedulePlacementCheck()\nreturn\n}\nhiddenCandidate = nil\nlet content = MenuBarStatusItemFit.contentRect(window: frame, length: item.length)\nif revertWiden(hiddenContent: content) { return }\nwithdrawHiddenSlot(length: item.length, hiddenContent: content)")
-                    && sourceHas(check, "case .onMenuBar:\nhiddenCandidate = nil\nlet content = MenuBarStatusItemFit.contentRect(window: frame, length: item.length)\nlastPlacedContent = content")
+        expectEqual(sourceHas(check, "case .offScreen, .underNotch, .overflowed:\nguard hiddenCandidate == frame else {\nhiddenCandidate = frame")
+                    && sourceHas(check, "if lyricsWanted, !MenuBarOccupancy.shared.hasReadings(since: neighborScanMark), neighborWaits < Self.maxNeighborWaits {\nneighborWaits += 1\nschedulePlacementCheck()\nreturn\n}\nhiddenCandidate = nil")
+                    && sourceHas(check, "hiddenCandidate = nil\nlet content = MenuBarStatusItemFit.contentRect(window: frame, length: item.length)\nif revertWiden(hiddenContent: content) { return }\nwithdrawHiddenSlot(length: item.length, hiddenContent: content)")
+                    && sourceHas(check, "case .onMenuBar:\nhiddenCandidate = nil\nwithdrawHeld = false\nlet content = MenuBarStatusItemFit.contentRect(window: frame, length: item.length)\nlastPlacedContent = content")
                     && sourceHas(check, "lastWiden = nil\n}\nwidenIfRoom(content: content)")
                     && sourceHas(check, "overflowButton: overflowButtonFrame)")
                     && sourceHas(check, "case .pending:\nhiddenCandidate = nil\nguard pendingRechecks < Self.maxPendingRechecks else { return }"), true,
                     "状态栏放不下(契约): 藏掉要连判两次同一个 frame,在菜单栏上时记下位置,高 0 不下结论")
         let withdraw = sourceBody("private func withdrawHiddenSlot(length: CGFloat, hiddenContent: CGRect)", in: item)
-        expectEqual(sourceHas(withdraw, "guard displayClass == \"text\" || displayClass == \"fixed\", !fitIconOnly else { return }")
-                    && sourceHas(withdraw, "narrowedBefore: fitCap != nil")
+        expectEqual(sourceHas(withdraw, "guard displayClass == \"text\" || displayClass == \"fixed\", !fitIconOnly, !withdrawHeld else { return }")
+                    && sourceHas(withdraw, "let narrowed = fitCap != nil") && sourceHas(withdraw, "narrowedBefore: narrowed,\nhalvedBefore: fitHalved,")
+                    && sourceHas(withdraw, "if narrowed || (room ?? 0) >= length { fitHalved = true }")
                     && sourceHas(withdraw, "case .narrow(let cap):") && sourceHas(withdraw, "fitCap = cap")
                     && sourceHas(withdraw, "case .iconOnly:") && sourceHas(withdraw, "fitIconOnly = true")
-                    && sourceHas(withdraw, "fitIconOnly = true\n}\nrefresh()\n}"), true,
+                    && sourceHas(withdraw, "if narrowed, let at, let screen = MenuBarStatusItemFit.screen(of: at, in: screens)?.frame {\nrecordFitFailure(length: length, room: room ?? length, neighbors: neighbors, screen: screen)\n}\nrefresh()\n}"), true,
                     "状态栏放不下(契约): 歌词那一格藏掉时收窄一次,再藏掉只留图标,然后重算")
         expectEqual(sourceHas(withdraw, "let at = MenuBarStatusItemFit.screen(of: hiddenContent, in: screens) != nil ? hiddenContent : lastPlacedContent"),
                     true, "状态栏放不下(契约): 还在菜单栏那一行上时按此刻的位置估,挪出屏外才用上一次的位置")
+        // 只留图标时图标也判成藏掉:歌词放回去,判成在菜单栏上或重新试之前不再收(06 章决策 118)。
+        expectEqual(sourceHas(withdraw, "if fitIconOnly, lyricsWanted {")
+                    && sourceHas(withdraw, "withdrawHeld = true\nfitCap = nil\nfitIconOnly = false\nrefresh()\nreturn\n}\nguard displayClass"), true,
+                    "状态栏放不下(契约): 只留图标时图标也藏掉就把歌词放回去,之后先不再收")
         let widen = sourceBody("private func widenIfRoom(content: CGRect)", in: item)
         expectEqual(sourceHas(widen, "guard lyricsWanted, fitCap != nil || fitIconOnly else { return }")
-                    && sourceHas(widen, "let block = widenBlock.flatMap { $0.screen == screen && Date() < $0.until ? $0.room : nil }")
-                    && sourceHas(widen, "fullLength: fullSlotLength,")
-                    && sourceHas(widen, "lastWiden = (fitCap, fitIconOnly, room, screen)")
+                    && sourceHas(widen, "let neighbors = neighborWidth(content: content, screens: screens)\nlet room = fittingLength(content: content, screens: screens, neighbors: neighbors)\nlet full = fullSlotLength")
+                    && sourceHas(widen, "let length = MenuBarStatusItemFit.attemptLength(widening, fullLength: full)\nif let block = widenBlock, block.screen == screen, block.until.map({ Date() < $0 }) ?? true,\nMenuBarStatusItemFit.widenBlocked(attempt: length, room: room, neighbors: neighbors,\nfailed: (block.length, block.room, block.neighbors)) {\nreturn\n}")
+                    && sourceHas(widen, "lastWiden = (fitCap, fitIconOnly, length, room, neighbors, screen)")
                     && sourceHas(widen, "fitIconOnly = false\nrefresh()\n}"), true,
                     "状态栏放回来(契约): 收窄过或只留图标时停稳在菜单栏上就按此刻的位置放宽,记下放宽前的样子")
         let revert = sourceBody("private func revertWiden(hiddenContent: CGRect) -> Bool", in: item)
         expectEqual(sourceHas(revert, "guard let widen = lastWiden else { return false }")
                     && sourceHas(revert, "if hiddenOn == nil || hiddenOn == widen.screen {")
-                    && sourceHas(revert, "widenBlock = (widen.room, widen.screen, Date().addingTimeInterval(wait), failures)")
-                    && sourceHas(revert, "let work = DispatchWorkItem { [weak self] in self?.schedulePlacementCheck() }")
+                    && sourceHas(revert, "recordFitFailure(length: widen.length, room: widen.room, neighbors: widen.neighbors, screen: widen.screen)")
+                    && sourceHas(revert, "if hiddenOn != nil { _ = neighborWidth(content: hiddenContent, screens: screens) }")
                     && sourceHas(revert, "fitCap = widen.cap\nfitIconOnly = widen.iconOnly\nrefresh()\nreturn true"), true,
-                    "状态栏放回来(契约): 放宽后又被藏掉退回放宽前,同一块屏上记下估长、等一阵再试")
-        expectEqual(sourceHas(sourceBody("private func refresh()", in: item), "if wantsLyrics, !lyricsWanted, fitIconOnly { schedulePlacementCheck() }\nlyricsWanted = wantsLyrics\nguard settings.showLyricsInMenuBar, lyricsActive else {")
-                    && sourceHas(sourceBody("func debugSlot(minWidth: Double?, room: Double?, reset: Bool)", in: item), "schedulePlacementCheck()")
-                    && sourceHas(sourceBody("private func resetSlotFit()", in: item), "lastWiden = nil\nwidenBlock = nil\nwidenRetry?.cancel()"), true,
+                    "状态栏放回来(契约): 放宽后又被藏掉退回放宽前,同一块屏上记下估长和那一刻按钮右边那几家")
+        let failure = sourceBody("private func recordFitFailure(length: CGFloat, room: CGFloat, neighbors: CGFloat, screen: CGRect)", in: item)
+        expectEqual(sourceHas(failure, "let failures = same ? (widenBlock?.failures ?? 0) + 1 : 1")
+                    && sourceHas(failure, "&& !MenuBarStatusItemFit.neighborsChanged(neighbors, since: $0.neighbors)")
+                    && sourceHas(failure, "let delay = MenuBarStatusItemFit.widenRetryDelay(failures: failures)")
+                    && sourceHas(failure, "guard let delay else { return }\nlet work = DispatchWorkItem { [weak self] in self?.schedulePlacementCheck() }"), true,
+                    "状态栏放回来(契约): 同一个估长连着失败才累加,头一次到期补判定,两次起不按时间试")
+        expectEqual(sourceHas(withdraw, "let neighbors = at.map { neighborWidth(content: $0, screens: screens) } ?? 0")
+                    && sourceHas(withdraw, "let room = at.flatMap { fittingLength(content: $0, screens: screens, neighbors: neighbors) }")
+                    && sourceHas(withdraw, "recordFitFailure(length: length, room: room ?? length, neighbors: neighbors, screen: screen)"), true,
+                    "状态栏放不下(契约): 估长扣掉左边的别家,收窄后仍藏掉记一次失败")
+        expectEqual(sourceHas(item, "MenuBarOccupancy.shared.onChange = { [weak self] in\nself?.scheduleRefresh()\nself?.recheckFitForNeighbors()\n}")
+                    && sourceHas(sourceBody("private func recheckFitForNeighbors()", in: item), "guard lyricsWanted, fitCap != nil || fitIconOnly else { return }\nschedulePlacementCheck()")
+                    && sourceHas(sourceBody("private func updateNeighborWatch()", in: item), "let wanted = lyricsWanted && (fitCap != nil || fitIconOnly || hiddenCandidate != nil)\nMenuBarOccupancy.shared.setActive(wanted, client: Self.neighborClient)")
+                    && sourceHas(sourceBody("private func neighborWidth(content: CGRect, screens: [MenuBarStatusItemFit.Screen]) -> CGFloat", in: item),
+                                 "if let kept = result.kept, let screen { keptNeighbors = (kept, screen) }")
+                    && sourceHas(check, "neighborScanMark = MenuBarOccupancy.shared.completedScans\nneighborWaits = 0\nupdateNeighborWatch()\nMenuBarOccupancy.shared.rescanSoon()"), true,
+                    "状态栏放回来(契约): 收窄过、只留图标、判藏掉时才读别家;别家读数变了重判一次,判藏掉时等藏掉之后的读数")
+        expectEqual(sourceHas(sourceBody("private func refresh()", in: item), "if wantsLyrics, !lyricsWanted, fitIconOnly { schedulePlacementCheck() }\nlyricsWanted = wantsLyrics\nupdateNeighborWatch()\nguard settings.showLyricsInMenuBar, lyricsActive else {")
+                    && sourceHas(sourceBody("func debugSlot(minWidth: Double?, room: Double?, reset: Bool, taller: Double? = nil, raise: Double? = nil)", in: item), "schedulePlacementCheck()")
+                    && sourceHas(sourceBody("private func resetSlotFit()", in: item), "lastWiden = nil\nwidenBlock = nil\nwithdrawHeld = false\nkeptNeighbors = nil\nfitHalved = false\nwidenRetry?.cancel()"), true,
                     "状态栏放回来(契约): 只留图标时歌词回来、调试值变了补一次判定;重新试时连放宽的记录一起清")
         let refresh = sourceBody("private func refresh()", in: item)
         expectEqual(sourceHas(refresh, "guard !fitIconOnly else {\npresent(class: \"icon\", length: iconSlotLength, collapseDelay: 0) {")
@@ -2213,31 +2610,61 @@ func runMenuBarTests() {
         expectEqual(sourceHas(stage, "guard settings.menuBarLyricsPlacement == .statusItem, fit.lyricsWithdrawn else { return nil }\nreturn L10n.t(\"菜单栏右侧放不下歌词\")")
                     && sourceHas(stage, "subtitle: unavailableNote ?? withdrawnNote"), true,
                     "状态栏放不下(契约): 只留图标时设置页「歌词位置」那一行提示")
+        let placementRow = sourceBody("struct MenuBarPlacementRow: View", in: stage)
+        expectEqual(sourceHas(placementRow, "footer: withdrawnHint")
+                    && sourceHas(placementRow, "guard withdrawnNote != nil else { return nil }")
+                    && sourceHas(placementRow, "L10n.t(\"按住 ⌘ 拖动可调整菜单栏图标的顺序，或在系统设置中隐藏部分图标\")")
+                    && sourceHas(placementRow, "L10n.t(\"按住 ⌘ 拖动可调整菜单栏图标的顺序\")")
+                    && !sourceHas(placementRow, "openSystemSettings") && !sourceHas(placementRow, "Button(L10n.t(\"改放"), true,
+                    "状态栏放不下(契约): 橙字下面接一句整理菜单栏图标的提示,只给文字不放按钮")
+        // 「显示内容」四档在 470 宽的「内容」浮层里用下拉,胶囊放不下英文等语言、标题会被挤没(06 章决策 120)。
+        let contentRow = sourceBody("struct MenuBarContentRow: View", in: stage)
+        expectEqual(sourceHas(contentRow, "SettingsGlassMenuPicker(\nselection: $settings.menuBarLyricsContent,")
+                    && sourceHas(contentRow, "compact: true")
+                    && !sourceHas(contentRow, "SettingsPillSegmentedControl("), true,
+                    "「内容」浮层: 显示内容四档用玻璃下拉")
+        expectEqual(sourceHas(sourceBody("private struct NotchLyricsAlignmentRow: View", in: source("lyrimuse/SettingsView.swift")),
+                              "help: L10n.t(\"仅作用于能完整显示的句子；「自动」按对唱声部对齐，合唱居中，无对唱信息时靠左\"),\ntrailingWrapsBelow: true"), true,
+                    "灵动岛「歌词行」浮层: 对齐方式四档放不下时折到标题下面")
+        // 暂停时长句回句首只给面板「正在播放」卡和设置页预览;状态栏那一格、菜单栏正中停在滚到的地方(06 章决策 108)。
+        let panelSource = source("lyrimuse/MenuBar/MenuBarPanel.swift")
+        let labelSource = source("lyrimuse/MenuBar/MenuBarScrollingLabel.swift")
+        expectEqual(sourceHas(panelSource, "restsAtLineStart: !playback.isPlayingNow),")
+                    && sourceHas(panelSource, "MarqueeText(id: playback.compactLine?.plainText ?? \"\", holdsAtStart: !playback.isPlayingNow) {")
+                    && sourceCount(labelSource, "restsAtStartWhenPaused = true") == 1
+                    && sourceHas(sourceBody("struct Representable: NSViewRepresentable", in: labelSource), "view.restsAtStartWhenPaused = true")
+                    && !sourceHas(item, "restsAtStartWhenPaused")
+                    && !sourceHas(source("lyrimuse/MenuBar/MenuBarCenterLyrics.swift"), "restsAtStartWhenPaused"), true,
+                    "暂停回句首(契约): 面板和设置预览回句首,状态栏那一格和正中不回")
+        let follow = sourceBody("private func applyFollowScroll() -> Bool", in: labelSource)
+        expectEqual(sourceHas(follow, "} else if restsAtStartWhenPaused, !clock.playing,")
+                    && sourceHas(follow, "ease.beginTime = contentLayer.convertTime(CACurrentMediaTime(), from: nil) + MarqueeMath.pausedRestDelay")
+                    && sourceHas(follow, "if restsAtStartWhenPaused, karaokeClock?.playing == false, pausedRestText != nil, pausedRestText == plan?.text {\nreturn true"), true,
+                    "暂停回句首(契约): 预览暂停一秒后缓回句首,同一句暂停期间不重装")
         expectEqual(sourceHas(source("lyrimuse/Settings/DebugDeepLinks.swift"), "\"statusItem\": MenuBarStatusItem.shared.statusItemDebugState,"),
                     true, "状态栏放不下(契约): debug/state 报状态栏那一格")
     }
 
     // ---- 菜单栏正中:落在哪块屏、哪一段(06 章「菜单栏正中」) ----
     do {
-        typealias L = MenuBarCenterLayout
-        let plain = L.ScreenCandidate()
-        let noBar = L.ScreenCandidate(hasMenuBar: false)
-        expectEqual(L.showsMenuBar(separateSpaces: true, isPrimary: false, frameMaxY: 1080, visibleFrameMaxY: 1055), true,
+        let plain = MenuBarCenterLayout.ScreenCandidate()
+        let noBar = MenuBarCenterLayout.ScreenCandidate(hasMenuBar: false)
+        expectEqual(MenuBarCenterLayout.showsMenuBar(separateSpaces: true, isPrimary: false, frameMaxY: 1080, visibleFrameMaxY: 1055), true,
                     "正中选屏: 单独空间开着时副屏也有菜单栏")
-        expectEqual(L.showsMenuBar(separateSpaces: false, isPrimary: false, frameMaxY: 1080, visibleFrameMaxY: 1055), false,
+        expectEqual(MenuBarCenterLayout.showsMenuBar(separateSpaces: false, isPrimary: false, frameMaxY: 1080, visibleFrameMaxY: 1055), false,
                     "正中选屏: 关了单独空间副屏没有菜单栏")
-        expectEqual(L.showsMenuBar(separateSpaces: true, isPrimary: true, frameMaxY: 1080, visibleFrameMaxY: 1080), false,
+        expectEqual(MenuBarCenterLayout.showsMenuBar(separateSpaces: true, isPrimary: true, frameMaxY: 1080, visibleFrameMaxY: 1080), false,
                     "正中选屏: 菜单栏自动隐藏(visibleFrame 顶到上沿)时不算有菜单栏,歌词不悬在别的窗口上")
-        expectEqual(L.pickScreens([plain, plain, plain], choice: .all), [0, 1, 2], "正中选屏: 全部屏幕每块各放一扇")
-        expectEqual(L.pickScreens([noBar, plain, noBar], choice: .all), [1],
+        expectEqual(MenuBarCenterLayout.pickScreens([plain, plain, plain], choice: .all), [0, 1, 2], "正中选屏: 全部屏幕每块各放一扇")
+        expectEqual(MenuBarCenterLayout.pickScreens([noBar, plain, noBar], choice: .all), [1],
                     "正中选屏: 全部屏幕跳过没有菜单栏的")
-        expectEqual(L.pickScreens([plain, plain], choice: .auto), [0], "正中选屏: 自动用主屏")
-        expectEqual(L.pickScreens([noBar, plain], choice: .auto), [1], "正中选屏: 自动时主屏没有菜单栏换下一块")
-        expectEqual(L.pickScreens([plain, plain], choice: .specific(1)), [1], "正中选屏: 指定哪块放哪块")
-        expectEqual(L.pickScreens([plain, noBar], choice: .specific(1)), [], "正中选屏: 指定的屏没有菜单栏不挪到别的屏")
-        expectEqual(L.pickScreens([noBar, plain], choice: .specific(nil)), [1], "正中选屏: 指定的屏没接着按自动")
-        expectEqual(L.pickScreens([plain], choice: .specific(3)), [], "正中选屏: 下标越界不放")
-        expectEqual(L.pickScreens([noBar], choice: .all).isEmpty && L.pickScreens([], choice: .auto).isEmpty, true,
+        expectEqual(MenuBarCenterLayout.pickScreens([plain, plain], choice: .auto), [0], "正中选屏: 自动用主屏")
+        expectEqual(MenuBarCenterLayout.pickScreens([noBar, plain], choice: .auto), [1], "正中选屏: 自动时主屏没有菜单栏换下一块")
+        expectEqual(MenuBarCenterLayout.pickScreens([plain, plain], choice: .specific(1)), [1], "正中选屏: 指定哪块放哪块")
+        expectEqual(MenuBarCenterLayout.pickScreens([plain, noBar], choice: .specific(1)), [], "正中选屏: 指定的屏没有菜单栏不挪到别的屏")
+        expectEqual(MenuBarCenterLayout.pickScreens([noBar, plain], choice: .specific(nil)), [1], "正中选屏: 指定的屏没接着按自动")
+        expectEqual(MenuBarCenterLayout.pickScreens([plain], choice: .specific(3)), [], "正中选屏: 下标越界不放")
+        expectEqual(MenuBarCenterLayout.pickScreens([noBar], choice: .all).isEmpty && MenuBarCenterLayout.pickScreens([], choice: .auto).isEmpty, true,
                     "正中选屏: 唯一的屏没有菜单栏时不放正中")
         let center = (try? String(contentsOfFile: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("lyrimuse/MenuBar/MenuBarCenterLyrics.swift").path, encoding: .utf8)) ?? ""
@@ -2249,53 +2676,53 @@ func runMenuBarTests() {
                         && !editorStage.contains("灵动岛所在的屏幕不显示"), true,
                     "正中选屏: 「显示在」的说明不再说灵动岛所在的屏幕不显示")
 
-        let span = L.usableSpan(screenMinX: 0, screenMaxX: 1440, menusMaxX: 400, statusItemsMinX: 1000)
+        let span = MenuBarCenterLayout.usableSpan(screenMinX: 0, screenMaxX: 1440, menusMaxX: 400, statusItemsMinX: 1000)
         expectEqual(span, 416...984, "正中区间: 两侧各让出 clearance")
-        expectEqual(L.usableSpan(screenMinX: 0, screenMaxX: 1440, menusMaxX: nil, statusItemsMinX: nil), 16...1424,
+        expectEqual(MenuBarCenterLayout.usableSpan(screenMinX: 0, screenMaxX: 1440, menusMaxX: nil, statusItemsMinX: nil), 16...1424,
                     "正中区间: 两侧读不到按屏幕边缘算")
-        expectEqual(L.usableSpan(screenMinX: 0, screenMaxX: 1440, menusMaxX: 700, statusItemsMinX: 780), nil,
+        expectEqual(MenuBarCenterLayout.usableSpan(screenMinX: 0, screenMaxX: 1440, menusMaxX: 700, statusItemsMinX: 780), nil,
                     "正中区间: 中间放不下最小宽度就不放")
-        expectEqual(L.usableSpan(screenMinX: 1440, screenMaxX: 2880, menusMaxX: 1800, statusItemsMinX: nil), 1816...2864,
+        expectEqual(MenuBarCenterLayout.usableSpan(screenMinX: 1440, screenMaxX: 2880, menusMaxX: 1800, statusItemsMinX: nil), 1816...2864,
                     "正中区间: 第二块屏按全局坐标")
 
-        expectEqual(L.originX(width: 200, screenMidX: 720, span: 416...984), 620, "正中摆位: 放得下就以屏幕中线居中")
-        expectEqual(L.originX(width: 200, screenMidX: 720, span: 700...1400), 700, "正中摆位: 左边菜单挤过来就往右让")
-        expectEqual(L.originX(width: 200, screenMidX: 720, span: 16...800), 600, "正中摆位: 右边图标挤过来就往左让")
-        expectEqual(L.originX(width: 900, screenMidX: 720, span: 416...984), 416, "正中摆位: 比区间宽时贴着区间左缘")
+        expectEqual(MenuBarCenterLayout.originX(width: 200, screenMidX: 720, span: 416...984), 620, "正中摆位: 放得下就以屏幕中线居中")
+        expectEqual(MenuBarCenterLayout.originX(width: 200, screenMidX: 720, span: 700...1400), 700, "正中摆位: 左边菜单挤过来就往右让")
+        expectEqual(MenuBarCenterLayout.originX(width: 200, screenMidX: 720, span: 16...800), 600, "正中摆位: 右边图标挤过来就往左让")
+        expectEqual(MenuBarCenterLayout.originX(width: 900, screenMidX: 720, span: 416...984), 416, "正中摆位: 比区间宽时贴着区间左缘")
 
         // 刘海屏(1470 宽,刘海 645.5~824.5):刘海也算占掉的一段,取两侧宽的那段、紧挨着刘海。
         let notch: ClosedRange<CGFloat> = 645.5...824.5
-        let right = L.usableSpan(screenMinX: 0, screenMaxX: 1470, menusMaxX: 371, statusItemsMinX: 1200, notch: notch)
+        let right = MenuBarCenterLayout.usableSpan(screenMinX: 0, screenMaxX: 1470, menusMaxX: 371, statusItemsMinX: 1200, notch: notch)
         expectEqual(right, 840.5...1184, "正中刘海: 右段更宽就放右段")
-        expectEqual(right.map { L.originX(width: 200, screenMidX: 735, span: $0) }, 841,
+        expectEqual(right.map { MenuBarCenterLayout.originX(width: 200, screenMidX: 735, span: $0) }, 841,
                     "正中刘海: 中线落在刘海里,推出来紧挨着刘海右沿")
-        let left = L.usableSpan(screenMinX: 0, screenMaxX: 1470, menusMaxX: 200, statusItemsMinX: 900, notch: notch)
+        let left = MenuBarCenterLayout.usableSpan(screenMinX: 0, screenMaxX: 1470, menusMaxX: 200, statusItemsMinX: 900, notch: notch)
         expectEqual(left, 216...629.5, "正中刘海: 左段更宽就放左段")
-        expectEqual(left.map { L.originX(width: 200, screenMidX: 735, span: $0) }, 429,
+        expectEqual(left.map { MenuBarCenterLayout.originX(width: 200, screenMidX: 735, span: $0) }, 429,
                     "正中刘海: 放左段时紧挨着刘海左沿")
-        expectEqual(L.usableSpan(screenMinX: 0, screenMaxX: 1470, menusMaxX: 600, statusItemsMinX: 870, notch: notch), nil,
+        expectEqual(MenuBarCenterLayout.usableSpan(screenMinX: 0, screenMaxX: 1470, menusMaxX: 600, statusItemsMinX: 870, notch: notch), nil,
                     "正中刘海: 刘海两侧都放不下就不放")
-        expectEqual(L.usableSpan(screenMinX: 0, screenMaxX: 1470, menusMaxX: 700, statusItemsMinX: 1100, notch: notch),
+        expectEqual(MenuBarCenterLayout.usableSpan(screenMinX: 0, screenMaxX: 1470, menusMaxX: 700, statusItemsMinX: 1100, notch: notch),
                     840.5...1084, "正中刘海: 菜单伸过刘海时只剩右段")
 
         let screen0 = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let screen1 = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
         let menus = [CGRect(x: 10, y: 0, width: 34, height: 24), CGRect(x: 43, y: 0, width: 377, height: 24)]
-        expectEqual(L.menusMaxX(menuFrames: menus, screenFrames: [screen0, screen1], target: screen0), 420,
+        expectEqual(MenuBarCenterLayout.menusMaxX(menuFrames: menus, screenFrames: [screen0, screen1], target: screen0), 420,
                     "正中左侧: 前台菜单右缘")
-        expectEqual(L.menusMaxX(menuFrames: menus, screenFrames: [screen0, screen1], target: screen1), 1860,
+        expectEqual(MenuBarCenterLayout.menusMaxX(menuFrames: menus, screenFrames: [screen0, screen1], target: screen1), 1860,
                     "正中左侧: 菜单画在主屏上时按左缘偏移套到目标屏")
-        expectEqual(L.menusMaxX(menuFrames: [], screenFrames: [screen0], target: screen0), nil, "正中左侧: 读不到菜单")
+        expectEqual(MenuBarCenterLayout.menusMaxX(menuFrames: [], screenFrames: [screen0], target: screen0), nil, "正中左侧: 读不到菜单")
 
         let items = [CGRect(x: 1000, y: 0, width: 30, height: 24), CGRect(x: 1100, y: 2, width: 40, height: 22),
                      CGRect(x: 7, y: 944, width: 24, height: 24), CGRect(x: 900, y: 0, width: 0, height: 24)]
-        expectEqual(L.statusItemsMinX(itemFrames: items, screenFrames: [screen0, screen1], target: screen0,
+        expectEqual(MenuBarCenterLayout.statusItemsMinX(itemFrames: items, screenFrames: [screen0, screen1], target: screen0,
                                       primaryMaxY: 900, menuBarHeight: 24), 1000,
                     "正中右侧: 状态栏图标最左缘,收起藏到屏幕底部的、零宽的不算")
-        expectEqual(L.statusItemsMinX(itemFrames: items, screenFrames: [screen0, screen1], target: screen1,
+        expectEqual(MenuBarCenterLayout.statusItemsMinX(itemFrames: items, screenFrames: [screen0, screen1], target: screen1,
                                       primaryMaxY: 900, menuBarHeight: 24), 2920,
                     "正中右侧: 目标屏上没读到时按别的屏的右缘偏移换算")
-        expectEqual(L.statusItemsMinX(itemFrames: [], screenFrames: [screen0], target: screen0,
+        expectEqual(MenuBarCenterLayout.statusItemsMinX(itemFrames: [], screenFrames: [screen0], target: screen0,
                                       primaryMaxY: 900, menuBarHeight: 24), nil, "正中右侧: 读不到图标")
     }
 
@@ -2330,8 +2757,20 @@ func runMenuBarTests() {
                     && sourceHas(center, "guard let frames = Self.menuBarFrames(pid: pid) else { return }")
                     && sourceHas(center, "if error == .attributeUnsupported || error == .noValue { return [] }"), true,
                     "菜单栏正中: 读两侧超时、出错沿用上一次的读数,不当成没有图标;没有那一栏才是空")
+        let frontMenus = sourceBody("private func readFrontMenus()", in: center)
+        expectEqual(sourceHas(sourceBody("queue.async", in: frontMenus), "let pid = app.processIdentifier")
+                    && sourceCount(frontMenus, ".processIdentifier") == 1, true,
+                    "菜单栏正中: 前台 App 的进程号在后台队列上读,主线程只拿对象")
+        let scanFull = sourceBody("private func scan(full: Bool, resolvePIDs: @escaping @Sendable () -> [pid_t])", in: center)
+        expectEqual(sourceHas(sourceBody("private func scanAll()", in: center),
+                              "let apps = NSWorkspace.shared.runningApplications\n scan(full: true) { apps.filter { $0.activationPolicy != .prohibited }.map(\\.processIdentifier) }")
+                    && sourceCount(center, ".activationPolicy") == 1
+                    && sourceCount(center, ".processIdentifier") == 2
+                    && sourceHas(sourceBody("queue.async", in: scanFull), "let pids = resolvePIDs()")
+                    && sourceHas(scanFull, "if full { self.fullScanInFlight = false }\n guard !pids.isEmpty else { return }"), true,
+                    "菜单栏正中: 全量扫描主线程只取 App 列表,激活策略、进程号在后台队列上读;后台算出空表什么都不动")
         let item = src("MenuBarStatusItem.swift")
-        expectEqual(sourceHas(item, "let centerScreens = centerWanted ? MenuBarCenterLyrics.targetScreens() : []")
+        expectEqual(sourceHas(item, "let centerScreens = settings.showLyricsInMenuBar ? centerable : []")
                     && sourceHas(item, "MenuBarOccupancy.shared.setActive(\n!centerScreens.isEmpty && !screensHidden && (lyricsActive || centerLyrics.isShowing))\nif !centerScreens.isEmpty {")
                     && sourceHas(item, "present(class: \"icon\", length: iconSlotLength, collapseDelay: 0)"),
                     true, "菜单栏正中: 用上时状态栏那一格只留图标")
@@ -2456,9 +2895,9 @@ func runMenuBarTests() {
                     true, "菜单栏预览: 主行开「字体」,副行和图标开「内容」,正中时的图标开「布局」")
         expectEqual(sourceHas(preview, "lyricsSlot(p)\n// 歌词格里是 AppKit 视图,不关掉它自己的点按,盖在上面的可点区域收不到点击。\n.allowsHitTesting(false)\n.accessibilityHidden(true)\n.overlay { slotHotspots }")
                         && preview.contains(".overlay { hotspot(.statusIcon) }")
-                        && sourceHas(preview, "hotspot(.mainLine)\nif twoRows { hotspot(.secondaryLine) }"), true,
+                        && sourceHas(preview, "if readingOnTop { hotspot(.secondaryLine) }\nhotspot(.mainLine)\nif twoRows, !readingOnTop { hotspot(.secondaryLine) }"), true,
                     "菜单栏预览: 歌词格和正中时的图标挂了可点区域")
-        expectEqual(sourceHas(preview, ".onReceive(PlaybackCoordinator.shared.$menuBarSongRowWidth) { songRowWidth = $0 }\n}"), true,
+        expectEqual(sourceHas(preview, ".onReceive(PlaybackCoordinator.shared.$menuBarSongRowWidth) { songRowWidth = $0 }\n.onAppear { songWidthUse = PlaybackCoordinator.shared.trackMenuBarSlotWidth(while: Just(true)) }\n.onDisappear { songWidthUse = nil }\n}"), true,
                     "菜单栏预览: 整条不再整棵藏起来,可点区域要进无障碍树")
         let settingsSrc = (try? String(contentsOf: ui.appendingPathComponent("Settings/AppSettings.swift"), encoding: .utf8)) ?? ""
         expectEqual(settingsSrc.contains("(defaults.object(forKey: Keys.menuBarLyricsWidth) as? Double) ?? 250, to: Self.menuBarLyricsWidthRange))")
@@ -2468,23 +2907,21 @@ func runMenuBarTests() {
 
     // ---- 菜单栏面板的格子布局(06 章决策 82、84、86、87):坑位网格、存盘容错、添加、拖动落点、换尺寸、正在播放卡 ----
     do {
-        typealias L = MenuBarPanelLayout
-        typealias P = L.Placement
-        let d = L.default
+        let d = MenuBarPanelLayout.default
         // 默认就是这块面板原来的样子:最上面加宽的正在播放卡,三个小号一排、两个中号一排;触控栏歌词单起一排(没有触控栏时收起)。
-        expectEqual(d.placements, [P(tile: .nowPlaying, size: .wide, column: 0, row: 0),
-                                   P(tile: .overlay, size: .small, column: 0, row: 2), P(tile: .notch, size: .small, column: 2, row: 2),
-                                   P(tile: .menuBar, size: .small, column: 4, row: 2), P(tile: .lyricsWindow, size: .medium, column: 0, row: 3),
-                                   P(tile: .lyricsManager, size: .medium, column: 3, row: 3), P(tile: .touchBar, size: .small, column: 0, row: 4)],
+        expectEqual(d.placements, [MenuBarPanelLayout.Placement(tile: .nowPlaying, size: .wide, column: 0, row: 0),
+                                   MenuBarPanelLayout.Placement(tile: .overlay, size: .small, column: 0, row: 2), MenuBarPanelLayout.Placement(tile: .notch, size: .small, column: 2, row: 2),
+                                   MenuBarPanelLayout.Placement(tile: .menuBar, size: .small, column: 4, row: 2), MenuBarPanelLayout.Placement(tile: .lyricsWindow, size: .medium, column: 0, row: 3),
+                                   MenuBarPanelLayout.Placement(tile: .lyricsManager, size: .medium, column: 3, row: 3), MenuBarPanelLayout.Placement(tile: .touchBar, size: .small, column: 0, row: 4)],
                     "面板布局: 默认坑位")
         expectEqual(d.rowCount() == 5 && d.rowCount { $0 != .touchBar } == 4, true, "面板布局: 没有触控栏时卡片两排 + 钮块两排,同原来")
         expectEqual(d.footer, [.settings, .lastfm, .version], "面板布局: 默认底栏是设置、Last.fm、版本号")
-        expectEqual(L.Tile.allCases.map(\.rawValue),
+        expectEqual(MenuBarPanelLayout.Tile.allCases.map(\.rawValue),
                     ["now-playing", "overlay", "notch", "menubar", "lyrics-window", "touchbar", "lyrics-manager", "translation", "romanization",
                      "lock-position", "hide-all-lyrics", "search-lyrics", "mini-window", "font-larger", "font-smaller", "like", "open-player",
                      "lyrics-advance", "lyrics-delay", "lyrics-offset-reset", "volume", "today-listening", "notch-secondary-line",
                      "lyrics-window-pin", "lyrics-window-fullscreen"], "面板布局: 格子的存盘写法")
-        expectEqual(L.Size.allCases.map { "\($0.columns)x\($0.rows)" }, ["2x1", "3x1", "3x2", "6x2", "6x1"],
+        expectEqual(MenuBarPanelLayout.Size.allCases.map { "\($0.columns)x\($0.rows)" }, ["2x1", "3x1", "3x2", "6x2", "6x1"],
                     "面板布局: 一排 6 列,小 2 列、中 3 列、大 3×2、加宽 6×2")
         // 几何:宽 316、行高 78、间距 9 → 小号 99.33 宽、中号 153.5 宽,同原来一排三个 / 两个。
         let geo = PanelGridGeometry(width: 316, rowHeight: 78, spacing: 9)
@@ -2497,49 +2934,49 @@ func runMenuBarTests() {
         expectEqual(geo.resizedSize(origin: .zero, pointer: CGPoint(x: 120, y: 70)), .small, "面板拉手: 没过小中之间的一半还是小号")
         expectEqual(geo.resizedSize(origin: .zero, pointer: CGPoint(x: 130, y: 70)), .medium, "面板拉手: 往右过了一半是中号")
         expectEqual(geo.resizedSize(origin: .zero, pointer: CGPoint(x: 60, y: 125)), .large, "面板拉手: 往下过了一行半是大号")
-        expectEqual(L.decode(nil) == d && L.decode("") == d && L.decode("not json") == d, true, "面板布局: 没存过或读不出来是默认")
-        expectEqual(L.decode(#"{"grid":6,"version":2,"tiles":[]}"#).placements.isEmpty, true, "面板布局: 格子全移除也照存,不退回默认")
-        let custom = L(placements: [P(tile: .lockPosition, size: .small, column: 4, row: 2), P(tile: .lyricsManager, size: .large, column: 0, row: 0)],
+        expectEqual(MenuBarPanelLayout.decode(nil) == d && MenuBarPanelLayout.decode("") == d && MenuBarPanelLayout.decode("not json") == d, true, "面板布局: 没存过或读不出来是默认")
+        expectEqual(MenuBarPanelLayout.decode(#"{"grid":6,"version":2,"tiles":[]}"#).placements.isEmpty, true, "面板布局: 格子全移除也照存,不退回默认")
+        let custom = MenuBarPanelLayout(placements: [MenuBarPanelLayout.Placement(tile: .lockPosition, size: .small, column: 4, row: 2), MenuBarPanelLayout.Placement(tile: .lyricsManager, size: .large, column: 0, row: 0)],
                        footer: [.quit, .version])
-        expectEqual(L.decode(custom.encoded()), custom, "面板布局: 存了读回来一样(坑位、空着的地方都留着)")
+        expectEqual(MenuBarPanelLayout.decode(custom.encoded()), custom, "面板布局: 存了读回来一样(坑位、空着的地方都留着)")
         expectEqual(custom.emptySlots(rows: 3).map { "\($0.column),\($0.row)" },
                     ["3,0", "4,0", "5,0", "3,1", "4,1", "5,1", "0,2", "1,2", "2,2", "3,2"],
                     "面板布局: 编辑时每个空着的单格都画一块")
         // 容错:认不出的、重复的丢掉,尺寸认不出退回中号,重叠或出界的挪到第一个对得齐的空位。
         let messy = #"{"grid":6,"version":2,"tiles":[{"id":"overlay","size":"small","col":0,"row":0},{"id":"bogus","col":2,"row":0},{"id":"overlay","col":2,"row":0},{"id":"notch","size":"huge","col":1,"row":0},{"id":"menubar","size":"small","col":5,"row":0}],"hiddenFooter":["version","nope"]}"#
-        expectEqual(L.decode(messy), L(placements: [P(tile: .overlay, size: .small, column: 0, row: 0), P(tile: .notch, size: .medium, column: 3, row: 0),
-                                                   P(tile: .menuBar, size: .small, column: 0, row: 1)], footer: [.settings, .lastfm]),
+        expectEqual(MenuBarPanelLayout.decode(messy), MenuBarPanelLayout(placements: [MenuBarPanelLayout.Placement(tile: .overlay, size: .small, column: 0, row: 0), MenuBarPanelLayout.Placement(tile: .notch, size: .medium, column: 3, row: 0),
+                                                   MenuBarPanelLayout.Placement(tile: .menuBar, size: .small, column: 0, row: 1)], footer: [.settings, .lastfm]),
                     "面板布局: 认不出的和重复的丢掉、尺寸退回中号、压到前面或出界的挪到第一个对得齐的空位,认不出的底栏项丢掉")
         // 被导入配置改坏的存盘:极大 / 极小的行列不溢出崩溃,当没坑位挪到空位;半格的列对齐到这一档能落的列。
         let broken = #"{"grid":6,"version":2,"tiles":[{"id":"overlay","size":"small","col":9223372036854775807,"row":0},{"id":"notch","size":"small","col":0,"row":9223372036854775807},{"id":"menubar","size":"small","col":-9223372036854775808,"row":100000},{"id":"lyrics-window","size":"small","col":1,"row":3}]}"#
-        let fixed = L.decode(broken)
+        let fixed = MenuBarPanelLayout.decode(broken)
         expectEqual(fixed.placements.count, 4, "面板布局: 坏行列的格子照样留着")
-        expectEqual(fixed.placements.allSatisfy { $0.column >= 0 && $0.column + $0.size.columns <= L.columns && $0.row >= 0 && $0.row <= L.maxStoredRow }, true,
+        expectEqual(fixed.placements.allSatisfy { $0.column >= 0 && $0.column + $0.size.columns <= MenuBarPanelLayout.columns && $0.row >= 0 && $0.row <= MenuBarPanelLayout.maxStoredRow }, true,
                     "面板布局: 坏行列夹进网格,不会算出 10 万行")
         expectEqual(fixed.placement(of: .lyricsWindow).map { "\($0.column),\($0.row)" }, "0,3", "面板布局: 半格的列对齐到最近那一列")
         // 更早的存法:坑位不作数,卡片放最上面,别的按原来先后依次放;按顺序排的那种旧中号、旧小号 → 小号,旧大号 → 中号。
         let legacy = #"{"tiles":[{"id":"overlay","size":"medium"},{"id":"notch","size":"large"},{"id":"favorite","size":"small"},{"id":"menubar","size":"small"}]}"#
-        expectEqual(L.decode(legacy).placements, [P(tile: .nowPlaying, size: .wide, column: 0, row: 0),
-                                                 P(tile: .overlay, size: .small, column: 0, row: 2), P(tile: .notch, size: .medium, column: 3, row: 2),
-                                                 P(tile: .menuBar, size: .small, column: 0, row: 3)],
+        expectEqual(MenuBarPanelLayout.decode(legacy).placements, [MenuBarPanelLayout.Placement(tile: .nowPlaying, size: .wide, column: 0, row: 0),
+                                                 MenuBarPanelLayout.Placement(tile: .overlay, size: .small, column: 0, row: 2), MenuBarPanelLayout.Placement(tile: .notch, size: .medium, column: 3, row: 2),
+                                                 MenuBarPanelLayout.Placement(tile: .menuBar, size: .small, column: 0, row: 3)],
                     "面板布局: 按顺序排的旧存法按长相换算、依次放进对得齐的空位,挪走的喜欢丢掉")
         let fourColumn = #"{"tiles":[{"id":"notch","size":"small","col":1,"row":0},{"id":"overlay","size":"small","col":0,"row":0}]}"#
-        expectEqual(L.decode(fourColumn).tiles, [.nowPlaying, .overlay, .notch], "面板布局: 4 列网格那一版按从左到右的先后重新放")
+        expectEqual(MenuBarPanelLayout.decode(fourColumn).tiles, [.nowPlaying, .overlay, .notch], "面板布局: 4 列网格那一版按从左到右的先后重新放")
         // 正在播放卡还不是格子时存的 6 列布局:卡片补在最上面,别的格子原样往下挪两排(读回来跟原来长得一样)。
         let beforeCard = #"{"grid":6,"hiddenFooter":[],"tiles":[{"col":0,"id":"overlay","row":0,"size":"small"},{"col":2,"id":"notch","row":0,"size":"small"},{"col":4,"id":"menubar","row":0,"size":"small"},{"col":0,"id":"lyrics-window","row":1,"size":"medium"},{"col":3,"id":"lyrics-manager","row":1,"size":"medium"},{"col":0,"id":"touchbar","row":2,"size":"small"}]}"#
-        expectEqual(L.decode(beforeCard), d, "面板布局: 卡片还不是格子时的存法读回来补上卡片、别的往下挪两排")
-        expectEqual(L.decode(#"{"grid":6,"tiles":[]}"#).tiles, [.nowPlaying], "面板布局: 卡片还不是格子时全移除了,也补回卡片")
+        expectEqual(MenuBarPanelLayout.decode(beforeCard), d, "面板布局: 卡片还不是格子时的存法读回来补上卡片、别的往下挪两排")
+        expectEqual(MenuBarPanelLayout.decode(#"{"grid":6,"tiles":[]}"#).tiles, [.nowPlaying], "面板布局: 卡片还不是格子时全移除了,也补回卡片")
         var noCard = d
         noCard.remove(.nowPlaying)
-        expectEqual(L.decode(noCard.encoded()), noCard, "面板布局: 卡片是格子以后自己移除的,读回来不补")
+        expectEqual(MenuBarPanelLayout.decode(noCard.encoded()), noCard, "面板布局: 卡片是格子以后自己移除的,读回来不补")
         expectEqual(noCard.addable { _ in true }.first, .nowPlaying, "面板布局: 移除的卡片在可添加最前面")
         // 正在播放卡只有大号(3×2)和加宽(6×2):别的档换不上,添加、读盘时退回加宽。
         // 底栏:按顺序存;更早只记「藏了哪几项」的存法换算成默认三项去掉藏的;认不出的、重复的丢掉,最多五项。
-        expectEqual(L.decode(#"{"grid":6,"version":2,"tiles":[],"footer":["quit","nope","settings","quit","about","feedback","whats-new","version"]}"#).footer,
+        expectEqual(MenuBarPanelLayout.decode(#"{"grid":6,"version":2,"tiles":[],"footer":["quit","nope","settings","quit","about","feedback","whats-new","version"]}"#).footer,
                     [.quit, .settings, .about, .feedback, .whatsNew], "面板底栏: 按存的顺序,认不出的和重复的丢掉,最多五项")
-        expectEqual(L.decode(#"{"grid":6,"version":2,"tiles":[],"hiddenFooter":["lastfm"]}"#).footer, [.settings, .version],
+        expectEqual(MenuBarPanelLayout.decode(#"{"grid":6,"version":2,"tiles":[],"hiddenFooter":["lastfm"]}"#).footer, [.settings, .version],
                     "面板底栏: 早先「藏了哪几项」的存法换算过来")
-        var bar = L(placements: [])
+        var bar = MenuBarPanelLayout(placements: [])
         bar.addFooter(.quit)
         bar.addFooter(.about)
         bar.addFooter(.feedback)
@@ -2549,63 +2986,63 @@ func runMenuBarTests() {
         bar.moveFooter(.quit, toPositionOf: .lastfm)
         expectEqual(bar.footer, [.settings, .lastfm, .quit, .version, .about], "面板底栏: 往右挪落在那一项后面")
         bar.removeFooter(.lastfm)
-        expectEqual(bar.addableFooter, [.lastfm, .discord, .shortcuts, .whatsNew, .feedback, .website], "面板底栏: 可添加的是不在底栏里的那几项")
-        expectEqual(L.decode(bar.encoded()).footer, bar.footer, "面板底栏: 存了读回来顺序不变")
-        expectEqual(L.Tile.nowPlaying.sizes == [.large, .wide] && L.Tile.overlay.sizes == [.small, .medium, .large], true,
+        expectEqual(bar.addableFooter, [.lastfm, .listenBrainz, .discord, .shortcuts, .whatsNew, .feedback, .website], "面板底栏: 可添加的是不在底栏里的那几项")
+        expectEqual(MenuBarPanelLayout.decode(bar.encoded()).footer, bar.footer, "面板底栏: 存了读回来顺序不变")
+        expectEqual(MenuBarPanelLayout.Tile.nowPlaying.sizes == [.large, .wide] && MenuBarPanelLayout.Tile.overlay.sizes == [.small, .medium, .large], true,
                     "面板布局: 正在播放卡只有大号和加宽")
         var card = noCard
         card.add(.nowPlaying, size: .medium)
         expectEqual(card.size(of: .nowPlaying), .wide, "面板添加: 卡片没有中号,按加宽放")
         expectEqual(card.resize(.nowPlaying, to: .small) == false && card.size(of: .nowPlaying) == .wide, true, "面板换尺寸: 卡片换不成小号")
         expectEqual(card.resize(.overlay, to: .wide), false, "面板换尺寸: 别的格子没有加宽")
-        expectEqual(L.decode(#"{"grid":6,"version":2,"tiles":[{"id":"now-playing","size":"small","col":0,"row":0}]}"#).size(of: .nowPlaying), .wide,
+        expectEqual(MenuBarPanelLayout.decode(#"{"grid":6,"version":2,"tiles":[{"id":"now-playing","size":"small","col":0,"row":0}]}"#).size(of: .nowPlaying), .wide,
                     "面板布局: 存成卡片没有的那一档,读回来是加宽")
         var compact = d
         expectEqual(compact.resize(.nowPlaying, to: .large), true, "面板换尺寸: 卡片缩成大号")
         expectEqual(compact.move(.lyricsManager, toColumn: 3, row: 0), true, "面板拖动: 缩小后右边空出来的地方能放别的格子")
-        expectEqual(compact.placement(of: .nowPlaying) == P(tile: .nowPlaying, size: .large, column: 0, row: 0)
-                    && compact.placement(of: .lyricsManager) == P(tile: .lyricsManager, size: .medium, column: 3, row: 0)
+        expectEqual(compact.placement(of: .nowPlaying) == MenuBarPanelLayout.Placement(tile: .nowPlaying, size: .large, column: 0, row: 0)
+                    && compact.placement(of: .lyricsManager) == MenuBarPanelLayout.Placement(tile: .lyricsManager, size: .medium, column: 3, row: 0)
                     && compact.placements.allSatisfy { compact.fits($0, ignoring: nil) }, true,
                     "面板拖动: 大号卡片和中号格子并排")
         var grown = compact
         grown.resize(.nowPlaying, to: .wide)
-        expectEqual(grown.placement(of: .nowPlaying) == P(tile: .nowPlaying, size: .wide, column: 0, row: 0)
+        expectEqual(grown.placement(of: .nowPlaying) == MenuBarPanelLayout.Placement(tile: .nowPlaying, size: .wide, column: 0, row: 0)
                     && grown.placements.allSatisfy { grown.fits($0, ignoring: nil) } && grown.placements.count == d.placements.count, true,
                     "面板换尺寸: 卡片拉回加宽,压到的格子让开")
         var cardDown = d
         expectEqual(cardDown.move(.nowPlaying, toColumn: 0, row: 2), true, "面板拖动: 卡片往下拖两排")
-        expectEqual(cardDown.placement(of: .nowPlaying)?.row == 2 && cardDown.placement(of: .overlay) == P(tile: .overlay, size: .small, column: 0, row: 0)
-                    && cardDown.placement(of: .lyricsManager) == P(tile: .lyricsManager, size: .medium, column: 3, row: 1)
-                    && cardDown.placement(of: .touchBar) == P(tile: .touchBar, size: .small, column: 0, row: 4)
+        expectEqual(cardDown.placement(of: .nowPlaying)?.row == 2 && cardDown.placement(of: .overlay) == MenuBarPanelLayout.Placement(tile: .overlay, size: .small, column: 0, row: 0)
+                    && cardDown.placement(of: .lyricsManager) == MenuBarPanelLayout.Placement(tile: .lyricsManager, size: .medium, column: 3, row: 1)
+                    && cardDown.placement(of: .touchBar) == MenuBarPanelLayout.Placement(tile: .touchBar, size: .small, column: 0, row: 4)
                     && cardDown.placements.allSatisfy { cardDown.fits($0, ignoring: nil) }, true,
                     "面板拖动: 压到的格子搬进卡片空出来的地方,整块对调,上面不留空排;没压到的不动")
-        expectEqual(L.Size.wide.alignedColumns, [0], "面板布局: 加宽只落在第 0 列")
+        expectEqual(MenuBarPanelLayout.Size.wide.alignedColumns, [0], "面板布局: 加宽只落在第 0 列")
         // 长条只给「声音」「今日收听」:占满一排、一行高;拉手往右拉过大号和长条中间就是长条。
-        expectEqual(L.Tile.volume.sizes.contains(.bar) && L.Tile.todayListening.sizes.contains(.bar)
-                    && !L.Tile.overlay.sizes.contains(.bar) && !L.Tile.nowPlaying.sizes.contains(.bar), true,
+        expectEqual(MenuBarPanelLayout.Tile.volume.sizes.contains(.bar) && MenuBarPanelLayout.Tile.todayListening.sizes.contains(.bar)
+                    && !MenuBarPanelLayout.Tile.overlay.sizes.contains(.bar) && !MenuBarPanelLayout.Tile.nowPlaying.sizes.contains(.bar), true,
                     "面板布局: 长条只给声音和今日收听")
-        var strip = L(placements: [P(tile: .volume, size: .medium, column: 0, row: 0), P(tile: .overlay, size: .medium, column: 3, row: 0)])
-        expectEqual(strip.resize(.volume, to: .bar) && strip.placement(of: .volume) == P(tile: .volume, size: .bar, column: 0, row: 0)
+        var strip = MenuBarPanelLayout(placements: [MenuBarPanelLayout.Placement(tile: .volume, size: .medium, column: 0, row: 0), MenuBarPanelLayout.Placement(tile: .overlay, size: .medium, column: 3, row: 0)])
+        expectEqual(strip.resize(.volume, to: .bar) && strip.placement(of: .volume) == MenuBarPanelLayout.Placement(tile: .volume, size: .bar, column: 0, row: 0)
                     && strip.placements.allSatisfy { strip.fits($0, ignoring: nil) }, true, "面板换尺寸: 声音拉成长条,旁边的格子让开")
         let panelGrid = PanelGridGeometry.menuBarPanel
-        expectEqual(panelGrid.resizedSize(origin: .zero, pointer: CGPoint(x: 300, y: 70), allowed: L.Tile.volume.sizes), .bar,
+        expectEqual(panelGrid.resizedSize(origin: .zero, pointer: CGPoint(x: 300, y: 70), allowed: MenuBarPanelLayout.Tile.volume.sizes), .bar,
                     "面板拉手: 声音往右拉到头是长条")
         // 靠右的格子换宽后往左对齐、右边没地方拉:宽一档的分界收到面板右边缘(格子坐标 316,窗口边 326)。
         let rightMedium = panelGrid.frame(column: 3, row: 0, size: .medium).origin
         let rightSmall = panelGrid.frame(column: 4, row: 0, size: .small).origin
         let oneRow = panelGrid.rowHeight - 5
-        expectEqual(panelGrid.resizedSize(origin: rightMedium, pointer: CGPoint(x: 310, y: oneRow), allowed: L.Tile.volume.sizes), .medium,
+        expectEqual(panelGrid.resizedSize(origin: rightMedium, pointer: CGPoint(x: 310, y: oneRow), allowed: MenuBarPanelLayout.Tile.volume.sizes), .medium,
                     "面板拉手: 右列的声音没拉到面板边上还是中号")
-        expectEqual(panelGrid.resizedSize(origin: rightMedium, pointer: CGPoint(x: 322, y: oneRow), allowed: L.Tile.volume.sizes), .bar,
+        expectEqual(panelGrid.resizedSize(origin: rightMedium, pointer: CGPoint(x: 322, y: oneRow), allowed: MenuBarPanelLayout.Tile.volume.sizes), .bar,
                     "面板拉手: 右列的声音拉到面板边上是长条")
         expectEqual(panelGrid.resizedSize(origin: rightSmall, pointer: CGPoint(x: 322, y: oneRow)), .medium,
                     "面板拉手: 最右列的小号拉到面板边上是中号")
-        expectEqual(panelGrid.resizedSize(origin: rightSmall, pointer: CGPoint(x: 330, y: oneRow), allowed: L.Tile.volume.sizes) == .medium
-                    && panelGrid.resizedSize(origin: rightSmall, pointer: CGPoint(x: 350, y: oneRow), allowed: L.Tile.volume.sizes) == .bar, true,
+        expectEqual(panelGrid.resizedSize(origin: rightSmall, pointer: CGPoint(x: 330, y: oneRow), allowed: MenuBarPanelLayout.Tile.volume.sizes) == .medium
+                    && panelGrid.resizedSize(origin: rightSmall, pointer: CGPoint(x: 350, y: oneRow), allowed: MenuBarPanelLayout.Tile.volume.sizes) == .bar, true,
                     "面板拉手: 最右列的声音过了面板边再往外一档是长条")
         expectEqual(panelGrid.resizedSize(origin: rightMedium, pointer: CGPoint(x: 322, y: panelGrid.height(rows: 2) - 5),
-                                          allowed: L.Tile.nowPlaying.sizes), .wide, "面板拉手: 右列的卡片拉到面板边上是加宽")
-        expectEqual(panelGrid.resizedSize(origin: .zero, pointer: CGPoint(x: 200, y: 140), allowed: L.Tile.volume.sizes), .large,
+                                          allowed: MenuBarPanelLayout.Tile.nowPlaying.sizes), .wide, "面板拉手: 右列的卡片拉到面板边上是加宽")
+        expectEqual(panelGrid.resizedSize(origin: .zero, pointer: CGPoint(x: 200, y: 140), allowed: MenuBarPanelLayout.Tile.volume.sizes), .large,
                     "面板拉手: 声音往下拉过一行半是大号")
         expectEqual(geo.size(.wide), CGSize(width: 316, height: 165), "面板网格: 加宽占满一排、两行高")
         // 面板实际用的那一份:大号(卡片的大号也是)是正方形,同控制中心;宽度跟面板内边距对得上。
@@ -2614,31 +3051,31 @@ func runMenuBarTests() {
                     "面板网格: 大号是正方形")
         expectEqual((panelGeo.size(.small).width * 100).rounded() / 100 == 99.33 && panelGeo.size(.medium).width == 153.5, true,
                     "面板网格: 一排三个 / 两个的宽不变")
-        let cardSizes = L.Tile.nowPlaying.sizes
+        let cardSizes = MenuBarPanelLayout.Tile.nowPlaying.sizes
         expectEqual(geo.resizedSize(origin: .zero, pointer: CGPoint(x: 200, y: 160), allowed: cardSizes), .large, "面板拉手: 卡片拉到中间偏左是大号")
         expectEqual(geo.resizedSize(origin: .zero, pointer: CGPoint(x: 260, y: 120), allowed: cardSizes), .wide, "面板拉手: 卡片拉到中间偏右是加宽")
         // 对齐的列:小号 0 / 2 / 4,中号、大号 0 / 3。
-        expectEqual(L.Size.small.alignedColumns == [0, 2, 4] && L.Size.medium.alignedColumns == [0, 3] && L.Size.large.alignedColumns == [0, 3],
+        expectEqual(MenuBarPanelLayout.Size.small.alignedColumns == [0, 2, 4] && MenuBarPanelLayout.Size.medium.alignedColumns == [0, 3] && MenuBarPanelLayout.Size.large.alignedColumns == [0, 3],
                     true, "面板布局: 每一档能落的列")
-        expectEqual(L.Size.medium.alignedColumn(near: 5) == 3 && L.Size.small.alignedColumn(near: 3) == 2 && L.Size.medium.alignedColumn(near: 2) == 3,
+        expectEqual(MenuBarPanelLayout.Size.medium.alignedColumn(near: 5) == 3 && MenuBarPanelLayout.Size.small.alignedColumn(near: 3) == 2 && MenuBarPanelLayout.Size.medium.alignedColumn(near: 2) == 3,
                     true, "面板布局: 落到最近的对齐列")
         // 添加:第一个对得齐、放得下的空位,从上到下、从左到右;都放不下就新起一排。
-        var adding = L(placements: [P(tile: .overlay, size: .small, column: 0, row: 0), P(tile: .notch, size: .medium, column: 3, row: 0)])
+        var adding = MenuBarPanelLayout(placements: [MenuBarPanelLayout.Placement(tile: .overlay, size: .small, column: 0, row: 0), MenuBarPanelLayout.Placement(tile: .notch, size: .medium, column: 3, row: 0)])
         adding.add(.menuBar)
-        expectEqual(adding.placement(of: .menuBar), P(tile: .menuBar, size: .medium, column: 0, row: 1), "面板添加: 第一排放不下中号,放第二排开头")
+        expectEqual(adding.placement(of: .menuBar), MenuBarPanelLayout.Placement(tile: .menuBar, size: .medium, column: 0, row: 1), "面板添加: 第一排放不下中号,放第二排开头")
         adding.add(.lyricsWindow, size: .small)
-        expectEqual(adding.placement(of: .lyricsWindow), P(tile: .lyricsWindow, size: .small, column: 4, row: 1), "面板添加: 小号填进第一个对得齐的空位")
+        expectEqual(adding.placement(of: .lyricsWindow), MenuBarPanelLayout.Placement(tile: .lyricsWindow, size: .small, column: 4, row: 1), "面板添加: 小号填进第一个对得齐的空位")
         adding.add(.lyricsWindow, size: .large)
         expectEqual(adding.size(of: .lyricsWindow), .small, "面板添加: 已在网格里的不重复添加")
         // 挤位:放到哪,压到的格子让开,按从上到下、从左到右往后顺延到第一个对得齐的空位;放完谁也不压谁。
-        func tidy(_ l: L) -> Bool { l.placements.allSatisfy { l.fits($0, ignoring: nil) } }
-        let base = L(placements: [P(tile: .overlay, size: .small, column: 0, row: 0), P(tile: .notch, size: .small, column: 2, row: 0),
-                                  P(tile: .menuBar, size: .small, column: 4, row: 0), P(tile: .lyricsWindow, size: .medium, column: 0, row: 1),
-                                  P(tile: .lyricsManager, size: .medium, column: 3, row: 1)])
+        func tidy(_ l: MenuBarPanelLayout) -> Bool { l.placements.allSatisfy { l.fits($0, ignoring: nil) } }
+        let base = MenuBarPanelLayout(placements: [MenuBarPanelLayout.Placement(tile: .overlay, size: .small, column: 0, row: 0), MenuBarPanelLayout.Placement(tile: .notch, size: .small, column: 2, row: 0),
+                                  MenuBarPanelLayout.Placement(tile: .menuBar, size: .small, column: 4, row: 0), MenuBarPanelLayout.Placement(tile: .lyricsWindow, size: .medium, column: 0, row: 1),
+                                  MenuBarPanelLayout.Placement(tile: .lyricsManager, size: .medium, column: 3, row: 1)])
         let inserted = base.placing(.translation, size: .small, column: 2, row: 0)
-        expectEqual(inserted.placement(of: .translation), P(tile: .translation, size: .small, column: 2, row: 0), "面板挤位: 新格子塞到中间那一格")
-        expectEqual(inserted.placement(of: .overlay)?.column == 0 && inserted.placement(of: .notch) == P(tile: .notch, size: .small, column: 4, row: 0)
-                    && inserted.placement(of: .menuBar) == P(tile: .menuBar, size: .small, column: 0, row: 1), true,
+        expectEqual(inserted.placement(of: .translation), MenuBarPanelLayout.Placement(tile: .translation, size: .small, column: 2, row: 0), "面板挤位: 新格子塞到中间那一格")
+        expectEqual(inserted.placement(of: .overlay)?.column == 0 && inserted.placement(of: .notch) == MenuBarPanelLayout.Placement(tile: .notch, size: .small, column: 4, row: 0)
+                    && inserted.placement(of: .menuBar) == MenuBarPanelLayout.Placement(tile: .menuBar, size: .small, column: 0, row: 1), true,
                     "面板挤位: 被压的那格往后挪一格,后面的跟着顺延到下一排")
         expectEqual(tidy(inserted) && inserted.placements.count == 6, true, "面板挤位: 挤完不重叠、一格不少")
         expectEqual(inserted.tiles.last, .translation, "面板挤位: 新加的存在最后")
@@ -2648,12 +3085,12 @@ func runMenuBarTests() {
                     "面板拖动: 同尺寸对齐的两格互换,不往后挤")
         var pushing = base
         pushing.move(.lyricsManager, toColumn: 0, row: 0)
-        expectEqual(pushing.placement(of: .lyricsManager) == P(tile: .lyricsManager, size: .medium, column: 0, row: 0) && tidy(pushing), true,
+        expectEqual(pushing.placement(of: .lyricsManager) == MenuBarPanelLayout.Placement(tile: .lyricsManager, size: .medium, column: 0, row: 0) && tidy(pushing), true,
                     "面板拖动: 中号拖到第一排开头,小号们让开")
-        func aligned(_ l: L) -> Bool { l.placements.allSatisfy { $0.size.alignedColumns.contains($0.column) } }
-        expectEqual(aligned(pushing) && pushing.placement(of: .overlay) == P(tile: .overlay, size: .small, column: 4, row: 1), true,
+        func aligned(_ l: MenuBarPanelLayout) -> Bool { l.placements.allSatisfy { $0.size.alignedColumns.contains($0.column) } }
+        expectEqual(aligned(pushing) && pushing.placement(of: .overlay) == MenuBarPanelLayout.Placement(tile: .overlay, size: .small, column: 4, row: 1), true,
                     "面板拖动: 小号搬进中号空出来的那块,落在对得齐的列上、不落半格(06 章决策 101)")
-        expectEqual(L.decode(pushing.encoded()), pushing, "面板拖动: 挤完存盘再读回不变")
+        expectEqual(MenuBarPanelLayout.decode(pushing.encoded()), pushing, "面板拖动: 挤完存盘再读回不变")
         var empty = base
         empty.move(.lyricsManager, toColumn: 0, row: 3)
         expectEqual(empty.placement(of: .lyricsManager)?.row == 3 && empty.isEmpty(column: 3, row: 1) && empty.placement(of: .overlay)?.row == 0, true,
@@ -2665,14 +3102,14 @@ func runMenuBarTests() {
         expectEqual(clamped.placement(of: .lyricsWindow)?.column, 3, "面板拖动: 右边越界的落到最近的对齐列")
         var sideways = base
         sideways.move(.overlay, toColumn: 3, row: 1)
-        expectEqual(sideways.placement(of: .lyricsManager) == P(tile: .lyricsManager, size: .medium, column: 3, row: 2)
+        expectEqual(sideways.placement(of: .lyricsManager) == MenuBarPanelLayout.Placement(tile: .lyricsManager, size: .medium, column: 3, row: 2)
                     && sideways.placements.allSatisfy { sideways.fits($0, ignoring: nil) }, true,
                     "面板拖动: 空出来的地方装不下压到的格子(小号空位放不进中号),照旧往后顺延")
         // 换尺寸:左上角尽量不动(列对齐),压到的格子让开、往后顺延 —— 下面、旁边有格子也拉得大。
         var sizing = base
         expectEqual(sizing.resize(.overlay, to: .large), true, "面板换尺寸: 下面有格子也能变大号")
-        expectEqual(sizing.placement(of: .overlay), P(tile: .overlay, size: .large, column: 0, row: 0), "面板换尺寸: 左上角不动")
-        expectEqual(tidy(sizing) && sizing.placement(of: .notch) == P(tile: .notch, size: .small, column: 4, row: 0), true,
+        expectEqual(sizing.placement(of: .overlay), MenuBarPanelLayout.Placement(tile: .overlay, size: .large, column: 0, row: 0), "面板换尺寸: 左上角不动")
+        expectEqual(tidy(sizing) && sizing.placement(of: .notch) == MenuBarPanelLayout.Placement(tile: .notch, size: .small, column: 4, row: 0), true,
                     "面板换尺寸: 压到的格子让开、不重叠")
         var edge = base
         edge.resize(.menuBar, to: .medium)
@@ -2682,13 +3119,13 @@ func runMenuBarTests() {
         gone.remove(.notch)
         expectEqual(gone.isEmpty(column: 2, row: 0) && gone.isEmpty(column: 3, row: 0) && gone.placement(of: .menuBar)?.column == 4, true,
                     "面板布局: 移除后坑位空着,别的格子不挪")
-        expectEqual(L.default.addable { $0 != .touchBar },
+        expectEqual(MenuBarPanelLayout.default.addable { $0 != .touchBar },
                     [.translation, .romanization, .lockPosition, .hideAllLyrics, .searchLyrics, .miniWindow, .fontLarger, .fontSmaller,
                      .like, .openPlayer, .lyricsAdvance, .lyricsDelay, .lyricsOffsetReset, .volume, .todayListening,
                      .notchSecondaryLine, .lyricsWindowPin, .lyricsWindowFullScreen],
                     "面板布局: 可添加的新格子")
         // 「可添加」按显示方式分组:组按固定顺序、组里按格子顺序,空组不出;移除的主格子回到自己那一组。
-        var trimmed = L.default
+        var trimmed = MenuBarPanelLayout.default
         trimmed.remove(.overlay)
         let groups = trimmed.addableGroups { $0 != .touchBar }
         expectEqual(groups.map(\.group), [.nowPlaying, .overlay, .notch, .lyricsWindow, .lyrics], "面板可添加: 分组顺序,空组不出")
@@ -2697,21 +3134,21 @@ func runMenuBarTests() {
                     "面板可添加: 灵动岛副行、歌词窗口置顶 / 全屏在各自那一组")
         expectEqual(groups.first { $0.group == .overlay }?.tiles, [.overlay, .lockPosition, .fontLarger, .fontSmaller],
                     "面板可添加: 移除的悬浮歌词回到它那一组")
-        expectEqual(L.decode(#"{"grid":6,"version":2,"tiles":[{"id":"notch-show-lyrics","size":"small","col":0,"row":0}]}"#).placements.isEmpty, true,
+        expectEqual(MenuBarPanelLayout.decode(#"{"grid":6,"version":2,"tiles":[{"id":"notch-show-lyrics","size":"small","col":0,"row":0}]}"#).placements.isEmpty, true,
                     "面板布局: 撤掉的设置格读到就丢掉")
-        expectEqual(L.decode(#"{"grid":6,"version":2,"tiles":[{"id":"peek-notch","size":"small","col":0,"row":0}]}"#).placements.isEmpty, true,
+        expectEqual(MenuBarPanelLayout.decode(#"{"grid":6,"version":2,"tiles":[{"id":"peek-notch","size":"small","col":0,"row":0}]}"#).placements.isEmpty, true,
                     "面板布局: 去掉的「临时展开灵动岛」读到就丢掉")
-        expectEqual(L.decode(#"{"tiles":[{"id":"favorite","size":"small"}]}"#).contains(.like), false,
+        expectEqual(MenuBarPanelLayout.decode(#"{"tiles":[{"id":"favorite","size":"small"}]}"#).contains(.like), false,
                     "面板布局: 早先存法里的 favorite 不会读成「喜欢」那一格")
         // 没有触控栏时编辑:拿掉「触控栏歌词」排,写回时原位还空着就放回去,被占了就不放。
-        let noBar = L.default.without(.touchBar)
+        let noBar = MenuBarPanelLayout.default.without(.touchBar)
         expectEqual(noBar.contains(.touchBar), false, "面板布局: 编辑时拿掉用不了的格子")
-        expectEqual(noBar.restoring(L.default.placement(of: .touchBar)), L.default, "面板布局: 原位空着,放回去")
+        expectEqual(noBar.restoring(MenuBarPanelLayout.default.placement(of: .touchBar)), MenuBarPanelLayout.default, "面板布局: 原位空着,放回去")
         var occupied = noBar
         occupied.add(.translation, size: .small)
-        expectEqual(occupied.placement(of: .translation)?.row == 4 && occupied.restoring(L.default.placement(of: .touchBar)) == occupied, true,
+        expectEqual(occupied.placement(of: .translation)?.row == 4 && occupied.restoring(MenuBarPanelLayout.default.placement(of: .touchBar)) == occupied, true,
                     "面板布局: 原位被占了就不放回去")
-        expectEqual(L(placements: []).addable { $0 != .touchBar }.contains(.touchBar), false, "面板布局: 没有触控栏时不进可添加")
+        expectEqual(MenuBarPanelLayout(placements: []).addable { $0 != .touchBar }.contains(.touchBar), false, "面板布局: 没有触控栏时不进可添加")
         checkMenuBarPanelLayoutEditing()
 
         // 源码契约:编辑时格子不接点按(拖动和角标归编辑那一层);「编辑」那一颗不受底栏显隐管;深链 quick=edit 进编辑;
@@ -2760,6 +3197,14 @@ func runMenuBarTests() {
                      sourceHas(knobTile, "private var layerOpacity: Double { enabled ? 1 : Self.unavailableOpacity }")],
                     [false, true, true, true, true],
                     "面板格子: 用不了时名字、图标、圆底各自乘透明度,不在整格内容上写 .opacity")
+        // 图标在上那几档按同一片里最高的名字统一留高,德语这类有的折两行、有的一行时图标和名字对齐(06 章决策 125)。
+        expectEqual([sourceHas(knobTile, "Color.clear.preference(key: PanelTileTitleHeightPreference.self, value: proxy.size.height)"),
+                     sourceHas(knobTile, ".frame(minHeight: titleHeight, alignment: .top)"),
+                     sourceHas(sourceBody("private var knobGrid: some View {", in: panel), ".panelTileTitlesAligned()"),
+                     sourceHas(sourceBody("private var editingSection: some View {", in: panel), ".panelTileTitlesAligned()"),
+                     sourceHas(sourceBody("private var galleryBody: some View {", in: panel), ".panelTileTitlesAligned()")],
+                    [true, true, true, true, true],
+                    "面板格子: 名字报自己的高、按最高的留高;主网格、编辑页、「可添加」三处各统一一次")
         expectEqual(sourceHas(panel, "enabled: enabled && !MenuBarPanelDebugState.forcesUnavailable")
                     && sourceHas(panel, "let dimmed = full || MenuBarPanelDebugState.forcesUnavailable"), true,
                     "面板格子: debug/panel-look?unavailable=1 只改画法(格子、编辑页底栏、「可添加」底栏项)")
@@ -2811,11 +3256,12 @@ func runMenuBarTests() {
                     "面板走带: 左随机、右循环,两侧定宽,键藏起来时三个主键照样居中")
         expectEqual(sourceHas(panel, "Spacer(minLength: 0)\nfavoriteControl\n}\n.frame(height: Self.coverSide)"), true,
                     "面板走带: 喜欢在卡片右上角标下面,跟封面底边对齐")
+        expectEqual(sourceHas(panel, "sideControl(favorited ? \"heart.fill\" : \"heart\", active: favorited, activeColor: .red,"), true,
+                    "面板走带: 已喜欢的心是红色,不跟随机、循环用强调色")
     }
 
     // ---- 面板「声音」格滚动调音量(PanelVolumeScroll)、调一步之后的音量(SystemVolumeStep) ----
     do {
-        typealias S = PanelVolumeScroll
         let wheel = NotchScrollGesture.wheelStep, perPoint = NotchScrollGesture.volumePerPoint
         var s = S()
         expectEqual(s.feed(dx: 0, dy: 1, phase: .none, invertedFromDevice: false, preciseDeltas: false, pointerMoved: true), wheel,
@@ -2857,7 +3303,6 @@ func runMenuBarTests() {
                      S.pointerMoved(from: CGPoint(x: 5, y: 5), to: CGPoint(x: 5.3, y: 5.2)),
                      S.pointerMoved(from: CGPoint(x: 5, y: 5), to: CGPoint(x: 6, y: 5))], [true, false, true],
                     "面板滚动: 指针挪开半个点以上才算动过,没记下出现位置按动过算")
-        typealias V = SystemVolumeStep
         expectEqual([V.apply(current: 0.31, muted: false, delta: wheel).volume == 0.31 + wheel,
                      V.apply(current: 0.98, muted: false, delta: wheel).volume == 1,
                      V.apply(current: 0.02, muted: false, delta: -wheel).volume == 0,

@@ -62,14 +62,21 @@ func TestMain(m *testing.M) {
 	// 系统时区不跟:用例都按启动时的 time.Local 拼时间,中途被换掉会对不上(换时区的用例自己设,digestschedule_test.go)。
 	localZoneLink = ""
 	canonicalMemoTTL = 0 // 各用例直接换 enrichCache,不让上一个用例记下的宽松匹配漏到下一个(见 canonicalMemoTTL)
+	lbBackfillPause = 0  // ListenBrainz 补交、收听同步、桥接查重读 listens 每页之间的间隔;测间隔本身的用例自己设
+	lbSubmitBackoff = 0  // 一次提交里重试前的等待
 	_ = os.Unsetenv("LYRIMUSE_CONFIG_DIR")
 	_ = os.Unsetenv("LYRIMUSE_CACHE_DIR")
 	_ = os.Setenv("HOME", sandbox)
 	missing := filepath.Join(os.TempDir(), "lyrimuse-no-such-external-app-data")
 	kugouLocalDirOverride = missing
 	kugouIPadLocalDirOverride = filepath.Join(missing, "ipad-kgLyric")
+	kugouLiteLocalDirOverride = filepath.Join(missing, "lite-kgLyric")
+	kugouLiteQueueOverride = filepath.Join(missing, "lite", "userCurrentPlayList.plist")
 	// 读播放器容器的用例都当有「完全磁盘访问」;测没授权的用例自己换(containergate_test.go)。
 	fullDiskAccessCheck = func() bool { return true }
+	// 提交 ListenBrainz 时按 ISRC 现查、按别名重查都不连真实 MusicBrainz;测它们的用例自己换(lbisrc_test.go)。
+	lbISRCLookup = func(context.Context, string) (mbISRCRecord, bool) { return mbISRCRecord{}, false }
+	lbAliasCredit = func(context.Context, string, string) (string, bool) { return "", false }
 	// Clash 控制口不连本机真实的那个;要测它的用例自己换。
 	clashControllerSockets = []string{filepath.Join(missing, "clash.sock")}
 	// 「代理」设置自动档同理:系统代理只认用例自己设的环境变量,不探本机的常用代理端口。
@@ -95,6 +102,7 @@ func TestMain(m *testing.M) {
 	neteaseUpcomingOverride = filepath.Join(missing, "playingList")
 	neteaseFMOverride = filepath.Join(missing, "fmPlay")
 	neteaseIPadKVOverride = filepath.Join(missing, "music_storage_keyValue.sqlite3")
+	streetVoiceDBOverride = filepath.Join(missing, "streetvoice_13.sqlite")
 	kugouUpcomingOverride = filepath.Join(missing, "currentPlayList.sqlite")
 	kugouIPadQueueOverride = filepath.Join(missing, "ipad", "currentPlayList.sqlite")
 	kugouIPadCurrentListOverride = filepath.Join(missing, "ipad", "userCurrentPlayList.plist")
@@ -103,6 +111,9 @@ func TestMain(m *testing.M) {
 	kugouConfigPlistOverride = filepath.Join(missing, "KugouConfigPlist.plist")
 	kugouLibraryDBOverride = filepath.Join(missing, "kugou3.sqlite")
 	kuwoLocalDirOverride = filepath.Join(missing, "KuwoLyric")
+	bodianDBOverride = filepath.Join(missing, "songDB.db")
+	bodianLyricDirOverride = filepath.Join(missing, "BodianLyric")
+	bodianLogDirOverride = filepath.Join(missing, "bdlog")
 	kuwoUpcomingOverride = filepath.Join(missing, "kwmusic.db")
 	cogUpcomingOverride = filepath.Join(missing, "DataModel.sqlite")
 	cogPrefsOverride = filepath.Join(missing, "org.cogx.cog.plist")
@@ -119,8 +130,10 @@ func TestMain(m *testing.M) {
 	// 网络翻译的 Google 那一家默认指向真实端点;单测一律跳过,免得经 machineTranslateLRC
 	// 的用例真的外发请求、还让 MyMemory 假服务器收不到请求。测它的用例自己指向假服务器。
 	googleTranslateEndpoint = ""
+	userKeyTranslateEndpoints = userKeyEndpoints{}
 	// 机翻链第 0 级(歌词源自带的译文)会问 YouTube Music;单测一律当作没有,要测它的用例自己换回 ytmusicTranslationsFor。
 	lyricsSourceTranslations = func(context.Context, string, string) map[string]string { return nil }
+	songLanguageDetector = func(context.Context, []string) ([]songLangGuess, error) { return nil, errOnDeviceUnavailable }
 	// 编目匹配的名字来源(Apple 目录反查 / YouTube Music 英文署名)会联网;单测一律当作「查成了、没有」,
 	// 要测它们的用例自己换(stubCatalogNameSources)。
 	catalogAppleTitleAliases = func(context.Context, string, string, float64) ([]string, error) { return nil, nil }

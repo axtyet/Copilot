@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 解析一页 `user.getrecenttracks` 响应:抽出 totalPages 和这一页的曲目行。
 ///
@@ -12,8 +14,8 @@ public enum LastfmRecentTracksPage {
     public struct Row: Equatable {
         public let artist: String
         public let title: String
-        /// nil = 这一行是"正在播放"、或响应里缺时间戳(两种情况原逻辑都只跳过计数,
-        /// 不影响写法收割——调用方仍应该把 artist/title 喂给收割函数)。
+        /// nil = 这一行是"正在播放"、响应里缺时间戳、或没有日期的老收听(`LastfmUndatedListens`)。都只跳过计数,
+        /// 不影响写法收割——调用方仍应该把 artist/title 喂给收割函数。
         public let uts: TimeInterval?
 
         public init(artist: String, title: String, uts: TimeInterval?) {
@@ -47,6 +49,7 @@ public enum LastfmRecentTracksPage {
             let uts = (t["date"] as? [String: Any])
                 .flatMap { $0["uts"] as? String }
                 .flatMap { TimeInterval($0) }
+                .flatMap { $0 < LastfmUndatedListens.earliest ? nil : $0 }
             return Row(artist: art, title: name, uts: uts)
         }
         return (rows, totalPages)

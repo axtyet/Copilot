@@ -40,6 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             AppExit.request(.unregisterLoginItemHelper)
             return
         }
+        // 开着哪几种窗口从这里记起,崩了下次启动补进那份报告(见 CrashOpenWindows)。
+        OpenWindowsObserver.start(notesDirectory: LogFiles.crashNotes)
         // 从磁盘映像 / 临时位置启动时先问要不要移走;必须在请走旧实例之前:移走就从新位置重开,不该先把在跑的那份关掉。
         AppLocationPrompt.runAtLaunch()
         terminateOlderInstances()
@@ -148,7 +150,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 排在启动的头一件:下面的启动步骤卡住也要报得上来。遥测记不记先按偏好定下,这时记下的卡顿当场落盘。
         TelemetryService.decideRecordingAtLaunch()
         MainThreadWatchdog.shared.setWindowProvider {
-            NSApp.windows.filter(\.isVisible).compactMap { $0.identifier?.rawValue }
+            OpenWindowsObserver.refresh()
+            return NSApp.windows.filter(\.isVisible).compactMap { $0.identifier?.rawValue }
                 + (MenuBarStatusItem.shared.isPanelOpen ? ["menubar-panel"] : [])
         }
         MainThreadWatchdog.shared.start()
@@ -218,9 +221,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 启动后把 Last.fm 信息页那批小图(头像/封面)提前解码进内存:那一页是用户点进
         // 设置才打开的,启动到点进去之间有充足的空窗,预热完再打开就不会闪占位符了
         // (触发点是 LastfmStatsService 首次实例化 → 后台读快照 → applySnapshot → prewarm)。
-        // 延后 3 秒,不跟启动本身抢资源;没连 Last.fm 的话快照读回来直接丢掉。
+        // 延后 3 秒,不跟启动本身抢资源;没连 Last.fm 的话快照读回来直接丢掉。经共用的 hub 实例化:两边的服务一起起来,
+        // 跟本机缓存的 5 秒那拍挂在 hub 上,只连 ListenBrainz 时也要走。
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-            _ = LastfmStatsService.shared
+            _ = ListeningStatsHub.shared
         }
         // 系统默认的 .help(_:) 悬浮提示延迟(NSInitialToolTipDelay,大约 1~1.5 秒)
         // 太长,容易被误以为悬浮提示没工作。这个值是 AppKit 从本 App 自己的 UserDefaults
@@ -250,6 +254,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PlayerQueryServer.shared.start()
         // 匿名遥测:开着时每天一条心跳、有新的崩溃报告各发一条(见 TelemetryService)。
         TelemetryService.shared.start()
+        // 面板顶部「点个 star」的记录;靠上次启动的版本认老用户,必须排在 WhatsNewCenter 前面。
+        StarPromptCenter.shared.start()
         // 这次启动的基准版本、面板顶部要不要出「已更新」(见 WhatsNewCenter)。
         WhatsNewCenter.shared.start()
         // 清掉上次留下的导入暂存请求;设了监视文件夹就开始监视(LyricsImportLibrary.swift)。
@@ -265,6 +271,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (Swift 语义,实测见 ConfigPortability.clearAllConfig 上那段),所以这里必须
         // 显式按持久化的值应用一次。
         NSApp.setActivationPolicy(settings.showInDock ? .regular : .accessory)
+        // 节日里换程序坞图标,要排在上一句后面(见 FestivalDockIconController)。
+        FestivalDockIconController.shared.start()
         // LocalPlaybackSource 自己不读 UserDefaults(它在 LyrimuseCore 里,够不到 AppSettings),下面这几项
         // 启动时不推一次的话它会一直用默认值,用户的选择要等到下次在设置页里改动才生效。
         LocalPlaybackSource.shared.chineseVariant = settings.lyricsChineseVariant
@@ -394,6 +402,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 那只有一次机会,见 UnknownPlayerNotifier.ensureAuthorized。
         UnknownPlayerNotifier.shared.registerCategory()
         UnknownPlayerNotifier.shared.start()
+        // Firefox 系浏览器在放歌、没装 Lyrimuse 扩展时提醒一次(按钮也在上面那张通知类别表里)。
+        BrowserExtensionNotifier.shared.start()
         // 补搜 / 全量扫库跑完时弹一条结果通知。delegate 由上面 registerCategory 设好(点通知的分流在那边)。
         LyricsSweepNotifier.shared.start()
         // Last.fm 授权失效(打卡停了)时弹一条系统通知,点它打开 Last.fm 设置页。
@@ -404,12 +414,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ReportingSwitchNotifier.shared.start()
         // Last.fm 账号跟 Spotify 的连接:设置里提示会不会重复记,排除了 Spotify 又过期时弹通知。
         LastfmSpotifyLinkMonitor.shared.start()
+        ListenBrainzServicesMonitor.shared.start()
+        // Last.fm 与 ListenBrainz 之间的自动同步(默认关,两页「规则」段):每隔几分钟看一次到没到点。
+        ListenSyncService.startAutoScheduler()
         // 换歌时弹一条系统通知(默认关,设置 › 通用 › 通知)。点通知的分流在 UnknownPlayerNotifier 的 delegate。
         NowPlayingNotifier.shared.start()
         // Discord「正在听」(默认关,设置 › Discord)。
         DiscordPresenceController.shared.start()
+        // Discord 页的头像和预览横幅色:连上就先取好,进页面时第一帧就是最终的样子。
+        DiscordAvatarStore.warmUp()
         // 网页歌词、OBS 输出的本地服务(默认关,设置 › 歌词显示 › 歌词窗口 / 悬浮歌词)。
         WebLyricsServer.startAll()
+        // Firefox 系浏览器的扩展通道:装着 Firefox 系浏览器才监听(02 章决策 365)。先在后台扫一遍装着哪些,主线程上不碰磁盘。
+        GeckoBrowsers.warmUp { MainActor.assumeIsolated { BrowserExtensionServer.shared.startIfNeeded() } }
+        BrowserExtensionServer.shared.watchBrowserLaunches()
         // 捕获 openSettings/openWindow 这两个环境 action 的隐藏锚点窗口(见该文件注释)。
         MenuBarSceneActions.install()
 
@@ -423,7 +441,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !player.bundleIdentifier.isEmpty else { return nil }
             let ids = PlayerBundleAliases.all(for: player.bundleIdentifier)
             guard !NSWorkspace.shared.runningApplications.contains(where: { $0.bundleIdentifier.map(ids.contains) ?? false }),
-                  let playerURL = PlayerBundleAliases.applicationURL(forBundleID: player.bundleIdentifier) else { return nil }
+                  let playerURL = PlayerBundleAliases.applicationURL(forBundleID: player.bundleIdentifier, launching: true) else { return nil }
             return (ids, playerURL)
         }
         if !launches.isEmpty { PlayerLaunchFocusGuard.begin(launching: launches.map(\.ids)) }
@@ -483,36 +501,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // **没有任何普通窗口可见**时还原**一扇**最小化窗口,有一扇可见就什么都不做——设置窗开着、
     // 歌词窗口最小化时,点 Dock 就会没反应。见 AuxiliaryWindowActivation.bringOpenWindowsForward 的注释。
     //
-    // 再补一条兜底,保证**每一下点击都有可见结果**:App **本来就在前台**、开着的窗口也本来就全在
-    // 最前面(比如用户正在设置窗里,又去点了一下 Dock 图标;或者上一下点击已经把窗口带回来了、
-    // 用户再点一下)时,"带回来"什么都改变不了,这时落回开歌词窗口那条路:要防的是"**替代**还原动作
-    // 去抢开歌词窗口",不是"设置开着就永远不准开";歌词窗口本来就在最前面时这一步只是把它再 front 一次。
-    //
-    // "本来就在前台"这个前提**必须**有:从别的 App 点 Dock 切回来的那一下,激活本身就把窗口带到
-    // 前台了(那就是可见结果),这一下不能再多开歌词窗口。判据不能用 NSApp.isActive(reopen 跑的
-    // 时候它已经是 true)、也不能只看 didBecomeActive 有没有到——它跟 reopen 谁先到两种顺序都有
-    // (多数是 didBecomeActive 早 ~100ms,偶尔 reopen 早 1ms),所以两头都记:
-    // didResignActive 把 isActiveForReopen 清掉、didBecomeActive 设上并记时间,reopen 时
-    // 「标记还没设上」或「设上不到 1 秒」都算"这一下是切回来的点击"。
-    private var isActiveForReopen = false
-    private var becameActiveAt = Date.distantPast
+    // 有窗口开着时每一下点击都只"带回来",App 本来就在前台、窗口本来就在最前面(这一下什么都没变)也一样:
+    // 别在这时落回开歌词窗口,不然设置窗开着时连点 Dock 每一下都弹歌词窗口(07 章决策 240)。
     /// 见 applicationShouldHandleReopen —— 延后开歌词窗口的那个任务。
     private var reopenLyricsTask: Task<Void, Never>?
     private let reopenLogger = Logger(subsystem: "me.yudaotor.lyrimuse", category: "reopen")
-
-    func applicationDidBecomeActive(_ notification: Notification) {
-        isActiveForReopen = true
-        becameActiveAt = Date()
-    }
-
-    func applicationDidResignActive(_ notification: Notification) {
-        isActiveForReopen = false
-    }
-
-    /// 这次 reopen 之前 App 是否早已在前台(而不是被这一下点击激活的)。
-    private var wasAlreadyActiveBeforeReopen: Bool {
-        isActiveForReopen && Date().timeIntervalSince(becameActiveAt) > 1.0
-    }
 
     /// 这次 reopen 的发送方,进日志:`<pid> <进程路径>`;发送方已经退出、查不到路径时是 `<pid> (exited)`,不是 Apple Event
     /// 送来的是 `(no apple event)`。发送方读 `keySenderPIDAttr`,别读 `keyAddressAttr`:那是目标地址,LaunchServices 送来的
@@ -542,24 +535,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             reopenLogger.notice("reopen: lyrics window suppressed (immediate)")
             return false
         }
-        // 设置/歌词管理/歌词窗口/引导四扇里只要还有一扇开着(哪怕被最小化),就把它们带回来——
-        // 还原被最小化的、把最前那扇带到前台;只有一扇都没开、或者 App 本来就在前台且开着的
-        // 窗口本来就全在最前面(这一下什么都没变)时才落到下面开歌词窗口。理由见上面声明前那段注释。
+        // 启动阶段的 reopen 不走下面激活 App 的开窗路:`open -g` 冷启动时 LaunchServices 也发 reopen(07 章决策 227)。
+        if LyricsWindowLaunchRestorer.takeReopen({ [weak self] in self?.handleReopen() }) { return false }
+        handleReopen()
+        return false
+    }
+
+    /// reopen 过了通知抑制和启动阶段之后的处理:带回开着的窗口,或开歌词窗口。
+    private func handleReopen() {
+        // 设置/歌词管理/歌词窗口/引导四扇里只要还有一扇开着(哪怕被最小化),就只把它们带回来——
+        // 还原被最小化的、把最前那扇带到前台,不开歌词窗口;一扇都没开时才落到下面开歌词窗口。
+        // 理由见上面声明前那段注释。
         if AuxiliaryWindowActivation.hasAnyOpen {
-            let wasActive = wasAlreadyActiveBeforeReopen
             let r = AuxiliaryWindowActivation.bringOpenWindowsForward()
-            reopenLogger.notice("reopen: auxiliary window(s) open → restored=\(r.restored, privacy: .public) fronted=\(r.fronted, privacy: .public) alreadyFront=\(r.alreadyFront, privacy: .public) wasActive=\(wasActive, privacy: .public)")
-            if r.foundNone {
-                // 计数器说有窗口开着、枚举却一扇都没找到:按"一扇都没开"处理,别卡在什么都不做上。
-                reopenLogger.notice("reopen: counter says open but no window found, falling through to lyrics window")
-                // 顺手把账对平——这一刻正是"计数器跟现实对不上"的现场。不对的话计数器会永久
-                // 停在 >0,.accessory 再也还原不回去(见 AuxiliaryWindowActivation.reconcile)。
-                AuxiliaryWindowActivation.reconcile(reason: "reopen found no auxiliary window")
-            } else if r.alreadyFront && wasActive {
-                reopenLogger.notice("reopen: app already in front and nothing to bring forward, falling through to lyrics window")
-            } else {
-                return false
-            }
+            reopenLogger.notice("reopen: auxiliary window(s) open → restored=\(r.restored, privacy: .public) fronted=\(r.fronted, privacy: .public) alreadyFront=\(r.alreadyFront, privacy: .public)")
+            guard r.foundNone else { return }
+            // 计数器说有窗口开着、枚举却一扇都没找到:按"一扇都没开"处理,别卡在什么都不做上。
+            reopenLogger.notice("reopen: counter says open but no window found, falling through to lyrics window")
+            // 顺手把账对平——这一刻正是"计数器跟现实对不上"的现场。不对的话计数器会永久
+            // 停在 >0,.accessory 再也还原不回去(见 AuxiliaryWindowActivation.reconcile)。
+            AuxiliaryWindowActivation.reconcile(reason: "reopen found no auxiliary window")
         }
         reopenLyricsTask?.cancel()
         reopenLyricsTask = Task { @MainActor in
@@ -573,7 +568,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.reopenLogger.notice("reopen: opening lyrics window")
             AppActions.shared.openLyricsWindow?()
         }
-        return false
     }
 
     private func isLyricsOnReopenSuppressed() -> Bool {
@@ -599,14 +593,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (restoreIfPristine),不补这一次就会把那几项改动回滚成旧值。
         AppSettingsMirror.write()
         let saveConfig = ConfigStore.shared.isDirty
-        guard saveConfig || TelemetryActivity.shared.hasPendingWrites else { return .terminateNow }
+        // 性能累计补一次读数:排进遥测写盘队列,下面判断有没有没落盘的记账时会等它写完(14 章决策 310)。
+        TelemetryService.shared.samplePerformanceAtQuit()
+        // 新装机器装机当天第一次退出:当天小结按 quit 发一次,最多等 2 秒(14 章决策 310)。
+        let firstDay = QuitGate()
+        let sendingFirstDay = TelemetryService.shared.sendFirstDayAtQuit { firstDay.finish() }
+        guard saveConfig || TelemetryActivity.shared.hasPendingWrites || sendingFirstDay else { return .terminateNow }
         TelemetryActivity.shared.flushPendingWrites(timeout: 1) {
             Task { @MainActor in
                 if saveConfig { _ = await ConfigStore.shared.save() }
+                if sendingFirstDay { await firstDay.wait() }
                 NSApp.reply(toApplicationShouldTerminate: true)
             }
         }
         return .terminateLater
+    }
+
+    /// 退出时等一件在主线程上收尾的事:`finish()` 之后 `wait()` 立刻返回,之前就等到 `finish()`。
+    @MainActor private final class QuitGate {
+        private var finished = false
+        private var waiter: CheckedContinuation<Void, Never>?
+
+        func finish() {
+            finished = true
+            waiter?.resume()
+            waiter = nil
+        }
+
+        func wait() async {
+            guard !finished else { return }
+            await withCheckedContinuation { waiter = $0 }
+        }
     }
 
     // MARK: - 滚轮兜底转发
@@ -722,22 +739,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
     }
 
-    /// 看不见歌词的三种情况,任意一个成立就停逐字渲染:锁屏、熄屏(不一定锁屏,取决于「需要密码」的延迟)、
-    /// 快速切换到另一个用户。分开记、合起来判:熄屏之后又锁上,醒来时屏幕亮了但还锁着,不能提前恢复。
+    /// 看不见歌词的四种情况,任意一个成立就停逐字渲染:锁屏、熄屏(不一定锁屏,取决于「需要密码」的延迟)、系统睡眠、
+    /// 快速切换到另一个用户。分开记、合起来判:熄屏之后又锁上,醒来时屏幕亮了但还锁着,不能提前恢复;系统半夜自己醒一下
+    ///(屏幕没亮)时睡眠结束、熄屏还在,也不恢复。
     private var screenIsLocked = false
     private var screensAreAsleep = false
+    private var systemIsAsleep = false
     private var sessionIsInactive = false
 
     private func applyScreenHidden() {
-        let hidden = screenIsLocked || screensAreAsleep || sessionIsInactive
+        let hidden = screenIsLocked || screensAreAsleep || systemIsAsleep || sessionIsInactive
         NotchLockScreenPresenter.setLocked(screenIsLocked && !sessionIsInactive)
         // 锁屏上摆着灵动岛(「锁屏时显示」)、屏幕亮着时歌词那一拍照走,不然锁屏上的歌词不按时换句、不逐字填色。
         let lockScreenShowsLyrics = NotchLockScreenPresenter.isPresenting && !screensAreAsleep
         LocalPlaybackSource.shared.setScreenLocked(hidden && !lockScreenShowsLyrics)
-        ScreenVisibility.shared.setHidden(hidden)
+        ScreenVisibility.shared.setHidden(hidden, lockScreenShowsNotch: lockScreenShowsLyrics)
+        ScreenLockState.shared.noteDisplay(asleep: screensAreAsleep)
     }
 
-    /// 锁屏/解锁、熄屏/唤醒、切换用户时暂停或恢复歌词那一拍(三种情况合起来判,见 applyScreenHidden 上面那段)。
+    /// 屏幕熄 / 亮的通知来过几次,`rereadDisplayAfterWake` 用它认出读的那会儿状态又变了。
+    private var displayEvents = 0
+
+    /// 系统醒来后重读一次屏幕真的熄没熄:漏收了亮屏通知时不至于一直当作看不见。只往亮着纠正。读在后台
+    ///(跟 WindowServer 的往返),读的期间又来了熄屏 / 亮屏通知就不用这次的结果。
+    private func rereadDisplayAfterWake() {
+        guard screensAreAsleep else { return }
+        let events = displayEvents
+        Task { [weak self] in
+            let asleep = await Task.detached(priority: .utility) { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }.value
+            guard let self, !asleep, events == self.displayEvents, self.screensAreAsleep else { return }
+            self.screensAreAsleep = false
+            self.applyScreenHidden()
+        }
+    }
+
+    /// 锁屏/解锁、熄屏/唤醒、系统睡眠/醒来、切换用户时暂停或恢复歌词那一拍(几种情况合起来判,见 applyScreenHidden 上面那段)。
     ///
     /// 锁屏那两个通知在 **DistributedNotificationCenter**,不是 NotificationCenter.default
     /// 也不是 NSWorkspace 的那个 —— 挂错地方会静默永不触发。
@@ -756,8 +792,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let workspace = NSWorkspace.shared.notificationCenter
         let workspaceEvents: [(NSNotification.Name, (AppDelegate) -> Void)] = [
-            (NSWorkspace.screensDidSleepNotification, { $0.screensAreAsleep = true }),
-            (NSWorkspace.screensDidWakeNotification, { $0.screensAreAsleep = false }),
+            (NSWorkspace.screensDidSleepNotification, { $0.screensAreAsleep = true; $0.displayEvents += 1 }),
+            (NSWorkspace.screensDidWakeNotification, { $0.screensAreAsleep = false; $0.systemIsAsleep = false; $0.displayEvents += 1 }),
+            (NSWorkspace.willSleepNotification, { $0.systemIsAsleep = true }),
+            (NSWorkspace.didWakeNotification, { $0.systemIsAsleep = false; $0.rereadDisplayAfterWake() }),
             (NSWorkspace.sessionDidResignActiveNotification, { $0.sessionIsInactive = true }),
             (NSWorkspace.sessionDidBecomeActiveNotification, { $0.sessionIsInactive = false }),
         ]

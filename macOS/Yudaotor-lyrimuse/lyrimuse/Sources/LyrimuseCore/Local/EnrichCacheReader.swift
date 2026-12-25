@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 // 读引擎自己维护的那份磁盘缓存(lyrimuse-engine/enrich.go 的 enrichEntry,路径由 lyrimuse-engine/main.go 拼出来)。
 // key 是"歌手|歌名|专辑"(跟引擎 enrichKey 的拼法一致),value 里已经有解析好的歌词 —— 本地数据源靠这个拿歌词,
@@ -28,9 +30,16 @@ public final class EnrichCacheEntry: Decodable, Sendable {
     /// 从别的源借来的假名标注(引擎 enrichEntry.LyricsKana,一行 `[kana:]` 加借到的那些正文行),正文自己不带
     /// `[kana:]` 时读音按它标,见 KanaAnnotation.parse(lrc:donor:)。不在正文小文件里。
     let lyricsKana: String?
+    /// 用户在歌词管理里手改的假名标注(引擎 enrichEntry.LyricsKanaUser),逐行盖在 lyricsKana / 正文自带的上面。不在正文小文件里。
+    let lyricsKanaUser: String?
+    /// 用户手改过的那几句罗马音的指纹(引擎 enrichEntry.LyricsRomaUser),见 `UserReading.userLines`。
+    let lyricsRomaUser: String?
     let lyricsSource: String?
-    /// 这份歌词在源网站上的页面(引擎 `lyrics_source_url`,只有 Megalobiz、AMLL 给),来源处的链接用,见 `LyricsSourceLink`。
+    /// 这份歌词在源网站上的页面(引擎 `lyrics_source_url`,只有 `LyricsSourceLink.pageHosts` 里的源给),来源处的链接用。
     let lyricsSourceURL: String?
+    /// 主歌词、纯文本兜底要跟着显示的出处(引擎 `lyrics_credit`、`plain_lyrics_credit`),见 `LyricsCredit`。
+    let lyricsCredit: LyricsCredit?
+    let plainLyricsCredit: LyricsCredit?
     /// 主歌词那份的正文从哪来(引擎 `lyrics_origin`):`local` 读自本机、`net` 联网取的,没有 = 不知道。只给遥测用。
     let lyricsOrigin: String?
     let coverSource: String?
@@ -84,6 +93,8 @@ public final class EnrichCacheEntry: Decodable, Sendable {
     let kugouURL: String?
     // 酷我网页歌曲页(引擎的 enrichEntry.KuwoURL,用酷我放这首时按它记下的曲目 id 拼的)。只喂 PlatformLinks.kuwoSong。
     let kuwoURL: String?
+    // 街声网页歌曲页(引擎的 enrichEntry.StreetVoiceURL,用街声放这首时从它的歌曲缓存里认出来的)。只喂 PlatformLinks.streetVoiceSong。
+    let streetVoiceURL: String?
     // 各播放器报的这一首的曲目 id(引擎的 enrichEntry.PlayerSongIDs,键是 bundle id)。只用洛雪那一项,喂
     // PlatformLinks.lxMusicPlatform。
     let playerSongIDs: [String: String]?
@@ -105,8 +116,11 @@ public final class EnrichCacheEntry: Decodable, Sendable {
     // 22 位 base62)。解码,只喂 PlatformLinks.spotifySong;缓存里另一个 spotify_url 是
     // 本地拼的搜索页兜底,刻意不读。
     let spotifyTrackID: String?
-    // 这条录音的 ISRC(引擎的 enrichEntry.ISRCs,见 lyrimuse-engine/recordingisrc.go)。只喂歌名别名推断(EnrichTitleAliases)。
+    // 这条录音的 ISRC(引擎的 enrichEntry.ISRCs,见 lyrimuse-engine/recordingisrc.go)。喂歌名别名推断(EnrichTitleAliases)
+    // 和收听行点开 MusicBrainz 录音页(confidentISRC)。
     let isrcs: [String]?
+    // 每个号的证据级别(引擎的 enrichEntry.ISRCLevels:player / verified / searched)。只喂 confidentISRC。
+    let isrcLevels: [String: String]?
     // 所在歌曲实体的 id(引擎的 enrichEntry.Song,实体表全量重建时写)。喂实体别名表(SongEntityFamilies)和链接借用。
     let song: String?
     // 在实体里所在共享组的编号(引擎的 enrichEntry.SongShare,只比相等,0 号不写)。只喂链接借用(platformLinks(for:siblings:))。
@@ -119,7 +133,7 @@ public final class EnrichCacheEntry: Decodable, Sendable {
     // Amazon Music 曲目页(引擎的 enrichEntry.AmazonURL,用 Amazon Music 放这首时从它日志里的 ASIN 拼的)。
     // 只喂 PlatformLinks.amazonSong。
     let amazonURL: String?
-    // YouTube Music 歌曲页(引擎的 enrichEntry.YouTubeMusicURL,用 Kaset 或 Pear Desktop 放这首时按它报的 videoId 拼的)。
+    // YouTube Music 歌曲页(引擎的 enrichEntry.YouTubeMusicURL,用 Kaset、Pear Desktop、ytm-rs 放这首时按它报的 videoId 拼的)。
     // 只喂 PlatformLinks.youtubeMusicSong。
     let youtubeMusicURL: String?
     // 各播放器自己给这首记下的封面地址(引擎的 enrichEntry.PlayerCovers,键是播放器 bundle id)。只喂 playerCoverURLs。
@@ -133,7 +147,7 @@ public final class EnrichCacheEntry: Decodable, Sendable {
     let youtubeMusicAlbum: String?
     // 用 Kaset 放的这一版是 MV 版本(引擎的 enrichEntry.YouTubeMusicMV),界面专辑位写「MV」。
     let youtubeMusicMV: Bool?
-    // 播放器把这一首记成有声内容(引擎的 enrichEntry.PlayerSpoken,酷狗听书、酷我的说话类内容)。只喂 kugouSpokenVerdict、kuwoSpokenVerdict。
+    // 播放器把这一首记成有声内容(引擎的 enrichEntry.PlayerSpoken,酷狗听书、酷我和波点的说话类内容)。只喂 kugouSpokenVerdict、kuwoSpokenVerdict、bodianSpokenVerdict。
     let playerSpoken: Bool?
     // 这首歌的语种真值(lyrimuse-engine/enrich.go 的 enrichEntry.SongLanguage,取值
     // "yue"=粤语/"cmn"=普通话/空=没判出来),给粤拼罗马音开关用——光看歌词文字认不出
@@ -185,8 +199,12 @@ public final class EnrichCacheEntry: Decodable, Sendable {
         case lyricsSongwriters = "lyrics_songwriters"
         case playerLyrics = "player_lyrics"
         case lyricsKana = "lyrics_kana"
+        case lyricsKanaUser = "lyrics_kana_user"
+        case lyricsRomaUser = "lyrics_roma_user"
         case lyricsSource = "lyrics_source"
         case lyricsSourceURL = "lyrics_source_url"
+        case lyricsCredit = "lyrics_credit"
+        case plainLyricsCredit = "plain_lyrics_credit"
         case lyricsOrigin = "lyrics_origin"
         case coverSource = "cover_source"
         case coverURL = "cover_url"
@@ -206,6 +224,7 @@ public final class EnrichCacheEntry: Decodable, Sendable {
         case sodaURL = "soda_url"
         case kugouURL = "kugou_url"
         case kuwoURL = "kuwo_url"
+        case streetVoiceURL = "streetvoice_url"
         case playerSongIDs = "player_song_ids"
         case playerAlbumIDs = "player_album_ids"
         case sodaAlbumID = "soda_album_id"
@@ -220,6 +239,7 @@ public final class EnrichCacheEntry: Decodable, Sendable {
         case youtubeMusicArtistID = "youtube_music_artist_id"
         case spotifyTrackID = "spotify_track_id"
         case isrcs
+        case isrcLevels = "isrc_levels"
         case song
         case songShare = "song_share"
         case lyricsEntityOrigin = "lyrics_entity_origin"
@@ -275,8 +295,12 @@ public final class EnrichCacheEntry: Decodable, Sendable {
         lyricsSongwriters = try c.decodeIfPresent([String].self, forKey: .lyricsSongwriters)
         playerLyrics = try? c.decodeIfPresent([String: PlayerLyricsVersion].self, forKey: .playerLyrics)
         lyricsKana = try c.decodeIfPresent(String.self, forKey: .lyricsKana)
+        lyricsKanaUser = try? c.decodeIfPresent(String.self, forKey: .lyricsKanaUser)
+        lyricsRomaUser = try? c.decodeIfPresent(String.self, forKey: .lyricsRomaUser)
         lyricsSource = try c.decodeIfPresent(String.self, forKey: .lyricsSource)
         lyricsSourceURL = try? c.decodeIfPresent(String.self, forKey: .lyricsSourceURL)
+        lyricsCredit = try? c.decodeIfPresent(LyricsCredit.self, forKey: .lyricsCredit)
+        plainLyricsCredit = try? c.decodeIfPresent(LyricsCredit.self, forKey: .plainLyricsCredit)
         lyricsOrigin = try? c.decodeIfPresent(String.self, forKey: .lyricsOrigin)
         coverSource = try c.decodeIfPresent(String.self, forKey: .coverSource)
         coverURL = try c.decodeIfPresent(String.self, forKey: .coverURL)
@@ -297,6 +321,7 @@ public final class EnrichCacheEntry: Decodable, Sendable {
         sodaURL = try c.decodeIfPresent(String.self, forKey: .sodaURL)
         kugouURL = try? c.decodeIfPresent(String.self, forKey: .kugouURL)
         kuwoURL = try? c.decodeIfPresent(String.self, forKey: .kuwoURL)
+        streetVoiceURL = try? c.decodeIfPresent(String.self, forKey: .streetVoiceURL)
         playerSongIDs = try? c.decodeIfPresent([String: String].self, forKey: .playerSongIDs)
         playerAlbumIDs = try? c.decodeIfPresent([String: String].self, forKey: .playerAlbumIDs)
         sodaAlbumID = try c.decodeIfPresent(String.self, forKey: .sodaAlbumID)
@@ -311,6 +336,7 @@ public final class EnrichCacheEntry: Decodable, Sendable {
         youtubeMusicArtistID = try c.decodeIfPresent(String.self, forKey: .youtubeMusicArtistID)
         spotifyTrackID = try c.decodeIfPresent(String.self, forKey: .spotifyTrackID)
         isrcs = try c.decodeIfPresent([String].self, forKey: .isrcs)
+        isrcLevels = try c.decodeIfPresent([String: String].self, forKey: .isrcLevels)
         song = try c.decodeIfPresent(String.self, forKey: .song)
         songShare = try c.decodeIfPresent(Int.self, forKey: .songShare)
         lyricsEntityOrigin = try c.decodeIfPresent(String.self, forKey: .lyricsEntityOrigin)
@@ -399,6 +425,10 @@ public struct EnrichCacheLyrics {
     public let playerVersions: [String: PlayerLyricsVersion]
     /// 借来的假名标注(见 EnrichCacheEntry.lyricsKana),没有时为空串。
     public let kanaDonor: String
+    /// 用户手改的假名标注(见 EnrichCacheEntry.lyricsKanaUser),没有时为空串。
+    public var kanaUser: String = ""
+    /// 用户手改过的那几句罗马音的指纹(见 EnrichCacheEntry.lyricsRomaUser),没有时为空串。
+    public var romaUser: String = ""
     public let instrumental: Bool
     /// 这首歌已经被完整解析过一轮了吗(见 EnrichCacheEntry.ts)。
     /// 它为 true 而 lyrics 为空,就是"搜过了,确实没有"——UI 靠这个区别把
@@ -438,6 +468,9 @@ public struct EnrichCacheLyrics {
     public let lyricsOrigin: String
     /// 纯文本兜底来自哪个源(条目的 `plain_lyrics_source`),没有为空串。
     public let plainLyricsSource: String
+    /// 主歌词、纯文本兜底各自要跟着显示的出处,没有为 nil。
+    public var lyricsCredit: LyricsCredit? = nil
+    public var plainLyricsCredit: LyricsCredit? = nil
 }
 
 @MainActor
@@ -594,14 +627,20 @@ public enum EnrichCacheReader {
     public static func headerAliases(artist: String, title: String, album: String) -> [LRCParser.HeaderIdentity] {
         let key = EnrichCacheKeys.normalizedKey(artist: artist, title: title, album: album)
         guard let song = currentEntry(key)?.song, !song.isEmpty, let all = loadEntries() else { return [] }
-        return headerAliases(song: song, ownKey: key, in: all)
+        // 每次重载歌词都要取:按 songIndex 取同曲写法,别整本缓存逐条比 song(主线程上随条数涨,见 18 章决策 87)。
+        return headerAliases(ownKey: key, sortedSongKeys: songIndex(in: all)[song] ?? [])
     }
 
     static let maxHeaderAliases = 12
 
     public nonisolated static func headerAliases(song: String, ownKey: String, in all: [String: EnrichCacheEntry]) -> [LRCParser.HeaderIdentity] {
+        headerAliases(ownKey: ownKey, sortedSongKeys: all.compactMap { $0.value.song == song ? $0.key : nil }.sorted())
+    }
+
+    /// `sortedSongKeys`:同曲各写法的 key,按键排序(`songIndex` 的一格)。
+    public nonisolated static func headerAliases(ownKey: String, sortedSongKeys: [String]) -> [LRCParser.HeaderIdentity] {
         var out: [LRCParser.HeaderIdentity] = []
-        for k in all.compactMap({ $0.value.song == song && $0.key != ownKey ? $0.key : nil }).sorted() {
+        for k in sortedSongKeys where k != ownKey {
             let parts = k.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
             guard parts.count == 3 else { continue }
             let identity = LRCParser.HeaderIdentity(title: parts[1], artist: parts[0])
@@ -711,6 +750,7 @@ public enum EnrichCacheReader {
         let so = lender { PlatformLinks.sodaTrackURL($0.sodaURL ?? "") != nil }
         let kg = lender { PlatformLinks.kugouSongURL($0.kugouURL ?? "") != nil }
         let kw = lender { PlatformLinks.kuwoSongURL($0.kuwoURL ?? "") != nil }
+        let sv = lender { PlatformLinks.streetVoiceSongURL($0.streetVoiceURL ?? "") != nil }
         let rawQQ = qq.qqMusicURL ?? ""
         // 搜索兜底链接不当"歌曲页"给出去,理由见 PlatformLinks.isQQSearchFallback
         let qqSong = (!rawQQ.isEmpty && !PlatformLinks.isQQSearchFallback(rawQQ))
@@ -744,13 +784,15 @@ public enum EnrichCacheReader {
                 ? nil : kk.kkboxURL.flatMap { URL(string: $0) },
             kkboxArtistWeb: PlatformLinks.kkboxArtistWebURL(songPage: kk.kkboxURL ?? "", artistID: own(entry.kkboxArtistID, kk.kkboxArtistID)),
             lxMusicPlatform: PlatformLinks.lxMusicPlatform(songID: entry.playerSongIDs?[PlaybackPlayer.lxMusic.bundleIdentifier]),
-            // 本条自己的(引擎存的、酷我记下的曲目 id、洛雪 kw_ id)都没有,才借同一首别的写法存的。
+            // 本条自己的(引擎存的、酷我和波点音乐记下的曲目 id、洛雪 kw_ id)都没有,才借同一首别的写法存的。波点的曲目 id 就是酷我的。
             kuwoSong: PlatformLinks.kuwoSongURL(entry.kuwoURL ?? "")
                 ?? PlatformLinks.kuwoSongURL(kuwoSongID: entry.playerSongIDs?[PlaybackPlayer.kuwo.bundleIdentifier])
+                ?? PlatformLinks.kuwoSongURL(kuwoSongID: entry.playerSongIDs?[PlaybackPlayer.bodian.bundleIdentifier])
                 ?? PlatformLinks.kuwoSongURL(lxSongID: entry.playerSongIDs?[PlaybackPlayer.lxMusic.bundleIdentifier])
                 ?? PlatformLinks.kuwoSongURL(kw.kuwoURL ?? ""),
             kugouSong: PlatformLinks.kugouSongURL(kg.kugouURL ?? ""),
-            kugouAlbum: PlatformLinks.kugouAlbumURL(id: entry.playerAlbumIDs?[PlaybackPlayer.kugou.bundleIdentifier]))
+            kugouAlbum: PlatformLinks.kugouAlbumURL(id: entry.playerAlbumIDs?[PlaybackPlayer.kugou.bundleIdentifier]),
+            streetVoiceSong: PlatformLinks.streetVoiceSongURL(sv.streetVoiceURL ?? ""))
         return links.isEmpty ? nil : links
     }
 
@@ -786,6 +828,14 @@ public enum EnrichCacheReader {
         guard let entry = currentEntry(key) else { return nil }
         return spokenVerdict(playerSpoken: entry.playerSpoken,
                              playerSongID: entry.playerSongIDs?[PlaybackPlayer.kuwo.bundleIdentifier])
+    }
+
+    /// 波点放的这一首是不是说话类内容。它的会话从不报专辑,引擎按它本机记的专辑 id 问酷我(kuwospoken.go 的
+    /// kuwoAlbumSpokenVerdict),结论到了才记曲目 id,所以有 id、没标记就是歌。零网络。
+    public static func bodianSpokenVerdict(artist: String, title: String, album: String) -> Bool? {
+        guard let entry = currentEntry(EnrichCacheKeys.normalizedKey(artist: artist, title: title, album: album)) else { return nil }
+        return spokenVerdict(playerSpoken: entry.playerSpoken,
+                             playerSongID: entry.playerSongIDs?[PlaybackPlayer.bodian.bundleIdentifier])
     }
 
     /// 条目里的有声标记 → 结论:记了有声是 true;没记、但引擎已经按这家播放器的本机数据记下了歌曲 id(同一次读出来的)是 false;
@@ -863,8 +913,15 @@ public enum EnrichCacheReader {
     /// relay,本地模式压根不看。一次 stat,比重新解析几 MB 的 JSON 便宜得多。
     public static var fileModificationDate: Date? { currentSource().mtime }
 
+    /// 这几份缓存文件的 mtime 都从这里取(段内段外、前台后台比的是同一种值)。别换回 `attributesOfItem`:它每次都按属主、
+    /// 属组查一遍用户名和组名(getpwuid_r / getgrgid_r),主线程上段外当场 stat 时跟着等目录服务(见 14 章决策 327)。
     private nonisolated static func mtime(of url: URL) -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        FileIO.modificationDate(url)
+    }
+
+    private nonisolated static func inode(of url: URL) -> UInt64? {
+        var info = stat()
+        return lstat(url.path, &info) == 0 ? UInt64(info.st_ino) : nil
     }
 
     /// 此刻该读哪一份:精简索引存在、不比主缓存旧(容 5 秒 —— 引擎先写主缓存、最后写索引,中间有
@@ -907,7 +964,7 @@ public enum EnrichCacheReader {
     }
 
     private static func indexIsMainCache() -> Bool {
-        let inodes = scopedDisk.map { ($0.index.inode, $0.cache.inode) } ?? (fileStat(indexURL).inode, fileStat(cacheURL).inode)
+        let inodes = scopedDisk.map { ($0.index.inode, $0.cache.inode) } ?? (inode(of: indexURL), inode(of: cacheURL))
         guard let a = inodes.0, let b = inodes.1 else { return false }
         return a == b
     }
@@ -966,6 +1023,8 @@ public enum EnrichCacheReader {
             songwriters: entry.lyricsSongwriters ?? [],
             playerVersions: instrumental ? [:] : entry.playerLyrics ?? [:],
             kanaDonor: shown(entry.lyricsKana ?? ""),
+            kanaUser: shown(entry.lyricsKanaUser ?? ""),
+            romaUser: shown(entry.lyricsRomaUser ?? ""),
             instrumental: instrumental,
             resolved: (entry.ts ?? 0) > 0,
             isCantonese: entry.songLanguage == songLanguageCantonese,
@@ -978,7 +1037,9 @@ public enum EnrichCacheReader {
             storedLyrics: lyrics,
             lyricsSource: entry.lyricsSource ?? "",
             lyricsOrigin: entry.lyricsOrigin ?? "",
-            plainLyricsSource: entry.plainLyricsSource ?? ""
+            plainLyricsSource: entry.plainLyricsSource ?? "",
+            lyricsCredit: entry.lyricsCredit,
+            plainLyricsCredit: entry.plainLyricsCredit
         )
     }
 
@@ -1004,6 +1065,12 @@ public enum EnrichCacheReader {
         public var manualPickSHA: String = ""
         /// 这份歌词在源网站上的页面(`lyrics_source_url`),搜索候选歌词面板「当前使用」那条的来源链接用。
         public var lyricsSourceURL: String = ""
+        /// 这份歌词要跟着显示的出处(`lyrics_credit`),「当前使用」那条的署名、导出和重新采纳用。
+        public var lyricsCredit: LyricsCredit? = nil
+        /// 纯文本兜底那份的出处(`plain_lyrics_credit`)。
+        public var plainLyricsCredit: LyricsCredit? = nil
+        /// 引擎记的语种(`song_language`:"yue" 粤语 / "nan" 台语 / "cmn" 普通话 / 空)。
+        public var songLanguage: String = ""
 
         /// 当前这份是不是用户手动选定的、锁没锁。正文没读全时不标。
         public var manualPickMark: ManualPickLock.Mark {
@@ -1051,7 +1118,8 @@ public enum EnrichCacheReader {
         return StoredEntry(key: key, lyrics: lyrics, lyricsTr: tr, lyricsRoma: roma, lyricsYRC: yrc, plainLyrics: plain,
                            lyricsKana: entry.lyricsKana ?? "", instrumental: entry.instrumental ?? false, manualLyrics: entry.manualLyrics ?? false,
                            lyricsSource: entry.lyricsSource, complete: complete, manualPickSHA: entry.manualPickSHA ?? "",
-                           lyricsSourceURL: entry.lyricsSourceURL ?? "")
+                           lyricsSourceURL: entry.lyricsSourceURL ?? "", lyricsCredit: entry.lyricsCredit,
+                           plainLyricsCredit: entry.plainLyricsCredit, songLanguage: entry.songLanguage ?? "")
     }
 
     /// 精确 key 没命中时,再按"忽略空格/大小写/繁简"找一次。
@@ -1200,6 +1268,45 @@ public enum EnrichCacheReader {
         playingDuration = (EnrichCacheKeys.normalizedKey(artist: artist, title: title, album: album), secs)
     }
 
+    /// 正在放的这首挑录音变体用的那份时长(秒),即 `notePlayingDuration` 记下的;指定的三段对不上正在放的那首、
+    /// 或电台 / MV / 没报时长时是 nil。
+    public static func playingLookupDurationSecs(artist: String, title: String, album: String) -> Double? {
+        guard let playing = playingDuration, !title.isEmpty else { return nil }
+        let key = EnrichCacheKeys.normalizedKey(artist: artist, title: title, album: album)
+        return memoizedLegacyLooseKey(playing.key) == memoizedLegacyLooseKey(key) ? playing.secs : nil
+    }
+
+    /// 按正在放的那首搜候选歌词(「搜索歌词…」跟随播放、歌词管理占位行)交给各源的时长,挑法见 `searchDuration`。
+    /// 条目按 key 原样取,正在播的单条快照、待落盘条目比主缓存新,先看它们(同 `storedEntry(forKey:)`)。
+    public static func nowPlayingSearchDurationSecs(key: String, artist: String, title: String, album: String) -> Double {
+        let entry: EnrichCacheEntry?
+        if let p = freshPlayingEntry(), p.key == key {
+            entry = p.entry
+        } else if let pending = freshPendingEntries()?[key] {
+            entry = pending
+        } else {
+            entry = loadEntries()?[key]
+        }
+        return searchDuration(resolved: entry?.resolvedDurationSecs, stored: entry?.durationSecs,
+                              playing: playingLookupDurationSecs(artist: artist, title: title, album: album))
+    }
+
+    /// 搜候选歌词交给各源的时长:写回那条的 `resolved_duration_secs`(当前这份歌词按它校验选出),缺了退 `duration_secs`,
+    /// 跟歌词管理列表的 `Summary.durationSecs`、引擎重新匹配(lyricsrematch.go)同一口径;条目还没建好时退到挑录音变体
+    /// 那份(`playingLookupDurationSecs`),都没有是 0(时长未知)。不读 `currentDurationMs`:那是界面进度条用的在放那一版
+    /// 的时长,空间音频版比目录长十几秒,各源按它比对会漏。条目时长跟挑录音变体那份差到算另一份录音
+    /// (`EnrichCacheKeys.durationMismatch`)时用后者:时长变体位还空着时,按 key 取到的是基条目,记的是另一份录音的时长。
+    /// 纯函数,selftest 覆盖。见 11 章决策 198、201。
+    public nonisolated static func searchDuration(resolved: Double?, stored: Double?, playing: Double?) -> Double {
+        let playing = playing.flatMap { $0 > 0 ? $0 : nil }
+        for candidate in [resolved, stored] {
+            guard let candidate, candidate > 0 else { continue }
+            if let playing, EnrichCacheKeys.durationMismatch(candidate, playing) { return playing }
+            return candidate
+        }
+        return playing ?? 0
+    }
+
     /// 引擎的 `resolveEnrichKeyForDuration`:同一个 key 下两份录音时长差超过 12% 时,另一份存在
     /// `歌名~dur2`…`~dur8` 里。命中的条目时长对不上正在放的这首,就依次找变体:时长兼容的用它,
     /// 空位说明引擎还没给这份录音建条目(下一拍它会建),返回 nil —— 拿另一份录音的歌词顶着,
@@ -1336,6 +1443,33 @@ public enum EnrichCacheReader {
     public nonisolated static func usableCoverURL(_ entry: EnrichCacheEntry, album: String) -> URL? {
         guard let s = entry.coverURL, !(PlaceholderAlbum.contains(album) && entry.coverSource == "player") else { return nil }
         return URL(string: s)
+    }
+
+    /// 这一首本机记下、能当证据的 ISRC(级别 player 或 verified,同引擎 enrichEntry.confidentISRC);查法同 `albumMatchedCoverURL`。
+    public static func confidentISRC(artist: String, title: String, album: String) -> String? {
+        let key = EnrichCacheKeys.normalizedKey(artist: artist, title: title, album: album)
+        if let fresh = freshPlayingEntry(forKey: key) { return confidentISRC(in: fresh) }
+        guard let all = loadEntries(), let entry = matchedEntry(key, in: all) else { return nil }
+        return confidentISRC(in: entry)
+    }
+
+    /// 条目里能当证据的号:player 级优先,同级取字典序最小的(跟引擎同一个号)。纯函数,selftest 覆盖。
+    public nonisolated static func confidentISRC(in entry: EnrichCacheEntry) -> String? {
+        var best: String?
+        var bestRank = 0
+        for raw in entry.isrcs ?? [] {
+            let code = raw.uppercased()
+            let rank = switch entry.isrcLevels?[code] {
+            case "player": 2
+            case "verified": 1
+            default: 0
+            }
+            if rank > bestRank || (rank == bestRank && rank > 0 && code < (best ?? "")) {
+                best = code
+                bestRank = rank
+            }
+        }
+        return best
     }
 
     /// 播放器没报歌手时引擎认出来的歌手 / 专辑(见 03 章决策 32)。查法同 `albumMatchedCoverURL`;条目里没有为 nil。
@@ -1910,6 +2044,8 @@ public enum EnrichCacheReader {
         public var withdrawals: [String: SongEntityFamilies.AliasWithdrawal] = [:]
         /// 上送写法别名:到实体那一层为止的族键 → 代表族键(ScrobbleRewriteFamilies.derive,12 章决策 73)。
         public var rewrites: [String: String] = [:]
+        /// 最近记录按上送写法记下的行怎么显示、去哪找本机封面(ScrobbleRewriteDisplay.derive)。不跟实体开关走。
+        public var rewriteDisplay: [String: ScrobbleRewriteDisplay.Entry] = [:]
         public static let empty = LocalAliasTables(artists: [:], titles: [:])
 
         /// 实体那一层和上送写法那一层合起来:族键(baseFamilyKey)→ 最终的族键,不在表里的键代表它自己。标过期、里程碑换键
@@ -2001,10 +2137,16 @@ public enum EnrichCacheReader {
     ///
     /// 缓存读不到(内存压力让出后正在后台重建)时返回 nil,调用方别套用:给空表的话,两张表会被当成
     /// 「真的没有别名」整个清掉,受影响行的播放次数全标过期重取,重建完再来一遍。
+    ///
+    /// 启动时几处会接连来要、缓存又一直在变:同一时刻只算一份(`SharedRecompute`,12 章决策 219)。
     public static func computeLocalAliasTables() async -> LocalAliasTables? {
-        if let cachedAliasTables { return cachedAliasTables }
+        await aliasRecompute.value(ready: { cachedAliasTables }, generation: { aliasTablesGeneration }, compute: deriveAliasTables)
+    }
+
+    private static let aliasRecompute = SharedRecompute<LocalAliasTables>()
+
+    private static func deriveAliasTables() async -> LocalAliasTables? {
         guard let all = loadEntries() else { return nil }
-        aliasTablesGeneration += 1
         let gen = aliasTablesGeneration
         let entries = all
         // 先看再读:看完、读之前它们又变了的话,记下的是旧样子,下一次采纳时照样会重算。三份缓存随歌手数增长,在后台那一段里读。
@@ -2036,6 +2178,7 @@ public enum EnrichCacheReader {
                 readBody(forKey: ref.key, crc: ref.crc, in: dir)?.lyrics
             }
             let tables = deriveLocalAliasTables(entries: inputs, caches: ArtistIdentityCaches.load(), rewrites: ScrobbleRewriteFamilies.load(),
+                                                cataloguedArtists: ScrobbleRewriteDisplay.loadCataloguedArtists(),
                                                 storedBody: { bodies.body(for: $0) })
             return (tables, bodies.used)
         }.value
@@ -2053,6 +2196,7 @@ public enum EnrichCacheReader {
     public nonisolated static func deriveLocalAliasTables(entries: [EnrichTitleAliases.Entry],
                                                          caches: LocalArtistAliases.MusicBrainzCaches,
                                                          rewrites: [ScrobbleRewriteFamilies.Rewrite] = [],
+                                                         cataloguedArtists: Set<String> = [],
                                                          storedBody: (EnrichTitleAliases.LyricsRef) -> String? = { _ in nil })
         -> LocalAliasTables {
         let artists = LocalArtistAliases.derive(caches: caches, entries: entries)
@@ -2078,13 +2222,14 @@ public enum EnrichCacheReader {
             songs[entities[m.familyKey] ?? m.familyKey, default: []].insert(m.song)
         }
         return LocalAliasTables(artists: artists, titles: titles, entities: entities, withdrawals: withdrawals,
-                                rewrites: ScrobbleRewriteFamilies.derive(rewrites, familyKey: entityKey, songs: songs))
+                                rewrites: ScrobbleRewriteFamilies.derive(rewrites, familyKey: entityKey, songs: songs),
+                                rewriteDisplay: ScrobbleRewriteDisplay.derive(rewrites, catalogued: cataloguedArtists))
     }
 
     /// 缓存文件的 mtime。给"要不要重算派生表"这类判断用 —— 调用方自己存一份上次的值,
     /// 变了才重算(见 LastfmStatsService.refreshLocalCoversIfCacheChanged)。
     public static func cacheModifiedAt() -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: cacheURL.path))?[.modificationDate] as? Date
+        mtime(of: cacheURL)
     }
 
     // ---- 解码调度(性能审计重构) --------------------------------------
@@ -2234,6 +2379,9 @@ public enum EnrichCacheReader {
         fileprivate let playing: PlayingEntryFile?
         fileprivate let pendingMTime: Date?
         fileprivate let pending: PendingEntriesFile?
+        /// 别名表另读的几份文件:引擎三份 MusicBrainz 缓存、两份编目结论(上送写法那一层)。
+        fileprivate let aliasCaches: ArtistIdentityCaches.Stamp
+        fileprivate let rewrites: ScrobbleRewriteFamilies.Stamp?
     }
 
     /// `enterDiskState` 交回来的凭据,`leaveDiskState` 用它恢复进来之前的状态。
@@ -2261,7 +2409,33 @@ public enum EnrichCacheReader {
             playingMTime: playingMTime,
             playing: playingMTime != nil && playingMTime != hint.playingMTime ? readPlayingEntry() : nil,
             pendingMTime: pendingMTime,
-            pending: pendingMTime != nil && pendingMTime != hint.pendingMTime ? readPendingEntries() : nil)
+            pending: pendingMTime != nil && pendingMTime != hint.pendingMTime ? readPendingEntries() : nil,
+            aliasCaches: ArtistIdentityCaches.stamp(), rewrites: ScrobbleRewriteFamilies.stamp())
+    }
+
+    /// 别名表另读的文件里哪一类变了。
+    public enum AliasSidecarChange: Sendable {
+        /// 编目结论(引擎每判一首新歌写一次):这首歌的「第 N 次」该马上并族。
+        case rewrites
+        /// MusicBrainz 缓存(歌手身份核对、Top 歌手统计这类后台任务写)。
+        case identities
+    }
+
+    /// 别名表算好之后,它另读的那几份文件变了就作废它、交回是哪一类变了,调用方排一次重算。只在 `withDiskState` 段里用
+    /// 后台取好的状态比(段外返回 nil、不碰盘)。这几份文件引擎写了不碰歌词缓存的条目,只靠采纳新一版缓存时比(见 adopt)
+    /// 要等引擎下一次整份落盘,最长半小时。见 12 章决策 140。
+    public static func dropAliasTablesIfSidecarsMoved() -> AliasSidecarChange? {
+        guard let disk = scopedDisk, cachedAliasTables != nil else { return nil }
+        let change: AliasSidecarChange
+        if disk.rewrites != rewriteCatalogStamp {
+            change = .rewrites
+        } else if disk.aliasCaches != aliasCachesStamp {
+            change = .identities
+        } else {
+            return nil
+        }
+        cachedAliasTables = nil; aliasTablesGeneration += 1
+        return change
     }
 
     /// 交进后台取好的状态,直到 `leaveDiskState`;两者必须成对(调用方放在 `defer` 里)。
@@ -2320,9 +2494,7 @@ public enum EnrichCacheReader {
     }
 
     private nonisolated static func fileStat(_ url: URL) -> DiskState.Stat {
-        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-        return DiskState.Stat(mtime: attrs?[.modificationDate] as? Date,
-                              inode: (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value)
+        DiskState.Stat(mtime: mtime(of: url), inode: inode(of: url))
     }
 
     /// 每拍 poll 调一次:stat 文件,内容落后时安排后台解码(冷启动那一次见 `decodeColdStart`)。
@@ -2766,5 +2938,19 @@ public enum EnrichCacheReader {
         // 在重建完那一拍(onContentAdopted → poll,封面那条经 enrichContentVersion)会再来。
         if cachedEntries == nil, !releasedUnderMemoryPressure { decodeColdStart() }
         return cachedEntries
+    }
+}
+
+extension EnrichCacheReader.LocalAliasTables {
+    /// 盘上记的旧表(`lyrimuse-lastfm-alias-baseline.json`)没有 `rewriteDisplay`,缺了当空表读:整份解不开会被当成没有记录,
+    /// 启动时几千个写法的次数全被标过期。
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        artists = try c.decode([String: String].self, forKey: .artists)
+        titles = try c.decode([String: [String: String]].self, forKey: .titles)
+        entities = try c.decode([String: String].self, forKey: .entities)
+        withdrawals = try c.decode([String: SongEntityFamilies.AliasWithdrawal].self, forKey: .withdrawals)
+        rewrites = try c.decode([String: String].self, forKey: .rewrites)
+        rewriteDisplay = try c.decodeIfPresent([String: ScrobbleRewriteDisplay.Entry].self, forKey: .rewriteDisplay) ?? [:]
     }
 }

@@ -217,12 +217,15 @@ func applyCrossAlbumReuse(groups []crossAlbumGroup) (applied, skipped int) {
 			dst.LyricsYRC = src.LyricsYRC
 			dst.LyricsBG, dst.LyricsBGChecked = src.LyricsBG, src.LyricsBGChecked
 			dst.LyricsKana, dst.LyricsKanaChecked, dst.LyricsKanaRomaFor = src.LyricsKana, src.LyricsKanaChecked, src.LyricsKanaRomaFor
+			dst.LyricsKanaUser, dst.LyricsRomaUser = src.LyricsKanaUser, src.LyricsRomaUser
+			dst.LyricsWordLookup = src.LyricsWordLookup
 			dst.LyricsTr = src.LyricsTr
 			dst.LyricsTrSource = src.LyricsTrSource
 			dst.LyricsTrLang = src.LyricsTrLang
 			dst.LyricsRoma = src.LyricsRoma
 			dst.LyricsSource, dst.LyricsSourceURL, dst.LyricsOrigin = src.LyricsSource, src.LyricsSourceURL, src.LyricsOrigin
 			dst.LyricsRefetch = src.LyricsRefetch
+			dst.LyricsCredit = src.LyricsCredit
 			dst.LyricsScore = src.LyricsScore
 			dst.LyricsScoringVersion, dst.LyricsScoringRevision = src.LyricsScoringVersion, src.LyricsScoringRevision
 			if len(dst.LyricsSongwriters) == 0 {

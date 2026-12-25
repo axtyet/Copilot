@@ -80,6 +80,12 @@ const (
 	// Megalobiz(见 megalobiz.go 头注)。用户上传的逐行 LRC,官方公开接口;欧洲各语种的歌补一点。条款不许批量下载,
 	// 只在播放那一侧问(lyricSourceAllowedForRound)。默认排在最后。
 	lyricSourceMegalobiz = "megalobiz"
+	// Better Lyrics(见 betterlyrics.go 头注)。只读它公开缓存里的 Apple 格式 TTML,不带 key;补的是没连 Apple Music 时
+	// 西文热门歌的逐字。只在播放那一侧问(lyricSourceAllowedForRound)。
+	lyricSourceBetterLyrics = "betterlyrics"
+	// Unison(见 unison.go 头注)。Better Lyrics 的社区歌词库,用户提交、多带逐字;补的是别家没有的冷门歌。显示时要注明出处和
+	// 提交者。只在播放那一侧问(lyricSourceAllowedForRound)。默认排在最后。
+	lyricSourceUnison = "unison"
 )
 
 const (
@@ -131,13 +137,13 @@ type featureFlagsFile struct {
 	// ScrobbleShortTracks:短于 minTrackSecs(30 秒)的曲目也 scrobble 到 Last.fm(加,
 	// 设置里 Last.fm →「短于 30 秒的曲目」)。**默认 false = 现状**:Last.fm 官方规则要求曲目长于
 	// 30 秒,主流 scrobbler 都在客户端照做。**只管 Last.fm**(含给 Last.fm 兜底的本地收听日志和
-	// 回填),ListenBrainz 不受影响 —— 见 poller.go tooShortToScrobble / shortTrackLastfmOnly。
+	// 回填),ListenBrainz 看自己的 ListenBrainzShortTracks —— 见 poller.go tooShortForLastfm / tooShortForLB。
 	ScrobbleShortTracks *bool `json:"scrobble_short_tracks,omitempty"`
 	// LastfmScrobblePoint:一次收听**记到 Last.fm** 的时点(加,设置里 Last.fm →
 	// 「Scrobble 时机」),四档 scrobblePointHalf / scrobblePoint75 / scrobblePoint90 / scrobblePointEnd。
 	// 默认 scrobblePointHalf = 现状(官方规则:曲长一半或 4 分钟,先到为准)。**只管 Last.fm**:
-	// ListenBrainz、网页中继照旧在官方阈值那一刻提交,Last.fm 那一路(含给它兜底的本地收听日志)
-	// 挂起到更严的时点才发 —— 见 poller.go lastfmScrobblePointReached / settleLastfmPending。
+	// 网页中继照旧在官方阈值那一刻提交,ListenBrainz 看自己的 ListenBrainzScrobblePoint,Last.fm 那一路(含给它兜底的
+	// 本地收听日志)挂起到更严的时点才发 —— 见 poller.go lastfmScrobblePointReached / settleLastfmPending。
 	// 只允许比官方下限更严:官方规则是下限,没有低于一半的档。
 	LastfmScrobblePoint string `json:"lastfm_scrobble_point,omitempty"`
 	WeeklyDigest        *bool  `json:"weekly_digest,omitempty"`
@@ -203,6 +209,13 @@ type featureFlagsFile struct {
 	// **默认关**,跟其它附加功能一致 —— 它会把歌词正文发给第三方翻译服务,而现有的五个
 	// 歌词源只发歌手/歌名,这是一条新的外发数据,该由用户显式同意。
 	LyricsMachineTranslation *bool `json:"lyrics_machine_translation,omitempty"`
+	// LyricsTranslationEngines:设置 › 歌词 › 语言 › 翻译来源,机翻链各级的顺序和开关(translate_engines.go)。
+	// 缺失 = App 还没把旧设置迁过来,按下面三个旧键推导;App 写了它就删掉旧键。
+	LyricsTranslationEngines []translationEngineEntry `json:"lyrics_translation_engines,omitempty"`
+	// LyricsBergamotTranslation、LyricsTranslationOnDeviceOnly、LyricsTranslationService:翻译来源列表之前的三个旧键,
+	// 只在 LyricsTranslationEngines 缺失时读(legacyTranslationEngines)。
+	LyricsBergamotTranslation     *bool `json:"lyrics_bergamot_translation,omitempty"`
+	LyricsTranslationOnDeviceOnly *bool `json:"lyrics_translation_on_device_only,omitempty"`
 	// LaunchLyrimuseOnPlayers:「跟随播放器启动」逐播放器勾选(Swift 侧 FeatureSettingsStore 的
 	// launchLyrimuseOnPlayers):打开勾了的播放器时顺带唤起 Lyrimuse.app(见 companionlaunch.go)。缺失 / 空 = 不跟随。
 	// 反方向("打开 Lyrimuse 时启动播放器")是 Swift 侧 AppSettings 自己的本地设置,不在这份文件里。
@@ -226,6 +239,27 @@ type featureFlagsFile struct {
 	// ScrobbleShortTracks / LastfmScrobblePoint 同一口径。与 Swift 侧 FeatureFlagsFile.lastfmExcludedBundles
 	// 一一对应。语义、出口与粒度见 lastfmexclude.go 头注。
 	LastfmExcludedBundles []string `json:"lastfm_excluded_bundles,omitempty"`
+	// ListenBrainzExcludedBundles:**不**提交到 ListenBrainz 的播放器(bundle id 列表),ListenBrainz 页「规则」段
+	// 「提交收听的播放器」取消勾选的那几个;缺失 / 空 = 全部提交。跟 LastfmExcludedBundles 各管各的,挡 ListenBrainz 的
+	// playing_now / single 和 backfill-listenbrainz 补交。与 Swift 侧 FeatureFlagsFile.listenBrainzExcludedBundles 一一对应,
+	// 见 lastfmexclude.go 头注。
+	ListenBrainzExcludedBundles []string `json:"listenbrainz_excluded_bundles,omitempty"`
+	// ListenBrainzSubmit:ListenBrainz 页连接卡「提交收听到 ListenBrainz」,缺失 = true。关着时 playing_now、收听、待重发队列
+	// 一律不发,收听照写本地收听日志(行上不带 B),打开后「补交本机记录」能补,见 poller.go lbSubmitOff。
+	ListenBrainzSubmit *bool `json:"listenbrainz_submit,omitempty"`
+	// ListenBrainzShortTracks:ListenBrainz 页「规则」段「提交短于 30 秒的曲目」,缺失 = false。跟 ScrobbleShortTracks 各管各的,
+	// 见 poller.go tooShortForLB。
+	ListenBrainzShortTracks *bool `json:"listenbrainz_short_tracks,omitempty"`
+	// ListenBrainzScrobblePoint:ListenBrainz 那一路的提交时机,取值同 LastfmScrobblePoint,缺失 = scrobblePointHalf。
+	// 见 poller.go lbScrobblePointReached / settleLBPending。
+	ListenBrainzScrobblePoint string `json:"listenbrainz_scrobble_point,omitempty"`
+	// ListenBrainzWriteMode:ListenBrainz 页「规则」段「匹配模式」,取值同 LastfmMatchMode(smart / custom / raw),缺失 = smart;
+	// 旧值 "match" 按「自定义、歌名歌手都匹配条目」读(App 加载时改写成那样,见 resolveLBMatch)。
+	// 下面三个只在 custom 下读,语义同 LastfmMatchArtist / LastfmMatchTrack / LastfmMatchFirstArtistOnly。见 lbwritemode.go。
+	ListenBrainzWriteMode            string `json:"listenbrainz_write_mode,omitempty"`
+	ListenBrainzMatchArtist          *bool  `json:"listenbrainz_match_artist,omitempty"`
+	ListenBrainzMatchTrack           *bool  `json:"listenbrainz_match_track,omitempty"`
+	ListenBrainzMatchFirstArtistOnly *bool  `json:"listenbrainz_match_first_artist_only,omitempty"`
 	// BrowserPlatformPairs:「网页播放器」里的配对关系,平台 id → 浏览器 bundle id 列表(Swift 侧
 	// FeatureFlagsFile.browserPlatformPairs,App 从 AppSettings 镜像过来)。只决定网页平台探针对哪些浏览器跑,
 	// 见 browserpairs.go;键缺失 = 老配置,所有浏览器都探。
@@ -246,10 +280,18 @@ type featureFlagsFile struct {
 	// **默认开**(18 章决策 49);只有引擎认,App 靠 unknownFileKeys 原样保留,另读一份判断同曲条目面板的说法。设成 false 时把
 	// 同步动过的写法恢复回去。
 	SongEntityShareLyrics *bool `json:"song_entity_share_lyrics,omitempty"`
+	// LyricsTranslationService:旧键,见 LyricsTranslationEngines。off / microsoft / deepl / niutrans(大模型 llm 是有了来源列表之后
+	// 才加的,不在这里)。
+	LyricsTranslationService string `json:"lyrics_translation_service,omitempty"`
 	// NetworkProxy:设置 › 通用 › 网络 › 代理,auto / manual / off,缺失或不认识 = auto(networkproxy.go)。
 	NetworkProxy string `json:"network_proxy,omitempty"`
 	// NetworkProxyServer:manual 档的代理服务器,host:port,可带 http:// / socks5:// 前缀(parseProxyServer)。
 	NetworkProxyServer string `json:"network_proxy_server,omitempty"`
+	// ListenSyncAutoLFMToLBSince / ListenSyncAutoLBToLFMSince:两页「规则」段收听同步那一行下面的「自动同步」,值是打开的那一刻
+	// (unix 秒),缺失或 0 = 关。每小时一轮由 App 起 sync-listens -auto;引擎只读 Last.fm → ListenBrainz 那一个:开着时桥接不再
+	// 转发完成收听(listenSyncTakesOverBridge)。另一个声明在这里只为两侧键镜像契约。见 12 章决策 161。
+	ListenSyncAutoLFMToLBSince int64 `json:"listen_sync_auto_lfm2lb_since,omitempty"`
+	ListenSyncAutoLBToLFMSince int64 `json:"listen_sync_auto_lb2lfm_since,omitempty"`
 	// LyricPlugins:各歌词源插件的开关,`{"plugins": [开着的插件 id…], "independent": [独立来源的插件 id…]}`。缺失、
 	// 形状不对 = 一个都没开(resolveLyricPlugins)。原文留到那里才解:它写坏了不能连累整份设置解析失败。见 pluginloader.go。
 	LyricPlugins json.RawMessage `json:"lyric_plugins,omitempty"`
@@ -342,6 +384,8 @@ type featureFlags struct {
 	ReportLanguage digestLang
 	// 见上面同名字段的注释。只被 needsTranslationBackfill/backfillTranslation 读取。
 	LyricsMachineTranslation bool
+	// LyricsTranslationEngines 是开着的翻译来源,按设置里的顺序(resolveTranslationEngines)。
+	LyricsTranslationEngines []string
 	// LaunchLyrimuseOnPlayers 是逐播放器勾选的集合(键是 player* 常量),空 = 不跟随。只被 companionlaunch.go 读取。
 	LaunchLyrimuseOnPlayers map[string]bool
 	// LyricsDecisionTrace 只被 lyricstrace.go 读取,见那边注释。
@@ -363,9 +407,24 @@ type featureFlags struct {
 	// LastfmExcludedBundles 是已清洗的集合(见 resolveLastfmExcludedBundles),空 map 而不是 nil。
 	// 只被 lastfmexclude.go 的 lastfmExcluded 读取;poller 在开会话那一拍算一次存进 playSession。
 	LastfmExcludedBundles map[string]bool
+	// ListenBrainzExcludedBundles 同上,ListenBrainz 那一份(lbExcluded 读)。
+	ListenBrainzExcludedBundles map[string]bool
+	// ListenBrainzPaused:featureFlagsFile.ListenBrainzSubmit 取反(零值 = 照常提交,测试手拼的 featureFlags{} 不用管它)。
+	ListenBrainzPaused bool
+	// 见 featureFlagsFile.ListenBrainzShortTracks。默认 false。
+	ListenBrainzShortTracks bool
+	// 见 featureFlagsFile.ListenBrainzScrobblePoint。读文件时恒为 scrobblePointHalf/75/90/End 之一;零值按 scrobblePointHalf。
+	ListenBrainzScrobblePoint string
+	// 见 featureFlagsFile.ListenBrainzWriteMode。读文件时恒为 lastfmMatchSmart/Custom/Raw 之一;零值按原始。
+	// 只给日志、诊断和「附不附 MBID」看,歌手、歌名怎么写读 ListenBrainzMatch(resolveLBMatch 摊平过)。
+	ListenBrainzWriteMode string
+	ListenBrainzMatch     lastfmMatchSettings
 	// BrowserPlatformPairs:平台 id → 配对过的浏览器集合。nil = 文件里没有这个键(沿用所有浏览器都探),
 	// 空 map = App 写过、一个都没配。只被 browserpairs.go 的 browserPlatformPaired 读取。
 	BrowserPlatformPairs map[string]map[string]bool
+	// ListenSyncAutoLFMToLB:Last.fm → ListenBrainz 自动同步开着(featureFlagsFile.ListenSyncAutoLFMToLBSince > 0),
+	// 只经 listenSyncTakesOverBridge 读。
+	ListenSyncAutoLFMToLB bool
 }
 
 // 这里原本是 `var features featureFlags` —— 启动时赋值一次、运行期再也不变,于是设置页
@@ -438,14 +497,16 @@ func readFeatureFlags(path string) (featureFlags, error) {
 // 两条读取路径(启动 / 热重读)共用它,免得缺省值在两边各写一份、迟早漂移。
 func buildFeatureFlags(f featureFlagsFile) featureFlags {
 	match := resolveLastfmMatch(f)
+	lbMatch := resolveLBMatch(f)
 	motionApple, motionOther := resolveMotionCoverSources(f.MotionCoverSources)
 	return featureFlags{
 		Players:        resolvePlayers(f.Players),
 		TrustedPlayers: resolveTrustedPlayers(f.TrustedPlayers),
 		// 缺失 / 空 = 全部上送:跟 TrustedPlayers 一样"少一个键不改变现有行为"。
-		LastfmExcludedBundles: resolveLastfmExcludedBundles(f.LastfmExcludedBundles),
-		BrowserPlatformPairs:  resolveBrowserPlatformPairs(f.BrowserPlatformPairs),
-		AlbumPrefetch:         boolOr(f.AlbumPrefetch, true),
+		LastfmExcludedBundles:       resolveLastfmExcludedBundles(f.LastfmExcludedBundles),
+		ListenBrainzExcludedBundles: resolveLastfmExcludedBundles(f.ListenBrainzExcludedBundles),
+		BrowserPlatformPairs:        resolveBrowserPlatformPairs(f.BrowserPlatformPairs),
+		AlbumPrefetch:               boolOr(f.AlbumPrefetch, true),
 		// 缺省 true = 保持这个能力上线以来的行为。
 		LyricsAutoUpgrade:    boolOr(f.LyricsAutoUpgrade, true),
 		LyricsSweepGap:       resolveLyricsSweepGap(f.LyricsSweepGapSecs),
@@ -460,6 +521,11 @@ func buildFeatureFlags(f featureFlagsFile) featureFlags {
 		// 开关一致——字段缺失不能让老用户的历史突然多出一批短曲目。
 		ScrobbleShortTracks:          boolOr(f.ScrobbleShortTracks, false),
 		LastfmScrobblePoint:          resolveScrobblePoint(f.LastfmScrobblePoint),
+		ListenBrainzPaused:           !boolOr(f.ListenBrainzSubmit, true),
+		ListenBrainzShortTracks:      boolOr(f.ListenBrainzShortTracks, false),
+		ListenBrainzScrobblePoint:    resolveScrobblePoint(f.ListenBrainzScrobblePoint),
+		ListenBrainzWriteMode:        lbMatch.Mode,
+		ListenBrainzMatch:            lbMatch,
 		WeeklyDigest:                 boolOr(f.WeeklyDigest, false),
 		DailyDigest:                  boolOr(f.DailyDigest, false),
 		WeeklyDigestSource:           f.WeeklyDigestSource,
@@ -485,6 +551,7 @@ func buildFeatureFlags(f featureFlagsFile) featureFlags {
 		SystemLanguage:               strings.ToLower(strings.TrimSpace(f.SystemLanguage)),
 		ReportLanguage:               parseDigestLang(f.ReportLanguage),
 		LyricsMachineTranslation:     boolOr(f.LyricsMachineTranslation, false),
+		LyricsTranslationEngines:     resolveTranslationEngines(f),
 		LaunchLyrimuseOnPlayers:      resolveLaunchLyrimuseOnPlayers(f.LaunchLyrimuseOnPlayers),
 		LyricsDecisionTrace:          boolOr(f.LyricsDecisionTrace, false),
 		SongEntityShadow:             boolOr(f.SongEntityShadow, true),
@@ -493,6 +560,7 @@ func buildFeatureFlags(f featureFlagsFile) featureFlags {
 		NetworkProxy:                 resolveNetworkProxy(f.NetworkProxy),
 		NetworkProxyServer:           strings.TrimSpace(f.NetworkProxyServer),
 		LyricPlugins:                 resolveLyricPlugins(f.LyricPlugins),
+		ListenSyncAutoLFMToLB:        f.ListenSyncAutoLFMToLBSince > 0,
 	}
 }
 
@@ -570,28 +638,49 @@ type lastfmMatchSettings struct {
 // 全新装机默认「智能」由 App 判(判据要看 UserDefaults,引擎读不到),加载设置时写进文件;老写法
 // (lastfm_scrobble_artist_mode / lastfm_scrobble_first_artist_only)也由 App 加载时改写成档位。这里只认档位。
 func resolveLastfmMatch(f featureFlagsFile) lastfmMatchSettings {
-	switch f.LastfmMatchMode {
+	return resolveMatchSettings("lastfm_match_mode", f.LastfmMatchMode, lastfmMatchRaw,
+		f.LastfmMatchArtist, f.LastfmMatchTrack, f.LastfmMatchFirstArtistOnly)
+}
+
+// resolveLBMatch 是 ListenBrainz 那一份(listenbrainz_write_mode 和三个子键),档位跟 Last.fm 同一套,缺失按「智能」。
+// 旧值 "match"(MusicBrainz 写法那一档)按「自定义、歌名歌手都匹配条目」读,跟 App 加载时的迁移结果相同,
+// 迁移写回之前引擎读到的也是这一份(见 12 章决策 165)。
+func resolveLBMatch(f featureFlagsFile) lastfmMatchSettings {
+	if f.ListenBrainzWriteMode == lbWriteLegacyMatch {
+		return lastfmMatchSettings{Mode: lastfmMatchCustom, Artist: true, Track: true}
+	}
+	return resolveMatchSettings("listenbrainz_write_mode", f.ListenBrainzWriteMode, lastfmMatchSmart,
+		f.ListenBrainzMatchArtist, f.ListenBrainzMatchTrack, f.ListenBrainzMatchFirstArtistOnly)
+}
+
+// resolveMatchSettings:两个服务共用的档位摊平。缺失按 fallback;非法值同样按 fallback,另记一行日志。
+func resolveMatchSettings(key, mode, fallback string, artist, track, firstOnly *bool) lastfmMatchSettings {
+	switch mode {
+	case lastfmMatchSmart, lastfmMatchCustom, lastfmMatchRaw:
+	case "":
+		mode = fallback
+	default:
+		log.Printf("feature flags: unknown %s %q (falling back)", key, mode)
+		mode = fallback
+	}
+	switch mode {
 	case lastfmMatchSmart:
 		return lastfmMatchSettings{Mode: lastfmMatchSmart, Artist: true, Track: true}
 	case lastfmMatchCustom:
 		return lastfmMatchSettings{
 			Mode:            lastfmMatchCustom,
-			Artist:          boolOr(f.LastfmMatchArtist, false),
-			Track:           boolOr(f.LastfmMatchTrack, false),
-			FirstArtistOnly: boolOr(f.LastfmMatchFirstArtistOnly, false),
+			Artist:          boolOr(artist, false),
+			Track:           boolOr(track, false),
+			FirstArtistOnly: boolOr(firstOnly, false),
 		}
-	case lastfmMatchRaw, "":
-	default:
-		log.Printf("feature flags: unknown lastfm_match_mode %q (falling back)", f.LastfmMatchMode)
 	}
 	return lastfmMatchSettings{Mode: lastfmMatchRaw}
 }
 
-// Last.fm scrobble 时点(features().LastfmScrobblePoint)。字符串值跟 Swift 侧
+// scrobble 时点(features().LastfmScrobblePoint / ListenBrainzScrobblePoint 两份共用)。字符串值跟 Swift 侧
 // LastfmScrobblePoint 的 rawValue 逐字相同 —— 两侧通过同一份 features.json 交换。
 const (
-	// 官方规则:播满曲长一半、或满 4 分钟,先到为准(默认)。这也是 ListenBrainz 那一路提交的时刻,
-	// 所以这一档下 Last.fm 跟原来一样当场发。
+	// 官方规则:播满曲长一半、或满 4 分钟,先到为准(默认)。这一档下当场发。
 	scrobblePointHalf = "50"
 	// 播满曲长的 75% / 90%。纯按已播时长算,不再套 4 分钟上限——"听了 75%"就是字面意思。
 	scrobblePoint75 = "75"
@@ -608,7 +697,7 @@ func resolveScrobblePoint(raw string) string {
 		return raw
 	case "":
 	default:
-		log.Printf("feature flags: unknown lastfm_scrobble_point %q (falling back)", raw)
+		log.Printf("feature flags: unknown scrobble point %q (falling back)", raw)
 	}
 	return scrobblePointHalf
 }
@@ -781,7 +870,7 @@ func lyricSourceAllowedForRound(ctx context.Context, source string) bool {
 type onDemandLyricRoundKey struct{}
 
 // withOnDemandLyricRound 标记这一轮是为用户此刻在听的那首问的:正在放的那首(trackEnrichment 起的各路)、设置页的「测试」
-// (testlyricsourcescli.go)。
+// (testlyricsourcescli.go)、健康检查的联网探测(healthcheckcli.go 的 healthProbeContext)。
 func withOnDemandLyricRound(ctx context.Context) context.Context {
 	return context.WithValue(ctx, onDemandLyricRoundKey{}, true)
 }
@@ -837,12 +926,12 @@ func resolveLyricsSourceOrder(order []string) []string {
 // 一次(featuresreload.go);系统语言换了,App 下次加载设置时改写这个键,这边跟着热重读。
 //
 // 文件里还没有这个键(App 还没写过)时自己查一次本机(systemLanguageCode),取法跟 App 一致。这一步别直接
-// 兜底 "en":启动清理(invalidateStaleTranslations)按解析结果清掉别的语言的机翻,兜错一次就是整库重翻。
+// 兜底 "en":启动那一遍(shelveStaleTranslations)按解析结果收起别的语言的机翻,兜错一次整库译文就换成英文、按英文重翻。
 // 查不到才兜底 "en"。
 //
 // 设置里的值只认 App 那份枚举(lyricsTranslationLanguageCodes):不认识的值(手改过文件、降级安装后
 // 留下新版才有的语言)当作 auto。App 读到不认识的值显示「跟随系统语言」,这边原样拿去用的话,界面
-// 写着跟随系统、后台却按一门没人选过的语言请求译文、清理机翻。
+// 写着跟随系统、后台却按一门没人选过的语言请求译文、收起机翻。
 func resolveLyricsTranslationLanguage(lang, systemLang string) string {
 	if lang != "" && lang != "auto" && slices.Contains(lyricsTranslationLanguageCodes, lang) {
 		return lang
@@ -878,7 +967,7 @@ func systemLanguageCode() string {
 // lyricsTranslationLanguageCodes:设置里可选的译文语言,跟 App 侧 LyricsTranslationLanguage 的
 // rawValue 逐项一致(auto 除外),TestLyricsTranslationLanguageCodesMatchSwift 对账。
 var lyricsTranslationLanguageCodes = []string{
-	"en", "zh", "ja", "ko", "es", "fr", "de", "pt", "it", "ru", "ar", "vi", "th", "id", "nl", "pl", "tr",
+	"en", "zh", "zh-hant", "ja", "ko", "es", "fr", "de", "pt", "it", "ru", "uk", "ar", "vi", "th", "hi", "id", "nl", "pl", "tr",
 }
 
 // systemLanguageLast:这个进程里最近一次查成功的系统语言代码。
@@ -949,6 +1038,7 @@ func logFeatureSnapshot() {
 		"motion_cover_sources", orDash(motionCoverSourcesKey(features())),
 		"lyrics_translation_language", orDash(features().LyricsTranslationLanguage),
 		"lyrics_machine_translation", features().LyricsMachineTranslation,
+		"lyrics_translation_engines", orDash(strings.Join(features().translationEngines(), ",")),
 		"lyrics_decision_trace", features().LyricsDecisionTrace,
 		"song_entity_shadow", features().SongEntityShadow,
 		"song_entity_phase2", features().SongEntityPhase2,
@@ -967,6 +1057,14 @@ func logFeatureSnapshot() {
 		"lyrics_sweep_gap_secs", int(features().LyricsSweepGap / time.Second),
 		"scrobble_short_tracks", features().ScrobbleShortTracks,
 		"lastfm_excluded_bundles", len(features().LastfmExcludedBundles),
+		"listenbrainz_excluded_bundles", len(features().ListenBrainzExcludedBundles),
+		"listenbrainz_submit", !features().ListenBrainzPaused,
+		"listenbrainz_short_tracks", features().ListenBrainzShortTracks,
+		"listenbrainz_scrobble_point", orDash(features().ListenBrainzScrobblePoint),
+		"listenbrainz_write_mode", orDash(features().ListenBrainzWriteMode),
+		"listenbrainz_match_artist", features().ListenBrainzMatch.Artist,
+		"listenbrainz_match_track", features().ListenBrainzMatch.Track,
+		"listenbrainz_match_first_artist_only", features().ListenBrainzMatch.FirstArtistOnly,
 		"weekly_digest", features().WeeklyDigest,
 		"weekly_digest_source", orDash(features().WeeklyDigestSource),
 		"daily_digest", features().DailyDigest,

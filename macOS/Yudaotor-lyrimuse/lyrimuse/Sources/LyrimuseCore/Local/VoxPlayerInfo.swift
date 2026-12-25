@@ -1,5 +1,7 @@
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// VOX(Coppertino)的 AppleScript 读数。VOX 这条路上曲目与位置的主来源:media-control 认出在放的是它之后,
 /// `MediaControlClient.adaptedSnapshot` 整份换成这一份;焦点被别的 App 占走时 `snapshotAfterFocusLost` 也问它。
@@ -250,8 +252,45 @@ public enum VoxPlayerInfo {
     /// 0.11~0.18 秒(自然连播),取中间。必须大于 0:0 秒的锚点重发不按重发处理(`MediaControlClient.isStaleAnchorRepublish`),
     /// 会换成晚的第二份。见 02 章决策 153。
     public static let systemStartLeadSecs: Double = 0.05
+
+    /// 这一份是不是 `systemAnchor` 补出来的开播那一份。每次开播都补成同一个数,同一首从头再放跟上一次逐 ms 相等,判陈旧重发时要按
+    /// 开播算(`MediaControlClient.isStaleAnchorRepublish` 的 `startFrame`),不然一直按上一次的开播时刻外推。纯函数,selftest 覆盖。
+    public static func isStartFrame(bundleID: String?, elapsed: Double?) -> Bool {
+        bundleID == Self.bundleID && elapsed == systemStartLeadSecs
+    }
+
+    /// 单曲循环时开播、绕回开头连发的第二份自己带着位置(实测 0.007~0.012 秒)和时长,跟第一份不相等,时刻照样晚约 0.53 秒:
+    /// 上一份是开播那一份、隔得又近时也当重发,留第一份。窗口只放到盖住第二份,开播后很快拖回开头的照旧采信。纯函数,selftest 覆盖。
+    public static func isStartRepeat(bundleID: String?, lastElapsed: Double, elapsed: Double, gap: TimeInterval) -> Bool {
+        isStartFrame(bundleID: bundleID, elapsed: lastElapsed) && elapsed < startRepeatMaxElapsed
+            && gap > 0 && gap <= startRepeatWindowSecs
+    }
+
+    /// 见 `isStartRepeat`。
+    public static let startRepeatMaxElapsed: Double = 0.1
+    public static let startRepeatWindowSecs: TimeInterval = 1
+
     /// 按 bundle id 单问只看得到最新那份(第二份),它的时刻比真实开播晚 0.47~0.73 秒,单问那份按这个位置起算。
     public static let probedStartLeadSecs: Double = 0.6
+
+    /// 在放时把同一个文件再打开一次(列表里多出一条一样的),VOX 从头放,系统那份却一字不变,只发换歌通知。这时按通知推出这次开播,
+    /// 返回开播那一份该有的时刻(位置 `systemStartLeadSecs`);别的开播、拖动、恢复都会换新的时刻,通知只比它晚 1 秒上下,返回 nil。
+    /// 不是 VOX、没在放、没收到过通知也返回 nil。见 02 章决策 409。纯函数,selftest 覆盖。
+    public static func unpublishedRestart(bundleID: String?, playing: Bool?, timestamp: Date?, notice: Date?) -> Date? {
+        guard bundleID == Self.bundleID, playing == true, let timestamp, let notice,
+              notice.timeIntervalSince(timestamp) > restartNoticeMinGapSecs else { return nil }
+        return notice.addingTimeInterval(systemStartLeadSecs - restartNoticeLagSecs)
+    }
+
+    /// 重开同一个文件时通知比真实开播晚多久(实测三次都是 0.63 秒)。
+    public static let restartNoticeLagSecs: TimeInterval = 0.63
+    /// 通知比系统那份的时刻晚过这么多,才算那次开播没报。正常开播的通知晚 0.6~1.2 秒。
+    public static let restartNoticeMinGapSecs: TimeInterval = 2
+
+    private static let trackChangeNotice = OSAllocatedUnfairLock<Date?>(initialState: nil)
+    /// 收到换歌通知时记下(`LocalPlaybackSource`);传 nil 清掉。
+    public static func noteTrackChange(at date: Date?) { trackChangeNotice.withLock { $0 = date } }
+    public static func lastTrackChange() -> Date? { trackChangeNotice.withLock { $0 } }
 
     /// 系统那份会话的快照换成拆好的歌手、专辑:不是 VOX、已经有专辑(脚本读数)的原样返回。
     public static func splittingSystemArtist(_ snapshot: MediaControlSnapshot?) -> MediaControlSnapshot? {
@@ -326,10 +365,13 @@ public enum VoxPlayerInfo {
     /// 按 bundle id 单问到的那份(焦点被别的 App 占着、脚本又读不到时):在放、没报位置的按锚点时刻起算(补上
     /// `probedStartLeadSecs`),进程号从锚点补上(按它找文件)。不是 VOX 的原样返回。纯函数,selftest 覆盖。
     public static func probedSnapshot(_ snapshot: MediaControlSnapshot, anchorTimestamp: Double?, pid: Int32?,
-                                      now: Date) -> MediaControlSnapshot {
+                                      now: Date, notice: Date? = lastTrackChange()) -> MediaControlSnapshot {
         guard snapshot.bundleIdentifier == bundleID else { return snapshot }
         var out = snapshot
-        if snapshot.playing == true, snapshot.elapsedTime == nil, let anchorTimestamp {
+        if let restart = unpublishedRestart(bundleID: bundleID, playing: snapshot.playing,
+                                            timestamp: anchorTimestamp.map { Date(timeIntervalSince1970: $0) }, notice: notice) {
+            out = snapshot.withPlayerClock(max(0, now.timeIntervalSince(restart) + systemStartLeadSecs), capturedAt: now)
+        } else if snapshot.playing == true, snapshot.elapsedTime == nil, let anchorTimestamp {
             out = snapshot.withPlayerClock(max(0, now.timeIntervalSince1970 - anchorTimestamp) + probedStartLeadSecs, capturedAt: now)
         }
         if out.processIdentifier == nil { out.processIdentifier = snapshot.processIdentifier ?? pid.map { Int($0) } }

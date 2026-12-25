@@ -34,6 +34,7 @@ struct MenuBarPanelLayoutRows: View {
     @State private var footerRowWidth: CGFloat = 0
     @State private var lastfmStatus: DestinationStatus?
     @State private var discordStatus: DestinationStatus?
+    @State private var listenBrainzStatus: DestinationStatus?
 
     /// 面板网格按六成缩:小号约 59 × 43,中号约 92 × 43;小号里图标加两行九号字放得下。
     static let scale: CGFloat = 0.6
@@ -55,19 +56,24 @@ struct MenuBarPanelLayoutRows: View {
         .padding(.top, 2)
         .onAppear {
             lastfmStatus = destinationStatus(for: .lastfm, config: .shared, lastfmConnect: .shared,
-                                             mirrorInfo: LastfmMirrorStatusWatcher.shared.info)
+                                             mirrorInfo: LastfmMirrorStatusWatcher.shared.info,
+                                             lastfmBacklog: LastfmMirrorStatusWatcher.shared.scrobbleBacklog, lastfmScrobbling: FeatureSettingsStore.shared.lastfmMirrorScrobble)
             discordStatus = destinationStatus(for: .discord, config: .shared, lastfmConnect: .shared, mirrorInfo: nil)
+            listenBrainzStatus = destinationStatus(for: .listenBrainz, config: .shared, lastfmConnect: .shared, mirrorInfo: nil,
+                                                   lbInfo: ListenBrainzSubmitStatusWatcher.shared.info,
+                                                   lbBacklog: ListenBrainzSubmitStatusWatcher.shared.backlog,
+                                                   lbSubmitting: FeatureSettingsStore.shared.listenBrainzSubmit)
         }
     }
 
     // MARK: 可用性(同面板)
 
-    /// 「触控栏歌词」只在有触控栏时、「今日收听」只在连着 Last.fm 时能用;用不了的不画、不占坑位,写回时放回原位,
+    /// 「触控栏歌词」只在有触控栏时、「今日收听」只在有收听数据源(Last.fm、ListenBrainz 任一连着)时能用;用不了的不画、不占坑位,写回时放回原位,
     /// 判据同面板的 `tileAvailable`。
     private func tileAvailable(_ tile: MenuBarPanelLayout.Tile) -> Bool {
         switch tile {
         case .touchBar: return touchBar.isPresent
-        case .todayListening: return LastfmStatsService.shared.isConnected
+        case .todayListening: return ListeningStatsHub.shared.source != nil
         default: return true
         }
     }
@@ -76,6 +82,7 @@ struct MenuBarPanelLayoutRows: View {
         switch item {
         case .lastfm: return MenuBarPanelLayout.FooterItem.panelShows(lastfmStatus)
         case .discord: return MenuBarPanelLayout.FooterItem.panelShows(discordStatus)
+        case .listenBrainz: return MenuBarPanelLayout.FooterItem.panelShows(listenBrainzStatus)
         default: return true
         }
     }

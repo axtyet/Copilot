@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	_ "image/jpeg" // 注册 JPEG 解码器
 	_ "image/png"  // 网易云取色缩略图有时是 PNG(content-type 却谎报 jpg)
@@ -8,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	neturl "net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,20 +43,29 @@ type lrclibResult struct {
 	// 钉死在 -1**——绝不能让它被 pickLyricCandidate/自动路径当成可用候选选中,只有"搜索
 	// 候选歌词"弹窗里用户自己明确点选"采用此候选"才能用它。
 	plainOnly bool
+	// ownPlain:交出去的那份带时间轴、时长却不是本地这条录音的,而这条录音自己有一份纯文本(lrclibKeepOwnPlain)。
+	ownPlain recordingPlainText
+	// searched:带时间轴的这份是从 /api/search 的结果里挑的,同一份歌词带逐字的那条已经一起找过(lrclibWordTimedTwin)。
+	searched bool
 }
 
 var (
 	lrclibMu    sync.Mutex
 	lrclibCache = newLyricResultCache[lrclibCached]() // lrclibCacheKey -> result
-	// lrclibNoneCache:请求都问成了、查无此歌的结论(lrclibCacheKey -> 问的时候带的本地时长),同 QQ 的 qqLyricNoneCache。
-	lrclibNoneCache = newTTLCache[float64](lrclibNoneTTL, 1024)
+	// lrclibNoneCache:请求都问成了、查无此歌的结论(lrclibCacheKey -> 空结果),同 QQ 的 qqLyricNoneCache。
+	lrclibNoneCache = newTTLCache[lrclibCached](lrclibNoneTTL, 1024)
 )
 
-// lrclibCached:缓存的结果和问的时候带的本地时长(命中条件见 sameAskedDuration)。
+// lrclibCached:缓存的结果、问的时候带的本地时长(命中条件见 sameAskedDuration)和繁体写法(lrclibForm,没问过是零值)。没拿到
+// 带时间轴、时长对得上的,之后又有了没问过的繁体写法时只补问那一种(目录常比首轮晚回来),见 lrclibLyric。
 type lrclibCached struct {
 	r     lrclibResult
 	asked float64
+	form  lrclibForm
 }
+
+// lrclibForm:按繁体收录时要问的歌手和歌名(lrclibTraditionalForm);零值 = 没有要多问的写法。
+type lrclibForm struct{ artist, title string }
 
 // lrclibNoneTTL:查无的结论留多久。LRCLIB 是社区库,这段时间里刚好有人上传这一首的概率可以忽略。
 const lrclibNoneTTL = 30 * time.Minute
@@ -70,8 +81,11 @@ func (p lrclibProvider) DiagnosedFailure() string        { return lrclibLastFail
 func (p lrclibProvider) QueryIndependentFailure() string { return lrclibLastFailureNow() }
 
 func (p lrclibProvider) Resolve(ctx context.Context, q ProviderQuery, _ RoundEnv) SourceResult {
-	r := lrclibLyric(ctx, q.Artist, q.SourceTitle, q.Album, q.DurationSecs)
-	return SourceResult{lyr: r.lyrics, yrc: r.yrc, roma: r.roma, matchTitle: r.title, matchArtist: r.artist, matchAlbum: r.album, srcDur: r.durationSecs, instrumental: r.instrumental, plainOnly: r.plainOnly}
+	return lrclibLyric(ctx, q.Artist, q.SourceTitle, q.Album, q.DurationSecs).sourceResult()
+}
+
+func (r lrclibResult) sourceResult() SourceResult {
+	return SourceResult{lyr: r.lyrics, yrc: r.yrc, roma: r.roma, matchTitle: r.title, matchArtist: r.artist, matchAlbum: r.album, srcDur: r.durationSecs, instrumental: r.instrumental, plainOnly: r.plainOnly, ownPlain: r.ownPlain}
 }
 
 // lrclibLyric 是网易云/QQ 音乐都没能给出逐行歌词时的第三档兜底。LRCLIB(lrclib.net)
@@ -86,31 +100,62 @@ func lrclibLyric(ctx context.Context, artist, title, album string, durationSecs 
 	}
 	key := lrclibCacheKey(artist, title, album, durationSecs)
 	lrclibMu.Lock()
-	if v, ok := lrclibCache.get(key); ok && sameAskedDuration(v.asked, durationSecs) {
-		lrclibMu.Unlock()
-		return v.r
-	}
+	known, ok := lrclibCache.get(key)
 	lrclibMu.Unlock()
-	if asked, ok := lrclibNoneCache.get(key); ok && sameAskedDuration(asked, durationSecs) {
-		return lrclibResult{}
+	ok = ok && sameAskedDuration(known.asked, durationSecs)
+	if !ok {
+		known, ok = lrclibNoneCache.get(key)
+		ok = ok && sameAskedDuration(known.asked, durationSecs)
+	}
+	settled := func(r lrclibResult) bool { return lrclibResultRank(r, durationSecs) == lrclibRankSettled }
+	if ok && settled(known.r) {
+		return known.r
+	}
+	form := lrclibTraditionalForm(ctx, artist, title, album)
+	if ok && (form == lrclibForm{} || form == known.form) {
+		return known.r
 	}
 
 	ctx, sub := withLyricSubFetch(ctx)
-	r := resolveLRCLIBLyricForms(ctx, artist, title, album, durationSecs)
+	r := known.r
+	if !ok {
+		r = resolveLRCLIBLyricLocalForms(ctx, artist, title, album, durationSecs)
+		// 本地写法问的这段时间里目录可能刚查到。
+		if !settled(r) {
+			form = lrclibTraditionalForm(ctx, artist, title, album)
+		}
+	}
+	if !settled(r) && form != (lrclibForm{}) {
+		if c := resolveLRCLIBForm(ctx, form, durationSecs); lrclibResultRank(c, durationSecs) > lrclibResultRank(r, durationSecs) {
+			r = lrclibKeepOwnPlain(c, r, durationSecs)
+		}
+	}
 	complete := sub.complete(ctx)
 	switch {
 	case r.lyrics != "" || r.instrumental:
 		// 兜底结果是在有请求没问成时退下来的就不缓存:search 那一级被 503 打掉、只剩 get 的纯文本或纯音乐时,缓存下来之后的
 		// 升级重试就再也不问 search 了。
-		if lrclibResultRank(r, durationSecs) == lrclibRankSettled || complete {
+		if settled(r) || complete {
 			lrclibMu.Lock()
-			lrclibCache.put(key, lrclibCached{r: r, asked: durationSecs})
+			lrclibCache.put(key, lrclibCached{r: r, asked: durationSecs, form: form})
 			lrclibMu.Unlock()
 		}
 	case complete:
-		lrclibNoneCache.put(key, durationSecs)
+		lrclibNoneCache.put(key, lrclibCached{asked: durationSecs, form: form})
 	}
 	return r
+}
+
+// lrclibAnswered:这首刚问过 LRCLIB、而且问成了(有结论,含查无)。没问成(限流、连不上)的不进缓存。
+func lrclibAnswered(artist, title, album string, durationSecs float64) bool {
+	key := lrclibCacheKey(artist, title, album, durationSecs)
+	lrclibMu.Lock()
+	known, ok := lrclibCache.get(key)
+	lrclibMu.Unlock()
+	if !ok || !sameAskedDuration(known.asked, durationSecs) {
+		known, ok = lrclibNoneCache.get(key)
+	}
+	return ok && sameAskedDuration(known.asked, durationSecs)
 }
 
 // lrclibCacheKey:artist|title|album 再加一位「本地时长知不知道」。不知道时 get 不带 duration,服务端交最早入库的那条,search
@@ -124,11 +169,50 @@ func lrclibCacheKey(artist, title, album string, durationSecs float64) string {
 	return artist + "|" + title + "|" + album + "|" + known
 }
 
-// resolveLRCLIBLyricForms:查询词被 searchQueryFields 改过写法(繁体转简体)时,先按原样写法(searchQueryOriginalFrom)
+// lrclibTraditionalForm:本地标签是简体、LRCLIB 按繁体收录时,本地写法都没拿到带时间轴且时长对得上的之后要多问的那一种写法。
+// LRCLIB 的歌手、歌名都按字形比,「孙燕姿 + 我懷念的」一条都搜不到,两栏要一起换。每一栏先用 Apple 目录里的繁体写法
+// (catalogFormFor),没有时按字表猜(guessTraditionalArtist / guessTraditionalTitle)。
+//
+// 猜的只在首轮用:别名轮换的是歌手,歌名还是那一个,每个别名都按猜的写法再问一遍,一首歌就不止多 2 个请求;别名轮只用目录里记下的。
+// 本地标签本来就有繁体字时(原样写法已经问过)、带假名或谚文时(日文汉字不是繁体中文)也不猜。跟本地或原样写法相同时没有要多问的。
+// 见 09 章决策 520、522。
+func lrclibTraditionalForm(ctx context.Context, artist, title, album string) lrclibForm {
+	oa, ot, _, hasOriginal := searchQueryOriginalFrom(ctx)
+	fa, ft := catalogFormFor(artist, title, album)
+	guess := lyricQueryReasonFrom(ctx) == lyricQueryReasonPrimary &&
+		!(hasOriginal && (toSimplified(oa) != oa || toSimplified(ot) != ot)) && !containsKana(artist+title+album) && !containsHangul(artist+title+album)
+	if fa == "" && guess {
+		fa = guessTraditionalArtist(artist)
+	}
+	if ft == "" && guess {
+		ft = guessTraditionalTitle(title)
+	}
+	f := lrclibForm{artist: cmp.Or(fa, artist), title: cmp.Or(ft, title)}
+	if f == (lrclibForm{artist, title}) || hasOriginal && f == (lrclibForm{oa, ot}) {
+		return lrclibForm{}
+	}
+	return f
+}
+
+// lrclibFormSearchMax:按繁体写法问时 search 最多用几种歌名写法。
+const lrclibFormSearchMax = 2
+
+// resolveLRCLIBForm 按 f 那种写法问一遍,不带专辑,最多 2 个请求:歌名没有括号时 get 一次、没拿到再 search 一次
+// (resolveLRCLIBLyric);带括号的 search 要按原样和去括号两种写法各搜一次(searchTitleVariants),就不再 get。
+func resolveLRCLIBForm(ctx context.Context, f lrclibForm, durationSecs float64) lrclibResult {
+	queries := searchTitleVariants(f.title)
+	if len(queries) == 1 {
+		return resolveLRCLIBLyric(ctx, f.artist, f.title, "", durationSecs)
+	}
+	items := lrclibSearchCandidatesBy(ctx, queries[:min(len(queries), lrclibFormSearchMax)], f.artist, f.title, "", durationSecs, 5*time.Second)
+	return lrclibPickResult(items, f.artist, f.title, "", durationSecs)
+}
+
+// resolveLRCLIBLyricLocalForms:查询词被 searchQueryFields 改过写法(繁体转简体)时,先按原样写法(searchQueryOriginalFrom)
 // 走完整三级,没拿到带时间轴、时长对得上的,再按归一后的写法查一遍(不带专辑的 get + search),两份取好的那份,
 // 同样好时原样写法优先。LRCLIB 是各地用户上传的,繁体与日文汉字的歌按哪种写法收录的都有,只按简体查会漏,
 // 见 09 章决策 137。
-func resolveLRCLIBLyricForms(ctx context.Context, artist, title, album string, durationSecs float64) lrclibResult {
+func resolveLRCLIBLyricLocalForms(ctx context.Context, artist, title, album string, durationSecs float64) lrclibResult {
 	oa, ot, oal, ok := searchQueryOriginalFrom(ctx)
 	if !ok {
 		return resolveLRCLIBLyric(ctx, artist, title, album, durationSecs)
@@ -139,9 +223,9 @@ func resolveLRCLIBLyricForms(ctx context.Context, artist, title, album string, d
 	}
 	second := resolveLRCLIBLyric(ctx, artist, title, "", durationSecs)
 	if lrclibResultRank(second, durationSecs) > lrclibResultRank(first, durationSecs) {
-		return second
+		return lrclibKeepOwnPlain(second, first, durationSecs)
 	}
-	return first
+	return lrclibKeepOwnPlain(first, second, durationSecs)
 }
 
 // lrclibResultRank 给 resolveLRCLIBLyric 的结果排个高低:带时间轴且时长对得上 > 纯音乐(search 里也没挑出同一版带时间轴的)
@@ -161,6 +245,8 @@ func lrclibResultRank(r lrclibResult, durationSecs float64) int {
 }
 
 const lrclibRankSettled = 4
+
+const lrclibHost = "lrclib.net"
 
 // resolveLRCLIBLyric 三级降级,越往后越宽松,一级失败才试下一级(比"整源判没收录"更宽松)。
 //
@@ -188,8 +274,8 @@ const lrclibRankSettled = 4
 // 之后就不再读 resultsCh、也不再调 onUpdate,晚到的结果整轮丢弃。所以三级串行的总预算必须
 // 塞进 20s 里——超出去等于这一源白跑,前两级的收益也一起没了。(第一级从 10s 收到 8s 是为了
 // 给后两级腾时间;lrclib.net 慢,但 8s 仍然远超它的正常响应。)
-// 503 重试(lrclibRequest)与第二种写法那一遍(resolveLRCLIBLyricForms)不在这份预算里,同样受 20s 截止约束:
-// 503 当场就回(约 0.6s),重试只多 1～2s;第二种写法只在查询词被繁转简改过时才查。
+// 503 重试(lrclibRequest)与别的写法那几遍(resolveLRCLIBLyricLocalForms、resolveLRCLIBForm)不在这份预算里,同样受 20s 截止约束:
+// 503 当场就回(约 0.6s),重试只多 1～2s;别的写法只在查询词被繁转简改过、或本地是简体时才查。
 //
 // get 层只在拿到**带时间轴、时长也对得上**(sourceDurationFits;本地或它自报的时长未知时不看)的版本时提前收工。
 // 只有纯文本、或者时长明显不对的,先记下来当兜底、照常往下走:search 层可能有同名的
@@ -223,9 +309,24 @@ func resolveLRCLIBLyric(ctx context.Context, artist, title, album string, durati
 	}
 	s := lrclibSearch(ctx, artist, title, album, durationSecs, 5*time.Second)
 	if s.instrumental || (s.lyrics != "" && !s.plainOnly) || fallback.lyrics == "" {
-		return s
+		return lrclibKeepOwnPlain(s, fallback, durationSecs)
 	}
 	return fallback
+}
+
+// lrclibKeepOwnPlain:r 带时间轴、自报时长却不是本地这条录音的,other(同一次查询里的另一份)有本录音的纯文本时,记在
+// r.ownPlain 上:时间轴那份照旧交出去打分,都不能滚动显示时纯文本兜底用本录音这份(autoPlainTextFallback)。见 09 章决策 528。
+func lrclibKeepOwnPlain(r, other lrclibResult, durationSecs float64) lrclibResult {
+	if r.lyrics == "" || r.plainOnly || r.ownPlain.lyrics != "" || recordingLengthMatches(r.durationSecs, durationSecs) {
+		return r
+	}
+	switch {
+	case other.ownPlain.lyrics != "":
+		r.ownPlain = other.ownPlain
+	case other.plainOnly && other.lyrics != "" && recordingLengthMatches(other.durationSecs, durationSecs):
+		r.ownPlain = recordingPlainText{lyrics: other.lyrics, title: other.title, artist: other.artist, album: other.album, durationSecs: other.durationSecs}
+	}
+	return r
 }
 
 // lrclibRequest 是三级共用的请求执行 + JSON 解码,out 传指针。
@@ -429,10 +530,12 @@ func lrclibItemExtras(it lrclibSearchItem) lyricsfileExtras {
 	return lyricsfileExtrasFrom(it.Lyricsfile, it.SyncedLyrics)
 }
 
-// lrclibSearchItems 只取一次 /api/search 的候选数组,不做挑选。
+// lrclibSearchItems 只取一次 /api/search 的候选数组,不做挑选。artist 为空时只按歌名搜。
 func lrclibSearchItems(ctx context.Context, artist, title string, timeout time.Duration) []lrclibSearchItem {
-	u := "https://lrclib.net/api/search?artist_name=" + neturl.QueryEscape(artist) +
-		"&track_name=" + neturl.QueryEscape(title)
+	u := "https://lrclib.net/api/search?track_name=" + neturl.QueryEscape(title)
+	if artist != "" {
+		u += "&artist_name=" + neturl.QueryEscape(artist)
+	}
 	var items []lrclibSearchItem
 	if !lrclibRequest(ctx, u, timeout, &items) {
 		return nil
@@ -441,7 +544,11 @@ func lrclibSearchItems(ctx context.Context, artist, title string, timeout time.D
 }
 
 func lrclibSearch(ctx context.Context, artist, title, album string, durationSecs float64, timeout time.Duration) lrclibResult {
-	items := lrclibSearchCandidates(ctx, artist, title, album, durationSecs, timeout)
+	return lrclibPickResult(lrclibSearchCandidates(ctx, artist, title, album, durationSecs, timeout), artist, title, album, durationSecs)
+}
+
+// lrclibPickResult 从 search 的候选里挑一条交成结果。
+func lrclibPickResult(items []lrclibSearchItem, artist, title, album string, durationSecs float64) lrclibResult {
 	// 带时间戳的候选优先(allowPlainOnly=false,跟旧行为一致);一条都挑不出来才退一步
 	// 认纯文本兜底——不是"两档一起扫、纯文本也能跟带时间戳的候选抢"，是"带时间戳的确实
 	// 一条都没有,才轮到纯文本"(见 lrclibResult.plainOnly 头注)。
@@ -455,7 +562,18 @@ func lrclibSearch(ctx context.Context, artist, title, album string, durationSecs
 	if plainOnly {
 		return lrclibResult{lyrics: best.PlainLyrics, plainOnly: true, durationSecs: best.Duration, title: best.TrackName, artist: best.ArtistName, album: best.AlbumName}
 	}
-	return lrclibTimedResult(*best)
+	r := lrclibTimedResult(*best)
+	if !recordingLengthMatches(r.durationSecs, durationSecs) {
+		if p, _ := pickLRCLIBSearchResultDetailed(lrclibUntimedItems(items), artist, title, album, durationSecs, true); p != nil {
+			r = lrclibKeepOwnPlain(r, lrclibResult{lyrics: p.PlainLyrics, plainOnly: true, durationSecs: p.Duration, title: p.TrackName, artist: p.ArtistName, album: p.AlbumName}, durationSecs)
+		}
+	}
+	return r
+}
+
+// lrclibUntimedItems:items 里没有带时间轴的正文、只有纯文本的那几条。
+func lrclibUntimedItems(items []lrclibSearchItem) []lrclibSearchItem {
+	return slices.DeleteFunc(slices.Clone(items), func(it lrclibSearchItem) bool { return isTimedLRC(it.SyncedLyrics) || it.PlainLyrics == "" })
 }
 
 // lrclibInstrumentalSameCutSecs:get 说纯音乐时,search 里带时间轴的条目自报时长跟本地时长、跟 get 那条的时长都得差在这么多秒
@@ -497,10 +615,10 @@ func lrclibSameCut(d, local, other float64) bool {
 		(other <= 0 || math.Abs(d-other) <= lrclibInstrumentalSameCutSecs)
 }
 
-// lrclibTimedResult:一条带时间轴的条目交成结果,逐字、罗马音、假名标注从它的 lyricsfile 取。
+// lrclibTimedResult:搜索结果里一条带时间轴的条目交成结果,逐字、罗马音、假名标注从它的 lyricsfile 取。
 func lrclibTimedResult(it lrclibSearchItem) lrclibResult {
 	ex := lrclibItemExtras(it)
-	return lrclibResult{lyrics: attachKanaLine(it.SyncedLyrics, ex.kana), yrc: ex.yrc, roma: ex.roma, durationSecs: it.Duration, title: it.TrackName, artist: it.ArtistName, album: it.AlbumName}
+	return lrclibResult{lyrics: attachKanaLine(it.SyncedLyrics, ex.kana), yrc: ex.yrc, roma: ex.roma, durationSecs: it.Duration, title: it.TrackName, artist: it.ArtistName, album: it.AlbumName, searched: true}
 }
 
 // lrclibSearchCandidates 按 searchTitleVariants 的几种写法并发搜,合并候选,不做挑选。
@@ -515,7 +633,11 @@ func lrclibSearchCandidates(ctx context.Context, artist, title, album string, du
 	// 为什么两条都要、不能只留裸标题:实测搜 "Automatic (Remastered 2014)" 回的两条
 	// 都是同名重制版(严格档下唯一可能被接受的候选),搜 "Automatic" 回的 20 条则全是
 	// 普通版。丢掉任何一条都会漏一类歌。
-	queries := searchTitleVariants(title)
+	return lrclibSearchCandidatesBy(ctx, searchTitleVariants(title), artist, title, album, durationSecs, timeout)
+}
+
+// lrclibSearchCandidatesBy 按 queries 的几种歌名写法并发搜,合并候选。title 是本地原样标题,只给取样钩子用。
+func lrclibSearchCandidatesBy(ctx context.Context, queries []string, artist, title, album string, durationSecs float64, timeout time.Duration) []lrclibSearchItem {
 	lists := make([][]lrclibSearchItem, len(queries))
 	var wg sync.WaitGroup
 	for i, q := range queries {
@@ -587,24 +709,18 @@ func pickLRCLIBSearchResult(items []lrclibSearchItem, artist, title, album strin
 // allowPlainOnly 只放宽"要不要带时间戳"这一道门,其余判定(曲名/歌手/版本限定词/
 // 时长容差)原样保留——纯文本候选跟带时间戳的候选面对的是同一套"这条到底是不是这首歌"
 // 的身份核验,没有理由放松,松了就是在瞎猜。
+//
+// 时长最接近的那条没有逐字时,过了同样几道门的里面有带逐字的就改用它(lrclibWordTimedTwin)。
 func pickLRCLIBSearchResultDetailed(items []lrclibSearchItem, artist, title, album string, durationSecs float64, allowPlainOnly bool) (best *lrclibSearchItem, plainOnly bool) {
 	bestDiff := -1.0
+	var passed []*lrclibSearchItem
 	for i := range items {
 		it := &items[i]
 		timed := isTimedLRC(it.SyncedLyrics)
 		if !timed && !(allowPlainOnly && it.PlainLyrics != "") {
 			continue
 		}
-		if !lyricTitleAccepted(it.TrackName, title) ||
-			!lyricSourceArtistMatches(it.ArtistName, artist) {
-			continue
-		}
-		// 专辑名一起看:限定词常常只写在专辑上(见 versionTagsMismatch 的注释)。
-		// v9 起带 sameRecordingDespiteVersionTags 豁免,与打分层的 versionTags 闸同一对
-		// 组合:本地专辑《My Space 演唱會紀念盤》(专辑名推导出 live)对上 lrclib 的截短
-		// 拼法 "My Space"(推导不出)会误判 mismatch,而这里有 it.Duration 可查,豁免的
-		// 四道门查得动——不加的话同场对版在召回层就被扔掉,连进打分的机会都没有。
-		if versionTagsRejected(title, album, durationSecs, it.TrackName, it.AlbumName, it.Duration) {
+		if !lrclibItemIsSong(it, artist, title, album, durationSecs) {
 			continue
 		}
 		if durationSecs <= 0 {
@@ -623,6 +739,55 @@ func pickLRCLIBSearchResultDetailed(items []lrclibSearchItem, artist, title, alb
 		if bestDiff < 0 || diff < bestDiff {
 			best, bestDiff, plainOnly = it, diff, !timed
 		}
+		if timed {
+			passed = append(passed, it)
+		}
+	}
+	if best != nil && !plainOnly {
+		if w := lrclibWordTimedTwin(best, passed, durationSecs); w != nil {
+			best = w
+		}
 	}
 	return best, plainOnly
+}
+
+// lrclibItemIsSong:这条是不是要找的那首 —— 曲名、歌手对得上,版本限定词不相反。
+//
+// 专辑名一起看:限定词常常只写在专辑上(见 versionTagsMismatch 的注释)。
+// v9 起带 sameRecordingDespiteVersionTags 豁免,与打分层的 versionTags 闸同一对
+// 组合:本地专辑《My Space 演唱會紀念盤》(专辑名推导出 live)对上 lrclib 的截短
+// 拼法 "My Space"(推导不出)会误判 mismatch,而这里有 it.Duration 可查,豁免的
+// 四道门查得动——不加的话同场对版在召回层就被扔掉,连进打分的机会都没有。
+func lrclibItemIsSong(it *lrclibSearchItem, artist, title, album string, durationSecs float64) bool {
+	return lyricTitleAccepted(it.TrackName, title) && lyricSourceArtistMatches(it.ArtistName, artist) &&
+		!versionTagsRejected(artist, title, album, durationSecs, it.ArtistName, it.TrackName, it.AlbumName, it.Duration)
+}
+
+// lrclibWordTimedTwin:best 自己没有逐字时,passed(过了身份、版本、时长各道门的带时间轴条目)里跟它是同一份歌词、又带逐字的那条;
+// 有几条取时长最接近的,没有为 nil。它的自报时长跟本地要差在 lrclibInstrumentalSameCutSecs 以内(best 更近,不用另查),逐行的正文和
+// 时间轴也要跟 best 对得上(classifyTimelines):同名同时长的条目里有音译、译文版和另一段剪辑,只看有没有逐字会把对的换成错的。
+// 见 09 章决策 534。
+func lrclibWordTimedTwin(best *lrclibSearchItem, passed []*lrclibSearchItem, durationSecs float64) *lrclibSearchItem {
+	if durationSecs <= 0 || lrclibItemExtras(*best).yrc != "" {
+		return nil
+	}
+	var twin *lrclibSearchItem
+	var own []timelineLine
+	for _, it := range passed {
+		if it == best || !lrclibSameCut(it.Duration, durationSecs, 0) ||
+			twin != nil && math.Abs(it.Duration-durationSecs) >= math.Abs(twin.Duration-durationSecs) {
+			continue
+		}
+		yrc := lrclibItemExtras(*it).yrc
+		if yrc == "" {
+			continue
+		}
+		if own == nil {
+			own = displayedTimeline(best.SyncedLyrics, "")
+		}
+		if classifyTimelines(displayedTimeline(it.SyncedLyrics, yrc), own, timelineOffsetPenaltyMs) == timelineAligned {
+			twin = it
+		}
+	}
+	return twin
 }

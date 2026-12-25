@@ -117,10 +117,15 @@ public enum StorageLayout {
         "lyrimuse-motion-cover-cache.json", "lyrimuse-netease-names.json",
         "lyrimuse-platform-pages-cache.json", "lyrimuse-proxy-hint.json", "lyrimuse-qq-artist-name-cache.json",
         "lyrimuse-soda-track-cache.json", "lyrimuse-spotify-lyrics-index.json", "lyrimuse-artist-avatar-cache.json.lock",
+        // ListenBrainz 歌手地区:输入由 App 按本机歌手榜写,引擎算出结果;删掉下次重写、重算(12 章决策 145)
+        "lyrimuse-listenbrainz-artist-regions.json", "lyrimuse-listenbrainz-artist-regions-input.json",
         // App 写
         "lyrimuse-editorial-cache.json", "lyrimuse-lastfm-alias-baseline.json", "lyrimuse-lastfm-daily-heatmap.json",
         "lyrimuse-lastfm-history-checkpoint.json", "lyrimuse-lastfm-recent-pages.json", "lyrimuse-lastfm-stats-cache.json",
         "lyrimuse-lastfm-title-forms.json", "lyrimuse-library-digest.json",
+        "lyrimuse-listenbrainz-charts-cache.json", "lyrimuse-listenbrainz-stats-cache.json",
+        // ListenBrainz 收听历史同 Last.fm 那几份:清掉后重新导出或逐页读回来(12 章决策 137)
+        "lyrimuse-listenbrainz-history.json", "lyrimuse-listenbrainz-history-checkpoint.json", "lyrimuse-listenbrainz-history-v1.json",
     ]
 
     /// 诊断导出里的一行:用的是哪个数据目录,旧目录还在不在(没搬成、降级后又升级都会留下它)。

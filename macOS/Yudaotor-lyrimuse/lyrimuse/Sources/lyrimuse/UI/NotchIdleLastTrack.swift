@@ -5,8 +5,8 @@ import SwiftUI
 
 /// 灵动岛空闲面板上那首「上次播放」:停播前最后那首(`IdleLastTrack`)、它在缓存里的封面、从它歌词里挑出的一句。
 ///
-/// 真窗口、各屏副本和编辑台预览共用这一份:面板高度跟着「有没有上次那首 / 挑不挑得出句子」分三档
-/// (`NotchExpandedMetrics.idlePanelHeight(showsLastTrack:showsQuote:)`),几处读同一个值,卡片高度才跟画出来的内容对得上。
+/// 真窗口、各屏副本和编辑台预览共用这一份:面板高度跟着「有没有上次那首 / 挑不挑得出句子」分档
+/// (`NotchIdlePanelShape`,再并上右边那排键的行数),几处读同一个值,卡片高度才跟画出来的内容对得上。
 @MainActor
 final class NotchIdleLastTrack: ObservableObject {
     static let shared = NotchIdleLastTrack()
@@ -17,14 +17,29 @@ final class NotchIdleLastTrack: ObservableObject {
     /// 此刻显示的那一句(乐句各行按空格拼成一行)。挑不出句子(纯音乐、没歌词、缓存里没有)是 nil。
     @Published private(set) var quote: String?
 
+    /// `debug/notch-idle-last`:当作从没放过歌,或上次那首挑不出句子。只在内存里,不碰 `np:lastTrack*`。
+    enum DebugState: String {
+        case never
+        case noQuote = "no-quote"
+    }
+
+    private(set) static var debugState: DebugState?
+
+    /// nil = 交还。先清空再重读:同一首不重挑句子。
+    static func setDebug(_ state: DebugState?) {
+        guard state != debugState else { return }
+        debugState = state
+        shared.clear()
+        shared.refresh()
+    }
+
     private var quotes: [String] = []
     private var loadTask: Task<Void, Never>?
     private var subscriptions = Set<AnyCancellable>()
 
-    /// 面板该留哪一档高度。挂着「发现新播放器」时面板换成那条提议,按两行字那一档。
-    static func panelHeight(track: IdleLastTrack?, quote: String?, promptShowing: Bool) -> CGFloat {
-        let showsTrack = track != nil && !promptShowing
-        return NotchExpandedMetrics.idlePanelHeight(showsLastTrack: showsTrack, showsQuote: showsTrack && quote != nil)
+    /// 面板左边画什么。挂着「发现新播放器」时面板换成那条提议,按两行字那一档。
+    static func panelShape(track: IdleLastTrack?, quote: String?, promptShowing: Bool) -> NotchIdlePanelShape {
+        NotchIdlePanelShape(showsLastTrack: track != nil, showsQuote: quote != nil, promptShowing: promptShowing)
     }
 
     private init() {
@@ -49,12 +64,8 @@ final class NotchIdleLastTrack: ObservableObject {
     /// 按三个键重读。同一首不重挑句子。
     func refresh() {
         let current = IdleLastTrack.current
-        guard !current.title.isEmpty else {
-            loadTask?.cancel()
-            quotes = []
-            if track != nil { track = nil }
-            if cover != nil { cover = nil }
-            if quote != nil { quote = nil }
+        guard !current.title.isEmpty, Self.debugState != .never else {
+            clear()
             return
         }
         guard current != track else { return }
@@ -63,6 +74,14 @@ final class NotchIdleLastTrack: ObservableObject {
         quotes = []
         quote = nil
         loadQuotes(for: current)
+    }
+
+    private func clear() {
+        loadTask?.cancel()
+        quotes = []
+        if track != nil { track = nil }
+        if cover != nil { cover = nil }
+        if quote != nil { quote = nil }
     }
 
     /// 悬停展开时换一句。高度只看有没有句子,换句不动高度。
@@ -79,6 +98,7 @@ final class NotchIdleLastTrack: ObservableObject {
 
     private func loadQuotes(for track: IdleLastTrack) {
         loadTask?.cancel()
+        guard Self.debugState != .noQuote else { return }
         loadTask = Task { [weak self] in
             let picked = await track.loadQuotes().map { $0.joined(separator: " ") }
             guard let self, !Task.isCancelled, self.track == track else { return }

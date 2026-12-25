@@ -11,6 +11,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -36,11 +37,12 @@ import (
 const (
 	songEntityTableVersion = 1
 
-	songEntityBuildDelay      = 4 * time.Minute
 	songEntityRebuildInterval = 24 * time.Hour
 )
 
 var (
+	// songEntityBuildDelay:启动后隔多久建第一次。
+	songEntityBuildDelay = 4 * time.Minute
 	// songEntityTableWriteDelay:增量重算之后实体表最多攒多久才写盘。内存里的状态(songEntityLive)当场就是新的,同步歌词照常
 	// 接着跑;盘上这份只有 App「其它写法」面板读证据边、全量建表读它当种子(先用还没写盘的那份)。退出前写掉
 	// (flushSongEntityTable)。
@@ -117,13 +119,17 @@ func songEntityUserPath() string   { return configFilePath(clientName + "-song-e
 func startSongEntityShadow(ctx context.Context) {
 	timer := newWallTimer(songEntityBuildDelay)
 	defer timer.Stop()
-	check := time.NewTicker(songShareCheckInterval)
+	check := newCadence(songShareCheckInterval)
 	defer check.Stop()
 	started, sharing := false, false
 	var update <-chan time.Time     // 缓存落盘之后攒几秒,到点增量重算一次
 	var tableWrite <-chan time.Time // 增量重算之后攒着,到点写实体表
 	var evidenceAt <-chan time.Time // 补扫补到证据之后攒着,到点全量建表
+	var lifted <-chan struct{}      // 有因为低电量模式没做的(songEntityHeld),在等它关掉
 	for {
+		if lifted == nil && songEntityHeld.Load() {
+			lifted = lowPower.lifted()
+		}
 		rebuild, evidence := false, false
 		select {
 		case <-ctx.Done():
@@ -141,6 +147,9 @@ func startSongEntityShadow(ctx context.Context) {
 		case <-evidenceAt:
 			evidenceAt = nil
 			if !features().SongEntityShadow {
+				continue
+			}
+			if songEntityHoldForLowPower() {
 				continue
 			}
 			// 每次建表之后都按开关同步一轮(建出来的组可能变了);开关关着时这里不做恢复,交给每分钟看开关那一步。
@@ -162,6 +171,9 @@ func startSongEntityShadow(ctx context.Context) {
 			if b != nil && tableWrite == nil {
 				tableWrite = time.After(songEntityTableWriteDelay)
 			}
+			if full && songEntityHoldForLowPower() {
+				continue
+			}
 			if full {
 				b = rebuildSongEntityTableWith(time.Now(), evidenceAt == nil)
 				evidenceAt = nil
@@ -175,6 +187,11 @@ func startSongEntityShadow(ctx context.Context) {
 				continue
 			}
 			timer.Reset(songEntityRebuildInterval)
+			if songEntityHoldForLowPower() {
+				// 建表先压着,「共用歌词」的开关从这一刻起照看:这时关掉它,同步过的照样当场恢复。
+				started, sharing = true, songEntityShareStep(ctx, nil)
+				continue
+			}
 			started, rebuild = true, true
 		case <-check.C:
 			if !started || songEntitySharing() == sharing {
@@ -183,6 +200,12 @@ func startSongEntityShadow(ctx context.Context) {
 			rebuild = songEntitySharing()
 		case <-songEntityRebuildNow:
 			rebuild, evidence = true, true
+		case <-lifted:
+			lifted = nil
+			if lowPower.on() || !songEntityHeld.CompareAndSwap(true, false) {
+				continue
+			}
+			started, rebuild, evidence = true, true, true
 		}
 		if rebuild && evidenceAt != nil {
 			// 补扫补到的证据已经写好,这一次建表读得到:攒着的那次并进来(跟它一样不对比),不再另建一次。
@@ -198,6 +221,20 @@ func startSongEntityShadow(ctx context.Context) {
 		}
 		sharing = songEntityShareStep(ctx, b)
 	}
+}
+
+// songEntityHeld:有自己到点的全量建表(几万条要十几秒 CPU)、或者到了该重搜时候的共享组,因为低电量模式没做。关掉后常驻循环
+// 建一次表、接着搜(搜过的组不重搜)。这几步跑在常驻循环里,不能停在里面等:用户拆开、恢复合并要它马上重建,那一次照做;
+// 有改动时的增量重算只算改到的那几首,也照做。见 lowpower.go。
+var songEntityHeld atomic.Bool
+
+// songEntityHoldForLowPower:低电量模式开着时记下 songEntityHeld、返回 true(这一步先不做)。
+func songEntityHoldForLowPower() bool {
+	if !lowPower.on() {
+		return false
+	}
+	songEntityHeld.Store(true)
+	return true
 }
 
 // songEntityShareStep:建完表(b 为 nil 时是没建)之后按阶段 3 的开关同步一轮,或者把同步过的恢复回去,返回按哪种做的。

@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// media-control 的 `--micros`:把 `duration` / `elapsedTime` / `elapsedTimeNow` / `timestamp` **替换**成
 /// `durationMicros` / `elapsedTimeMicros` / `elapsedTimeNowMicros` / `timestampEpochMicros`(epoch 微秒)。
@@ -10,6 +12,26 @@ import Foundation
 /// 两条路必须都经过这里构造,别各写一份格式。
 public enum MediaControlMicros {
     public static let timestampPrefix = "@"
+
+    /// 同一份帧的进度、时刻差在这以内:按 bundle id 单问的会话交原始浮点,轮询和事件流按整微秒解码,两边写法不一样。
+    /// 认「同一份帧 / 同一个锚点」别用 `==`,用 `sameSeconds` / `sameInstant`。
+    public static let sameFrameSecs: Double = 0.000002
+
+    /// 两个进度(或 1970 年起的秒数)是不是同一份帧报的。
+    public static func sameSeconds(_ a: Double, _ b: Double) -> Bool {
+        abs(a - b) < sameFrameSecs
+    }
+
+    /// 同上,两边都没有也算一样、只有一边有不算。
+    public static func sameSeconds(_ a: Double?, _ b: Double?) -> Bool {
+        guard let a, let b else { return a == nil && b == nil }
+        return sameSeconds(a, b)
+    }
+
+    /// 两个时刻是不是同一份帧的。
+    public static func sameInstant(_ a: Date, _ b: Date) -> Bool {
+        abs(a.timeIntervalSince(b)) < sameFrameSecs
+    }
 
     /// 替换关系(微秒键, 原键)。
     static let replacedKeys: [(micros: String, plain: String)] = [

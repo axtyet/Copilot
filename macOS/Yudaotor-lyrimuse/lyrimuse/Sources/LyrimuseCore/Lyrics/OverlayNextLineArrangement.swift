@@ -1,3 +1,5 @@
+import LyrimuseCoreBase
+
 /// 悬浮歌词开着「下一句」时,下一句怎么排。
 ///
 /// - `below`(默认):当前句在上,下一句缩小跟在下面;换句时下一句顶到上面。
@@ -46,6 +48,13 @@ public enum OverlayNextLineArrangement: String, Codable, Hashable, CaseIterable,
             guard slot >= -1 else { return nil }
         }
         return AlternatePlacement(currentOnTop: slot % 2 == 0)
+    }
+
+    /// 要不要知道整首最宽那一行:只有交错那一块的宽用它,别的排法、下一句关着、悬浮歌词没摆出来时都用不上。
+    public static func needsSongWidth(
+        surfaceShown: Bool, arrangement: OverlayNextLineArrangement, showsNextLine: Bool
+    ) -> Bool {
+        surfaceShown && arrangement == .alternate && showsNextLine
     }
 
     /// 悬浮歌词实际按哪种「对齐方式」排。交错开着(且显示下一句)时「自动」当「居中」:整首都不按声部分左右、

@@ -37,12 +37,16 @@ final class LyricsManagerNowPlayingObserver: ObservableObject {
     @Published private(set) var displayArtist = ""
     /// 歌词引擎常驻进程一直不在:占位行不再说「搜索歌词中…」,改说「歌词引擎未运行」(15 章决策 115)。
     @Published private(set) var engineNotRunning = false
+    /// 播放器标成不可用的指令。变了就重算预览里能不能点句子跳转(`acceptsSeek` 自己不发布)。
+    @Published private(set) var blockedCommands: Set<PlayerCommand> = []
     private var sub: AnyCancellable?
     private var artworkSub: AnyCancellable?
     private var displayArtistSub: AnyCancellable?
     private var engineSub: AnyCancellable?
+    private var commandsSub: AnyCancellable?
     init() {
         let p = PlaybackCoordinator.shared
+        commandsSub = p.$blockedCommands.removeDuplicates().sink { [weak self] in self?.blockedCommands = $0 }
         sub = Publishers.CombineLatest3(p.$artist, p.$title, p.$album)
             .map { artist, title, album in "\(artist)|\(title)|\(album)" }
             .removeDuplicates()
@@ -314,6 +318,10 @@ func sourceColor(_ source: String) -> Color {
     case "zing": return Color(hue: 0.72, saturation: 0.45, brightness: 0.9)
     // Megalobiz(见 lyrimuse-engine/megalobiz.go 头注)。系统色都被占了,取 .blue(Apple Music)和 .purple(LRCLIB)之间、偏蓝的靛青。
     case "megalobiz": return Color(hue: 0.68, saturation: 0.65, brightness: 0.85)
+    // Better Lyrics(见 lyrimuse-engine/betterlyrics.go 头注)。系统色都被占了,取比 .pink(LyricFind)暗、比梅紫(VIBE)偏红的暗玫红。
+    case "betterlyrics": return Color(hue: 0.95, saturation: 0.65, brightness: 0.6)
+    // Unison(见 lyrimuse-engine/unison.go 头注)。系统色都被占了,取比 .teal(Deezer)、.cyan(酷狗)暗得多的深石油蓝。
+    case "unison": return Color(hue: 0.53, saturation: 0.75, brightness: 0.5)
     // KKBOX 本地歌词(不是歌词源:用 KKBOX 放歌时读它自己缓存里的那份,见 lyrimuse-engine/kkboxlyrics.go 头注)。
     // 品牌色是青蓝一系,.cyan / .teal / .blue 都被占了,取最后一个未占用色 .yellow。
     case "kkbox": return .yellow
@@ -332,6 +340,12 @@ func sourceColor(_ source: String) -> Color {
     // any-listen 本地歌词(不是歌词源:用它放歌时读它存下的那份,见 lyrimuse-engine/anylistenlyrics.go)。品牌靛蓝跟
     // Megalobiz 的靛青挨得近,取更暗、更灰的靛蓝。
     case "anylisten": return Color(hue: 0.64, saturation: 0.45, brightness: 0.62)
+    // ytm-rs 本地歌词(不是歌词源:用它放歌时读它给下载过的歌存下的那份,见 lyrimuse-engine/ytmrslyrics.go)。品牌红跟网易云的
+    // .red 分不开,取比暗玫红(Better Lyrics)偏黄、比 .brown(酷我)更红更暗的栗色。
+    case "ytmrs": return Color(hue: 0.0, saturation: 0.8, brightness: 0.48)
+    // 街声本地歌词(不是歌词源:读它歌曲缓存库里上传者登的那份,见 lyrimuse-engine/streetvoicelyrics.go)。品牌珊瑚红跟网易云的
+    // .red 分不开,取更浅的鲑鱼色。
+    case "streetvoice": return Color(hue: 0.02, saturation: 0.45, brightness: 0.98)
     // 用户导入的歌词文件(不是歌词源,见 lyrimuse-engine/importlyrics.go)。系统色都被占了,取偏蓝的石板灰,跟 localfile 的紫灰分得开。
     case "import": return Color(hue: 0.6, saturation: 0.3, brightness: 0.62)
     default: return .secondary
@@ -386,6 +400,9 @@ func sourceDisplayName(_ source: String) -> String {
     case "zing": return "Zing MP3"
     // Megalobiz——用户上传同步歌词的网站,品牌名,保留原名。
     case "megalobiz": return "Megalobiz"
+    case "betterlyrics": return "Better Lyrics"
+    // Unison——社区歌词库的名字,保留原名。
+    case "unison": return "Unison"
     // KKBOX 本地歌词——品牌名,中文界面里也写 KKBOX,保留原名。不在 LyricsSource 里(设置里没有它的开关),
     // 只在这份词确实来自 KKBOX 时显示出来。
     case "kkbox": return "KKBOX"
@@ -397,8 +414,12 @@ func sourceDisplayName(_ source: String) -> String {
     case "localfile": return L10n.t("本地歌词文件")
     // 洛雪本地歌词——同 KKBOX,不在 LyricsSource 里,只在这份词确实来自洛雪存下的那份时显示。
     case "lxmusic": return L10n.t("洛雪音乐")
-    // any-listen 本地歌词——品牌名,各语言都写 any-listen。同 KKBOX,只在这份词确实来自它存下的那份时显示。
-    case "anylisten": return "any-listen"
+    // Any Listen 本地歌词——品牌名,各语言都写 Any Listen。同 KKBOX,只在这份词确实来自它存下的那份时显示。
+    case "anylisten": return "Any Listen"
+    // ytm-rs 本地歌词——应用名,各语言都写 ytm-rs。同 KKBOX,只在这份词确实来自它存下的那份时显示。
+    case "ytmrs": return "ytm-rs"
+    // 街声本地歌词——复用播放器名那条键。同 KKBOX,只在这份词确实来自它的歌曲缓存库时显示。
+    case "streetvoice": return L10n.t("街声")
     // 用户在「搜索候选歌词」里导入的文件。
     case "import": return L10n.t("导入的文件")
     case "": return L10n.t("无来源")
@@ -456,6 +477,12 @@ private final class LyricsManagerWindowFramePersistence: ObservableObject {
     private var keyObservers: [NSObjectProtocol] = []
     private var firstResponderObservation: NSKeyValueObservation?
     private var persistFrameTask: Task<Void, Never>?
+    /// 记的那块屏不在了,窗口在别的屏上借住:这期间不写盘,那块屏回来就送回去。规则同歌词窗口(07 章决策 145)。
+    private var isBorrowingScreen = false
+    /// 用户亲手挪过、拉过窗口(willMove,或 didMove / didResize 时鼠标左键按着):下一次落盘照写,借屏作罢。
+    private var userRepositioned = false
+    private var willMoveObserver: NSObjectProtocol?
+    private var screenParametersObserver: NSObjectProtocol?
 
     /// 列表此刻有没有键盘焦点:窗口是主窗口,第一响应者是那张表格。这时选中行铺实心强调色,行里彩色的字要换成白字那一套。
     /// `.inset` 样式的列表里 backgroundProminence 不跟着变,所以看 AppKit 自己的状态。
@@ -466,6 +493,8 @@ private final class LyricsManagerWindowFramePersistence: ObservableObject {
     func attach(_ window: NSWindow) {
         guard self.window !== window else { return }
         self.window = window
+        isBorrowingScreen = false
+        userRepositioned = false
         // 先恢复再挂观察者:顺序反过来的话,恢复这一次 setFrame 会立刻触发 didMove/
         // didResize、把刚读出来的值原样再写一遍(无害但没意义),更糟的是恢复失败
         // (屏幕不在了)时会把系统摆的那个默认位置当成用户意图存下来。
@@ -487,12 +516,31 @@ private final class LyricsManagerWindowFramePersistence: ObservableObject {
         // didMove 和 didResize 合用一个回调:两者要存的东西完全一样,而拖动窗口边角同时
         // 产生这两个通知,分开挂只会写两遍。
         let persist: @Sendable (Notification) -> Void = { [weak self] _ in
-            MainActor.assumeIsolated { self?.schedulePersistFrame() }
+            MainActor.assumeIsolated {
+                if NSEvent.pressedMouseButtons & 1 != 0 { self?.userRepositioned = true }
+                self?.schedulePersistFrame()
+            }
         }
         frameObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didMoveNotification, object: window, queue: .main, using: persist)
         resizeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResizeNotification, object: window, queue: .main, using: persist)
+        if let willMoveObserver { NotificationCenter.default.removeObserver(willMoveObserver) }
+        willMoveObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willMoveNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.userRepositioned = true }
+        }
+        if screenParametersObserver == nil {
+            screenParametersObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let window = self.window, window.isVisible else { return }
+                    self.reconcileScreens(window)
+                }
+            }
+        }
         observeListFocus(window)
     }
 
@@ -562,6 +610,14 @@ private final class LyricsManagerWindowFramePersistence: ObservableObject {
     private func persistFrame() {
         // 窗口还没真正上屏时 frame 可能是 SwiftUI 给的中间值,不足为据。
         guard let window, window.isVisible else { return }
+        // 先对账再写:拔屏时系统挪窗口的 didMove 比屏幕变化的通知先到。用户亲手挪过就以它为准。
+        if userRepositioned {
+            userRepositioned = false
+            isBorrowingScreen = false
+        } else {
+            reconcileScreens(window)
+            guard !isBorrowingScreen else { return }
+        }
         let defaults = UserDefaults.standard
         defaults.set(NSStringFromRect(window.frame), forKey: Self.frameKey)
         // 屏幕认不出来(极少数情况 window.screen 为 nil)时把旧值清掉,而不是留一个跟
@@ -575,19 +631,38 @@ private final class LyricsManagerWindowFramePersistence: ObservableObject {
 
     @discardableResult
     private func restorePersistedFrame(_ window: NSWindow) -> Bool {
-        let defaults = UserDefaults.standard
-        guard let raw = defaults.string(forKey: Self.frameKey) else { return false }
-        let saved = NSRectFromString(raw)
-        guard saved.width > 0, saved.height > 0 else { return false }
-        // 认屏幕:存过 ID 就必须那块屏还在。不在 = 用户换了显示器配置,旧坐标没有
-        // 任何意义。
-        guard let id = defaults.string(forKey: Self.screenKey),
-              let screen = ScreenIdentity.screen(withID: id) else { return false }
-        // 夹进那块屏能待的范围(`WindowFrameFit.reachableFrame`)。存的时候屏幕分辨率可能跟现在不同
-        // (接同一块屏但改了缩放),不夹的话窗口会有一部分挂在屏幕外。
-        let reachable = WindowFrameFit.reachableFrame(screen: screen.frame, visible: screen.visibleFrame)
-        window.setFrame(WindowFrameFit.clamp(saved, into: reachable), display: false)
+        guard let frame = Self.restoredFrame() else { return false }
+        window.setFrame(frame, display: false)
         return true
+    }
+
+    /// 存的 frame 摆回去该在哪。认屏幕:存过 ID 就必须那块屏还在,不在 = 显示器配置换了,旧坐标没有意义,返回 nil。
+    /// 夹进那块屏能待的范围(`WindowFrameFit.reachableFrame`):存的时候分辨率 / 缩放可能跟现在不同,不夹会有一截挂在屏幕外。
+    private static func restoredFrame() -> NSRect? {
+        let defaults = UserDefaults.standard
+        guard let raw = defaults.string(forKey: frameKey) else { return nil }
+        let saved = NSRectFromString(raw)
+        guard saved.width > 0, saved.height > 0,
+              let id = defaults.string(forKey: screenKey),
+              let screen = ScreenIdentity.screen(withID: id) else { return nil }
+        return WindowFrameFit.clamp(saved, into: WindowFrameFit.reachableFrame(screen: screen.frame, visible: screen.visibleFrame))
+    }
+
+    /// 屏幕变了(插拔、改分辨率),或者要落盘之前:窗口跟盘上记的那块屏对一次账(判断在 `WindowScreenAffinity`)。
+    private func reconcileScreens(_ window: NSWindow) {
+        let connected = Set(NSScreen.screens.compactMap { ScreenIdentity.id(of: $0) })
+        switch WindowScreenAffinity.onScreensChanged(savedScreenID: UserDefaults.standard.string(forKey: Self.screenKey),
+                                                     connected: connected, borrowing: isBorrowingScreen) {
+        case .keep:
+            break
+        case .startBorrowing:
+            isBorrowingScreen = true
+            persistFrameTask?.cancel()
+            persistFrameTask = nil
+        case .returnHome:
+            isBorrowingScreen = false
+            if let home = Self.restoredFrame(), home != window.frame { window.setFrame(home, display: true) }
+        }
     }
 }
 
@@ -679,6 +754,11 @@ struct LyricsManagerView: View {
     @State private var editedRoma = ""
     @State private var editedRomaBody = ""
     @State private var romaBodyEdit = LyricsBodyEdit(lyrics: "")
+    /// 振假名那一列(日文歌编辑读音时):每句一行、时间戳跟正文那一句一样,有汉字的句子写成「明日《あした》」(UserReading)。
+    /// 只在编辑时有,打开编辑时按现在显示的读音生成(kanaMarkupBody),存盘时改过的句子交成 `lyrics_kana_user`。
+    @State private var editedKanaBody = ""
+    /// 编辑读音时那一列编辑罗马音还是振假名。
+    @State private var readingColumn: LyricsManagerReadingColumn = .romaji
     // 逐字歌词改的不是 LRC,是逐字拼出来的每一行(只改字,见 LyricsWordTimingEdit):editedWordText 是完整的
     // 摊开文本,编辑时用的是摘掉署名行之后的正文,跟上面那几对同一套互拼。
     @State private var editedWordText = ""
@@ -708,16 +788,17 @@ struct LyricsManagerView: View {
 
     private var editorBufferDiffers: Bool {
         editedLyrics != loadedLyrics || editedTr != loadedTr || editedRoma != loadedRoma || editedWordText != loadedWordText
+            || (editBase.map { editedKanaBody != $0.kana } ?? false)
     }
 
     /// 从预览进编辑前:缓冲跟盘上不一样就记一行(哪几格、长度),按盘上那份重载,别把意外改写的内容当成底稿带进编辑;
     /// 一样也把四格正文按完整原文重拆一遍,预览时没写回的旧正文不带进编辑框。
     private func discardStalePreviewBuffer() {
         guard editMode == .preview, let key = editingKey else { return }
-        guard editorBufferDiffers else {
-            if let summary = store.summary(forKey: key) { resetBodyEdits(title: summary.title, artist: summary.artist) }
-            return
+        defer {
+            if let summary = store.summary(forKey: key) { resetBodyEdits(title: summary.title, artist: summary.artist, split: true) }
         }
+        guard editorBufferDiffers else { return }
         editLog.notice("""
             editor buffer differs in preview, reloading: key=\(key, privacy: .public) \
             lyrics=\(editedLyrics.count, privacy: .public)/\(loadedLyrics.count, privacy: .public) \
@@ -947,6 +1028,8 @@ struct LyricsManagerView: View {
         let main: String
         let tr: String
         let roma: String
+        /// 振假名那一列打开编辑时的样子;不是日文歌时为空。
+        let kana: String
     }
 
     private var hasActiveFilters: Bool {
@@ -1357,9 +1440,11 @@ struct LyricsManagerView: View {
             } actions: {
                 if hasActiveFilters {
                     Button(L10n.t("清除筛选"), action: resetFilters)
+                        .settingsGlassButtons()
                 }
                 if searching {
                     Button(L10n.t("清空搜索"), action: clearSearch)
+                        .settingsGlassButtons()
                 }
             }
         } else {
@@ -2433,6 +2518,9 @@ struct LyricsManagerView: View {
         .background(EmptyUnifiedToolbar())
         // 零尺寸探针拿真实 NSWindow 交给 windowFrame——只借视图树把 NSView 挂进窗口,不参与布局。
         .background(LyricsManagerWindowCapture(controller: windowFrame, surface: windowSurface).frame(width: 0, height: 0))
+        // 窗口看不看得见往下传(`previewHostVisible`,同「搜索歌词…」窗口)。这里的预览没有对照栏,当前句由播放侧推过来、
+        // 不走表,这个值只进 `debug/state` 的 `hostVisible`;按自己时间轴走表、看不见时停表的是搜索窗口里的候选预览。
+        .environment(\.previewHostVisible, windowSurface.isVisible)
         .onReceive(NotificationCenter.default.publisher(for: DebugDeepLinks.managerVisibilityNotification)) {
             windowSurface.debugOverride = ($0.object as? NSNumber)?.boolValue
         }
@@ -3097,7 +3185,8 @@ struct LyricsManagerView: View {
             artist: playback.artist,
             canonicalArtist: "",
             inferredArtist: "",
-            durationSecs: Double(playback.currentDurationMs ?? 0) / 1000,
+            durationSecs: EnrichCacheReader.nowPlayingSearchDurationSecs(
+                key: key, artist: playback.artist, title: playback.title, album: playback.album),
             title: playback.title,
             album: playback.album,
             displayAlbum: displayAlbum,
@@ -3208,7 +3297,9 @@ struct LyricsManagerView: View {
     /// `menu:<行>`(这一行此刻的菜单里有哪几项,不改选中、只记日志不弹出)、`rightclick:<行>`(往这一行造一次右键按下,
     /// 选中照真右键跟过去,记下菜单里有哪几项,不弹出)、`emphasize:on|off`(当作列表有键盘焦点,选中行按有焦点的样子画,
     /// 不用把窗口提到前台就能截图看配色)、`instrumental:on|off`(详情页这首标 / 撤纯音乐,同「⋯」里那一项)、
-    /// `text:<正文>`(同「⋯ → 以文本方式编辑」,编辑框里的正文换成这一段;存用 `debug/window-key` 送 ⌘S)、`state`。
+    /// `text:<正文>`(同「⋯ → 以文本方式编辑」,编辑框里的正文换成这一段;存用 `debug/window-key` 送 ⌘S)、`state`、
+    /// `mode:<原文 / 译文 / 读音的 rawValue>`(同详情页那个三选一,会写进偏好)、`edit`(同「编辑歌词」)、`reading:kana|romaji`(编辑读音时那一列改假名还是罗马字)、`kanaline:<下标>|<标注文本>`
+    /// (假名那一列这一行换成这段)、`save`(同「保存修改」)、`undo`(同保存后那一行的「撤销」)。
     private func runDebugListOp(_ op: String) {
         let parts = op.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         let arg = parts.count > 1 ? parts[1] : ""
@@ -3257,6 +3348,19 @@ struct LyricsManagerView: View {
             songTable.table?.enumerateAvailableRowViews { rowView, _ in rowView.isEmphasized = on }
             if on { listEmphasis.update(selectedKeys) } else { refreshListEmphasis() }
         case "reload": refreshWithFeedback()
+        case "mode": if let mode = LyricsManagerDisplayMode(rawValue: arg) { displayMode = mode }
+        case "edit": beginLineEditing()
+        case "reading": readingColumn = arg == "kana" ? .kana : .romaji
+        case "kanaline":
+            let pieces = arg.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            if pieces.count == 2, let index = Int(pieces[0]) {
+                editedKanaBody = LyricsEditableLines(body: editedKanaBody).replacing(index, text: pieces[1]).joined
+            }
+        case "save":
+            if let key = editingKey, let summary = store.summary(forKey: key) {
+                Task { _ = await saveEdits(key: key, summary: summary) }
+            }
+        case "undo": Task { await undoDetailEdit() }
         default: break
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { logDebugListState(op) }
@@ -3275,7 +3379,9 @@ struct LyricsManagerView: View {
             selectedKeys=\(selectedKeys.count, privacy: .public) firstSelectedRow=\(firstSelected ?? -1, privacy: .public) \
             title=\(title, privacy: .public) tableSelected=\(String(describing: tableSelected), privacy: .public) \
             visible=\(visible.location, privacy: .public)+\(visible.length, privacy: .public) \
-            nowPlayingRow=\(playingRow ?? -1, privacy: .public) focused=\(windowFrame.listHasKeyFocus, privacy: .public)
+            nowPlayingRow=\(playingRow ?? -1, privacy: .public) focused=\(windowFrame.listHasKeyFocus, privacy: .public) \
+            editMode=\(String(describing: editMode), privacy: .public) reading=\(String(describing: readingColumn), privacy: .public) \
+            kana=\(String(editedKanaBody.prefix(160)), privacy: .public)
             """)
     }
 
@@ -3728,6 +3834,8 @@ struct LyricsManagerView: View {
                     if manualConflictKeys.contains(key) {
                         Button(L10n.t("统一使用此版本…")) { confirmManualConflict = true }
                             .disabled(editMode != .preview)
+                            .settingsGlassButtons()
+                            .buttonBorderShape(.capsule)
                     }
                     ForEach(manualConflictKeys.filter { $0 != key }, id: \.self) { other in
                         Button(String(format: L10n.t("查看「%@」"), writingDisplayName(other))) { _ = select(other) }
@@ -3828,6 +3936,12 @@ struct LyricsManagerView: View {
                 }
                 headerTags(summary)
                     .padding(.top, 8)
+                if let credit = summary.lyricsCredit {
+                    LyricsCreditView(credit: credit)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 6)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -3841,7 +3955,7 @@ struct LyricsManagerView: View {
                 LyricsManagerTag(icon: "waveform", text: L10n.t("正在播放"), tint: .accentColor)
             }
             if !summary.lyricsSource.isEmpty {
-                // 要链回的源(Megalobiz、AMLL)存了歌词页时,胶囊带「↗」、点了用默认浏览器打开它;别的源照旧只是标签。
+                // 要链回的源(`LyricsSourceLink.pageHosts`)存了歌词页时,胶囊带「↗」、点了用默认浏览器打开它;别的源照旧只是标签。
                 if let link = LyricsSourceLink.url(source: summary.lyricsSource, stored: summary.lyricsSourceURL) {
                     Button {
                         LyricsSourceLinkOpener.open(link)
@@ -4057,7 +4171,7 @@ struct LyricsManagerView: View {
                 LyricsManagerModePicker(mode: $displayMode,
                                         shown: effectiveDisplayMode(summary),
                                         isAvailable: { isDisplayModeAvailable($0, summary) },
-                                        unavailableHelp: unavailableModeHelp)
+                                        unavailableHelp: { unavailableModeHelp($0, summary) })
                 if summary.key == nowPlayingKey && editMode == .preview {
                     LyricsManagerFollowButton(follow: $followPlayback)
                 }
@@ -4150,12 +4264,20 @@ struct LyricsManagerView: View {
         }
     }
 
-    private func unavailableModeHelp(_ mode: LyricsManagerDisplayMode) -> String {
+    private func unavailableModeHelp(_ mode: LyricsManagerDisplayMode, _ summary: EnrichCacheStore.Summary) -> String {
         switch mode {
         case .original: return ""
-        case .translation: return L10n.t("这首歌曲无译文")
+        case .translation:
+            let features = FeatureSettingsStore.shared
+            let target = features.lyricsTranslationLanguage == .auto ? features.systemLanguage : features.lyricsTranslationLanguage.rawValue
+            if TranslationEngineList.dialectWaitsForLLM(songLanguage: summary.songLanguage, target: target,
+                                                        llmOn: features.isTranslationEngineOn(.llm)) {
+                return L10n.t("闽南语歌词需用大模型翻译")
+            }
+            return L10n.t("这首歌曲无译文")
         case .romanization:
-            return romanizationOffInSettings ? L10n.t("这首歌曲的语言未在设置的「标注读音的语言」中开启") : L10n.t("这首歌曲无读音")
+            if romanizationOffInSettings { return L10n.t("这首歌曲的语言未在设置的「标注读音的语言」中开启") }
+            return L10n.t("这首歌曲无读音")
         }
     }
 
@@ -4179,24 +4301,30 @@ struct LyricsManagerView: View {
         let scripts = pushed ?? LocalPlaybackSource.shared.romanizationScripts
         let reading = pushedReading ?? LocalPlaybackSource.shared.japaneseReading
         let kana = store.kanaDonor(for: key)
-        let inputs = [key, lyrics, tr, roma, String(scripts.rawValue), reading.rawValue, kana]
+        let kanaUser = store.kanaUser(for: key)
+        let romaUser = store.romaUser(for: key)
+        let language = summary.songLanguage
+        let inputs = [key, lyrics, tr, roma, String(scripts.rawValue), reading.rawValue, kana, kanaUser, romaUser,
+                      "\(language)"]
         guard inputs != previewInputs else { return }
         previewInputs = inputs
         previewRows = LyricsPreviewText.rows(lyrics: lyrics, translation: tr, title: summary.title, artist: summary.artist)
-        let mayRomanize = summary.hasRomanization || LyricsPreviewText.mayHaveRomanization(lyrics, scripts: scripts)
+        let mayRomanize = summary.hasRomanization
+            || LyricsPreviewText.mayHaveRomanization(lyrics, scripts: scripts, songLanguage: language)
         romanizedRows = mayRomanize
             ? LyricsPreviewText.rows(lyrics: lyrics, translation: tr, romanization: roma, romanizationScripts: scripts,
-                                     kanaDonor: kana, japaneseReading: reading,
+                                     kanaDonor: kana, kanaUser: kanaUser, romaUser: romaUser,
+                                     japaneseReading: reading, songLanguage: language,
                                      title: summary.title, artist: summary.artist)
             : []
         romanizationAvailable = romanizedRows.contains { !($0.romanization ?? "").isEmpty }
         romanizationOffInSettings = !romanizationAvailable && (summary.hasRomanization
-            || LyricsPreviewText.mayHaveRomanization(lyrics, scripts: .default))
+            || LyricsPreviewText.mayHaveRomanization(lyrics, scripts: .default, songLanguage: language))
     }
 
-    /// 从这一句开始播放。减去当前歌词偏移:引擎判定当前句时把偏移加到播放位置上,不减回去跳过去会落在隔壁行(同歌词窗口点一行)。
+    /// 从这一句开始播放。
     private func seek(toLyricsMs ms: Int) {
-        PlaybackCoordinator.shared.seek(toMs: max(0, ms - PlaybackCoordinator.shared.currentLyricsOffsetMs))
+        PlaybackCoordinator.shared.seek(toLyricsMs: ms)
     }
 
     // MARK: - 编辑
@@ -4226,8 +4354,29 @@ struct LyricsManagerView: View {
 
     private func captureEditBase() {
         guard let key = editingKey else { return }
-        editBase = EditBase(key: key, main: loadedYRC.isEmpty ? editedLyricsBody : editedWordBody,
-                            tr: editedTrBody, roma: editedRomaBody)
+        let main = loadedYRC.isEmpty ? editedLyricsBody : editedWordBody
+        editedKanaBody = editsJapaneseReading ? kanaMarkupBody(main: main, key: key) : ""
+        editBase = EditBase(key: key, main: main, tr: editedTrBody, roma: editedRomaBody, kana: editedKanaBody)
+    }
+
+    /// 这首是日文歌:编辑读音时能改振假名。
+    private var editsJapaneseReading: Bool {
+        Romanizer.looksJapaneseSong(loadedYRC.isEmpty ? loadedLyrics : loadedWordText)
+    }
+
+    /// 编辑振假名时那一列的底稿:有汉字的句子按现在显示的读音写成标注文本(用户改过的、歌词源自带的、借来的标注,
+    /// 没标的用分词器的读音),别的句子留空。
+    private func kanaMarkupBody(main: String, key: String) -> String {
+        let annotation = KanaAnnotation.parse(lrc: loadedLyrics, donor: store.kanaDonor(for: key), user: store.kanaUser(for: key))
+        let lines = LyricsEditableLines(body: main).lines.map { line in
+            LyricsEditableLines.Line(stamps: line.stamps, text: UserReading.furiganaDraft(line.text, annotation: annotation))
+        }
+        return LyricsEditableLines(lines: lines).joined
+    }
+
+    /// 这一列现在编辑的是振假名(日文歌、显示读音时选了「假名」,或者缓存里没存罗马音)。
+    private func editsKanaColumn(_ mode: LyricsManagerDisplayMode) -> Bool {
+        mode == .romanization && editsJapaneseReading && (readingColumn == .kana || editedRoma.isEmpty)
     }
 
     /// 「编辑歌词」/ ⌘E:逐句格子。
@@ -4284,15 +4433,22 @@ struct LyricsManagerView: View {
         let wordTimed = !loadedYRC.isEmpty
         let mainBody = wordTimed ? editedWordBody : editedLyricsBody
         let mode = effectiveDisplayMode(summary)
-        // 读音只编辑缓存里存着的那份;现算出来的读音不在条目里,改不了。
-        let secondaryBody: String? = mode == .translation ? editedTrBody : (mode == .romanization && !editedRoma.isEmpty ? editedRomaBody : nil)
-        let secondaryBaseBody: String? = mode == .translation ? editBase?.tr : (mode == .romanization ? editBase?.roma : nil)
+        let kanaColumn = editsKanaColumn(mode)
+        // 读音只编辑缓存里存着的那份;现算出来的读音不在条目里,改不了。日文歌改振假名不受这条限制。
+        let secondaryBody: String? = mode == .translation ? editedTrBody
+            : (kanaColumn ? editedKanaBody : (mode == .romanization && !editedRoma.isEmpty ? editedRomaBody : nil))
+        let secondaryBaseBody: String? = mode == .translation ? editBase?.tr
+            : (kanaColumn ? editBase?.kana : (mode == .romanization ? editBase?.roma : nil))
         VStack(alignment: .leading, spacing: 0) {
             editorBar(hint: wordTimed ? L10n.t("逐字歌词仅修改文字，每个字保留原有时间；新增或修改了时间戳的句子按字数分配时间")
                                       : L10n.t("点按时间可修改此句的时间戳"),
                       icon: wordTimed ? "lock.fill" : "info.circle",
                       switchTitle: L10n.t("以文本方式编辑"), onSwitch: beginTextEditing)
                 .padding(.top, 12)
+            if mode == .romanization, editsJapaneseReading {
+                readingColumnBar(kanaColumn: kanaColumn)
+                    .padding(.top, 8)
+            }
             LyricsManagerLineEditor(
                 main: LyricsEditableLines(body: mainBody),
                 mainBase: LyricsEditableLines(body: editBase?.main ?? mainBody),
@@ -4301,7 +4457,13 @@ struct LyricsManagerView: View {
                 timeLocked: wordTimed,
                 onMainText: { index, text in setMainLine(index, text: text, wordTimed: wordTimed) },
                 onMainStamps: { index, stamps in setMainLine(index, stamps: stamps, wordTimed: wordTimed) },
-                onSecondaryText: { index, text in setSecondaryLine(index, text: text, mode: mode) },
+                onSecondaryText: { index, text in
+                    if kanaColumn {
+                        editedKanaBody = LyricsEditableLines(body: editedKanaBody).replacing(index, text: text).joined
+                    } else {
+                        setSecondaryLine(index, text: text, mode: mode)
+                    }
+                },
                 onRevert: { index in revertLine(index, wordTimed: wordTimed) },
                 focus: $focusedLine,
                 isNowPlaying: summary.key == nowPlayingKey)
@@ -4311,9 +4473,54 @@ struct LyricsManagerView: View {
     private func setMainLine(_ index: Int, text: String? = nil, stamps: String? = nil, wordTimed: Bool) {
         if wordTimed {
             editedWordBody = LyricsEditableLines(body: editedWordBody).replacing(index, stamps: stamps, text: text).joined
-        } else {
-            editedLyricsBody = LyricsEditableLines(body: editedLyricsBody).replacing(index, stamps: stamps, text: text).joined
+            return
         }
+        let current = LyricsEditableLines(body: editedLyricsBody)
+        let updated = current.replacing(index, stamps: stamps, text: text)
+        editedLyricsBody = updated.joined
+        // 改时间戳:挂在这一句下面的译文、读音跟着挪,不然这一句就没了译文(11 章决策 197)。
+        guard stamps != nil else { return }
+        editedTrBody = Self.following(editedTrBody, from: current, to: updated)
+        editedRomaBody = Self.following(editedRomaBody, from: current, to: updated)
+        if !editedKanaBody.isEmpty { editedKanaBody = Self.following(editedKanaBody, from: current, to: updated) }
+    }
+
+    /// 编辑日文歌的读音时:那一列编辑罗马字还是振假名,选振假名时说一句写法。缓存里没存罗马音时只能改振假名。
+    private func readingColumnBar(kanaColumn: Bool) -> some View {
+        HStack(spacing: 12) {
+            SettingsGlassTabPicker(selection: Binding(get: { kanaColumn ? .kana : .romaji }, set: { readingColumn = $0 }),
+                                   options: LyricsManagerReadingColumn.allCases, label: \.title, compact: true,
+                                   isDisabled: { $0 == .romaji && editedRoma.isEmpty })
+                .fixedSize()
+            if kanaColumn {
+                Text(L10n.t("读音写在《》里，如 明日《あした》；要从别的字起标时在开头加 ｜"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// 译文 / 读音那一份跟着正文的时间戳挪(`LyricsEditableLines.restamped`);没挪动任何一行时原样返回,不改编辑缓冲。
+    private static func following(_ body: String, from oldMain: LyricsEditableLines, to newMain: LyricsEditableLines) -> String {
+        let lines = LyricsEditableLines(body: body)
+        let moved = lines.restamped(from: oldMain, to: newMain)
+        return moved == lines ? body : moved.joined
+    }
+
+    /// 存盘时交的译文、读音:整段文本里改了正文时间戳的,还停在原时间戳上的译文 / 读音行跟着挪;逐句格子改时间戳时
+    /// setMainLine 已经当场挪过,这里挪不到东西。逐字歌词的时间轴不在这份正文里,不挪。
+    private func secondaryFollowingMain() -> (tr: String, roma: String) {
+        guard loadedYRC.isEmpty, let base = editBase, base.key == editingKey, base.main != editedLyricsBody else {
+            return (editedTr, editedRoma)
+        }
+        let oldMain = LyricsEditableLines(body: base.main), newMain = LyricsEditableLines(body: editedLyricsBody)
+        func follow(_ body: String, _ edit: LyricsBodyEdit, _ full: String) -> String {
+            let moved = Self.following(body, from: oldMain, to: newMain)
+            return moved == body ? full : edit.reassembled(body: moved)
+        }
+        return (follow(editedTrBody, trBodyEdit, editedTr), follow(editedRomaBody, romaBodyEdit, editedRoma))
     }
 
     private func setSecondaryLine(_ index: Int, text: String, mode: LyricsManagerDisplayMode) {
@@ -4343,18 +4550,24 @@ struct LyricsManagerView: View {
         let revertedMain = current.replacing(index, stamps: original.stamps, text: original.text)
         let reverted = revertedMain.joined
         if wordTimed { editedWordBody = reverted } else { editedLyricsBody = reverted }
-        editedTrBody = Self.revertSecondary(editedTrBody, base: base.tr, main: revertedMain, index: index,
+        editedTrBody = Self.revertSecondary(editedTrBody, base: base.tr, mains: [current, revertedMain], index: index,
                                             baseMain: mainBase, baseIndex: baseIndex)
-        editedRomaBody = Self.revertSecondary(editedRomaBody, base: base.roma, main: revertedMain, index: index,
+        editedRomaBody = Self.revertSecondary(editedRomaBody, base: base.roma, mains: [current, revertedMain], index: index,
                                               baseMain: mainBase, baseIndex: baseIndex)
+        if !editedKanaBody.isEmpty {
+            editedKanaBody = Self.revertSecondary(editedKanaBody, base: base.kana, mains: [current, revertedMain], index: index,
+                                                  baseMain: mainBase, baseIndex: baseIndex)
+        }
     }
 
     /// 挂在这一句下面的译文 / 读音改回打开时那一行。两边各按 `pairing` 找挂在哪一行,跟逐句格子显示的是同一行。
-    private static func revertSecondary(_ body: String, base: String, main: LyricsEditableLines, index: Int,
+    /// 当前这一行先按还原前的正文找(改时间戳时译文跟着挪过,挂在挪过的那句下面),找不到再按还原后的找。
+    private static func revertSecondary(_ body: String, base: String, mains: [LyricsEditableLines], index: Int,
                                         baseMain: LyricsEditableLines, baseIndex: Int) -> String {
         let current = LyricsEditableLines(body: body)
         let original = LyricsEditableLines(body: base)
-        guard let line = current.pairing(to: main)[index], let baseLine = original.pairing(to: baseMain)[baseIndex] else {
+        guard let line = mains.lazy.compactMap({ current.pairing(to: $0)[index] }).first,
+              let baseLine = original.pairing(to: baseMain)[baseIndex] else {
             return body
         }
         let restored = original.lines[baseLine]
@@ -4389,12 +4602,18 @@ struct LyricsManagerView: View {
                           icon: loadedYRC.isEmpty ? "info.circle" : "lock.fill",
                           switchTitle: L10n.t("回到逐句编辑"), onSwitch: { editMode = .lines })
                 if loadedYRC.isEmpty {
-                    editorSection(title: L10n.t("歌词（LRC）"), icon: "text.alignleft", text: $editedLyricsBody, minHeight: 260, monospaced: true, showCopyButton: true)
+                    editorSection(title: L10n.t("歌词（LRC）"), icon: "text.alignleft", text: $editedLyricsBody, minHeight: 260, monospaced: true, showCopyButton: true, credit: summary.lyricsCredit)
                 } else {
-                    editorSection(title: L10n.t("歌词（逐字）"), icon: "text.word.spacing", text: $editedWordBody, minHeight: 260, monospaced: true, showCopyButton: true)
+                    editorSection(title: L10n.t("歌词（逐字）"), icon: "text.word.spacing", text: $editedWordBody, minHeight: 260, monospaced: true, showCopyButton: true, credit: summary.lyricsCredit)
                 }
                 editorSection(title: L10n.t("译文"), icon: "character.book.closed", text: $editedTrBody, minHeight: 90, monospaced: false)
                 editorSection(title: L10n.t("读音"), icon: "textformat.abc", text: $editedRomaBody, minHeight: 90, monospaced: false, latinIcon: true)
+                if editsJapaneseReading, !editedKanaBody.isEmpty {
+                    editorSection(title: L10n.t("假名"), icon: "character.textbox", text: $editedKanaBody, minHeight: 90, monospaced: false)
+                    Text(L10n.t("读音写在《》里，如 明日《あした》；要从别的字起标时在开头加 ｜"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(.top, 14)
             .padding(.bottom, 120)
@@ -4402,7 +4621,8 @@ struct LyricsManagerView: View {
     }
 
     /// latinIcon:图标必须画成拉丁字母才说得通(「罗马音」),理由见 LatinIconLabel。
-    private func editorSection(title: String, icon: String, text: Binding<String>, minHeight: CGFloat, monospaced: Bool, latinIcon: Bool = false, showCopyButton: Bool = false) -> some View {
+    private func editorSection(title: String, icon: String, text: Binding<String>, minHeight: CGFloat, monospaced: Bool, latinIcon: Bool = false, showCopyButton: Bool = false,
+                               credit: LyricsCredit? = nil) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Group {
@@ -4420,7 +4640,7 @@ struct LyricsManagerView: View {
                     // 全 App 只有这一个词表达"复制到剪贴板",不再多出一个"复制"当同义词。
                     Button {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(text.wrappedValue, forType: .string)
+                        NSPasteboard.general.setString(credit?.appended(to: text.wrappedValue) ?? text.wrappedValue, forType: .string)
                         withAnimation { showCopyLyricsFeedback = true }
                         Task {
                             try? await Task.sleep(for: .seconds(1))
@@ -4492,7 +4712,8 @@ struct LyricsManagerView: View {
             .changeCount(from: LyricsEditableLines(body: base.main))
         let tr = LyricsEditableLines(body: editedTrBody).changeCount(from: LyricsEditableLines(body: base.tr))
         let roma = LyricsEditableLines(body: editedRomaBody).changeCount(from: LyricsEditableLines(body: base.roma))
-        return main + tr + roma
+        let kana = LyricsEditableLines(body: editedKanaBody).textChangedIndices(from: LyricsEditableLines(body: base.kana)).count
+        return main + tr + roma + kana
     }
 
     /// 「保存修改」。存好了返回 true(调用方据此退出编辑);没存上编辑缓冲原样留着,红字横幅已经在说。
@@ -4506,8 +4727,27 @@ struct LyricsManagerView: View {
         await store.reloadIfStale()
         let disk = store.detail(for: key)
         guard disk.complete, editingKey == key else { return false }
+        var followed = secondaryFollowingMain()
+        // 改过的振假名:写法不对就不存;改过的句子按新读音重算罗马音(那一句的罗马音这次没手改时)。
+        var kanaUser: String?
+        if let base = editBase, editedKanaBody != base.kana {
+            let mainNow = LyricsEditableLines(body: loadedYRC.isEmpty ? editedLyricsBody : editedWordBody)
+            switch LyricsKanaEdit.resolve(
+                kana: LyricsEditableLines(body: editedKanaBody).restamped(from: LyricsEditableLines(body: base.main), to: mainNow), kanaBase: LyricsEditableLines(body: base.kana), main: mainNow,
+                storedUser: store.kanaUser(for: key),
+                roma: romaBodyEdit.reassembled(body: editedRomaBody) == followed.roma ? editedRomaBody : nil,
+                romaBase: base.roma, lrc: loadedLyrics, donor: store.kanaDonor(for: key))
+            {
+            case .invalid(let line):
+                store.reportEditRejected(String(format: L10n.t("第 %@ 句的振假名写法不对，未保存：读音只写假名，《》外的文字要跟歌词一致"), "\(line)"))
+                return false
+            case .resolved(let user, let romaBody):
+                kanaUser = user
+                if let romaBody { followed.roma = romaBodyEdit.reassembled(body: romaBody) }
+            }
+        }
         let edits = LyricsEditConflict.Edits(main: editedLyrics != loadedLyrics || editedWordText != loadedWordText,
-                                             tr: editedTr != loadedTr, roma: editedRoma != loadedRoma)
+                                             tr: followed.tr != loadedTr, roma: followed.roma != loadedRoma)
         // 正文改成了空的、或者原来有时间轴改完一行时间戳都没有:整份换掉就丢了歌词或时间轴,还会置成人工修正,
         // 同外部编辑器那条(LyricsExternalEdit.decide)不存。
         if edits.main {
@@ -4531,8 +4771,8 @@ struct LyricsManagerView: View {
             return false
         }
         var lyrics = editedLyrics != loadedLyrics ? editedLyrics : disk.lyrics
-        let tr = editedTr != loadedTr ? editedTr : disk.tr
-        let roma = editedRoma != loadedRoma ? editedRoma : disk.roma
+        let tr = edits.tr ? followed.tr : disk.tr
+        let roma = edits.roma ? followed.roma : disk.roma
         // 逐字歌词改了字:以载入时那份逐字为底套回去,整行歌词里对得上的行跟着换(LyricsWordTimingEdit)。
         var yrc: String?
         var word: LyricsWordTimingEdit.Result?
@@ -4545,7 +4785,11 @@ struct LyricsManagerView: View {
         let before = (lyrics: persistedLyricsForOffset, yrc: persistedYRCForOffset)
         // 没存上就到此为止:红字横幅已经在说,编辑缓冲里用户敲的内容原样留着,别闪「已保存」。
         // undoable:引擎留下这首改之前的完整状态,详情页那一行给「撤销」(见 11 章决策 178)。
-        let saved = await store.saveEdit(key: key, lyrics: lyrics, tr: tr, roma: roma, yrc: yrc, undoable: true)
+        // 手改译文不换语言:引擎见译文变了会清掉语言标记,这里把盘上那份的语言交回去,换目标语言时才认得出它是旧语言的
+        // (10 章决策 92)。原来没有译文的、语言不详的不交。
+        let trLang = edits.tr && !disk.tr.isEmpty ? store.translationLanguage(for: key) : ""
+        let saved = await store.saveEdit(key: key, lyrics: lyrics, tr: tr, roma: roma, yrc: yrc,
+                                         trLang: trLang.isEmpty ? nil : trLang, kanaUser: kanaUser, undoable: true)
         guard saved.ok else { return false }
         // 存的过程中切到了别的歌:编辑缓冲和偏移已经是那一首的了,别用这首的结果去改。
         guard editingKey == key else { return true }
@@ -4937,7 +5181,7 @@ struct LyricsManagerView: View {
         editedWordText = loadedWordText
         saveEditNote = nil
         if let summary = store.summary(forKey: key) {
-            resetBodyEdits(title: summary.title, artist: summary.artist)
+            resetBodyEdits(title: summary.title, artist: summary.artist, split: editMode != .preview)
             refreshOffsetState(key: key, artist: summary.artist, title: summary.title, lyrics: d.lyrics, yrc: d.yrc)
             refreshPreviewRows(key: key, summary: summary, lyrics: d.lyrics, tr: d.tr, roma: d.roma)
             plainLyricsText = !summary.hasLyrics && summary.hasPlainTextFallback ? store.plainLyrics(for: key) : ""
@@ -4956,14 +5200,18 @@ struct LyricsManagerView: View {
 
     /// 四个编辑框的正文按刚载入的完整原文当场拆好,跟 detailView 里那四对 onChange 拆的是同一份:那几条看到正文已经
     /// 对得上就直接返回、不再写状态,换歌时整页少算一轮。
-    private func resetBodyEdits(title: String, artist: String) {
-        lyricsBodyEdit = LyricsBodyEdit(lyrics: editedLyrics, title: title, artist: artist)
+    /// `split` 为 false(只看预览)时不摘署名行、正文先放原文,进编辑前由 discardStalePreviewBuffer 重拆。
+    private func resetBodyEdits(title: String, artist: String, split: Bool) {
+        func edit(_ lyrics: String) -> LyricsBodyEdit {
+            split ? LyricsBodyEdit(lyrics: lyrics, title: title, artist: artist) : LyricsBodyEdit(unsplit: lyrics)
+        }
+        lyricsBodyEdit = edit(editedLyrics)
         editedLyricsBody = lyricsBodyEdit.body
-        wordBodyEdit = LyricsBodyEdit(lyrics: editedWordText, title: title, artist: artist)
+        wordBodyEdit = edit(editedWordText)
         editedWordBody = wordBodyEdit.body
-        trBodyEdit = LyricsBodyEdit(lyrics: editedTr, title: title, artist: artist)
+        trBodyEdit = edit(editedTr)
         editedTrBody = trBodyEdit.body
-        romaBodyEdit = LyricsBodyEdit(lyrics: editedRoma, title: title, artist: artist)
+        romaBodyEdit = edit(editedRoma)
         editedRomaBody = romaBodyEdit.body
     }
 
@@ -5097,6 +5345,7 @@ private struct DecisionUnavailableSheet: View {
                 Spacer()
                 Button(L10n.t("完成")) { dismiss() }
                     .keyboardShortcut(.defaultAction)
+                    .settingsGlassButtons(inSheet: true)
             }
         }
         .padding(20)

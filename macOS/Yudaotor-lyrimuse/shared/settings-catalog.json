@@ -75,8 +75,17 @@
         "歌词",
         "语言"
       ],
-      "subtitle" : "优先在本机翻译，无法翻译时再联网翻译",
+      "subtitle" : "按设定的顺序依次翻译",
       "title" : "无译文时自动翻译"
+    },
+    {
+      "dest" : "tab:lyrics",
+      "path" : [
+        "歌词",
+        "语言"
+      ],
+      "subtitle" : "从上到下依次尝试",
+      "title" : "翻译来源"
     },
     {
       "dest" : "tab:lyrics",
@@ -86,6 +95,15 @@
       ],
       "subtitle" : "本机翻译所需的系统语言包",
       "title" : "翻译语言包"
+    },
+    {
+      "dest" : "tab:lyrics",
+      "path" : [
+        "歌词",
+        "语言"
+      ],
+      "subtitle" : "使用 Firefox 的翻译模型，需按语言下载",
+      "title" : "Bergamot 翻译模型"
     },
     {
       "dest" : "tab:lyrics",
@@ -245,6 +263,14 @@
     {
       "dest" : "tab:player",
       "path" : [
+        "播放器",
+        "音乐 App"
+      ],
+      "title" : "选择要识别的版本"
+    },
+    {
+      "dest" : "tab:player",
+      "path" : [
         "播放器"
       ],
       "title" : "网页版"
@@ -320,6 +346,14 @@
         "权限与服务"
       ],
       "title" : "Pear Desktop 接口"
+    },
+    {
+      "dest" : "tab:player",
+      "path" : [
+        "播放器",
+        "权限与服务"
+      ],
+      "title" : "ytm-rs 接口"
     },
     {
       "dest" : "tab:player",
@@ -587,6 +621,15 @@
         "颜色"
       ],
       "title" : "未唱颜色"
+    },
+    {
+      "dest" : "tab:appearance",
+      "path" : [
+        "歌词显示",
+        "悬浮歌词",
+        "颜色"
+      ],
+      "title" : "译文颜色"
     },
     {
       "dest" : "tab:appearance",
@@ -1624,6 +1667,16 @@
         "触控栏",
         "布局"
       ],
+      "subtitle" : "歌词左端不显示收起键，可在「更多」页左端或用快捷键收起",
+      "title" : "隐藏收起键"
+    },
+    {
+      "dest" : "tab:appearance",
+      "path" : [
+        "歌词显示",
+        "触控栏",
+        "布局"
+      ],
       "subtitle" : "触控栏右侧的亮度、音量等系统按键，可在「系统设置 › 键盘 › 触控栏设置…」中增减或调整顺序",
       "title" : "系统功能栏"
     },
@@ -1644,6 +1697,15 @@
         "行为"
       ],
       "title" : "暂停时自动收起"
+    },
+    {
+      "dest" : "tab:appearance",
+      "path" : [
+        "歌词显示",
+        "触控栏",
+        "行为"
+      ],
+      "title" : "暂停多久后收起"
     },
     {
       "dest" : "tab:appearance",
@@ -1679,6 +1741,15 @@
         "歌词窗口"
       ],
       "title" : "歌词窗口"
+    },
+    {
+      "dest" : "tab:appearance",
+      "path" : [
+        "歌词显示",
+        "歌词窗口",
+        "内容"
+      ],
+      "title" : "统计来源"
     },
     {
       "dest" : "tab:appearance",
@@ -2154,6 +2225,17 @@
     },
     {
       "dest" : "tab:appearance",
+      "lyricsWindowMini" : false,
+      "path" : [
+        "歌词显示",
+        "歌词窗口",
+        "布局"
+      ],
+      "subtitle" : "放大歌名和歌手，网页歌词同样生效",
+      "title" : "歌名大小"
+    },
+    {
+      "dest" : "tab:appearance",
       "path" : [
         "歌词显示",
         "歌词窗口",
@@ -2480,7 +2562,7 @@
       "path" : [
         "快捷键"
       ],
-      "title" : "下一首"
+      "title" : "喜欢/取消喜欢"
     },
     {
       "dest" : "tab:shortcuts",
@@ -2494,7 +2576,49 @@
       "path" : [
         "快捷键"
       ],
-      "title" : "喜欢/取消喜欢"
+      "title" : "下一首"
+    },
+    {
+      "dest" : "tab:shortcuts",
+      "path" : [
+        "快捷键"
+      ],
+      "title" : "快退 10 秒"
+    },
+    {
+      "dest" : "tab:shortcuts",
+      "path" : [
+        "快捷键"
+      ],
+      "title" : "快进 10 秒"
+    },
+    {
+      "dest" : "tab:shortcuts",
+      "path" : [
+        "快捷键"
+      ],
+      "title" : "上一句"
+    },
+    {
+      "dest" : "tab:shortcuts",
+      "path" : [
+        "快捷键"
+      ],
+      "title" : "下一句"
+    },
+    {
+      "dest" : "tab:shortcuts",
+      "path" : [
+        "快捷键"
+      ],
+      "title" : "重听这句"
+    },
+    {
+      "dest" : "tab:shortcuts",
+      "path" : [
+        "快捷键"
+      ],
+      "title" : "拷贝当前歌词"
     },
     {
       "dest" : "tab:general",
@@ -2503,6 +2627,14 @@
         "菜单栏与 Dock"
       ],
       "title" : "菜单栏图标"
+    },
+    {
+      "dest" : "tab:general",
+      "path" : [
+        "通用",
+        "菜单栏与 Dock"
+      ],
+      "title" : "App 图标"
     },
     {
       "dest" : "tab:general",
@@ -2679,6 +2811,14 @@
       "title" : "测试版更新"
     },
     {
+      "dest" : "softwareUpdate",
+      "path" : [
+        "软件更新",
+        "更新设置"
+      ],
+      "title" : "更新源"
+    },
+    {
       "dest" : "tab:about",
       "path" : [
         "关于",
@@ -2792,7 +2932,7 @@
         "关于",
         "诊断与数据"
       ],
-      "subtitle" : "用于改进 Lyrimuse：版本、系统、用了哪些功能和崩溃报告，不含歌名和账号",
+      "subtitle" : "用于改进 Lyrimuse：版本、系统、用了哪些功能、性能和崩溃报告，不含歌名和账号",
       "title" : "发送匿名使用数据"
     },
     {
@@ -2810,6 +2950,226 @@
         "ListenBrainz"
       ],
       "title" : "账号信息"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz"
+      ],
+      "title" : "提交收听到 ListenBrainz"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz"
+      ],
+      "title" : "待补交的收听"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "统计"
+      ],
+      "title" : "最近收听"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "统计"
+      ],
+      "subtitle" : "同步进度显示在页头，统计卡右键可重新读取",
+      "title" : "收听历史"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "榜单"
+      ],
+      "title" : "收听最多"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "足迹"
+      ],
+      "title" : "收听足迹"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "足迹"
+      ],
+      "title" : "收听时段"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "足迹"
+      ],
+      "title" : "歌手地区分布"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "足迹"
+      ],
+      "title" : "那年今日"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "规则"
+      ],
+      "title" : "提交规则"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "规则"
+      ],
+      "title" : "匹配模式"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "规则"
+      ],
+      "title" : "歌名"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "规则"
+      ],
+      "title" : "歌手"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "规则"
+      ],
+      "title" : "提交时机"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "规则"
+      ],
+      "title" : "提交短于 30 秒的曲目"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "规则"
+      ],
+      "title" : "提交收听的播放器"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "规则"
+      ],
+      "title" : "从 Last.fm 同步"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "规则"
+      ],
+      "title" : "自动同步"
+    },
+    {
+      "dest" : "account:listenBrainz",
+      "path" : [
+        "ListenBrainz",
+        "规则"
+      ],
+      "title" : "从文件导入"
+    },
+    {
+      "dest" : "account:lastfm",
+      "path" : [
+        "Last.fm"
+      ],
+      "title" : "账号信息"
+    },
+    {
+      "dest" : "account:lastfm",
+      "path" : [
+        "Last.fm"
+      ],
+      "title" : "Scrobble 到 Last.fm"
+    },
+    {
+      "dest" : "account:lastfm",
+      "path" : [
+        "Last.fm"
+      ],
+      "title" : "待补交的收听"
+    },
+    {
+      "dest" : "account:lastfm",
+      "path" : [
+        "Last.fm",
+        "统计"
+      ],
+      "title" : "最近记录"
+    },
+    {
+      "dest" : "account:lastfm",
+      "path" : [
+        "Last.fm",
+        "榜单"
+      ],
+      "title" : "收听最多"
+    },
+    {
+      "dest" : "account:lastfm",
+      "path" : [
+        "Last.fm",
+        "足迹"
+      ],
+      "title" : "收听足迹"
+    },
+    {
+      "dest" : "account:lastfm",
+      "path" : [
+        "Last.fm",
+        "足迹"
+      ],
+      "title" : "收听时段"
+    },
+    {
+      "dest" : "account:lastfm",
+      "path" : [
+        "Last.fm",
+        "足迹"
+      ],
+      "title" : "歌手地区分布"
+    },
+    {
+      "dest" : "account:lastfm",
+      "path" : [
+        "Last.fm",
+        "足迹"
+      ],
+      "title" : "那年今日"
     },
     {
       "dest" : "account:lastfm",
@@ -2866,6 +3226,22 @@
         "规则"
       ],
       "title" : "Scrobble 的播放器"
+    },
+    {
+      "dest" : "account:lastfm",
+      "path" : [
+        "Last.fm",
+        "规则"
+      ],
+      "title" : "从 ListenBrainz 同步"
+    },
+    {
+      "dest" : "account:lastfm",
+      "path" : [
+        "Last.fm",
+        "规则"
+      ],
+      "title" : "自动同步"
     },
     {
       "dest" : "account:stateRelay",

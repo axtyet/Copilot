@@ -1,6 +1,8 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 汽水音乐的「喜欢」与失焦时的三项播放控制。它没有脚本接口,菜单栏里也没有这些项;是 Electron 应用,网页树要对它设
 /// `AXManualAccessibility` 才建。两样都靠普通页面底部的播放条(`bottom-player`):
@@ -52,24 +54,26 @@ public enum SodaMusicControl {
     }
 
     /// 设成喜欢 / 不喜欢,返回到没到(按完那两张图标翻过来才算)。会阻塞,别在主线程调。
-    public static func setFavorited(_ value: Bool) -> Bool {
+    /// `shown` 是点的时候屏上那一首,在放的已经换了就不按(见 `FavoriteTrackCheck`)。
+    public static func setFavorited(_ value: Bool, shown: PlaybackStateFile.Tags?) -> FavoriteWriteResult {
         lock.lock()
         defer { lock.unlock() }
-        return withTree(ready: { heart($0) != nil }) { ax -> Bool in
-            guard let button = heart(ax), let now = favorited(iconClasses: icons(button)) else { return false }
-            if now == value { return true }
-            let target = find(button) { $0.contains("container") } ?? button
-            guard AXUIElementPerformAction(target, kAXPressAction as CFString) == .success else { return false }
-            return MenuBarAX.waitFor(value, polls: Int(confirmWait / confirmPollInterval), interval: confirmPollInterval) {
+        return withTree(ready: { heart($0) != nil }) { ax -> FavoriteWriteResult in
+            MenuTitleFavorite.attempt(value, stillSame: { FavoriteTrackCheck.stillPlaying(shown, player: .soda) }, read: {
                 heart(ax).flatMap { favorited(iconClasses: icons($0)) }
-            }
-        } ?? false
+            }, press: {
+                guard let button = heart(ax) else { return false }
+                let target = find(button) { $0.contains("container") } ?? button
+                return AXUIElementPerformAction(target, kAXPressAction as CFString) == .success
+            }, polls: Int(confirmWait / confirmPollInterval), interval: confirmPollInterval)
+        } ?? .ignored
     }
 
     /// 按播放条上的一项播放控制。只回报 AXPress 送没送出,不等播放状态变(那由下一拍轮询读回)。不激活汽水、不发按键。
     /// 会阻塞跨进程调用,别在主线程调;由 `PlaybackMenuControl.press` 转来,排在播放控制的命令队列里。
     public static func press(_ command: PlaybackMenuControl.Command) -> PlaybackMenuControl.Outcome {
         guard AXIsProcessTrusted() else { return .notTrusted }
+        if AccessibilityAccess.refuses(bundleID: bundleID) { return .notTrusted }
         lock.lock()
         defer { lock.unlock() }
         return withTree(ready: { transportButtons($0) != nil }) { ax -> PlaybackMenuControl.Outcome in
@@ -120,8 +124,10 @@ public enum SodaMusicControl {
         return MenuBarAX.children(group)
     }
 
-    private static func icons(_ e: AXUIElement) -> [[String]] {
-        (MenuBarAX.string(e, kAXRoleAttribute) == kAXImageRole ? [classes(e)] : []) + MenuBarAX.children(e).flatMap(icons)
+    private static func icons(_ e: AXUIElement, depth: Int = 0) -> [[String]] {
+        guard depth < 40 else { return [] }
+        return (MenuBarAX.string(e, kAXRoleAttribute) == kAXImageRole ? [classes(e)] : [])
+            + MenuBarAX.children(e).flatMap { icons($0, depth: depth + 1) }
     }
 
     private static func classes(_ e: AXUIElement) -> [String] {

@@ -1,6 +1,12 @@
 import Foundation
 import LyrimuseCore
 
+private typealias R = NotchLyricLookReach
+private typealias W = NotchUnsavedPresetDraft.Widths
+
+// 套用时灵动岛几何:先撑宽窗口、整批写完只算一次(05 章决策 195)。
+private final class Box { let id: Int; init(_ id: Int) { self.id = id } }
+
 /// 灵动岛预设(Core `NotchStylePreset`,05 章决策 178、180):四套内置的取值、按看得见的样子判等(不比宽度)、套用时的宽度、
 /// 「之前的自定义」记与恢复、我的预设存取(老 JSON 缺字段)、老用户升级零写入(干净默认认成「默认」,两份真实配置分别认成「贴顶」「极简」),
 /// 以及跟 App 的接线:每个 `defaultNotch*` 常量要么进预设、要么写明不进,「默认」跟 App 的出厂值逐项一致。
@@ -240,7 +246,6 @@ func runNotchPresetTests() {
 
     // ---- 判等与设置页显隐同一份(`NotchLyricLookReach`) ----
     do {
-        typealias R = NotchLyricLookReach
         let hiddenList = R(location: .hidden, hasEarLyrics: false, expandedLyricList: true)
         expectEqual([hiddenList.steadyRow, hiddenList.expandedRow, hiddenList.anyLyricRow, hiddenList.earAlignment,
                      hiddenList.allLyricsColors], [false, false, false, false, false],
@@ -345,7 +350,6 @@ func runNotchPresetTests() {
 
     // ---- 「之前的自定义」连宽度一起恢复 ----
     do {
-        typealias W = NotchUnsavedPresetDraft.Widths
         var custom = NotchStylePreset.factoryDefault
         custom.cardStyle = "solidBlack"
         let before = W(steady: 256, expanded: 482)
@@ -395,7 +399,6 @@ func runNotchPresetTests() {
 
     // ---- 极简压窄前的平时宽度:换回不压窄的预设时先回到它,展开宽度照套的那套 ----
     do {
-        typealias W = NotchUnsavedPresetDraft.Widths
         let full = preset("builtin-full")
         let minimal = preset("builtin-minimal")
         let mine = W(steady: 480, expanded: 650)
@@ -514,7 +517,6 @@ func runNotchPresetTests() {
 
     // ---- 悬停预览:画的是点下去之后的样子(05 章决策 192) ----
     do {
-        typealias W = NotchUnsavedPresetDraft.Widths
         // 作者这台:完整、480 / 582。悬停四套各看一项跟「完整」不一样的值和套用后的宽度。
         let current = preset("builtin-full")
         let now = W(steady: 480, expanded: 582)
@@ -710,9 +712,12 @@ func runNotchPresetTests() {
                 && sourceHas(thumbnail, "factorySteady: AppSettings.defaultNotchContentWidth, factoryExpanded: AppSettings.defaultNotchExpandedContentWidth))")
                 && !thumbnail.contains("minSteadyWidth"), true, "示意卡: 宽窄按出厂宽度套用后的稳态宽画")
     expectEqual(sourceHas(settings, "static let defaultNotchSecondaryLine = LyricSecondaryLine.nextLine")
-                && sourceHas(settings, "static let defaultMenuBarSecondaryLine = LyricSecondaryLine.nextLine")
                 && sourceHas(settings, "static let defaultTouchBarSecondaryLine = LyricSecondaryLine.nextLine"), true,
-                "预设: 灵动岛、菜单栏、触控栏的副行都默认下一句")
+                "预设: 灵动岛、触控栏的副行默认下一句")
+    // 菜单栏副行默认下一句,只影响没存过这个键的配置:存过的照读(见 06 章决策 130)。
+    expectEqual(sourceHas(settings, "static let defaultMenuBarSecondaryLine = LyricSecondaryLine.nextLine")
+                && sourceHas(settings, "menuBarSecondaryLine = defaults.string(forKey: Keys.menuBarSecondaryLine)\n.flatMap(LyricSecondaryLine.init(rawValue:)) ?? Self.defaultMenuBarSecondaryLine"), true,
+                "预设: 菜单栏副行默认下一句,存过的值照读")
 
     // 零写入:两个新键只在用户动手时写(我的预设的 didSet、套用前记「之前的自定义」),启动时只读。
     expectEqual(sourceHas(settings, "customNotchPresets = NotchStylePreset.decodeList(defaults.string(forKey: Keys.customNotchPresetsJSON))"),
@@ -733,8 +738,6 @@ func runNotchPresetTests() {
                 && sourceHas(commitBody, "if outcome.writesKeys { writeKeys(to: s) }\n NotchWidthsBeforeNarrowing.save(outcome.remember)\n if let widths = outcome.widths {\n NotchEditorStage.commitWidths(steady: widths.steady, expanded: widths.expanded)")
                 && sourceHas(coreSource, "return NotchPresetOutcome(writesKeys: !matches(current, rules: rules), widths: plan.widths, remember: plan.remember)")
                 && !applyBody.contains("set(\\.notch"), true, "套用: 对得上这一套时一个键都不写,宽度照样按建议值改")
-    // 套用时灵动岛几何:先撑宽窗口、整批写完只算一次(05 章决策 195)。
-    final class Box { let id: Int; init(_ id: Int) { self.id = id } }
     let batch = DeferredRecomputeBatch<Box>()
     let a = Box(1), b = Box(2)
     var log: [String] = []

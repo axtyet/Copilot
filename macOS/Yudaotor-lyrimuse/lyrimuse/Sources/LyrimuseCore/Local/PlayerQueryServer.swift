@@ -1,5 +1,7 @@
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 引擎预解析要的那几样播放器查询,由 App 代跑。引擎自己不发 AppleEvent,系统设置「自动化」里只剩
 /// Lyrimuse 一条,授权框也只可能来自 App。
@@ -7,11 +9,12 @@ import os
 /// 引擎写一份带类型的请求(`lyrimuse-player-query-request.json`:种类 + 参数,不带脚本),这里只跑自己内置的
 /// 几段只读脚本和系统待播队列那次查询(`NowPlayingClientsProbe.queue`),把输出整理成结构、以 JSON 写回
 /// `lyrimuse-player-query-reply.json`:一串曲目的那几种是 `PlayerQueryTracks`,Spotify 随机状态是 `PlayerQueryShuffle`,
-/// VOX 循环档是 `PlayerQueryRepeat`,Pine 与 reAMP 的播放列表是 `PinePlaylist.QueueReply`,某一家此刻的播放模式是 `PlayerQueryMode`,
+/// VOX 循环档是 `PlayerQueryRepeat`,Pine 与 reAMP 的播放列表是 `PinePlaylist.QueueReply`,VLC 的是 `VLCPlaylist.QueueReply`,
+/// 某一家此刻的播放模式是 `PlayerQueryMode`,
 /// Kaset 的队列是 `KasetPlayerInfo.QueueReply`。引擎只解 JSON(`appquery.go`);契约两边各钉一份:selftest
 /// 「player-query」组、Go `appquery_test.go`(读这个文件对账),样例在 shared/testdata/player-query/。
 ///
-/// 只认这十种查询,参数逐项校验;网页队列那种只对用户把这个平台配对给了的浏览器跑。请求写出超过 `requestMaxAge`
+/// 只认 `Kind` 里这几种查询,参数逐项校验;网页队列那种只对用户把这个平台配对给了的浏览器跑。请求写出超过 `requestMaxAge`
 /// 才看到就不答(引擎那边早不等了)。一次只处理一份请求,引擎那边也一次只发一份。
 /// 只在以 Lyrimuse.app 身份运行时启动:selftest 与 `swift run` 共用配置目录,同 `PlaybackStatePublisher`。
 ///
@@ -58,6 +61,7 @@ public final class PlayerQueryServer: @unchecked Sendable {
         case foobarQueue = "foobar_queue"
         case swinsianQueue = "swinsian_queue"
         case iinaQueue = "iina_queue"
+        case vlcQueue = "vlc_queue"
     }
 
     public struct Request: Codable, Equatable, Sendable {
@@ -138,6 +142,8 @@ public final class PlayerQueryServer: @unchecked Sendable {
         case swinsianQueue
         /// IINA 菜单里的播放列表按它开着的文件的文件夹拼回路径,连同循环档(`IINAPlaylist`)。
         case iinaQueue
+        /// VLC 主窗口里的播放列表,连同选中的那一行和菜单里的档,经辅助功能读(`VLCPlaylist`)。
+        case vlcQueue
     }
 
     public enum Decision: Equatable, Sendable {
@@ -197,6 +203,8 @@ public final class PlayerQueryServer: @unchecked Sendable {
             return .run(.swinsianQueue)
         case .iinaQueue:
             return .run(.iinaQueue)
+        case .vlcQueue:
+            return .run(.vlcQueue)
         }
     }
 
@@ -213,6 +221,15 @@ public final class PlayerQueryServer: @unchecked Sendable {
         switch platformID {
         case "youtubeMusic": return (YouTubeMusicAdProbe.hostMarker, youTubeMusicQueueJS, PlayerQueryTracks.youTubeMusicQueue)
         case "spotifyWeb": return (SpotifyWebAdProbe.hostMarker, spotifyWebQueueJS, PlayerQueryTracks.spotifyWebQueue)
+        default: return nil
+        }
+    }
+
+    /// 扩展里读这个平台待播队列的命令。
+    public static func extensionQueueAction(platformID: String) -> String? {
+        switch platformID {
+        case "youtubeMusic": return "ytmQueue"
+        case "spotifyWeb": return "spotifyQueue"
         default: return nil
         }
     }
@@ -426,10 +443,8 @@ public final class PlayerQueryServer: @unchecked Sendable {
 
     private func tick() {
         let url = Self.requestURL
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let modified = attributes[.modificationDate] as? Date,
-              let size = (attributes[.size] as? NSNumber)?.intValue
-        else { return }
+        guard let info = FileIO.fileStat(url) else { return }
+        let modified = info.modified, size = info.size
         if let last = lastSignature, last.modified == modified, last.size == size { return }
         lastSignature = (modified, size)
         guard let data = FileIO.read(url),
@@ -478,11 +493,17 @@ public final class PlayerQueryServer: @unchecked Sendable {
                 return makeReply(id: id, output: nil, error: "browser not paired")
             }
             let host = BrowserPositionProbe.probeTargetBundleID(forReported: bundleID) ?? bundleID
-            guard let family = Self.browserFamily(forBundleID: host) else {
-                return makeReply(id: id, output: nil, error: "browser not scriptable")
-            }
             guard let site = Self.browserQueueSite(platformID: platformID) else {
                 return makeReply(id: id, output: nil, error: "unsupported platform")
+            }
+            // Firefox 系浏览器:扩展的 `ytmQueue` / `spotifyQueue` 命令读同一份队列,回同样的记录。
+            if BrowserExtensionBridge.isExtensionBrowser(host), let action = Self.extensionQueueAction(platformID: platformID) {
+                let output = BrowserExtensionStore.shared.run(bundleID: host, host: site.hostMarker, action: action,
+                                                              timeout: Self.scriptTimeout)
+                return makeReply(id: id, output: output.map(site.parse).flatMap { Self.encodedReply($0) }, error: "extension did not answer")
+            }
+            guard let family = Self.browserFamily(forBundleID: host) else {
+                return makeReply(id: id, output: nil, error: "browser not scriptable")
             }
             let output = BrowserTabProbeScript.run(
                 bundleID: host, family: family, hostMarker: site.hostMarker, js: site.js,
@@ -517,6 +538,8 @@ public final class PlayerQueryServer: @unchecked Sendable {
                              error: "queue unavailable")
         case .iinaQueue:
             return makeReply(id: id, output: IINAPlaylist.queueReply().flatMap { Self.encodedReply($0) }, error: "playlist unavailable")
+        case .vlcQueue:
+            return makeReply(id: id, output: VLCPlaylist.queueReply().flatMap { Self.encodedReply($0) }, error: "playlist unavailable")
         }
     }
 

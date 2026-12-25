@@ -66,6 +66,9 @@ final class PlaybackCoordinator: ObservableObject {
     /// 播放控制此刻被拦下时悬停要说的那句,没拦下是 nil(见 `LocalPlaybackSource.playbackControlsWithheldBundleID`)。
     /// 各展示面据此把上一首 / 播放暂停 / 下一首画灰(`withheldControlOpacity`)。
     @Published private(set) var playbackControlsWithheldReason: String?
+    /// 播放器自己标成不可用的上一首 / 下一首 / 跳转(见 `LocalPlaybackSource.blockedCommands`)。对应的键画灰,进度条、点歌词跳转
+    /// 经 `acceptsSeek` 一起关掉。
+    @Published private(set) var blockedCommands: Set<PlayerCommand> = []
     /// 播放控制被拦下时那几颗键的不透明度。
     static let withheldControlOpacity: Double = 0.35
     // isPlayingNow 的"缓收版":开始播放立刻为 true,停止播放要**静默满宽限期**才变 false。
@@ -103,12 +106,15 @@ final class PlaybackCoordinator: ObservableObject {
     // 联网查过了、明确是纯音乐,见 LocalPlaybackSource 同名属性的注释。
     @Published private(set) var isCurrentTrackInstrumental: Bool = false
     @Published private(set) var currentTrackHasNoLyrics: Bool = false
+    // 词只来自字幕 / 文字稿,见 LocalPlaybackSource 同名属性的注释。
+    @Published private(set) var currentTrackUsesTranscript: Bool = false
     /// 上面两项合成的「这首没有歌词」(`NoLyricsAutoHide.lacksLyrics`),「纯音乐/无歌词时隐藏」(灵动岛是收起歌词行)读它。
     @Published private(set) var currentTrackLacksLyrics: Bool = false
     // 没有时间戳的纯文本歌词兜底,见 LocalPlaybackSource 同名属性的注释。
     @Published private(set) var currentTrackPlainLyrics: String = ""
     // 完整歌词窗口末尾「创作者：…」的名单,见 LocalPlaybackSource 同名属性的注释。
     @Published private(set) var currentTrackSongwriters: [String] = []
+    @Published private(set) var currentLyricsCredit: LyricsCredit?
     /// 引擎报"网络不通,这一轮查不了"(见 EngineStatus)。
     @Published private(set) var engineNetworkDown: Bool = false
     /// 歌词引擎的常驻进程一直不在,见 LocalPlaybackSource 同名属性的注释。
@@ -141,6 +147,21 @@ final class PlaybackCoordinator: ObservableObject {
     @Published private(set) var menuBarLyrics = LyricsSyncEngine.SurfaceLyrics.empty
     @Published private(set) var touchBarLyrics = LyricsSyncEngine.SurfaceLyrics.empty
     @Published private(set) var menuBarSongRowWidth: CGFloat?
+    /// 登记一处用 `menuBarSongRowWidth` 的地方(`LocalPlaybackSource.trackSongWidth`)。哪些设置下用得上见 `MenuBarSlotPolicy.needsSongWidth`。
+    func trackMenuBarSlotWidth(while shown: some Publisher<Bool, Never>) -> AnyCancellable {
+        let s = AppSettings.shared
+        return LocalPlaybackSource.shared.trackSongWidth(
+            .menuBarSlot,
+            while: Publishers.CombineLatest3(shown, s.$menuBarLyricsWidthMode, s.$menuBarLyricsContent)
+                .combineLatest(s.$menuBarSecondaryLine, s.$menuBarTranslationInline)
+                .map { base, secondary, inline in
+                    let (shown, widthMode, content) = base
+                    return MenuBarSlotPolicy.needsSongWidth(
+                        shown: shown, adaptiveWidth: widthMode == .adaptive, showsSongTitle: content.showsSongTitle,
+                        textMode: MenuBarLyricText.mode(translationOnly: content == .translation, secondary: secondary,
+                                                        inline: inline))
+                })
+    }
     @Published private(set) var overlayWidestMainRow: CGFloat?
     // 单行展示面(灵动岛/菜单栏)专用的三个值,见 LocalPlaybackSource 同名属性与 CompactLyricLead。
     @Published private(set) var compactLine: SyncedLyricLine?
@@ -336,6 +357,21 @@ final class PlaybackCoordinator: ObservableObject {
         LocalPlaybackSource.shared.seek(toMs: targetMs)
     }
 
+    /// 点一句歌词从那里放,见 LocalPlaybackSource 同名方法。别自己拿行时间减偏移再调 `seek(toMs:)`:MV 夹着插段时会差出插段的长度。
+    func seek(toLyricsMs ms: Int, totalOffsetMs: Int? = nil) {
+        LocalPlaybackSource.shared.seek(toLyricsMs: ms, totalOffsetMs: totalOffsetMs)
+    }
+
+    /// 快捷键的快退 / 快进、按句跳,见 LocalPlaybackSource 同名方法。
+    func seekStep(forward: Bool) -> LyricLineSeek.Outcome {
+        LocalPlaybackSource.shared.seekStep(forward: forward)
+    }
+
+    func seekLyricLine(_ command: LyricLineSeek.Command, surface: LineBreakSurface?,
+                       revealsNextEarly: Bool) -> LyricLineSeek.Outcome {
+        LocalPlaybackSource.shared.seekLyricLine(command, surface: surface, revealsNextEarly: revealsNextEarly)
+    }
+
     /// 这一刻在播的播放器能不能拖进度(见 `LocalPlaybackSource.acceptsSeek`)。各处进度条、点歌词跳转都看它。
     var acceptsSeek: Bool { LocalPlaybackSource.shared.acceptsSeek }
 
@@ -410,7 +446,7 @@ final class PlaybackCoordinator: ObservableObject {
             logger.notice("openResolvedPlayerApp: no resolved player")
             return
         }
-        guard let url = PlayerBundleAliases.applicationURL(forBundleID: id) else {
+        guard let url = PlayerBundleAliases.applicationURL(forBundleID: id, launching: true) else {
             logger.notice("openResolvedPlayerApp: no app for \(id, privacy: .public)")
             return
         }
@@ -510,6 +546,10 @@ final class PlaybackCoordinator: ObservableObject {
     /// 上一次换歌的时刻和那一首(歌名|歌手),「喜欢」靠菜单标题读写的播放器按它推迟读写(07 章决策 147)。
     private var trackChangedAt = Date.distantPast
     private var currentTrackKey = ""
+    /// 这个歌名是什么时候换上的。歌手晚到的播放器(`favoriteLateArtistSeconds`)靠它认「只是补上了歌手」。
+    private var trackTitleChangedAt = Date.distantPast
+    /// 最近一次只补上歌手的那次:曲目身份从 `from` 变成 `to`,还是同一首。
+    private var lateArtistRename: (from: String, to: String)?
     /// 靠菜单标题写「喜欢」没写成的那一首:这一首不再显示心、不再按(没登录的网易云按下去会弹登录窗口,每点一下弹一次),
     /// 换歌后自然恢复。
     private var favoriteUnavailableTrackKey: String?
@@ -536,6 +576,8 @@ final class PlaybackCoordinator: ObservableObject {
     private var favoritedActionSeq = 0
     /// 上次由 Lyrimuse 给哪一首写「喜欢」、什么时候写的。快捷键回读时据此判断读数是不是还没跟上(`adoptsFavoriteReadback`)。
     private var lastFavoriteWrite: (trackKey: String, at: Date)?
+    /// 还没落定的那次「喜欢」写入,落定就清空(`favoriteRereadWaitsForWrite`)。
+    private var pendingFavoriteWrite: (trackKey: String, at: Date)?
     private var playbackModeActionSeq = 0
     private var volumeActionSeq = 0
 
@@ -597,6 +639,9 @@ final class PlaybackCoordinator: ObservableObject {
         return PlaybackPlayer.allCases.first { $0 != .auto && $0.bundleIdentifier == bundleID }
     }
 
+    /// `currentPlayer` 的 rawValue;调试深链的 `expect` 对它、`debug/state` 的 `playerID` 报它。
+    var currentPlayerID: String? { currentPlayer?.rawValue }
+
     /// 能接受「播放模式 / 音量」这两组扩展控制的当前播放器,不能就是 nil(按钮据此不显示)。哪些播放器
     /// 能见 MusicPlaybackController.supportsExtendedControls;QQ 音乐只有模式(菜单栏「播放模式」,
     /// `QQMusicMenuControl`),音量读不到、那颗胶囊不出现。网易云等 .app 里没有 .sdef 的不行。
@@ -654,8 +699,21 @@ final class PlaybackCoordinator: ObservableObject {
     /// 只能在后台任务里 await,别改回主线程上同步调 `MusicAutomationPermission.check`:
     /// 那次系统调用可能永远不返回,整个 App 跟着冻住(02 章决策 8)。查询超时当没权限。
     nonisolated private static func backgroundRefreshAllowed(for player: PlaybackPlayer) async -> Bool {
+        // VLC 的脚本只管控制和音量,后台读音量不替用户弹「自动化」授权框:没授权就不读,授权在设置页那张权限卡里点。
+        if player == .vlc {
+            return await MusicAutomationPermission.status(bundleID: player.bundleIdentifier, askIfNeeded: false) == .authorized
+        }
         guard player == .appleMusic else { return true }
         return await MusicAutomationPermission.checkAppleMusicSafely(askIfNeeded: false)
+    }
+
+    /// 播放模式不发脚本、不用等「自动化」授权的播放器:VLC 的随机 / 循环读它的菜单(辅助功能,没授权读出来是 nil,不弹框)。
+    nonisolated static let modeReadsWithoutScript: Set<PlaybackPlayer> = [.vlc]
+
+    /// 后台回读播放模式前的判断,见 `modeReadsWithoutScript`。
+    nonisolated private static func modeRefreshAllowed(for player: PlaybackPlayer) async -> Bool {
+        if modeReadsWithoutScript.contains(player) { return true }
+        return await backgroundRefreshAllowed(for: player)
     }
 
     /// 模拟播放带了音量(`debug/simulate?volume=`):喜欢、播放模式照模拟播放器没有,音量用模拟那一份。
@@ -666,9 +724,10 @@ final class PlaybackCoordinator: ObservableObject {
         if soundVolume != value { soundVolume = value }
     }
 
-    private func clearExtendedControls() {
+    /// `keepsMode`:播放模式不动(读模式期间用户点过随机 / 循环,留着点击后那一份)。
+    private func clearExtendedControls(mode: MusicPlaybackController.PlaybackModeState? = nil, keepsMode: Bool = false) {
         if isFavorited != nil { isFavorited = nil }
-        applyPlaybackMode(nil)
+        if !keepsMode { applyPlaybackMode(mode) }
         if soundVolume != nil { soundVolume = nil }
         applyVolumeHint(.none)
     }
@@ -699,7 +758,7 @@ final class PlaybackCoordinator: ObservableObject {
     /// 见 volumeHint。只换文案和音量,不读文件(读盘在 `volumeHintReading`)。
     private func applyVolumeHint(_ reading: VolumeHintReading) {
         let hint: String? = switch reading.kind {
-        case .anyListen: L10n.t("请在 any-listen 中调节音量")
+        case .anyListen: L10n.t("请在 Any Listen 中调节音量")
         case .lxMusicOpenAPIOff: L10n.t("在洛雪音乐的设置中开启开放 API 后可调节音量")
         case nil: nil
         }
@@ -734,11 +793,17 @@ final class PlaybackCoordinator: ObservableObject {
         }
         let includeFavorited = MusicPlaybackController.supportsFavorite(player)
         let favSeq = favoritedActionSeq
+        let favoriteWaits = MusicPlaybackController.favoriteRereadWaitsForWrite(player, writing: pendingFavoriteWrite?.trackKey == currentTrackKey)
         let modeSeq = playbackModeActionSeq
         let volSeq = volumeActionSeq
         Task.detached(priority: .utility) {
             guard await Self.backgroundRefreshAllowed(for: player) else {
-                await MainActor.run { [weak self] in self?.clearExtendedControls() }
+                let mode = Self.modeReadsWithoutScript.contains(player) ? MusicPlaybackController.playbackMode(for: player) : nil
+                // 跟下面成功那一支一样比对 `modeSeq`:读菜单要几百毫秒,读的是点击前的档(见 02 章决策 347)。
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.clearExtendedControls(mode: mode, keepsMode: self.playbackModeActionSeq != modeSeq)
+                }
                 return
             }
             let state = MusicPlaybackController.extendedControlsState(
@@ -746,7 +811,7 @@ final class PlaybackCoordinator: ObservableObject {
             let hint = Self.volumeHintReading(player: player, volume: state.volume)
             await MainActor.run { [weak self] in
                 guard let self else { return }
-                if self.favoritedActionSeq == favSeq {
+                if self.favoritedActionSeq == favSeq, !favoriteWaits {
                     let value = includeFavorited && !self.favoriteBlockedForTrack ? state.favorited : nil
                     if self.isFavorited != value { self.isFavorited = value }
                 }
@@ -761,14 +826,21 @@ final class PlaybackCoordinator: ObservableObject {
         }
     }
 
-    /// 「喜欢」读的是别处的播放器(菜单标题、Amazon 的资料库):换歌那一刻那次回读可能读到上一首的,`favoriteSettleSeconds` 后再读一次纠正。
+    /// 「喜欢」读的是别处的播放器(菜单标题、Amazon 的资料库):换歌那一刻那次回读可能读到上一首的,过一会儿再读一次纠正;
+    /// 还读不到的按 `favoriteRereadSeconds` 接着补读。
     private func scheduleSettledFavoriteRefresh() {
         settledFavoriteRefresh?.cancel()
-        guard let player = favoritePlayer, MusicPlaybackController.favoriteSettlesAfterTrackChange(player) else { return }
+        guard let player = favoritePlayer else { return }
+        let rereads = MusicPlaybackController.favoriteRereadSeconds(for: player)
+        guard !rereads.isEmpty else { return }
         settledFavoriteRefresh = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(MusicPlaybackController.favoriteSettleSeconds))
-            guard !Task.isCancelled else { return }
-            self?.refreshFavorited()
+            var waited: TimeInterval = 0
+            for at in rereads {
+                try? await Task.sleep(for: .seconds(at - waited))
+                guard !Task.isCancelled, let self, waited == 0 || (self.isFavorited == nil && !self.favoriteBlockedForTrack) else { return }
+                self.refreshFavorited()
+                waited = at
+            }
         }
     }
 
@@ -789,6 +861,7 @@ final class PlaybackCoordinator: ObservableObject {
             if isFavorited != nil { isFavorited = nil }
             return
         }
+        guard !MusicPlaybackController.favoriteRereadWaitsForWrite(player, writing: pendingFavoriteWrite?.trackKey == currentTrackKey) else { return }
         let seq = favoritedActionSeq
         Task.detached(priority: .utility) {
             let value = await Self.backgroundRefreshAllowed(for: player)
@@ -813,7 +886,7 @@ final class PlaybackCoordinator: ObservableObject {
         }
         let seq = playbackModeActionSeq
         Task.detached(priority: .utility) {
-            let value = await Self.backgroundRefreshAllowed(for: player)
+            let value = await Self.modeRefreshAllowed(for: player)
                 ? MusicPlaybackController.playbackMode(for: player) : nil
             await MainActor.run { [weak self] in
                 guard let self, self.playbackModeActionSeq == seq else { return }
@@ -1065,16 +1138,19 @@ final class PlaybackCoordinator: ObservableObject {
         isFavorited = target
         favoritedActionSeq &+= 1
         let trackKey = currentTrackKey
+        let shown = LocalPlaybackSource.shared.shownRawTags
         let writtenAt = Date()
         lastFavoriteWrite = (trackKey, writtenAt)
+        pendingFavoriteWrite = (trackKey, writtenAt)
         let delay = MusicPlaybackController.favoriteWriteDelay(for: player,
                                                                sinceTrackChange: Date().timeIntervalSince(trackChangedAt))
         Task.detached(priority: .userInitiated) {
             // 刚换歌:菜单标题可能还是上一首的状态,照它判断会把这一首按反。等标题换好;等的时候又换了歌就作废。
             if delay > 0 {
                 try? await Task.sleep(for: .seconds(delay))
-                guard await MainActor.run(body: { [weak self] in self?.currentTrackKey == trackKey }) else {
+                guard await MainActor.run(body: { [weak self] in self?.isCurrentTrack(trackKey) == true }) else {
                     await MainActor.run { [weak self] in
+                        self?.settleFavoriteWrite(writtenAt)
                         self?.refreshFavorited()
                         written?(false)
                     }
@@ -1087,6 +1163,7 @@ final class PlaybackCoordinator: ObservableObject {
             if player == .appleMusic,
                await !MusicAutomationPermission.checkAppleMusicSafely(askIfNeeded: true) {
                 await MainActor.run { [weak self] in
+                    self?.settleFavoriteWrite(writtenAt)
                     self?.refreshFavorited()
                     written?(false)
                 }
@@ -1094,14 +1171,16 @@ final class PlaybackCoordinator: ObservableObject {
             }
             // 跟播放模式同一个道理:写被接受了就别马上回读,Music.app 的 getter 会滞后。Kaset 没登录时不理这条命令,
             // 那时 setFavorited 回 false,照样回读纠正。
-            guard !MusicPlaybackController.setFavorited(target, for: player) else {
+            let result = MusicPlaybackController.setFavorited(target, for: player, shown: shown)
+            guard result != .landed else {
+                await MainActor.run { [weak self] in self?.settleFavoriteWrite(writtenAt) }
                 if let written { await MainActor.run { written(true) } }
                 // Music.app 的写入要好几秒才生效,这期间反向再写一次会被吞掉。过了滞后期这次仍是最后一次写、还是这一首时
                 // 回读一次,跟写的不一样就补写。见 07 章决策 175。
                 guard MusicPlaybackController.reconcilesFavoriteAfterWrite(player) else { return }
                 try? await Task.sleep(for: .seconds(MusicPlaybackController.favoriteReadbackLagSeconds))
                 let stillLatest = await MainActor.run { [weak self] in
-                    self?.lastFavoriteWrite?.at == writtenAt && self?.currentTrackKey == trackKey
+                    self?.lastFavoriteWrite?.at == writtenAt && self?.isCurrentTrack(trackKey) == true
                 }
                 guard stillLatest, let landed = MusicPlaybackController.favoritedState(for: player), landed != target else { return }
                 logger.notice("toggleFavorited: favorite write did not stick for \(player.rawValue, privacy: .public), writing again")
@@ -1111,17 +1190,49 @@ final class PlaybackCoordinator: ObservableObject {
             await MainActor.run { [weak self] in
                 written?(false)
                 guard let self else { return }
+                self.settleFavoriteWrite(writtenAt)
                 // 按下去没生效:多半是没登录(弹了登录窗口、接口不理)、界面上找不到那颗键,这一首不再显示心、不再按。
-                if MusicPlaybackController.hidesFavoriteWhenWriteIgnored(player), self.currentTrackKey == trackKey {
+                // 没按(`.skipped`:在放的已经不是点的那首)不算,心照样显示。
+                if result == .ignored, MusicPlaybackController.hidesFavoriteWhenWriteIgnored(player), self.isCurrentTrack(trackKey) {
                     logger.notice("toggleFavorited: favorite did not change for \(player.rawValue, privacy: .public), hiding the heart for this track")
-                    self.favoriteUnavailableTrackKey = trackKey
+                    self.favoriteUnavailableTrackKey = self.currentTrackKey
                 }
                 self.refreshFavorited()
             }
         }
     }
 
-    enum ShortcutFavoriteResult { case liked, unliked, notPlaying, unsupported, needsPermission }
+    /// 曲目身份变了。只是补上了歌手(`MusicPlaybackController.isLateArtist`)时还是同一首,等着写的「喜欢」跟到新身份上。
+    private func noteTrackKey(_ key: String) {
+        let now = Date(), old = currentTrackKey
+        let title = LocalPlaybackSource.shared.title
+        let late = favoritePlayer.map {
+            MusicPlaybackController.isLateArtist(from: old, to: key, title: title, sinceTitleChange: now.timeIntervalSince(trackTitleChangedAt),
+                                                 player: $0)
+        } ?? false
+        trackChangedAt = now
+        currentTrackKey = key
+        if late {
+            lateArtistRename = (old, key)
+            if let write = lastFavoriteWrite, write.trackKey == old { lastFavoriteWrite = (key, write.at) }
+            if let write = pendingFavoriteWrite, write.trackKey == old { pendingFavoriteWrite = (key, write.at) }
+        } else {
+            lateArtistRename = nil
+            trackTitleChangedAt = now
+        }
+    }
+
+    /// 屏上还是不是 `key` 那一首(中途只补上了歌手的也算)。
+    private func isCurrentTrack(_ key: String) -> Bool {
+        currentTrackKey == key || lateArtistRename.map { $0.from == key && $0.to == currentTrackKey } == true
+    }
+
+    /// `at` 那次写入有了结果。后面又点过一次的,留给后一次来清。
+    private func settleFavoriteWrite(_ at: Date) {
+        if pendingFavoriteWrite?.at == at { pendingFavoriteWrite = nil }
+    }
+
+    enum ShortcutFavoriteResult { case liked, unliked, notPlaying, unsupported, failed, needsPermission }
 
     /// 全局快捷键 / `action/toggle-favorite` 的「喜欢」。界面都没开时 `isFavorited` 可能是上一首的、或者还没读过,照它取反会
     /// 按反:内置播放器先读一次这一首此刻的状态,`on` 给了就设成它,没给就取反。写入交给 `toggleFavorited`(乐观更新、
@@ -1161,7 +1272,8 @@ final class PlaybackCoordinator: ObservableObject {
                     self.toggleFavorited()
                     return done(result)
                 }
-                self.toggleFavorited { ok in done(ok ? result : .unsupported) }
+                let failure: ShortcutFavoriteResult = MusicPlaybackController.hidesFavoriteWhenWriteIgnored(player) ? .unsupported : .failed
+                self.toggleFavorited { ok in done(ok ? result : failure) }
             }
         }
     }
@@ -1214,8 +1326,7 @@ final class PlaybackCoordinator: ObservableObject {
                 .removeDuplicates()
                 .sink { [weak self] key in
                     guard let self else { return }
-                    self.trackChangedAt = Date()
-                    self.currentTrackKey = key
+                    self.noteTrackKey(key)
                     // 三项合并成一次 osascript 回读,见
                     // refreshExtendedControls;单项 refresh 保留给写后回读/视图 onAppear。
                     self.refreshExtendedControls()
@@ -1268,6 +1379,7 @@ final class PlaybackCoordinator: ObservableObject {
             s.$playbackControlsWithheldBundleID.removeDuplicates()
                 .map { $0.map(PlaybackCoordinator.withheldControlsReason(bundleID:)) }
                 .assign(to: \.playbackControlsWithheldReason, on: self),
+            s.$blockedCommands.removeDuplicates().assign(to: \.blockedCommands, on: self),
             s.$currentLine.sink { [weak self] line in
                 logger.debug("coordinator currentLine updated: hasLine=\(line != nil) hasWords=\(line?.words != nil) hasMainText=\(line?.mainText != nil)")
                 self?.currentLine = line
@@ -1281,6 +1393,7 @@ final class PlaybackCoordinator: ObservableObject {
             s.$hasLyricsContent.assign(to: \.hasLyricsContent, on: self),
             s.$isCurrentTrackInstrumental.assign(to: \.isCurrentTrackInstrumental, on: self),
             s.$currentTrackHasNoLyrics.assign(to: \.currentTrackHasNoLyrics, on: self),
+            s.$currentTrackUsesTranscript.assign(to: \.currentTrackUsesTranscript, on: self),
             // 防抖 50ms:两项是先后分开写的,从纯音乐换到一首没搜到词的歌会先放出一个「两项都是 false」的中间态,
             // 不压一下开着「纯音乐/无歌词时隐藏」的窗口会闪出来一下、灵动岛的歌词行会弹出来一下(见 04 章决策 58)。
             s.$isCurrentTrackInstrumental.combineLatest(s.$currentTrackHasNoLyrics)
@@ -1290,6 +1403,7 @@ final class PlaybackCoordinator: ObservableObject {
                 .assign(to: \.currentTrackLacksLyrics, on: self),
             s.$currentTrackPlainLyrics.assign(to: \.currentTrackPlainLyrics, on: self),
             s.$currentTrackSongwriters.assign(to: \.currentTrackSongwriters, on: self),
+            s.$currentLyricsCredit.assign(to: \.currentLyricsCredit, on: self),
             s.$engineNetworkDown.assign(to: \.engineNetworkDown, on: self),
             s.$engineNotRunning.assign(to: \.engineNotRunning, on: self),
             s.$isCurrentTrackAdBreak.assign(to: \.isCurrentTrackAdBreak, on: self),
@@ -2032,7 +2146,8 @@ final class PlaybackCoordinator: ObservableObject {
     func userTogglePlayPause() {
         let targetBundleID = LocalPlaybackSource.shared.lastResolvedBundleID
         let truthAtTap = isPlayingNow
-        MusicPlaybackController.playPause { [weak self] route in
+        let resumeOnly = LocalPlaybackSource.shared.endPausedSeekHold()
+        MusicPlaybackController.playPause(resumeOnly: resumeOnly) { [weak self] route in
             guard let route, let self, LocalPlaybackSource.shared.lastResolvedBundleID == targetBundleID else { return }
             stopGraceWork?.cancel()
             stopGraceWork = nil

@@ -43,11 +43,71 @@ public enum SoftwareUpdateCheckRules {
         }
     }
 
+    /// 后台检查、补查有了这些结果时,页面上那次检查留下的「更新失败」让位给新结果。
+    public static let resultsClearingFailure: Set<String> = [TelemetryUpdateStatus.upToDate, TelemetryUpdateStatus.osTooOld,
+                                                             TelemetryUpdateStatus.available]
+
+    /// 一轮检查有了结果(`TelemetryUpdateStatus.checkResult` 的取值;nil = 用户取消)之后页面的进行态:停在「更新失败」、
+    /// 这一轮查成了的回空闲,页面按 `pendingItem` / 上次检查时间显示新结果;又失败了、取消了的不动。只动「更新失败」:
+    /// 正在检查、下载、解包、待装、安装中是用户正在看的进行态,后台那一轮的结果不盖掉它们。见 15 章决策 171。
+    public static func flowAfterCheckResult(current: SoftwareUpdateFlow, result: String?) -> SoftwareUpdateFlow {
+        guard case .failed = current, let result, resultsClearingFailure.contains(result) else { return current }
+        return .idle
+    }
+
     /// 收到 `showUpdateInFocus` 时页面该回到的进行态。flowBeforeCheck = 页面发起、Sparkle 还没开始的那次检查
     /// 之前的进行态(nil = 没有这样一次检查)。
     public static func flowAfterFocusRequest(current: SoftwareUpdateFlow,
                                              flowBeforeCheck: SoftwareUpdateFlow?) -> SoftwareUpdateFlow {
         guard let before = flowBeforeCheck, current == .checking else { return current }
         return before == .checking ? .idle : before
+    }
+}
+
+/// 「软件更新」页空闲、手里没有待装项(`pendingItem`)时第二行写什么。上次检查时刻是 Sparkle 那份,失败的一轮照样写,
+/// 只看时刻会把失败说成「已是最新版本」;「自动下载并安装」开着时后台查到的新版直到下好被接管前都没有待装项,
+/// 要看菜单栏那份 `availableUpdate`。见 15 章决策 175。
+public enum SoftwareUpdateIdleLine: Equatable, Sendable {
+    /// 「已更新到 X」:装好重启后这一次。
+    case updatedTo(String)
+    /// 「新版本 X 已下载好」
+    case downloaded(version: String)
+    /// 「有新版本 X · 正在下载…」:这一轮查到、还在下(上次结果是 `available`)。
+    case downloading(version: String)
+    /// 「有新版本 X · 下载失败」
+    case downloadFailed(version: String)
+    /// 「有新版本 X」
+    case available(version: String)
+    /// 「无法检查更新 · 上次检查:…」:上次没取到 appcast、网络或别的错误。
+    case checkFailed(lastCheck: Date)
+    /// 「上次检查:…」:上次的结果说明不了是不是最新(验签、安装失败,查到过新版但已不在内存里)。
+    case lastChecked(Date)
+    /// 「已是最新版本 · 上次检查:…」
+    case upToDate(lastCheck: Date)
+    /// 「尚未检查更新」
+    case neverChecked
+
+    /// 没检查成的结果:页面不说「已是最新版本」。
+    public static let checkFailureResults: Set<String> = [TelemetryUpdateStatus.errorAppcast, TelemetryUpdateStatus.errorNetwork,
+                                                          TelemetryUpdateStatus.errorOther]
+
+    /// availableVersion / availableDownloaded = `availableUpdate`;lastResult = 落盘的上次检查结果(`TelemetryUpdateStatus.checkResult`
+    /// 的取值,nil = 没记过);lastCheck = Sparkle 的上次检查时刻。
+    public static func resolve(updatedTo: String?, availableVersion: String?, availableDownloaded: Bool,
+                               lastResult: String?, lastCheck: Date?) -> SoftwareUpdateIdleLine {
+        if let updatedTo { return .updatedTo(updatedTo) }
+        if let version = availableVersion {
+            if availableDownloaded { return .downloaded(version: version) }
+            switch lastResult {
+            case TelemetryUpdateStatus.available: return .downloading(version: version)
+            case TelemetryUpdateStatus.errorDownload: return .downloadFailed(version: version)
+            default: return .available(version: version)
+            }
+        }
+        guard let lastCheck else { return .neverChecked }
+        guard let lastResult else { return .upToDate(lastCheck: lastCheck) }
+        if checkFailureResults.contains(lastResult) { return .checkFailed(lastCheck: lastCheck) }
+        if lastResult == TelemetryUpdateStatus.upToDate || lastResult == TelemetryUpdateStatus.osTooOld { return .upToDate(lastCheck: lastCheck) }
+        return .lastChecked(lastCheck)
     }
 }

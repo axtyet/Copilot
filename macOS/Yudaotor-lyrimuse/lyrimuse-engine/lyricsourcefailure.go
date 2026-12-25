@@ -2,8 +2,8 @@ package main
 
 // 几个歌词源(netease/lyricfind/deezer/soda/zing/qq/lrclib)已经接了具体失败原因诊断(
 // 分别见各自源文件头注),
-// 两处消费:设置页"歌词来源"卡片的测试按钮(testlyricsourcescli.go)、"联网搜索候选歌词"
-// 弹窗的"歌词源可用情况"明细(searchcli.go 的 lyricSourceFailureReasons)。
+// 三处消费:设置页"歌词来源"卡片的测试按钮(testlyricsourcescli.go)、"联网搜索候选歌词"
+// 弹窗的"歌词源可用情况"明细(searchcli.go 的 lyricSourceFailureReasons)、健康检查(lyricsourcefailuretext.go,中文报告)。
 //
 // 从**自然语言文案**改成**稳定代码**:xxxSetLastFailureReason 原来写的是硬编码
 // 中文句子,经共享 JSON 原样传到 Swift 侧直接显示,绕开了这个仓库其它地方统一走的
@@ -111,6 +111,17 @@ const (
 	// megalobiz_endpoint_changed:Megalobiz 答了 200,应答却解不开、或不是认识的形状(搜索没有 results,取词既没有 lines 也没有 lrc)。
 	// 只有跟着改 megalobiz.go 才好。之后任何一次正常答了就清掉。
 	lyricFailureReasonMegalobizEndpointChanged = "megalobiz_endpoint_changed"
+	// betterlyrics_rejected:Better Lyrics 回了 403 / 451,或 200 却是空应答体、网页(betterLyricsReportRejected)。之后任何一次
+	// 正常答了就清掉。401 是没缓存,不在里面。
+	lyricFailureReasonBetterLyricsRejected = "betterlyrics_rejected"
+	// betterlyrics_endpoint_changed:Better Lyrics 答了 200,应答却解不开、或没有 ttml。只有跟着改 betterlyrics.go 才好。
+	// 之后任何一次正常答了就清掉。
+	lyricFailureReasonBetterLyricsEndpointChanged = "betterlyrics_endpoint_changed"
+	// unison_rejected:Unison 回了 401 / 403 / 451,或 200 却是空应答体、网页(unisonReportRejected)。之后任何一次正常答了就清掉。
+	lyricFailureReasonUnisonRejected = "unison_rejected"
+	// unison_endpoint_changed:Unison 答了 200,应答却解不开、或缺了必有的字段。只有跟着改 unison.go 才好。之后任何一次正常答了
+	// 就清掉。
+	lyricFailureReasonUnisonEndpointChanged = "unison_endpoint_changed"
 )
 
 // 传输层通用代码。由 sourcebreaker.go

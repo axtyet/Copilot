@@ -1,12 +1,14 @@
 import Foundation
 import LyrimuseCore
 
+private typealias E = LyricsExternalEdit
+private typealias P = LyricsSearchProgress
+
 /// 歌词管理整模块审计的修复(11 章决策 141)。lyrics-manager 组开头调。
 @MainActor
 func checkLyricsManagerAudit() {
     // ---- 整段编辑拒存的判据(LyricsExternalEdit,外部编辑器和「保存修改」共用) ----
     do {
-        typealias E = LyricsExternalEdit
         expectEqual(E.hasLyricText("[ti:歌名]\n[00:01.00]\n\n"), false, "拒存判据: 只剩时间戳和文件头标签算没有歌词")
         expectEqual(E.hasLyricText("[00:01.00]第一句"), true, "拒存判据: 时间戳后面有字算有歌词")
         expectEqual(E.hasTimedLines("第一句\n第二句"), false, "拒存判据: 没有一行带时间戳")
@@ -15,7 +17,6 @@ func checkLyricsManagerAudit() {
 
     // ---- 搜索候选的进度句 ----
     do {
-        typealias P = LyricsSearchProgress
         expectEqual(P.parts(responded: 0, done: 0, total: 0, round: 1), [.querying], "搜索进度: 还没收到第一行时说正在查询")
         expectEqual(P.parts(responded: 0, done: 3, total: 16, round: 1), [.waiting(13)], "搜索进度: 还没有源给结果时只说还有几个在搜")
         expectEqual(P.parts(responded: 6, done: 9, total: 16, round: 1), [.responded(6), .waiting(7)],
@@ -47,8 +48,9 @@ func checkLyricsManagerAudit() {
         let save = sourceBody("private func saveEdits(key: String, summary: EnrichCacheStore.Summary) async -> Bool", in: manager)
         expectEqual(sourceHas(save, "if !LyricsExternalEdit.hasLyricText(edited), LyricsExternalEdit.hasLyricText(original) {")
                     && sourceHas(save, "if !LyricsExternalEdit.hasTimedLines(edited),\n !loadedYRC.isEmpty || LyricsExternalEdit.hasTimedLines(loadedLyrics) {")
-                    && save.components(separatedBy: "store.reportEditRejected(").count - 1 == 2, true,
-                    "歌词管理: 正文改成空的、原来有时间轴改完一行时间戳都没有,保存前拒存,编辑框原样留着")
+                    && save.components(separatedBy: "store.reportEditRejected(").count - 1 == 3
+                    && sourceHas(save, "case .invalid(let line):"), true,
+                    "歌词管理: 正文改成空的、原来有时间轴改完一行时间戳都没有、振假名写法不对,保存前拒存,编辑框原样留着")
         expectEqual(sourceHas(save, "guard !isSavingEdits else { return false }\n isSavingEdits = true\n defer { isSavingEdits = false }")
                     && manager.contains(".disabled(detailIncomplete || !isEditorDirty || isSavingEdits)"), true,
                     "歌词管理: 保存进行中再按保存不另起一轮,保存键置灰")
@@ -56,7 +58,7 @@ func checkLyricsManagerAudit() {
                     "歌词管理: 放弃修改顺手收掉保存失败的红字")
         expectEqual(manager.contains(".disabled(editMode != .preview || detailIncomplete)"), true,
                     "歌词管理: 正文读不回来时偏移框同保存键一起禁掉")
-        expectEqual(parts.contains("onUserScroll: { if isNowPlaying, follow { follow = false } })"), true,
+        expectEqual(parts.contains("onUserScroll: { if isNowPlaying, follow { follow = false } },"), true,
                     "歌词管理: 只有滚动正在播放那首的预览才关跟随播放")
         expectEqual(sourceHas(manager, ".onReceive(LocalPlaybackSource.shared.$romanizationScripts.removeDuplicates().dropFirst()) { scripts in")
                     && sourceHas(manager, "lyrics: loadedLyrics, tr: loadedTr, roma: loadedRoma,\n scripts: scripts)"), true,

@@ -4,7 +4,7 @@ import LyrimuseCore
 // 凭据保险箱(Core CredentialVault):叠法与引擎对拍、拆分、真起 /usr/bin/security 读写一份临时钥匙串。
 // 临时钥匙串不进搜索列表,不碰用户的登录钥匙串。
 @MainActor
-func credentialVaultChecks() {
+func runCredentialVaultTests() {
     do {
         print("\n== 凭据保险箱: 叠法(与引擎对拍) ==")
         let url = URL(fileURLWithPath: #filePath)
@@ -109,6 +109,12 @@ func credentialVaultChecks() {
         do { try cli.write("not base64!") } catch let failure as KeychainCLI.Failure { bad = failure } catch {}
         expectEqual(bad, .badArgument, "真钥匙串: 不是 base64 文本的值拒绝")
 
+        _ = try? fresh.update { $0[CredentialVault.configSection] = ["listenbrainz_token": "t", "translate_deepl_key": "k"] }
+        let imported = CredentialVaultStore(keychain: cli)
+        expectEqual((try? imported.clearAccountCredentials(keepingKeychainOnly: true)) != nil, true, "导入前清账号凭据: 写入")
+        expectEqual(CredentialVaultStore(keychain: cli).load()?[CredentialVault.configSection] as? [String: String], ["translate_deepl_key": "k"],
+                    "导入前清账号凭据: 翻译服务的密钥留着(包里没有它),别的清掉")
+        _ = try? imported.update { $0[CredentialVault.configSection] = nil }
         _ = try? fresh.update { $0[CredentialVault.channelsSection] = ["a": ["url": "u"]] }
         let cleared = CredentialVaultStore(keychain: cli)
         expectEqual((try? cleared.clearAccountCredentials()) != nil, true, "清账号凭据: 写入")
@@ -147,17 +153,19 @@ func credentialVaultChecks() {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lyrimuse-vault-\(UUID().uuidString)")
         _ = FileIO.createDirectory(dir)
         defer { FileIO.remove(dir) }
+        // 假 security 30 秒后才自己结束,结束时写下 finished;被杀掉就写不出来。
         let script = dir.appendingPathComponent("security")
-        _ = FileIO.write(Data("#!/bin/sh\nexec sleep 5\n".utf8), to: script)
+        let finished = dir.appendingPathComponent("finished")
+        let perl = #"my $end = time + 30; select(undef, undef, undef, 0.01) while time < $end; open(my $f, ">", $ARGV[0]);"#
+        _ = FileIO.write(Data("#!/bin/sh\nexec /usr/bin/perl -e '\(perl)' '\(finished.path)'\n".utf8), to: script)
         _ = ProcessRunner.run("/bin/chmod", ["755", script.path], timeout: 5)
         var cli = KeychainCLI(service: "s", account: "a")
         cli.executable = script.path
         cli.timeout = 0.1
-        let start = Date()
         var failure: KeychainCLI.Failure?
         do { _ = try cli.read() } catch let f as KeychainCLI.Failure { failure = f } catch {}
         expectEqual(failure, .timedOut, "限时: 钥匙串锁着(security 一直不返回)时报超时")
-        expectEqual(Date().timeIntervalSince(start) < 3, true, "限时: 到点就放弃,不等子进程自己结束")
+        expectEqual(FileManager.default.fileExists(atPath: finished.path), false, "限时: 到点就放弃,不等子进程自己结束")
         let store = CredentialVaultStore(keychain: cli)
         expectEqual(store.load() == nil, true, "读不出来: load 返回 nil(跟没有条目分开)")
         var unreadable: KeychainCLI.Failure?

@@ -100,15 +100,15 @@ enum AuxiliaryWindowActivation {
         NSApp.setActivationPolicy(.accessory)
     }
 
-    /// 点 Dock 图标(reopen)带回来的结果,给 AppDelegate 打日志和决定下一步用。
+    /// 点 Dock 图标(reopen)带回来的结果,给 AppDelegate 打日志、判断要不要退回开歌词窗口用。
     struct BringForwardResult {
         /// 从最小化状态还原了几扇。
         var restored = 0
         /// 可见窗口里被 makeKeyAndOrderFront 的那扇(0 或 1)。
         var fronted = 0
         /// 那扇被带到前台的窗口在动手之前**就已经**是 key、可见、且在当前 Space 上——
-        /// 也就是这一下点击对用户来说什么都没变。只在 restored == 0 时有意义(还原过窗口
-        /// 就一定有可见变化)。
+        /// 也就是这一下点击对用户来说什么都没变。只进日志,不据此另开歌词窗口(07 章决策 240)。
+        /// 只在 restored == 0 时有意义(还原过窗口就一定有可见变化)。
         var alreadyFront = false
         /// 计数器说有窗口开着、真去枚举却一扇都没找到。
         var foundNone: Bool { restored == 0 && fronted == 0 }
@@ -137,7 +137,8 @@ enum AuxiliaryWindowActivation {
     @discardableResult
     static func bringOpenWindowsForward() -> BringForwardResult {
         var result = BringForwardResult()
-        let open = openAuxiliaryWindows()
+        // 隐身开窗压在墙纸后面的不算:用户不知道它开着,点 Dock 不把它摆出来(14 章决策 313)。
+        let open = openAuxiliaryWindows().filter { !WindowActivation.isHidden($0) }
         guard !open.isEmpty else { return result }
 
         // orderedWindows 是前→后;最小化的窗口不一定在里面,所以可见那扇找不到时退回枚举顺序。

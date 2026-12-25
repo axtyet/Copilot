@@ -4,22 +4,26 @@ import LyrimuseCore
 // ---- 位置状态机回放 ----
 // 把一串快照(外加暂停 / 恢复通知)按时间喂给一个独立的 LocalPlaybackSource,断言屏上位置、
 // 暂停残差、偏置与学习表。外部依赖全换成内存里的假实现(PlaybackPositionEnvironment):
-// 学习表写进一个每个场景单独清空的 UserDefaults 套件,偏置文件只记在数组里,两个探针的读数由场景给。
+// 学习表写进一个每个场景各一份的内存偏好,偏置文件只记在数组里,两个探针的读数由场景给。
 // 场景里的数字取自 02 章记录的真机样本。
 
 @MainActor
 private final class ReplayRig {
-    let suite: String
     let defaults: UserDefaults
     var biasWrites: [PositionBiasRecord] = []
     /// 网页探针下一次交出的读数:从 `readyAt` 起可消费一次,值按消费时刻算。
     var browserCorrection: (key: String, readyAt: Date, isPrecise: Bool, value: (Date) -> Double)?
     var browserReopened: [String] = []
+    /// 网页版单集:丢掉旧读数、约好的重读到点,各在什么时刻。
+    var browserSeeked: [Date] = []
+    var browserRereads = 0
     /// 网页探针收到的「换歌」通知(新 key),见 BrowserPositionProbe.trackChanged。
     var browserTrackChanges: [String] = []
     /// 最近到达的锚点是不是在暂停中发布的(线上由 stream watcher 记,见 MediaControlClient.latestAnchorPublishedWhilePaused)。
     var anchorPublishedWhilePaused = false
     var route: AudioOutputRoute.Current?
+    /// 桌面版 Spotify 在不在本机出声(线上由 MediaControlClient 读快照时记,见 latestSpotifyOutput)。
+    var spotifyOutput: ProcessAudioOutput.OutputState = .outputting
     /// 洛雪配置里的播放速度(线上读 `config_v2.json`,见 LXMusicPlaybackRate)。
     var lxRate: LXMusicPlaybackRate.Setting?
     /// any-listen 配置里的播放速度(线上读它的 config.json)。
@@ -32,10 +36,10 @@ private final class ReplayRig {
     var gapHoldEnd: (bundleID: String, at: Date)?
     private(set) var source: LocalPlaybackSource!
 
-    init(_ name: String) {
-        suite = "lyrimuse-selftest.position-replay.\(name)"
-        defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+    /// `scenario` 只是写给读测试的人看的场景名。
+    init(_ scenario: String, route: AudioOutputRoute.Current? = nil) {
+        self.route = route
+        defaults = InMemoryUserDefaults.make()!
         let env = PlaybackPositionEnvironment(
             defaults: defaults,
             readPositionBias: { nil },
@@ -53,15 +57,16 @@ private final class ReplayRig {
             spotifyProbeConsume: { _, _, _ in nil },
             spotifyProbeRequestConfirmation: { _ in },
             latestAnchorPublishedWhilePaused: { [unowned self] in self.anchorPublishedWhilePaused },
+            browserProbeSeeked: { [unowned self] in self.browserSeeked.append($0) },
+            browserProbeReread: { [unowned self] _ in self.browserRereads += 1 },
             lxMusicPlaybackRate: { [unowned self] in self.lxRate },
             anyListenPlaybackRate: { [unowned self] in self.anyListenRate },
             anyListenPlayMode: { [unowned self] in self.anyListenMode },
             lxMusicOpenAPI: { [unowned self] active in active ? self.lxAPI : nil },
-            latestGapHoldEnd: { [unowned self] in self.gapHoldEnd })
+            latestGapHoldEnd: { [unowned self] in self.gapHoldEnd },
+            spotifyOutputState: { [unowned self] in self.spotifyOutput })
         source = LocalPlaybackSource.makeForPositionReplay(environment: env)
     }
-
-    func tearDown() { defaults.removePersistentDomain(forName: suite) }
 
     func tick(_ snapshot: MediaControlSnapshot, at now: Date, isAdBreak: Bool = false) {
         source.replayPosition(snapshot, now: now, isAdBreak: isAdBreak)
@@ -102,8 +107,81 @@ private func mediaControl(_ bundle: String, _ title: String, anchor: Double, ela
                capturedAt: capturedAt)
 }
 
+/// 网页版单集变速、拖动:按会话的新锚点重锚、丢掉旧读数,过一会儿再读页面;同样的读数当歌放时照旧。
+@MainActor
+private func replayWebEpisodeRateChange() {
+    func snap(_ title: String, anchor: Double, elapsed: Double, rate: Double) -> MediaControlSnapshot {
+        .forReplay(title: title, artist: "测试节目", album: nil, duration: 3600, elapsedTime: elapsed, playing: true,
+                   playbackRate: rate, bundleIdentifier: safariMediaID, anchorElapsedTime: anchor)
+    }
+    /// 原速从 100 秒放起,8.0 秒时改 1.5 倍,9.6 秒那一拍才看到;之后每 2 秒一拍。
+    func play(_ rig: ReplayRig, _ title: String) {
+        for t in stride(from: 0.0, through: 6, by: 2) { rig.tick(snap(title, anchor: 100, elapsed: 100 + t, rate: 1), at: at(t)) }
+        rig.tick(snap(title, anchor: 108, elapsed: 108 + 1.6 * 1.5, rate: 1.5), at: at(9.6))
+    }
+    SpotifyEpisodes.reset()
+    defer { SpotifyEpisodes.reset() }
+    SpotifyEpisodes.noteWeb(id: "ep", title: "测试单集", show: "测试节目", bundleID: safariMediaID, publisher: "发布者",
+                            originalDuration: 3600, sessionDuration: 3600)
+    do {
+        let rig = ReplayRig("web-episode-rate")
+        play(rig, "测试单集")
+        expectEqual(near(rig.shown(at: at(9.6)), 110.4), true, "网页单集变速: 那一拍按会话的新锚点重锚")
+        expectEqual(near(rig.shown(at: at(11.6)), 113.4), true, "网页单集变速: 之后按新倍速走")
+        expectEqual(rig.browserSeeked, [at(0), at(9.6)], "网页单集变速: 新锚点之前读到的页面位置作废")
+        let before = rig.browserRereads
+        for t in stride(from: 11.6, through: 29.6, by: 2) {
+            rig.tick(snap("测试单集", anchor: 108, elapsed: 108 + (t - 8) * 1.5, rate: 1.5), at: at(t))
+        }
+        expectEqual(rig.browserRereads - before, 2, "网页单集变速: 之后再读两次页面")
+        // 页面说声音其实晚了 0.8 秒:按页面走,不被会话读数拉回去。
+        rig.browserCorrection = (key: snap("测试单集", anchor: 0, elapsed: 0, rate: 1).identityKey, readyAt: at(31), isPrecise: true,
+                                 value: { 108 + ($0.timeIntervalSince(replayT0) - 8) * 1.5 - 0.8 })
+        for t in stride(from: 31.6, through: 47.6, by: 2) {
+            rig.tick(snap("测试单集", anchor: 108, elapsed: 108 + (t - 8) * 1.5, rate: 1.5), at: at(t))
+        }
+        expectEqual(near(rig.shown(at: at(47.6)), 108 + 39.6 * 1.5 - 0.8), true, "网页单集变速: 页面读数留得住")
+        rig.tick(snap("测试单集", anchor: 1000, elapsed: 1000.5, rate: 1.5), at: at(49.6))
+        expectEqual(near(rig.shown(at: at(49.6)), 1000.5), true, "网页单集拖动: 跟到新位置")
+        expectEqual(rig.browserSeeked.last, at(49.6), "网页单集拖动: 拖动前的页面读数作废")
+    }
+    do {
+        let rig = ReplayRig("web-song-rate")
+        play(rig, "测试歌")
+        for t in stride(from: 11.6, through: 29.6, by: 2) {
+            rig.tick(snap("测试歌", anchor: 108, elapsed: 108 + (t - 8) * 1.5, rate: 1.5), at: at(t))
+        }
+        expectEqual([rig.browserSeeked.count, rig.browserRereads], [0, 0], "网页版的歌: 不重读页面")
+    }
+}
+
 @MainActor
 func runPositionReplayTests() {
+    do {
+        let rig = ReplayRig("streetvoice-cn")
+        let id = PlaybackPlayer.streetVoiceCN.bundleIdentifier
+        rig.tick(mediaControl(id, "A", anchor: 0, elapsed: 12, duration: 0), at: at(0))
+        expectEqual(near(rig.shown(at: at(2)), 14), true, "街声没报总时长时歌词仍随播放推进")
+        expectEqual(ProgressAnchor.shownDurationMs(anchor: rig.source.anchor, playingDurationMs: nil), nil,
+                    "街声不虚构总时长")
+        rig.tick(mediaControl(id, "A", anchor: 14, elapsed: 14, duration: 0, playing: false), at: at(2))
+        expectEqual(near(rig.shown(at: at(4)), 14), true, "街声暂停时停止推进")
+        rig.tick(mediaControl(id, "A", anchor: 14, elapsed: 14, duration: 0), at: at(4))
+        expectEqual(near(rig.shown(at: at(5)), 15), true, "街声恢复播放后继续推进")
+        rig.tick(mediaControl(id, "A", anchor: 60, elapsed: 60, duration: 0), at: at(5))
+        expectEqual(near(rig.shown(at: at(6)), 61), true, "街声跟随新的播放位置")
+        rig.tick(mediaControl(id, "B", anchor: 0, elapsed: 0, duration: 0), at: at(6))
+        expectEqual(near(rig.shown(at: at(7)), 1), true, "街声换歌时从新位置计时")
+        rig.tick(.forReplay(title: "C", artist: "守夜人", duration: nil, elapsedTime: 8, playing: true,
+                            bundleIdentifier: id, anchorElapsedTime: 8), at: at(8))
+        expectEqual(near(rig.shown(at: at(9)), 9), true, "街声未报专辑和时长也能推进")
+        rig.tick(mediaControl(id, "D", anchor: 10, elapsed: 10, duration: 180), at: at(10))
+        expectEqual(ProgressAnchor.shownDurationMs(anchor: rig.source.anchor, playingDurationMs: nil), 180000,
+                    "街声有总时长时使用正常进度条")
+        rig.tick(mediaControl(safariMediaID, "E", anchor: 0, elapsed: 8, duration: 0), at: at(12))
+        expectEqual(rig.shown(at: at(13)), nil, "其他播放器仍等待有效时长")
+    }
+
     replaySpotifyManualStart()
     replayPearHeldAnchorLag()
     replayAnyListenSeedDroppedAtPause()
@@ -119,6 +197,7 @@ func runPositionReplayTests() {
     replaySpotifyStartLeadMigration()
     replaySpotifyLateResume()
     replaySafariResumeStall()
+    replayWebEpisodeRateChange()
     replaySafariFloorReadingIgnored()
     replaySafariPreciseReadingOverNaturalBias()
     replayCaptureLag()
@@ -155,6 +234,475 @@ func runPositionReplayTests() {
     replayKasetResumeTakesReading()
     replayPausedHelperWithResidualRate()
     replayAmazonFocusFallbackKeepsLogClock()
+    replayOwnSeekFrameAligns()
+    replayOwnSeekFrameOthersUnchanged()
+    replayQQOwnSeekStartDelay()
+    replayQQPausedSeekStaysAtTarget()
+    replayPausedSeekHoldOtherPlayers()
+    replayOwnSeekThenTrackChange()
+    replayTrackChangeLandsWhilePaused()
+    replaySpotifyOwnSeekResyncKeepsLead()
+    replaySpotifyPauseTail()
+    replaySpotifyRemotePlayback()
+    replayQQUnseenPauseWhileFocusLost()
+    replayStreetVoiceClock()
+}
+
+/// QQ 在别家占着焦点时暂停(qqA2,录到的真实序列,时刻相对这一段开播锚点 25 @ ts):单问每 0.5 秒一次,
+/// 暂停发生在 +12.321(菜单按下),+12.08 那拍还在放、+12.58 那拍读到暂停,读数是旧锚点 25;交回焦点(+17.11)后事件流补来的
+/// 暂停帧仍是 25 @ ts,系统按交回时刻外推成 42.075。修前停在 25、交回后跳到 42.075;修后停在中点 +12.33 的外推值,交回不动。
+/// 网易云同样序列照旧(反例)。见 02 章决策 363。
+@MainActor
+private func replayQQUnseenPauseWhileFocusLost() {
+    func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
+    for (bundle, fixed) in [(qqID, true), (PlaybackPlayer.netease.bundleIdentifier, false)] {
+        let rig = ReplayRig("qq-unseen-pause-\(fixed)")
+        let s0 = 1000.0
+        var t = 6.734
+        while t < 12.3 {
+            rig.tick(frameAt(bundle, "嘿", el: 25, ts: s0, t: s0 + t, duration: 240), at: at(s0 + t))
+            t += 0.5
+        }
+        // 最后一拍在放是 +12.234;+12.734 读到暂停,读数是旧锚点。
+        rig.tick(mediaControl(bundle, "嘿", anchor: 25, elapsed: 25, duration: 240, playing: false), at: at(s0 + 12.734))
+        let atPause = rig.shown(at: at(s0 + 12.8))
+        rig.tick(mediaControl(bundle, "嘿", anchor: 25, elapsed: 42.075, duration: 240, playing: false), at: at(s0 + 17.3))
+        let handedBack = rig.shown(at: at(s0 + 17.3))
+        if fixed {
+            expectEqual(near(atPause, 25 + 12.484, 0.01), true, "回放·QQ 占焦点时暂停: 停在上一拍在放与这一拍之间的中点(\(fmt(atPause)))")
+            expectEqual(near(handedBack, 25 + 12.484, 0.01), true, "回放·QQ 占焦点时暂停: 交回焦点补来的旧暂停帧不外推(\(fmt(handedBack)))")
+        } else {
+            expectEqual(near(atPause, 25, 0.01) && near(handedBack, 42.075, 0.01), true,
+                        "回放·网易云 同样序列(反例): 照旧按读数停(\(fmt(atPause)) → \(fmt(handedBack)))")
+        }
+    }
+}
+
+/// 一帧 media-control 读数:锚点 `el` 打在 `ts`,读到时已外推到 `t`。
+private func frameAt(_ bundle: String, _ title: String, el: Double, ts: Double, t: Double, duration: Double,
+                     playing: Bool = true) -> MediaControlSnapshot {
+    mediaControl(bundle, title, anchor: el, elapsed: playing ? el + (t - ts) : el, duration: duration, playing: playing)
+}
+
+private struct OwnSeekFrameReplayCase { let name, bundle: String; let pre: (el: Double, ts: Double, t: Double); let target, frameTs, arrive, pauseEl, pauseTs, lead: Double
+                                        let aligns: Bool }
+
+/// Lyrimuse 自己发的跳转:读到跳转帧对齐一次(录到的真实序列,时刻相对跳转发出那一刻 S)。
+/// 跳转帧之后到暂停前一直没有新锚点,每 2 秒的轮询读回同一帧;对照真值是暂停帧(焦点在它身上,暂停帧就是真声)。
+///  - 酷狗 Mac 版 kgmB1:10 @ S+0.240(S+0.314 到),暂停帧 25.312 @ S+15.697;修前 25.738。跳转帧超前真声 0.145,扣 0.13。
+///  - 网易云 neB2:180 @ S+0.221(S+0.229 到),暂停帧 196.342 @ S+16.623;修前屏上 196.625;
+///  - 汽水 sodaB1:130 @ S+0.248(S+0.258 到),暂停帧 142.591 @ S+12.840;修前 142.845。
+/// 见 02 章决策 364。
+@MainActor
+private func replayOwnSeekFrameAligns() {
+    let cases = [
+        OwnSeekFrameReplayCase(name: "酷狗 Mac 版", bundle: PlaybackPlayer.kugou.bundleIdentifier, pre: (71.132, -8.627, -2.808), target: 10,
+             frameTs: 0.240, arrive: 0.314, pauseEl: 25.312, pauseTs: 15.697, lead: 0.145 - LocalPlaybackSource.kugouMacOwnSeekLeadSecs,
+             aligns: true),
+        OwnSeekFrameReplayCase(name: "网易云", bundle: PlaybackPlayer.netease.bundleIdentifier, pre: (55.785, -10.344, -3.156), target: 180,
+             frameTs: 0.221, arrive: 0.229, pauseEl: 196.342, pauseTs: 16.623, lead: 0.061, aligns: true),
+        OwnSeekFrameReplayCase(name: "汽水", bundle: PlaybackPlayer.soda.bundleIdentifier, pre: (98.484, -10.146, -2.727), target: 130,
+             frameTs: 0.248, arrive: 0.258, pauseEl: 142.591, pauseTs: 12.840, lead: 0.001, aligns: true),
+    ]
+    for c in cases {
+        let rig = ReplayRig("own-seek-\(c.bundle)")
+        let s0 = 1000.0
+        rig.tick(frameAt(c.bundle, "跳转", el: c.pre.el, ts: s0 + c.pre.ts, t: s0 + c.pre.t, duration: 300), at: at(s0 + c.pre.t))
+        rig.tick(frameAt(c.bundle, "跳转", el: c.pre.el, ts: s0 + c.pre.ts, t: s0 - 1, duration: 300), at: at(s0 - 1))
+        rig.source.replaySentSeek(toSeconds: c.target, at: at(s0))
+        var t = s0 + c.arrive
+        while t < s0 + c.pauseTs {
+            rig.tick(frameAt(c.bundle, "跳转", el: c.target, ts: s0 + c.frameTs, t: t, duration: 300), at: at(t))
+            t += 2
+        }
+        let shown = rig.shown(at: at(s0 + c.pauseTs))
+        let want = c.aligns ? c.pauseEl + c.lead : c.target + c.pauseTs
+        expectEqual(near(shown, want, 0.02), true,
+                    "回放·\(c.name) 自己跳转: \(c.aligns ? "读到跳转帧对齐" : "不在名单里,照旧按发出那一刻外推"),暂停那一刻屏上 \(shown.map { String(format: "%.3f", $0) } ?? "nil")(真值 \(c.pauseEl))")
+    }
+}
+
+/// 反例:同样的序列,不在名单里的(reAMP)、跳转帧对不上目标的(播放器里同时又拖到别处)照旧不挪;跳转帧超过 12 秒才到的也不认。
+@MainActor
+private func replayOwnSeekFrameOthersUnchanged() {
+    let s0 = 1000.0
+    func run(_ name: String, bundle: String, frameEl: Double, arrive: Double) -> Double? {
+        let rig = ReplayRig("own-seek-other-\(name)")
+        rig.tick(frameAt(bundle, "跳转", el: 55.785, ts: s0 - 10.344, t: s0 - 3.156, duration: 300), at: at(s0 - 3.156))
+        rig.tick(frameAt(bundle, "跳转", el: 55.785, ts: s0 - 10.344, t: s0 - 1, duration: 300), at: at(s0 - 1))
+        rig.source.replaySentSeek(toSeconds: 180, at: at(s0))
+        rig.tick(frameAt(bundle, "跳转", el: frameEl, ts: s0 + arrive - 0.008, t: s0 + arrive, duration: 300), at: at(s0 + arrive))
+        return rig.shown(at: at(s0 + arrive))
+    }
+    let kugouMac = PlaybackPlayer.kugou.bundleIdentifier
+    let reamp = run("reamp", bundle: PlaybackPlayer.reamp.bundleIdentifier, frameEl: 180, arrive: 0.229)
+    expectEqual(near(reamp, 180.229, 0.005), true,
+                "回放·reAMP 自己跳转(反例): 不在名单里,跳转帧不对齐,屏上仍从发出那一刻按目标外推(\(reamp.map { String(format: "%.3f", $0) } ?? "nil"))")
+    // 酷狗 Mac 版认作跳转帧要扣 0.13,扣没扣看得出来;不认时照原来的分支走(差 0.9 秒走伺服、差 12 秒当拖动采信读数)。
+    let elsewhere = run("elsewhere", bundle: kugouMac, frameEl: 180.9, arrive: 0.229)
+    expectEqual(near(elsewhere, 180.229, 0.005), true,
+                "回放·酷狗 Mac 版 跳转帧对不上目标(反例): 不当跳转帧、不扣 0.13(\(elsewhere.map { String(format: "%.3f", $0) } ?? "nil"))")
+    let late = run("late", bundle: kugouMac, frameEl: 180, arrive: 12.5)
+    expectEqual(near(late, 180.008, 0.005), true,
+                "回放·酷狗 Mac 版 跳转帧 12 秒后才到(反例): 过了窗口不认,当拖动采信读数、不扣 0.13(\(late.map { String(format: "%.3f", $0) } ?? "nil"))")
+}
+
+private struct QQOwnSeekReplayRun { let name: String; let target, frameEl, frameTs, arrive: Double; let later: (el: Double, ts: Double)? }
+
+/// QQ 自己跳转(qqB1～3 真机,静音抽头电平包络互相关定真值):发出后声音 0.40～0.46 秒在目标(带小数)上响起;
+/// 跳转帧进度是目标下取整、时间戳离发出 0.20～0.69 秒不等,之后的整秒锚点跟正常播放一样(qqB2 那份 39 对真声只差 +0.07)。
+/// 正常恢复(对照)屏上比参照快 0.09～0.15,跳转轮要跟它一样才算对齐:屏上 = 目标 + (t − 发出) − 0.33。
+/// 修前按发出那一刻起算,整段快 0.33;别按跳转帧时间戳 + 取整差整段对齐,那样会慢 0.2～0.7。
+/// 见 02 章决策 364。
+@MainActor
+private func replayQQOwnSeekStartDelay() {
+    let runs = [QQOwnSeekReplayRun(name: "qqB1", target: 31.4, frameEl: 31, frameTs: 0.687, arrive: 0.695, later: nil),
+                QQOwnSeekReplayRun(name: "qqB2", target: 36.7, frameEl: 36, frameTs: 0.676, arrive: 0.685, later: (39, 2.627)),
+                QQOwnSeekReplayRun(name: "qqB3", target: 42.3, frameEl: 42, frameTs: 0.202, arrive: 0.215, later: nil)]
+    let delay = LocalPlaybackSource.qqOwnSeekStartDelaySecs
+    expectEqual(delay, 0.33, "QQ 自己跳转: 起播延迟 0.33")
+    for r in runs {
+        let rig = ReplayRig("qq-own-seek-\(r.name)")
+        let s0 = 1000.0
+        func q(_ el: Double, _ ts: Double, _ t: Double) {
+            rig.tick(frameAt(qqID, "抓住我", el: el, ts: s0 + ts, t: s0 + t, duration: 240), at: at(s0 + t))
+        }
+        q(80, -5, -3)
+        q(80, -5, -1)
+        rig.source.replaySentSeek(toSeconds: r.target, at: at(s0))
+        let atSend = rig.shown(at: at(s0))
+        expectEqual(near(atSend, r.target - delay, 0.005) && abs(rig.source.replayTrackPosSeconds - (r.target - delay)) < 0.005, true,
+                    "回放·QQ 自己跳转 \(r.name): 发出那一刻锚点和解算位置都按目标 − 0.33 重锚(屏上 \(atSend.map { String(format: "%.3f", $0) } ?? "nil") 解算 \(String(format: "%.3f", rig.source.replayTrackPosSeconds)))")
+        var worst = 0.0
+        for t in [r.arrive, r.arrive + 2, r.arrive + 4, r.arrive + 6, r.arrive + 8, r.arrive + 10] {
+            if let later = r.later, t >= later.ts { q(later.el, later.ts, t) } else { q(r.frameEl, r.frameTs, t) }
+            let want = r.target + t - delay
+            worst = max(worst, abs((rig.shown(at: at(s0 + t)) ?? -99) - want))
+        }
+        expectEqual(worst <= 0.03, true,
+                    "回放·QQ 自己跳转 \(r.name): 跳转帧、之后的整秒锚点都不把屏上拽走,整段 = 目标 + t − 0.33(最大差 \(String(format: "%.3f", worst)))")
+    }
+    // 反例:暂停中发的跳转不扣(声音要等恢复才出,恢复那一拍按读数另算),屏上和解算位置都停在目标上。
+    do {
+        let rig = ReplayRig("qq-own-seek-paused")
+        let s0 = 1000.0
+        rig.tick(frameAt(qqID, "抓住我", el: 80, ts: s0 - 5, t: s0 - 3, duration: 240), at: at(s0 - 3))
+        rig.tick(frameAt(qqID, "抓住我", el: 82, ts: s0 - 1, t: s0 - 1, duration: 240, playing: false), at: at(s0 - 1))
+        rig.source.replaySentSeek(toSeconds: 31.4, at: at(s0))
+        let shownPaused = rig.shown(at: at(s0 + 1))
+        expectEqual(near(shownPaused, 31.4, 0.005) && abs(rig.source.replayTrackPosSeconds - 31.4) < 0.005, true,
+                    "回放·QQ 暂停中自己跳转(反例): 不扣起播延迟,停在 31.4(屏上 \(shownPaused.map { String(format: "%.3f", $0) } ?? "nil") 解算 \(String(format: "%.3f", rig.source.replayTrackPosSeconds)))")
+    }
+}
+
+/// QQ 暂停中自己跳转(真机,《天生一对》):目标 88.727,0.27 秒后它自己放起来、报 88 秒,0.35 秒停回去、报 88 秒。
+/// 屏上要一直停在 88.727 上;按读数走会停在 88.55,落到上一句。
+@MainActor
+private func replayQQPausedSeekStaysAtTarget() {
+    let s0 = 1000.0, target = 88.727
+    func q(_ rig: ReplayRig, _ el: Double, _ ts: Double, _ t: Double, playing: Bool) {
+        rig.tick(frameAt(qqID, "天生一对", el: el, ts: s0 + ts, t: s0 + t, duration: 240, playing: playing), at: at(s0 + t))
+    }
+    func paused(_ name: String) -> ReplayRig {
+        let rig = ReplayRig(name)
+        q(rig, 87, -7, -5, playing: true)
+        rig.source.replayPlayerStateEvent(at: at(s0 - 3), freeze: true)
+        q(rig, 87, -7, -2.9, playing: false)
+        return rig
+    }
+    let rig = paused("qq-paused-seek")
+    rig.source.replaySentSeek(toSeconds: target, at: at(s0))
+    q(rig, 88, 0.1, 0.375, playing: true)
+    let whileStarted = rig.source.replayPositionMs(at: at(s0 + 0.9))
+    q(rig, 88, 0.1, 1.0, playing: false)
+    q(rig, 88, 0.6, 3.0, playing: false)
+    expectEqual([whileStarted, rig.source.replayPositionMs(at: at(s0 + 9))], [88_727, 88_727],
+                "回放·QQ 暂停中自己跳转: 它自己放起来、停回去,屏上都停在目标上")
+    let stays = paused("qq-paused-seek-stays")
+    stays.source.replaySentSeek(toSeconds: target, at: at(s0))
+    q(stays, 88, 0.1, 0.375, playing: true)
+    let hold = LocalPlaybackSource.pausedSeekHoldSecs
+    q(stays, 88, 0.1, hold + 0.1, playing: true)
+    expectEqual((stays.source.replayPositionMs(at: at(s0 + hold + 1.1)) ?? 0) > 91_000, true,
+                "回放·QQ 暂停中自己跳转(反例): 没停回去,过了 \(hold) 秒照在放走")
+    // 用户在那一截里用媒体键恢复:读数被挡住,到点要再读一轮,每次跳转只排一次;停着的读数、没跳过的不排。
+    let resumed = paused("qq-paused-seek-resumed")
+    let playingFrame = frameAt(qqID, "天生一对", el: 88, ts: s0 + 1, t: s0 + 1.2, duration: 240, playing: true)
+    let pausedFrame = frameAt(qqID, "天生一对", el: 88, ts: s0 + 1, t: s0 + 1.1, duration: 240, playing: false)
+    let beforeSeek = resumed.source.pausedSeekRecheckDelay(playingFrame, now: at(s0 - 1))
+    resumed.source.replaySentSeek(toSeconds: target, at: at(s0))
+    let delays = [beforeSeek, resumed.source.pausedSeekRecheckDelay(pausedFrame, now: at(s0 + 1.1)),
+                  resumed.source.pausedSeekRecheckDelay(playingFrame, now: at(s0 + 1.2)),
+                  resumed.source.pausedSeekRecheckDelay(playingFrame, now: at(s0 + 1.4))]
+    expectEqual([delays[0] == nil, delays[1] == nil, delays[2].map { 1.2 + $0 > hold && 1.2 + $0 < hold + 0.2 } ?? false, delays[3] == nil],
+                [true, true, true, true], "回放·QQ 暂停中自己跳转: 挡掉在放的读数时到点再读一轮,每次跳转一次")
+    resumed.source.replaySentSeek(toSeconds: target + 10, at: at(s0 + 5))
+    expectEqual(resumed.source.pausedSeekRecheckDelay(playingFrame, now: at(s0 + 5.3)) != nil, true,
+                "回放·QQ 暂停中自己跳转: 再跳一次再排一次")
+    let pressed = paused("qq-paused-seek-play")
+    pressed.source.replaySentSeek(toSeconds: target, at: at(s0))
+    expectEqual([pressed.source.endPausedSeekHold(now: at(s0 + 0.3)), pressed.source.endPausedSeekHold(now: at(s0 + 0.31))], [true, false],
+                "回放·QQ 暂停中自己跳转: 那一截里按播放要发「播放」,再按一次照常切换")
+    q(pressed, 88, 0.1, 0.375, playing: true)
+    expectEqual((pressed.source.replayPositionMs(at: at(s0 + 1.375)) ?? 0) > 89_000, true, "回放·QQ 暂停中自己跳转(反例): 用户自己按了播放就照在放走")
+    let late = paused("qq-paused-seek-late")
+    late.source.replaySentSeek(toSeconds: target, at: at(s0))
+    expectEqual(late.source.endPausedSeekHold(now: at(s0 + hold + 0.1)), false, "回放·QQ 暂停中自己跳转(反例): 过了那一截按播放照常切换")
+}
+
+/// 别的暂停中跳转会自己放起来的播放器(Pine Player、汽水音乐):放起来那一截照停在目标上,停回去后不动;没停回去的到点照在放走;
+/// 不在名单里的(Cog)在放就是在放。
+@MainActor
+private func replayPausedSeekHoldOtherPlayers() {
+    for (player, holds) in [(PlaybackPlayer.pinePlayer, true), (.soda, true), (.cog, false)] {
+        let rig = ReplayRig("paused-seek-\(player.rawValue)"), id = player.bundleIdentifier
+        func frame(_ el: Double, _ t: Double, playing: Bool) {
+            rig.tick(mediaControl(id, "甲", anchor: el, elapsed: el, duration: 240, playing: playing), at: at(t))
+        }
+        for t in [0.0, 2] { frame(43, t, playing: false) }
+        rig.source.replaySentSeek(toSeconds: 70.7, at: at(3))
+        frame(70.7, 3.4, playing: true)
+        let whileStarted = near(rig.shown(at: at(4.4)), 70.7, 0.01)
+        frame(70.7, 4.5, playing: false)
+        expectEqual([whileStarted, near(rig.shown(at: at(9)), 70.7, 0.01)], [holds, true],
+                    "回放·暂停中自己跳转(\(player.rawValue)): 自己放起来那一截\(holds ? "照停在目标上" : "照在放走"),停下后在目标上")
+    }
+}
+
+/// 自己跳转之后马上换歌:新歌开头的读数离上一首的旧位置更近,不能当成上一首跳转前的旧读数丢掉。
+@MainActor
+private func replayOwnSeekThenTrackChange() {
+    func frame(_ rig: ReplayRig, _ title: String, _ el: Double, _ t: Double, playing: Bool) {
+        rig.tick(mediaControl(PlaybackPlayer.netease.bundleIdentifier, title, anchor: el, elapsed: el, duration: 240, playing: playing), at: at(t))
+    }
+    let stopped = ReplayRig("own-seek-next-track-paused")
+    for t in [0.0, 2] { frame(stopped, "甲", 50, t, playing: false) }
+    stopped.source.replaySentSeek(toSeconds: 200, at: at(3))
+    frame(stopped, "甲", 50, 3.2, playing: false)
+    expectEqual(near(stopped.shown(at: at(3.2)), 200), true, "回放·自己跳转: 同一首里更像跳转前的读数照旧不收")
+    frame(stopped, "乙", 0, 3.7, playing: false)
+    expectEqual(near(stopped.shown(at: at(3.7)), 0), true, "回放·自己跳转后换歌(暂停中): 新歌停在自己的开头,不停在上一首的跳转目标上")
+    let running = ReplayRig("own-seek-next-track-playing")
+    for t in [0.0, 2] { frame(running, "甲", 50 + t, t, playing: true) }
+    running.source.replaySentSeek(toSeconds: 200, at: at(3))
+    frame(running, "乙", 0, 3.4, playing: true)
+    frame(running, "乙", 20, 3.9, playing: true)
+    expectEqual(near(running.shown(at: at(3.9)), 20, 0.1), true, "回放·自己跳转后换歌(在放): 新歌里又拖了一下照收")
+}
+
+/// 按「下一首」时新歌的歌名落在没在放的那一帧:停在新歌自己的开头,不停在上一首的位置;随后放起来从开头走。见 02 章决策 413。
+@MainActor
+private func replayTrackChangeLandsWhilePaused() {
+    for (name, bundle, frozen) in [("qq", PlaybackPlayer.qqMusic.bundleIdentifier, false), ("qq-event", PlaybackPlayer.qqMusic.bundleIdentifier, true),
+                                   ("netease", PlaybackPlayer.netease.bundleIdentifier, true)] {
+        let rig = ReplayRig("next-track-lands-paused-\(name)")
+        for t in stride(from: 0.0, through: 10, by: 2) {
+            rig.tick(mediaControl(bundle, "甲", anchor: 80, elapsed: 80 + t, duration: 281), at: at(t))
+        }
+        if frozen { rig.source.replayPlayerStateEvent(at: at(10.4), freeze: true) }
+        rig.tick(mediaControl(bundle, "乙", anchor: 0, elapsed: 0, duration: 271, playing: false), at: at(10.5))
+        let landed = rig.shown(at: at(10.5))
+        expectEqual(near(landed, 0, 0.05), true,
+                    "回放·换歌落在没在放的一帧(\(name)): 停在新歌的开头(\(landed.map { String(format: "%.3f", $0) } ?? "nil"))")
+        for (t, el) in [(10.9, 0.3), (12.0, 1.4), (13.0, 2.4)] {
+            rig.tick(mediaControl(bundle, "乙", anchor: 0, elapsed: el, duration: 271), at: at(t))
+        }
+        let later = rig.shown(at: at(13))
+        expectEqual((later ?? 99) < 3.5, true,
+                    "回放·换歌落在没在放的一帧(\(name)): 放起来从新歌开头走(\(later.map { String(format: "%.3f", $0) } ?? "nil"))")
+    }
+}
+
+/// Spotify 自己跳转(00:01:25 那一轮):发出后约 0.45 秒钟退回(raw 150.171 对 predicted 150.451),修前按 resync 清偏置、
+/// 屏上 = 自己的钟,暂停时快 0.19;修后 ownSeek 档的偏置留着。暂停后学进 ownSeek 档,不碰 seek 档。见 02 章决策 364。
+@MainActor
+private func replaySpotifyOwnSeekResyncKeepsLead() {
+    let rig = ReplayRig("spotify-own-seek")
+    let lead = LocalPlaybackSource.spotifyStartLeadPrior(.ownSeek)
+    expectEqual(lead, 0.2, "Spotify 自己跳转: 冷启动先验 0.2")
+    rig.tick(spotify("Untitled", artist: "D'Angelo", raw: 120.12, duration: 427), at: at(0))
+    rig.tick(spotify("Untitled", artist: "D'Angelo", raw: 122.12, duration: 427), at: at(2))
+    rig.source.replaySentSeek(toSeconds: 150, at: at(2))
+    expectEqual(near(rig.source.replayReportedBiasSecs, lead, 0.001), true, "回放·Spotify 自己跳转: 发出即按 ownSeek 档扣")
+    rig.tick(spotify("Untitled", artist: "D'Angelo", raw: 150.171, duration: 427), at: at(2.451))
+    expectEqual(near(rig.source.replayReportedBiasSecs, lead, 0.001), true, "回放·Spotify 自己跳转: 钟退回那一拍偏置留着")
+    expectEqual(near(rig.shown(at: at(2.451)), 150.171 - lead), true,
+                "回放·Spotify 自己跳转: 屏上 = 自己的钟 − ownSeek 档(\(rig.shown(at: at(2.451)).map { String(format: "%.3f", $0) } ?? "nil"))")
+    for t in stride(from: 4.451, through: 18.451, by: 2) {
+        rig.tick(spotify("Untitled", artist: "D'Angelo", raw: 150.171 + (t - 2.451), duration: 427), at: at(t))
+    }
+    expectEqual(near(rig.shown(at: at(18.451)), 150.171 + 16 - lead), true, "回放·Spotify 自己跳转: 之后一直扣着")
+    rig.source.replayPlayerStateEvent(at: at(19.0), freeze: true)
+    rig.tick(spotify("Untitled", artist: "D'Angelo", raw: 166.72 - lead + 0.1, duration: 427, playing: false), at: at(19.1))
+    rig.source.replayResumeSignal(at: at(30))
+    rig.tick(spotify("Untitled", artist: "D'Angelo", raw: 166.72 - lead + 0.1 + 0.6, duration: 427), at: at(30.3))
+    expectEqual(rig.startLeadTable[SpotifyStartKindKey.ownSeek] != nil && rig.startLeadTable[SpotifyStartKindKey.seek] == nil, true,
+                "回放·Spotify 自己跳转: 暂停样本学进 ownSeek 档,不碰 Spotify 里拖动那一档(\(rig.startLeadTable))")
+    // 反例:不是自己跳转之后的钟退回(在 Spotify 里拖动那一档)照旧清偏置。
+    expectEqual([LocalPlaybackSource.resyncKeepsOwnSeekBias(startKind: .ownSeek, sinceSeek: 0.45),
+                 LocalPlaybackSource.resyncKeepsOwnSeekBias(startKind: .ownSeek, sinceSeek: 3.0),
+                 LocalPlaybackSource.resyncKeepsOwnSeekBias(startKind: .ownSeek, sinceSeek: 3.2),
+                 LocalPlaybackSource.resyncKeepsOwnSeekBias(startKind: .ownSeek, sinceSeek: nil),
+                 LocalPlaybackSource.resyncKeepsOwnSeekBias(startKind: .seek, sinceSeek: 0.45),
+                 LocalPlaybackSource.resyncKeepsOwnSeekBias(startKind: .fresh, sinceSeek: 0.45),
+                 LocalPlaybackSource.resyncKeepsOwnSeekBias(startKind: nil, sinceSeek: 0.45)],
+                [true, true, false, false, false, false, false],
+                "Spotify 钟退回: 只有自己跳转后 3 秒内、ownSeek 档那次留偏置")
+}
+
+/// Spotify 的冻结值比声音停下的地方早约 0.27 秒。模型照真声实测(02 章决策 381):停声在暂停命令后 0.264 秒,恢复从停声处接着放,
+/// 自己的钟恢复后领先真声 0.035、跳转后落后 0.08。内建输出时在放、暂停、恢复都贴着真声;蓝牙照冻结值那套钟。
+@MainActor
+private func replaySpotifyPauseTail() {
+    let builtIn = AudioOutputRoute.Current(uid: "BuiltInSpeakerDevice", name: "", transport: .builtIn)
+    let bluetooth = AudioOutputRoute.Current(uid: "90-62:output", name: "", transport: .bluetooth)
+    let tail = LocalPlaybackSource.spotifyPauseTailSecs
+    func humble(_ raw: Double, playing: Bool = true) -> MediaControlSnapshot {
+        spotify("HUMBLE.", artist: "Kendrick Lamar", raw: raw, duration: 177, playing: playing)
+    }
+    func text(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
+    /// 放到 10 秒暂停、20 秒恢复、30 秒 Lyrimuse 自己跳到 62.6、40 秒再暂停,各时刻屏上位置减真声。
+    func errors(_ rig: ReplayRig) -> [String: Double] {
+        var out: [String: Double] = [:]
+        func note(_ name: String, _ t: Double, _ sound: Double) { out[name] = (rig.shown(at: at(t)) ?? -99) - sound }
+        for t in stride(from: 0.0, through: 8, by: 2) { rig.tick(humble(t + 0.1), at: at(t)) }
+        rig.source.replayPlayerStateEvent(at: at(10.264), freeze: true)
+        rig.tick(humble(10.1, playing: false), at: at(10.3))
+        rig.tick(humble(10.1, playing: false), at: at(12.3))
+        note("暂停", 12.3, 10.364)
+        rig.source.replayResumeSignal(at: at(20))
+        rig.tick(humble(10.364 + 0.36 + 0.035), at: at(20.36))
+        for t in stride(from: 22.36, through: 28.36, by: 2) { rig.tick(humble(10.364 + (t - 20) + 0.035), at: at(t)) }
+        note("恢复后", 28.36, 10.364 + 8.36)
+        rig.source.replaySentSeek(toSeconds: 62.6, at: at(30))
+        for t in [30.45, 32.45, 34.45, 36.45, 38.45] { rig.tick(humble(62.6 + (t - 30.396)), at: at(t)) }
+        note("自己跳转后", 38.45, 62.6 + (38.45 - 30.396) + 0.08)
+        rig.source.replayPlayerStateEvent(at: at(40.264), freeze: true)
+        rig.tick(humble(62.6 + 9.604, playing: false), at: at(40.3))
+        rig.source.replayResumeSignal(at: at(50))
+        rig.tick(humble(62.6 + 9.604 + 0.264 + 0.36 + 0.035), at: at(50.36))
+        return out
+    }
+    let speaker = ReplayRig("spotify-tail-builtin", route: builtIn)
+    let onSpeaker = errors(speaker)
+    expectEqual(onSpeaker.values.allSatisfy { abs($0) <= 0.11 }, true,
+                "回放·Spotify 内建输出: 暂停、恢复后、自己跳转后都贴着真声(\(onSpeaker.mapValues { text($0) }))")
+    expectEqual(near(speaker.startLeadTable[SpotifyStartKindKey.ownSeek], 0.23, 0.02), true,
+                "回放·Spotify 内建输出: 暂停样本照旧按冻结值那套钟学进共用的表(\(speaker.startLeadTable))")
+
+    let earbuds = ReplayRig("spotify-tail-bluetooth", route: bluetooth)
+    let onEarbuds = errors(earbuds)
+    expectEqual(onEarbuds.values.allSatisfy { $0 <= -0.2 && $0 >= -0.32 }, true,
+                "回放·Spotify 蓝牙输出: 照旧停在冻结值、恢复后从冻结值接着走(\(onEarbuds.mapValues { text($0) }))")
+    expectEqual(near(earbuds.startLeadTable[SpotifyStartKindKey.ownSeek], speaker.startLeadTable[SpotifyStartKindKey.ownSeek] ?? -1, 0.02), true,
+                "回放·Spotify 蓝牙输出: 同一次暂停学到的值跟内建输出一样(\(earbuds.startLeadTable))")
+
+    // 暂停中拖到别处:恢复时声音从新位置起放,没有淡出那一截。
+    let dragged = ReplayRig("spotify-tail-paused-seek", route: builtIn)
+    dragged.tick(humble(5.1), at: at(0))
+    dragged.tick(humble(7.1), at: at(2))
+    dragged.source.replayPlayerStateEvent(at: at(3), freeze: true)
+    dragged.tick(humble(7.84, playing: false), at: at(3.1))
+    expectEqual(near(dragged.shown(at: at(3.1)), 7.84 + tail, 0.002), true, "回放·Spotify 内建输出: 暂停停在声音停下的地方")
+    dragged.tick(humble(90, playing: false), at: at(5))
+    expectEqual(near(dragged.shown(at: at(5)), 90, 0.002), true, "回放·Spotify 内建输出: 暂停中拖过,停在新读数上不补")
+
+    // 放着时换输出:当场换口径,之后几拍不当成钟对齐、不来回跳。
+    let switched = ReplayRig("spotify-tail-route-change", route: builtIn)
+    for t in stride(from: 0.0, through: 8, by: 2) { switched.tick(humble(t + 0.1), at: at(t)) }
+    let before = switched.shown(at: at(9)) ?? -1
+    switched.source.replayOutputRoute(bluetooth)
+    expectEqual(near(switched.shown(at: at(9)), before - tail, 0.002), true, "回放·Spotify 换到蓝牙: 当场退回冻结值那套钟")
+    for t in stride(from: 10.0, through: 14, by: 2) { switched.tick(humble(t + 0.1), at: at(t)) }
+    expectEqual(near(switched.shown(at: at(15)), before + 6 - tail, 0.005), true, "回放·Spotify 换到蓝牙: 之后接着走,偏置没被清掉")
+    switched.source.replayOutputRoute(builtIn)
+    expectEqual(near(switched.shown(at: at(15)), before + 6, 0.005), true, "回放·Spotify 换回内建: 位置回到原来那套")
+    switched.source.replayPlayerStateEvent(at: at(16), freeze: true)
+    switched.tick(humble(15.84, playing: false), at: at(16.1))
+    switched.source.replayOutputRoute(bluetooth)
+    expectEqual(near(switched.shown(at: at(17)), 15.84, 0.002), true, "回放·Spotify 停着时换到蓝牙: 退回冻结值")
+
+    // 反例:别的播放器在内建输出上照旧停在冻结值。
+    let other = ReplayRig("spotify-tail-other-player", route: builtIn)
+    func music(_ raw: Double, playing: Bool = true) -> MediaControlSnapshot {
+        .forReplay(title: "HUMBLE.", artist: "Kendrick Lamar", duration: 177, elapsedTime: raw, playing: playing,
+                   bundleIdentifier: PlaybackPlayer.appleMusic.bundleIdentifier, anchorElapsedTime: nil)
+    }
+    other.tick(music(5), at: at(0))
+    other.tick(music(7), at: at(2))
+    other.source.replayPlayerStateEvent(at: at(3), freeze: true)
+    other.tick(music(7.9, playing: false), at: at(3.1))
+    expectEqual(near(other.shown(at: at(3.1)), 7.9, 0.002), true, "回放·Apple Music 内建输出: 停在它报的冻结值")
+    expectEqual([LocalPlaybackSource.spotifyPauseTail(transport: .builtIn, rate: 1), LocalPlaybackSource.spotifyPauseTail(transport: .builtIn, rate: 1.5),
+                 LocalPlaybackSource.spotifyPauseTail(transport: .bluetooth, rate: 1), LocalPlaybackSource.spotifyPauseTail(transport: .airPlay, rate: 1),
+                 LocalPlaybackSource.spotifyPauseTail(transport: .usb, rate: 1), LocalPlaybackSource.spotifyPauseTail(transport: .display, rate: 1),
+                 LocalPlaybackSource.spotifyPauseTail(transport: nil, rate: 1)],
+                [tail, 0, 0, 0, 0, 0, 0], "Spotify 淡出量: 只在内建输出、原速时补")
+}
+
+/// 桌面版 Spotify 遥控别的设备:只对本机声音成立的几样修正都停掉,一回到本机出声就恢复。
+@MainActor
+private func replaySpotifyRemotePlayback() {
+    func song(_ raw: Double, title: String = "FEAR.", playing: Bool = true) -> MediaControlSnapshot {
+        spotify(title, artist: "Kendrick Lamar", raw: raw, duration: 460, playing: playing)
+    }
+    let builtIn = AudioOutputRoute.Current(uid: "BuiltInSpeakerDevice", name: "", transport: .builtIn)
+    func text(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
+    let rig = ReplayRig("spotify-remote", route: builtIn)
+    rig.defaults.set(["fresh": 0.5, "gapless": 0.5, "seek": 0.5, "ownSeek": 0.5], forKey: "np:spotifyStartLeadByKind")
+    rig.defaults.set(4, forKey: "np:spotifyStartLeadSchema")
+    let table = rig.startLeadTable
+    // 本机先放着:开播领先量照扣。
+    for t in stride(from: 0.0, through: 6, by: 2) { rig.tick(song(t + 0.1), at: at(t)) }
+    expectEqual((rig.shown(at: at(6)) ?? 99) < 6.0, true, "回放·Spotify 本机出声: 开播领先量照扣(\(text(rig.shown(at: at(6)))))")
+    // 转到别的设备上放。
+    rig.spotifyOutput = .silent
+    for t in stride(from: 8.0, through: 14, by: 2) { rig.tick(song(t + 0.1), at: at(t)) }
+    expectEqual(near(rig.shown(at: at(15)), 15.1, 0.005), true, "回放·Spotify 遥控: 偏置清掉、照读数走(\(text(rig.shown(at: at(15)))))")
+    rig.source.replayPlayerStateEvent(at: at(16), freeze: true)
+    rig.tick(song(15.8, playing: false), at: at(16.3))
+    expectEqual(near(rig.shown(at: at(17)), 15.8, 0.002), true, "回放·Spotify 遥控: 暂停不补本机淡出量(\(text(rig.shown(at: at(17)))))")
+    rig.source.replayResumeSignal(at: at(20))
+    rig.tick(song(16.6), at: at(20.4))
+    expectEqual(near(rig.shown(at: at(20.4)), 16.6, 0.005), true, "回放·Spotify 遥控: 恢复播放头一拍就照读数走(\(text(rig.shown(at: at(20.4)))))")
+    rig.tick(song(18.2), at: at(22))
+    expectEqual(near(rig.shown(at: at(22)), 18.2, 0.005), true, "回放·Spotify 遥控: 恢复播放不把差值折成偏置(\(text(rig.shown(at: at(22)))))")
+    rig.tick(song(0.4, title: "GOD."), at: at(30))
+    expectEqual(near(rig.shown(at: at(30)), 0.4, 0.005), true, "回放·Spotify 遥控: 换歌不扣开播领先量(\(text(rig.shown(at: at(30)))))")
+    // 换歌后放一阵再暂停:本机出声时这就是一条开播领先量样本。
+    for t in stride(from: 32.0, through: 38, by: 2) { rig.tick(song(t - 29.6, title: "GOD."), at: at(t)) }
+    rig.source.replayPlayerStateEvent(at: at(40), freeze: true)
+    rig.tick(song(10.1, title: "GOD.", playing: false), at: at(40.1))
+    rig.tick(song(10.1, title: "GOD.", playing: false), at: at(42))
+    rig.source.replayResumeSignal(at: at(44))
+    rig.tick(song(10.5, title: "GOD."), at: at(44.4))
+    expectEqual(rig.startLeadTable, table, "回放·Spotify 遥控: 暂停样本不学进领先量表")
+    // 切回本机:换歌起照旧扣。
+    rig.spotifyOutput = .outputting
+    rig.tick(song(12.1, title: "GOD."), at: at(46))
+    rig.tick(song(0.1, title: "DUCKWORTH."), at: at(50))
+    expectEqual((rig.shown(at: at(54)) ?? 99) < 4.0, true, "回放·Spotify 切回本机: 开播领先量恢复(\(text(rig.shown(at: at(54)))))")
+
+    // 判据本身。每拍 (秒, 位置, 出声状态),返回走完是不是在遥控。
+    func remote(_ beats: [(Double, Double, ProcessAudioOutput.OutputState)]) -> Bool {
+        var d = SpotifyRemotePlayback()
+        for (t, raw, out) in beats { _ = d.update(key: "k", raw: raw, playing: true, output: out, now: at(t)) }
+        return d.isRemote
+    }
+    expectEqual([remote([(0, 0, .silent), (1, 1, .silent), (2, 2, .silent)]),
+                 remote([(0, 0, .silent), (1, 1, .silent), (2, 2, .silent), (3, 3, .silent), (4, 4, .silent)]),
+                 remote([(0, 0, .noAudioObject), (2, 2, .noAudioObject), (4, 4, .noAudioObject)]),
+                 remote([(0, 0, .unavailable), (2, 2, .unavailable), (4, 4, .unavailable), (6, 6, .unavailable)]),
+                 remote([(0, 0, .silent), (2, 0, .silent), (4, 0, .silent), (6, 0, .silent)]),
+                 remote([(0, 0, .silent), (1, 1, .silent), (2, 2, .outputting), (3, 3, .silent), (4, 4, .silent)]),
+                 remote([(0, 0, .silent), (2, 2, .silent), (4, 4, .silent), (5, 5, .outputting)])],
+                [false, true, true, false, false, false, false],
+                "Spotify 遥控判据: 位置在走、连着 3 秒没出声才算;读不到、缓冲不动、一出声都不算")
+}
+
+private enum SpotifyStartKindKey {
+    static let ownSeek = LocalPlaybackSource.SpotifyStartKind.ownSeek.rawValue
+    static let seek = LocalPlaybackSource.SpotifyStartKind.seek.rawValue
 }
 
 /// Amazon Music 焦点被别的 App 占走(浏览器里开视频)时,回退按 bundle id 单问到的那份换成日志时钟(`withPlayerClock`),
@@ -162,7 +710,6 @@ func runPositionReplayTests() {
 @MainActor
 private func replayAmazonFocusFallbackKeepsLogClock() {
     let rig = ReplayRig("amazon-focus-fallback")
-    defer { rig.tearDown() }
     let amazonID = PlaybackPlayer.amazonMusic.bundleIdentifier
     func clocked(_ t: Double) -> MediaControlSnapshot {
         .forReplay(title: "夜曲", artist: "周杰伦", duration: 226, elapsedTime: t, playing: true,
@@ -184,7 +731,6 @@ private func replayAmazonFocusFallbackKeepsLogClock() {
 @MainActor
 private func replayKasetResumeTakesReading() {
     let rig = ReplayRig("kaset-resume")
-    defer { rig.tearDown() }
     func kaset(_ title: String, _ elapsed: Double, playing: Bool, _ t: Double) -> MediaControlSnapshot {
         .forReplay(title: title, artist: "周杰倫", duration: 212.6, elapsedTime: elapsed, playing: playing,
                    playbackRate: playing ? 1 : 0, bundleIdentifier: kasetID, anchorElapsedTime: nil, capturedAt: at(t))
@@ -209,7 +755,6 @@ private let kasetID = PlaybackPlayer.kaset.bundleIdentifier
 @MainActor
 private func replayKasetFollowsWebClock() {
     let rig = ReplayRig("kaset-web-clock")
-    defer { rig.tearDown() }
     func kaset(_ elapsed: Double, precise: Bool, _ t: Double) -> MediaControlSnapshot {
         .forReplay(title: "太陽之子", artist: "周杰伦", duration: 418.14, elapsedTime: elapsed, playing: true,
                    bundleIdentifier: kasetID, anchorElapsedTime: nil, capturedAt: at(t), positionIsPrecise: precise ? true : nil)
@@ -241,7 +786,6 @@ private let qqID = PlaybackPlayer.qqMusic.bundleIdentifier
 private func replayQQEarlyStartAnchor() {
     for (bundle, corrects) in [(qqID, true), (PlaybackPlayer.netease.bundleIdentifier, false)] {
         let rig = ReplayRig("qq-early-start-\(corrects)")
-        defer { rig.tearDown() }
         func shown(_ t: Double) -> String { rig.shown(at: at(t)).map { String(format: "%.3f", $0) } ?? "nil" }
         rig.tick(mediaControl(bundle, "Silver Lining", anchor: 0, elapsed: 0.4, duration: 233), at: at(0.4))
         for t in stride(from: 1.6, through: 20, by: 2) {
@@ -264,14 +808,12 @@ private func replayQQEarlyStartAnchor() {
 @MainActor
 private func replayQQEarlyStartGates() {
     let midway = ReplayRig("qq-early-start-midway")
-    defer { midway.tearDown() }
     midway.tick(mediaControl(qqID, "哎呀 爱呀", anchor: 50, elapsed: 50, duration: 192), at: at(0))
     midway.tick(mediaControl(qqID, "哎呀 爱呀", anchor: 51, elapsed: 51.6, duration: 192), at: at(2))
     expectEqual(near(midway.shown(at: at(2)), 52), true,
                 "回放·QQ 中途接手: 落后 0.4 不对齐(\(midway.shown(at: at(2)).map { String(format: "%.3f", $0) } ?? "nil"))")
 
     let oneLess = ReplayRig("qq-early-start-one-less")
-    defer { oneLess.tearDown() }
     oneLess.tick(mediaControl(qqID, "醉", anchor: 0, elapsed: 0.3, duration: 266), at: at(0.3))
     oneLess.tick(mediaControl(qqID, "醉", anchor: 0, elapsed: 2, duration: 266), at: at(2))
     oneLess.tick(mediaControl(qqID, "醉", anchor: 8, elapsed: 8, duration: 266), at: at(9))
@@ -286,7 +828,6 @@ private func replayQQTrackEndZeroHold() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     for (bundle, holds) in [(qqID, true), (PlaybackPlayer.netease.bundleIdentifier, false)] {
         let rig = ReplayRig("qq-end-zero-\(holds)")
-        defer { rig.tearDown() }
         for t in stride(from: 0.0, through: 6, by: 2) {
             rig.tick(mediaControl(bundle, "A.I.N.Y.", anchor: 220, elapsed: 220 + t, duration: 226), at: at(t))
         }
@@ -300,7 +841,6 @@ private func replayQQTrackEndZeroHold() {
         }
     }
     let loop = ReplayRig("qq-end-zero-loop")
-    defer { loop.tearDown() }
     for t in stride(from: 0.0, through: 6, by: 2) {
         loop.tick(mediaControl(qqID, "A.I.N.Y.", anchor: 220, elapsed: 220 + t, duration: 226), at: at(t))
     }
@@ -317,7 +857,6 @@ private func replayQQPauseHoldsShown() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     for (bundle, holds) in [(qqID, true), (PlaybackPlayer.kugou.bundleIdentifier, false)] {
         let rig = ReplayRig("qq-pause-hold-\(holds)")
-        defer { rig.tearDown() }
         rig.tick(mediaControl(bundle, "A.I.N.Y.", anchor: 109, elapsed: 109, duration: 226), at: at(0))
         rig.tick(mediaControl(bundle, "A.I.N.Y.", anchor: 109, elapsed: 110, duration: 226), at: at(1))
         rig.source.replayPlayerStateEvent(at: at(1.3), freeze: true)
@@ -344,7 +883,6 @@ private func replayQQTickAnchor() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     for (bundle, corrects) in [(qqID, true), (PlaybackPlayer.netease.bundleIdentifier, false)] {
         let rig = ReplayRig("qq-tick-anchor-\(corrects)")
-        defer { rig.tearDown() }
         rig.tick(mediaControl(bundle, "A.I.N.Y.", anchor: 0, elapsed: 0.02, duration: 226), at: at(0.02))
         for t in stride(from: 2.0, through: 8, by: 2) {
             rig.tick(mediaControl(bundle, "A.I.N.Y.", anchor: 0, elapsed: t, duration: 226), at: at(t))
@@ -360,7 +898,6 @@ private func replayQQTickAnchor() {
         }
     }
     let early = ReplayRig("qq-tick-anchor-settle")
-    defer { early.tearDown() }
     early.tick(mediaControl(qqID, "A.I.N.Y.", anchor: 50, elapsed: 50, duration: 226), at: at(0))
     early.tick(mediaControl(qqID, "A.I.N.Y.", anchor: 51, elapsed: 51.64, duration: 226), at: at(2))
     expectEqual(near(early.shown(at: at(2)), 52, 0.02), true, "回放·QQ 整秒锚点: 接手后 2.5 秒之内的锚点不看(\(fmt(early.shown(at: at(2)))))")
@@ -370,7 +907,6 @@ private func replayQQTickAnchor() {
 @MainActor
 private func replayQQSameStartAnchorNotEarly() {
     let rig = ReplayRig("qq-same-start-anchor")
-    defer { rig.tearDown() }
     rig.tick(mediaControl(qqID, "KID AGAIN", anchor: 0, elapsed: 0.3, duration: 200), at: at(0.3))
     for t in stride(from: 2.0, through: 12, by: 2) {
         rig.tick(mediaControl(qqID, "KID AGAIN", anchor: 0, elapsed: t, duration: 200), at: at(t))
@@ -385,7 +921,6 @@ private func replayQQSameStartAnchorNotEarly() {
 private func replayQQFlooredSeek() {
     for (bundle, adds) in [(qqID, true), (PlaybackPlayer.netease.bundleIdentifier, false)] {
         let rig = ReplayRig("qq-floored-seek-\(adds)")
-        defer { rig.tearDown() }
         rig.tick(mediaControl(bundle, "A.I.N.Y.", anchor: 40, elapsed: 40, duration: 226), at: at(0))
         rig.tick(mediaControl(bundle, "A.I.N.Y.", anchor: 40, elapsed: 42, duration: 226), at: at(2))
         rig.tick(mediaControl(bundle, "A.I.N.Y.", anchor: 89, elapsed: 89, duration: 226), at: at(4))
@@ -399,7 +934,6 @@ private func replayQQFlooredSeek() {
 private func replayQQResumeAudioLag() {
     for (bundle, lag) in [(qqID, 0.12), (PlaybackPlayer.kugou.bundleIdentifier, 0.0)] {
         let rig = ReplayRig("qq-resume-lag-\(lag)")
-        defer { rig.tearDown() }
         rig.tick(mediaControl(bundle, "A.I.N.Y.", anchor: 30, elapsed: 30, duration: 226), at: at(0))
         rig.tick(mediaControl(bundle, "A.I.N.Y.", anchor: 30, elapsed: 32, duration: 226), at: at(2))
         rig.source.replayPlayerStateEvent(at: at(3), freeze: true)
@@ -418,7 +952,6 @@ private func replayReampResumeAnchorDistrusted() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     let reamp = PlaybackPlayer.reamp.bundleIdentifier
     let rig = ReplayRig("reamp-resume-anchor")
-    defer { rig.tearDown() }
     rig.tick(mediaControl(reamp, "Click C.wav", anchor: 20, elapsed: 20, duration: 150), at: at(0))
     rig.tick(mediaControl(reamp, "Click C.wav", anchor: 20, elapsed: 28, duration: 150), at: at(8))
     rig.source.replayPlayerStateEvent(at: at(8.9), freeze: true)
@@ -447,7 +980,6 @@ private func replayReampRestartFromTop() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     let reamp = PlaybackPlayer.reamp.bundleIdentifier
     let rig = ReplayRig("reamp-restart-top")
-    defer { rig.tearDown() }
     rig.tick(mediaControl(reamp, "Click C.wav", anchor: 10, elapsed: 10, duration: 150), at: at(0))
     rig.tick(mediaControl(reamp, "Click C.wav", anchor: 10, elapsed: 18, duration: 150), at: at(8))
     rig.source.replayPlayerStateEvent(at: at(10), freeze: true)
@@ -461,7 +993,6 @@ private func replayReampRestartFromTop() {
 
     // 读得到进度条时:按住那一拍读到它归 0,下一拍就回到开头,不等到点。
     let bar = ReplayRig("reamp-restart-bar")
-    defer { bar.tearDown() }
     bar.tick(mediaControl(reamp, "Click C.wav", anchor: 10, elapsed: 10, duration: 150), at: at(0))
     bar.tick(mediaControl(reamp, "Click C.wav", anchor: 10, elapsed: 18, duration: 150), at: at(8))
     bar.source.replayPlayerStateEvent(at: at(10), freeze: true)
@@ -475,7 +1006,6 @@ private func replayReampRestartFromTop() {
 
     // 先补一份暂停时的锚点「在放」(当成恢复),0.5 秒后才报晚了 0.49 秒的开头锚点:按恢复信号至今算,不跟那份晚的。
     let late = ReplayRig("reamp-restart-late-zero")
-    defer { late.tearDown() }
     late.tick(mediaControl(reamp, "Click C.wav", anchor: 10, elapsed: 10, duration: 150), at: at(0))
     late.tick(mediaControl(reamp, "Click C.wav", anchor: 10, elapsed: 12, duration: 150), at: at(2))
     late.source.replayPlayerStateEvent(at: at(2), freeze: true)
@@ -487,7 +1017,6 @@ private func replayReampRestartFromTop() {
                 "回放·reAMP 从头重开: 晚到的开头锚点按恢复信号至今算(\(fmt(late.shown(at: at(15.377)))))")
     // 同一种重开,读得到进度条:恢复那一拍之后就按恢复信号至今走,不等那份晚到的开头锚点。
     let early = ReplayRig("reamp-restart-bar-early")
-    defer { early.tearDown() }
     early.tick(mediaControl(reamp, "Click C.wav", anchor: 10, elapsed: 10, duration: 150), at: at(0))
     early.tick(mediaControl(reamp, "Click C.wav", anchor: 10, elapsed: 12, duration: 150), at: at(2))
     early.source.replayPlayerStateEvent(at: at(2), freeze: true)
@@ -515,7 +1044,6 @@ private func replayReampRestartFromTop() {
 private func replayQQStartFromPaused() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     let rig = ReplayRig("qq-start-from-paused")
-    defer { rig.tearDown() }
     rig.tick(mediaControl(qqID, "孤勇者", anchor: 0, elapsed: 0, duration: 256, playing: false), at: at(0))
     rig.source.replayResumeSignal(at: at(0.6))
     rig.tick(mediaControl(qqID, "孤勇者", anchor: 0, elapsed: 0.1, duration: 256), at: at(0.7))
@@ -530,7 +1058,6 @@ private func replayQQResumeToOtherTrack() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     for switchesTrack in [true, false] {
         let rig = ReplayRig("qq-resume-other-\(switchesTrack)")
-        defer { rig.tearDown() }
         rig.tick(mediaControl(qqID, "再见以前先说再见", anchor: 5, elapsed: 5, duration: 272), at: at(0))
         rig.tick(mediaControl(qqID, "再见以前先说再见", anchor: 5, elapsed: 7, duration: 272), at: at(2))
         rig.source.replayPlayerStateEvent(at: at(2.27), freeze: true)
@@ -560,7 +1087,6 @@ private func replayQQLateZeroAnchor() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     for (bundle, signalAt, expected) in [(qqID, 10.30, 0.17), (qqID, 10.60, 0.05), (PlaybackPlayer.soda.bundleIdentifier, 10.30, 0.05)] {
         let rig = ReplayRig("qq-late-zero-\(bundle)-\(signalAt)")
-        defer { rig.tearDown() }
         rig.tick(mediaControl(bundle, "Mmm", anchor: 0, elapsed: 0, duration: 200), at: at(0))
         rig.tick(mediaControl(bundle, "Mmm", anchor: 0, elapsed: 10, duration: 200), at: at(10))
         rig.source.replayPlayerStateEvent(at: at(signalAt - 0.01), freeze: true)
@@ -579,7 +1105,6 @@ private func replayNeteaseLateStartAnchor() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     for (bundle, lead) in [(PlaybackPlayer.netease.bundleIdentifier, 0.425), (PlaybackPlayer.soda.bundleIdentifier, 0.0)] {
         let rig = ReplayRig("netease-late-start-\(lead)")
-        defer { rig.tearDown() }
         rig.tick(mediaControl(bundle, "u got me", anchor: 40, elapsed: 40, duration: 212), at: at(30))
         rig.tick(mediaControl(bundle, "u got me", anchor: 40, elapsed: 52, duration: 212), at: at(42))
         rig.source.replayPlayerStateEvent(at: at(43.79), freeze: true)
@@ -597,7 +1122,6 @@ private func replayNeteaseLateStartAnchor() {
 private func replayKugouLateStartAnchor() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     let rig = ReplayRig("kugou-late-start")
-    defer { rig.tearDown() }
     let kugou = PlaybackPlayer.kugou.bundleIdentifier
     rig.tick(mediaControl(kugou, "One Call Away", anchor: 0, elapsed: 0, duration: 194), at: at(0))
     rig.tick(mediaControl(kugou, "One Call Away", anchor: 0, elapsed: 8, duration: 194), at: at(8))
@@ -616,7 +1140,6 @@ private func replayLXMusicLateStartLeadHolds() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     let lx = PlaybackPlayer.lxMusic.bundleIdentifier
     let rig = ReplayRig("lx-late-start-holds")
-    defer { rig.tearDown() }
     rig.tick(mediaControl(lx, "特别的人", anchor: 40, elapsed: 40, duration: 259), at: at(30))
     rig.tick(mediaControl(lx, "特别的人", anchor: 40, elapsed: 52, duration: 259), at: at(42))
     rig.source.replayPlayerStateEvent(at: at(43.79), freeze: true)
@@ -650,7 +1173,6 @@ private func replayLXMusicColdResume() {
     let lx = PlaybackPlayer.lxMusic.bundleIdentifier
     for coldDevice in [true, false] {
         let rig = ReplayRig("lx-cold-resume-\(coldDevice)")
-        defer { rig.tearDown() }
         rig.tick(mediaControl(lx, "特别的人", anchor: 20, elapsed: 20, duration: 259), at: at(0))
         rig.tick(mediaControl(lx, "特别的人", anchor: 20, elapsed: 28, duration: 259), at: at(8))
         rig.source.replayPlayerStateEvent(at: at(8.9), freeze: true)
@@ -694,7 +1216,6 @@ private func replayFoobarColdResume() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     let fb = PlaybackPlayer.foobar2000.bundleIdentifier
     let rig = ReplayRig("foobar-cold-resume")
-    defer { rig.tearDown() }
     for t in stride(from: 0.0, through: 6.0, by: 2) {
         rig.tick(mediaControl(fb, "稻香", anchor: 10, elapsed: 10 + t, duration: 223), at: at(t))
     }
@@ -723,7 +1244,6 @@ private func replayLXMusicColdResumeStale() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     let lx = PlaybackPlayer.lxMusic.bundleIdentifier
     let rig = ReplayRig("lx-cold-resume-stale")
-    defer { rig.tearDown() }
     rig.tick(mediaControl(lx, "特别的人", anchor: 20, elapsed: 20, duration: 259), at: at(0))
     rig.tick(mediaControl(lx, "特别的人", anchor: 20, elapsed: 28, duration: 259), at: at(8))
     rig.source.replayPlayerStateEvent(at: at(8.9), freeze: true)
@@ -748,7 +1268,6 @@ private func replayLXMusicRateChange() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     let lx = PlaybackPlayer.lxMusic.bundleIdentifier
     let rig = ReplayRig("lx-rate-change")
-    defer { rig.tearDown() }
     rig.lxRate = LXMusicPlaybackRate.Setting(rate: 1, changedAt: at(-600))
     for t in stride(from: 0.0, through: 10.0, by: 2) {
         rig.tick(mediaControl(lx, "特别的人", anchor: 20, elapsed: 20 + t, duration: 259), at: at(t))
@@ -780,7 +1299,6 @@ private func replayLXMusicOpenAPIClock() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     let lx = PlaybackPlayer.lxMusic.bundleIdentifier
     let rig = ReplayRig("lx-open-api")
-    defer { rig.tearDown() }
     func api(_ progress: Double, at t: Double, advancing: Bool = true, status: String = "playing") -> LXMusicOpenAPI.State {
         var s = LXMusicOpenAPI.State()
         s.status = status; s.name = "离开我的依赖"; s.singer = "Fujii Kaze"; s.progress = progress; s.progressAt = at(t)
@@ -817,7 +1335,6 @@ private let kkboxID = PlaybackPlayer.kkbox.bundleIdentifier
 @MainActor
 private func replayKKBOXFollowsRepublishedAnchor() {
     let rig = ReplayRig("kkbox-follow")
-    defer { rig.tearDown() }
     rig.tick(mediaControl(kkboxID, "屬於我們的故事", anchor: 0.19, elapsed: 0.19, duration: 280, capturedAt: at(0)), at: at(0))
     for t in stride(from: 2.0, through: 12.0, by: 2) {
         let truth = 0.37 + t
@@ -833,7 +1350,6 @@ private func replayKKBOXFollowsRepublishedAnchor() {
 private func replayKKBOXPauseHoldsUntilPauseAnchor() {
     for (bundle, holds) in [(kkboxID, true), (PlaybackPlayer.kugou.bundleIdentifier, false)] {
         let rig = ReplayRig("pause-hold-\(holds)")
-        defer { rig.tearDown() }
         for t in stride(from: 0.0, through: 20.0, by: 2) {
             rig.tick(mediaControl(bundle, "甲乙丙丁", anchor: 60 + t, elapsed: 60 + t, duration: 280, capturedAt: at(t)), at: at(t))
         }
@@ -860,7 +1376,6 @@ private func replayKKBOXPauseHoldsUntilPauseAnchor() {
 @MainActor
 private func replayKKBOXStallHolds() {
     let rig = ReplayRig("kkbox-stall")
-    defer { rig.tearDown() }
     for i in 0...4 {
         let t = Double(i) * 1.06
         rig.tick(mediaControl(kkboxID, "自由的你", anchor: 0.46 + t, elapsed: 0.46 + t, duration: 297, capturedAt: at(t)), at: at(t))
@@ -883,7 +1398,6 @@ private func replayKKBOXStallHolds() {
 @MainActor
 private func replayWebStallHoldsAndResumes() {
     let rig = ReplayRig("web-stall")
-    defer { rig.tearDown() }
     let chrome = "com.google.Chrome"
     let title = "Bohemian Rhapsody"
     let stalled = 59.920242
@@ -917,7 +1431,6 @@ private func replayWebStallHoldsAndResumes() {
 @MainActor
 private func replayBrowserProbeReopensOnEveryTrackChange() {
     let rig = ReplayRig("browser-probe-reopen")
-    defer { rig.tearDown() }
     rig.tick(mediaControl(safariMediaID, "My Universe", anchor: 0, elapsed: 40, duration: 282.181), at: at(0))
     rig.tick(.forReplay(title: "Dynamite", artist: "Fujii Kaze", album: "Prema", duration: nil, elapsedTime: 0,
                         playing: true, bundleIdentifier: safariMediaID, anchorElapsedTime: 0), at: at(2))
@@ -933,7 +1446,6 @@ private func replayBrowserProbeReopensOnEveryTrackChange() {
 @MainActor
 private func replaySpotifyManualStart() {
     let rig = ReplayRig("spotify-manual")
-    defer { rig.tearDown() }
     rig.tick(spotify("還是會寂寞", raw: 90, duration: 272), at: at(0))
     rig.tick(spotify("還是會寂寞", raw: 92, duration: 272), at: at(2))
     let prior = LocalPlaybackSource.spotifyStartLeadPrior(.fresh)
@@ -969,7 +1481,6 @@ private func replaySpotifyManualStart() {
 @MainActor
 private func replaySpotifyStaleFirstReadingAfterLaunch() {
     let rig = ReplayRig("spotify-stale-first")
-    defer { rig.tearDown() }
     rig.tick(spotify("180度", raw: 106.454, duration: 259, capturedAt: at(-3.7)), at: at(0))
     expectEqual(rig.shown(at: at(0)) == nil, true, "回放·Spotify 启动时旧读数: 读到 3.7s 后才处理的那拍不起锚")
     rig.tick(spotify("180度", raw: 110.160, duration: 259, capturedAt: at(0.3)), at: at(0.33))
@@ -988,7 +1499,6 @@ private func replayTrackChangeWithoutPositionDropsPreviousTrack() {
     var dropPreviousTrackRows: [Bool: [Double?]] = [:]
     for withGap in [true, false] {
         let rig = ReplayRig("drop-previous-no-duration-\(withGap)")
-        defer { rig.tearDown() }
         for t in stride(from: 0.0, through: 20, by: 2) {
             rig.tick(mediaControl(soda, "My Anata", anchor: 0, elapsed: 0.3 + t, duration: 104), at: at(t))
         }
@@ -1013,7 +1523,6 @@ private func replayTrackChangeWithoutPositionDropsPreviousTrack() {
 
     for withStale in [true, false] {
         let rig = ReplayRig("drop-previous-spotify-stale-\(withStale)")
-        defer { rig.tearDown() }
         for t in stride(from: 0.0, through: 20, by: 2) {
             rig.tick(spotify("180度", raw: 100 + t, duration: 259, capturedAt: at(t)), at: at(t))
         }
@@ -1038,7 +1547,6 @@ private func replayTrackChangeWithoutPositionDropsPreviousTrack() {
 private func replaySpotifyAfterAd() {
     for previousWasAd in [true, false] {
         let rig = ReplayRig("spotify-after-ad-\(previousWasAd)")
-        defer { rig.tearDown() }
         let ad = "広告ナシで音楽を聴こう。"
         rig.tick(spotify(ad, artist: "Spotify", raw: 27.0, duration: 29.99), at: at(0), isAdBreak: previousWasAd)
         rig.tick(spotify(ad, artist: "Spotify", raw: 29.0, duration: 29.99), at: at(2), isAdBreak: previousWasAd)
@@ -1070,7 +1578,6 @@ private func replaySpotifyAfterAd() {
 @MainActor
 private func replaySpotifySameTrackJump() {
     let rig = ReplayRig("spotify-jump")
-    defer { rig.tearDown() }
     rig.tick(spotify("蝴蝶", raw: 60, duration: 283.2), at: at(0))
     rig.tick(spotify("蝴蝶", raw: 62, duration: 283.2), at: at(2))
     rig.source.replaySpotifyPlayingFromStartNotice(at: at(3.0))
@@ -1090,7 +1597,6 @@ private func replaySpotifySameTrackJump() {
 @MainActor
 private func replaySpotifyLateResume() {
     let rig = ReplayRig("spotify-late-resume")
-    defer { rig.tearDown() }
     rig.tick(spotify("APT.", artist: "ROSÉ", raw: 4.0, duration: 169.9), at: at(0))
     rig.tick(spotify("APT.", artist: "ROSÉ", raw: 6.0, duration: 169.9), at: at(2))
     rig.source.replayPlayerStateEvent(at: at(4.0), freeze: true)
@@ -1109,7 +1615,6 @@ private func replaySpotifyLateResume() {
 
     // 对照:没收到恢复信号、只有暂停那一刻的旧信号(轮询自己发现的恢复),照旧最多往前补 2 秒、不量恢复领先。
     let control = ReplayRig("spotify-late-resume-control")
-    defer { control.tearDown() }
     control.tick(spotify("APT.", artist: "ROSÉ", raw: 4.0, duration: 169.9), at: at(0))
     control.tick(spotify("APT.", artist: "ROSÉ", raw: 6.0, duration: 169.9), at: at(2))
     control.source.replayPlayerStateEvent(at: at(4.0), freeze: true)
@@ -1124,7 +1629,6 @@ private func replaySpotifyLateResume() {
 @MainActor
 private func replaySpotifyStartLeadMigration() {
     let rig = ReplayRig("spotify-migration")
-    defer { rig.tearDown() }
     rig.defaults.set(["fresh": 0.598, "gapless": 0.705, "seek": 0.466], forKey: "np:spotifyStartLeadByKind")
     rig.defaults.set(["fresh": 5, "gapless": 2, "seek": 2], forKey: "np:spotifyStartLeadSamplesByKind")
     rig.defaults.set(2, forKey: "np:spotifyStartLeadSchema")
@@ -1146,7 +1650,6 @@ private func replaySpotifyStartLeadMigration() {
 @MainActor
 private func replaySafariResumeStall() {
     let rig = ReplayRig("safari-resume-stall")
-    defer { rig.tearDown() }
     let title = "Okay, Goodbye"
     for t in [0.0, 2, 4] {
         rig.tick(mediaControl(safariMediaID, title, anchor: 200, elapsed: 200 + t, duration: 231, capturedAt: at(t)), at: at(t))
@@ -1188,7 +1691,6 @@ private func replaySafariResumeStall() {
 private func replaySafariFloorReadingIgnored() {
     for bundle in [safariMediaID, "com.google.Chrome"] {
         let rig = ReplayRig("floor-\(bundle)")
-        defer { rig.tearDown() }
         let first = mediaControl(bundle, "Boston", anchor: 100, elapsed: 100, duration: 170.86, capturedAt: at(0))
         rig.tick(first, at: at(0))
         rig.browserCorrection = (first.identityKey, at(1), false, { 100 + $0.timeIntervalSince(replayT0) - 1.45 })
@@ -1205,11 +1707,9 @@ private func replaySafariFloorReadingIgnored() {
 @MainActor
 private func replayCaptureLag() {
     let rig = ReplayRig("capture-lag")
-    defer { rig.tearDown() }
     rig.tick(mediaControl(safariMediaID, "Miree", anchor: 120.431, elapsed: 160.0, duration: 242.61, capturedAt: at(-0.87)), at: at(0))
     expectEqual(near(rig.shown(at: at(0)), 160.87), true, "回放·读数时刻: 补上 0.87s 处理延迟")
     let late = ReplayRig("capture-lag-stale")
-    defer { late.tearDown() }
     late.tick(mediaControl(safariMediaID, "Miree", anchor: 120.431, elapsed: 160.0, duration: 242.61, capturedAt: at(-3)), at: at(0))
     expectEqual(near(late.shown(at: at(0)), 160.0), true, "回放·读数时刻: 超过 2s 当读数不可信,不补")
 }
@@ -1219,7 +1719,6 @@ private func replayCaptureLag() {
 @MainActor
 private func replaySodaAnchorLag() {
     let rig = ReplayRig("soda-lag")
-    defer { rig.tearDown() }
     let soda = PlaybackPlayer.soda.bundleIdentifier
     let lag = 0.43
     for t in stride(from: 0.0, through: 98, by: 2) {
@@ -1242,7 +1741,6 @@ private func replayPearHeldAnchorLag() {
     let pear = PlaybackPlayer.pearDesktop.bundleIdentifier
     func run(_ name: String, learned: Double) -> (shown: [Double: Double?], table: Double?) {
         let rig = ReplayRig(name)
-        defer { rig.tearDown() }
         rig.defaults.set("{\"\(pear)\":\(learned)}", forKey: "np:anchorLagByPlayer")
         var shown: [Double: Double?] = [:]
         for t in stride(from: 0.0, through: 46, by: 1) {
@@ -1272,7 +1770,6 @@ private func replayPearHeldAnchorLag() {
 @MainActor
 private func replayAnyListenSeedDroppedAtPause() {
     let rig = ReplayRig("anylisten-seed-pause")
-    defer { rig.tearDown() }
     let al = PlaybackPlayer.anyListen.bundleIdentifier
     rig.defaults.set("{\"\(al)\":0.43}", forKey: "np:anchorLagByPlayer")
     for t in stride(from: 0.0, through: 14, by: 1) {
@@ -1287,10 +1784,18 @@ private func replayAnyListenSeedDroppedAtPause() {
     let paused = rig.shown(at: at(18))
     expectEqual(near(paused, 14.45, 0.02), true,
                 "回放·any-listen 锚点滞后: 暂停停在它报的真实位置,不带补的那截(\(paused.map { String(format: "%.3f", $0) } ?? "nil"))")
-    for t in stride(from: 19.0, through: 26, by: 1) {
-        rig.tick(mediaControl(al, "AL Click D", anchor: 20, elapsed: 20 + (t - 19), duration: 30), at: at(t))
+    // 停着时在 Lyrimuse 里跳到 20 秒:它收下了但不重发锚点,快照照旧是停下时那份。
+    rig.source.replaySentSeek(toSeconds: 20, at: at(18.2))
+    for t in [18.4, 20, 22, 24, 30] {
+        rig.tick(mediaControl(al, "AL Click D", anchor: 14.45, elapsed: 14.45, duration: 30, playing: false), at: at(t))
+        let held = rig.shown(at: at(t))
+        expectEqual(near(held, 20, 0.02), true,
+                    "回放·any-listen 暂停中跳转: 隔 \(t - 18.2) 秒仍停在目标上(\(held.map { String(format: "%.3f", $0) } ?? "nil"))")
     }
-    let resumed = rig.shown(at: at(26))
+    for t in stride(from: 31.0, through: 38, by: 1) {
+        rig.tick(mediaControl(al, "AL Click D", anchor: 20, elapsed: 20 + (t - 31), duration: 30), at: at(t))
+    }
+    let resumed = rig.shown(at: at(38))
     expectEqual(near(resumed, 27, 0.05), true,
                 "回放·any-listen 锚点滞后: 暂停中跳到 20 秒再恢复,跟新锚点走、不带补的那截(\(resumed.map { String(format: "%.3f", $0) } ?? "nil"))")
 }
@@ -1304,7 +1809,6 @@ private func replayAnyListenLoopRestartSeeded() {
     func run(_ name: String, bundle: String, wrapAt: Double,
              mode: MusicPlaybackController.MusicPlaybackMode? = .repeatOne) -> (wrapped: Double?, later: Double?) {
         let rig = ReplayRig(name)
-        defer { rig.tearDown() }
         rig.anyListenMode = mode
         rig.defaults.set("{\"\(bundle)\":0.43}", forKey: "np:anchorLagByPlayer")
         for t in stride(from: 0.0, through: wrapAt - 1, by: 1) {
@@ -1339,7 +1843,6 @@ private func replayAnyListenColdStartZeroRate() {
     func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
     func run(_ name: String, configRate: Double) -> Double? {
         let rig = ReplayRig(name)
-        defer { rig.tearDown() }
         rig.anyListenMode = .repeatOne
         rig.anyListenRate = LXMusicPlaybackRate.Setting(rate: configRate, changedAt: at(-30))
         for t in stride(from: 0.0, through: 20, by: 0.5) {
@@ -1370,7 +1873,6 @@ private func replayAnyListenResumeThenLoopRestart() {
     /// 停在 pausedAt,40 秒时恢复、读数报 resumedAt;声音放到曲尾就回开头,0 秒锚点再晚 lateBy 秒(墙钟)到。返回回开头 10 秒后屏上与真值之差。
     func run(_ name: String, pausedAt: Double, resumedAt: Double, lateBy: Double, sessionDrop: Bool = false) -> Double? {
         let rig = ReplayRig(name)
-        defer { rig.tearDown() }
         rig.anyListenMode = .repeatOne
         rig.defaults.set("{\"\(al)\":0.46}", forKey: "np:anchorLagByPlayer")
         for t in stride(from: 0.0, through: 16, by: 1) { rig.tick(snap(t * rate, anchor: 0), at: at(t)) }
@@ -1410,7 +1912,6 @@ private func replayLoopRestartStartsAtPlayingSignal() {
     let ne = PlaybackPlayer.netease.bundleIdentifier
     do {
         let rig = ReplayRig("netease-loop-restart")
-        defer { rig.tearDown() }
         for t in stride(from: 0.0, through: 19, by: 1) {
             rig.tick(mediaControl(ne, "SC LoopM", anchor: 0, elapsed: t, duration: 20.066), at: at(t))
         }
@@ -1426,7 +1927,6 @@ private func replayLoopRestartStartsAtPlayingSignal() {
     }
     func qqLoop(_ name: String, anchor: Double, anchorAt: Double, signal: Bool) -> Double? {
         let rig = ReplayRig(name)
-        defer { rig.tearDown() }
         for t in stride(from: 0.0, through: 19.6, by: 0.8) {
             rig.tick(mediaControl(qqID, "SC LoopM", anchor: 0, elapsed: t, duration: 20.036), at: at(t))
         }
@@ -1452,7 +1952,6 @@ private func replayLoopRestartStartsAtPlayingSignal() {
 @MainActor
 private func replayAnyListenLagScalesWithRate() {
     let rig = ReplayRig("anylisten-lag-rate")
-    defer { rig.tearDown() }
     let al = PlaybackPlayer.anyListen.bundleIdentifier
     let rate = 1.5, trueLag = 0.49
     func snap(_ elapsed: Double, anchor: Double = 0, playing: Bool = true) -> MediaControlSnapshot {
@@ -1490,7 +1989,6 @@ private func sodaLagTable(_ rig: ReplayRig) -> [String: Double] {
 @MainActor
 private func replaySodaAnchorLagSampleAge() {
     let rig = ReplayRig("soda-lag-age")
-    defer { rig.tearDown() }
     let soda = PlaybackPlayer.soda.bundleIdentifier
     for t in stride(from: 0.0, through: 98, by: 2) {
         rig.tick(mediaControl(soda, "千言萬語", anchor: 0, elapsed: 0.3 + t, duration: 104), at: at(t))
@@ -1505,7 +2003,6 @@ private func replaySodaAnchorLagSampleAge() {
 @MainActor
 private func replaySodaStartReanchorNotLearned() {
     let rig = ReplayRig("soda-lag-reanchor")
-    defer { rig.tearDown() }
     let soda = PlaybackPlayer.soda.bundleIdentifier
     rig.defaults.set("{\"\(soda)\":0.43}", forKey: "np:anchorLagByPlayer")
     rig.tick(mediaControl(soda, "Loving You", anchor: 0, elapsed: 0.2, duration: 195), at: at(0))
@@ -1520,7 +2017,6 @@ private func replaySodaStartReanchorNotLearned() {
 @MainActor
 private func replaySafariPreciseReadingOverNaturalBias() {
     let rig = ReplayRig("safari-precise-over-natural")
-    defer { rig.tearDown() }
     for t in stride(from: 0.0, through: 28, by: 2) {
         rig.tick(mediaControl(safariMediaID, "Intro", anchor: 0, elapsed: t, duration: 30, capturedAt: at(t)), at: at(t))
     }
@@ -1541,7 +2037,6 @@ private func replaySafariPreciseReadingOverNaturalBias() {
 private func replayPausedHelperWithResidualRate() {
     for bundle in [PlaybackPlayer.qqMusic, .netease, .soda, .kkbox, .amazonMusic, .spotify, .appleMusic].map(\.bundleIdentifier) {
         let rig = ReplayRig("paused-helper-\(bundle)")
-        defer { rig.tearDown() }
         rig.tick(mediaControl(bundle, "Song", anchor: 0, elapsed: 18, duration: 232), at: at(0))
         let payload: [String: Any] = ["title": "Song", "artist": "Fujii Kaze", "album": "Prema", "duration": 232,
                                      "elapsedTime": 20, "anchorElapsedTime": 20, "playing": false,
@@ -1554,5 +2049,133 @@ private func replayPausedHelperWithResidualRate() {
         rig.tick(paused, at: at(2))
         expectEqual(near(rig.shown(at: at(62)), 20, 0.001), true,
                     "helper 暂停且 rate=1: 一分钟后位置仍冻结在 20 秒(\(bundle))")
+    }
+}
+
+/// 街声不报时长(录到的真实序列,时刻相对真起点 s0 = 暂停帧的锚点时刻 − 锚点值)。见 02 章决策 369。
+///  - 冷启动 cold2:0 @ −2.246(游离帧)、0 @ −0.197、0 @ +0.349;修前采用最后一份,整首慢 0.349。
+///  - 放歌中下一首 next2:新歌名带旧进度 23.534 @ −0.150、0 @ +0.392、0 @ +1.040;修前屏上先跳到 23 秒,再整首慢 1.040。
+///  - 上一首 prev1:旧进度 34.494 @ +6.238 在放、34.496 @ +6.803 加载中暂停,0 @ +11.921、0 @ +12.437,真起点 +12.089。
+///  - Lyrimuse 自己跳转 seek1:+56.75 从 56.75 跳到 98.5,街声不回帧;修前下一拍就被旧锚点拉回 60 附近。
+///  - 暂停中跳到 210:不回帧,恢复那一份锚点才带 210;修前暂停期间一直停在 17.96。
+@MainActor
+private func replayStreetVoiceClock() {
+    let id = PlaybackPlayer.streetVoiceCN.bundleIdentifier
+    let s0 = 1000.0
+    func fmt(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "nil" }
+    func frame(_ title: String, _ el: Double, _ ts: Double, _ t: Double, playing: Bool = true) -> MediaControlSnapshot {
+        frameAt(id, title, el: el, ts: s0 + ts, t: s0 + t, duration: 0, playing: playing)
+    }
+    do {
+        let rig = ReplayRig("streetvoice-cold")
+        for (ts, ticks) in [(-2.246, [-2.24, -1.5, -0.5]), (-0.197, [-0.19]), (0.349, [0.36, 1, 3])] {
+            for t in ticks { rig.tick(frame("那时候", 0, ts, t), at: at(s0 + t)) }
+        }
+        let shown = rig.shown(at: at(s0 + 5))
+        expectEqual(near(shown, 5, 0.02), true, "回放·街声冷启动: 补发那份 0 帧扣 0.35 秒(\(fmt(shown)))")
+    }
+    do {
+        let rig = ReplayRig("streetvoice-next")
+        for t in [-20.0, -10, -1] { rig.tick(frame("甲", 0, -23.684, t), at: at(s0 + t)) }
+        rig.tick(frame("乙", 23.534, -0.150, -0.14), at: at(s0 - 0.14))
+        let carried = rig.shown(at: at(s0 - 0.1))
+        expectEqual(near(carried, 0.05, 0.02), true, "回放·街声下一首: 换歌帧带的旧进度按位置 0 算(\(fmt(carried)))")
+        for t in [0.40, 0.9] { rig.tick(frame("乙", 0, 0.392, t), at: at(s0 + t)) }
+        for t in [1.05, 2, 5] { rig.tick(frame("乙", 0, 1.040, t), at: at(s0 + t)) }
+        let shown = rig.shown(at: at(s0 + 10))
+        expectEqual(near(shown, 10, 0.05), true, "回放·街声下一首: 第三份 0 帧不再追(\(fmt(shown)))")
+    }
+    do {
+        let rig = ReplayRig("streetvoice-late-zero")
+        for t in [-20.0, -5, -1] { rig.tick(frame("甲", 0, -39.471, t), at: at(s0 + t)) }
+        rig.tick(frame("乙", 39.273, -0.198, -0.19), at: at(s0 - 0.19))
+        for t in [0.35, 2] { rig.tick(frame("乙", 0, 0.346, t), at: at(s0 + t)) }
+        for t in [3.78, 6] { rig.tick(frame("乙", 0, 3.771, t), at: at(s0 + t)) }
+        let shown = rig.shown(at: at(s0 + 10))
+        expectEqual(near(shown, 10, 0.02), true, "回放·街声换歌: 开播 3.8 秒后迟到的 0 帧不采用(\(fmt(shown)))")
+    }
+    do {
+        let rig = ReplayRig("streetvoice-prev")
+        for t in [1.0, 5] { rig.tick(frame("甲", 28.235, 0, t), at: at(s0 + t)) }
+        rig.tick(frame("乙", 34.494, 6.238, 6.25), at: at(s0 + 6.25))
+        for t in [6.81, 9] { rig.tick(frame("乙", 34.496, 6.803, t, playing: false), at: at(s0 + t)) }
+        let loading = rig.shown(at: at(s0 + 9))
+        expectEqual(near(loading, 0, 0.001), true, "回放·街声上一首: 加载中带旧进度的暂停帧停在 0(\(fmt(loading)))")
+        rig.tick(frame("乙", 0, 11.921, 11.93), at: at(s0 + 11.93))
+        for t in [12.45, 15] { rig.tick(frame("乙", 0, 12.437, t), at: at(s0 + t)) }
+        let shown = rig.shown(at: at(s0 + 20))
+        expectEqual(near(shown, 20 - 12.089, 0.02), true, "回放·街声上一首: 隔 5 秒的开播帧照收、补发那份扣 0.35(\(fmt(shown)))")
+    }
+    for (name, carry, carryTs, pauseTs, zeroTs) in [("隔 1.1 秒", 31.362, -0.739, -0.200, 0.359),
+                                                   ("隔 2.3 秒", 28.745, -1.915, -1.383, 0.370)] {
+        let rig = ReplayRig("streetvoice-prev-lagged-zero")
+        for t in [-20.0, -5, -1] { rig.tick(frame("甲", 0, carryTs - carry, t), at: at(s0 + t)) }
+        rig.tick(frame("乙", carry, carryTs, carryTs + 0.01), at: at(s0 + carryTs + 0.01))
+        for t in [pauseTs + 0.01, zeroTs - 0.05] {
+            rig.tick(frame("乙", carry + 0.003, pauseTs, t, playing: false), at: at(s0 + t))
+        }
+        for t in [zeroTs + 0.01, 2, 5] { rig.tick(frame("乙", 0, zeroTs, t), at: at(s0 + t)) }
+        let shown = rig.shown(at: at(s0 + 10))
+        expectEqual(near(shown, 10, 0.03), true, "回放·街声上一首: 旧进度暂停帧之后\(name)才来的 0 帧按补发扣 0.35(\(fmt(shown)))")
+    }
+    do {
+        let rig = ReplayRig("streetvoice-prev-paused-zero")
+        for t in [-20.0, -5, -1] { rig.tick(frame("甲", 0, -10.576, t), at: at(s0 + t)) }
+        rig.tick(frame("乙", 9.915, -0.661, -0.65), at: at(s0 - 0.65))
+        for t in [-0.15, 0.3] { rig.tick(frame("乙", 0, -0.160, t, playing: false), at: at(s0 + t)) }
+        for t in [0.38, 2, 5] { rig.tick(frame("乙", 0, 0.368, t), at: at(s0 + t)) }
+        let shown = rig.shown(at: at(s0 + 10))
+        expectEqual(near(shown, 10, 0.03), true, "回放·街声上一首: 换歌后暂停中的 0 帧之后来的在放 0 帧按补发扣 0.35(\(fmt(shown)))")
+    }
+    do {
+        let rig = ReplayRig("streetvoice-zero-stall")
+        for t in [-20.0, -5] { rig.tick(frame("甲", 0, -30, t), at: at(s0 + t)) }
+        rig.tick(frame("乙", 0, -1.5, -1.49), at: at(s0 - 1.49))
+        rig.tick(frame("乙", 0, -1.2, -1.19, playing: false), at: at(s0 - 1.19))
+        for t in [0.01, 2, 5] { rig.tick(frame("乙", 0, 0, t), at: at(s0 + t)) }
+        let shown = rig.shown(at: at(s0 + 10))
+        expectEqual(near(shown, 10, 0.03), true, "回放·街声换歌没带旧进度: 暂停中的 0 帧之后来的在放 0 帧原样采用、不按补发扣(\(fmt(shown)))")
+    }
+    do {
+        // 这条序列下放出来比真起点早约 0.45 秒(02 章决策 369 的已知边界):10.447 钉的是现状,不是理想值。
+        let rig = ReplayRig("streetvoice-next-paused-zero")
+        for t in [-20.0, -10] { rig.tick(frame("甲", 0, -59.986, t), at: at(s0 + t)) }
+        rig.tick(frame("乙", 51.387, -8.599, -8.59), at: at(s0 - 8.59))
+        for t in [-8.06, -6] { rig.tick(frame("乙", 51.39, -8.067, t, playing: false), at: at(s0 + t)) }
+        for t in [-2.05, -1] { rig.tick(frame("乙", 0, -2.056, t, playing: false), at: at(s0 + t)) }
+        for t in [-0.44, 2, 5] { rig.tick(frame("乙", 0, -0.447, t), at: at(s0 + t)) }
+        let shown = rig.shown(at: at(s0 + 10))
+        expectEqual(near(shown, 10.447, 0.03), true, "回放·街声下一首: 先来过暂停中的 0 帧,开播帧原样采用、不按补发扣(\(fmt(shown)))")
+    }
+    do {
+        let rig = ReplayRig("streetvoice-prev-paused-late-zero")
+        for t in [-20.0, -15, -11] { rig.tick(frame("甲", 0, -40, t), at: at(s0 + t)) }
+        rig.tick(frame("乙", 30, -10, -9.99), at: at(s0 - 9.99))
+        for t in [-9.49, -3] { rig.tick(frame("乙", 30.003, -9.5, t, playing: false), at: at(s0 + t)) }
+        for t in [-0.16, 2, 5] { rig.tick(frame("乙", 0, -0.165, t), at: at(s0 + t)) }
+        let shown = rig.shown(at: at(s0 + 10))
+        expectEqual(near(shown, 10.165, 0.03), true, "回放·街声上一首: 旧进度暂停帧之后隔 9 秒才来的 0 帧原样采用、不按补发扣(\(fmt(shown)))")
+    }
+    do {
+        let rig = ReplayRig("streetvoice-seek")
+        for t in [50.0, 56] { rig.tick(frame("甲", 0, 0, t), at: at(s0 + t)) }
+        rig.source.replaySentSeek(toSeconds: 98.5, at: at(s0 + 56.75))
+        for t in [57.0, 60] { rig.tick(frame("甲", 0, 0, t), at: at(s0 + t)) }
+        let held = rig.shown(at: at(s0 + 60))
+        expectEqual(near(held, 101.57, 0.02), true, "回放·街声自己跳转: 不回帧时从目标接着走、扣落地的 0.18 秒(\(fmt(held)))")
+        rig.tick(frame("甲", 131.837, 90.088, 90.1, playing: false), at: at(s0 + 90.1))
+        let paused = rig.shown(at: at(s0 + 91))
+        expectEqual(near(paused, 131.837, 0.001), true, "回放·街声自己跳转: 暂停帧到了照收(\(fmt(paused)))")
+    }
+    do {
+        let rig = ReplayRig("streetvoice-paused-seek")
+        rig.tick(frame("甲", 17.96, 0, 1, playing: false), at: at(s0 + 1))
+        rig.source.replaySentSeek(toSeconds: 210, at: at(s0 + 2))
+        rig.tick(frame("甲", 17.96, 0, 3, playing: false), at: at(s0 + 3))
+        let held = rig.shown(at: at(s0 + 3))
+        expectEqual(near(held, 210, 0.001), true, "回放·街声暂停中跳转: 停在目标、不被旧暂停帧拉回(\(fmt(held)))")
+        rig.tick(frame("甲", 210, 5, 5.01), at: at(s0 + 5.01))
+        let resumed = rig.shown(at: at(s0 + 6))
+        expectEqual(near(resumed, 211, 0.02), true, "回放·街声暂停中跳转: 恢复那份锚点照收(\(fmt(resumed)))")
     }
 }

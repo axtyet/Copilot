@@ -46,6 +46,7 @@ struct LyricShareWindow: View {
         let artwork: NSImage?
         let background: NSImage?
         let lines: [LyricShareCard.Line]
+        let credit: LyricsCredit?
     }
 
     var body: some View {
@@ -138,7 +139,7 @@ struct LyricShareWindow: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(snapshot.lines) { line in
-                            lineRow(line, order: snapshot.lines.map(\.id))
+                            lineRow(line, in: snapshot)
                                 .id(line.id)
                         }
                     }
@@ -152,10 +153,10 @@ struct LyricShareWindow: View {
         }
     }
 
-    private func lineRow(_ line: LyricShareCard.Line, order: [String]) -> some View {
+    private func lineRow(_ line: LyricShareCard.Line, in snapshot: Snapshot) -> some View {
         let on = selection.contains(line.id)
         return Button {
-            selection = LyricShareCard.toggled(selection, line.id, order: order)
+            selection = LyricShareCard.toggled(selection, line.id, order: snapshot.lines.map(\.id))
             feedback = nil
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -183,7 +184,7 @@ struct LyricShareWindow: View {
         return LyricShareCardView.Card(
             title: snapshot.title, artist: snapshot.artist, artwork: snapshot.artwork, background: snapshot.background,
             lines: picked, showsTranslation: showsTranslation, showsRomanization: showsRomanization,
-            showsBrand: showsBrand, readingPosition: readingPosition)
+            showsBrand: showsBrand, readingPosition: readingPosition, credit: snapshot.credit)
     }
 
     @MainActor private func render(_ snapshot: Snapshot) -> NSImage? {
@@ -231,7 +232,7 @@ struct LyricShareWindow: View {
         let background = playback.windowBackgroundLayers?.stillImage(size: LyricShareCardView.size)
             ?? artwork.flatMap { LyricShareCardView.blurredBackground($0, size: LyricShareCardView.size) }
         snapshot = Snapshot(title: playback.displayTitle, artist: playback.displayArtist, artwork: artwork,
-                            background: background, lines: lines)
+                            background: background, lines: lines, credit: playback.currentLyricsCredit)
         snapshotGeneration += 1
         selection = LyricShareCard.initialSelection(
             lines: lines, allLineIDs: playback.allLines.map(\.id), currentIndex: playback.currentLineIndex)
@@ -258,6 +259,7 @@ struct LyricShareCardView: View {
         let showsRomanization: Bool
         let showsBrand: Bool
         let readingPosition: PerWordReadingPosition
+        let credit: LyricsCredit?
     }
 
     let card: Card
@@ -268,6 +270,7 @@ struct LyricShareCardView: View {
             Spacer(minLength: 40)
             lyricBlock(fontSize: LyricShareCard.fontSize(lineCount: card.lines.count))
             Spacer(minLength: 40)
+            creditNote
             brand
         }
         .padding(48)
@@ -313,6 +316,12 @@ struct LyricShareCardView: View {
         }
     }
 
+    private func wholeLineReading(_ roma: String, fontSize: CGFloat) -> some View {
+        Text(roma)
+            .font(.system(size: fontSize * 0.5))
+            .foregroundStyle(.white.opacity(0.72))
+    }
+
     private func lyricBlock(fontSize: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: fontSize * 0.85) {
             ForEach(card.lines) { line in
@@ -320,13 +329,16 @@ struct LyricShareCardView: View {
                     if card.showsRomanization, let groups = line.rubyGroups {
                         rubyLine(groups, fontSize: fontSize)
                     } else {
+                        let roma = card.showsRomanization ? line.romanization : nil
+                        let romaAbove = card.readingPosition == .above
+                        if romaAbove, let roma {
+                            wholeLineReading(roma, fontSize: fontSize)
+                        }
                         Text(verbatim: LyricTextDirection.paragraphPrefix(line.text) + line.text)
                             .font(.system(size: fontSize, weight: .bold))
                             .foregroundStyle(.white)
-                        if card.showsRomanization, let roma = line.romanization {
-                            Text(roma)
-                                .font(.system(size: fontSize * 0.5))
-                                .foregroundStyle(.white.opacity(0.72))
+                        if !romaAbove, let roma {
+                            wholeLineReading(roma, fontSize: fontSize)
                         }
                     }
                     if card.showsTranslation, let tr = line.translation {
@@ -363,6 +375,19 @@ struct LyricShareCardView: View {
         Text(group.romanization ?? " ")
             .font(.system(size: fontSize * 0.45))
             .foregroundStyle(.white.opacity(0.72))
+    }
+
+    /// 要署名的歌词:图里点不了链接,把歌词页的地址写出来。没有开关能关掉它。
+    @ViewBuilder private var creditNote: some View {
+        if let credit = card.credit, let page = credit.songURL {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: credit.line)
+                Text(verbatim: (page.host() ?? "") + page.path())
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(.white.opacity(0.62))
+            .padding(.bottom, 10)
+        }
     }
 
     private var brand: some View {

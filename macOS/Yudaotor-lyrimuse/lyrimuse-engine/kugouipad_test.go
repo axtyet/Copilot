@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -155,5 +156,147 @@ func TestKugouLocalLyricReadsIPadDir(t *testing.T) {
 	kugouLocalMu.Unlock()
 	if n != 2 {
 		t.Errorf("两个目录合进一份索引:Mac 版、iPad 版各一条,得到 %d", n)
+	}
+}
+
+// 歌词缓存:只有酷狗概念版那份目录的也命中,跟 Mac 版合进同一份索引。
+func TestKugouLocalLyricReadsLiteDir(t *testing.T) {
+	resetKugouLocalIndex(t, filepath.Join(t.TempDir(), "没有 Mac 版"))
+	lite := t.TempDir()
+	writeTestKRC(t, lite, "周杰伦 - 搁浅_def.krc", testKRCGeLian)
+	old := kugouLiteLocalDirOverride
+	kugouLiteLocalDirOverride = lite
+	t.Cleanup(func() { kugouLiteLocalDirOverride = old })
+	if r, ok := kugouLocalLyric("周杰伦", "搁浅", "七里香", 0); !ok || r.artist != "周杰伦" {
+		t.Fatalf("只有概念版的缓存也该命中: ok=%v", ok)
+	}
+}
+
+// 概念版的队列 plist:musicTime 毫秒、秒混用(搜歌点进来的毫秒,推荐流换进来的秒;真机是 <real>,整数也认);当前这首在里面时取之后几首,署名按歌名里「歌手 - 」那段(singerName 只有第一位),专辑名留空(概念版放歌不报专辑,带上就跟真放到时不是同一个 key)、没写专辑名的也取,记着的当前这首给出歌曲 id、专辑 id。
+func TestKugouLiteQueue(t *testing.T) {
+	resetKugouPlayOrder(t)
+	song := func(name, singer, album, mix, duration string) string {
+		return `<dict><key>musicName</key><string>` + name + `</string><key>singerName</key><string>` + singer +
+			`</string><key>albumName</key><string>` + album + `</string><key>mixId</key><string>` + mix +
+			`</string><key>album_id</key><string>2689239</string><key>musicTime</key>` + duration + `</dict>`
+	}
+	cur := song("薛之谦 - 认真的雪", "薛之谦", "薛之谦", "65622639", "<integer>259082</integer>")
+	var list strings.Builder
+	list.WriteString(song("比莉 - Dear John", "比莉", "我们的爱情", "63593884", "<real>311379.0</real>"))
+	list.WriteString(cur)
+	for i := 0; i < 40; i++ {
+		duration := "<integer>200</integer>"
+		if i == 0 {
+			duration = "<real>239.386</real>"
+		}
+		album := "专辑" + strconv.Itoa(i)
+		if i == 1 {
+			album = ""
+		}
+		if i == 1 {
+			list.WriteString(song("歌手1、合唱者 - 歌1", "歌手1", album, "1", duration))
+			continue
+		}
+		if i == 2 {
+			list.WriteString(song("无署名曲", "", album, "1", duration))
+			continue
+		}
+		if i == 3 {
+			list.WriteString(song("独唱曲", "歌手3", album, "1", duration))
+			continue
+		}
+		list.WriteString(song("歌手"+strconv.Itoa(i)+" - 歌"+strconv.Itoa(i), "歌手"+strconv.Itoa(i), album, "1", duration))
+	}
+	plist := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>userPlayList</key><array><array>` +
+		list.String() + `</array>` + cur + `<string>1</string><integer>0</integer></array></dict></plist>`
+	path := filepath.Join(t.TempDir(), "userCurrentPlayList.plist")
+	if err := os.WriteFile(path, []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := kugouLiteQueueOverride
+	kugouLiteQueueOverride = path
+	t.Cleanup(func() { kugouLiteQueueOverride = old })
+
+	res, ok := kugouUpcoming("薛之谦", "认真的雪", 4)
+	if !ok || len(res) != 4 || res[3].title != "独唱曲" || res[3].artist != "歌手3" || res[0].title != "歌0" || res[0].duration != 239.386 ||
+		res[1].title != "歌1" || res[1].artist != "歌手1、合唱者" || res[1].duration != 200 || res[2].title != "无署名曲" || res[2].artist != "" {
+		t.Fatalf("当前这首在概念版队列里该取之后几首(毫秒、秒都换成秒,没写专辑名、没署名的都不跳过,署名按歌名里那段取全): ok=%v %+v", ok, res)
+	}
+	for _, u := range res {
+		if got, want := enrichKey(u.artist, u.title, u.album), enrichKey(u.artist, u.title, ""); got != want {
+			t.Errorf("预解析要跟真放到时(不报专辑)是同一个 key: %q != %q", got, want)
+		}
+	}
+	mode := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>playMode</key><integer>3</integer></dict></plist>`
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "KugouConfigPlist.plist"), []byte(mode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res, ok := kugouUpcoming("薛之谦", "认真的雪", 3); !ok || len(res) != queueShuffleBatch {
+		t.Fatalf("概念版自己那份 playMode 不是列表顺序时该按随机取一批: ok=%v %+v", ok, res)
+	}
+	if _, ok := kugouUpcoming("周杰伦", "搁浅", 3); ok {
+		t.Error("当前这首不在队列里不该取")
+	}
+	if mix, album := kugouPlayingSong("薛之谦", "认真的雪", 259.04); mix != "65622639" || album != "2689239" {
+		t.Errorf("记着的当前这首该给出 id: mix=%q album=%q", mix, album)
+	}
+	if mix, _ := kugouPlayingSong("薛之谦", "认真的雪", 120); mix != "" {
+		t.Error("时长对不上不该认")
+	}
+	for _, c := range []struct {
+		in   any
+		want string
+	}{{"0", ""}, {int64(0), ""}, {"abc", ""}, {" 12 ", "12"}, {int64(5), "5"}, {nil, ""}} {
+		if got := kugouLiteID(c.in); got != c.want {
+			t.Errorf("kugouLiteID(%#v) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	if got := kugouLiteSeconds(20000); got != 20 {
+		t.Errorf("musicTime 20000 按毫秒算: %v", got)
+	}
+	if got := kugouLiteSeconds(19999); got != 19999 {
+		t.Errorf("musicTime 小于 20000 按秒算: %v", got)
+	}
+	if got := kugouLiteSeconds(311379.0); got != 311.379 {
+		t.Errorf("<real> 毫秒也该换成秒: %v", got)
+	}
+	if mix, _ := kugouPlayingSong("比莉", "Dear John", 311.4); mix != "" {
+		t.Error("不是记着的当前这首不该认")
+	}
+}
+
+// 概念版队列里同一首出现两次时按记着的下标(userPlayList[2])定位;记着的当前这首没有歌曲 id(0)时不交回。
+func TestKugouLiteQueueHintAndMissingID(t *testing.T) {
+	resetKugouPlayOrder(t)
+	song := func(name, singer, mix string) string {
+		return `<dict><key>musicName</key><string>` + name + `</string><key>singerName</key><string>` + singer +
+			`</string><key>mixId</key><string>` + mix + `</string><key>album_id</key><string>2689239</string>` +
+			`<key>musicTime</key><integer>259082</integer></dict>`
+	}
+	cur := song("薛之谦 - 认真的雪", "薛之谦", "0")
+	var list strings.Builder
+	list.WriteString(cur)
+	for i := 0; i < 15; i++ {
+		list.WriteString(song("甲"+strconv.Itoa(i), "歌手甲", "1"))
+	}
+	list.WriteString(cur)
+	for i := 0; i < 16; i++ {
+		list.WriteString(song("乙"+strconv.Itoa(i), "歌手乙", "1"))
+	}
+	plist := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>userPlayList</key><array><array>` +
+		list.String() + `</array>` + cur + `<string>16</string></array></dict></plist>`
+	path := filepath.Join(t.TempDir(), "userCurrentPlayList.plist")
+	if err := os.WriteFile(path, []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := kugouLiteQueueOverride
+	kugouLiteQueueOverride = path
+	t.Cleanup(func() { kugouLiteQueueOverride = old })
+
+	if res, ok := kugouUpcomingFromLite("薛之谦", "认真的雪", 2); !ok || len(res) != 2 || res[0].title != "乙0" {
+		t.Fatalf("同一首出现两次时该从记着的下标那份往后取: ok=%v %+v", ok, res)
+	}
+	if mix, album, ok := kugouLitePlayingSong("薛之谦", "认真的雪", 259.08); ok || mix != "" || album != "" {
+		t.Errorf("记着的当前这首 mixId 为 0 时不该交回: mix=%q album=%q ok=%v", mix, album, ok)
 	}
 }

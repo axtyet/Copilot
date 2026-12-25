@@ -1,6 +1,8 @@
 import CoreGraphics
 import Darwin
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 主线程这会儿是不是被系统压着跑:屏幕锁着,或者主线程的调度优先级落到了后台档(App Nap、后台节流把整个进程压到 4)。
 /// 这时主线程空着也要隔好几秒才轮到一次,看门狗量到的停顿不是 App 自己卡住的,遥测照报但打上标记。见 14 章决策 202。
@@ -9,6 +11,10 @@ public enum MainThreadThrottle {
     public static let lowPriority = "low_priority"
     /// Worker(telemetry-worker/src/index.js 的 HANG_THROTTLE)认的取值,两处一起改。
     public static let reasons = [locked, lowPriority]
+    /// 调试深链造读数时另认的一种:当作没被压着(锁着屏也一样),不上报。
+    public static let notThrottled = "none"
+    /// 调试深链 `throttle=` 认的取值。
+    public static let simulatable = reasons + [notThrottled]
     /// 后台档的调度优先级;主线程平常在 31～47。
     public static let lowPriorityCeiling: Int32 = 4
 
@@ -30,11 +36,12 @@ public enum MainThreadThrottle {
             return out
         }
 
-        /// 调试深链造的读数:`reason` 是 `reasons` 里的一个。
+        /// 调试深链造的读数:`reason` 是 `simulatable` 里的一个。
         public init?(simulating reason: String) {
             switch reason {
             case MainThreadThrottle.locked: self.init(screenLocked: true, priority: nil)
             case MainThreadThrottle.lowPriority: self.init(screenLocked: false, priority: MainThreadThrottle.lowPriorityCeiling)
+            case MainThreadThrottle.notThrottled: self.init(screenLocked: false, priority: nil)
             default: return nil
             }
         }
@@ -97,6 +104,8 @@ public final class ScreenLockState: @unchecked Sendable {
     private let lock = NSLock()
     private var locked = false
     private var heard = false
+    private var displayAsleep = false
+    private var unlockedAt: TimeInterval?
     private var observers: [NSObjectProtocol] = []
     private let delivery: OperationQueue = {
         let queue = OperationQueue()
@@ -115,6 +124,22 @@ public final class ScreenLockState: @unchecked Sendable {
     public var isLocked: Bool {
         let value: Bool? = lock.withLock { observers.isEmpty ? nil : locked }
         return value ?? MainThreadThrottle.screenIsLocked()
+    }
+
+    /// 屏幕此刻熄着(`noteDisplay` 记下的)。
+    public var isDisplayAsleep: Bool { lock.withLock { displayAsleep } }
+    /// 最近一次解锁的时刻(`systemUptime` 口径);启动以来没解锁过为 nil。
+    public var lastUnlockUptime: TimeInterval? { lock.withLock { unlockedAt } }
+
+    /// 日志用的说明:`screen locked`、`display asleep`、两样都是时用逗号连起来;都不是为 nil。
+    public var logText: String? {
+        let parts = [isLocked ? "screen locked" : nil, isDisplayAsleep ? "display asleep" : nil].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    /// 屏幕熄了 / 亮了:App 收到系统通知时记进来。
+    public func noteDisplay(asleep: Bool) {
+        lock.withLock { displayAsleep = asleep }
     }
 
     /// 开始听通知(重复调只登记一次)。`initial` 给初值。
@@ -146,6 +171,7 @@ public final class ScreenLockState: @unchecked Sendable {
         lock.withLock {
             heard = true
             locked = value
+            if !value { unlockedAt = ProcessInfo.processInfo.systemUptime }
         }
     }
 }

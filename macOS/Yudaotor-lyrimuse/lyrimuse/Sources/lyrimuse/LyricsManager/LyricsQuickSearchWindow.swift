@@ -89,7 +89,8 @@ struct LyricsQuickSearchWindow: View {
                         // 后果正是 savePlainTextEdit 头注写的,这首歌在别的展示面上从"至少有静态文字"退化成
                         // "看起来完全没有歌词"。selftest contracts 组的「采纳候选入口」守卫钉着这条分流。
                         result = await EnrichCacheStore.shared.savePlainTextEdit(
-                            key: context.key, plainLyrics: candidate.lyrics, source: candidate.source, undoable: true)
+                            key: context.key, plainLyrics: candidate.lyrics, source: candidate.source,
+                            credit: candidate.credit, undoable: true)
                     } else {
                         // 必须显式传 markManual / sourceChoice:saveEdit 的默认值是 markManual: true,不传等于每次采纳
                         // 都悄悄永久冻结这首歌。采纳要不要顺带冻结由 `manualPickLocksLyrics` 决定:关 = 之后的自动更新照常
@@ -104,7 +105,7 @@ struct LyricsQuickSearchWindow: View {
                             markManual: candidate.isImported || AppSettings.shared.manualPickLocksLyrics,
                             sourceChoice: "", fromManualPick: true, bg: candidate.lyricsBG, trLang: candidate.lyricsTrLang,
                             trFrom: candidate.lyricsTrFrom, onDevice: candidate.onDevice,
-                            sourceURL: candidate.sourceURL, undoable: true)
+                            sourceURL: candidate.sourceURL, credit: candidate.credit, undoable: true)
                     }
                     // 正在放的那首重读歌词由 EnrichCacheStore.commit 收尾时做,这里不再调一次。
                     if result.ok { AppActions.shared.lyricsSearchApplied.send(context.key) }
@@ -209,10 +210,12 @@ struct LyricsQuickSearchWindow: View {
             return
         }
         let p = PlaybackCoordinator.shared
-        let artist = p.artist, title = p.title, album = p.album
-        let durationSecs = Double(p.currentDurationMs ?? 0) / 1000
+        // 词只来自文字稿的(播客单集、听书)按没有歌在放:快捷键、深链照样开得到这扇窗,别拿单集名去搜。
+        let songless = p.currentTrackUsesTranscript
+        let artist = songless ? "" : p.artist, title = songless ? "" : p.title, album = songless ? "" : p.album
         let key = EnrichCacheReader.resolvedKey(artist: artist, title: title, album: album)
             ?? EnrichCacheKeys.normalizedKey(artist: artist, title: title, album: album)
+        let durationSecs = EnrichCacheReader.nowPlayingSearchDurationSecs(key: key, artist: artist, title: title, album: album)
         let source = EnrichCacheReader.sourceInfo(artist: artist, title: title, album: album)?.lyricsSource
         // 「当前使用」双判据要的正文指纹。lookup 走同一份内存缓存,再读一次不贵。
         let cached = EnrichCacheReader.lookup(artist: artist, title: title, album: album)

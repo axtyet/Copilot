@@ -3,6 +3,8 @@ import Foundation
 import JavaScriptCore
 import LyrimuseCore
 
+private final class Flipped: NSView { override var isFlipped: Bool { true } }
+
 /// 网页歌词(19 章):HTTP 解析 / WebSocket 握手与分帧 / 谁能打开 / 副屏尺寸 / OBS 消息 / 离屏拼图层树,外加几条接线契约。
 @MainActor
 func runWebLyricsTests() {
@@ -432,9 +434,9 @@ func runWebLyricsTests() {
         let screenSource = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("lyrimuse/WebLyrics/WebLyricsScreen.swift"), encoding: .utf8)) ?? ""
         expectEqual(sourceHas(screenSource, "case .phoneStacked: return .column")
-                        && sourceHas(screenSource, "height: WebLyricsPlayerPane.columnHeight(width: side, controlScale: playback.fullControlScale))")
+                        && sourceHas(screenSource, "height: WebLyricsPlayerPane.columnHeight(width: side, controlScale: playback.fullControlScale,\n titleScale: playback.fullTitleScale))")
                         && sourceHas(screenSource, "let top = phoneStackedPaneRect.maxY + 16")
-                        && sourceHas(screenSource, "let total = Self.columnHeight(width: w, controlScale: next.controlScale)")
+                        && sourceHas(screenSource, "let total = Self.columnHeight(width: w, controlScale: next.controlScale, titleScale: next.titleScale)")
                         && sourceHas(screenSource, "showsScrollIndicator: arrangement != .phoneStacked,"), true,
                     "网页歌词: 手机竖放顶上那一块用歌词窗口左栏那一列,块高和那一列整组高同一个函数,歌词从它下面开始、不画滚动指示条")
         expectEqual(sourceHas(screenSource, "centered: false, wordRise: true,")
@@ -529,7 +531,7 @@ func runWebLyricsTests() {
             .deletingLastPathComponent().appendingPathComponent("lyrimuse/WebLyrics/WebLyricsScreen.swift"), encoding: .utf8)) ?? ""
         let sizedChrome = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("lyrimuse/WebLyrics/WebLyricsChrome.swift"), encoding: .utf8)) ?? ""
-        expectEqual(sourceBytes(sizedScreen, contain: "controlScale: playback.fullControlScale))")
+        expectEqual(sourceBytes(sizedScreen, contain: "controlScale: playback.fullControlScale,")
                         && sourceHas(sizedScreen, "let layout = WebLyricsControlsLayout(width: w, rowTop: rowTop, rowHeight: rowHeight, skipGlyphWidth: skipWidth,\n                                             factor: next.controlScale)"),
                     true, "网页歌词: 播放键按歌词窗口那一档「控件大小」排")
         expectEqual(sourceHas(sizedScreen, "requested: next.controlScale,") && sourceHas(sizedScreen, "let d = 26 * factor")
@@ -562,13 +564,10 @@ func runWebLyricsTests() {
 
     // ---- OBS 消息 ----
     do {
-        expectEqual(WebLyricsObsPayload.obsTimelineMs(timelineMs: 10_000, bundleID: "com.apple.Music", playerOffsets: [:], globalOffsetMs: 180),
+        expectEqual(WebLyricsObsPayload.obsTimelineMs(timelineMs: 10_000, hasPlayerOffset: false, globalOffsetMs: 180),
                     9_820, "网页歌词: OBS 扣掉「全部播放器」那档(耳机延迟)")
-        expectEqual(WebLyricsObsPayload.obsTimelineMs(timelineMs: 10_000, bundleID: "com.google.Chrome",
-                                                      playerOffsets: ["com.google.Chrome": 400], globalOffsetMs: 180),
+        expectEqual(WebLyricsObsPayload.obsTimelineMs(timelineMs: 10_000, hasPlayerOffset: true, globalOffsetMs: 180),
                     10_000, "网页歌词: 这个播放器单独配过偏移时照常算")
-        expectEqual(WebLyricsObsPayload.obsTimelineMs(timelineMs: 10_000, bundleID: nil, playerOffsets: ["x": 1], globalOffsetMs: 180),
-                    9_820, "网页歌词: 不知道是哪个播放器时按「全部」那档扣")
         expectEqual(WebLyricsObsPayload.cssColor(red: 1, green: 0.5, blue: 0, alpha: 0.35), "rgba(255,128,0,0.35)", "网页歌词: CSS 颜色")
         expectEqual(WebLyricsObsPayload.cssColor(red: 2, green: -1, blue: 0, alpha: 3), "rgba(255,0,0,1.0)", "网页歌词: CSS 颜色夹值")
         expectEqual(OverlayFontWeight.allCases.map(WebLyricsObsPayload.cssWeight), [300, 400, 500, 600, 700, 800], "网页歌词: 字重映射")
@@ -587,12 +586,15 @@ func runWebLyricsTests() {
         expectEqual(styleObject?["anim"] as? Bool, true, "网页歌词: style 带换句动画")
         expectEqual(styleObject?["rainbow"] == nil, true, "网页歌词: 没选彩虹时 style 不带彩虹")
         expectEqual(styleObject?["strokeWidth"] == nil, true, "网页歌词: 不描边时 style 不带描边粗细")
+        expectEqual(styleObject?["trColor"] == nil, true, "网页歌词: 译文跟随正文时不带单独的颜色")
         let rainbowJSON = WebLyricsObsPayload.style(.init(
             fontFamily: "", fontSize: 31, weights: [600, 400, 300, 400], sung: "rgba(255,255,255,1.0)", unsung: "rgba(255,255,255,0.45)",
-            stroke: "rgba(0,0,0,0.9)", card: nil, showRomanization: true, showTranslation: false, showNextLine: true, karaoke: true,
+            translationColor: "rgba(224,240,255,0.8)", stroke: "rgba(0,0,0,0.9)", card: nil,
+            showRomanization: true, showTranslation: true, showNextLine: true, karaoke: true,
             alignment: .leading, overflow: .scroll, spacing: .init(romanization: 4, translation: 6, nextLine: 99),
             width: 640, hideWhenPaused: true, lineChangeAnimation: true, duetStageInset: 76, duetCenterInset: 84, rainbow: true))
         let rainbowObject = (try? JSONSerialization.jsonObject(with: Data(rainbowJSON.utf8))) as? [String: Any]
+        expectEqual(rainbowObject?["trColor"] as? String, "rgba(224,240,255,0.8)", "网页歌词: 彩虹下也保留译文自己的颜色和不透明度")
         expectEqual(rainbowObject?["strokeWidth"] as? Double, 1.2, "网页歌词: 描边时 style 带描边粗细,默认档 1.2")
         let thinJSON = WebLyricsObsPayload.style(.init(
             fontFamily: "", fontSize: 31, weights: [600, 400, 300, 400], sung: "rgba(0,0,0,1.0)", unsung: "rgba(0,0,0,0.55)",
@@ -684,7 +686,6 @@ func runWebLyricsTests() {
 
     // ---- 离屏拼图层树 ----
     do {
-        final class Flipped: NSView { override var isFlipped: Bool { true } }
         let root = NSView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
         root.wantsLayer = true
         let child = Flipped(frame: CGRect(x: 10, y: 20, width: 100, height: 50))
@@ -790,23 +791,65 @@ func runWebLyricsTests() {
         expectEqual(sourceBytes(gapDots, contain: "guard c.running, window != nil || rendersDetached else { return }"), true,
                     "网页歌词: 间奏点离屏时也装动画")
         let pagesSource = app("WebLyrics/WebLyricsPages.swift")
-        // 彩虹(04 章决策 78):按整页坐标铺(逐字分段颜色连得上)、未唱按透明度打折、副行整行打折、暂停时停住;
+        // 彩虹(04 章决策 78):各片段按自己的左沿错开(逐字分段颜色连得上,19 章决策 50)、未唱按透明度打折、副行整行打折、暂停时停住;
         // App 那边两色照旧发(歌名卡、三点用),彩虹开关一变就重发样式。
-        expectEqual(sourceBytes(pagesSource, contain: "background-image: var(--rb); background-size: var(--rbw) 100%; background-repeat: repeat-x; background-attachment: fixed;")
+        expectEqual(sourceBytes(pagesSource, contain: "background-image: var(--rb); background-size: var(--rbw) 100%; background-repeat: repeat-x;\n")
                         && sourceBytes(pagesSource, contain: "rgba(0,0,0,var(--rbu)) var(--p, 0%)")
-                        && sourceBytes(pagesSource, contain: "const fade = style.rainbow && o.pct ? `opacity:${o.pct / 100};` : '';")
-                        && sourceBytes(pagesSource, contain: "#card.rainbow .rb, #card.rainbow .w { -webkit-background-clip: text; background-clip: text; color: transparent !important;")
-                        && sourceBytes(pagesSource, contain: "const rb = /class=\"w[ \"]/.test(inner) ? '' : ' rb';")
-                        && sourceBytes(pagesSource, contain: "@media (prefers-reduced-motion: reduce) { #card.rainbow .rb, #card.rainbow .w { animation: none; } }")
+                        && sourceBytes(pagesSource, contain: "const fade = style.rainbow && !o.fixedColor && o.pct ? `opacity:${o.pct / 100};` : '';")
+                        && sourceBytes(pagesSource, contain: "#card.rainbow .rb > .in, #card.rainbow .w { -webkit-background-clip: text; background-clip: text; color: transparent !important;")
+                        && sourceBytes(pagesSource, contain: "const rb = o.fixedColor || /class=\"w[ \"]/.test(inner) ? '' : ' rb';")
+                        && sourceBytes(pagesSource, contain: "@media (prefers-reduced-motion: reduce) { #card.rainbow .rb > .in, #card.rainbow .w { animation: none; } }")
                         && sourceBytes(pagesSource, contain: "card.classList.toggle('paused', !playing);")
                         && sourceBytes(pagesSource, contain: "card.classList.toggle('rainbow', !!style.rainbow);"), true,
-                    "网页歌词: OBS 彩虹按整页坐标铺、只铺在没有逐字片段的行和逐字片段上、强制字透明、未唱和副行按透明度打折、暂停和减弱动态效果时停住")
+                    "网页歌词: OBS 彩虹各片段按左沿错开、只铺在没有逐字片段的行和逐字片段上、强制字透明、未唱和副行按透明度打折、暂停和减弱动态效果时停住")
         expectEqual(sourceBytes(pagesSource, contain: "animation: lmRainbow var(--rbs) linear infinite; animation-delay: var(--rbd, 0s); }")
                         && sourceBytes(pagesSource, contain: "if (style.rainbow) card.style.setProperty('--rbd', rainbowDelay());")
                         && sourceBytes(pagesSource, contain: "if (style.rainbow) before.ghost.style.setProperty('--rbd', rainbowDelay());")
                         && sourceBytes(pagesSource, contain: "return -((performance.now() / 1000) % style.rainbow.seconds) + 's';"), true,
                     "网页歌词: OBS 彩虹换句重建的行和淡出的旧句都按整页同一个时钟接着流,不从起点重来")
+        // 滚动模式的行内容带 will-change / transform:渐变铺在行上、或整页都用 fixed 时,浏览器把字画错位置或整行不画(19 章决策 50)。
+        // fixed 只许留给换行模式里自己折成两行的片段。
+        expectEqual([sourceCount(pagesSource, "background-attachment: fixed;"),
+                     sourceCount(pagesSource, "#card.rainbow .w.split { background-attachment: fixed; }")], [1, 1],
+                    "网页歌词: OBS 彩虹只有自己折行的片段按整页坐标铺")
+        expectEqual([sourceHas(pagesSource, "from { background-position-x: calc(0px - var(--rbx, 0px)); } to { background-position-x: calc(var(--rbw) - var(--rbx, 0px)); }"),
+                     sourceHas(pagesSource, "background-position-x: calc(0px - var(--rbx, 0px));\n             animation:"),
+                     sourceHas(pagesSource, "#card.rainbow .in.bleed { border: solid transparent; border-width: 0 2em; margin: 0 -2em; }"),
+                     sourceHas(sourceBody("function layoutRows() {", in: pagesSource), "if (style.rainbow) anchorRainbow();"),
+                     sourceHas(pagesSource, "#card.scroll .row > .in { max-width: none; will-change: transform; }")],
+                    [true, true, true, true, true],
+                    "网页歌词: OBS 彩虹流动和停住都扣掉左沿、首尾字母留出框、排完行再量,滚动照旧走 transform")
+        do {
+            let ctx = JSContext()
+            ctx?.evaluateScript("""
+                var style = {}, els = [];
+                function el(cls, lefts) {
+                  const set = new Set(cls.split(' ')), props = {};
+                  return { props, set, getClientRects: () => lefts.map((left) => ({ left })),
+                           classList: { contains: (c) => set.has(c), add: (c) => set.add(c), toggle: (c, on) => on ? set.add(c) : set.delete(c) },
+                           style: { setProperty: (k, v) => { props[k] = v; } } };
+                }
+                var card = { querySelectorAll: (q) => q === '.rb > .in, .w' ? els : [] };
+                function anchored(overflow) {
+                  style = { overflow }; els = [el('in', [348]), el('w', [240.5]), el('w', [600, 240]), el('w', [])];
+                  anchorRainbow();
+                  return els.map((e) => [...e.set].join('.') + ' ' + e.props['--rbx']).join(', ');
+                }
+                """)
+            let body = sourceBody("function anchorRainbow() {", in: pagesSource)
+            ctx?.evaluateScript(body.hasPrefix("function") ? body : "function anchorRainbow() {" + body + "}")
+            func anchored(_ mode: String) -> String { ctx?.evaluateScript("anchored('\(mode)')")?.toString() ?? "nil" }
+            expectEqual(anchored("wrap"), "in.bleed 348px, w 240.5px, w.split 0px, w 0px",
+                        "网页歌词: OBS 彩虹换行模式记各片段左沿,自己折行的片段改按整页坐标铺")
+            expectEqual(anchored("scroll"), "in.bleed 348px, w 240.5px, w 600px, w 0px",
+                        "网页歌词: OBS 彩虹滚动模式一律按左沿错开,不用整页坐标")
+        }
         let obsFeed = app("WebLyrics/WebLyricsObsFeed.swift")
+        expectEqual(sourceBytes(obsFeed, contain: "s.$overlayTranslationColorHex.map")
+                        && sourceBytes(obsFeed, contain: "translationColor: s.overlayTranslationColorHex.isEmpty ? nil : css(Color(hexWithAlpha: s.overlayTranslationColorHex))")
+                        && sourceBytes(pagesSource, contain: "fixedColor: style.trColor")
+                        && sourceBytes(pagesSource, contain: "color:${o.fixedColor || o.color}"), true,
+                    "网页歌词: 改译文色重发样式,仅译文用指定色、不套彩虹和副行折扣")
         expectEqual(sourceBytes(obsFeed, contain: "let sung = (s.followsCoverArt ? p.artworkAccentColor : nil) ?? s.foregroundColor")
                         && sourceBytes(obsFeed, contain: "rainbow: s.overlayRainbow))")
                         && sourceBytes(obsFeed, contain: "s.$overlayRainbow.map { _ in () }.eraseToAnyPublisher(),"), true,
@@ -921,10 +964,10 @@ func runWebLyricsTests() {
         expectEqual(sourceHas(app("WebLyrics/WebLyricsScreen.swift"),
                               "SafeSerialization.jsonData([\"type\": \"links\", \"items\": items], options: [.sortedKeys]),"), true,
                     "网页歌词: 链接位置消息按排好序的键序列化,没变就不重发")
-        expectEqual(sourceHas(sourceBody("function nextRow(next, em, weight, tight) {", in: pagesSource),
+        expectEqual(sourceHas(sourceBody("function nextRow(next, em, weight, tight, top) {", in: pagesSource),
                               "if (perWord(next)) return row(columns(next, false, 1), { ...opts, cols: true });"), true,
                     "网页歌词: 下一句不论间奏还是唱着都逐词标读音,读音跟这一行一起缩(同悬浮歌词)")
-        expectEqual([sourceHas(sourceBody("function nextRow(next, em, weight, tight) {", in: pagesSource), "cls: 'next', fit: em }"),
+        expectEqual([sourceHas(sourceBody("function nextRow(next, em, weight, tight, top) {", in: pagesSource), "cls: 'next', fit: em }"),
                      sourceHas(pagesSource, ".row.next > .in { max-width: calc(100% * var(--fit, 1)); }"),
                      sourceHas(pagesSource, "#card.scroll .row > .in { max-width: none;")],
                     [true, true, true], "网页歌词: 下一句最宽只到行宽 × 字号比例,断点跟开唱后一致;滚动模式不限")
@@ -1190,8 +1233,10 @@ func runWebLyricsTests() {
                         && sourceBytes(app("WebLyrics/WebLyricsScreen.swift"), contain: "if !moved, seeks { seekToLine(at: p) }"), true,
                     "网页歌词: 控件收着时点歌词只唤出控件、不跳转(触屏上本想点一下叫出控件,会把歌跳走)")
         expectEqual(sourceBytes(app("WebLyrics/WebLyricsScreen.swift"),
-                                contain: "private var coverWidth: CGFloat { max(80, min(width * 0.279, 460, height - 216)) }"), true,
-                    "网页歌词: 封面边长另按高度封顶(手机横放时左栏整组放不下,封面上缘出画)")
+                                contain: "private var coverWidth: CGFloat { max(80, min(width * 0.279, 460, height - 216 - titleExtraHeight)) }")
+                        && sourceBytes(app("WebLyrics/WebLyricsScreen.swift"),
+                                       contain: "let side = min(width * 0.6, height - 216 - titleExtraHeight, 520).rounded()"), true,
+                    "网页歌词: 封面边长另按高度封顶(手机横放时左栏整组放不下,封面上缘出画),「歌名大小」放大的那截一起让出来")
         let chromeSource = app("WebLyrics/WebLyricsChrome.swift")
         expectEqual(chromeSource.components(separatedBy: "panel.frame = panelFrame(width: width, height: height, anchor: anchor, in: s)").count - 1,
                     4, "网页歌词: 「…」菜单和三种面板都按 panelFrame 摆(竖排时「…」在顶上,上方放不下要挂到下方、右边要收回画面)")
@@ -1204,7 +1249,7 @@ func runWebLyricsTests() {
         let paneSource = app("WebLyrics/WebLyricsScreen.swift")
         expectEqual(sourceBytes(paneSource, contain: "top = Self.compactTop + CGFloat(safe.top)")
                         && sourceBytes(paneSource, contain: "y: bounds.height - max(margin, CGFloat(safe.bottom)) - panelHeight")
-                        && sourceBytes(paneSource, contain: "let top = WebLyricsPlayerPane.compactHeaderBottom + safeTop + 12")
+                        && sourceBytes(paneSource, contain: "let top = WebLyricsPlayerPane.compactHeaderBottom(titleScale: playback.fullTitleScale) + safeTop + 12")
                         && sourceBytes(paneSource, contain: "y: Self.stackedTop + safeTop,"), true,
                     "网页歌词: 手机顶上一行、歌词起点、底部播放条和平板竖放顶上那一块从安全区量起")
         expectEqual(sourceBytes(paneSource, contain: "guard pane.transportInteractive else { return nil }")

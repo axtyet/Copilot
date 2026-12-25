@@ -47,6 +47,18 @@ final class LastfmStatsService: ObservableObject {
     var keyRejected: Bool { (keyRejectedByRequest && !readsOverridden) || engineReadBlock.blocked }
     /// 这边最近一次请求被归成 key 被拒;下一次请求成功就复位。
     @Published private(set) var keyRejectedByRequest = false
+    /// `keyRejectedByRequest` 置上的那一刻,`readsPaused` 从它起歇 `LastfmKeyPolicy.recheck`。
+    private var keyRejectedByRequestAt: Date?
+
+    /// 只读请求此刻歇着(判据 `LastfmKeyPolicy.readsPaused`):`requestDetailed` 一个都不发;榜单、那年今日、历史同步、
+    /// 热力图上点开的那一天在入口就不起这一轮(不占 TTL、不记失败),界面按 `keyRejected` 写要 Pro 的说明。见 12 章决策 168。
+    var readsPaused: Bool {
+        LastfmKeyPolicy.readsPaused(engineBlocked: engineReadBlock.blocked,
+                                    rejectedByRequestAt: keyRejectedByRequest ? keyRejectedByRequestAt : nil,
+                                    overridden: readsOverridden, now: Date())
+    }
+    /// `track.getinfo` 在 key 被拒后歇着的记录(`requestTrackInfo`)。
+    private var trackInfoHold = LastfmKeyPolicy.RejectionHold()
     /// 引擎记的只读请求结论(lyrimuse-lastfm-keys.json),`debug/lastfm-reads` 盖着时用它。
     @Published private(set) var engineReadBlock = LastfmKeyPolicy.ReadBlock.clear
     /// 这边最近一次被拒的请求用的是内置 key。
@@ -54,26 +66,36 @@ final class LastfmStatsService: ObservableObject {
     private var engineReadBlockSub: AnyCancellable?
 
     /// 被拒的是内置 key:引擎结论里只读请求只走内置 key 且它被拒,或这边被拒的那次请求用的就是内置 key(只读请求的 key 由
-    /// `LastfmAppKeys.readKey` 挑,没填个人 key 或个人 key 被拒时就是内置的)。统计页、最近记录按它选内置 / 个人 key 那条说明。
+    /// `LastfmAppKeys.readKey` 挑,没填个人 key 或个人 key 被拒时就是内置的)。`debug/state` 报它。
     var builtinKeyRejected: Bool {
         (engineReadBlock.blocked && engineReadBlock.builtin) || (keyRejectedByRequest && requestRejectedKeyIsBuiltin && !readsOverridden)
     }
 
-    /// 个人 key 那条说明要写明内置 key 也被拒(换回内置 key 同样读不通)。
+    /// 个人 key 被拒、内置 key 也被拒(换回内置 key 同样读不通)。`debug/state` 报它。
     var builtinAlsoRejected: Bool { keyRejected && !builtinKeyRejected && engineReadBlock.builtinAlsoRejected }
 
     /// 个人 key 被拒、只读请求已改用内置 key,统计照常:统计、榜单两段顶部说一句。引擎结论里是这样(`fallback`,
     /// 跟 `LastfmKeyPolicy.readKey` 同一个判据),或这边的请求刚撞上个人 key 被拒、换内置 key 重发成功了。
     var readsUseBuiltinKey: Bool { !keyRejected && (engineReadBlock.fallback || (readsFellBackByRequest && !readsOverridden)) }
-    /// 这边的请求个人 key 被拒、换内置 key 重发成功了;之后用个人 key 的请求成功就复位。
+    /// 这边的请求个人 key 被拒、换内置 key 重发成功了;之后用个人 key 的请求成功、或个人 key 换了 / 清空了就复位。
+    /// 清空个人 key 之后请求全走内置 key,不会再有用个人 key 成功的那一次,只靠前一条复位不了(见 12 章决策 123)。
     @Published private(set) var readsFellBackByRequest = false
+    /// `refreshEngineReadBlock` 上次看到的个人只读 key,nil = 还没看过。
+    private var lastOwnReadKey: String?
 
     private var readsOverridden: Bool { LastfmMirrorStatusWatcher.shared.readsDebugOverride != nil }
 
     /// 按只读请求先用的那把个人 key(同 `credentials`)重算引擎结论。
     private func refreshEngineReadBlock() {
         let c = ConfigStore.shared
-        let block = LastfmMirrorStatusWatcher.shared.readBlock(ownKey: c.lastfmScrobbleAPIKey.isEmpty ? c.lastfmAPIKey : c.lastfmScrobbleAPIKey)
+        let ownKey = c.lastfmScrobbleAPIKey.isEmpty ? c.lastfmAPIKey : c.lastfmScrobbleAPIKey
+        if let last = lastOwnReadKey, last != ownKey {
+            if readsFellBackByRequest { readsFellBackByRequest = false }
+            // 换了 key:上一把被拒的结论不算这一把的,不然新 key 也要跟着歇满 `LastfmKeyPolicy.recheck`。
+            if keyRejectedByRequest { noteKeyRejection(false) }
+        }
+        lastOwnReadKey = ownKey
+        let block = LastfmMirrorStatusWatcher.shared.readBlock(ownKey: ownKey)
         if block != engineReadBlock { engineReadBlock = block }
     }
 
@@ -88,6 +110,7 @@ final class LastfmStatsService: ObservableObject {
 
     /// 一次应答归成 key 被拒时记下(连同用的是不是内置 key);这边的请求成功就撤掉。
     private func noteKeyRejection(_ rejected: Bool, key: String? = nil) {
+        keyRejectedByRequestAt = rejected ? Date() : nil
         if keyRejectedByRequest != rejected { keyRejectedByRequest = rejected }
         let builtin = rejected && key != nil && key == LastfmAppKeys.builtin?.key
         if requestRejectedKeyIsBuiltin != builtin { requestRejectedKeyIsBuiltin = builtin }
@@ -135,7 +158,7 @@ final class LastfmStatsService: ObservableObject {
     // 换账号:feed 头部带 username,不符即忽略;引擎在配置变化时会重启重写。
 
     private static let feedURL = LyrimusePaths.configFile("lyrimuse-lastfm-recent-feed.json")
-    private var feedTimer: Timer?
+    private lazy var feedPoller = HiddenAwarePoller(.lastfmFeed) { [weak self] in self?.pollFeedFile() }
     private var feedMTime: Date?
     private let feedReads = SingleFlightBackgroundRead<(mtime: Date, feed: LastfmRecentFeed?)?>()
     private var lastFeed: LastfmRecentFeed?
@@ -144,18 +167,11 @@ final class LastfmStatsService: ObservableObject {
 
     /// 引擎的 feed 此刻是否"活着"(3 分钟内有写入)。几处**自动**强刷(换歌后 10 s、
     /// 远端会话 45 s)先问它:feed 在的话那些刷新纯属重复,新内容会自己到。手动刷新不问。
-    var feedIsFresh: Bool { lastFeed?.isFresh() ?? false }
+    /// 屏幕看不见、这边停着没读时手上那份会变旧,不等于引擎停了:照算活着,补读那一拍之后再按真的判。
+    var feedIsFresh: Bool { feedPoller.isBehind || (lastFeed?.isFresh() ?? false) }
 
     private func startFeedWatcher() {
-        let t = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.pollFeedFile()
-                self?.refreshLocalCoversOnCacheAdvance()
-            }
-        }
-        t.tolerance = 2 // 差几秒无所谓,让系统合并唤醒
-        RunLoop.main.add(t, forMode: .common)
-        feedTimer = t
+        feedPoller.start()
     }
 
     /// 常态代价是一次 stat;mtime 没变什么都不做。stat、读、解都在后台,上一次没回来不再派,回主线程只 ingest(14 章决策 194)。
@@ -178,7 +194,10 @@ final class LastfmStatsService: ObservableObject {
          "feedNowPlaying": lastFeed?.nowPlaying.map { $0.title as Any } ?? NSNull(),
          "recentRows": recent.count,
          "keyRejected": ["byRequest": keyRejectedByRequest, "byEngine": engineReadBlock.blocked, "builtin": builtinKeyRejected],
-         "familyIndex": familyIndexDebugState]
+         "readsPaused": readsPaused,
+         "familyIndex": familyIndexDebugState,
+         "localAliases": ["revision": localAliasRevision, "refreshes": localAliasRefreshes, "applied": localAliasesApplied, "titleFormsLoaded": titleFormsLoaded,
+                          "credentialsHidden": debugCredentialsHidden]]
     }
 
     /// 写法族索引有几族、几条写法、一份跟族内顺序无关的摘要(FNV-1a,按「族键 + 族内各写法的次数键」排序后算),后台是否正在建。
@@ -288,6 +307,7 @@ final class LastfmStatsService: ObservableObject {
             dropDeepRecentPageCache(reason: "an older scrobble was inserted")
         }
         feedCompletedRows = completed
+        wallRevision += 1
         var page1 = Array(completed.prefix(Self.recentPageSize))
         if let np = feed.nowPlaying, !np.title.isEmpty { page1.insert(toRow(np), at: 0) }
 
@@ -369,107 +389,17 @@ final class LastfmStatsService: ObservableObject {
 
     // MARK: - 模型
 
-    enum ChartKind: String, CaseIterable, Identifiable {
-        case artists, albums, tracks
-        var id: String { rawValue }
-        var displayName: String {
-            switch self {
-            case .artists: return L10n.t("歌手")
-            case .albums: return L10n.t("专辑")
-            case .tracks: return L10n.t("歌曲")
-            }
-        }
-        var method: String {
-            switch self {
-            case .artists: return "user.gettopartists"
-            case .albums: return "user.gettopalbums"
-            case .tracks: return "user.gettoptracks"
-            }
-        }
-        /// 响应里列表所在的路径:`topartists.artist` / `topalbums.album` / `toptracks.track`
-        var listPath: (String, String) {
-            switch self {
-            case .artists: return ("topartists", "artist")
-            case .albums: return ("topalbums", "album")
-            case .tracks: return ("toptracks", "track")
-            }
-        }
-        /// 上一期用的周榜接口与列表路径(带 from / to 取任意窗口,见 LyrimuseCore.ChartComparison)。
-        var weeklyChart: (method: String, container: String, item: String) {
-            switch self {
-            case .artists: return ("user.getweeklyartistchart", "weeklyartistchart", "artist")
-            case .albums: return ("user.getweeklyalbumchart", "weeklyalbumchart", "album")
-            case .tracks: return ("user.getweeklytrackchart", "weeklytrackchart", "track")
-            }
-        }
-    }
+    /// 榜单的模型跟 ListenBrainz 那边共用(`ListeningChartModels.swift`,存盘键名不变)。
+    typealias ChartKind = ListeningChartKind
+    typealias Period = ListeningChartPeriod
+    typealias ChartEntry = ListeningChartEntry
+    typealias ChartWindow = ListeningChartWindow
 
-    enum Period: String, CaseIterable, Identifiable {
-        case week = "7day", month = "1month", year = "12month", overall = "overall"
-        var id: String { rawValue }
-        var displayName: String {
-            switch self {
-            case .week: return L10n.t("近 7 天")
-            case .month: return L10n.t("近 30 天")
-            case .year: return L10n.t("近一年")
-            case .overall: return L10n.t("全部")
-            }
-        }
-    }
+    /// 统计卡的三个数,跟 ListenBrainz 那边共用(Core `ListeningOverview`,存盘键名不变)。
+    typealias Overview = ListeningOverview
 
-    struct Overview: Equatable, Codable {
-        var total: Int
-        var today: Int
-        var week: Int
-    }
-
-    struct ChartEntry: Identifiable, Equatable, Codable {
-        let rank: Int
-        let name: String
-        /// 专辑/歌曲的所属歌手;歌手榜为空。
-        let detail: String
-        let playcount: Int
-        /// 只有专辑榜有真封面(歌手/歌曲的 image 是 Last.fm 的白星占位图),其余留 nil,
-        /// 由 UI 画首字母色块。
-        let imageURL: URL?
-        /// 上一期名次(升降箭头用):0 = 上一期榜里没有,nil = 这一档没有可比的上一期。
-        var previousRank: Int? = nil
-        /// 歌曲榜、专辑榜:并进这一行的其它写法(见 ChartMerge)。老快照没有这个键,解码为 nil。
-        var variants: [ChartRow]? = nil
-        var id: Int { rank }
-
-        /// 显示的写法在前、并进来的其它写法在后。封面、右键链接、引擎预取都按写法查,依次试。
-        var spellings: [(artist: String, name: String)] {
-            [(detail, name)] + (variants ?? []).map { ($0.artist, $0.name) }
-        }
-    }
-
-    /// 一档榜单对比的上一期窗口。listens 为 0 = 上一期一条收听都没有:不画箭头,只说明原因。
-    struct ChartWindow: Equatable, Codable {
-        let from: Date
-        let to: Date
-        let listens: Int
-    }
-
-    struct RecentTrack: Identifiable, Equatable, Codable {
-        /// 同一时刻+同一首歌重复出现时的序号(双端同时 scrobble 等罕见情况),几乎恒为 0。
-        ///
-        /// 这里**不能**放"在这批响应里的行号":那样每来一条新 scrobble,后面所有行的
-        /// id 全变,SwiftUI 会把整张列表当成被替换掉、连带把滚动位置顶回去,列表每刷新一次
-        /// 就滑不动 / 滑到一半弹回去。
-        /// 老快照没有这个键,可选类型解码为 nil。
-        var dup: Int?
-        let title: String
-        let artist: String
-        /// scrobble 记录里带的专辑名(可能为空)。用来给同专辑的兄弟曲目共享封面,
-        /// 见 coverURL(for:)。老快照没有这个键,可选类型解码时自动为 nil。
-        var album: String?
-        let imageURL: URL?
-        /// nil = 这行是"正在播放"(Last.fm 把 nowplaying 行的 date 整个省掉)。
-        let date: Date?
-        var nowPlaying: Bool { date == nil }
-        var id: String { "\(date?.timeIntervalSince1970 ?? -1)|\(artist)|\(title)|\(dup ?? 0)" }
-    }
+    /// 最近记录的一行,跟 ListenBrainz 那边共用(Core `ListeningRecentTrack`,存盘键名不变)。
+    typealias RecentTrack = ListeningRecentTrack
 
     // MARK: - 状态
 
@@ -558,7 +488,14 @@ final class LastfmStatsService: ObservableObject {
         var coverUnavailableStrikes: [String: Int]?
         var catalogCoverUnavailableAt: [String: Double]?
         var catalogCoverUnavailableStrikes: [String: Int]?
+        /// 写这份快照时第⑤级「那边没有」的判据版本(catalogCoverRuleVersion)。对不上时那份记录不恢复,下一轮按新判据重问。
+        /// 老文件没有 → nil,同样当作对不上。
+        var catalogCoverRule: Int?
     }
+
+    /// 第⑤级(Apple Music 目录)「那边没有」的判据版本,判据变宽时加一。
+    /// 1 = 非美区店面有结果但挑不出时再问美区(MusicCatalogSearch.storefrontAfterNoMatch,12 章决策 153)。
+    static let catalogCoverRuleVersion = 1
 
     /// 「查不到次数」的判据版本。判据变宽(能把以前查不到的查出来)时加一,旧快照里那批「查不到」
     /// 才会马上重查一次,而不是按 1 h 到 6 h 到 24 h 的退避干等。
@@ -629,7 +566,9 @@ final class LastfmStatsService: ObservableObject {
             merged = true
         }
         coverUnavailable.restore(markedAt: snap.coverUnavailableAt, strikes: snap.coverUnavailableStrikes)
-        catalogCoverUnavailable.restore(markedAt: snap.catalogCoverUnavailableAt, strikes: snap.catalogCoverUnavailableStrikes)
+        if snap.catalogCoverRule == Self.catalogCoverRuleVersion {
+            catalogCoverUnavailable.restore(markedAt: snap.catalogCoverUnavailableAt, strikes: snap.catalogCoverUnavailableStrikes)
+        }
         if merged { rebuildRecentCoverIndex() }
     }
 
@@ -688,7 +627,8 @@ final class LastfmStatsService: ObservableObject {
                 recentAlbumCovers: recentAlbumCovers.filter { scopedAlbumKeys.contains($0.key) },
                 catalogCovers: catalogCovers.filter { scopedKeys.contains($0.key) },
                 coverUnavailableAt: noCover.markedAt, coverUnavailableStrikes: noCover.strikes,
-                catalogCoverUnavailableAt: noCatalogCover.markedAt, catalogCoverUnavailableStrikes: noCatalogCover.strikes)
+                catalogCoverUnavailableAt: noCatalogCover.markedAt, catalogCoverUnavailableStrikes: noCatalogCover.strikes,
+                catalogCoverRule: Self.catalogCoverRuleVersion)
             let url = Self.recentPageCacheURL
             await Task.detached(priority: .utility) {
                 guard let data = try? JSONEncoder().encode(snap) else { return }
@@ -778,6 +718,67 @@ final class LastfmStatsService: ObservableObject {
         let total = attrTotal(json)
         if total > 0 { recentPageCacheTotal[page] = total }
         fetchedAt[Self.recentPageCacheKey(page)] = Date()
+        wallRevision += 1
+    }
+
+    // MARK: - 唱片墙
+
+    /// 翻页缓存或 feed 变了(唱片墙读的 `wallRows` 不发布,界面靠它重算)。
+    @Published private(set) var wallRevision = 0
+    /// 唱片墙补取收听在路上。
+    @Published private(set) var wallLoading = false
+    /// 唱片墙一次补取最多抓几页(20 条一页)。
+    private static let wallMaxPagesPerExtend = 5
+    /// 唱片墙最多拼多少条。
+    private static let wallRowLimit = 2000
+
+    /// 唱片墙的总数和拼页来源:feed 活着时同翻页(feed 在最前);feed 停着时只用缓存页,总数取网络第 1 页抓取时的。
+    private func wallSources() -> (total: Int, sources: [LastfmPageComposer.Source<RecentTrack>])? {
+        if let feed = lastFeed, feed.isFresh() { return (feed.total, recentComposeSources(total: feed.total)) }
+        guard let total = recentPageCacheTotal[1], total > 0 else { return nil }
+        return (total, recentComposeSources(total: total, includeFeed: false))
+    }
+
+    /// 唱片墙手上的收听:feed 和翻页缓存从位置 0 起连续拼得出的那一段(同翻页一套位置模型,零请求)。见 07 章决策 234。
+    var wallRows: ListeningWallRows {
+        guard let ws = wallSources() else {
+            return ListeningWallRows(rows: recentPage == 1 ? recent.filter { $0.date != nil } : [], exhausted: false)
+        }
+        let rows = LastfmPageComposer.composePrefix(limit: min(ws.total, Self.wallRowLimit), sources: ws.sources,
+                                                    identity: Self.recentComposeIdentity)
+        return ListeningWallRows(rows: rows, exhausted: rows.count >= ws.total)
+    }
+
+    /// 唱片墙要到 `count` 条:接不上的那几页(20 条一页,同翻页缓存)按页补抓,一次最多 `wallMaxPagesPerExtend` 页,抓回来进翻页缓存。
+    func extendWallRows(to count: Int) {
+        guard !wallLoading, let cred = credentials, let ws = wallSources() else { return }
+        let total = ws.total, sources = ws.sources
+        let have = LastfmPageComposer.composePrefix(limit: min(total, Self.wallRowLimit), sources: sources,
+                                                    identity: Self.recentComposeIdentity).count
+        let hi = min(count, total, Self.wallRowLimit)
+        guard have < hi else { return }
+        let holes = LastfmPageComposer.missingPositions(lo: have, hi: hi, sources: sources)
+        // 没有洞却接不上 = 那个位置错位(同一条出现两次),重抓它所在的那页。
+        let pages = LastfmPageComposer.pagesCovering(positions: holes.isEmpty ? [have] : holes, pageSize: Self.recentPageSize)
+            .filter { !rawPageFetchesInFlight.contains($0) }
+            .prefix(Self.wallMaxPagesPerExtend)
+        guard !pages.isEmpty else { return }
+        rawPageFetchesInFlight.formUnion(pages)
+        wallLoading = true
+        let epoch = accountEpoch
+        Task {
+            defer {
+                rawPageFetchesInFlight.subtract(pages)
+                wallLoading = false
+                wallRevision += 1
+            }
+            var fetched = false
+            for page in pages {
+                guard epoch == accountEpoch else { return }
+                if await fetchRawPage(page, cred: cred, priority: .interactive) != nil { fetched = true }
+            }
+            if fetched, epoch == accountEpoch { scheduleRecentPageCacheSave() }
+        }
     }
 
     /// 用已知行按**绝对位置**拼出第 `page` 页(≥2;第 1 页由 feed 直接给,含 now-playing 行)。
@@ -856,10 +857,10 @@ final class LastfmStatsService: ObservableObject {
         scheduleRecentPageCacheSave()
     }
 
-    /// 拼页的数据源:feed 的 50 行在最前(最可信),缓存页按新鲜度降序排在后面。
-    private func recentComposeSources(total: Int) -> [LastfmPageComposer.Source<RecentTrack>] {
+    /// 拼页的数据源:feed 的 50 行在最前(最可信),缓存页按新鲜度降序排在后面。feed 停着时(`includeFeed` false)只用缓存页。
+    private func recentComposeSources(total: Int, includeFeed: Bool = true) -> [LastfmPageComposer.Source<RecentTrack>] {
         typealias Src = LastfmPageComposer.Source<RecentTrack>
-        var sources = [Src(firstPosition: 0, rows: feedCompletedRows)]
+        var sources = includeFeed ? [Src(firstPosition: 0, rows: feedCompletedRows)] : []
         // 缓存页按新鲜度降序排在 feed 后面:同一位置有多份时先到先占,越新的越可信。
         let cachedPages = recentPageCacheTotal.keys.sorted {
             (fetchedAt[Self.recentPageCacheKey($0)] ?? .distantPast) > (fetchedAt[Self.recentPageCacheKey($1)] ?? .distantPast)
@@ -1123,7 +1124,7 @@ final class LastfmStatsService: ObservableObject {
     /// 都重试),于是一次失败会占住整整 6 小时:2 分钟那轮轮询会连着 6 小时全部早退,界面
     /// 一直空白,除非重启 App。所以失败态必须给一条能**绕过 TTL** 的重试路
     /// (refreshOnThisDay(force:))。
-    enum OnThisDayOutcome: Equatable { case pending, loaded, empty, failed }
+    typealias OnThisDayOutcome = ListeningOnThisDayOutcome
     @Published private(set) var onThisDayOutcome: OnThisDayOutcome = .pending
     /// 上面那份数据最后一次**成功**拉到的时刻,给卡片头显示"几小时前更新"。
     /// 跟 recentUpdatedAt 同一套语义:只在真的取到内容时才写(见 refreshOnThisDay 里
@@ -1134,25 +1135,8 @@ final class LastfmStatsService: ObservableObject {
     /// 第二道判据,少了它 6 小时 TTL 会把昨天那份一路带过零点 —— 见 DailyRefreshGate。
     private var onThisDayDay: Date?
 
-    /// Codable 是为了进快照:它的内容按日历天定义、同一天内不会变,落盘后启动不用再
-    /// "正在查"1–9 秒(本机链路)。
-    struct OnThisDayResult: Equatable, Codable {
-        /// 当天播放最多的一首:曲目本身 + 那天听了几次 + 那天最后一次的时刻。
-        struct TopTrack: Equatable, Identifiable, Codable {
-            let track: RecentTrack
-            let count: Int
-            let lastPlayed: Date?
-            var id: String { track.id }
-        }
-        let yearsAgo: Int
-        let total: Int
-        /// 当天播放最多的前三首(次数降序),跟副标题讲的"循环最多"同一个口径。
-        let top: [TopTrack]
-        /// 这份结果覆盖的是那一天还是那一周(当天为空时放宽到 ±3 天,见 OnThisDayPlanner)。
-        /// 老快照没有这个字段 → nil → 当作一天。
-        var span: OnThisDayPlanner.Span?
-        var isWeek: Bool { span == .week }
-    }
+    /// 「那年今日」的结果跟 ListenBrainz 那边共用(`ListeningChartModels.swift`,存盘键名不变)。
+    typealias OnThisDayResult = ListeningOnThisDay
 
     private var fetchedAt: [String: Date] = [:]
     /// 榜单的缓存时长 —— Top 榜一天都未必变一名,15 分钟足够。
@@ -1206,18 +1190,20 @@ final class LastfmStatsService: ObservableObject {
     }
 
     private static func chartLocalCoverKey(kind: ChartKind, artist: String, name: String) -> String {
-        "\(kind.rawValue)|\(artist)|\(name)"
+        ChartAppLinksResolver.key(kind: kind, artist: artist, name: name)
     }
 
     /// 账号代际:`resetAll` 递增。没有自己那套代际号的异步写入(翻页重验 / 预取、次数解析、今日计数、
     /// 第 N 次听、首次 / 上次听、那年今日、别名发现)开工时记下它,落地前核对 —— 不核对的话,换账号时
     /// 还在飞的旧账号请求回来,会写进新账号的状态,再经各自的落盘路径以新用户名存下来,重启后照样端出来。
-    private var accountEpoch = 0
+    private(set) var accountEpoch = 0
 
     /// 断开/换账号时把一切归零 —— 统计数字、榜单、头像、封面都是**上一个身份**的,
     /// 挂着不清,重连另一个账号后页面会先展示前任的数据。
     func resetAll() {
         accountEpoch += 1
+        // 换账号:上一个账号请求被拒的结论不带过来(歇着的判据 `readsPaused` 只看这一个标记)。
+        noteKeyRejection(false)
         baselineGen += 1
         overview = nil
         recent = []
@@ -1322,6 +1308,7 @@ final class LastfmStatsService: ObservableObject {
         recentPageCacheTotal = [:]
         recentGapSources = []
         feedCompletedRows = []
+        wallRevision += 1
         recentPageCacheLoaded = false
         recentPagesPrefetching = false
         recentPageCacheSaveTask?.cancel()
@@ -1490,7 +1477,8 @@ final class LastfmStatsService: ObservableObject {
             // 但官方没写死 —— 万一哪天倒过来,交换一下也只是标签回正,不会显示错日期。
             if let f = first, let l = last, f > l { swap(&first, &last) }
             guard nowPlayingSpanKey == key, epoch == accountEpoch else { return }
-            nowPlayingSpan = TrackScrobbleSpan(total: head.total, first: first, last: last)
+            nowPlayingSpan = TrackScrobbleSpan(total: head.total, first: LastfmUndatedListens.dated(first),
+                                               last: LastfmUndatedListens.dated(last))
         }
     }
 
@@ -1626,10 +1614,10 @@ final class LastfmStatsService: ObservableObject {
                                priority: LastfmRateLimiter.Priority = .interactive)
         async -> (count: Int?, identity: String?)
     {
-        let json = await request(method: "track.getinfo", cred: cred,
-                                 extra: ["artist": artist, "track": title,
-                                         "autocorrect": "1", "username": cred.user],
-                                 priority: priority)
+        let json = await requestTrackInfo(cred: cred,
+                                          extra: ["artist": artist, "track": title,
+                                                  "autocorrect": "1", "username": cred.user],
+                                          priority: priority).json
         guard let json else { return (nil, nil) }
         let count = (dig(json, "track", "userplaycount") as? String).flatMap { Int($0) }
         var identity: String?
@@ -1663,6 +1651,8 @@ final class LastfmStatsService: ObservableObject {
             else { return }
         }
         guard let cred = credentials else { return }
+        // 只读请求歇着(要 Pro):不起这一轮、不占 TTL,读通后下一次调用照常取;界面那时写的是要 Pro 的说明。
+        guard !readsPaused else { return }
         // 这一轮开始:先回到 pending,界面显示"正在查"而不是继续挂着上一轮的失败提示。
         // **不清 onThisDay 本身** —— 手上已有内容时重取(跨天/手动重试),清了会让那张卡
         // 先闪成空再回来;取到新的自然会覆盖,取不到也该继续显示旧的那份而不是变空。
@@ -1746,10 +1736,14 @@ final class LastfmStatsService: ObservableObject {
             //     这一支尤其要紧:失败已经占住了 6 小时 TTL(见函数开头),不给重试按钮
             //     就只能等 6 小时或重启 App,点进去一直是空白。
             guard epoch == accountEpoch, generation == onThisDayGeneration else { return }
-            if responses == windows.count {
+            switch LastfmKeyPolicy.ReadRound.classify(answered: responses, planned: windows.count, readsRejected: keyRejected) {
+            case .complete:
                 onThisDay = nil // 确认没有:别让另一天的旧卡继续挂着(见上面 windows.isEmpty 那支)
                 onThisDayOutcome = .empty
-            } else {
+            case .paused:
+                // 没回来的是被拒(要 Pro),不是没响应:不记失败、交还 TTL,读通后照常再取。
+                fetchedAt["onthisday"] = nil
+            case .failed:
                 onThisDayOutcome = .failed
             }
         }
@@ -1784,13 +1778,7 @@ final class LastfmStatsService: ObservableObject {
     /// 热力图上点开的那一天听得最多的几首。点开时按那一天(本地时区 0 点到次日 0 点)去 Last.fm 取收听、当场聚合,
     /// 不留逐条记录;取数分页上限和排序跟「那年今日」同一套。只在内存里:过去那一天的收听不会变,取到就一直用,
     /// 今天那一格每次点开重取;换账号时 resetAll 清掉。见 12 章决策 74。
-    enum DayListensState: Equatable {
-        case loading
-        case loaded(total: Int, top: [OnThisDayResult.TopTrack])
-        /// 日桶说那天有收听、Last.fm 那一天却一条都没给(删掉的记录、时区边界)。
-        case empty
-        case failed
-    }
+    typealias DayListensState = ListeningDayListens
 
     /// 点开的那一天最多列几首。
     static let dayListensTopCount = 5
@@ -1808,7 +1796,7 @@ final class LastfmStatsService: ObservableObject {
         case .failed?, nil:
             break
         }
-        guard let cred = credentials else { return }
+        guard let cred = credentials, !readsPaused else { return }
         // 不用 dayKeyFormatter 解析:零点切夏令时的那一天它解出 nil,浮层会一直转圈。
         guard let start = ListeningMilestones.parseDay(dayKey, calendar: .current),
               let end = Calendar.current.date(byAdding: .day, value: 1, to: start).map({ Calendar.current.startOfDay(for: $0) })
@@ -1822,7 +1810,7 @@ final class LastfmStatsService: ObservableObject {
                     "limit": String(onThisDayPageSize)]
         Task {
             guard let first = await request(method: "user.getrecenttracks", cred: cred, extra: base) else {
-                if epoch == accountEpoch { dayListens[dayKey] = .failed }
+                if epoch == accountEpoch { dayListens[dayKey] = dayListensUnanswered() }
                 return
             }
             guard epoch == accountEpoch else { return }
@@ -1835,7 +1823,7 @@ final class LastfmStatsService: ObservableObject {
                     guard let more = await request(method: "user.getrecenttracks", cred: cred,
                                                    extra: base.merging(["page": String(page)]) { _, new in new })
                     else {
-                        if epoch == accountEpoch { dayListens[dayKey] = .failed }
+                        if epoch == accountEpoch { dayListens[dayKey] = dayListensUnanswered() }
                         return
                     }
                     guard epoch == accountEpoch else { return }
@@ -1853,6 +1841,11 @@ final class LastfmStatsService: ObservableObject {
             refreshLocalCovers()
             resolvePlayCounts(for: top.map(\.track))
         }
+    }
+
+    /// 点开的那一天没取全:被拒(要 Pro)时不记失败、撤掉这一格的状态,读通后点开照常取;别的才是失败(带重试)。
+    private func dayListensUnanswered() -> DayListensState? {
+        LastfmKeyPolicy.ReadRound.classify(answered: 0, planned: 1, readsRejected: keyRejected) == .paused ? nil : .failed
     }
 
     // MARK: - 播放热力图(每日计数)
@@ -1924,8 +1917,8 @@ final class LastfmStatsService: ObservableObject {
               let snap = FileIO.decodeJSON(DailySnapshot.self, from: data, source: Self.dailyURL),
               snap.username == cred.user   // 换过账号不吃旧缓存
         else { return }
-        dailyCounts = snap.days
-        hourlyCounts = snap.hours ?? [:]
+        dailyCounts = LastfmUndatedListens.droppingUndated(snap.days)
+        hourlyCounts = LastfmUndatedListens.droppingUndated(snap.hours ?? [:])
         hourlyBackfillNeeded = snap.hours == nil && !snap.days.isEmpty
         dailySyncedThrough = snap.syncedThrough
     }
@@ -2076,6 +2069,8 @@ final class LastfmStatsService: ObservableObject {
     private func syncHistoryIfNeeded() {
         guard !dailySyncing else { return }
         guard let cred = credentials else { return }
+        // 只读请求歇着(要 Pro)时整轮不起,也不做下面的截断自愈、钟点补齐那两种清空:清了扫不回来,日桶就一直空着。
+        guard !readsPaused else { return }
         if !dailyLoaded { loadDailySnapshot() }
         if !titleFormsLoaded { loadTitleForms() }
         if !historyCheckpointLoaded { loadHistoryCheckpoint() }
@@ -2178,8 +2173,8 @@ final class LastfmStatsService: ObservableObject {
                     return
                 }
                 guard let obj = response, let (rows, pages) = LastfmRecentTracksPage.parse(obj) else {
-                    // 大页失败(超时 / 5xx)先换小页从同一条记录接着取,小页也失败才算这一轮失败。
-                    if limit != LastfmHistoryPaging.fallbackPageSize,
+                    // 大页失败(超时 / 5xx)先换小页从同一条记录接着取,小页也失败才算这一轮失败。被拒(要 Pro)换小页一样被拒,不换。
+                    if limit != LastfmHistoryPaging.fallbackPageSize, !keyRejected,
                        let smaller = LastfmHistoryPaging.page(
                            page, convertingFrom: limit, to: LastfmHistoryPaging.fallbackPageSize) {
                         logger.notice("history sync: page \(page, privacy: .public) × \(limit, privacy: .public) failed, retrying as page \(smaller, privacy: .public) × \(LastfmHistoryPaging.fallbackPageSize, privacy: .public)")
@@ -2235,7 +2230,13 @@ final class LastfmStatsService: ObservableObject {
             }
             dailySyncProgress = nil
             if failed {
-                dailySyncFailed = true
+                // 被拒(要 Pro)不是同步失败:不记失败、不占 15 分钟节流,首次全量也不标失败,读通后照常接着扫。
+                let paused = LastfmKeyPolicy.ReadRound.classify(answered: 0, planned: 1, readsRejected: keyRejected) == .paused
+                if paused {
+                    titleFormsLastTopUp = nil
+                } else {
+                    dailySyncFailed = true
+                }
                 if full {
                     // 首次全量失败在半途:落一次断点,下次从这里接着扫,不回到第 1 页。
                     // page 此刻是"正要扫但失败了"的那一页,退一格才是"已确认成功"的页。
@@ -2245,7 +2246,7 @@ final class LastfmStatsService: ObservableObject {
                         saveHistoryCheckpoint()
                     }
                     saveDailySnapshot()
-                    bootstrapState = .failed
+                    bootstrapState = paused ? .notStarted : .failed
                 }
                 return
             }
@@ -2610,6 +2611,7 @@ final class LastfmStatsService: ObservableObject {
     /// 变了,`true`:重建族并把受影响写法的次数标过期 —— 族的成员变了,合并总数必然变,旧值照显、
     /// 后台重取,见 stalePlayCountKeys)。
     private func refreshLocalAliases(rebuildFamilies: Bool) {
+        localAliasRefreshes &+= 1
         if let ready = EnrichCacheReader.localAliasTablesIfComputed {
             applyLocalAliases(ready, rebuildFamilies: rebuildFamilies)
             return
@@ -2679,11 +2681,14 @@ final class LastfmStatsService: ObservableObject {
             localAliasesApplied = true
         }
         localAliasTables = tables
+        localAliasRevision &+= 1
         PlayCountFold.setLocalArtistAliases(tables.artists)
         PlayCountFold.setLocalTitleAliases(tables.titles)
         PlayCountFold.setEntityFamilyAliases(tables.entities)
         PlayCountFold.setAliasWithdrawals(tables.withdrawals.mapValues(\.key))
         PlayCountFold.setScrobbleRewriteAliases(tables.rewrites)
+        // 本机封面兜底按这张表查本机写法:表在列表封面算好之后才到时(启动时常见),当场重算一次
+        if ScrobbleRewriteDisplay.setTable(tables.rewriteDisplay) { refreshLocalCovers() }
         // 受影响的写法先攒起来,等族建好/重建好再按族索引把它们的次数标过期(见 flushLocalAliasStaleMarks):
         // 歌手别名变了 → 这个歌手键、以及新旧代表写法的键;歌名别名变了 → 英文键 + 新旧中文歌名的折叠键。
         for key in Set(old.artists.keys).union(tables.artists.keys) where old.artists[key] != tables.artists[key] {
@@ -2866,9 +2871,9 @@ final class LastfmStatsService: ObservableObject {
 
     /// 歌曲榜、专辑榜的合并口径版本:改 ChartMerge 的分组规则、两种榜的折叠键或取数深度时 +1
     /// (见 StatsSnapshot.mergedChartVersion)。
-    private static let mergedChartVersion = 8
+    private static let mergedChartVersion = 11
     /// 次数表的口径版本,读写快照两处都用它,见 StatsSnapshot.mergedCountsVersion。
-    private static let mergedCountsVersion = 24
+    private static let mergedCountsVersion = 27
 
     /// 快照里允许持久化的 `fetchedAt` 键。榜单键是 `"\(kind)|\(period)"`,跟 `refreshChart`
     /// 拼法一致。
@@ -2965,12 +2970,16 @@ final class LastfmStatsService: ObservableObject {
 
     /// 把榜单上合并后露出的专辑、歌曲连同并进来的其它写法交给引擎预取 Spotify 链接(PlatformPagesWanted)。
     /// 近期时段在前、名次在前,跟引擎查的先后一致。内容没变不重写。
-    private func writePlatformPagesWanted() {
+    /// 两个服务的榜单一起写(Last.fm 的在前),ListenBrainz 榜单变了也调。
+    func writePlatformPagesWanted() {
         var albums: [PlatformPagesWanted.Item] = []
         var tracks: [PlatformPagesWanted.Item] = []
-        for period in Period.allCases {
-            for e in chart(.albums, period) ?? [] { albums += e.spellings.map { .init(artist: $0.artist, name: $0.name) } }
-            for e in chart(.tracks, period) ?? [] { tracks += e.spellings.map { .init(artist: $0.artist, name: $0.name) } }
+        let lb = ListenBrainzStatsService.shared
+        for source in [{ self.chart($0, $1) }, { lb.chart($0, $1) }] as [(ChartKind, Period) -> [ChartEntry]?] {
+            for period in Period.allCases {
+                for e in source(.albums, period) ?? [] { albums += e.spellings.map { .init(artist: $0.artist, name: $0.name) } }
+                for e in source(.tracks, period) ?? [] { tracks += e.spellings.map { .init(artist: $0.artist, name: $0.name) } }
+            }
         }
         let wanted = PlatformPagesWanted(albums: albums, tracks: tracks)
         guard wanted != platformPagesWantedWritten else { return }
@@ -3063,11 +3072,15 @@ final class LastfmStatsService: ObservableObject {
 
     // MARK: - 凭据
 
+    /// `debug/lastfm-credentials?state=none` 盖着时统计服务当作没有 Last.fm 凭据,配置不动。
+    var debugCredentialsHidden = false
+
     /// 用户名以**授权返回的**为准(scrobbleUsername),空了才退回手填时代的 lastfmUser
     /// —— 跟卡片头部"已连接:X"的展示优先级一致,别反过来排:两个字段都有值且不同时,
     /// 头部显示 A、下面统计的却是 B 的账号。
     /// Key 优先账号卡那把,退回老的只读 Key,再经 `LastfmAppKeys.readKey` 挑(没填或被拒时用内置的),同引擎侧 lastfmBridgeAPIKey()。
     private var credentials: (user: String, key: String)? {
+        guard !debugCredentialsHidden else { return nil }
         let c = ConfigStore.shared
         let user = c.lastfmScrobbleUsername.isEmpty ? c.lastfmUser : c.lastfmScrobbleUsername
         let key = LastfmAppKeys.readKey(own: c.lastfmScrobbleAPIKey.isEmpty ? c.lastfmAPIKey : c.lastfmScrobbleAPIKey)
@@ -3283,20 +3296,42 @@ final class LastfmStatsService: ObservableObject {
     private var localCoversStamp: EnrichCacheReader.ContentVersion?
     private let cacheDiskReads = SingleFlightBackgroundRead<EnrichCacheReader.DiskState>()
 
-    /// 本机缓存的已解码版本推进了(App 刚启动那一轮解码完、引擎补上了封面)就重算本机封面兜底。挂在 5 秒的
-    /// feed 定时器上:设置页统计卡那一拍是 2 分钟一次,歌词窗口的停播页、榜单单独开着、又停着播时 feed 不再变化,
-    /// 没有别的入口推动重算,本机补的封面会一直灰着。缓存那几份文件的状态在后台取好再交给读取器,主线程不碰盘
-    /// (14 章决策 252);版本没变只是一次比较。
-    private func refreshLocalCoversOnCacheAdvance() {
-        guard credentials != nil else { return }
+    /// 本机缓存推进了就跟上:别名表(「第 N 次」、榜单合并、ListenBrainz 写法族都读)两边共用,只要套用过就跟,不看 Last.fm 凭据;
+    /// 本机封面兜底、平台链接只给 Last.fm 那份,要有凭据。由 `ListeningStatsHub` 5 秒一拍调:设置页统计卡那一拍是 2 分钟一次,
+    /// 歌词窗口的停播页、榜单单独开着、又停着播时 feed 不再变化,没有别的入口推动重算。缓存那几份文件的状态在后台取好再交给读取器,
+    /// 主线程不碰盘(14 章决策 252);版本没变只是一次比较。见 12 章决策 142。
+    func refreshLocalCachesOnAdvance() {
+        guard credentials != nil || localAliasesApplied else { return }
         let hint = EnrichCacheReader.diskHint
         cacheDiskReads.start(read: { EnrichCacheReader.readDiskState(hint: hint) }) { [weak self] disk in
             EnrichCacheReader.withDiskState(disk) {
-                guard let self, self.credentials != nil,
-                      EnrichCacheReader.decodedContentVersion != self.localCoversStamp else { return }
+                guard let self else { return }
+                if let change = EnrichCacheReader.dropAliasTablesIfSidecarsMoved(), self.localAliasesFollowCache {
+                    self.scheduleLocalAliasRefreshAfterCacheChange(immediately: change == .rewrites)
+                }
+                guard self.credentials != nil else {
+                    self.refreshLocalAliasesIfCacheAdvanced()
+                    return
+                }
+                guard EnrichCacheReader.decodedContentVersion != self.localCoversStamp else { return }
                 self.refreshLocalCoversIfCacheChanged()
             }
         }
+    }
+
+    /// 别名表要跟着本机缓存重推:Last.fm 写法索引读过,或 ListenBrainz 收听历史已经套用过一版。
+    private var localAliasesFollowCache: Bool { titleFormsLoaded || localAliasesApplied }
+
+    /// 没连 Last.fm 时只跟别名表:读取器已解码的版本推进了(引擎补了歌名、歌手别名)就排一次节流的重推。不推动解码、
+    /// 不算封面兜底和平台链接;读取器靠歌词那条路推进。
+    private var localAliasCacheStamp: EnrichCacheReader.ContentVersion?
+    private func refreshLocalAliasesIfCacheAdvanced() {
+        guard localAliasesApplied, EnrichCacheReader.hasDecodedEntries else { return }
+        let stamp = EnrichCacheReader.decodedContentVersion
+        guard stamp != localAliasCacheStamp else { return }
+        let first = localAliasCacheStamp == nil
+        localAliasCacheStamp = stamp
+        if !first { scheduleLocalAliasRefreshAfterCacheChange() }
     }
 
     /// 本机缓存变了就重算本机封面兜底表。
@@ -3328,7 +3363,7 @@ final class LastfmStatsService: ObservableObject {
         // 同一份缓存还派生第三层歌名别名:引擎刚给某首英文名的歌解析出跟
         // 中文名同一个网易云 id,这一拍就该并族、次数标过期,不等下次启动。写法索引没加载时
         // 不动 —— loadTitleForms 自己会在建族前灌一次。
-        if titleFormsLoaded { scheduleLocalAliasRefreshAfterCacheChange() }
+        if localAliasesFollowCache { scheduleLocalAliasRefreshAfterCacheChange() }
     }
 
     /// 缓存变化触发的别名重算,节流到 `localAliasRefreshInterval` 一次。
@@ -3336,13 +3371,15 @@ final class LastfmStatsService: ObservableObject {
     /// 两张表每次都要把本机缓存九千多条的歌词正文整份过一遍(`EnrichTitleAliases.derive`),一次就是几秒 CPU;
     /// 而缓存的已解码版本在补搜 / 全量扫库期间每处理一首就推进一次(约 13 秒),每推进一次就整份重算的话,
     /// 一个核心会断断续续地满载一整天。别名只影响「第 N 次听」按族合并,晚几分钟跟上没有代价:期间再有变化只排
-    /// 一次到点的补算,不丢最后那一版。
-    private func scheduleLocalAliasRefreshAfterCacheChange() {
+    /// 一次到点的补算,不丢最后那一版。`immediately`:引擎刚写了编目结论(一首歌一次),不节流,排着的补算一起取消。
+    private func scheduleLocalAliasRefreshAfterCacheChange(immediately: Bool = false) {
         let now = Date()
-        guard let last = lastLocalAliasRefreshAt,
+        guard !immediately, let last = lastLocalAliasRefreshAt,
               now.timeIntervalSince(last) < Self.localAliasRefreshInterval else {
+            pendingLocalAliasRefresh?.cancel()
+            pendingLocalAliasRefresh = nil
             lastLocalAliasRefreshAt = now
-            refreshLocalAliases(rebuildFamilies: true)
+            refreshLocalAliases(rebuildFamilies: titleFormsLoaded)
             return
         }
         guard pendingLocalAliasRefresh == nil else { return }
@@ -3351,14 +3388,24 @@ final class LastfmStatsService: ObservableObject {
             try? await Task.sleep(for: .seconds(wait))
             guard let self, !Task.isCancelled else { return }
             self.pendingLocalAliasRefresh = nil
-            guard self.titleFormsLoaded else { return }
+            guard self.localAliasesFollowCache else { return }
             self.lastLocalAliasRefreshAt = Date()
-            self.refreshLocalAliases(rebuildFamilies: true)
+            self.refreshLocalAliases(rebuildFamilies: self.titleFormsLoaded)
         }
     }
 
     private static let localAliasRefreshInterval: TimeInterval = 300
+    /// 别名表每套用一版加一。ListenBrainz 的写法族索引(`ListenBrainzHistorySync`)跟着它重建,两边按同一份表归并。
+    @Published private(set) var localAliasRevision = 0
+
+    /// 别名表还没套用过(没连 Last.fm、写法索引没读过)时套用一次:ListenBrainz「第 N 次听」按写法族归并也读 `PlayCountFold` 全局那份表。
+    func ensureLocalAliasesApplied() {
+        guard !localAliasesApplied else { return }
+        refreshLocalAliases(rebuildFamilies: titleFormsLoaded)
+    }
     private var lastLocalAliasRefreshAt: Date?
+    /// 别名表重算排过几次(表没变时不加 `localAliasRevision`),`debug/state` 用。
+    private var localAliasRefreshes = 0
     private var pendingLocalAliasRefresh: Task<Void, Never>?
 
     /// 「歌手来自哪里」卡的数据(引擎 artistregions.go 写,`ArtistRegions`),键是 Last.fm 时段名。只读。
@@ -3426,8 +3473,8 @@ final class LastfmStatsService: ObservableObject {
     @discardableResult
     private func refreshLocalCovers() -> Bool {
         let rows = recent + (onThisDay?.top.map(\.track) ?? [])
-        // 行和缓存都没动 → 算出来跟上次逐字节相同,直接留着(理由见 localCoversInputs)。
-        let keys = rows.map {
+        // 行、缓存和改写显示表都没动 → 算出来跟上次逐字节相同,直接留着(理由见 localCoversInputs)。
+        let keys = ["rewrites\u{1}\(ScrobbleRewriteDisplay.revision)"] + rows.map {
             "\(Self.playCountKey(artist: $0.artist, title: $0.title))\u{1}\($0.album ?? "")"
         }
         let cacheVersion = EnrichCacheReader.decodedContentVersion
@@ -3441,15 +3488,17 @@ final class LastfmStatsService: ObservableObject {
         var verified: [String: URL] = [:]
         for r in rows {
             let key = Self.playCountKey(artist: r.artist, title: r.title)
+            // 上送写法查不到时按改写成它的本机写法再查(ScrobbleRewriteDisplay)
+            let spellings = ScrobbleRewriteDisplay.coverSpellings(artist: r.artist, title: r.title)
             if out[key] == nil,
-               let url = EnrichCacheReader.coverURL(artist: r.artist, title: r.title, album: r.album ?? "") {
+               let url = spellings.lazy.compactMap({ EnrichCacheReader.coverURL(artist: $0.artist, title: $0.title, album: r.album ?? "") }).first {
                 out[key] = url
             }
             // 专辑核实版单独一张表:只有 cover_album 也对上这一行专辑的图才进来 ——
             // 它有资格**纠正** Last.fm 自带图(见 coverURL(for:) 第①级),普通 localCovers
             // 只配当自带图缺失时的兜底。
             if verified[key] == nil, let album = r.album, !album.isEmpty,
-               let url = EnrichCacheReader.albumVerifiedCoverURL(artist: r.artist, title: r.title, album: album) {
+               let url = spellings.lazy.compactMap({ EnrichCacheReader.albumVerifiedCoverURL(artist: $0.artist, title: $0.title, album: album) }).first {
                 verified[key] = url
             }
         }
@@ -3495,20 +3544,21 @@ final class LastfmStatsService: ObservableObject {
     /// 缓存还没加载好时这一轮什么都查不到,等缓存版本推进(refreshLocalCoversIfCacheChanged)再算。
     private func refreshChartAppLinks() {
         guard chartAppLinksOnScreen else { return }
-        var rows: [String: (kind: ChartKind, artist: String, name: String, variants: [ChartRow])] = [:]
+        var rows: [String: ChartAppLinksResolver.Row] = [:]
         for (chartKey, entries) in charts {
             guard let kind = ChartKind(rawValue: String(chartKey.prefix { $0 != "|" })) else { continue }
             for e in entries {
-                rows[Self.chartLocalCoverKey(kind: kind, artist: e.detail, name: e.name)] = (kind, e.detail, e.name, e.variants ?? [])
+                rows[Self.chartLocalCoverKey(kind: kind, artist: e.detail, name: e.name)] =
+                    .init(kind: kind, artist: e.detail, name: e.name, variants: e.variants ?? [])
             }
         }
         for t in recent {
             let key = Self.chartLocalCoverKey(kind: .tracks, artist: t.artist, name: t.title)
-            if rows[key] == nil { rows[key] = (.tracks, t.artist, t.title, []) }
+            if rows[key] == nil { rows[key] = .init(kind: .tracks, artist: t.artist, name: t.title) }
         }
         if let live = liveLinksTrack {
             let key = Self.chartLocalCoverKey(kind: .tracks, artist: live.artist, name: live.title)
-            if rows[key] == nil { rows[key] = (.tracks, live.artist, live.title, []) }
+            if rows[key] == nil { rows[key] = .init(kind: .tracks, artist: live.artist, name: live.title) }
         }
         let keys = rows.keys.sorted().map { key in
             key + (rows[key]?.variants.map { "\u{1}" + $0.artist + "\u{2}" + $0.name }.joined() ?? "")
@@ -3521,33 +3571,7 @@ final class LastfmStatsService: ObservableObject {
         // 本机缓存还没解过(冷启动)时第一次查询在主线程同步整份解码:交给后台,解好再来
         if !EnrichCacheReader.hasDecodedEntries, awaitCoverLookups(.appLinks) { return }
         chartAppLinksInputs = (keys, cacheVersion, pagesVersion, localAliasTables.artists)
-        let mbids = ArtistPlatformPages.loadMBIDs()
-        let pages = PlatformPagesCache.load()
-        var out: [String: ChartAppLinks] = [:]
-        for key in rows.keys.sorted() {
-            guard let row = rows[key] else { continue }
-            let links: ChartAppLinks?
-            switch row.kind {
-            case .artists:
-                var artist = EnrichCacheReader.chartAppLinks(kind: .artist, artist: row.name, name: "") ?? ChartAppLinks()
-                artist.artistMBID = ArtistPlatformPages.mbid(for: row.name, in: mbids)
-                artist.artistPages = artist.artistMBID.flatMap { pages.artistPages(mbid: $0) }
-                links = artist.isEmpty ? nil : artist
-            case .albums:
-                links = ChartAppLinks.merged(artist: row.artist, name: row.name, variants: row.variants) { artist, name in
-                    var album = EnrichCacheReader.chartAppLinks(kind: .album, artist: artist, name: name) ?? ChartAppLinks()
-                    album.spotify = pages.albumSpotify(artist: artist, album: name)
-                    return album
-                }
-            case .tracks:
-                links = ChartAppLinks.merged(artist: row.artist, name: row.name, variants: row.variants) { artist, name in
-                    var track = EnrichCacheReader.chartAppLinks(kind: .track, artist: artist, name: name) ?? ChartAppLinks()
-                    if track.spotify == nil { track.spotify = pages.trackSpotify(artist: artist, title: name) }
-                    return track
-                }
-            }
-            if let links { out[key] = links }
-        }
+        let out = ChartAppLinksResolver.resolve(rows)
         if out != chartAppLinks { chartAppLinks = out }
     }
 
@@ -4023,10 +4047,10 @@ final class LastfmStatsService: ObservableObject {
                             return (item.key, item.artist, item.album, false, nil, nil,
                                     item.wantsCount, item.zeroIsFinal)
                         }
-                        let res = await self.requestDetailed(method: "track.getinfo", cred: cred,
-                                                             extra: ["artist": item.artist, "track": item.title,
-                                                                     "autocorrect": "1", "username": cred.user],
-                                                             priority: priority)
+                        let res = await self.requestTrackInfo(cred: cred,
+                                                              extra: ["artist": item.artist, "track": item.title,
+                                                                      "autocorrect": "1", "username": cred.user],
+                                                              priority: priority)
                         guard let json = res.json else {
                             // track.getinfo 查无此条,scrobble 却可能在:只有你一个人听过的新条目,
                             // Last.fm 常常不给它建 track 索引(几小时后仍 "Track not found"),
@@ -4224,10 +4248,10 @@ final class LastfmStatsService: ObservableObject {
                                         priority: LastfmRateLimiter.Priority = .interactive) async -> URL? {
         let corrected = await correctedArtistName(artist, cred: cred, priority: priority)
         guard !corrected.isEmpty, corrected != artist else { return nil }
-        guard let json = await request(method: "track.getinfo", cred: cred,
-                                       extra: ["artist": corrected, "track": title,
-                                               "autocorrect": "1"],
-                                       priority: priority)
+        guard let json = await requestTrackInfo(cred: cred,
+                                                extra: ["artist": corrected, "track": title,
+                                                        "autocorrect": "1"],
+                                                priority: priority).json
         else { return nil }
         return imageURL(dig(json, "track", "album", "image"))
     }
@@ -4381,6 +4405,8 @@ final class LastfmStatsService: ObservableObject {
     }
 
     func refreshChart(kind: ChartKind, period: Period) {
+        // 只读请求歇着(要 Pro):不起引擎进程、不发请求、不记失败,读通后榜单卡露面时照常取。
+        guard !readsPaused else { return }
         let key = "\(kind.rawValue)|\(period.rawValue)"
         refreshPeriodListens(period)
         // 切到一档还新鲜的歌手榜也要补头像:合并榜一次拉回四档,当时只补了正在看的那一档,
@@ -4568,10 +4594,10 @@ final class LastfmStatsService: ObservableObject {
                     group.addTask { [weak self] in
                         let key = "\(e.detail)|\(e.name)"
                         guard let self else { return (key, nil) }
-                        let json = await self.request(method: "track.getinfo", cred: cred,
-                                                      extra: ["artist": e.detail, "track": e.name,
-                                                              "autocorrect": "1"],
-                                                      priority: priority)
+                        let json = await self.requestTrackInfo(cred: cred,
+                                                               extra: ["artist": e.detail, "track": e.name,
+                                                                       "autocorrect": "1"],
+                                                               priority: priority).json
                         guard let json else { return (key, nil) }
                         let image = await MainActor.run {
                             self.imageURL(self.dig(json, "track", "album", "image"))
@@ -4846,6 +4872,37 @@ final class LastfmStatsService: ObservableObject {
         }
     }
 
+    /// 停播页「你的常听」那几位查头像,同歌手榜(`resolveAvatars`)。
+    func resolveIdleArtistAvatars(_ names: [String]) {
+        resolveAvatars(names: names)
+    }
+
+    /// 「你的常听 · 近 7 天」:`start` 起的收听逐页取完(`user.getrecenttracks`,每页 200 条,最多 `weekArtistsMaxPages` 页),
+    /// 按原样署名数成歌手行,合并写法交给调用方。正在播放那条不算。读接口歇着、页数超上限、哪一页没取到、中途换了账号时 nil:
+    /// 拿部分收听数出来的前几位不准,宁缺不画。窗口跟「近 7 天」的日桶同一个起点,见 12 章决策 200。
+    func weekArtistTally(from start: Date) async -> [ListenBrainzStats.Row]? {
+        guard let cred = credentials, !readsPaused, !keyRejected else { return nil }
+        let epoch = accountEpoch
+        let base = ["from": String(Int(start.timeIntervalSince1970)), "limit": "200"]
+        guard let first = await request(method: "user.getrecenttracks", cred: cred, extra: base, priority: .background),
+              epoch == accountEpoch
+        else { return nil }
+        let totalPages = Int(dig(first, "recenttracks", "@attr", "totalPages") as? String ?? "") ?? 1
+        guard totalPages <= Self.weekArtistsMaxPages else { return nil }
+        var rows = parseRecent(first).filter { $0.date != nil }
+        if totalPages > 1 {
+            for page in 2...totalPages {
+                guard let more = await request(method: "user.getrecenttracks", cred: cred,
+                                               extra: base.merging(["page": String(page)]) { _, new in new }, priority: .background),
+                      epoch == accountEpoch
+                else { return nil }
+                rows.append(contentsOf: parseRecent(more).filter { $0.date != nil })
+            }
+        }
+        return IdleListeningStats.artistTally(rows.map(\.artist))
+    }
+    static let weekArtistsMaxPages = 10
+
     /// 让引擎去查一批歌手头像。失败静默 —— 头像是锦上添花,查不到就显示首字母,
     /// 不值得占一条错误提示。
     private func resolveAvatars(names: [String]) {
@@ -4859,11 +4916,24 @@ final class LastfmStatsService: ObservableObject {
         }
         let enginePath = LyrimusePaths.bundledEnginePath
         Task.detached(priority: .utility) {
-            for batch in batches { await Self.runAvatarLookup(batch, enginePath: enginePath) }
+            for batch in batches {
+                let map = await Self.lookupAvatars(batch, enginePath: enginePath)
+                await MainActor.run {
+                    let svc = LastfmStatsService.shared
+                    guard let map else {
+                        svc.avatarRequested.subtract(batch)
+                        return
+                    }
+                    for (name, url) in map { svc.artistAvatars[name] = url }
+                    svc.scheduleSnapshotSave()
+                }
+            }
         }
     }
 
-    private nonisolated static func runAvatarLookup(_ missing: [String], enginePath: String) async {
+    /// 引擎 `artist-avatars` 查一批(最多 10 个)歌手头像:名字 → 头像地址,查不到的名字不在结果里;进程起不来、输出认不出时 nil。
+    /// 两个服务的歌手榜共用。
+    nonisolated static func lookupAvatars(_ missing: [String], enginePath: String) async -> [String: URL]? {
         do {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: enginePath)
@@ -4878,8 +4948,7 @@ final class LastfmStatsService: ObservableObject {
                 try process.run()
             } catch {
                 logger.notice("artist-avatars: launch failed: \(error.localizedDescription, privacy: .public)")
-                await MainActor.run { LastfmStatsService.shared.avatarRequested.subtract(missing) }
-                return
+                return nil
             }
             let stderrDrain = PipeDrain(errPipe.fileHandleForReading)
             // 看门狗:冷缓存串行解析 10 个名字最坏约一分钟(每名 6s 超时),75 秒兜底,
@@ -4894,15 +4963,13 @@ final class LastfmStatsService: ObservableObject {
             guard let map = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
                 let err = String(data: stderrDrain.wait(), encoding: .utf8)?.prefix(300) ?? ""
                 logger.notice("artist-avatars failed (exit \(process.terminationStatus)): \(String(err), privacy: .public)")
-                await MainActor.run { LastfmStatsService.shared.avatarRequested.subtract(missing) }
-                return
+                return nil
             }
-            await MainActor.run {
-                for (name, url) in map where !url.isEmpty {
-                    if let u = URL(string: url) { LastfmStatsService.shared.artistAvatars[name] = u }
-                }
-                LastfmStatsService.shared.scheduleSnapshotSave()
+            var out: [String: URL] = [:]
+            for (name, url) in map where !url.isEmpty {
+                if let u = URL(string: url) { out[name] = u }
             }
+            return out
         }
     }
 
@@ -4962,6 +5029,27 @@ final class LastfmStatsService: ObservableObject {
         await requestDetailed(method: method, cred: cred, extra: extra, priority: priority).json
     }
 
+    /// 统计这边的 `track.getinfo`(收听次数、最近记录和歌曲榜的封面)都走这里:没问成且 key 被拒(`keyRejected`,要 Pro、key 失效)时
+    /// 这个账号和 key 歇 `LastfmKeyPolicy.recheck`,期间不发、交回没答上来,调用处按「这次没拿到」处理、不记定论;问成了撤掉。
+    /// 别的失败不歇,照旧下一轮重问。简介兜底那几问不走这里(`EditorialNotesStore` 自己歇)。见 12 章决策 119。
+    private func requestTrackInfo(cred: (user: String, key: String), extra: [String: String],
+                                  priority: LastfmRateLimiter.Priority = .interactive) async -> (json: [String: Any]?, notFound: Bool) {
+        let holder = "\(cred.user)|\(cred.key)"
+        let held = { [weak self] in self?.trackInfoHold.held(holder, now: Date()) ?? true }
+        guard !held() else {
+            logger.debug("track.getinfo: held after the key was rejected")
+            return (nil, false)
+        }
+        let res = await requestDetailed(method: "track.getinfo", cred: cred, extra: extra, priority: priority, held: held)
+        if res.json != nil || res.notFound {
+            trackInfoHold.noteAnswered(holder)
+        } else if keyRejected, !held() {
+            trackInfoHold.noteRejected(holder, now: Date())
+            logger.notice("track.getinfo: key rejected, holding play-count and cover lookups for \(Int(LastfmKeyPolicy.recheck), privacy: .public)s")
+        }
+        return res
+    }
+
     /// 在后台线程解 JSON。这个类在主线程上,而上一期周榜(`user.getweekly*chart`)这类不限条数的响应
     /// 近一年能有几 MB,放主线程解会卡统计页。
     private nonisolated static func decodeJSONObject(_ data: Data) async throws -> [String: Any]? {
@@ -4977,12 +5065,20 @@ final class LastfmStatsService: ObservableObject {
     ///
     /// 个人 key 被拒、内置 key 没被拒时当场换内置 key 重发一次(`fallbackFrom` 是被拒的那把个人 key),重发成功不算被拒;
     /// 那把个人 key 记进 `LastfmAppKeys.noteOwnReadRejected`,之后的请求直接用内置的。见 12 章决策 117。
+    ///
+    /// `held`:排到限速队列之后、发出去之前再看一眼,为真就不发、交回没答上来(排队期间别的请求撞上 key 被拒,见 `requestTrackInfo`)。
     private func requestDetailed(method: String, cred: (user: String, key: String),
                                  extra: [String: String] = [:],
                                  priority: LastfmRateLimiter.Priority = .interactive,
-                                 fallbackFrom: String? = nil)
+                                 fallbackFrom: String? = nil,
+                                 held: (() -> Bool)? = nil)
         async -> (json: [String: Any]?, notFound: Bool)
     {
+        // 只读请求歇着时一个都不发,交回没答上来(跟真的被拒同一个结果);到点放出去的那一个就是探测。
+        guard !readsPaused else {
+            logger.debug("\(method, privacy: .public): reads paused after the API key was rejected")
+            return (nil, false)
+        }
         var comps = URLComponents(string: "https://ws.audioscrobbler.com/2.0/")!
         var pairs: [(name: String, value: String)] = [
             ("method", method),
@@ -5016,6 +5112,8 @@ final class LastfmStatsService: ObservableObject {
         let backoffCooldowns: [TimeInterval] = [1, 2, 4]
         for attempt in 0...backoffCooldowns.count {
             await LastfmRateLimiter.shared.acquire(priority: priority)
+            if held?() == true { return (nil, false) }
+            if readsPaused { return (nil, false) }
             // 每一次实际发出去的请求(含重试)都单独记一笔——见 NetworkAuditLog 头部
             // 注释,这是"所有对外请求都要记日志"里的一个调用点。
             let requestStart = Date()
@@ -5039,7 +5137,7 @@ final class LastfmStatsService: ObservableObject {
                     if cls == .keyRejected {
                         if let builtinKey = builtinRetryKey(after: cred.key, fallbackFrom: fallbackFrom) {
                             return await requestDetailed(method: method, cred: (cred.user, builtinKey), extra: extra,
-                                                         priority: priority, fallbackFrom: cred.key)
+                                                         priority: priority, fallbackFrom: cred.key, held: held)
                         }
                         noteKeyRejection(true, key: fallbackFrom ?? cred.key)
                     }
@@ -5062,7 +5160,7 @@ final class LastfmStatsService: ObservableObject {
                     if LastfmErrorClassifier.classify(httpStatus: status, code: errCode, message: message) == .keyRejected {
                         if let builtinKey = builtinRetryKey(after: cred.key, fallbackFrom: fallbackFrom) {
                             return await requestDetailed(method: method, cred: (cred.user, builtinKey), extra: extra,
-                                                         priority: priority, fallbackFrom: cred.key)
+                                                         priority: priority, fallbackFrom: cred.key, held: held)
                         }
                         noteKeyRejection(true, key: fallbackFrom ?? cred.key)
                     }
@@ -5118,5 +5216,32 @@ private final class PipeDrain: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return data
+    }
+}
+
+/// 榜单种类在 Last.fm 那边对应的接口和回包路径。
+extension ListeningChartKind {
+    var method: String {
+        switch self {
+        case .artists: return "user.gettopartists"
+        case .albums: return "user.gettopalbums"
+        case .tracks: return "user.gettoptracks"
+        }
+    }
+    /// 响应里列表所在的路径:`topartists.artist` / `topalbums.album` / `toptracks.track`
+    var listPath: (String, String) {
+        switch self {
+        case .artists: return ("topartists", "artist")
+        case .albums: return ("topalbums", "album")
+        case .tracks: return ("toptracks", "track")
+        }
+    }
+    /// 上一期用的周榜接口与列表路径(带 from / to 取任意窗口,见 LyrimuseCore.ChartComparison)。
+    var weeklyChart: (method: String, container: String, item: String) {
+        switch self {
+        case .artists: return ("user.getweeklyartistchart", "weeklyartistchart", "artist")
+        case .albums: return ("user.getweeklyalbumchart", "weeklyalbumchart", "album")
+        case .tracks: return ("user.getweeklytrackchart", "weeklytrackchart", "track")
+        }
     }
 }

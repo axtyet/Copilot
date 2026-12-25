@@ -1,5 +1,7 @@
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 // Lyrimuse 读取"本地正在播放"状态的目标 App——rawValue 跟引擎侧的 playerXxx 常量
 // 逐字对应(两侧现在都由 shared/players.json 生成,不再靠人守),这是两侧通过共享 json
@@ -77,9 +79,11 @@ extension Set where Element == PlaybackPlayer {
     /// 判据同 `playersNeedingAutomation`:播放器本身要不要(`needsFullDiskAccess`,源头
     /// shared/players.json,引擎侧按真实路径对账)+ 含 `auto` 时按超集全部都算。
     /// 同样**不**在这里按「装没装」过滤,那一层留在视图层。
+    /// 例外:「播客」(只读文字稿,`.readsTranscripts`)是系统自带、永远算装了,文字稿又只是可选增强,含 `auto` 时不算进超集,
+    /// 不然所有默认「自动识别」的用户都多一行权限、没授权的还多一条体检缺口;明确勾了它才列。授权过的机器照常读文字稿。
     public var playersNeedingFullDiskAccess: [PlaybackPlayer] {
         let all = PlaybackPlayer.allCases.filter(\.needsFullDiskAccess)
-        guard !contains(.auto) else { return all }
+        guard !contains(.auto) else { return all.filter { $0.fullDiskAccessUse != .readsTranscripts || contains($0) } }
         return all.filter { contains($0) }
     }
 
@@ -154,6 +158,13 @@ public enum PlaybackPlayerPreference {
         // 在那之前读到旧文件时这里照样认。
         let player: String?
         let players: [String]?
+        /// 版本浮层里关掉的版本(见 `PlayerVariants`),每次读这份文件时一起更新。
+        let playerVariantsOff: [String]?
+
+        enum CodingKeys: String, CodingKey {
+            case player, players
+            case playerVariantsOff = "player_variants_off"
+        }
     }
 
     private static let featuresURL = LyrimusePaths.configFile("lyrimuse-features.json")
@@ -181,11 +192,18 @@ public enum PlaybackPlayerPreference {
 
     private static let lastRead = OSAllocatedUnfairLock<Set<PlaybackPlayer>?>(initialState: nil)
 
+    /// features.json 里版本浮层关掉的版本(`player_variants_off`),缺失或解不开为空。纯函数,selftest 覆盖。
+    public static func playerVariantsOff(inFeatures data: Data) -> [String] {
+        (try? JSONDecoder().decode(MinimalFeatureFlags.self, from: data))?.playerVariantsOff ?? []
+    }
+
     private static func readSelected() -> Set<PlaybackPlayer> {
         guard let data = FileIO.read(featuresURL),
               let f = FileIO.decodeJSON(MinimalFeatureFlags.self, from: data, source: featuresURL) else {
+            PlayerVariants.note([])
             return [.auto]
         }
+        PlayerVariants.note(f.playerVariantsOff ?? [])
         if let list = f.players, !list.isEmpty {
             let known = Set(list.compactMap(PlaybackPlayer.init(rawValue:)))
             if !known.isEmpty { return known }
@@ -276,9 +294,9 @@ extension PlaybackPlayer {
         /// 读、按窗口播放条上那颗模式键(酷我 `KuwoModeControl`),按「编辑」菜单里的收藏 / 取消收藏(`KuwoFavoriteControl`),
         /// 失焦时按「播放控制」菜单里的播放 / 暂停、上一首、下一首(`PlaybackMenuControl`)。没有音量。
         case switchesModeAndTransport
-        /// 按它网页播放条上的键(any-listen `AnyListenControls`):播放顺序键、收藏键,失焦时的播放 / 暂停、上一首、下一首。
-        /// 播放顺序、喜欢的状态读它的 config.json 和库,不读界面;没有音量写入。
-        case pressesWebPlayBar
+        /// 按它播放条上的键(any-listen `AnyListenControls`、波点音乐 `BodianControls`):播放顺序键、收藏键,失焦时的播放 / 暂停、
+        /// 上一首、下一首。播放顺序、喜欢的状态读它的设置和库,不读界面;没有音量写入。
+        case pressesPlayBar
     }
 
     /// 不要这项权限的播放器为 nil(`needsAccessibilityPermission`,源头 shared/players.json)。
@@ -295,7 +313,7 @@ extension PlaybackPlayer {
         case .cog: return .calibratesAndPressesPlayMode
         case .iina: return .calibratesAndPressesRepeat
         case .audirvana: return .adjustsModeAndVolume
-        case .anyListen: return .pressesWebPlayBar
+        case .anyListen, .bodian: return .pressesPlayBar
         default: return nil
         }
     }
@@ -308,6 +326,10 @@ extension PlaybackPlayer {
         case readsLyricsQueueFavoritesAndCovers
         /// 只读播放队列,给预解析用(汽水音乐、VOX)。
         case readsQueue
+        /// 读单集的本机文字稿(「播客」,见 `ApplePodcastTranscripts`)。
+        case readsTranscripts
+        /// 读它的歌曲缓存,补系统会话没报的歌曲时长和歌曲页、读上传者登的歌词(街声)。
+        case readsSongCache
     }
 
     /// 不要这项权限的播放器为 nil(`needsFullDiskAccess`,源头 shared/players.json)。
@@ -316,14 +338,16 @@ extension PlaybackPlayer {
         switch self {
         case .soda, .vox, .cog: return .readsQueue
         case .kuwo: return .readsLyricsQueueFavoritesAndCovers
+        case .applePodcasts: return .readsTranscripts
+        case .streetVoiceCN: return .readsSongCache
         default: return .readsLyricsAndQueue
         }
     }
 
     /// 引擎本机数据访问状态里这家的来源名(`localcacheprobe.go` `localCacheClientPaths` 的键):有自家歌词源的就是歌词源的名字,
-    /// VOX、Cog 只读播放列表,用各自的 id(`vox`、`cog`)。
+    /// 没有自家歌词源的用各自的 id(`vox`、`cog`、`apple_podcasts`、`streetvoice_cn`)。波点音乐的歌词按酷我的认,读的却是它自己的目录,也用各自的 id。
     public var localCacheSource: String? {
-        self == .vox || self == .cog ? rawValue : nativeLyricSource
+        self == .vox || self == .cog || self == .applePodcasts || self == .streetVoiceCN || self == .bodian ? rawValue : nativeLyricSource
     }
 
     /// 「自动化」权限替这个播放器做什么。引导页、设置页那张卡的说明按它分开写。
@@ -333,11 +357,14 @@ extension PlaybackPlayer {
         /// 曲目与位置整份靠脚本接口:系统那份播放中歌名歌手为空、换歌后常停在上一首,没授权时连在放哪首都认不准(Kaset);
         /// 系统那份播放中不报位置,没授权时歌词跟不上(VOX)。
         case readsTrack
+        /// 只管控制:失焦时的播放控制、音量、停播页继续播放走它的脚本;没授权时曲目和位置照样认得出(VLC)。
+        case controlsPlayback
     }
 
     /// 不要这项权限的播放器为 nil(`needsAutomationPermission`,源头 shared/players.json)。
     public var automationUse: AutomationUse? {
         guard needsAutomationPermission else { return nil }
+        if self == .vlc { return .controlsPlayback }
         return self == .kaset || self == .vox || self == .audirvana ? .readsTrack : .refinesProgress
     }
 }

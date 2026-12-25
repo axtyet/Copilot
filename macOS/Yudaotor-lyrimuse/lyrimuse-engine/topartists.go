@@ -217,10 +217,15 @@ func budgetedArtistIdentity(budget int) artistIdentityFn {
 		if name == "" {
 			return mbArtistIdentity{}
 		}
-		// 过期的「认不出身份」结论跟没缓存一样,占一份预算重查;缓存里认不出、这次 Last.fm 带了 mbid 的也重查,
-		// 拿这个 mbid 补中文名、写进缓存(那条结论多半是同一位歌手的合唱串先按名字查出来的)。
-		if id, ok := cachedArtistIdentity(name); ok && !artistIdentityNoneExpired(id, time.Now()) && !(id.Mbid == "" && knownMbid != "") {
-			return id
+		if id, ok := cachedArtistIdentity(name); ok {
+			switch artistIdentityWarmAction(name, id, knownMbid, time.Now()) {
+			case artistIdentityKeep:
+				return id
+			case artistIdentityRestamp:
+				id.Rev = artistIdentityRev
+				storeArtistIdentity(name, id)
+				return id
+			}
 		}
 		mu.Lock()
 		if remaining <= 0 {
@@ -233,12 +238,49 @@ func budgetedArtistIdentity(budget int) artistIdentityFn {
 	}
 }
 
+type artistIdentityWarmVerdict int
+
+const (
+	artistIdentityKeep    artistIdentityWarmVerdict = iota // 缓存里这条照用
+	artistIdentityRestamp                                  // 版本过时、mbid 跟榜单给的一样:不联网,改记成现行判据
+	artistIdentityResolve                                  // 占一份预算重新解析
+)
+
+// artistIdentityWarmAction:预热遇到已缓存的名字时怎么办。knownMbid 是榜单行自己的(或同一份榜单里别的写法连过来的)身份。
+//   - 过期的「认不出身份」跟没缓存一样重查;认不出、这次榜单带了 mbid 或别的写法已有身份的也重查
+//     (那条结论多半是同一位歌手的合唱串先按名字查出来的);
+//   - 早于现行判据写下的 mbid:榜单给的就是它则改记版本,给了别的就重查,没给就留给补核(recheckArtistIdentities);
+//   - 按名字搜来的 mbid 跟榜单给的不同:以榜单为准重查。
+func artistIdentityWarmAction(name string, id mbArtistIdentity, knownMbid string, now time.Time) artistIdentityWarmVerdict {
+	switch {
+	case artistIdentityNoneExpired(id, now):
+		return artistIdentityResolve
+	case id.Mbid == "":
+		if knownMbid != "" || artistIdentityBridgeMbid(name) != "" {
+			return artistIdentityResolve
+		}
+		return artistIdentityKeep
+	case artistIdentityStale(id):
+		switch knownMbid {
+		case "":
+			return artistIdentityKeep
+		case id.Mbid:
+			return artistIdentityRestamp
+		}
+		return artistIdentityResolve
+	case id.BySearch && knownMbid != "" && knownMbid != id.Mbid:
+		return artistIdentityResolve
+	}
+	return artistIdentityKeep
+}
+
 // warmArtistIdentityCache 后台预热归并要读的两份缓存:按榜单顺序(播放次数降序,高频歌手优先)
 // 解析前 budget 个未缓存名字的身份并落盘,再把每个名字的别名(名字键、展示名那一步)查一遍。
 // 给 topArtistsDigest 用——归并本体只读缓存(mergeAliasedArtists),不能被 MusicBrainz 限速卡住,
 // 预热放 goroutine 里慢慢做,次日的归并自然吃到。
 func warmArtistIdentityCache(entries []lastfmChartEntry, budget int) {
 	resolve := budgetedArtistIdentity(budget)
+	pool := newChartPoolMbids(entries)
 	for _, e := range entries {
 		artistMergeNameKey(e.Name)
 		artistMergeDisplayName(e.Name)
@@ -249,9 +291,55 @@ func warmArtistIdentityCache(entries []lastfmChartEntry, budget int) {
 			// 这个名字的已知身份传下去,合唱串的 mbid 不属于第一位歌手。
 			mbid = e.Mbid
 		}
+		if mbid == "" {
+			mbid = pool.lookup(first)
+		}
 		resolve(first, mbid)
 	}
 	saveArtistIdentityCache()
+}
+
+// chartPoolMbids:同一份榜单里单人行自带的 mbid,按名字键(artistMergeFold)存。几行同名却带着不同 mbid 的不收。
+type chartPoolMbids map[string]string
+
+func newChartPoolMbids(entries []lastfmChartEntry) chartPoolMbids {
+	pool := chartPoolMbids{}
+	conflict := map[string]bool{}
+	for _, e := range entries {
+		first := artistCreditPrimary(e.Name)
+		if e.Mbid == "" || !strings.EqualFold(strings.TrimSpace(first), strings.TrimSpace(e.Name)) {
+			continue
+		}
+		k := artistMergeFold(first)
+		if prev, ok := pool[k]; ok && prev != e.Mbid {
+			conflict[k] = true
+		}
+		pool[k] = e.Mbid
+	}
+	for k := range conflict {
+		delete(pool, k)
+	}
+	return pool
+}
+
+// lookup:没带 mbid 的行(ListenBrainz 没映射上的写法、合唱串的第一位)从同一份榜单里找身份:同一个写法的单人行,
+// 或别名表、QQ 歌手名认得的另一种写法(「David Tao」→ 同一份榜单里带 mbid 的「陶喆」)。几种写法指向不同的人时不认。
+func (pool chartPoolMbids) lookup(name string) string {
+	if m := pool[artistMergeFold(name)]; m != "" {
+		return m
+	}
+	got := ""
+	for _, alt := range artistIdentityAlternates(name) {
+		m := pool[artistMergeFold(alt)]
+		if m == "" {
+			continue
+		}
+		if got != "" && got != m {
+			return ""
+		}
+		got = m
+	}
+	return got
 }
 
 // mergeAliasedArtists 把 Last.fm 统计里"同一个真人被拆成多条"的记录合并成一条,播放
@@ -366,6 +454,12 @@ type mergedArtist struct {
 // mergeAliasedArtistBuckets 是 mergeAliasedArtistsNamed 的本体,多返回每一行的成员和每条的身份:
 // 歌手地区汇总(artistregions.go)要从成员里取 mbid,显示名与次数跟歌手榜同一套。
 func mergeAliasedArtistBuckets(entries []lastfmChartEntry, resolve artistIdentityFn, nameKey, displayName func(string) string) ([]mergedArtist, []mbArtistIdentity) {
+	return mergeAliasedArtistBucketsCanonical(entries, nil, resolve, nameKey, displayName)
+}
+
+// mergeAliasedArtistBucketsCanonical 同 mergeAliasedArtistBuckets,canonical 跟 entries 一一对应(可为 nil):这一行在统计服务端那边的
+// 规范名(带 MBID 的那一行),没有为空。显示名排在中文写法之后、桶里挑的写法之前。见 12 章决策 141。
+func mergeAliasedArtistBucketsCanonical(entries []lastfmChartEntry, canonical []string, resolve artistIdentityFn, nameKey, displayName func(string) string) ([]mergedArtist, []mbArtistIdentity) {
 	n := len(entries)
 	find, ids := artistMergeGroups(entries, resolve, nameKey)
 
@@ -383,6 +477,7 @@ func mergeAliasedArtistBuckets(entries []lastfmChartEntry, resolve artistIdentit
 		nameParts int    // 上面那个名字的 artistCreditParts 段数,用来比较谁更像"本名"
 		hanName   string // 桶里第一个(=播放最多的)单人中文成员名,见下面挑选注释
 		zh        string // 身份解析给出的中文名(桶里没有任何中文成员名时的显示兜底)
+		canonical string // 桶里第一个带服务端规范名的成员的规范名
 		playCount int
 		members   []int
 	}
@@ -397,8 +492,13 @@ func mergeAliasedArtistBuckets(entries []lastfmChartEntry, resolve artistIdentit
 			b = &bucket{name: display, nameParts: parts}
 			buckets[root] = b
 			order = append(order, root)
-		} else if parts < b.nameParts {
+		} else if parts < b.nameParts || (parts == b.nameParts && artistNameShouts(b.name) && !artistNameShouts(display) &&
+			strings.EqualFold(b.name, display)) {
+			// 只差大小写的两种写法不挑全大写的(PRINCE / Prince)。
 			b.name, b.nameParts = display, parts
+		}
+		if b.canonical == "" && i < len(canonical) {
+			b.canonical = canonical[i]
 		}
 		// 中文成员名单独一条挑选轨:这个库的主体是华语音乐,同一个人有中文写法时
 		// 中文就是"本库常用名"(用户核对 Top100 的直接反馈——"窦靖童"和
@@ -422,11 +522,13 @@ func mergeAliasedArtistBuckets(entries []lastfmChartEntry, resolve artistIdentit
 		b := buckets[root]
 		name := b.name
 		// 显示名优先级:桶里真实出现过的中文成员名 > 身份解析的中文名(桶里全是罗马
-		// 写法时,如 "Ronghao Li"→"李荣浩") > 主轨挑出的名字。
+		// 写法时,如 "Ronghao Li"→"李荣浩") > 服务端规范名 > 主轨挑出的名字。
 		if b.hanName != "" {
 			name = b.hanName
 		} else if b.zh != "" {
 			name = b.zh
+		} else if b.canonical != "" {
+			name = b.canonical
 		}
 		out = append(out, mergedArtist{lastfmChartEntry: lastfmChartEntry{Name: name, PlayCount: b.playCount}, members: b.members})
 	}
@@ -434,6 +536,21 @@ func mergeAliasedArtistBuckets(entries []lastfmChartEntry, resolve artistIdentit
 	// sort.Slice 的不稳定性会让平分名次每次刷新随机跳。
 	sort.SliceStable(out, func(i, j int) bool { return out[i].PlayCount > out[j].PlayCount })
 	return out, ids
+}
+
+// artistNameShouts:写法里有大小写之分的字母至少两个、全是大写(PRINCE、JENNIE)。没有大小写的文字(中日韩)不算。
+func artistNameShouts(name string) bool {
+	cased := 0
+	for _, r := range name {
+		if unicode.ToLower(r) == unicode.ToUpper(r) {
+			continue
+		}
+		if !unicode.IsUpper(r) {
+			return false
+		}
+		cased++
+	}
+	return cased >= 2
 }
 
 // resolveArtistAvatar 给一个歌手名找头像图——优先 QQ 音乐(qqSingerAvatar,这个项目
@@ -548,10 +665,12 @@ func avatarNameMatches(want, got string) bool {
 // topArtistsDigest 检查(至多每 topArtistsCheckInterval 一次)要不要重新计算"历史播放
 // Top10歌手"并推给状态中继——这块内容不需要实时,跟 weeklyDigest 一起在后台任务里跑
 // (runDigestsAsync),检查间隔大得多。复用跟 weeklyDigest
-// 同一套 Last.fm 凭证,没配置就整体跳过;还要求 StateRelayURL 已配置(数据要推给网页读
-// 的中继,没配这个推了也没地方读)。
+// 同一套 Last.fm 凭证;推送还要求 StateRelayURL 已配置(数据要推给网页读的中继,没配这个推了也没地方读)。
+// 没连 Last.fm、或 Last.fm 歌手榜取不到(读接口被拒、网络错)时,身份缓存预热和网页推送都改走 ListenBrainz 歌手榜
+// (lbArtistIdentityWarm)。
 func (p *poller) topArtistsDigest(now time.Time, env digestEnv) {
 	if env.cfg.LastfmUser == "" || env.cfg.lastfmBridgeAPIKey() == "" {
+		p.lbArtistIdentityWarm(now, env)
 		return
 	}
 	relay := env.cfg.StateRelayURL != ""
@@ -569,6 +688,7 @@ func (p *poller) topArtistsDigest(now time.Time, env digestEnv) {
 
 	entries, err := lastfmTopArtists(env.ctx, env.cfg.LastfmUser, env.cfg.lastfmBridgeAPIKey(), topArtistsFetchPool)
 	if err != nil || len(entries) == 0 {
+		p.lbArtistIdentityWarm(now, env)
 		return
 	}
 	// 缓存预热单开 goroutine:MusicBrainz 全局 1.1s 限速、整池预热要 ~1 分钟,不能在这里等。
@@ -580,7 +700,17 @@ func (p *poller) topArtistsDigest(now time.Time, env digestEnv) {
 	if !relay {
 		return // 数据要推给网页读的中继;没配这个推了也没地方读
 	}
-	merged := mergeAliasedArtists(entries)
+	p.pushTopArtistsToRelay(now, env, entries, &p.topArtistsLastCheckedAt)
+}
+
+// pushTopArtistsToRelay 把一份歌手榜(Last.fm overall 或 ListenBrainz all_time)合并同人写法,交给 pushTopArtistRowsToRelay。
+func (p *poller) pushTopArtistsToRelay(now time.Time, env digestEnv, entries []lastfmChartEntry, lastChecked *time.Time) {
+	p.pushTopArtistRowsToRelay(now, env, mergeAliasedArtists(entries), lastChecked)
+}
+
+// pushTopArtistRowsToRelay 把已经合并好的歌手榜截前 topArtistsN、配上头像推给中继。
+// lastChecked 是这条来源自己的节流时刻:额度用完时清零,到点后的第一轮重推。
+func (p *poller) pushTopArtistRowsToRelay(now time.Time, env digestEnv, merged []lastfmChartEntry, lastChecked *time.Time) {
 	if len(merged) > topArtistsN {
 		merged = merged[:topArtistsN]
 	}
@@ -612,7 +742,7 @@ func (p *poller) topArtistsDigest(now time.Time, env digestEnv) {
 		// 额度用完:交给主循环停推到 UTC 0 点,这次检查不算,到点后重推。别的失败不存状态,下个检查周期(至多 24h 后)自然重试。
 		p.noteRelayQuotaHit(err, now)
 		if p.relayQuotaHitPending.Load() != nil {
-			p.topArtistsLastCheckedAt = time.Time{}
+			*lastChecked = time.Time{}
 		}
 		return
 	}

@@ -1,4 +1,5 @@
 import AppKit
+import LyrimuseCore
 import SwiftUI
 
 // 统一的"?"帮助按钮——点击弹出一个 popover,放更详细的说明、可选再带一个跳官方文档的
@@ -30,7 +31,7 @@ struct HelpButton: View {
                     // 时完全无响应),NSWorkspace.shared.open 是这个项目里已经验证过能正常
                     // 工作的开文件/开链接方式(见 SettingsView.swift「打开歌词文件夹」),对
                     // http(s) 链接同样有效(交给默认浏览器打开),统一用这一种方式两种场景都覆盖。
-                    Button(docTitle) { NSWorkspace.shared.open(docURL) }
+                    Button(docTitle) { ExternalOpener.open(docURL) }
                         .buttonStyle(.link)
                         .font(.callout)
                 }
@@ -126,13 +127,23 @@ struct QuickHelpLabel<Content: View>: View {
 
 /// 一颗玻璃小圆钮(默认 ⓘ),悬停或点击弹出一句说明。时序与「点开的一直留着」同 `QuickHelpLabel`。
 /// `warning` 为真时换成橙色感叹号,说明那一处有东西没显示出来、点开看为什么。
-struct GlassInfoButton: View {
+/// `actions` 是说明下面一排按钮,参数是收起浮层的动作;指针移进浮层也算还在悬停,不然移过去点按钮之前浮层就收了。
+/// `debug/hover-note?q=` 匹配 `text` 时直接弹出、当作点开的(14 章决策 205)。
+struct GlassInfoButton<Actions: View>: View {
     let text: String
     var warning = false
+    /// 圆钮直径;跟 12pt 小字排在一行时用 18,别撑高那一行。
+    var diameter: CGFloat = 22
+    var popoverWidth: CGFloat = 260
+    @ViewBuilder var actions: (_ close: @escaping () -> Void) -> Actions
 
     @State private var isPresented = false
     @State private var pinnedByClick = false
     @State private var hoverTask: Task<Void, Never>?
+    @State private var anchorHovered = false
+    @State private var popoverHovered = false
+    /// `debug/hover-note` 点到了这条说明。
+    @State private var debugForced = false
 
     var body: some View {
         Button {
@@ -141,39 +152,80 @@ struct GlassInfoButton: View {
             isPresented = true
         } label: {
             Image(systemName: warning ? "exclamationmark" : "info")
-                .font(.system(size: 9.5, weight: .bold))
+                .font(.system(size: diameter * 0.43, weight: .bold))
                 .foregroundStyle(warning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
-                .frame(width: 22, height: 22)
+                .frame(width: diameter, height: diameter)
                 .contentShape(Circle())
         }
         .buttonStyle(SettingsGlassHoverButtonStyle(isOpen: isPresented, pressScale: 0.9))
-        .settingsCardBackground(cornerRadius: 11)
+        .settingsCardBackground(cornerRadius: diameter / 2)
         .accessibilityLabel(text)
-        .onHover { inside in
-            hoverTask?.cancel()
-            hoverTask = Task {
-                try? await Task.sleep(for: HoverPopoverTiming.delay(entering: inside))
-                guard !Task.isCancelled else { return }
-                if inside {
-                    isPresented = true
-                } else if !pinnedByClick {
-                    isPresented = false
+        .onHover { anchorHovered = $0; scheduleHover() }
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            // 弹层继承挂它那个视图的环境:按钮常跟标签、数字排在一行、整行设了 lineLimit(1) 和次要色,不放开的话说明被截成一行。
+            // 说明按换行分段,段间留一点空:一段折成两行时跟下一段分得开。
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(text.components(separatedBy: "\n").enumerated()), id: \.offset) { _, paragraph in
+                        Text(paragraph)
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if Actions.self != EmptyView.self {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        actions { isPresented = false }
+                    }
+                    .font(.callout)
+                    .settingsGlassButtons()
                 }
             }
-        }
-        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            // 弹层继承挂它那个视图的环境:按钮常跟标签、数字排在一行、整行设了 lineLimit(1),不放开的话说明被截成一行。
-            Text(text)
-                .font(.callout)
-                .lineLimit(nil)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(12)
-                .frame(maxWidth: 260, alignment: .leading)
+            .padding(12)
+            .frame(maxWidth: popoverWidth, alignment: .leading)
+            .onHover { popoverHovered = $0; scheduleHover() }
         }
         .onChange(of: isPresented) { _, shown in
-            if !shown { pinnedByClick = false }
+            if !shown { pinnedByClick = false; popoverHovered = false; debugForced = false }
+        }
+        .onAppear { applyDebugQuery(DebugDeepLinks.hoverNoteQuery) }
+        .onReceive(NotificationCenter.default.publisher(for: DebugDeepLinks.hoverNoteNotification)) { note in
+            applyDebugQuery(note.object as? String ?? "")
         }
         .onDisappear { hoverTask?.cancel() }
+    }
+
+    /// 指针在圆钮或浮层上算悬停,两处都离开才收(点开的不收)。
+    private func scheduleHover() {
+        let inside = anchorHovered || popoverHovered
+        hoverTask?.cancel()
+        hoverTask = Task {
+            try? await Task.sleep(for: HoverPopoverTiming.delay(entering: inside))
+            guard !Task.isCancelled else { return }
+            if inside {
+                isPresented = true
+            } else if !pinnedByClick {
+                isPresented = false
+            }
+        }
+    }
+
+    private func applyDebugQuery(_ query: String) {
+        if !query.isEmpty, text.contains(query) {
+            debugForced = true
+            pinnedByClick = true
+            isPresented = true
+        } else if debugForced {
+            isPresented = false
+        }
+    }
+}
+
+extension GlassInfoButton where Actions == EmptyView {
+    init(text: String, warning: Bool = false) {
+        self.init(text: text, warning: warning) { _ in EmptyView() }
     }
 }
 
@@ -188,6 +240,7 @@ struct GlassInfoButton: View {
 /// 到点先按锚点在屏幕上的位置核对指针还在不在,弹出后每 0.25 秒再核对一次,不在就收。见 14 章决策 118。
 private struct HoverNote: ViewModifier {
     let text: String?
+    let arrowEdge: Edge
     /// 鼠标停够了、还没移开。弹不弹每次刷新时按当下的 text 算,别在计时到点那一刻定:计时期间点一下卡片会改它的
     /// 状态,说明可能随之变成没有,到点时手里那份 text 已经过期。
     @State private var hovering = false
@@ -226,7 +279,7 @@ private struct HoverNote: ViewModifier {
             }
             .popover(isPresented: Binding(get: { (hovering || debugForced) && text != nil },
                                           set: { if !$0 { hovering = false; debugForced = false } }),
-                     arrowEdge: .bottom) {
+                     arrowEdge: arrowEdge) {
                 Text(text ?? "")
                     .font(.callout)
                     .lineLimit(nil)
@@ -269,6 +322,8 @@ private struct HoverAnchorView: NSViewRepresentable {
 }
 
 extension View {
-    /// 悬停一会儿弹一句说明(见 `HoverNote`);text 为 nil 时不弹。
-    func hoverNote(_ text: String?) -> some View { modifier(HoverNote(text: text)) }
+    /// 悬停一会儿弹一句说明(见 `HoverNote`);text 为 nil 时不弹。气泡默认在下面,`arrowEdge` 换边。
+    func hoverNote(_ text: String?, arrowEdge: Edge = .bottom) -> some View {
+        modifier(HoverNote(text: text, arrowEdge: arrowEdge))
+    }
 }

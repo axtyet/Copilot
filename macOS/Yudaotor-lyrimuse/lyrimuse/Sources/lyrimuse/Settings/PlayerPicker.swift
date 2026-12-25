@@ -22,6 +22,8 @@ struct PlayerPicker<Trailing: View>: View {
     // 播放器查一遍 LaunchServices;走一份几秒内有效的缓存。真正刷新仍是下面的 refreshInstalled。
     @State private var installed: Set<PlaybackPlayer> = InstalledPlayersCache.current()
     @State private var showsMore = false
+    /// 开着版本浮层的那一格(`PlayerVariantsLine`),只在设置页的方块格上有。
+    @State private var variantsOpen: PlaybackPlayer?
 
     init(features: FeatureSettingsStore, compact: Bool = false, @ViewBuilder trailing: @escaping () -> Trailing) {
         self.features = features
@@ -75,22 +77,43 @@ struct PlayerPicker<Trailing: View>: View {
     }
 
     /// 紧凑模式的网格:5 列方块格,末尾一格「更多播放器(N)」点开同一个弹层。列数用 `compactColumns`,
-    /// 设置页另外两组(网页、已信任)也用它,三组的格子一样大。
+    /// 设置页另外两组(网页、已信任)也用它,三组的格子一样宽。
+    /// 有几个版本的格子在名字下面写版本(`PlayerVariantsLine`);它所在那一行的每一格都空出这一行(`reservesSubline`),
+    /// 同一行一样高、图标对齐,整行都没有版本的照常高(`PlayerPickerLayout.sublineRows`)。
+    /// 「更多播放器」那一格按紧跟在 `main` 后面算行号:设置页不传 `trailing`。
     private func compactGrid(_ tiles: PlayerPickerLayout.Tiles) -> some View {
-        LazyVGrid(columns: Self.compactColumns, spacing: 8) {
-            ForEach(tiles.main) { player in
+        let rows = PlayerPickerLayout.sublineRows(main: tiles.main, columns: Self.compactColumnCount)
+        return LazyVGrid(columns: Self.compactColumns, spacing: 8) {
+            ForEach(Array(tiles.main.enumerated()), id: \.element) { index, player in
                 let isSelected = features.players.contains(player)
-                PlayerCompactTile(player: player,
-                                  isSelected: isSelected,
-                                  isCoveredByAuto: isAutoDetect && !isSelected,
-                                  isInstalled: installed.contains(player)) {
+                let tile = PlayerCompactTile(player: player,
+                                             isSelected: isSelected,
+                                             isCoveredByAuto: isAutoDetect && !isSelected,
+                                             isInstalled: installed.contains(player),
+                                             reservesSubline: rows.contains(index / Self.compactColumnCount)) {
                     toggle(player)
+                }
+                tile.overlayPreferenceValue(CompactTileSubline.AnchorKey.self) { anchor in
+                    if let anchor, !PlayerVariants.variants(of: player).isEmpty {
+                        GeometryReader { proxy in
+                            let rect = proxy[anchor]
+                            PlayerVariantsLine(player: player, features: features, faded: tile.faded,
+                                               isPresented: Binding(
+                                                   get: { variantsOpen == player },
+                                                   set: { open in
+                                                       if open { variantsOpen = player } else if variantsOpen == player { variantsOpen = nil }
+                                                   }))
+                                .frame(maxWidth: rect.width + 2 * CompactTileSubline.overhang)
+                                .position(x: rect.midX, y: rect.midY)
+                        }
+                    }
                 }
             }
             trailing()
             if !tiles.more.isEmpty {
                 Button { showsMore = true } label: {
-                    CompactTileLabel(title: String(format: L10n.t("更多播放器（%d）"), tiles.more.count), dimmed: true) {
+                    CompactTileLabel(title: String(format: L10n.t("更多播放器（%d）"), tiles.more.count), dimmed: true,
+                                     reservesSubline: rows.contains(tiles.main.count / Self.compactColumnCount)) {
                         Image(systemName: "ellipsis.circle")
                             .font(.system(size: 18))
                             .foregroundStyle(.secondary)
@@ -106,6 +129,10 @@ struct PlayerPicker<Trailing: View>: View {
             }
         }
         .frame(maxWidth: .infinity)
+        .onReceive(NotificationCenter.default.publisher(for: DebugDeepLinks.playerVariantsNotification)) { note in
+            let open = (note.object as? String).flatMap(PlaybackPlayer.init(rawValue:))
+            variantsOpen = open.flatMap { PlayerVariants.variants(of: $0).isEmpty ? nil : $0 }
+        }
     }
 
     /// 设置页方块格的列。窗口默认宽度下一格约 108pt,「Amazon Music」「Microsoft Edge」放得下。

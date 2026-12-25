@@ -1,6 +1,8 @@
 import ApplicationServices
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// foobar2000 的播放顺序:菜单栏 Playback 里「Order」子菜单的七项恰好一项打勾(Default、Repeat (playlist)、Repeat (track)、
 /// Random、Shuffle (tracks / albums / folders)),对那一项 `AXPress` 切过去。界面只有英文,按标题认;子菜单是同时有
@@ -72,6 +74,10 @@ public enum FoobarMenuControl {
     /// 「Order」子菜单的各项(标题去掉首尾空白)。
     private static func orderItems() -> [(title: String, element: AXUIElement)]? {
         guard let bar = MenuBarAX.menuBar(bundleID: bundleID) else { return nil }
+        return orderItems(in: bar).notingMenu(bundleID, .mode, in: bar)
+    }
+
+    private static func orderItems(in bar: AXUIElement) -> [(title: String, element: AXUIElement)]? {
         for top in MenuBarAX.menuChildren(bar) {
             for entry in MenuBarAX.menuChildren(top) {
                 let sub = MenuBarAX.menuChildren(entry).map {

@@ -86,6 +86,23 @@ func kugouIPadLocalLyricDir() string {
 		"Application Support/com.kugou.kugou1002/Caches/kgLyric"))
 }
 
+// kugouLiteLocalDirOverride 让单测把酷狗概念版的目录指到临时路径。空 = 用真实路径。
+var kugouLiteLocalDirOverride string
+
+// kugouLiteLocalLyricDir 是酷狗概念版(iOS 应用跑在 Apple 芯片 Mac 上,bundle id com.kugou.kgyouth)的歌词缓存目录,
+// 同一种 KRC、同样的起名,跟 iPad 版一样合进 Mac 版那份索引,成败不记进 "kugou" 的访问状态。见 02 章决策 361。
+func kugouLiteLocalLyricDir() string {
+	if kugouLiteLocalDirOverride != "" {
+		return kugouLiteLocalDirOverride
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return otherAppContainer(filepath.Join(home, "Library/Containers/com.kugou.kgyouth/Data/Library",
+		"Application Support/com.kugou.kgyouth/Caches/kgLyric"))
+}
+
 // kugouLocalMaxFileBytes:单个 KRC 的大小上限。实测本机最大 12KB 量级;设 1MB 是防"目录里
 // 混进一个异常大的文件"时白读白解压,不是格式约束。
 const kugouLocalMaxFileBytes = 1 << 20
@@ -171,7 +188,10 @@ func refreshKugouLocalIndexLocked() {
 			dirs = append(dirs, lyricDir{dir, st.ModTime(), true})
 		}
 	}
-	if dir := kugouIPadLocalLyricDir(); dir != "" {
+	for _, dir := range []string{kugouIPadLocalLyricDir(), kugouLiteLocalLyricDir()} {
+		if dir == "" {
+			continue
+		}
 		if st, err := os.Stat(dir); err == nil && st.IsDir() {
 			dirs = append(dirs, lyricDir{dir, st.ModTime(), false})
 		}
@@ -543,13 +563,14 @@ FROM CurrentSongList ORDER BY songIndex LIMIT 2000`
 const kugouUpcomingQueryTimeout = 4 * time.Second
 
 // kugouUpcomingPath 是另一份播放队列库,在读不到 userCurrentPlayList.plist 的队列
-// (kugouQueuePlistPath)时兜底。两种情形会走到这里:
+// (kugouQueuePlistPath)时兜底。三种情形会走到这里:
 //
 //   - 3.3.2 之前的客户端:队列只存在这份库里。
 //   - 3.3.2 起播「首页 → 推荐」这类推荐流:plist 被清成 userLastNormalPlayList / userPreNormalPlayList
 //     两个空列表,队列改写在这份库里,每换一首重写一次(实测 15 首的推荐队列,mtime 跟着换歌走)。
+//   - 20.x 的客户端:普通歌单也写在这份库里,plist 不带队列(见 kugouPlistWithoutQueue)。
 //
-// 播普通歌单时 3.3.2 起**不写**这份库,它停在上一次推荐流 / 升级前的内容上(实测一个 50 首歌单播了
+// 播普通歌单时 3.3.2 那一支**不写**这份库,它停在上一次推荐流 / 升级前的内容上(实测一个 50 首歌单播了
 // 一整天,这份库一直是上一个歌单的 100 首)。那时 plist 读得到,走不到这里;万一走到,当前这首也
 // 不在库里,反查不到就退回同专辑预取。
 //
@@ -619,18 +640,24 @@ func kugouUpcomingSplit(musicName string) (artist, title string) {
 //
 // 先读 userCurrentPlayList.plist(当前队列 + 当前位置,见 kugouUpcomingFromPlist);那份文件
 // **读不到队列**(没有这个文件 / plutil 解不开 / 结构不认识 —— 更老的客户端,或者正在播推荐流)
-// 才退回 currentPlayList.sqlite(两种情形见 kugouUpcomingPath)。plist 读到了、只是当前这首不在里面时**不**退回 sqlite:plist 是
+// 才退回 currentPlayList.sqlite(几种情形见 kugouUpcomingPath)。plist 读到了、只是当前这首不在里面时**不**退回 sqlite:plist 是
 // 当前队列,它说不在就是不在,拿那份过期库去反查只会预取一批不会播的歌。
 //
 // iPad 版酷狗(App 按 Mac 版认,引擎拿到的是 Mac 版的 bundle id)的队列在它自己容器的库里(kugouIPadQueuePath):Mac 版那份
-// plist 没认出当前这首时先看它,当前这首在里面才用,不在就照旧走 Mac 版的路。
+// plist 没认出当前这首时先看它,当前这首在里面才用,不在就照旧走 Mac 版的路。酷狗概念版的队列(kugouUpcomingFromLite)排在 iPad 版之后,
+// 用法相同。
 func kugouUpcoming(artist, title string, n int) ([]upcomingTrack, bool) {
+	// 两份队列只要有一份在就行:旧版客户端和推荐流只写 sqlite 那份。
+	noteClientQueueFiles("kugou", []string{kugouQueuePlistPath(), kugouUpcomingPath()}, []string{kugouConfigPlistPath(), kugouLibraryDBPath()})
 	res, ok, handled := kugouUpcomingFromPlist(artist, title, n)
 	if handled && ok {
 		return res, ok
 	}
 	if ipad, found := kugouUpcomingFromDB(kugouIPadQueuePath(), kugouIPadQueueSQL(kugouUpcomingSQL), false, artist, title, n); found {
 		return ipad, true
+	}
+	if lite, found := kugouUpcomingFromLite(artist, title, n); found {
+		return lite, true
 	}
 	if handled {
 		return res, ok

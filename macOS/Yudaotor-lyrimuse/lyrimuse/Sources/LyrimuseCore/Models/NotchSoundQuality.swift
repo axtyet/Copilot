@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 /// 声音面板顶行的音质信息:Apple Music 的音质徽标、本地文件播放器在放的文件格式、当前输出设备的采样率。读数在 App 侧
 /// (`NotchSoundQualityModel`),这里是规则。别的流媒体播放器不显示音质:它们报不出这一首实际在放哪一档。见 05 章决策 199。
@@ -123,6 +124,7 @@ public enum NotchSoundQuality {
         PlaybackPlayer.cog.bundleIdentifier, PlaybackPlayer.iina.bundleIdentifier,
         PlaybackPlayer.reamp.bundleIdentifier, PlaybackPlayer.pinePlayer.bundleIdentifier,
         PlaybackPlayer.mygoMusic.bundleIdentifier, PlaybackPlayer.anyListen.bundleIdentifier,
+        PlaybackPlayer.vlc.bundleIdentifier,
     ]
 
     /// 顶行右侧显示什么。

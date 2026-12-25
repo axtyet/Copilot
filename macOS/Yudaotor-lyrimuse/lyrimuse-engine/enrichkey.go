@@ -301,8 +301,9 @@ func mergePeripheralInto(winner, loser enrichEntry) enrichEntry {
 	if winner.AmazonURL == "" {
 		winner.AmazonURL = loser.AmazonURL
 	}
-	if winner.YouTubeMusicURL == "" {
-		winner.YouTubeMusicURL = loser.YouTubeMusicURL
+	// 只当链接用的标记跟着歌曲页走;winner 的只当链接用、loser 的能拿去查时换成 loser 的。
+	if winner.YouTubeMusicURL == "" || (winner.YouTubeMusicLinkOnly && loser.youtubeMusicLookupVideoID() != "") {
+		winner.YouTubeMusicURL, winner.YouTubeMusicLinkOnly = loser.YouTubeMusicURL, loser.YouTubeMusicLinkOnly
 	}
 	if winner.SodaURL == "" {
 		winner.SodaURL = loser.SodaURL
@@ -360,9 +361,13 @@ func mergePeripheralInto(winner, loser enrichEntry) enrichEntry {
 		winner.PlayerSongIDs[kugouMusicBundleID] == loser.PlayerSongIDs[kugouMusicBundleID]) {
 		winner.KugouURL = loser.KugouURL
 	}
-	if winner.KuwoURL == "" && (winner.PlayerSongIDs[kuwoMusicBundleID] == "" ||
-		winner.PlayerSongIDs[kuwoMusicBundleID] == loser.PlayerSongIDs[kuwoMusicBundleID]) {
+	// 酷我的歌曲页同理;波点音乐报的也是酷我的歌曲 id。
+	if winner.KuwoURL == "" && !playerSongIDsDiffer(winner, loser, kuwoMusicBundleID) && !playerSongIDsDiffer(winner, loser, bodianMusicBundleID) {
 		winner.KuwoURL = loser.KuwoURL
+	}
+	if winner.StreetVoiceURL == "" && (winner.PlayerSongIDs[streetVoiceCNBundleID] == "" ||
+		winner.PlayerSongIDs[streetVoiceCNBundleID] == loser.PlayerSongIDs[streetVoiceCNBundleID]) {
+		winner.StreetVoiceURL = loser.StreetVoiceURL
 	}
 	// 两条都放过的播放器合在一起,上面补过来的 id 对应的播放器也记上。
 	winner.Players = slices.Clone(winner.Players)
@@ -371,6 +376,12 @@ func mergePeripheralInto(winner, loser enrichEntry) enrichEntry {
 	}
 	notePlayersFromRecords(&winner)
 	return winner
+}
+
+// playerSongIDsDiffer:胜者记着 bundle 这个播放器报的歌曲 id,而且跟落选那条的不是同一个。
+func playerSongIDsDiffer(winner, loser enrichEntry, bundle string) bool {
+	id := winner.PlayerSongIDs[bundle]
+	return id != "" && id != loser.PlayerSongIDs[bundle]
 }
 
 // staleExportKeys 列出一组里**导出文件必须删掉**的那些旧 key。只有"本来就叫归一化后这个

@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 /// 把一整份逐行 LRC 转成一份**罗马音 LRC**(时间戳原样保留,正文换成读音)。
 ///
@@ -21,7 +22,7 @@ public enum LyricsRomanization {
     /// 判断那串标签里到底有没有**时间戳** —— `[ti:]`/`[by:]`/`[kana:]` 这些元信息行同样
     /// 匹配上面那个正则,但它们不该产出罗马音行。
     private static let timestampRegex = try! NSRegularExpression(
-        pattern: #"\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]"#)
+        pattern: #"\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]"#)
 
     /// - Returns: 罗马音 LRC;整份一行都产不出读音(纯拉丁歌词、空输入等)时返回 `nil` ——
     ///   调用方按"这首歌没有罗马音"处理,别写一个空字符串进缓存(那会让
@@ -44,7 +45,7 @@ public enum LyricsRomanization {
         for (tags, body) in prepared.rows {
             guard let reading = Romanizer.lineReading(
                 body,
-                songLooksJapanese: prepared.songLooksJapanese,
+                songLooksJapanese: prepared.hanLinesJapanese,
                 songScript: prepared.songScript,
                 segments: Romanizer.japaneseSegments(
                     body, marks: prepared.annotation?.marks(forLine: body) ?? [],
@@ -120,13 +121,18 @@ public enum LyricsRomanization {
         guard attachingPunctuationByLine(fresh) != storedAttached else { return nil }
         let stored = taggedLines(storedAttached)
         guard !stored.isEmpty else { return nil }
+        // 日英混排的行、括号写着唱法的行读法换过,早先生成的那份在这些行上本来就对不上,不拿来判(见 10 章决策 120);
+        // 别的行不到 3 行、判不准时才全算。
+        let bodies = taggedLines(lyrics)
+        let steady = stored.filter { tags, _ in !(bodies[tags].map(Romanizer.readsInPieces) ?? false) }
+        let judged = steady.count >= 3 ? steady : stored
         func same(_ lrc: String?) -> Int {
             guard let lrc else { return 0 }
             let current = taggedLines(attachingPunctuationByLine(lrc))
-            return stored.filter { current[$0.key] == $0.value }.count
+            return judged.filter { current[$0.key] == $0.value }.count
         }
         let matched = max(same(fresh), kanaDonor.isEmpty ? 0 : same(romanizeLRC(lyrics)))
-        return matched * 5 >= stored.count * 4 ? fresh : nil
+        return matched * 5 >= judged.count * 4 ? fresh : nil
     }
 
     /// `roma` 的行有八成以上落在「拉丁字母夹形近字母」的歌词行上(`Romanizer.isLatinWithLookalikes`):那是只把形近字母换回
@@ -157,6 +163,8 @@ public enum LyricsRomanization {
     private struct ReadingRows {
         var rows: [(tags: String, body: String)]
         var songLooksJapanese: Bool
+        /// 纯汉字行按日文读(同引擎的 `hanLinesJapanese`)。
+        var hanLinesJapanese: Bool
         var songScript: LyricScript
         var annotation: KanaAnnotation?
     }
@@ -206,6 +214,7 @@ public enum LyricsRomanization {
             return body.isEmpty ? nil : (tags, body)
         }
         return ReadingRows(rows: readable, songLooksJapanese: songLooksJapanese,
+                           hanLinesJapanese: songLooksJapanese && !Romanizer.hanLinesLookChinese(keptText),
                            songScript: Romanizer.songScript(of: keptText), annotation: annotation)
     }
 }

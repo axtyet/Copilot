@@ -38,7 +38,7 @@ public struct MenuBarPanelLayout: Equatable, Sendable {
         case lyricsOffsetReset = "lyrics-offset-reset"
         /// 系统输出音量(同控制中心的「声音」)。
         case volume
-        /// 今天在 Last.fm 上听了几首(连着 Last.fm 才有)。
+        /// 今天听了几首,读统计来源那一边(连着 Last.fm 或 ListenBrainz 才有)。
         case todayListening = "today-listening"
         /// 灵动岛的副行(译文 / 读音 / 下一句 / 无),点一下换下一档:跟着这首歌的语言常要换。
         case notchSecondaryLine = "notch-secondary-line"
@@ -136,7 +136,9 @@ public struct MenuBarPanelLayout: Equatable, Sendable {
     /// 底栏能放的几项,按用户排的顺序摆。「编辑」那一颗不在这里:它是改回来的唯一入口,不许藏。见 06 章决策 90。
     /// 声明顺序就是「可添加」里列它们的顺序。
     public enum FooterItem: String, CaseIterable, Sendable {
-        case settings, lastfm, discord, version, shortcuts
+        case settings, lastfm
+        case listenBrainz = "listenbrainz"
+        case discord, version, shortcuts
         case whatsNew = "whats-new"
         case feedback, website, about, quit
     }

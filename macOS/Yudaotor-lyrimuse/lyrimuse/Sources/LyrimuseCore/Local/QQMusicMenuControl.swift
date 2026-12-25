@@ -1,6 +1,8 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// QQ 音乐的随机 / 循环和「喜欢」。它没有脚本接口(无 .sdef),系统媒体遥控的随机 / 循环命令也不接;唯一的通道是它自己菜单栏
 /// 「播放控制」:「播放模式」那三项(顺序播放 / 随机播放 / 单曲循环)读当前档看哪一项打了勾、切换对那一项 `AXPress`;
@@ -13,8 +15,15 @@ import Foundation
 /// 不在后台、窗口关着也照样读得到、按得动,不会把 QQ 拉到前台。
 public enum QQMusicMenuControl {
     public static let bundleID = "com.tencent.QQMusicMac"
-    /// QQ 只有这三档,没有列表循环:循环键只在「关 ↔ 单曲循环」之间切。
-    public static let options: MusicPlaybackController.PlaybackModeOptions = [.shuffle, .repeatOne]
+    /// 子菜单里的各项标题 → 能切的档。QQ 没有列表循环:循环键只在「关 ↔ 单曲循环」之间切。放推荐电台时它把「随机播放」
+    /// 那一项藏起来,随机就切不了,按钮跟着收起。见 02 章决策 400。
+    public static func options(forTitles titles: [String]) -> MusicPlaybackController.PlaybackModeOptions {
+        let modes = titles.compactMap(mode(forTitle:))
+        var options: MusicPlaybackController.PlaybackModeOptions = []
+        if modes.contains(.shuffle) { options.insert(.shuffle) }
+        if modes.contains(.repeatOne) { options.insert(.repeatOne) }
+        return options
+    }
 
     /// 菜单项标题 → 档位(简体、繁体两套界面)。
     public static func mode(forTitle title: String) -> MusicPlaybackController.MusicPlaybackMode? {
@@ -49,12 +58,16 @@ public enum QQMusicMenuControl {
     public static func readFavorited() -> Bool? { favorite.read() }
 
     /// 设成喜欢 / 不喜欢,返回到没到(见 `MenuTitleFavorite.set`)。会阻塞,别在主线程调。
-    public static func setFavorited(_ value: Bool) -> Bool { favorite.set(value) }
+    /// `shown` 是点的时候屏上那一首,在放的已经换了就不按(见 `FavoriteTrackCheck`)。
+    public static func setFavorited(_ value: Bool, shown: PlaybackStateFile.Tags?) -> FavoriteWriteResult {
+        favorite.set(value) { FavoriteTrackCheck.stillPlaying(shown, player: .qqMusic) }
+    }
 
-    /// 当前档;QQ 没在跑、没有辅助功能权限、找不到那个子菜单时为 nil。会阻塞一次跨进程查询,别在主线程调。
-    public static func readMode() -> MusicPlaybackController.MusicPlaybackMode? {
-        guard let items = modeItems() else { return nil }
-        return markedMode(items.map { (title: $0.title, mark: string($0.element, "AXMenuItemMarkChar")) })
+    /// 当前档和此刻能切的档;QQ 没在跑、没有辅助功能权限、找不到那个子菜单时为 nil。会阻塞一次跨进程查询,别在主线程调。
+    public static func readState() -> MusicPlaybackController.PlaybackModeState? {
+        guard let items = modeItems(),
+              let mode = markedMode(items.map { (title: $0.title, mark: string($0.element, "AXMenuItemMarkChar")) }) else { return nil }
+        return .init(mode: mode, options: options(forTitles: items.map(\.title)))
     }
 
     /// 切到某一档,返回按没按下去。QQ 没有列表循环,传 `.repeatAll` 回 false。
@@ -67,6 +80,10 @@ public enum QQMusicMenuControl {
 
     private static func modeItems() -> [(title: String, element: AXUIElement)]? {
         guard let bar = menuBar() else { return nil }
+        return modeItems(in: bar).notingMenu(bundleID, .mode, in: bar)
+    }
+
+    private static func modeItems(in bar: AXUIElement) -> [(title: String, element: AXUIElement)]? {
         for top in menuChildren(bar) {
             for item in menuChildren(top) {
                 let subs = menuChildren(item).map { (title: string($0, kAXTitleAttribute) ?? "", element: $0) }

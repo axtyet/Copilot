@@ -173,6 +173,65 @@ var lyricEnglishRoleNounRe = regexp.MustCompile(`(?i)\b(producers?|composers?|ly
 	`synth(?:esizer)?|sax(?:ophone)?|trumpet|violin|cello|harmonica|` +
 	`photograph(?:y|er)|artwork|design(?:er)?|mv|director)\b`)
 
+// lyricLatinRoleCoreWords / lyricLatinRoleModifierWords 同 Swift 侧 latinRoleCoreWords / latinRoleModifierWords,
+// 改一边必须改另一边(TestLyricLatinRoleWordTablesMatchSwift 守着)。
+var lyricLatinRoleCoreWords = lyricWordSet(
+	"vocal", "vocals", "vox", "guitar", "guitars", "bass", "drum", "drums", "keyboard", "keyboards", "keys",
+	"synth", "synths", "synthesizer", "synthesizers", "piano", "percussion", "programming", "strings", "horns",
+	"brass", "organ", "engineer", "engineers", "mixing", "mastering", "recording", "editing", "production",
+	"producer", "producers", "arrangement", "arranger", "arrangers", "cello", "violin", "violins", "viola",
+	"flute", "trumpet", "trombone", "saxophone", "sax", "clarinet", "harp", "harmonica", "whistle",
+	"glockenspiel", "ukulele", "banjo", "mandolin", "accordion", "loop", "loops", "handclaps", "claps",
+	"recorded", "mixed", "mix", "mastered", "engineered", "edited", "produced", "written", "writer", "writers",
+	"composed", "arranged", "programmed", "performed", "title", "album", "singer", "artist", "conducted",
+	"conductor", "orchestrated", "orchestration", "orchestrator", "coordination", "coordinator", "arrangements",
+	"choir", "choirs", "whistling", "bells", "wurli", "saxophones", "instrument", "instruments", "mellotron",
+)
+
+var lyricLatinRoleModifierWords = lyricWordSet(
+	"lead", "background", "backing", "additional", "rhythm", "electric", "acoustic", "upright", "digital",
+	"audio", "computer", "solo", "fx", "noise", "assistant", "executive", "co", "by", "slide", "for", "in",
+	"dolby", "atmos", "original", "song", "songs", "string", "orchestral", "rhodes", "moog", "pad", "nylon",
+	"grand", "pump", "tubular", "beat", "hand", "studio", "studios", "ep", "lap", "steel", "program", "bv",
+	"tweaks", "live",
+)
+
+func lyricWordSet(words ...string) map[string]bool {
+	m := make(map[string]bool, len(words))
+	for _, w := range words {
+		m[w] = true
+	}
+	return m
+}
+
+// lyricIsLatinRoleWordLabel 同 Swift 侧 LyricsSyncEngine.isLatinRoleWordLabel:标签只含拉丁字母和「 &/,-」,
+// 按这几个分隔符切开、去掉 and 后每个词都在两张表里,且至少一个核心词(「Bass」「Background Vocal」「Drum Programming」)。
+func lyricIsLatinRoleWordLabel(label string) bool {
+	if label == "" || utf8.RuneCountInString(label) > 120 {
+		return false
+	}
+	for _, r := range label {
+		if !(r < utf8.RuneSelf && unicode.IsLetter(r)) && !strings.ContainsRune(" &/,-", r) {
+			return false
+		}
+	}
+	hasCore := false
+	n := 0
+	for _, w := range strings.FieldsFunc(strings.ToLower(label), func(r rune) bool { return strings.ContainsRune(" &/,-", r) }) {
+		if w == "and" {
+			continue
+		}
+		n++
+		switch {
+		case lyricLatinRoleCoreWords[w]:
+			hasCore = true
+		case !lyricLatinRoleModifierWords[w]:
+			return false
+		}
+	}
+	return n > 0 && hasCore
+}
+
 // lyricLabelLooksLikeCreditRole 是 Swift 侧 LyricsSyncEngine.labelLooksLikeCreditRole 的移植:只看标签,判它像不像
 // 职员表里的角色名。步骤同那边的 matchesRoleWordCredit:拆「汉字头 + 拉丁尾」的双语标签 → 去掉分隔符取汉字核心
 // (标签混着型号、括号这类标注时只取汉字部分)→ 核心 1~10 个汉字 → 繁简两种写法里含角色词,或者拉丁尾本身是角色名。
@@ -271,7 +330,7 @@ func lyricPlausibleSpeakerName(label string) bool {
 	// 标签是说话人」必须一致,不然 App 删掉的署名行在这边被当成说话人豁免,曲末时间和正文共识都被带偏。
 	// 繁体 / 日文字形(「詞曲編」)转简体再比一次,同 Swift 侧 matchesKeywordCreditPattern。
 	if lyricKeywordCreditRe.MatchString(label+"：") || lyricKeywordCreditRe.MatchString(toSimplified(label)+"：") ||
-		lyricLabelLooksLikeCreditRole(label) {
+		lyricLabelLooksLikeCreditRole(label) || lyricIsLatinRoleWordLabel(label) {
 		return false
 	}
 	if strings.ContainsAny(label, lyricNonNameRunes) {
@@ -388,12 +447,16 @@ func lyricStandaloneNameLabel(text string) (string, bool) {
 	return body, true
 }
 
+// lyricChoralVoiceLabels 既是职员表角色、又会当声部标签用的词:自己出现 ≥2 次、同一份里还有一个普通演唱者标签也出现 ≥2 次,
+// 才跟着算演唱者。跟 Swift 侧 LyricDuet.choralVoiceLabels 同一张表(TestLyricChoralVoiceLabelsMatchSwift 守着)。见 08 章决策 79。
+var lyricChoralVoiceLabels = lyricWordSet("choir", "choirs", "singer", "singers")
+
 // lyricSpeakerLabels 认出这一份 LRC 里的演唱者标签。传进来的是**原始 LRC 文本**。
 func lyricSpeakerLabels(lyrics string) map[string]bool {
 	speakers := map[string]bool{}
-	unknown := map[string]int{}
+	unknown, choral := map[string]int{}, map[string]int{}
 	for _, line := range splitLyricLines(lyrics) {
-		text := strings.TrimSpace(lrcTimestampRe.ReplaceAllString(line, ""))
+		text := strings.TrimSpace(replaceLRCTimestamps(line, ""))
 		if text == "" {
 			continue
 		}
@@ -408,7 +471,20 @@ func lyricSpeakerLabels(lyrics string) map[string]bool {
 			// "1~8 个汉字 + 冒号"的纯结构判定,「周杰伦：」自己就命中,加上去等于把所有
 			// 中文人名标签全排掉。署名的排除由 lyricPlausibleSpeakerName 那两张表负责。
 			unknown[label]++
+		} else if lyricChoralVoiceLabels[strings.ToLower(label)] {
+			choral[label]++
 		}
+	}
+	for _, n := range unknown {
+		if n < lyricMinUnknownSpeakerRepeat {
+			continue
+		}
+		for label, m := range choral {
+			if m >= lyricMinUnknownSpeakerRepeat {
+				unknown[label] = m
+			}
+		}
+		break
 	}
 	if len(unknown) < lyricMinDistinctUnknownSpeakers {
 		return speakers
@@ -444,6 +520,9 @@ func splitLyricLines(s string) []string {
 // 不算署名 —— 它后面跟的是真歌词,或者它自己是独占标记行(那个由 Swift 侧 LyricDuet
 // 负责丢掉,不该在这里被当署名整行摘掉、连累共识比对)。
 func isCreditLineWithSpeakers(text string, speakers map[string]bool) bool {
+	if !hasLabelColon(text) {
+		return false
+	}
 	if len(speakers) > 0 {
 		if label, _, ok := lyricSplitLabel(text); ok && speakers[label] {
 			return false

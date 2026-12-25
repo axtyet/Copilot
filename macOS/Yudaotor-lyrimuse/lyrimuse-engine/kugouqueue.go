@@ -23,7 +23,8 @@ import (
 // 酷狗 3.3.2 起队列改存在这份 plist 里、换歌那一刻重写(署名修正那边先查实的,见 kugoulyricartist.go
 // 与 docs/features/02 章),播普通歌单时**不再写** currentPlayList.sqlite —— 那份库里只剩升级前的旧歌单
 // (实测记录见第 09 章决策 67)。播「首页 → 推荐」这类推荐流时反过来:这份 plist 被清成两个空列表,
-// 队列写在那份库里(见 kugouUpcomingPath)。结构是:
+// 队列写在那份库里(见 kugouUpcomingPath)。20.x 的客户端不论放什么都把队列写在那份库里,这份 plist 不带
+// userPlayList(见 kugouPlistWithoutQueue)。带队列时结构是:
 //
 //	userPlayList[0]  队列本身,按列表顺序的一组曲目字典
 //	userPlayList[1]  当前这首(一个曲目字典)
@@ -184,6 +185,10 @@ func kugouLoadQueue(artist, title string) (list []kugouQueueSong, pos int, handl
 	top, _ := root.(map[string]any)
 	parts, _ := top["userPlayList"].([]any)
 	if len(parts) == 0 {
+		if kugouPlistWithoutQueue(top) {
+			noteParserRecognized("kugou-play-list")
+			return nil, -1, false
+		}
 		noteParserUnrecognized("kugou-play-list", "userPlayList missing")
 		return nil, -1, false
 	}
@@ -210,6 +215,31 @@ func kugouLoadQueue(artist, title string) (list []kugouQueueSong, pos int, handl
 	m := newQueueCurrentMatcher(artist, title)
 	pos = queueCurrentIndex(len(list), hint, func(i int) queueMatch { return list[i].currentMatch(m) })
 	return list, pos, true
+}
+
+// kugouPlistKeysWithoutQueue:队列不在这份 plist 里时它带的键,3.3.2 放推荐流、20.x 停着和放着歌单时实测到的
+// 全部(currentPlayListRandomState 是同结构的 iPad 版那份里见到的)。
+var kugouPlistKeysWithoutQueue = map[string]bool{
+	"userLastNormalPlayList": true, "userPreNormalPlayList": true, "belongSongsOfUserPlayList": true,
+	"recSongsOfUserPlayList": true, "playListSongFromModuleInfo": true, "currentPlayListRandomState": true,
+	"kPlayListSaveTime": true, "kPlayListSaveFromPage": true,
+}
+
+// kugouPlistWithoutQueue:这份 plist 是「队列写在 currentPlayList.sqlite 里」的已知形态,不是客户端换了写法。要同时满足:
+// 「上次的普通歌单」那两个键都在、都是空列表,其余的键都在上面这张表里(userPlayList 不在,带着它就不算)。多出没见过的键时
+// 照旧当认不出,队列可能就挪到了那个键下。见 09 章决策 546。
+func kugouPlistWithoutQueue(top map[string]any) bool {
+	for _, k := range []string{"userLastNormalPlayList", "userPreNormalPlayList"} {
+		if list, isList := top[k].([]any); !isList || len(list) > 0 {
+			return false
+		}
+	}
+	for k := range top {
+		if !kugouPlistKeysWithoutQueue[k] {
+			return false
+		}
+	}
+	return true
 }
 
 // kugouUpcomingFromPlist 从 userCurrentPlayList.plist 取接下来会播的几首。
@@ -272,7 +302,7 @@ func kugouPickUpcoming(source string, tracks []upcomingTrack, pos, n int) ([]upc
 	if flipped {
 		log.Printf("kugou upcoming: moved from position %d to %d in the queue, treating playback as shuffled", prevPos, pos)
 	}
-	if mode, known := kugouPlayMode(); known && mode != kugouListOrderPlayMode {
+	if mode, known := kugouPlayMode(source); known && mode != kugouListOrderPlayMode {
 		shuffled = true
 	}
 
@@ -312,9 +342,13 @@ func kugouQueueIndex(v any) (int, bool) {
 	return 0, false
 }
 
-// kugouPlayMode 读 KugouConfigPlist.plist 的 playMode。known=false 表示读不到。
-func kugouPlayMode() (mode int64, known bool) {
+// kugouPlayMode 读 KugouConfigPlist.plist 的 playMode:概念版的队列(source "lite")读它自己容器里那份,别的读 Mac 版的。
+// known=false 表示读不到。
+func kugouPlayMode(source string) (mode int64, known bool) {
 	path := kugouConfigPlistPath()
+	if source == "lite" {
+		path = kugouLiteConfigPlistPath()
+	}
 	if path == "" {
 		return 0, false
 	}
@@ -426,6 +460,9 @@ func kugouPlayingSongIDs(artist, title string, durationSecs float64) (mixID, alb
 	// 推荐流、听书:plist 被清空,当前这首在 sqlite 那份队列里,条目自带歌曲 id 和专辑 id(payAlbumID)。见 05 章决策 93。
 	if s, ok := kugouPlayingQueueSong(artist, title, durationSecs); ok {
 		return rawDigitsID(s.Mix), rawDigitsID(s.Album), s.Class == kugouSoundReadClass, false
+	}
+	if mixID, albumID, ok := kugouLitePlayingSong(artist, title, durationSecs); ok {
+		return mixID, albumID, false, false
 	}
 	return "", "", false, false
 }

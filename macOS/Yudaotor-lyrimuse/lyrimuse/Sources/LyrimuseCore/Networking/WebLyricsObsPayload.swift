@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import LyrimuseCoreBase
 
 /// 网页歌词 OBS 那条推给网页的 JSON(19 章)。四种消息:`style`(悬浮歌词的字体、颜色与排版)、`track`(整首歌词,
 /// 换歌或歌词变了才发)、`pos`(播放位置,锚点变了才发,外加定时心跳)、`song`(歌名卡的歌名、歌手、专辑、封面)。
@@ -22,6 +23,8 @@ public enum WebLyricsObsPayload {
         public var weights: [Int]
         public var sung: String
         public var unsung: String
+        /// 自定义译文色(含不透明度)。nil 时跟随正文,彩虹也跟着走。
+        public var translationColor: String?
         public var stroke: String?
         /// 描边粗细档,同悬浮歌词(`OverlayTextStrokeWidth`);只在 `stroke` 非 nil 时发出去。
         public var strokeWidth: OverlayTextStrokeWidth
@@ -48,7 +51,7 @@ public enum WebLyricsObsPayload {
         public var readingPosition: PerWordReadingPosition
 
         public init(fontFamily: String, fontSize: Double, weights: [Int], sung: String, unsung: String,
-                    stroke: String?, strokeWidth: OverlayTextStrokeWidth = .default, card: String?,
+                    translationColor: String? = nil, stroke: String?, strokeWidth: OverlayTextStrokeWidth = .default, card: String?,
                     showRomanization: Bool, showTranslation: Bool, showNextLine: Bool,
                     karaoke: Bool, alignment: OverlayDuetAlignmentOverride, overflow: OverlayLineOverflow,
                     spacing: OverlayRowSpacing.Values, scale: OverlayRowFontScale.Values = .standard, width: Double, hideWhenPaused: Bool, lineChangeAnimation: Bool,
@@ -59,6 +62,7 @@ public enum WebLyricsObsPayload {
             self.weights = weights
             self.sung = sung
             self.unsung = unsung
+            self.translationColor = translationColor
             self.stroke = stroke
             self.strokeWidth = strokeWidth
             self.card = card
@@ -95,6 +99,7 @@ public enum WebLyricsObsPayload {
             "width": s.width, "hidePaused": s.hideWhenPaused, "anim": s.lineChangeAnimation,
             "duet": [s.duetStageInset, s.duetCenterInset], "songCard": s.songCard.rawValue,
         ]
+        if let color = s.translationColor { o["trColor"] = color }
         if let stroke = s.stroke {
             o["stroke"] = stroke
             o["strokeWidth"] = Double(s.strokeWidth.points)
@@ -163,9 +168,9 @@ public enum WebLyricsObsPayload {
 
     /// OBS 用的时间轴:扣掉「全部播放器」那档偏移。那一档是蓝牙耳机这类设备侧的固定延迟,OBS 录的是进耳机之前的
     /// 声音,扣了才对得上;这个播放器单独配过偏移时,那一档是播放器自己的偏差,照常算。单曲、电台两层不动。
-    public static func obsTimelineMs(timelineMs: Int, bundleID: String?, playerOffsets: [String: Int], globalOffsetMs: Int) -> Int {
-        if let bundleID, !bundleID.isEmpty, playerOffsets[bundleID] != nil { return timelineMs }
-        return timelineMs - globalOffsetMs
+    /// `hasPlayerOffset` 由 `LyricsOffsetStore.hasPlayerOffset(forBundleID:)` 给,跟生效的那一档同一个判法。
+    public static func obsTimelineMs(timelineMs: Int, hasPlayerOffset: Bool, globalOffsetMs: Int) -> Int {
+        hasPlayerOffset ? timelineMs : timelineMs - globalOffsetMs
     }
 
     /// CSS 颜色(sRGB 0...1 分量)。

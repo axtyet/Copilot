@@ -1,0 +1,23 @@
+{
+  "extName": {
+    "message": "Lyrimuse Bridge"
+  },
+  "extDescription": {
+    "message": "Mostra no Lyrimuse, neste Mac, a letra sincronizada do que toca no YouTube Music ou no player web do Spotify"
+  },
+  "statusConnected": {
+    "message": "Conectado ao Lyrimuse"
+  },
+  "statusDisconnected": {
+    "message": "Não conectado. Abra o Lyrimuse neste Mac"
+  },
+  "statusChecking": {
+    "message": "Conectando ao Lyrimuse…"
+  },
+  "permissionMissing": {
+    "message": "Não é possível ler o YouTube Music ou o Spotify. Permita que a extensão acesse esses sites"
+  },
+  "permissionGrant": {
+    "message": "Permitir acesso"
+  }
+}

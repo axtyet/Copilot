@@ -1,6 +1,8 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 读别的 App 菜单栏(没有脚本接口的播放器:QQ 音乐、网易云音乐、酷狗音乐)。只读它自己的菜单项、只对那一项 `AXPress`,不发全局快捷键,
 /// 不把它拉到前台;跨进程查询每个元素 1 秒超时(超时只属于设它的那个元素,不会从 App 元素带到下面取到的菜单项上,
@@ -35,11 +37,12 @@ public enum MenuBarAX {
     }
 
     /// 一组子元素(默认 `AXChildren`,也可以是 `AXWindows`),每个都设上 `timeout`;读不到为空。
+    /// 屏幕锁着时列表里会是 `e` 自己,去掉它,不然往下找的会一直绕回来。
     public static func children(_ e: AXUIElement, attribute: String = kAXChildrenAttribute,
                                 timeout: Float = messagingTimeout) -> [AXUIElement] {
         var value: AnyObject?
         guard AXUIElementCopyAttributeValue(e, attribute as CFString, &value) == .success else { return [] }
-        return ((value as? [AXUIElement]) ?? []).map { timed($0, timeout: timeout) }
+        return TreeWalk.dropping(e, from: (value as? [AXUIElement]) ?? []).map { timed($0, timeout: timeout) }
     }
 
     public static func element(_ e: AXUIElement, _ name: String) -> AXUIElement? {
@@ -125,23 +128,33 @@ public final class MenuTitleFavorite: @unchecked Sendable {
         }
     }
 
-    /// 设成喜欢 / 不喜欢,返回到没到:已经是这个状态算到;按下去之后标题在 `confirmWait` 内翻过来才算到,没翻过来返回 false,
-    /// 调用方回读纠正。会阻塞(最多 `confirmWait` 多一点),别在主线程调。
-    public func set(_ value: Bool) -> Bool {
+    /// 设成喜欢 / 不喜欢:已经是这个状态算到;按下去之后标题在 `confirmWait` 内翻过来才算到,没翻过来调用方回读纠正。
+    /// `stillSame` 问在放的还是不是点的那首(见 `attempt`)。会阻塞(最多 `confirmWait` 多一点),别在主线程调。
+    public func set(_ value: Bool, stillSame: () -> Bool) -> FavoriteWriteResult {
         lock.lock()
         defer { lock.unlock() }
-        guard let found = item() else { return false }
-        return Self.write(value, read: { state(after: found) }, press: { MenuBarAX.press(found.element) },
-                          polls: Int(confirmWait / confirmPollInterval), interval: confirmPollInterval)
+        guard let found = item() else { return .ignored }
+        return Self.attempt(value, stillSame: stillSame, read: { state(after: found) }, press: { MenuBarAX.press(found.element) },
+                            polls: Int(confirmWait / confirmPollInterval), interval: confirmPollInterval)
     }
 
     /// 先读,已经是 `value` 就不按;不是就按一下,`polls` 次内读回变成 `value` 才算到。读不出、按不下去(灰掉)都算没到。
     /// selftest 用桩测。
     public static func write(_ value: Bool, read: () -> Bool?, press: () -> Bool, polls: Int, interval: TimeInterval) -> Bool {
-        guard let now = read() else { return false }
-        if now == value { return true }
-        guard press() else { return false }
-        return MenuBarAX.waitFor(value, polls: polls, interval: interval, read: read)
+        attempt(value, stillSame: { true }, read: read, press: press, polls: polls, interval: interval) == .landed
+    }
+
+    /// 同 `write`,另外问 `stillSame`:读状态之前、按之前各问一次,不是那首就不按;按完没等到翻过来时再问一次,这中间换了歌的读到的
+    /// 是下一首的状态,不当没生效。selftest 用桩测。
+    public static func attempt(_ value: Bool, stillSame: () -> Bool, read: () -> Bool?, press: () -> Bool, polls: Int,
+                               interval: TimeInterval) -> FavoriteWriteResult {
+        guard stillSame() else { return .skipped }
+        guard let now = read() else { return .ignored }
+        if now == value { return .landed }
+        guard stillSame() else { return .skipped }
+        guard press() else { return .ignored }
+        if MenuBarAX.waitFor(value, polls: polls, interval: interval, read: read) { return .landed }
+        return stillSame() ? .ignored : .skipped
     }
 
     /// 按过(或要按)`found` 那一项之后的状态。读标题时先读那一项本身,它读不出来(菜单重建过)再整个找一遍。
@@ -156,6 +169,10 @@ public final class MenuTitleFavorite: @unchecked Sendable {
 
     private func item() -> (title: String, element: AXUIElement)? {
         guard let bar = MenuBarAX.menuBar(bundleID: bundleID) else { return nil }
+        return item(in: bar).notingMenu(bundleID, .favorite, in: bar)
+    }
+
+    private func item(in bar: AXUIElement) -> (title: String, element: AXUIElement)? {
         for top in MenuBarAX.menuChildren(bar) {
             for candidate in MenuBarAX.menuChildren(top) {
                 let title = MenuBarAX.string(candidate, kAXTitleAttribute) ?? ""

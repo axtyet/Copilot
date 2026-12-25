@@ -1,5 +1,7 @@
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// Swinsian 的位置。它的脚本 `player position` 是下取整的整秒,但整秒跳变的时刻跟真实出声对得上(差 ±0.03 秒);两份锚点
 /// (系统会话、它的分布式通知)按事件不同各早或晚零点几秒,所以位置以脚本的整秒为准:
@@ -102,7 +104,7 @@ public enum SwinsianPlayhead {
     // MARK: 纯函数
 
     public static func sameAnchor(_ a: Anchor, _ b: Anchor) -> Bool {
-        a.track == b.track && a.elapsed == b.elapsed && a.playing == b.playing
+        a.track == b.track && MediaControlMicros.sameSeconds(a.elapsed, b.elapsed) && a.playing == b.playing
             && abs(a.at.timeIntervalSince(b.at)) <= anchorJitterSecs
     }
 

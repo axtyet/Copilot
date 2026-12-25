@@ -1,12 +1,16 @@
 import Foundation
+import os
 import LyrimuseCore
+
+private typealias H = PinePlayhead
+private typealias M = PineMenuControl
+private typealias P = PinePlayerInfo
+private typealias PV = PineVolume
 
 /// Pine Player:系统那份歌手一栏的拆法、按开着的文件认曲目、整秒锚点换成准的位置(开播两份锚点、暂停恢复接上、进度条校准)、
 /// 失焦时按快捷键认菜单项、接线契约。锚点与进度条跳格的时刻照真机录到的数(咔哒文件 2 秒一声,真起播在 935.206)。
 @MainActor
 func runPineTests() {
-    typealias P = PinePlayerInfo
-    typealias H = PinePlayhead
 
     // ---- 系统那份该是什么样 ----
     do {
@@ -274,6 +278,41 @@ func runPineTests() {
         expectEqual(abs(pos(again, 962.151) - 68) < 0.06, true, "Pine 位置: 跳转那段的差沿用到恢复,0.06 秒以内")
     }
 
+    // ---- 停着时 Lyrimuse 自己跳转(真机 7.0.4:发出 0.1 秒自己从原处放起来,停回去之后约 0.6 秒报目标那一秒)----
+    do {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        func at(_ t: Double) -> Date { t0.addingTimeInterval(t) }
+        func anchor(_ el: Double, _ t: Double, _ playing: Bool, _ track: String = "a") -> H.Anchor {
+            H.Anchor(track: track, elapsed: el, at: at(t), playing: playing)
+        }
+        func near(_ c: H.Clock, _ v: Double, _ t: Double = 90) -> Bool { abs(H.position(c, now: at(t)).position - v) < 0.001 }
+        let running = H.advance(nil, anchor: anchor(40, 0, true), now: at(0))
+        let stopped = H.advance(running, anchor: anchor(43, 3, false), now: at(3))
+        let sought = H.sought(stopped, to: 70.73, at: at(10))
+        expectEqual(H.position(sought, now: at(10)).position, H.position(stopped, now: at(10)).position, "Pine 暂停中自己跳转: 报回来之前不换(停着时不理跳转的版本留在原处)")
+        let started = H.advance(sought, anchor: anchor(43, 10.1, true), now: at(10.1))
+        let backed = H.advance(started, anchor: anchor(43, 10.22, false), now: at(10.22))
+        let landed = H.advance(backed, anchor: anchor(70, 10.63, false), now: at(10.63))
+        expectEqual([near(landed, 70.73), near(H.advance(landed, anchor: anchor(70, 60, false), now: at(60)), 70.73)], [true, true],
+                    "Pine 暂停中自己跳转: 停回去、报到目标那一秒,停在目标上,之后再报同一秒也不变")
+        let late = H.advance(H.advance(started, anchor: anchor(70, 10.6, true), now: at(10.6)), anchor: anchor(70, 10.71, false), now: at(10.71))
+        expectEqual(near(late, 70.73), true, "Pine 暂停中自己跳转: 跳到了才停回去,也停在目标上")
+        let again = H.advance(H.sought(started, to: 72.4, at: at(10.3)), anchor: anchor(72, 10.9, false), now: at(10.9))
+        expectEqual(near(again, 72.4), true, "Pine 暂停中自己跳转: 自己放起来那一截里又跳一次,停在后一次的目标上")
+        let same = H.advance(H.advance(H.sought(stopped, to: 43.9, at: at(10)), anchor: anchor(43, 10.1, true), now: at(10.1)),
+                             anchor: anchor(43, 10.6, false), now: at(10.6))
+        expectEqual(near(same, 43.9), true, "Pine 暂停中自己跳转: 目标跟原来同一秒也停在目标上")
+        let resumed = H.advance(landed, anchor: anchor(70, 80, true), now: at(80))
+        expectEqual([resumed.kind == .resume, near(resumed, 71.73, 81), resumed.soughtPosition == nil], [true, true, true],
+                    "Pine 暂停中自己跳转: 恢复从目标接着走,目标作废")
+        expectEqual([near(H.advance(landed, anchor: anchor(30, 60, false), now: at(60)), 30.5),
+                     near(H.advance(H.advance(sought, anchor: anchor(43, 20, true), now: at(20)), anchor: anchor(70, 47, false), now: at(47)), 70.499)
+                        || near(H.advance(H.advance(sought, anchor: anchor(43, 20, true), now: at(20)), anchor: anchor(70, 47, false), now: at(47)), 70.5),
+                     H.advance(sought, anchor: anchor(70, 10.6, false, "b"), now: at(10.6)).soughtPosition == nil], [true, true, true],
+                    "Pine 暂停中自己跳转(反例): 之后在 Pine 里拖到别处、过了那一截才放到那一秒、换了歌都不按目标停")
+        expectEqual(H.sought(running, to: 20, at: at(1)), running, "Pine 自己跳转: 平常在放时不记")
+    }
+
     // ---- 位置:边界 ----
     do {
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
@@ -389,7 +428,6 @@ func runPineTests() {
 
     // ---- 循环:「重复模式」子菜单 ----
     do {
-        typealias M = PineMenuControl
         expectEqual([0, 1, 2, 3, 4].map { M.mode(checkedIndex: $0) }, [.repeatAll, .list, .repeatOne, .list, nil],
                     "Pine 循环: 所有曲目是列表循环,第二项(列表放一遍就停)和无都显示成关,一首乐曲是单曲")
         expectEqual(M.indexToPress(for: .repeatOne, checkedIndex: 0), 2, "Pine 循环: 列表循环切单曲按第三项")
@@ -404,6 +442,39 @@ func runPineTests() {
         expectEqual(MusicPlaybackController.supportsRepeatOne(.pinePlayer), true, "Pine 循环: 有单曲循环")
     }
 
+    // ---- 菜单读得到却认不出:每家每处每次启动一行 ----
+    do {
+        let lines = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let log = MenuDriftLog { bundle, part in lines.withLock { $0.append("\(bundle)/\(part.rawValue)") } }
+        let written = { lines.withLock { $0 } }
+        log.missed("a", .mode, now: 100) { true }
+        log.missed("a", .mode, now: 109) { true }
+        expectEqual(written(), [], "菜单认不出: 刚启动菜单没建好那几秒不记")
+        log.missed("a", .mode, now: 110) { true }
+        log.missed("a", .mode, now: 500) { true }
+        expectEqual(written(), ["a/mode"], "菜单认不出: 隔 10 秒还认不出记一行,之后不再记")
+        log.found("a", .mode)
+        log.missed("a", .mode, now: 600) { true }
+        log.missed("a", .mode, now: 700) { true }
+        expectEqual(written(), ["a/mode"], "菜单认不出: 中间认出来过也不记第二行")
+        log.missed("a", .transport, now: 700) { true }
+        log.missed("b", .mode, now: 700) { true }
+        log.missed("a", .transport, now: 710) { true }
+        log.missed("b", .mode, now: 710) { true }
+        expectEqual(written(), ["a/mode", "a/transport", "b/mode"], "菜单认不出: 各家各处分开记")
+        log.missed("c", .mode, now: 800) { true }
+        log.found("c", .mode)
+        log.missed("c", .mode, now: 811) { true }
+        expectEqual(written().count, 3, "菜单认不出: 中间认出来过,重新计时")
+        log.missed("d", .mode, now: 900) { false }
+        log.missed("d", .mode, now: 911) { false }
+        log.missed("d", .mode, now: 912) { true }
+        expectEqual(written().count, 3, "菜单认不出: 菜单栏读不到(锁屏、超时)不算")
+        var asked = 0
+        log.missed("a", .mode, now: 900) { asked += 1; return true }
+        expectEqual(asked, 0, "菜单认不出: 记过的不再去读菜单栏")
+    }
+
     // ---- 失焦时的菜单项 ----
     do {
         let none = 1 << 3
@@ -416,9 +487,16 @@ func runPineTests() {
                     "Pine 菜单: 上方向键是音量,不认")
         expectEqual(PlaybackMenuControl.command(forMenuKey: " ", modifiers: 0, player: .pinePlayer), nil, "Pine 菜单: 带 ⌘ 的不认")
         expectEqual(PlaybackMenuControl.command(forMenuKey: " ", modifiers: none, player: .qqMusic), nil, "Pine 菜单: 别的播放器不按快捷键认")
+        // 7.x 的一套:⌃⌘P、⌃⌘ 加左右方向键。
+        let controlCommand = 1 << 2
+        expectEqual(["P", "\u{F702}", "\u{F703}"].map { PlaybackMenuControl.command(forMenuKey: $0, modifiers: controlCommand, player: .pinePlayer) },
+                    [.playPause, .previousTrack, .nextTrack], "Pine 菜单: 7.x 的 ⌃⌘P、⌃⌘←、⌃⌘→")
+        expectEqual([(" ", controlCommand), ("P", none), ("P", 0), ("\u{F702}", 0), ("\u{F703}", 1 << 1), ("\u{F703}", controlCommand | 1)]
+                        .map { PlaybackMenuControl.command(forMenuKey: $0.0, modifiers: $0.1, player: .pinePlayer) },
+                    [nil, nil, nil, nil, nil, nil], "Pine 菜单: 两套的键和修饰键不混搭,别的修饰键不认")
+        expectEqual(PlaybackMenuControl.command(forMenuKey: "P", modifiers: controlCommand, player: .cog), nil, "Pine 菜单: 7.x 那套别的播放器也不认")
         expectEqual(PlaybackMenuControl.players.contains(.pinePlayer), true, "Pine 菜单: 失焦时走菜单")
         // 音量:主窗口里取值正好 0~1 的那根滑块(另一根是进度条,最大值是整秒时长)。
-        typealias PV = PineVolume
         let bar = PV.Slider(min: 0, max: 245, value: 12), volume = PV.Slider(min: 0, max: 1, value: 0.62)
         expectEqual(PV.volumeIndex([bar, volume]), 1, "Pine 音量: 认 0~1 那根")
         expectEqual(PV.volumeIndex([bar]), nil, "Pine 音量: 只有进度条认不出")
@@ -434,23 +512,22 @@ func runPineTests() {
 
     // ---- 播放列表(给引擎预解析)----
     do {
-        typealias L = PinePlaylist
-        expectEqual(L.track(.init(title: "The City (Firecracker)", artistAlbum: "Unwoman ∙ Unremembered", duration: "04:44",
+        expectEqual(PinePlaylist.track(.init(title: "The City (Firecracker)", artistAlbum: "Unwoman ∙ Unremembered", duration: "04:44",
                                   fileName: "2011-09-unwoman-theCityfirecracker.mp3")),
                     .init(title: "The City (Firecracker)", artist: "Unwoman", album: "Unremembered", duration: 284,
                           file: "2011-09-unwoman-theCityfirecracker.mp3"),
                     "Pine 列表: 「歌手 ∙ 专辑」拆开(两边带空格),时长换成秒,文件名带上")
-        expectEqual(L.track(.init(title: "你的答案", artistAlbum: "阿冗", duration: "03:39", fileName: "阿冗 - 你的答案.mp3")).artist, "阿冗",
+        expectEqual(PinePlaylist.track(.init(title: "你的答案", artistAlbum: "阿冗", duration: "03:39", fileName: "阿冗 - 你的答案.mp3")).artist, "阿冗",
                     "Pine 列表: 没有专辑时整栏是歌手")
-        let untagged = L.track(.init(title: "周杰伦 - 稻香.mp3", artistAlbum: " ", duration: "03:43", fileName: "周杰伦 - 稻香.mp3"))
-        let parsed = L.track(.init(title: "周杰伦 - 稻香", artistAlbum: "周杰伦", duration: "03:43", fileName: "周杰伦 - 稻香.mp3"))
+        let untagged = PinePlaylist.track(.init(title: "周杰伦 - 稻香.mp3", artistAlbum: " ", duration: "03:43", fileName: "周杰伦 - 稻香.mp3"))
+        let parsed = PinePlaylist.track(.init(title: "周杰伦 - 稻香", artistAlbum: "周杰伦", duration: "03:43", fileName: "周杰伦 - 稻香.mp3"))
         expectEqual([untagged.title, untagged.artist, parsed.title, parsed.artist], ["稻香", "周杰伦", "稻香", "周杰伦"],
                     "Pine 列表: 没写标签的(解析文件名前后两种写法)按文件名拆,跟放到时一样")
-        expectEqual(["03:39", "1:02:03", "0:07", "", "3", "a:b", "1:2:3:4"].map(L.duration), [219, 3723, 7, nil, nil, nil, nil],
+        expectEqual(["03:39", "1:02:03", "0:07", "", "3", "a:b", "1:2:3:4"].map(PinePlaylist.duration), [219, 3723, 7, nil, nil, nil, nil],
                     "Pine 列表: 时长 mm:ss / h:mm:ss,别的认不出")
-        expectEqual([0, 1, 2, 3, 4, nil].map(L.repeating(checkedIndex:)), ["all", "off", "one", "stop", nil, nil],
+        expectEqual([0, 1, 2, 3, 4, nil].map(PinePlaylist.repeating(checkedIndex:)), ["all", "off", "one", "stop", nil, nil],
                     "Pine 列表: 四项依次换成 all / off(放一遍就停)/ one / stop(「无」,放完这首就停),读不出不报")
-        let reply = L.QueueReply(tracks: [.init(title: "A", artist: "B", album: "", duration: 1, file: "a.mp3")], repeating: "all")
+        let reply = PinePlaylist.QueueReply(tracks: [.init(title: "A", artist: "B", album: "", duration: 1, file: "a.mp3")], repeating: "all")
         expectEqual(PlayerQueryServer.encodedReply(reply),
                     #"{"repeating":"all","tracks":[{"album":"","artist":"B","duration":1,"file":"a.mp3","title":"A"}]}"#,
                     "Pine 列表: 交给引擎的 JSON(键名跟 pinequeue.go 一起改)")
@@ -463,7 +540,7 @@ func runPineTests() {
             (try? String(contentsOfFile: root.appendingPathComponent(path).path, encoding: .utf8)) ?? ""
         }
         let client = sourceText("LyrimuseCore/Local/MediaControlClient.swift")
-        expectEqual(sourceHas(client, "reportedElapsed = amazonPosition ?? radioPosition ?? pine?.position ?? cog?.position ?? iina?.position ?? swinsian?.position ?? foobarLoop ?? stretched"), true,
+        expectEqual(sourceHas(client, "let positions: [Double?] = [amazonPosition, radioPosition, pine?.position, cog?.position, iina?.position, vlc?.position, bodian?.position, swinsian?.position, foobarLoop, stretched]"), true,
                     "Pine 接线: 解码那一拍位置换成 PinePlayhead")
         expectEqual(sourceHas(client, "PlayerTitleSplit.applied(to: PinePlayerInfo.adapted(PlayerSubtitles.adapted(raw)))"), true,
                     "Pine 接线: 曲目在公开出口换,主路径、焦点回退、通道坏了三条路都过")
@@ -485,7 +562,7 @@ func runPineTests() {
         expectEqual([sourceHas(client, "guard let bundleID = raw.bundleIdentifier.map(PlayerBundleAliases.canonical), artworkBundleIDMatches(bundleID, players: players) else {"),
                      sourceHas(sourceText("LyrimuseCore/Local/NowPlayingClientsProbe.swift"), "\"/usr/bin/perl\", [paths.script, paths.library, id, \"artwork\"]"),
                      sourceHas(sourceText("lyrimuse/Settings/AccessibilityPermission.swift"), "PlayerBundleAliases.isInstalled(player, includingOtherClients: false)"),
-                     sourceHas(sourceText("lyrimuse/AppDelegate.swift"), "let playerURL = PlayerBundleAliases.applicationURL(forBundleID: player.bundleIdentifier)")],
+                     sourceHas(sourceText("lyrimuse/AppDelegate.swift"), "let playerURL = PlayerBundleAliases.applicationURL(forBundleID: player.bundleIdentifier, launching: true)")],
                     [true, true, true, true], "Pine 别名: 封面载荷换成本体的 id、单问封面也试别名、辅助功能那一行和启动播放器认别的版本")
         let local = sourceText("LyrimuseCore/Local/LocalPlaybackSource.swift")
         expectEqual([sourceHas(local, "if playing, snapshot.trackDuration == nil {"), sourceHas(local, "if playing, let duration = snapshot.trackDuration {")],
@@ -530,5 +607,13 @@ func runPineTests() {
         }, true, "Pine 接线: 没封面时推的那张图标登记成占位图")
         expectEqual(sourceHas(client, "if bundleID == PinePlayerInfo.bundleID || bundleID == PlaybackPlayer.foobar2000.bundleIdentifier,"), true,
                     "Pine 接线: 系统那份是占位图时先找同目录的图")
+        // 参数按「-键 值」成对读进 UserDefaults 的参数域,只对那一次启动有效。
+        let arguments = PineMenuControl.hiddenLaunchArguments
+        let pairs = stride(from: 0, to: arguments.count - 1, by: 2).map { arguments[$0] + "=" + arguments[$0 + 1] }
+        expectEqual(arguments.count.isMultiple(of: 2) ? pairs : [], ["-christmasCardLaunchHidden=YES", "-webPlayerShown=NO"],
+                    "Pine 隐藏启动: 圣诞贺卡、网页皮肤窗口这一次都不开")
+        expectEqual(sourceHas(sourceText("lyrimuse/UI/IdlePlaybackActions.swift"),
+                              "configuration.hides = true\nif player == .pinePlayer { configuration.arguments = PineMenuControl.hiddenLaunchArguments }"),
+                    true, "Pine 接线: 「继续播放」隐藏启动它时带上这几个参数")
     }
 }

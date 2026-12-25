@@ -3,6 +3,7 @@ package pluginhost
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -10,10 +11,107 @@ import (
 // 取消、截止、收尾、各项上限在进程内的行为。时间上限都给了小值,不按产品的秒数等;
 // 产品上限下真进程的表现在 process_test.go。
 
+const quickCancelGrace = 60 * time.Millisecond
+
+// quick 只把取消宽限缩短。
 func quick(o *serverOptions) {
-	o.limits.jsTimePerCall = 150 * time.Millisecond
-	o.limits.cancelGrace = 60 * time.Millisecond
+	o.limits.cancelGrace = quickCancelGrace
 	o.limits.interruptHardKill = 5 * time.Second
+}
+
+// tightJSTime 给要看执行时间耗尽的用例。只在跑本来就要转到上限的脚本时用 setJSTimeBudget 换上:
+// 加载、核对结果的脚本在这个上限下会被机器忙时的停顿截成 jsTime(09 章决策 521)。
+const tightJSTime = 150 * time.Millisecond
+
+// callTimers 替 server 起截止、取消宽限两个定时器(serverOptions.afterCall):挂上的只记下来,
+// 由测试 fire 时才到点,停掉的从表里拿走。哪一步先发生由测试排定,不看机器忙不忙。
+type callTimers struct {
+	mu    sync.Mutex
+	armed []*armedTimer
+	added chan struct{}
+}
+
+type armedTimer struct {
+	d time.Duration
+	f func()
+}
+
+func newCallTimers() *callTimers { return &callTimers{added: make(chan struct{}, 1)} }
+
+func (c *callTimers) afterFunc(d time.Duration, f func()) func() bool {
+	a := &armedTimer{d: d, f: f}
+	c.mu.Lock()
+	c.armed = append(c.armed, a)
+	c.mu.Unlock()
+	select {
+	case c.added <- struct{}{}:
+	default:
+	}
+	return func() bool { return c.take(func(x *armedTimer) bool { return x == a }) != nil }
+}
+
+func (c *callTimers) take(match func(*armedTimer) bool) *armedTimer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, a := range c.armed {
+		if match(a) {
+			c.armed = append(c.armed[:i:i], c.armed[i+1:]...)
+			return a
+		}
+	}
+	return nil
+}
+
+// armedFor 数还挂着、时长是 d 的定时器。
+func (c *callTimers) armedFor(d time.Duration) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, a := range c.armed {
+		if a.d == d {
+			n++
+		}
+	}
+	return n
+}
+
+// install 换上这组定时器。
+func (c *callTimers) install(o *serverOptions) {
+	quick(o)
+	o.afterCall = c.afterFunc
+}
+
+// fire 让时长是 want 的定时器里最早挂上、还没停的那个到点;还没挂上就等它挂上。
+func (c *callTimers) fire(t *testing.T, want time.Duration) {
+	t.Helper()
+	timeout := time.After(testWait)
+	for {
+		if a := c.take(func(a *armedTimer) bool { return a.d == want }); a != nil {
+			a.f()
+			return
+		}
+		select {
+		case <-c.added:
+		case <-timeout:
+			t.Fatalf("no call timer of %v was armed within %v", want, testWait)
+		}
+	}
+}
+
+// holdLoop 让事件循环停在一个任务里,直到调返回的 release:这期间投进去的任务都排着。
+func (h *testHost) holdLoop() (release func()) {
+	h.t.Helper()
+	entered, gate := make(chan struct{}), make(chan struct{})
+	h.server.loop.post(func() {
+		close(entered)
+		<-gate
+	})
+	select {
+	case <-entered:
+	case <-time.After(testWait):
+		h.fatalf("the event loop did not pick up the hold within %v", testWait)
+	}
+	return func() { close(gate) }
 }
 
 func wantFailure(t *testing.T, f failure, code int, dataKey, dataValue string) {
@@ -134,7 +232,7 @@ func TestScriptDoesNotRunBeforeLoadSucceeds(t *testing.T) {
 
 func TestLoadFailuresLeaveTheHostReady(t *testing.T) {
 	t.Parallel()
-	// 这张表用默认的执行时间上限:quick 的 150 毫秒会被忙机器上的停顿顶穿,把无限递归的 LOAD_FAILED 截成 jsTime(09 章决策 512)。
+	// 这张表不收紧执行时间上限:tightJSTime 会被忙机器上的停顿顶穿,把无限递归的 LOAD_FAILED 截成 jsTime(09 章决策 512)。
 	h := startInProcess(t, nil)
 	h.handshake(nil)
 	for source, want := range map[string]string{
@@ -155,6 +253,7 @@ func TestLoadFailuresLeaveTheHostReady(t *testing.T) {
 	wantFailure(t, h.failure(h.search("x")), codeInvalidState, "state", "ready")
 	fast := startInProcess(t, quick)
 	fast.handshake(nil)
+	fast.setJSTimeBudget(tightJSTime)
 	wantFailure(t, fast.failure(fast.request("plugin/load", loadParams(`for (;;) {}`))), codeResourceExhausted, "limit", "jsTime")
 	wantFailure(t, fast.failure(fast.search("x")), codeInvalidState, "state", "ready")
 
@@ -200,7 +299,8 @@ func TestCallParamsAreValidated(t *testing.T) {
 
 func TestCancelLetsTheScriptCleanUpAndAnswersCancelled(t *testing.T) {
 	t.Parallel()
-	h := startInProcess(t, quick)
+	timers := newCallTimers()
+	h := startInProcess(t, timers.install)
 	h.ready(valuePlugin(map[string]string{
 		"single-flight": `state.refreshing = true;
 			ctx.signal.addEventListener("abort", () => { state.sawAbort = ctx.signal.reason.name; });
@@ -208,9 +308,9 @@ func TestCancelLetsTheScriptCleanUpAndAnswersCancelled(t *testing.T) {
 			catch (e) { state.caught = e.name + ":" + e.code; return "swallowed"; }
 			finally { state.refreshing = false; }`,
 		"report": `return [state.refreshing, state.sawAbort, state.caught];`,
-		"after-cancel": `ctx.signal.addEventListener("abort", () => { state.late = "pending"; ctx.fetch("https://lyrics.example/late").catch((e) => { state.late = e.name; });
-				state.lateTimer = setTimeout(() => {}, 0); });
-			await new Promise(() => {});`,
+		"after-cancel": `ctx.signal.addEventListener("abort", () => { state.late = "pending"; state.lateTimer = setTimeout(() => {}, 0);
+				ctx.fetch("https://lyrics.example/late").catch((e) => { state.late = e.name; ctx.log("cleaned up"); }); });
+			ctx.log("waiting"); await new Promise(() => {});`,
 		"late": `return [state.late, state.lateTimer];`,
 	}))
 	id := h.search("single-flight")
@@ -223,20 +323,19 @@ func TestCancelLetsTheScriptCleanUpAndAnswersCancelled(t *testing.T) {
 	wantValue(t, h.value(h.search("report")), any([]any{false, "AbortError", "AbortError:-32800"}))
 
 	// 已取消的调用再发 host/* 请求:不上线,当场以 AbortError 结束;定时器不再挂。
+	// 脚本跑起来(第一条日志)之后才取消:事件循环还没排到它时取消就到了,脚本根本不跑,直接按取消应答。
 	id = h.search("after-cancel")
+	h.hostRequest("host/log")
 	h.notify("$/cancelRequest", message{"id": id})
+	h.hostRequest("host/log")
+	timers.fire(t, quickCancelGrace)
 	wantFailure(t, h.failure(id), codeCancelled, "", "")
 	wantValue(t, h.value(h.search("late")), any([]any{"AbortError", 0.0}))
 }
 
 func TestCancelGraceThenTheHostAnswersForTheScript(t *testing.T) {
 	t.Parallel()
-	// 执行时间上限给得远大于宽限期:要看的是宽限期到了被打断,不能让执行时间那条线抢先。
-	h := startInProcess(t, func(o *serverOptions) {
-		o.limits.jsTimePerCall = 10 * time.Second
-		o.limits.cancelGrace = 60 * time.Millisecond
-		o.limits.interruptHardKill = 5 * time.Second
-	})
+	h := startInProcess(t, quick)
 	h.ready(valuePlugin(map[string]string{
 		"hang":  `ctx.log("started"); await new Promise(() => {});`,
 		"spin":  `ctx.log("started"); for (;;) {}`,
@@ -281,20 +380,97 @@ func TestCancelOnlyTouchesTheCancelledCall(t *testing.T) {
 	wantValue(t, h.value(b), any("b:200"))
 }
 
+// 截止、宽限两个定时器由测试拨(callTimers):截止前脚本一定已经跑到要等的地方,宽限到点前监听器一定已经跑完,
+// 机器多忙都是同一个次序。见 15 章决策 160。
 func TestDeadlineIsEnforcedByTheHostItself(t *testing.T) {
 	t.Parallel()
-	h := startInProcess(t, quick)
+	timers := newCallTimers()
+	h := startInProcess(t, timers.install)
 	h.ready(valuePlugin(map[string]string{
-		"hang":      `ctx.signal.addEventListener("abort", () => { state.reason = ctx.signal.reason.name; }); await new Promise(() => {});`,
+		"hang":      `ctx.signal.addEventListener("abort", () => { state.reason = ctx.signal.reason.name; ctx.log("aborted"); }); ctx.log("waiting"); await new Promise(() => {});`,
 		"throwLate": `try { await ctx.fetch("https://lyrics.example/slow"); } catch (e) { state.fetchError = e.name + ":" + e.code; throw e; }`,
 		"report":    `return [state.reason, state.fetchError];`,
 	}))
-	wantFailure(t, h.failure(h.searchWithin("hang", 40)), codeDeadlineExceeded, "", "")
-	id := h.searchWithin("throwLate", 40)
+	const timeout = 40 * time.Millisecond
+	hang := h.searchWithin("hang", int(timeout/time.Millisecond))
+	h.hostRequest("host/log")
+	timers.fire(t, timeout)
+	h.hostRequest("host/log")
+	// 脚本不理截止、一直不结束:宽限到点由 plugin-host 自己替它应答,引擎没发过取消。
+	timers.fire(t, quickCancelGrace)
+	wantFailure(t, h.failure(hang), codeDeadlineExceeded, "", "")
+	id := h.searchWithin("throwLate", int(timeout/time.Millisecond))
 	h.hostRequest("host/fetch")
+	timers.fire(t, timeout)
 	// 过了截止引擎自己会结掉这次调用名下的请求,plugin-host 不为它们发取消:下一条就是调用的应答。
 	wantFailure(t, h.failure(id), codeDeadlineExceeded, "", "")
 	wantValue(t, h.value(h.search("report")), any([]any{"TimeoutError", "TimeoutError:-32801"}))
+}
+
+// 事件循环落在后面、宽限到点先替脚本应答了:之后排到的取消照样触发 ctx.signal、结掉在等的请求,脚本的 catch 照常跑。
+func TestDeadlineReachesTheScriptEvenWhenTheGraceAnswersFirst(t *testing.T) {
+	t.Parallel()
+	timers := newCallTimers()
+	h := startInProcess(t, timers.install)
+	h.ready(valuePlugin(map[string]string{
+		"hang": `ctx.signal.addEventListener("abort", () => { state.reason = ctx.signal.reason.name; });
+			try { await ctx.fetch("https://lyrics.example/slow"); } catch (e) { state.fetchError = e.name + ":" + e.code; }
+			await new Promise(() => {});`,
+		"report": `return [state.reason, state.fetchError];`,
+	}))
+	id := h.search("hang")
+	h.hostRequest("host/fetch")
+	release := h.holdLoop()
+	timers.fire(t, 20*time.Second)
+	timers.fire(t, quickCancelGrace)
+	wantFailure(t, h.failure(id), codeDeadlineExceeded, "", "")
+	release()
+	wantValue(t, h.value(h.search("report")), any([]any{"TimeoutError", "TimeoutError:-32801"}))
+}
+
+// 调用已经取消、事件循环还没排到 cancelInScript 时脚本又发 host/* 请求:不上线,按这次的取消原因当场结束。
+// 事件循环停住期间先送进第一个 fetch 的应答、再让调用取消,放开后脚本先拿到应答、接着发第二个请求,
+// 这时 ctx.signal 还没触发。cancel 让调用取消(截止到点或引擎的 $/cancelRequest)。
+func requestBeforeTheCancelReachesTheScript(t *testing.T, cancel func(h *testHost, timers *callTimers, id int)) (failure, any) {
+	t.Helper()
+	timers := newCallTimers()
+	h := startInProcess(t, timers.install)
+	h.ready(valuePlugin(map[string]string{
+		"late": `await ctx.fetch("https://lyrics.example/first");
+			const abortedBefore = ctx.signal.aborted;
+			try { await ctx.fetch("https://lyrics.example/second"); state.second = ["sent"]; }
+			catch (e) { state.second = [e.name, e.code, abortedBefore]; }
+			return "returned";`,
+		"report": `return state.second;`,
+	}))
+	id := h.search("late")
+	first := h.hostRequest("host/fetch")
+	release := h.holdLoop()
+	h.reply(first, textResponse(200, ""))
+	h.sync()
+	cancel(h, timers, id)
+	h.sync()
+	release()
+	answer := h.failure(id)
+	return answer, h.value(h.search("report"))
+}
+
+func TestRequestAfterTheDeadlineEndsAsTimeoutError(t *testing.T) {
+	t.Parallel()
+	answer, second := requestBeforeTheCancelReachesTheScript(t, func(h *testHost, timers *callTimers, id int) {
+		timers.fire(t, 20*time.Second)
+	})
+	wantFailure(t, answer, codeDeadlineExceeded, "", "")
+	wantValue(t, second, any([]any{"TimeoutError", -32801.0, false}))
+}
+
+func TestRequestAfterACancelEndsAsAbortError(t *testing.T) {
+	t.Parallel()
+	answer, second := requestBeforeTheCancelReachesTheScript(t, func(h *testHost, timers *callTimers, id int) {
+		h.notify("$/cancelRequest", message{"id": id})
+	})
+	wantFailure(t, answer, codeCancelled, "", "")
+	wantValue(t, second, any([]any{"AbortError", -32800.0, false}))
 }
 
 func TestShutdownCancelsCallsBeforeAnswering(t *testing.T) {
@@ -376,12 +552,20 @@ func TestJSTimeBudgetIsPerCallAndCumulative(t *testing.T) {
 		"catch":  `try { for (;;) {} } catch (e) { return "caught"; } finally { state.finallyRan = true; }`,
 		"report": `return state.finallyRan === true;`,
 	}))
+	h.setJSTimeBudget(tightJSTime)
 	started := time.Now()
 	wantFailure(t, h.failure(h.search("spin")), codeResourceExhausted, "limit", "jsTime")
 	if waited := time.Since(started); waited < 140*time.Millisecond {
 		t.Fatalf("interrupted after %v, before the budget", waited)
 	}
 
+	// 脚本的 try / catch / finally 接不住打断。
+	wantFailure(t, h.failure(h.search("catch")), codeResourceExhausted, "limit", "jsTime")
+	h.setJSTimeBudget(10 * time.Second)
+	wantValue(t, h.value(h.search("report")), any(false))
+
+	// 放在最后:预算恰好在请求发出、还没等到应答时用完的话,jsTime 的应答后面还跟着一条那个请求的取消。
+	h.setJSTimeBudget(tightJSTime)
 	id := h.search("slices")
 	for {
 		msg := h.next()
@@ -398,23 +582,76 @@ func TestJSTimeBudgetIsPerCallAndCumulative(t *testing.T) {
 		}
 		break
 	}
-
-	// 脚本的 try / catch / finally 接不住打断。
-	wantFailure(t, h.failure(h.search("catch")), codeResourceExhausted, "limit", "jsTime")
-	wantValue(t, h.value(h.search("report")), any(false))
 }
 
+// 等定时器、等引擎应答的时间不算脚本执行时间。脚本自己那几步按墙钟记账,机器忙时会记多,所以看宿主记的账:
+// 等待期间一点不涨,醒来之后涨的不超过这段时间量到的墙钟。什么时候醒由测试放行。
 func TestWaitingDoesNotCountAsJSTime(t *testing.T) {
 	t.Parallel()
-	h := startInProcess(t, func(o *serverOptions) { o.limits.jsTimePerCall = 30 * time.Millisecond })
-	// 等定时器、等引擎应答的时间不算脚本执行时间:睡上三倍预算,调用照常成功。
-	h.ready(valuePlugin(map[string]string{"x": `const started = Date.now(); await new Promise((r) => setTimeout(r, 90)); return Date.now() - started >= 85;`}))
-	wantValue(t, h.value(h.search("x")), any(true))
+	const waited = 90 * time.Millisecond
+	for name, c := range map[string]struct {
+		script string
+		// started 等脚本挂上要等的东西,返回让它醒来的函数。
+		started func(h *testHost, timer <-chan func()) (wake func())
+	}{
+		"timer": {`await new Promise((r) => setTimeout(r, 1)); return null;`, func(h *testHost, timer <-chan func()) func() {
+			select {
+			case fire := <-timer:
+				return fire
+			case <-time.After(testWait):
+				h.fatalf("the script set no timer within %v", testWait)
+				return nil
+			}
+		}},
+		"engine reply": {`await ctx.fetch("https://lyrics.example/slow"); return null;`, func(h *testHost, _ <-chan func()) func() {
+			fetch := h.hostRequest("host/fetch")
+			return func() { h.reply(fetch, textResponse(200, "")) }
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			timer := make(chan func(), 1)
+			h := startInProcess(t, func(o *serverOptions) {
+				o.clock = timerClock{now: time.Now, afterFunc: func(_ time.Duration, f func()) func() bool {
+					timer <- f
+					return func() bool { return false }
+				}}
+			})
+			h.ready(valuePlugin(map[string]string{"x": c.script}))
+			id := h.search("x")
+			wake := c.started(h, timer)
+			var waiting *call
+			h.onLoop(func() { waiting = h.server.activeCalls()[0] })
+			tally := func() time.Duration {
+				return time.Duration(waiting.jsUsed.Load()) + h.server.js.run.elapsedFor(waiting)
+			}
+			before := tally()
+			// 剩下的预算正好是要等的时长:等待要是算进去,醒来时预算已经用完。
+			budget := before + waited
+			h.setJSTimeBudget(budget)
+			time.Sleep(waited)
+			if now := tally(); now != before {
+				t.Fatalf("the tally went from %v to %v while the script was only waiting", before, now)
+			}
+			woken := time.Now()
+			wake()
+			msg := h.response(id)
+			h.onLoop(func() {})
+			after := tally()
+			if grew, took := after-before, time.Since(woken); grew > took {
+				t.Fatalf("the tally grew by %v within %v of waking up", grew, took)
+			}
+			// 醒来之后那几步自己被停顿拖过了预算,才许以 jsTime 收场。
+			if msg["error"] != nil && after < budget {
+				t.Fatalf("failed with %v of %v on the tally: %v", after, budget, msg["error"])
+			}
+		})
+	}
 }
 
 func TestInterruptedCallIsDeadAndItsRequestsAreCancelled(t *testing.T) {
 	t.Parallel()
-	h := startInProcess(t, quick)
+	h := spinOutlivingTheTest(t)
 	h.ready(valuePlugin(map[string]string{
 		"spin-after-fetch": `ctx.fetch("https://lyrics.example/pending").then(() => { state.resumed = true; }, () => { state.resumed = true; });
 			await null; for (;;) {}`,
@@ -422,6 +659,10 @@ func TestInterruptedCallIsDeadAndItsRequestsAreCancelled(t *testing.T) {
 	}))
 	id := h.search("spin-after-fetch")
 	fetch := h.hostRequest("host/fetch")
+	// 请求上了线才打断,不靠执行时间上限到点:机器忙时上限可能在脚本发出请求之前就到。
+	if !h.server.js.interruptRunning(tokenJSTime) {
+		t.Fatal("the script was not running after it sent the request")
+	}
 	wantFailure(t, h.failure(id), codeResourceExhausted, "limit", "jsTime")
 	// 引擎不知道这次调用为什么没了:plugin-host 为它名下还在途的请求发取消。
 	wantValue(t, paramsOf(h.hostRequest("$/cancelRequest"))["id"], fetch["id"])
@@ -432,11 +673,7 @@ func TestInterruptedCallIsDeadAndItsRequestsAreCancelled(t *testing.T) {
 
 func TestCallInterruptedAfterCancelNeverRunsAgain(t *testing.T) {
 	t.Parallel()
-	h := startInProcess(t, func(o *serverOptions) {
-		o.limits.jsTimePerCall = 10 * time.Second
-		o.limits.cancelGrace = 60 * time.Millisecond
-		o.limits.interruptHardKill = 5 * time.Second
-	})
+	h := startInProcess(t, quick)
 	h.ready(valuePlugin(map[string]string{
 		"spin-after-fetch": `ctx.fetch("https://lyrics.example/pending").then(() => { state.resumed = true; }, () => { state.resumed = true; });
 			await null; for (;;) {}`,
@@ -451,17 +688,56 @@ func TestCallInterruptedAfterCancelNeverRunsAgain(t *testing.T) {
 	wantValue(t, h.value(h.search("report")), any(false))
 }
 
-func TestFirstCancellationReasonWins(t *testing.T) {
+// 宽限到点时脚本正在跑、打断已经发出,这一段却恰好跑完:runJS 收尾时把没落地的打断清掉。宿主仍要替它应答。
+// 这一段「脚本」由测试在事件循环里开、关,宽限就在两者之间到点。
+func TestGraceAnswersEvenWhenItsInterruptMissesTheScript(t *testing.T) {
 	t.Parallel()
-	h := startInProcess(t, func(o *serverOptions) { o.limits.cancelGrace = 150 * time.Millisecond })
-	h.ready(valuePlugin(map[string]string{"hang": `await new Promise(() => {});`}))
+	timers := newCallTimers()
+	h := startInProcess(t, timers.install)
+	h.ready(valuePlugin(map[string]string{"hang": `ctx.log("waiting"); await new Promise(() => {});`, "after": `return "alive";`}))
 	id := h.search("hang")
+	h.hostRequest("host/log")
 	h.notify("$/cancelRequest", message{"id": id})
 	h.sync()
-	// 引擎的取消先到;之后本地截止才到(这里直接替截止定时器调),应答仍是 -32800,宽限期也不重新算。
-	for _, c := range h.server.activeCalls() {
-		h.server.cancel(c, codeDeadlineExceeded)
+	calls := h.server.activeCalls()
+	if len(calls) != 1 {
+		t.Fatalf("%d calls in flight", len(calls))
 	}
+	running, finishing := make(chan struct{}), make(chan struct{})
+	h.server.loop.post(func() {
+		js := h.server.js
+		js.run.begin(calls[0], js.vm)
+		close(running)
+		<-finishing
+		js.run.end()
+		js.vm.ClearInterrupt()
+	})
+	select {
+	case <-running:
+	case <-time.After(testWait):
+		t.Fatalf("the event loop did not start the segment within %v", testWait)
+	}
+	timers.fire(t, quickCancelGrace)
+	close(finishing)
+	wantFailure(t, h.failure(id), codeCancelled, "", "")
+	wantValue(t, h.value(h.search("after")), any("alive"))
+}
+
+func TestFirstCancellationReasonWins(t *testing.T) {
+	t.Parallel()
+	timers := newCallTimers()
+	h := startInProcess(t, timers.install)
+	h.ready(valuePlugin(map[string]string{"hang": `ctx.log("waiting"); await new Promise(() => {});`}))
+	id := h.search("hang")
+	h.hostRequest("host/log")
+	h.notify("$/cancelRequest", message{"id": id})
+	h.sync()
+	// 引擎的取消先到;之后本地截止才到,应答仍是 -32800,宽限期也不重新算:只挂过引擎取消那一个宽限。
+	timers.fire(t, 20*time.Second)
+	if n := timers.armedFor(quickCancelGrace); n != 1 {
+		t.Fatalf("%d grace timers armed, want the one from the engine's cancel", n)
+	}
+	timers.fire(t, quickCancelGrace)
 	wantFailure(t, h.failure(id), codeCancelled, "", "")
 }
 
@@ -579,46 +855,76 @@ func TestMemoryHardLimitExitsTheProcess(t *testing.T) {
 
 func TestScriptStuckInANativeCallExitsTheProcess(t *testing.T) {
 	t.Parallel()
-	h := startInProcess(t, func(o *serverOptions) {
-		o.limits.jsTimePerCall = 30 * time.Millisecond
-		o.limits.interruptHardKill = 60 * time.Millisecond
+	h := startInProcess(t, func(o *serverOptions) { o.limits.interruptHardKill = 60 * time.Millisecond })
+	h.ready(valuePlugin(map[string]string{"x": `stuck(); return "returned";`}))
+	// 进程内的事件循环退不掉,所以不用 endlessNativeCall:卡住的原生调用由测试给,测试结束时放它回来。
+	// 确定卡在里面了才打断;执行时间上限到点发出的打断由真进程那条
+	// TestAdversarialNativeCallThatCannotBeInterruptedEndsTheProcess 守着。
+	entered, gate := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(gate) })
+	h.onLoop(func() {
+		h.server.js.vm.GlobalObject().Set("stuck", func() {
+			close(entered)
+			<-gate
+		})
 	})
-	// 进程内的事件循环退不掉,所以不用 endlessNativeCall:找遍三千万个下标的那一次原生调用按秒计,
-	// 是这里两条时限之和的十倍以上,又会自己结束、不把测试进程的一个核一直占着。
-	h.ready(valuePlugin(map[string]string{"x": `Array.prototype.indexOf.call({ length: 30000000 }, 1); return "searched";`}))
 	h.search("x")
+	select {
+	case <-entered:
+	case <-time.After(testWait):
+		h.fatalf("the script did not reach the native call within %v", testWait)
+	}
+	if !h.server.js.interruptRunning(tokenJSTime) {
+		t.Fatal("no script was running inside the native call")
+	}
 	wantValue(t, h.waitExit(), exitUnresponsive)
+}
+
+// spinOutlivingTheTest 起一个执行时间上限比测试的等待还长的宿主:等脚本转完才做的事,测试先等满 testWait 报错。
+// 测试结束时打断还在转的脚本,不让它占着测试进程的一个核。
+func spinOutlivingTheTest(t *testing.T) *testHost {
+	t.Helper()
+	h := startInProcess(t, func(o *serverOptions) {
+		o.limits.jsTimePerCall, o.limits.interruptHardKill = time.Hour, 5*time.Second
+	})
+	t.Cleanup(func() { h.server.js.interruptRunning(tokenJSTime) })
+	return h
+}
+
+func (h *testHost) scriptRunning() bool {
+	r := &h.server.js.run
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.active
 }
 
 func TestEngineDisconnectExitsEvenWhileTheScriptSpins(t *testing.T) {
 	t.Parallel()
-	h := startInProcess(t, func(o *serverOptions) { o.limits.jsTimePerCall = 10 * time.Second })
+	h := spinOutlivingTheTest(t)
 	h.ready(valuePlugin(map[string]string{"spin": `ctx.log("spinning"); for (;;) {}`}))
 	h.search("spin")
 	h.hostRequest("host/log")
-	started := time.Now()
 	h.in.Close()
 	wantValue(t, h.waitExit(), exitWithoutShutdown)
-	if waited := time.Since(started); waited > 5*time.Second {
-		t.Fatalf("exit took %v: it waited for the script", waited)
+	if !h.scriptRunning() {
+		t.Fatal("the script stopped before the host exited")
 	}
 }
 
 func TestReaderAnswersWhileTheScriptSpins(t *testing.T) {
 	t.Parallel()
-	h := startInProcess(t, func(o *serverOptions) { o.limits.jsTimePerCall = 10 * time.Second })
+	h := spinOutlivingTheTest(t)
 	h.handshake(func(p message) { p["heartbeatIntervalMs"] = 50 })
 	h.load(valuePlugin(map[string]string{"spin": `ctx.log("spinning"); for (;;) {}`}))
 	spin := h.search("spin")
 	h.hostRequest("host/log")
-	started := time.Now()
 	// 事件循环正被死循环占着:状态不对的请求、不认识的方法、在途 id 重复、畸形的行,读线程自己就答了。
 	wantFailure(t, h.failure(h.request("initialize", initializeParams())), codeInvalidState, "state", "loaded")
 	wantFailure(t, h.failure(h.request("no/such", nil)), codeMethodNotFound, "", "")
 	h.send(message{"jsonrpc": "2.0", "id": spin, "method": "lyrics/search", "params": message{}})
 	wantFailure(t, h.failure(spin), codeInvalidRequest, "reason", "duplicateId")
-	if waited := time.Since(started); waited > 5*time.Second {
-		t.Fatalf("the reader waited %v for the script", waited)
+	if !h.scriptRunning() {
+		t.Fatal("the script stopped before the reader answered")
 	}
 	// 心跳照发,报的是正在跑的那一段已经用掉的时间。
 	var beat message

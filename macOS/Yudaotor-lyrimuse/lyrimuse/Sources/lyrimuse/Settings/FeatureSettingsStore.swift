@@ -5,7 +5,7 @@ import SwiftUI
 
 private let logger = Logger(subsystem: "me.yudaotor.lyrimuse", category: "feature-settings")
 
-// 十六个歌词源——rawValue 必须跟 lyrimuse-engine/features.go 的 lyricSourceXxx 常量逐字对应,
+// 十八个歌词源——rawValue 必须跟 lyrimuse-engine/features.go 的 lyricSourceXxx 常量逐字对应,
 // 这是两侧通过共享 json 文件交换的字符串。displayName/color 直接委托给
 // LyricsManagerView.swift 已有的 sourceDisplayName/sourceColor(那两个函数也在给
 // "歌词管理"窗口的来源筛选/列表用),不重复维护第二份名字/颜色映射。
@@ -24,7 +24,7 @@ private let logger = Logger(subsystem: "me.yudaotor.lyrimuse", category: "featur
 // deezer 跟 lyricfind 数据同源(都是 LyricFind 供词),但两条管道各走各的接口:接它既是
 // 给那家版权方补条后路,也因为 Deezer 的法语曲库覆盖更好,见 lyrimuse-engine/deezer.go 头注。
 public enum LyricsSource: String, CaseIterable, Identifiable, Codable, Hashable {
-    case kugou, netease, qq, lrclib, amll, lyricfind, kuwo, migu, deezer, applemusic, soda, vibe, genie, petitlyrics, zing, megalobiz
+    case kugou, netease, qq, lrclib, amll, lyricfind, kuwo, migu, deezer, applemusic, soda, vibe, genie, petitlyrics, zing, megalobiz, betterlyrics, unison
     public var id: Self { self }
     public var displayName: String { sourceDisplayName(rawValue) }
     public var color: Color { sourceColor(rawValue) }
@@ -33,7 +33,7 @@ public enum LyricsSource: String, CaseIterable, Identifiable, Codable, Hashable 
     /// 只是显示顺序,不影响「顺序优先」的优先级。
     static var settingsDisplayOrder: [LyricsSource] {
         let chineseFirst = LyricsSourceRegion.prefersChineseSources(
-            appLanguageOverride: L10n.languageOverride, preferredLanguage: Locale.preferredLanguages.first)
+            appLanguageOverride: L10n.languageOverride, preferredLanguages: Locale.preferredLanguages)
         return LyricsSourceRegion.displayOrder(allCases.map(\.rawValue), chineseFirst: chineseFirst)
             .compactMap(LyricsSource.init(rawValue:))
     }
@@ -59,21 +59,23 @@ extension LyricsSource {
         case .genie: return L10n.t("韩国 KT 旗下的音乐平台")
         case .petitlyrics: return L10n.t("日本 SyncPower 运营的同步歌词服务")
         case .zing: return L10n.t("越南 VNG 旗下的音乐平台")
-        case .megalobiz: return L10n.t("网友上传的逐行歌词站")
+        case .megalobiz: return L10n.t("用户贡献的逐行歌词库")
+        case .betterlyrics: return L10n.t("开源浏览器扩展 Better Lyrics 提供的歌词服务")
+        case .unison: return L10n.t("Better Lyrics 运营的开放社区歌词库")
         }
     }
 }
 
 // 歌词译文的目标语言:机器翻译、以及能按语言给译文的歌词源(Apple Music、Deezer 等)都按它取。网易云 / QQ 音乐
-// 这类源的译文固定是中文,不受它影响。rawValue 是 ISO 639-1 两位小写代码,跟引擎 features.go 的
-// lyricsTranslationLanguageCodes 逐项一致(auto 除外)。
+// 这类源的译文固定是中文,不受它影响。rawValue 是 ISO 639-1 两位小写代码,繁体中文写 zh-hant(跟 system_language
+// 同一写法);跟引擎 features.go 的 lyricsTranslationLanguageCodes 逐项一致(auto 除外)。
 // .auto 的字面值原样写进共享 json,由引擎侧 resolveLyricsTranslationLanguage
 // (features.go)按同一份文件里的 system_language 解析成具体代码;system_language 是这个 store
 // 加载时读本机写进去的(`SystemLanguage`,见 FeatureFlagsFile.systemLanguage)。
 // 跟随的是 macOS 系统语言而不是 App 界面语言:界面语言没覆盖到的母语,系统语言仍然如实反映。
 public enum LyricsTranslationLanguage: String, CaseIterable, Identifiable, Codable {
     case auto
-    case en, zh, ja, ko, es, fr, de, pt, it, ru, ar, vi, th, id, nl, pl, tr
+    case en, zh, zhHant = "zh-hant", ja, ko, es, fr, de, pt, it, ru, uk, ar, vi, th, hi, id, nl, pl, tr
 
     public var id: Self { self }
 
@@ -82,6 +84,7 @@ public enum LyricsTranslationLanguage: String, CaseIterable, Identifiable, Codab
         case .auto: return L10n.t("跟随系统语言")
         case .en: return "English"
         case .zh: return "简体中文"
+        case .zhHant: return "繁體中文"
         case .ja: return "日本語"
         case .ko: return "한국어"
         case .es: return "Español"
@@ -90,9 +93,11 @@ public enum LyricsTranslationLanguage: String, CaseIterable, Identifiable, Codab
         case .pt: return "Português"
         case .it: return "Italiano"
         case .ru: return "Русский"
+        case .uk: return "Українська"
         case .ar: return "العربية"
         case .vi: return "Tiếng Việt"
         case .th: return "ไทย"
+        case .hi: return "हिन्दी"
         case .id: return "Bahasa Indonesia"
         case .nl: return "Nederlands"
         case .pl: return "Polski"
@@ -102,17 +107,17 @@ public enum LyricsTranslationLanguage: String, CaseIterable, Identifiable, Codab
 }
 
 // PlaybackPlayer 定义在 LyrimuseCore(见 Local/PlaybackPlayer.swift 与生成的
-// Local/PlaybackPlayer+Generated.swift)——MediaControlClient/LocalPlaybackSource 也需要
+// Playback/PlaybackPlayer+Generated.swift)——MediaControlClient/LocalPlaybackSource 也需要
 // 认这个类型,而它们在 LyrimuseCore、不能反向依赖这个(lyrimuse 主 App target)文件,所以
 // 类型本身放在被依赖的下层,这里只是引用。
 //
 // displayName / tintColor / fallbackSymbolName / bundledIconResourceName 和两份顺序
 // 清单,现在由 scripts/gen-players.py 从 shared/players.json 生成,在同目录的
 // PlaybackPlayerMeta+Generated.swift —— 接一个新播放器改那份 JSON,不改这里。
-// 留在这里的只有"按系统语言二选一"这条判断:它是逻辑,不是每播放器一行的数据。
+// 留在这里的只有"按语言二选一"这条判断:它是逻辑,不是每播放器一行的数据。
 extension PlaybackPlayer {
     /// 图标网格(引导页"选择播放器" + 设置页"播放器"卡)的摆放顺序,按
-    /// 系统语言排——只影响这两处图标网格,不改 `allCases` 本身:这个类型别的消费点
+    /// `AppSettings.userReadsSimplifiedChinese` 排(界面语言手动选了按它,跟随系统看系统首选语言)——只影响这两处图标网格,不改 `allCases` 本身:这个类型别的消费点
     /// (`PlaybackCoordinator.allCases.first(where:)` 这类按 bundle id 查找)不关心顺序,
     /// 没有必要跟着这条语言判断联动。
     ///
@@ -197,8 +202,8 @@ public enum LyricsSourceMode: String, CaseIterable, Identifiable, Codable {
 // - raw:原样发播放器报的标签,一个字都不动、不打网络;老装机(features.json 已存在)的
 //   默认档,两条默认值的分野见 `FeatureSettingsStore` 里 `isFreshInstall` 那段。
 //
-// **case 的声明顺序就是分段控件上从左到右的顺序** —— 唯一的消费点是
-// `AccountLinkingTab.lastfmScrobbleSettingsCard` 里那个 `ForEach(allCases)`,所以「智能」写在最前。
+// **case 的声明顺序就是分段控件上从左到右的顺序**(Last.fm、ListenBrainz 两页「匹配模式」共用),所以「智能」写在最前。
+// ListenBrainz 那一份(listenbrainz_write_mode)用同一组 rawValue,见引擎 resolveLBMatch。
 // rawValue 才是跟引擎的契约,与顺序无关:重排不动已存的值,也不动两侧的默认档。
 public enum LastfmMatchMode: String, CaseIterable, Identifiable, Codable {
     case smart, custom, raw
@@ -251,14 +256,12 @@ public enum LastfmArtistRule: String, CaseIterable, Identifiable, Codable {
 // features.go 的 scrobblePointHalf/75/90/End 常量逐字相同——两侧通过同一份 features.json 交换,
 // 引擎只认这四个串,拼错就静默退回官方规则。
 //
-// - half("50"):官方规则,曲长一半或 4 分钟,先到为准(默认)。这也是 ListenBrainz 那一路提交的时刻,
-//   所以这一档下 Last.fm 跟 ListenBrainz 同一刻发。
+// - half("50"):官方规则,曲长一半或 4 分钟,先到为准(默认)。Last.fm 和 ListenBrainz 的官方规则相同。
 // - threeQuarters("75") / ninety("90"):听满曲长的 75% / 90%,纯按已播时长算,不套 4 分钟上限。
 // - end("end"):一直放到结尾才记,中途切歌不记(判据见引擎 poller.go sessionEndedNaturally)。
 //
-// **只管 Last.fm**:ListenBrainz、网页中继照旧在官方阈值那一刻提交,
-// Last.fm 那一路(含给它兜底的本地收听日志)挂起到点再发。官方规则是下限,所以没有低于一半的档;
-// 曲长未知时按官方规则。
+// Last.fm(lastfm_scrobble_point)和 ListenBrainz(listenbrainz_scrobble_point)各存一份、共用这个枚举,
+// 网页中继照旧在官方阈值那一刻提交。官方规则是下限,所以没有低于一半的档;曲长未知时按官方规则。
 public enum LastfmScrobblePoint: String, CaseIterable, Identifiable, Codable {
     case half = "50", threeQuarters = "75", ninety = "90", end
     public var id: Self { self }
@@ -290,6 +293,12 @@ struct FeatureFlagsFile: Codable, Equatable {
     /// 手动补搜 / 全量扫库两首之间隔几秒。缺失 = 5 秒(引擎 lyricsManualSweepGap)。
     var lyricsSweepGapSecs: Int?
     var lyricsMachineTranslation: Bool?
+    /// 「翻译来源」列表,按顺序、每项带开关(Core `TranslationEngineList`)。缺失 = 由下面三个旧键推出来。
+    var lyricsTranslationEngines: [TranslationEngineEntry]?
+    /// 三个旧键:没有列表时 load() 用它们推出列表;有了列表就不再看它们。前两个整份写回时照列表写推导值(装回旧版时
+    /// 「只用本机翻译」不丢、歌词不会因此发给联网翻译),lyricsTranslationService 只读不写。见 10 章决策 102。
+    var lyricsBergamotTranslation: Bool?
+    var lyricsTranslationOnDeviceOnly: Bool?
     var lastfmMirrorScrobble: Bool?
     /// 上送匹配档位,LastfmMatchMode 的 rawValue("smart"/"custom"/"raw")。缺失时 load() 顺着下面两个遗留字段迁移。
     var lastfmMatchMode: String?
@@ -305,8 +314,8 @@ struct FeatureFlagsFile: Codable, Equatable {
     /// 迁移链因此是两级:这个 → ArtistMode → MatchMode。这两个键整份写回时删掉,引擎不认。
     var lastfmScrobbleFirstArtistOnly: Bool?
     /// 短于 30 秒的曲目也 scrobble 到 Last.fm。**默认 false = 现状**(Last.fm 官方规则要求曲目长于
-    /// 30 秒)。只管 Last.fm(含给它兜底的本地收听日志/回填),ListenBrainz 不受影响 —— 见
-    /// 引擎 poller.go tooShortToScrobble / shortTrackLastfmOnly。
+    /// 30 秒)。只管 Last.fm(含给它兜底的本地收听日志/回填),ListenBrainz 看 listenBrainzShortTracks —— 见
+    /// 引擎 poller.go tooShortForLastfm / tooShortForLB。
     var scrobbleShortTracks: Bool?
     /// Last.fm scrobble 时点,LastfmScrobblePoint 的 rawValue("50"/"75"/"90"/"end")。缺失 = 官方规则。
     /// 只管 Last.fm,见枚举注释。
@@ -355,6 +364,8 @@ struct FeatureFlagsFile: Codable, Equatable {
     var petitLyrics: Bool?
     var zingLyrics: Bool?
     var megalobizLyrics: Bool?
+    var betterLyricsLyrics: Bool?
+    var unisonLyrics: Bool?
     var lyricsSourceMode: String?
     var lyricsSourceOrder: [String]?
     // 放本机文件时先用文件自带的歌词。nil = 没写过,按匹配算法取缺省(见 effectivePreferLocalFileLyrics)。
@@ -390,10 +401,28 @@ struct FeatureFlagsFile: Codable, Equatable {
     /// 语义见 LyrimuseCore 的 TrustedPlayers —— 为什么是"信任列表"而不是"一律接受",
     /// 那份注释里写了(白名单同时挡着打卡,一律接受会把视频/播客写进永久收听历史)。
     var trustedPlayers: [String: String]?
+    /// 「音乐 App」格子版本浮层里关掉的版本(bundle id 列表)。缺失 / 空 = 全部版本都认。只有 App / Core 读
+    /// (`PlayerVariants`、`PlaybackPlayerPreference`),引擎不做这道门控。
+    var playerVariantsOff: [String]?
     /// **不** scrobble 到 Last.fm 的播放器(bundle id 列表)。缺失 / 空 = 全部上送。
     /// 只管 Last.fm(含给它兜底的本地收听日志与 now-playing),ListenBrainz 不受影响。与引擎的
     /// featureFlagsFile.LastfmExcludedBundles 一一对应,语义见那边 lastfmexclude.go 头注。
     var lastfmExcludedBundles: [String]?
+    /// **不**提交到 ListenBrainz 的播放器(bundle id 列表),ListenBrainz 页「提交收听的播放器」。缺失 / 空 = 全部提交。跟
+    /// lastfmExcludedBundles 各管各的,与引擎的 featureFlagsFile.ListenBrainzExcludedBundles 一一对应(lastfmexclude.go 头注)。
+    var listenBrainzExcludedBundles: [String]?
+    /// ListenBrainz 页头「提交收听到 ListenBrainz」,缺失 = true。关着时引擎什么都不发,收听只记本机,见引擎 features.go。
+    var listenBrainzSubmit: Bool?
+    /// ListenBrainz 页「规则」段「提交短于 30 秒的曲目」,缺失 = false,跟 scrobbleShortTracks 各管各的。
+    var listenBrainzShortTracks: Bool?
+    /// ListenBrainz 的提交时机,LastfmScrobblePoint 的 rawValue,缺失 = 官方规则。
+    var listenBrainzScrobblePoint: String?
+    /// ListenBrainz「匹配模式」,LastfmMatchMode 的 rawValue,缺失 = smart。旧值 "match"(MusicBrainz 写法那一档)
+    /// load() 迁成 custom、歌名歌手都匹配条目。下面三个跟 lastfmMatch* 同义,落盘的是按档位算出的有效值。
+    var listenBrainzWriteMode: String?
+    var listenBrainzMatchArtist: Bool?
+    var listenBrainzMatchTrack: Bool?
+    var listenBrainzMatchFirstArtistOnly: Bool?
     /// 歌曲实体阶段 1:「第 N 次收听」的写法族并上实体、「⋯」菜单链接向同一首歌的其它写法借(18 章决策 9、10);单曲偏移按
     /// 同一首歌读穿(决策 27)。缺失 = 开;设置界面不露出来,排查时手改文件关掉。只 App 读(启动时),引擎 features.go 声明
     /// 同名键只为两侧键镜像契约。
@@ -403,8 +432,14 @@ struct FeatureFlagsFile: Codable, Equatable {
     var songEntityShareLyrics: Bool?
     /// 设置 › 通用 › 网络 › 代理,NetworkProxyMode 的 rawValue。引擎 networkproxy.go 读,缺失按 auto。
     var networkProxy: String?
+    /// 「使用自己的翻译服务」选中的那家,只读不写,见 lyricsTranslationEngines。
+    var lyricsTranslationService: String?
     /// 手动档的代理服务器,原样存(NetworkProxyServer.isValid 不过的不存)。空 = 没填。
     var networkProxyServer: String?
+    /// 两页「规则」段收听同步那一行下面的「自动同步」,值是打开的那一刻(Unix 秒),缺失 = 关。App 按它每小时起一轮
+    /// `sync-listens -auto`(ListenSyncService);引擎读 Last.fm → ListenBrainz 那个,开着时桥接不再转发完成收听。见 12 章决策 161。
+    var listenSyncAutoLastfmToListenBrainzSince: Int64?
+    var listenSyncAutoListenBrainzToLastfmSince: Int64?
     /// 「网页播放器」配对关系的镜像:平台 id → 浏览器 bundle id(已排序)。真源是 AppSettings.browserPlatformPairs,
     /// 这里只为让引擎知道 —— 它那几路网页平台探针只对配对过的浏览器跑(引擎 browserpairs.go)。
     /// 缺失 = 还没写过,引擎沿用所有浏览器都探;空对象 = 一个都没配。
@@ -419,6 +454,9 @@ struct FeatureFlagsFile: Codable, Equatable {
         case lyricsAutoUpgrade = "lyrics_auto_upgrade"
         case lyricsSweepGapSecs = "lyrics_sweep_gap_secs"
         case lyricsMachineTranslation = "lyrics_machine_translation"
+        case lyricsTranslationEngines = "lyrics_translation_engines"
+        case lyricsBergamotTranslation = "lyrics_bergamot_translation"
+        case lyricsTranslationOnDeviceOnly = "lyrics_translation_on_device_only"
         case lastfmMirrorScrobble = "lastfm_mirror_scrobble"
         case lastfmMatchMode = "lastfm_match_mode"
         case lastfmMatchArtist = "lastfm_match_artist"
@@ -452,6 +490,8 @@ struct FeatureFlagsFile: Codable, Equatable {
         case petitLyrics = "petitlyrics_lyrics"
         case zingLyrics = "zing_lyrics"
         case megalobizLyrics = "megalobiz_lyrics"
+        case betterLyricsLyrics = "betterlyrics_lyrics"
+        case unisonLyrics = "unison_lyrics"
         case lyricsSourceMode = "lyrics_source_mode"
         case lyricsSourceOrder = "lyrics_source_order"
         case preferLocalFileLyrics = "prefer_local_file_lyrics"
@@ -467,12 +507,24 @@ struct FeatureFlagsFile: Codable, Equatable {
         case launchLyrimuseOnMusicOpen = "launch_lyrimuse_on_music_open"
         case launchLyrimuseOnPlayers = "launch_lyrimuse_on_players"
         case trustedPlayers = "trusted_players"
+        case playerVariantsOff = "player_variants_off"
         case lastfmExcludedBundles = "lastfm_excluded_bundles"
+        case listenBrainzExcludedBundles = "listenbrainz_excluded_bundles"
+        case listenBrainzSubmit = "listenbrainz_submit"
+        case listenBrainzShortTracks = "listenbrainz_short_tracks"
+        case listenBrainzScrobblePoint = "listenbrainz_scrobble_point"
+        case listenBrainzWriteMode = "listenbrainz_write_mode"
+        case listenBrainzMatchArtist = "listenbrainz_match_artist"
+        case listenBrainzMatchTrack = "listenbrainz_match_track"
+        case listenBrainzMatchFirstArtistOnly = "listenbrainz_match_first_artist_only"
         case browserPlatformPairs = "browser_platform_pairs"
         case songEntityPhase1 = "song_entity_phase1"
         case songEntityShareLyrics = "song_entity_share_lyrics"
         case networkProxy = "network_proxy"
+        case lyricsTranslationService = "lyrics_translation_service"
         case networkProxyServer = "network_proxy_server"
+        case listenSyncAutoLastfmToListenBrainzSince = "listen_sync_auto_lfm2lb_since"
+        case listenSyncAutoListenBrainzToLastfmSince = "listen_sync_auto_lb2lfm_since"
     }
 
     /// 这个版本认识的全部 JSON 键。见 FeatureSettingsStore.unknownFileKeys 的注释。
@@ -526,6 +578,19 @@ public final class FeatureSettingsStore: ObservableObject {
         Task { await save() }
     }
 
+    /// 版本浮层里拨一个版本的开关并落盘,规则在 `PlayerVariants.toggling`(关掉最后一个开着的版本 = 取消勾选整款);拨不了
+    /// 什么都不做。当场同步给 Core 的门控,不等下一拍读盘。见 02 章决策 362。
+    @MainActor
+    public func setPlayerVariant(_ bundleID: String, on: Bool) {
+        guard let next = PlayerVariants.toggling(bundleID, on: on, players: players, off: effectivePlayerVariantsOff)
+        else { return }
+        let catalogIDs = Set(PlayerVariants.catalog.values.flatMap { $0.map(\.bundleID) })
+        players = next.players
+        playerVariantsOff = playerVariantsOff.subtracting(catalogIDs).union(next.off)
+        PlayerVariants.note(playerVariantsOff)
+        Task { await save() }
+    }
+
     /// 动态封面勾上 / 取消一处来源并落盘,最后一处取消不掉。引擎热重读后跳过关掉的那几支,App 当场按来源筛(PlaybackCoordinator)。
     @MainActor
     public func toggleMotionCoverSource(_ source: MotionCoverSource) {
@@ -567,6 +632,8 @@ public final class FeatureSettingsStore: ObservableObject {
     // 但在 macOS 26 以下、或语言包没装时会退到网络翻译服务,那条路会把歌词正文发出去,
     // 该由用户显式同意 —— 现有的九个歌词源只发歌手/歌名。
     @Published public var lyricsMachineTranslation = false
+    /// 「翻译来源」:机翻链按它的顺序问开着的那几家。始终是全部已知来源的一个排列,外加这一版不认识的 id。引擎热重读。
+    @Published public var translationEngines = TranslationEngineList.migrated(bergamot: nil, onDeviceOnly: nil, service: nil)
     @Published public var lastfmMirrorScrobble = false
     /// 初值 .raw(原样发)是老机器的默认。语义与取舍见引擎 lastfm.go 的 resolveScrobbleTags:ListenBrainz
     /// 文档要求合唱 credit "include them all";折叠会丢信息且不可逆,不折叠最坏只是 Last.fm 上多一个听众很少的
@@ -693,14 +760,66 @@ public final class FeatureSettingsStore: ObservableObject {
     /// 见 FeatureFlagsFile.trustedPlayers。改它一律走 trust/untrust 两个方法,别直接赋值
     /// —— 那两个方法负责反查 App 名并立刻落盘(引擎按 mtime 重读,不需要重启)。
     @Published public private(set) var trustedPlayers: [String: String] = [:]
+    /// 见 FeatureFlagsFile.playerVariantsOff,原样留着读到的(新版本才认识的 bundle id 写回时不丢)。改它一律走 setPlayerVariant。
+    @Published public private(set) var playerVariantsOff: Set<String> = []
+    /// 生效的那份(`PlayerVariants.sanitized`),界面上的角标、开关看它。
+    public var effectivePlayerVariantsOff: Set<String> { PlayerVariants.sanitized(playerVariantsOff) }
     /// 见 FeatureFlagsFile.lastfmExcludedBundles。改它一律走 updateLastfmExclusion(立刻落盘 + 重启引擎,
     /// 跟 trust/untrust 同一条路 —— 引擎只在启动时读一次这份文件)。
     @Published public private(set) var lastfmExcludedBundles: Set<String> = []
+    /// 见 FeatureFlagsFile.listenBrainzExcludedBundles。改它一律走 updateListenBrainzExclusion(立刻落盘,引擎按 mtime 热重读)。
+    @Published public private(set) var listenBrainzExcludedBundles: Set<String> = []
+    /// 见 FeatureFlagsFile.listenBrainzSubmit / listenBrainzShortTracks / listenBrainzScrobblePoint / listenBrainzWriteMode,
+    /// 改完 save(),引擎按 mtime 热重读。
+    @Published public var listenBrainzSubmit = true
+    @Published public var listenBrainzShortTracks = false
+    @Published public var listenBrainzScrobblePoint: LastfmScrobblePoint = .half
+    @Published public var listenBrainzWriteMode: LastfmMatchMode = .smart
+    /// ListenBrainz「自定义」档的三个维度,同 lastfmMatchArtist / lastfmMatchTrack / lastfmMatchFirstArtistOnly(12 章决策 165)。
+    @Published public var listenBrainzMatchArtist = false
+    @Published public var listenBrainzMatchTrack = false
+    @Published public var listenBrainzMatchFirstArtistOnly = false
+    public var listenBrainzTrackRule: LastfmTrackRule {
+        get { listenBrainzMatchTrack ? .catalog : .raw }
+        set { listenBrainzMatchTrack = newValue == .catalog }
+    }
+    public var listenBrainzArtistRule: LastfmArtistRule {
+        get {
+            if listenBrainzMatchArtist { return .catalog }
+            return listenBrainzMatchFirstArtistOnly ? .firstOnly : .raw
+        }
+        set {
+            listenBrainzMatchArtist = newValue == .catalog
+            listenBrainzMatchFirstArtistOnly = newValue == .firstOnly
+        }
+    }
+    /// 按档位算出的有效值,跟引擎 resolveLBMatch 同一份规则(两侧一起改)。
+    public var effectiveListenBrainzMatchArtist: Bool {
+        switch listenBrainzWriteMode {
+        case .smart: return true
+        case .custom: return listenBrainzMatchArtist
+        case .raw: return false
+        }
+    }
+    public var effectiveListenBrainzMatchTrack: Bool {
+        switch listenBrainzWriteMode {
+        case .smart: return true
+        case .custom: return listenBrainzMatchTrack
+        case .raw: return false
+        }
+    }
+    public var effectiveListenBrainzMatchFirstArtistOnly: Bool {
+        listenBrainzWriteMode == .custom && listenBrainzMatchFirstArtistOnly
+    }
     /// 见 FeatureFlagsFile.browserPlatformPairs。只经 syncBrowserPlatformPairs 改。
     public private(set) var browserPlatformPairs: [String: [String]]?
     /// 见 FeatureFlagsFile.networkProxy / networkProxyServer。引擎按 mtime 热重读,改了不用重启。
     @Published public var networkProxy: NetworkProxyMode = .auto
     @Published public var networkProxyServer = ""
+    /// 见 FeatureFlagsFile.listenSyncAutoLastfmToListenBrainzSince / listenSyncAutoListenBrainzToLastfmSince,0 = 关。改它走
+    /// setListenSyncAuto(立刻落盘,引擎按 mtime 热重读)。
+    @Published public private(set) var listenSyncAutoLastfmToListenBrainzSince: Int64 = 0
+    @Published public private(set) var listenSyncAutoListenBrainzToLastfmSince: Int64 = 0
     /// 见 FeatureFlagsFile.songEntityPhase1。读进来原样写回,界面上不改。
     public private(set) var songEntityPhase1: Bool?
     public var songEntityPhase1Enabled: Bool { songEntityPhase1 ?? true }
@@ -757,6 +876,57 @@ public final class FeatureSettingsStore: ObservableObject {
         return true
     }
 
+    /// 这台机器上列得出来的翻译来源:端上翻译要 macOS 15,Bergamot 要打包时带了翻译程序。列不出来的各项照样留在
+    /// `translationEngines` 里,位置和开关不动。
+    static let availableTranslationEngines: Set<TranslationEngine> = {
+        var out = Set(TranslationEngine.allCases)
+        if #unavailable(macOS 15.0) { out.remove(.apple) }
+        if !BergamotModelStore.isAvailable { out.remove(.bergamot) }
+        return out
+    }()
+
+    /// 「翻译来源」此刻列出的各家:这台机器列得出来的,再按界面语言收起(`TranslationEngineList.listed`)。
+    var listedTranslationEngines: Set<TranslationEngine> {
+        let chineseUI = UILanguage.isChineseFamilyTag(L10n.current)
+        return Self.availableTranslationEngines.filter { engine in
+            TranslationEngineList.listed(engine, chineseUI: chineseUI,
+                                         on: translationEngines.contains { $0.engine == engine && $0.on },
+                                         hasKey: engine.keyService.map { !ConfigStore.shared.translationKey($0).isEmpty } ?? false)
+        }
+    }
+
+    /// 「翻译来源」列表此刻的各行,按顺序。
+    var visibleTranslationEngines: [TranslationEngine] {
+        let listed = listedTranslationEngines
+        return translationEngines.compactMap(\.engine).filter(listed.contains)
+    }
+
+    /// 这一家开着。必须填密钥的还要填了密钥才算,大模型要地址、模型名(发往云端时还有密钥)都填好:没填好时引擎跳过它。
+    func isTranslationEngineOn(_ engine: TranslationEngine) -> Bool {
+        guard translationEngines.contains(where: { $0.engine == engine && $0.on }) else { return false }
+        if engine == .llm { return ConfigStore.shared.translationLLMReady }
+        guard engine.needsKey, let service = engine.keyService else { return true }
+        return !ConfigStore.shared.translationKey(service).isEmpty
+    }
+
+    /// 歌词会去哪儿(`TranslationEngineList.Reach`)。大模型发往本机时算本机。
+    var translationReach: TranslationEngineList.Reach {
+        let endpoint = ConfigStore.shared.translateLLMEndpoint
+        return TranslationEngineList.reach(visibleTranslationEngines.filter(isTranslationEngineOn), isLocal: { $0.isLocal(llmEndpoint: endpoint) })
+    }
+
+    func setTranslationEngine(_ engine: TranslationEngine, on: Bool) {
+        translationEngines = TranslationEngineList.setting(translationEngines, engine, on: on)
+    }
+
+    /// 把列表里的一行挪到第 `to` 行(0 起)。返回变没变(变了由调用方 save)。
+    func moveTranslationEngine(_ engine: TranslationEngine, toVisibleIndex to: Int) -> Bool {
+        let visible = visibleTranslationEngines
+        guard let from = visible.firstIndex(of: engine), visible.indices.contains(to), from != to else { return false }
+        translationEngines = TranslationEngineList.moved(translationEngines, visible: listedTranslationEngines, from: from, to: to)
+        return true
+    }
+
     /// 这台机器是不是**头一回**用 lyrimuse。只给"新装的默认值跟老用户不一样"的开关用
     /// (目前是 `lastfmMatchMode`,见它的声明)。
     ///
@@ -796,6 +966,9 @@ public final class FeatureSettingsStore: ObservableObject {
             lyricsAutoUpgrade: lyricsAutoUpgrade,
             lyricsSweepGapSecs: lyricsSweepGapSecs,
             lyricsMachineTranslation: lyricsMachineTranslation,
+            lyricsTranslationEngines: translationEngines,
+            lyricsBergamotTranslation: effectiveBergamotTranslation,
+            lyricsTranslationOnDeviceOnly: effectiveTranslationOnDeviceOnly,
             lastfmMirrorScrobble: lastfmMirrorScrobble,
             // 只写新键;两个遗留字段(lastfm_scrobble_artist_mode /
             // lastfm_scrobble_first_artist_only)都是纯读的迁移字段,见它们的注释。
@@ -845,6 +1018,10 @@ public final class FeatureSettingsStore: ObservableObject {
             zingLyrics: lyricsSources.contains(.zing),
             // 同上,megalobiz 的迁移标记独立生效一次。
             megalobizLyrics: lyricsSources.contains(.megalobiz),
+            // 同上,betterlyrics 的迁移标记独立生效一次。
+            betterLyricsLyrics: lyricsSources.contains(.betterlyrics),
+            // 同上,unison 的迁移标记独立生效一次。
+            unisonLyrics: lyricsSources.contains(.unison),
             lyricsSourceMode: lyricsSourceMode.rawValue,
             lyricsSourceOrder: lyricsPriorityOrder.map(\.rawValue) + unknownLyricsOrder,
             preferLocalFileLyrics: preferLocalFileLyrics,
@@ -859,13 +1036,42 @@ public final class FeatureSettingsStore: ObservableObject {
             reportLanguage: reportLanguage.isEmpty ? nil : reportLanguage,
             launchLyrimuseOnPlayers: (launchLyrimuseOnPlayers.map(\.rawValue) + unknownLaunchPlayers).sorted(),
             trustedPlayers: trustedPlayers.isEmpty ? nil : trustedPlayers,
+            playerVariantsOff: playerVariantsOff.isEmpty ? nil : playerVariantsOff.sorted(),
             lastfmExcludedBundles: lastfmExcludedBundles.isEmpty ? nil : lastfmExcludedBundles.sorted(),
+            listenBrainzExcludedBundles: listenBrainzExcludedBundles.isEmpty ? nil : listenBrainzExcludedBundles.sorted(),
+            listenBrainzSubmit: listenBrainzSubmit,
+            listenBrainzShortTracks: listenBrainzShortTracks,
+            listenBrainzScrobblePoint: listenBrainzScrobblePoint.rawValue,
+            listenBrainzWriteMode: listenBrainzWriteMode.rawValue,
+            listenBrainzMatchArtist: effectiveListenBrainzMatchArtist,
+            listenBrainzMatchTrack: effectiveListenBrainzMatchTrack,
+            listenBrainzMatchFirstArtistOnly: effectiveListenBrainzMatchFirstArtistOnly,
             songEntityPhase1: songEntityPhase1,
             songEntityShareLyrics: songEntityShareLyrics,
             networkProxy: networkProxy.rawValue,
             networkProxyServer: networkProxyServer.isEmpty ? nil : networkProxyServer,
+            listenSyncAutoLastfmToListenBrainzSince: listenSyncAutoLastfmToListenBrainzSince > 0 ? listenSyncAutoLastfmToListenBrainzSince : nil,
+            listenSyncAutoListenBrainzToLastfmSince: listenSyncAutoListenBrainzToLastfmSince > 0 ? listenSyncAutoListenBrainzToLastfmSince : nil,
             browserPlatformPairs: browserPlatformPairs
         )
+    }
+
+    /// 某个方向的自动同步打开的那一刻(Unix 秒),0 = 关。
+    func listenSyncAutoSince(_ direction: ListenSyncDirection) -> Int64 {
+        direction == .lastfmToListenBrainz ? listenSyncAutoLastfmToListenBrainzSince : listenSyncAutoListenBrainzToLastfmSince
+    }
+
+    /// 打开(记下此刻)或关掉某个方向的自动同步,立刻落盘。已经是这个状态就不动(打开的时刻不刷新)。
+    @discardableResult
+    func setListenSyncAuto(_ direction: ListenSyncDirection, on: Bool, now: Date = Date()) async -> Bool {
+        guard (listenSyncAutoSince(direction) > 0) != on else { return true }
+        let since: Int64 = on ? Int64(now.timeIntervalSince1970) : 0
+        if direction == .lastfmToListenBrainz {
+            listenSyncAutoLastfmToListenBrainzSince = since
+        } else {
+            listenSyncAutoListenBrainzToLastfmSince = since
+        }
+        return await save()
     }
 
     /// 把 AppSettings 里的配对关系镜像进 features.json(AppDelegate 订阅着推过来)。跟上次写下的一样就什么都不做,
@@ -908,6 +1114,17 @@ public final class FeatureSettingsStore: ObservableObject {
         next.formUnion(excluded.filter { !$0.isEmpty })
         guard next != lastfmExcludedBundles else { return }
         lastfmExcludedBundles = next
+        _ = await save()
+    }
+
+    /// ListenBrainz 页「提交收听的播放器」按播放器开关,跟 Last.fm 那份各管各的(12 章决策 129)。存法、一次改多个、没变化不落盘
+    /// 同 updateLastfmExclusion。
+    public func updateListenBrainzExclusion(submitted: [String], excluded: [String]) async {
+        var next = listenBrainzExcludedBundles
+        next.subtract(submitted)
+        next.formUnion(excluded.filter { !$0.isEmpty })
+        guard next != listenBrainzExcludedBundles else { return }
+        listenBrainzExcludedBundles = next
         _ = await save()
     }
 
@@ -1042,6 +1259,9 @@ public final class FeatureSettingsStore: ObservableObject {
         lyricsSweepGapSecs = f.lyricsSweepGapSecs.flatMap { Self.lyricsSweepGapChoices.contains($0) ? $0 : nil }
             ?? Self.lyricsSweepGapDefault
         lyricsMachineTranslation = f.lyricsMachineTranslation ?? false
+        translationEngines = f.lyricsTranslationEngines.map(TranslationEngineList.completed)
+            ?? TranslationEngineList.migrated(bergamot: f.lyricsBergamotTranslation, onDeviceOnly: f.lyricsTranslationOnDeviceOnly,
+                                              service: f.lyricsTranslationService)
         lastfmMirrorScrobble = f.lastfmMirrorScrobble ?? false
         // 上送匹配:新键缺失/非法时顺着**两级遗留链**迁移(lastfm_match_mode →
         // lastfm_scrobble_artist_mode → lastfm_scrobble_first_artist_only),全都没有才
@@ -1145,6 +1365,14 @@ public final class FeatureSettingsStore: ObservableObject {
                 // 同上,见 FeatureFlagsFile.megalobizLyrics。
                 enabled.insert(.megalobiz)
             }
+            if f.betterLyricsLyrics == nil {
+                // 同上,见 FeatureFlagsFile.betterLyricsLyrics。
+                enabled.insert(.betterlyrics)
+            }
+            if f.unisonLyrics == nil {
+                // 同上,见 FeatureFlagsFile.unisonLyrics。
+                enabled.insert(.unison)
+            }
         }
         lyricsSources = enabled
         lyricsSourceMode = f.lyricsSourceMode.flatMap(LyricsSourceMode.init(rawValue:)) ?? .smart
@@ -1160,8 +1388,28 @@ public final class FeatureSettingsStore: ObservableObject {
         let promoted = TrustedPlayers.promotingBuiltins(trusted: f.trustedPlayers ?? [:], players: players)
         trustedPlayers = promoted.trusted
         players = promoted.players
+        playerVariantsOff = Set((f.playerVariantsOff ?? [])
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        PlayerVariants.note(playerVariantsOff)
         lastfmExcludedBundles = Set((f.lastfmExcludedBundles ?? [])
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        listenBrainzExcludedBundles = Set((f.listenBrainzExcludedBundles ?? [])
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        listenBrainzSubmit = f.listenBrainzSubmit ?? true
+        listenBrainzShortTracks = f.listenBrainzShortTracks ?? false
+        listenBrainzScrobblePoint = f.listenBrainzScrobblePoint.flatMap(LastfmScrobblePoint.init(rawValue:)) ?? .half
+        // 旧值 "match" 迁成「自定义、歌名歌手都匹配条目」,随整份写回落盘(12 章决策 165)。
+        if f.listenBrainzWriteMode == "match" {
+            listenBrainzWriteMode = .custom
+            listenBrainzMatchArtist = true
+            listenBrainzMatchTrack = true
+            listenBrainzMatchFirstArtistOnly = false
+        } else {
+            listenBrainzWriteMode = f.listenBrainzWriteMode.flatMap(LastfmMatchMode.init(rawValue:)) ?? .smart
+            listenBrainzMatchArtist = f.listenBrainzMatchArtist ?? false
+            listenBrainzMatchTrack = f.listenBrainzMatchTrack ?? false
+            listenBrainzMatchFirstArtistOnly = f.listenBrainzMatchFirstArtistOnly ?? false
+        }
         browserPlatformPairs = f.browserPlatformPairs
         songEntityPhase1 = f.songEntityPhase1
         EnrichCacheReader.borrowsEntityLinks = songEntityPhase1Enabled
@@ -1171,6 +1419,8 @@ public final class FeatureSettingsStore: ObservableObject {
         EnrichCacheReader.sharesEntityLyrics = songEntityShareLyrics
         networkProxy = f.networkProxy.flatMap(NetworkProxyMode.init(rawValue:)) ?? .auto
         networkProxyServer = f.networkProxyServer ?? ""
+        listenSyncAutoLastfmToListenBrainzSince = max(f.listenSyncAutoLastfmToListenBrainzSince ?? 0, 0)
+        listenSyncAutoListenBrainzToLastfmSince = max(f.listenSyncAutoListenBrainzToLastfmSince ?? 0, 0)
         lyricsDir = f.lyricsDir ?? ""
         lyricsWordFormats = LyricsWordFormat.resolve(f.lyricsWordFormats)
         motionCoverSources = MotionCoverSource.resolve(f.motionCoverSources)
@@ -1228,6 +1478,24 @@ public final class FeatureSettingsStore: ObservableObject {
         } catch JSONConfigDocument.Failure.notSerializable {
             throw ConfigFileSaveError.notSerializable
         }
+    }
+
+    /// `debug/feature`:把 features.json 里的一个键改成给的 JSON 值(`null` = 删掉、回默认)再当场重读,引擎按改动时间热重读。
+    /// 只认这个版本认识的键;改完整份要能解回开关表,不然一个字节不写。文件损坏时同样拒绝。
+    @discardableResult
+    func debugSetFileValue(key: String, json: String) -> Bool {
+        guard FeatureFlagsFile.knownFileKeys.contains(key), loadFailure == nil, !writesSuspendedForReset,
+              let value = try? JSONSerialization.jsonObject(with: Data(json.utf8), options: .fragmentsAllowed),
+              let encoded = try? JSONEncoder().encode(currentSnapshot),
+              var fields = (try? JSONSerialization.jsonObject(with: encoded)) as? [String: Any]
+        else { return false }
+        if value is NSNull { fields.removeValue(forKey: key) } else { fields[key] = value }
+        guard let data = SafeSerialization.jsonData(fields),
+              (try? JSONDecoder().decode(FeatureFlagsFile.self, from: data)) != nil,
+              (try? document.save(fields: fields, knownKeys: FeatureFlagsFile.knownFileKeys, secure: true)) != nil
+        else { return false }
+        load()
+        return true
     }
 
     /// 横幅上的「放弃坏文件并重建」:把损坏的 features.json 挪到旁边(`lyrimuse-features.json.corrupt-<时间>`,

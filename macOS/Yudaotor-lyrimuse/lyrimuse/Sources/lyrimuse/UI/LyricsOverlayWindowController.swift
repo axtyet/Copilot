@@ -388,7 +388,7 @@ final class LyricsOverlayWindowController: NSWindowController, ObservableObject,
     /// 功能权限,没授权时这一下照旧被接住。补发的松开回到监听器(或等满 `landingTimeout`)之前不再接住歌词文字。
     private func replayClickBelow(_ press: PendingPress, button: CGMouseButton, upAt up: NSPoint) {
         guard press.swallowed else { return }
-        guard AccessibilitySkipPress.isTrusted else {
+        guard AccessibilityAccess.canPostEvents else {
             overlayLogger.notice("[overlay] click on the lyrics kept: accessibility not granted, cannot pass it through")
             return
         }
@@ -809,6 +809,8 @@ final class LyricsOverlayWindowController: NSWindowController, ObservableObject,
             surfaceFeed.set(false)
         }
         syncActiveScreenTracking()
+        // 全屏状态有人看才值得每 2s 问一次 WindowServer:摆着,或只因全屏藏着(后者要靠轮询放回来)。
+        FullScreenSpaceMonitor.shared.setInterested(self, isVisible && (shouldShow || coveredByFullScreen))
         refreshSurfaceVisible()
         // 兜底:万一上屏之后系统没发遮挡变化通知,这里过一小会儿再核一次,别让填色停在「看不见」。
         if shouldShow {
@@ -1250,12 +1252,14 @@ final class LyricsOverlayWindowController: NSWindowController, ObservableObject,
 
 
 
-    /// `debug/state` 的 `overlay` 一项:窗口 frame 和歌词文字命中区(窗口本地、左下原点;nil = 还没上报、退回整窗)。
+    /// `debug/state` 的 `overlay` 一项:窗口 frame 和歌词文字命中区(窗口本地、左下原点;nil = 还没上报、退回整窗),
+    /// 「跟随当前窗口」的盯屏状态(`ActiveScreenFollower.debugState`)。
     var debugState: [String: Any] {
         let frame = window.map { [$0.frame.origin.x, $0.frame.origin.y, $0.frame.width, $0.frame.height] }
         let zone = lyricsHotZoneLocal.map { [$0.origin.x, $0.origin.y, $0.width, $0.height] }
         return ["frame": frame.map { $0 as Any } ?? NSNull(), "visible": window?.isVisible ?? false,
-                "lyricsHotZone": zone.map { $0 as Any } ?? NSNull(), "hoveringLyrics": isHoveringLyrics]
+                "lyricsHotZone": zone.map { $0 as Any } ?? NSNull(), "hoveringLyrics": isHoveringLyrics,
+                "followsActiveScreen": followsActiveScreen, "activeScreen": activeScreen.debugState]
     }
 
     /// 歌词文字那块矩形(SwiftUI 内容坐标),换算在 recomputeHitRegions。

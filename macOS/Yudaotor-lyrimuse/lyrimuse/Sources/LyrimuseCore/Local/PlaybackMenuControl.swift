@@ -1,14 +1,16 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// QQ / 网易云 / 酷狗 / 酷我 / Pine Player / reAMP / foobar2000 / MyGo Music / Cog 失去系统媒体焦点时,只按目标进程菜单栏里的播放 / 暂停、上一首、下一首;汽水的菜单栏里没有这几项,
 /// 按它底部播放条上的键(`SodaMusicControl.press`);IINA 的这几项在它不在前台时灰着,按它音乐模式窗口上的键(`IINAControls.press`);
-/// any-listen 的菜单栏里没有这几项,按它网页界面播放条上的键(`AnyListenControls.press`)。不激活 App、不模拟按键,不回落到全局媒体控制,没有跳转。
+/// any-listen、波点音乐的菜单栏里没有这几项,按它们播放条上的键(`AnyListenControls.press`、`BodianControls.press`)。不激活 App、不模拟按键,不回落到全局媒体控制,没有跳转。
 public enum PlaybackMenuControl {
     /// 失焦时能这样控制的播放器。路由(`MusicPlaybackController.controlRoute`)和 `press` 都按它,selftest 覆盖。
     public static let players: Set<PlaybackPlayer> = [.qqMusic, .netease, .kugou, .kuwo, .soda, .pinePlayer, .reamp, .foobar2000, .mygoMusic,
-                                                         .cog, .iina, .anyListen]
+                                                         .cog, .iina, .anyListen, .bodian]
 
     public enum Command: String, Equatable, Sendable {
         case playPause = "toggle-play-pause"
@@ -108,20 +110,23 @@ public enum PlaybackMenuControl {
     /// 播放 / 暂停那一项的标题随在不在放而变(`showsPlaying` 认得出)的播放器。
     public static func titleShowsState(_ player: PlaybackPlayer) -> Bool { player == .qqMusic || player == .netease || player == .kuwo }
 
-    /// 菜单项的快捷键 → 哪个控制。Pine 有十种界面语言、菜单标题不在它的语言包里,按快捷键认:空格是播放 / 暂停,左、右方向键是
-    /// 上一首、下一首,都不带 ⌘(修饰键 `noCommandModifier`)。纯函数,selftest 覆盖。
+    /// 菜单项的快捷键 → 哪个控制。Pine 有十种界面语言、菜单标题不在它的语言包里,按快捷键认。两套都认:6.x 是空格播放 / 暂停、
+    /// 左右方向键上一首 / 下一首,都不带 ⌘;7.x 是 ⌃⌘P 和 ⌃⌘ 加左右方向键。两套的键和修饰键不混搭:7.x 里别的菜单也用左右方向键
+    /// 配别的修饰键。纯函数,selftest 覆盖。
     public static func command(forMenuKey key: String, modifiers: Int, player: PlaybackPlayer) -> Command? {
-        guard player == .pinePlayer, modifiers == noCommandModifier else { return nil }
-        switch key {
-        case " ": return .playPause
-        case "\u{F702}": return .previousTrack
-        case "\u{F703}": return .nextTrack
+        guard player == .pinePlayer else { return nil }
+        switch (key, modifiers) {
+        case (" ", noCommandModifier), ("P", controlCommandModifiers): return .playPause
+        case ("\u{F702}", noCommandModifier), ("\u{F702}", controlCommandModifiers): return .previousTrack
+        case ("\u{F703}", noCommandModifier), ("\u{F703}", controlCommandModifiers): return .nextTrack
         default: return nil
         }
     }
 
     /// 菜单项修饰键里「不带 ⌘」那一位(`AXMenuItemCmdModifiers`,同 Carbon 的 `kMenuNoCommandModifier`)。
     static let noCommandModifier = 1 << 3
+    /// ⌃⌘:带 ⌘ 是默认、不占位,只有 `kMenuControlModifier` 那一位。
+    static let controlCommandModifiers = 1 << 2
 
     /// 播放控制所在的那个菜单:里面认得出的控制至少有两种。只认一种的不算(英文界面的 Play、Next 是常见短词)。纯函数,selftest 覆盖。
     public static func isTransportMenu(_ commands: [Command]) -> Bool { Set(commands).count >= 2 }
@@ -134,6 +139,7 @@ public enum PlaybackMenuControl {
         if player == .soda { return SodaMusicControl.press(command) }
         if player == .iina { return IINAControls.press(command) }
         if player == .anyListen { return AnyListenControls.press(command) }
+        if player == .bodian { return BodianControls.press(command) }
         return withTransportItem(command, for: player) { item, attribute, inBudget in
             var actions: CFArray?
             guard AXUIElementCopyActionNames(item, &actions) == .success,
@@ -195,11 +201,12 @@ public enum PlaybackMenuControl {
         _ command: Command, titled: String? = nil, requireEnabled: Bool = true, for player: PlaybackPlayer,
         body: (AXUIElement, (AXUIElement, String) -> AnyObject?, () -> Bool) -> Outcome
     ) -> Outcome {
-        // `players` 含汽水、IINA、any-listen:它们按窗口上的键,不进菜单遍历。漏掉这句会去翻它们的菜单栏。
-        guard players.contains(player), player != .soda, player != .iina, player != .anyListen else {
+        // `players` 含汽水、IINA、any-listen、波点:它们按窗口上的键,不进菜单遍历。漏掉这句会去翻它们的菜单栏。
+        guard players.contains(player), player != .soda, player != .iina, player != .anyListen, player != .bodian else {
             return .menuUnavailable
         }
         guard AXIsProcessTrusted() else { return .notTrusted }
+        if AccessibilityAccess.refuses(bundleID: player.bundleIdentifier) { return .notTrusted }
         guard let pid = PlayerProcess.pid(bundleID: player.bundleIdentifier) else { return .playerNotRunning }
         let app = AXUIElementCreateApplication(pid)
         let deadline = ProcessInfo.processInfo.systemUptime + 0.5
@@ -232,6 +239,7 @@ public enum PlaybackMenuControl {
                     return (command, item)
                 }
                 guard isTransportMenu(found.map(\.command)) else { continue }
+                MenuDriftLog.shared.found(player.bundleIdentifier, .transport)
                 let picked = titled.map { want in
                     children(menu).prefix(32).first { (attribute($0, kAXTitleAttribute) as? String)?.trimmingCharacters(in: .whitespaces) == want }
                 } ?? found.first(where: { $0.command == command })?.element
@@ -240,6 +248,8 @@ public enum PlaybackMenuControl {
                 return body(item, attribute, inBudget)
             }
         }
+        // 预算用完时没翻完,说不上认不出。
+        if inBudget() { MenuDriftLog.shared.missed(player.bundleIdentifier, .transport, in: menuBar) }
         return .menuUnavailable
     }
 }

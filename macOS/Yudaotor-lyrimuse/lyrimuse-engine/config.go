@@ -40,6 +40,21 @@ type config struct {
 	// LastfmScrobbleKeySource:session key 是用哪把 key 换来的,"builtin" = 内置 key(一键登录),其余 = 上面用户自己的 key。
 	// session 只能配换它的那把 key 签名,写入照这个挑 key(lastfmWriterCreds);自己的 key 字段留着给只读请求用。
 	LastfmScrobbleKeySource string `json:"lastfm_scrobble_key_source,omitempty"`
+	// 用户自己填的翻译服务密钥(translate_userkey.go),用哪几家、什么顺序看 features.json 的 lyrics_translation_engines。
+	// TranslateMicrosoftRegion:Azure 资源的区域(全局资源留空),不是凭据。
+	TranslateMicrosoftKey    string `json:"translate_microsoft_key,omitempty"`
+	TranslateMicrosoftRegion string `json:"translate_microsoft_region,omitempty"`
+	TranslateDeepLKey        string `json:"translate_deepl_key,omitempty"`
+	TranslateNiutransKey     string `json:"translate_niutrans_key,omitempty"`
+	TranslateGoogleKey       string `json:"translate_google_key,omitempty"`
+	// 大模型翻译(translate_llm.go):密钥是凭据;地址(各家的 base URL)和模型名不是。本机地址可以不填密钥。
+	// TranslateLLMKeyScope 是 llmKeyScopeHost 时密钥按主机各存一把(TranslateLLMKeys:主机 → 密钥),
+	// 读完配置由 resolveLLMKey 把地址所在主机那一把放进 TranslateLLMKey;单独一把的 translate_llm_key 不再读。
+	TranslateLLMKey      string            `json:"translate_llm_key,omitempty"`
+	TranslateLLMKeys     map[string]string `json:"translate_llm_keys,omitempty"`
+	TranslateLLMKeyScope string            `json:"translate_llm_key_scope,omitempty"`
+	TranslateLLMEndpoint string            `json:"translate_llm_endpoint,omitempty"`
+	TranslateLLMModel    string            `json:"translate_llm_model,omitempty"`
 	// 推送提醒的渠道列表和按事件选渠道,见 notifychannel.go。
 	NotificationChannels []notifyChannel     `json:"notification_channels,omitempty"`
 	NotificationRoutes   map[string][]string `json:"notification_routes,omitempty"`
@@ -140,11 +155,28 @@ func (c *config) trimCredentials() {
 		&c.Token, &c.User, &c.APIRoot, &c.StateRelayURL, &c.StateRelayToken,
 		&c.LastfmUser, &c.LastfmAPIKey, &c.LastfmScrobbleAPIKey, &c.LastfmScrobbleSecret, &c.LastfmScrobbleSessionKey,
 		&c.NotificationWebhookURL, &c.DingtalkSignSecret, &c.FeishuSignSecret, &c.TelegramChatID,
+		&c.TranslateMicrosoftKey, &c.TranslateMicrosoftRegion, &c.TranslateDeepLKey, &c.TranslateNiutransKey, &c.TranslateGoogleKey,
+		&c.TranslateLLMKey, &c.TranslateLLMEndpoint, &c.TranslateLLMModel,
 	} {
 		*f = strings.TrimSpace(*f)
 	}
 	for i := range c.NotificationChannels {
 		c.NotificationChannels[i] = c.NotificationChannels[i].trimmed()
+	}
+}
+
+// llmKeyScopeHost:translate_llm_key_scope 的这个值表示 App 已按主机分存大模型密钥(App 侧 TranslationLLMKeyring)。
+const llmKeyScopeHost = "host"
+
+// resolveLLMKey 按主机分存时,TranslateLLMKey 换成地址所在主机存的那一把;那个主机没存过、地址不合规都是空,
+// 绝不退回单独一把的旧键或别的主机的。没打标记的旧配置照旧用单独一把。见 10 章决策 112。
+func (c *config) resolveLLMKey() {
+	if c.TranslateLLMKeyScope != llmKeyScopeHost {
+		return
+	}
+	c.TranslateLLMKey = ""
+	if host := llmKeyHost(c.TranslateLLMEndpoint); host != "" {
+		c.TranslateLLMKey = strings.TrimSpace(c.TranslateLLMKeys[host])
 	}
 }
 
@@ -159,6 +191,7 @@ func configFromBytes(data []byte) *config {
 		cfg.Token = v
 	}
 	cfg.trimCredentials()
+	cfg.resolveLLMKey()
 	if cfg.APIRoot == "" {
 		cfg.APIRoot = "https://api.listenbrainz.org"
 	}

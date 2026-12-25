@@ -17,7 +17,7 @@ public enum NotificationPlatform: String, CaseIterable, Identifiable, Codable {
     /// 添加渠道时的平台排列:不分组,中文用户国内平台在前(规则见 `NotificationPlatformRegion`);通用 Webhook 不在里面。
     static var displayOrder: [NotificationPlatform] {
         let chineseFirst = LyricsSourceRegion.prefersChineseSources(
-            appLanguageOverride: L10n.languageOverride, preferredLanguage: Locale.preferredLanguages.first)
+            appLanguageOverride: L10n.languageOverride, preferredLanguages: Locale.preferredLanguages)
         return NotificationPlatformRegion.displayOrder(chineseFirst: chineseFirst)
             .compactMap(NotificationPlatform.init(rawValue:))
     }
@@ -207,6 +207,21 @@ public final class ConfigStore: ObservableObject {
     /// session key 是用哪把 key 换来的:`builtin` = 内置 key(一键登录),空 = 上面用户自己的 key。写入照它挑 key,
     /// 自己的 key 字段留着给只读请求用(`LastfmAppKeys`)。
     @Published public var lastfmScrobbleKeySource = ""
+    /// 「翻译来源」里要填密钥的各家(`TranslationService.configKey`),只存钥匙串;区域不是凭据,跟别的字段一起写在文件里。
+    @Published public var translateMicrosoftKey = ""
+    @Published public var translateMicrosoftRegion = ""
+    @Published public var translateDeepLKey = ""
+    @Published public var translateNiutransKey = ""
+    @Published public var translateGoogleKey = ""
+    /// 大模型那一级:密钥只存钥匙串,按主机各存一把(`translateLLMKeyring`),这里是当前地址所在主机的那一把;
+    /// 地址、模型名写在文件里(`TranslationLLM.endpointKey` / `modelKey`)。地址只经 `setTranslateLLMEndpoint` 改,
+    /// 它顺带把密钥换成新主机的那一把。
+    @Published public var translateLLMKey = ""
+    @Published public private(set) var translateLLMEndpoint = ""
+    @Published public var translateLLMModel = ""
+    /// 用户在「翻译来源」里手动关过大模型这一级(`TranslationLLM.userOffKey`):之后改地址、模型名、密钥凑齐了也不再自动打开,
+    /// 用户自己点开时清掉。只有 App 读写。见 10 章决策 114。
+    @Published public var translateLLMUserOff = false
     /// 推送提醒的渠道(`notification_channels`,见 Core `NotificationChannel`)。旧版的单渠道字段在 load 时换成这个列表,
     /// 旧键留在文件里不删、也不再写。
     @Published public var notificationChannels: [NotificationChannel] = []
@@ -226,6 +241,11 @@ public final class ConfigStore: ObservableObject {
     /// 磁盘上那份对象的内存镜像 + 三态(见 Core `JSONConfigDocument`)。JSON → 字段的映射在 load,
     /// 字段 → JSON 在 persistFile,这里只管字节与字典。
     private var document = JSONConfigDocument(url: ConfigStore.fileURL)
+    /// 大模型各主机的密钥(不含界面上那一把的最新改动,存盘时合进去)。
+    private var translateLLMKeyring = TranslationLLMKeyring()
+    /// 读到的配置还没打按主机分存的标记,读完补存一次。
+    private var llmKeysNeedMigration = false
+
     /// 这一轮读到的保险箱内容;nil = 读不出来,保存时凭据照旧写进文件。
     private var vaultContents: [String: Any]?
     /// 文件叠上保险箱之后的整份配置,字段从它读。
@@ -240,6 +260,10 @@ public final class ConfigStore: ObservableObject {
         var lastfmUser, lastfmAPIKey: String
         var lastfmScrobbleAPIKey, lastfmScrobbleSecret, lastfmScrobbleSessionKey, lastfmScrobbleUsername: String
         var lastfmScrobbleKeySource: String
+        var translateMicrosoftKey, translateMicrosoftRegion, translateDeepLKey, translateNiutransKey, translateGoogleKey: String
+        var translateLLMKey, translateLLMEndpoint, translateLLMModel: String
+        var translateLLMKeyring: TranslationLLMKeyring
+        var translateLLMUserOff: Bool
         var notificationChannels: [NotificationChannel]
         var notificationRoutes: NotificationRouting.Routes
     }
@@ -247,7 +271,9 @@ public final class ConfigStore: ObservableObject {
         listenbrainzToken: "", listenbrainzUser: "", stateRelayURL: "", stateRelayToken: "",
         lastfmUser: "", lastfmAPIKey: "", lastfmScrobbleAPIKey: "", lastfmScrobbleSecret: "",
         lastfmScrobbleSessionKey: "", lastfmScrobbleUsername: "", lastfmScrobbleKeySource: "",
-        notificationChannels: [], notificationRoutes: [:]
+        translateMicrosoftKey: "", translateMicrosoftRegion: "", translateDeepLKey: "", translateNiutransKey: "", translateGoogleKey: "",
+        translateLLMKey: "", translateLLMEndpoint: "", translateLLMModel: "", translateLLMKeyring: TranslationLLMKeyring(),
+        translateLLMUserOff: false, notificationChannels: [], notificationRoutes: [:]
     )
     private var currentSnapshot: Snapshot {
         Snapshot(
@@ -257,6 +283,10 @@ public final class ConfigStore: ObservableObject {
             lastfmScrobbleAPIKey: lastfmScrobbleAPIKey, lastfmScrobbleSecret: lastfmScrobbleSecret,
             lastfmScrobbleSessionKey: lastfmScrobbleSessionKey, lastfmScrobbleUsername: lastfmScrobbleUsername,
             lastfmScrobbleKeySource: lastfmScrobbleKeySource,
+            translateMicrosoftKey: translateMicrosoftKey, translateMicrosoftRegion: translateMicrosoftRegion,
+            translateDeepLKey: translateDeepLKey, translateNiutransKey: translateNiutransKey, translateGoogleKey: translateGoogleKey,
+            translateLLMKey: translateLLMKey, translateLLMEndpoint: translateLLMEndpoint, translateLLMModel: translateLLMModel,
+            translateLLMKeyring: llmKeyringToSave, translateLLMUserOff: translateLLMUserOff,
             notificationChannels: notificationChannels, notificationRoutes: notificationRoutes
         )
     }
@@ -278,8 +308,8 @@ public final class ConfigStore: ObservableObject {
     /// 域名,同样认得出是谁。引擎日志里两样都常见(Last.fm 请求失败时整条 URL 带着 `user=…`,
     /// 中继每次写入都打地址),而诊断包是要贴进公开 issue 的。中继的主机名另收一项:请求汇总那类日志行
     /// 只带主机名,整条地址替换不到它们。打码后留着字段名(`<redacted:lastfmUser>`),排查时仍看得出
-    /// 那里原本是哪一项。
-    /// 见 15 章决策 70。推送渠道的地址一直整条收 —— Bark/Server酱/飞书的 webhook 地址里
+    /// 那里原本是哪一项。自填的大模型地址(自建网关、私人域名)同理收主机名,预设和本机的不收。
+    /// 见 15 章决策 70、10 章决策 110。推送渠道的地址一直整条收 —— Bark/Server酱/飞书的 webhook 地址里
     /// 凭据就长在 URL 自己身上,整条即凭据。
     public var secretsForRedaction: [String: String] {
         var out = [
@@ -289,12 +319,21 @@ public final class ConfigStore: ObservableObject {
             "lastfmScrobbleAPIKey": lastfmScrobbleAPIKey,
             "lastfmScrobbleSecret": lastfmScrobbleSecret,
             "lastfmScrobbleSessionKey": lastfmScrobbleSessionKey,
+            "translateMicrosoftKey": translateMicrosoftKey,
+            "translateDeepLKey": translateDeepLKey,
+            "translateNiutransKey": translateNiutransKey,
+            "translateGoogleKey": translateGoogleKey,
+            "translateLLMKey": translateLLMKey,
             "lastfmUser": lastfmUser,
             "lastfmScrobbleUsername": lastfmScrobbleUsername,
             "listenbrainzUser": listenbrainzUser,
             "stateRelayURL": stateRelayURL,
             "stateRelayHost": URL(string: stateRelayURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host ?? "",
+            "translateLLMHost": TranslationLLM.redactableHost(translateLLMEndpoint) ?? "",
         ]
+        // 别的主机存的大模型密钥也收:换过地址的话,引擎早先的日志里可能有它们。主机名同理(预设和本机的不收)。
+        for (i, key) in llmKeyringToSave.keys.values.sorted().enumerated() { out["translateLLMKeys.\(i)"] = key }
+        for (i, host) in llmKeyringToSave.redactableHosts.enumerated() { out["translateLLMHosts.\(i)"] = host }
         for (i, ch) in notificationChannels.enumerated() {
             out["notificationChannel\(i).url"] = ch.url
             out["notificationChannel\(i).secret"] = ch.secret
@@ -333,6 +372,15 @@ public final class ConfigStore: ObservableObject {
     public var isListenBrainzReadable: Bool {
         !savedSnapshot.listenbrainzToken.isEmpty && !savedSnapshot.listenbrainzUser.isEmpty
     }
+
+    /// 已保存的 ListenBrainz 用户名(收听统计按它读,`ListenBrainzStatsService`)。
+    public var savedListenBrainzUser: String { savedSnapshot.listenbrainzUser }
+
+    /// 已保存的 ListenBrainz 令牌(写喜欢、建导出要带,`ListenBrainzStatsService.endpoint`)。
+    public var savedListenBrainzToken: String { savedSnapshot.listenbrainzToken }
+
+    /// 配置里的 `api_root`(引擎提交走的同一个根地址),没写时空串。UI 不改它,原样留在磁盘上。
+    public var listenBrainzAPIRoot: String { document.raw["api_root"] as? String ?? "" }
 
     // 两句 hint 都带"（可选）"——网页展示页的"正在播放"/历史这两项基础功能光配
     // ListenBrainz 就够用,state-worker 完全是可选的加分项(留言墙/表情反应/访客计数/
@@ -422,12 +470,54 @@ public final class ConfigStore: ObservableObject {
         lastfmScrobbleSessionKey = raw["lastfm_scrobble_session_key"] as? String ?? ""
         lastfmScrobbleUsername = raw["lastfm_scrobble_username"] as? String ?? ""
         lastfmScrobbleKeySource = raw["lastfm_scrobble_key_source"] as? String ?? ""
+        translateMicrosoftKey = raw["translate_microsoft_key"] as? String ?? ""
+        translateMicrosoftRegion = raw["translate_microsoft_region"] as? String ?? ""
+        translateDeepLKey = raw["translate_deepl_key"] as? String ?? ""
+        translateNiutransKey = raw["translate_niutrans_key"] as? String ?? ""
+        translateGoogleKey = raw["translate_google_key"] as? String ?? ""
+        translateLLMEndpoint = raw[TranslationLLM.endpointKey] as? String ?? ""
+        translateLLMKeyring = TranslationLLMKeyring(config: raw, endpoint: translateLLMEndpoint)
+        translateLLMKey = translateLLMKeyring.key(for: translateLLMEndpoint)
+        llmKeysNeedMigration = TranslationLLMKeyring.needsMigration(raw)
+        translateLLMModel = raw[TranslationLLM.modelKey] as? String ?? ""
+        translateLLMUserOff = raw[TranslationLLM.userOffKey] as? Bool ?? false
         // 还没有渠道列表的旧配置:换成渠道列表。快照按换好的算(没有要保存的改动),下一次保存时才写进文件;
         // 那之前引擎照样读旧字段,推的是同一个渠道。
         notificationChannels = NotificationChannel.list(fromConfig: raw) ?? NotificationChannel.migrated(fromLegacy: raw)
         notificationRoutes = NotificationRouting.routes(fromConfig: raw)
         savedSnapshot = currentSnapshot
         moveFileCredentialsIntoVault()
+        migrateLLMKeysToHostScope()
+    }
+
+    /// 还没按主机分存的配置:把读入时归好主机的那张表、迁移标记写进去,单独一把的旧键写空。只在钥匙串读得出时做,
+    /// 写不进钥匙串就留到下次启动再迁(那之前引擎照旧读单独一把)。
+    private func migrateLLMKeysToHostScope() {
+        guard llmKeysNeedMigration, vaultContents != nil, !document.isCorrupt else { return }
+        do {
+            try writeSplittingCredentials(fields: llmKeyFields, knownKeys: Set(llmKeyFields.keys))
+            llmKeysNeedMigration = false
+            logger.notice("translation llm keys now stored per host (\(self.translateLLMKeyring.keys.count, privacy: .public) host(s))")
+        } catch {
+            logger.error("storing translation llm keys per host failed: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// 大模型各主机的密钥加上界面上那一把。
+    private var llmKeyringToSave: TranslationLLMKeyring {
+        translateLLMKeyring.merging(translateLLMKey, for: translateLLMEndpoint)
+    }
+
+    /// 存盘时大模型密钥那几项(`TranslationLLMKeyring.configFields`):钥匙串读不出、还没迁成时不打迁移标记。
+    private var llmKeyFields: [String: Any] {
+        llmKeyringToSave.configFields(migrated: !llmKeysNeedMigration || vaultContents != nil, legacy: translateLLMKey)
+    }
+
+    /// 改大模型的地址:界面上那一把密钥记回旧地址的主机,换成新地址的主机存的那一把(没存过就空)。
+    /// 只改内存,调用方负责存盘。
+    public func setTranslateLLMEndpoint(_ value: String) {
+        translateLLMKey = translateLLMKeyring.switching(from: translateLLMEndpoint, to: value, currentKey: translateLLMKey)
+        translateLLMEndpoint = value
     }
 
     /// 这一轮钥匙串没读出来(启动那一下锁着、超时)时再读一次;读出来了、也没有待存的改动,就整份重载。
@@ -477,7 +567,12 @@ public final class ConfigStore: ObservableObject {
                 logger.error("keychain write failed (\(String(describing: failure), privacy: .public)), saving credentials in config.json")
             }
         }
-        try document.save(fields: full, knownKeys: Set(document.raw.keys).union(full.keys), secure: true)
+        // 翻译服务的密钥不许明文落盘:改了就拒绝保存;没改的不写进文件(钥匙串里那份还在)。
+        if CredentialVault.changesKeychainOnly(from: credentialedRaw, to: full) {
+            throw ConfigFileSaveError.keychainWriteFailed
+        }
+        try document.save(fields: CredentialVault.strippingKeychainOnly(full),
+                          knownKeys: Set(document.raw.keys).union(full.keys), secure: true)
         credentialedRaw = full
     }
 
@@ -504,15 +599,25 @@ public final class ConfigStore: ObservableObject {
             "lastfm_scrobble_session_key": t(lastfmScrobbleSessionKey),
             "lastfm_scrobble_username": t(lastfmScrobbleUsername),
             "lastfm_scrobble_key_source": t(lastfmScrobbleKeySource),
+            "translate_microsoft_key": t(translateMicrosoftKey),
+            "translate_microsoft_region": t(translateMicrosoftRegion),
+            "translate_deepl_key": t(translateDeepLKey),
+            "translate_niutrans_key": t(translateNiutransKey),
+            "translate_google_key": t(translateGoogleKey),
+            TranslationLLM.endpointKey: t(translateLLMEndpoint),
+            TranslationLLM.modelKey: t(translateLLMModel),
             // 删光了也写 []:没有这个键时引擎会退回去读旧的单渠道字段。
             "notification_channels": notificationChannels.map(\.jsonObject),
         ]
+        fields.merge(llmKeyFields) { _, new in new }
         // 路由空了就不写这个键(没有键 = 每档都推到全部渠道),写了的要从文件里删掉,所以它算已知键。
         if !notificationRoutes.isEmpty { fields["notification_routes"] = notificationRoutes }
+        // 手动关过大模型才写;清掉时从文件里删,所以也算已知键。
+        if translateLLMUserOff { fields[TranslationLLM.userOffKey] = true }
         do {
             // 合并进磁盘镜像(api_root / bundle_ids 这些 UI 不管的字段原样保留)→ 凭据进保险箱 → 原子写 + 0600
             // → 成功后镜像才更新。磁盘上那份判定为损坏时这里直接抛,一个字节不碰。
-            try writeSplittingCredentials(fields: fields, knownKeys: Set(fields.keys).union(["notification_routes"]))
+            try writeSplittingCredentials(fields: fields, knownKeys: Set(fields.keys).union(["notification_routes", TranslationLLM.userOffKey]))
         } catch JSONConfigDocument.Failure.refusedCorruptFile {
             throw ConfigFileSaveError.refusedCorruptFile
         } catch JSONConfigDocument.Failure.notSerializable {
@@ -520,6 +625,68 @@ public final class ConfigStore: ObservableObject {
         }
     }
 
+
+    public func translationKey(_ service: TranslationService) -> String {
+        switch service {
+        case .microsoft: return translateMicrosoftKey
+        case .deepl: return translateDeepLKey
+        case .niutrans: return translateNiutransKey
+        case .google: return translateGoogleKey
+        case .llm: return translateLLMKey
+        }
+    }
+
+    private func setTranslationKey(_ service: TranslationService, _ value: String) {
+        switch service {
+        case .microsoft: translateMicrosoftKey = value
+        case .deepl: translateDeepLKey = value
+        case .niutrans: translateNiutransKey = value
+        case .google: translateGoogleKey = value
+        case .llm: translateLLMKey = value
+        }
+    }
+
+    /// 存过大模型密钥的预设和别的主机个数(debug/state 用,不带主机名和密钥)。
+    public var translationLLMKeySummary: (presets: [String], custom: Int) { llmKeyringToSave.summary }
+
+    /// 大模型那一级的地址、模型名、界面上那把密钥和密钥表,改之前留一份,存盘失败时换回去(`commitLLM`)。
+    struct LLMSettings: Equatable {
+        fileprivate var endpoint, model, key: String
+        fileprivate var keyring: TranslationLLMKeyring
+    }
+
+    var llmSettings: LLMSettings {
+        LLMSettings(endpoint: translateLLMEndpoint, model: translateLLMModel, key: translateLLMKey, keyring: translateLLMKeyring)
+    }
+
+    func restoreLLMSettings(_ saved: LLMSettings) {
+        translateLLMEndpoint = saved.endpoint
+        translateLLMModel = saved.model
+        translateLLMKey = saved.key
+        translateLLMKeyring = saved.keyring
+    }
+
+    /// 用户手动开、关大模型这一级时记下(关 = 之后不再自动打开,开 = 清掉),存盘。见 10 章决策 114。
+    func noteTranslateLLMUserToggle(on: Bool) async {
+        guard translateLLMUserOff == on else { return }
+        translateLLMUserOff = !on
+        if await save() { return }
+        translateLLMUserOff = on
+    }
+
+    /// 大模型那一级三项凑齐了没有(引擎 llmAccount 同一条件)。
+    public var translationLLMReady: Bool {
+        TranslationLLM.isReady(endpoint: translateLLMEndpoint, model: translateLLMModel, key: translateLLMKey)
+    }
+
+    /// 存(空串 = 清除)某家翻译服务的密钥。没存成就把内存里的值换回去:留着的话之后每次保存都会再被拒一遍。
+    func saveTranslationKey(_ service: TranslationService, _ value: String) async -> Bool {
+        let previous = translationKey(service)
+        setTranslationKey(service, value.trimmingCharacters(in: .whitespacesAndNewlines))
+        if await save() { return true }
+        setTranslationKey(service, previous)
+        return false
+    }
 
     /// 横幅上的「放弃坏文件并重建」:把损坏的 config.json 挪到旁边(`config.json.corrupt-<时间>`,不删 ——
     /// 里面可能还有能手工抢救的凭据),然后用当前内存里的值(损坏时全是空)重建并保存。
@@ -570,6 +737,10 @@ public final class ConfigStore: ObservableObject {
             lastError = ConfigFileSaveError.keychainUnavailable.errorDescription
             logger.notice("save refused: clearing a credential while the keychain is unreadable")
             return false
+        } catch ConfigFileSaveError.keychainWriteFailed {
+            lastError = ConfigFileSaveError.keychainWriteFailed.errorDescription
+            logger.notice("save refused: a keychain-only credential could not be stored")
+            return false
         } catch {
             lastError = String(format: L10n.t("写入 config.json 失败：%@"), error.localizedDescription)
             logger.error("write failed: \(String(describing: error), privacy: .public)")
@@ -594,12 +765,15 @@ public enum ConfigFileSaveError: LocalizedError {
     case notSerializable
     /// 钥匙串读不出时要清空某项凭据:清不掉保险箱里那份,拒绝(见 `writeSplittingCredentials`)。
     case keychainUnavailable
+    /// 只许存进钥匙串的凭据(`CredentialVault.keychainOnlyKeys`)改了、钥匙串却写不进去。
+    case keychainWriteFailed
 
     public var errorDescription: String? {
         switch self {
         case .refusedCorruptFile: return L10n.t("配置文件无法解析，为避免覆盖已取消保存")
         case .notSerializable: return L10n.t("内部数据不是有效的 JSON，已取消保存")
         case .keychainUnavailable: return L10n.t("钥匙串当前无法读取，暂时无法清除账号凭证")
+        case .keychainWriteFailed: return L10n.t("无法保存到钥匙串")
         }
     }
 }

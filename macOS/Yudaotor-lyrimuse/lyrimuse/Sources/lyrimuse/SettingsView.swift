@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import Combine
 import LyrimuseCore
+import LyrimuseOrnament
 import KeyboardShortcuts
 
 // 整个设置窗口是一层真正的 NavigationSplitView:左边一份侧边栏 List,右边显示当前
@@ -243,6 +244,10 @@ extension SettingsSidebarItem {
             }
         case .softwareUpdate: self = .softwareUpdate
         case .lastfmSuggestions: self = .lastfmSuggestions
+        // 「关联平台」没有自己的页面:进上次停留的那个平台页,同点侧栏那一行(14 章决策 318)。
+        case .linkedPlatforms:
+            self = .account(.linkedPlatformTarget(current: nil,
+                                                  remembered: UserDefaults.standard.string(forKey: LinkedPlatforms.lastPlatformKey)))
         case .labs: self = .labs
         case .lyricPlugins: self = .lyricPlugins
         }
@@ -291,11 +296,13 @@ struct SettingsView: View {
     // 再跳到上次的分类。见 SettingsTab.restoredLastTab。
     @State private var selection: SettingsSidebarItem? = .tab(SettingsTab.restoredLastTab())
     @AppStorage(SettingsTab.lastTabStorageKey) private var lastTabRaw = SettingsTab.lyrics.rawValue
+    /// 上次停在「关联平台」里哪个平台页(`AccountDestination.linkedPlatformKey`),点那一行圆标以外的地方回到它。
+    @AppStorage(LinkedPlatforms.lastPlatformKey) private var lastLinkedPlatform = ""
     /// 侧栏「播放器」项的警告徽标数据源,随设置窗口出现/消失启停。
     @StateObject private var playerHealth = PlayerHealthMonitor()
     /// 这扇窗口看不看得见。「歌词显示」页的几块预览靠它在被遮住 / 最小化时停表,
     /// 见 PreviewHostVisibility.swift。
-    @StateObject private var windowSurface = SettingsWindowSurface()
+    @StateObject private var windowSurface = SettingsWindowSurface(timeKind: .settings)
     /// 窗口关着时详情页换成占位,放下那一页的整棵视图树(见 ClosedWindowContent)。停在哪一页、前进后退记录在根视图上,留着。
     @StateObject private var closedContent = ClosedWindowContent()
     /// 此刻是哪个节日的彩蛋(日期或调试深链),见 Settings/FestivalEasterEgg.swift。
@@ -332,6 +339,8 @@ struct SettingsView: View {
     private var lastfmSectionRaw = SettingsSearchCatalog.lastfmSectionDefault
     @AppStorage(SettingsSearchCatalog.discordSectionKey)
     private var discordSectionRaw = SettingsSearchCatalog.discordSectionDefault
+    @AppStorage(SettingsSearchCatalog.listenBrainzSectionKey)
+    private var listenBrainzSectionRaw = SettingsSearchCatalog.listenBrainzSectionDefault
     @AppStorage(SettingsSearchCatalog.playerSectionKey)
     private var playerSectionRaw = SettingsSearchCatalog.playerSectionDefault
 
@@ -369,6 +378,7 @@ struct SettingsView: View {
         case .tab(.appearance): return appearanceSectionRaw
         case .account(.lastfm): return lastfmSectionRaw
         case .account(.discord): return discordSectionRaw
+        case .account(.listenBrainz): return listenBrainzSectionRaw
         default: return nil
         }
     }
@@ -393,6 +403,7 @@ struct SettingsView: View {
         case .tab(.appearance): appearanceSectionRaw = section
         case .account(.lastfm): lastfmSectionRaw = section
         case .account(.discord): discordSectionRaw = section
+        case .account(.listenBrainz): listenBrainzSectionRaw = section
         default: break
         }
     }
@@ -527,7 +538,7 @@ struct SettingsView: View {
 
     /// 平时(不在搜索)的侧栏内容,按系统「设置」的侧栏排布(对照表见
     /// Settings/SettingsSidebarChrome.swift 头注):
-    ///   ① 身份区(Last.fm 头像 + 用户名,其下「关联平台」一行)+ 有待处理建议时的「Last.fm 账号建议」行 + 有新版本时的「有软件更新可用」行;
+    ///   ① 身份区(Last.fm 头像 + 用户名,其下「关联平台」一行:ListenBrainz、Discord)+ 有待处理建议时的「Last.fm 账号建议」行 + 有新版本时的「有软件更新可用」行;
     ///   ② 六个分类和「推送提醒」(排在「通用」前面,行尾带推送状态),分组之间只留空白、不加小标题 —— 系统设置的侧栏没有这种标题;
     ///   ③ 「实验室」单独一组、一行普通分类,点进去是总览页(LabsPage)。别改回可折叠的 Section:折叠标题是一行淡灰小字,
     ///      看不出能点,而且每次开窗都是收起的,里面的功能不翻就不知道有。见 14 章决策 106。
@@ -540,9 +551,11 @@ struct SettingsView: View {
             }
             .buttonStyle(.plain)
             .tag(SettingsSidebarItem.account(.lastfm))
-            // 「关联平台」固定排在 Last.fm 下面、两行提示前面:提示行有事才出现,排在它们后面它就会跟着上下跳。
-            LinkedPlatformsRow()
-                .tag(SettingsSidebarItem.account(.discord))
+            // 「关联平台」固定排在 Last.fm 下面、两行提示前面:提示行有事才出现,排在它们后面它就会跟着上下跳。ListenBrainz、Discord
+            // 都在这一行里,没有自己的页面:点哪个圆标进哪个平台页,点别处、键盘选中进上次停留的那个。tag 就是那一页,停在
+            // 平台页时这一行算选中。见 14 章决策 317、318。
+            LinkedPlatformsRow(current: currentLinkedPlatform, rowTarget: linkedPlatformTarget) { selection = .account($0) }
+                .tag(SettingsSidebarItem.account(linkedPlatformTarget))
             if !suggestions.items.isEmpty {
                 // 仿系统设置身份区下面的「Apple 账户建议 ①」:有待处理的建议才有这一行,点了进建议页、这一行亮起来。
                 LastfmSuggestionsSidebarRow(count: suggestions.items.count)
@@ -581,7 +594,7 @@ struct SettingsView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            // 最后一行的下沿:侧栏底部的节日装饰拿它判放不放得下(FestivalSidebarFooter)。只写进那份布局对象,根视图不重算。
+            // 最后一行的下沿:侧栏底部的节日摆件拿它判放不放得下(FestivalSidebarFooter)。只写进那份布局对象,根视图不重算。
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
                 seasonal.sidebarLayout.update(lastRowBottom: $0)
             }
@@ -589,10 +602,21 @@ struct SettingsView: View {
         }
     }
 
+    /// 正停在「关联平台」里的哪个平台页;停在别的页时 nil。
+    private var currentLinkedPlatform: AccountDestination? {
+        if case .account(let destination)? = selection, destination.livesInLinkedPlatforms { return destination }
+        return nil
+    }
+
+    /// 「关联平台」那一行圆标以外的地方点了、键盘选中了进哪个平台页,也是这一行的 tag。
+    private var linkedPlatformTarget: AccountDestination {
+        .linkedPlatformTarget(current: currentLinkedPlatform, remembered: lastLinkedPlatform)
+    }
+
     /// 交给侧栏 List 的选中:停在某一页而侧栏没有它自己那一行时,亮它的上一级(同系统设置进到子页面时侧栏亮着上一级):
-    /// 实验室的几页亮「实验室」;「软件更新」页在「有软件更新可用」那一行不在时亮「关于」;「Last.fm 账号建议」页在
-    /// 建议处理完、那一行消失后亮 Last.fm 身份行。其余原样。写回时原样写进 `selection`。
-    /// 亮着上一级时 List 不会再写一次选中,所以「实验室」「关于」、身份行这三行都包在按钮里,点了直接写 `selection`。
+    /// 实验室的几页亮「实验室」;「软件更新」页在「有软件更新可用」那一行不在时亮「关于」;「Last.fm 账号建议」页在建议处理完、
+    /// 那一行消失后亮 Last.fm 身份行。其余原样(ListenBrainz、Discord 两页不用换:「关联平台」那一行的 tag 跟着当前平台页走)。
+    /// 写回时原样写进 `selection`。亮着上一级时 List 不会再写一次选中,所以「实验室」「关于」、身份行这几行都包在按钮里,点了直接写 `selection`。
     private var sidebarSelection: Binding<SettingsSidebarItem?> {
         Binding(
             get: {
@@ -622,9 +646,10 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.sidebar)
-            // 节日里侧栏底部一小幅装饰:盖在列表上、贴底,不随列表滚,不吃点击;放不下(侧栏太矮)或在搜索时不画。
+            // 节日里侧栏底部一件能点的摆件:盖在列表上、贴底,不随列表滚,只有摆件本身接点击;放不下(侧栏太矮)、在搜索、
+            // 窗口关着时不画。
             .overlay(alignment: .bottom) {
-                if !isSearchingSettings, let festival = seasonal.festival {
+                if !isSearchingSettings, !closedContent.released, let festival = seasonal.festival {
                     FestivalSidebarFooter(festival: festival, layout: seasonal.sidebarLayout)
                 }
             }
@@ -744,8 +769,12 @@ struct SettingsView: View {
         }
         // 记住顶层分类(见 SettingsTab.lastTabStorageKey)。只记 .tab:账号页、实验室的落点由引导页的信箱和深链管。
         // 六个顶层分类都记,包括「关于」——上次停在低频页下次也落在那里,行为可预测。
+        // 「关联平台」里的平台页另记一份(`lastLinkedPlatform`),只管点那一行进哪个平台,不管开窗落在哪。
         .onChange(of: selection) { previous, item in
             if case .tab(let tab)? = item { lastTabRaw = tab.rawValue }
+            if case .account(let destination)? = item, destination.livesInLinkedPlatforms {
+                lastLinkedPlatform = destination.linkedPlatformKey
+            }
             // 选中的那一行从侧栏里消失时,List 会把选中清成 nil:「有软件更新可用」随更新装完 / 跳过而消失、
             // 输入搜索词后侧栏整个换成结果列表都是。页面本身还在,别退成
             // 「选择左侧的设置分类」(清空搜索后也回不来),把选中放回去(此时侧栏没有行亮着)。
@@ -821,17 +850,17 @@ struct SettingsView: View {
     }
 
     /// 侧栏宽度:放得下当前语言里每一行的文字,不低于 205(SettingsSidebarWidth)。行的文字跟各行视图用的是同一处;
-    /// 身份区的用户名是用户自己的数据,不算在内。「播放器」按带警告徽标算,徽标冒出来时宽度不跳。
+    /// 身份区的用户名是用户自己的数据,不算在内。「播放器」按带警告徽标算、身份区已连接的副标题按挂着异常提示算,冒出来时宽度不跳。
     private var sidebarWidth: CGFloat {
         var rows: [SettingsSidebarWidth.Row] = SettingsTab.allCases.map {
             $0 == .player ? .labelWithBadge($0.title) : .label($0.title)
         }
-        rows.append(.label(LinkedPlatformsRow.title))
+        rows.append(.linkedPlatforms(LinkedPlatformsRow.title, count: AccountDestination.linkedPlatforms.count))
         rows.append(.account(LabsSidebarRow.title))
         rows.append(.account(AccountDestination.bark.title))
         rows += [.badge(SoftwareUpdateSidebarRow.title), .badge(LastfmSuggestionsSidebarRow.title),
                  .identityTitle(LastfmIdentityRow.connectTitle),
-                 .identitySubtitle(LastfmIdentityRow.connectSubtitle), .identitySubtitle(LastfmIdentityRow.connectedSubtitle)]
+                 .identitySubtitle(LastfmIdentityRow.connectSubtitle), .identitySubtitleWithAlert(LastfmIdentityRow.connectedSubtitle)]
         let sizeMode = UserDefaults.standard.integer(forKey: SettingsSidebarWidth.sizeModeDefaultsKey)
         if let memo = Self.sidebarWidthMemo, memo.rows == rows, memo.sizeMode == sizeMode { return memo.width }
         let width = SettingsSidebarWidth.fitting(rows, sizeMode: sizeMode)
@@ -847,14 +876,19 @@ struct SettingsView: View {
     private var sidebarExtraWidth: CGFloat { sidebarWidth - SettingsSidebarWidth.designWidth }
     private var windowMinWidth: CGFloat { SettingsSidebarWidth.windowMinWidth(sidebarWidth, language: L10n.current) }
 
+    /// 标题栏「设置」后面那一段。侧栏没有自己那一行的子页带上一级:「关联平台 › ListenBrainz」「实验室 › 网页推送」。
     private var selectedCategoryTitle: String {
         switch selection {
         case .tab(let tab): return tab.title
+        case .account(let destination) where destination.livesInLinkedPlatforms:
+            return LinkedPlatformsRow.title + " › " + destination.title
+        case .account(let destination) where destination.livesInLabs:
+            return L10n.t("实验室") + " › " + destination.title
         case .account(let destination): return destination.title
         case .softwareUpdate: return L10n.t("软件更新")
         case .lastfmSuggestions: return L10n.t("Last.fm 账号建议")
         case .labs: return L10n.t("实验室")
-        case .lyricPlugins: return L10n.t("自定义歌词来源")
+        case .lyricPlugins: return L10n.t("实验室") + " › " + L10n.t("自定义歌词来源")
         case nil: return L10n.t("设置")
         }
     }
@@ -1070,16 +1104,17 @@ private struct LyricsSettingsTab: View {
     @State private var addedOffsetPlayers: [String] = []
     /// 标「正在播放」用。**必须拿播放态兜一道**:LocalPlaybackSource 从不清 lastSnapshot,
     /// 停播之后 lastResolvedBundleID 是"陈旧但非 nil"的,直接用会一直指着最后那个播放器说
-    /// 它正在放。
+    /// 它正在放。存的是那一行的 id(`LyricsOffsetStore.playerSettingKey`):Safari 在放时是 Safari,不是它的媒体进程。
     @State private var nowPlayingBundleID: String?
 
     private func refreshNowPlayingPlayer() {
         let coordinator = PlaybackCoordinator.shared
-        nowPlayingBundleID = coordinator.isPlayingSmoothed ? coordinator.resolvedPlayerBundleID : nil
+        nowPlayingBundleID = coordinator.isPlayingSmoothed
+            ? coordinator.resolvedPlayerBundleID.map(offsets.playerSettingKey(for:)) : nil
     }
 
     /// 能单独设偏移的播放器,四组并集(顺序即展示顺序):
-    ///  1. 内置播放器,按 `PlaybackPlayer.displayOrder`(按系统语言排,跟"选择播放器"图标
+    ///  1. 内置播放器,按 `PlaybackPlayer.displayOrder`(按语言排,跟"选择播放器"图标
     ///     网格同一套顺序)—— **不含「自动识别」**:它的 bundleIdentifier 是空串,存进去会被
     ///     `setPlayerOffset` 静默丢掉;"自动"这层语义本来就由「全部播放器」承担。
     ///  2. 用户信任的未知播放器(浏览器就在这一组 —— 这个功能的动机)。
@@ -1125,7 +1160,7 @@ private struct LyricsSettingsTab: View {
 
     /// 这个播放器没有单独配过:生效的是「全部播放器」那档(二选一,见 LyricsOffsetStore.baseOffsetMs)。
     private func offsetFollowsGlobal(_ scope: String) -> Bool {
-        !scope.isEmpty && offsets.playerOffsets[scope] == nil
+        !scope.isEmpty && !offsets.hasPlayerOffset(forBundleID: scope)
     }
 
     private func setOffset(_ ms: Int, scope: String) {
@@ -1450,6 +1485,8 @@ private struct LyricsSettingsTab: View {
                     .disabled(appleMusic.isConnecting)
                 }
             }
+            .settingsGlassButtons()
+            .buttonBorderShape(.capsule)
             .controlSize(.small)
         }
         .padding(12)
@@ -2052,39 +2089,30 @@ private struct LyricsSettingsTab: View {
                 )
             }
             CardDivider()
-            // 副标题要写出「翻不了再联网」:不只是本机翻译,本机翻不了会把歌词发给联网翻译(09 章)。
+            // 副标题要写出歌词会不会发到网上,按翻译来源列表此刻的样子算(09 章)。
             SettingsRow(
                 icon: "character.book.closed",
                 title: L10n.t("无译文时自动翻译"),
-                subtitle: L10n.t("优先在本机翻译，无法翻译时再联网翻译")
+                subtitle: features.translationReach.settingsPageSubtitle
             ) {
                 Toggle("", isOn: Binding(
                     get: { features.lyricsMachineTranslation },
                     set: { features.lyricsMachineTranslation = $0; Task { await features.save() } }
                 ))
             }
-            // 系统翻译按语言分别下载语言包,没装的语言(日语/韩语默认就没装)只能退回联网翻译。
-            // 下载弹窗是系统 UI,只有 SwiftUI 的 .translationTask 建出来的 session 才有权拉起它 ——
-            // 采集器那个子进程即使在 macOS 15…25 上挂了离屏视图也**刻意不碰**语言包下载
-            // (它没有界面,弹窗会没头没尾),所以入口必须在这里。
-            //
-            // 闸是 15 而不是 26:`LanguageAvailability` 与 `.translationTask` 都是 macOS 15 起就有,
-            // 端上翻译在 15…25 上同样能跑(见 lyrics-translate/main.swift)。这里卡 26 的话,
-            // 那批系统的用户装不了语言包,端上那条路就永远是 notInstalled。
-            //
-            // 默认收起成一行「已下载 n / m」,点开在卡里摊开全部语言;兜底关着时整段不出现。
-            if #available(macOS 15.0, *), features.lyricsMachineTranslation {
+            if features.lyricsMachineTranslation {
                 CardDivider()
-                LanguagePackSection()
+                // 「翻译语言包」「Bergamot 翻译模型」挂在列表里各自那一行下面。
+                TranslationEngineRows()
             }
         }
     }
 
-    /// 繁简转换对完全不听中文歌的人是纯噪声,按系统首选语言收起来。`|| 已经不是默认值` 这半边是必须的:
-    /// 判据没覆盖到的真实用户(系统语言里没加中文、但确实在听中文歌)之前打开过它的话,收起来就等于
-    /// **歌词正在被转换、而那个开关不见了**。只要它还在起作用,就一定看得见。
+    /// 繁简转换对完全不听中文歌的人是纯噪声,按系统首选语言和界面语言收起来;条件见 `ChineseVariant.settingsCardShown`。
     private var showsChineseVariant: Bool {
-        AppSettings.userReadsChinese || settings.hasSeenChineseLyrics || settings.lyricsChineseVariant != .off
+        ChineseVariant.settingsCardShown(readsChinese: AppSettings.userReadsChinese, uiLanguage: L10n.current,
+                                         hasSeenChineseLyrics: settings.hasSeenChineseLyrics,
+                                         current: settings.lyricsChineseVariant)
     }
 
     /// 「繁简」卡:只有繁简转换一行,收起来的条件见 `showsChineseVariant`。
@@ -2114,7 +2142,7 @@ private struct LyricsSettingsTab: View {
         }
     }
 
-    /// 「读音」卡:示例 → 标注读音的语言(常用四种)→ 日语读音 → 注音位置 → 其他文字(展开后是其余语言)。示例按此刻的设置现算(繁简也算进去),
+    /// 「读音」卡:示例 → 标注读音的语言(组名「汉字与韩文」下的常用五种)→ 日语读音 → 注音位置 → 其他文字(展开后是其余语言)。示例按此刻的设置现算(繁简也算进去),
     /// 改一项立刻看到结果。
     private var readingCard: some View {
         SettingsCard(cornerRadius: 18) {
@@ -2130,7 +2158,7 @@ private struct LyricsSettingsTab: View {
             CardDivider()
             // 按语言分别开关 —— 同一个人对不同语言的需求常常是相反的:听日文歌要罗马字才跟得上,听中文歌完全
             // 不需要拼音。这一行只决定哪些语言产出读音、所有展示面共用。选项一律写**语言名**(标题问的就是语言),
-            // 标成什么方案放在各自的悬停说明里;常用四种的格子里再写一个转写示例。
+            // 标成什么方案放在各自的悬停说明里;常用五种的格子里再写一个转写示例。
             SettingsRow(icon: "textformat.alt", title: L10n.t("标注读音的语言")) {
                 Text(String(format: L10n.t("已开启 %@ / %@"),
                             "\(Self.allReadings.filter { settings.romanizationScripts.contains($0.option) }.count)",
@@ -2139,9 +2167,13 @@ private struct LyricsSettingsTab: View {
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
+            // 组名跟「其他文字」展开后的组名同一样式,让两块读成按文字分的并列几组。见 14 章决策 333。
             SettingsRawRow {
-                SettingsEqualColumns(columns: 2, spacing: 6) {
-                    ForEach(Self.commonReadings) { romanizationTile($0) }
+                VStack(alignment: .leading, spacing: 6) {
+                    readingGroupTitle(L10n.t("汉字与韩文"))
+                    SettingsEqualColumns(columns: 2, spacing: 6) {
+                        ForEach(Self.commonReadings) { romanizationTile($0) }
+                    }
                 }
                 .padding(.bottom, 4)
             }
@@ -2174,9 +2206,9 @@ private struct LyricsSettingsTab: View {
                 }
             }
             CardDivider()
-            // 只管按组标在字旁边的读音;整行显示的读音一直在正文下面。见 10 章决策 78。
+            // 按组标在字旁边的读音和整行显示的读音都跟它(菜单栏、触控栏的副行除外)。见 10 章决策 78、79。
             SettingsRow(icon: "arrow.up.arrow.down", title: L10n.t("注音位置"),
-                        subtitle: L10n.t("整行显示的读音始终在下方")) {
+                        subtitle: L10n.t("逐词和整行显示的读音都按这里放")) {
                 SettingsGlassTabPicker(
                     selection: $settings.perWordReadingPosition,
                     options: PerWordReadingPosition.allCases,
@@ -2214,7 +2246,7 @@ private struct LyricsSettingsTab: View {
         let languages: [ReadingLanguage]
     }
 
-    /// 常用的四种:做成两列、格子里带转写示例。固定这四种,不按歌词库里出现过的语言挑:挑出来的会随库变,
+    /// 常用的五种:做成两列、格子里带转写示例。固定这五种,不按歌词库里出现过的语言挑:挑出来的会随库变,
     /// 同一个设置在不同时候出现在不同地方。示例是写死的样例,不随界面语言变。
     private static var commonReadings: [ReadingLanguage] {
         [
@@ -2226,6 +2258,8 @@ private struct LyricsSettingsTab: View {
                             help: L10n.t("拼音，如 你好 → nǐ hǎo"), example: "你好 → nǐ hǎo"),
             ReadingLanguage(title: L10n.t("粤语"), option: .cantonese,
                             help: L10n.t("粤拼（Jyutping），如 你好 → nei5 hou2"), example: "你好 → nei5 hou2"),
+            ReadingLanguage(title: L10n.t("闽南语"), option: .hokkien,
+                            help: L10n.t("台罗（Tâi-lô），如 阮 → guán"), example: "阮 → guán"),
         ]
     }
 
@@ -2319,9 +2353,7 @@ private struct LyricsSettingsTab: View {
         return SettingsRawRow {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text(group.title)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                    readingGroupTitle(group.title)
                     if let note = group.note {
                         Text(note)
                             .font(.system(size: 11))
@@ -2342,6 +2374,12 @@ private struct LyricsSettingsTab: View {
             }
             .padding(.bottom, 6)
         }
+    }
+
+    private func readingGroupTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
     }
 
     private func romanizationTile(_ language: ReadingLanguage) -> some View {
@@ -2583,16 +2621,17 @@ private struct LyricsSettingsTab: View {
                     // 引擎那边(见 lyrimuse-engine/lyricsexport.go)只在真正解析/导出过
                     // 至少一首歌之后才会建这个目录,这里先兜底建一下。建不成(自选目录在一块没挂载的外置盘上、
                     // 没有写权限)或者打不开时要说一句,不能点了没反应。
-                    do {
-                        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-                        guard NSWorkspace.shared.open(url) else {
-                            throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: url.path])
-                        }
-                    } catch {
+                    let failed = { (error: Error) in
                         let alert = NSAlert()
                         alert.messageText = String(format: L10n.t("无法打开此文件夹：%@"), url.path)
                         alert.informativeText = error.localizedDescription
                         alert.runModal()
+                    }
+                    do {
+                        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                        ExternalOpener.open(url, onFailure: { failed($0) })
+                    } catch {
+                        failed(error)
                     }
                 } label: {
                     HStack(spacing: 5) {
@@ -2811,6 +2850,7 @@ private struct LyricsSettingsTab: View {
                 }
                 .buttonStyle(.glassIcon())
                 .disabled(index == 0)
+                .opacity(index == 0 ? 0.3 : 1)
                 .accessibilityLabel(L10n.t("上移"))
                 Button {
                     moveEnabledSource(source, direction: 1)
@@ -2819,6 +2859,7 @@ private struct LyricsSettingsTab: View {
                 }
                 .buttonStyle(.glassIcon())
                 .disabled(index == visible.count - 1)
+                .opacity(index == visible.count - 1 ? 0.3 : 1)
                 .accessibilityLabel(L10n.t("下移"))
             }
         }
@@ -3229,6 +3270,7 @@ private struct AppearanceSettingsTab: View {
             }
             // 预览下面那张卡,位置同另外三段的总开关卡。歌词窗口没有"开不开"这件事,这里放的是
             // 打开那扇真窗口(走 `AppActions.openLyricsWindow`,跟菜单栏面板、快捷键同一个入口)。
+            // 「统计来源」(停播页、播放记录读 Last.fm 还是 ListenBrainz)在下面「全部设置」抽屉的「内容」组,两种尺寸共用、不进工具栏(12 章决策 211)。
             // 打开窗口那张卡和抽屉背后垫一层光,玻璃卡才看得出边(同另外几段)。
             VStack(spacing: 14) {
                 SettingsCard(cornerRadius: 18) {
@@ -3261,7 +3303,12 @@ private struct AppearanceSettingsTab: View {
                     if lyricsWindowPreviewShowsMini {
                         SettingsGroupCard(title: L10n.t("行为")) { lyricsWindowBehaviorRows }
                     }
-                    SettingsGroupCard(title: L10n.t("内容")) { lyricsWindowContentRows }
+                    SettingsGroupCard(title: L10n.t("内容")) {
+                        VStack(spacing: 0) {
+                            lyricsWindowContentRows
+                            ListeningStatsSourceRow()
+                        }
+                    }
                     SettingsGroupCard(title: L10n.t("布局")) { lyricsWindowAppearanceRows(.layout) }
                     if lyricsWindowPreviewShowsMini {
                         SettingsGroupCard(title: L10n.t("顶部信息")) { lyricsWindowMiniHeaderRows }
@@ -4107,7 +4154,7 @@ private struct AppearanceSettingsTab: View {
         }
     }
 
-    /// 完整尺寸「布局」那一组:对齐方式(四档,同灵动岛)、控件大小(100%～200% 滑杆),下面一排三格歌词间距。
+    /// 完整尺寸「布局」那一组:对齐方式(四档,同灵动岛)、控件大小、歌名大小(各一根 100%～200% 滑杆),下面一排三格歌词间距。
     /// 只有完整尺寸有,设置搜索那份名单靠这个函数认它们。
     private func lyricsWindowAlignmentRows(_ alignment: Binding<LyricsRestingAlignment>,
                                            showsControlScale: Bool) -> some View {
@@ -4127,6 +4174,13 @@ private struct AppearanceSettingsTab: View {
                         help: L10n.t("放大播放控制和其他按钮，网页歌词同样生效")
                     ) {
                         LyricsWindowControlScaleSlider()
+                    }
+                    SettingsRow(
+                        icon: "textformat.size",
+                        title: L10n.t("歌名大小"),
+                        help: L10n.t("放大歌名和歌手，网页歌词同样生效")
+                    ) {
+                        LyricsWindowTitleScaleSlider()
                     }
                 }
             }
@@ -4195,11 +4249,11 @@ private struct AppearanceSettingsTab: View {
     private var lyricsWindowSubLineColorTiles: some View {
         SettingsTileGrid {
             SettingsControlCell(icon: "textformat.alt", title: L10n.t("读音颜色")) {
-                lyricsWindowSubLineColorPicker($settings.lyricsWindowRomanizationColorHex)
+                SubLineColorPicker(hex: $settings.lyricsWindowRomanizationColorHex) { lyricsWindowSubLineSeedHex }
             }
             .disabled(!settings.showRomanization)
             SettingsControlCell(icon: "text.bubble", title: L10n.t("译文颜色")) {
-                lyricsWindowSubLineColorPicker($settings.lyricsWindowTranslationColorHex)
+                SubLineColorPicker(hex: $settings.lyricsWindowTranslationColorHex) { lyricsWindowSubLineSeedHex }
             }
             .disabled(!settings.showTranslation)
         }
@@ -4214,27 +4268,6 @@ private struct AppearanceSettingsTab: View {
             options: [nil] + OverlayFontWeight.allCases.map { Optional($0) },
             label: { $0?.displayName ?? L10n.t("跟随正文") },
             compact: true)
-    }
-
-    /// 读音 / 译文的颜色:「跟随正文」(存空串)或「自定义」。切到自定义时先填上此刻跟随出来的那个颜色,画面不跳。
-    private func lyricsWindowSubLineColorPicker(_ hex: Binding<String>) -> some View {
-        HStack(spacing: 6) {
-            SettingsGlassMenuPicker(
-                selection: Binding<Bool>(
-                    get: { !hex.wrappedValue.isEmpty },
-                    set: { custom in
-                        guard custom != !hex.wrappedValue.isEmpty else { return }
-                        hex.wrappedValue = custom ? lyricsWindowSubLineSeedHex : ""
-                    }),
-                options: [false, true],
-                label: { $0 ? L10n.t("自定义") : L10n.t("跟随正文") },
-                compact: true)
-            if !hex.wrappedValue.isEmpty {
-                AppColorPicker(selection: Binding(
-                    get: { Color(hexWithAlpha: hex.wrappedValue) },
-                    set: { hex.wrappedValue = $0.hexStringWithAlpha }))
-            }
-        }
     }
 
     /// 读音 / 译文跟随正文时此刻的颜色(按完整尺寸的文字颜色档;「自动」档背景跟随封面时按白字算)。
@@ -4425,7 +4458,7 @@ enum NotchBehaviorItem: String, CaseIterable, Identifiable {
         case .hideInFullScreen: return L10n.t("灵动岛所在屏幕有 App 全屏时隐藏")
         case .showOnLockScreen: return L10n.t("锁屏后灵动岛仍显示歌曲和歌词，旁人也能看到")
         case .listenMilestones:
-            return L10n.t("单曲收听达到 100、1,000… 次，或累计收听达到 1,000、5,000… 次时，灵动岛展开庆祝。需连接 Last.fm")
+            return L10n.t("单曲收听达到 100、1,000… 次，或累计收听达到 1,000、5,000… 次时，灵动岛展开庆祝。需连接 Last.fm 或 ListenBrainz")
         case .trackDrop:
             return L10n.t("切歌时新歌名从刘海下方滑出，数秒后收回")
         case .gestures:
@@ -4608,6 +4641,7 @@ private struct NotchLyricRowArtworkPositionRow: View {
 /// `MenuBarWidthModeRow` / `MenuBarColorRows` 同此。
 ///
 /// 图标跟菜单栏那一行用同一个 `text.alignleft` —— 同一件事在两个展示面上该长一样。
+/// 四档放不下一行时折到标题下面(同一组「歌词颜色」那一行),不然德语、俄语的标题被挤成一个字(06 章决策 120)。
 @MainActor
 private struct NotchLyricsAlignmentRow: View {
     @ObservedObject private var settings = AppSettings.shared
@@ -4617,7 +4651,8 @@ private struct NotchLyricsAlignmentRow: View {
             icon: "text.alignleft",
             title: L10n.t("对齐方式"),
             // 「自动」那一档按什么走也写在这条 help 里(菜单栏那一行用的是另一条词条)。
-            help: L10n.t("仅作用于能完整显示的句子；「自动」按对唱声部对齐，合唱居中，无对唱信息时靠左")
+            help: L10n.t("仅作用于能完整显示的句子；「自动」按对唱声部对齐，合唱居中，无对唱信息时靠左"),
+            trailingWrapsBelow: true
         ) {
             LyricsAlignmentSegmentedControl(selection: $settings.notchLyricsAlignment,
                                             options: LyricsRestingAlignment.notchOptions)
@@ -5195,6 +5230,7 @@ enum LyricsWindowStyleDefaults {
             s.lyricsWindowKaraokeFillColorHex = AppSettings.defaultLyricsWindowMiniKaraokeFillColorHex
             s.lyricsWindowLyricsAlignment = .automatic
             s.lyricsWindowControlScalePercent = LyricsWindowControlScale.defaultPercent
+            s.lyricsWindowTitleScalePercent = LyricsWindowTitleScale.defaultPercent
             s.lyricsWindowHDRHighlight = false
             s.lyricsWindowListTuning = .standard
             s.lyricsWindowSubLines = .follow
@@ -5572,6 +5608,7 @@ private final class PlayerTabStores: ObservableObject {
 /// 只有它订阅 AppSettings,别的设置变化不打醒整个「播放器」页。
 private struct YouTubeMusicAutoSkipRow: View {
     @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject private var permission = AccessibilityPermission.shared
     /// 回到 App 时 +1(`webPlayersCard` 的 didBecomeActive),让「有没有辅助功能权限」重读一次:
     /// TCC 状态没有通知可订阅,用户去系统设置勾完回来这里才会跟着变。
     let refreshTick: Int
@@ -5589,14 +5626,18 @@ private struct YouTubeMusicAutoSkipRow: View {
             set: { on in
                 settings.youTubeMusicAutoSkipAds = on
                 // 打开的那一下就把授权要到手,不等第一条广告来了才在后台弹框。已授权时什么都不弹。
-                if on { AccessibilitySkipPress.promptForTrust() }
+                if on { AccessibilitySkipPress.promptForTrust(AccessibilityPermission.adSkipApps) }
             })
     }
 
-    private func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
+    private var need: AccessibilityPermission.Need { .apps(AccessibilityPermission.adSkipApps) }
+
+    /// 开着却缺权限时那句橙字;不缺为 nil。只放行了部分 App 时点名说还差哪几个。
+    private var permissionNote: String? {
+        guard settings.youTubeMusicAutoSkipAds, !permission.isMet(need) else { return nil }
+        return permission.trusted
+            ? L10n.formatNames(L10n.t("未授权访问%@，自动跳过无法生效"), permission.names(need))
+            : L10n.t("尚未获得「辅助功能」权限，自动跳过无法生效")
     }
 
     var body: some View {
@@ -5626,15 +5667,15 @@ private struct YouTubeMusicAutoSkipRow: View {
             Text(L10n.t("可跳过的广告出现时自动跳过"))
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
-            if settings.youTubeMusicAutoSkipAds && !AccessibilitySkipPress.isTrusted {
+            if let permissionNote {
                 HStack(spacing: 6) {
-                    Text(L10n.t("尚未获得「辅助功能」权限，自动跳过无法生效"))
+                    Text(permissionNote)
                         .font(.system(size: 11))
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
-                        .help(AccessibilityPermission.shared.steps)
+                        .help(permission.steps(need))
                     Spacer(minLength: 4)
-                    Button(L10n.t("打开系统设置"), action: openAccessibilitySettings)
+                    Button(L10n.t("打开系统设置"), action: permission.openSystemSettings)
                         .controlSize(.small)
                         .settingsGlassButtons()
                         .buttonBorderShape(.capsule)
@@ -5659,11 +5700,11 @@ private struct YouTubeMusicAutoSkipRow: View {
         ) {
             Toggle("", isOn: isOn)
         }
-        if settings.youTubeMusicAutoSkipAds && !AccessibilitySkipPress.isTrusted {
+        if let permissionNote {
             SettingsNote {
-                Text(L10n.t("尚未获得「辅助功能」权限，自动跳过无法生效"))
-                Text(AccessibilityPermission.shared.steps)
-                Button(L10n.t("打开系统设置"), action: openAccessibilitySettings)
+                Text(permissionNote)
+                Text(permission.steps(need))
+                Button(L10n.t("打开系统设置"), action: permission.openSystemSettings)
             }
         }
     }
@@ -5684,6 +5725,8 @@ private struct PlayerSettingsTab: View {
     @ObservedObject private var fullDiskAccess = FullDiskAccessPermission.shared
     // 「辅助功能」同理(替要读界面的播放器要,目前是 Amazon Music)。
     @ObservedObject private var accessibility = AccessibilityPermission.shared
+    /// Firefox 系浏览器的扩展连没连上,点头像的气泡和头像角标据此画。
+    @ObservedObject private var extensionServer = BrowserExtensionServer.shared
     // 引擎常驻服务是否真的在跑——跟自动化权限同样的道理,只在 .onAppear
     // 和每次操作后重新查一次,不是 @Published:这个状态由 launchd 管,App 自己不会主动
     // 收到"进程挂了"这类通知,只能被动查。
@@ -5696,6 +5739,9 @@ private struct PlayerSettingsTab: View {
     @State private var pearLink: PearDesktopAPI.Link = .off
     @State private var pearConfig: PearDesktopAPI.Config?
     @State private var showsPearAPIGuide = false
+    /// ytm-rs 遥控接口那一行:开没开、连不连得上(`YtmRsRemote.link`)。
+    @State private var ytmRsLink: YtmRsRemote.Link = .off
+    @State private var showsYtmRsRemoteGuide = false
     @State private var isTogglingEngineService = false
     // 只在"这次点了启用、结果没启动起来"时才为真,切走这个 tab 就清掉,不会把上一次失败的
     // 提示留着误导下一次操作。没有它的话,点"启用"失败后前台只会看到红叉+"未运行",跟从没
@@ -6002,7 +6048,7 @@ private struct PlayerSettingsTab: View {
                     Button(L10n.t("打开系统设置")) {
                         if let url = URL(string:
                             "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
-                            NSWorkspace.shared.open(url)
+                            ExternalOpener.open(url)
                         }
                     }
                 }
@@ -6337,16 +6383,18 @@ private struct PlayerSettingsTab: View {
             return
         }
         let pairedIDs = Set(stores.browserPlatformPairs.values.flatMap { $0 })
+            .filter { !BrowserExtensionBridge.isExtensionBrowser($0) }
         browserLiveStatusInFlight = true
         Task {
             var (fresh, webApps) = await Task.detached(priority: .utility) {
                 () -> ([String: BrowserLiveStatus], [String: Set<String>]) in
                 let webApps = BrowserWebApp.hostsByPlatform(BrowserWebApp.installed())
                 var out: [String: BrowserLiveStatus] = [:]
+                let table = PlayerProcess.ProcessTable()
                 for id in pairedIDs.union(webApps.values.flatMap { $0 }) {
                     out[id] = BrowserLiveStatus(
                         jsSwitch: BrowserAutomationPermission.status(forBundleID: id),
-                        running: MusicAutomationPermission.isRunning(bundleID: id),
+                        running: MusicAutomationPermission.isRunning(bundleID: id, table: table),
                         automation: nil)
                 }
                 return (out, webApps)
@@ -6451,10 +6499,12 @@ private struct PlayerSettingsTab: View {
     @State private var expandedBrowserPlatformID: String?
 
     /// 跳广告开关在「网页版」卡里出现:YouTube Music 配了(且装着)浏览器,或装了它的网页应用。都没有就没有探针、也就没有广告可跳。
+    /// Firefox 系浏览器同样算:跳过键放没放出来由扩展的 `ytmSkipGate` 读(`YouTubeMusicAdSkipper`)。
     private var webAdSkipShown: Bool {
         !(stores.browserPlatformPairs["youtubeMusic"] ?? [])
             .union(webAppHosts["youtubeMusic"] ?? [])
-            .filter({ BrowserAutomationPermission.isInstalled(bundleID: $0) }).isEmpty
+            .filter({ BrowserAutomationPermission.isInstalled(bundleID: $0) })
+            .isEmpty
     }
 
     /// 同一个开关也管 Pear Desktop 的广告:网页版卡里没有它、又在用 Pear(勾了或自动识别,且装着)时,
@@ -6484,6 +6534,7 @@ private struct PlayerSettingsTab: View {
             + Array(stores.manualBrowserFamilies.keys))
             .contains { BrowserAutomationPermission.isInstalled(bundleID: $0)
                         && BrowserAutomationPermission.family(forBundleID: $0) != nil }
+            || !BrowserExtensionBridge.browserBundleIDs().isEmpty
         let showsAdSkip = webAdSkipShown
         let platforms = BrowserPositionProbe.supportedPlatforms
         let columns = PlayerPicker<EmptyView>.compactColumnCount
@@ -6633,7 +6684,11 @@ private struct PlayerSettingsTab: View {
             get: { expandedBrowserBundleID == bundleID && expandedBrowserPlatformID == platformID },
             set: { if !$0 { expandedBrowserBundleID = nil; expandedBrowserPlatformID = nil } }
         )) {
-            browserPermissionPopover(bundleID: bundleID, platformID: platformID, viaWebApp: viaWebApp)
+            if BrowserExtensionBridge.isExtensionBrowser(bundleID) {
+                extensionBrowserPopover(bundleID: bundleID, platformID: platformID)
+            } else {
+                browserPermissionPopover(bundleID: bundleID, platformID: platformID, viaWebApp: viaWebApp)
+            }
         }
     }
 
@@ -6755,7 +6810,7 @@ private struct PlayerSettingsTab: View {
                     if automation == .denied {
                         // 被拒绝之后官方没有 API 能再触发一次系统弹窗,只能引导去面板手动开。
                         Button(L10n.t("打开系统设置")) {
-                            NSWorkspace.shared.open(MusicAutomationPermission.systemSettingsURL)
+                            ExternalOpener.open(MusicAutomationPermission.systemSettingsURL)
                         }
                     } else {
                         Button(L10n.t("请求系统授权")) { requestBrowserAutomation(bundleID: bundleID) }
@@ -6781,6 +6836,46 @@ private struct PlayerSettingsTab: View {
                 }
             }
         }
+        .settingsGlassButtons()
+        .buttonBorderShape(.capsule)
+        .padding(14)
+        .frame(width: 300)
+    }
+
+    /// Firefox 系浏览器点头像的气泡:没有 JS 开关和系统授权,只讲扩展的状态;没连上过才给扩展商店的入口。
+    private func extensionBrowserPopover(bundleID: String, platformID: String) -> some View {
+        let status = extensionServer.status(for: bundleID)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Self.appIconView(bundleID: bundleID, size: 24, fallbackSymbol: "app.dashed")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(displayNameForTrusted(bundleID)).font(.system(size: 13))
+                    Text(BrowserExtensionServer.statusText(status))
+                        .font(.system(size: 11))
+                        .foregroundStyle(status == .connected ? Color.green : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if status == .missing {
+                HStack {
+                    Spacer()
+                    Button(L10n.t("获取扩展…")) { BrowserExtensionServer.openAddonPage(in: bundleID) }
+                }
+            }
+            Divider()
+            HStack {
+                Button(L10n.t("移除配对")) {
+                    unpairBrowser(bundleID, platformID: platformID)
+                    expandedBrowserBundleID = nil
+                    expandedBrowserPlatformID = nil
+                }
+                .buttonStyle(.glassIcon())
+                .foregroundStyle(.secondary)
+                Spacer()
+            }
+        }
+        .settingsGlassButtons()
+        .buttonBorderShape(.capsule)
         .padding(14)
         .frame(width: 300)
     }
@@ -6969,6 +7064,9 @@ private struct PlayerSettingsTab: View {
     /// 而它什么问题都没有。宁可漏报也不误报:漏报的代价是用户点开才发现还差一步,误报的
     /// 代价是这个角标从此没人信。
     private func browserSetupIncomplete(bundleID: String) -> Bool {
+        if BrowserExtensionBridge.isExtensionBrowser(bundleID) {
+            return extensionServer.status(for: bundleID) == .missing
+        }
         // 还没查回来先不亮角标:这个函数在每个头像的 overlay 里、每次 body 重算都会跑,第一帧
         // 亮一下再灭是最难看的那种闪烁。后台那一拍几毫秒就回来了。
         guard let live = browserLiveStatus[bundleID] else { return false }
@@ -7022,6 +7120,8 @@ private struct PlayerSettingsTab: View {
             && InstalledPlayersCache.current().contains(.lxMusic)
         let showsPearAPI = (stores.players.contains(.pearDesktop) || stores.players.contains(.auto))
             && InstalledPlayersCache.current().contains(.pearDesktop)
+        let showsYtmRsRemote = (stores.players.contains(.ytmRs) || stores.players.contains(.auto))
+            && InstalledPlayersCache.current().contains(.ytmRs)
         let permissionRows = !automationTargets.isEmpty || !diskTargets.isEmpty || !accessibilityTargets.isEmpty
         return SettingsCard(cornerRadius: 18) {
             SettingsCardHeader(title: L10n.t("权限与服务")) {
@@ -7035,7 +7135,8 @@ private struct PlayerSettingsTab: View {
             accessibilityRows(accessibilityTargets, afterRows: !automationTargets.isEmpty || !diskTargets.isEmpty)
             lxOpenAPIRows(showsLXOpenAPI, afterRows: permissionRows)
             pearAPIRows(showsPearAPI, afterRows: permissionRows || showsLXOpenAPI)
-            if permissionRows || showsLXOpenAPI || showsPearAPI {
+            ytmRsRemoteRows(showsYtmRsRemote, afterRows: permissionRows || showsLXOpenAPI || showsPearAPI)
+            if permissionRows || showsLXOpenAPI || showsPearAPI || showsYtmRsRemote {
                 CardDivider()
             }
             engineRows
@@ -7045,9 +7146,10 @@ private struct PlayerSettingsTab: View {
         .onAppear {
             if !automationTargets.isEmpty { automation.refresh(automationTargets) }
             if !diskTargets.isEmpty { fullDiskAccess.refresh() }
-            if !accessibilityTargets.isEmpty { accessibility.refresh() }
+            if !accessibilityTargets.isEmpty || AppSettings.shared.youTubeMusicAutoSkipAds { accessibility.refresh() }
             if showsLXOpenAPI { lxOpenAPIConfig = LXMusicOpenAPI.shared.currentConfig() }
             if showsPearAPI { refreshPearAPI() }
+            if showsYtmRsRemote { refreshYtmRsRemote() }
             refreshEngineState()
             refreshEngineVersionCheck()
             refreshEngineFolderFindings()
@@ -7062,11 +7164,12 @@ private struct PlayerSettingsTab: View {
         // 两样都跟这一页的主轮询同频。
         .settingsPolling(every: 2) {
             if !diskTargets.isEmpty { fullDiskAccess.refresh() }
-            if !accessibilityTargets.isEmpty { accessibility.refresh() }
+            if !accessibilityTargets.isEmpty || AppSettings.shared.youTubeMusicAutoSkipAds { accessibility.refresh() }
             if showsLXOpenAPI {
                 let config = LXMusicOpenAPI.shared.currentConfig()
                 if config != lxOpenAPIConfig { lxOpenAPIConfig = config }
             }
+            if showsYtmRsRemote { refreshYtmRsRemote() }
             if showsPearAPI { refreshPearAPI() }
             // 用户在系统设置里打开「允许在后台」时引擎状态不变、下面那条 onReceive 不触发,只能跟着这一拍重查。
             refreshEngineBackgroundItem()
@@ -7162,18 +7265,18 @@ private struct PlayerSettingsTab: View {
         if !targets.isEmpty {
             if afterRows { CardDivider() }
             SettingsRow(
-                icon: accessibility.iconName,
-                iconTint: accessibility.iconColor,
+                icon: accessibility.iconName(targets),
+                iconTint: accessibility.iconColor(targets),
                 title: L10n.t("辅助功能权限"),
-                subtitle: accessibility.caption,
+                subtitle: accessibility.caption(targets),
                 help: AccessibilityPermissionGuide.reason(targets)
             ) {
                 EmptyView()
             }
-            if !accessibility.trusted {
+            if !accessibility.missing(targets).isEmpty {
                 CardDivider()
                 SettingsNote {
-                    AccessibilityPermissionGuide()
+                    AccessibilityPermissionGuide(need: .players(targets))
                 }
             }
         }
@@ -7258,6 +7361,41 @@ private struct PlayerSettingsTab: View {
                     Text(L10n.t("已允许局域网访问且无需授权，同一网络中的设备也可控制 Pear Desktop"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func refreshYtmRsRemote() {
+        let link = YtmRsRemote.shared.link()
+        if link != ytmRsLink { ytmRsLink = link }
+    }
+
+    /// ytm-rs 的遥控接口(在它「设置 › 连接」里打开 Stream Deck 那一项):开了能读写随机、循环、喜欢和音量,进度按它报的校准。
+    /// 不是权限、不开也照常能用,所以没开时灰着、不算故障,侧栏不报。选了 ytm-rs(或自动识别)、本机装了才出现。见 02 章决策 354。
+    @ViewBuilder
+    private func ytmRsRemoteRows(_ shows: Bool, afterRows: Bool) -> some View {
+        if shows {
+            let link = ytmRsLink
+            if afterRows { CardDivider() }
+            SettingsRow(
+                icon: link == .connected ? "checkmark.circle.fill" : "minus.circle.fill",
+                iconTint: link == .connected ? .green : .secondary,
+                title: L10n.t("ytm-rs 接口"),
+                subtitle: {
+                    switch link {
+                    case .off: return L10n.t("未开启 · 开启后可用随机、循环、喜欢和音量，播放进度更准确")
+                    case .unreachable: return L10n.t("已开启 · 暂时连不上，请确认 ytm-rs 正在运行")
+                    case .connected: return L10n.t("已连接")
+                    }
+                }(),
+                help: L10n.t("Lyrimuse 通过此接口读取 ytm-rs 的播放状态，并控制随机、循环、喜欢和音量")
+            ) {
+                if link == .off {
+                    Button(L10n.t("开启方法")) { showsYtmRsRemoteGuide = true }
+                        .popover(isPresented: $showsYtmRsRemoteGuide, arrowEdge: .bottom) {
+                            YtmRsRemoteGuide { showsYtmRsRemoteGuide = false }
+                        }
                 }
             }
         }
@@ -7507,7 +7645,7 @@ private struct GeneralSettingsTab: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var features = FeatureSettingsStore.shared
 
-    // (12 款菜单栏图标的格子在 `UI/MenuBarIconPicker.swift`。别在这里长回来 —— 同一组格子
+    // (菜单栏图标的格子在 `UI/MenuBarIconPicker.swift`。别在这里长回来 —— 同一组格子
     //  两处各画一份,选中态/尺寸迟早对不上。)
 
     @State private var showExportConfigWarning = false
@@ -7574,7 +7712,7 @@ private struct GeneralSettingsTab: View {
         .id(L10n.current)
     }
 
-    /// 「菜单栏与 Dock」:12 款图标和「专辑封面」各一张卡,选中那张的名字在卡头右侧。
+    /// 「菜单栏与 Dock」:各款图标和「专辑封面」各一张卡,选中那张的名字在卡头右侧。
     ///
     /// 菜单栏图标放在这张卡而不是「菜单栏歌词」那边:这个图标恰恰是**没有**歌词可显示时才出现的,
     /// 跟 Dock 那一行是同类 —— 都在说这个 App 在系统 UI 里长什么样。
@@ -7606,9 +7744,12 @@ private struct GeneralSettingsTab: View {
             SettingsRow(
                 icon: "figure.dance",
                 title: L10n.t("图标动画"),
-                subtitle: L10n.t("播放时显示动画，暂停时静止")
+                subtitle: settings.menuBarIconStyle.hasAnimation
+                    ? L10n.t("播放时显示动画，暂停时静止") : L10n.t("App 图标不显示动画")
             ) {
+                // 选中「App 图标」时拨了也没有变化:停用,存着的值不动,换回别的款式照旧。
                 Toggle("", isOn: $settings.menuBarIconAnimates)
+                    .disabled(!settings.menuBarIconStyle.hasAnimation)
             }
             CardDivider()
             SettingsRow(
@@ -7691,7 +7832,7 @@ private struct GeneralSettingsTab: View {
             if settings.nowPlayingNotifications, nowPlayingNotificationsDenied {
                 systemSettingsNote(L10n.t("通知已在「系统设置 › 通知」中关闭")) {
                     if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
-                        NSWorkspace.shared.open(url)
+                        ExternalOpener.open(url)
                     }
                 }
             }
@@ -7883,7 +8024,7 @@ private struct GeneralSettingsTab: View {
                 title: L10n.t("清除全部设置"),
                 subtitle: L10n.t("仅清除本机设置，备份与导出的文件不受影响；无法撤销")
             ) {
-                // 玻璃胶囊 + 红字,不用 DestructiveButton:它的红色 tint 会把玻璃按钮染成整颗实心红,在这张卡里太抢眼。
+                // 玻璃胶囊 + 红字,不加红色 tint:那会把玻璃按钮染成整颗实心红,在这张卡里太抢眼。
                 Button(L10n.t("清除…"), role: .destructive) { showClearConfigWarning = true }
                     .foregroundStyle(.red)
                     .buttonBorderShape(.capsule)
@@ -8436,8 +8577,7 @@ private struct ShortcutsSettingsTab: View {
             ("menubar.rectangle", L10n.t("打开菜单栏面板"), .menuBarPanel(quick: nil), nil),
             ("hand.wave", L10n.t("打开引导"), .onboarding, nil),
             ("arrow.down.circle", L10n.t("检查更新"), .settings(path: "/software-update", checkForUpdates: true), nil),
-            ("doc.on.doc", L10n.t("拷贝当前歌词"), .copyLyric(includeTranslation: false), nil),
-            ("doc.on.clipboard", L10n.t("拷贝当前歌词（含译文）"), .copyLyric(includeTranslation: true), nil),
+            ("doc.on.clipboard", L10n.t("拷贝当前歌词（含译文）"), .copyLyricWithTranslation, nil),
             ("arrowshape.turn.up.backward", L10n.t("获取正在播放"), .nowPlayingCallback(success: nil),
              L10n.t("在快捷指令中通过「打开 X-Callback URL」打开，歌名、歌手、专辑和当前歌词将作为参数返回")),
             ("shuffle", L10n.t("设置播放模式"), .setPlayMode(.shuffle),
@@ -8469,7 +8609,7 @@ private struct ShortcutsSettingsTab: View {
     /// 「完整说明」那一格的打开按钮:按界面语言开 GitHub 上的对外文档。
     private var referenceButton: some View {
         Button {
-            NSWorkspace.shared.open(LyrimuseDeepLink.referenceURL(language: L10n.current))
+            ExternalOpener.open(LyrimuseDeepLink.referenceURL(language: L10n.current))
         } label: {
             Image(systemName: "arrow.up.right")
                 .font(.system(size: 11, weight: .semibold))
@@ -8644,8 +8784,8 @@ private struct HotkeyGrid: View {
 // 「关于」分类。
 //
 // 页头承担「身份 + 首要动作」:图标、名字、可点击拷贝的版本胶囊(反馈问题时最常被问的就是
-// "什么版本、什么芯片、什么系统")、一句 tagline、两颗胶囊按钮(咖啡、GitHub 带 star 数)和
-// 那句求 star 的话 —— 不用滚动就能到达这一页最常用的两个动作。
+// "什么版本、什么芯片、什么系统")、一句 tagline、「去 GitHub 点个 star」
+// 大按钮(带 star 数)和下面一排(咖啡、官网、三个社群)—— 不用滚动就能到达这一页最常用的动作。
 //
 // 卡片按意图分四张并加 SettingsCardHeader:更新 / 反馈 / 许可与版权 / 诊断与数据。
 // 每张两三行,标题行 12pt 次要色把层级拉开,跟别的页同一套规则;每一行都有副标题,不点进去
@@ -8702,36 +8842,25 @@ private struct PearAPIGuide: View {
     }
 }
 
-/// 页头 GitHub 胶囊按钮里的 star 数。
-///
-/// **不做 "1.2k" 那种缩写**:GitHub 网页上缩写是因为它要在一排徽章里挤位置,这里一整行
-/// 只有这一个数字,写全反而更可信 —— 而且缩写会把 1200 和 1249 显示成同一个数,那正是这个
-/// 角标唯一要传达的信息。真涨到五位数时它占的宽度也只有 ~40pt,这一行的横向预算够
-/// (整行 600pt,标题列常见值不到 240pt)。
-///
-/// `.fixedSize()` 不是装饰:`SettingsRow` 的 HStack 里标题列 / Spacer / 尾部插槽是三个
-/// 可伸缩成员,SwiftUI **均分**剩余宽度而不是"先按理想宽度发",尾部太挤时自绘内容会被压到
-/// 下限(见 04 章「设计决策」第 15 条,英文标签被压成「Left-Ali…」那次)。数字被压掉一位
-/// 比不显示更糟,所以先钉死它的理想宽度。
-private struct GitHubStarsBadge: View {
-    let count: Int
+/// 「开启方法」那个气泡:在 ytm-rs 里要点的一步(分区名取自 ytm-rs 自己的界面),和一颗把它拉到前台的键。
+private struct YtmRsRemoteGuide: View {
+    let dismiss: () -> Void
 
     var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "star.fill")
-                .font(.system(size: 10))
-            Text(String(count))
-                .font(.system(size: 12, weight: .medium))
-                // 数字会变(每次刷新可能 +1),等宽数字避免那一下宽度抖动。
-                .monospacedDigit()
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L10n.t("在 ytm-rs 的「设置」中找到「连接」，打开「Stream Deck」"))
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(L10n.t("打开 ytm-rs")) {
+                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: PlaybackPlayer.ytmRs.bundleIdentifier) {
+                    NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                }
+                dismiss()
+            }
+            .settingsGlassButtons()
         }
-        .foregroundStyle(.secondary)
-        .fixedSize()
-        .help(L10n.t("GitHub Star 数"))
-        // 两个子视图(图标 + 数字)对 VoiceOver 是一件事:一个星标图标单独念出来没有意义。
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(L10n.t("GitHub Star 数"))
-        .accessibilityValue(String(count))
+        .padding(14)
+        .frame(width: 300, alignment: .leading)
     }
 }
 
@@ -8750,11 +8879,13 @@ private struct AboutSettingsTab: View {
     @State private var versionCopied = false
     /// 上面那个反馈态的失效令牌(同 iCloudJustSavedToken):1.6 秒内连点两下时,第一次的计时到点不把第二次的提前收掉。
     @State private var versionCopiedToken = 0
-    /// 节日彩蛋:图标上戴 / 挂一样配件、祝福一句,连点图标 5 次来一阵(Settings/FestivalEasterEgg.swift)。
+    /// 节日彩蛋:图标换成节日那张、祝福一句,连点图标 5 次来一阵(Settings/FestivalEasterEgg.swift)。
     @Environment(\.settingsFestival) private var festival
     @State private var iconTaps = SeasonalEasterEgg.TapStreak()
     /// 每凑够一次加一,`FestivalBurstOverlay` 看它变了就来一阵。
     @State private var festivalBursts = 0
+    /// 最近这一阵是不是金色版(`SeasonalEasterEgg.isGoldenBurst`),跟 `festivalBursts` 同时改。
+    @State private var festivalGolden = false
     /// 愚人节那一阵图标原地转过几圈(`SeasonalEasterEgg.burstSpinsIcon`),只增不减,转角是它乘 360°。
     @State private var iconTurns = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -8787,16 +8918,23 @@ private struct AboutSettingsTab: View {
         // task 连同它的请求一起取消再重来,白发一次(这一页每个 .task 都要守这条)。
         .task { await githubStars.refreshIfStale() }
         .overlay {
-            if let festival { FestivalBurstOverlay(festival: festival, trigger: festivalBursts).id(festival) }
+            if let festival {
+                FestivalBurstOverlay(festival: festival, trigger: festivalBursts, golden: festivalGolden).id(festival)
+            }
         }
-        .onReceive(SeasonalEasterEggState.shared.burstRequests) {
-            if festival != nil { fireFestivalBurst() }
+        .onReceive(SeasonalEasterEggState.shared.burstRequests) { forceGolden in
+            if festival != nil { fireFestivalBurst(forceGolden: forceGolden) }
         }
     }
 
-    /// 来一阵:粒子和祝福交给 `FestivalBurstOverlay`;愚人节另让图标连同配件原地转一圈。
-    private func fireFestivalBurst() {
+    /// 来一阵:粒子和祝福交给 `FestivalBurstOverlay`,约 1/50 是金色版(`forceGolden` 跳过掷骰,只给调试深链用);
+    /// 愚人节另让图标原地转一圈。见 14 章决策 302、346。
+    private func fireFestivalBurst(forceGolden: Bool = false) {
+        let golden = forceGolden || SeasonalEasterEgg.isGoldenBurst()
+        festivalGolden = golden
         festivalBursts &+= 1
+        SeasonalEasterEggState.shared.bursts += 1
+        if golden { SeasonalEasterEggState.shared.goldenBursts += 1 }
         guard SeasonalEasterEgg.burstSpinsIcon(festival: festival, reduceMotion: reduceMotion) else { return }
         withAnimation(.spring(response: 0.9, dampingFraction: 0.72)) { iconTurns &+= 1 }
     }
@@ -8805,15 +8943,9 @@ private struct AboutSettingsTab: View {
 
     private var hero: some View {
         VStack(spacing: 8) {
-            LyrimuseAppIconImage()
-                .frame(width: 96, height: 96)
-                // 图标本身带圆角和描边,这里只给一层软阴影让它从底色上"抬起来";不加发光 / 渐变底 ——
-                // 图标的粉色已经够跳,再铺一层就腻了。
-                .shadow(color: .black.opacity(0.14), radius: 12, y: 6)
-                // 节日配件戴 / 挂在图标里的音符上,浮在图标上、不占布局。
-                .overlay {
-                    if let festival { FestivalIconAccessory(festival: festival) }
-                }
+            // 图标本身带圆角和描边,这里只给一层软阴影让它从底色上"抬起来";不加发光 / 渐变底 ——
+            // 图标的粉色已经够跳,再铺一层就腻了。节日里整张换成那个节日的,阴影用图自带的。
+            LyrimuseFestivalAppIcon(side: 96, originalShadow: true)
                 .rotationEffect(.degrees(Double(iconTurns) * 360))
                 // 连点 5 次的彩蛋,界面上不提示。不在节日里点了什么都不做。
                 .onTapGesture {
@@ -8837,39 +8969,30 @@ private struct AboutSettingsTab: View {
                     .font(.system(size: 12, weight: .medium))
                     .multilineTextAlignment(.center)
             }
+            starButton
+                .padding(.top, 8)
+            Text(L10n.t("免费开源，感谢支持"))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
             HStack(spacing: 10) {
                 // 捐赠页是独立的通用小仓库 Yudaotor/donate(GitHub Pages),按界面语言打开对应那一版。
                 Button {
-                    NSWorkspace.shared.open(FeedbackLinks.donatePageURL(language: L10n.current))
+                    ExternalOpener.open(FeedbackLinks.donatePageURL(language: L10n.current))
                 } label: {
                     Label(L10n.t("请作者喝杯咖啡"), systemImage: "cup.and.saucer.fill")
                 }
                 .settingsProminentGlassButton(tint: .orange)
                 Button {
-                    NSWorkspace.shared.open(FeedbackLinks.websiteURL(language: L10n.current))
+                    ExternalOpener.open(FeedbackLinks.websiteURL(language: L10n.current))
                 } label: {
                     Label(L10n.t("官网"), systemImage: "globe")
                 }
                 .settingsGlassButtons()
                 .settingsSearchHighlight(title: L10n.t("官网"))
-                Button {
-                    NSWorkspace.shared.open(URL(string: "https://github.com/Yudaotor/lyrimuse")!)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        Text("GitHub")
-                        // 取不到就整个不画(nil 而不是 0,理由见 GitHubStarsService 头注):没网的机器上
-                        // 这颗按钮就是干净的「GitHub」,不会多出一个转圈或者感叹号。
-                        if let stars = githubStars.starCount {
-                            GitHubStarsBadge(count: stars)
-                        }
-                    }
-                }
-                .settingsGlassButtons()
                 // Discord、Telegram、QQ 群三颗只放标志、不带字,去向写在悬停提示和读屏标签里。品牌图本身铺满整颗圆,
                 // 别套玻璃圆框(框里再放一块圆角方图是两层形状)。见 14 章决策 80、110、111、151。
                 Button {
-                    NSWorkspace.shared.open(FeedbackLinks.discordInviteURL)
+                    ExternalOpener.open(FeedbackLinks.discordInviteURL)
                 } label: {
                     accountIconBadge(.discord, size: AboutBrandCircleButtonStyle.diameter,
                                      cornerRadius: AboutBrandCircleButtonStyle.diameter / 2)
@@ -8880,7 +9003,7 @@ private struct AboutSettingsTab: View {
                 .accessibilityHint(L10n.t("与其他用户交流，也可在此提问或提出建议"))
                 .settingsSearchHighlight(title: L10n.t("Discord 社区"))
                 Button {
-                    NSWorkspace.shared.open(FeedbackLinks.telegramInviteURL)
+                    ExternalOpener.open(FeedbackLinks.telegramInviteURL)
                 } label: {
                     Image(nsImage: telegramBadgeImage)
                         .resizable()
@@ -8893,7 +9016,7 @@ private struct AboutSettingsTab: View {
                 .accessibilityHint(L10n.t("与其他用户交流，也可在此提问或提出建议"))
                 .settingsSearchHighlight(title: L10n.t("Telegram 群组"))
                 Button {
-                    NSWorkspace.shared.open(FeedbackLinks.qqGroupURL)
+                    ExternalOpener.open(FeedbackLinks.qqGroupURL)
                 } label: {
                     Image(nsImage: qqGroupBadgeImage)
                         .resizable()
@@ -8906,18 +9029,38 @@ private struct AboutSettingsTab: View {
                 .accessibilityHint(L10n.t("与其他用户交流，也可在此提问或提出建议"))
                 .settingsSearchHighlight(title: L10n.t("QQ 群"))
             }
-            .padding(.top, 8)
-            // 这一行是唯一一处"求 star"的地方,所以常显而不是收进 help 气泡 —— 藏进悬停提示就没人
-            // 会看到了。前半句用"鼓励"不用"支持":末尾已经有"谢谢支持",两个"支持"挤在同一行里撞词。
-            Text(L10n.t("免费开源，感谢你的 ⭐ 支持"))
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
+            .padding(.top, 4)
         }
         // 撑满卡片列的宽度,装饰层才铺得到两侧(否则 background 只有居中那一列文字那么宽)。
         .frame(maxWidth: .infinity)
         // 两侧的柔光和漂浮音符。纯装饰:不参与布局、不吃点击、减弱动态效果时静止,细节见
         // AboutHeroBackdrop 头注。
         .background { AboutHeroBackdrop() }
+    }
+
+    /// 「去 GitHub 点个 star」大按钮,右半是仓库此刻的 star 数;取不到就连分隔线一起不画(nil 而不是 0,见 GitHubStarsService 头注)。
+    private var starButton: some View {
+        Button {
+            StarPromptCenter.shared.openRepository()
+        } label: {
+            HStack(spacing: 7) {
+                GitHubMark()
+                    .frame(width: 15, height: 15)
+                    .accessibilityHidden(true)
+                Text(L10n.t("去 GitHub 点个 star"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
+                if let stars = githubStars.starCount {
+                    Rectangle()
+                        .frame(width: 1, height: 14)
+                        .opacity(0.22)
+                        .padding(.horizontal, 2)
+                    GitHubStarCount(count: stars, numberFont: .system(size: 13, weight: .semibold))
+                }
+            }
+            .fixedSize()
+        }
+        .buttonStyle(GradientRimGlassButtonStyle())
     }
 
     /// 「版本 1.4.0 · Apple Silicon」胶囊。点一下把完整版本信息拷进剪贴板 —— 反馈问题时最常被问到的
@@ -8943,7 +9086,7 @@ private struct AboutSettingsTab: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
         }
-        // 玻璃胶囊,同页头 GitHub 那颗。
+        // 玻璃胶囊,同页头「官网」那颗。
         .buttonStyle(SettingsGlassHoverButtonStyle())
         .settingsCardBackground(cornerRadius: .greatestFiniteMagnitude)
         .help(L10n.t("点按拷贝版本信息，便于反馈问题"))
@@ -9001,12 +9144,12 @@ private struct AboutSettingsTab: View {
             CardDivider()
             SettingsLinkRow(icon: "questionmark.bubble", title: L10n.t("使用求助"),
                          subtitle: L10n.t("在 GitHub 讨论区的问答分类中提问"), opensExternally: true) {
-                NSWorkspace.shared.open(FeedbackLinks.helpURL)
+                ExternalOpener.open(FeedbackLinks.helpURL)
             }
             CardDivider()
             SettingsLinkRow(icon: "list.bullet.rectangle", title: L10n.t("功能清单"),
                          subtitle: L10n.t("全部功能、所在位置及默认状态"), opensExternally: true) {
-                NSWorkspace.shared.open(FeedbackLinks.featureListURL(language: L10n.current))
+                ExternalOpener.open(FeedbackLinks.featureListURL(language: L10n.current))
             }
         }
     }
@@ -9083,7 +9226,7 @@ private struct AboutSettingsTab: View {
                     if FileManager.default.fileExists(atPath: url.path) {
                         NSWorkspace.shared.activateFileViewerSelecting([url])
                     } else {
-                        NSWorkspace.shared.open(url.deletingLastPathComponent())
+                        ExternalOpener.open(url.deletingLastPathComponent())
                     }
                 }
                 .buttonBorderShape(.capsule)
@@ -9111,7 +9254,7 @@ private struct AboutSettingsTab: View {
             SettingsRow(
                 icon: "chart.bar",
                 title: L10n.t("发送匿名使用数据"),
-                subtitle: L10n.t("用于改进 Lyrimuse：版本、系统、用了哪些功能和崩溃报告，不含歌名和账号")
+                subtitle: L10n.t("用于改进 Lyrimuse：版本、系统、用了哪些功能、性能和崩溃报告，不含歌名和账号")
             ) {
                 Toggle("", isOn: $settings.telemetryEnabled)
             }
@@ -9168,6 +9311,8 @@ struct SettingsWindowConfigurator: NSViewRepresentable {
         // runloop 取一次 view.window、拿不到就放弃 —— 那一拍还没挂上的话窗口拉不大、黄灯是灰的、预览停表也不接。
         view.onWindow = { window in
             surface.attach(window)
+            // 节日的堆积只许堆在这扇窗里:它弹出的浮层、sheet 继承同一份环境值。
+            FestivalPileKeeper.shared.host = window
             // `Settings` 场景默认给窗口的是 `.preference` 样式 —— AppKit 对它的定义就是
             // 「标题独占一行、工具栏项整体居中」,于是详情列最左那对前进/后退键被顶到了
             // 正中(实测截图)。`.unified` 让标题回到侧栏右边、跟工具栏项同一行,

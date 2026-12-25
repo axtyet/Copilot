@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// App 与引擎的「补空扫描」通道(见 lyrimuse-engine/lyricsfillsweep.go 头注)。
 ///
@@ -164,7 +166,7 @@ public enum LyricsFillSweep {
     public static var current: Info? {
         lock.lock()
         defer { lock.unlock() }
-        let mtime = (try? FileManager.default.attributesOfItem(atPath: statusURL.path))?[.modificationDate] as? Date
+        let mtime = FileIO.modificationDate(statusURL)
         guard let mtime else {
             cachedMTime = nil
             cached = nil

@@ -17,9 +17,9 @@ import (
 // (albumprefetch.go)按**歌词来源**分流 —— 拿网易云的专辑接口答"这张专辑有哪些歌",
 // 对所有播放器通用。实测下来有两家拿不全队列:
 //
-//   Spotify      —— AppleScript 字典里只有单个 current track;但本机有「恢复播放状态」文件和
-//                   元数据缓存,两份拼起来就是完整的上下文曲目表(见 spotifyqueue.go)。
-//                   开着随机时放弃 —— 打乱后的顺序没查实。
+//   Spotify      —— AppleScript 字典里只有单个 current track;但本机有客户端的播放状态文件和
+//                   缓存,拼起来就是列表的曲目表(旧版客户端见 spotifyqueue.go,新版见 spotifylistplayer.go)。
+//                   新版开着随机、自动续播时放弃 —— 顺序不落盘。
 //   Apple Music  —— 播本地资料库内容时能读(见 appleMusicUpcoming),但播 Apple Music
 //                   目录的歌单/电台时 current playlist 直接报 -1728,而且那个歌单根本
 //                   不在 playlists 列表里 —— 脚本接口看不见云端内容。
@@ -132,6 +132,9 @@ func upcomingFromQueue(artist, title, album, bundleID string, durationSecs float
 	case kuwoMusicBundleID:
 		// 「播放列表」面板那一份在它容器的库里(kuwoqueue.go);电台的歌不在里面,认不出就退回同专辑预取。
 		return kuwoUpcoming(artist, title, n)
+	case bodianMusicBundleID:
+		// 列表不落盘,读它的运行日志(bodianqueue.go):「推荐」有整份,别的列表只有它预取的下一首。
+		return bodianUpcoming(artist, title, n)
 	case myGoMusicBundleID:
 		// 没有对外队列接口,读它的会话快照(mygoqueue.go;最多晚 30 秒,当前这首对不上就退回)。
 		return myGoUpcoming(artist, title, n)
@@ -141,12 +144,24 @@ func upcomingFromQueue(artist, title, album, bundleID string, durationSecs float
 	case iinaBundleID:
 		// 播放列表只在它内存里,App 读它菜单栏里的那一份(iinaqueue.go)。
 		return iinaUpcoming(artist, title, n)
+	case streetVoiceCNBundleID:
+		// 街声只读取系统正在播放的信息，不读客户端队列。有专辑时沿用同专辑预取。
+		return nil, false
 	case weReadBundleID:
 		// 听书整段按有声内容处理、开播就不预取(playerMarksSpoken);走到这里也没有可预取的歌,不退回同专辑预取。
 		return nil, true
 	case anyListenBundleID:
 		// 读它库里的播放队列(anylistenqueue.go);当前这首不在队列里就退回同专辑预取。
 		return anyListenUpcoming(artist, title, n)
+	case vlcBundleID:
+		// 播放列表只在它内存里,App 经辅助功能读它主窗口那张表(vlcqueue.go);没授权、读不到时退回同专辑预取。
+		return vlcUpcoming(artist, title, n)
+	case applePodcastsBundleID:
+		// 「播客」放的全是播客单集,App 整个当没在放音乐、不写播放状态,走不到这里;真走到也没有可预取的歌,不退回同专辑预取。
+		return nil, true
+	case ytmRsBundleID:
+		// 读它设置文件里的会话快照(ytmrsqueue.go;窗口在后台时可能几小时不更新,当前这首对不上就退回同专辑预取)。
+		return ytmRsUpcoming(artist, title, n)
 	}
 	return browserUpcoming(artist, title, bundleID, durationSecs, n)
 }
@@ -255,11 +270,17 @@ func prefetchUpcoming(currentArtist, currentTitle, album, bundleID string, durat
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("upcoming prefetch: reading the %s queue panicked (%v), skipping this track", bundleID, r)
+				noteQueueRead(bundleID, currentArtist, currentTitle, album, false)
 			}
 		}()
 		tracks, ok := func() ([]upcomingTrack, bool) {
 			defer upcomingQueueReads.Done()
-			return upcomingFromQueue(currentArtist, currentTitle, album, bundleID, durationSecs, prefetchUpcomingCount)
+			tracks, ok := upcomingFromQueue(currentArtist, currentTitle, album, bundleID, durationSecs, prefetchUpcomingCount)
+			// 读的这会儿又换了歌,对不上当前这首是正常的,不算读不到;电台流没有队列可读,同样不算。
+			if ok || (upcomingGen.Load() == gen && !queueStreamHasCachedFile(bundleID, durationSecs)) {
+				noteQueueRead(bundleID, currentArtist, currentTitle, album, ok)
+			}
+			return tracks, ok
 		}()
 		if !ok {
 			prefetchAlbumSiblings(currentArtist, currentTitle, album, bundleID)
@@ -274,6 +295,8 @@ func prefetchUpcoming(currentArtist, currentTitle, album, bundleID string, durat
 // 不重读的话插进来的歌要等它开播才有人去解析。见 09 章决策 224。洛雪是快放完时预加载下一首写了本地库(lxMusicPreloadedNext)。
 // foobar2000 换了列表要开播后 4~5 秒才把它写进 .fplite,开播那一刻读到的是上一份(foobarQueueStamp)。
 // Serato DJ 的 Prepare 面板多半在这一首放着时才被拖进下一首(seratoPrepareStamp)。any-listen 放到一半往「稍后播放」加歌、改列表(anyListenQueueStamp)。
+// 波点开播后才预取下一首、推荐列表放着放着往后加、切单曲循环都只写进日志(bodianQueueStamp)。
+// 新版 Spotify 放到一半往队列里加歌(spotifyQueueStamp)。
 func upcomingQueueStamp(bundleID string) string {
 	switch bundleID {
 	case neteaseMusicBundleID:
@@ -290,6 +313,10 @@ func upcomingQueueStamp(bundleID string) string {
 		return seratoPrepareStamp()
 	case anyListenBundleID:
 		return anyListenQueueStamp()
+	case bodianMusicBundleID:
+		return bodianQueueStamp()
+	case spotifyBundleID:
+		return spotifyQueueStamp()
 	}
 	return ""
 }

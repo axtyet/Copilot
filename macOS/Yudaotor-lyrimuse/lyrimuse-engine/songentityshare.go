@@ -37,13 +37,14 @@ import (
 
 const (
 	songShareStateVersion = 1
-	// songShareCheckInterval:多久看一次开关有没有翻面。
-	songShareCheckInterval = time.Minute
 	// songShareRetryIncomplete:有写法因为来源没应答留着、或者这一轮有源被跳过的组,隔这么久再搜(赶上下一次建表)。
 	songShareRetryIncomplete = 20 * time.Hour
 	// songShareRetryNoWinner:这一轮没有可用候选的组隔这么久再搜。
 	songShareRetryNoWinner = 7 * 24 * time.Hour
 )
+
+// songShareCheckInterval:多久看一次开关有没有翻面。
+var songShareCheckInterval = time.Minute
 
 // songShareWait:两组之间、连不上歌词源时的等待,ctx 取消时立刻返回。测试换成不等。
 var songShareWait = songShareSleep
@@ -228,11 +229,14 @@ func songShareLyricsFields(dst *enrichEntry, src enrichEntry) {
 	dst.LyricsBG, dst.LyricsBGChecked = src.LyricsBG, src.LyricsBGChecked
 	dst.LyricsSource, dst.LyricsSourceURL, dst.LyricsScore = src.LyricsSource, src.LyricsSourceURL, src.LyricsScore
 	dst.LyricsRefetch = src.LyricsRefetch
+	dst.LyricsCredit = src.LyricsCredit
 	dst.LyricsOrigin = src.LyricsOrigin
 	dst.LyricsScoringVersion, dst.LyricsScoringRevision = src.LyricsScoringVersion, src.LyricsScoringRevision
 	dst.ResolvedDurationSecs = src.ResolvedDurationSecs
 	dst.LyricsKana, dst.LyricsKanaChecked, dst.LyricsKanaRomaFor = src.LyricsKana, src.LyricsKanaChecked, src.LyricsKanaRomaFor
-	dst.PlainLyrics, dst.PlainLyricsSource = src.PlainLyrics, src.PlainLyricsSource
+	dst.LyricsWordLookup = src.LyricsWordLookup
+	dst.LyricsKanaUser, dst.LyricsRomaUser = src.LyricsKanaUser, src.LyricsRomaUser
+	dst.setPlainLyrics(src.PlainLyrics, src.PlainLyricsSource, src.PlainLyricsCredit)
 	dst.SongLanguage = src.SongLanguage
 	dst.LyricsTrSource, dst.LyricsTrLang = src.LyricsTrSource, src.LyricsTrLang
 	dst.TranslationLang, dst.TranslationTS, dst.TranslationRetryCount = src.TranslationLang, src.TranslationTS, src.TranslationRetryCount
@@ -257,7 +261,8 @@ func songShareManualOriginal(e enrichEntry) bool {
 func songShareCopyCurrent(e, src enrichEntry, origin string) bool {
 	return e.LyricsEntityOrigin == origin && e.Lyrics.Equal(src.Lyrics) && e.LyricsYRC.Equal(src.LyricsYRC) && e.LyricsTr.Equal(src.LyricsTr) &&
 		e.LyricsRoma.Equal(src.LyricsRoma) && e.LyricsSource == src.LyricsSource && e.ManualLyrics == src.ManualLyrics &&
-		e.ManualPickSHA == src.ManualPickSHA
+		e.ManualPickSHA == src.ManualPickSHA && e.LyricsKana == src.LyricsKana && e.LyricsKanaUser == src.LyricsKanaUser &&
+		e.LyricsRomaUser == src.LyricsRomaUser
 }
 
 // songShareCopyManual:dst 改成原件 origin(条目 src)的副本。词曲作者描述的是这首歌,原件没有时留着自己的。
@@ -487,6 +492,7 @@ type songShareRound struct {
 	reached    bool
 	skipped    []string
 	statsSkips map[string]string
+	statsAsked []string
 	queries    []lyricQueryRecord
 	borrowsOff []string
 }
@@ -513,6 +519,7 @@ var searchShareRound = func(ctx context.Context, key, artist, title, album strin
 		reached:        round.reachedAny(),
 		skipped:        round.skippedSources(),
 		statsSkips:     round.statsSkips(),
+		statsAsked:     round.askedSources(),
 		queries:        queries.queries(),
 		borrowsOff:     queries.borrowsOffList(),
 	}
@@ -526,12 +533,14 @@ func songShareApplyChoice(e *enrichEntry, c *scoredLyricCandidateResult, r *song
 	e.LyricsBG, e.LyricsBGChecked = bt(c.LyricsBG), lyricsBGParserVersion
 	e.SongLanguage = entrySongLanguage(c.Source, c.Lyrics, c.LyricsRoma, r.Scored)
 	e.dropHokkienRoma()
+	e.gainHokkienRoma(r.Scored)
 	e.dropUnusableCantoneseRoma()
 	e.applyPregeneratedRoma(roma)
 	e.LyricsTrLang, e.LyricsTrSource = c.LyricsTrLang, lyricsTrSourceFor(c)
 	e.resetTranslationAttempts()
 	e.LyricsSource, e.LyricsSourceURL, e.LyricsScore = c.Source, c.SourceURL, c.Score
 	e.LyricsRefetch = c.Refetch
+	e.LyricsCredit = c.Credit
 	e.LyricsOrigin = lyricsOriginOf(c.OnDevice)
 	if r.complete() {
 		e.stampLyricsScoring()
@@ -548,6 +557,7 @@ func songShareApplyChoice(e *enrichEntry, c *scoredLyricCandidateResult, r *song
 		e.LyricsSongwriters = sw
 	}
 	refreshKana(e, r.Scored)
+	e.settleLRCLIBWordLookup(r.Scored)
 	e.LyricsEntityOrigin = ""
 	e.LyricsDecisionApplied = d
 }
@@ -649,7 +659,7 @@ func applyShareRound(keys []string, own []*songPlanLyrics, snap []enrichEntry, s
 				nextLyricsKana("", top.Lyrics, top.LyricsYRC, round.Scored))
 		}
 		d = buildLyricsDecision(lyricsDecisionPathSongEntityShare, round.Artist, round.Title, round.Album, round.Duration, round.Scored, top, true)
-		d.SourcesSkipped, d.statsSkips, d.QueriesTried = round.skipped, round.statsSkips, round.queries
+		d.SourcesSkipped, d.statsSkips, d.statsAsked, d.QueriesTried = round.skipped, round.statsSkips, round.statsAsked, round.queries
 		d.BorrowsOff = round.borrowsOff
 		traceLyricsDecision(round.Key, d)
 	}
@@ -815,7 +825,7 @@ type songShareTally struct {
 }
 
 // runSongEntitySharePass:建完表、开关开着时跑一轮(见文件头)。先同步手改(不联网),再逐组重搜;ctx 取消、开关中途关掉、
-// 拆开或恢复合并请了马上重建(songShareRebuildPending)、连着几组一个歌词源都连不上时停在两组之间,没轮到的下一轮再搜。
+// 低电量模式开着(songEntityHeld)、拆开或恢复合并请了马上重建(songShareRebuildPending)、连着几组一个歌词源都连不上时停在两组之间,没轮到的下一轮再搜。
 func runSongEntitySharePass(ctx context.Context, b *songEntityBuild) {
 	// 建表期间用户拆开或恢复合并了(请了重建):这次的分组已经旧了,按它同步会把手改又同步进刚拆出去的写法。等重建完那一轮。
 	if songShareRebuildPending() {
@@ -865,7 +875,7 @@ func runSongEntitySharePass(ctx context.Context, b *songEntityBuild) {
 	t.groups = len(groups)
 	live := map[string]bool{}
 	pace := lyricsFillSweepPace(true)
-	offline := 0
+	offline, held := 0, false
 	var wait time.Duration
 	for i := 0; i < len(groups); {
 		if wait > 0 {
@@ -890,6 +900,10 @@ func runSongEntitySharePass(ctx context.Context, b *songEntityBuild) {
 			t.unchanged++
 			i++
 			continue
+		}
+		if songEntityHoldForLowPower() {
+			t.stopped, held = true, true
+			break
 		}
 		out := b.shareGroup(ctx, groups[i], own)
 		if ctx.Err() != nil {
@@ -937,7 +951,7 @@ func runSongEntitySharePass(ctx context.Context, b *songEntityBuild) {
 	if err := writeSongShareState(statePath, st); err != nil {
 		slog.Error("song entities: write share state", "err", err)
 	}
-	if b.partial && t == (songShareTally{groups: t.groups, unchanged: t.unchanged}) {
+	if b.partial && t == (songShareTally{groups: t.groups, unchanged: t.unchanged, stopped: held}) {
 		return
 	}
 	slog.Info("song entities: share pass", "manual_entities", t.manualEntities, "manual_changed", t.manualChanged, "strays_released", t.strays,
@@ -1040,14 +1054,16 @@ func (b *songEntityBuild) shareManualPass(pins map[string]bool, now time.Time, t
 // releaseStaleCopiesLocked),后台按现行规则各重评一次。留底是同步之前
 // 那份歌词,当时选它的规则和证据都旧了,还可能本来就是错的 —— 正是它跟原件的正文对不上,这两条写法才被分出这一组(分组的证据看的
 // 就是这份留底,见 songOwnLyricsEntry)。不重评要等这首歌下次被播到,期间一直显示这份。逐条串行,走全量扫库那一支
-// (lyricsFullScanOne:进门再核资格、不碰扫库进度);关了「自动跟进算法升级」不跑。见 18 章决策 76。测试换成不联网的。
+// (lyricsFullScanOne:进门再核资格、不碰扫库进度),低电量模式开着时等它关掉;关了「自动跟进算法升级」不跑。见 18 章决策 76。测试换成不联网的。
 var rescoreReleasedStrays = func(keys []string) {
 	if len(keys) == 0 || !features().LyricsAutoUpgrade {
 		return
 	}
 	go func() {
+		ctx := context.Background()
 		for _, k := range keys {
-			lyricsFullScanOne(context.Background(), k)
+			waitLowPowerOff(ctx)
+			lyricsFullScanOne(ctx, k)
 		}
 	}()
 }

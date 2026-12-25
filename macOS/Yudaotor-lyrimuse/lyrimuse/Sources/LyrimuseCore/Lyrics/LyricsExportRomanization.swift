@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 /// 导出用的最终读音:按屏上同一套逐行规则(`LyricsSyncEngine`,读音语言全开、日文用罗马字)算出每一行显示的读音,
 /// 写成 `.roma.lrc`。缓存里的 `lyrics_roma` 是歌词源给的原样或预生成的那份,屏上那几道修正(源读音覆盖不到八成整份
@@ -43,7 +44,7 @@ public enum LyricsExportRomanization {
 
     /// 规则版本:屏上怎么取读音(`LyricsSyncEngine` 的读音来源链、`Romanizer`、`LyricsRomanization` 的预处理)改了就 +1,
     /// 引擎据此把旧规则算的导出读音重算一遍。跟引擎的 migrationStaleGeneratedRomaVersion 是两回事:那个只管预生成的那份。
-    public static let rulesVersion = 1
+    public static let rulesVersion = 3
 
     /// 屏上「读音语言全开」的那一档。
     public static let allScripts: RomanizationScripts = RomanizationScripts.default.union(.world)

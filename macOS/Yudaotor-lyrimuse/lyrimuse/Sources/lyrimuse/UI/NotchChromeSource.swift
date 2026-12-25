@@ -25,10 +25,11 @@ enum NotchMetrics {
     /// 进度线:关着歌词行时卡片为它多长的高度(线在这一截的底部,见 `NotchProgressLine`)。
     static let progressLineStrip: CGFloat = 4
 
-    // 收起态(没在播放)单侧耳宽:左耳只放音浪(约 14pt 宽)、右耳只放一枚小封面
-    // (iPhone 灵动岛式极简形态,歌名/播放键都收进 hover 展开卡),
-    // 34 = 内容 + 两侧呼吸空间。用在 NotchWindowRoot.cardWidth 的收起分支。
-    static let collapsedEarWidth: CGFloat = 34
+    /// 收起态(没在播放)单侧耳宽(`NotchEarMetrics.collapsedEarWidth`):左耳一枚小封面、右耳音浪(iPhone 灵动岛式极简形态,
+    /// 歌名 / 播放键都收进 hover 展开卡)。
+    static func collapsedEarWidth(contentTopInset: CGFloat) -> CGFloat {
+        NotchEarMetrics.collapsedEarWidth(contentTopInset: contentTopInset)
+    }
     // 以下同样是被泛型限制赶出来的固定尺寸(理由见类型注释)。
     // minWordDurationMs/wordEdgeSoftenBand 已随 wordGradient 收编进 WordKaraokeGradient
     // ——别在这里再留一份"看着在生效"的死常量,将来改 KaraokeFill 会静默失真。
@@ -45,7 +46,7 @@ enum NotchMetrics {
     /// 顶行的排布是「左耳 + 刘海宽的空当 + 右耳」严丝合缝地铺满,于是右耳的左边界正好压在物理刘海的右沿上:装不下的歌手名
     /// (跑马灯,从左起)第一个字就贴着刘海黑边;左耳同理,长歌名会一直顶到刘海左沿。这 6pt 只吃进耳朵内部,不改耳宽、不动外缘的
     /// 音浪/卡片边距,代价是跑马灯可用宽度少 6pt(更容易触发滚动,而滚动本来就是长名字的正解)。
-    static let earNotchInset: CGFloat = 6
+    static let earNotchInset: CGFloat = NotchEarMetrics.innerInset
     /// 卡片左右两侧的内边距(`topRow` 末尾那句 `.padding(.horizontal:)`)。
     ///
     /// 这是单侧值。三处按它算:那两句 padding、耳宽公式 `(卡片宽 − 刘海宽 − 2×它) / 2`、以及宽度下限
@@ -57,10 +58,13 @@ enum NotchMetrics {
     /// 下方歌词行(连同盖在它上面的瞬态横幅)的左右内边距:稳态那份跟顶行两耳外沿对齐(`cardHorizontalPadding`),展开那份跟
     /// 展开态那一列内容对齐(`expandedContentInset`)。两份各读各的。见 05 章决策 177。
     static func lyricRowInset(expanded: Bool) -> CGFloat { expanded ? expandedContentInset : cardHorizontalPadding }
-    /// 交给 Core `NotchCardLayout` 算卡片宽高的那几项固定尺寸。
-    static let cardLayout = NotchCardLayout.Metrics(
-        cardPadding: cardHorizontalPadding, contentInset: expandedContentInset, collapsedEarWidth: collapsedEarWidth,
-        milestonePanelHeight: milestonePanelHeight, trackDropHeight: trackDropHeight, progressLineStrip: progressLineStrip)
+    /// 交给 Core `NotchCardLayout` 算卡片宽高的那几项尺寸;收起耳宽随顶行高度走,其余固定。
+    static func cardLayout(contentTopInset: CGFloat) -> NotchCardLayout.Metrics {
+        NotchCardLayout.Metrics(
+            cardPadding: cardHorizontalPadding, contentInset: expandedContentInset,
+            collapsedEarWidth: collapsedEarWidth(contentTopInset: contentTopInset),
+            milestonePanelHeight: milestonePanelHeight, trackDropHeight: trackDropHeight, progressLineStrip: progressLineStrip)
+    }
     /// 耳朵里「可配模块」与外缘那簇音浪之间的间距(音浪贴哪只耳朵可配,两只耳朵都用得到)。同样要进宽度下限的账(见 `minEarWidth`)。
     static let earWaveSpacing: CGFloat = 5
     /// 耳朵里的歌词(歌词 / 当前句 / 下一句)跟音浪之间的间距,同「中间」那一句跟耳朵模块之间的空。哪个模块用哪个间距读
@@ -72,20 +76,22 @@ enum NotchMetrics {
     /// 下限要是按一个"够宽的估计值"给,选了封面的耳朵就会白占几个 pt —— 而这一整轮改动
     /// 要消掉的正是这种白占。
     /// 上限 32 那一档是歌词行末尾那枚,不走这里(耳朵只有 contentTopInset 那么高,放不下 32)。
-    static func earArtworkSide(contentTopInset: CGFloat) -> CGFloat { max(16, contentTopInset - 10) }
+    static func earArtworkSide(contentTopInset: CGFloat) -> CGFloat {
+        NotchEarMetrics.artworkSide(contentTopInset: contentTopInset)
+    }
     /// 没有曲目时左耳里那枚 App 图标的边长。比封面那一档**大 4pt**:macOS 的 App 图标
     /// 位图自带约 12% 的透明外边(1024 画布里圆角方块只占 824),同一边长下它看起来比封面缩了一圈,
     /// 补 4pt 让肉眼看到的方块跟封面那枚差不多大;上限钉在顶行高减 4,矮刘海机型上不顶到边。
-    /// 不进宽度下限的账:它只在没有曲目时出现,而且比任何模块都窄(≤ 26pt)。
+    /// 没有曲目时那枚不进宽度下限的账,耳朵窄时按放得下多宽收(`NotchChromeSource.idleEarIconSide`)。
     static func earAppIconSide(contentTopInset: CGFloat) -> CGFloat {
-        min(contentTopInset - 4, earArtworkSide(contentTopInset: contentTopInset) + 4)
+        NotchEarMetrics.appIconSide(contentTopInset: contentTopInset)
     }
 
     /// 广告期间左耳那枚喇叭的**字号**。SF Symbol 按字号渲染、不是按边长,所以这里
     /// 给的不是 side —— 取封面那一档边长的 0.56 倍(约 13pt),视觉重量跟它要替代的那枚 23pt
     /// 封面小图接近,又不至于在只有一个符号时显得过重。下界 11 兜住极矮刘海。
     static func earAdIconSize(contentTopInset: CGFloat) -> CGFloat {
-        max(11, earArtworkSide(contentTopInset: contentTopInset) * 0.56)
+        NotchEarMetrics.adIconSize(contentTopInset: contentTopInset)
     }
 }
 
@@ -200,17 +206,20 @@ protocol NotchChromeSource: ObservableObject {
     /// 菜单栏歌词开着没有、悬浮歌词锁着没有(快捷操作那两颗键的点亮)。
     var menuBarLyricsOn: Bool { get }
     var overlayLocked: Bool { get }
-    /// 播放器音量(调不了是 nil)、卡拉OK开没开、「在 Last.fm 上喜欢」能不能点和喜欢了没有(快捷操作那几颗键用)。
+    /// 播放器音量(调不了是 nil)、卡拉OK开没开、「喜欢」能不能点、打到哪个服务、喜欢了没有(快捷操作那几颗键用,`ListeningLoveCoordinator`)。
     var soundVolume: Int? { get }
     var karaokeOn: Bool { get }
-    var lastfmLoveAvailable: Bool { get }
-    var lastfmLoved: Bool? { get }
+    var loveAvailable: Bool { get }
+    var loveService: ListeningService? { get }
+    var loved: Bool? { get }
+    /// 上一次喜欢没写成(那颗键换成叹号)。
+    var loveFailed: Bool { get }
     /// 展开时多行歌词那一格的高度(`AppSettings.notchExpandedLyricListHeight`),关着「多行歌词」时为 0。
     /// 决定展开区高度,走"镜像 + 重算几何"那条链路(同 `lyricRowHeight`)。
     var expandedLyricListHeight: CGFloat { get }
-    /// 没有曲目时展开出来那块空闲面板的高度(`NotchIdleLastTrack.panelHeight`):真窗口还看「发现新播放器」挂没挂着,
-    /// 编辑台预览不挂那条提议。
-    var idlePanelHeight: CGFloat { get }
+    /// 没有曲目时展开出来那块空闲面板左边画什么(`NotchIdleLastTrack.panelShape`):真窗口还看「发现新播放器」挂没挂着,
+    /// 编辑台预览不挂那条提议。面板高度再并上右边那排键用了几行,见 `idlePanelHeight`。
+    var idlePanelShape: NotchIdlePanelShape { get }
     /// 快捷操作里那颗 ✕:关掉「灵动岛歌词」总开关。真窗口走 `setVisible(false)`(跟设置页开关、菜单栏
     /// 面板同一个唯一入口),预览里是空实现 —— 预览卡整块 `allowsHitTesting(false)`,本来也点不到。
     func closeFromQuickAction()
@@ -218,7 +227,8 @@ protocol NotchChromeSource: ObservableObject {
     func toggleEditorial(_ kind: EditorialCard.Kind)
     /// 「打开菜单栏面板」(空闲面板那颗、展开卡快捷操作那颗):开 / 关菜单栏面板,开在 `button` 正下方。预览里是空实现,理由同上。
     func toggleMenuBarPanel(from button: NSView?)
-    /// 快捷操作那排正在就地编辑、「+」列表开着没有、正拖着一格。预览里恒为 false:编辑只在真窗口里进(见 `NotchQuickEditMarker`)。
+    /// 快捷操作那排(有曲目时在头部、没有时在空闲卡片上)正在就地编辑、「+」列表开着没有、正拖着一格。
+    /// 预览里恒为 false:编辑只在真窗口里进(见 `NotchQuickEditMarker`)。
     var quickEditing: Bool { get }
     var quickAddPanelOpen: Bool { get }
     var quickEditDragging: Bool { get }
@@ -227,6 +237,8 @@ protocol NotchChromeSource: ObservableObject {
     func quickEditMove(_ from: NotchQuickEdit.Cell, to: NotchQuickEdit.Cell)
     func toggleQuickAddPanel()
     func setQuickEditDragging(_ dragging: Bool)
+    /// 「+」在卡片上挪了位置(`midX`:横向中点,窗口根视图坐标):开着的「+」列表横向跟过去。预览里是空实现。
+    func quickAddAnchorMoved(midX: CGFloat)
     /// 顶行音浪点开的声音面板开着没有(音浪点亮)、点音浪开 / 关它。真窗口跟 `debug/notch-sound-panel` 同一个入口;
     /// 预览里恒为 false、空实现(预览卡整块不接点击)。
     var soundPanelOpen: Bool { get }
@@ -267,7 +279,7 @@ extension NotchChromeSource {
     /// 下面这些属性只是转发。真窗口和编辑台读的是同一份。
     var cardLayout: NotchCardLayout {
         NotchCardLayout(
-            metrics: NotchMetrics.cardLayout, isCollapsed: isCollapsed, isExpanded: isExpanded, notchWidth: notchWidth,
+            metrics: NotchMetrics.cardLayout(contentTopInset: contentTopInset), isCollapsed: isCollapsed, isExpanded: isExpanded, notchWidth: notchWidth,
             contentTopInset: contentTopInset, steadyCardWidth: steadyCardWidth, expandedCardWidth: expandedCardWidth,
             lyricRowHeight: lyricRowHeight, expandedLyricListHeight: expandedLyricListHeight, hasTrack: hasTrack,
             isAdBreak: isAdBreakNow, hasMilestone: milestone != nil, hasTrackDrop: trackDrop != nil,
@@ -280,7 +292,7 @@ extension NotchChromeSource {
             expandedShowsQuickActions: expandedShowsQuickActions,
             expandedQuickActionRows: NotchQuickEdit.shownRowCount(quickSlots, visibleSlots: expandedQuickVisibleSlots, editing: quickEditing),
             idlePanelHeight: idlePanelHeight,
-            topRowLyricsWidth: topRowLyricsWidth)
+            topRowLyricsWidth: topRowLyricsWidth, quickEditHintHeight: quickEditHintHeight)
     }
 
     /// 展开卡头部快捷操作一行看得见几格:按展开卡的真实宽度、封面和文字开着没有算(按设置算、不看广告态:广告期间文字项
@@ -291,6 +303,41 @@ extension NotchChromeSource {
             showsArtwork: expandedTrackInfoShowsArtwork,
             showsText: expandedTrackInfoShowsTitle || expandedTrackInfoShowsArtist || expandedTrackInfoShowsAlbum,
             artworkSide: Double(NotchExpandedMetrics.trackInfoArtworkSide)))
+    }
+
+    /// 空闲卡片那排键按哪份格子画(关着「快捷操作」时是固定那排,`NotchQuickIdle.slots`)。
+    var idleQuickSlots: NotchQuickSlots {
+        NotchQuickIdle.slots(quickSlots, showsQuickActions: expandedShowsQuickActions)
+    }
+
+    /// 空闲卡片那排一行看得见几格:按展开卡的真实宽度、有没有上次那首(封面)算,扣掉格子左边另画的几颗键。
+    var idleQuickVisibleSlots: Int { idleQuickLayout.visibleSlots }
+
+    /// 空闲卡片那排格子左边另画的几颗(`NotchQuickIdle.layout`,放在画不出的格子里的也算没放)。
+    var idleQuickLead: [NotchQuickAction] { idleQuickLayout.lead }
+
+    private var idleQuickLayout: (lead: [NotchQuickAction], visibleSlots: Int) {
+        NotchQuickIdle.layout(contentWidth: Double(expandedCardWidth - 2 * NotchMetrics.expandedContentInset),
+                              showsLastTrack: idlePanelShape.showsLastTrack, slots: idleQuickSlots)
+    }
+
+    /// 此刻画着的那排看得见几格:有曲目时是头部那排,没有时是空闲卡片那排。就地编辑的放、移、对调和「+」列表都按它认格子。
+    var quickVisibleSlots: Int { hasTrack ? expandedQuickVisibleSlots : idleQuickVisibleSlots }
+
+    /// 就地编辑时按钮行下面那句说明折完多高(按展开卡内容区的宽),没在编辑是 0。整段编辑期间都按它留,说明收掉以后不缩。
+    var quickEditHintHeight: CGFloat {
+        guard quickEditing else { return 0 }
+        return NotchQuickEditHint.height(contentWidth: expandedCardWidth - 2 * NotchMetrics.expandedContentInset)
+    }
+
+    /// 正在就地编辑,而且那句说明一行放不下。
+    var quickEditHintWraps: Bool { quickEditHintHeight > NotchHintBubble.height(lineCount: 1) }
+
+    /// 空闲面板此刻的高度:左边那几档并上右边那排键用了几行(编辑时两行)和按钮行下面那句说明。卡片高度(`cardLayout`)和面板的框读同一个值。
+    var idlePanelHeight: CGFloat {
+        idlePanelShape.height(actionRows: NotchQuickEdit.shownRowCount(idleQuickSlots, visibleSlots: idleQuickVisibleSlots,
+                                                                       editing: quickEditing && !hasTrack),
+                              hintHeight: hasTrack ? 0 : quickEditHintHeight)
     }
 
     var showsLyricRow: Bool { cardLayout.showsLyricRow }
@@ -311,6 +358,21 @@ extension NotchChromeSource {
     /// 别的时候 `earNotchInset`。
     var earInnerInset: CGFloat {
         showsTopRowLyrics ? NotchTopRowLyrics.earLyricGap : NotchMetrics.earNotchInset
+    }
+    /// 耳朵里封面、没有曲目时那枚图标的边长。按稳态那只耳朵收:收起、展开、动画途中同一个大小,不重新光栅化。
+    var earArtworkSide: CGFloat { fittedToSteadyEar(NotchMetrics.earArtworkSide(contentTopInset: contentTopInset)) }
+    var idleEarIconSide: CGFloat { fittedToSteadyEar(NotchMetrics.earAppIconSide(contentTopInset: contentTopInset)) }
+    private func fittedToSteadyEar(_ side: CGFloat) -> CGFloat {
+        let padding = NotchMetrics.cardHorizontalPadding
+        return NotchEarMetrics.fittedSide(side, earWidth: cardLayout.steadySpan.left - padding, cardPadding: padding,
+                                          contentTopInset: contentTopInset)
+    }
+    /// 广告喇叭的字号。带「可跳过」提示时比耳朵里别的内容都宽,按此刻这一态的耳宽收。
+    func adEarIconSize(hint: Bool) -> CGFloat {
+        NotchEarMetrics.fittedSide(NotchMetrics.earAdIconSize(contentTopInset: contentTopInset),
+                                   widthPerSide: hint ? NotchEarAdIconGlyphs.hintWidthPerSide : NotchEarAdIconGlyphs.widthPerSide,
+                                   earWidth: earWidth(cardWidth: cardWidth), cardPadding: topRowPadding,
+                                   contentTopInset: contentTopInset)
     }
     func earWidth(cardWidth: CGFloat) -> CGFloat { cardLayout.earWidth(cardWidth: cardWidth) }
     func earWidths(cardWidth: CGFloat, offset: CGFloat) -> (left: CGFloat, right: CGFloat) {

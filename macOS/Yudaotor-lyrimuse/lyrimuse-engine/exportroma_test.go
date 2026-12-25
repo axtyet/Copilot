@@ -274,7 +274,7 @@ func TestImportRomaFileRecognisesExportedFormsAndPinsEdits(t *testing.T) {
 		t.Fatalf("指纹过期时文件里的导出读音也不算手改,实得 %q", e.LyricsRoma)
 	}
 
-	header := lyricsFileHeader("A", "k", "X", "", false)
+	header := lyricsFileHeader("A", "k", "X", "", false, lyricsCreditRecord{})
 	if err := os.WriteFile(path, []byte(header+"[00:01.00]kimi-no-na-wa\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -294,10 +294,20 @@ func TestImportRomaFileRecognisesExportedFormsAndPinsEdits(t *testing.T) {
 	if e := exportRomaEntry(key); e.LyricsRomaExport != nil {
 		t.Errorf("钉住的不该再存导出读音,实得 %v", e.LyricsRomaExport)
 	}
-	// 正文变了钉子作废,照常重算。
+	// 只有别的输入变了(借来的假名标注):钉子作废,但用户写的那句还在,照旧不重算、照原样导出。
 	enrichMu.Lock()
 	e = enrichCache[key]
-	e.Lyrics = bt("[00:01.00]君の名は。")
+	e.LyricsKana = "[kana:1きみ]\n[00:01.00]君の名は"
+	enrichCache[key] = e
+	enrichMu.Unlock()
+	refreshExportRoma(context.Background(), nil)
+	if e := exportRomaEntry(key); len(fx.asked) != 0 || exportedRoma(key, e) != "[00:01.00]kimi-no-na-wa\n" {
+		t.Errorf("用户写的读音要照原样导出: %q,问了 %v", exportedRoma(key, e), fx.asked)
+	}
+	// 正文、读音都换了新的:照常重算。
+	enrichMu.Lock()
+	e = enrichCache[key]
+	e.Lyrics, e.LyricsRoma = bt("[00:01.00]君の名は。"), bt("[00:01.00]v1：kimi")
 	enrichCache[key] = e
 	enrichMu.Unlock()
 	refreshExportRoma(context.Background(), nil)
@@ -396,5 +406,40 @@ func TestExportRomaOnlyModeSkipsHelper(t *testing.T) {
 	refreshExportRoma(context.Background(), map[string]bool{roma: true})
 	if fx.calls != before {
 		t.Errorf("规则版本问过、这条也没变,不该再起 helper,多起了 %d 次", fx.calls-before)
+	}
+}
+
+// 核完一首的导出读音不当场整份写主缓存:攒进小文件、排一次延后整份落盘;导出文件之前小文件已经写下去。
+func TestRefreshExportRomaDefersFullSave(t *testing.T) {
+	const key = "A|diff|X"
+	fx := withExportRomaFixture(t, map[string]enrichEntry{
+		key: {Lyrics: bt("[00:01.00]君の名は"), LyricsRoma: bt("[00:01.00]v1：kimi no na wa")},
+	})
+	path := withDeferredEnrichSaves(t)
+	file := filepath.Join(fx.dir, sanitizeLyricsFilename(key)+".roma.lrc")
+	wrotePending, exportedFirst := 0, false
+	enrichPendingNow = func() {
+		wrotePending++
+		if _, err := os.Stat(file); err == nil {
+			exportedFirst = true
+		}
+	}
+	fx.reply = func(exportRomaItem) exportRomaResult {
+		return exportRomaResult{Roma: romaPtr("[00:01.00]kimi no na wa")}
+	}
+	if n := refreshExportRoma(context.Background(), map[string]bool{key: true}); n != 1 {
+		t.Fatalf("导出内容应变 1 条,实变 %d", n)
+	}
+	if err := enrichSavesDeferred(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := enrichPendingKeys[key]; !ok {
+		t.Error("改过的条目应记进待落盘的小文件")
+	}
+	if wrotePending != 1 || exportedFirst {
+		t.Errorf("导出文件之前应先写一次小文件: 写了 %d 次,文件先出现 %v", wrotePending, exportedFirst)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("照旧导出 .roma.lrc: %v", err)
 	}
 }

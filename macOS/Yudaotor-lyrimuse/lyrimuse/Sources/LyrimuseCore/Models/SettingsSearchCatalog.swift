@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 // 设置搜索的目录。
 //
@@ -110,6 +111,12 @@ public enum SettingsSearchCatalog {
     public static let discordSectionKey = "np:discordSection"
     /// 同 `lyricsSectionDefault`,对应 `DiscordSection` 的第一个 case。
     public static let discordSectionDefault = "display"
+    /// ListenBrainz 账号页分段(统计 / 榜单 / 足迹 / 规则)的 @AppStorage 键(AccountLinkingTab.swift `ListenBrainzSection`)。
+    /// 跟 Last.fm 页的 `lastfmSectionKey` 一样用 `np:`、随配置导出;旧键 `settings:listenBrainzSection` 启动时搬过来
+    /// (`ConfigPortability.renamedDefaultsKeys`)。见 12 章决策 137。
+    public static let listenBrainzSectionKey = "np:listenBrainzDetailSection"
+    /// 同 `lyricsSectionDefault`,对应 `ListenBrainzSection` 的第一个 case。
+    public static let listenBrainzSectionDefault = "stats"
     /// 「播放器」页分段(播放器 / 联动 / 权限与服务)的 @AppStorage 键(SettingsView.swift `PlayerSettingsTab`)。
     public static let playerSectionKey = "settings:playerSection"
     /// 同 `lyricsSectionDefault`,对应 `PlayerSettingsTab.Section` 的第一个 case。
@@ -124,11 +131,11 @@ public enum SettingsSearchCatalog {
         "字号", "歌词布局", "长句处理", "悬停显示播放控制", "悬停时淡化", "淡化时点按穿透", "截屏时隐藏", "暂停时隐藏",
         "纯音乐/无歌词时隐藏", "广告时隐藏", "全屏时隐藏", "歌名", "歌手", "专辑", "封面", "时间", "宽度", "高度", "进度条",
     ]
-    /// 只在完整预览下才有的行:「封面」那一组(含「动态封面」下面的「来源」)、「布局」里的对齐方式、控件大小和三格间距、
+    /// 只在完整预览下才有的行:「封面」那一组(含「动态封面」下面的「来源」)、「布局」里的对齐方式、控件大小、歌名大小和三格间距、
     /// 「字体」里的字号缩放、读音 / 译文大小和它们各自的字体、粗细,「景深」那一组,「颜色」里的 HDR 高亮和读音 / 译文颜色,
     /// 「背景」里的 Spotify Canvas。
     public static let lyricsWindowFullOnlyTitles: Set<String> = [
-        "动态封面", "来源", "动态封面缓存", "对齐方式", "控件大小", "HDR 高亮", "Spotify Canvas",
+        "动态封面", "来源", "动态封面缓存", "对齐方式", "控件大小", "歌名大小", "HDR 高亮", "Spotify Canvas",
         "字号缩放", "读音大小", "译文大小", "行间距", "读音间距", "译文间距", "未唱变暗", "已唱变暗", "模糊",
         "读音字体", "译文字体", "读音粗细", "译文粗细", "读音颜色", "译文颜色",
     ]
@@ -142,6 +149,9 @@ public enum SettingsSearchCatalog {
     public static let touchBarHotkeyTitleKey = LyrimuseAction.toggleTouchBarLyricsHotkey.titleKey
     /// 灵动岛「左耳」音浪那一行的「跟随音乐跳动」按钮。系统录不了音频(macOS 14.2 以下)时没有这颗按钮,设置搜索不收这一条。
     public static let notchFollowsAudioTitleKey = "跟随音乐跳动"
+    /// 「翻译来源」卡里小牛翻译那一行的关键词。非中文界面收起那一行时(`TranslationEngineList.listed`)设置搜索不认这个词,
+    /// 搜到了也看不到那一行(10 章决策 113、14 章决策 344)。
+    public static let niuTransKeyword = "小牛翻译"
 
     /// 随设置显隐的一行:`condition` 为假时它不在页面上,搜到它时落到 `gate` 那一行(一起点亮、滚过去的就是那一行)。
     /// `condition` 是名字,真假由 App 侧 `SettingsSearchRouter.rowCondition` 按此刻的设置算,写法要跟那一行自己的
@@ -167,6 +177,7 @@ public enum SettingsSearchCatalog {
         let touchBar = ["歌词显示", "触控栏"]
         let window = ["歌词显示", "歌词窗口"]
         let lastfm = ["Last.fm", "规则"]
+        let listenBrainz = ["ListenBrainz", "规则"]
         var gates: [RowGate] = [
             RowGate(menuBar, "显示在", "menuBar.centerSelected", "歌词位置"),
             RowGate(menuBar, "宽度模式", "menuBar.centerIdle", "歌词位置"),
@@ -192,6 +203,18 @@ public enum SettingsSearchCatalog {
         for title in ["匹配模式", "歌名", "歌手", "Scrobble 时机", "Scrobble 短于 30 秒的曲目", "Scrobble 的播放器"] {
             gates.append(RowGate(lastfm, title, "lastfm.mirror", "Scrobble 规则"))
         }
+        // ListenBrainz「规则」:页头的「提交收听到 ListenBrainz」关着时这几行换成一句提示,落到卡头「提交规则」。
+        for title in ["匹配模式", "歌名", "歌手", "提交时机", "提交短于 30 秒的曲目", "提交收听的播放器"] {
+            gates.append(RowGate(listenBrainz, title, "listenBrainz.submit", "提交规则"))
+        }
+        // 页头的「提交收听到 ListenBrainz」和待补交只在连着账号时出现,没连时那里是「账号信息」卡。
+        gates.append(RowGate(["ListenBrainz"], "提交收听到 ListenBrainz", "listenBrainz.linked", "账号信息"))
+        gates.append(RowGate(["ListenBrainz"], "待补交的收听", "listenBrainz.linked", "账号信息"))
+        // Last.fm 页头的「Scrobble 到 Last.fm」和待补交只在连着账号时出现,没连时那里是欢迎卡。
+        gates.append(RowGate(["Last.fm"], "Scrobble 到 Last.fm", "lastfm.linked", "账号信息"))
+        gates.append(RowGate(["Last.fm"], "待补交的收听", "lastfm.linked", "账号信息"))
+        // 抽屉「内容」组里的「统计来源」只在两个账号都连着时出现,否则落到同组的「读音」。
+        gates.append(RowGate(window, "统计来源", "listening.bothConnected", "读音"))
         gates += [
             RowGate(notch, "封面位置", "notch.lyricRowArtwork", "显示封面"),
             RowGate(notch, "展开时预览下一句", "notch.lyricListOff", "多行歌词"),
@@ -225,8 +248,14 @@ public enum SettingsSearchCatalog {
             RowGate(overlay, "备用链接（IP 地址）", "obs.lan", "允许局域网访问"),
             RowGate(overlay, "重置访问密钥", "obs.lan", "允许局域网访问"),
             RowGate(["歌词", "语言"], "翻译语言包", "translation.machine", "无译文时自动翻译"),
+            RowGate(["歌词", "语言"], "翻译语言包", "translation.apple", "翻译来源"),
+            RowGate(["歌词", "语言"], "Bergamot 翻译模型", "translation.machine", "无译文时自动翻译"),
+            RowGate(["歌词", "语言"], "Bergamot 翻译模型", "translation.bergamot", "翻译来源"),
+            RowGate(["歌词", "语言"], "翻译来源", "translation.machine", "无译文时自动翻译"),
             RowGate(lastfm, "歌名", "lastfm.matchCustom", "匹配模式"),
             RowGate(lastfm, "歌手", "lastfm.matchCustom", "匹配模式"),
+            RowGate(listenBrainz, "歌名", "listenBrainz.matchCustom", "匹配模式"),
+            RowGate(listenBrainz, "歌手", "listenBrainz.matchCustom", "匹配模式"),
             RowGate(["歌词", "语言"], "日语读音", "romanization.japanese", "标注读音的语言"),
         ]
         return gates
@@ -366,10 +395,11 @@ public enum SettingsSearchCatalog {
     }
 
     private static func account(_ name: String, path: [String], sectionValue: String? = nil, _ title: String,
-                                kw: [String] = []) -> SettingsSearchEntry {
-        let key = sectionValue == nil ? nil : (name == "discord" ? discordSectionKey : lastfmSectionKey)
+                                alt: [String] = [], sub: String? = nil, kw: [String] = []) -> SettingsSearchEntry {
+        let key = sectionValue == nil ? nil
+            : (name == "discord" ? discordSectionKey : name == "listenBrainz" ? listenBrainzSectionKey : lastfmSectionKey)
         return SettingsSearchEntry(destination: .account(name), sectionKey: key, sectionValue: sectionValue,
-                                   titleKey: title, keywords: kw, pathKeys: path)
+                                   titleKey: title, alternateTitleKeys: alt, subtitleKey: sub, keywords: kw, pathKeys: path)
     }
 
     // MARK: - 目录本体
@@ -391,12 +421,22 @@ public enum SettingsSearchCatalog {
                kw: ["预解析", "提前解析", "待播", "专辑", "队列", "播放列表", "下一首"]),
         // ---- 歌词 › 语言 ----
         lyrics("translation", "译文语言", kw: ["翻译", "语言"]),
-        lyrics("translation", "无译文时自动翻译", alt: ["系统兜底翻译"], sub: "优先在本机翻译，无法翻译时再联网翻译",
+        lyrics("translation", "无译文时自动翻译", alt: ["系统兜底翻译"], sub: "按设定的顺序依次翻译",
                kw: ["机翻", "Google", "MyMemory", "翻译"]),
+        lyrics("translation", "翻译来源", sub: "从上到下依次尝试",
+               kw: ["Apple 翻译", "Google", "MyMemory", "Bergamot", "DeepL", "Microsoft Translator", "Azure", "微软翻译", niuTransKeyword,
+                    "API Key", "密钥", "自己的翻译服务", "只用本机翻译", "顺序", "优先级", "离线", "本机", "隐私", "联网", "机翻", "翻译",
+                    "大模型", "AI 翻译", "LLM", "OpenAI", "ChatGPT", "Gemini", "Claude", "Anthropic", "DeepSeek", "OpenRouter", "Groq",
+                    "Qwen", "通义千问", "Kimi", "Moonshot", "月之暗面", "智谱", "Zhipu", "GLM", "Z.ai", "SiliconFlow", "硅基流动",
+                    "Doubao", "豆包", "火山方舟", "BytePlus", "ModelArk", "Ollama", "LM Studio", "模型", "本机模型"]),
         lyrics("translation", "翻译语言包", sub: "本机翻译所需的系统语言包", kw: ["下载", "语言包", "Apple 翻译"]),
+        lyrics("translation", "Bergamot 翻译模型", sub: "使用 Firefox 的翻译模型，需按语言下载",
+               kw: ["下载", "模型", "离线", "Firefox", "Mozilla", "语言包"]),
         lyrics("translation", "繁简转换", kw: ["繁体", "简体", "OpenCC"]),
         lyrics("translation", "标注读音的语言", alt: ["标注的语言"],
                kw: ["日语", "韩语", "普通话", "粤语", "中文", "拼音", "粤拼", "读音", "罗马音", "罗马字", "注音", "发音",
+                    "闽南语", "台语", "台語", "Hokkien", "Taiwanese", "台罗",
+                    "汉字与韩文", "汉字", "韩文", "谚文", "Hangul", "CJK",
                     "俄语", "希腊语", "泰语", "印地语", "阿拉伯语", "其他文字"]),
         lyrics("translation", "日语读音", sub: "标注罗马字，或只给汉字标注平假名", kw: ["假名", "平假名", "振假名", "furigana", "罗马字", "罗马音", "汉字读音", "注音"]),
         lyrics("translation", "注音位置", sub: "读音标在文字上方或下方",
@@ -426,6 +466,9 @@ public enum SettingsSearchCatalog {
         // ---- 播放器 ----
         player("players", "音乐 App", alt: ["选择播放器"],
                kw: ["Apple Music", "QQ音乐", "网易云音乐", "酷狗音乐", "Spotify", "自动识别", "多选"]),
+        player("players", "选择要识别的版本",
+               kw: ["版本", "播放器版本", "Mac 版", "iPad 版", "概念版", "QQ音乐", "网易云音乐", "酷狗音乐", "Pine Player", "Audirvana"],
+               group: ["音乐 App"]),
         player("players", "网页版", alt: ["网页播放器"], kw: ["YouTube Music", "Spotify", "浏览器", "Chrome", "Safari", "Edge", "Arc", "配对"]),
         player("players", "自动跳过 YouTube Music 广告", sub: "可跳过的广告出现时自动跳过", kw: ["广告", "跳过", "YouTube Music", "辅助功能"],
                group: ["网页版"]),
@@ -441,6 +484,7 @@ public enum SettingsSearchCatalog {
         player("permissions", "辅助功能权限", kw: ["权限", "辅助功能", "隐私", "播放进度", "Amazon Music"]),
         player("permissions", "洛雪音乐开放 API", kw: ["洛雪", "LX Music", "开放 API", "Open API", "音量", "播放进度"]),
         player("permissions", "Pear Desktop 接口", kw: ["Pear", "YouTube Music", "API", "MV", "播客", "播放队列"]),
+        player("permissions", "ytm-rs 接口", kw: ["ytm-rs", "YouTube Music", "Stream Deck", "随机", "循环", "喜欢", "音量", "播放进度"]),
         player("permissions", "歌词引擎", kw: ["lyrimuse-engine", "collector", "launchd", "服务", "运行状态", "后台采集服务", "后台服务", "采集"]),
         player("linkage", "播放器联动", kw: ["启动", "退出", "联动"]),
         player("linkage", "启动时打开播放器", kw: ["联动", "启动播放器", "打开 Lyrimuse 时启动"]),
@@ -477,6 +521,7 @@ public enum SettingsSearchCatalog {
         surface(.overlay, "描边粗细", kw: ["描边", "粗细", "粗", "细", "outline", "width"], group: "颜色"),
         surface(.overlay, "文字不透明度", kw: ["透明度", "透明", "不透明度", "淡", "遮挡", "opacity", "transparency"], group: "颜色"),
         surface(.overlay, "未唱颜色", kw: ["卡拉OK", "未唱", "未唱颜色", "逐字", "karaoke", "跟随封面"], group: "颜色"),
+        surface(.overlay, "译文颜色", kw: ["翻译", "副行", "文字颜色", "跟随正文"], group: "颜色"),
         surface(.overlay, "背景颜色", kw: ["背景", "透明"], group: "颜色"),
         surface(.overlay, "毛玻璃背景", kw: ["模糊", "玻璃", "blur"], group: "颜色"),
         surface(.overlay, "玻璃浓淡", kw: ["模糊", "玻璃", "毛玻璃", "浓淡", "blur", "强度", "薄", "厚", "材质"], group: "颜色"),
@@ -557,7 +602,7 @@ public enum SettingsSearchCatalog {
         surface(.notch, "广告时收起", kw: ["自动隐藏", "收起", "缩回", "广告", "插播", "Spotify", "YouTube Music", "ad"], group: "行为"),
         surface(.notch, "全屏时隐藏", kw: ["全屏", "隐藏", "自动隐藏", "遮挡", "看视频", "收起歌词", "fullscreen"], group: "行为"),
         surface(.notch, "锁屏时显示", kw: ["锁屏", "锁定", "锁屏歌词", "锁屏显示", "lock screen"], group: "行为"),
-        surface(.notch, "收听里程碑", kw: ["里程碑", "第 100 次", "累计", "报喜", "纪念", "Last.fm"], group: "行为"),
+        surface(.notch, "收听里程碑", kw: ["里程碑", "第 100 次", "累计", "报喜", "纪念", "Last.fm", "ListenBrainz"], group: "行为"),
         surface(.notch, "换歌时显示歌名", kw: ["换歌", "切歌", "歌名", "歌手", "刘海", "滑出", "掉下来", "换歌翻牌"], group: "行为"),
         surface(.notch, "按音量键时提示", kw: ["音量", "音量键", "音量提示", "重复", "两个音量", "系统提示", "HUD", "volume"], group: "行为"),
         surface(.notch, "触控板手势", kw: ["手势", "滑动", "切歌", "音量", "双指", "trackpad", "swipe"], group: "行为"),
@@ -587,7 +632,7 @@ public enum SettingsSearchCatalog {
         surface(.menuBar, "无歌词时显示歌名", kw: ["歌名", "兜底", "没有歌词"], group: "行为"),
         surface(.menuBar, "暂停时保留歌词", kw: ["暂停", "保留", "收起", "图标"], group: "行为"),
         surface(.menuBar, "面板", kw: ["面板格子", "格子", "左键面板", "控制中心", "排列", "换位", "尺寸", "按钮", "正在播放卡"]),
-        surface(.menuBar, "底栏", kw: ["面板底栏", "设置", "版本号", "Last.fm", "Discord", "退出"], group: "面板"),
+        surface(.menuBar, "底栏", kw: ["面板底栏", "设置", "版本号", "Last.fm", "ListenBrainz", "Discord", "退出"], group: "面板"),
         surface(.menuBar, "恢复默认", sub: "不含宽度和「菜单栏歌词」开关", kw: ["重置"]),
 
 
@@ -610,11 +655,14 @@ public enum SettingsSearchCatalog {
                  kw: ["更多", "⋯", "进度", "跳转", "校准", "偏移", "喜欢", "随机", "循环", "音量"], group: "布局"),
         touchBar("展开时隐藏功能栏", sub: "歌词占满整条触控栏；需要调节亮度、音量等时，请先点按左端的 ✕ 收起歌词",
                  kw: ["功能栏", "Control Strip", "全宽", "占满", "亮度", "音量"], group: "布局"),
+        touchBar("隐藏收起键", sub: "歌词左端不显示收起键，可在「更多」页左端或用快捷键收起",
+                 kw: ["收起键", "✕", "关闭按钮", "叉", "左端", "收起", "快捷键"], group: "布局"),
         touchBar("系统功能栏", sub: "触控栏右侧的亮度、音量等系统按键，可在「系统设置 › 键盘 › 触控栏设置…」中增减或调整顺序",
                  kw: ["功能栏", "Control Strip", "触控栏设置", "自定义功能栏", "系统设置", "亮度", "音量", "Siri"],
                  group: "布局"),
         touchBar("开始播放时自动展开", kw: ["自动", "展开", "播放", "弹出", "行为"], group: "行为"),
         touchBar("暂停时自动收起", kw: ["自动", "收起", "暂停", "隐藏", "行为"], group: "行为"),
+        touchBar("暂停多久后收起", kw: ["等待", "延时", "延迟", "时长", "秒", "分钟", "太快", "暂停", "收起"], group: "行为"),
         touchBar("纯音乐/无歌词时收起", kw: ["自动", "收起", "纯音乐", "无歌词", "没有歌词", "隐藏", "行为"], group: "行为"),
         touchBar("输入时收起", kw: ["自动", "收起", "打字", "输入", "输入法", "候选", "输入建议", "选字", "行为"], group: "行为"),
         touchBar("恢复默认", sub: "不含「触控栏歌词」开关", kw: ["重置"]),
@@ -622,6 +670,8 @@ public enum SettingsSearchCatalog {
         // ---- 歌词显示 › 歌词窗口 ----
         // 预览下面那张卡「歌词窗口 [打开]」。搜「打开歌词窗口」另有快捷键那一条,各跳各的。
         lyricsWindow("歌词窗口", kw: ["打开", "打开歌词窗口", "窗口"]),
+        // 「全部设置」抽屉「内容」组里的一行,两种尺寸都有;停播页、播放记录、菜单栏「今日收听」读哪个账号。
+        lyricsWindow("统计来源", kw: ["Last.fm", "ListenBrainz", "数据来源", "停播页", "播放记录", "今日收听", "收听次数", "你的常听", "自动", "喜欢"], group: "内容"),
         // 「网页歌词」那一组:编辑台工具栏「网页歌词」浮层和「全部设置」抽屉「网页歌词」组(19 章),两种尺寸都有。
         // 开关那一行跟组同名,不再挂组名,路径停在「歌词窗口」。
         lyricsWindow("网页歌词", sub: "在浏览器中显示歌词窗口",
@@ -702,6 +752,8 @@ public enum SettingsSearchCatalog {
                      kw: ["对齐", "左对齐", "居中", "右对齐", "靠左", "靠右", "对唱", "alignment"], group: "布局"),
         lyricsWindow("控件大小", sub: "放大播放控制和其他按钮，网页歌词同样生效",
                      kw: ["按钮", "放大", "缩放", "播放控制", "触屏", "投屏", "手机", "完整", "control size"], group: "布局"),
+        lyricsWindow("歌名大小", sub: "放大歌名和歌手，网页歌词同样生效",
+                     kw: ["歌名", "歌手", "专辑", "标题", "曲目信息", "放大", "缩放", "完整", "title size"], group: "布局"),
         lyricsWindow("读音", kw: ["罗马音", "罗马字", "注音", "拼音", "粤拼", "发音", "显示读音"], group: "内容"),
         lyricsWindow("译文", kw: ["翻译", "显示译文"], group: "内容"),
         lyricsWindow("进度条", sub: "关闭后，仅在悬停显示播放控制时出现",
@@ -734,6 +786,7 @@ public enum SettingsSearchCatalog {
 
         // ---- 通用 ----
         general("菜单栏图标", kw: ["图标", "状态栏", "12 款", "图标样式", "风格"], group: "菜单栏与 Dock"),
+        general("App 图标", kw: ["图标", "彩色", "程序坞图标", "Dock 图标", "软件图标"], group: "菜单栏与 Dock"),
         general("专辑封面", kw: ["封面", "图标", "用封面当图标", "图标换成专辑封面"], group: "菜单栏与 Dock"),
         general("图标大小", kw: ["图标", "大小", "尺寸", "放大", "缩小"], group: "菜单栏与 Dock"),
         general("图标动画", kw: ["动画", "图标", "律动"], group: "菜单栏与 Dock"),
@@ -765,6 +818,7 @@ public enum SettingsSearchCatalog {
         softwareUpdate("自动检查", sub: "每天检查一次新版本", kw: ["更新", "自动"], group: "更新设置"),
         softwareUpdate("自动下载并安装", sub: "在后台下载，空闲时自动安装", kw: ["更新", "自动"], group: "更新设置"),
         softwareUpdate("测试版更新", sub: "预发布版本，可能不稳定", kw: ["beta", "测试版", "预发布"], group: "更新设置"),
+        softwareUpdate("更新源", kw: ["镜像", "国内", "下载慢", "Cloudflare", "GitHub", "mirror", "China", "update source"], group: "更新设置"),
         about("反馈问题", sub: "在 GitHub 新建 issue，自动附带版本、系统与播放器信息", kw: ["issue", "bug", "反馈", "建议", "github", "邮件", "邮箱", "email"], group: "更新与帮助"),
         about("使用求助", sub: "在 GitHub 讨论区的问答分类中提问", kw: ["discussion", "求助", "提问", "问答", "help"], group: "更新与帮助"),
         about("功能清单", sub: "全部功能、所在位置及默认状态", kw: ["全部功能", "功能列表", "功能介绍", "默认", "设置项", "features"], group: "更新与帮助"),
@@ -779,12 +833,70 @@ public enum SettingsSearchCatalog {
         about("运行日志", sub: "歌词引擎的原始日志，供自行排查", kw: ["日志", "log", "排查", "访达"], group: "诊断与数据"),
         about("数据文件夹", sub: "纯文本格式，不含账号凭证、外观与快捷键；完整迁移请使用「备份与迁移」",
               kw: ["config", "data", "配置", "数据", "文件夹", "路径", "Application Support"], group: "诊断与数据"),
-        about("发送匿名使用数据", sub: "用于改进 Lyrimuse：版本、系统、用了哪些功能和崩溃报告，不含歌名和账号",
+        about("发送匿名使用数据", sub: "用于改进 Lyrimuse：版本、系统、用了哪些功能、性能和崩溃报告，不含歌名和账号",
               kw: ["遥测", "telemetry", "analytics", "统计", "隐私", "privacy", "匿名"], group: "诊断与数据"),
         about("缓存", sub: "可重新获取的封面与查询结果", kw: ["cache", "清理", "空间", "磁盘", "Caches"], group: "诊断与数据"),
 
         // ---- 账号 ----
         account("listenBrainz", path: ["ListenBrainz"], "账号信息", kw: ["ListenBrainz", "token", "令牌", "用户名", "连接"]),
+        account("listenBrainz", path: ["ListenBrainz"], "提交收听到 ListenBrainz", kw: ["ListenBrainz", "scrobble", "提交", "暂停", "关闭"]),
+        // 「补交」作别名标题:各语言的叫法(英文 Backfill)都搜得到,两个账号这一条写法相同。
+        account("listenBrainz", path: ["ListenBrainz"], "待补交的收听", alt: ["补交"],
+                kw: ["ListenBrainz", "补交", "补提交", "回填", "本机", "历史", "收听日志", "补交本机记录", "删除",
+                     "pending", "unsent", "offline"]),
+        account("listenBrainz", path: ["ListenBrainz", "统计"], sectionValue: "stats", "最近收听",
+                kw: ["ListenBrainz", "统计", "今天", "近 7 天", "累计", "最近记录", "正在播放", "第 N 次", "喜欢", "删除", "翻页", "收起"]),
+        account("listenBrainz", path: ["ListenBrainz", "统计"], sectionValue: "stats", "收听历史",
+                sub: "同步进度显示在页头，统计卡右键可重新读取",
+                kw: ["ListenBrainz", "第 N 次", "收听次数", "同步", "导出", "重新同步", "重新读取", "右键"]),
+        account("listenBrainz", path: ["ListenBrainz", "榜单"], sectionValue: "chart", "收听最多",
+                kw: ["ListenBrainz", "榜单", "排行", "Top", "歌曲", "专辑", "歌手", "排名变化"]),
+        account("listenBrainz", path: ["ListenBrainz", "足迹"], sectionValue: "footprint", "收听足迹",
+                kw: ["ListenBrainz", "足迹", "热力图", "收听热力图", "里程碑", "连续"]),
+        account("listenBrainz", path: ["ListenBrainz", "足迹"], sectionValue: "footprint", "收听时段",
+                kw: ["ListenBrainz", "足迹", "时段", "几点", "一天中"]),
+        account("listenBrainz", path: ["ListenBrainz", "足迹"], sectionValue: "footprint", "歌手地区分布",
+                kw: ["ListenBrainz", "足迹", "地区", "国家", "歌手"]),
+        account("listenBrainz", path: ["ListenBrainz", "足迹"], sectionValue: "footprint", "那年今日",
+                kw: ["ListenBrainz", "足迹", "去年今天", "回顾"]),
+        account("listenBrainz", path: ["ListenBrainz", "规则"], sectionValue: "settings", "提交规则", kw: ["ListenBrainz", "scrobble", "提交", "记录", "规则"]),
+        account("listenBrainz", path: ["ListenBrainz", "规则"], sectionValue: "settings", "匹配模式",
+                kw: ["ListenBrainz", "MusicBrainz", "MBID", "写法", "匹配", "专辑", "Single", "EP", "合唱", "歌手", "歌名", "繁简"]),
+        // 「匹配模式」选了「自定义」才出现的两行,同 Last.fm 页。
+        account("listenBrainz", path: ["ListenBrainz", "规则"], sectionValue: "settings", "歌名",
+                kw: ["ListenBrainz", "歌名", "曲名", "繁简", "改写", "匹配", "编目", "自定义"]),
+        account("listenBrainz", path: ["ListenBrainz", "规则"], sectionValue: "settings", "歌手",
+                kw: ["ListenBrainz", "歌手", "合唱", "第一位", "改写", "匹配", "编目", "自定义"]),
+        account("listenBrainz", path: ["ListenBrainz", "规则"], sectionValue: "settings", "提交时机",
+                kw: ["ListenBrainz", "scrobble", "50%", "曲终"]),
+        account("listenBrainz", path: ["ListenBrainz", "规则"], sectionValue: "settings", "提交短于 30 秒的曲目",
+                kw: ["ListenBrainz", "scrobble", "短曲"]),
+        account("listenBrainz", path: ["ListenBrainz", "规则"], sectionValue: "settings", "提交收听的播放器",
+                kw: ["ListenBrainz", "scrobble", "播放器", "排除", "不提交", "浏览器", "Spotify", "重复"]),
+        account("listenBrainz", path: ["ListenBrainz", "规则"], sectionValue: "settings", "从 Last.fm 同步",
+                kw: ["ListenBrainz", "Last.fm", "同步", "导入", "iPhone", "历史", "重复", "Pro", "迁移", "30 天", "import", "migrate"]),
+        account("listenBrainz", path: ["ListenBrainz", "规则"], sectionValue: "settings", "自动同步",
+                kw: ["ListenBrainz", "Last.fm", "同步", "自动", "每小时", "iPhone", "桥接", "Pro"]),
+        account("listenBrainz", path: ["ListenBrainz", "规则"], sectionValue: "settings", "从文件导入",
+                kw: ["ListenBrainz", "Last.fm", "导入", "文件", "导出", "JSON", "CSV", "历史", "补交", "迁移", "搬家", "旧记录",
+                     "lastfm.ghan.nl", "ghan", "lastfmstats", "lastfmstats.com"]),
+        account("lastfm", path: ["Last.fm"], "账号信息", kw: ["Last.fm", "账号", "用户名", "连接", "断开", "API Key", "Pro"]),
+        account("lastfm", path: ["Last.fm"], "Scrobble 到 Last.fm", kw: ["Last.fm", "scrobble", "提交", "暂停", "关闭"]),
+        account("lastfm", path: ["Last.fm"], "待补交的收听", alt: ["补交"],
+                kw: ["Last.fm", "scrobble", "补交", "补提交", "回填", "本机", "两周", "删除",
+                     "pending", "unsent", "offline"]),
+        account("lastfm", path: ["Last.fm", "统计"], sectionValue: "stats", "最近记录",
+                kw: ["Last.fm", "统计", "今天", "近 7 天", "累计", "最近收听", "正在播放", "第 N 次", "喜欢"]),
+        account("lastfm", path: ["Last.fm", "榜单"], sectionValue: "chart", "收听最多",
+                kw: ["Last.fm", "榜单", "排行", "Top", "歌曲", "专辑", "歌手", "排名变化"]),
+        account("lastfm", path: ["Last.fm", "足迹"], sectionValue: "onThisDay", "收听足迹",
+                kw: ["Last.fm", "足迹", "热力图", "收听热力图", "里程碑", "连续"]),
+        account("lastfm", path: ["Last.fm", "足迹"], sectionValue: "onThisDay", "收听时段",
+                kw: ["Last.fm", "足迹", "时段", "几点", "一天中"]),
+        account("lastfm", path: ["Last.fm", "足迹"], sectionValue: "onThisDay", "歌手地区分布",
+                kw: ["Last.fm", "足迹", "地区", "国家", "歌手"]),
+        account("lastfm", path: ["Last.fm", "足迹"], sectionValue: "onThisDay", "那年今日",
+                kw: ["Last.fm", "足迹", "去年今天", "回顾"]),
         account("lastfm", path: ["Last.fm", "规则"], sectionValue: "settings", "Scrobble 规则", kw: ["Last.fm", "scrobble", "记录", "规则"]),
         account("lastfm", path: ["Last.fm", "规则"], sectionValue: "settings", "匹配模式", kw: ["Last.fm", "scrobble", "合唱", "歌手", "歌名", "曲名", "繁简", "匹配"]),
         // 「匹配模式」选了「自定义」才出现的两个维度。照样登记:用户搜「繁简」「合唱」时
@@ -795,6 +907,10 @@ public enum SettingsSearchCatalog {
         account("lastfm", path: ["Last.fm", "规则"], sectionValue: "settings", "Scrobble 时机", kw: ["Last.fm", "scrobble", "50%", "曲终"]),
         account("lastfm", path: ["Last.fm", "规则"], sectionValue: "settings", "Scrobble 短于 30 秒的曲目", kw: ["Last.fm", "scrobble", "短曲"]),
         account("lastfm", path: ["Last.fm", "规则"], sectionValue: "settings", "Scrobble 的播放器", kw: ["Last.fm", "scrobble", "播放器", "排除", "不上送", "浏览器"]),
+        account("lastfm", path: ["Last.fm", "规则"], sectionValue: "settings", "从 ListenBrainz 同步",
+                kw: ["Last.fm", "ListenBrainz", "同步", "导入", "Spotify", "来源", "重复", "import", "migrate"]),
+        account("lastfm", path: ["Last.fm", "规则"], sectionValue: "settings", "自动同步",
+                kw: ["Last.fm", "ListenBrainz", "同步", "自动", "每小时", "Spotify", "来源"]),
         account("stateRelay", path: ["网页推送"], "连接信息", kw: ["中继", "网页", "relay", "worker", "推送"]),
         account("bark", path: ["推送提醒"], "推送渠道", kw: ["推送", "渠道", "通知", "添加渠道", "发送测试", "webhook", "Bark", "Telegram", "钉钉", "飞书",
                                                         "企业微信", "Discord", "Slack", "Server酱", "ntfy", "通用 Webhook",

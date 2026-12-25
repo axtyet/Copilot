@@ -611,22 +611,24 @@ var lyricSourceFailureProbes = map[string]struct {
 	get func() string
 	set func(string)
 }{
-	lyricSourceNetease:     {neteaseLastFailureReasonNow, neteaseSetLastFailureReason},
-	lyricSourceQQ:          {qqLastFailureReasonNow, qqSetLastFailureReason},
-	lyricSourceLyricFind:   {ytmusicLastFailureReasonNow, ytmusicSetLastFailureReason},
-	lyricSourceDeezer:      {deezerLastFailureReasonNow, deezerSetLastFailureReason},
-	lyricSourceAppleMusic:  {applemusicLastFailureReasonNow, applemusicSetLastFailureReason},
-	lyricSourceSoda:        {sodaLastFailureReasonNow, sodaSetLastFailureReason},
-	lyricSourceZing:        {zingLastFailureReasonNow, zingSetLastFailureReason},
-	lyricSourceLRCLIB:      {lrclibLastFailureNow, lrclibSetLastFailure},
-	lyricSourceKugou:       {kugouLastFailureNow, kugouSetLastFailure},
-	lyricSourceKuwo:        {kuwoLastFailureNow, kuwoSetLastFailure},
-	lyricSourceMigu:        {miguLastFailureNow, miguSetLastFailure},
-	lyricSourceAMLL:        {amllLastFailureNow, amllSetLastFailure},
-	lyricSourcePetitLyrics: {petitLastFailureNow, petitSetLastFailure},
-	lyricSourceVibe:        {vibeLastFailureNow, vibeSetLastFailure},
-	lyricSourceGenie:       {genieLastFailureNow, genieSetLastFailure},
-	lyricSourceMegalobiz:   {megalobizLastFailureNow, megalobizSetLastFailure},
+	lyricSourceNetease:      {neteaseLastFailureReasonNow, neteaseSetLastFailureReason},
+	lyricSourceQQ:           {qqLastFailureReasonNow, qqSetLastFailureReason},
+	lyricSourceLyricFind:    {ytmusicLastFailureReasonNow, ytmusicSetLastFailureReason},
+	lyricSourceDeezer:       {deezerLastFailureReasonNow, deezerSetLastFailureReason},
+	lyricSourceAppleMusic:   {applemusicLastFailureReasonNow, applemusicSetLastFailureReason},
+	lyricSourceSoda:         {sodaLastFailureReasonNow, sodaSetLastFailureReason},
+	lyricSourceZing:         {zingLastFailureReasonNow, zingSetLastFailureReason},
+	lyricSourceLRCLIB:       {lrclibLastFailureNow, lrclibSetLastFailure},
+	lyricSourceKugou:        {kugouLastFailureNow, kugouSetLastFailure},
+	lyricSourceKuwo:         {kuwoLastFailureNow, kuwoSetLastFailure},
+	lyricSourceMigu:         {miguLastFailureNow, miguSetLastFailure},
+	lyricSourceAMLL:         {amllLastFailureNow, amllSetLastFailure},
+	lyricSourcePetitLyrics:  {petitLastFailureNow, petitSetLastFailure},
+	lyricSourceVibe:         {vibeLastFailureNow, vibeSetLastFailure},
+	lyricSourceGenie:        {genieLastFailureNow, genieSetLastFailure},
+	lyricSourceMegalobiz:    {megalobizLastFailureNow, megalobizSetLastFailure},
+	lyricSourceBetterLyrics: {betterLyricsLastFailureNow, betterLyricsSetLastFailure},
+	lyricSourceUnison:       {unisonLastFailureNow, unisonSetLastFailure},
 }
 
 // clearLyricSourceFailuresForTest 把各源的失败原因和网易云的「成功过」标记清掉,测试结束时还原。
@@ -1193,7 +1195,7 @@ func TestProviderRegistrySongwritersRankMatches(t *testing.T) {
 	}
 }
 
-// 纯文本回退的档位:登记表的 PlainText、plainTextFallbackFromScored 的实际表现、迁移前按源名写的那一版
+// 纯文本回退的档位:登记表的 PlainText、plainTextFallbackFor 的实际表现、迁移前按源名写的那一版
 // (expectedPlainTextFallbackFromScored)的表现三样一致;没登记的名字是普通那一档。
 func TestProviderRegistryPlainTextOrderMatches(t *testing.T) {
 	const ref = "registry-guard-ref"
@@ -1202,10 +1204,10 @@ func TestProviderRegistryPlainTextOrderMatches(t *testing.T) {
 	}
 	picked := 0
 	for i, p := range registryGuardScoredPools(3000) {
-		al, as := plainTextFallbackFromScored(p)
+		al, as := plainTextFallbackFor(p, plainTextQuery{})
 		bl, bs := expectedPlainTextFallbackFromScored(p)
 		if al != bl || as != bs {
-			t.Fatalf("第 %d 组候选池:plainTextFallbackFromScored=%q/%q,迁移前=%q/%q\n%+v", i, as, al, bs, bl, p)
+			t.Fatalf("第 %d 组候选池:plainTextFallbackFor=%q/%q,迁移前=%q/%q\n%+v", i, as, al, bs, bl, p)
 		}
 		if as != "" {
 			picked++
@@ -1221,8 +1223,8 @@ func TestProviderRegistryPlainTextOrderMatches(t *testing.T) {
 	}
 	seen := map[PlainTextOrder]bool{}
 	for _, d := range registryDescriptors() {
-		_, behind := plainTextFallbackFromScored([]scoredLyricCandidateResult{plain(ref), plain(d.Name)})
-		_, ahead := plainTextFallbackFromScored([]scoredLyricCandidateResult{plain(d.Name), plain(ref)})
+		_, behind := plainTextFallbackFor([]scoredLyricCandidateResult{plain(ref), plain(d.Name)}, plainTextQuery{})
+		_, ahead := plainTextFallbackFor([]scoredLyricCandidateResult{plain(d.Name), plain(ref)}, plainTextQuery{})
 		_, wasBehind := expectedPlainTextFallbackFromScored([]scoredLyricCandidateResult{plain(ref), plain(d.Name)})
 		_, wasAhead := expectedPlainTextFallbackFromScored([]scoredLyricCandidateResult{plain(d.Name), plain(ref)})
 		if behind != wasBehind || ahead != wasAhead {
@@ -1238,7 +1240,7 @@ func TestProviderRegistryPlainTextOrderMatches(t *testing.T) {
 			t.Fatalf("%s:排在后面时选了 %q、排在前面时选了 %q,不是三档里的任何一档", d.Name, behind, ahead)
 		}
 		if d.PlainText != want {
-			t.Errorf("%s:登记表 PlainText=%v,plainTextFallbackFromScored 表现为 %v", d.Name, d.PlainText, want)
+			t.Errorf("%s:登记表 PlainText=%v,plainTextFallbackFor 表现为 %v", d.Name, d.PlainText, want)
 		}
 		seen[want] = true
 	}
@@ -1326,6 +1328,7 @@ func TestProviderRegistryPageURLMatches(t *testing.T) {
 	samples := []string{
 		"https://www.megalobiz.com/lrc/maker/Some+Song.54321",
 		"https://github.com/amll-dev/amll-ttml-db/blob/main/ncm-lyrics/123.ttml",
+		"https://unison.betterlyrics.org/song/vid_-00001",
 		"http://www.megalobiz.com/lrc/maker/Some+Song.54321",
 		"https://example.com/lyrics/1",
 		"",
@@ -1358,29 +1361,33 @@ func TestProviderRegistryPageURLMatches(t *testing.T) {
 // 特权位跟这张期望表逐项相等:给一个源加减特权要改这张表。
 func TestProviderRegistryPrivilegesMatchExpected(t *testing.T) {
 	want := map[string]builtinPrivileges{
-		lyricSourceNetease:         privLocalClientIdentity | privTrackIDPublish | privPeripheral | privPlayerNoVocals,
-		lyricSourceQQ:              privLocalClientIdentity | privTrackIDPublish | privPlayerNoVocals,
-		lyricSourceKugou:           privLocalClientIdentity | privOfflineLeg,
-		lyricSourceLRCLIB:          0,
-		lyricSourceAMLL:            privPlaybackTrackIDs | privTrackIDConsume | privBorrowFromPeers | privRefetchByID,
-		lyricSourceLyricFind:       privLocalClientIdentity | privPlaybackTrackIDs,
-		lyricSourceKuwo:            privLocalClientIdentity | privOfflineLeg,
-		lyricSourceMigu:            0,
-		lyricSourceDeezer:          0,
-		lyricSourceAppleMusic:      privLocalClientIdentity | privPlaybackTrackIDs | privPlayerNoVocals | privRefetchByID,
-		lyricSourceSoda:            privLocalClientIdentity | privPlaybackTrackIDs,
-		lyricSourceVibe:            0,
-		lyricSourceGenie:           0,
-		lyricSourcePetitLyrics:     0,
-		lyricSourceZing:            privBreakerControl,
-		lyricSourceMegalobiz:       0,
-		kkboxLocalLyricsSource:     privLocalClientIdentity,
-		amazonLocalLyricsSource:    privLocalClientIdentity,
-		lxMusicLocalLyricsSource:   privLocalClientIdentity,
-		anyListenLocalLyricsSource: privLocalClientIdentity,
-		localFileLyricsSource:      privLocalClientIdentity,
-		importLyricsSource:         privLocalClientIdentity,
-		spotifyLocalLyricsSource:   privLocalClientIdentity | privPlayerNoVocals,
+		lyricSourceNetease:           privLocalClientIdentity | privTrackIDPublish | privPeripheral | privPlayerNoVocals,
+		lyricSourceQQ:                privLocalClientIdentity | privTrackIDPublish | privPlayerNoVocals,
+		lyricSourceKugou:             privLocalClientIdentity | privOfflineLeg,
+		lyricSourceLRCLIB:            0,
+		lyricSourceAMLL:              privPlaybackTrackIDs | privTrackIDConsume | privBorrowFromPeers | privRefetchByID,
+		lyricSourceLyricFind:         privLocalClientIdentity | privPlaybackTrackIDs,
+		lyricSourceKuwo:              privLocalClientIdentity | privOfflineLeg,
+		lyricSourceMigu:              0,
+		lyricSourceDeezer:            0,
+		lyricSourceAppleMusic:        privLocalClientIdentity | privPlaybackTrackIDs | privPlayerNoVocals | privRefetchByID,
+		lyricSourceSoda:              privLocalClientIdentity | privPlaybackTrackIDs,
+		lyricSourceVibe:              0,
+		lyricSourceGenie:             0,
+		lyricSourcePetitLyrics:       0,
+		lyricSourceZing:              privBreakerControl,
+		lyricSourceMegalobiz:         0,
+		lyricSourceBetterLyrics:      0,
+		lyricSourceUnison:            0,
+		kkboxLocalLyricsSource:       privLocalClientIdentity,
+		amazonLocalLyricsSource:      privLocalClientIdentity,
+		lxMusicLocalLyricsSource:     privLocalClientIdentity,
+		anyListenLocalLyricsSource:   privLocalClientIdentity,
+		ytmRsLocalLyricsSource:       privLocalClientIdentity,
+		streetVoiceLocalLyricsSource: privLocalClientIdentity,
+		localFileLyricsSource:        privLocalClientIdentity,
+		importLyricsSource:           privLocalClientIdentity,
+		spotifyLocalLyricsSource:     privLocalClientIdentity | privPlayerNoVocals,
 	}
 	got := map[string]builtinPrivileges{}
 	for _, d := range registryDescriptors() {
@@ -1488,8 +1495,13 @@ func TestProviderRegistryPrivilegesMatchCode(t *testing.T) {
 		}
 		body = body[start:]
 		body = body[:strings.Index(body, "\n}\n")]
-		if !containsCode(body, "r, ok := "+name+"LocalLyric(q.Artist, q.SourceTitle,") || containsCode(body, name+"Lyric(") {
-			t.Errorf("%s 的 ResolveOffline 应只读它自己的本机那份(%sLocalLyric),不调联网的入口:\n%s", name, name, body)
+		// 酷我这个源有两家客户端(酷我音乐、波点音乐)的本机歌词,经 kuwoOnDeviceLyric 按在放的是谁排先后。
+		local := name + "LocalLyric("
+		if name == "kuwo" {
+			local = "kuwoOnDeviceLyric("
+		}
+		if !containsCode(body, "r, ok := "+local+"q.Artist, q.SourceTitle,") || containsCode(body, name+"Lyric(") {
+			t.Errorf("%s 的 ResolveOffline 应只读客户端落在本机的那份(%s),不调联网的入口:\n%s", name, local, body)
 		}
 	}
 	if len(offlineImpl) == 0 {

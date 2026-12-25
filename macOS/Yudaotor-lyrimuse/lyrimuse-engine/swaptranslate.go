@@ -8,8 +8,19 @@ import (
 )
 
 // swapTranslationTimeout 换正文之前先机翻新正文最多等多久。超时就照常换,换上之后由
-// translateAfterLyricsSwapLocked 接着补。
+// translateAfterLyricsSwapLocked 接着补。大模型这一级开着时改等 translationRoundTimeout(见 swapTranslationWait)。
 var swapTranslationTimeout = 30 * time.Second
+
+// swapTranslationWait:大模型这一级开着、账号凑齐时跟补翻译一整轮等一样久(不能比补翻译更早掐断大模型),别的翻译源仍按
+// swapTranslationTimeout。见 10 章决策 29、114。
+func swapTranslationWait() time.Duration {
+	if features().translationEngineOn(userKeyServiceLLM) {
+		if _, ok := userKeyTranslateAccount(userKeyServiceLLM); ok {
+			return max(swapTranslationTimeout, translationRoundTimeout)
+		}
+	}
+	return swapTranslationTimeout
+}
 
 // swapTranslation 播放中自动换正文时预先翻好的新译文(见 prepareSwapTranslation)。零值 = 没有。
 type swapTranslation struct {
@@ -24,7 +35,7 @@ type swapTranslation struct {
 // 要翻的行,都不翻。调用方不持有 enrichMu。翻不成返回零值,换正文照常进行。
 func prepareSwapTranslation(ctx context.Context, key, artist, title string, picked *scoredLyricCandidateResult,
 	willSwap func(enrichEntry) bool) swapTranslation {
-	if picked == nil || picked.Lyrics == "" || !features().LyricsMachineTranslation {
+	if picked == nil || picked.Lyrics == "" || !features().machineTranslationOn() {
 		return swapTranslation{}
 	}
 	if cur := enrichPlayingKey.Load(); cur == nil || *cur != key {
@@ -41,17 +52,22 @@ func prepareSwapTranslation(ctx context.Context, key, artist, title string, pick
 	if !needed {
 		return swapTranslation{}
 	}
+	// 换上来的还是同一首歌,语种照条目记的。
+	songLang := e.SongLanguage
 	if translationUsable(enrichEntry{LyricsTr: bt(picked.LyricsTr), LyricsTrLang: picked.LyricsTrLang}, target) {
 		return swapTranslation{}
 	}
-	if !hasTranslatableLines(picked.Lyrics, target, artist, title) {
+	if !hasTranslatableLines(picked.Lyrics, target, artist, title, songLang) {
 		return swapTranslation{}
 	}
-	tctx, cancel := context.WithTimeout(ctx, swapTranslationTimeout)
+	tctx, cancel := context.WithTimeout(withTranslationSwitch(ctx), swapTranslationWait())
 	defer cancel()
 	started := time.Now()
-	res, err := machineTranslateLRC(tctx, translateClient, picked.Lyrics, target, artist, title)
+	res, err := machineTranslateLRC(tctx, translateClient, picked.Lyrics, target, artist, title, songLang)
 	took := time.Since(started).Seconds()
+	if err == nil && res.nothingToTranslate {
+		return swapTranslation{}
+	}
 	if err != nil || res.lrc == "" {
 		log.Printf("translate: %s could not translate the new lyrics before swapping them in (%.1fs), swapping without a translation", key, took)
 		return swapTranslation{}
@@ -61,12 +77,17 @@ func prepareSwapTranslation(ctx context.Context, key, artist, title string, pick
 	return swapTranslation{lyrics: picked.Lyrics, lrc: res.lrc, target: target}
 }
 
-// applyLocked 把预先翻好的译文挂到刚换上的正文上;正文对不上(锁外到锁内之间又被换过)或这一刻已经有能用的
-// 译文时不挂。写的字段跟 backfillTranslation 翻成时一致。调用方持有 enrichMu。
+// applyLocked 把预先翻好的译文挂到刚换上的正文上;正文对不上(锁外到锁内之间又被换过)、这一刻已经有能用的
+// 译文、预翻期间改了译文语言或关了机翻时不挂(同 backfillTranslation 落盘前那几道核对,10 章决策 91)。写的字段跟
+// backfillTranslation 翻成时一致。调用方持有 enrichMu。
 func (s swapTranslation) applyLocked(e *enrichEntry) {
 	if s.lrc == "" || !e.Lyrics.EqualString(s.lyrics) || translationUsable(*e, s.target) {
 		return
 	}
+	if !features().machineTranslationOn() || myMemoryLangCode(features().LyricsTranslationLanguage) != s.target {
+		return
+	}
+	e.keepNonMachineTranslation(s.target)
 	e.LyricsTr, e.LyricsTrSource, e.LyricsTrLang = bt(s.lrc), lyricsTrSourceMachine, s.target
 	e.TranslationLang = s.target
 	e.TranslationTS, e.TranslationRetryCount = 0, 0

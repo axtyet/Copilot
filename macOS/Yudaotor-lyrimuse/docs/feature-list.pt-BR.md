@@ -4,7 +4,7 @@
 
 [English](feature-list.md) · [简体中文](feature-list.zh-CN.md) · [繁體中文](feature-list.zh-Hant.md) · [日本語](feature-list.ja.md) · [한국어](feature-list.ko.md) · [Español](feature-list.es.md) · [Français](feature-list.fr.md) · [Deutsch](feature-list.de.md) · [Italiano](feature-list.it.md) · Português (Brasil) · [Tiếng Việt](feature-list.vi.md) · [Русский](feature-list.ru.md) · [Українська](feature-list.uk.md) · [ไทย](feature-list.th.md) · [Türkçe](feature-list.tr.md) · [हिन्दी](feature-list.hi.md)
 
-O Lyrimuse é um app para Mac de código aberto (GPL-3.0) de letras sincronizadas palavra por palavra, para macOS 14 ou posterior em Apple Silicon e Intel. Ele mostra a letra do Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Soda Music, KKBOX, Amazon Music, LX Music, Kaset, Pear Desktop, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, MyGo Music, Audirvana, Serato DJ, IINA, any-listen e do YouTube Music ou Spotify Web tocando em um navegador: flutuando sobre a mesa, ao lado do notch, na barra de menus, na Touch Bar ou em uma janela da letra completa, com tradução e pronúncia (pinyin, jyutping do cantonês, romaji do japonês, romanização do coreano). Faz scrobble no Last.fm e no ListenBrainz e pode mostrar no Discord o que você está ouvindo. A interface está disponível em inglês, chinês simplificado, chinês tradicional, japonês, coreano, espanhol, francês, alemão, italiano, português do Brasil, vietnamita, russo, ucraniano, tailandês, turco e híndi.
+O Lyrimuse é um app para Mac de código aberto (GPL-3.0) de letras sincronizadas palavra por palavra, para macOS 14 ou posterior em Apple Silicon e Intel. Ele mostra a letra do Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Bodian Music, Soda Music, KKBOX, StreetVoice, Amazon Music, LX Music, Kaset, Pear Desktop, ytm-rs, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, MyGo Music, Audirvana, Serato DJ, IINA, Any Listen, VLC e do YouTube Music ou Spotify Web tocando em um navegador: flutuando sobre a mesa, ao lado do notch, na barra de menus, na Touch Bar ou em uma janela da letra completa, com tradução e pronúncia (pinyin, jyutping do cantonês, Tâi-lô do min nan, romaji do japonês, romanização do coreano). Faz scrobble no Last.fm e no ListenBrainz e pode mostrar no Discord o que você está ouvindo. A interface está disponível em inglês, chinês simplificado, chinês tradicional, japonês, coreano, espanhol, francês, alemão, italiano, português do Brasil, vietnamita, russo, ucraniano, tailandês, turco e híndi.
 
 Esta lista reúne todos os recursos do Lyrimuse: o que cada um faz, onde fica nos ajustes e se vem ativado ou não depois da instalação; no final estão todos os ajustes da janela Ajustes. Ela é mantida junto com o código e atualizada a cada mudança.
 
@@ -58,8 +58,8 @@ Estes recursos vêm desativados depois da instalação. Ative-os antes nos ajust
 | [YouTube Music e Spotify Web no navegador](#feature-web-players) | Ajustes › Player › Web |
 | [Pular anúncios do YouTube Music automaticamente](#feature-skip-youtube-ads) | Ajustes › Player › Web › Pular anúncios do YouTube Music |
 | [Abrir e encerrar junto com o player](#feature-player-linkage) | Ajustes › Player › Abrir e encerrar › Abrir players ao iniciar |
-| [Scrobble no Last.fm e perfil de audição](#feature-lastfm) | Ajustes › Last.fm › Regras › Regras de scrobble |
-| [Scrobble também no ListenBrainz](#feature-listenbrainz) | Ajustes › Labs › ListenBrainz › Dados da conta |
+| [Scrobble no Last.fm e perfil de audição](#feature-lastfm) | Ajustes › Last.fm › Dados da conta |
+| [Scrobble também no ListenBrainz](#feature-listenbrainz) | Ajustes › ListenBrainz › Dados da conta |
 | [Mostrar no Discord o que você está ouvindo](#feature-discord) | Ajustes › Discord › Mostrar no Discord |
 | [Uma página web do que está tocando, para compartilhar](#feature-now-playing-page) | Ajustes › Labs › Push web › Dados da conexão |
 | [Resumos de audição diários, semanais, mensais e anuais](#feature-digests) | Ajustes › Alertas push › Canais |
@@ -73,9 +73,9 @@ Estes recursos vêm desativados depois da instalação. Ative-os antes nos ajust
 
 <a id="feature-lyric-sources"></a>
 
-### 16 fontes de letras, consultadas automaticamente
+### 18 fontes de letras, consultadas automaticamente
 
-NetEase Cloud Music, QQ Music, Kugou, Kuwo, Migu, LRCLIB, LyricFind, Deezer, AMLL, Soda Music, VIBE, Genie, PetitLyrics, Zing MP3, Megalobiz e Apple Music. Cada fonte pode ser desativada, reordenada ou testada para ver se está acessível agora.
+NetEase Cloud Music, QQ Music, Kugou, Kuwo, Migu, LRCLIB, LyricFind, Deezer, AMLL, Soda Music, VIBE, Genie, PetitLyrics, Zing MP3, Megalobiz, Better Lyrics, Unison e Apple Music. Cada fonte pode ser desativada, reordenada ou testada para ver se está acessível agora.
 
 - Ativado por padrão
 - Ajustes: Letra › Origem › Fontes de letras
@@ -129,7 +129,7 @@ Lê a fila do seu player e busca com antecedência a letra das próximas música
 
 ### Usar a letra que o seu player já salvou
 
-As letras que o Apple Music, o Spotify, o Kugou, o Kuwo, o KKBOX, o Amazon Music, o LX Music e o any-listen já salvaram neste Mac podem ser usadas diretamente: a mesma versão que o player mostra, e mais rápido (no Apple Music e no Spotify, só as músicas cuja letra o player já mostrou). No QQ Music e no NetEase Cloud Music, a música é reconhecida pela biblioteca local do player, então exatamente essa versão é obtida sem busca. No reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, MyGo Music, Audirvana, Serato DJ e IINA, e no Apple Music, no LX Music ou no any-listen quando tocam um arquivo local da sua biblioteca ou lista local, é usada a letra dentro do arquivo em reprodução ou um arquivo .lrc com o mesmo nome. QQ Music, Kuwo, NetEase Cloud Music e Kugou precisam de “Acesso Total ao Disco” para o Lyrimuse nos Ajustes do Sistema; sem isso, a letra continua sendo buscada on-line.
+As letras que o Apple Music, o Spotify, o Kugou, o Kuwo, o Bodian Music, o KKBOX, o Amazon Music, o LX Music e o Any Listen já salvaram neste Mac podem ser usadas diretamente: a mesma versão que o player mostra, e mais rápido (no Apple Music e no Spotify, só as músicas cuja letra o player já mostrou). O QQ Music lê a letra palavra por palavra do cache local do cliente QQ. No NetEase Cloud Music, a música é reconhecida pela biblioteca local do player, então exatamente essa versão é obtida sem busca. No reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, MyGo Music, Audirvana, Serato DJ, IINA e VLC, e no Apple Music, no LX Music ou no Any Listen quando tocam um arquivo local da sua biblioteca ou lista local, é usada a letra dentro do arquivo em reprodução ou um arquivo .lrc com o mesmo nome. QQ Music, Kuwo, NetEase Cloud Music e Kugou precisam de “Acesso Total ao Disco” para o Lyrimuse nos Ajustes do Sistema; sem isso, a letra continua sendo buscada on-line.
 
 - Desativado por padrão
 - Ajustes: Player › Permissões e serviços › Acesso Total ao Disco
@@ -228,7 +228,7 @@ Toda letra encontrada fica em cache no seu Mac e aparece sem conexão. Cada mús
 
 ### Tradução
 
-As traduções que vêm com a letra aparecem abaixo de cada linha. NetEase Cloud Music, QQ Music e Kugou traduzem para o chinês; a tradução automática segue o idioma da tradução que você escolher, entre 17. A letra flutuante, a janela da letra, o notch, a barra de menus e a Touch Bar decidem cada um se mostram a tradução. Aparece por padrão quando os idiomas do seu Mac incluem o chinês.
+As traduções que vêm com a letra aparecem abaixo de cada linha. NetEase Cloud Music, QQ Music e Kugou traduzem para o chinês; a tradução automática segue o idioma da tradução que você escolher, entre 20. A letra flutuante, a janela da letra, o notch, a barra de menus e a Touch Bar decidem cada um se mostram a tradução. Aparece por padrão quando o idioma do app é o chinês ou, se ele seguir o sistema, quando os idiomas do seu Mac incluem o chinês.
 
 - Ajustes: Letra › Idioma › Idioma da tradução
 - Ajustes: Exibição da letra › Letra flutuante › Conteúdo › Tradução
@@ -238,17 +238,19 @@ As traduções que vêm com a letra aparecem abaixo de cada linha. NetEase Cloud
 
 ### Traduzir quando não houver tradução
 
-Quando nenhuma fonte tem tradução, a letra é traduzida automaticamente. No macOS 15 ou posterior, com o idioma baixado, a tradução integrada da Apple faz isso no seu Mac e a letra não sai dele; caso contrário, as linhas a traduzir são enviadas ao Google Tradutor e depois ao MyMemory. Os idiomas de tradução são baixados no mesmo cartão.
+Quando nenhuma fonte tem tradução, a letra é traduzida automaticamente. No macOS 15 ou posterior, com o idioma baixado, a tradução integrada da Apple faz isso no seu Mac e a letra não sai dele; caso contrário, as linhas a traduzir são enviadas ao Google Tradutor e depois ao MyMemory. Os idiomas de tradução são baixados no mesmo cartão. Em “Fontes de tradução”, você ativa ou desativa cada fonte e as arrasta para a ordem que quiser. Lá também estão Microsoft Translator, DeepL e Niutrans, que precisam da sua própria chave de API, e o Bergamot, que traduz no Mac com os modelos de tradução do Firefox. O Google Tradutor também pode usar sua própria chave de API do Google Cloud. Modelo de IA envia a letra para um serviço compatível com OpenAI que você informar (OpenAI, Gemini, Claude, DeepSeek, OpenRouter, Groq, Qwen, Kimi, Zhipu GLM / Z.ai, SiliconFlow, Doubao / BytePlus) ou para um modelo rodando no seu Mac com Ollama ou LM Studio, e nesse caso ela não sai do Mac. Com apenas a tradução da Apple e o Bergamot ativados, a letra nunca é enviada a um tradutor online.
 
 - Desativado por padrão
 - Ajustes: Letra › Idioma › Traduzir quando não houver tradução
+- Ajustes: Letra › Idioma › Fontes de tradução
 - Ajustes: Letra › Idioma › Idiomas de tradução
+- Ajustes: Letra › Idioma › Modelos do Bergamot
 
 <a id="feature-romanization"></a>
 
 ### Pronúncia
 
-Romaji do japonês, romanização do coreano, pinyin do mandarim e jyutping do cantonês, palavra por palavra abaixo ou acima da letra, além de mais dezoito idiomas, como russo, tailandês, grego e hindi, pelo sistema oficial de cada idioma ou por uma norma ISO. O idioma é avaliado linha por linha, então numa música em chinês só a linha em japonês é marcada. Escolha aqui quais idiomas marcar; com a interface em chinês, o pinyin começa desativado. Cada exibição decide se mostra a pronúncia.
+Romaji do japonês, romanização do coreano, pinyin do mandarim, jyutping do cantonês e Tâi-lô do min nan, palavra por palavra abaixo ou acima da letra, além de mais dezoito idiomas, como russo, tailandês, grego e hindi, pelo sistema oficial de cada idioma ou por uma norma ISO. O idioma é avaliado linha por linha, então numa música em chinês só a linha em japonês é marcada. Escolha aqui quais idiomas marcar; com a interface em chinês, o pinyin começa desativado. Cada exibição decide se mostra a pronúncia.
 
 - Ativado por padrão
 - Ajustes: Letra › Idioma › Idiomas de pronúncia
@@ -263,7 +265,7 @@ Romaji do japonês, romanização do coreano, pinyin do mandarim e jyutping do c
 
 Mostra toda letra em chinês com caracteres simplificados ou tradicionais, seja qual for o idioma do próprio app.
 
-- Ajustes: Letra › Idioma › Escrita chinesa
+- Ajustes: Letra › Idioma › Converter caracteres chineses
 
 <a id="feature-split-join-lines"></a>
 
@@ -360,13 +362,14 @@ Enquanto o cursor está em um campo de texto, a letra na Touch Bar pode se recol
 
 ### Janela da letra
 
-Letra em página inteira inspirada na visualização de letras do Apple Music: capa desfocada ao fundo, a música inteira rolando até a linha atual, duetos separados por cantor, vocais de fundo em linha própria, notas longas que crescem e brilham. O fundo pode seguir a capa ou ser sólido, degradê ou vidro fosco, e o peso e o tamanho do texto, a cor da parte cantada, o alinhamento, as entrelinhas e o escurecimento e o desfoque das outras linhas podem ser alterados. A pronúncia e a tradução podem ter cada uma sua própria fonte, peso e cor. Abra-a pelo ícone da barra de menus ou por um atalho. A coluna da direita pode mudar para Histórico de reprodução: suas reproduções recentes no Last.fm quando conectado, ou os scrobbles pendentes quando não. A janela pode ficar sempre na frente ou em tela cheia, e os players compatíveis têm controle de volume no canto superior direito. Com o Apple Music, o menu ⋯ também oferece Adicionar à biblioteca e Sugerir menos.
+Letra em página inteira inspirada na visualização de letras do Apple Music: capa desfocada ao fundo, a música inteira rolando até a linha atual, duetos separados por cantor, vocais de fundo em linha própria, notas longas que crescem e brilham. O fundo pode seguir a capa ou ser sólido, degradê ou vidro fosco, e o peso e o tamanho do texto, a cor da parte cantada, o alinhamento, as entrelinhas e o escurecimento e o desfoque das outras linhas podem ser alterados. A pronúncia e a tradução podem ter cada uma sua própria fonte, peso e cor. Abra-a pelo ícone da barra de menus ou por um atalho. A coluna da direita pode mudar para Histórico de reprodução: suas reproduções recentes no Last.fm ou ListenBrainz quando conectado, ou os scrobbles pendentes quando não. A janela pode ficar sempre na frente ou em tela cheia, e os players compatíveis têm controle de volume no canto superior direito. Com o Apple Music, o menu ⋯ também oferece Adicionar à biblioteca e Sugerir menos.
 
 - Ajustes: Exibição da letra › Janela da letra › Janela da letra
 - Ajustes: Exibição da letra › Janela da letra › Fundo › Fundo
 - Ajustes: Atalhos de teclado › Abrir janela da letra
 - Ajustes: Exibição da letra › Janela da letra › Layout › Alinhamento
 - Ajustes: Exibição da letra › Janela da letra › Layout › Tamanho dos controles
+- Ajustes: Exibição da letra › Janela da letra › Layout › Tamanho do título
 - Ajustes: Exibição da letra › Janela da letra › Fonte › Escala do texto
 - Ajustes: Exibição da letra › Janela da letra › Layout › Entrelinhas
 - Ajustes: Exibição da letra › Janela da letra › Profundidade › Escurecer não cantado
@@ -431,7 +434,7 @@ Quando uma música tem um vídeo Canvas em loop no Spotify, a janela da letra em
 
 ### Panorama de audição entre músicas
 
-Quando nada está tocando, a janela da letra mostra a última música com uma linha da letra e um botão “Retomar”. Com o Last.fm conectado, também mostra quanto você ouviu hoje, nos últimos 7 dias e no total, uma tendência de 30 dias, “Neste dia” e suas reproduções recentes com capa.
+Quando nada está tocando, a janela da letra mostra a última música com uma linha da letra e um botão “Retomar”. Com o Last.fm ou o ListenBrainz conectado, também mostra quanto você ouviu hoje, nos últimos 7 dias e no total, uma tendência de 30 dias, “Neste dia” e suas reproduções recentes com capa.
 
 <a id="feature-look"></a>
 
@@ -609,7 +612,7 @@ O título e o artista de cada nova música deslizam para fora do notch por um in
 
 ### Marcos de audição
 
-Quando uma música chega à 100ª, 1.000ª ou 10.000ª reprodução, ou o seu total no Last.fm passa de um marco, o notch se abre para comemorar. Requer o Last.fm conectado.
+Quando uma música chega à 100ª, 1.000ª ou 10.000ª reprodução, ou o seu total de reproduções passa de um marco, o notch se abre para comemorar. Requer o Last.fm ou o ListenBrainz conectado.
 
 - Ativado por padrão
 - Ajustes: Exibição da letra › Notch › Comportamento › Marcos de audição
@@ -671,17 +674,18 @@ A letra em um navegador. “Letra na web” mostra exatamente o que a janela da 
 
 <a id="feature-players"></a>
 
-### Vinte e cinco players: escolha vários ou detecte automaticamente
+### Trinta players: escolha vários ou detecte automaticamente
 
-Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Soda Music, LX Music, any-listen, KKBOX, Amazon Music, o reAMP no estilo Winamp, o VOX, player local sem perdas e de alta resolução, o Pine Player, player local gratuito que toca quase todos os formatos, o clássico player local foobar2000, trazido do Windows, o Cog, player local de código aberto que também toca formatos chiptune e tracker, o player local Swinsian, feito para bibliotecas grandes, o Plexamp, player de música da Plex para o seu próprio servidor, o MyGo Music, player de código aberto que toca arquivos locais e adiciona outras fontes por plugins, o Audirvana, player de alta resolução para audiófilos, o Serato DJ, software de DJ muito usado por DJs profissionais, o IINA, player de mídia de código aberto baseado no mpv, o Kaset, app do YouTube Music, o Pear Desktop, app de desktop de código aberto para o YouTube Music, e o WeRead para audiolivros. Escolha vários de uma vez ou deixe no automático para seguir o que o macOS mostra em Reproduzindo. O rádio do Apple Music também funciona, mostrando o nome e o logotipo da estação enquanto o apresentador fala.
+Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Bodian Music, Soda Music, LX Music, Any Listen, KKBOX, StreetVoice, Amazon Music, o reAMP no estilo Winamp, o VOX, player local sem perdas e de alta resolução, o Pine Player, player local gratuito que toca quase todos os formatos, o clássico player local foobar2000, trazido do Windows, o Cog, player local de código aberto que também toca formatos chiptune e tracker, o player local Swinsian, feito para bibliotecas grandes, o Plexamp, player de música da Plex para o seu próprio servidor, o MyGo Music, player de código aberto que toca arquivos locais e adiciona outras fontes por plugins, o Audirvana, player de alta resolução para audiófilos, o Serato DJ, software de DJ muito usado por DJs profissionais, o IINA, player de mídia de código aberto baseado no mpv, o VLC, player de mídia de código aberto da VideoLAN, o Kaset, app do YouTube Music, o Pear Desktop, app de desktop de código aberto para o YouTube Music, o ytm-rs, cliente nativo do YouTube Music escrito em Rust, o WeRead para audiolivros, e o Apple Podcasts, integrado ao macOS (episódios não são tratados como músicas, mas se o Podcasts tiver a transcrição de um episódio em cache, ela aparece palavra por palavra). Escolha vários de uma vez ou deixe no automático para seguir o que o macOS mostra em Reproduzindo. O rádio do Apple Music também funciona, mostrando o nome e o logotipo da estação enquanto o apresentador fala. Os episódios de podcast do Spotify mostram o título, o nome do programa e a capa, e se o Spotify tiver uma transcrição sincronizada, ela aparece palavra por palavra.
 
 - Ajustes: Player › Apps de música
+- Ajustes: Player › Apps de música › Escolha quais versões detectar
 
 <a id="feature-web-players"></a>
 
 ### YouTube Music e Spotify Web no navegador
 
-Pareie seu navegador uma vez e a música que toca nele também ganha letra, seguindo o progresso da própria página. Uma verificação com um clique informa antes se esse navegador pode ser controlado. Durante anúncios, o notch mostra o tempo restante e qual anúncio está tocando. YouTube Music e Spotify instalados como apps pelo Chrome, Edge ou Brave são reconhecidos sem parear.
+Pareie seu navegador uma vez e a música que toca nele também ganha letra, seguindo o progresso da própria página. Uma verificação com um clique informa antes se esse navegador pode ser controlado. Durante anúncios, o notch mostra o tempo restante e qual anúncio está tocando. YouTube Music e Spotify instalados como apps pelo Chrome, Edge ou Brave são reconhecidos sem parear. No Firefox e nos navegadores baseados nele (Zen, LibreWolf, Floorp, Waterfox), instale a extensão do Lyrimuse em vez de parear o navegador: https://addons.mozilla.org/firefox/addon/lyrimuse-bridge/
 
 - Desativado por padrão
 - Ajustes: Player › Web
@@ -710,18 +714,19 @@ Players que não estão na lista podem ser adicionados aos seus players confiáv
 
 ### Permissões, só onde necessário
 
-Apple Music, Spotify, Kaset, VOX, Swinsian e Audirvana precisam da permissão de “Automação” para ler o que está tocando. QQ Music, Kuwo, NetEase Cloud Music e Kugou precisam de “Acesso Total ao Disco” para as letras salvas e as filas, e Soda Music, VOX e Cog, para as filas; o Kuwo também o usa para os favoritos e as capas locais. A calibração do progresso no Amazon Music, no Pine Player, no Cog e no IINA, a playlist do Pine Player, os botões de aleatório, repetir e favoritar do QQ Music, Kuwo Music, NetEase Cloud Music, Kugou Music, Soda Music, Amazon Music, reAMP, Pine Player, foobar2000, Cog, any-listen e IINA, o volume do foobar2000 e do Cog e os botões de reprodução do QQ Music, Kuwo Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, any-listen e IINA enquanto outro app ocupa o Reproduzindo precisam de “Acessibilidade”. Os players na web precisam de “Automação” para o navegador e da opção “Permitir JavaScript de Eventos Apple” dele. O Serato DJ precisa de acesso à “Rede local” na primeira vez. Depois de ativar o servidor de API do Pear Desktop e clicar em “Permitir” nele, o Lyrimuse reconhece videoclipes e podcasts e prepara a letra das próximas músicas. Os outros players não precisam de nada. Os Ajustes mostram o estado atual de cada um.
+Apple Music, Spotify, Kaset, VOX, Swinsian e Audirvana precisam da permissão de “Automação” para ler o que está tocando. QQ Music, Kuwo, NetEase Cloud Music e Kugou precisam de “Acesso Total ao Disco” para as letras salvas e as filas, e Soda Music, VOX e Cog, para as filas; o Kuwo também o usa para os favoritos e as capas locais. O Apple Podcasts precisa dele para mostrar palavra por palavra as transcrições dos episódios. O StreetVoice o usa para a duração, a letra e a página de cada música. A calibração do progresso no Amazon Music, no Pine Player, no Cog e no IINA, a playlist do Pine Player, os botões de aleatório, repetir e favoritar do QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Kugou Music, Soda Music, Amazon Music, reAMP, Pine Player, foobar2000, Cog, Any Listen e IINA, o volume do foobar2000 e do Cog e os botões de reprodução do QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, Any Listen e IINA enquanto outro app ocupa o Reproduzindo precisam de “Acessibilidade”. Os players na web precisam de “Automação” para o navegador e da opção “Permitir JavaScript de Eventos Apple” dele. O Firefox e os navegadores baseados nele não precisam de nenhuma das duas, só da extensão do Lyrimuse. O Serato DJ precisa de acesso à “Rede local” na primeira vez. Depois de ativar o servidor de API do Pear Desktop e clicar em “Permitir” nele, o Lyrimuse reconhece videoclipes e podcasts e prepara a letra das próximas músicas. Depois de ativar o Stream Deck em “Conexões”, nas configurações do ytm-rs, o Lyrimuse lê e ajusta aleatório, repetir, favoritar e volume, e o tempo fica mais preciso. Os outros players não precisam de nada. Os Ajustes mostram o estado atual de cada um. O VLC só usa a permissão de “Automação” para o volume e para os botões de reprodução enquanto outro app ocupa o Reproduzindo. Os botões de aleatório e repetir do VLC e a leitura da playlist dele para preparar as próximas letras só funcionam se o Lyrimuse já tiver “Acessibilidade”.
 
 - Ajustes: Player › Permissões e serviços › Permissão de automação
 - Ajustes: Player › Permissões e serviços › Acesso Total ao Disco
 - Ajustes: Player › Permissões e serviços › Acessibilidade
 - Ajustes: Player › Permissões e serviços › API do Pear Desktop
+- Ajustes: Player › Permissões e serviços › API do ytm-rs
 
 <a id="feature-controls"></a>
 
 ### Controles de reprodução e posição
 
-Reproduza, pause, pule e arraste a barra de progresso na janela da letra ou no notch expandido. Aleatório, repetir, favoritar e volume dependem do player: Apple Music, Spotify, Kaset, QQ Music, Kuwo Music, Amazon Music, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, Pear Desktop, IINA, any-listen e YouTube Music no navegador têm alguns ou todos eles, e NetEase Cloud Music, Kugou Music, Soda Music, LX Music e MyGo Music têm favoritar, com volume também no LX Music depois que a Open API é ativada nos ajustes dele. Reproduzir, pausar, pular e favoritar podem ter atalhos globais. Enquanto algo como um vídeo no navegador ocupa o Reproduzindo, reproduzir, pausar e pular no QQ Music, Kuwo Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, any-listen e IINA passam pelos próprios menus ou pela barra de reprodução deles, e não é possível mudar a posição.
+Reproduza, pause, pule e arraste a barra de progresso na janela da letra ou no notch expandido. Aleatório, repetir, favoritar e volume dependem do player: Apple Music, Spotify, Kaset, QQ Music, Kuwo Music, Bodian Music, Amazon Music, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, Pear Desktop, ytm-rs, IINA, Any Listen, VLC e YouTube Music no navegador têm alguns ou todos eles, e NetEase Cloud Music, Kugou Music, Soda Music, LX Music e MyGo Music têm favoritar, com volume também no LX Music depois que a Open API é ativada nos ajustes dele. Reproduzir, pausar, pular e favoritar podem ter atalhos globais. Enquanto algo como um vídeo no navegador ocupa o Reproduzindo, reproduzir, pausar e pular no QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, Any Listen e IINA passam pelos próprios menus ou pela barra de reprodução deles, e não é possível mudar a posição. No VLC, eles passam pelo AppleScript dele.
 
 - Ajustes: Exibição da letra › Notch › Expandido › Mostrar controles
 - Ajustes: Atalhos de teclado › Reproduzir/Pausar
@@ -734,7 +739,7 @@ Reproduza, pause, pule e arraste a barra de progresso na janela da letra ou no n
 
 ### Abrir a página da música com um clique
 
-Um clique no menu ⋯ abre a música, o álbum ou o artista na plataforma em que você está ouvindo. Apple Music e KKBOX abrem nos próprios apps, e o Spotify vai direto para a música no app; o resto abre na web: álbuns e artistas do Spotify, QQ Music, Soda Music, Amazon Music e YouTube Music. Kuwo, NetEase Cloud Music e Kugou têm só a página da música.
+Um clique no menu ⋯ abre a música, o álbum ou o artista na plataforma em que você está ouvindo. Apple Music e KKBOX abrem nos próprios apps, e o Spotify vai direto para a música no app; o resto abre na web: álbuns e artistas do Spotify, QQ Music, Soda Music, Amazon Music e YouTube Music. Kuwo, Bodian Music, NetEase Cloud Music e Kugou têm só a página da música.
 
 <a id="feature-about-panels"></a>
 
@@ -761,9 +766,17 @@ Por player: abrir o player quando o Lyrimuse abre, abrir o Lyrimuse quando o pla
 
 ### Scrobble no Last.fm e perfil de audição
 
-Conecte o Last.fm com um clique, sem token para copiar. Veja as reproduções de hoje, desta semana e de sempre, as Paradas de artistas, álbuns e músicas com a variação de posição, e a “Pegada”: um mapa de calor do ano em que clicar em um dia lista as músicas mais tocadas, as horas de audição, de onde vêm seus artistas e “Neste dia”. Curta qualquer música recente com um clique.
+Conecte o Last.fm com um clique, sem token para copiar. Veja as reproduções de hoje, dos últimos 7 dias e de sempre, as Paradas de artistas, álbuns e músicas com a variação de posição, e a “Pegada”: um mapa de calor do ano em que clicar em um dia lista as músicas mais tocadas, as horas de audição, de onde vêm seus artistas e “Neste dia”. Curta qualquer música recente com um clique. Quando as estatísticas não estão disponíveis, os scrobbles recentes mostram o que foi enviado deste Mac, e Hoje e Últimos 7 dias contam os scrobbles deste Mac.
 
 - Desativado por padrão
+- Ajustes: Last.fm › Dados da conta
+- Ajustes: Last.fm › Scrobble no Last.fm
+- Ajustes: Last.fm › Estatísticas › Scrobbles recentes
+- Ajustes: Last.fm › Paradas › Mais ouvidas
+- Ajustes: Last.fm › Pegada › Pegada de audição
+- Ajustes: Last.fm › Pegada › Horários de audição
+- Ajustes: Last.fm › Pegada › Regiões dos artistas
+- Ajustes: Last.fm › Pegada › Neste dia
 - Ajustes: Last.fm › Regras › Regras de scrobble
 
 <a id="feature-scrobble-rules"></a>
@@ -781,16 +794,38 @@ Conte uma reprodução aos 50%, 75%, 90% ou só no fim; decida o que fazer com m
 
 ### Toda reprodução é registrada primeiro no Mac
 
-As reproduções feitas enquanto o Last.fm não está conectado ficam registradas no seu Mac; depois de conectar, clique em “Enviar pendentes” em “Scrobbles pendentes” na página do Last.fm. Uma reprodução que talvez não tenha chegado ao Last.fm enquanto conectado é conferida com o Last.fm e reenviada automaticamente. Quando a API de leitura do Last.fm não está disponível, elas não podem ser conferidas: aparecem na página do Last.fm e só são enviadas ao clicar em “Enviar mesmo assim”, o que pode gerar duplicados. O Last.fm só aceita reproduções das últimas duas semanas, aproximadamente.
+As reproduções feitas enquanto o Last.fm não está conectado ficam registradas no seu Mac; depois de conectar, clique em “Enviar pendentes” em “Scrobbles pendentes” na página do Last.fm. Uma reprodução que talvez não tenha chegado ao Last.fm enquanto conectado é conferida com o Last.fm e reenviada automaticamente. Quando a API de leitura do Last.fm não está disponível, elas não podem ser conferidas: aparecem na página do Last.fm e só são enviadas ao clicar em “Enviar mesmo assim”, o que pode gerar duplicados. O Last.fm só aceita reproduções das últimas duas semanas, aproximadamente. O mesmo vale para o ListenBrainz: enquanto o envio está pausado ou sem token, as reproduções ficam no seu Mac e podem ser enviadas depois em “Scrobbles pendentes” na página do ListenBrainz.
+
+- Ajustes: Last.fm › Audições pendentes
+- Ajustes: ListenBrainz › Audições pendentes
 
 <a id="feature-listenbrainz"></a>
 
 ### Scrobble também no ListenBrainz
 
-Cada reprodução vai para o Last.fm e para o ListenBrainz a partir da mesma leitura, então os dois batem. As reproduções que seu iPhone envia ao Last.fm também podem ser copiadas para o ListenBrainz. Em “Labs”, na barra lateral.
+Cada reprodução vai para o Last.fm e para o ListenBrainz a partir da mesma leitura, então os dois batem. Com o Last.fm Pro, as reproduções que seu iPhone envia ao Last.fm também podem ser copiadas para o ListenBrainz. A página dele também mostra suas audições de hoje, dos últimos 7 dias e no total, além das audições recentes com capa. Como na página do Last.fm, uma linha abre a página da gravação, audições seguidas da mesma música viram uma só linha e o clique com o botão direito abre ou toca a música no seu app de música. Você também pode curtir músicas no ListenBrainz, ver quantas vezes ouviu a música atual e conferir um mapa de calor das reproduções feito com todo o seu histórico. Também mostra as paradas dos seus artistas, álbuns e músicas mais ouvidos dos últimos 7 dias, dos últimos 30 dias, do último ano ou de todos os tempos, além dos horários de audição, das regiões dos artistas e de “Neste dia”, com as mesmas vistas da página do Last.fm; as paradas, os horários de audição e as regiões dos artistas são calculados neste Mac a partir do seu histórico, do mesmo jeito que no Last.fm. Você pode escolher quais players enviam ao ListenBrainz (separado do Last.fm), enviar as audições guardadas neste Mac e ser avisado quando o ListenBrainz estiver conectado ao Spotify ou importando do Last.fm, o que registraria as músicas duas vezes. O momento de envio e as músicas de menos de 30 segundos são definidos à parte do Last.fm; o modo de correspondência tem as mesmas opções do Last.fm (Inteligente, Personalizado, Bruto) e envia artista e título com a mesma grafia, além dos IDs de gravação e de artista do MusicBrainz. Dá para pausar o envio; as reproduções ficam neste Mac e podem ser enviadas depois. Clique no número de reproduções para ver a data de cada uma e clique com o botão direito para apagar uma reprodução. Você também é avisado quando o ListenBrainz não importa mais do Spotify, mas o Spotify está excluído aqui. Antes de conectar, a página mostra o que a conexão oferece. Antes de enviar as audições pendentes, “Scrobbles pendentes” lista as que serão enviadas. Com as duas contas conectadas, você pode sincronizar manualmente as audições que estão só de um lado; sincronizar do Last.fm requer Last.fm Pro, e antes de enviar ao Last.fm é pedida confirmação. Cada sentido também pode sincronizar automaticamente a cada hora, só com as audições feitas depois de ativar; se parar, o motivo aparece nessa linha e na barra lateral. Também dá para importar um histórico do Last.fm exportado com lastfm.ghan.nl ou lastfmstats.com (JSON ou CSV): depois de uma prévia, são enviadas só as audições que faltam no ListenBrainz, e o arquivo é lido só neste Mac. Enquanto o Last.fm estiver conectado e nada tiver sido importado, a página sugere esse passo. Se o ListenBrainz tiver poucas audições, também é oferecido o importador de Last.fm do próprio ListenBrainz, com cinco etapas guiadas (pausar o envio, conectar, aguardar “Synced”, desconectar, enviar as pendentes) e o progresso da importação, para nada ser registrado duas vezes. Em “Serviços conectados”.
 
 - Desativado por padrão
-- Ajustes: Labs › ListenBrainz › Dados da conta
+- Ajustes: ListenBrainz › Dados da conta
+- Ajustes: ListenBrainz › Enviar audições ao ListenBrainz
+- Ajustes: ListenBrainz › Estatísticas › Audições recentes
+- Ajustes: ListenBrainz › Estatísticas › Histórico de reproduções
+- Ajustes: ListenBrainz › Paradas › Mais ouvidas
+- Ajustes: ListenBrainz › Pegada › Pegada de audição
+- Ajustes: ListenBrainz › Pegada › Horários de audição
+- Ajustes: ListenBrainz › Pegada › Regiões dos artistas
+- Ajustes: ListenBrainz › Pegada › Neste dia
+- Ajustes: Exibição da letra › Janela da letra › Conteúdo › Origem das estatísticas
+- Ajustes: ListenBrainz › Regras › Regras de envio
+- Ajustes: ListenBrainz › Regras › Modo de correspondência
+- Ajustes: ListenBrainz › Regras › Momento do envio
+- Ajustes: ListenBrainz › Regras › Enviar músicas com menos de 30 segundos
+- Ajustes: ListenBrainz › Regras › Players enviados
+- Ajustes: ListenBrainz › Regras › Sincronizar do Last.fm
+- Ajustes: Last.fm › Regras › Sincronizar do ListenBrainz
+- Ajustes: ListenBrainz › Regras › Sincronizar automaticamente
+- Ajustes: Last.fm › Regras › Sincronizar automaticamente
+- Ajustes: ListenBrainz › Regras › Importar de arquivo
 
 <a id="feature-discord"></a>
 
@@ -864,12 +899,18 @@ Os Ajustes, a janela da letra, o Gerenciador de letras e o painel da barra de me
 
 ### Atalhos de teclado globais
 
-Mostrar ou ocultar cada tipo de letra (ou todos de uma vez, para reuniões e compartilhamento de tela), abrir a janela da letra e o Gerenciador de letras, buscar, ajustar o tempo, reprodução, favoritar e alternar para o player podem ter atalhos. Nenhum vem definido por padrão.
+Mostrar ou ocultar cada tipo de letra (ou todos de uma vez, para reuniões e compartilhamento de tela), abrir a janela da letra e o Gerenciador de letras, buscar, ajustar o tempo, reprodução, pular 10 segundos ou linha por linha, copiar a linha atual, favoritar e alternar para o player podem ter atalhos. Nenhum vem definido por padrão.
 
 - Ajustes: Atalhos de teclado › Abrir ajustes
 - Ajustes: Atalhos de teclado › Ocultar/restaurar todas as letras
 - Ajustes: Atalhos de teclado › Ir para o player
 - Ajustes: Atalhos de teclado › Abrir/fechar painel da barra de menus
+- Ajustes: Atalhos de teclado › Voltar 10 segundos
+- Ajustes: Atalhos de teclado › Avançar 10 segundos
+- Ajustes: Atalhos de teclado › Linha anterior
+- Ajustes: Atalhos de teclado › Próxima linha
+- Ajustes: Atalhos de teclado › Repetir linha
+- Ajustes: Atalhos de teclado › Copiar linha atual
 
 <a id="feature-deep-links"></a>
 
@@ -900,10 +941,11 @@ Clique no ícone da barra de menus para abrir um painel inspirado na Central de 
 
 ### Ícone da barra de menus
 
-Doze ícones em três tamanhos, que se movem com a música durante a reprodução, ou a capa do álbum do que está tocando. As ações do dia a dia ficam no menu dele.
+Doze ícones em três tamanhos, que se movem com a música durante a reprodução, ou o ícone do app em cores, ou a capa do álbum do que está tocando. As ações do dia a dia ficam no menu dele.
 
 - Ativado por padrão
 - Ajustes: Geral › Barra de menus e Dock › Ícone da barra de menus
+- Ajustes: Geral › Barra de menus e Dock › Ícone do app
 - Ajustes: Geral › Barra de menus e Dock › Capa do álbum
 - Ajustes: Geral › Barra de menus e Dock › Tamanho do ícone
 - Ajustes: Geral › Barra de menus e Dock › Animar ícone
@@ -972,6 +1014,14 @@ Receba as versões de pré-lançamento antes para experimentar as novidades prim
 - Desativado por padrão
 - Ajustes: Atualização de software › Ajustes de atualização › Atualizações beta
 
+<a id="feature-update-source"></a>
+
+### Origem das atualizações
+
+Receba atualizações do GitHub ou de um espelho no Cloudflare. No modo Automático, a China continental usa primeiro o Cloudflare e as demais regiões o GitHub; se um não responder, o outro é consultado.
+
+- Ajustes: Atualização de software › Ajustes de atualização › Origem das atualizações
+
 <a id="feature-diagnostics"></a>
 
 ### Diagnóstico e relato de bugs com um clique
@@ -993,7 +1043,7 @@ No máximo uma vez por dia, envia a versão, o macOS, quais recursos estão ativ
 
 ## Todos os ajustes
 
-Todos os ajustes da janela Ajustes, por local: 354 no total. Digite um nome no campo de busca no topo da barra lateral dos Ajustes para ir direto até ele.
+Todos os ajustes da janela Ajustes, por local: 401 no total. Digite um nome no campo de busca no topo da barra lateral dos Ajustes para ir direto até ele.
 
 ### Letra › Origem
 
@@ -1008,9 +1058,11 @@ Todos os ajustes da janela Ajustes, por local: 354 no total. Digite um nome no c
 ### Letra › Idioma
 
 - **Idioma da tradução**
-- **Traduzir quando não houver tradução**: Traduz primeiro neste Mac e, quando não é possível, online
+- **Traduzir quando não houver tradução**: Traduz na ordem definida
+- **Fontes de tradução**: Tentadas em ordem, de cima para baixo
 - **Idiomas de tradução**: Idiomas do sistema usados na tradução no dispositivo
-- **Escrita chinesa**
+- **Modelos do Bergamot**: Usa os modelos de tradução do Firefox, baixados por idioma
+- **Converter caracteres chineses**
 - **Idiomas de pronúncia**
 - **Pronúncia do japonês**: Romaji, ou hiragana só nos kanji
 - **Posição da pronúncia**: Mostra a pronúncia acima ou abaixo do texto
@@ -1042,6 +1094,10 @@ Todos os ajustes da janela Ajustes, por local: 354 no total. Digite um nome no c
 - **Adicionar app…**: Escolha um em Aplicativos, sem esperar que comece a tocar
 - **Alertas de novos players**
 
+### Player › Apps de música
+
+- **Escolha quais versões detectar**
+
 ### Player › Web
 
 - **Pular anúncios do YouTube Music**: Anúncios puláveis são pulados assim que aparecem
@@ -1053,6 +1109,7 @@ Todos os ajustes da janela Ajustes, por local: 354 no total. Digite um nome no c
 - **Acessibilidade**
 - **Open API do LX Music**: O Lyrimuse lê a posição de reprodução do LX Music e ajusta o volume dele por esta API
 - **API do Pear Desktop**: O Lyrimuse lê do Pear Desktop o ID e o tipo da música atual e a fila de reprodução por esta API
+- **API do ytm-rs**: O Lyrimuse lê o estado de reprodução do ytm-rs e controla aleatório, repetir, favoritar e volume por esta API
 - **Motor de letras**: Lê o status de reprodução e obtém a letra e a capa
 
 ### Player › Abrir e encerrar
@@ -1104,6 +1161,7 @@ Todos os ajustes da janela Ajustes, por local: 354 no total. Digite um nome no c
 - **Espessura do contorno**
 - **Opacidade do texto**
 - **Cor não cantada**
+- **Cor da tradução**
 - **Cor de fundo**
 - **Fundo de vidro fosco**
 - **Densidade do vidro**
@@ -1283,6 +1341,7 @@ Todos os ajustes da janela Ajustes, por local: 354 no total. Digite um nome no c
 - **Posição dos controles**
 - **Mostrar botão “Mais”**: Toque nele para alternar para posição de reprodução, calibração da letra, favorito, aleatório/repetir e volume. Itens que o player atual não suporta ficam ocultos
 - **Ocultar Control Strip ao expandir**: A letra ocupa a Touch Bar inteira. Para acessar brilho, volume e outros botões do sistema, toque primeiro em ✕ à esquerda para recolher a letra
+- **Ocultar botão Recolher**: O botão Recolher deixa de aparecer à esquerda da letra. Recolha pela ponta esquerda da página “Mais” ou pelo atalho
 - **Control Strip**: Adicione, remova ou reordene os botões de brilho, volume e outros do sistema à direita da Touch Bar em Ajustes do Sistema › Teclado › Ajustes da Touch Bar…
 
 ### Exibição da letra › Touch Bar › Cor
@@ -1294,7 +1353,8 @@ Todos os ajustes da janela Ajustes, por local: 354 no total. Digite um nome no c
 ### Exibição da letra › Touch Bar › Comportamento
 
 - **Expandir ao iniciar a reprodução**: Mostra a letra quando a reprodução é retomada após uma pausa. Trocar de música durante a reprodução não a expande, e a letra que você recolheu continua recolhida
-- **Recolher na pausa**: Recolhe-se no botão da Control Strip após 10 segundos em pausa e expande de novo quando a reprodução é retomada
+- **Recolher na pausa**: Recolhe-se no botão da Control Strip após o tempo escolhido em pausa e expande de novo quando a reprodução é retomada
+- **Tempo antes de recolher**
 - **Recolher em instrumentais e sem letra**: Só recolhe depois de confirmar que não há letra e expande de novo quando ela é encontrada. Continua visível durante a busca
 - **Recolher ao digitar**: Recolhe enquanto o cursor está em um campo de texto para mostrar os candidatos do método de entrada e as sugestões de digitação, e expande ao sair dele. Requer a permissão de “Acessibilidade”
 
@@ -1303,6 +1363,13 @@ Todos os ajustes da janela Ajustes, por local: 354 no total. Digite um nome no c
 - **Janela da letra**
 - **Letra na web**: Mostrar a janela da letra em um navegador
 - **Restaurar padrões**
+
+### Exibição da letra › Janela da letra › Conteúdo
+
+- **Origem das estatísticas**
+- **Pronúncia**
+- **Tradução**
+- **Barra de progresso** (só Mini): Quando desativada, só aparece junto com os controles de reprodução ao passar o ponteiro
 
 ### Exibição da letra › Janela da letra › Letra na web
 
@@ -1344,6 +1411,7 @@ Todos os ajustes da janela Ajustes, por local: 354 no total. Digite um nome no c
 - **Tradução** (só Completo)
 - **Alinhamento** (só Completo): Alinhamento da letra no tamanho completo; “Auto” segue as vozes do dueto
 - **Tamanho dos controles** (só Completo): Aumenta os controles de reprodução e os outros botões, inclusive na letra na web
+- **Tamanho do título** (só Completo): Aumenta o título e o artista, inclusive na letra na web
 
 ### Exibição da letra › Janela da letra › Comportamento
 
@@ -1371,12 +1439,6 @@ Todos os ajustes da janela Ajustes, por local: 354 no total. Digite um nome no c
 - **Escurecer não cantado** (só Completo): Quanto as linhas ainda não cantadas ficam mais escuras que a atual
 - **Escurecer cantado** (só Completo): Quanto as linhas já cantadas ficam mais escuras que a atual
 - **Desfoque** (só Completo)
-
-### Exibição da letra › Janela da letra › Conteúdo
-
-- **Pronúncia**
-- **Tradução**
-- **Barra de progresso** (só Mini): Quando desativada, só aparece junto com os controles de reprodução ao passar o ponteiro
 
 ### Exibição da letra › Janela da letra › Cabeçalho
 
@@ -1420,13 +1482,20 @@ Todos os ajustes da janela Ajustes, por local: 354 no total. Digite um nome no c
 - **Zerar deslocamento**
 - **Incremento**: Quanto muda a cada vez que você pressiona o atalho
 - **Reproduzir/Pausar**
-- **Faixa seguinte**
-- **Faixa anterior**
 - **Adicionar/remover dos favoritos**
+- **Faixa anterior**
+- **Faixa seguinte**
+- **Voltar 10 segundos**
+- **Avançar 10 segundos**
+- **Linha anterior**
+- **Próxima linha**
+- **Repetir linha**
+- **Copiar linha atual**
 
 ### Geral › Barra de menus e Dock
 
 - **Ícone da barra de menus**
+- **Ícone do app**
 - **Capa do álbum**
 - **Tamanho do ícone**
 - **Animar ícone**
@@ -1472,6 +1541,7 @@ Todos os ajustes da janela Ajustes, por local: 354 no total. Digite um nome no c
 - **Verificar automaticamente**: Busca uma nova versão uma vez por dia
 - **Baixar e instalar automaticamente**: Baixa em segundo plano e instala quando você está ausente
 - **Atualizações beta**: Versões de pré-lançamento; podem ser instáveis
+- **Origem das atualizações**
 
 ### Sobre › Atualizações e ajuda
 
@@ -1494,22 +1564,76 @@ Todos os ajustes da janela Ajustes, por local: 354 no total. Digite um nome no c
 - **Exportar diagnóstico**: Registros, relatórios de falhas e estado do app em um só arquivo, sem credenciais de contas. Nomes de músicas e caminhos locais continuam nele, então revise antes de publicar
 - **Registro de atividade**: O registro bruto do motor de letras, para você mesmo investigar problemas
 - **Pasta de dados**: Texto simples. Credenciais de contas, aparência e atalhos não são incluídos; para migrar tudo, use “Backup e migração”
-- **Compartilhar dados de uso anônimos**: Ajuda a melhorar o Lyrimuse: versão, sistema, recursos usados e relatórios de falhas. Nunca títulos de músicas ou contas
+- **Compartilhar dados de uso anônimos**: Ajuda a melhorar o Lyrimuse: versão, sistema, recursos usados, desempenho e relatórios de falhas. Nunca títulos de músicas ou contas
 - **Cache**: Capas e consultas que podem ser obtidas de novo
 
-### Labs › ListenBrainz
+### ListenBrainz
 
 - **Dados da conta**
+- **Enviar audições ao ListenBrainz**
+- **Audições pendentes**
+
+### ListenBrainz › Estatísticas
+
+- **Audições recentes**
+- **Histórico de reproduções**: O progresso da sincronização aparece no cabeçalho da página; clique com o botão direito no cartão de estatísticas para recarregar
+
+### ListenBrainz › Paradas
+
+- **Mais ouvidas**
+
+### ListenBrainz › Pegada
+
+- **Pegada de audição**
+- **Horários de audição**
+- **Regiões dos artistas**
+- **Neste dia**
+
+### ListenBrainz › Regras
+
+- **Regras de envio**
+- **Modo de correspondência**
+- **Título**
+- **Artista**
+- **Momento do envio**
+- **Enviar músicas com menos de 30 segundos**: Quando ativado, essas músicas são enviadas ao chegar à metade
+- **Players enviados**
+- **Sincronizar do Last.fm**
+- **Sincronizar automaticamente**
+- **Importar de arquivo**: Adiciona as audições que não estão no ListenBrainz a partir de um JSON ou CSV exportado com um site de exportação; o arquivo é lido só neste Mac
+
+### Last.fm
+
+- **Dados da conta**
+- **Scrobble no Last.fm**
+- **Audições pendentes**
+
+### Last.fm › Estatísticas
+
+- **Scrobbles recentes**
+
+### Last.fm › Paradas
+
+- **Mais ouvidas**
+
+### Last.fm › Pegada
+
+- **Pegada de audição**
+- **Horários de audição**
+- **Regiões dos artistas**
+- **Neste dia**
 
 ### Last.fm › Regras
 
 - **Regras de scrobble**
-- **Modo de correspondência**: O artista e o título enviados ao Last.fm Inteligente: usa a grafia mais ouvida no Last.fm, ou envia como está quando não há correspondência. Álbuns perdem “ - Single” / “ - EP” Personalizado: defina título e artista separadamente Bruto: envia exatamente o que o player informa
+- **Modo de correspondência**
 - **Título**
 - **Artista**
 - **Momento do scrobble**
 - **Scrobble de músicas com menos de 30 segundos**: Quando ativado, essas músicas fazem scrobble ao chegar à metade. As regras oficiais do Last.fm as ignoram
 - **Players com scrobble**
+- **Sincronizar do ListenBrainz**
+- **Sincronizar automaticamente**
 
 ### Labs › Push web
 

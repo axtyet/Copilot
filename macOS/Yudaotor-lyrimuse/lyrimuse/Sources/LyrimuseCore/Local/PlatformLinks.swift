@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 一首歌在各平台的跳转目标。
 ///
@@ -85,6 +87,9 @@ public struct PlatformLinks: Sendable, Equatable {
     /// 酷狗网页专辑页 `https://www.kugou.com/album/info/<id>/`(浏览器)。引擎用酷狗放这首时按它正在放的文件记的专辑 id
     /// (`player_album_ids`),形状闸见 `kugouAlbumURL`。
     public let kugouAlbum: URL?
+    /// 街声网页歌曲页 `https://www.streetvoice.cn/<用户名>/songs/<id>/`(浏览器)。引擎用街声放这首时从它的歌曲缓存里认出来的,
+    /// 形状闸见 `streetVoiceSongURL`。
+    public let streetVoiceSong: URL?
 
     public var isEmpty: Bool {
         appleMusic == nil && qqSong == nil && qqAlbum == nil && qqArtist == nil && neteaseSong == nil && spotifySong == nil
@@ -92,7 +97,7 @@ public struct PlatformLinks: Sendable, Equatable {
             && sodaSong == nil && sodaAlbum == nil && sodaArtist == nil && kkboxAlbum == nil && kkboxArtist == nil
             && amazonAlbum == nil && amazonArtist == nil && spotifyAlbum == nil && spotifyArtist == nil
             && youtubeMusicAlbum == nil && youtubeMusicArtist == nil
-            && kkboxArtistWeb == nil && kuwoSong == nil && kugouSong == nil && kugouAlbum == nil
+            && kkboxArtistWeb == nil && kuwoSong == nil && kugouSong == nil && kugouAlbum == nil && streetVoiceSong == nil
     }
 
     public init(appleMusic: URL?, qqSong: URL?, qqAlbum: URL?, qqArtist: URL?, neteaseSong: URL?, spotifySong: URL? = nil,
@@ -103,7 +108,7 @@ public struct PlatformLinks: Sendable, Equatable {
                 youtubeMusicAlbum: URL? = nil, youtubeMusicArtist: URL? = nil,
                 appleMusicWeb: URL? = nil, kkboxWeb: URL? = nil,
                 kkboxArtistWeb: URL? = nil, lxMusicPlatform: Platform? = nil, kuwoSong: URL? = nil, kugouSong: URL? = nil,
-                kugouAlbum: URL? = nil) {
+                kugouAlbum: URL? = nil, streetVoiceSong: URL? = nil) {
         self.appleMusic = appleMusic
         self.qqSong = qqSong
         self.qqAlbum = qqAlbum
@@ -131,11 +136,12 @@ public struct PlatformLinks: Sendable, Equatable {
         self.kuwoSong = kuwoSong
         self.kugouSong = kugouSong
         self.kugouAlbum = kugouAlbum
+        self.streetVoiceSong = streetVoiceSong
     }
 
     /// 歌曲页所在的平台 —— 给「简介」面板那行选文案用(名字在 App 层本地化,这里只给身份)。
     public enum Platform: String, Sendable, Equatable {
-        case appleMusic, qqMusic, netease, spotify, kkbox, amazonMusic, youtubeMusic, soda, kuwo, kugou
+        case appleMusic, qqMusic, netease, spotify, kkbox, amazonMusic, youtubeMusic, soda, kuwo, kugou, streetVoice
     }
 
     /// **当前播放器自己那个平台**上这首歌的歌曲页(规则:简介面板的「网页」行
@@ -143,8 +149,8 @@ public struct PlatformLinks: Sendable, Equatable {
     ///
     /// - Apple Music 播放 → Apple Music 曲目页(`music://`,进 App);QQ 音乐 → QQ 歌曲页;网易云 →
     ///   网易云歌曲页;Spotify(原生客户端,或浏览器里配对成 `spotifyWeb` 的网页版)→ Spotify 曲目页。
-    /// - Kaset → YouTube Music 歌曲页(用它放的时候引擎才存)。汽水 → 汽水的网页分享页、酷狗 → 酷狗网页歌曲页(同样是用它
-    ///   放的时候才存)。
+    /// - Kaset、Pear Desktop、ytm-rs → YouTube Music 歌曲页(用它们放的时候引擎才存)。汽水 → 汽水的网页分享页、酷狗 → 酷狗
+    ///   网页歌曲页(同样是用它放的时候才存)。
     /// - 洛雪音乐 → 这一首所属平台(QQ / 网易云 / 酷我)的歌曲页,见 `lxMusicPlatform(songID:)`;来自别的平台时 nil。
     /// - 浏览器里的 YouTube Music / 认不出来的播放器 → nil:浏览器里放的 YouTube Music 没存链接。调用方据 nil 整行隐藏,
     ///   不拿别的平台顶上。
@@ -164,11 +170,12 @@ public struct PlatformLinks: Sendable, Equatable {
         case PlaybackPlayer.spotify.bundleIdentifier: return spotifySong.map { (.spotify, $0) }
         case PlaybackPlayer.kkbox.bundleIdentifier: return kkboxSong.map { (.kkbox, $0) }
         case PlaybackPlayer.amazonMusic.bundleIdentifier: return amazonSong.map { (.amazonMusic, $0) }
-        case PlaybackPlayer.kaset.bundleIdentifier, PlaybackPlayer.pearDesktop.bundleIdentifier:
+        case PlaybackPlayer.kaset.bundleIdentifier, PlaybackPlayer.pearDesktop.bundleIdentifier, PlaybackPlayer.ytmRs.bundleIdentifier:
             return youtubeMusicSong.map { (.youtubeMusic, $0) }
         case PlaybackPlayer.soda.bundleIdentifier: return sodaSong.map { (.soda, $0) }
         case PlaybackPlayer.kugou.bundleIdentifier: return kugouSong.map { (.kugou, $0) }
-        case PlaybackPlayer.kuwo.bundleIdentifier: return kuwoSong.map { (.kuwo, $0) }
+        case PlaybackPlayer.kuwo.bundleIdentifier, PlaybackPlayer.bodian.bundleIdentifier: return kuwoSong.map { (.kuwo, $0) }
+        case PlaybackPlayer.streetVoiceCN.bundleIdentifier: return streetVoiceSong.map { (.streetVoice, $0) }
         case PlaybackPlayer.lxMusic.bundleIdentifier:
             switch lxMusicPlatform {
             case .qqMusic?: return qqSong.map { (.qqMusic, $0) }
@@ -211,6 +218,20 @@ public struct PlatformLinks: Sendable, Equatable {
         return kuwoSongURL(kuwoSongID: String(raw.dropFirst(prefix.count)))
     }
 
+    /// 引擎存的街声网页歌曲页(`streetvoice_url`)→ 原样给出;不是 `https://www.streetvoice.cn/<用户名>/songs/<1～20 位数字>/` 的 nil。
+    /// 用户名 1～64 位字母、数字和 `_` `.` `-`,不以 `.` 开头,同引擎的 `streetVoiceSongPageURL`。纯函数,selftest 覆盖。
+    public static func streetVoiceSongURL(_ raw: String) -> URL? {
+        let prefix = "https://www.streetvoice.cn/"
+        guard raw.hasPrefix(prefix), raw.hasSuffix("/") else { return nil }
+        let parts = raw.dropFirst(prefix.count).dropLast().split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[1] == "songs" else { return nil }
+        let user = parts[0], id = parts[2]
+        guard (1...64).contains(user.count), user.first != ".",
+              user.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "_.-".contains($0)) }),
+              (1...20).contains(id.count), id.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return URL(string: raw)
+    }
+
     /// 引擎存的酷狗网页歌曲页 → 原样给出;不是 `https://www.kugou.com/mixsong/<4～16 位小写字母数字>.html` 的 nil。纯函数,selftest 覆盖。
     public static func kugouSongURL(_ raw: String) -> URL? {
         let prefix = "https://www.kugou.com/mixsong/", suffix = ".html"
@@ -242,7 +263,8 @@ public struct PlatformLinks: Sendable, Equatable {
         case PlaybackPlayer.spotify.bundleIdentifier: return spotifyArtist
         case PlaybackPlayer.kkbox.bundleIdentifier: return kkboxArtistWeb
         case PlaybackPlayer.amazonMusic.bundleIdentifier: return amazonArtist
-        case PlaybackPlayer.kaset.bundleIdentifier, PlaybackPlayer.pearDesktop.bundleIdentifier: return youtubeMusicArtist
+        case PlaybackPlayer.kaset.bundleIdentifier, PlaybackPlayer.pearDesktop.bundleIdentifier, PlaybackPlayer.ytmRs.bundleIdentifier:
+            return youtubeMusicArtist
         case PlaybackPlayer.soda.bundleIdentifier: return sodaArtist
         default: return nil
         }

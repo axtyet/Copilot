@@ -4,8 +4,62 @@ import Foundation
 // 跨文件契约(多数靠 #filePath 扫源码文本)。按小节分成四组(main.swift 注册表里 contracts-*),各起一个进程并行跑:
 // 往哪一组加断言就写进对应函数体里(顺序执行,失败只计数不中断),挑耗时少的那组。要开新的一组见 main.swift 顶部说明。
 
+private struct CatalogPairs {
+    var zh: [String: String] = [:]
+    /// 简体以外每种语言的表(catalog 语言码 → 键 → 值)。
+    var translations: [String: [String: String]] = [:]
+    /// 缺译的「语言 键」。新加文案必须把当前支持的语言都写全,所以这里不回退简体放行,
+    /// 而是记下来让下面那条断言红(生成脚本对同一情况也是直接失败)。
+    var missing: [String] = []
+    /// 显式 zh-Hans 值和键不一致的键。简体就是键本身,值不等于键时界面显示的是值,
+    /// 改了键(源码字面量)界面照旧显示旧文案。
+    var staleHans: [String] = []
+}
+
+/// 生成的 .strings 里一行 `"键" = "值";` 按字节解析,返回键、值在这一行里的字节范围(还没反转义);不是这个形状
+/// 返回 nil(调用方再交给正则)。反斜杠后面跟的不是 ASCII 字符也返回 nil。
+private func stringsLine(_ line: UnsafeBufferPointer<UInt8>) -> (Range<Int>, Range<Int>)? {
+    var i = 0
+    func skipSpaces() {
+        while i < line.count {
+            switch line[i] {
+            case 0x20, 0x09, 0x0B, 0x0C, 0x0D: i += 1
+            default: return
+            }
+        }
+    }
+    func quoted() -> Range<Int>? {
+        guard i < line.count, line[i] == UInt8(ascii: "\"") else { return nil }
+        let start = i + 1
+        var j = start
+        while j < line.count {
+            if line[j] == UInt8(ascii: "\\") {
+                guard j + 1 < line.count, line[j + 1] < 0x80 else { return nil }
+                j += 2
+            } else if line[j] == UInt8(ascii: "\"") {
+                i = j + 1
+                return start ..< j
+            } else {
+                j += 1
+            }
+        }
+        return nil
+    }
+    skipSpaces()
+    guard let key = quoted() else { return nil }
+    skipSpaces()
+    guard i < line.count, line[i] == UInt8(ascii: "=") else { return nil }
+    i += 1
+    skipSpaces()
+    guard let value = quoted() else { return nil }
+    skipSpaces()
+    guard i < line.count, line[i] == UInt8(ascii: ";") else { return nil }
+    return (key, value)
+}
+
 @MainActor
 func runSourceContractTests() {
+    checkNoPreferenceSuites()
     // 歌词窗口播控排两侧的随机 / 循环格:按钮不显示时照样占着定宽,主三键居中;两颗键各按播放器此刻能切哪几档显示。
     do {
         let window = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -28,7 +82,8 @@ func runSourceContractTests() {
         let window = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("lyrimuse/UI/LyricsWindowView.swift"), encoding: .utf8)) ?? ""
         // 单行的 .help(…) 后面紧跟 .accessibilityLabel(…)(中间可以隔注释行);带文字的控件读的是自己的字,列在 textHelps 里。
-        let textHelps = [".help(L10n.t(\"重置\"))", ".help(L10n.t(\"在设置中查看 Last.fm\"))",
+        let textHelps = [".help(L10n.t(\"重置\"))", ".help(L10n.t(destination == .listenBrainz ? \"在设置中查看 ListenBrainz\" : \"在设置中查看 Last.fm\"))",
+                         ".help(love.failed ? ListeningLoveCoordinator.failureNote(service) : \"\")",
                          ".help(L10n.t(\"近 12 周的收听热力", ".help(L10n.t(\"在 Apple Music 中打开\"))",
                          // 简介面板带链接的那几行(「网页」、Megalobiz 和 AMLL 的「来源」),读的是「平台名 ↗」。
                          ".help(help ?? \"\")"]
@@ -212,8 +267,7 @@ func runSourceContractTests() {
         let sourcesRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         func code(_ path: String) -> String {
             guard let text = try? String(contentsOfFile: sourcesRoot.appendingPathComponent(path).path, encoding: .utf8) else { return "" }
-            return text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+            return strippingCommentLines(text)
         }
         let reader = code("LyrimuseCore/Local/EnrichCacheReader.swift")
         if let r = reader.range(of: "public static func albumMatchedCoverURL(") {
@@ -235,8 +289,9 @@ func runSourceContractTests() {
         expectEqual(recent.contains("$enrichContentVersion") && recent.contains("let _ = enrichVersion"), true,
                     "待机封面(契约): 待补提交那几行现查封面,缓存换了内容要重绘")
         let stats = code("lyrimuse/Settings/LastfmStatsService.swift")
-        expectEqual(stats.contains("self?.refreshLocalCoversOnCacheAdvance()"), true,
-                    "待机封面(契约): 本机封面兜底要挂在 5 秒的 feed 定时器上跟着缓存版本重算")
+        expectEqual(code("lyrimuse/Settings/ListeningStatsHub.swift").contains("self?.lastfm.refreshLocalCachesOnAdvance()")
+                    && stats.contains("self.refreshLocalCoversIfCacheChanged()"), true,
+                    "待机封面(契约): 本机封面兜底要挂在 5 秒一拍上跟着缓存版本重算")
         let idle = code("lyrimuse/UI/IdleStandbyView.swift")
         expectEqual(idle.contains("$enrichContentVersion") && idle.contains("reloadCoverIfMissing()"), true,
                     "待机封面(契约): 「刚才在听」要在缓存换了内容时补封面")
@@ -296,25 +351,45 @@ func runSourceContractTests() {
     do {
         // 生成物解析:一行一条 `"key" = "value";`。用 #/…/# 扩展定界符 —— 裸斜杠正则
         // 字面量在 5.9 工具链要开特性开关,扩展定界符不用。
+        //
+        // 每行先按字节解析(`stringsLine`),解析不了的行再交给正则;两条路认的写法一样,见 15 章决策 154。
         func stringsPairs(_ path: String) -> [String: String]? {
-            guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+            guard var content = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
             func unescape(_ s: Substring) -> String {
-                s.replacingOccurrences(of: "\\n", with: "\n")
+                guard sourceBytes(s, contain: "\\") else { return String(s) }
+                return s.replacingOccurrences(of: "\\n", with: "\n")
                     .replacingOccurrences(of: "\\t", with: "\t")
                     .replacingOccurrences(of: "\\\"", with: "\"")
                     .replacingOccurrences(of: "\\\\", with: "\\")
             }
             var pairs: [String: String] = [:]
             let pattern = #/^\s*"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)"\s*;/#
-            for line in content.split(separator: "\n", omittingEmptySubsequences: false) {
-                if let m = line.firstMatch(of: pattern) {
-                    let key = unescape(m.1)
-                    // 同键后者静默覆盖前者,是排查不出来的那种坑 —— 当场红。
-                    if pairs[key] != nil { return nil }
-                    pairs[key] = unescape(m.2)
+            var duplicate = false
+            content.withUTF8 { bytes in
+                var lineStart = 0
+                while lineStart <= bytes.count, !duplicate {
+                    let lineEnd = lineStart < bytes.count
+                        ? memchr(bytes.baseAddress! + lineStart, 0x0A, bytes.count - lineStart)
+                            .map { bytes.baseAddress!.distance(to: $0.assumingMemoryBound(to: UInt8.self)) } ?? bytes.count
+                        : bytes.count
+                    let line = UnsafeBufferPointer(rebasing: bytes[lineStart ..< lineEnd])
+                    var parsed: (Substring, Substring)?
+                    if let (k, v) = stringsLine(line) {
+                        parsed = (Substring(String(decoding: UnsafeBufferPointer(rebasing: line[k]), as: UTF8.self)),
+                                  Substring(String(decoding: UnsafeBufferPointer(rebasing: line[v]), as: UTF8.self)))
+                    } else if let m = Substring(String(decoding: line, as: UTF8.self)).firstMatch(of: pattern) {
+                        parsed = (m.1, m.2)
+                    }
+                    if let (k, v) = parsed {
+                        let key = unescape(k)
+                        // 同键后者静默覆盖前者,是排查不出来的那种坑 —— 当场红。
+                        if pairs[key] != nil { duplicate = true }
+                        pairs[key] = unescape(v)
+                    }
+                    lineStart = lineEnd + 1
                 }
             }
-            return pairs
+            return duplicate ? nil : pairs
         }
         let sourcesDir = URL(fileURLWithPath: #filePath)    // …/Sources/lyrimuse-selftest/SourceContractTests.swift
             .deletingLastPathComponent()                    // …/Sources/lyrimuse-selftest
@@ -323,17 +398,6 @@ func runSourceContractTests() {
             .appendingPathComponent("Localization/Localizable.xcstrings").path
         let resources = sourcesDir.appendingPathComponent("lyrimuse/Resources")
 
-        struct CatalogPairs {
-            var zh: [String: String] = [:]
-            /// 简体以外每种语言的表(catalog 语言码 → 键 → 值)。
-            var translations: [String: [String: String]] = [:]
-            /// 缺译的「语言 键」。新加文案必须把当前支持的语言都写全,所以这里不回退简体放行,
-            /// 而是记下来让下面那条断言红(生成脚本对同一情况也是直接失败)。
-            var missing: [String] = []
-            /// 显式 zh-Hans 值和键不一致的键。简体就是键本身,值不等于键时界面显示的是值,
-            /// 改了键(源码字面量)界面照旧显示旧文案。
-            var staleHans: [String] = []
-        }
         func catalogPairs(_ path: String, languages: [String]) -> CatalogPairs? {
             guard let data = FileManager.default.contents(atPath: path),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -385,12 +449,19 @@ func runSourceContractTests() {
                         "本地化: 显式 zh-Hans 值必须等于键(简体就是键本身;改简体文案要连键一起改,否则界面照旧显示旧值)")
             // 逐键逐值一致。两个方向的差集分别报,谁多谁少一目了然;值不同单独报。
             func diff(_ a: [String: String], _ b: [String: String], _ tag: String) {
-                expectEqual(Set(a.keys).subtracting(b.keys).sorted(), [],
+                var missing: [String] = [], valueDiff: [String] = []
+                for (key, value) in a {
+                    if let other = b[key] {
+                        if other != value { valueDiff.append(key) }
+                    } else {
+                        missing.append(key)
+                    }
+                }
+                expectEqual(missing.sorted(), [],
                             "本地化: catalog 有而 \(tag) 生成物缺的键(跑 Localization/generate-strings.py)")
-                expectEqual(Set(b.keys).subtracting(a.keys).sorted(), [],
+                expectEqual(b.keys.filter { a[$0] == nil }.sorted(), [],
                             "本地化: \(tag) 生成物有而 catalog 缺的键(生成物只能由脚本生成,别手改)")
-                let valueDiff = a.keys.filter { b[$0] != nil && a[$0] != b[$0] }.sorted()
-                expectEqual(valueDiff, [], "本地化: \(tag) 生成物与 catalog 值不一致(跑 generate-strings.py)")
+                expectEqual(valueDiff.sorted(), [], "本地化: \(tag) 生成物与 catalog 值不一致(跑 generate-strings.py)")
             }
             diff(catalog.zh, zhGen, "zh-hans")
             for (pack, lang) in packLanguages {
@@ -408,7 +479,7 @@ func runSourceContractTests() {
             for c in "cC" { kinds[c] = "char" }
             for c in "sS" { kinds[c] = "cstring" }
             func argSignature(_ s: String) -> [Int: String]? {
-                if !s.contains("%") { return [:] }
+                if !s.utf8.contains(UInt8(ascii: "%")) { return [:] }
                 var sig: [Int: String] = [:]
                 var next = 1
                 for m in s.matches(of: spec) {
@@ -431,14 +502,22 @@ func runSourceContractTests() {
             expectEqual(argSignature("%d%%") == argSignature("%lld%%"), true, "本地化: 长度修饰同属整数,%% 不算参数")
             expectEqual(argSignature("相差 25% 以上") == argSignature("more than 25% of"), true, "本地化: 字面百分号不算参数")
             expectEqual(argSignature("%1$@ %1$d") == nil, true, "本地化: 同一序号两种类型判为不合法")
+            // 按译文表逐条找它对应的键(本身是键,或「键#one / #few / #many」),一条对上两个键时两个都核。
+            let keyArgs = Dictionary(uniqueKeysWithValues: catalog.zh.keys.map { ($0, argSignature($0)) })
             func argMismatches(_ table: [String: String], _ tag: String) -> [String] {
-                catalog.zh.keys.flatMap { key -> [String] in
-                    let want = argSignature(key)
-                    return [key, key + "#one", key + "#few", key + "#many"].compactMap { k in
-                        guard let value = table[k] else { return nil }
-                        return want == nil || argSignature(value) != want ? "\(tag) \(k.prefix(60))" : nil
+                var out: [String] = []
+                for (k, value) in table {
+                    var owners: [String] = keyArgs[k] != nil ? [k] : []
+                    if let hash = k.lastIndex(of: "#"), ["one", "few", "many"].contains(k[k.index(after: hash)...]),
+                       keyArgs[String(k[..<hash])] != nil {
+                        owners.append(String(k[..<hash]))
                     }
-                }.sorted()
+                    for owner in owners {
+                        let want = keyArgs[owner] ?? nil
+                        if want == nil || argSignature(value) != want { out.append("\(tag) \(k.prefix(60))") }
+                    }
+                }
+                return out.sorted()
             }
             expectEqual(catalog.zh.keys.filter { !(argSignature($0) ?? [:]).isEmpty }.isEmpty, false,
                         "本地化: catalog 里有带格式参数的键(格式参数比对没跑空)")
@@ -628,6 +707,7 @@ func runSourceContractTests() {
                     let path = uiSources.appendingPathComponent(rel).path
                     guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
                     scannedFiles += 1
+                    guard sourceBytes(text, contain: "L10n.t(") else { continue }
                     for m in text.matches(of: callPattern) {
                         literalKeys.insert(
                             String(m.1)
@@ -826,8 +906,7 @@ func runSourceContractTests() {
         let app = sourcesRoot.appendingPathComponent("lyrimuse")
         func code(_ url: URL) -> String? {
             guard let text = try? String(contentsOfFile: url.path, encoding: .utf8) else { return nil }
-            return text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+            return strippingCommentLines(text)
         }
         func count(_ text: String, _ needle: String) -> Int { text.components(separatedBy: needle).count - 1 }
         if let lps = code(core.appendingPathComponent("LocalPlaybackSource.swift")) {
@@ -944,6 +1023,12 @@ func runSourceContractTests() {
             expectEqual(cached.contains("image.pixelWidth * image.pixelHeight"), true,
                         "图片缓存: ImageMemoryCache.store 的 cost 要按像素算,不是 NSImage.size 的点数")
             expectEqual(cached.contains("var pixelWidth: Int"), true, "图片缓存: NSImage.pixelWidth 这个 extension 得在 CachedImage.swift 里")
+            // 换了 url 取不到时换回占位,不留着上一张图(见 03 章决策 75)。
+            let reload = sourceBody(".task(id: url) {", in: cached)
+            expectEqual(sourceHas(reload, "let loaded = await ImageMemoryCache.shared.load(url, variant: variant)\n"
+                                  + "guard !Task.isCancelled else { return }\nif image !== loaded { image = loaded }")
+                        && !sourceHas(reload, "guard let loaded"), true,
+                        "图片缓存: CachedImage 换了 url 取不到时换回占位,不把上一张图一直挂着")
         } else {
             expectEqual(true, false, "图片缓存: 读不到 lyrimuse/UI/CachedImage.swift(路径挪了?)")
         }
@@ -957,8 +1042,7 @@ func runSourceContractTests() {
         let sourcesRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         func code(_ url: URL) -> String? {
             guard let text = try? String(contentsOfFile: url.path, encoding: .utf8) else { return nil }
-            return text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+            return strippingCommentLines(text)
         }
         func count(_ text: String, _ needle: String) -> Int { text.components(separatedBy: needle).count - 1 }
         if let mcc = code(sourcesRoot.appendingPathComponent("LyrimuseCore/Local/MediaControlClient.swift")) {
@@ -983,8 +1067,7 @@ func runSourceContractTests() {
         let repo = sourcesRoot.deletingLastPathComponent().deletingLastPathComponent()
         func code(_ url: URL) -> String? {
             guard let text = try? String(contentsOfFile: url.path, encoding: .utf8) else { return nil }
-            return text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+            return strippingCommentLines(text)
         }
         func count(_ text: String, _ needle: String) -> Int { text.components(separatedBy: needle).count - 1 }
         if let poller = code(repo.appendingPathComponent("lyrimuse-engine/poller.go")) {
@@ -992,7 +1075,7 @@ func runSourceContractTests() {
             expectEqual(count(poller, "s.lastfmExcluded") >= 1, true, "Last.fm 播放器排除: recordLastfmListen 要按标记跳过镜像与本地日志")
             expectEqual(count(poller, "!lastfmSkip") >= 1, true, "Last.fm 播放器排除: announce 的 now-playing 镜像要按标记跳过")
             expectEqual(count(poller, "!p.sess.lastfmExcluded") >= 1, true, "Last.fm 播放器排除: 退出兜底那条也不挂 Last.fm 收听")
-            expectEqual(count(poller, "historyExcluded"), 0, "Last.fm 播放器排除: 全局「收听历史」那版的标记不该残留(ListenBrainz 那条漏斗不受此设置影响)")
+            expectEqual(count(poller, "historyExcluded"), 0, "Last.fm 播放器排除: 全局「收听历史」那版的标记不该残留(ListenBrainz 那条漏斗看自己那份名单 lbExcluded)")
         } else {
             expectEqual(true, false, "Last.fm 播放器排除: 读不到 lyrimuse-engine/poller.go(路径挪了?)")
         }
@@ -1010,8 +1093,8 @@ func runSourceContractTests() {
             expectEqual(true, false, "Last.fm 播放器排除: 读不到 lyrimuse/Settings/FeatureSettingsStore.swift(路径挪了?)")
         }
         if let tab = code(sourcesRoot.appendingPathComponent("lyrimuse/AccountLinkingTab.swift")) {
-            expectEqual(count(tab, "PlayerBundleChipsRow(") == 2, true,
-                        "Last.fm 播放器排除: 「Scrobble 的播放器」与 Discord「显示哪些播放器」用同一个组件(现 \(count(tab, "PlayerBundleChipsRow(")) 处)")
+            expectEqual(count(tab, "PlayerBundleChipsRow(") == 3, true,
+                        "Last.fm 播放器排除: 「Scrobble 的播放器」、ListenBrainz「提交收听的播放器」与 Discord「显示哪些播放器」用同一个组件(现 \(count(tab, "PlayerBundleChipsRow(")) 处)")
             expectEqual(count(tab, "updateLastfmExclusion(") >= 1, true, "Last.fm 播放器排除: 勾选要经 updateLastfmExclusion 落盘")
             // 内置播放器与信任列表里的浏览器必须摆进**同一排**芯片:
             // 候选拼装在 playerBundleChoices 里,信任项若又退回一人一行的 SettingsRow 就等于回到旧形态。
@@ -1047,7 +1130,7 @@ func runSourceContractTests() {
                 // 电台放到歌也没有歌词。这一侧的 duration 只影响进度条分母,不写歌词缓存。
                 expectEqual(mcc.contains("duration: isRadio ? nil"), false,
                             "电台: App 侧不能把 duration 置空 —— 进度锚点以 duration > 0 为闸,置空等于整档没歌词")
-                expectEqual(mcc.contains("reportedElapsed = amazonPosition ?? radioPosition ?? pine?.position ?? cog?.position ?? iina?.position ?? swinsian?.position ?? foobarLoop ?? stretched"), true,
+                expectEqual(sourceHas(mcc, "let positions: [Double?] = [amazonPosition, radioPosition, pine?.position, cog?.position, iina?.position, vlc?.position, bodian?.position, swinsian?.position, foobarLoop, stretched]"), true,
                             "电台: 位置要用自己那块单曲表,取不到再退回原读数")
                 expectEqual(mcc.contains("guard mediaControl.isRadio != true || perTrackRadio else { return mediaControl }"), true,
                             "电台: 整档节目口径的台不能借 AppleScript 那份位置(它同样是整档节目的);只有判成单曲位置的那首才借")
@@ -1157,7 +1240,8 @@ func runSourceContractTests() {
                 expectEqual(true, false, "署名纠正: 读不到 LyrimuseCore/Local/NowPlayingClientsProbe.swift(路径挪了?)")
             }
             if let src = text("lyrimuse-engine/appsource.go") {
-                expectEqual(src.contains("j.fixedTrack(rec.Player, t.Raw.Title, t.Raw.Artist"), true,
+                expectEqual(src.contains("rawTitle, rawArtist := t.Raw.Title, t.Raw.Artist\n")
+                                && src.contains("j.fixedTrack(rec.Player, rawTitle, rawArtist, t.Raw.Album"), true,
                             "署名纠正: 引擎要拿 App 状态里的原始标签判,纠正后的署名看不见署名在变")
             } else {
                 expectEqual(true, false, "署名纠正: 读不到 lyrimuse-engine/appsource.go(路径挪了?)")
@@ -1181,8 +1265,8 @@ func runSourceContractTests() {
                 }
                 // 首轮没等到这首的图(载荷仍是上一首的 / 洛雪标题换了图还是上一首的 / 是登记在案的占位图)不能当成"没有封面"清空:
                 // Spotify 换歌后系统侧常要 3~30 秒才切过来,清空会让歌词窗口整窗回落再闪回来。
-                expectEqual(lps3.components(separatedBy: "holdingPrevious = true").count - 1, 3,
-                            "封面沉降: 载荷仍是上一首的、洛雪图还是上一首的、认出占位图,三种都要留着旧封面等二次确认")
+                expectEqual(lps3.components(separatedBy: "holdingPrevious = true").count - 1, 4,
+                            "封面沉降: 载荷仍是上一首的、洛雪图还是上一首的、认出占位图、同一首换文件后没取到图,四种都要留着旧封面等二次确认")
                 expectEqual(lps3.contains("expected=\\(expectedKey, privacy: .public), dropping"), false,
                             "封面沉降: 重试打满仍是别的歌的图时别再把封面置空")
                 // 清旧封面在确认循环里做,别交给定时器:确认间隔和兜底期限都是 3 秒,必然撞在同一档上。
@@ -1896,6 +1980,13 @@ func runSourceContractSurfaceTests() {
             expectEqual(label.contains("MenuBarLyricRows.secondaryOpacity(for:"), true, "菜单栏双排: 副行透明度读 Core 那张表")
             expectEqual(label.contains("secondaryKind.showsSecondaryRow == next.secondaryKind.showsSecondaryRow"), true,
                         "菜单栏双排: 单双排切换算滚动参数变化(主行字体变了,滚动距离也变),只换副行文字不算")
+            expectEqual(label.contains("buttonHeight: bounds.height, secondaryOnTop: plan.secondaryOnTop)"), true,
+                        "菜单栏双排: 读音在上时把那一位传进 MenuBarLyricRows.layout,别在渲染侧另算落点")
+            expectEqual(label.contains("secondaryKind.readingSitsAboveMain(")
+                            && label.contains("AppSettings.shared.perWordReadingPosition"), true,
+                        "菜单栏双排: 读音排哪一边走 LyricSecondaryLine.readingSitsAboveMain,跟逐词读音同一个设置")
+            expectEqual(label.contains("plan?.secondaryOnTop == next.secondaryOnTop"), false,
+                        "菜单栏双排: 对调不进重排位图的判定(两张图一个像素没变,只是落位换了)")
         }
         if let renderer = read("MenuBar/MenuBarMarqueeRenderer.swift") {
             expectEqual(renderer.contains("let system = NSFont.menuBarFont(ofSize: font.pointSize)")
@@ -1904,9 +1995,21 @@ func runSourceContractSurfaceTests() {
             expectEqual(renderer.contains("draw(with: NSRect(x: 0, y: rowMetrics.baseline"), true,
                         "菜单栏双排: 文字画在系统字体的基线上,不用 draw(at:) 按字体自己的文本框落位")
         }
+        for (name, path) in [("灵动岛", "UI/NotchLyricsView+LyricRow.swift"),
+                             ("菜单栏", "MenuBar/MenuBarScrollingLabel.swift"),
+                             ("触控栏", "TouchBar/TouchBarLyricsController.swift")] {
+            guard let text = read(path) else {
+                expectEqual(true, false, "读音在上: 读不到 \(path)(路径挪了?)")
+                continue
+            }
+            expectEqual(text.contains("readingSitsAboveMain("), true,
+                        "读音在上: \(name)的副行排哪一边走 Core 那一个判据,别各写一遍 == .romanization && 上方")
+        }
         if let preview = read("UI/SectionPreviewBars.swift") {
             expectEqual(preview.components(separatedBy: "secondaryText: secondaryText, secondaryKind: secondaryKind").count - 1, 2,
                         "菜单栏双排: 预览两条 Representable 都要把副行传进去")
+            expectEqual(sourceHas(preview, "if readingOnTop { hotspot(.secondaryLine) }\nhotspot(.mainLine)\nif twoRows, !readingOnTop { hotspot(.secondaryLine) }"), true,
+                        "菜单栏双排: 预览上主行 / 副行那两块可点区域跟着两行一起换上下")
             expectEqual(sourceHas(preview, "MenuBarSlotPolicy.adaptiveDrawsWithLayers(\nhasFillPath: karaokeFillPath != nil, hasIcon: previewIconBadge != nil, twoRows: twoRows,"), true,
                         "菜单栏双排: 预览跟真机同一条岔路,双排走图层")
         }
@@ -2031,11 +2134,10 @@ func runSourceContractSurfaceTests() {
         }
         // 「歌词旁的图标」下面那行「图标样式 ›」跳到 通用 ›「菜单栏与 Dock」:按目录里的标题键找那一行,改那一行的标题要连着改这里。
         if let stage = read("UI/MenuBarEditorStage.swift") {
-            expectEqual(stage.contains(#"SettingsSearchRouter.shared.revealEntry(titleKey: "菜单栏图标", alsoHighlighting: ["专辑封面"])"#),
-                        true, "图标样式链接: 跳到「菜单栏图标」并点亮「专辑封面」")
-            expectEqual(SettingsSearchCatalog.entries.contains { $0.titleKey == "菜单栏图标" }
-                            && SettingsSearchCatalog.entries.contains { $0.titleKey == "专辑封面" },
-                        true, "图标样式链接: 两个标题键都在设置目录里(找不到就跳不过去、点不亮)")
+            expectEqual(stage.contains(#"SettingsSearchRouter.shared.revealEntry(titleKey: "菜单栏图标", alsoHighlighting: ["App 图标", "专辑封面"])"#),
+                        true, "图标样式链接: 跳到「菜单栏图标」并点亮「App 图标」「专辑封面」")
+            expectEqual(["菜单栏图标", "App 图标", "专辑封面"].filter { key in !SettingsSearchCatalog.entries.contains { $0.titleKey == key } },
+                        [], "图标样式链接: 几个标题键都在设置目录里(找不到就跳不过去、点不亮)")
         }
         // 「封面当图标」的占位尺寸只看开关、不看这一刻有没有封面:封面是换歌后异步到的,尺寸跟着它变
         // 每首歌多一次状态栏项重建(06 章决策 60)。三处算尺寸的地方都只许读开关和「图标大小」。
@@ -2439,11 +2541,12 @@ func runSourceContractSurfaceTests() {
             expectEqual(sourceHas(lwv, "UserDefaults.standard.set(true, forKey: LyricsWindowSession.miniModeKey)\n        isSwitchingForm = true")
                         && sourceHas(lwv, "UserDefaults.standard.set(false, forKey: LyricsWindowSession.miniModeKey)\n        isSwitchingForm = true"), true,
                         "歌词窗口: 进出迷你一开始就进入切换态")
-            // 播控排两侧只放随机 / 循环,够不到就空着占位;Last.fm 喜欢只进「⋯」菜单(07 章决策 54)。
+            // 播控排两侧只放随机 / 循环,够不到就空着占位;喜欢只进「⋯」菜单(07 章决策 54),打到统计来源那一边(12 章 §10)。
             expectEqual(lwv.contains("LastfmLoveTransportButton"), false,
                         "歌词窗口: 播控排不放 Last.fm 喜欢的心")
-            expectEqual(lwv.contains("LastfmLoveMenuRow()"), true,
-                        "歌词窗口: 「⋯」菜单里有 Last.fm 喜欢")
+            expectEqual(lwv.contains("ListeningLoveMenuRow()") && sourceBody("private struct ListeningLoveMenuRow: View {", in: lwv)
+                            .contains("ListeningLoveCoordinator.shared"), true,
+                        "歌词窗口: 「⋯」菜单里有喜欢,经 ListeningLoveCoordinator")
             // 窗口动作胶囊的图标要有悬停 / 按下态,底块不参与布局(07 章「窗口动作胶囊」)。
             expectEqual(lwv.contains(".buttonStyle(WindowActionButtonStyle(onArtwork: hasArtworkBackground))"), true,
                         "窗口动作胶囊: 图标走带悬停态的按钮样式")
@@ -2677,35 +2780,38 @@ func runSourceContractSurfaceTests() {
                         "悬浮换句动画: 减弱动态效果开着时设置那一格说明不会播放,开关不置灰,跟视图的判断读同一个环境值")
             // 前奏 / 间奏「•••」下方那句的整行读音、译文按那一句的声部和对唱留白摆(04 章决策 121):换句动画关着、开着两条路
             // 都套 `upcomingLineAnnotation`。按当前句摆时对唱歌里落到正中或卡片边上,界面照常能用,别的测试不会红。
+            // 读音排在那句上面、下面各一处,译文一处。
             let annotation = sourceBody("private func upcomingLineAnnotation<", in: view)
             let plainRows = sourceBody("private var lyricsRows: some View", in: view)
+            let upcomingRows = sourceBody("private var upcomingPlainRows: AnyView", in: view)
+            let singingRows = sourceBody("private var singingPlainRows: AnyView", in: view)
             let stageRows = sourceBody("private var lineChangeRows: some View", in: view)
             expectEqual([sourceHas(annotation, "row.frame(maxWidth: .infinity, alignment: frameAlignment(for: nextLineDuetSide))"),
                          sourceHas(annotation, ".multilineTextAlignment(textAlignment(for: nextLineDuetSide))"),
                          sourceHas(annotation, ".padding(.leading, nextLineInsetsDelta.leading)"),
                          sourceHas(annotation, ".padding(.trailing, nextLineInsetsDelta.trailing)")]
-                        + [plainRows, stageRows].flatMap { rows in
-                            ["romanizationRow", "translationRow"].map { sourceCount(rows, "upcomingLineAnnotation(" + $0 + ")") == 1 }
+                        + [upcomingRows, stageRows].flatMap { rows in
+                            [sourceCount(rows, "upcomingLineAnnotation(romanizationRow)") == 2,
+                             sourceCount(rows, "upcomingLineAnnotation(translationRow)") == 1]
                         },
                         Array(repeating: true, count: 8),
                         "悬浮歌词前奏: 「•••」下方那句的读音、译文按那一句的声部和对唱留白摆,换句动画关着、开着都是")
-            // 「下一句」那一行没画时,那句的整行读音或译文直接接在「•••」下面,负间距夹到 0(04 章决策 122):换句动画关着、开着
-            // 两条路都走同一对间距。漏了的话负间距压到圆点上,别的测试不会红。
-            let followsDots = sourceBody("private var upcomingAnnotationFollowsDots: Bool", in: view)
+            // 前奏 / 间奏「•••」下方那句的整行读音、译文只在「下一句」画着时出现(`OverlayRowPlan`),不会直接接在圆点下面。读音排在
+            // 那句上面时它顶上用「下一句」那一项(负值夹到 0),那句顶上用读音那一项;换句动画里排在上面的读音是下一格最顶上那一行,
+            // 顶上由两格之间的间距给(04 章决策 133)。
             let romaGap = sourceBody("private var upcomingRomanizationSpacing: CGFloat", in: view)
             let trGap = sourceBody("private var upcomingTranslationSpacing: CGFloat", in: view)
-            expectEqual([sourceHas(followsDots, "line == nil && !(playback.showNextLinePreview && nextLineText != nil)"),
-                         sourceHas(romaGap, "upcomingAnnotationFollowsDots ? CGFloat(OverlayRowSpacing.spacing(belowIntroDots: rowSpacing.romanization))"),
-                         sourceHas(trGap, "upcomingAnnotationFollowsDots && romanizationRowText == nil"),
-                         sourceHas(trGap, "? CGFloat(OverlayRowSpacing.spacing(belowIntroDots: rowSpacing.translation))"),
-                         sourceHas(trGap, ": translationSpacing(afterReadings: translationFollowsNextReadings, afterRomanizationRow: romanizationRowText != nil)")]
-                        + [plainRows, stageRows].flatMap { rows in
-                            ["upcomingRomanizationSpacing", "upcomingTranslationSpacing"].map {
-                                sourceCount(rows, ".padding(.top, " + $0 + ")") == 1
-                            }
-                        },
+            expectEqual([sourceHas(romaGap, "romanizationRowAbove ? nextLineSpacing : CGFloat(rowSpacing.romanization)"),
+                         sourceHas(trGap, "translationSpacing(afterReadings: translationFollowsNextReadings, afterRomanizationRow: romanizationRowBelow)"),
+                         !view.contains("upcomingAnnotationFollowsDots"),
+                         sourceCount(upcomingRows, ".padding(.top, upcomingRomanizationSpacing)") == 2,
+                         sourceCount(stageRows, ".padding(.top, upcomingRomanizationSpacing)") == 1,
+                         sourceHas(stageRows, ".padding(.top, line == nil && romanizationRowAbove ? CGFloat(rowSpacing.romanization) : 0)"),
+                         sourceCount(upcomingRows, ".padding(.top, upcomingTranslationSpacing)") == 1,
+                         sourceCount(stageRows, ".padding(.top, upcomingTranslationSpacing)") == 1,
+                         sourceHas(stageRows, "annotationsAbove: line == nil && romanizationRowAbove),")],
                         Array(repeating: true, count: 9),
-                        "悬浮歌词前奏: 「下一句」没画时紧跟「•••」的整行读音 / 译文负间距夹到 0,换句动画关着、开着都是")
+                        "悬浮歌词前奏: 「•••」下方那句的读音按「注音位置」排在那句上面或下面,间距换句动画关着、开着同一套")
             // 「下一句」那一行顶上的间距(04 章决策 123):紧跟「•••」、紧跟读音带,或它自己顶上是逐词读音时负值夹到 0;换句动画两格之间
             // 下一格没画「下一句」时同样夹;上下交替两格之间按上面那一格的底边、下面那一格的顶边判。漏了的话负间距压到圆点或读音上,
             // 别的测试不会红。
@@ -2717,11 +2823,12 @@ func runSourceContractSurfaceTests() {
             expectEqual([sourceHas(nextGap, "OverlayRowSpacing.spacing(nextLine: rowSpacing.nextLine, belowIntroDots: line == nil,"),
                          sourceHas(nextGap, "belowReadings: nextLineFollowsLineReadings, readingsOnTop: nextLineReadingsOnTop"),
                          sourceHas(followsReadings, "line != nil && translationRowText == nil"),
-                         sourceHas(followsReadings, "(romanizationRowText != nil || (usesPerWordRomanization && playback.readingPosition == .below))"),
+                         sourceHas(followsReadings, "(romanizationRowBelow || (usesPerWordRomanization && playback.readingPosition == .below))"),
                          sourceHas(readingsOnTop, "upcomingWordGroups != nil && playback.readingPosition == .above"),
                          sourceHas(stageGap, "OverlayRowSpacing.spacing(lineChangeStage: Double(nextLineSpacing), nextLineDrawn: nextRowNow.id != nil)"),
                          sourceHas(stageRows, "spacing: lineChangeStageSpacing,"),
-                         sourceCount(plainRows, ".padding(.top, nextLineSpacing)") == 2,
+                         sourceHas(upcomingRows, ".padding(.top, romanizationRowAbove ? CGFloat(rowSpacing.romanization) : nextLineSpacing)"),
+                         sourceCount(singingRows, ".padding(.top, nextLineSpacing)") == 1,
                          sourceHas(altGap, "current: .init(perWordReadings: line != nil && usesPerWordRomanization,"),
                          sourceHas(altGap, "readingRow: romanizationRowText != nil, translationRow: translationRowText != nil),"),
                          sourceHas(altGap, "next: .init(perWordReadings: nextLineText != nil && upcomingWordGroups != nil,"),
@@ -2729,7 +2836,7 @@ func runSourceContractSurfaceTests() {
                          sourceHas(plainRows, "alternateNextSlot.padding(.top, CGFloat(alternateSpacing.gapBelowCurrent))"),
                          sourceHas(plainRows, "alternateMainSlot.padding(.top, CGFloat(alternateSpacing.gapBelowNext))"),
                          sourceCount(view, "CGFloat(rowSpacing.nextLine)") == 0],
-                        Array(repeating: true, count: 15),
+                        Array(repeating: true, count: 16),
                         "悬浮歌词下一句: 紧跟「•••」/ 读音带、顶上是读音时负间距夹到 0,换句动画、上下交替、不交替三条路都是")
             if let stage = read("UI/OverlayLineChangeStage.swift") {
                 // 新主句跟上一拍下一句同号才从它那一格、按它的字号起步,否则原地淡入。
@@ -2744,12 +2851,27 @@ func runSourceContractSurfaceTests() {
                             && view.contains("riseStartOpacity: OverlayLineRise.startOpacity(")
                             && view.contains(": playback.displayForegroundColor.opacity(OverlayLineRise.previewOpacity)"), true,
                             "悬浮换句动画: 走上来的那一句按预览的亮度起步、边走边变实,不跟旧下一句交叉淡化")
-                // 主句下面的读音、译文跟主句同一个变换走上来,另外从透明渐显(起步时常在窗口底边以外,整块实着走会露出被裁掉的半截);
-                // 上一拍下一句那一格本来就带着它们(前奏 / 间奏)时不渐显。
-                expectEqual(stage.contains("tailFades: !lastNextRow.carriesAnnotations)")
-                            && stage.contains("for target in [layer, tailLayer].compactMap({ $0 }) {")
-                            && stage.contains("if tailFades, let tailLayer {"), true,
-                            "悬浮换句动画: 读音、译文跟主句一起走上来、从透明渐显;间奏接回时不渐显")
+                // 主句上下的读音、译文跟主句同一个变换走上来,另外从透明渐显(起步时常在窗口底边以外,整块实着走会露出被裁掉的半截);
+                // 上一拍下一句那一格本来就带着它们(前奏 / 间奏)时不渐显。读音排在上方时单独一格(head)摆在主句正上方,
+                // 摆放、上报位置、撑高、淡出、拆除都跟 tail 一样带上(04 章决策 133)。
+                expectEqual([stage.contains("annotationsFade: !lastNextRow.carriesAnnotations,"),
+                             stage.contains("fromLeadsWithHead: lastNextRow.carriesAnnotations && lastNextRow.annotationsAbove)"),
+                             stage.contains("let annotationLayers = [main.headView?.layer, main.tailView?.layer].compactMap { $0 }"),
+                             sourceCount(stage, "for target in [layer] + annotationLayers {") == 2,
+                             stage.contains("if annotationsFade {\n                    for target in annotationLayers {"),
+                             stage.contains("OverlayLineRise.riseAlignsHead(fromLeadsWithHead: fromLeadsWithHead, hasHead: main.headView != nil)"),
+                             stage.contains("if let head = main?.headView, head.frame != headFrame { head.frame = headFrame }"),
+                             stage.contains("if main.headView != nil { origins[main.headID] = headFrame.origin }"),
+                             stage.contains("OverlayLineRise.stageColumn(head: main?.headHeight(width: width) ?? 0,"),
+                             stage.contains("if let head = cell.headView { addSubview(head) }"),
+                             stage.contains("if let head = cell.headView { retire(view: head) }"),
+                             stage.contains("main?.headView?.removeFromSuperview()"),
+                             stage.contains("Self.sync(&headHost, slot.head, slot.alignment, superview: host.view.superview)"),
+                             sourceHas(stageRows, "head: line == nil || !romanizationRowAbove ? nil"),
+                             sourceHas(stageRows, "AnyView(lineChangeSlot(mainSlotID + \"#head\", alignment: duetFrameAlignment, insets: pad) {"),
+                             sourceHas(stageRows, "if !romanizationRowAbove {\n                                    romanizationRow.reportsContentRow(.romanization, in: contentRowRectsSpace)")],
+                            Array(repeating: true, count: 16),
+                            "悬浮换句动画: 读音、译文跟主句一起走上来、从透明渐显;间奏接回时不渐显;读音在上方时单独一格摆在主句上面")
                 // 走上来的那行路上不挡东西:旧下一句当场收掉,新的后半程才淡入,旧主句原地淡完。
                 expectEqual(sourceHas(stage, "next?.view.removeFromSuperview()\n            next = install(n)")
                             && stage.contains("lateIn.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + OverlayLineRise.lateInDelay")
@@ -2793,7 +2915,7 @@ func runSourceContractSurfaceTests() {
             }
             // 截断的那一行先撑满再描边,否则描边剪影在另一个宽度上截断、轮廓对不上字。
             if let a = view.range(of: "private func stillUpcomingText"), let b = view.range(of: "/// 按显示时长配速的图层行") {
-                expectEqual(String(view[a.upperBound..<b.lowerBound]).contains("lyricStroke(base.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading))"), true,
+                expectEqual(String(view[a.upperBound..<b.lowerBound]).contains("lyricStroke(base.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading), translation: translation)"), true,
                             "描边: 不滚的那一行截断时先撑满整行再描边")
             } else {
                 expectEqual(true, false, "描边: 找不到 stillUpcomingText(改名了?)")
@@ -3213,7 +3335,7 @@ func runSourceContractSurfaceTests() {
                                 && sourceHas(sourceBody("private struct HotkeyCell<Recorder: View>: View {", in: settings),
                                              ".frame(minWidth: 104, idealWidth: 104, maxWidth: .infinity, alignment: .leading)"), true,
                             "快捷键格子: 两列放不下改一列,判据靠名字列理想宽度 = 下限(14 章决策 154)")
-                if let heatmap = read("LastfmHeatmapView.swift"), let lastfm = read("LastfmStatsSection.swift") {
+                if let heatmap = read("ListeningHeatmapView.swift"), let lastfm = read("LastfmStatsSection.swift") {
                     expectEqual(heatmap.contains(".frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)\n        .padding(.horizontal, Self.horizontalPadding)"), true,
                                 "热力图: 量宽度那层下限写 0,不然格子比卡身宽时量到的是撑开的宽度(14 章决策 154)")
                     expectEqual(sourceHas(lastfm, "ViewThatFits(in: .horizontal) {\n                        chartFilters(kindStyle: .tabs)\n                        chartFilters(kindStyle: .compactTabs)\n                        chartFilters(kindStyle: .menu)"), true,
@@ -3715,6 +3837,14 @@ func runSourceContractSurfaceTests() {
                      "https://yudaotor.github.io/lyrimuse/fr/", "https://yudaotor.github.io/lyrimuse/de/", "https://yudaotor.github.io/lyrimuse/it/",
                      "https://yudaotor.github.io/lyrimuse/pt-BR/", "https://yudaotor.github.io/lyrimuse/vi/", "https://yudaotor.github.io/lyrimuse/ru/", "https://yudaotor.github.io/lyrimuse/uk/", "https://yudaotor.github.io/lyrimuse/th/", "https://yudaotor.github.io/lyrimuse/tr/", "https://yudaotor.github.io/lyrimuse/hi/", "https://yudaotor.github.io/lyrimuse/"],
                     "反馈链接: 官网按界面语言开落地页对应的那一份,认不出的语言开英文")
+        let changelogDirs = ["", "zh/", "zh-Hant/", "ja/", "ko/", "es/", "fr/", "de/", "it/", "pt-BR/", "vi/", "ru/", "uk/", "th/", "tr/", "hi/", ""]
+        expectEqual(["en", "zh-hans", "zh-hant", "ja", "ko", "es", "fr", "de", "it", "pt-br", "vi", "ru", "uk", "th", "tr", "hi", "pl"].map {
+                        FeedbackLinks.changelogURL(language: $0, version: "1.15.1").absoluteString },
+                    changelogDirs.map { "https://yudaotor.github.io/lyrimuse/\($0)changelog/#v1.15.1" },
+                    "反馈链接: 更新日志按界面语言开落地页那一份、带这一版的锚点,认不出的语言开英文")
+        expectEqual(["1.16.0-beta.1", "", "1.15.", "dev"].map { FeedbackLinks.changelogURL(language: "de", version: $0).absoluteString },
+                    Array(repeating: "https://yudaotor.github.io/lyrimuse/de/changelog/", count: 4),
+                    "反馈链接: 测试版、空版本、不像版本号的不带锚点,只开页面顶部")
         // 捐赠页认得的语言代码(Yudaotor/donate 的 index.html 字典键),每种界面语言都要落到其中一个、互不相同。
         let donatePageCodes: Set<String> = ["zh-Hans", "zh-Hant", "en", "ja", "ko", "es", "fr", "de", "it", "pt-BR", "vi", "ru",
                                             "uk", "th", "tr", "hi"]
@@ -3768,12 +3898,12 @@ func runSourceContractSurfaceTests() {
                     && sourceBytes(read("LyricsManager/LyricsSearchSheet.swift"), contain: "FeedbackReporter.openLyricsIssue(")
                     && sourceBytes(read("Settings/PlayerPicker.swift"), contain: "FeedbackLinks.playerRequestURL(appVersion: FeedbackReporter.appVersion())"),
                     true, "反馈链接: 「关于」页、菜单栏右键菜单、歌词搜索面板、选播放器弹层都走 FeedbackReporter")
-        let accountSrc = read("AccountLinkingTab.swift")
-        expectEqual([sourceBytes(settingsSrc, contain: "NSWorkspace.shared.open(FeedbackLinks.donatePageURL(language: L10n.current))"),
-                     sourceBytes(accountSrc, contain: "NSWorkspace.shared.open(FeedbackLinks.donatePageURL(language: L10n.current))"),
-                     sourceBytes(accountSrc, contain: "link.link = FeedbackLinks.donatePageURL(language: L10n.current)"),
+        let accountSrc = read("AccountLinkingTab.swift") + read("Settings/LastfmAccountSuggestions.swift")
+        expectEqual([sourceBytes(settingsSrc, contain: "ExternalOpener.open(FeedbackLinks.donatePageURL(language: L10n.current))"),
+                     sourceBytes(accountSrc, contain: "ExternalOpener.open(FeedbackLinks.donatePageURL(language: L10n.current))"),
+                     sourceBytes(read("AccountLinkingTab.swift"), contain: "FeedbackLinks.donatePageURL("),
                      sourceBytes(settingsSrc + accountSrc, contain: "yudaotor.github.io/donate")],
-                    [true, true, true, false], "捐赠链接: 「关于」页和 Last.fm 那几处「赞助」都走 donatePageURL,不再写死不带语言的地址")
+                    [true, true, false, false], "捐赠链接: 「关于」页和 Last.fm 那几处「赞助」都走 donatePageURL(Last.fm 的统一走 openLyrimuseSponsorPage),不再写死不带语言的地址")
         // App 主菜单(显示 Dock 图标时)跟状态栏菜单对齐:「关于」翻到设置关于页、帮助换成反馈问题 / 重新运行引导,系统插的
         // 「发送反馈给 Apple」按 action 移掉,引导和搜索小窗不进「窗口」菜单。这几样退回去都不会编译报错。
         let mainMenuSrc = read("MenuBar/AppMainMenu.swift")
@@ -4078,12 +4208,14 @@ func runSourceContractSettingsTests() {
         expectEqual(files.isEmpty, false, "AE 权限闸: 扫不到 Sources/lyrimuse 下的 swift 文件(路径挪了?)")
         for file in files {
             let rel = String(file.path.dropFirst(sourcesDir.path.count + 1))
+            let calls = ["MusicAutomationPermission.check(", "AEDeterminePermissionToAutomateTarget("]
             guard !syncCallAllowed.contains(rel),
-                  let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+                  let text = try? String(contentsOf: file, encoding: .utf8),
+                  calls.contains(where: { sourceBytes(text, contain: $0) }) else { continue }
             for (i, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 let line = raw.trimmingCharacters(in: .whitespaces)
                 if line.hasPrefix("//") { continue }
-                if line.contains("MusicAutomationPermission.check(") || line.contains("AEDeterminePermissionToAutomateTarget(") {
+                if calls.contains(where: { sourceBytes(line, contain: $0) }) {
                     offenders.append("\(rel):\(i + 1): \(line.prefix(80))")
                 }
             }
@@ -4095,6 +4227,18 @@ func runSourceContractSettingsTests() {
             let code = text.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
             expectEqual(code.contains { $0.contains("withTaskGroup") || $0.contains("Task.detached") }, false,
                         "AE 权限闸: MusicAutomationPermission 里的超时要靠 BlockingCallGate,别用任务组赛跑(任务组退出要等卡住的子任务)")
+            // 本进程查到拒绝时交给新起的本程序进程复查(长时间运行后本进程的发送方身份可能被系统丢掉);
+            // 子进程只调底层查询、不弹窗,不能再走 check(否则无限递归)。
+            let checkBody = sourceBody("static func check(bundleID: String, askIfNeeded: Bool)", in: text)
+            let childBody = sourceBody("static func runFreshProcessQueryIfRequested(", in: text)
+            expectEqual(sourceHas(checkBody, "guard status == .denied, let fresh = freshProcessStatus(bundleID: bundleID) else { return status }")
+                        && sourceHas(childBody, "query(bundleID: bundleID, askIfNeeded: false)")
+                        && !sourceHas(childBody, "check("), true,
+                        "AE 权限闸: 查到拒绝要用新进程复查,子进程只调 query(askIfNeeded: false)")
+            let entry = (try? String(contentsOf: sourcesDir.appendingPathComponent("StorageMigrationRunner.swift"), encoding: .utf8)) ?? ""
+            expectEqual(sourceHas(sourceBody("static func main()", in: entry),
+                                  "static func main() { MusicAutomationPermission.runFreshProcessQueryIfRequested() AccessibilityAccess.runFreshProcessQueryIfRequested() DisplayCycleLimit"), true,
+                        "AE 权限闸: 新进程查询模式要在 AppEntry.main 最前面接住,别起 App")
         } else {
             expectEqual(true, false, "AE 权限闸: 读不到 Settings/MusicAutomationPermission.swift(路径挪了?)")
         }
@@ -4156,9 +4300,7 @@ func runSourceContractSettingsTests() {
                     if depth == 0 { break }
                 }
             }
-            return body.split(separator: "\n", omittingEmptySubsequences: false)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-                .joined(separator: "\n")
+            return strippingCommentLines(body)
         }
 
         let settingsPath = sourcesDir.appendingPathComponent("lyrimuse/Settings/AppSettings.swift").path
@@ -4267,9 +4409,7 @@ func runSourceContractSettingsTests() {
         func code(_ rel: String) -> String {
             guard let text = try? String(contentsOfFile: sourcesDir.appendingPathComponent(rel).path, encoding: .utf8)
             else { return "" }
-            return text.split(separator: "\n", omittingEmptySubsequences: false)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-                .joined(separator: "\n")
+            return strippingCommentLines(text)
         }
         func captures(_ pattern: String, in text: String) -> [[String]] {
             guard let re = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) else { return [] }
@@ -4399,9 +4539,7 @@ func runSourceContractSettingsTests() {
             .appendingPathComponent("lyrimuse")
         func code(_ rel: String) -> String? {
             guard let text = try? String(contentsOf: appDir.appendingPathComponent(rel), encoding: .utf8) else { return nil }
-            return text.split(separator: "\n", omittingEmptySubsequences: false)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-                .joined(separator: "\n")
+            return strippingCommentLines(text)
         }
         func matches(_ pattern: String, in text: String) -> [String] {
             guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
@@ -4439,7 +4577,8 @@ func runSourceContractSettingsTests() {
         func writes(_ text: String, keyPaths: Bool) -> Set<String> {
             var out = Set(direct.flatMap { matches($0, in: text) })
             if keyPaths { out.formUnion(matches(#"\\(?:AppSettings)?\.(\w+)"#, in: text)) }
-            for (name, written) in composite where text.range(of: #"\.\#(name)\b[^\n=]*=(?!=)"#, options: .regularExpression) != nil {
+            for (name, written) in composite where sourceBytes(text, contain: "." + name)
+                && text.range(of: #"\.\#(name)\b[^\n=]*=(?!=)"#, options: .regularExpression) != nil {
                 out.formUnion(written)
             }
             return out.intersection(keys)
@@ -4639,6 +4778,102 @@ func runSourceContractSettingsTests() {
                     "原生控件闸: 下拉用 SettingsGlassMenuPicker、几选一用 SettingsGlassTabPicker、按钮用 settingsGlassButtons,菜单套 settingsGlassMenu / settingsGlassMenuCapsule(AGENTS.md「设置及相关界面的改动优先用液态玻璃」)")
     }
 
+    // ---- 玻璃控件闸(同上那条规则,14 章决策 331)----
+    //
+    // 上面只拦明写的原生样式;一个样式都没落到身上的 Button / Picker / Menu 走系统默认,macOS 26 上画成灰色平底按钮。
+    // 判法和例外表见 GlassControlGate.swift 头注:自己或外围容器挂了样式、在系统菜单类闭包里、放进自带玻璃的插槽,
+    // 都没有时追到函数 / body 的每个调用点。
+    do {
+        let appSources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("lyrimuse")
+        let result = GlassControlGate.scan(appSources: appSources)
+        expectEqual(result.scanned > 50, true, "玻璃控件闸: 扫到了 App target 的源文件(守卫自身没跑空)")
+        expectEqual(result.glassModifiers.contains("SettingsGlassButtons") && !result.slots.isEmpty, true,
+                    "玻璃控件闸: 认得出玻璃修饰和自带玻璃的插槽(认不出时整套判断都会偏)")
+        expectEqual(result.offenders, [],
+                    "玻璃控件闸: 这些控件没有任何样式,按钮挂 settingsGlassButtons()(sheet 里传 inSheet: true,提交动作用 settingsProminentGlassButton)、下拉用 SettingsGlassMenuPicker;确要系统样子的进 GlassControlGate.exceptions 并写明理由")
+    }
+
+    // ---- sheet 里强调玻璃按钮的形状(14 章决策 331)----
+    //
+    // sheet 里 `settingsGlassButtons(inSheet: true)` 画成胶囊,常规尺寸的 .glassProminent 默认圆角矩形:
+    // 强调按钮前 15 行内有 sheet 玻璃按钮时(同一排的取消 / 次要按钮),它得传 `inSheet: true` 换成胶囊。
+    do {
+        let appSources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("lyrimuse")
+        let prominent = ".settingsProminentGlassButton("
+        let sheetGlass = "settingsGlassButtons(inSheet: true)"
+        func offendingLines(_ lines: [String]) -> [Int] {
+            lines.indices.filter { i in
+                lines[i].contains(prominent) && !lines[i].contains("inSheet: true")
+                    && lines[max(0, i - 15)..<i].contains { $0.contains(sheetGlass) }
+            }
+        }
+        let bad = ["Button(\"取消\") {}", ".settingsGlassButtons(inSheet: true)", "Button(\"保存\") {}",
+                   ".settingsProminentGlassButton(tint: .accentColor)"]
+        let good = bad.dropLast() + [".settingsProminentGlassButton(tint: .accentColor, inSheet: true)"]
+        expectEqual(offendingLines(bad), [3], "sheet 强调按钮形状: 挨着 sheet 胶囊按钮、没传 inSheet 的判出来")
+        expectEqual(offendingLines(Array(good)), [], "sheet 强调按钮形状: 传了 inSheet 的放过")
+        var offenders: [String] = []
+        var sheetSites = 0
+        if let files = FileManager.default.enumerator(at: appSources, includingPropertiesForKeys: nil) {
+            for case let url as URL in files where url.pathExtension == "swift" && url.lastPathComponent != "SettingsDesignSystem.swift" {
+                guard let text = try? String(contentsOf: url, encoding: .utf8),
+                      sourceBytes(text, contain: prominent), sourceBytes(text, contain: sheetGlass) else { continue }
+                let rel = url.path.replacingOccurrences(of: appSources.path + "/", with: "")
+                let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                sheetSites += lines.filter { $0.contains(prominent) && $0.contains("inSheet: true") }.count
+                offenders += offendingLines(lines).map { "\(rel):\($0 + 1)" }
+            }
+        }
+        expectEqual(sheetSites >= 3, true, "sheet 强调按钮形状: 扫到了 sheet 里的强调按钮(守卫自身没跑空)")
+        expectEqual(offenders.sorted(), [],
+                    "sheet 强调按钮形状: 跟 settingsGlassButtons(inSheet: true) 并排的强调按钮写 settingsProminentGlassButton(tint:, inSheet: true)")
+    }
+
+    // ---- glassRow 标签边距(14 章决策 325)----
+    //
+    // `.glassRow` 的淡底按标签往里收 4pt:行内边距写在 Button 外面时,标签只有字那么高,悬停淡底只剩一条扁横条。
+    // 每处 `.buttonStyle(.glassRow)` 的 Button,标签收尾那几行修饰符里必须有 `.padding(.vertical`。
+    do {
+        let appSources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("lyrimuse")
+        let style = ".buttonStyle(.glassRow)"
+        /// 从 `.buttonStyle(.glassRow)` 往上找标签的收尾 `}`,看它前面最近 6 行代码里有没有上下边距。
+        func labelPadded(_ lines: [String], styleLine: Int) -> Bool {
+            var i = styleLine - 1
+            while i >= 0, lines[i] != "}" { i -= 1 }
+            guard i > 0 else { return false }
+            let tail = lines[..<i].reversed().filter { !$0.isEmpty && !$0.hasPrefix("//") }.prefix(6)
+            return tail.contains { $0.hasPrefix(".padding(.vertical") }
+        }
+        let bad = ["Button {", "} label: {", "Text(\"x\")", ".padding(.horizontal, 14)", ".padding(.top, 12)",
+                   ".contentShape(Rectangle())", "}", style]
+        let good = ["Button {", "} label: {", "Text(\"x\")", ".padding(.vertical, 12)", ".contentShape(Rectangle())", "}", style]
+        expectEqual(labelPadded(bad, styleLine: bad.count - 1), false, "glassRow 标签边距: 只有上边距的标签判成没垫")
+        expectEqual(labelPadded(good, styleLine: good.count - 1), true, "glassRow 标签边距: 标签里垫了上下边距判成垫了")
+        var offenders: [String] = []
+        var sites = 0
+        if let files = FileManager.default.enumerator(at: appSources, includingPropertiesForKeys: nil) {
+            for case let url as URL in files where url.pathExtension == "swift" {
+                guard let text = try? String(contentsOf: url, encoding: .utf8), sourceBytes(text, contain: style) else { continue }
+                let rel = url.path.replacingOccurrences(of: appSources.path + "/", with: "")
+                let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+                    .map { String($0).trimmingCharacters(in: .whitespaces) }
+                for (index, line) in lines.enumerated() where line == style {
+                    sites += 1
+                    if !labelPadded(lines, styleLine: index) { offenders.append("\(rel):\(index + 1)") }
+                }
+            }
+        }
+        expectEqual(sites >= 8, true, "glassRow 标签边距: 扫到了各处 .glassRow(守卫自身没跑空)")
+        expectEqual(offenders.sorted(), [],
+                    "glassRow 标签边距: 行内上下边距写进 Button 的标签里(标签收尾的 .padding(.vertical, …)),别写在 Button 外面")
+    }
+
     // ---- 玻璃输入框(AGENTS.md「设置及相关界面的改动优先用液态玻璃」那条,14 章决策 289)----
     //
     // 设置及相关界面里卡片、面板、浮层中的单行输入框都套 `settingsGlassTextField`:App target 里不许再写原生描边
@@ -4737,6 +4972,11 @@ func runSourceContractSettingsTests() {
         if let appExit = try? String(contentsOf: appSources.appendingPathComponent("AppExit.swift"), encoding: .utf8) {
             expectEqual(appExit.contains("exiting reason="), true, "退出原因: AppExit 打的是 `exiting reason=` 前缀(引擎同款,grep 契约)")
             expectEqual(appExit.contains("category: \"lifecycle\""), true, "退出原因: 走 lifecycle 分类的 Logger,不走 NSLog")
+            let request = sourceBody("@MainActor static func request(_ reason: Reason) {", in: appExit)
+            expectEqual(sourceHas(request, "NestedLoopLaunch.nextTurn { NSApp.terminate(nil) }"), true,
+                        "退出原因: request 把 terminate 排到下一轮主 run loop,在主队列 block 里同步调遇上 terminateLater 会卡死(15 章决策 161)")
+            expectEqual(codeLines(appExit).filter { $0.1.contains("NSApp.terminate(") }.count, 1,
+                        "退出原因: AppExit 里只有 request 那一处 terminate")
         } else {
             expectEqual(true, false, "退出原因: 读不到 AppExit.swift(路径挪了?)")
         }
@@ -4811,6 +5051,43 @@ func runSourceContractSettingsTests() {
         expectEqual(sourceHas(tab, "if digestSourcesChoosable {")
                         && sourceHas(tab, "config.lastfmBridgeMissingHint() == nil && config.isListenBrainzReadable"),
                     true, "推送提醒第二期: 两个账号都能读统计时才给选数据源(分段和右键都是)")
+        let resolvedSource = sourceBody("private func resolvedDigestSource(preference: String) -> String {", in: tab)
+        let digestSourceGo = engine("digest.go")
+        expectEqual(sourceHas(resolvedSource, "if lastfmOK, !lastfmReadsBlocked { return \"lastfm\" } if lbOK { return \"listenbrainz\" } if lastfmOK { return \"lastfm\" }")
+                        && sourceHas(resolvedSource, "case \"lastfm\": if lastfmOK { return \"lastfm\" }")
+                        && sourceHas(tab, "mirrorStatus.readBlock(ownKey: lastfmOwnKey).blocked")
+                        && sourceHas(sourceBody("func resolveDigestSource(", in: digestSourceGo),
+                                     "case lastfmConfigured && lastfmReadable: return digestSourceLastfm case listenBrainzConfigured: return digestSourceListenBrainz case lastfmConfigured: return digestSourceLastfm")
+                        && sourceHas(digestSourceGo, "!lastfmReadsRejectedOnEveryKey(cfg.lastfmReadPrimaryKey())"),
+                    true, "听歌报告来源: 跟随档 Last.fm 每把 key 都被拒时改用 ListenBrainz、手选的不换,App 与引擎同一套规则")
+        let digestTileBody = sourceBody("private func digestTile(", in: tab)
+        expectEqual(sourceHas(sourceBody("private func digestUnavailable(preference: String) -> Bool {", in: tab),
+                              "resolvedDigestSource(preference: preference) == \"lastfm\" && lastfmReadsBlocked")
+                        && sourceHas(digestTileBody, "let unavailable = digestUnavailable(preference: features[keyPath: source])")
+                        && sourceHas(digestTileBody, "if unavailable { subtitle = L10n.t(\"需要 Last.fm Pro\") }")
+                        && !digestTileBody.contains("可改用"),
+                    true, "听歌报告可不可用: 这一档解析出来用 Last.fm 而读不通时小字只写「需要 Last.fm Pro」,不提示改用别的源(15 章决策 164)")
+        expectEqual(sourceHas(digestTileBody, "NotificationRoutePicker(config: config, event: event) } .disabled(unavailable) .contentShape(Rectangle()) .contextMenu {")
+                        && !sourceBody("private func digestEnabledBinding(", in: tab).contains("unavailable")
+                        && sourceHas(sourceBody("struct SettingsToggleTile<Accessory: View>: View {", in: read("Sources/lyrimuse/Settings/SettingsDesignSystem.swift")),
+                                     "Text(detail) .font(.system(size: 10.5)) .foregroundStyle(isEnabled ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))"),
+                    true, "听歌报告可不可用: 不可用的那一档整块置灰(图标、名字、小字变淡)、开关点不了、开关的值不动;禁用在右键菜单里面,右键仍能换来源(15 章决策 164)")
+        expectEqual(sourceHas(tab, ".disabled(allDigestsUnavailable) DigestPushTimeCell() .disabled(allDigestsUnavailable)")
+                        && sourceHas(sourceBody("private var allDigestsUnavailable: Bool {", in: tab), "Self.digestSourceKeys.allSatisfy { digestUnavailable(preference: features[keyPath: $0]) }")
+                        && sourceHas(tab, "compact: true, isDisabled: { $0 == \"lastfm\" && lastfmReadsBlocked }, disabledHelp: { _ in lastfmReadsBlockedHelp } )")
+                        && !sourceBody("SettingsTileGrid(title: L10n.t(\"所有报告共用\"), columns: 1) {", in: tab).contains(".disabled(")
+                        && sourceHas(tab, ".lineLimit(1) } } } SettingsTileGrid(columns: 2) {"),
+                    true, "听歌报告可不可用: 四档都不可用时「每类列出」「推送时间」置灰;「数据来源」不置灰,只把 Last.fm 那一档变灰(15 章决策 164)")
+        let glassTabPicker = sourceBody("struct SettingsGlassTabPicker<T: Hashable>: View {", in: read("Sources/lyrimuse/Settings/SettingsDesignSystem.swift"))
+        expectEqual([sourceHas(sourceBody("private var lastfmReadsBlockedHelp: String {", in: tab),
+                               "mirrorStatus.readBlock(ownKey: lastfmOwnKey).builtin ? L10n.t(\"内置 API Key 未开通 Pro，听歌报告读不到 Last.fm 数据\") : L10n.t(\"你的 API Key 未开通 Pro，听歌报告读不到 Last.fm 数据\")"),
+                     sourceHas(glassTabPicker, "let note = disabled ? disabledHelp?(option) : nil Button { if !disabled { selection = option } }")
+                        && sourceHas(glassTabPicker, ".disabled(disabled && note == nil)")
+                        && !sourceHas(glassTabPicker, ".disabled(disabled)")
+                        && sourceHas(glassTabPicker, ".modifier(DisabledOptionNote(attached: disabledHelp != nil, text: note))"),
+                     sourceHas(read("Sources/lyrimuse/Settings/SettingsDesignSystem.swift"), "if attached { content.hoverNote(text) } else { content }")],
+                    [true, true, true],
+                    "听歌报告数据来源: 灰掉的 Last.fm 那一档悬停说明为什么(内置 / 个人 key 分开说);给了说明的档不挂 .disabled(收不到悬停)、点了不切档,说明走 hoverNote(15 章决策 181)")
         expectEqual(sourceHas(sourceBody("struct NotificationRoutePicker: View {", in: section),
                               "if NotificationRouting.showsChoice(channelCount: config.notificationChannels.count) {")
                         && sourceHas(section, "config.notificationRoutes = NotificationRouting.toggling("), true,
@@ -4847,7 +5124,7 @@ func runSourceContractSettingsTests() {
                         && sourceHas(sourceBody("struct NotificationLogCard: View {", in: section), "Button(showAll ? L10n.t(\"收起\") : L10n.t(\"展开\")) {"), true,
                     "推送提醒页: 听歌报告卡的小块画淡底加描边,不用默认灰底;推送记录的按钮只写展开 / 收起,不报条数(15 章决策 93)")
         expectEqual(sourceHas(store, "if !notificationRoutes.isEmpty { fields[\"notification_routes\"] = notificationRoutes }")
-                        && sourceHas(store, "knownKeys: Set(fields.keys).union([\"notification_routes\"])")
+                        && sourceHas(store, "knownKeys: Set(fields.keys).union([\"notification_routes\"")
                         && sourceHas(store, "notificationRoutes = NotificationRouting.routes(fromConfig: raw)")
                         && sourceHas(store, "notificationChannels: notificationChannels, notificationRoutes: notificationRoutes"), true,
                     "推送提醒第二期: 路由读进来、算进未保存改动、落盘(空了删键)")
@@ -4904,7 +5181,8 @@ func runSourceContractSettingsTests() {
     // Swift `FeatureFlagsFile.CodingKeys` 里 App 写给引擎的每个键,引擎 features.go 都得有同名 json tag ——
     // App 写了、引擎不认的键会**静默无效**(「跟随播放器启动」改逐播放器那次加的 launch_lyrimuse_on_players 就是
     // 这种键,漏了 Go 侧就是"设置里勾了、引擎照旧盯全部")。只 App 读的键反过来不许出现在 Go 侧:四个遗留键
-    // (加载时迁成新写法后删掉)和 xxx_lyrics 迁移标记,迁移只在 App 做,引擎只认文件(14 章决策 47)。
+    // (加载时迁成新写法后删掉)和 xxx_lyrics 迁移标记,迁移只在 App 做,引擎只认文件(14 章决策 47);还有 App 侧门控键
+    // player_variants_off:关掉的版本在 App 取快照时就挡下,引擎只读 App 写的播放状态,见不到它(02 章决策 362)。
     // 引擎自己的诊断键(lyrics_decision_trace)App 不管,靠 unknownFileKeys 原样保留。
     do {
         let packageDir = URL(fileURLWithPath: #filePath)
@@ -4935,11 +5213,14 @@ func runSourceContractSettingsTests() {
             expectEqual(appOnlyLegacy.subtracting(keys), [], "features 键镜像: 四个遗留键还在 CodingKeys 里(读老文件要用)")
             // 以 _lyrics 结尾、却是两侧都认的开关(不是迁移标记)。
             let sharedLyricsSwitches: Set<String> = ["song_entity_share_lyrics", "prefer_local_file_lyrics"]
-            let appOnly = keys.filter { appOnlyLegacy.contains($0) || ($0.hasSuffix("_lyrics") && !sharedLyricsSwitches.contains($0)) }
+            let appGate: Set<String> = ["player_variants_off"]
+            expectEqual(appGate.subtracting(keys), [], "features 键镜像: App 侧门控键还在 CodingKeys 里")
+            let appOnly = keys.filter { appOnlyLegacy.contains($0) || appGate.contains($0)
+                || ($0.hasSuffix("_lyrics") && !sharedLyricsSwitches.contains($0)) }
             let tagged = { (key: String) in go.contains("json:\"\(key),omitempty\"") || go.contains("json:\"\(key)\"") }
             let missing = keys.filter { !appOnly.contains($0) && !tagged($0) }
             expectEqual(missing, [], "features 键镜像: 引擎 features.go 缺这些键的 json tag,App 写了引擎不认")
-            expectEqual(appOnly.filter(tagged), [], "features 键镜像: 只 App 读的键(遗留键 / 迁移标记)引擎不该再认")
+            expectEqual(appOnly.filter(tagged), [], "features 键镜像: 只 App 读的键(遗留键 / 迁移标记 / App 侧门控键)引擎不该再认")
         } else {
             expectEqual(true, false, "features 键镜像: 读不到 FeatureSettingsStore.swift 或 features.go(路径挪了?)")
         }
@@ -5302,7 +5583,7 @@ func runSourceContractSettingsTests() {
         expectEqual([("lyrics", "lyricsBodyEdit"), ("word", "wordBodyEdit"), ("tr", "trBodyEdit"), ("roma", "romaBodyEdit")].allSatisfy {
                         sourceHas(manager, "if editMode == .preview { logPreviewBufferWrite(\"\($0.0)\", key: key, edit: \($0.1), body: newBody) return }")
                     }
-                    && sourceHas(manager, "guard editorBufferDiffers else { if let summary = store.summary(forKey: key) { resetBodyEdits("), true,
+                    && sourceHas(manager, "defer { if let summary = store.summary(forKey: key) { resetBodyEdits(title: summary.title, artist: summary.artist, split: true) } } guard editorBufferDiffers else { return }"), true,
                     "歌词管理: 预览时四格正文都不往完整原文写回,进编辑前按完整原文重拆正文")
         let design = read("Settings/SettingsDesignSystem.swift") ?? ""
         expectEqual(design.contains(".glassEffect(.regular.interactive(), in: Capsule())\n                .modifier(GlassMenuFeedback())")
@@ -5311,7 +5592,7 @@ func runSourceContractSettingsTests() {
                     && design.contains("glassEffect(.regular.interactive(), in: Capsule())\n                .modifier(GlassMenuFeedback())\n        } else {\n            background("), true,
                     "设计系统: 玻璃菜单(「⋯」、菜单胶囊)自己补悬停 / 展开反馈(菜单接走鼠标事件,外层可交互玻璃收不到)")
         expectEqual((read("LyricsManager/LyricsSearchSheet.swift") ?? "").contains(".settingsHoverRow(cornerRadius: 13, inset: 0)")
-                    && (read("LastfmHeatmapView.swift") ?? "").contains(".modifier(HeatmapCellHover())")
+                    && (read("ListeningHeatmapView.swift") ?? "").contains(".modifier(HeatmapCellHover())")
                     && (read("OnboardingView.swift") ?? "").contains("if inside { hoveredDot = i }")
                     && (read("MenuBar/MenuBarPanel.swift") ?? "").contains("Color.primary.opacity(enabled && hovering ? 0.06 : 0)")
                     && (read("LyricsManager/LyricsManagerParts.swift") ?? "").contains("isRunning && hoveringCard ? 0.05 : 0"), true,
@@ -5326,7 +5607,7 @@ func runSourceContractSettingsTests() {
         expectEqual(sheet.contains("private var effectiveCurrentSource: String? { appliedSource ?? host.source }")
                     && sourceHas(sheet, ".onChange(of: markedInstrumental) { _, _ in\n            storedCandidate = makeStoredCandidate()")
                     && sheet.contains("[originalArtist, originalTitle, originalAlbum, songKey, String(durationSecs)]")
-                    && sheet.contains("String(c.lyrics.hashValue), String(current.lyrics.hashValue)"), true,
+                    && sheet.contains("String(Self.byteHash(c.lyrics)), String(Self.byteHash(current.lyrics))"), true,
                     "搜索候选歌词: 逐批回调读宿主的最新值、撤标后重建「当前使用」、同名另一份录音也重搜、对照缓存看时间轴")
         expectEqual((read("LyricsManager/LyricsSearchService.swift") ?? "").contains("if handle.isCancelled { process.terminate() }"), true,
                     "搜索候选歌词: 取消落在登记和起进程之间时,进程起来之后马上停")
@@ -5347,7 +5628,8 @@ func runSourceContractSettingsTests() {
                     "歌词管理: 标了纯音乐的条目存着歌词也显示「纯音乐」(列表行、详情页标签)")
         expectEqual(manager.contains("LyricsWordTimingEdit.editableText(yrc: loadedYRC)")
                     && manager.contains("LyricsWordTimingEdit.apply(edited: editedWordText, yrc: loadedYRC, lrc: lyrics)")
-                    && manager.contains("store.saveEdit(key: key, lyrics: lyrics, tr: tr, roma: roma, yrc: yrc, undoable: true)")
+                    && manager.contains("store.saveEdit(key: key, lyrics: lyrics, tr: tr, roma: roma, yrc: yrc,")
+                    && manager.contains("trLang: trLang.isEmpty ? nil : trLang, kanaUser: kanaUser, undoable: true)")
                     && manager.contains("carryOffset(summary, from: before, to: (after.lyrics, after.yrc))"), true,
                     "歌词管理: 逐字歌词的编辑框只改字、套回逐字,只改字时单曲偏移跟着搬")
         // 预览时间列:▶ 不进排版、悬停状态在每一行自己身上;图标进排版的话悬停会来回切换停不下来(11 章决策 61)。
@@ -5393,7 +5675,7 @@ func runSourceContractSettingsTests() {
         let karaokeOverlay = (managerParts.components(separatedBy: "private struct LyricsManagerKaraokeOverlay: View").dropFirst().first ?? "")
             .components(separatedBy: "/// 逐字染色那一层里,一段字是第几段").first ?? ""
         expectEqual(previewRow.contains(".overlay(alignment: .topLeading) {")
-                    && sourceHas(previewRow, "LyricsManagerKaraokeOverlay(segments: segments, isPlaying: isPlaying, pausedMs: pausedMs,\n                                                    offsetMs: karaokeOffsetMs)")
+                    && sourceHas(previewRow, "LyricsManagerKaraokeOverlay(segments: segments, isPlaying: isPlaying, pausedMs: pausedMs,\n                                                    offsetMs: karaokeOffsetMs,")
                     && karaokeOverlay.contains("FrameTimeline(minimumInterval: Self.refreshInterval, paused: !isPlaying)")
                     && karaokeOverlay.contains("LyricsManagerKaraokeHost(clock: clock, content: AnyView(")
                     && karaokeOverlay.contains(".textRenderer(LyricsManagerKaraokeRenderer(")
@@ -5402,11 +5684,25 @@ func runSourceContractSettingsTests() {
         // 换句过渡:各行同一个字重(当前句只换颜色,不重新折行),颜色和逐字染色那一层按同一条曲线淡入淡出。
         expectEqual(!managerParts.contains("weight: isCurrent ? .semibold : .regular")
                     && previewRow.contains(".animation(LyricsManagerPreviewMotion.line, value: isCurrent)")
-                    && sourceHas(previewRow, "offsetMs: karaokeOffsetMs)\n.transition(LyricsManagerPreviewMotion.karaokeLayer)")
+                    && sourceHas(previewRow, "owner: LyricsKaraokeLayerOwner(lease: karaokeLease, key: index))\n.transition(isPlaying ? LyricsManagerPreviewMotion.karaokeLayer : .identity)")
+                    && managerParts.components(separatedBy: ".transition(isPlaying ? LyricsManagerPreviewMotion.karaokeLayer : .identity)").count == 3
+                    && !managerParts.contains(".transition(LyricsManagerPreviewMotion.karaokeLayer)")
                     && managerParts.contains("static let karaokeLayer: AnyTransition = .asymmetric(insertion: .identity, removal: .opacity)")
                     && !managerParts.contains("pausedMs: pausedMs)\n                            .transition(.opacity)")
                     && sourceHas(karaokeOverlay, "text\n.font(.system(size: 16))"),
-                    true, "歌词管理: 预览换句时颜色淡入淡出、逐字染色层进场直接出现(不吃掉第一个字)退场淡出,字重不变")
+                    true, "歌词管理: 预览换句时颜色淡入淡出、逐字染色层进场直接出现(不吃掉第一个字)退场淡出(暂停时不做过渡),字重不变")
+        // 逐字染色那一层只在它那句还是当前句(或刚换走、还在淡出)时画:外层过渡停住时换走的层还留在树里,不能一句句留成实色。
+        // 行容器每次重算当前句时登记,正文按行号、对照栏按那份自己的句号(11 章决策 199)。
+        let previewRowsBody = sourceBody("struct LyricsManagerPreviewRows: View, Equatable", in: managerParts)
+        expectEqual([sourceHas(karaokeOverlay, ".opacity(owner.lease.allowsDrawing(owner, at: date) ? 1 : 0)"),
+                     sourceHas(previewRowsBody, "let _ = karaokeLease.note(main: current, compare: compareIndex)"),
+                     sourceHas(previewRowsBody, "compareCurrentIndex: compareLine == nil ? nil : compareIndex,"),
+                     sourceHas(previewRowsBody, "&& a.karaokeLease === b.karaokeLease"),
+                     sourceHas(previewRow, "LyricsKaraokeLayerOwner(lease: karaokeLease, compare: true, key: $0)"),
+                     sourceHas(managerParts, "if let segments = shownKaraoke, let karaokeOwner {\n LyricsManagerKaraokeOverlay(segments: segments, isPlaying: isPlaying, pausedMs: pausedMs,\n owner: karaokeOwner)"),
+                     sourceHas(managerView, ".environment(\\.previewHostVisible, windowSurface.isVisible)")],
+                    [true, true, true, true, true, true, true],
+                    "歌词管理: 逐字染色层只画当前句和刚换走在淡出的那句;歌词管理窗口把可见性传给预览(进 debug/state)")
         // 预览的滚动容器是 AppKit NSScrollView,跟随播放一次落位、clip view 图层上挂加法动画由渲染服务播;别换回 SwiftUI ScrollView + scrollTo
         //(11 章决策 146),也别换回主线程逐帧推的 animator(换句那一刻主线程一忙就被吃掉前半截,11 章决策 187)。
         let previewScroll = read("LyricsManager/LyricsPreviewScrollView.swift") ?? ""
@@ -5415,7 +5711,8 @@ func runSourceContractSettingsTests() {
                     && managerParts.contains(".lyricsPreviewRowFrame(index)")
                     && previewScroll.contains("CABasicAnimation(keyPath: \"bounds.origin.y\")")
                     && previewScroll.contains("animation.isAdditive = true")
-                    && sourceHas(previewScroll, "clip.scroll(to: origin)\n scrollView.reflectScrolledClipView(clip)\n if animated { slide(clip, by: shown - origin.y) }")
+                    && sourceHas(previewScroll, "clip.scroll(to: origin)\n scrollView.reflectScrolledClipView(clip)\n if animated { slide(clip, by: slideDistance(shown - origin.y, clip)) }")
+                    && sourceHas(previewScroll, "guard rowBox.stack != nil else { return distance }")
                     && !previewScroll.contains("animator()")
                     && previewScroll.contains("static var scrollAnimationDuration: TimeInterval { 0.45 }")
                     && previewScroll.contains("host.safeAreaRegions = []")
@@ -5426,13 +5723,22 @@ func runSourceContractSettingsTests() {
         expectEqual(previewRelayout.contains("guard width != laidOutWidth || height != laidOutHeight else { return }")
                     && !previewScroll.contains("sizeThatFits(")
                     && previewScroll.contains("Color.clear.preference(key: LyricsPreviewContentHeightKey.self, value: proxy.size.height)")
-                    && sourceHas(previewScroll, ".onPreferenceChange(LyricsPreviewContentHeightKey.self) { [weak coordinator] height in\n coordinator?.contentHeightChanged(height)"),
+                    && sourceHas(previewScroll, ".onPreferenceChange(LyricsPreviewContentHeightKey.self) { [weak self] height in\n self?.contentHeightChanged(height)"),
                     true, "歌词管理: 预览在布局里只比尺寸、不量内层宿主,总高由内容自己报")
-        // 嵌在窗口里的托管视图(预览内容、逐字染色那一层)刷新时不置 needsUpdateConstraints:不然这一下沿父视图报到窗口根,
+        // 嵌在窗口里的托管视图(预览内容、逐字染色那一层)刷新时不置父类的 needsUpdateConstraints:不然这一下沿父视图报到窗口根,
         // 逐字染色每帧都让整扇窗重排、重算最小尺寸,换句滚动只剩一两帧(11 章决策 187)。
+        // 但自己那一趟约束更新不能省:NSHostingView 在那一趟里推进隐式动画,省掉了换句颜色、逐字染色层的退场都停在起点,
+        // 唱过的句子一句句留成实色(11 章决策 199)。待更新记在自己这里、getter 照报,layout 里先跑这一子树的约束更新;
+        // 直接调 updateConstraints() 不推进动画,getter 不报也不推进(复现程序实测)。
         let quietHost = sourceBody("class QuietHostingView<Content: View>: NSHostingView<Content>", in: previewScroll)
-        expectEqual(sourceHas(quietHost, "override var needsUpdateConstraints: Bool {\n get { super.needsUpdateConstraints }\n set { if !newValue { super.needsUpdateConstraints = false } }")
-                    && previewScroll.contains("let host = QuietHostingView<AnyView>(rootView: AnyView(EmptyView()))")
+        expectEqual([sourceHas(quietHost, "get { updatePending || super.needsUpdateConstraints }"),
+                      sourceHas(quietHost, "if newValue {\n updatePending = true\n needsLayout = true\n } else {\n updatePending = false\n super.needsUpdateConstraints = false\n }"),
+                      sourceHas(quietHost, "override func layout() {\n if updatePending { updateConstraintsForSubtreeIfNeeded() }\n updatePending = false\n super.layout()\n }"),
+                      !quietHost.contains("super.needsUpdateConstraints = true"),
+                      !quietHost.contains("super.needsUpdateConstraints = newValue")],
+                    [true, true, true, true, true],
+                    "歌词预览: QuietHostingView 不往上报约束失效,但自己那一趟约束更新照跑(隐式动画才走得完)")
+        expectEqual(previewScroll.contains("let host = QuietHostingView<AnyView>(rootView: AnyView(EmptyView()))")
                     && !previewScroll.contains("NSHostingController")
                     && managerParts.contains("private final class LyricsManagerKaraokeHostingView: QuietHostingView<AnyView> {")
                     && songTable.contains("host = QuietHostingView(rootView: content)"),
@@ -5587,7 +5893,7 @@ func runSourceContractSettingsTests() {
                     && !sourceBody("private func followsGroupInReader(key: String)", in: manager).contains("songMemberships()")
                     && !loadDetailBody.contains("songMemberships()")
                     && store.contains("var keys = Set(EnrichCacheReader.songShareMembers(of: own))")
-                    && sourceHas(preview, "content()\n .fixedSize(horizontal: false, vertical: true)\n .coordinateSpace(name: LyricsPreviewRowFrameKey.space)")
+                    && sourceHas(preview, "content\n .fixedSize(horizontal: false, vertical: true)\n .coordinateSpace(name: LyricsPreviewRowFrameKey.space)")
                     && manager.contains(".disabled(selectedVisibleCount == 0)")
                     && sourceHas(manager, "let picked = selectedVisibleCount\n if picked > 1 {")
                     && !sourceBody("private var shortcutButtons: some View", in: manager).contains("selectedVisibleKeys")
@@ -5605,9 +5911,68 @@ func runSourceContractSettingsTests() {
                     "歌词管理: 换到偏移借自同曲别的写法的歌时,借来那条的名字从同曲索引里找,不整表建 songMemberships()")
         // 预览换歌原地换内容,不按 key 重建整个滚动容器:回到开头(在跟随就落到当前句),这一下不带换句过渡。
         let previewList = sourceBody("struct LyricsManagerPreviewList: View", in: managerParts)
+        let previewRowsView = sourceBody("struct LyricsManagerPreviewRows: View, Equatable", in: managerParts)
+        // 预览刷新只换变了的部分:滚动容器只在内容 `!=` 时换托管视图的根视图;内容按版本号比行,当前句在内容里自己重算;
+        // 行不存闭包、按 `.equatable()` 跳过,`==` 漏比一个字段这一行改了就不重画;搜索小窗的对照格按输入记住同一份数组(11 章决策 196)。
+        let previewRowEq = sourceBody("static func == (a: Self, b: Self) -> Bool", in: previewRow)
+        let previewRowsEq = sourceBody("static func == (a: Self, b: Self) -> Bool", in: previewRowsView)
+        func storedFields(_ source: String, until marker: String) -> [String] {
+            let head = source.components(separatedBy: marker).first ?? ""
+            return head.split(separator: "\n").compactMap { line -> String? in
+                let words = line.split(whereSeparator: { $0 == " " || $0 == ":" }).map(String.init)
+                guard let at = words.firstIndex(where: { $0 == "let" || $0 == "var" }), at + 1 < words.count,
+                      words[..<at].allSatisfy({ $0.hasPrefix("@") || $0 == "private" }) else { return nil }
+                return words[at + 1]
+            }
+        }
+        let rowFields = storedFields(previewRow, until: "static func ==")
+        let rowsFields = storedFields(previewRowsView, until: "static func ==")
+        let missingRowFields = rowFields.filter { !["row", "compare", "readingPositionRaw", "hovered"].contains($0) && !previewRowEq.contains("a.\($0) ") }
+        let missingRowsFields = rowsFields.filter { !["rows", "compare"].contains($0) && !previewRowsEq.contains("a.\($0) ") }
+        let searchPreview = sourceBody("private func lyricsPreview(_ c: LyricsSearchService.Candidate, rows: PreviewRows,", in: read("LyricsManager/LyricsSearchSheet.swift") ?? "")
+        expectEqual([sourceHas(previewScroll, "struct LyricsPreviewScrollView<Content: View & Equatable>: NSViewRepresentable {"),
+                     sourceHas(previewScroll, "if coordinator.shownContent != content {\n coordinator.shownContent = content\n coordinator.contentStale = true\n }")
+                        && sourceHas(sourceBody("func showContent()", in: previewScroll),
+                                     "guard contentStale, let content = shownContent else { return }\n contentStale = false\n host?.rootView = AnyView("),
+                     rowFields.count >= 15 && missingRowFields.isEmpty, rowsFields.count >= 15 && missingRowsFields.isEmpty,
+                     !previewRow.contains("-> Void") && previewRow.contains("rowBody.lyricsPreviewRowFrame(index)"),
+                     sourceHas(previewRowsView, "LyricsPreviewRowColumn(count: rows.count, spacing: Self.rowSpacing) { index in"),
+                     previewRowsView.contains(".equatable()") && !previewList.contains("ForEach("),
+                     previewRowsView.contains("pausedMs: isCurrent ? playback.pausedMs : nil")
+                        && previewRowsView.contains("karaokeOffsetMs: isCurrent ? karaokeOffset : nil")
+                        && previewRowsView.contains("comparePausedMs: compareLine == nil ? nil : playback.pausedMs"),
+                     previewList.contains("let version = contentVersion.value(rows: rows, compare: compare)") && sourceHas(previewList, "version: version,\n mode: mode,"),
+                     searchPreview.contains("compareCellsMemo.build(") && !searchPreview.contains(".map {")],
+                    Array(repeating: true, count: 10),
+                    "歌词预览: 只在内容变了时换根视图、行可比较且不存闭包、换句只发给新旧当前句、对照格记住同一份(行漏比 \(missingRowFields),内容漏比 \(missingRowsFields))")
+        // 长内容只建视口附近的行:一次建满几千行,打开要停好几秒、内存涨几个 GB(11 章决策 204)。
+        let previewColumn = read("LyricsManager/LyricsPreviewRowColumn.swift") ?? ""
+        let previewColumnBody = sourceBody("struct LyricsPreviewRowColumn<Row: View>: View", in: previewColumn)
+        expectEqual([sourceHas(previewList, "guard LyricsLayerRowWindow.isPartial(rows: rows.count) else { return nil }"),
+                     sourceHas(previewList, "rowsID: rowsID, rowPlan: rowPlan(rowsID), rowBox: rowBox,"),
+                     sourceHas(previewColumnBody, "if let built {\n LyricsPreviewRowsLayout(box: built.box, generation: built.generation) {\n ForEach(built.rows.filter { $0 < count }, id: \\.self) { index in"),
+                     sourceHas(previewColumnBody, "VStack(alignment: .leading, spacing: spacing) {\n ForEach(0..<count, id: \\.self) { index in row(index) }"),
+                     sourceHas(previewScroll, ".environment(\\.lyricsPreviewBuiltRows, plan == nil ? nil : LyricsPreviewBuiltRows("),
+                     sourceHas(sourceBody("private func fillRows()", in: previewScroll),
+                               "if rowBox.stack?.show(scrolls: scrolls, viewport: viewport, trims: true) == true { contentStale = true }"),
+                     sourceHas(sourceBody("private func clipMoved()", in: previewScroll), "if !syncing { buildRows() }"),
+                     sourceHas(sourceBody("private func clipMoved()", in: previewScroll),
+                               "if !placing, !syncing, scroll != lastScroll { settle = nil }"),
+                     sourceHas(previewScroll, "scrollView.onLayout = { [weak coordinator] in coordinator?.viewportChanged() }"),
+                     sourceHas(previewScroll, "if rowPlan == nil { coordinator.showContent() }")],
+                    Array(repeating: true, count: 10), "歌词预览: 几百行以上只建视口附近的行、滚动和改大小时补建,普通歌曲整份常驻")
+        let previewAdopt = sourceBody("func adopt(_ new: LyricsPreviewRowPlan?, id: LyricsPreviewRowsID) -> Bool", in: previewScroll)
+        expectEqual([sourceHas(previewList, ".onChange(of: rowsID) { _, _ in\n updatePosition()\n scrollToCurrent(animated: false)\n }"),
+                     sourceHas(previewList, "LyricsPreviewRowsID(version: version, mode: mode, showsTimeColumn: showsTimeColumn,\n resetKey: resetKey, rowCount: rows.count)"),
+                     sourceHas(previewColumn, "old?.resetKey == resetKey && old?.rowCount == rowCount"),
+                     sourceHas(previewAdopt, "if keepsPlace, let place = readingPlace() { settle = place }"),
+                     sourceHas(previewAdopt, "if !keepsPlace { anchor = nil }"),
+                     sourceHas(previewScroll, "coordinator.relayout()\n if keepsPlace { coordinator.holdAnchor() }")],
+                    Array(repeating: true, count: 6),
+                    "歌词预览: 切原文 / 译文 / 读音、开关对照后当场重新对位,没在跟随时留住读到的那一行")
         expectEqual(manager.contains("resetKey: summary.key)")
                     && !sourceBody("private func lyricsArea(_ summary: EnrichCacheStore.Summary) -> some View", in: manager).contains(".id(")
-                    && previewList.contains(".transaction(value: resetKey) { $0.disablesAnimations = true }")
+                    && previewRowsView.contains(".transaction(value: resetKey) { $0.disablesAnimations = true }")
                     && sourceHas(sourceBody("static func marked(_ text: String, marks: Set<Int>) -> AttributedString", in: managerParts),
                                  "guard !marks.isEmpty else { return AttributedString(prefix + shown) }\n var out = AttributedString(prefix)\n for (offset, character) in shown.enumerated() {")
                     && sourceHas(previewList, ".onChange(of: resetKey) { _, _ in\n updatePosition()\n if follow, isNowPlaying, !rows.isEmpty {\n scrollToCurrent(animated: false)\n } else {\n scrollRequest = LyricsPreviewScrollRequest(row: 0, anchor: .top, animated: false,"), true,
@@ -5629,8 +5994,12 @@ func runSourceContractSettingsTests() {
                     "歌词管理: 真条目到了之后占位行不再并进列表")
         // 换歌时预览不拿上一首的行去建,编辑框的正文在 loadDetail 里当场拆好(11 章决策 96)。
         expectEqual(manager.contains("guard previewInputs.first == summary.key else { return [] }")
-                    && sourceHas(manager, "            resetBodyEdits(title: summary.title, artist: summary.artist)\n            refreshOffsetState("), true,
+                    && sourceHas(manager, "            resetBodyEdits(title: summary.title, artist: summary.artist, split: editMode != .preview)\n            refreshOffsetState("), true,
                     "歌词管理: 换歌时预览不用上一首的行,编辑框正文随载入一起拆好")
+        // 整份逐行算的几处都走多核那条路:在主线程上一行一行算,几千行的内容打开要停一秒(11 章决策 205)。
+        let creditRules = sourceBody("static func strippingCreditLines(", in: read("../LyrimuseCore/Lyrics/LyricsSyncEngine.swift") ?? "")
+        expectEqual(["ParallelLineMap.map(texts, creditProbeText)", "ParallelLineMap.map(Array(texts.enumerated()))"].allSatisfy { creditRules.contains($0) }, true,
+                    "长内容解析: 署名规则按行分给几个核")
         // App.swift 里每扇 Window 场景的标题都要另挂一份 .navigationTitle:场景那个标题只在构造时求值一次,切了界面语言不跟着变
         // (14 章决策 61)。
         let sceneTitles = (read("App.swift") ?? "").components(separatedBy: "Window(L10n.t(\"").dropFirst()
@@ -5819,9 +6188,7 @@ func runSourceContractSettingsTests() {
         func codeLines(_ rel: String) -> String {
             let src = (try? String(contentsOfFile: appDir.appendingPathComponent(rel).path, encoding: .utf8)) ?? ""
             // 只看代码行:两个文件的注释里大段引用了旧写法当反例。
-            return src.split(separator: "\n", omittingEmptySubsequences: false)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-                .joined(separator: "\n")
+            return strippingCommentLines(src)
         }
         for f in ["Settings/ConfigStore.swift", "Settings/FeatureSettingsStore.swift"] {
             let code = codeLines(f)
@@ -5915,22 +6282,138 @@ func runSourceContractSettingsTests() {
         }
         let yml = read(".github/workflows/release.yml")
         expectEqual(yml.isEmpty, false, "发布链路: 读得到 release.yml")
-        expectEqual(yml.contains("prerelease: ${{ steps.version.outputs.is_prerelease == 'true' }}"), true,
+        expectEqual(yml.contains("prerelease: ${{ needs.build.outputs.is_prerelease == 'true' }}"), true,
                     "发布链路: 含 - 的 tag 标 prerelease(GitHub 的 latest 不含它,正式用户看不见)")
         expectEqual(yml.contains("releases/latest/download/${"), false, "发布链路: enclosure 不指 latest(预发布下会 404)")
         expectEqual(yml.contains("releases/download/${TAG}/${UPDATE_NAME}")
                     && yml.contains("releases/download/${TAG}/${INTEL_UPDATE_NAME}"), true, "发布链路: 两个 enclosure 都指 tag 自己的目录")
         // 更新包是 tar.xz,zip 只给 Homebrew cask 和手动下载(15 章决策 34):release.yml 签的、appcast 指的是 tar.xz,
         // package.sh 产出它,check_appcast.py 按它判。
-        expectEqual(yml.contains("UPDATE_NAME=\"${{ steps.version.outputs.asset_base }}.tar.xz\"")
-                    && yml.contains("INTEL_UPDATE_NAME=\"${{ steps.version.outputs.asset_base }}-intel.tar.xz\""), true,
+        expectEqual(yml.contains("UPDATE_NAME=\"${{ needs.build.outputs.asset_base }}.tar.xz\"")
+                    && yml.contains("INTEL_UPDATE_NAME=\"${{ needs.build.outputs.asset_base }}-intel.tar.xz\""), true,
                     "发布链路: appcast 的更新包是 tar.xz")
-        expectEqual(read("lyrimuse/package.sh").contains("-cJf \"$DIST/$base.tar.xz\""), true, "发布链路: package.sh 产出 tar.xz 更新包")
         expectEqual(read(".github/scripts/check_appcast.py").contains("UPDATE_SUFFIX = \".tar.xz\""), true,
                     "发布链路: appcast 自检按 tar.xz 判 enclosure")
+        // 更新包用 xz 命令行压(大字典,按架构选滤镜),归档自检跟 Sparkle 一样从标准输入解(15 章决策 169、190)。
+        let packageSh = read("lyrimuse/package.sh")
+        expectEqual(packageSh.contains("arm64) filters=(--lzma2=preset=9e,dict=256MiB,lc=0,lp=2,pb=2) ;;")
+                    && packageSh.contains("x86_64) filters=(--x86 --lzma2=preset=9e,dict=256MiB) ;;")
+                    && packageSh.contains("| \"$XZ_BIN\" -T1 \"${filters[@]}\" > \"$out\"")
+                    && packageSh.contains("pack_update_archive \"$want\" \"$app\" \"$DIST/$base.tar.xz\"")
+                    && packageSh.contains("*.tar.xz) /usr/bin/tar -zxC \"$out\" < \"$archive\" ;;"), true,
+                    "发布链路: 更新包是 tar.xz,换大字典、按架构选滤镜,自检按 Sparkle 的解法解")
+        expectEqual(yml.contains("command -v xz || brew install xz"), true, "发布链路: CI 先备好 xz 命令行")
+        // 增量更新:生成失败不拦发布,appcast 列的增量跟生成的一致,上传、核对、镜像都按同一份 deltas.txt。
+        if let deltasAt = yml.range(of: "- name: Generate delta updates")?.lowerBound,
+           let packageAt = yml.range(of: "- name: Build + package release assets")?.lowerBound,
+           let appcastAt = yml.range(of: "- name: Generate signed appcast")?.lowerBound {
+            expectEqual(packageAt < deltasAt && deltasAt < appcastAt, true, "增量更新: 打包之后、写 appcast 之前生成")
+            let step = String(yml[deltasAt..<appcastAt])
+            expectEqual(step.contains("continue-on-error: true") && step.contains("make_deltas.py --tag"), true,
+                        "增量更新: 生成失败不拦发布")
+        } else {
+            expectEqual(false, true, "增量更新: release.yml 有生成增量那一步")
+        }
+        expectEqual(yml.contains("--deltas \"$DELTA_DIR/deltas.txt\"")
+                    && yml.components(separatedBy: "done < \"$RUNNER_TEMP/deltas/deltas.txt\"").count - 1 == 3, true,
+                    "增量更新: appcast 自检、传 R2、上线探测、R2 镜像都按同一份 deltas.txt")
+        // 增量包和崩溃符号包只放 R2,GitHub Release 只留 9 个包加 appcast.xml(15 章决策 170、190)。
+        if let r2DeltasAt = yml.range(of: "- name: Upload delta updates to R2")?.lowerBound,
+           let r2SymbolsAt = yml.range(of: "- name: Upload crash-report symbols to R2")?.lowerBound,
+           let deltasAt = yml.range(of: "- name: Generate delta updates")?.lowerBound,
+           let appcastAt = yml.range(of: "- name: Generate signed appcast")?.lowerBound,
+           let draftAt = yml.range(of: "- name: Create GitHub Release")?.lowerBound,
+           let verifyDraftAt = yml.range(of: "- name: Verify draft assets")?.lowerBound,
+           let publishAt = yml.range(of: "- name: Publish")?.lowerBound {
+            expectEqual(deltasAt < r2DeltasAt && r2DeltasAt < appcastAt && r2SymbolsAt < draftAt, true,
+                        "R2 独有: 增量包在写 appcast 之前、符号包在建草稿之前传 R2")
+            let appcastStep = String(yml[appcastAt..<draftAt])
+            expectEqual(appcastStep.contains("[ \"${{ steps.r2deltas.outcome }}\" != \"success\" ]"), true,
+                        "R2 独有: 增量包没传上 R2 就不进 appcast")
+            let draftStep = String(yml[draftAt..<verifyDraftAt])
+            expectEqual(draftStep.contains(".delta") || draftStep.contains("symbols_base"), false,
+                        "R2 独有: 增量包和符号包不挂 GitHub Release")
+            expectEqual(draftStep.components(separatedBy: "lyrimuse/dist/${{ needs.build.outputs.asset_base }}").count - 1 == 9
+                        && draftStep.contains("appcast.xml"), true, "R2 独有: Release 只挂 9 个包加 appcast.xml")
+            expectEqual(draftStep.components(separatedBy: "-universal.").count - 1 == 1 && draftStep.contains("-universal.dmg"), true,
+                        "三个安装包: 兼容包只挂一个 dmg")
+            let verifyDraft = String(yml[verifyDraftAt..<publishAt])
+            expectEqual(verifyDraft.contains("\"lyrimuse/dist/$BASE-universal.dmg\""), true, "三个安装包: 草稿核对也查兼容包的 dmg")
+            expectEqual(verifyDraft.contains("jq '.assets | length'") && !verifyDraft.contains("symbols"), true,
+                        "R2 独有: 草稿核对卡死附件个数")
+        } else {
+            expectEqual(false, true, "R2 独有: release.yml 有传增量包、传符号包两步")
+        }
+        // 三个安装包(15 章决策 190):一批切片组装,两个单架构包从兼容包切;Intel 包先在 Intel 机器上真启动过才许发布。
+        expectEqual(["\"|arm64|zip tar.xz dmg|Lyrimuse\"", "\"-intel|x86_64|zip tar.xz dmg|Lyrimuse (Intel)\"",
+                     "\"-universal|arm64 x86_64|dmg|Lyrimuse (Universal)\""].allSatisfy { packageSh.contains($0) }, true,
+                    "三个安装包: 各自的架构集和格式,兼容包只出 dmg")
+        expectEqual(sourceHas(packageSh, "build_args=(--universal --dest \"$built\")")
+                    && sourceHas(packageSh, "then ./scripts/thin-app.sh \"$built\" \"$want\" \"$app\"; fi")
+                    && packageSh.components(separatedBy: "./build.sh \"${build_args[@]}\"").count - 1 == 1, true,
+                    "三个安装包: 只编一次,单架构的两个从同一份切")
+        let archProblems = sourceBody("arch_problems() {", in: packageSh)
+        expectEqual(archProblems.contains("(缺 $a)") && archProblems.contains("(多余 $a)")
+                    && packageSh.components(separatedBy: "bad=\"$(arch_problems ").count - 1 == 2
+                    && ["\"$DIST/$base.zip\" \"$want\"", "\"$DIST/$base.tar.xz\" \"$want\"", "\"$DIST/$base.dmg\" \"$want\""]
+                        .allSatisfy { packageSh.contains("verify_archive \"$label\" " + $0) }, true,
+                    "三个安装包: 缺架构、多架构都拦,打包前查一遍,每个归档解开再查一遍")
+        if let launchAt = yml.range(of: "\n  intel-launch:\n")?.lowerBound,
+           let publishJobAt = yml.range(of: "\n  publish:\n")?.lowerBound,
+           let generateDeltasAt = yml.range(of: "- name: Generate delta updates")?.lowerBound {
+            let launchJob = String(yml[launchAt..<max(launchAt, publishJobAt)])
+            expectEqual(launchJob.contains("os: [macos-15-intel, macos-26-intel]") && !launchJob.contains("continue-on-error")
+                        && launchJob.contains("check-app-launch.sh \"lyrimuse/dist/${{ needs.build.outputs.asset_base }}-intel.tar.xz\" x86_64\n")
+                        && launchJob.contains("check-app-launch.sh \"lyrimuse/dist/${{ needs.build.outputs.asset_base }}-universal.dmg\" x86_64\n"), true,
+                        "三个安装包: Intel 包和兼容包在 Intel 机器上真启动一次,失败不放过")
+            let launchCheck = read("lyrimuse/scripts/check-app-launch.sh")
+            expectEqual(!launchJob.contains("METAL_") && launchCheck.components(separatedBy: "METAL_ERROR_MODE").count - 1 == 1
+                        && sourceHas(launchCheck, "[ \"${GITHUB_ACTIONS:-}\" = true ] && metal_archive_quirk \"$host_arch\"")
+                        && sourceHas(launchCheck, "[ -z \"$unexpected\" ] || fail"), true,
+                        "三个安装包: 只在认得的虚拟显卡上把 Metal 断言改成只记日志,别的断言照样判失败")
+            expectEqual(read("scripts/commit-checks.sh").contains("runner-gpu_test.sh")
+                        && read(".github/workflows/ci.yml").contains("runner-gpu_test.sh"), true,
+                        "三个安装包: 显卡判断的自测在提交校验和 CI 里跑")
+            expectEqual(publishJobAt < generateDeltasAt
+                        && String(yml[publishJobAt...].prefix(400)).contains("needs: [tag, checks, build, intel-launch]\n    if: startsWith(github.ref, 'refs/tags/')"), true,
+                        "三个安装包: 发布作业等整套 CI 检查和 Intel 启动自检都过了才跑,只在打 tag 时跑")
+        } else {
+            expectEqual(false, true, "三个安装包: release.yml 有 intel-launch 和 publish 两个作业")
+        }
+        expectEqual(read("scripts/commit-checks.sh").contains(".github/scripts/test_check_appcast.py")
+                    && read(".github/workflows/ci.yml").contains(".github/scripts/test_check_appcast.py"), true,
+                    "三个安装包: appcast 自检脚本的自测在提交校验和 CI 里跑")
+        let mirrorBaseLine = "MIRROR_BASE = \"\(UpdateSource.mirrorBase)\""
+        expectEqual(read(".github/scripts/make_deltas.py").contains(mirrorBaseLine)
+                    && read(".github/scripts/make_deltas.py").contains("default=MIRROR_BASE")
+                    && read(".github/scripts/check_appcast.py").contains(mirrorBaseLine), true,
+                    "R2 独有: appcast 里的增量地址根、自检判的根 = App 读的 UpdateSource.mirrorBase")
         expectEqual(yml.contains("<sparkle:channel>beta</sparkle:channel>"), true, "发布链路: 预发布 item 带 beta channel")
         expectEqual(yml.contains("scripts/build-version.sh"), true, "发布链路: tag 形态与构建号走同一份脚本")
         expectEqual(yml.contains("check_appcast.py appcast.xml --tag"), true, "发布链路: appcast 自检带 tag / 版本 / 预发布参数")
+        // R2 镜像(15 章决策 167):Release 公开之后才同步、失败不拦发布但要报出来;脚本里的公开地址跟 App 读的同一个前缀
+        let mirrorScript = read(".github/scripts/mirror_to_r2.py")
+        let mirrorAt = yml.range(of: "- name: Mirror to R2")?.lowerBound
+        let verifiedAt = yml.range(of: "- name: Verify published download URLs")?.lowerBound
+        expectEqual(mirrorAt != nil && verifiedAt != nil && verifiedAt! < mirrorAt!, true, "R2 镜像: 同步步排在公开下载地址校验之后")
+        expectEqual(yml.contains("python3 .github/scripts/mirror_to_r2.py --tag"), true, "R2 镜像: release.yml 调 mirror_to_r2.py")
+        if let m = mirrorAt {
+            let tail = String(yml[m...].prefix(1600))
+            expectEqual(tail.contains("continue-on-error: true"), true, "R2 镜像: 同步失败不拦发布")
+            expectEqual(tail.contains("steps.mirror.outcome == 'failure'") && tail.contains("::error"), true,
+                        "R2 镜像: 同步失败打 error 注解")
+        }
+        expectEqual(mirrorScript.contains("PUBLIC_BASE = \"\(UpdateSource.mirrorBase)\""), true,
+                    "R2 镜像: 脚本写进 appcast 的地址前缀 = App 读的 UpdateSource.mirrorBase")
+        expectEqual(mirrorScript.contains("(f\"{PREFIX}/symbols/{os.path.basename(p)}\", p)")
+                    && mirrorScript.contains("keys = s3.list_keys(f\"{PREFIX}/v\")"), true,
+                    "R2 独有: 符号包放 symbols/,不在 --keep 清理的 v* 目录里")
+        expectEqual(mirrorScript.contains("key = f\"{PREFIX}/{t}/appcast.xml\"")
+                    && mirrorScript.contains("targets = [] if prerelease else [\"latest\"]")
+                    && mirrorScript.contains("targets.append(\"beta\")")
+                    && UpdateSource.mirrorAppcastURL(beta: false).absoluteString == UpdateSource.mirrorBase + "/latest/appcast.xml"
+                    && UpdateSource.mirrorAppcastURL(beta: true).absoluteString == UpdateSource.mirrorBase + "/beta/appcast.xml", true,
+                    "R2 镜像: 脚本写的 latest/ beta/ 两份 appcast 路径跟 App 读的一致")
         let buildSh = read("lyrimuse/build.sh")
         expectEqual(buildSh.contains("scripts/build-version.sh"), true, "发布链路: build.sh 的 CFBundleVersion 走同一份脚本")
         expectEqual(sourceHas(buildSh, "<key>CFBundleVersion</key>\n    <string>${BUILD_VERSION}</string>"), true,
@@ -5944,7 +6427,7 @@ func runSourceContractSettingsTests() {
         expectEqual(sparkle.contains("func allowedChannels(for updater: SPUUpdater) -> Set<String>"), true, "发布链路: Sparkle 委托接了 allowedChannels")
         expectEqual(sparkle.contains("UpdateChannel.betaChannelName"), true, "发布链路: channel 名从 Core 常量来,跟 release.yml 那个字符串一处对齐")
         expectEqual(sparkle.contains("func updater(_ updater: SPUUpdater, willScheduleUpdateCheckAfterDelay delay: TimeInterval)")
-                    && sourceHas(sparkle, "try? await Task.sleep(for: .seconds(max(0, delay - Self.betaPrefetchLead)))"), true,
+                    && sourceHas(sparkle, "try? await Task.sleep(for: .seconds(max(0, delay - UpdateChannel.prefetchLead)))"), true,
                     "发布链路: Sparkle 排下一轮周期检查时提前刷新测试版地址(不然测试版发布后要晚一轮才查得到)")
 
         // tag 构建前硬校验:annotated / 正文非空 / 能拆成中英两份,判据只在
@@ -5976,8 +6459,8 @@ func runSourceContractSettingsTests() {
                     true, "补丁版说明: tag 校验调同一份合并脚本并校验拆得开,CI 跑它的自测")
         // 发版流水线的几道关卡:对被发布的 commit 整套跑 CI、appcast 签名用包内公钥验过、先草稿后公开、
         // 证书私钥不可导出、dmgbuild 按哈希装。
-        expectEqual(yml.contains("uses: ./.github/workflows/ci.yml") && yml.contains("needs: [tag, checks]"), true,
-                    "发版关卡: 构建依赖 tag 校验与整套 CI 检查")
+        expectEqual(yml.contains("uses: ./.github/workflows/ci.yml") && yml.contains("needs: [tag, checks, build, intel-launch]"), true,
+                    "发版关卡: 发布依赖 tag 校验与整套 CI 检查(构建跟检查同时跑)")
         expectEqual(read(".github/workflows/ci.yml").contains("workflow_call:"), true, "发版关卡: ci.yml 可被发版流程复用")
         expectEqual(yml.contains("swift .github/scripts/verify_sparkle_signature.swift"), true,
                     "发版关卡: 写 appcast 之前用包内 SUPublicEDKey 验签")
@@ -6031,17 +6514,17 @@ func runSourceContractIdentityTests() {
             guard let whole = try? String(contentsOfFile: path, encoding: .utf8),
                   markers.contains(where: { sourceBytes(whole, contain: $0) }) else { continue }
             for (n, code) in codeLines(path) {
-                if code.contains("L10n.t(") { continue }   // 面向用户的文案里写路径是给人看的,不是取值
-                if code.contains(".config/lyrimuse") { offenders.append("\(name):\(n) .config/lyrimuse") }
-                if code.contains("Library/Logs/lyrimuse") || code.contains("Library/Logs/Lyrimuse") {
+                if sourceBytes(code, contain: "L10n.t(") { continue }   // 面向用户的文案里写路径是给人看的,不是取值
+                if sourceBytes(code, contain: ".config/lyrimuse") { offenders.append("\(name):\(n) .config/lyrimuse") }
+                if sourceBytes(code, contain: "Library/Logs/lyrimuse") || sourceBytes(code, contain: "Library/Logs/Lyrimuse") {
                     offenders.append("\(name):\(n) 日志路径字面量(走 LogFiles)")
                 }
-                if code.contains("\"com.lyrimuse.collector") { offenders.append("\(name):\(n) 引擎 label 字面量") }
-                if code.contains("\"me.yudaotor.lyrimuse\""), !code.contains("subsystem"), !code.contains("DispatchQueue(label:") {
+                if sourceBytes(code, contain: "\"com.lyrimuse.collector") { offenders.append("\(name):\(n) 引擎 label 字面量") }
+                if sourceBytes(code, contain: "\"me.yudaotor.lyrimuse\""), !sourceBytes(code, contain: "subsystem"), !sourceBytes(code, contain: "DispatchQueue(label:") {
                     offenders.append("\(name):\(n) bundle id 字面量(只许 Logger subsystem / 队列名用)")
                 }
-                if code.contains("/Applications/Lyrimuse.app") { offenders.append("\(name):\(n) 安装路径字面量") }
-                if code.contains("Contents/Resources/collector") || code.contains("Contents/Resources/lyrimuse-engine") {
+                if sourceBytes(code, contain: "/Applications/Lyrimuse.app") { offenders.append("\(name):\(n) 安装路径字面量") }
+                if sourceBytes(code, contain: "Contents/Resources/collector") || sourceBytes(code, contain: "Contents/Resources/lyrimuse-engine") {
                     offenders.append("\(name):\(n) 引擎路径字面量(走 LyrimusePaths.bundledEnginePath)")
                 }
             }
@@ -6097,7 +6580,7 @@ func runSourceContractIdentityTests() {
         var spawnFiles = 0
         for path in swiftFiles(under: "lyrimuse/Sources/lyrimuse") {
             let src = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
-            guard src.contains("LyrimusePaths.bundledEnginePath") else { continue }
+            guard sourceBytes(src, contain: "LyrimusePaths.bundledEnginePath") else { continue }
             spawnFiles += 1
             // spawn 有两种形状:自己 new Process 设 executableURL,以及走 ProcessRunner.run
             // (补上后一种 —— 「待补提交」清单的删除叉就是漏在那条路上:它是唯一
@@ -6119,7 +6602,9 @@ func runSourceContractIdentityTests() {
             //    用 codeLines 剥掉注释再数,计数只反映真实 spawn。
             let code = codeLines(path).map(\.1).joined(separator: "\n")
             let execs = code.components(separatedBy: ".executableURL = URL(fileURLWithPath:").count - 1
-            let runners = code.components(separatedBy: "ProcessRunner.run(").count - 1
+            // TranslationServiceTester.run、TranslationLLM.ModelLister.run 在 Core 里走 ProcessRunner,
+            // 引擎路径和环境由调用处传。
+            let runners = ["ProcessRunner.run(", "TranslationServiceTester.run(", "ModelLister.run("].reduce(0) { $0 + code.components(separatedBy: $1).count - 1 }
             let envs = code.components(separatedBy: "LyrimusePaths.engineProcessEnvironment()").count - 1
             if execs + runners != envs {
                 spawnOffenders.append("\(path.split(separator: "/").last ?? ""): spawn \(execs + runners) 处(executableURL \(execs) + ProcessRunner \(runners)), environment \(envs) 处")
@@ -6146,15 +6631,19 @@ func runSourceContractIdentityTests() {
         }
         // 扫源码的守卫先剥注释行,免得注释里提到的写法把"不许出现 X"打红。
         func stripComments(_ src: String) -> String {
-            src.split(separator: "\n", omittingEmptySubsequences: false)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-                .joined(separator: "\n")
+            strippingCommentLines(src)
         }
         let theme = stripComments(code("Settings/ColorTheme.swift"))
         expectEqual(theme.contains("public var karaokeUnsungColorHex: String"), true, "主题: 未唱色是主题的字段")
         expectEqual(sourceHas(theme, "decodeIfPresent(String.self, forKey: .karaokeUnsungColorHex)\n            ?? AppSettings.dimmedForegroundHex(foregroundColorHex)"), true,
                     "主题: 老 JSON 没有未唱色时按文字色淡化补上,不让整个数组解码失败")
         expectEqual(theme.contains("settings.karaokeUnsungColorHex = karaokeUnsungColorHex"), true, "主题: 套用时一并写未唱色")
+        expectEqual(theme.contains("try? c.decodeIfPresent(String.self, forKey: .translationColorHex)")
+                        && theme.contains("try c.encode(translationColorHex, forKey: .translationColorHex)")
+                        && theme.contains("translationColorHex: settings.overlayTranslationColorHex")
+                        && theme.contains("settings.overlayTranslationColorHex = translationColorHex")
+                        && theme.contains("&& translationColorHex == other.translationColorHex"), true,
+                    "主题: 旧主题不要求译文色,保存、套用和比较都带上译文色(包括彩虹)")
         expectEqual(theme.contains("settings.followsCoverArt = followsCoverArt"), true, "主题: 套用时按主题写文字色的跟随封面")
         expectEqual(theme.contains("settings.karaokeUnsungFollowsCoverArt = karaokeUnsungFollowsCoverArt"), true,
                     "主题: 套用时按主题写未唱色的跟随封面")
@@ -6303,14 +6792,30 @@ func runSourceContractIdentityTests() {
         let follower = stripComments(code("UI/ActiveScreenFollower.swift"))
         let overlayController = stripComments(code("UI/LyricsOverlayWindowController.swift"))
         let notchController = stripComments(code("UI/NotchLyricsWindowController.swift"))
-        expectEqual(follower.contains("let id = Self.focusedScreen().flatMap(ScreenIdentity.id(of:))")
-                        && follower.contains("guard let screen = Self.focusedScreen(), let id = ScreenIdentity.id(of: screen) else { return }")
-                        && follower.contains("OverlayPlacement.screenIndex(ofWindowBounds: bounds, screens: screens.map(\\.frame))")
-                        && follower.contains("NSWorkspace.shared.frontmostApplication?.processIdentifier")
-                        && follower.contains("switch settle.observe(id, at: Date())")
-                        && follower.contains("guard wanted else { return }\n        settle.start()")
-                        && follower.contains("self.appObserver = nil\n        }\n        settle.stop()"), true,
+        expectEqual(sourceHas(follower, ".flatMap { OverlayPlacement.screenIndex(ofWindowBounds: $0, screens: screens.map(\\.frame)) }")
+                        && sourceHas(follower, "guard let pid = app?.processIdentifier else { return nil }")
+                        && !follower.contains("NSScreen.main")
+                        && sourceHas(follower, "switch settle.observe(id, at: Date())")
+                        && sourceHas(follower, "guard wanted else { return }\n settle.start()")
+                        && sourceHas(follower, "self.appObserver = nil\n }\n settle.stop()"), true,
                     "跟随当前窗口: 焦点屏按前台 App 最前面那扇窗口认,不用 NSScreen.main;换屏判据走 Core")
+        // 读前台进程号、列窗口清单要同步等别的进程回话(04 章决策 131):只在后台队列上的 `frontWindowBounds` 里做,
+        // 主线程只拿 `frontmostApplication` 对象;问回来才判、才跟,关掉 / 重置后之前那一问作废。
+        let followerAsk = sourceBody("private func ask(_ request: ActiveScreenAsk)", in: follower)
+        let followerAnswered = sourceBody("private func answered(", in: follower)
+        expectEqual(sourceCount(follower, ".processIdentifier") == 1
+                        && sourceCount(follower, "CGWindowListCopyWindowInfo(") == 1
+                        && sourceHas(sourceBody("private nonisolated static func frontWindowBounds(", in: follower), "CGWindowListCopyWindowInfo(")
+                        && sourceHas(sourceBody("Self.queue.async", in: followerAsk), "let answer = Self.frontWindowBounds(of: app)")
+                        && sourceHas(followerAsk, "let app = NSWorkspace.shared.frontmostApplication")
+                        && sourceHas(sourceBody("func follow(force: Bool)", in: follower), "ask(.follow(force: force))")
+                        && sourceHas(sourceBody("private func check()", in: follower), "guard canMove() else { return }\n ask(.check)")
+                        && sourceHas(followerAnswered, "guard generation == self.generation, let screen, let id else { return }")
+                        && sourceHas(followerAnswered, "case .follow:\n settle.followed(id)\n onFollow(screen, false)")
+                        && sourceHas(sourceBody("private func dropPendingAsks()", in: follower), "generation += 1\n queued = nil")
+                        && sourceHas(sourceBody("func reset()", in: follower), "dropPendingAsks()")
+                        && sourceHas(sourceBody("private func stop()", in: follower), "dropPendingAsks()"), true,
+                    "跟随当前窗口: 前台进程号和窗口清单在后台队列上读,主线程只拿对象;关掉、重置后之前那一问作废")
         expectEqual(overlayController.contains("private let activeScreen = ActiveScreenFollower()")
                         && overlayController.contains("activeScreen.canMove = { [weak self] in self.map { !$0.isDragArmed } ?? false }")
                         && !overlayController.contains("NSScreen.main"), true,
@@ -6339,9 +6844,7 @@ func runSourceContractIdentityTests() {
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("lyrimuse")
         let raw = (try? String(contentsOfFile: appDir.appendingPathComponent("Settings/AboutHeroBackdrop.swift").path, encoding: .utf8)) ?? ""
-        let code = raw.split(separator: "\n", omittingEmptySubsequences: false)
-            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-            .joined(separator: "\n")
+        let code = strippingCommentLines(raw)
         expectEqual(code.isEmpty, false, "关于页页头: 读得到 AboutHeroBackdrop.swift")
         expectEqual(code.contains("TimelineView("), false, "关于页页头: 不许用 TimelineView 逐帧驱动漂浮")
         expectEqual(code.contains("LayerFloating("), true, "关于页页头: 漂浮交给 Core Animation(LayerFloating)")
@@ -6367,7 +6870,7 @@ func runSourceContractIdentityTests() {
         expectEqual(exporter.contains("CrashReportSummary.parse("), true, "崩溃报告段: 解析走 Core,不在 App 里另写一份")
         expectEqual(exporter.contains("CrashReportSummary.select("), true, "崩溃报告段: 每进程限量走 Core 的 select")
         expectEqual(exporter.contains("belongsToApp("), true, "崩溃报告段: 正文按 bundle id / 包路径确认归属")
-        let core = read("lyrimuse/Sources/LyrimuseCore/Diagnostics/CrashReportSummary.swift")
+        let core = read("lyrimuse/Sources/LyrimuseCore/Telemetry/CrashReportSummary.swift")
         expectEqual(core.isEmpty, false, "崩溃报告段: 读得到 CrashReportSummary.swift")
         expectEqual(core.contains("import AppKit"), false, "崩溃报告段: Core 侧纯 Foundation")
         expectEqual(core.contains("FileManager"), false, "崩溃报告段: Core 侧不碰文件系统(目录扫描在 App 侧)")
@@ -6403,13 +6906,12 @@ func runSourceContractIdentityTests() {
     // ---- 补提交的反馈不许长在会消失的容器里----
     //
     // 现象是「补提交之后没有反馈」。根因不是忘了写文案,而是那句「已补 N 条」长在
-    // pendingListensRow 的副标题里,而那一行的出现条件是 `eligible > 0`(lastfmProfileCard
-    // 里的 if)—— 补得越干净 eligible 越接近 0,整行连同结果一起从界面上消失。
-    // **补全成功 = 零反馈**,最该庆祝的那一次最安静。
+    // 待补清单那一块里,而它的出现条件是 `eligible > 0` —— 补得越干净 eligible 越接近 0,
+    // 整块连同结果一起从界面上消失。**补全成功 = 零反馈**,最该庆祝的那一次最安静。
     //
     // 钉三件事,任何一条被拆掉都会把「点完没动静」放回来:
-    // ① 结果文案有独立产出点 backfillRunResultText(),且**至少两处消费**(清单还在时作副标题、
-    //    清单空了时作独立行)——只剩一处就说明它又被塞回某个会消失的条件容器里了;
+    // ① 结果文案有独立产出点 backfillRunResultText(),经 backfillStatusLine() 进页头小字
+    //    (lastfmHeaderNotes),而小字不在待补交胶囊的出现条件里面;
     // ② lastRunFailed 还在:它是「跑了但失败」跟「还没跑过」的唯一区分(两者的 lastRun 都是 nil),
     //    没它失败就是静默的;
     // ③ abortedReason 在界面层有消费点 —— 限流(29)/凭据失效/服务端拒收整批**只**经由它出声,
@@ -6435,11 +6937,13 @@ func runSourceContractIdentityTests() {
         if tab.isEmpty || svc.isEmpty {
             expectEqual(true, false, "补提交反馈: 读不到 AccountLinkingTab / ScrobbleBackfillService —— 守卫本身失效了")
         } else {
-            let produced = codeHits(tab, "backfillRunResultText(")
-            expectEqual(produced >= 3, true,
-                        "补提交反馈: 结果文案要 1 处产出 + 至少 2 处消费(清单在/清单空各一处),实际 \(produced)")
-            expectEqual(codeHits(tab, "backfillResultRow") >= 2, true,
-                        "补提交反馈: 清单空掉之后那一行还在(声明 + 挂载两处)")
+            expectEqual(sourceHas(sourceBody("private func backfillStatusLine() -> String?", in: tab),
+                                  "if let result = backfillRunResultText() { return result }")
+                        && sourceHas(sourceBody("private var lastfmHeaderNotes: [String]", in: tab), "[lastfmScrobbleNote, backfillStatusLine()].compactMap { $0 }")
+                        && sourceHas(sourceBody("private var accountHeaderControls: some View", in: tab),
+                                     "AccountHeaderControlsBlock(pending: pendingShown, notes: lastfmHeaderNotes) { lastfmPendingControls }")
+                        && sourceHas(sourceBody("private struct AccountHeaderControlsBlock<Items: View>: View {", in: tab), "if pending || !notes.isEmpty {"), true,
+                        "补提交反馈: 结果那句在页头小字里,不随待补交胶囊收起(补干净了胶囊没了,结果还在)")
             expectEqual(svc.contains("var lastRunFailed"), true,
                         "补提交反馈: lastRunFailed 还在 —— 没它「跑了但失败」跟「还没跑过」是同一个状态")
             expectEqual(codeHits(tab, "abortedReason") >= 1, true,
@@ -6448,8 +6952,8 @@ func runSourceContractIdentityTests() {
             let cli = read("lyrimuse-engine/backfillcli.go")
             expectEqual(sourceHas(svc, "(unverifiable ? [\"-unverifiable\"] : [])")
                         && sourceHas(cli, "fs.Bool(\"unverifiable\"")
-                        && sourceHas(tab, "if lastfmConnected, (backfill.pending?.unverifiable ?? 0) > 0 {")
-                        && sourceHas(sourceBody("private var unverifiableListensRow: some View", in: tab),
+                        && sourceHas(tab, "if (backfill.pending?.unverifiable ?? 0) > 0 { lastfmUnverifiableControls }")
+                        && sourceHas(sourceBody("private var lastfmUnverifiableControls: some View", in: tab),
                                      "Button(L10n.t(\"仍然补交\")) { backfill.runBackfill(unverifiable: true) }"), true,
                         "补提交反馈: 核对不了的隔离收听有一行和「仍然补交」(跟待补清单的「补交」分开叫),按下只交它们(backfill-lastfm -unverifiable)")
             // 「仍然补交」途中只读接口恢复、剩下的留给自动核对(引擎 leftToCheck):结果那句说清,不是只报「已补 0 条」。
@@ -6457,6 +6961,20 @@ func runSourceContractIdentityTests() {
                         && sourceHas(sourceBody("private func backfillRunResultText()", in: tab), "L10n.t(\"已能与 Last.fm 核对，其余 %@ 条将自动核对\")")
                         && sourceHas(svc, "leftToCheck = try c.decodeIfPresent(Int.self, forKey: .leftToCheck) ?? 0"), true,
                         "补提交反馈: 「仍然补交」途中读接口恢复,结果那句说剩下的留给自动核对")
+            // 结果那句的说法和次序同 ListenBrainz(按次收听、分单复数,中断时报还剩几次);done / aborted 预览盖在结果上。
+            let resultText = sourceBody("private func backfillRunResultText()", in: tab)
+            expectEqual(["let shown = backfill.shownLastRun",
+                         "if shown.failed { return L10n.t(\"无法完成补交\") }",
+                         "L10n.plural(\"已补交 %@ 次收听\", count: last.accepted)",
+                         "L10n.plural(\"%@ 次被 Last.fm 拒收\", count: last.ignored)",
+                         "L10n.plural(\"%@ 次收听待补交\", count: left)"].allSatisfy { sourceHas(resultText, $0) }
+                        && !sourceHas(resultText, "条被 Last.fm 拒绝") && !sourceHas(resultText, "已补 %@ 条"), true,
+                        "补提交反馈: 结果那句同 ListenBrainz 的说法(已补交 N 次收听 / N 次被拒收 / 中断时还剩 N 次)")
+            expectEqual(sourceHas(sourceBody("func setDebugResult(aborted: Bool)", in: svc), "debugLastRun = run\napplyDebugPending(aborted ? 5 : 0)")
+                        && sourceHas(sourceBody("func setDebugPending(count: Int?)", in: svc), "debugLastRun = nil")
+                        && sourceHas(sourceBody("func setDebugProgress(lookingUp: Bool?)", in: svc), "debugLastRun = nil")
+                        && sourceHas(svc, "if let debugLastRun { return (debugLastRun, false) }"), true,
+                        "补提交反馈: debug/lastfm-backfill?state=done|aborted 盖结果、一次只造一档、state=auto 交还")
         }
     }
 
@@ -6599,7 +7117,7 @@ func runSourceContractIdentityTests() {
             for (rel, text) in files(under: packageDir.appendingPathComponent(dir), suffix: ".swift")
             where needles.contains(where: { sourceBytes(text, contain: $0) }) {
                 for (n, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated()
-                where needles.contains(where: { raw.contains($0) }) {
+                where needles.contains(where: { sourceBytes(raw, contain: $0) }) {
                     let line = String(raw)
                     let t = line.trimmingCharacters(in: .whitespaces)
                     if t.hasPrefix("//") || line.contains("// log-style: allow") { continue }
@@ -6627,7 +7145,7 @@ func runSourceContractIdentityTests() {
         let goLogCall = try? NSRegularExpression(pattern: #"\b(?:log|slog)\.(Printf|Println|Print|Fatalf|Fatal|Debug|Info|Warn|Error)\(""#)
         for (rel, text) in files(under: repoRoot.appendingPathComponent("lyrimuse-engine"), suffix: ".go")
         where !rel.hasSuffix("_test.go") && !rel.contains("/") && sourceBytes(text, contain: "log.") {
-            for (n, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() where raw.contains("log.") {
+            for (n, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() where sourceBytes(raw, contain: "log.") {
                 let line = String(raw)
                 let t = line.trimmingCharacters(in: .whitespaces)
                 if t.hasPrefix("//") || line.contains("// log-style: allow") { continue }
@@ -6771,7 +7289,7 @@ func runSourceContractIdentityTests() {
         expectEqual(platformPages.contains("platformPagesChartLimit = \(ChartVisibleRows.fetchLimit)\n"), true,
                     "Last.fm 榜单: 引擎预取平台页面取的条数跟 App 榜单一样(ChartVisibleRows.fetchLimit)")
         expectEqual(platformPages.contains("platformPagesPeriods = []string{\"7day\", \"1month\", \"12month\", \"overall\"}")
-                    && stats.contains("case week = \"7day\", month = \"1month\", year = \"12month\", overall = \"overall\""), true,
+                    && code("Settings/ListeningChartModels.swift").contains("case week = \"7day\", month = \"1month\", year = \"12month\", overall = \"overall\""), true,
                     "Last.fm 榜单: 引擎预取的时段跟 App 榜单的四档一样")
         // 合并后才进前 50 的行、并进来的其它写法,由 App 写进预取清单交给引擎(PlatformPagesWanted)。
         expectEqual(platformPages.contains("platformPagesWantedFileName = \"\(PlatformPagesWanted.fileName)\"\n")
@@ -6859,10 +7377,10 @@ func runSourceContractIdentityTests() {
         expectEqual(pollerGo.contains("startDirWatch(ctx, filepath.Dir(appState.path), appWrites)") && pollerGo.contains("case <-appWrites:")
                     && pollerGo.contains("case <-watchStopped:"), true,
                     "网页推送: 引擎盯着播放状态所在的目录,App 一写就跑一轮;盯不住了退回每秒看一次")
-        if case let fnBody = sourceBody("private func writePlatformPagesWanted() {", in: stats), !fnBody.isEmpty {
+        if case let fnBody = sourceBody("func writePlatformPagesWanted() {", in: stats), !fnBody.isEmpty {
             let body = fnBody
-            expectEqual(body.contains("for e in chart(.albums, period) ?? [] { albums += e.spellings.map")
-                        && body.contains("for e in chart(.tracks, period) ?? [] { tracks += e.spellings.map"), true,
+            expectEqual(body.contains("for e in source(.albums, period) ?? [] { albums += e.spellings.map")
+                        && body.contains("for e in source(.tracks, period) ?? [] { tracks += e.spellings.map"), true,
                         "Last.fm 榜单: 预取清单带上并进来的其它写法")
         } else {
             expectEqual(false, true, "Last.fm 榜单: 找不到 writePlatformPagesWanted")
@@ -6879,8 +7397,9 @@ func runSourceContractIdentityTests() {
         expectEqual(stats.contains("k.hasPrefix(ChartKind.tracks.rawValue + \"|\") || k.hasPrefix(ChartKind.albums.rawValue + \"|\")")
                     && stats.contains("if merged, snap.mergedChartVersion != Self.mergedChartVersion { continue }"), true,
                     "Last.fm 榜单: 歌曲榜、专辑榜的合并口径版本不对时不带回新鲜戳(打开就按新口径重取)")
-        expectEqual(stats.components(separatedBy: "links = ChartAppLinks.merged(artist: row.artist, name: row.name, variants: row.variants)")
-                        .count - 1, 2,
+        // 逐行查链接那一段在两个服务共用的 ChartAppLinksResolver 里(12 章决策 130)。
+        expectEqual(code("Settings/ChartAppLinksResolver.swift").components(
+                        separatedBy: "links = ChartAppLinks.merged(artist: row.artist, name: row.name, variants: row.variants)").count - 1, 2,
                     "Last.fm 榜单: 专辑行、歌曲行的右键链接都按字段拼几种写法查到的(ChartAppLinks.merged)")
         // 取数一开始就盖新鲜戳:正在取的榜单存快照时不带戳,标「正在取」要跟盖戳同步(不能等后台任务开跑)
         expectEqual(stats.contains("fetchedAt: fetchedAt.filter { Self.persistedFetchedAtKeys.contains($0.key) && !chartLoadingKeys.contains($0.key) }"),
@@ -6894,7 +7413,7 @@ func runSourceContractIdentityTests() {
             expectEqual(false, true, "Last.fm 榜单: 找不到 refreshChart 里的盖戳 / 标正在取")
         }
         // 封面、右键链接、预取清单都靠 spellings 拿到并进来的写法
-        expectEqual(stats.contains("[(detail, name)] + (variants ?? []).map { ($0.artist, $0.name) }")
+        expectEqual(code("Settings/ListeningChartModels.swift").contains("[(detail, name)] + (variants ?? []).map { ($0.artist, $0.name) }")
                     && stats.contains("let image = spellings.lazy.compactMap { pool.images[ChartPool.imageKey(artist: $0.0, name: $0.1)] }.first"),
                     true, "Last.fm 榜单: 并成一行的其它写法参与查封面(专辑封面显示的写法没有就用它们的)")
         // 「听得最多」的环比:歌手榜的上一期由引擎算(topartistscli.go 的 topArtistsPeriodSpan,要合并同一歌手的不同写法),
@@ -6912,7 +7431,7 @@ func runSourceContractIdentityTests() {
         expectEqual(ChartComparison.span(forPeriod: "overall") == nil && !spanTable.isEmpty && !spanTable.contains("overall"),
                     true, "Last.fm 榜单: 全部时间没有上一期,两边都不算")
         expectEqual(stats.contains("stride(from: 0, to: missing.count, by: 10)")
-                    && stats.contains("for batch in batches { await Self.runAvatarLookup(batch, enginePath: enginePath) }"), true,
+                    && stats.contains("let map = await Self.lookupAvatars(batch, enginePath: enginePath)"), true,
                     "Last.fm 榜单: 头像按 10 个名字一批、几批依次交给引擎")
         expectEqual(stats.contains("resolveTrackCovers(visible, cred: cred, priority: .background)"), true,
                     "Last.fm 榜单: 显示更多补封面走后台档")
@@ -6920,12 +7439,15 @@ func runSourceContractIdentityTests() {
         expectEqual(stats.contains("if chartAppLinksOnScreen { refreshChartLocalCovers() }")
                     && sourceHas(stats, "refreshLocalCovers()\n            refreshChartLocalCovers()"), true,
                     "Last.fm 榜单封面: 本机缓存变了也重算榜单的本机封面(统计区在屏上时;露出来那一刻补算)")
-        expectEqual(code("LastfmStatsSection.swift").contains("?? stats.chartLocalCover(kind: kind, entry: e)"), true,
+        expectEqual(code("Settings/ListeningStatsHub.swift").contains("trackCovers[\"\\(e.detail)|\\(e.name)\"] ?? chartLocalCover(kind: kind, entry: e)"), true,
                     "Last.fm 榜单封面: 缩略图在 Last.fm 之后退到本机封面")
         let catalog = (try? String(contentsOfFile: appDir.deletingLastPathComponent()
             .appendingPathComponent("LyrimuseCore/Local/MusicCatalogSearch.swift").path, encoding: .utf8)) ?? ""
-        expectEqual(catalog.components(separatedBy: "for store in storefronts(primary: storefront) {").count - 1, 2,
-                    "Apple 目录搜索: 封面兜底和跳转两个入口都按店面依次问")
+        expectEqual(catalog.components(separatedBy: "for store in storefronts(primary: storefront) {").count - 1 == 1
+                    && sourceHas(sourceBody("public static func resolveArtwork(", in: catalog), "var pending = storefronts(primary: storefront)")
+                    && sourceHas(sourceBody("public static func resolveArtwork(", in: catalog),
+                                 "if case .noMatch = result, let retry = storefrontAfterNoMatch(store, asked: asked) {\n                pending = [retry]"), true,
+                    "Apple 目录搜索: 封面兜底和跳转两个入口都按店面依次问;封面挑不出时再问一次美区")
         expectEqual(stats.contains("chartLimit: ChartVisibleRows.fetchLimit,")
                     && stats.contains("snap.chartLimit != ChartVisibleRows.fetchLimit { continue }"), true,
                     "Last.fm 榜单: 快照记下条数,条数口径变了不带回新鲜戳(打开就按新条数重取)")
@@ -6936,12 +7458,13 @@ func runSourceContractIdentityTests() {
         expectEqual(stats.contains("let startNow = artistTracksQueue.submit(")
                     && stats.contains("let next = svc.artistTracksQueue.finish()"), true,
                     "Last.fm 歌手展开: 同一时间只跑一个 artist-tracks 进程,排队规则走 Core")
-        expectEqual(section.contains("stats.loadArtistTracks(period: period, full: false)")
-                    && section.contains("stats.loadArtistTracks(period: period, full: true)"), true,
+        expectEqual(section.contains("stats.loadArtistTracks(period: period, full: false, force: false)")
+                    && section.contains("stats.loadArtistTracks(period: period, full: true, force: false)"), true,
                     "Last.fm 歌手展开: 看榜时预取第 1 页,点开一行才取全部")
         expectEqual(section.contains("chartList(Array(entries.prefix(chartVisibleRows))"), true,
                     "Last.fm 榜单: 只画露出的那几行")
-        expectEqual(section.contains("@AppStorage(\"np:lastfmChartRows\") private var chartRowsRaw = ChartVisibleRows.initial")
+        expectEqual(section.contains("period: \"np:lastfmChartPeriod\", rows: \"np:lastfmChartRows\")")
+                    && section.contains("_chartRowsRaw = AppStorage(wrappedValue: ChartVisibleRows.initial, keys.rows)")
                     && section.contains("ChartVisibleRows.clamped(chartRowsRaw)"), true,
                     "Last.fm 榜单: 标题旁 Top N 的档位记住,读回时按档位收口")
         // 今天 / 近 7 天:feed 派生的「今天」只收精确值;日桶靠页面主刷新和过零点补增量,增量至少重扫 14 天。
@@ -6985,7 +7508,7 @@ func runSourceContractIdentityTests() {
                     true, "排字语言(契约): 悬浮歌词 / 灵动岛量宽度标语言")
         expectEqual(src("lyrimuse/UI/OverlayScrollingLyricRow.swift").contains("let attrs = MenuBarMarqueeRenderer.wordAttributes(mainAttrs, for: w.text, translation: spec.translation,"),
                     true, "排字语言(契约): 图层行逐词画字标语言")
-        let source = src("LyrimuseCore/Local/LocalPlaybackSource.swift")
+        let source = sourceBody("private func reloadCurrentLyrics()", in: src("LyrimuseCore/Local/LocalPlaybackSource.swift"))
         let setAt = source.range(of: "LyricTypesetting.setJapaneseSong(japaneseSong)")?.lowerBound
         let loadAt = source.range(of: "syncEngine.load(")?.lowerBound
         expectEqual(setAt != nil && loadAt != nil && setAt! < loadAt!, true,
@@ -7100,13 +7623,17 @@ func notchStageSourceIfReadable(_ read: (String) -> String?) -> String? {
     return notchStageViewFiles.compactMap(read).joined(separator: "\n")
 }
 
-/// 整个源文件里有没有这段文字,按 UTF-8 字节找。拿来先筛掉不相干的文件:`String.contains` 对整个文件
-/// 逐字符比,debug 构建下比逐行切还慢;按字节找得到的一定包含按字符找得到的,筛的时候不会漏。
-func sourceBytes(_ text: String, contain needle: String) -> Bool {
-    var hay = text, pattern = needle
-    return hay.withUTF8 { h in
-        pattern.withUTF8 { p in
+/// 源文件(或切出来的一行)里有没有这段文字,按 UTF-8 字节找。拿来先筛掉不相干的文件、逐行找字面量:
+/// `String.contains` 逐字符比,debug 构建下慢几十倍;按字节找得到的一定包含按字符找得到的,筛的时候不会漏。
+/// 片段是 ASCII 时两种找法结果一样(源码里 ASCII 字符后面不跟组合附加符)。
+func sourceBytes<S: StringProtocol>(_ text: S, contain needle: String) -> Bool {
+    var pattern = needle
+    return pattern.withUTF8 { p in
+        func search(_ h: UnsafeBufferPointer<UInt8>) -> Bool {
             p.isEmpty || (h.count >= p.count && memmem(h.baseAddress, h.count, p.baseAddress, p.count) != nil)
         }
+        if let hit = text.utf8.withContiguousStorageIfAvailable(search) { return hit }
+        var hay = String(text)
+        return hay.withUTF8(search)
     }
 }

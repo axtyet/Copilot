@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 设置侧栏「播放器」项的健康判定:采集服务没在跑,以及选了的播放器要的权限没开(自动化、完全磁盘访问、
 /// 辅助功能)。权限只替「选了 ∩ 本机装了」的播放器报;查不出结论的(播放器没在运行时的自动化、引擎还没探过的
@@ -60,9 +62,9 @@ public enum PlayerHealth {
         grant == .denied ? visible : []
     }
 
-    /// 辅助功能要报哪几家:设置页那张卡摆出来的那几家(`visible` = 需要 ∩ 装了,见 `AccessibilityPermission`),App 没授权时报。
-    public static func accessibilityMissingPlayers(visible: [PlaybackPlayer], trusted: Bool) -> [PlaybackPlayer] {
-        trusted ? [] : visible
+    /// 辅助功能要报哪几家:设置页那张卡摆出来的那几家(`visible` = 需要 ∩ 装了,见 `AccessibilityPermission`)里没放行的。
+    public static func accessibilityMissingPlayers(visible: [PlaybackPlayer], allows: (PlaybackPlayer) -> Bool) -> [PlaybackPlayer] {
+        visible.filter { !allows($0) }
     }
 
     /// 哪些播放器的自动化权限没开、要在徽标上报:当前选择需要权限的那几家(跟设置页权限卡、引导页那一步
@@ -76,10 +78,10 @@ public enum PlayerHealth {
 
     /// 一家的自动化权限算不算没开:被拒算;还没授权过(`notDetermined`)只在它正在运行时算 ——
     /// 没在运行时查询拿不到结论,授权过的也报 notDetermined。查询超时(nil)不算。
-    public static func automationIsMissing(_ status: AutomationAlert.Grant?, isRunning: Bool) -> Bool {
+    public static func automationIsMissing(_ status: AutomationAlert.Grant?, isRunning: @autoclosure () -> Bool) -> Bool {
         switch status {
         case .denied: return true
-        case .undetermined: return isRunning
+        case .undetermined: return isRunning()
         case .authorized, nil: return false
         }
     }

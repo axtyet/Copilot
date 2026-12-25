@@ -4,7 +4,7 @@
 
 [English](feature-list.md) · [简体中文](feature-list.zh-CN.md) · [繁體中文](feature-list.zh-Hant.md) · [日本語](feature-list.ja.md) · [한국어](feature-list.ko.md) · [Español](feature-list.es.md) · [Français](feature-list.fr.md) · [Deutsch](feature-list.de.md) · [Italiano](feature-list.it.md) · [Português (Brasil)](feature-list.pt-BR.md) · Tiếng Việt · [Русский](feature-list.ru.md) · [Українська](feature-list.uk.md) · [ไทย](feature-list.th.md) · [Türkçe](feature-list.tr.md) · [हिन्दी](feature-list.hi.md)
 
-Lyrimuse là ứng dụng mã nguồn mở (GPL-3.0) cho máy Mac, hiển thị lời bài hát đồng bộ theo từng chữ, dành cho macOS 14 trở lên trên Apple Silicon và Intel. Ứng dụng hiển thị lời cho Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Soda Music, KKBOX, Amazon Music, LX Music, Kaset, Pear Desktop, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, MyGo Music, Audirvana, Serato DJ, IINA, any-listen, cùng YouTube Music hoặc Spotify Web phát trong trình duyệt: nổi trên màn hình nền, cạnh notch, trên thanh menu, trên Touch Bar hoặc trong cửa sổ lời đầy đủ, kèm bản dịch và phát âm (bính âm, Jyutping tiếng Quảng Đông, romaji tiếng Nhật, Latinh hóa tiếng Hàn). Lyrimuse scrobble lên Last.fm và ListenBrainz, và có thể hiển thị bài bạn đang phát trên Discord. Giao diện có tiếng Anh, tiếng Trung giản thể, tiếng Trung phồn thể, tiếng Nhật, tiếng Hàn, tiếng Tây Ban Nha, tiếng Pháp, tiếng Đức, tiếng Ý, tiếng Bồ Đào Nha (Brazil), tiếng Việt, tiếng Nga, tiếng Ukraina, tiếng Thái, tiếng Thổ Nhĩ Kỳ và tiếng Hindi.
+Lyrimuse là ứng dụng mã nguồn mở (GPL-3.0) cho máy Mac, hiển thị lời bài hát đồng bộ theo từng chữ, dành cho macOS 14 trở lên trên Apple Silicon và Intel. Ứng dụng hiển thị lời cho Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Bodian Music, Soda Music, KKBOX, StreetVoice, Amazon Music, LX Music, Kaset, Pear Desktop, ytm-rs, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, MyGo Music, Audirvana, Serato DJ, IINA, Any Listen, VLC, cùng YouTube Music hoặc Spotify Web phát trong trình duyệt: nổi trên màn hình nền, cạnh notch, trên thanh menu, trên Touch Bar hoặc trong cửa sổ lời đầy đủ, kèm bản dịch và phát âm (bính âm, Jyutping tiếng Quảng Đông, Tâi-lô tiếng Mân Nam, romaji tiếng Nhật, Latinh hóa tiếng Hàn). Lyrimuse scrobble lên Last.fm và ListenBrainz, và có thể hiển thị bài bạn đang phát trên Discord. Giao diện có tiếng Anh, tiếng Trung giản thể, tiếng Trung phồn thể, tiếng Nhật, tiếng Hàn, tiếng Tây Ban Nha, tiếng Pháp, tiếng Đức, tiếng Ý, tiếng Bồ Đào Nha (Brazil), tiếng Việt, tiếng Nga, tiếng Ukraina, tiếng Thái, tiếng Thổ Nhĩ Kỳ và tiếng Hindi.
 
 Danh sách này tập hợp mọi tính năng của Lyrimuse: mỗi tính năng làm gì, nằm ở đâu trong cài đặt và có bật sẵn sau khi cài hay không; cuối trang là toàn bộ mục trong cửa sổ Cài đặt. Danh sách được duy trì cùng mã nguồn và cập nhật theo mỗi thay đổi.
 
@@ -58,8 +58,8 @@ Các tính năng này tắt sau khi cài. Hãy bật chúng trong cài đặt tr
 | [YouTube Music và Spotify Web trong trình duyệt](#feature-web-players) | Cài đặt › Trình phát › Web |
 | [Tự động bỏ qua quảng cáo YouTube Music](#feature-skip-youtube-ads) | Cài đặt › Trình phát › Web › Tự bỏ qua quảng cáo |
 | [Mở và thoát cùng trình phát](#feature-player-linkage) | Cài đặt › Trình phát › Mở & thoát › Mở trình phát khi khởi động |
-| [Scrobble lên Last.fm và hồ sơ nghe nhạc](#feature-lastfm) | Cài đặt › Last.fm › Quy tắc › Quy tắc Scrobble |
-| [Scrobble cả lên ListenBrainz](#feature-listenbrainz) | Cài đặt › Thử nghiệm › ListenBrainz › Thông tin tài khoản |
+| [Scrobble lên Last.fm và hồ sơ nghe nhạc](#feature-lastfm) | Cài đặt › Last.fm › Thông tin tài khoản |
+| [Scrobble cả lên ListenBrainz](#feature-listenbrainz) | Cài đặt › ListenBrainz › Thông tin tài khoản |
 | [Hiển thị bài bạn đang phát trên Discord](#feature-discord) | Cài đặt › Discord › Hiện trên Discord |
 | [Trang web đang phát có thể chia sẻ](#feature-now-playing-page) | Cài đặt › Thử nghiệm › Đẩy web › Thông tin kết nối |
 | [Tổng kết nghe nhạc hằng ngày, hằng tuần, hằng tháng và hằng năm](#feature-digests) | Cài đặt › Thông báo đẩy › Kênh |
@@ -73,9 +73,9 @@ Các tính năng này tắt sau khi cài. Hãy bật chúng trong cài đặt tr
 
 <a id="feature-lyric-sources"></a>
 
-### 16 nguồn lời bài hát, tìm tự động
+### 18 nguồn lời bài hát, tìm tự động
 
-NetEase Cloud Music, QQ Music, Kugou, Kuwo, Migu, LRCLIB, LyricFind, Deezer, AMLL, Soda Music, VIBE, Genie, PetitLyrics, Zing MP3, Megalobiz và Apple Music. Mỗi nguồn đều có thể tắt, sắp xếp lại hoặc kiểm tra xem hiện có kết nối được không.
+NetEase Cloud Music, QQ Music, Kugou, Kuwo, Migu, LRCLIB, LyricFind, Deezer, AMLL, Soda Music, VIBE, Genie, PetitLyrics, Zing MP3, Megalobiz, Better Lyrics, Unison và Apple Music. Mỗi nguồn đều có thể tắt, sắp xếp lại hoặc kiểm tra xem hiện có kết nối được không.
 
 - Bật theo mặc định
 - Cài đặt: Lời bài hát › Nguồn › Nguồn lời bài hát
@@ -129,7 +129,7 @@ Lyrimuse đọc hàng đợi của trình phát và tìm trước lời cho vài
 
 ### Dùng lời mà trình phát đã lưu sẵn
 
-Lời bài hát mà Apple Music, Spotify, Kugou, Kuwo, KKBOX, Amazon Music, LX Music và any-listen đã lưu trên máy Mac này có thể dùng trực tiếp: đúng phiên bản trình phát hiển thị, lại nhanh hơn (với Apple Music và Spotify, chỉ có ở những bài mà trình phát đã từng hiển thị lời). Với QQ Music và NetEase Cloud Music, bài hát được nhận diện qua thư viện cục bộ của trình phát, nên Lyrimuse lấy đúng phiên bản đó mà không cần tìm kiếm. Với reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, MyGo Music, Audirvana, Serato DJ và IINA, cũng như khi Apple Music, LX Music hoặc any-listen phát một tệp cục bộ trong thư viện hoặc danh sách cục bộ, Lyrimuse dùng lời nhúng trong tệp đang phát hoặc tệp .lrc cùng tên. QQ Music, Kuwo, NetEase Cloud Music và Kugou cần bật Quyền truy cập đầy đủ vào ổ đĩa cho Lyrimuse trong Cài đặt hệ thống; nếu không, lời vẫn được tìm trên mạng.
+Lời bài hát mà Apple Music, Spotify, Kugou, Kuwo, Bodian Music, KKBOX, Amazon Music, LX Music và Any Listen đã lưu trên máy Mac này có thể dùng trực tiếp: đúng phiên bản trình phát hiển thị, lại nhanh hơn (với Apple Music và Spotify, chỉ có ở những bài mà trình phát đã từng hiển thị lời). QQ Music đọc lời từng chữ trong bộ nhớ đệm cục bộ của ứng dụng QQ. Với NetEase Cloud Music, bài hát được nhận diện qua thư viện cục bộ của trình phát, nên Lyrimuse lấy đúng phiên bản đó mà không cần tìm kiếm. Với reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, MyGo Music, Audirvana, Serato DJ, IINA và VLC, cũng như khi Apple Music, LX Music hoặc Any Listen phát một tệp cục bộ trong thư viện hoặc danh sách cục bộ, Lyrimuse dùng lời nhúng trong tệp đang phát hoặc tệp .lrc cùng tên. QQ Music, Kuwo, NetEase Cloud Music và Kugou cần bật Quyền truy cập đầy đủ vào ổ đĩa cho Lyrimuse trong Cài đặt hệ thống; nếu không, lời vẫn được tìm trên mạng.
 
 - Tắt theo mặc định
 - Cài đặt: Trình phát › Quyền & dịch vụ › Quyền truy cập đầy đủ vào ổ đĩa
@@ -228,7 +228,7 @@ Mọi lời tìm được đều được lưu đệm trên máy Mac của bạn
 
 ### Bản dịch
 
-Bản dịch đi kèm lời bài hát hiển thị dưới mỗi dòng. NetEase Cloud Music, QQ Music và Kugou dịch sang tiếng Trung; bản dịch máy theo ngôn ngữ dịch bạn chọn, trong 17 ngôn ngữ. Lời nổi, cửa sổ lời, Notch, thanh menu và Touch Bar có thể bật hoặc tắt riêng. Mặc định hiển thị khi các ngôn ngữ trên máy Mac của bạn có tiếng Trung.
+Bản dịch đi kèm lời bài hát hiển thị dưới mỗi dòng. NetEase Cloud Music, QQ Music và Kugou dịch sang tiếng Trung; bản dịch máy theo ngôn ngữ dịch bạn chọn, trong 20 ngôn ngữ. Lời nổi, cửa sổ lời, Notch, thanh menu và Touch Bar có thể bật hoặc tắt riêng. Mặc định hiển thị khi ngôn ngữ ứng dụng là tiếng Trung, hoặc khi theo hệ thống và các ngôn ngữ trên máy Mac của bạn có tiếng Trung.
 
 - Cài đặt: Lời bài hát › Ngôn ngữ › Ngôn ngữ dịch
 - Cài đặt: Hiển thị lời › Lời nổi › Nội dung › Bản dịch
@@ -238,17 +238,19 @@ Bản dịch đi kèm lời bài hát hiển thị dưới mỗi dòng. NetEase 
 
 ### Tự dịch khi không có bản dịch
 
-Khi không nguồn nào có bản dịch, lời được dịch máy. Trên macOS 15 trở lên và đã tải ngôn ngữ về, Apple Translation dịch ngay trên máy Mac và lời không rời khỏi máy; nếu không, các dòng cần dịch được gửi tới Google Dịch, rồi đến MyMemory. Ngôn ngữ dịch được tải về ngay trong thẻ này.
+Khi không nguồn nào có bản dịch, lời được dịch máy. Trên macOS 15 trở lên và đã tải ngôn ngữ về, Apple Translation dịch ngay trên máy Mac và lời không rời khỏi máy; nếu không, các dòng cần dịch được gửi tới Google Dịch, rồi đến MyMemory. Ngôn ngữ dịch được tải về ngay trong thẻ này. Trong “Nguồn dịch”, bạn bật hoặc tắt từng nguồn và kéo để sắp xếp thứ tự. Ở đó còn có Microsoft Translator, DeepL và Niutrans, cần khóa API của bạn, và Bergamot, dịch ngay trên máy Mac bằng mô hình dịch của Firefox. Google Dịch cũng có thể dùng khóa API Google Cloud của riêng bạn. Mô hình AI gửi lời tới dịch vụ tương thích OpenAI mà bạn điền (OpenAI, Gemini, Claude, DeepSeek, OpenRouter, Groq, Qwen, Kimi, Zhipu GLM / Z.ai, SiliconFlow, Doubao / BytePlus), hoặc tới mô hình chạy ngay trên máy Mac bằng Ollama hay LM Studio, khi đó lời không rời khỏi máy. Khi chỉ bật Apple Translation và Bergamot, lời không bao giờ được gửi đến trình dịch trực tuyến.
 
 - Tắt theo mặc định
 - Cài đặt: Lời bài hát › Ngôn ngữ › Tự dịch khi không có bản dịch
+- Cài đặt: Lời bài hát › Ngôn ngữ › Nguồn dịch
 - Cài đặt: Lời bài hát › Ngôn ngữ › Gói ngôn ngữ dịch
+- Cài đặt: Lời bài hát › Ngôn ngữ › Mô hình Bergamot
 
 <a id="feature-romanization"></a>
 
 ### Phát âm
 
-Romaji tiếng Nhật, Latinh hóa tiếng Hàn, bính âm tiếng Quan Thoại và Jyutping tiếng Quảng Đông, hiển thị theo từng từ phía dưới hoặc phía trên lời, cùng 18 ngôn ngữ khác như tiếng Nga, tiếng Thái, tiếng Hy Lạp và tiếng Hindi theo hệ thống chính thức của từng ngôn ngữ hoặc tiêu chuẩn ISO. Ngôn ngữ được xác định theo từng dòng, nên trong một bài hát tiếng Trung chỉ dòng tiếng Nhật được đánh dấu. Chọn ngôn ngữ cần đánh dấu tại đây; với giao diện tiếng Trung, bính âm mặc định tắt. Mỗi vị trí hiển thị có thể bật hoặc tắt riêng.
+Romaji tiếng Nhật, Latinh hóa tiếng Hàn, bính âm tiếng Quan Thoại, Jyutping tiếng Quảng Đông và Tâi-lô tiếng Mân Nam, hiển thị theo từng từ phía dưới hoặc phía trên lời, cùng 18 ngôn ngữ khác như tiếng Nga, tiếng Thái, tiếng Hy Lạp và tiếng Hindi theo hệ thống chính thức của từng ngôn ngữ hoặc tiêu chuẩn ISO. Ngôn ngữ được xác định theo từng dòng, nên trong một bài hát tiếng Trung chỉ dòng tiếng Nhật được đánh dấu. Chọn ngôn ngữ cần đánh dấu tại đây; với giao diện tiếng Trung, bính âm mặc định tắt. Mỗi vị trí hiển thị có thể bật hoặc tắt riêng.
 
 - Bật theo mặc định
 - Cài đặt: Lời bài hát › Ngôn ngữ › Ngôn ngữ phát âm
@@ -360,14 +362,15 @@ Khi con trỏ ở trong ô nhập, lời trên Touch Bar có thể tự thu gọ
 
 ### Cửa sổ lời
 
-Lời toàn trang theo phong cách màn hình lời bài hát của Apple Music: nền là ảnh bìa làm mờ, cả bài cuộn tới dòng hiện tại, song ca tách theo người hát, bè phụ trên dòng riêng, nốt ngân dài phóng to và phát sáng. Nền có thể theo ảnh bìa hoặc dùng màu đơn, dải màu hay kính mờ; độ đậm và cỡ chữ, màu phần đã hát, căn lề, giãn dòng cùng độ tối và độ mờ của các dòng khác đều đổi được. Phát âm và bản dịch có thể đặt phông, độ đậm và màu riêng. Mở cửa sổ từ biểu tượng trên thanh menu hoặc bằng phím tắt. Cột bên phải có thể chuyển sang Lịch sử phát: các lượt nghe gần đây trên Last.fm khi đã kết nối, hoặc các lượt phát chờ gửi bù khi chưa. Cửa sổ có thể luôn nằm trên cùng hoặc toàn màn hình, và các trình phát được hỗ trợ có nút chỉnh âm lượng ở góc trên bên phải. Khi phát Apple Music, menu ⋯ còn có Thêm vào thư viện và Ẩn bớt gợi ý.
+Lời toàn trang theo phong cách màn hình lời bài hát của Apple Music: nền là ảnh bìa làm mờ, cả bài cuộn tới dòng hiện tại, song ca tách theo người hát, bè phụ trên dòng riêng, nốt ngân dài phóng to và phát sáng. Nền có thể theo ảnh bìa hoặc dùng màu đơn, dải màu hay kính mờ; độ đậm và cỡ chữ, màu phần đã hát, căn lề, giãn dòng cùng độ tối và độ mờ của các dòng khác đều đổi được. Phát âm và bản dịch có thể đặt phông, độ đậm và màu riêng. Mở cửa sổ từ biểu tượng trên thanh menu hoặc bằng phím tắt. Cột bên phải có thể chuyển sang Lịch sử phát: các lượt phát gần đây trên Last.fm hoặc ListenBrainz khi đã kết nối, hoặc các lượt phát chờ gửi bù khi chưa. Cửa sổ có thể luôn nằm trên cùng hoặc toàn màn hình, và các trình phát được hỗ trợ có nút chỉnh âm lượng ở góc trên bên phải. Khi phát Apple Music, menu ⋯ còn có Thêm vào thư viện và Ẩn bớt gợi ý.
 
 - Cài đặt: Hiển thị lời › Cửa sổ lời › Cửa sổ lời
 - Cài đặt: Hiển thị lời › Cửa sổ lời › Nền › Nền
 - Cài đặt: Phím tắt › Mở Cửa sổ lời
 - Cài đặt: Hiển thị lời › Cửa sổ lời › Bố cục › Căn chỉnh
 - Cài đặt: Hiển thị lời › Cửa sổ lời › Bố cục › Cỡ nút điều khiển
-- Cài đặt: Hiển thị lời › Cửa sổ lời › Phông chữ › Tỉ lệ cỡ chữ
+- Cài đặt: Hiển thị lời › Cửa sổ lời › Bố cục › Cỡ tên bài
+- Cài đặt: Hiển thị lời › Cửa sổ lời › Phông chữ › Tỷ lệ cỡ chữ
 - Cài đặt: Hiển thị lời › Cửa sổ lời › Bố cục › Giãn dòng
 - Cài đặt: Hiển thị lời › Cửa sổ lời › Độ sâu › Làm tối dòng chưa hát
 - Cài đặt: Hiển thị lời › Cửa sổ lời › Độ sâu › Làm tối dòng đã hát
@@ -431,7 +434,7 @@ Khi bài hát có video Canvas lặp lại trên Spotify, cửa sổ lời cỡ 
 
 ### Tổng quan nghe nhạc giữa các bài
 
-Khi không có gì đang phát, cửa sổ lời hiển thị bài cuối cùng kèm một dòng lời của bài đó và nút “Tiếp tục”. Khi đã kết nối Last.fm, cửa sổ còn cho biết bạn đã nghe bao nhiêu hôm nay, trong 7 ngày qua và tổng cộng, xu hướng 30 ngày, “Ngày này năm xưa” và các lượt phát gần đây kèm ảnh bìa.
+Khi không có gì đang phát, cửa sổ lời hiển thị bài cuối cùng kèm một dòng lời của bài đó và nút “Tiếp tục”. Khi đã kết nối Last.fm hoặc ListenBrainz, cửa sổ còn cho biết bạn đã nghe bao nhiêu hôm nay, trong 7 ngày qua và tổng cộng, xu hướng 30 ngày, “Ngày này năm xưa” và các lượt phát gần đây kèm ảnh bìa.
 
 <a id="feature-look"></a>
 
@@ -609,7 +612,7 @@ Tên bài hát và nghệ sĩ của mỗi bài mới trượt ra khỏi Notch tr
 
 ### Cột mốc nghe nhạc
 
-Khi một bài hát đạt lượt phát thứ 100, 1.000 hoặc 10.000, hoặc tổng lượt phát trên Last.fm vượt qua một cột mốc, Notch mở ra để chúc mừng. Cần kết nối Last.fm.
+Khi một bài hát đạt lượt phát thứ 100, 1.000 hoặc 10.000, hoặc tổng lượt phát vượt qua một cột mốc, Notch mở ra để chúc mừng. Cần kết nối Last.fm hoặc ListenBrainz.
 
 - Bật theo mặc định
 - Cài đặt: Hiển thị lời › Notch › Hành vi › Cột mốc nghe nhạc
@@ -671,17 +674,18 @@ Lời bài hát trong trình duyệt web. “Lời trên web” hiển thị đ�
 
 <a id="feature-players"></a>
 
-### 25 trình phát, chọn nhiều hoặc tự động nhận diện
+### 30 trình phát, chọn nhiều hoặc tự động nhận diện
 
-Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Soda Music, LX Music, any-listen, KKBOX, Amazon Music, reAMP (theo phong cách Winamp), VOX (trình phát cục bộ cho nhạc lossless và hi-res), Pine Player (trình phát cục bộ miễn phí, phát được gần như mọi định dạng), foobar2000 (trình phát cục bộ kinh điển chuyển từ Windows sang), Cog (trình phát cục bộ mã nguồn mở, phát được cả định dạng chiptune và tracker), Swinsian (trình phát cục bộ dành cho thư viện nhạc lớn), Plexamp (trình phát nhạc của Plex cho máy chủ riêng), MyGo Music (trình phát mã nguồn mở, phát tệp cục bộ và thêm nguồn khác qua plugin), Audirvana (trình phát hi-res dành cho người mê âm thanh), Serato DJ (phần mềm DJ được các DJ chuyên nghiệp dùng nhiều), IINA (trình phát đa phương tiện mã nguồn mở dựa trên mpv), Kaset (ứng dụng YouTube Music), Pear Desktop (ứng dụng YouTube Music mã nguồn mở cho máy tính) và WeRead để nghe sách nói. Chọn nhiều trình phát cùng lúc, hoặc để tự động theo trình phát mà macOS hiển thị trong Đang phát. Radio Apple Music cũng được hỗ trợ, hiển thị tên và logo đài khi người dẫn chương trình nói.
+Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Bodian Music, Soda Music, LX Music, Any Listen, KKBOX, StreetVoice, Amazon Music, reAMP (theo phong cách Winamp), VOX (trình phát cục bộ cho nhạc lossless và hi-res), Pine Player (trình phát cục bộ miễn phí, phát được gần như mọi định dạng), foobar2000 (trình phát cục bộ kinh điển chuyển từ Windows sang), Cog (trình phát cục bộ mã nguồn mở, phát được cả định dạng chiptune và tracker), Swinsian (trình phát cục bộ dành cho thư viện nhạc lớn), Plexamp (trình phát nhạc của Plex cho máy chủ riêng), MyGo Music (trình phát mã nguồn mở, phát tệp cục bộ và thêm nguồn khác qua plugin), Audirvana (trình phát hi-res dành cho người mê âm thanh), Serato DJ (phần mềm DJ được các DJ chuyên nghiệp dùng nhiều), IINA (trình phát đa phương tiện mã nguồn mở dựa trên mpv), VLC (trình phát đa phương tiện mã nguồn mở của VideoLAN), Kaset (ứng dụng YouTube Music), Pear Desktop (ứng dụng YouTube Music mã nguồn mở cho máy tính), ytm-rs (ứng dụng YouTube Music gốc viết bằng Rust), WeRead để nghe sách nói và Apple Podcasts có sẵn trong macOS (các tập podcast không được coi là bài hát, nhưng nếu Podcasts đã lưu sẵn bản ghi lời của một tập, bản đó hiện theo từng từ). Chọn nhiều trình phát cùng lúc, hoặc để tự động theo trình phát mà macOS hiển thị trong Đang phát. Radio Apple Music cũng được hỗ trợ, hiển thị tên và logo đài khi người dẫn chương trình nói. Các tập podcast trên Spotify hiện tên tập, tên chương trình và ảnh bìa, và nếu Spotify có bản ghi lời đồng bộ, bản đó hiện theo từng từ.
 
 - Cài đặt: Trình phát › Ứng dụng nhạc
+- Cài đặt: Trình phát › Ứng dụng nhạc › Chọn các phiên bản cần nhận diện
 
 <a id="feature-web-players"></a>
 
 ### YouTube Music và Spotify Web trong trình duyệt
 
-Ghép đôi trình duyệt một lần là nhạc phát trong đó cũng có lời, theo đúng tiến độ của trang. Một lần kiểm tra bằng một lần bấm cho bạn biết trước trình duyệt đó có điều khiển được không. Khi có quảng cáo, Notch hiển thị thời gian còn lại và đó là quảng cáo thứ mấy. YouTube Music và Spotify cài thành ứng dụng từ Chrome, Edge hoặc Brave được nhận diện mà không cần ghép đôi.
+Ghép đôi trình duyệt một lần là nhạc phát trong đó cũng có lời, theo đúng tiến độ của trang. Một lần kiểm tra bằng một lần bấm cho bạn biết trước trình duyệt đó có điều khiển được không. Khi có quảng cáo, Notch hiển thị thời gian còn lại và đó là quảng cáo thứ mấy. YouTube Music và Spotify cài thành ứng dụng từ Chrome, Edge hoặc Brave được nhận diện mà không cần ghép đôi. Với Firefox và các trình duyệt dựa trên Firefox (Zen, LibreWolf, Floorp, Waterfox), bạn không cần ghép đôi, chỉ cần cài tiện ích Lyrimuse: https://addons.mozilla.org/firefox/addon/lyrimuse-bridge/
 
 - Tắt theo mặc định
 - Cài đặt: Trình phát › Web
@@ -710,18 +714,19 @@ Trình phát không có trong danh sách có thể được thêm vào trình ph
 
 ### Chỉ xin quyền khi cần
 
-Apple Music, Spotify, Kaset, VOX, Swinsian và Audirvana cần quyền Tự động hóa để đọc bài đang phát. QQ Music, Kuwo, NetEase Cloud Music và Kugou cần Quyền truy cập đầy đủ vào ổ đĩa cho lời đã lưu và hàng đợi, còn Soda Music, VOX và Cog cần quyền này cho hàng đợi; Kuwo còn dùng quyền này cho danh sách ưa thích và ảnh bìa trên máy. Những thứ sau cần quyền Trợ năng: hiệu chỉnh tiến độ của Amazon Music, Pine Player, Cog và IINA, danh sách phát của Pine Player, các nút xáo trộn, lặp lại và thích của QQ Music, Kuwo Music, NetEase Cloud Music, Kugou Music, Soda Music, Amazon Music, reAMP, Pine Player, foobar2000, Cog, any-listen và IINA, âm lượng của foobar2000 và Cog, và các nút phát của QQ Music, Kuwo Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, any-listen và IINA khi một ứng dụng khác đang giữ Đang phát. Trình phát web cần quyền Tự động hóa cho trình duyệt và tùy chọn “Cho phép JavaScript từ Sự kiện Apple” của trình duyệt. Serato DJ cần quyền truy cập “Mạng cục bộ” trong lần dùng đầu. Sau khi bật máy chủ API của Pear Desktop và bấm “Cho phép” trong Pear Desktop, Lyrimuse nhận ra MV và podcast, và chuẩn bị sẵn lời cho vài bài tiếp theo. Các trình phát khác không cần gì. Cài đặt hiển thị trạng thái hiện tại của từng quyền.
+Apple Music, Spotify, Kaset, VOX, Swinsian và Audirvana cần quyền Tự động hóa để đọc bài đang phát. QQ Music, Kuwo, NetEase Cloud Music và Kugou cần Quyền truy cập đầy đủ vào ổ đĩa cho lời đã lưu và hàng đợi, còn Soda Music, VOX và Cog cần quyền này cho hàng đợi; Kuwo còn dùng quyền này cho danh sách ưa thích và ảnh bìa trên máy. Apple Podcasts cần quyền này để hiện bản ghi lời của các tập theo từng từ. StreetVoice dùng quyền này để đọc thời lượng, lời và trang của bài hát. Những thứ sau cần quyền Trợ năng: hiệu chỉnh tiến độ của Amazon Music, Pine Player, Cog và IINA, danh sách phát của Pine Player, các nút xáo trộn, lặp lại và thích của QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Kugou Music, Soda Music, Amazon Music, reAMP, Pine Player, foobar2000, Cog, Any Listen và IINA, âm lượng của foobar2000 và Cog, và các nút phát của QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, Any Listen và IINA khi một ứng dụng khác đang giữ Đang phát. Trình phát web cần quyền Tự động hóa cho trình duyệt và tùy chọn “Cho phép JavaScript từ Sự kiện Apple” của trình duyệt. Firefox và các trình duyệt dựa trên Firefox không cần hai mục này, chỉ cần tiện ích Lyrimuse. Serato DJ cần quyền truy cập “Mạng cục bộ” trong lần dùng đầu. Sau khi bật máy chủ API của Pear Desktop và bấm “Cho phép” trong Pear Desktop, Lyrimuse nhận ra MV và podcast, và chuẩn bị sẵn lời cho vài bài tiếp theo. Sau khi bật Stream Deck trong mục “Kết nối” ở phần cài đặt của ytm-rs, Lyrimuse đọc và chỉnh được xáo trộn, lặp lại, thích và âm lượng, tiến trình cũng chính xác hơn. Các trình phát khác không cần gì. Cài đặt hiển thị trạng thái hiện tại của từng quyền. VLC chỉ dùng quyền Tự động hóa để chỉnh âm lượng và cho các nút điều khiển phát khi ứng dụng khác đang giữ Đang phát. Nút xáo trộn, lặp lại của VLC và việc đọc danh sách phát của nó để chuẩn bị lời các bài tiếp theo chỉ hoạt động khi Lyrimuse đã có quyền Trợ năng.
 
 - Cài đặt: Trình phát › Quyền & dịch vụ › Quyền Tự động hóa
 - Cài đặt: Trình phát › Quyền & dịch vụ › Quyền truy cập đầy đủ vào ổ đĩa
 - Cài đặt: Trình phát › Quyền & dịch vụ › Quyền Trợ năng
 - Cài đặt: Trình phát › Quyền & dịch vụ › API của Pear Desktop
+- Cài đặt: Trình phát › Quyền & dịch vụ › API của ytm-rs
 
 <a id="feature-controls"></a>
 
 ### Điều khiển phát và tua
 
-Phát, tạm dừng, chuyển bài và kéo thanh tiến trình từ cửa sổ lời hoặc Notch khi mở rộng. Xáo trộn, lặp lại, thích và âm lượng tùy theo trình phát: Apple Music, Spotify, Kaset, QQ Music, Kuwo Music, Amazon Music, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, Pear Desktop, IINA, any-listen và YouTube Music trong trình duyệt hỗ trợ một phần hoặc tất cả; NetEase Cloud Music, Kugou Music, Soda Music, LX Music và MyGo Music có nút thích, LX Music còn có âm lượng khi bật Open API trong cài đặt của nó. Phát, tạm dừng, chuyển bài và thích có thể gán phím tắt toàn cục. Khi một thứ như video trong trình duyệt đang giữ Đang phát, việc phát, tạm dừng và chuyển bài của QQ Music, Kuwo Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, any-listen và IINA đi qua menu hoặc thanh phát của chính chúng, và không tua được.
+Phát, tạm dừng, chuyển bài và kéo thanh tiến trình từ cửa sổ lời hoặc Notch khi mở rộng. Xáo trộn, lặp lại, thích và âm lượng tùy theo trình phát: Apple Music, Spotify, Kaset, QQ Music, Kuwo Music, Bodian Music, Amazon Music, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, Pear Desktop, ytm-rs, IINA, Any Listen, VLC và YouTube Music trong trình duyệt hỗ trợ một phần hoặc tất cả; NetEase Cloud Music, Kugou Music, Soda Music, LX Music và MyGo Music có nút thích, LX Music còn có âm lượng khi bật Open API trong cài đặt của nó. Phát, tạm dừng, chuyển bài và thích có thể gán phím tắt toàn cục. Khi một thứ như video trong trình duyệt đang giữ Đang phát, việc phát, tạm dừng và chuyển bài của QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, Any Listen và IINA đi qua menu hoặc thanh phát của chính chúng, và không tua được. Với VLC, các thao tác này đi qua AppleScript của nó.
 
 - Cài đặt: Hiển thị lời › Notch › Khi mở rộng › Hiện điều khiển
 - Cài đặt: Phím tắt › Phát/Tạm dừng
@@ -734,7 +739,7 @@ Phát, tạm dừng, chuyển bài và kéo thanh tiến trình từ cửa sổ 
 
 ### Mở trang bài hát bằng một lần bấm
 
-Một lần bấm trong menu ⋯ sẽ mở bài hát, album hoặc nghệ sĩ trên nền tảng bạn đang nghe. Apple Music và KKBOX mở trong ứng dụng của chúng, Spotify nhảy tới bài hát trong ứng dụng; các trang còn lại mở trên web: album và nghệ sĩ Spotify, QQ Music, Soda Music, Amazon Music và YouTube Music. Kuwo, NetEase Cloud Music và Kugou chỉ có trang bài hát.
+Một lần bấm trong menu ⋯ sẽ mở bài hát, album hoặc nghệ sĩ trên nền tảng bạn đang nghe. Apple Music và KKBOX mở trong ứng dụng của chúng, Spotify nhảy tới bài hát trong ứng dụng; các trang còn lại mở trên web: album và nghệ sĩ Spotify, QQ Music, Soda Music, Amazon Music và YouTube Music. Kuwo, Bodian Music, NetEase Cloud Music và Kugou chỉ có trang bài hát.
 
 <a id="feature-about-panels"></a>
 
@@ -761,9 +766,17 @@ Bấm vào tên bài hát, nghệ sĩ hoặc album trong cửa sổ lời hoặc
 
 ### Scrobble lên Last.fm và hồ sơ nghe nhạc
 
-Kết nối Last.fm bằng một lần bấm, không cần sao chép token. Xem lượt nghe hôm nay, tuần này và từ trước đến nay, bảng xếp hạng nghệ sĩ, album và bài hát kèm thay đổi thứ hạng, và “Dấu chân”: bản đồ nhiệt cả năm (bấm vào một ngày để xem các bài phát nhiều nhất hôm đó), khung giờ nghe, nơi các nghệ sĩ bạn nghe đến từ, và “Ngày này năm xưa”. Yêu thích bất kỳ bài nào vừa nghe chỉ bằng một lần bấm.
+Kết nối Last.fm bằng một lần bấm, không cần sao chép token. Xem lượt phát hôm nay, 7 ngày qua và từ trước đến nay, bảng xếp hạng nghệ sĩ, album và bài hát kèm thay đổi thứ hạng, và “Dấu chân”: bản đồ nhiệt cả năm (bấm vào một ngày để xem các bài phát nhiều nhất hôm đó), khung giờ nghe, nơi các nghệ sĩ bạn nghe đến từ, và “Ngày này năm xưa”. Yêu thích bất kỳ bài nào vừa nghe chỉ bằng một lần bấm. Khi không dùng được thống kê, mục Scrobble gần đây liệt kê các bài đã gửi từ máy Mac này, còn Hôm nay và 7 ngày qua đếm số Scrobble từ máy Mac này.
 
 - Tắt theo mặc định
+- Cài đặt: Last.fm › Thông tin tài khoản
+- Cài đặt: Last.fm › Scrobble lên Last.fm
+- Cài đặt: Last.fm › Thống kê › Scrobble gần đây
+- Cài đặt: Last.fm › Bảng xếp hạng › Nghe nhiều nhất
+- Cài đặt: Last.fm › Dấu chân › Dấu chân nghe nhạc
+- Cài đặt: Last.fm › Dấu chân › Giờ nghe nhạc
+- Cài đặt: Last.fm › Dấu chân › Nghệ sĩ theo khu vực
+- Cài đặt: Last.fm › Dấu chân › Ngày này năm xưa
 - Cài đặt: Last.fm › Quy tắc › Quy tắc Scrobble
 
 <a id="feature-scrobble-rules"></a>
@@ -781,16 +794,38 @@ Tính một lượt phát ở mức 50%, 75%, 90% hoặc chỉ khi phát hết; 
 
 ### Mọi lượt phát đều được ghi trên máy trước
 
-Lượt phát khi chưa kết nối Last.fm được ghi lại trên máy Mac của bạn; sau khi kết nối, bấm vào “Gửi bù” trong “Lượt phát chờ gửi bù” trên trang Last.fm. Lượt phát có thể chưa tới được Last.fm trong lúc đã kết nối sẽ được đối chiếu với Last.fm và tự động gửi lại. Khi API đọc của Last.fm không dùng được, các lượt này không thể đối chiếu: chúng được liệt kê trên trang Last.fm và chỉ được gửi khi bấm “Vẫn gửi bù”, có thể tạo bản ghi trùng. Last.fm chỉ nhận lượt phát trong khoảng hai tuần gần nhất.
+Lượt phát khi chưa kết nối Last.fm được ghi lại trên máy Mac của bạn; sau khi kết nối, bấm vào “Gửi bù” trong “Lượt phát chờ gửi bù” trên trang Last.fm. Lượt phát có thể chưa tới được Last.fm trong lúc đã kết nối sẽ được đối chiếu với Last.fm và tự động gửi lại. Khi API đọc của Last.fm không dùng được, các lượt này không thể đối chiếu: chúng được liệt kê trên trang Last.fm và chỉ được gửi khi bấm “Vẫn gửi bù”, có thể tạo bản ghi trùng. Last.fm chỉ nhận lượt phát trong khoảng hai tuần gần nhất. ListenBrainz cũng vậy: khi tạm dừng gửi hoặc chưa nhập token, lượt phát được giữ trên máy Mac và có thể gửi sau từ “Lượt phát chờ gửi bù” trong trang ListenBrainz.
+
+- Cài đặt: Last.fm › Lượt phát chờ gửi bù
+- Cài đặt: ListenBrainz › Lượt phát chờ gửi bù
 
 <a id="feature-listenbrainz"></a>
 
 ### Scrobble cả lên ListenBrainz
 
-Mỗi lượt phát được gửi tới Last.fm và ListenBrainz từ cùng một lần đọc trạng thái, nên hai bên luôn khớp nhau. Lượt phát mà iPhone gửi tới Last.fm cũng có thể sao chép sang ListenBrainz. Nằm trong “Thử nghiệm” ở thanh bên.
+Mỗi lượt phát được gửi tới Last.fm và ListenBrainz từ cùng một lần đọc trạng thái, nên hai bên luôn khớp nhau. Khi có Last.fm Pro, lượt phát mà iPhone gửi tới Last.fm cũng có thể sao chép sang ListenBrainz. Trang ListenBrainz còn hiển thị số lượt phát hôm nay, 7 ngày qua và tổng cộng, cùng các lượt phát gần đây kèm ảnh bìa. Giống trang Last.fm, bấm một dòng sẽ mở trang bản thu, các lượt phát liên tiếp cùng một bài được gộp thành một dòng, và nhấp chuột phải để mở hoặc phát bài trong ứng dụng nghe nhạc. Bạn cũng có thể yêu thích bài hát trên ListenBrainz, xem bài đang phát là lần nghe thứ mấy và xem bản đồ nhiệt nghe nhạc dựng từ toàn bộ lịch sử. Trang còn có bảng xếp hạng nghệ sĩ, album và bài hát nghe nhiều nhất trong 7 ngày qua, 30 ngày qua, năm qua hoặc mọi lúc, cùng giờ nghe, khu vực của nghệ sĩ và “Ngày này năm xưa”, giống hệt trang Last.fm; bảng xếp hạng, giờ nghe và khu vực của nghệ sĩ được tính trên máy Mac này từ lịch sử nghe, theo cùng cách đếm với Last.fm. Có thể chọn riêng trình phát nào gửi lên ListenBrainz (tách khỏi Last.fm), gửi bù lượt phát lưu trên máy này và được cảnh báo khi ListenBrainz đã kết nối Spotify hoặc đang nhập từ Last.fm khiến bài hát bị ghi hai lần. Thời điểm gửi và bài ngắn hơn 30 giây được đặt riêng với Last.fm; chế độ khớp có cùng ba mức như Last.fm (Thông minh, Tùy chỉnh, Nguyên bản), gửi tên nghệ sĩ và tên bài theo cùng cách viết, kèm ID bản thu và nghệ sĩ của MusicBrainz. Có thể tạm dừng gửi; lượt phát được giữ trên máy Mac này và có thể gửi bù sau. Bấm vào số lần nghe để xem ngày của từng lượt, bấm chuột phải để xóa một lượt phát. Cũng có nhắc nhở khi ListenBrainz không còn nhập từ Spotify mà Spotify lại đang bị loại trừ tại đây. Khi chưa kết nối, trang liệt kê những gì bạn có sau khi kết nối. Trước khi gửi bù, “Lượt phát chờ gửi bù” liệt kê các lượt phát sẽ được gửi. Khi đã kết nối cả hai tài khoản, bạn có thể đồng bộ thủ công các lượt phát chỉ có ở một bên sang bên kia; đồng bộ từ Last.fm cần Last.fm Pro và trước khi đồng bộ lên Last.fm sẽ hỏi xác nhận. Mỗi chiều cũng có thể tự động đồng bộ mỗi giờ, chỉ với các lượt phát kể từ khi bật; khi dừng, lý do hiện ở dòng đó và ở thanh bên. Cũng có thể nhập tệp lịch sử Last.fm xuất bằng lastfm.ghan.nl hoặc lastfmstats.com (JSON hoặc CSV): sau khi xem trước, chỉ gửi bù các lượt phát chưa có trên ListenBrainz, và tệp chỉ được đọc trên máy Mac này. Khi Last.fm đang kết nối và chưa nhập lần nào, trang sẽ gợi ý bước này. Khi ListenBrainz còn ít lượt phát, còn có thể dùng trình nhập Last.fm của chính ListenBrainz, với năm bước hướng dẫn (tạm dừng gửi, liên kết, chờ “Synced”, ngắt kết nối, gửi bù) và tiến độ nhập, để không lượt nào bị ghi hai lần. Nằm trong “Dịch vụ liên kết”.
 
 - Tắt theo mặc định
-- Cài đặt: Thử nghiệm › ListenBrainz › Thông tin tài khoản
+- Cài đặt: ListenBrainz › Thông tin tài khoản
+- Cài đặt: ListenBrainz › Gửi lượt phát lên ListenBrainz
+- Cài đặt: ListenBrainz › Thống kê › Lượt phát gần đây
+- Cài đặt: ListenBrainz › Thống kê › Lịch sử nghe
+- Cài đặt: ListenBrainz › Bảng xếp hạng › Nghe nhiều nhất
+- Cài đặt: ListenBrainz › Dấu chân › Dấu chân nghe nhạc
+- Cài đặt: ListenBrainz › Dấu chân › Giờ nghe nhạc
+- Cài đặt: ListenBrainz › Dấu chân › Nghệ sĩ theo khu vực
+- Cài đặt: ListenBrainz › Dấu chân › Ngày này năm xưa
+- Cài đặt: Hiển thị lời › Cửa sổ lời › Nội dung › Nguồn thống kê
+- Cài đặt: ListenBrainz › Quy tắc › Quy tắc gửi
+- Cài đặt: ListenBrainz › Quy tắc › Chế độ khớp
+- Cài đặt: ListenBrainz › Quy tắc › Thời điểm gửi
+- Cài đặt: ListenBrainz › Quy tắc › Gửi bài ngắn hơn 30 giây
+- Cài đặt: ListenBrainz › Quy tắc › Trình phát được gửi
+- Cài đặt: ListenBrainz › Quy tắc › Đồng bộ từ Last.fm
+- Cài đặt: Last.fm › Quy tắc › Đồng bộ từ ListenBrainz
+- Cài đặt: ListenBrainz › Quy tắc › Tự động đồng bộ
+- Cài đặt: Last.fm › Quy tắc › Tự động đồng bộ
+- Cài đặt: ListenBrainz › Quy tắc › Nhập từ tệp
 
 <a id="feature-discord"></a>
 
@@ -864,12 +899,18 @@ Cài đặt, cửa sổ lời, Quản lý lời và bảng trên thanh menu có 
 
 ### Phím tắt toàn cục
 
-Hiện hoặc ẩn từng loại lời (hoặc tất cả cùng lúc, khi họp và chia sẻ màn hình), mở cửa sổ lời và Quản lý lời, tìm lời, căn thời gian, điều khiển phát, thích và chuyển sang trình phát đều có thể gán phím tắt. Mặc định không gán phím nào.
+Hiện hoặc ẩn từng loại lời (hoặc tất cả cùng lúc, khi họp và chia sẻ màn hình), mở cửa sổ lời và Quản lý lời, tìm lời, căn thời gian, điều khiển phát, tua 10 giây hoặc theo từng dòng, sao chép dòng hiện tại, thích và chuyển sang trình phát đều có thể gán phím tắt. Mặc định không gán phím nào.
 
 - Cài đặt: Phím tắt › Mở Cài đặt
 - Cài đặt: Phím tắt › Ẩn/hiện mọi lời
 - Cài đặt: Phím tắt › Chuyển sang trình phát
 - Cài đặt: Phím tắt › Mở/đóng bảng trên thanh menu
+- Cài đặt: Phím tắt › Lùi 10 giây
+- Cài đặt: Phím tắt › Tiến 10 giây
+- Cài đặt: Phím tắt › Dòng trước
+- Cài đặt: Phím tắt › Dòng tiếp theo
+- Cài đặt: Phím tắt › Nghe lại dòng này
+- Cài đặt: Phím tắt › Sao chép lời hiện tại
 
 <a id="feature-deep-links"></a>
 
@@ -900,10 +941,11 @@ Bấm biểu tượng trên thanh menu để mở bảng mô phỏng Trung tâm 
 
 ### Biểu tượng trên thanh menu
 
-12 biểu tượng với ba kích cỡ, chuyển động theo nhạc khi đang phát, hoặc ảnh bìa album của bài đang phát. Các thao tác thường dùng nằm trong menu của biểu tượng.
+12 biểu tượng với ba kích cỡ, chuyển động theo nhạc khi đang phát, hoặc biểu tượng ứng dụng có màu, hoặc ảnh bìa album của bài đang phát. Các thao tác thường dùng nằm trong menu của biểu tượng.
 
 - Bật theo mặc định
 - Cài đặt: Cài đặt chung › Thanh menu & Dock › Biểu tượng thanh menu
+- Cài đặt: Cài đặt chung › Thanh menu & Dock › Biểu tượng ứng dụng
 - Cài đặt: Cài đặt chung › Thanh menu & Dock › Ảnh bìa album
 - Cài đặt: Cài đặt chung › Thanh menu & Dock › Cỡ biểu tượng
 - Cài đặt: Cài đặt chung › Thanh menu & Dock › Hoạt ảnh biểu tượng
@@ -972,6 +1014,14 @@ Nhận sớm các bản phát hành trước để dùng thử tính năng mới
 - Tắt theo mặc định
 - Cài đặt: Cập nhật phần mềm › Cài đặt cập nhật › Bản cập nhật beta
 
+<a id="feature-update-source"></a>
+
+### Nguồn cập nhật
+
+Nhận bản cập nhật từ GitHub hoặc máy chủ nhân bản trên Cloudflare. Ở chế độ Tự động, Trung Quốc đại lục ưu tiên Cloudflare, các khu vực khác ưu tiên GitHub; nếu một bên không kết nối được thì kiểm tra bên còn lại.
+
+- Cài đặt: Cập nhật phần mềm › Cài đặt cập nhật › Nguồn cập nhật
+
 <a id="feature-diagnostics"></a>
 
 ### Chẩn đoán và báo lỗi bằng một lần bấm
@@ -993,7 +1043,7 @@ Tối đa một lần mỗi ngày, Lyrimuse gửi phiên bản, macOS, các tín
 
 ## Toàn bộ cài đặt
 
-Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354 mục. Gõ tên vào ô tìm kiếm ở đầu thanh bên của Cài đặt để đi thẳng tới mục đó.
+Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 401 mục. Gõ tên vào ô tìm kiếm ở đầu thanh bên của Cài đặt để đi thẳng tới mục đó.
 
 ### Lời bài hát › Nguồn
 
@@ -1008,8 +1058,10 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 ### Lời bài hát › Ngôn ngữ
 
 - **Ngôn ngữ dịch**
-- **Tự dịch khi không có bản dịch**: Ưu tiên dịch trên máy này, không dịch được mới dịch trực tuyến
+- **Tự dịch khi không có bản dịch**: Dịch lần lượt theo thứ tự đã đặt
+- **Nguồn dịch**: Thử lần lượt từ trên xuống
 - **Gói ngôn ngữ dịch**: Gói ngôn ngữ hệ thống cần cho dịch trên máy
+- **Mô hình Bergamot**: Dùng mô hình dịch của Firefox, cần tải về theo từng ngôn ngữ
 - **Chuyển phồn thể/giản thể**
 - **Ngôn ngữ phát âm**
 - **Phát âm tiếng Nhật**: Romaji, hoặc chỉ thêm hiragana cho chữ Hán
@@ -1042,6 +1094,10 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 - **Thêm ứng dụng…**: Chọn từ “Ứng dụng”, không cần đợi ứng dụng bắt đầu phát
 - **Nhắc khi có trình phát mới**
 
+### Trình phát › Ứng dụng nhạc
+
+- **Chọn các phiên bản cần nhận diện**
+
 ### Trình phát › Web
 
 - **Tự bỏ qua quảng cáo**: Tự bỏ qua quảng cáo có thể bỏ qua ngay khi xuất hiện
@@ -1053,6 +1109,7 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 - **Quyền Trợ năng**
 - **LX Music Open API**: Lyrimuse đọc vị trí phát của LX Music và chỉnh âm lượng qua API này
 - **API của Pear Desktop**: Lyrimuse đọc ID, loại của bài đang phát và hàng chờ phát từ Pear Desktop qua API này
+- **API của ytm-rs**: Lyrimuse đọc trạng thái phát của ytm-rs và điều khiển xáo trộn, lặp lại, ưa thích và âm lượng qua API này
 - **Công cụ lời bài hát**: Đọc trạng thái phát, lấy lời bài hát và ảnh bìa
 
 ### Trình phát › Mở & thoát
@@ -1104,6 +1161,7 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 - **Độ dày viền**
 - **Độ chắn sáng của chữ**
 - **Màu chưa hát**
+- **Màu bản dịch**
 - **Màu nền**
 - **Nền kính mờ**
 - **Độ dày kính**
@@ -1171,7 +1229,7 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 ### Hiển thị lời › Notch › Dòng lời
 
 - **Lời hiện ở**
-- **Căn lời hai bên**
+- **Căn lời ở hai bên**
 - **Căn chỉnh**
 - **Màu lời**
 - **Dòng phụ**
@@ -1283,6 +1341,7 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 - **Vị trí nút điều khiển**
 - **Hiện nút “Thêm”**: Chạm để chuyển sang vị trí phát, hiệu chỉnh lời, Ưa thích, Xáo trộn/Lặp lại và Âm lượng. Mục nào trình phát hiện tại không hỗ trợ sẽ bị ẩn
 - **Ẩn Control Strip khi mở rộng**: Lời chiếm toàn bộ Touch Bar. Để chỉnh độ sáng, âm lượng và các nút hệ thống khác, hãy chạm vào ✕ ở đầu bên trái để thu gọn lời trước
+- **Ẩn nút thu gọn**: Không hiện nút thu gọn ở đầu trái lời bài hát. Có thể thu gọn ở đầu trái trang “Thêm” hoặc bằng phím tắt
 - **Control Strip hệ thống**: Các nút hệ thống như độ sáng, âm lượng ở bên phải Touch Bar; có thể thêm, bớt hoặc sắp xếp lại trong Cài đặt hệ thống › Bàn phím › Cài đặt Touch Bar…
 
 ### Hiển thị lời › Touch Bar › Màu
@@ -1294,7 +1353,8 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 ### Hiển thị lời › Touch Bar › Hành vi
 
 - **Tự mở rộng khi bắt đầu phát**: Hiện lời khi tiếp tục phát sau khi tạm dừng. Chuyển bài trong lúc phát không mở rộng, lời bạn đã thu gọn sẽ giữ thu gọn
-- **Tự thu gọn khi tạm dừng**: Thu gọn thành nút trên Control Strip sau 10 giây tạm dừng, tự mở rộng lại khi tiếp tục phát
+- **Tự thu gọn khi tạm dừng**: Thu gọn thành nút trên Control Strip sau khi tạm dừng đủ thời gian đã chọn, tự mở rộng lại khi tiếp tục phát
+- **Thời gian chờ trước khi thu gọn**
 - **Thu gọn khi nhạc không lời/không có lời**: Chỉ thu gọn khi đã xác nhận không có lời, tự mở rộng lại khi tìm thấy lời. Vẫn hiện bình thường trong lúc tìm
 - **Thu gọn khi nhập**: Thu gọn khi con trỏ ở trong ô nhập để hiện gợi ý của bộ gõ và gợi ý nhập, mở rộng lại khi rời ô nhập. Cần quyền “Trợ năng”
 
@@ -1303,6 +1363,13 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 - **Cửa sổ lời**
 - **Lời trên web**: Hiện cửa sổ lời trong trình duyệt web
 - **Khôi phục mặc định**
+
+### Hiển thị lời › Cửa sổ lời › Nội dung
+
+- **Nguồn thống kê**
+- **Phát âm**
+- **Bản dịch**
+- **Thanh tiến trình** (chỉ Mini): Khi tắt, chỉ hiện cùng điều khiển phát lúc di chuột lên
 
 ### Hiển thị lời › Cửa sổ lời › Lời trên web
 
@@ -1327,7 +1394,7 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 - **Cỡ** (chỉ Mini): Cỡ chữ lời tối đa ở cỡ Mini
 - **Phông chữ**: Phông chữ lời trong Cửa sổ lời (lời, bản dịch, phát âm)
 - **Độ đậm**
-- **Tỉ lệ cỡ chữ** (chỉ Đầy đủ): Phóng to hoặc thu nhỏ cỡ chữ vốn tự điều chỉnh theo cửa sổ, áp dụng cả cho lời trên web
+- **Tỷ lệ cỡ chữ** (chỉ Đầy đủ): Phóng to hoặc thu nhỏ cỡ chữ vốn tự điều chỉnh theo cửa sổ, áp dụng cả cho lời trên web
 - **Cỡ phát âm** (chỉ Đầy đủ)
 - **Cỡ bản dịch** (chỉ Đầy đủ)
 - **Phông phát âm** (chỉ Đầy đủ)
@@ -1344,6 +1411,7 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 - **Giãn cách bản dịch** (chỉ Đầy đủ)
 - **Căn chỉnh** (chỉ Đầy đủ): Căn lề lời ở cỡ đầy đủ; “Tự động” căn theo bè song ca
 - **Cỡ nút điều khiển** (chỉ Đầy đủ): Phóng to nút điều khiển phát và các nút khác, áp dụng cả cho lời trên web
+- **Cỡ tên bài** (chỉ Đầy đủ): Phóng to tên bài và nghệ sĩ, áp dụng cả cho lời trên web
 
 ### Hiển thị lời › Cửa sổ lời › Hành vi
 
@@ -1371,12 +1439,6 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 - **Làm tối dòng chưa hát** (chỉ Đầy đủ): Các dòng chưa hát tối hơn dòng hiện tại bao nhiêu
 - **Làm tối dòng đã hát** (chỉ Đầy đủ): Các dòng đã hát tối hơn dòng hiện tại bao nhiêu
 - **Làm mờ** (chỉ Đầy đủ)
-
-### Hiển thị lời › Cửa sổ lời › Nội dung
-
-- **Phát âm**
-- **Bản dịch**
-- **Thanh tiến trình** (chỉ Mini): Khi tắt, chỉ hiện cùng điều khiển phát lúc di chuột lên
 
 ### Hiển thị lời › Cửa sổ lời › Phần đầu
 
@@ -1420,13 +1482,20 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 - **Đặt lại độ lệch lời**
 - **Bước nhảy**: Mức điều chỉnh mỗi lần nhấn
 - **Phát/Tạm dừng**
-- **Bài tiếp theo**
-- **Bài trước**
 - **Ưa thích/Bỏ ưa thích**
+- **Bài trước**
+- **Bài tiếp theo**
+- **Lùi 10 giây**
+- **Tiến 10 giây**
+- **Dòng trước**
+- **Dòng tiếp theo**
+- **Nghe lại dòng này**
+- **Sao chép lời hiện tại**
 
 ### Cài đặt chung › Thanh menu & Dock
 
 - **Biểu tượng thanh menu**
+- **Biểu tượng ứng dụng**
 - **Ảnh bìa album**
 - **Cỡ biểu tượng**
 - **Hoạt ảnh biểu tượng**
@@ -1472,6 +1541,7 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 - **Tự động kiểm tra**: Kiểm tra phiên bản mới mỗi ngày một lần
 - **Tự động tải về và cài đặt**: Tải về trong nền, cài đặt khi bạn không dùng máy
 - **Bản cập nhật beta**: Bản phát hành trước, có thể không ổn định
+- **Nguồn cập nhật**
 
 ### Giới thiệu › Cập nhật & trợ giúp
 
@@ -1494,22 +1564,76 @@ Toàn bộ mục trong cửa sổ Cài đặt, theo vị trí: tổng cộng 354
 - **Xuất chẩn đoán**: Gói nhật ký, báo cáo sự cố và trạng thái chạy vào một tệp, đã loại bỏ thông tin đăng nhập tài khoản; vẫn chứa tên bài hát và đường dẫn trên máy, hãy kiểm tra trước khi đăng công khai
 - **Nhật ký hoạt động**: Nhật ký gốc của công cụ lời bài hát, để bạn tự kiểm tra lỗi
 - **Thư mục dữ liệu**: Văn bản thuần túy, không gồm thông tin đăng nhập tài khoản, giao diện và phím tắt; để chuyển toàn bộ, hãy dùng “Sao lưu & di chuyển”
-- **Gửi dữ liệu sử dụng ẩn danh**: Giúp cải thiện Lyrimuse: phiên bản, hệ thống, tính năng đã dùng và báo cáo sự cố, không gồm tên bài và tài khoản
+- **Gửi dữ liệu sử dụng ẩn danh**: Giúp cải thiện Lyrimuse: phiên bản, hệ thống, tính năng đã dùng, hiệu năng và báo cáo sự cố, không gồm tên bài và tài khoản
 - **Bộ nhớ đệm**: Ảnh bìa và kết quả tra cứu có thể lấy lại
 
-### Thử nghiệm › ListenBrainz
+### ListenBrainz
 
 - **Thông tin tài khoản**
+- **Gửi lượt phát lên ListenBrainz**
+- **Lượt phát chờ gửi bù**
+
+### ListenBrainz › Thống kê
+
+- **Lượt phát gần đây**
+- **Lịch sử nghe**: Tiến độ đồng bộ hiển thị ở đầu trang; bấm chuột phải vào thẻ thống kê để đọc lại
+
+### ListenBrainz › Bảng xếp hạng
+
+- **Nghe nhiều nhất**
+
+### ListenBrainz › Dấu chân
+
+- **Dấu chân nghe nhạc**
+- **Giờ nghe nhạc**
+- **Nghệ sĩ theo khu vực**
+- **Ngày này năm xưa**
+
+### ListenBrainz › Quy tắc
+
+- **Quy tắc gửi**
+- **Chế độ khớp**
+- **Tên bài**
+- **Nghệ sĩ**
+- **Thời điểm gửi**
+- **Gửi bài ngắn hơn 30 giây**: Khi bật, gửi khi phát quá nửa bài
+- **Trình phát được gửi**
+- **Đồng bộ từ Last.fm**
+- **Tự động đồng bộ**
+- **Nhập từ tệp**: Thêm các lượt phát chưa có trên ListenBrainz từ tệp JSON hoặc CSV xuất bằng trang xuất dữ liệu; tệp chỉ được đọc trên máy Mac này
+
+### Last.fm
+
+- **Thông tin tài khoản**
+- **Scrobble lên Last.fm**
+- **Lượt phát chờ gửi bù**
+
+### Last.fm › Thống kê
+
+- **Scrobble gần đây**
+
+### Last.fm › Bảng xếp hạng
+
+- **Nghe nhiều nhất**
+
+### Last.fm › Dấu chân
+
+- **Dấu chân nghe nhạc**
+- **Giờ nghe nhạc**
+- **Nghệ sĩ theo khu vực**
+- **Ngày này năm xưa**
 
 ### Last.fm › Quy tắc
 
 - **Quy tắc Scrobble**
-- **Chế độ khớp**: Tên nghệ sĩ và tên bài gửi lên Last.fm Thông minh: dùng cách viết có nhiều người nghe nhất trên Last.fm, nếu không khớp thì gửi nguyên như cũ; tên album bỏ “ - Single”, “ - EP” Tùy chỉnh: đặt riêng tên bài và nghệ sĩ Nguyên bản: gửi đúng nội dung trình phát báo
+- **Chế độ khớp**
 - **Tên bài**
 - **Nghệ sĩ**
 - **Thời điểm Scrobble**
 - **Scrobble bài ngắn hơn 30 giây**: Khi bật, ghi Scrobble khi phát quá nửa; quy tắc chính thức của Last.fm không ghi các bài này
 - **Trình phát được Scrobble**
+- **Đồng bộ từ ListenBrainz**
+- **Tự động đồng bộ**
 
 ### Thử nghiệm › Đẩy web
 

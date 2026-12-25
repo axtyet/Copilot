@@ -1,5 +1,7 @@
 import ApplicationServices
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 读 Amazon Music 界面上的播放时间,拿它校准自动连播的提前量(见 `AmazonMusicPlayhead` 头注)。
 ///
@@ -141,7 +143,7 @@ public enum AmazonMusicUIProbe {
     /// 每读一次问一下,返回 false(已经换歌)就不读了。
     public static func sampleOrigin(pid: pid_t, duration: Double?, timelineOrigin: Date? = nil,
                                     isCurrent: () -> Bool = { true }) -> Result<ClosedRange<Double>, FailureBox> {
-        guard AXIsProcessTrusted() else { return .failure(.init(.notTrusted, samples: 0)) }
+        guard AXIsProcessTrusted(), !AccessibilityAccess.refuses(pid: pid) else { return .failure(.init(.notTrusted, samples: 0)) }
         let durationText = duration.map { String(Int($0)) } ?? "?"
         let app = MenuBarAX.timed(AXUIElementCreateApplication(pid))
         defer {
@@ -350,7 +352,7 @@ public enum AmazonMusicUIProbe {
                 elements[visited] = e
             }
             if let kids = attr(e, kAXChildrenAttribute) as? [AXUIElement] {
-                for (i, k) in kids.enumerated() { walk(k, depth + 1, path + [i]) }
+                for (i, k) in kids.enumerated() where !CFEqual(k, e) { walk(k, depth + 1, path + [i]) }
             }
         }
         walk(app, 0, [])

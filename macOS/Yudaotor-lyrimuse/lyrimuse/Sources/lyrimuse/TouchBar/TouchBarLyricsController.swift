@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import KeyboardShortcuts
 import LyrimuseCore
 import OSLog
 
@@ -56,19 +57,24 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
         }
     }
 
-    /// 展开态的排法:从左到右排哪几项,展开条占不占满整条(开了「展开时隐藏功能栏」、系统入口也在),左端 Esc 那一格
-    /// 放不放自己的 esc 键(1st generation 触控栏、收得起来时)。
+    /// 展开态的排法:歌词那一页从左到右排哪几项,展开条占不占满整条(开了「展开时隐藏功能栏」、系统入口也在),左端 Esc 那一格
+    /// 放不放自己的 esc 键(1st generation 触控栏、收得起来时),「隐藏收起键」生效没有(歌词那一页不放收起键,「更多」页照旧放)。
     private struct Layout: Equatable {
         var slots: [TouchBarSlot]
         var fullWidth: Bool
         var escapeKey: Bool
+        var hidesCollapseKey = false
 
-        /// 这种排法下歌词那一格分到的宽(估算)。收起键(系统的 ✕ 或自己那一颗)算在 `TouchBarLyricsStyle.firstItemX` 里,不另进账;
-        /// esc 键那一格另算。
+        /// 「更多」那一页左端放不放收起键:歌词那一页放着,或者只是被「隐藏收起键」藏了。
+        var morePageCollapseKey: Bool { slots.contains(.collapse) || hidesCollapseKey }
+
+        /// 这种排法下歌词那一格分到的宽(估算)。收起键(系统的 ✕ 或自己那一颗)算在 `TouchBarLyricsStyle.firstItemX` 里,不另进账,
+        /// 藏了就不扣;esc 键那一格另算。
         var estimatedLyricsWidth: Double {
             TouchBarLyricsStyle.lyricsWidth(showsArtwork: slots.contains(.artwork),
                                             showsControls: slots.contains(.controls), hidesControlStrip: fullWidth,
-                                            escapeKey: escapeKey, showsMoreKey: slots.contains(.more))
+                                            escapeKey: escapeKey, showsMoreKey: slots.contains(.more),
+                                            hidesCollapseKey: hidesCollapseKey)
         }
     }
 
@@ -107,6 +113,8 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
     private var detectedTyping = false
     private var typingDebounceTask: Task<Void, Never>?
     private var typingOverride: Bool?
+    /// 调试深链指定自动展开 / 收起当作在放 / 停了(nil = 照播放器的)。只影响自动展开 / 收起,歌词照常跟播放器走。
+    private var playingOverride: Bool?
     /// 焦点进出输入框防抖这么久:在几个控件之间连着跳(按 Tab、点开下拉)时不来回收、展。
     private static let typingDebounceMs = 300
     /// 自己发起的展开 / 收起等着哪个可见状态、什么时候发起的:`visibilityChanged` 看到的变化跟它对得上、又在
@@ -177,15 +185,18 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
     private let lyricsContainer = NSView()
     private let lyricsView = OverlayLyricScrollView()
     private let secondaryView = OverlayLyricScrollView()
-    /// 主行那一格的上缘和高:一行时占满整条高,两行时挪到上面那一格(`setRowLayout`)。
+    /// 主行那一格的上缘和高:一行时占满整条高,两行时挪到两格里的一格(`setRowLayout`)。
     private lazy var mainRowTop = lyricsView.topAnchor.constraint(equalTo: lyricsContainer.topAnchor)
     private lazy var mainRowHeight = lyricsView.heightAnchor.constraint(equalToConstant: TouchBarLyricsCell.barHeight)
+    /// 副行那一格的上缘:平时在主行下面,副行是读音、「注音位置」选上方时跟主行对调(`setRowLayout`)。
+    private lazy var secondaryRowTop = secondaryView.topAnchor.constraint(
+        equalTo: lyricsContainer.topAnchor, constant: CGFloat(TouchBarLyricsStyle.twoRowSecondaryTop))
     /// 「文字颜色」选「跟随封面」时歌词的颜色(`TouchBarLyricsCell.coverAccent(hex:)`);取不到封面主色时 nil,退回白色。
     private var coverAccent: NSColor?
     /// 展开态那三项,建一次留着(触控栏重新展开时会再问代理要)。
     private var items: [NSTouchBarItem.Identifier: NSTouchBarItem] = [:]
     private var playPauseImageName: NSImage.Name?
-    private var transportEnabled = true
+    private var transportEnabled = [true, true, true]
     /// 正在显示的那一档从哪一刻起显示。
     private var displayStart = TouchBarDisplayStart()
 
@@ -222,14 +233,18 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
                 },
             settings.$menuBarIconStyle.dropFirst().removeDuplicates()
                 .sink { [weak self] in self?.trayButton.image = MenuBarIconStyle.cachedImage(for: $0) },
+            MenuBarAppIcon.shared.changes.filter { AppSettings.shared.menuBarIconStyle == .appIcon }
+                .sink { [weak self] in self?.trayButton.image = MenuBarIconStyle.cachedImage(for: .appIcon) },
             Publishers.CombineLatest4(
                 Publishers.CombineLatest4(settings.$touchBarShowsArtwork, settings.$touchBarArtworkSide,
                                           settings.$touchBarShowsControls, settings.$touchBarControlsSide),
-                settings.$touchBarHidesControlStrip.combineLatest(settings.$touchBarShowsMoreKey), Self.appIsActive(),
-                availability.$hasEscapeKey)
+                settings.$touchBarHidesControlStrip.combineLatest(settings.$touchBarShowsMoreKey,
+                                                                  settings.$touchBarHidesCollapseKey,
+                                                                  TouchBarCollapseHotkey.recordedPublisher()),
+                Self.appIsActive(), availability.$hasEscapeKey)
                 // 隐藏功能栏只在系统入口在时才算数,不然左端会同时有系统的 ✕ 和这颗收起键。
-                .map { items, stripAndMore, active, hasEscapeKey in
-                    let (hides, showsMore) = stripAndMore
+                .map { items, strip, active, hasEscapeKey in
+                    let (hides, showsMore, hideCollapseRequested, hotkeyRecorded) = strip
                     let fullWidth = hides && TouchBarPrivateAPI.supportsHidingControlStrip
                     // 1st generation:左端 Esc 那一格放自己的 esc 键,系统的 ✕ 跟着没了、收起靠自己那一颗,所以收不起来
                     // (入口缺了)时不放。
@@ -237,10 +252,15 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
                     let collapse = TouchBarSlot.showsCollapseKey(
                         fullWidth: fullWidth, appIsActive: active, replacesEscapeKey: escapeKey,
                         canMinimize: TouchBarPrivateAPI.supportsHidingControlStrip)
+                    // 「隐藏收起键」:只藏歌词那一页的,还得有别的收起入口(「⋯」键或快捷键),见 17 章决策 67。
+                    let hidesCollapse = collapse && TouchBarSlot.hidesCollapseKey(
+                        requested: hideCollapseRequested, fullWidth: fullWidth, showsMoreKey: showsMore,
+                        hotkeyRecorded: hotkeyRecorded)
                     return Layout(slots: TouchBarSlot.order(artworkSide: items.1, controlsSide: items.3,
                                                             showsArtwork: items.0, showsControls: items.2,
-                                                            showsCollapseKey: collapse, showsMoreKey: showsMore),
-                                  fullWidth: fullWidth, escapeKey: escapeKey)
+                                                            showsCollapseKey: collapse && !hidesCollapse,
+                                                            showsMoreKey: showsMore),
+                                  fullWidth: fullWidth, escapeKey: escapeKey, hidesCollapseKey: hidesCollapse)
                 }
                 .removeDuplicates()
                 .sink { [weak self] in self?.setLayout($0) },
@@ -262,18 +282,27 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
                 .sink { [weak self] _ in self?.scheduleRefresh() },
             settings.$touchBarSecondaryFallback.dropFirst().removeDuplicates()
                 .sink { [weak self] _ in self?.scheduleRefresh() },
+            // 「注音位置」:副行是读音时它决定两格哪一格在上(`LyricSecondaryLine.readingSitsAboveMain`)。
+            settings.$perWordReadingPosition.dropFirst().removeDuplicates()
+                .sink { [weak self] _ in self?.scheduleRefresh() },
             settings.$touchBarLyricsAlignment.dropFirst().removeDuplicates()
                 .sink { [weak self] _ in self?.scheduleRefresh() },
             // 自动展开 / 收起的四个开关:只换判据用的值,从下一次播放状态变化起算;关掉「暂停时自动收起」时作废等着的那一次;
-            // 「输入时收起」开 / 关时起停盯焦点的那一个。
+            // 「输入时收起」开 / 关时起停盯焦点的那一个。逐项改,别整个重建 `Options`:暂停等多久由下面那条订阅单独写。
             Publishers.CombineLatest4(settings.$touchBarExpandOnPlay, settings.$touchBarCollapseWhenPaused,
                                       settings.$touchBarCollapseWhenNoLyrics, settings.$touchBarCollapseWhileTyping)
                 .sink { [weak self] expand, pause, noLyrics, typing in
-                    self?.autoOptions = .init(expandOnPlay: expand, collapseWhenPaused: pause,
-                                              collapseWhenNoLyrics: noLyrics, collapseWhileTyping: typing)
-                    if !pause { self?.cancelPauseCollapse() }
-                    self?.updateTypingMonitor()
+                    guard let self else { return }
+                    self.autoOptions.expandOnPlay = expand
+                    self.autoOptions.collapseWhenPaused = pause
+                    self.autoOptions.collapseWhenNoLyrics = noLyrics
+                    self.autoOptions.collapseWhileTyping = typing
+                    if !pause { self.cancelPauseCollapse() }
+                    self.updateTypingMonitor()
                 },
+            // 暂停多久收起:从下一次暂停起用新的一档,已经在等的那一次照旧(17 章决策 63)。
+            settings.$touchBarPauseCollapseDelaySecs
+                .sink { [weak self] in self?.autoOptions.pauseCollapseDelaySecs = $0 },
         ]
         setEnabled(settings.showLyricsInTouchBar && availability.isPresent, presentNow: false)
     }
@@ -296,12 +325,15 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
         if showingMorePage, !new.slots.contains(.more) { showLyricsPage(reason: "more key off") }
         applyItems()
         if !bar.isVisible { reportLyricsWidth() }
+        // 居中偏移按排法算(`TouchBarLyricsStyle.centerShift`),排法变了要重给一次规格。
+        scheduleRefresh()
     }
 
-    /// 按此刻是哪一页排展开条:歌词那一页照 `layout`;「更多」那一页左端收起键照旧(有的话),后面是这一页的几项。
+    /// 按此刻是哪一页排展开条:歌词那一页照 `layout`;「更多」那一页左端收起键照旧(有的话,「隐藏收起键」藏的只是歌词那一页的),
+    /// 后面是这一页的几项。
     private func applyItems() {
         if showingMorePage {
-            bar.defaultItemIdentifiers = (layout.slots.contains(.collapse) ? [Item.collapse] : []) + morePage.identifiers()
+            bar.defaultItemIdentifiers = (layout.morePageCollapseKey ? [Item.collapse] : []) + morePage.identifiers()
         } else {
             bar.defaultItemIdentifiers = layout.slots.map(Item.identifier(for:))
         }
@@ -329,6 +361,21 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
         logger.notice("[TouchBarLyricsController.showLyricsPage] \(reason, privacy: .public)")
     }
 
+    /// 调试深链 `debug/touchbar-more`:换到「更多」页(`allItems` 时七项全放)或回到歌词页。
+    func debugShowMorePage(_ open: Bool, allItems: Bool) {
+        guard open else { return showLyricsPage(reason: "debug") }
+        morePage.forcesAllItems = allItems
+        if showingMorePage { applyItems() } else { moreTapped() }
+    }
+
+    /// `debug/state` 里的一段:启用没有、展开着没有、占不占满整条、哪一页、此刻排着哪几项。没有画面的虚拟触控栏上
+    /// 系统不重排换上去的那一页,放不放得下看 `debug/touchbar-more-layout`。
+    var debugState: [String: Any] {
+        ["enabled": enabled, "visible": bar.isVisible, "fullWidth": layout.fullWidth,
+         "hidesCollapseKey": layout.hidesCollapseKey, "page": showingMorePage ? "more" : "lyrics",
+         "items": bar.defaultItemIdentifiers.map { TouchBarMorePageLayoutProbe.shortName($0) }]
+    }
+
     /// 「更多」页每有一次操作就重新计时,`TouchBarMorePage.autoReturnDelayMs` 没有操作就回到歌词那一页。
     private func restartMoreReturn() {
         moreReturnTask?.cancel()
@@ -339,13 +386,18 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
         }
     }
 
-    /// 一行 / 两行:主行那一格占满整条高(位图垂直居中),或者挪到上面那一格(`TouchBarLyricsStyle.twoRowMain*`)。
-    /// 副行那一格位置不变,一行时藏着。
-    private func setRowLayout(twoRows: Bool) {
-        let top = twoRows ? CGFloat(TouchBarLyricsStyle.twoRowMainTop) : 0
+    /// 一行 / 两行:主行那一格占满整条高(位图垂直居中),或者挪进两格里的一格(`TouchBarLyricsStyle.twoRowTops`)。
+    /// `readingOnTop` = 副行是读音、「注音位置」选上方:两格对调,读音在上、歌词在下。一行时副行藏着,它那一格
+    /// 仍按两行档摆着,下一次拨开关不用等重排。
+    private func setRowLayout(twoRows: Bool, readingOnTop: Bool) {
+        let tops = TouchBarLyricsStyle.twoRowTops(readingOnTop: readingOnTop)
+        let top = twoRows ? CGFloat(tops.main) : 0
         let height = twoRows ? CGFloat(TouchBarLyricsStyle.twoRowMainHeight) : TouchBarLyricsCell.barHeight
         if mainRowTop.constant != top { mainRowTop.constant = top }
         if mainRowHeight.constant != height { mainRowHeight.constant = height }
+        if secondaryRowTop.constant != CGFloat(tops.secondary) {
+            secondaryRowTop.constant = CGFloat(tops.secondary)
+        }
     }
 
     private func configureViews() {
@@ -378,8 +430,7 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
             lyricsContainer.heightAnchor.constraint(equalToConstant: TouchBarLyricsCell.barHeight),
             mainRowTop,
             mainRowHeight,
-            secondaryView.topAnchor.constraint(equalTo: lyricsContainer.topAnchor,
-                                               constant: CGFloat(TouchBarLyricsStyle.twoRowSecondaryTop)),
+            secondaryRowTop,
             secondaryView.heightAnchor.constraint(equalToConstant: CGFloat(TouchBarLyricsStyle.twoRowSecondaryHeight)),
         ])
         updateArtwork(TouchBarLyricsCell.placeholderArtwork)
@@ -568,7 +619,7 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
             if presentedFullWidth || trayDisplaced {
                 presentedFullWidth = false
                 trayDisplaced = false
-                TouchBarPrivateAPI.reassertInControlStrip(trayItem)
+                reassertTray()
             }
             return
         }
@@ -589,9 +640,25 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
             if self.bar.isVisible {
                 self.trayDisplaced = true
             } else {
-                TouchBarPrivateAPI.reassertInControlStrip(self.trayItem)
+                self.reassertTray()
             }
         }
+    }
+
+    /// 屏幕看不见(锁屏、熄屏)时不登记,记下来,重新看得见时补(`trayDisplaced`):锁着屏没人看功能栏,
+    /// 而登记是跟触控栏服务的同步往返,对方没醒时主线程跟着等。见 17 章决策 70。
+    private func reassertTray() {
+        guard !ScreenVisibility.shared.isHidden else {
+            trayDisplaced = true
+            return
+        }
+        trayDisplaced = false
+        TouchBarPrivateAPI.reassertInControlStrip(trayItem)
+    }
+
+    private func screenVisibilityChanged() {
+        guard trayDisplaced, !bar.isVisible, !ScreenVisibility.shared.isHidden else { return }
+        scheduleTrayReassert()
     }
 
     // MARK: - 自动展开 / 收起
@@ -605,7 +672,7 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
     /// 启用那一刻:从此刻的播放状态记起。设置里拨开开关那一下已经在展开,不再自动展开一次。
     private func startAuto(presentingNow: Bool) {
         let p = PlaybackCoordinator.shared
-        performAuto(autoPresent.start(isPlaying: p.isPlayingNow, lacksLyrics: p.currentTrackLacksLyrics,
+        performAuto(autoPresent.start(isPlaying: autoIsPlaying, lacksLyrics: p.currentTrackLacksLyrics,
                                       trackKey: Self.trackKey(p.title, p.artist), nowMs: Self.nowMs(),
                                       visible: presentingNow || bar.isVisible, options: autoOptions))
     }
@@ -638,17 +705,17 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
                 self.settleExpandTask = nil
                 let p = PlaybackCoordinator.shared
                 self.performAuto(self.autoPresent.settleElapsed(
-                    isPlaying: p.isPlayingNow, lacksLyrics: p.currentTrackLacksLyrics, nowMs: Self.nowMs(),
+                    isPlaying: self.autoIsPlaying, lacksLyrics: p.currentTrackLacksLyrics, nowMs: Self.nowMs(),
                     visible: self.bar.isVisible, options: self.autoOptions))
             }
-        case .schedulePauseCollapse:
+        case let .schedulePauseCollapse(afterMs):
             cancelPauseCollapse()
             pauseCollapseTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(TouchBarAutoPresent.pauseCollapseDelayMs))
+                try? await Task.sleep(for: .milliseconds(afterMs))
                 guard !Task.isCancelled, let self, self.enabled else { return }
                 self.pauseCollapseTask = nil
                 self.performAuto(self.autoPresent.pauseDelayElapsed(
-                    isPlaying: PlaybackCoordinator.shared.isPlayingNow, visible: self.bar.isVisible,
+                    isPlaying: self.autoIsPlaying, visible: self.bar.isVisible,
                     options: self.autoOptions))
             }
         }
@@ -695,7 +762,7 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
             let typing = self.typingOverride ?? self.detectedTyping
             if typing { self.cancelPauseCollapse() }
             self.performAuto(self.autoPresent.typingChanged(
-                isTyping: typing, isPlaying: p.isPlayingNow, lacksLyrics: p.currentTrackLacksLyrics,
+                isTyping: typing, isPlaying: self.autoIsPlaying, lacksLyrics: p.currentTrackLacksLyrics,
                 visible: self.bar.isVisible, options: self.autoOptions))
         }
     }
@@ -703,6 +770,16 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
     private func cancelSettleExpand() {
         settleExpandTask?.cancel()
         settleExpandTask = nil
+    }
+
+    /// 自动展开 / 收起认的「在不在放」:调试深链指定了就用它,否则照播放器的。
+    private var autoIsPlaying: Bool { playingOverride ?? PlaybackCoordinator.shared.isPlayingNow }
+
+    /// 调试深链:自动展开 / 收起当作在放 / 停了;nil = 交还给播放器的状态。当场按一次播放状态变化处理,不碰播放器、不动歌词。
+    func setPlayingOverride(_ value: Bool?) {
+        playingOverride = value
+        let p = PlaybackCoordinator.shared
+        autoUpdate(isPlaying: autoIsPlaying, lacksLyrics: p.currentTrackLacksLyrics, trackKey: Self.trackKey(p.title, p.artist))
     }
 
     // MARK: - 跟播放状态
@@ -713,6 +790,7 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
             Publishers.MergeMany(TouchBarLyricsCell.playbackChanges(p)).sink { [weak self] in self?.scheduleRefresh() },
             p.$playbackControlsWithheldReason.map { $0 != nil }.removeDuplicates()
                 .sink { [weak self] _ in self?.scheduleRefresh() },
+            p.$blockedCommands.removeDuplicates().sink { [weak self] _ in self?.scheduleRefresh() },
             Publishers.CombineLatest(LocalPlaybackSource.shared.$artworkAverageHex, p.$highResAverageHex)
                 .map { system, highRes in TouchBarLyricsCell.coverAccent(hex: highRes ?? system) }
                 .removeDuplicates()
@@ -729,12 +807,14 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
                 .removeDuplicates()
                 .dropFirst()
                 .sink { [weak self] _ in self?.scheduleTrayReassert() },
+            ScreenVisibility.shared.changes.sink { [weak self] in self?.screenVisibilityChanged() },
             // 自动展开 / 收起:四项一起防抖 300ms。没歌词那一项自己防抖过 50ms,歌名先到的话换歌那一刻会带着上一首的结论。
             Publishers.CombineLatest4(p.$isPlayingNow, p.$currentTrackLacksLyrics, p.$title, p.$artist)
                 .dropFirst()
                 .debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)
                 .sink { [weak self] playing, lacks, title, artist in
-                    self?.autoUpdate(isPlaying: playing, lacksLyrics: lacks, trackKey: Self.trackKey(title, artist))
+                    self?.autoUpdate(isPlaying: self?.playingOverride ?? playing, lacksLyrics: lacks,
+                                     trackKey: Self.trackKey(title, artist))
                 },
             // 系统的「减弱动态效果」:refresh 里现读,拨了当场换成静止 / 恢复滚动。
             NSWorkspace.shared.notificationCenter
@@ -761,8 +841,9 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
         let secondary = TouchBarLyricsCell.secondary(p, setting: settings.touchBarSecondaryLine,
                                                      fallback: settings.touchBarSecondaryFallback)
         updatePlayPause(playing: p.isPlayingNow)
-        updateTransportEnabled(p.playbackControlsWithheldReason == nil)
-        setRowLayout(twoRows: secondary.showsSecondaryRow)
+        updateTransportEnabled(p.playbackControlsWithheldReason == nil, blocked: p.blockedCommands)
+        setRowLayout(twoRows: secondary.showsSecondaryRow,
+                     readingOnTop: secondary.readingSitsAboveMain(settings.perWordReadingPosition))
         let content = TouchBarLyricsCell.content(p, secondary: secondary)
         updateArtwork(TouchBarLyricsCell.artworkTile(p, content: content))
         let nowMs = p.lyricsTimelineMs()
@@ -782,7 +863,10 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
             karaoke: settings.touchBarLyricsKaraoke,
             alignment: settings.touchBarLyricsAlignment,
             still: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-            rainbow: settings.touchBarLyricsColorMode == .rainbow)
+            rainbow: settings.touchBarLyricsColorMode == .rainbow,
+            centerShift: TouchBarLyricsStyle.centerShift(slots: layout.slots, escapeKey: layout.escapeKey,
+                                                         fullWidth: layout.fullWidth,
+                                                         hidesCollapseKey: layout.hidesCollapseKey))
         if let hint {
             var row = inputs
             row.startMs = hint.startMs
@@ -809,11 +893,13 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
         secondaryView.apply(spec: row, nowMs: nowMs)
     }
 
-    /// 播放控制此刻会被拦下时,三键那三段设成不可用(触控栏没有悬停,说明不了原因;设置键照常)。
-    private func updateTransportEnabled(_ enabled: Bool) {
-        guard enabled != transportEnabled else { return }
-        transportEnabled = enabled
-        for segment in 0..<3 { controls.setEnabled(enabled, forSegment: segment) }
+    /// 播放控制此刻会被拦下时,三键那三段设成不可用(触控栏没有悬停,说明不了原因;设置键照常);播放器自己标成不可用的
+    /// 上一首 / 下一首单独那一段不可用。
+    private func updateTransportEnabled(_ enabled: Bool, blocked: Set<PlayerCommand>) {
+        let next = [enabled && !blocked.contains(.previous), enabled, enabled && !blocked.contains(.next)]
+        guard next != transportEnabled else { return }
+        transportEnabled = next
+        for (segment, on) in next.enumerated() { controls.setEnabled(on, forSegment: segment) }
     }
 
     private func updatePlayPause(playing: Bool) {
@@ -867,5 +953,26 @@ final class TouchBarLyricsController: NSObject, NSTouchBarDelegate {
         }
         items[identifier] = item
         return item
+    }
+}
+
+/// 全局快捷键「展开/收起触控栏歌词」录了没有。「隐藏收起键」要它或「⋯」键兜底(`TouchBarSlot.hasOtherCollapseRoute`),
+/// 控制器和设置页读同一份。
+@MainActor
+enum TouchBarCollapseHotkey {
+    static var isRecorded: Bool {
+        KeyboardShortcuts.getShortcut(for: KeyboardShortcuts.Name(LyrimuseAction.toggleTouchBarLyricsHotkey)) != nil
+    }
+
+    /// KeyboardShortcuts 录制 / 清掉任何一个快捷键都发这条通知,收到就重读。
+    static let changeNotification = Notification.Name("KeyboardShortcuts_shortcutByNameDidChange")
+
+    /// 订阅那一刻的值,之后快捷键一变就重读。
+    static func recordedPublisher() -> AnyPublisher<Bool, Never> {
+        NotificationCenter.default.publisher(for: changeNotification)
+            .map { _ in isRecorded }
+            .prepend(isRecorded)
+            .removeDuplicates()
+            .eraseToAnyPublisher()
     }
 }

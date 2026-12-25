@@ -24,7 +24,7 @@ final class LastfmLoveModel: ObservableObject {
 
     typealias Target = LastfmLove.Target
 
-    /// 此刻点「喜欢」会打到的那一首。nil = 没连 Last.fm(缺授权)或者没在放歌。
+    /// 此刻点「喜欢」会打到的那一首。nil = 没连 Last.fm(缺授权)、没在放歌,或者在放有声内容(单集名、节目名不是歌,见 12 章决策 213)。
     @Published private(set) var target: Target?
     /// target 在 Last.fm 上是否已喜欢。nil = 还没读到(读失败也是 nil):菜单那一行照常可点,点了按
     /// 「喜欢」处理。
@@ -37,6 +37,8 @@ final class LastfmLoveModel: ObservableObject {
     private var generation = 0
     /// 写操作串行链:连点两下(喜欢到取消)时两次写的落地顺序必须跟点击顺序一致。
     private var writeChain: Task<Void, Never>?
+    /// 排着、正在发的写有几次;不为 0 时不读(切走再切回同一首时,读回来的会是写之前的状态)。
+    private var pendingWrites = 0
     private var cancellables: Set<AnyCancellable> = []
 
     private init() {
@@ -47,6 +49,7 @@ final class LastfmLoveModel: ObservableObject {
         coordinator.$title.map { _ in () }
             .merge(with: coordinator.$artist.map { _ in () },
                    stats.$apiNowPlaying.map { _ in () },
+                   ListeningStatsHub.shared.$nowPlayingIsSpoken.map { _ in () },
                    config.$lastfmScrobbleSessionKey.map { _ in () })
             // @Published 是 willSet 语义:回调里读到的还是旧值,推到下一拍再读。
             .receive(on: DispatchQueue.main)
@@ -74,14 +77,20 @@ final class LastfmLoveModel: ObservableObject {
         generation &+= 1
         let gen = generation
         let previous = writeChain
+        pendingWrites += 1
         writeChain = Task { [weak self] in
             await previous?.value
             let ok = await LastfmLoveAPI.setLoved(newValue, target: target, creds: creds)
             if ok { LastfmLovedTracks.shared.apply(newValue, target: target) }
-            guard let self, !ok, self.generation == gen, self.target == target else { return }
+            guard let self else { return }
+            defer {
+                self.pendingWrites -= 1
+                if self.pendingWrites == 0 { self.loadIfNeeded() }
+            }
+            guard !ok, self.generation == gen, self.target == target else { return }
             self.loved = !newValue
             // 翻回去的同时响一声:只是静默翻回来的话,看上去像点了没反应(授权失效时尤其如此)。
-            NSSound.beep()
+            ListeningFailureBeep.play()
         }
     }
 
@@ -108,6 +117,8 @@ final class LastfmLoveModel: ObservableObject {
 
     private func loadIfNeeded() {
         guard consumers > 0, let target, loadedTarget != target, let creds = Self.credentials() else { return }
+        // 有写还没落地时不读,写全落地之后(toggle 收尾)再补读。
+        guard pendingWrites == 0 else { return }
         loadedTarget = target
         generation &+= 1
         let gen = generation
@@ -121,7 +132,7 @@ final class LastfmLoveModel: ObservableObject {
     }
 
     private static func resolveTarget() -> Target? {
-        guard credentials() != nil else { return nil }
+        guard credentials() != nil, !ListeningStatsHub.shared.nowPlayingIsSpoken else { return nil }
         let coordinator = PlaybackCoordinator.shared
         let stats = LastfmStatsService.shared
         // 选写法的规则在 Core(`LastfmLove.resolveTarget`,selftest 钉着)。

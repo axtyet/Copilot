@@ -3,11 +3,14 @@ import Foundation
 import ImageIO
 import LyrimuseCore
 
+private typealias A = AppleMusicLocalFile
+private typealias F = PlaybackStateFile
+private typealias T = TornTrackHold
+
 /// 播放状态文件(App 写、引擎读):契约样例 / 序号与位置状态机 / 撕裂快照守卫 / 封面标识。
 /// 样例 `shared/testdata/playback-state/` 与引擎的 appstate_test.go 共用。
 @MainActor
 func runPlaybackStateTests() {
-    typealias F = PlaybackStateFile
 
     // ---- 契约样例:解码再编码,逐键与样例一致(字段名拼错一个就对不上) ----
     let dir = URL(fileURLWithPath: #filePath)
@@ -129,7 +132,6 @@ func runPlaybackStateTests() {
     expectEqual(exitJSON["track"] == nil, true, "播放状态: 退出不带曲目")
 
     // ---- 撕裂快照守卫 ----
-    typealias T = TornTrackHold
     let cur = T.Fields(title: "Song A", artist: "Singer", album: "Album", bundle: "com.apple.Music", duration: 200, isRadio: false)
     var torn = cur
     torn.title = "Song B"
@@ -206,6 +208,19 @@ func runPlaybackStateTests() {
     let trialB = T.Fields(title: "说好不哭", artist: "周杰伦", album: "说好不哭",
                           bundle: PlaybackPlayer.netease.bundleIdentifier, duration: 30, isRadio: false)
     expectEqual(T.isTorn(current: trialA, next: trialB), false, "撕裂快照: 网易云连着两首试听、时长相同不判")
+    // 同一张专辑连着两首试听:歌手、专辑、时长都一样,只换了歌名,到达那一拍就换上。
+    for (bundle, secs) in [(PlaybackPlayer.netease.bundleIdentifier, 30.024), (PlaybackPlayer.soda.bundleIdentifier, 30),
+                           (PlaybackPlayer.soda.bundleIdentifier, 60), (PlaybackPlayer.kuwo.bundleIdentifier, 8.281)] {
+        let first = T.Fields(title: "试听一", artist: "甲", album: "同一张", bundle: bundle, duration: secs, isRadio: false)
+        var second = first
+        second.title = "试听二"
+        var trialHold = T()
+        expectEqual(trialHold.decide(current: first, next: second, now: t0), .accept,
+                    "撕裂快照: 同专辑连着两首 \(secs) 秒试听当场换上(\(bundle))")
+        var (fullA, fullB) = (first, second)
+        (fullA.duration, fullB.duration) = (240, 240)
+        expectEqual(T.isTorn(current: fullA, next: fullB), true, "撕裂快照: 同专辑同时长、不是试听长度的照旧按住(\(bundle))")
+    }
     var neteaseHold = T()
     expectEqual(neteaseHold.decide(current: neteaseBefore, next: neteaseLag, now: t0), .holdStarted,
                 "撕裂快照: 网易云时长没跟上先按住")
@@ -245,6 +260,38 @@ func runPlaybackStateTests() {
     alB.title = "AL5 N2"
     expectEqual(T.isTorn(current: alA, next: alB), false, "撕裂快照: any-listen 换歌整份到达,同时长同专辑也不按住")
 
+    // 真机录的 Amazon Music 换歌(《Ultrasound》,时长只到整秒,第 2、3 首都是 255 秒):每次换歌一份整包,到达那一拍就该采纳。
+    // 按 `poll()` 的走法回放:帧到了补一次轮询,之后每 2 秒一次,记下每一首从到达到采纳隔了多久。
+    let amazonFrames: [(at: Double, title: String, duration: Double)] = [
+        (0, "Bastard", 255), (11.36, "Regular friends", 255), (46.35, "Small town girl", 296), (51.51, "Blue Moon", 241),
+        (56.29, "Airport in 10:30", 281), (61.00, "My Anata", 227), (65.37, "I Like It", 218), (70.19, "Close to you", 256),
+    ]
+    func acceptDelays(_ bundle: String) -> [Double] {
+        var hold = T(), shown: T.Fields?, delays: [Double] = []
+        for (i, frame) in amazonFrames.enumerated() {
+            let next = T.Fields(title: frame.title, artist: "David Tao", album: "Ultrasound", bundle: bundle,
+                                duration: frame.duration, isRadio: false)
+            let end = i + 1 < amazonFrames.count ? amazonFrames[i + 1].at : frame.at + 20
+            for at in stride(from: frame.at, to: end, by: 2) {
+                let d = hold.decide(current: shown, next: next, now: t0.addingTimeInterval(at))
+                guard d == .accept || d == .released else { continue }
+                shown = next
+                delays.append(at - frame.at)
+                break
+            }
+        }
+        return delays
+    }
+    expectEqual(acceptDelays(PlaybackPlayer.amazonMusic.bundleIdentifier), Array(repeating: 0, count: amazonFrames.count),
+                "撕裂快照: Amazon Music 换歌一份整包,同专辑同时长的相邻两首也当场换上")
+    // QQ 音乐(Mac 版)换歌也是一份整包、时长只到整秒。iPad 版的会话进来就换成 Mac 版的 bundle id,一样当场换上。
+    expectEqual(acceptDelays(PlaybackPlayer.qqMusic.bundleIdentifier), Array(repeating: 0, count: amazonFrames.count),
+                "撕裂快照: QQ 音乐换歌一份整包,同专辑同时长的相邻两首也当场换上")
+    expectEqual(acceptDelays(MediaControlClient.reportingPlayerBundleID("com.tencent.QQMusic", owner: nil) ?? ""),
+                Array(repeating: 0, count: amazonFrames.count), "撕裂快照: iPad 版 QQ 音乐按 Mac 版认,同样当场换上")
+    expectEqual(acceptDelays("com.apple.Music"), [0, 12, 0, 0, 0, 0, 0, 0],
+                "撕裂快照: 同一段帧换成别的播放器,同时长那一首照旧先按住 12 秒")
+
     // ---- 保活间隔按状态分:放歌 5 秒,暂停、停播 30 秒(02 章决策 143)----
     expectEqual(F.heartbeatInterval(for: .playing), 5, "保活: 放歌时 5 秒一次")
     expectEqual(F.heartbeatInterval(for: .paused) == 30 && F.heartbeatInterval(for: .idle) == 30, true, "保活: 不放歌时 30 秒一次")
@@ -257,7 +304,6 @@ func runPlaybackStateTests() {
 
     // ---- Apple Music 放资料库里的曲目:换歌时问一次脚本,本地文件写 local_file(02 章决策 178),目录音频写 apple_catalog_stream(02 章决策 197)----
     do {
-        typealias A = AppleMusicLocalFile
         expectEqual(A.parse("稻香\tfile\t/Users/x/Music/稻香.m4a\n", title: "稻香"), A.Answer(path: "/Users/x/Music/稻香.m4a", catalogStream: false),
                     "Apple Music 资料库: 本地文件歌名对上交路径")
         expectEqual(A.parse("夜曲\tfile\t/Users/x/Music/夜曲.m4a", title: "稻香"), nil, "Apple Music 资料库: 问的时候已经换歌,不认")
@@ -333,6 +379,58 @@ func runPlaybackStateTests() {
         expectEqual(encode(input).contains(#""stream":true"#), true, "放流标记: 流 + 补上的曲长照写 stream(引擎 appStateTrack.Stream 同一个键)")
     }
 
+    // ---- 写给引擎的播放速度:只有核过速率的播放器才写,别的按 1 倍(02 章决策 356、358) ----
+    do {
+        let ytm = PlaybackPlayer.ytmRs.bundleIdentifier, foobar = PlaybackPlayer.foobar2000.bundleIdentifier
+        expectEqual([F.playbackRate(bundleID: ytm, anchorRate: 1.5), F.playbackRate(bundleID: foobar, anchorRate: 0.8),
+                     F.playbackRate(bundleID: ytm, anchorRate: 0.5), F.playbackRate(bundleID: ytm, anchorRate: 1), F.playbackRate(bundleID: ytm, anchorRate: nil),
+                     F.playbackRate(bundleID: ytm, anchorRate: 0), F.playbackRate(bundleID: foobar, anchorRate: -1)],
+                    [1.5, 0.8, 0.5, nil, nil, nil, nil], "播放速度: ytm-rs、foobar2000 量出来不是 1 倍的照写;1 倍、没有、不是正数的不写")
+        let allowed: [PlaybackPlayer] = [.ytmRs, .foobar2000, .cog, .lxMusic, .anyListen, .iina, .vlc, .applePodcasts]
+        expectEqual(F.playbackRatePlayers, Set(allowed.map(\.bundleIdentifier)),
+                    "播放速度: 放开名单就是这八家,加一家先核过它的速率再改这里")
+        for player in allowed {
+            expectEqual([F.playbackRate(bundleID: player.bundleIdentifier, anchorRate: 1.25),
+                         F.playbackRate(bundleID: player.bundleIdentifier, anchorRate: 1),
+                         F.playbackRate(bundleID: player.bundleIdentifier, anchorRate: 0)],
+                        [1.25, nil, nil], "播放速度: \(player.rawValue) 非 1 倍照写,1 倍、0 不写")
+        }
+        for other in PlaybackPlayer.allCases where !allowed.contains(other) {
+            expectEqual(F.playbackRate(bundleID: other.bundleIdentifier, anchorRate: 1.5), nil,
+                        "播放速度: 没核过的播放器(\(other.rawValue))一律不写")
+        }
+        expectEqual(F.playbackRate(bundleID: "", anchorRate: 1.5), nil, "播放速度: 没有 bundle id 不写")
+        let spotifyID = PlaybackPlayer.spotify.bundleIdentifier
+        expectEqual([F.playbackRate(bundleID: spotifyID, anchorRate: 1.5, spotifyEpisode: true),
+                     F.playbackRate(bundleID: spotifyID, anchorRate: 1, spotifyEpisode: true)], [1.5, nil], "播放速度: Spotify 只有播客单集照写")
+        var tracker = F.Tracker()
+        var input = F.Input(player: ytm, title: "Song", artist: "Band", album: "", raw: .init(title: "Song", artist: "Band", album: ""),
+                            appliedFixRev: 0, playing: true, durationSecs: 180, positionSecs: 10)
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        func step(_ secs: Double, rate: Double?, playing: Bool = true, after: Double) -> [Double] {
+            input.positionSecs = secs
+            input.rate = rate
+            input.playing = playing
+            let position = tracker.advance(input, now: t0.addingTimeInterval(after)).position
+            return [position?.rate ?? -1, Double(position?.anchorSeq ?? -1), position?.secs ?? -1]
+        }
+        let first = step(10, rate: nil, after: 0), seq = first[1]
+        expectEqual(first, [1, seq, 10], "播放速度: 没给速度的在放时写 1")
+        expectEqual(step(13, rate: 1.5, after: 2), [1.5, seq + 1, 13], "播放速度: 给了速度的照写,速度变了重写位置")
+        expectEqual(step(16, rate: 1.5, after: 4), [1.5, seq + 1, 13], "播放速度: 位置按写出去的速度外推对得上就不重写")
+        expectEqual(step(19, rate: 1.51, after: 6), [1.5, seq + 1, 13], "播放速度: 速度差不到 0.02 不为它重写")
+        expectEqual(step(22, rate: 1.53, after: 8), [1.53, seq + 2, 22], "播放速度: 差过 0.02 就重写")
+        expectEqual(step(24, rate: 1.53, after: 10), [1.53, seq + 3, 24], "播放速度: 位置比按速度外推的偏出 0.25 秒照样重写")
+        expectEqual(step(24, rate: 1.53, playing: false, after: 11), [0, seq + 4, 24], "播放速度: 暂停写 0")
+        expectEqual(step(24, rate: 0.02, after: 12), [0.02, seq + 5, 24], "播放速度: 从暂停翻成在放,位置没动、速度再小也重写")
+        expectEqual([step(0, rate: 0, after: 13), step(0, rate: 0, after: 17), step(0.3, rate: 1, after: 17.3)],
+                    [[0, seq + 6, 0], [0, seq + 6, 0], [1, seq + 7, 0.3]], "播放速度: 换歌途中在放、速度 0,停多久都不重写,出声当场重写")
+        input.positionSecs = 24
+        input.rate = 0.02
+        let written = (try? JSONEncoder().encode(tracker.advance(input, now: t0.addingTimeInterval(18)).position)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        expectEqual(written.contains(#""rate":0.02"#), true, "播放速度: 写在 position.rate 里(引擎 appStatePosition.Rate 同一个键)")
+    }
+
     // ---- 放歌时持有系统活动(防 App Nap 推迟保活),别的状态不持有(02 章决策 89)----
     expectEqual(PlaybackStatePublisher.holdsActivity(for: .playing), true, "防节能: 放歌时持有活动")
     for state in [F.State.paused, .idle, .exiting] {
@@ -374,6 +472,21 @@ func runPlaybackStateTests() {
     expectEqual(written.count, heldWrites, "写方: 已经按住不重写")
     publisher.publish(input(pos: 41), now: t0.addingTimeInterval(3))
     expectEqual(written.count == heldWrites + 1 && written.last?.holding == nil, true, "写方: 下一份新读数清掉 holding")
+
+    // 低电量模式开了 / 关了当场写,没变不重写;之后每份都带着,关掉就没有这个键。
+    let beforeLowPower = written.count
+    publisher.setLowPower(false)
+    expectEqual(written.count, beforeLowPower, "写方: 本来就没开低电量模式,不重写")
+    publisher.setLowPower(true)
+    expectEqual(written.count == beforeLowPower + 1 && written.last?.lowPower == true, true, "写方: 低电量模式一开当场写出 low_power")
+    publisher.publish(input(pos: 80), now: t0.addingTimeInterval(3))
+    expectEqual(written.count == beforeLowPower + 2 && written.last?.lowPower == true, true, "写方: 开着时每一份都带 low_power")
+    publisher.setLowPower(false)
+    expectEqual(written.count == beforeLowPower + 3 && written.last?.lowPower == nil, true, "写方: 关掉当场写,不带 low_power")
+    publisher.publish(input(pos: 41), now: t0.addingTimeInterval(3))
+    expectEqual(sourceHas(publisherSource, "lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled")
+                && sourceHas(publisherSource, "forName: .NSProcessInfoPowerStateDidChange"), true,
+                "写方: 启动时读一次低电量模式、订阅变化")
 
     let cover = playbackStateTestPNG(300, 300), thumb = playbackStateTestPNG(320, 180)
     expectNotEqual(cover, nil, "写方: 造得出测试封面")

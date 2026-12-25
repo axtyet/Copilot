@@ -1,5 +1,8 @@
 import CoreAudio
 import Foundation
+import IOKit.pwr_mgt
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 某个 App 此刻有没有在往输出设备送音频。问的是 CoreAudio 的进程对象,不起子进程,几微秒。
 ///
@@ -64,7 +67,8 @@ public enum ProcessAudioOutput {
         }
     }
 
-    /// 这几个 bundle id(同一个播放器的各版本)合起来的出声状态:任一个在输出就是在出声。
+    /// 这几个 bundle id(同一个播放器的各版本)合起来的出声状态:任一个在输出就是在出声。它们自己的 helper 进程
+    /// (bundle id 接着「.」往下写)一起算:Spotify 放视频时出声的是 `com.spotify.client.helper`,主进程不出声。见 02 章决策 396。
     public static func outputState(bundleIDs: [String]) -> OutputState {
         outputState(bundleIDs: bundleIDs, table: processOutputTable())
     }
@@ -72,9 +76,32 @@ public enum ProcessAudioOutput {
     /// 同上,进程对象表由调用方给。纯函数,selftest 覆盖。
     public static func outputState(bundleIDs: [String], table: [(bundleID: String, outputting: Bool)]?) -> OutputState {
         guard let table else { return .unavailable }
-        let rows = table.filter { bundleIDs.contains($0.bundleID) }
+        let rows = table.filter { row in bundleIDs.contains { row.bundleID == $0 || row.bundleID.hasPrefix($0 + ".") } }
         if rows.contains(where: \.outputting) { return .outputting }
         return rows.isEmpty ? .noAudioObject : .silent
+    }
+
+    /// 这个 bundle id 的进程对象(开过音频的每个进程一个);读不到或没有为空。
+    public static func processObjects(bundleID: String) -> [AudioObjectID] {
+        guard !bundleID.isEmpty else { return [] }
+        return processObjects().filter { stringProperty($0, kAudioProcessPropertyBundleID) == bundleID }
+    }
+
+    /// 这个进程对象此刻在不在输出,判据同 `isRunningOutput`。这个属性挂监听能挂上、变化时却不回调,要知道它什么时候变只能轮询
+    /// (见 02 章决策 361)。
+    public static func isRunningOutput(object: AudioObjectID) -> Bool {
+        (uint32Property(object, kAudioProcessPropertyIsRunningOutput) ?? 0) != 0
+    }
+
+    /// 这个进程对象所属的进程此刻有没有持有阻止屏幕休眠的电源断言:放视频(CoreMedia 起的)时有,只放音频时没有。
+    /// 读不到进程号或断言表一律当没有。
+    public static func holdsDisplaySleepAssertion(object: AudioObjectID) -> Bool {
+        guard let pid = uint32Property(object, kAudioProcessPropertyPID), pid != 0 else { return false }
+        var table: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsByProcess(&table) == kIOReturnSuccess,
+              let byPID = table?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return false }
+        let type = kIOPMAssertionTypePreventUserIdleDisplaySleep as String
+        return (byPID[NSNumber(value: Int32(bitPattern: pid))] ?? []).contains { ($0[kIOPMAssertionTypeKey] as? String) == type }
     }
 
     private static func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {

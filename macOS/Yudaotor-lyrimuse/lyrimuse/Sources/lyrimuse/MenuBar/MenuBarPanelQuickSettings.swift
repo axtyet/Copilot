@@ -707,7 +707,8 @@ struct PanelQuickSettings: View {
                     label: \.displayName)
             }
             // 同设置页那一行(引擎那份配置,改完存盘),排在译文语言下面同设置页。
-            toggleRow(L10n.t("无译文时自动翻译"), help: L10n.t("优先在本机翻译，无法翻译时再联网翻译"),
+            toggleRow(L10n.t("无译文时自动翻译"),
+                      help: features.translationReach.summary,
                       isOn: Binding(
                         get: { features.lyricsMachineTranslation },
                         set: { features.lyricsMachineTranslation = $0; Task { await features.save() } }
@@ -715,7 +716,7 @@ struct PanelQuickSettings: View {
             toggleRow(L10n.t("悬浮歌词"), isOn: $settings.overlayShowTranslation)
             toggleRow(L10n.t("歌词窗口"), isOn: $settings.showTranslation)
         case .romanization:
-            // 常用四种语言(同设置页那四格),写法同设置页:AppSettings 存盘,LocalPlaybackSource 让这一首当场重新加载。
+            // 常用五种语言(同设置页那五格),写法同设置页:AppSettings 存盘,LocalPlaybackSource 让这一首当场重新加载。
             // 其余语言在「全部设置…」里。
             ForEach(Self.commonReadings, id: \.option.rawValue) { reading in
                 toggleRow(reading.title, help: reading.help, isOn: Binding(
@@ -801,7 +802,7 @@ struct PanelQuickSettings: View {
         }
     }
 
-    /// 「显示读音」那一格背面列的常用四种,同设置页「标注读音的语言」那四格。
+    /// 「显示读音」那一格背面列的常用五种,同设置页「标注读音的语言」那五格。
     private struct Reading {
         let title: String
         let option: RomanizationScripts
@@ -814,6 +815,7 @@ struct PanelQuickSettings: View {
             Reading(title: L10n.t("韩语"), option: .korean, help: L10n.t("罗马字，如 안녕하세요 → annyeonghaseyo")),
             Reading(title: L10n.t("普通话"), option: .chinese, help: L10n.t("拼音，如 你好 → nǐ hǎo")),
             Reading(title: L10n.t("粤语"), option: .cantonese, help: L10n.t("粤拼（Jyutping），如 你好 → nei5 hou2")),
+            Reading(title: L10n.t("闽南语"), option: .hokkien, help: L10n.t("台罗（Tâi-lô），如 阮 → guán")),
         ]
     }
 

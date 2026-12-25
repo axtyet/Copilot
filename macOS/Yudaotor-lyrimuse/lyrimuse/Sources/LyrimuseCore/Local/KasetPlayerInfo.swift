@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// Kaset(YouTube Music 的原生客户端)AppleScript `get player info` 的解读:一段 JSON → 一份快照。纯函数,selftest 覆盖。
 ///
@@ -242,6 +244,15 @@ public enum KasetPlayerInfo {
             return (first.title, first.artist, first)
         }
         return (reading.title, reading.artist, FirstReport(videoID: id, title: reading.title, artist: reading.artist))
+    }
+
+    /// 此刻读到的 `now` 还是不是点「喜欢」时屏上那一首。屏上写的是最先报的那份,歌名对得上就按 videoId 认(同一首的歌名中途会换成
+    /// 网页上的写法);对不上按歌名认。没给点的是哪首不核。纯函数,selftest 覆盖。
+    public static func isShown(_ now: Reading, shown: PlaybackStateFile.Tags?, first: FirstReport?) -> Bool {
+        guard let shown, !shown.title.isEmpty else { return true }
+        func key(_ s: String) -> String { EnrichCacheKeys.looseKey(EnrichCacheKeys.cleanTag(s)) }
+        if let first, let id = now.videoID, !id.isEmpty, key(first.title) == key(shown.title) { return id == first.videoID }
+        return key(now.title) == key(shown.title) || sameSongTitle(now.title, shown.title, artist: shown.artist)
     }
 
     /// Kaset 队列里这个 videoId 那一格入队时的歌名与署名(原样),当作这首最先报的那份。换歌后第一拍读到、或者 App 在一首

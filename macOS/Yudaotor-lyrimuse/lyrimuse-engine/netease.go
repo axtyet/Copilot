@@ -508,6 +508,23 @@ var instrumentalPlaceholderLines = map[string]bool{
 	"apenas melodia": true,
 }
 
+// danceMusicPlaceholders:QQ 对没有填词的 DJ 舞曲回的占位整行「此歌曲为没有填词的DJ舞曲,请您欣赏」,键是 normLooseUncached
+// 归一后的写法(繁简、大小写、空格、标点、全角都折掉),带不带「此歌曲为」「请您欣赏」都认。只认整行:「DJ舞曲」四个字真歌词里会有。
+// 「没有填词的口白」不收,那是有声内容。见 09 章决策 540。
+var danceMusicPlaceholders = func() map[string]bool {
+	set := map[string]bool{}
+	for _, head := range []string{"", "此歌曲为"} {
+		for _, tail := range []string{"", "请欣赏", "请您欣赏"} {
+			set[head+"没有填词的dj舞曲"+tail] = true
+		}
+	}
+	return set
+}()
+
+func isDanceMusicPlaceholder(line string) bool {
+	return strings.Contains(line, "舞曲") && danceMusicPlaceholders[normLooseUncached(line)]
+}
+
 // isInstrumentalPlaceholderLyric 判断这份 lrc 是不是"纯音乐占位"而不是真歌词。网易云和 QQ 音乐都适用:QQ 对纯音乐曲目回的
 // 是单行 `[00:00:00]此歌曲为没有填词的纯音乐,请您欣赏`,正文含 neteaseInstrumentalPlaceholderMarker、除它之外没有别的正文行,
 // 这个函数直接判 true。
@@ -516,18 +533,20 @@ var instrumentalPlaceholderLines = map[string]bool{
 //
 // 占位文案复用 match.go 的 neteaseInstrumentalPlaceholderMarker(那边的 isCreditOnlyLRC 拿它判"这份不是真歌词"、直接判废),
 // 同一个事实别各写一份。这里做的是另一件事:把"判废"升级成"得出结论"。判据收紧成「整份只有占位 + 可选的署名行」,任何一句
-// 真歌词都让它不成立,免得把歌词里恰好唱到"纯音乐"的句子误判。别的语言的占位(instrumentalPlaceholderLines)要整行相同才算。
+// 真歌词都让它不成立,免得把歌词里恰好唱到"纯音乐"的句子误判。别的语言的占位(instrumentalPlaceholderLines)和 DJ 舞曲的占位(danceMusicPlaceholders)
+// 要整行相同才算。
 func isInstrumentalPlaceholderLyric(lrc string) bool {
 	if strings.TrimSpace(lrc) == "" {
 		return false
 	}
 	hasPlaceholder := false
 	for _, line := range strings.Split(lrc, "\n") {
-		body := strings.TrimSpace(lrcTimestampRe.ReplaceAllString(line, ""))
+		body := strings.TrimSpace(replaceLRCTimestamps(line, ""))
 		if body == "" {
 			continue
 		}
-		if strings.Contains(body, neteaseInstrumentalPlaceholderMarker) || instrumentalPlaceholderLines[strings.ToLower(body)] {
+		if strings.Contains(body, neteaseInstrumentalPlaceholderMarker) || instrumentalPlaceholderLines[strings.ToLower(body)] ||
+			isDanceMusicPlaceholder(body) {
 			hasPlaceholder = true
 			continue
 		}
@@ -723,6 +742,17 @@ func neteaseArtistMatches(name, artist string) bool {
 	return h != "" && artistMatches(h, artist)
 }
 
+// neteaseArtistCredit:一首歌的几位歌手拼成一条署名。
+func neteaseArtistCredit(artists []struct {
+	Name string `json:"name"`
+}) string {
+	names := make([]string, 0, len(artists))
+	for _, a := range artists {
+		names = append(names, a.Name)
+	}
+	return strings.Join(names, "/")
+}
+
 // neteaseLyricOnlyPick:neteasePickSong 挑不出(同名候选都对不上专辑、身份有歧义,或歌手写法对不上)时,给歌词用的
 // 候选。只放行歌词:调用方不拿它给封面、链接、歌手名、专辑 id,那几样判的是身份,照旧宁缺毋滥。判据:歌名闸 +
 // (歌手对得上,或收紧版三角验证 lyricRecordingTriangleMatchesGuarded)+ 版本闸 + 自报时长差在
@@ -744,7 +774,7 @@ func neteaseLyricOnlyPick(songs []neSearchSong, artist, title, album string, dur
 		s := &songs[i]
 		d := s.Duration / 1000
 		titleOK := lyricTitleAccepted(s.Name, title) || (head != title && lyricTitleAccepted(s.Name, head))
-		if d <= 0 || !titleOK || versionTagsRejected(title, album, durationSecs, s.Name, s.Album.Name, d) {
+		if d <= 0 || !titleOK || versionTagsRejected(artist, title, album, durationSecs, neteaseArtistCredit(s.Artists), s.Name, s.Album.Name, d) {
 			continue
 		}
 		diff := math.Abs(d-durationSecs) / durationSecs
@@ -795,7 +825,7 @@ func neteaseLyricSiblings(songs []neSearchSong, chosen *neSearchSong, artist, ti
 		}
 		diff := math.Abs(s.Duration - chosen.Duration)
 		if diff > neteaseLyricSiblingMaxDiffMs || s.Mark&neteaseMarkNoVocals != 0 || !lyricTitleSameName(s.Name, chosen.Name) ||
-			versionTagsRejected(title, album, durationSecs, s.Name, s.Album.Name, s.Duration/1000) {
+			versionTagsRejected(artist, title, album, durationSecs, neteaseArtistCredit(s.Artists), s.Name, s.Album.Name, s.Duration/1000) {
 			continue
 		}
 		matched := false

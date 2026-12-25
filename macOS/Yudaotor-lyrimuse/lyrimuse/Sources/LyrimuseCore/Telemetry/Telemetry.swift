@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import NaturalLanguage
+import LyrimuseCoreBase
 
 /// 匿名遥测的纯逻辑:发什么、什么时候发、崩溃摘要怎么脱敏。发请求在 App 侧 `TelemetryService`。
 ///
@@ -16,6 +17,8 @@ public enum Telemetry {
     public static let endpoint = URL(string: "https://telemetry.yudaotor.me")!
     public static let heartbeatURL = endpoint.appendingPathComponent("v1/heartbeat")
     public static let crashURL = endpoint.appendingPathComponent("v1/crash")
+    /// 装机当天小结(`TelemetryFirstDay`)。
+    public static let firstDayURL = endpoint.appendingPathComponent("v1/first-day")
     /// 负载格式版本,Worker 按它认字段。
     public static let schemaVersion = 1
     public static let maxCrashesPerDay = 5
@@ -67,11 +70,13 @@ public enum Telemetry {
     }
 
     /// 播放器在负载里的写法:内置播放器用目录里的 id,用户信任的第三方播放器 / 浏览器用 bundle id,其余一律 `other`
-    /// (没信任过的 App 不发出去)。
+    /// (没信任过的 App 不发出去)。Safari 的媒体进程、浏览器网页应用的壳先换回宿主再比信任名单(`TrustedPlayers.mediaProxyOwner`),
+    /// 宿主没信任的照旧 `other`。Kaset 内嵌网页那份在读快照时已认回 Kaset(`MediaControlClient.reportingPlayerBundleID`)。
     public static func playerTag(forBundleID bundleID: String?, trusted: Set<String> = []) -> String? {
         guard let bundleID, !bundleID.isEmpty else { return nil }
         if let builtin = PlaybackPlayer.builtin(forBundleID: bundleID) { return builtin.rawValue }
         if trusted.contains(bundleID), let id = bundleIDTag(bundleID) { return id }
+        if let owner = TrustedPlayers.mediaProxyOwner(of: bundleID), trusted.contains(owner), let id = bundleIDTag(owner) { return id }
         return "other"
     }
 
@@ -157,13 +162,13 @@ public enum TelemetryLyricsResult: String, CaseIterable, Codable, Sendable {
 
 /// 一首歌显示的那份歌词来自哪里(活动里 `lyric_sources` 键的前半段)。只在逐字 / 逐行 / 纯文本三档记。见 14 章决策 208。
 public enum TelemetryLyricSource {
-    /// 记得下的来源:引擎登记表里的十六个联网歌词源(`networkLyricSourceNames`)、播放器自带 / 本机的几种(引擎各 `…LyricsSource` 常量)、
+    /// 记得下的来源:引擎登记表里的十八个联网歌词源(`networkLyricSourceNames`)、播放器自带 / 本机的几种(引擎各 `…LyricsSource` 常量)、
     /// 听书播放器推来的字幕 `subtitles`,用户自己添加的歌词源(`plugin:<id>`)一律 `plugin`、不带 id,条目没记来源的(手改过、老条目)
     /// `unknown`,其余一律 `other`。
     /// Worker 的 `LYRIC_SOURCES` 跟它逐字一致,selftest telemetry 组核对。
     public static let tags = [
         "netease", "qq", "kugou", "lrclib", "amll", "lyricfind", "kuwo", "migu", "deezer", "applemusic", "soda", "vibe", "genie",
-        "petitlyrics", "zing", "megalobiz", "kkbox", "spotify", "amazon", "localfile", "lxmusic", "anylisten", "import", "plugin", "subtitles", "unknown", "other",
+        "petitlyrics", "zing", "megalobiz", "betterlyrics", "unison", "kkbox", "spotify", "amazon", "localfile", "lxmusic", "anylisten", "ytmrs", "streetvoice", "import", "plugin", "subtitles", "unknown", "other",
     ]
     public static let subtitles = "subtitles"
     /// 计得到来源的几档,`lyric_sources` 键的后半段。
@@ -198,7 +203,7 @@ public enum TelemetryLyricSource {
 /// 多选一设置(枚举 / 分段 / 下拉,取值是固定几种之一)此刻选的是哪一项:心跳功能快照里的 `setting_values`,AppSettings 和
 /// FeatureSettingsStore 的属性名 → 取值。
 /// 只发这份名单里的设置、名单里的取值;自由文本(字体名、颜色值、路径、模板)、连续数值、开关不在名单里,开关改没改由
-/// `settings_changed` 推得出。例外是 `menuBarIconShowsArtwork`:设置里「专辑封面」跟 12 种图标样式是同一格里选的。
+/// `settings_changed` 推得出。例外是 `menuBarIconShowsArtwork`:设置里「专辑封面」跟各款图标样式是同一格里选的。
 /// 名单先按 `AppSettings`、再按 `FeatureSettingsStore` 的 `telemetrySettingEntries()` 的顺序,取值按各枚举
 /// `allCases` 的顺序;Worker 的 `SETTING_CHOICES` 跟它逐字一致,selftest telemetry 组核对名单跟各枚举的 rawValue、跟 Worker、
 /// 跟两份设置里的全部枚举类设置。见 14 章决策 245、247。
@@ -234,7 +239,7 @@ public enum TelemetrySettingChoices {
         ("menuBarLyricsFontWeight", ["light", "regular", "medium", "semibold", "bold", "heavy"]),
         ("menuBarSecondaryLine", ["off", "nextLine", "translation", "romanization"]),
         ("menuBarSecondaryFallback", ["nextLine", "mainOnly"]),
-        ("menuBarIconStyle", ["classic", "note", "noteList", "quarternotes", "waveform", "equalizer", "mic", "metronome", "pianokeys", "tuningfork", "disc", "vinyl"]),
+        ("menuBarIconStyle", ["classic", "note", "noteList", "quarternotes", "waveform", "equalizer", "mic", "metronome", "pianokeys", "tuningfork", "disc", "vinyl", "appIcon"]),
         ("menuBarIconShowsArtwork", ["false", "true"]),
         ("menuBarIconSize", ["small", "standard", "large"]),
         ("menuBarLyricsContent", ["lyrics", "translation", "title", "titleArtist"]),
@@ -281,7 +286,10 @@ public enum TelemetrySettingChoices {
         ("dailyDigestSource", ["inherit", "lastfm", "listenbrainz"]),
         ("monthlyDigestSource", ["inherit", "lastfm", "listenbrainz"]),
         ("yearlyDigestSource", ["inherit", "lastfm", "listenbrainz"]),
-        ("lyricsTranslationLanguage", ["auto", "en", "zh", "ja", "ko", "es", "fr", "de", "pt", "it", "ru", "ar", "vi", "th", "id", "nl", "pl", "tr"]),
+        ("lyricsTranslationLanguage", ["auto", "en", "zh", "zh-hant", "ja", "ko", "es", "fr", "de", "pt", "it", "ru", "uk", "ar", "vi", "th", "hi", "id", "nl", "pl", "tr"]),
+        ("lyricsTranslationService", ["off", "microsoft", "deepl", "niutrans", "llm"]),
+        ("listenBrainzScrobblePoint", ["50", "75", "90", "end"]),
+        ("listenBrainzWriteMode", ["smart", "custom", "raw"]),
         ("networkProxy", ["auto", "manual", "off"]),
     ]
 
@@ -585,10 +593,17 @@ public struct TelemetryActivityDay: Codable, Equatable, Sendable {
     public var lyricSources: [String: Int]
     /// 窗口布局轮数超限被 AppKit 接住的次数,按窗口 + pass 分,最多 `TelemetryActivity.maxLayoutLimitsPerDay` 种。
     public var layoutLimits: [TelemetryLayoutLimit]
+    /// App 与引擎当天的内存峰值、每小时 CPU 秒数的分档(`TelemetryPerformanceTally.report`);一次都没读到为 nil,编码时不带这个键。
+    public var performance: TelemetryPerformanceDay?
+    /// 各播放器上歌词时间轴偏移的分档(播放器标签 → `TelemetryLyricsOffset.keys` 里的键 → 首数),没有一首带时间轴歌词的播放器不出现。
+    public var lyricsOffsets: [String: [String: Int]]
+    /// 歌词写回的效果计数(`auto` / `manual` → `TelemetryLyricsWriteback.keys` 里的键 → 次数),这一天没有的那一种不出现。
+    public var writeback: [String: [String: Int]]
 
     public init(day: String, playersPlayed: [String] = [], hangs: Int = 0, throttledHangs: Int = 0, hangDetails: [TelemetryHang] = [],
                 actions: [String: Int] = [:], lyrics: [String: Int] = [:], languages: [String: Int] = [:],
-                lyricSources: [String: Int] = [:], layoutLimits: [TelemetryLayoutLimit] = []) {
+                lyricSources: [String: Int] = [:], layoutLimits: [TelemetryLayoutLimit] = [], performance: TelemetryPerformanceDay? = nil,
+                lyricsOffsets: [String: [String: Int]] = [:], writeback: [String: [String: Int]] = [:]) {
         self.day = day
         self.playersPlayed = playersPlayed
         self.hangs = hangs
@@ -599,9 +614,13 @@ public struct TelemetryActivityDay: Codable, Equatable, Sendable {
         self.languages = languages
         self.lyricSources = lyricSources
         self.layoutLimits = layoutLimits
+        self.performance = performance
+        self.lyricsOffsets = lyricsOffsets
+        self.writeback = writeback
     }
 
-    /// 旧版本存下的活动没有 `actions`、`lyrics`、`languages`、`lyric_sources`、`hang_details`、`layout_limits`、`throttled_hangs`。
+    /// 旧版本存下的活动没有 `actions`、`lyrics`、`languages`、`lyric_sources`、`hang_details`、`layout_limits`、`throttled_hangs`、
+    /// `performance`、`lyrics_offsets`、`writeback`。
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         day = try c.decode(String.self, forKey: .day)
@@ -614,11 +633,14 @@ public struct TelemetryActivityDay: Codable, Equatable, Sendable {
         languages = try c.decodeIfPresent([String: Int].self, forKey: .languages) ?? [:]
         lyricSources = try c.decodeIfPresent([String: Int].self, forKey: .lyricSources) ?? [:]
         layoutLimits = try c.decodeIfPresent([TelemetryLayoutLimit].self, forKey: .layoutLimits) ?? []
+        performance = try c.decodeIfPresent(TelemetryPerformanceDay.self, forKey: .performance)
+        lyricsOffsets = try c.decodeIfPresent([String: [String: Int]].self, forKey: .lyricsOffsets) ?? [:]
+        writeback = try c.decodeIfPresent([String: [String: Int]].self, forKey: .writeback) ?? [:]
     }
 
     enum CodingKeys: String, CodingKey {
         case day, playersPlayed = "players_played", hangs, throttledHangs = "throttled_hangs", hangDetails = "hang_details", actions, lyrics, languages
-        case lyricSources = "lyric_sources", layoutLimits = "layout_limits"
+        case lyricSources = "lyric_sources", layoutLimits = "layout_limits", performance, lyricsOffsets = "lyrics_offsets", writeback
     }
 }
 
@@ -654,19 +676,26 @@ public struct TelemetryHeartbeat: Codable, Equatable, Sendable {
     public var activity: [TelemetryActivityDay]
     /// 判不出时不发这个键。
     public var origin: TelemetryInstallOrigin?
+    /// 机型标识(`hw.model`,`TelemetryNotch.hardwareModel` 过滤);取不到不发。只在心跳里,崩溃不带。
+    public var hwModel: String?
+    /// 内建屏有刘海时的几何与附近的系统窗口;没有时不发。
+    public var notch: TelemetryNotch?
 
     public init(installID: String, day: String, env: TelemetryEnvironment, features: TelemetryFeatures,
-                activity: [TelemetryActivityDay], origin: TelemetryInstallOrigin? = nil) {
+                activity: [TelemetryActivityDay], origin: TelemetryInstallOrigin? = nil, hwModel: String? = nil,
+                notch: TelemetryNotch? = nil) {
         self.installID = installID
         self.day = day
         self.env = env
         self.features = features
         self.activity = activity
         self.origin = origin
+        self.hwModel = hwModel
+        self.notch = notch
     }
 
     enum CodingKeys: String, CodingKey {
-        case v, installID = "install_id", day, env, features, activity, origin
+        case v, installID = "install_id", day, env, features, activity, origin, hwModel = "hw_model", notch
     }
 }
 
@@ -708,6 +737,10 @@ public struct TelemetryCrash: Codable, Equatable, Sendable {
     public var binaryUUID: String?
     /// 调试深链 `debug/crash` 故意造的为 true,真崩溃不发这个键。
     public var simulated: Bool?
+    /// 崩溃时开着的窗口种类(`CrashOpenWindows.kinds` 里的取值,一扇没开是空数组);没有对得上的记录不发这个键。
+    public var openWindows: [String]?
+    /// 崩溃时设置窗口停在哪一页(`TelemetryHang.settingsPages` 里的取值);设置窗口关着、没有记录不发这个键。
+    public var settingsPage: String?
     public var env: TelemetryEnvironment
 
     enum CodingKeys: String, CodingKey {
@@ -715,7 +748,8 @@ public struct TelemetryCrash: Codable, Equatable, Sendable {
         case osVersion = "os_version", occurredAt = "occurred_at", exceptionType = "exception_type"
         case exceptionSignal = "exception_signal", terminationNamespace = "termination_namespace"
         case terminationIndicator = "termination_indicator", terminationReasons = "termination_reasons"
-        case frames, exceptionFrames = "exception_frames", binaryUUID = "binary_uuid", simulated, env
+        case frames, exceptionFrames = "exception_frames", binaryUUID = "binary_uuid", simulated
+        case openWindows = "open_windows", settingsPage = "settings_page", env
     }
 
     /// 由崩溃报告摘要组出要发的那份:路径换成 `<path>`,源码文件与行号不带,帧数截到 `Telemetry.maxCrashFrames`。
@@ -758,6 +792,8 @@ public struct TelemetryCrash: Codable, Equatable, Sendable {
                                        entryStart: summary.exceptionEntryFrameStart)
         binaryUUID = summary.mainImageUUID
         simulated = summary.simulated ? true : nil
+        openWindows = summary.openWindows
+        settingsPage = summary.settingsPage
         self.env = env
     }
 }

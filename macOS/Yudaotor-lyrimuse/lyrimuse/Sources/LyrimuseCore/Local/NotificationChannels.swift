@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 推送提醒的渠道(config.json 的 `notification_channels`,引擎 notifychannel.go 的 notifyChannel)。
 /// 想推到几个地方就配几个,各自启用 / 停用。`secret` 按平台是不同的东西:钉钉加签密钥、飞书签名密钥、
@@ -240,7 +242,7 @@ public struct NotificationFailure: Equatable, Sendable {
 
 /// 推送页「测一下」和推送记录「重发」的 App ↔ 引擎通道(引擎 notifytest.go)。
 ///   - 请求 `lyrimuse-notify-test-request.json`:`{"id","channel":{…}}` 往一个渠道推一份这一期的日报、按它选的报告内容排
-///     (带着密钥,0600 写;取不到收听数据时推示例,结果里 `sample` 为 true),
+///     (带着密钥,0600 写;取不到收听数据时推示例,结果里 `sample` 为 true、`sample_reason` 是原因),
 ///     `{"id","resend":"<推送记录 id>"}` 重发一条没推成的。
 ///   - 结果 `lyrimuse-notify-test-result.json`:最近 10 次的结论,按 id 找。
 public enum NotificationTest {
@@ -258,13 +260,21 @@ public enum NotificationTest {
         public let at: Int64
         /// 测一下推的是示例报告。
         public let sample: Bool?
+        /// 推示例的原因,同预览的 `PreviewResult.Reason` 原文;引擎等满预算还没取完、或旧引擎没写时为空。
+        public let sampleReason: String?
 
         enum CodingKeys: String, CodingKey {
             case id, ok, kind, status, code, detail, at, sample
             case elapsedMS = "elapsed_ms"
+            case sampleReason = "sample_reason"
         }
 
         public var failure: NotificationFailure? { ok ? nil : NotificationFailure(kind: kind, status: status, code: code, detail: detail) }
+
+        /// 推的是示例,而且是因为来源是 Last.fm、读接口要 Pro(15 章决策 166)。
+        public var sampleNeedsLastfmPro: Bool {
+            sample == true && sampleReason == PreviewResult.Reason.lastfmRejected.rawValue
+        }
     }
 
     private struct File: Decodable {
@@ -297,6 +307,8 @@ public enum NotificationTest {
         /// 取不到真实数据的原因,同引擎 digestPreviewNoAccount 等。
         public enum Reason: String, Sendable {
             case noAccount = "no_account", empty, fetch
+            /// 来源是 Last.fm、读接口每把 key 都被拒(要 Pro)。
+            case lastfmRejected = "lastfm_rejected"
         }
 
         public let id: String

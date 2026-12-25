@@ -77,6 +77,23 @@ test("设置页按名单收,名单外的记空;统计按页分,设置窗口没�
   assert.ok(hotspot);
 });
 
+test("设置页布局次数按整数收、超出上限和不是整数的记空,统计分档;设置窗口没开、开着没报的各一档", async () => {
+  const id = randomUUID();
+  const settings = { windows: ["settings"], settings_page: "appearance/notch" };
+  assert.equal((await beat(id, 4, [hang({ ...settings, settings_layouts: 1 }), hang({ ...settings, settings_layouts: 1000000 }),
+                                   hang({ ...settings, settings_layouts: 1000001 }), hang({ ...settings, settings_layouts: "many" })])).status, 200);
+  assert.deepEqual(db.prepare(`SELECT settings_layouts FROM hang_events WHERE install_id = ? ORDER BY seq`).all(id).map((r) => r.settings_layouts),
+                   [1, 1000000, null, null]);
+  const s = await stats();
+  const layouts = Object.fromEntries(s.hangs.context.settings_layouts);
+  assert.equal(layouts["1"], 1);
+  assert.equal(layouts["1000+"], 1);
+  assert.ok(layouts["(not reported)"] >= 2);
+  assert.ok(layouts["(settings closed)"] > 0);
+  assert.equal(Object.values(layouts).reduce((n, v) => n + v, 0), s.hangs.detailed);
+  assert.ok(s.hangs.hotspots.some((h) => h.settings_layouts.some(([k]) => k === "1000+")));
+});
+
 test("卡在哪的表次数相同按最近一次排,截掉的类数随表返回", async () => {
   for (let i = 0; i < 55; i++) {
     assert.equal((await beat(randomUUID(), 1, [hang({ stack: [{ image: "lyrimuse", offset: 900000 + i }] })])).status, 200);
@@ -90,6 +107,14 @@ test("卡在哪的表次数相同按最近一次排,截掉的类数随表返回"
   assert.ok(s.hangs_all.hotspots.some((h) => h.signature === "lyrimuse+999999"), "最新冒出来的 1 次类排得进表");
   const ones = s.hangs_all.hotspots.filter((h) => h.n === 1).map((h) => h.last_at);
   assert.deepEqual(ones, [...ones].sort((a, b) => b - a));
+  // hangs_all 另带全量清单:每类一条,只有签名、次数、版本范围;前 50 条跟表同序同值,被截掉的也在
+  const cat = s.hangs_all.catalog;
+  assert.equal(cat.length, groups);
+  assert.equal(new Set(cat.map((c) => c.signature)).size, groups);
+  for (const c of cat) assert.deepEqual(Object.keys(c).sort(), ["max_version", "min_version", "n", "signature"]);
+  assert.deepEqual(cat.slice(0, 50), s.hangs_all.hotspots.map(({ signature, n, min_version, max_version }) => ({ signature, n, min_version, max_version })));
+  assert.equal(cat.reduce((n, c) => n + c.n, 0), s.hangs_all.detailed);
+  assert.equal(s.hangs.catalog, undefined, "默认口径不带清单");
 });
 
 test("卡顿概况收主程序 UUID 和记卡顿时的版本:按类列出 UUID 各几次,旧版 App 不带时 UUID 记空、版本退回心跳的", async () => {
@@ -116,4 +141,74 @@ test("卡顿概况收主程序 UUID 和记卡顿时的版本:按类列出 UUID �
   }
   const old = s.hangs.hotspots.find((h) => h.signature === "(no stack)");
   assert.ok(old && Array.isArray(old.binary_uuids) && old.no_uuid === old.n, "旧版 App 的卡顿类:UUID 表为空,全部算没带");
+});
+
+const beatOn = (installID, day, app, activity = []) => worker.fetch(new Request("http://local/v1/heartbeat", {
+  method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": `198.51.100.${++ipSeq}` },
+  body: JSON.stringify({ v: 1, install_id: installID, day, env: app, features: {}, activity }),
+}), env);
+
+test("有卡顿的机器日:分母是后来又来过心跳的机器日,次数每台每天封顶,按版本、芯片分,旧版不分节流的单独计", async () => {
+  const arm = { app_version: "8.0.0", arch: "arm64" }, intel = { app_version: "8.0.0", arch: "x86_64" }, old = { app_version: "7.0.0", arch: "arm64" };
+  const busy = randomUUID(), quiet = randomUUID(), gone = randomUUID(), legacy = randomUUID();
+  for (const [id, e] of [[busy, arm], [quiet, intel], [gone, arm], [legacy, old]]) assert.equal((await beatOn(id, yesterday, e)).status, 200);
+  assert.equal((await beatOn(busy, today, arm, [{ day: yesterday, hangs: 9, throttled_hangs: 4 }])).status, 200);
+  assert.equal((await beatOn(quiet, today, intel)).status, 200);
+  assert.equal((await beatOn(legacy, today, old, [{ day: yesterday, hangs: 2 }])).status, 200);
+  const s = await stats();
+  const v8 = s.hang_days.by_version.find((r) => r.version === "8.0.0");
+  const v7 = s.hang_days.by_version.find((r) => r.version === "7.0.0");
+  assert.equal(s.hang_days.cap, 3);
+  assert.deepEqual({ days: v8.days, reported: v8.reported, unsplit: v8.unsplit, hang_days: v8.hang_days, throttled_days: v8.throttled_days,
+                     any_days: v8.any_days, hangs: v8.hangs, throttled: v8.throttled, hangs_all: v8.hangs_all, machines: v8.machines,
+                     hang_machines: v8.hang_machines, throttled_machines: v8.throttled_machines, any_machines: v8.any_machines },
+                   { days: 2, reported: 1, unsplit: 0, hang_days: 1, throttled_days: 1, any_days: 1, hangs: 3, throttled: 3, hangs_all: 3,
+                     machines: 2, hang_machines: 1, throttled_machines: 1, any_machines: 1 });
+  assert.deepEqual(v8.arch.map((r) => [r.arch, r.days, r.hang_days]), [["arm64", 1, 1], ["x86_64", 1, 0]]);
+  assert.deepEqual([v7.days, v7.unsplit, v7.hang_days, v7.throttled_days, v7.hangs], [1, 1, 1, 0, 2]);
+  assert.ok(s.hang_days.by_version.indexOf(v8) < s.hang_days.by_version.indexOf(v7));
+  const intelRow = s.hang_days.by_arch.find((r) => r.arch === "x86_64");
+  assert.ok(intelRow.days >= 1 && intelRow.hang_days === 0);
+});
+
+test("没恢复的卡顿收别的线程的栈:名字按名单收、条数和帧数截断;恢复了的不收;统计热点带最近一条", async () => {
+  const id = randomUUID();
+  const frame = (offset) => ({ image: "lyrimuse", offset });
+  const lockStack = [{ image: "AppKit", symbol: "-[NSViewHierarchyLock lockForReading]" }, ...[1, 2, 3, 4, 5, 6, 7].map(frame)];
+  const threads = [
+    { name: "com.apple.NSEventThread", share: 100, stack: lockStack },
+    { name: "/Users/me/secret", share: 150, stack: [frame(9)] },
+    { name: "me.yudaotor.lyrimuse.automation-permission", share: 40, stack: [] },
+    { name: "a", share: 1, stack: [frame(10)] },
+    { name: "b", share: 2, stack: [frame(11)] },
+    { name: "c", share: 3, stack: [frame(12)] },
+  ];
+  const stuck = { duration: "unrecovered", stack: [{ image: "AppKit", symbol: "-[NSViewHierarchyLock _lockForWriting:]" }] };
+  assert.equal((await beat(id, 2, [hang({ ...stuck, other_threads: threads }), hang({ other_threads: threads })])).status, 200);
+  const rows = db.prepare(`SELECT duration, other_threads FROM hang_events WHERE install_id = ? ORDER BY seq`).all(id);
+  assert.equal(rows[1].other_threads, null);
+  const kept = JSON.parse(rows[0].other_threads);
+  assert.deepEqual(kept.map((t) => [t.name, t.share, t.stack.length]),
+                   [["com.apple.NSEventThread", 100, 6], [null, null, 1], ["a", 1, 1]]);
+  assert.equal(kept[0].stack[0].symbol, "-[NSViewHierarchyLock lockForReading]");
+  const plain = randomUUID();
+  assert.equal((await beat(plain, 1, [hang({ ...stuck, other_threads: "nope" })])).status, 200);
+  assert.equal(db.prepare(`SELECT other_threads FROM hang_events WHERE install_id = ?`).get(plain).other_threads, null);
+  const s = await stats();
+  const hotspot = s.hangs.hotspots.find((h) => h.stack.some((f) => f.symbol === "-[NSViewHierarchyLock _lockForWriting:]"));
+  assert.equal(hotspot.n, 2);
+  assert.deepEqual(hotspot.other_threads.map((t) => t.name), ["com.apple.NSEventThread", null, "a"]);
+});
+
+test("解锁后多久按分档收,熄屏只认 true;旧版 App 不带记空,统计各算一份", async () => {
+  const id = randomUUID();
+  const stack = [{ image: "QuartzCore", offset: 77 }];
+  assert.equal((await beat(id, 3, [hang({ stack, since_unlock: "<1m", display_asleep: true }),
+                                   hang({ stack, since_unlock: "soon", display_asleep: 1 }), hang({ stack })])).status, 200);
+  const rows = db.prepare(`SELECT since_unlock, display_asleep FROM hang_events WHERE install_id = ? ORDER BY seq`).all(id);
+  assert.deepEqual(rows.map((r) => [r.since_unlock, r.display_asleep]), [["<1m", 1], [null, null], [null, null]]);
+  const { hangs } = await stats();
+  assert.equal(hangs.context.display_asleep, 1);
+  const hotspot = hangs.hotspots.find((h) => h.signature.includes("QuartzCore"));
+  assert.deepEqual([hotspot.display_asleep, Object.fromEntries(hotspot.since_unlock)], [1, { "(not reported)": 2, "<1m": 1 }]);
 });

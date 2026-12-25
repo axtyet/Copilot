@@ -4,7 +4,7 @@
 
 [English](feature-list.md) · [简体中文](feature-list.zh-CN.md) · [繁體中文](feature-list.zh-Hant.md) · [日本語](feature-list.ja.md) · [한국어](feature-list.ko.md) · [Español](feature-list.es.md) · Français · [Deutsch](feature-list.de.md) · [Italiano](feature-list.it.md) · [Português (Brasil)](feature-list.pt-BR.md) · [Tiếng Việt](feature-list.vi.md) · [Русский](feature-list.ru.md) · [Українська](feature-list.uk.md) · [ไทย](feature-list.th.md) · [Türkçe](feature-list.tr.md) · [हिन्दी](feature-list.hi.md)
 
-Lyrimuse est une app Mac open source (GPL-3.0) de paroles synchronisées mot à mot, pour macOS 14 ou ultérieur sur Apple Silicon et Intel. Elle affiche les paroles d’Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Soda Music, KKBOX, Amazon Music, LX Music, Kaset, Pear Desktop, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, MyGo Music, Audirvana, Serato DJ, IINA, any-listen, ainsi que de YouTube Music ou Spotify Web dans un navigateur : en flottant sur le bureau, près de l’encoche, dans la barre des menus, sur la Touch Bar ou dans une fenêtre des paroles complète, avec traductions et romanisation (pinyin, jyutping cantonais, romaji japonais, romanisation du coréen). Elle scrobble vers Last.fm et ListenBrainz et peut afficher sur Discord ce que vous écoutez. L’interface est disponible en anglais, chinois simplifié, chinois traditionnel, japonais, coréen, espagnol, français, allemand, italien, portugais du Brésil, vietnamien, russe, ukrainien, thaï, turc et hindi.
+Lyrimuse est une app Mac open source (GPL-3.0) de paroles synchronisées mot à mot, pour macOS 14 ou ultérieur sur Apple Silicon et Intel. Elle affiche les paroles d’Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Bodian Music, Soda Music, KKBOX, StreetVoice, Amazon Music, LX Music, Kaset, Pear Desktop, ytm-rs, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, MyGo Music, Audirvana, Serato DJ, IINA, Any Listen, VLC, ainsi que de YouTube Music ou Spotify Web dans un navigateur : en flottant sur le bureau, près de l’encoche, dans la barre des menus, sur la Touch Bar ou dans une fenêtre des paroles complète, avec traductions et romanisation (pinyin, jyutping cantonais, Tâi-lô du minnan, romaji japonais, romanisation du coréen). Elle scrobble vers Last.fm et ListenBrainz et peut afficher sur Discord ce que vous écoutez. L’interface est disponible en anglais, chinois simplifié, chinois traditionnel, japonais, coréen, espagnol, français, allemand, italien, portugais du Brésil, vietnamien, russe, ukrainien, thaï, turc et hindi.
 
 Cette liste recense chaque fonctionnalité de Lyrimuse : ce qu’elle fait, où la trouver dans les Réglages et si elle est activée ou non après l’installation ; tous les réglages de la fenêtre Réglages figurent à la fin. Elle est tenue à jour avec le code à chaque changement de fonctionnalité.
 
@@ -58,8 +58,8 @@ Ces fonctionnalités restent désactivées après l’installation. Activez-les 
 | [YouTube Music et Spotify Web dans votre navigateur](#feature-web-players) | Réglages › Lecteur › Web |
 | [Passer les pubs YouTube Music automatiquement](#feature-skip-youtube-ads) | Réglages › Lecteur › Web › Passer les pubs |
 | [Ouvrir et quitter avec votre lecteur](#feature-player-linkage) | Réglages › Lecteur › Lancer et quitter › Ouvrir les lecteurs au lancement |
-| [Scrobbles Last.fm et profil d’écoute](#feature-lastfm) | Réglages › Last.fm › Règles › Règles de scrobble |
-| [Scrobbler aussi vers ListenBrainz](#feature-listenbrainz) | Réglages › Labo › ListenBrainz › Infos du compte |
+| [Scrobbles Last.fm et profil d’écoute](#feature-lastfm) | Réglages › Last.fm › Infos du compte |
+| [Scrobbler aussi vers ListenBrainz](#feature-listenbrainz) | Réglages › ListenBrainz › Infos du compte |
 | [Afficher sur Discord ce que vous écoutez](#feature-discord) | Réglages › Discord › Afficher sur Discord |
 | [Une page web « À l’écoute » à partager](#feature-now-playing-page) | Réglages › Labo › Push web › Infos de connexion |
 | [Bilans d’écoute quotidiens, hebdomadaires, mensuels et annuels](#feature-digests) | Réglages › Alertes push › Canaux |
@@ -73,9 +73,9 @@ Ces fonctionnalités restent désactivées après l’installation. Activez-les 
 
 <a id="feature-lyric-sources"></a>
 
-### 16 sources de paroles, interrogées automatiquement
+### 18 sources de paroles, interrogées automatiquement
 
-NetEase Cloud Music, QQ Music, Kugou, Kuwo, Migu, LRCLIB, LyricFind, Deezer, AMLL, Soda Music, VIBE, Genie, PetitLyrics, Zing MP3, Megalobiz et Apple Music. Chaque source peut être désactivée, déplacée dans l’ordre ou testée pour savoir si elle est joignable en ce moment.
+NetEase Cloud Music, QQ Music, Kugou, Kuwo, Migu, LRCLIB, LyricFind, Deezer, AMLL, Soda Music, VIBE, Genie, PetitLyrics, Zing MP3, Megalobiz, Better Lyrics, Unison et Apple Music. Chaque source peut être désactivée, déplacée dans l’ordre ou testée pour savoir si elle est joignable en ce moment.
 
 - Activée par défaut
 - Réglages : Paroles › Source › Sources de paroles
@@ -129,7 +129,7 @@ Lit la file d’attente de votre lecteur et cherche à l’avance les paroles de
 
 ### Utiliser les paroles déjà enregistrées par le lecteur
 
-Les paroles qu’Apple Music, Spotify, Kugou, Kuwo, KKBOX, Amazon Music, LX Music et any-listen ont déjà enregistrées sur ce Mac peuvent être utilisées directement : la même version que celle du lecteur, et plus vite (pour Apple Music et Spotify, seulement les morceaux dont le lecteur a affiché les paroles). Pour QQ Music et NetEase Cloud Music, le morceau est reconnu dans la bibliothèque locale du lecteur, si bien que cette version exacte est récupérée sans recherche. Pour reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, MyGo Music, Audirvana, Serato DJ et IINA, ainsi qu’avec Apple Music, LX Music ou any-listen quand ils lisent un fichier local de votre bibliothèque ou de votre liste locale, ce sont les paroles du fichier lu ou d’un fichier .lrc du même nom qui sont utilisées. QQ Music, Kuwo, NetEase Cloud Music et Kugou demandent l’accès complet au disque pour Lyrimuse dans Réglages Système ; sans lui, les paroles sont quand même trouvées en ligne.
+Les paroles qu’Apple Music, Spotify, Kugou, Kuwo, Bodian Music, KKBOX, Amazon Music, LX Music et Any Listen ont déjà enregistrées sur ce Mac peuvent être utilisées directement : la même version que celle du lecteur, et plus vite (pour Apple Music et Spotify, seulement les morceaux dont le lecteur a affiché les paroles). QQ Music lit les paroles mot à mot dans le cache local du client QQ. Pour NetEase Cloud Music, le morceau est reconnu dans la bibliothèque locale du lecteur, si bien que cette version exacte est récupérée sans recherche. Pour reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, MyGo Music, Audirvana, Serato DJ, IINA et VLC, ainsi qu’avec Apple Music, LX Music ou Any Listen quand ils lisent un fichier local de votre bibliothèque ou de votre liste locale, ce sont les paroles du fichier lu ou d’un fichier .lrc du même nom qui sont utilisées. QQ Music, Kuwo, NetEase Cloud Music et Kugou demandent l’accès complet au disque pour Lyrimuse dans Réglages Système ; sans lui, les paroles sont quand même trouvées en ligne.
 
 - Désactivée par défaut
 - Réglages : Lecteur › Autorisations et services › Accès complet au disque
@@ -175,7 +175,7 @@ Si l’option est activée, les paroles que vous choisissez à la main dans les 
 
 ### Gestionnaire de paroles
 
-Parcourez, modifiez, supprimez ou recherchez à nouveau les paroles de n’importe quel morceau, supprimez par lots et faites le ménage dans les entrées vides laissées par les pubs et les podcasts. Donnez à un morceau son propre décalage. Relancez d’un coup tous les morceaux encore sans paroles, ou réassociez toute la bibliothèque selon les règles actuelles, avec une pause réglable entre les morceaux ; tout ce que vous avez modifié à la main est laissé tel quel. Consultez la décision de sélection de chaque morceau, avec les candidats et le score de chaque source. Enregistrer les modifications, réassocier automatiquement, adopter un résultat de recherche et les changements similaires peuvent être annulés. « Peu fiables » dans la barre latérale regroupe les associations automatiques au score le plus bas, pour les vérifier une à une.
+Parcourez, modifiez, supprimez ou recherchez à nouveau les paroles de n’importe quel morceau, supprimez par lots et faites le ménage dans les entrées vides laissées par les pubs et les podcasts. Donnez à un morceau son propre décalage. Relancez d’un coup tous les morceaux encore sans paroles, ou réassociez toute la bibliothèque selon les règles actuelles, avec une pause réglable entre les morceaux ; tout ce que vous avez modifié à la main est laissé tel quel. Consultez la décision de sélection de chaque morceau, avec les candidats et le score de chaque source. Enregistrer les modifications, réassocier automatiquement, adopter un résultat de recherche et les changements similaires peuvent être annulés. « Peu fiables » dans la barre latérale regroupe les associations automatiques au score le plus bas, pour les vérifier une à une.
 
 - Réglages : Paroles › Bibliothèque de paroles › Bibliothèque de paroles
 - Réglages : Paroles › Bibliothèque de paroles › Associer les paroles manquantes
@@ -204,7 +204,7 @@ Depuis le menu ⋯ de la fenêtre des paroles, cherchez d’autres paroles, rela
 
 ### Importez vos propres fichiers de paroles
 
-Importez des paroles LRC, LRC enrichi, TTML, QRC, KRC, YRC ou texte brut pour un morceau, ou tout un dossier d’un coup : les fichiers sont associés aux morceaux de votre bibliothèque et présentés dans un aperçu avant toute écriture. Choisissez si les paroles importées remplacent les actuelles, les remplacent en les verrouillant, ou ne complètent que les morceaux sans paroles. Les fichiers de morceaux pas encore écoutés sont conservés et utilisés à leur première lecture. Un dossier surveillé importe automatiquement les nouveaux fichiers.
+Importez des paroles LRC, LRC enrichi, TTML, QRC, KRC, YRC ou texte brut pour un morceau, ou tout un dossier d’un coup : les fichiers sont associés aux morceaux de votre bibliothèque et présentés dans un aperçu avant toute écriture. Choisissez si les paroles importées remplacent les actuelles, les remplacent en les verrouillant, ou ne complètent que les morceaux sans paroles. Les fichiers de morceaux pas encore écoutés sont conservés et utilisés à leur première lecture. Un dossier surveillé importe automatiquement les nouveaux fichiers.
 
 - Réglages : Paroles › Bibliothèque de paroles › Importer un dossier de paroles
 - Réglages : Paroles › Bibliothèque de paroles › Importation de dossiers
@@ -228,7 +228,7 @@ Toutes les paroles trouvées sont mises en cache sur votre Mac et s’affichent 
 
 ### Traduction
 
-Les traductions fournies avec les paroles apparaissent sous chaque ligne. NetEase Cloud Music, QQ Music et Kugou traduisent en chinois ; la traduction automatique suit la langue de traduction que vous choisissez parmi 17. Les paroles flottantes, la fenêtre des paroles, l’encoche, la barre des menus et la Touch Bar décident chacune de les afficher ou non. Affichées par défaut quand les langues de votre Mac incluent le chinois.
+Les traductions fournies avec les paroles apparaissent sous chaque ligne. NetEase Cloud Music, QQ Music et Kugou traduisent en chinois ; la traduction automatique suit la langue de traduction que vous choisissez parmi 20. Les paroles flottantes, la fenêtre des paroles, l’encoche, la barre des menus et la Touch Bar décident chacune de les afficher ou non. Affichées par défaut quand la langue de l’app est le chinois ou, si elle suit le système, quand les langues de votre Mac incluent le chinois.
 
 - Réglages : Paroles › Langue › Langue de traduction
 - Réglages : Affichage des paroles › Paroles flottantes › Contenu › Traduction
@@ -238,17 +238,19 @@ Les traductions fournies avec les paroles apparaissent sous chaque ligne. NetEas
 
 ### Traduire si aucune traduction
 
-Quand aucune source n’a de traduction, les paroles sont traduites automatiquement. Sur macOS 15 ou ultérieur, avec la langue téléchargée, la traduction intégrée d’Apple s’en charge sur votre Mac et les paroles y restent ; sinon, les lignes à traduire sont envoyées à Google Traduction, puis à MyMemory. Les langues de traduction se téléchargent depuis la même carte.
+Quand aucune source n’a de traduction, les paroles sont traduites automatiquement. Sur macOS 15 ou ultérieur, avec la langue téléchargée, la traduction intégrée d’Apple s’en charge sur votre Mac et les paroles y restent ; sinon, les lignes à traduire sont envoyées à Google Traduction, puis à MyMemory. Les langues de traduction se téléchargent depuis la même carte. Dans « Sources de traduction », vous activez ou désactivez chaque source et les faites glisser dans l’ordre voulu. On y trouve aussi Microsoft Translator, DeepL et Niutrans, qui demandent votre propre clé API, ainsi que Bergamot, qui traduit sur votre Mac avec les modèles de traduction de Firefox. Google Traduction peut aussi utiliser votre propre clé API Google Cloud. Modèle d’IA envoie les paroles à un service compatible OpenAI que vous indiquez (OpenAI, Gemini, Claude, DeepSeek, OpenRouter, Groq, Qwen, Kimi, Zhipu GLM / Z.ai, SiliconFlow, Doubao / BytePlus), ou à un modèle qui tourne sur votre Mac avec Ollama ou LM Studio, auquel cas elles y restent. Si seuls la traduction Apple et Bergamot sont activés, les paroles ne sont jamais envoyées à un traducteur en ligne.
 
 - Désactivée par défaut
 - Réglages : Paroles › Langue › Traduire si non fournie
+- Réglages : Paroles › Langue › Sources de traduction
 - Réglages : Paroles › Langue › Langues de traduction
+- Réglages : Paroles › Langue › Modèles Bergamot
 
 <a id="feature-romanization"></a>
 
 ### Romanisation
 
-Romaji japonais, romanisation du coréen, pinyin du mandarin et jyutping cantonais, mot à mot au-dessous ou au-dessus des paroles, plus 18 autres langues comme le russe, le thaï, le grec et le hindi, selon le système officiel de chaque langue ou une norme ISO. La langue est déterminée ligne par ligne : une ligne en japonais dans une chanson chinoise est la seule annotée. Choisissez ici les langues à annoter ; avec une interface en chinois, le pinyin est désactivé au départ. Chaque affichage décide s’il la montre.
+Romaji japonais, romanisation du coréen, pinyin du mandarin, jyutping cantonais et Tâi-lô du minnan, mot à mot au-dessous ou au-dessus des paroles, plus 18 autres langues comme le russe, le thaï, le grec et le hindi, selon le système officiel de chaque langue ou une norme ISO. La langue est déterminée ligne par ligne : une ligne en japonais dans une chanson chinoise est la seule annotée. Choisissez ici les langues à annoter ; avec une interface en chinois, le pinyin est désactivé au départ. Chaque affichage décide s’il la montre.
 
 - Activée par défaut
 - Réglages : Paroles › Langue › Langues de romanisation
@@ -263,7 +265,7 @@ Romaji japonais, romanisation du coréen, pinyin du mandarin et jyutping cantona
 
 Affiche toutes les paroles chinoises en caractères simplifiés ou traditionnels, quelle que soit la langue de l’app.
 
-- Réglages : Paroles › Langue › Écriture chinoise
+- Réglages : Paroles › Langue › Convertir les caractères chinois
 
 <a id="feature-split-join-lines"></a>
 
@@ -360,13 +362,14 @@ Tant que le curseur est dans un champ de texte, les paroles de la Touch Bar peuv
 
 ### Fenêtre des paroles
 
-Des paroles en pleine page inspirées de la vue paroles d’Apple Music : illustration floutée en fond, toute la chanson qui défile jusqu’à la ligne en cours, duos séparés par chanteur, chœurs sur leur propre ligne, notes tenues qui gonflent et brillent. Le fond peut suivre l’illustration ou être uni, en dégradé ou en verre dépoli, et la graisse et la taille du texte, la couleur chantée, l’alignement, l’interligne ainsi que l’atténuation et le flou des autres lignes sont réglables. La romanisation et la traduction peuvent avoir chacune leur propre police, graisse et couleur. Ouvrez-la depuis l’icône de la barre des menus ou avec un raccourci. La colonne de droite peut passer à l’Historique de lecture : vos écoutes récentes sur Last.fm une fois connecté, sinon les scrobbles en attente. La fenêtre peut rester au premier plan ou passer en plein écran, et les lecteurs compatibles ont un réglage du volume en haut à droite. Avec Apple Music, le menu ⋯ propose aussi Ajouter à la bibliothèque et Suggérer moins souvent.
+Des paroles en pleine page inspirées de la vue paroles d’Apple Music : illustration floutée en fond, toute la chanson qui défile jusqu’à la ligne en cours, duos séparés par chanteur, chœurs sur leur propre ligne, notes tenues qui gonflent et brillent. Le fond peut suivre l’illustration ou être uni, en dégradé ou en verre dépoli, et la graisse et la taille du texte, la couleur chantée, l’alignement, l’interligne ainsi que l’atténuation et le flou des autres lignes sont réglables. La romanisation et la traduction peuvent avoir chacune leur propre police, graisse et couleur. Ouvrez-la depuis l’icône de la barre des menus ou avec un raccourci. La colonne de droite peut passer à l’Historique de lecture : vos écoutes récentes sur Last.fm ou ListenBrainz une fois connecté, sinon les scrobbles en attente. La fenêtre peut rester au premier plan ou passer en plein écran, et les lecteurs compatibles ont un réglage du volume en haut à droite. Avec Apple Music, le menu ⋯ propose aussi Ajouter à la bibliothèque et Suggérer moins souvent.
 
 - Réglages : Affichage des paroles › Fenêtre des paroles › Fenêtre des paroles
 - Réglages : Affichage des paroles › Fenêtre des paroles › Fond › Fond
 - Réglages : Raccourcis clavier › Ouvrir la fenêtre des paroles
 - Réglages : Affichage des paroles › Fenêtre des paroles › Disposition › Alignement
 - Réglages : Affichage des paroles › Fenêtre des paroles › Disposition › Taille des commandes
+- Réglages : Affichage des paroles › Fenêtre des paroles › Disposition › Taille du titre
 - Réglages : Affichage des paroles › Fenêtre des paroles › Police › Échelle du texte
 - Réglages : Affichage des paroles › Fenêtre des paroles › Disposition › Interligne
 - Réglages : Affichage des paroles › Fenêtre des paroles › Profondeur › Atténuer non chanté
@@ -411,7 +414,7 @@ La fenêtre mini peut disparaître en pause ou à l’arrêt et revenir au débu
 
 ### Illustration animée
 
-Les albums avec une illustration animée sur Apple Music, QQ Music ou NetEase Cloud Music s’animent aussi dans la fenêtre des paroles en taille complète, tout comme les albums dont Kugou Music a enregistré l’illustration animée quand vous les y avez écoutés. L’animation se met en pause en mode Économie d’énergie ou avec « Réduire les animations ». Vous pouvez voir la place prise par les animations téléchargées et les effacer. Vous pouvez choisir plusieurs sources : Apple Music et autres plateformes. Vous pouvez aussi l’activer ou la désactiver depuis le menu qui s’ouvre avec la flèche en bas à droite de la fenêtre des paroles.
+Les albums avec une illustration animée sur Apple Music, QQ Music ou NetEase Cloud Music s’animent aussi dans la fenêtre des paroles en taille complète, tout comme les albums dont Kugou Music a enregistré l’illustration animée quand vous les y avez écoutés. L’animation se met en pause en mode Économie d’énergie ou avec « Réduire les animations ». Vous pouvez voir la place prise par les animations téléchargées et les effacer. Vous pouvez choisir plusieurs sources : Apple Music et autres plateformes. Vous pouvez aussi l’activer ou la désactiver depuis le menu qui s’ouvre avec la flèche en bas à droite de la fenêtre des paroles.
 
 - Activée par défaut
 - Réglages : Affichage des paroles › Fenêtre des paroles › Illustration › Illustration animée
@@ -431,7 +434,7 @@ Quand un morceau a une vidéo Canvas en boucle sur Spotify, la fenêtre des paro
 
 ### Aperçu de vos écoutes entre deux morceaux
 
-Quand rien n’est en lecture, la fenêtre des paroles affiche le dernier morceau avec une ligne de ses paroles et un bouton Reprendre. Avec Last.fm connecté, elle affiche aussi votre temps d’écoute du jour, des 7 derniers jours et au total, une tendance sur 30 jours, « Ce jour-là » et vos écoutes récentes avec leur illustration.
+Quand rien n’est en lecture, la fenêtre des paroles affiche le dernier morceau avec une ligne de ses paroles et un bouton Reprendre. Avec Last.fm ou ListenBrainz connecté, elle affiche aussi votre temps d’écoute du jour, des 7 derniers jours et au total, une tendance sur 30 jours, « Ce jour-là » et vos écoutes récentes avec leur illustration.
 
 <a id="feature-look"></a>
 
@@ -552,7 +555,7 @@ Quand un morceau est instrumental, ou que la recherche est terminée sans trouve
 
 ### Titre du morceau quand il n’y a pas de paroles
 
-Quand un morceau est instrumental ou que la recherche ne trouve pas de paroles, les paroles flottantes affichent le titre et l’artiste à la place d’un message d’état. La barre des menus affiche le titre quand il n’y a pas de paroles ou que la recherche est en cours. Chacune a sa propre option ; celle de la barre des menus est activée par défaut.
+Quand un morceau est instrumental ou que la recherche ne trouve pas de paroles, les paroles flottantes affichent le titre et l’artiste à la place d’un message d’état. La barre des menus affiche le titre quand il n’y a pas de paroles ou que la recherche est en cours. Chacune a sa propre option ; celle de la barre des menus est activée par défaut.
 
 - Désactivée par défaut
 - Réglages : Affichage des paroles › Paroles flottantes › Comportement › Afficher le titre sans paroles
@@ -562,7 +565,7 @@ Quand un morceau est instrumental ou que la recherche ne trouve pas de paroles, 
 
 ### S’effacer pendant les pubs
 
-Pendant que le lecteur diffuse une pub, les paroles flottantes et la fenêtre des paroles mini peuvent se masquer et l’encoche se réduire à sa bande du haut ; le survol de l’encoche la développe toujours. Chacune a sa propre option.
+Pendant que le lecteur diffuse une pub, les paroles flottantes et la fenêtre des paroles mini peuvent se masquer et l’encoche se réduire à sa bande du haut ; le survol de l’encoche la développe toujours. Chacune a sa propre option.
 
 - Désactivée par défaut
 - Réglages : Affichage des paroles › Paroles flottantes › Comportement › Masquer pendant les pubs
@@ -609,7 +612,7 @@ Le titre et l’artiste de chaque nouveau morceau sortent de l’encoche un inst
 
 ### Paliers d’écoute
 
-Quand un morceau atteint sa 100ᵉ, 1 000ᵉ ou 10 000ᵉ écoute, ou que votre total Last.fm franchit un palier, l’encoche s’ouvre pour le fêter. Nécessite Last.fm connecté.
+Quand un morceau atteint sa 100ᵉ, 1 000ᵉ ou 10 000ᵉ écoute, ou que votre total d’écoutes franchit un palier, l’encoche s’ouvre pour le fêter. Nécessite Last.fm ou ListenBrainz connecté.
 
 - Activée par défaut
 - Réglages : Affichage des paroles › Encoche › Comportement › Paliers d’écoute
@@ -647,7 +650,7 @@ Quand l’encoche se développe sous le pointeur, la zone des paroles devient un
 
 ### Onde audio qui suit la musique
 
-L’onde audio de l’encoche suit le son réellement joué par le lecteur, répartie en cinq bandes des graves aux aigus (macOS 14.2 ou ultérieur). Lyrimuse lit uniquement le volume et n’enregistre aucun son ; macOS demande une fois l’autorisation d’enregistrer l’audio du système. Ce qui ne joue pas sur ce Mac, comme la lecture sur un iPhone, garde une onde calée sur les paroles.
+L’onde audio de l’encoche suit le son réellement joué par le lecteur, répartie en cinq bandes des graves aux aigus (macOS 14.2 ou ultérieur). Lyrimuse lit uniquement le volume et n’enregistre aucun son ; macOS demande une fois l’autorisation d’enregistrer l’audio du système. Ce qui ne joue pas sur ce Mac, comme la lecture sur un iPhone, garde une onde calée sur les paroles.
 
 - Désactivée par défaut
 - Réglages : Affichage des paroles › Encoche › Gauche › Suivre la musique
@@ -671,17 +674,18 @@ Les paroles dans un navigateur web. « Paroles web » affiche exactement ce qu
 
 <a id="feature-players"></a>
 
-### 25 lecteurs, au choix ou détectés automatiquement
+### 30 lecteurs, au choix ou détectés automatiquement
 
-Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Soda Music, LX Music, any-listen, KKBOX, Amazon Music, reAMP dans l’esprit de Winamp, VOX, lecteur local sans perte et haute résolution, Pine Player, lecteur local gratuit qui lit presque tous les formats, foobar2000, lecteur local classique venu de Windows, Cog, lecteur local open source qui lit aussi les formats chiptune et tracker, Swinsian, lecteur local conçu pour les grandes bibliothèques, Plexamp, le lecteur de musique de Plex pour votre propre serveur, MyGo Music, lecteur open source qui lit les fichiers locaux et ajoute d’autres sources par des plugins, Audirvana, lecteur haute résolution pour audiophiles, Serato DJ, logiciel de DJ très utilisé par les DJ professionnels, IINA, lecteur multimédia open source basé sur mpv, Kaset, l’app YouTube Music, Pear Desktop, une app de bureau open source pour YouTube Music, et WeRead pour les livres audio. Choisissez-en plusieurs à la fois, ou laissez le mode automatique suivre ce que macOS affiche comme « À l’écoute ». La radio d’Apple Music fonctionne aussi : le nom et le logo de la station s’affichent pendant que l’animateur parle.
+Apple Music, Spotify, QQ Music, NetEase Cloud Music, Kugou, Kuwo, Bodian Music, Soda Music, LX Music, Any Listen, KKBOX, StreetVoice, Amazon Music, reAMP dans l’esprit de Winamp, VOX, lecteur local sans perte et haute résolution, Pine Player, lecteur local gratuit qui lit presque tous les formats, foobar2000, lecteur local classique venu de Windows, Cog, lecteur local open source qui lit aussi les formats chiptune et tracker, Swinsian, lecteur local conçu pour les grandes bibliothèques, Plexamp, le lecteur de musique de Plex pour votre propre serveur, MyGo Music, lecteur open source qui lit les fichiers locaux et ajoute d’autres sources par des plugins, Audirvana, lecteur haute résolution pour audiophiles, Serato DJ, logiciel de DJ très utilisé par les DJ professionnels, IINA, lecteur multimédia open source basé sur mpv, VLC, lecteur multimédia open source de VideoLAN, Kaset, l’app YouTube Music, Pear Desktop, une app de bureau open source pour YouTube Music, ytm-rs, un client YouTube Music natif écrit en Rust, WeRead pour les livres audio, et Apple Podcasts, intégrée à macOS (ses épisodes ne sont pas traités comme des morceaux, mais lorsque Podcasts a mis en cache la transcription d’un épisode, elle s’affiche mot à mot). Choisissez-en plusieurs à la fois, ou laissez le mode automatique suivre ce que macOS affiche comme « À l’écoute ». La radio d’Apple Music fonctionne aussi : le nom et le logo de la station s’affichent pendant que l’animateur parle. Les épisodes de podcast de Spotify affichent leur titre, le nom de l’émission et la pochette, et si Spotify dispose d’une transcription synchronisée, elle s’affiche mot à mot.
 
 - Réglages : Lecteur › Apps de musique
+- Réglages : Lecteur › Apps de musique › Choisissez les versions à détecter
 
 <a id="feature-web-players"></a>
 
 ### YouTube Music et Spotify Web dans votre navigateur
 
-Associez une fois votre navigateur, et la musique qu’il joue a aussi ses paroles, en suivant la progression de la page elle-même. Une vérification en un clic vous indique d’abord si ce navigateur peut être contrôlé. Pendant les pubs, l’encoche affiche le temps restant et de quelle pub il s’agit. YouTube Music et Spotify installés comme apps depuis Chrome, Edge ou Brave sont reconnus sans jumelage.
+Associez une fois votre navigateur, et la musique qu’il joue a aussi ses paroles, en suivant la progression de la page elle-même. Une vérification en un clic vous indique d’abord si ce navigateur peut être contrôlé. Pendant les pubs, l’encoche affiche le temps restant et de quelle pub il s’agit. YouTube Music et Spotify installés comme apps depuis Chrome, Edge ou Brave sont reconnus sans jumelage. Dans Firefox et les navigateurs basés sur Firefox (Zen, LibreWolf, Floorp, Waterfox), installez l’extension Lyrimuse au lieu d’associer le navigateur : https://addons.mozilla.org/firefox/addon/lyrimuse-bridge/
 
 - Désactivée par défaut
 - Réglages : Lecteur › Web
@@ -710,18 +714,19 @@ Les lecteurs absents de la liste peuvent être ajoutés à vos lecteurs de confi
 
 ### Des autorisations, seulement si nécessaire
 
-Apple Music, Spotify, Kaset, VOX, Swinsian et Audirvana ont besoin de l’autorisation d’automatisation pour lire ce qui est en cours. QQ Music, Kuwo, NetEase Cloud Music et Kugou ont besoin de l’accès complet au disque pour leurs paroles enregistrées et leurs files d’attente, et Soda Music, VOX et Cog pour leurs files d’attente ; Kuwo s’en sert aussi pour ses favoris et ses illustrations locales. Le calibrage de la progression pour Amazon Music, Pine Player, Cog et IINA, la liste de lecture de Pine Player, les boutons Aléatoire, Répéter et Favori de QQ Music, Kuwo Music, NetEase Cloud Music, Kugou Music, Soda Music, Amazon Music, reAMP, Pine Player, foobar2000, Cog, any-listen et IINA, le volume de foobar2000 et de Cog, et les boutons de lecture de QQ Music, Kuwo Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, any-listen et IINA quand une autre app détient « À l’écoute » demandent l’autorisation Accessibilité. Les lecteurs web ont besoin de l’automatisation pour le navigateur et de son option « Autoriser JavaScript venant des événements Apple ». Serato DJ a besoin de l’accès au « Réseau local » la première fois. Une fois le serveur API de Pear Desktop activé et « Autoriser » cliqué dans Pear Desktop, Lyrimuse reconnaît les clips et les podcasts et prépare les paroles des prochains morceaux. Les autres lecteurs n’ont besoin de rien. Les Réglages indiquent l’état actuel de chacune.
+Apple Music, Spotify, Kaset, VOX, Swinsian et Audirvana ont besoin de l’autorisation d’automatisation pour lire ce qui est en cours. QQ Music, Kuwo, NetEase Cloud Music et Kugou ont besoin de l’accès complet au disque pour leurs paroles enregistrées et leurs files d’attente, et Soda Music, VOX et Cog pour leurs files d’attente ; Kuwo s’en sert aussi pour ses favoris et ses illustrations locales. Apple Podcasts en a besoin pour afficher mot à mot les transcriptions des épisodes. StreetVoice s’en sert pour la durée, les paroles et la page de chaque morceau. Le calibrage de la progression pour Amazon Music, Pine Player, Cog et IINA, la liste de lecture de Pine Player, les boutons Aléatoire, Répéter et Favori de QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Kugou Music, Soda Music, Amazon Music, reAMP, Pine Player, foobar2000, Cog, Any Listen et IINA, le volume de foobar2000 et de Cog, et les boutons de lecture de QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, Any Listen et IINA quand une autre app détient « À l’écoute » demandent l’autorisation Accessibilité. Les lecteurs web ont besoin de l’automatisation pour le navigateur et de son option « Autoriser JavaScript venant des événements Apple ». Firefox et les navigateurs basés sur Firefox n’ont besoin ni de l’une ni de l’autre, seulement de l’extension Lyrimuse. Serato DJ a besoin de l’accès au « Réseau local » la première fois. Une fois le serveur API de Pear Desktop activé et « Autoriser » cliqué dans Pear Desktop, Lyrimuse reconnaît les clips et les podcasts et prépare les paroles des prochains morceaux. Une fois Stream Deck activé dans « Connexions », dans les paramètres de ytm-rs, Lyrimuse lit et règle Aléatoire, Répéter, Favori et le volume, et la synchro gagne en précision. Les autres lecteurs n’ont besoin de rien. Les Réglages indiquent l’état actuel de chacune. VLC n’utilise l’autorisation d’automatisation que pour le volume et pour les boutons de lecture quand une autre app occupe « À l’écoute ». Les boutons Aléatoire et Répéter de VLC et la lecture de sa liste de lecture pour préparer les paroles suivantes ne fonctionnent que si Lyrimuse a déjà l’autorisation Accessibilité.
 
 - Réglages : Lecteur › Autorisations et services › Autorisation d’automatisation
 - Réglages : Lecteur › Autorisations et services › Accès complet au disque
 - Réglages : Lecteur › Autorisations et services › Accessibilité
 - Réglages : Lecteur › Autorisations et services › API de Pear Desktop
+- Réglages : Lecteur › Autorisations et services › API de ytm-rs
 
 <a id="feature-controls"></a>
 
 ### Commandes de lecture et navigation dans le morceau
 
-Lancez la lecture, mettez en pause, changez de morceau et faites glisser la barre de progression depuis la fenêtre des paroles ou l’encoche développée. Aléatoire, Répéter, Favori et le volume dépendent du lecteur : Apple Music, Spotify, Kaset, QQ Music, Kuwo Music, Amazon Music, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, Pear Desktop, IINA, any-listen et YouTube Music dans un navigateur en prennent en charge une partie ou la totalité, et NetEase Cloud Music, Kugou Music, Soda Music, LX Music et MyGo Music ont Favori, LX Music ayant aussi le volume une fois Open API activé dans ses réglages. Lecture, pause, morceau suivant ou précédent et Favori peuvent avoir des raccourcis globaux. Quand quelque chose comme une vidéo dans le navigateur détient « À l’écoute », la lecture, la pause et le changement de morceau pour QQ Music, Kuwo Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, any-listen et IINA passent par leurs propres menus ou barre de lecture, et la navigation dans le morceau n’est pas disponible.
+Lancez la lecture, mettez en pause, changez de morceau et faites glisser la barre de progression depuis la fenêtre des paroles ou l’encoche développée. Aléatoire, Répéter, Favori et le volume dépendent du lecteur : Apple Music, Spotify, Kaset, QQ Music, Kuwo Music, Bodian Music, Amazon Music, reAMP, VOX, Pine Player, foobar2000, Cog, Swinsian, Plexamp, Pear Desktop, ytm-rs, IINA, Any Listen, VLC et YouTube Music dans un navigateur en prennent en charge une partie ou la totalité, et NetEase Cloud Music, Kugou Music, Soda Music, LX Music et MyGo Music ont Favori, LX Music ayant aussi le volume une fois Open API activé dans ses réglages. Lecture, pause, morceau suivant ou précédent et Favori peuvent avoir des raccourcis globaux. Quand quelque chose comme une vidéo dans le navigateur détient « À l’écoute », la lecture, la pause et le changement de morceau pour QQ Music, Kuwo Music, Bodian Music, NetEase Cloud Music, Soda Music, Pine Player, foobar2000, Cog, MyGo Music, Any Listen et IINA passent par leurs propres menus ou barre de lecture, et la navigation dans le morceau n’est pas disponible. Pour VLC, elles passent par son AppleScript.
 
 - Réglages : Affichage des paroles › Encoche › Développé › Commandes de lecture
 - Réglages : Raccourcis clavier › Lecture/Pause
@@ -734,7 +739,7 @@ Lancez la lecture, mettez en pause, changez de morceau et faites glisser la barr
 
 ### Ouvrir la page du morceau en un clic
 
-Un clic dans le menu ⋯ ouvre le morceau, son album ou son artiste sur la plateforme d’où vous écoutez. Apple Music et KKBOX s’ouvrent dans leur propre app, et Spotify va au morceau dans son app ; le reste s’ouvre sur le web : albums et artistes Spotify, QQ Music, Soda Music, Amazon Music et YouTube Music. Kuwo, NetEase Cloud Music et Kugou n’ont que la page du morceau.
+Un clic dans le menu ⋯ ouvre le morceau, son album ou son artiste sur la plateforme d’où vous écoutez. Apple Music et KKBOX s’ouvrent dans leur propre app, et Spotify va au morceau dans son app ; le reste s’ouvre sur le web : albums et artistes Spotify, QQ Music, Soda Music, Amazon Music et YouTube Music. Kuwo, Bodian Music, NetEase Cloud Music et Kugou n’ont que la page du morceau.
 
 <a id="feature-about-panels"></a>
 
@@ -761,9 +766,17 @@ Pour chaque lecteur : ouvrir le lecteur à l’ouverture de Lyrimuse, ouvrir Ly
 
 ### Scrobbles Last.fm et profil d’écoute
 
-Connectez Last.fm en un clic, sans jeton à copier. Consultez vos écoutes du jour, de la semaine et de tous les temps, des classements d’artistes, d’albums et de morceaux avec leur évolution, et l’Empreinte : une carte thermique de l’année où cliquer sur un jour liste ses morceaux les plus écoutés, vos heures d’écoute, l’origine de vos artistes, et « Ce jour-là ». Adorez n’importe quel morceau récent d’un clic.
+Connectez Last.fm en un clic, sans jeton à copier. Consultez vos écoutes du jour, des 7 derniers jours et de tous les temps, des classements d’artistes, d’albums et de morceaux avec leur évolution, et l’Empreinte : une carte thermique de l’année où cliquer sur un jour liste ses morceaux les plus écoutés, vos heures d’écoute, l’origine de vos artistes, et « Ce jour-là ». Adorez n’importe quel morceau récent d’un clic. Quand les statistiques sont indisponibles, les scrobbles récents listent ce qui a été envoyé depuis ce Mac, et Aujourd’hui et 7 derniers jours comptent les scrobbles de ce Mac.
 
 - Désactivée par défaut
+- Réglages : Last.fm › Infos du compte
+- Réglages : Last.fm › Scrobbler sur Last.fm
+- Réglages : Last.fm › Statistiques › Scrobbles récents
+- Réglages : Last.fm › Classements › Les plus écoutés
+- Réglages : Last.fm › Empreinte › Empreinte d’écoute
+- Réglages : Last.fm › Empreinte › Heures d’écoute
+- Réglages : Last.fm › Empreinte › Régions des artistes
+- Réglages : Last.fm › Empreinte › Ce jour-là
 - Réglages : Last.fm › Règles › Règles de scrobble
 
 <a id="feature-scrobble-rules"></a>
@@ -781,16 +794,38 @@ Comptez une écoute à 50 %, 75 %, 90 % ou seulement à la fin ; décidez du
 
 ### Chaque écoute d’abord enregistrée en local
 
-Les écoutes faites quand Last.fm n’est pas connecté sont enregistrées sur votre Mac ; une fois connecté, cliquez sur Rattraper sous « Scrobbles en attente » dans la page Last.fm. Une écoute qui n’a peut-être pas atteint Last.fm alors que le compte était connecté est vérifiée auprès de Last.fm et renvoyée automatiquement. Si l’API de lecture de Last.fm est indisponible, elles ne peuvent pas être vérifiées : elles apparaissent dans la page Last.fm et ne sont envoyées qu’en cliquant sur « Envoyer quand même », ce qui peut créer des doublons. Last.fm n’accepte que les écoutes des deux dernières semaines environ.
+Les écoutes faites quand Last.fm n’est pas connecté sont enregistrées sur votre Mac ; une fois connecté, cliquez sur Rattraper sous « Scrobbles en attente » dans la page Last.fm. Une écoute qui n’a peut-être pas atteint Last.fm alors que le compte était connecté est vérifiée auprès de Last.fm et renvoyée automatiquement. Si l’API de lecture de Last.fm est indisponible, elles ne peuvent pas être vérifiées : elles apparaissent dans la page Last.fm et ne sont envoyées qu’en cliquant sur « Envoyer quand même », ce qui peut créer des doublons. Last.fm n’accepte que les écoutes des deux dernières semaines environ. Il en va de même pour ListenBrainz : tant que l’envoi est suspendu ou qu’aucun jeton n’est saisi, les écoutes restent sur votre Mac et peuvent être envoyées plus tard depuis « Scrobbles en attente » sur la page ListenBrainz.
+
+- Réglages : Last.fm › Écoutes à rattraper
+- Réglages : ListenBrainz › Écoutes à rattraper
 
 <a id="feature-listenbrainz"></a>
 
 ### Scrobbler aussi vers ListenBrainz
 
-Chaque écoute part vers Last.fm et ListenBrainz à partir de la même lecture, pour que les deux concordent. Les écoutes que votre iPhone envoie à Last.fm peuvent aussi être copiées dans ListenBrainz. Dans Labo, dans la barre latérale.
+Chaque écoute part vers Last.fm et ListenBrainz à partir de la même lecture, pour que les deux concordent. Avec Last.fm Pro, les écoutes que votre iPhone envoie à Last.fm peuvent aussi être copiées dans ListenBrainz. Sa page affiche aussi vos écoutes du jour, des 7 derniers jours et au total, ainsi que les écoutes récentes avec pochette. Comme sur la page Last.fm, une ligne ouvre la page de son enregistrement, les écoutes successives d’un même morceau sont regroupées en une ligne et un clic droit l’ouvre ou le lit dans votre app de musique. Vous pouvez aussi mettre un coup de cœur sur ListenBrainz, voir combien de fois vous avez écouté le morceau en cours et parcourir une carte thermique d’écoute tirée de tout votre historique. Elle affiche aussi les classements de vos artistes, albums et morceaux les plus écoutés sur les 7 derniers jours, les 30 derniers jours, les 12 derniers mois ou depuis toujours, ainsi que vos heures d’écoute, l’origine de vos artistes et Ce jour-là, avec les mêmes vues que la page Last.fm ; classements, heures d’écoute et origine des artistes sont calculés sur ce Mac à partir de votre historique, de la même façon que sur Last.fm. Vous pouvez choisir les lecteurs envoyés à ListenBrainz (séparément de Last.fm), rattraper les écoutes conservées sur ce Mac et être averti lorsque ListenBrainz est connecté à Spotify ou importe depuis Last.fm, ce qui enregistrerait les morceaux deux fois. Le moment d’envoi et les morceaux de moins de 30 secondes se règlent à part de Last.fm ; le mode de correspondance offre les mêmes choix que Last.fm (Intelligent, Personnalisé, Brut) et envoie l’artiste et le titre avec la même graphie, ainsi que les identifiants MusicBrainz de l’enregistrement et des artistes. Vous pouvez suspendre l’envoi ; les écoutes restent sur ce Mac et pourront être envoyées plus tard. Cliquez sur le nombre d’écoutes pour voir la date de chacune, et faites un clic droit pour supprimer une écoute. Vous êtes aussi prévenu quand ListenBrainz n’importe plus depuis Spotify alors que Spotify est exclu ici. Avant la connexion, la page présente ce qu’elle apporte. Avant de rattraper les écoutes, « Scrobbles en attente » liste celles qui seront envoyées. Avec les deux comptes connectés, vous pouvez synchroniser manuellement les écoutes présentes d’un seul côté ; la synchronisation depuis Last.fm nécessite Last.fm Pro, et une confirmation est demandée avant d’envoyer vers Last.fm. Chaque sens peut aussi se synchroniser automatiquement toutes les heures, uniquement pour les écoutes faites après l’activation ; s’il s’arrête, la raison s’affiche sur cette ligne et dans la barre latérale. Vous pouvez aussi importer un historique Last.fm exporté avec lastfm.ghan.nl ou lastfmstats.com (JSON ou CSV). Après un aperçu, seules les écoutes absentes de ListenBrainz sont envoyées, et le fichier n’est lu que sur ce Mac. Tant que Last.fm est connecté et que rien n’a été importé, la page suggère cette étape. Si ListenBrainz compte peu d’écoutes, l’importateur Last.fm de ListenBrainz est aussi proposé, avec cinq étapes guidées (suspendre l’envoi, connecter, attendre « Synced », déconnecter, rattraper) et la progression de l’import, pour que rien ne soit enregistré deux fois. Dans Plateformes liées.
 
 - Désactivée par défaut
-- Réglages : Labo › ListenBrainz › Infos du compte
+- Réglages : ListenBrainz › Infos du compte
+- Réglages : ListenBrainz › Envoyer les écoutes à ListenBrainz
+- Réglages : ListenBrainz › Statistiques › Écoutes récentes
+- Réglages : ListenBrainz › Statistiques › Historique d’écoute
+- Réglages : ListenBrainz › Classements › Les plus écoutés
+- Réglages : ListenBrainz › Empreinte › Empreinte d’écoute
+- Réglages : ListenBrainz › Empreinte › Heures d’écoute
+- Réglages : ListenBrainz › Empreinte › Régions des artistes
+- Réglages : ListenBrainz › Empreinte › Ce jour-là
+- Réglages : Affichage des paroles › Fenêtre des paroles › Contenu › Source des statistiques
+- Réglages : ListenBrainz › Règles › Règles d’envoi
+- Réglages : ListenBrainz › Règles › Mode de correspondance
+- Réglages : ListenBrainz › Règles › Moment de l’envoi
+- Réglages : ListenBrainz › Règles › Envoyer les morceaux de moins de 30 s
+- Réglages : ListenBrainz › Règles › Lecteurs à envoyer
+- Réglages : ListenBrainz › Règles › Synchroniser depuis Last.fm
+- Réglages : Last.fm › Règles › Synchroniser depuis ListenBrainz
+- Réglages : ListenBrainz › Règles › Synchroniser automatiquement
+- Réglages : Last.fm › Règles › Synchroniser automatiquement
+- Réglages : ListenBrainz › Règles › Importer depuis un fichier
 
 <a id="feature-discord"></a>
 
@@ -864,12 +899,18 @@ Les Réglages, la fenêtre des paroles, le Gestionnaire de paroles et le panneau
 
 ### Raccourcis clavier globaux
 
-Afficher ou masquer chaque type de paroles (ou toutes à la fois, pour les réunions et le partage d’écran), ouvrir la fenêtre des paroles et le Gestionnaire de paroles, rechercher, le minutage, la lecture, Favori et le passage au lecteur peuvent tous avoir un raccourci. Aucun n’est attribué par défaut.
+Afficher ou masquer chaque type de paroles (ou toutes à la fois, pour les réunions et le partage d’écran), ouvrir la fenêtre des paroles et le Gestionnaire de paroles, rechercher, le minutage, la lecture, le saut de 10 secondes ou de ligne en ligne, la copie de la ligne en cours, Favori et le passage au lecteur peuvent tous avoir un raccourci. Aucun n’est attribué par défaut.
 
 - Réglages : Raccourcis clavier › Ouvrir les réglages
 - Réglages : Raccourcis clavier › Masquer/rétablir toutes les paroles
 - Réglages : Raccourcis clavier › Basculer vers le lecteur
 - Réglages : Raccourcis clavier › Ouvrir/fermer le panneau de la barre des menus
+- Réglages : Raccourcis clavier › Reculer de 10 secondes
+- Réglages : Raccourcis clavier › Avancer de 10 secondes
+- Réglages : Raccourcis clavier › Ligne précédente
+- Réglages : Raccourcis clavier › Ligne suivante
+- Réglages : Raccourcis clavier › Réécouter la ligne
+- Réglages : Raccourcis clavier › Copier la ligne actuelle
 
 <a id="feature-deep-links"></a>
 
@@ -889,7 +930,7 @@ Tapez en haut de la barre latérale des réglages pour aller directement à un r
 
 ### Panneau de la barre des menus
 
-Cliquez sur l’icône de la barre des menus pour ouvrir un panneau inspiré du centre de contrôle de macOS : une carte de lecture avec pochette, paroles, progression et commandes, et des tuiles qui activent ou désactivent chaque type de paroles et de fenêtre. Maintenez une tuile enfoncée ou faites un clic droit pour la retourner et accéder à ses réglages courants. Organisez-le à votre façon : faites glisser les tuiles pour les déplacer, un coin pour les redimensionner, et ajoutez ou retirez des tuiles et des boutons de la barre du bas. La barre d’espace et les flèches contrôlent la lecture et décalent les paroles, et un raccourci peut ouvrir le panneau.
+Cliquez sur l’icône de la barre des menus pour ouvrir un panneau inspiré du centre de contrôle de macOS : une carte de lecture avec pochette, paroles, progression et commandes, et des tuiles qui activent ou désactivent chaque type de paroles et de fenêtre. Maintenez une tuile enfoncée ou faites un clic droit pour la retourner et accéder à ses réglages courants. Organisez-le à votre façon : faites glisser les tuiles pour les déplacer, un coin pour les redimensionner, et ajoutez ou retirez des tuiles et des boutons de la barre du bas. La barre d’espace et les flèches contrôlent la lecture et décalent les paroles, et un raccourci peut ouvrir le panneau.
 
 - Activée par défaut
 - Réglages : Raccourcis clavier › Ouvrir/fermer le panneau de la barre des menus
@@ -900,10 +941,11 @@ Cliquez sur l’icône de la barre des menus pour ouvrir un panneau inspiré du 
 
 ### Icône de la barre des menus
 
-Douze icônes en trois tailles, qui bougent avec la musique pendant la lecture, ou la pochette de ce qui est en cours. Les actions courantes se trouvent dans son menu.
+Douze icônes en trois tailles, qui bougent avec la musique pendant la lecture, ou l’icône de l’app en couleur, ou la pochette de ce qui est en cours. Les actions courantes se trouvent dans son menu.
 
 - Activée par défaut
 - Réglages : Général › Barre des menus et Dock › Icône de la barre des menus
+- Réglages : Général › Barre des menus et Dock › Icône de l’app
 - Réglages : Général › Barre des menus et Dock › Illustration d’album
 - Réglages : Général › Barre des menus et Dock › Taille de l’icône
 - Réglages : Général › Barre des menus et Dock › Animer l’icône
@@ -957,7 +999,7 @@ Exportez tous vos réglages dans un seul fichier, enregistré par défaut sur iC
 
 ### Mises à jour automatiques
 
-Recherche les nouvelles versions chaque jour, les télécharge en arrière-plan, puis les installe et redémarre une fois la lecture arrêtée depuis un moment et l’écran verrouillé, l’économiseur d’écran actif, le Mac tout juste sorti de veille ou inutilisé. Depuis la page Mise à jour du logiciel, lisez les notes et installez tout de suite. Si le téléchargement automatique est désactivé, une pastille sur l’icône de la barre des menus et une notification vous signalent chaque nouvelle version. Après une mise à jour majeure ou mineure, le panneau de la barre des menus affiche un avis à sa première ouverture ; cliquez dessus pour voir les nouveautés.
+Recherche les nouvelles versions chaque jour, les télécharge en arrière-plan, puis les installe et redémarre une fois la lecture arrêtée depuis un moment et l’écran verrouillé, l’économiseur d’écran actif, le Mac tout juste sorti de veille ou inutilisé. Depuis la page Mise à jour du logiciel, lisez les notes et installez tout de suite. Si le téléchargement automatique est désactivé, une pastille sur l’icône de la barre des menus et une notification vous signalent chaque nouvelle version. Après une mise à jour majeure ou mineure, le panneau de la barre des menus affiche un avis à sa première ouverture ; cliquez dessus pour voir les nouveautés.
 
 - Activée par défaut
 - Réglages : Mise à jour du logiciel › Réglages de mise à jour › Vérifier automatiquement
@@ -971,6 +1013,14 @@ Recevez les préversions en avance pour essayer les nouveautés avant tout le mo
 
 - Désactivée par défaut
 - Réglages : Mise à jour du logiciel › Réglages de mise à jour › Mises à jour bêta
+
+<a id="feature-update-source"></a>
+
+### Source des mises à jour
+
+Récupérez les mises à jour sur GitHub ou sur un miroir hébergé chez Cloudflare. En mode Automatique, Cloudflare est essayé en premier en Chine continentale et GitHub ailleurs ; si l’un est injoignable, l’autre est consulté.
+
+- Réglages : Mise à jour du logiciel › Réglages de mise à jour › Source des mises à jour
 
 <a id="feature-diagnostics"></a>
 
@@ -993,7 +1043,7 @@ Au plus une fois par jour, envoie la version, macOS, les fonctions activées et 
 
 ## Tous les réglages
 
-Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au total. Tapez un nom dans le champ de recherche en haut de la barre latérale des Réglages pour y aller directement.
+Tous les réglages de la fenêtre Réglages, classés par emplacement : 401 au total. Tapez un nom dans le champ de recherche en haut de la barre latérale des Réglages pour y aller directement.
 
 ### Paroles › Source
 
@@ -1008,9 +1058,11 @@ Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au 
 ### Paroles › Langue
 
 - **Langue de traduction**
-- **Traduire si non fournie** : Traduit d’abord sur ce Mac, puis en ligne si ce n’est pas possible
+- **Traduire si non fournie** : Traduit dans l’ordre défini
+- **Sources de traduction** : Essayées dans l’ordre, de haut en bas
 - **Langues de traduction** : Langues système pour la traduction sur l’appareil
-- **Écriture chinoise**
+- **Modèles Bergamot** : Utilise les modèles de traduction de Firefox, à télécharger par langue
+- **Convertir les caractères chinois**
 - **Langues de romanisation**
 - **Romanisation du japonais** : Romaji, ou hiragana sur les kanji seulement
 - **Position de la prononciation** : Affiche la prononciation au-dessus ou au-dessous du texte
@@ -1042,6 +1094,10 @@ Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au 
 - **Ajouter…** : Choisissez-en une dans Applications, sans attendre qu’elle joue
 - **Alertes de nouveaux lecteurs**
 
+### Lecteur › Apps de musique
+
+- **Choisissez les versions à détecter**
+
 ### Lecteur › Web
 
 - **Passer les pubs** : Les pubs pouvant être passées le sont dès leur apparition
@@ -1053,6 +1109,7 @@ Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au 
 - **Accessibilité**
 - **Open API de LX Music** : Lyrimuse lit la position de lecture de LX Music et règle son volume via cette API
 - **API de Pear Desktop** : Lyrimuse lit dans Pear Desktop l’identifiant et le type du morceau en cours et la file d’attente via cette API
+- **API de ytm-rs** : Lyrimuse lit l’état de lecture de ytm-rs et contrôle Aléatoire, Répéter, Favori et le volume via cette API
 - **Moteur de paroles** : Lit l’état de lecture et récupère paroles et illustrations
 
 ### Lecteur › Lancer et quitter
@@ -1104,6 +1161,7 @@ Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au 
 - **Épaisseur du contour**
 - **Opacité du texte**
 - **Couleur non chantée**
+- **Couleur traduction**
 - **Couleur de fond**
 - **Fond dépoli**
 - **Densité du verre**
@@ -1283,6 +1341,7 @@ Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au 
 - **Position des commandes**
 - **Afficher le bouton « Plus »** : Touchez-le pour passer à la position de lecture, au calibrage des paroles, Favori, Aléatoire/Répéter et Volume. Les éléments non pris en charge par le lecteur actuel sont masqués
 - **Masquer la Control Strip une fois déployé** : Les paroles occupent toute la Touch Bar. Pour accéder à la luminosité, au volume et aux autres boutons système, touchez d’abord ✕ à gauche pour les replier
+- **Masquer le bouton Réduire** : Le bouton Réduire n’apparaît plus à gauche des paroles. Réduisez depuis l’extrémité gauche de la page « Plus » ou avec le raccourci
 - **Control Strip** : Ajoutez, supprimez ou réorganisez les boutons de luminosité, de volume et autres à droite de la Touch Bar dans Réglages Système › Clavier › Réglages de la Touch Bar…
 
 ### Affichage des paroles › Touch Bar › Couleur
@@ -1294,7 +1353,8 @@ Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au 
 ### Affichage des paroles › Touch Bar › Comportement
 
 - **Développer au début de la lecture** : Affiche les paroles à la reprise après une pause. Changer de morceau pendant la lecture ne les développe pas, et les paroles réduites manuellement le restent
-- **Réduire en pause** : Se réduit au bouton de la Control Strip après 10 secondes de pause, et se développe à la reprise
+- **Réduire en pause** : Se réduit au bouton de la Control Strip après la durée de pause choisie, et se développe à la reprise
+- **Délai avant réduction**
 - **Réduire si instrumental ou sans paroles** : Se réduit seulement une fois l’absence de paroles confirmée, et se développe dès que des paroles sont trouvées. Reste affiché pendant la recherche
 - **Réduire pendant la saisie** : Se réduit tant que le curseur est dans un champ de texte pour laisser voir les candidats de la méthode de saisie et les suggestions, puis se développe quand vous en sortez. Nécessite l’autorisation « Accessibilité »
 
@@ -1303,6 +1363,13 @@ Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au 
 - **Fenêtre des paroles**
 - **Paroles web** : Afficher la fenêtre des paroles dans un navigateur web
 - **Par défaut**
+
+### Affichage des paroles › Fenêtre des paroles › Contenu
+
+- **Source des statistiques**
+- **Romanisation**
+- **Traduction**
+- **Barre de progression** (taille mini uniquement) : Si désactivée, n’apparaît qu’avec les commandes de lecture au survol
 
 ### Affichage des paroles › Fenêtre des paroles › Paroles web
 
@@ -1332,8 +1399,8 @@ Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au 
 - **Taille traduction** (taille complète uniquement)
 - **Police romanisation** (taille complète uniquement)
 - **Police traduction** (taille complète uniquement)
-- **Graisse romanisation** (taille complète uniquement) : « Comme les paroles » est deux graisses plus fin que les paroles
-- **Graisse traduction** (taille complète uniquement) : « Comme les paroles » est une graisse plus fin que les paroles
+- **Graisse romanisation** (taille complète uniquement) : « Comme les paroles » est deux graisses plus fin que les paroles
+- **Graisse traduction** (taille complète uniquement) : « Comme les paroles » est une graisse plus fin que les paroles
 
 ### Affichage des paroles › Fenêtre des paroles › Disposition
 
@@ -1344,6 +1411,7 @@ Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au 
 - **Traduction** (taille complète uniquement)
 - **Alignement** (taille complète uniquement) : Alignement des paroles en taille complète ; « Auto » suit les voix du duo
 - **Taille des commandes** (taille complète uniquement) : Agrandit les commandes de lecture et les autres boutons, y compris dans les paroles web
+- **Taille du titre** (taille complète uniquement) : Agrandit le titre et l’artiste, y compris dans les paroles web
 
 ### Affichage des paroles › Fenêtre des paroles › Comportement
 
@@ -1371,12 +1439,6 @@ Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au 
 - **Atténuer non chanté** (taille complète uniquement) : À quel point les lignes à venir sont plus sombres que la ligne en cours
 - **Atténuer chanté** (taille complète uniquement) : À quel point les lignes déjà chantées sont plus sombres que la ligne en cours
 - **Flou** (taille complète uniquement)
-
-### Affichage des paroles › Fenêtre des paroles › Contenu
-
-- **Romanisation**
-- **Traduction**
-- **Barre de progression** (taille mini uniquement) : Si désactivée, n’apparaît qu’avec les commandes de lecture au survol
 
 ### Affichage des paroles › Fenêtre des paroles › En-tête
 
@@ -1420,13 +1482,20 @@ Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au 
 - **Réinitialiser le décalage**
 - **Pas** : Écart par appui
 - **Lecture/Pause**
-- **Morceau suivant**
-- **Morceau précédent**
 - **Ajouter/retirer des favoris**
+- **Morceau précédent**
+- **Morceau suivant**
+- **Reculer de 10 secondes**
+- **Avancer de 10 secondes**
+- **Ligne précédente**
+- **Ligne suivante**
+- **Réécouter la ligne**
+- **Copier la ligne actuelle**
 
 ### Général › Barre des menus et Dock
 
 - **Icône de la barre des menus**
+- **Icône de l’app**
 - **Illustration d’album**
 - **Taille de l’icône**
 - **Animer l’icône**
@@ -1472,6 +1541,7 @@ Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au 
 - **Vérifier automatiquement** : Recherche une nouvelle version une fois par jour
 - **Télécharger et installer automatiquement** : Téléchargement en arrière-plan, installation quand vous êtes absent
 - **Mises à jour bêta** : Préversions, parfois instables
+- **Source des mises à jour**
 
 ### À propos › Mises à jour et aide
 
@@ -1494,22 +1564,76 @@ Tous les réglages de la fenêtre Réglages, classés par emplacement : 354 au 
 - **Exporter le diagnostic** : Journaux, rapports de plantage et état de l’app en un fichier, sans identifiants de compte. Les noms de morceaux et chemins locaux restent : relisez-le avant de le publier
 - **Journal d’activité** : Le journal brut du moteur de paroles, pour vos propres diagnostics
 - **Dossier de données** : Texte brut. Sans identifiants de compte, apparence ni raccourcis ; pour tout migrer, utilisez « Sauvegarde et migration »
-- **Partager des données d’utilisation anonymes** : Aide à améliorer Lyrimuse : version, système, fonctions utilisées et rapports de plantage. Jamais de titres ni de comptes
+- **Partager des données d’utilisation anonymes** : Aide à améliorer Lyrimuse : version, système, fonctions utilisées, performances et rapports de plantage. Jamais de titres ni de comptes
 - **Cache** : Illustrations et recherches récupérables à nouveau
 
-### Labo › ListenBrainz
+### ListenBrainz
 
 - **Infos du compte**
+- **Envoyer les écoutes à ListenBrainz**
+- **Écoutes à rattraper**
+
+### ListenBrainz › Statistiques
+
+- **Écoutes récentes**
+- **Historique d’écoute** : La progression de la synchronisation s’affiche en haut de la page ; faites un clic droit sur la carte des statistiques pour la recharger
+
+### ListenBrainz › Classements
+
+- **Les plus écoutés**
+
+### ListenBrainz › Empreinte
+
+- **Empreinte d’écoute**
+- **Heures d’écoute**
+- **Régions des artistes**
+- **Ce jour-là**
+
+### ListenBrainz › Règles
+
+- **Règles d’envoi**
+- **Mode de correspondance**
+- **Titre**
+- **Artiste**
+- **Moment de l’envoi**
+- **Envoyer les morceaux de moins de 30 s** : Si activé, ces morceaux sont envoyés à mi-lecture
+- **Lecteurs à envoyer**
+- **Synchroniser depuis Last.fm**
+- **Synchroniser automatiquement**
+- **Importer depuis un fichier** : Ajoute les écoutes absentes de ListenBrainz depuis un JSON ou CSV exporté avec un site d’export ; le fichier n’est lu que sur ce Mac
+
+### Last.fm
+
+- **Infos du compte**
+- **Scrobbler sur Last.fm**
+- **Écoutes à rattraper**
+
+### Last.fm › Statistiques
+
+- **Scrobbles récents**
+
+### Last.fm › Classements
+
+- **Les plus écoutés**
+
+### Last.fm › Empreinte
+
+- **Empreinte d’écoute**
+- **Heures d’écoute**
+- **Régions des artistes**
+- **Ce jour-là**
 
 ### Last.fm › Règles
 
 - **Règles de scrobble**
-- **Mode de correspondance** : L’artiste et le titre envoyés à Last.fm Intelligent : utilise la graphie la plus écoutée sur Last.fm, ou l’envoie tel quel faute de correspondance. Pour les albums, « - Single » / « - EP » est retiré Personnalisé : titre et artiste réglés séparément Brut : envoie exactement ce que le lecteur indique
+- **Mode de correspondance**
 - **Titre**
 - **Artiste**
 - **Moment du scrobble**
 - **Scrobbler les morceaux de moins de 30 s** : Si activé, ces morceaux sont scrobblés à mi-lecture. Les règles officielles de Last.fm les ignorent
 - **Lecteurs à scrobbler**
+- **Synchroniser depuis ListenBrainz**
+- **Synchroniser automatiquement**
 
 ### Labo › Push web
 

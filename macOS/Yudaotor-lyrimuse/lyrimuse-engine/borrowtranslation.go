@@ -50,7 +50,7 @@ func borrowLRCLines(lrc string) []borrowLine {
 		if len(stamps) == 0 {
 			continue
 		}
-		text := strings.TrimSpace(lrcTimestampRe.ReplaceAllString(line, ""))
+		text := strings.TrimSpace(replaceLRCTimestamps(line, ""))
 		if text == "" || isCreditLineWithSpeakers(text, speakers) {
 			continue
 		}
@@ -74,7 +74,7 @@ func borrowedTranslation(lyrics, donorLyrics, donorTr string) (string, bool) {
 	var trLines []borrowLine
 	for _, line := range strings.Split(donorTr, "\n") {
 		stamps := lrcTimestampCaptureRe.FindAllStringSubmatch(line, -1)
-		text := strings.TrimSpace(lrcTimestampRe.ReplaceAllString(line, ""))
+		text := strings.TrimSpace(replaceLRCTimestamps(line, ""))
 		if text == "" {
 			continue
 		}
@@ -184,20 +184,20 @@ func applyBorrowedTranslations(results []scoredLyricCandidateResult) {
 		if r.Score < 0 || r.Lyrics == "" {
 			continue
 		}
-		if own, _ := usableValueAdd(r.Lyrics, r.LyricsTr, r.LyricsTrLang, "", target); own {
+		if usableTranslationForEntry(r.Lyrics, r.LyricsTr, r.LyricsTrLang, target) {
 			continue
 		}
 		for j := range results {
 			d := &results[j]
 			// 供体没有译文就不解析两份正文去配对:每到一个源都要重排一次,多数候选不带译文。
-			if j == i || d.Score < 0 || d.Lyrics == "" || d.LyricsTr == "" || d.LyricsTrFrom != "" {
+			if j == i || d.Score < 0 || d.Lyrics == "" || d.LyricsTr == "" || d.LyricsTrFrom != "" || !d.lendable() {
 				continue
 			}
 			tr, ok := borrowedTranslation(r.Lyrics, d.Lyrics, d.LyricsTr)
 			if !ok {
 				continue
 			}
-			if usable, _ := usableValueAdd(r.Lyrics, tr, d.LyricsTrLang, "", target); !usable {
+			if !usableTranslationForEntry(r.Lyrics, tr, d.LyricsTrLang, target) {
 				continue
 			}
 			r.LyricsTr, r.LyricsTrLang, r.LyricsTrFrom = tr, d.LyricsTrLang, d.Source

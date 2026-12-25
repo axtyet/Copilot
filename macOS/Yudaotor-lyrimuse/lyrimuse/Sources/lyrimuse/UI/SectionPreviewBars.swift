@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import LyrimuseCore
 import SwiftUI
 
@@ -115,6 +116,8 @@ struct MenuBarPreviewBar<Lane: View>: View {
     @ObservedObject private var settings = AppSettings.shared
     /// 舞台整块按**真实菜单栏**的明暗渲染(见 stage 末尾那段);菜单栏由亮转暗时要重画。
     @ObservedObject private var menuBarAppearance = MenuBarAppearanceStore.shared
+    /// 歌词旁那枚用「App 图标」时,图读好、进出节日跟着换。
+    @ObservedObject private var appIcon = MenuBarAppIcon.shared
     @ObservedObject private var wallpaper = DesktopWallpaperImages.shared
     /// 设置窗口自己的深浅色。舞台整块换成了菜单栏的明暗(见 `stage`),从可点区域弹的浮层要换回这一份。
     @Environment(\.colorScheme) private var colorScheme
@@ -142,6 +145,8 @@ struct MenuBarPreviewBar<Lane: View>: View {
     @State private var isPlayingNow = false
     /// 整首的起步槽宽(`PlaybackCoordinator.menuBarSongRowWidth`),跟本体喂同一份。
     @State private var songRowWidth: CGFloat?
+    /// 预览摆着时登记一份「要用起步槽宽」:菜单栏歌词关着也照样预览。
+    @State private var songWidthUse: AnyCancellable?
 
     private var fullText: String { composedText.text }
 
@@ -164,6 +169,11 @@ struct MenuBarPreviewBar<Lane: View>: View {
                                                       fallback: settings.menuBarSecondaryFallback)
     }
     private var twoRows: Bool { secondaryKind.showsSecondaryRow && !songTitleOnly }
+    /// 副行排在主行上面:副行是读音、「注音位置」选上方。本体由 `MenuBarScrollingLabel.Plan.secondaryOnTop`
+    /// 现读同一个设置,这里只用来把两块可点区域跟着换上下。
+    private var readingOnTop: Bool {
+        twoRows && secondaryKind.readingSitsAboveMain(settings.perWordReadingPosition)
+    }
     /// 主行字体:双排 10pt / 单行跟设置 —— 跟本体同一个入口(`mainFont(for:twoRows:)`),测宽、排版、
     /// 逐字边界三处都用它。
     private var mainFont: NSFont { MenuBarMarqueeRenderer.mainFont(for: fullText, twoRows: twoRows) }
@@ -384,6 +394,8 @@ struct MenuBarPreviewBar<Lane: View>: View {
         .onReceive(PlaybackCoordinator.shared.$currentLyricsOffsetMs) { lyricsOffsetMs = $0 }
         .onReceive(PlaybackCoordinator.shared.$isPlayingNow) { isPlayingNow = $0 }
         .onReceive(PlaybackCoordinator.shared.$menuBarSongRowWidth) { songRowWidth = $0 }
+        .onAppear { songWidthUse = PlaybackCoordinator.shared.trackMenuBarSlotWidth(while: Just(true)) }
+        .onDisappear { songWidthUse = nil }
     }
 
     /// 舞台:一小片**屏幕顶端**——壁纸铺满整块,仿菜单栏那一条贴在它的上边缘,底下那条
@@ -520,8 +532,7 @@ struct MenuBarPreviewBar<Lane: View>: View {
                         source: source, style: settings.menuBarIconStyle, size: settings.menuBarIconSize) {
                         Image(nsImage: cover)
                     } else {
-                        Image(nsImage: MenuBarIconStyle.cachedImage(for: settings.menuBarIconStyle, size: settings.menuBarIconSize))
-                            .renderingMode(.template)
+                        MenuBarIconStyleImage(style: settings.menuBarIconStyle, size: settings.menuBarIconSize)
                             .foregroundStyle(Color(nsColor: .labelColor).opacity(0.55))
                     }
                 }
@@ -611,14 +622,16 @@ struct MenuBarPreviewBar<Lane: View>: View {
         return region.map { "\($0) · \(open)" } ?? open
     }
 
-    /// 歌词格上的可点区域:主行、副行(双排时上下各占一半)、歌词旁的图标(靠哪边就占哪一段,宽同 `reservedIconWidth`)。
+    /// 歌词格上的可点区域:主行、副行(双排时上下各占一半,读音在上时两块跟着换上下)、歌词旁的图标
+    /// (靠哪边就占哪一段,宽同 `reservedIconWidth`)。
     private var slotHotspots: some View {
         let iconOnLeading = previewIconBadge?.position == .leading
         return HStack(spacing: 0) {
             if reservedIconWidth > 0, iconOnLeading { hotspot(.icon).frame(width: reservedIconWidth) }
             VStack(spacing: 0) {
+                if readingOnTop { hotspot(.secondaryLine) }
                 hotspot(.mainLine)
-                if twoRows { hotspot(.secondaryLine) }
+                if twoRows, !readingOnTop { hotspot(.secondaryLine) }
             }
             if reservedIconWidth > 0, !iconOnLeading { hotspot(.icon).frame(width: reservedIconWidth) }
         }

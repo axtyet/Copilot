@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// App 与引擎的「重新匹配整个歌词库」状态通道(见 lyrimuse-engine/lyricsfullscan.go 头注)。
 ///
@@ -94,7 +96,7 @@ public enum LyricsFullScan {
     public static var current: State? {
         lock.lock()
         defer { lock.unlock() }
-        let mtime = (try? FileManager.default.attributesOfItem(atPath: stateURL.path))?[.modificationDate] as? Date
+        let mtime = FileIO.modificationDate(stateURL)
         guard let mtime else {
             cachedMTime = nil
             cached = nil

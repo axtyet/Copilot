@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import LyrimuseCoreBase
 
 /// 一个展示面给断句用的宽度预算:这个面每一行最多多宽、按它的字体量一段文字多宽。`key` 描述宽度、字体和
 /// 显示哪几行,相同就不重新断句(量宽函数本身没法比较)。
@@ -75,10 +76,11 @@ public struct LineLayoutBudget {
         self.init(key: key, main: Row(maxWidth: maxWidth, measure: measure))
     }
 
+    private final class Box { var values: [String: CGFloat] = [:] }
+
     /// 同一份预算,量宽函数套上缓存:断一首歌时同一个词、同一句要量很多遍。缓存只活在这一份副本里。
     public func memoized() -> LineLayoutBudget {
         func cached(_ f: @escaping (String) -> CGFloat) -> (String) -> CGFloat {
-            final class Box { var values: [String: CGFloat] = [:] }
             let box = Box()
             return { text in
                 if let v = box.values[text] { return v }
@@ -401,6 +403,12 @@ public enum LyricsSegmenter {
         var text: String { words.map(\.text).joined() }
     }
 
+    /// 整行罗马音跟原文的对齐,第一次要用时才算(按组拆的行用不到),这一句的几种切法共用。
+    private final class AlignerBox {
+        var made = false
+        var aligner: Romanizer.RomanizationAligner?
+    }
+
     /// 把一句拆成每行都放得下的最少段数。拆不出来(一个字都放不下)返回 nil。
     static func split(_ line: Line, budget: LineLayoutBudget) -> [Part]? {
         let mainLimit = budget.main.maxWidth
@@ -411,11 +419,6 @@ public enum LyricsSegmenter {
         let joinedText = words.map(\.text).joined()
         let script = line.script ?? Romanizer.script(ofLine: line.text, song: .other)
         let wordBreaks = WordBreaks(text: joinedText, script: script)
-        /// 整行罗马音跟原文的对齐,第一次要用时才算(按组拆的行用不到),这一句的几种切法共用。
-        final class AlignerBox {
-            var made = false
-            var aligner: Romanizer.RomanizationAligner?
-        }
         let alignerBox = AlignerBox()
         /// 整行罗马音按主行的切口(原文 UTF-16 下标)切成各段的;对不上、或有一段放不下返回 nil。
         func alignedRomanization(_ romanization: String, cuts: [Int], row: LineLayoutBudget.Row,
@@ -974,24 +977,26 @@ public enum LyricsSegmenter {
         ]
 
         public init?(text: String, script: LyricScript) {
-            let ns = text as NSString
-            let pool: StringTokenizerPool
+            let found: [(start: Int, end: Int, text: String)]
             switch script {
-            case .japanese: pool = Self.japaneseTokenizers
-            case .chinese, .cantonese: pool = Self.chineseTokenizers
+            case .japanese:
+                found = Romanizer.japaneseTokens(text).map { ($0.range.location, $0.end, $0.piece) }
+            case .chinese, .cantonese:
+                // 中文行夹着英文照样整行分词:单独切中文那几段反而切得更碎(「還是」切成 還、是)。见 10 章决策 120。
+                let ns = text as NSString
+                found = Self.chineseTokenizers.withTokenizer(for: text as CFString) { tokenizer in
+                    var pieces: [(start: Int, end: Int, text: String)] = []
+                    while CFStringTokenizerAdvanceToNextToken(tokenizer) != [] {
+                        let r = CFStringTokenizerGetCurrentTokenRange(tokenizer)
+                        pieces.append((r.location, r.location + r.length,
+                                       ns.substring(with: NSRange(location: r.location, length: r.length))))
+                    }
+                    return pieces
+                } ?? []
             default: return nil
             }
-            let found = pool.withTokenizer(for: text as CFString) { tokenizer -> [(start: Int, end: Int, text: String)]? in
-                var pieces: [(start: Int, end: Int, text: String)] = []
-                while CFStringTokenizerAdvanceToNextToken(tokenizer) != [] {
-                    let r = CFStringTokenizerGetCurrentTokenRange(tokenizer)
-                    let piece = ns.substring(with: NSRange(location: r.location, length: r.length))
-                    guard !piece.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
-                    pieces.append((r.location, r.location + r.length, piece))
-                }
-                return pieces
-            }
-            guard let pieces = found, !pieces.isEmpty else { return nil }
+            let pieces = found.filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
+            guard !pieces.isEmpty else { return nil }
             let attached = script == .japanese ? Self.japaneseAttached : Self.chineseAttached
             var inside = Set<Int>()
             var penalties: [Int: CGFloat] = [:]
@@ -1039,14 +1044,7 @@ public enum LyricsSegmenter {
 
         /// 日文一段文字分词后的第一个词(跳过空白)。
         static func firstJapaneseToken(_ text: String) -> String? {
-            japaneseTokenizers.withTokenizer(for: text as CFString) { tokenizer -> String? in
-                while CFStringTokenizerAdvanceToNextToken(tokenizer) != [] {
-                    let r = CFStringTokenizerGetCurrentTokenRange(tokenizer)
-                    let piece = (text as NSString).substring(with: NSRange(location: r.location, length: r.length))
-                    if !piece.trimmingCharacters(in: .whitespaces).isEmpty { return piece }
-                }
-                return nil
-            }
+            Romanizer.japaneseTokens(text).lazy.map(\.piece).first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         }
 
         /// 在 UTF-16 下标 `offset` 处断开的代价;nil = 落在一个词中间。
@@ -1054,9 +1052,7 @@ public enum LyricsSegmenter {
             inside.contains(offset) ? nil : penalties[offset] ?? LyricsSegmenter.cjkCutPenalty
         }
 
-        private static let japaneseLocale = Locale(identifier: "ja") as CFLocale
         private static let chineseLocale = Locale(identifier: "zh") as CFLocale
-        private static let japaneseTokenizers = StringTokenizerPool(unit: kCFStringTokenizerUnitWordBoundary, locale: japaneseLocale)
         private static let chineseTokenizers = StringTokenizerPool(unit: kCFStringTokenizerUnitWord, locale: chineseLocale)
     }
 

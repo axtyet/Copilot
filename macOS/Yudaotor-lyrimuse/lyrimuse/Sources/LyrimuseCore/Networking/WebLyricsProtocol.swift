@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LyrimuseCoreBase
 
 /// 网页歌词本地服务的协议层:HTTP 请求解析与响应、WebSocket 握手与分帧、访问控制、副屏尺寸。
 /// 只处理字节,不碰网络;连接与收发在 App 的 `WebLyricsServer`。见 19 章。
@@ -140,7 +141,8 @@ public enum WebSocketFrame {
         case frame(Decoded)
     }
 
-    public static func decode(_ data: Data) -> DecodeResult {
+    /// `maxPayload`:载荷上限,默认 `maxClientPayload`;Firefox 扩展的连接回的是命令结果(待播队列可能上百条),放宽。
+    public static func decode(_ data: Data, maxPayload: Int = maxClientPayload) -> DecodeResult {
         let bytes = [UInt8](data)
         guard bytes.count >= 2 else { return .needMore }
         let opcode = bytes[0] & 0x0F
@@ -156,11 +158,11 @@ public enum WebSocketFrame {
             guard bytes.count >= 10 else { return .needMore }
             var value: UInt64 = 0
             for i in 2..<10 { value = value << 8 | UInt64(bytes[i]) }
-            guard value <= UInt64(maxClientPayload) else { return .invalid }
+            guard value <= UInt64(maxPayload) else { return .invalid }
             length = Int(value)
             offset = 10
         }
-        guard length <= maxClientPayload else { return .invalid }
+        guard length <= maxPayload else { return .invalid }
         guard bytes.count >= offset + 4 + length else { return .needMore }
         let mask = Array(bytes[offset..<offset + 4])
         offset += 4

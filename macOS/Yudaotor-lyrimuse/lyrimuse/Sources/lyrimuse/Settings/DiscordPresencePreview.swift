@@ -554,7 +554,7 @@ private struct PreviewLink<Label: View>: View {
         if let url {
             label(hovered)
                 .contentShape(Rectangle())
-                .onTapGesture { NSWorkspace.shared.open(url) }
+                .onTapGesture { ExternalOpener.open(url) }
                 .onHover { inside in
                     hovered = inside
                     syncCursor()
@@ -612,6 +612,10 @@ func discordApplicationIcon(_ application: DiscordPresence.Application) -> NSIma
     case .seratoDJ: player = .seratoDJ
     case .iina: player = .iina
     case .anyListen: player = .anyListen
+    case .vlc: player = .vlc
+    case .ytmRs: player = .ytmRs
+    case .streetVoice: player = .streetVoiceCN
+    case .bodian: player = .bodian
     }
     return AppIconResolver.icon(forBundleID: player.bundleIdentifier)
         ?? player.bundledIconResourceName.flatMap { AppIconResolver.icon(bundledResourceName: $0) }

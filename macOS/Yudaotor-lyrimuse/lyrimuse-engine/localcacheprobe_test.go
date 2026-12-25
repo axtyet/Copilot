@@ -19,7 +19,8 @@ func TestPlayersNeedFullDiskAccessMatchesClientPaths(t *testing.T) {
 		&sodaLocalQueueOverride, &sodaPreloadOverride, &applemusicLocalDirOverride, &spotifyISRCUsersDirOverride,
 		&kkboxLocalStorageOverride, &kkboxCacheDirOverride, &lxMusicDataDirOverride, &voxUpcomingOverride,
 		&kuwoLocalDirOverride, &kuwoUpcomingOverride, &cogUpcomingOverride, &cogPrefsOverride, &seratoLibraryOverride,
-		&anyListenDataDirOverride, &anyListenConfigPathOverride,
+		&anyListenDataDirOverride, &anyListenConfigPathOverride, &streetVoiceDBOverride,
+		&bodianDBOverride, &bodianLyricDirOverride, &bodianLogDirOverride,
 	}
 	saved := make([]string, len(overrides))
 	for i, o := range overrides {
@@ -33,31 +34,36 @@ func TestPlayersNeedFullDiskAccessMatchesClientPaths(t *testing.T) {
 
 	// 播放器 → localCacheClientPaths 里的来源名;空串 = 引擎不读它的任何客户端文件。
 	sourceOf := map[string]string{
-		playerAppleMusic:  "applemusic",
-		playerQQMusic:     "qq",
-		playerNetease:     "netease",
-		playerKugou:       "kugou",
-		playerSoda:        "soda",
-		playerSpotify:     "spotify",
-		playerKKBOX:       "kkbox",
-		playerAmazonMusic: "amazon",
-		playerKaset:       "",
-		playerReamp:       "",
-		playerVox:         "vox",
-		playerPinePlayer:  "",
-		playerFoobar2000:  "",
-		playerSwinsian:    "",
-		playerAudirvana:   "",
-		playerPlexamp:     "",
-		playerPearDesktop: "",
-		playerLXMusic:     "lxmusic",
-		playerWeRead:      "",
-		playerMyGoMusic:   "",
-		playerKuwo:        "kuwo",
-		playerCog:         "cog",
-		playerSeratoDJ:    "serato",
-		playerIINA:        "",
-		playerAnyListen:   "anylisten",
+		playerAppleMusic:    "applemusic",
+		playerQQMusic:       "qq",
+		playerNetease:       "netease",
+		playerKugou:         "kugou",
+		playerSoda:          "soda",
+		playerSpotify:       "spotify",
+		playerKKBOX:         "kkbox",
+		playerStreetVoiceCN: "streetvoice_cn",
+		playerAmazonMusic:   "amazon",
+		playerKaset:         "",
+		playerReamp:         "",
+		playerVox:           "vox",
+		playerPinePlayer:    "",
+		playerFoobar2000:    "",
+		playerSwinsian:      "",
+		playerAudirvana:     "",
+		playerPlexamp:       "",
+		playerPearDesktop:   "",
+		playerLXMusic:       "lxmusic",
+		playerWeRead:        "",
+		playerMyGoMusic:     "",
+		playerKuwo:          "kuwo",
+		playerBodian:        "bodian_music",
+		playerCog:           "cog",
+		playerSeratoDJ:      "serato",
+		playerIINA:          "",
+		playerAnyListen:     "anylisten",
+		playerVLC:           "",
+		playerApplePodcasts: "apple_podcasts",
+		playerYtmRs:         "",
 	}
 	paths := localCacheClientPaths()
 	for _, player := range allPlayerIDs {
@@ -97,11 +103,13 @@ func TestPlayersNeedFullDiskAccessMatchesClientPaths(t *testing.T) {
 
 func TestContainerDataRoot(t *testing.T) {
 	for in, want := range map[string]string{
-		"/Users/x/Library/Containers/com.kugou.mac.Music/Data/Library/Preferences/a.plist": "/Users/x/Library/Containers/com.kugou.mac.Music/Data",
-		"/Users/x/Library/Containers/com.netease.163music/Data":                            "/Users/x/Library/Containers/com.netease.163music/Data",
-		"/Users/x/Library/Application Support/SodaMusic/LunaStorage/QueueCache":            "",
-		"/Users/x/Library/Containers/":                                                     "",
-		"":                                                                                 "",
+		"/Users/x/Library/Containers/com.kugou.mac.Music/Data/Library/Preferences/a.plist":     "/Users/x/Library/Containers/com.kugou.mac.Music/Data",
+		"/Users/x/Library/Containers/com.netease.163music/Data":                                "/Users/x/Library/Containers/com.netease.163music/Data",
+		"/Users/x/Library/Application Support/SodaMusic/LunaStorage/QueueCache":                "",
+		"/Users/x/Library/Containers/":                                                         "",
+		"/Users/x/Library/Group Containers/243LU875E5.groups.com.apple.podcasts/Library/Cache": "/Users/x/Library/Group Containers/243LU875E5.groups.com.apple.podcasts",
+		"/Users/x/Library/Group Containers/":                                                   "",
+		"":                                                                                     "",
 	} {
 		if got := containerDataRoot(in); got != want {
 			t.Errorf("containerDataRoot(%q) = %q, 期望 %q", in, got, want)

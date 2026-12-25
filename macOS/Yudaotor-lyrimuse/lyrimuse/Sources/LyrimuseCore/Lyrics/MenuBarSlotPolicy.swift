@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import LyrimuseCoreBase
 
 /// 菜单栏这一项**值不值得为这一句改槽宽**的判据。
 ///
@@ -61,9 +62,51 @@ public enum MenuBarSlotPolicy {
     public static let shortLineDriftCeiling: CGFloat = 120
 
     /// 没开按宽度断句时,自适应宽度的起步槽宽取整首哪一行:按宽度从窄到宽排,取这个比例处的那一行
-    /// (`LyricsSyncEngine.rowWidth`)。这一行以内的句子都不改槽宽;更宽的少数几句照旧撑宽、唱完按地板的
-    /// 收缩容差缩回来。取整首最宽会让一句长句把整首都撑满,见 06 章决策 34。
+    /// (`LyricsSyncEngine.rowWidth`)。这一行以内的句子都不改槽宽;更宽的少数几句照旧撑宽,之后按地板的
+    /// 收缩容差、连着窄够了才缩回来(`MenuBarSlotFloor`)。取整首最宽会让一句长句把整首都撑满,见 06 章决策 34。
     public static let songRowQuantile: Double = 0.9
+
+    /// 地板缩回之前往后看多久(秒):这段时间里开始的句子有用得上当前槽宽的就先不缩;换歌重置时起步槽宽也取
+    /// 这段里最宽的那句(`MenuBarSlotFloor.width` 的 `aheadPeak`)。见 06 章决策 127。
+    public static let lookaheadSecs: Double = 30
+
+    /// 要不要量整首的起步槽宽:只有自适应宽度、主行显示原文时用它。固定宽度、显示歌名、主行换成译文或接着译文、
+    /// 歌词画在菜单栏正中的窗口里(`shown` 由调用方算进去)时都用不上。
+    public static func needsSongWidth(
+        shown: Bool, adaptiveWidth: Bool, showsSongTitle: Bool, textMode: MenuBarLyricText.Mode
+    ) -> Bool {
+        shown && adaptiveWidth && !showsSongTitle && textMode == .original
+    }
+
+    /// 往后 `lookaheadSecs` 秒内开始的句子里,最宽那句要的歌词格宽(不含图标与边距);一句都没有时 nil。
+    ///
+    /// `startsMs` 是整首每一句的开始时刻,跟 `nowMs` 同一条歌词时间轴;正在显示的这一句(开始时刻 ≤ `nowMs`)不算。
+    /// `naturalWidth(i)` 给第 i 句的 `naturalWidth`,空行给 nil。每句跟真显示时一样从起步宽度起(`songSlotWidth`),
+    /// 上限「最大宽度」:装不下要滚的句子槽宽就是最大宽度。
+    public static func lookaheadPeakWidth(
+        startsMs: [Int], nowMs: Int, songRowWidth: CGFloat?, maxWidth: CGFloat,
+        naturalWidth: (Int) -> CGFloat?
+    ) -> CGFloat? {
+        let endMs = nowMs + Int(lookaheadSecs * 1000)
+        var peak: CGFloat?
+        for (i, start) in startsMs.enumerated() where start > nowMs && start <= endMs {
+            guard let w = naturalWidth(i) else { continue }
+            let slot = min(maxWidth, songSlotWidth(naturalWidth: w, songRowWidth: songRowWidth, maxWidth: maxWidth))
+            peak = max(peak ?? 0, slot)
+        }
+        return peak
+    }
+
+    /// 「♪ 歌名」兜底(还没到第一句这类没有歌词句可显示的时候)此刻最多占多宽。这首的歌词已经有了(`lyricsKnown`)时
+    /// 不超过第一句歌词要的槽宽(起步宽度和下一句里宽的那个):更长的歌名在这个宽里滚,不为它把槽撑宽、
+    /// 第一句一来又缩回。歌词还没有、或两样都量不到时就是「最大宽度」。见 06 章决策 127。
+    public static func titleFallbackWidth(
+        maxWidth: CGFloat, songRowWidth: CGFloat?, upcomingWidth: CGFloat, lyricsKnown: Bool
+    ) -> CGFloat {
+        let lyricWidth = max(songRowWidth ?? 0, upcomingWidth)
+        guard lyricsKnown, lyricWidth > 0 else { return maxWidth }
+        return min(maxWidth, lyricWidth)
+    }
 
     /// 这次**改槽宽**该不该跳过(两个方向对称)。
     ///
@@ -118,10 +161,10 @@ public enum MenuBarSlotPolicy {
         return max(naturalWidth, min(maxWidth, songRowWidth))
     }
 
-    /// 歌词旁那枚进度图标此刻律动不律动:「图标动画」开着、正在播放、画的是款式图标(封面不动,同只剩图标那一态)。
+    /// 歌词旁那枚进度图标此刻律动不律动:「图标动画」开着、正在播放、画的是单色款(封面和「App 图标」不动,同只剩图标那一态)。
     /// 律动时进度照样叠在上面;不律动就是静止的进度填充。菜单栏本体、正中那几扇和设置页预览共用这一份(见 06 章决策 104)。
-    public static func lyricsIconAnimates(iconAnimates: Bool, playing: Bool, drawsArtwork: Bool) -> Bool {
-        iconAnimates && playing && !drawsArtwork
+    public static func lyricsIconAnimates(iconAnimates: Bool, playing: Bool, drawsPicture: Bool) -> Bool {
+        iconAnimates && playing && !drawsPicture
     }
 
     /// 自适应模式下装得下的这一句交给谁画:true = 图层(`MenuBarScrollingLabel`),false = 按钮自己画 title。
@@ -163,6 +206,17 @@ public enum MenuBarSlotPolicy {
     ) -> CGFloat {
         guard isPlaceholder else { return naturalWidth }
         return min(maxWidth, max(naturalWidth, upcomingWidth))
+    }
+
+    /// 换歌后这一刻的占位该不该先保持原来的歌词槽,等新歌的歌词出来再按真实宽度建(`MenuBarSlotFloor.holdsForPendingLyrics`)。
+    ///
+    /// 要同时满足:此刻显示的是占位(「♪ 歌名」兜底)、量不到即将到来那一句(`upcomingWidth` 为 0)、歌词还没解析出来
+    /// (`hasLyricsContent` 为假)又没确定没有(`lacksLyrics`:纯音乐或搜完确实没有,这两种照旧收成占位宽度)、
+    /// 槽此刻已经是歌词槽(从图标槽出来那一次本来就要建)。见 06 章决策 126。
+    public static func waitsForLyrics(
+        isPlaceholder: Bool, upcomingWidth: CGFloat, hasLyricsContent: Bool, lacksLyrics: Bool, onLyricSlot: Bool
+    ) -> Bool {
+        isPlaceholder && upcomingWidth <= 0 && !hasLyricsContent && !lacksLyrics && onLyricSlot
     }
 
     /// 「这一刻菜单栏该显示什么文字」的兜底:有歌词句就显示歌词句(包括前奏/间奏那个三点记号串);

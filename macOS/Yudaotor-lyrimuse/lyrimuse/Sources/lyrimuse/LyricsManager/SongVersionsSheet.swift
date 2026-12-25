@@ -81,8 +81,9 @@ struct SongVersionsSheet: View {
         let mergeKeys: [String]
         /// 各播放器原样报的写法(跟写法键不一样时才有)。
         let reported: [SongVersions.ReportedName]
-        /// 歌词来源处的链接(`LyricsSourceLink`,只有 Megalobiz、AMLL 存了歌词页时有):对照表「歌词来源」那一格做成可点的。
+        /// 歌词来源处的链接(`LyricsSourceLink`,要链回的源存了歌词页时有):对照表「歌词来源」那一格做成可点的。
         var sourceLink: URL?
+        var credit: LyricsCredit?
         var id: String { key }
         /// 跟当前条目比的结论;当前条目自己算完全一致。
         var match: SongVersions.LyricsMatch { comparison?.match ?? .identical }
@@ -183,6 +184,7 @@ struct SongVersionsSheet: View {
             Spacer()
             Button(L10n.t("完成")) { dismiss() }
                 .keyboardShortcut(.defaultAction)
+                .settingsGlassButtons(inSheet: true)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
@@ -651,6 +653,10 @@ struct SongVersionsSheet: View {
                        currentLink: c.sourceLink, otherLink: v.sourceLink),
             CompareRow(label: L10n.t("歌词格式"), current: featuresText(c), other: featuresText(v)),
         ]
+        if c.credit?.submitter.isEmpty == false || v.credit?.submitter.isEmpty == false {
+            rows.insert(CompareRow(label: L10n.t("提交者"), current: c.credit?.submitter ?? "", other: v.credit?.submitter ?? "",
+                                   compared: false, currentLink: c.credit?.submitterURL, otherLink: v.credit?.submitterURL), at: 6)
+        }
         // 原始写法放在专辑后面。
         if !c.reported.isEmpty || !v.reported.isEmpty {
             rows.insert(CompareRow(label: L10n.t("原始写法"), current: reportedText(c), other: reportedText(v), compared: false), at: 3)
@@ -688,7 +694,7 @@ struct SongVersionsSheet: View {
 
     /// 逐行对比:按块排(`SongVersions.compareLyrics`),左边当前条目、右边所选条目各是这一块的几句;所选条目这一块有字对不上、
     /// 或者只有一边有时右边整格标红,对不上的字两边都标红;块开头那句时间差超过 0.5 秒时右边那个时间标红。
-    /// 逐项对照的一格:缺的用最淡的字,空的写一道短横。带来源链接的(Megalobiz、AMLL)名字后加「↗」,点了经
+    /// 逐项对照的一格:缺的用最淡的字,空的写一道短横。带来源链接的(`LyricsSourceLink`)名字后加「↗」,点了经
     /// `LyricsSourceLinkOpener` 打开,同歌词管理详情的来源胶囊。
     @ViewBuilder
     private func compareValue(_ text: String, missing: Bool, color: Color, link: URL? = nil, source: String = "") -> some View {
@@ -894,6 +900,7 @@ struct SongVersionsSheet: View {
                 .disabled(busy)
             }
         }
+        .settingsGlassButtons(inSheet: true)
     }
 
     // MARK: - 文字
@@ -1162,7 +1169,8 @@ struct SongVersionsSheet: View {
                        source: s.lyricsSource, score: facts.score, features: features,
                        lyrics: facts.lyrics, yrc: facts.yrc, shown: shown,
                        lyricsKnown: facts.complete, comparison: comparison, mergeKeys: mergeKeys, reported: s.reportedNames,
-                       sourceLink: LyricsSourceLink.url(source: s.lyricsSource, stored: s.lyricsSourceURL))
+                       sourceLink: LyricsSourceLink.url(source: s.lyricsSource, stored: s.lyricsSourceURL),
+                       credit: s.lyricsCredit)
     }
 
     static func evidenceLabel(_ kind: String) -> String {

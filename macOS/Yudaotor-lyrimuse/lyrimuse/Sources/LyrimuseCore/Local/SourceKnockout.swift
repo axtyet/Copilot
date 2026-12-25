@@ -1,5 +1,7 @@
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 验证「一条来源断了另一条撑不撑得住」用的开关:关掉某一条来源,代码按它断了走退路。只经 `debug/knockout` 深链改
 /// (本机偏好 `debug:deepLinks` 打开时才认),不落盘,App 重启全部复原。见 16 章「来源冗余与拔腿测试」。
@@ -54,9 +56,14 @@ public enum SourceKnockout {
         case seratoHistory = "serato-history"
         /// Serato DJ 的遥控协议(`SeratoRemote`:按台推来的暂停、实际位置、歌名、文件):关掉后断开、撤掉发布,`holdSecs` 后退回历史库。
         case seratoRemote = "serato-remote"
+        /// ytm-rs 的遥控接口(加载中、开播时刻、喜欢 / 模式 / 音量、视频封面里的 videoId,`YtmRsRemote`):关掉后断开,只走系统会话。
+        case ytmRsRemote = "ytm-rs-remote"
         /// IINA 窗口里的进度滑块(开播、改速之后校准位置,`IINAPlayhead`):关掉后当成没授「辅助功能」权限,开播锚点按固定量补,
         /// 别的照锚点走。
         case iinaSlider = "iina-slider"
+        /// VLC 菜单栏「播放」里随机、循环的勾和主窗口的播放列表(`VLCMenuControl`、`VLCPlaylist`):关掉后当成没授「辅助功能」权限,
+        /// 两颗键不显示、待播退回同专辑预取。
+        case vlcMenu = "vlc-menu"
     }
 
     private static let logger = Logger(subsystem: LyrimuseIdentity.logSubsystem, category: "knockout")

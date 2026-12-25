@@ -30,6 +30,8 @@ struct OnboardingView: View {
     @ObservedObject private var fullDiskAccess = FullDiskAccessPermission.shared
     // 「辅助功能」同理。
     @ObservedObject private var accessibility = AccessibilityPermission.shared
+    /// 「完全磁盘访问」等几项的 2 秒轮询,只在引导窗口上了屏时走(关窗、最小化、锁屏都停)。
+    @StateObject private var pollTicker = WindowBoundTicker(windowScene: "onboarding", interval: 2)
     // 这台 Mac 此刻有没有触控栏:决定「歌词怎么显示」那一步有没有触控栏那一行、几句文案带不带触控栏。
     // 它只有 `isPresent` 一个 @Published、只在触控栏出现 / 消失时变,整个订阅不会带来高频重渲染。
     @ObservedObject private var touchBar = TouchBarAvailability.shared
@@ -67,6 +69,8 @@ struct OnboardingView: View {
     /// 「从应用程序中选择…」挑到一个驱不动的 App 时的错误文案(本体在
     /// `BrowserPairing.chooseFromApplications`,那边只返回文案、不碰视图状态)。
     @State private var browserPickerError: String?
+    /// 引导里选了 Firefox 系浏览器时那几行扩展状态,装好扩展后跟着变。
+    @ObservedObject private var extensionServer = BrowserExtensionServer.shared
     /// 撒花放过几次 —— 换一个更大的值就重放一阵(见 `ConfettiOverlay.burst`)。
     ///
     /// 跟 `step` / `furthestStep` 同一档**不持久化**:引导本身是一次性流程,存下来只会多一个
@@ -135,7 +139,7 @@ struct OnboardingView: View {
         let automationGranted = automationTargets.filter { automation.status($0) == .authorized }.count
         let fdaTargets = fullDiskAccessTargets
         let fdaGranted = !fdaTargets.isEmpty && fullDiskAccess.grant(fdaTargets) == .granted
-        let axGranted = !accessibilityTargets.isEmpty && accessibility.trusted
+        let axGranted = !accessibilityTargets.isEmpty && accessibility.missing(accessibilityTargets).isEmpty
         return automationGranted + (fdaGranted ? 1 : 0) + (axGranted ? 1 : 0)
     }
 
@@ -354,6 +358,8 @@ struct OnboardingView: View {
         // 这一步"才是要庆祝的那件事。`onChange` 只在值真变了时触发,所以停在这一页不会反复
         // 重放;退回去再翻回来会再撒一阵(那是用户主动重新走到终点)。
         .onChange(of: currentStep) { _, new in
+            TelemetryFirstDay.shared.noteStep(new)
+            reportFirstDayPermissions()
             // 开场还在放就翻走了(回车键按的是「开始」):直接收掉。
             if new != .welcome, introStart != nil { skipIntro() }
             askedForPermissionOnThisPage = false
@@ -361,8 +367,9 @@ struct OnboardingView: View {
             if new == .done || new == .background { fullDiskAccess.refresh() }
         }
         // 「完全磁盘访问」的状态文件由引擎写,不会推通知过来;只在用得到它的两步轮询
-        // (按 mtime 读,很便宜)。
-        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
+        // (按 mtime 读,很便宜)。拍子跟着窗口走,别换回视图里内联的计时器(见 `WindowBoundTicker`)。
+        .background(WindowBoundTickerAnchor(ticker: pollTicker))
+        .onReceive(pollTicker.ticks) { _ in
             // 服务没跑起来的时候,用户多半正照着失败文案去设置里「播放器 → 歌词引擎」修:修好了这里要跟着变绿、
             // 放开「下一步」,收尾页点「开始使用」也要能记成走完。跑起来之后就不用再问了。
             if (currentStep == .background || currentStep == .done), !engineRunning, !isTogglingEngineService,
@@ -382,6 +389,7 @@ struct OnboardingView: View {
             }
         }
         // 在系统设置里授权完、窗口还在后面时,把引导带回前台(只在已授权的项多了一项的那一刻)。
+        .onChange(of: firstDayPermissions) { _, _ in reportFirstDayPermissions() }
         .onChange(of: grantedPermissionCount) { before, now in
             if OnboardingFlow.bringsBackAfterGrant(grantedBefore: before, grantedNow: now,
                                                    appIsActive: NSApp.isActive,
@@ -397,6 +405,7 @@ struct OnboardingView: View {
             goTo(index)
         }
         .onAppear {
+            TelemetryFirstDay.shared.noteStep(currentStep)
             startIntroIfNeeded()
             automation.refresh(automationTargets)
             Task { await refreshEngineRunning() }
@@ -431,8 +440,37 @@ struct OnboardingView: View {
         // 等于"稍后再说",下次启动会再问一次;而已经走完的人可以从菜单栏的
         // "重新运行引导…"随时再来一遍。
         // 见 AuxiliaryWindowActivation 注释——只记账,不碰 Dock 图标。
-        .onAppear { AuxiliaryWindowActivation.windowDidAppear("onboarding") }
-        .onDisappear { AuxiliaryWindowActivation.windowDidDisappear("onboarding") }
+        .onAppear {
+            AuxiliaryWindowActivation.windowDidAppear("onboarding")
+            DispatchQueue.main.async { pollTicker.update() }
+        }
+        .onDisappear {
+            pollTicker.stop()
+            AuxiliaryWindowActivation.windowDidDisappear("onboarding")
+            TelemetryService.shared.onboardingEnded(completed: false)
+        }
+    }
+
+    /// 装机当天小结要的权限样子:只在走到「启用歌词引擎与权限」那一页及以后才算,没要的项不带(14 章决策 310)。
+    private var firstDayPermissions: [TelemetryPermissionKind: TelemetryFirstDay.PermissionSeen] {
+        var seen: [TelemetryPermissionKind: TelemetryFirstDay.PermissionSeen] = [:]
+        let targets = automationTargets
+        if !targets.isEmpty {
+            let statuses = targets.map { automation.status($0) }
+            seen[.automation] = statuses.allSatisfy { $0 == .authorized } ? .granted
+                : statuses.contains { $0 == .denied } ? .denied : .missing
+        }
+        let fdaTargets = fullDiskAccessTargets
+        if !fdaTargets.isEmpty { seen[.fullDisk] = fullDiskAccess.grant(fdaTargets) == .granted ? .granted : .missing }
+        if !accessibilityTargets.isEmpty { seen[.accessibility] = accessibility.missing(accessibilityTargets).isEmpty ? .granted : .missing }
+        return seen
+    }
+
+    private func reportFirstDayPermissions() {
+        guard let here = TelemetryFirstDay.stepNames.firstIndex(where: { $0.step == currentStep }),
+              let background = TelemetryFirstDay.stepNames.firstIndex(where: { $0.step == .background }),
+              here >= background else { return }
+        TelemetryFirstDay.shared.notePermissions(firstDayPermissions)
     }
 
     /// 进度指示。补了三件事:
@@ -562,7 +600,7 @@ struct OnboardingView: View {
                     .toggleStyle(.switch)
                     .controlSize(.mini)
             }
-            .help(L10n.t("用于改进 Lyrimuse：版本、系统、用了哪些功能和崩溃报告，不含歌名和账号"))
+            .help(L10n.t("用于改进 Lyrimuse：版本、系统、用了哪些功能、性能和崩溃报告，不含歌名和账号"))
             .padding(.leading, 14)
             .padding(.trailing, 10)
             .padding(.vertical, 7)
@@ -671,11 +709,13 @@ struct OnboardingView: View {
         //
         // 改成一份稳定列表之后,点击的唯一视觉变化就是那张卡自己的选中态,位置不动。
         let candidates = BrowserPairing.candidateBrowsers(platformID: platformID)
+        let paired = candidates.filter { BrowserPairing.isPaired($0, platformID: platformID) }
+        let viaExtension = paired.filter { BrowserExtensionBridge.isExtensionBrowser($0) }
         return VStack(alignment: .leading, spacing: 16) {
             Text(L10n.t("YouTube Music 使用哪个浏览器？"))
                 .font(.title2.bold())
                 .onboardingReveal(0)
-            Text(L10n.t("YouTube Music 在浏览器中播放，Lyrimuse 需通过所用浏览器读取播放进度。请选择常用的浏览器（可多选），随后在系统授权请求中选择「允许」。之后可在设置的「播放器 › 网页版」中更改"))
+            Text(L10n.t("YouTube Music 在浏览器中播放，Lyrimuse 需通过所用浏览器读取播放进度。请选择常用的浏览器（可多选），之后可在设置的「播放器 › 网页版」中更改"))
                 .foregroundStyle(.secondary)
                 .onboardingReveal(1)
             if candidates.isEmpty {
@@ -705,6 +745,17 @@ struct OnboardingView: View {
                 // 列表不换位置 + 取消勾选不再批量删配对,两条都有 selftest 闸钉着),
                 // 这行小字只是补充说明,不是那个 bug 的修复本体。
             }
+            // 选中的 Firefox 系浏览器靠扩展读页面,不弹系统授权:每个一行扩展状态,没装给商店入口;选了别的才提系统授权。
+            if !viaExtension.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(viaExtension, id: \.self) { extensionRow(bundleID: $0) }
+                }
+            }
+            if paired.contains(where: { !BrowserExtensionBridge.isExtensionBrowser($0) }) {
+                Text(L10n.t("出现系统授权请求时，请选择「允许」"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
             // 「从应用程序中选择…」。在此之前引导页只铺得出
             // `knownBrowserBundleIDs` 里装了的那几个(Chrome / Edge / Brave / Arc / Safari),而
             // Vivaldi / Opera / Chromium 各分支都驱得动 ——
@@ -730,6 +781,30 @@ struct OnboardingView: View {
             Button(L10n.t("好"), role: .cancel) { browserPickerError = nil }
         } message: {
             Text(browserPickerError ?? "")
+        }
+    }
+
+    private func extensionRow(bundleID: String) -> some View {
+        let status = extensionServer.status(for: bundleID)
+        return HStack(spacing: 10) {
+            if let icon = AppIconResolver.icon(forBundleID: bundleID) {
+                Image(nsImage: icon).resizable().frame(width: 22, height: 22)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(FeatureSettingsStore.appDisplayName(forBundleID: bundleID) ?? bundleID)
+                    .font(.system(size: 13))
+                Text(BrowserExtensionServer.statusText(status))
+                    .font(.system(size: 11))
+                    .foregroundStyle(status == .connected ? Color.green : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            if status == .missing {
+                Button(L10n.t("获取扩展…")) { BrowserExtensionServer.openAddonPage(in: bundleID) }
+                    .settingsGlassButtons()
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+            }
         }
     }
 
@@ -804,6 +879,7 @@ struct OnboardingView: View {
                         } else if automation.status(player) != .authorized {
                             Button(automation.actionTitle(player)) {
                                 askedForPermissionOnThisPage = true
+                                TelemetryFirstDay.shared.notePermissionAsked(.automation)
                                 automation.handleAction(player)
                             }
                                 .controlSize(.small)
@@ -825,7 +901,7 @@ struct OnboardingView: View {
                 }
                 if !axTargets.isEmpty {
                     setupDivider
-                    accessibilityRow
+                    accessibilityRow(axTargets)
                 }
                 setupDivider
                 setupRow(icon: "power", tint: .secondary, title: L10n.t("开机时自动启动 Lyrimuse"), subtitle: nil) {
@@ -886,6 +962,7 @@ struct OnboardingView: View {
             } else if !granted {
                 Button(L10n.t("打开系统设置")) {
                     askedForPermissionOnThisPage = true
+                    TelemetryFirstDay.shared.notePermissionAsked(.fullDisk)
                     fullDiskAccess.openSystemSettings()
                 }
                 .controlSize(.small)
@@ -922,19 +999,21 @@ struct OnboardingView: View {
     /// 辅助功能那一行。没授权时行尾「请求权限」(弹过一次之后是「打开系统设置」),下面一句怎么补救;
     /// 授权后只剩状态。动作本体在 `AccessibilityPermission`。
     @ViewBuilder
-    private var accessibilityRow: some View {
-        setupRow(icon: accessibility.iconName, tint: accessibility.iconColor,
-                 title: L10n.t("辅助功能权限"), subtitle: accessibility.caption) {
-            if !accessibility.trusted {
+    private func accessibilityRow(_ targets: [PlaybackPlayer]) -> some View {
+        let missing = accessibility.missing(targets)
+        setupRow(icon: accessibility.iconName(targets), tint: accessibility.iconColor(targets),
+                 title: L10n.t("辅助功能权限"), subtitle: accessibility.caption(targets)) {
+            if !missing.isEmpty {
                 Button(accessibility.actionTitle) {
                     askedForPermissionOnThisPage = true
-                    accessibility.handleAction()
+                    TelemetryFirstDay.shared.notePermissionAsked(.accessibility)
+                    accessibility.handleAction(.players(missing))
                 }
                 .controlSize(.small)
             }
         }
-        if !accessibility.trusted, accessibility.prompted || accessibility.everGranted {
-            Text(accessibility.steps)
+        if !missing.isEmpty, accessibility.prompted || accessibility.everGranted {
+            Text(accessibility.steps(.players(missing)))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -960,6 +1039,10 @@ struct OnboardingView: View {
             lines.append(L10n.formatNames(L10n.t("自动化权限可让 Lyrimuse 准确识别%@正在播放的歌曲，并可在歌词上直接控制播放"),
                                 automation.playerNames(trackTargets)))
         }
+        let controlTargets = pendingAutomation.filter { $0.automationUse == .controlsPlayback }
+        if !controlTargets.isEmpty {
+            lines.append(L10n.formatNames(L10n.t("自动化权限可在歌词上直接控制%@的播放和音量"), automation.playerNames(controlTargets)))
+        }
         if !fdaTargets.isEmpty, fullDiskAccess.grant(fdaTargets) != .granted {
             let lyrics = fdaTargets.filter { $0.fullDiskAccessUse == .readsLyricsAndQueue }
             if !lyrics.isEmpty {
@@ -976,8 +1059,18 @@ struct OnboardingView: View {
                 lines.append(L10n.formatNames(L10n.t("完全磁盘访问权限可让%@预先解析即将播放的歌曲，仅读取其播放队列"),
                                     fullDiskAccess.playerNames(queue)))
             }
+            let transcripts = fdaTargets.filter { $0.fullDiskAccessUse == .readsTranscripts }
+            if !transcripts.isEmpty {
+                lines.append(L10n.formatNames(L10n.t("完全磁盘访问权限可让%@逐词显示单集文字稿，仅读取其文字稿缓存"),
+                                    fullDiskAccess.playerNames(transcripts)))
+            }
+            let songCache = fdaTargets.filter { $0.fullDiskAccessUse == .readsSongCache }
+            if !songCache.isEmpty {
+                lines.append(L10n.formatNames(L10n.t("完全磁盘访问权限可读取%@的歌曲时长、歌词和歌曲页，仅读取其歌曲缓存"),
+                                    fullDiskAccess.playerNames(songCache)))
+            }
         }
-        let pendingAccessibility = accessibility.trusted ? [] : axTargets
+        let pendingAccessibility = accessibility.missing(axTargets)
         let progressTargets = pendingAccessibility.filter { $0.accessibilityUse == .calibratesProgress }
         if !progressTargets.isEmpty {
             lines.append(L10n.formatNames(L10n.t("辅助功能权限可提高%@播放进度的准确性，并显示随机、循环按钮"),
@@ -1022,7 +1115,7 @@ struct OnboardingView: View {
             lines.append(L10n.formatNames(L10n.t("辅助功能权限可显示%@的随机、循环按钮和音量调节"),
                                 accessibility.playerNames(windowControlTargets)))
         }
-        let modeKeyTargets = pendingAccessibility.filter { [.switchesModeAndTransport, .pressesWebPlayBar].contains($0.accessibilityUse) }
+        let modeKeyTargets = pendingAccessibility.filter { [.switchesModeAndTransport, .pressesPlayBar].contains($0.accessibilityUse) }
         if !modeKeyTargets.isEmpty {
             lines.append(L10n.formatNames(L10n.t("辅助功能权限可显示%@的随机、循环与喜欢按钮，也可在系统媒体焦点被其他 App 占用时控制暂停、恢复和切换上一首或下一首"),
                                 accessibility.playerNames(modeKeyTargets)))
@@ -1072,7 +1165,11 @@ struct OnboardingView: View {
                 .symbolEffect(.bounce, value: icon)
                 .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.7), value: icon)
         } trailing: {
+            // 说明文字能折行,按钮不能:不固定宽度时两边平分剩余空间,长语言的按钮文字会被截断
             trailing()
+                .fixedSize(horizontal: true, vertical: false)
+                .settingsGlassButtons()
+                .buttonBorderShape(.capsule)
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: icon)
         }
@@ -1369,7 +1466,7 @@ struct OnboardingView: View {
             browserPaired: wantsBrowserYouTubeMusic
                 ? BrowserPairing.hasAnyPair(platformID: Self.youTubeMusicPlatformID) : nil,
             displayModeEnabled: !noDisplayModeEnabled,
-            accessibilityGranted: axTargets.isEmpty ? nil : accessibility.trusted))
+            accessibilityGranted: axTargets.isEmpty ? nil : accessibility.missing(axTargets).isEmpty))
     }
 
     private func readinessTitle(_ kind: OnboardingFlow.ReadinessKind) -> String {
@@ -1384,7 +1481,7 @@ struct OnboardingView: View {
     }
 
     /// 收尾页:居中的头部(App 图标 + 状态角标 + 标题 + 一句话)→ 实时状态横幅(「放一首歌试试」)
-    /// →「要处理的」卡片(有才出现)→ 三格小卡片(跟着哪些播放器 / 菜单栏图标 / Last.fm)。
+    /// →「要处理的」卡片(有才出现)→ 三格小卡片(跟着哪些播放器 / 菜单栏图标 / 收听记录:Last.fm 与 ListenBrainz 上下两张小卡)。
     ///
     /// 「要处理的」那张是 automation 从「下一步」那道锁里移出去之后**唯一如实报告缺什么**的地方
     /// (见 `nextIsLocked`):误点「不允许」还能一路走完,这一页不能无条件说「一切就绪」。
@@ -1416,7 +1513,7 @@ struct OnboardingView: View {
                     .onboardingReveal(3)
                 menuBarTile
                     .onboardingReveal(4)
-                lastfmTile
+                scrobbleTiles
                     .onboardingReveal(5)
             }
             // 见 finish():歌词引擎没起来时这次不算走完引导,下次启动还会再问。写在脸上,不做无声惩罚。
@@ -1494,7 +1591,7 @@ struct OnboardingView: View {
     /// 都把「自动识别」放在了 YouTube Music **前面**,跟选播放器那一步的网格顺序相反。
     ///
     /// 顺序跟 `playerChoiceStep` 的网格逐项一致:具体播放器(按 `PlaybackPlayer.displayOrder`,
-    /// 那份顺序本身按系统语言算)→ YouTube Music → 「自动识别」垫底。「自动识别」排在
+    /// 那份顺序本身按语言算)→ YouTube Music → 「自动识别」垫底。「自动识别」排在
     /// YouTube Music 之后是对调后的顺序,收尾这一页也要跟上
     /// (「自动识别和 youtubemusic 的顺序是不是应该换一下」)—— 两处顺序不一致,读的人会以为
     /// 其中一处是错的。
@@ -1654,12 +1751,11 @@ struct OnboardingView: View {
         }
     }
 
-    /// 画出用户此刻选的那一款菜单栏图标(12 款可选,只说「在菜单栏里」新用户不知道找哪个)。
-    /// 跟设置页图标选择器同一份绘制(`MenuBarIconStyle.cachedImage`)。
+    /// 画出用户此刻选的那一款菜单栏图标(有好几款可选,只说「在菜单栏里」新用户不知道找哪个)。
+    /// 跟设置页图标选择器同一份绘制(`MenuBarIconStyleImage`)。
     private var menuBarTile: some View {
         doneTile(title: L10n.t("位于菜单栏"), detail: L10n.t("点按图标可打开设置和歌词窗口")) {
-            Image(nsImage: MenuBarIconStyle.cachedImage(for: settings.menuBarIconStyle))
-                .renderingMode(.template)
+            MenuBarIconStyleImage(style: settings.menuBarIconStyle)
                 .foregroundStyle(Color.primary)
                 .frame(width: 36, height: 24)
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -1670,27 +1766,45 @@ struct OnboardingView: View {
         }
     }
 
-    /// Last.fm:纯介绍,不收集凭据。点「去连接」直接打开设置并停在 Last.fm 详情页
-    /// (见 AppActions.pendingSettingsSelection)。图标跟设置页账号卡片同一张(`lastfmBadge`)。
-    /// 已经连着(重新运行引导的老用户)时写「已连接」加账号名,不再给「前往连接」。
-    private var lastfmTile: some View {
-        doneTile(title: "Last.fm", detail: L10n.t("同步你的收听记录")) {
-            lastfmBadge(size: 24)
-                .accessibilityHidden(true)
-        } bottom: {
-            if let user = LastfmStatsService.shared.connectedUsername {
-                // 账号名单独一行:卡片只有三分之一宽,跟「已连接」挤一行时稍长的账号名就被截断。
-                VStack(alignment: .leading, spacing: 2) {
-                    Label(L10n.t("已连接"), systemImage: "checkmark.circle.fill")
-                    Text(user)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
+    /// 收听记录那一格:Last.fm、ListenBrainz 上下两张小卡,合起来跟旁边两格一样高(收尾页高度账见 14 章决策 57,不加第二排)。
+    /// 纯介绍,不收集凭据。点「前往连接」直接打开设置并停在那一个账号的详情页(见 AppActions.pendingSettingsSelection);
+    /// 已经连着(重新运行引导的老用户)时写账号名加勾,不再给「前往连接」。图标跟设置页侧栏同一张。见 14 章决策 316。
+    private var scrobbleTiles: some View {
+        VStack(spacing: 8) {
+            accountMiniTile(title: "Last.fm", user: LastfmStatsService.shared.connectedUsername, destination: .lastfm) {
+                lastfmBadge(size: 16)
+            }
+            let config = ConfigStore.shared
+            accountMiniTile(title: "ListenBrainz", user: config.isListenBrainzReadable ? "@" + config.listenbrainzUser : nil,
+                            destination: .listenBrainz) {
+                accountIconBadge(.listenBrainz, size: 16, cornerRadius: 4)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 104)
+    }
+
+    private func accountMiniTile<Badge: View>(title: String, user: String?, destination: AccountDestination,
+                                              @ViewBuilder badge: () -> Badge) -> some View {
+        // 图标和名字一行、账号那一行单独占满整宽:卡片只有三分之一宽,图标占一列时账号名会被截成几个字母。
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                badge()
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+            }
+            if let user {
+                // 账号名截中间。勾和名字合成一句给旁白:「已连接,账号名」。
+                Label(user, systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityLabel(L10n.t("已连接") + ", " + user)
             } else {
                 Button(L10n.t("前往连接")) {
-                    AppActions.shared.requestSettings(.account(.lastfm))
+                    AppActions.shared.requestSettings(.account(destination))
                     NSApp.activate(ignoringOtherApps: true)
                     openSettings()
                 }
@@ -1698,6 +1812,11 @@ struct OnboardingView: View {
                 .font(.system(size: 11, weight: .medium))
             }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .onboardingCardBackground(cornerRadius: 12, fallbackFill: Color(nsColor: .controlBackgroundColor).opacity(0.55),
+                                  fallbackStroke: Color.primary.opacity(0.07))
     }
 
     /// 「要处理的」卡片里的一行:必需项橙色感叹号 +「去处理」;推荐项灰色 + 写明开了能多得到什么 +「去开启」。
@@ -1728,7 +1847,7 @@ struct OnboardingView: View {
         case .fullDiskAccess:
             return L10n.t("请开启此权限，以便直接使用本机已有的歌词，并预先准备下一首歌曲")
         case .accessibility:
-            let targets = accessibilityTargets
+            let targets = accessibility.missing(accessibilityTargets)
             let progress = targets.filter { $0.accessibilityUse == .calibratesProgress }
             let playMode = targets.filter { $0.accessibilityUse == .switchesPlayMode }
             let playback = targets.filter { $0.accessibilityUse == .controlsPlayback }
@@ -1736,7 +1855,7 @@ struct OnboardingView: View {
             let modeOnly = targets.filter { $0.accessibilityUse == .pressesPlayMode }
             let refines = targets.filter { $0.accessibilityUse == .refinesProgress }
             let windowControls = targets.filter { $0.accessibilityUse == .adjustsModeAndVolume }
-            let modeKey = targets.filter { [.switchesModeAndTransport, .pressesWebPlayBar].contains($0.accessibilityUse) }
+            let modeKey = targets.filter { [.switchesModeAndTransport, .pressesPlayBar].contains($0.accessibilityUse) }
             let calibrated = targets.filter { $0.accessibilityUse == .calibratesAndPressesPlayMode }
             let startOnly = targets.filter { $0.accessibilityUse == .calibratesAndPressesRepeat }
             var lines: [String] = []
@@ -1784,6 +1903,8 @@ struct OnboardingView: View {
             return lines.joined(separator: "\n")
         case .automation(let player) where player.automationUse == .readsTrack:
             return L10n.t("请开启此权限，以便准确识别正在播放的歌曲，并可在歌词上直接控制播放")
+        case .automation(let player) where player.automationUse == .controlsPlayback:
+            return L10n.t("请开启此权限，以便在歌词上直接控制播放和音量")
         default:
             return L10n.t("请开启此权限，以提高播放进度的准确性，并可在歌词上直接控制播放")
         }
@@ -1921,6 +2042,7 @@ struct OnboardingView: View {
         if OnboardingFlow.marksCompleted(engineRunning: engineRunning) {
             settings.hasCompletedOnboarding = true
         }
+        TelemetryService.shared.onboardingEnded(completed: OnboardingFlow.marksCompleted(engineRunning: engineRunning))
         dismissWindow(id: "onboarding")
     }
 }

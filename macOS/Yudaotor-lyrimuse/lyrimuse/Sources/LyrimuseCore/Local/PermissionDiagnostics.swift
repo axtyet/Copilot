@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 诊断包里的两段权限诊断,只读、只出诊断,不碰权限申请流程(见 02 章决策 256):
 /// - `automationLines`:要查的播放器里靠脚本接口取数的那几家,各自的「自动化」授权状态;在跑且已授权的再用脚本只读问一次
@@ -102,11 +104,13 @@ public enum PermissionDiagnostics {
         public var selfTestPassedAt: Date?
         /// 这次运行里最近一次有页面脚本读到它的标签页。
         public var lastPageRead: (platformID: String, at: Date)?
+        /// Firefox 系浏览器走扩展,不看脚本接口:有这一行就只输出它(扩展状态、通道、最近连上、此刻的报告数)。
+        public var extensionLine: String?
 
         public init(family: BrowserAutomationPermission.Family?, installed: Bool, running: Bool,
                     grant: AutomationAlert.Grant?, jsPref: BrowserAutomationPermission.Status,
                     prefsLocationKnown: Bool, appFullDiskAccess: Bool,
-                    selfTestPassedAt: Date?, lastPageRead: (platformID: String, at: Date)?) {
+                    selfTestPassedAt: Date?, lastPageRead: (platformID: String, at: Date)?, extensionLine: String? = nil) {
             self.family = family
             self.installed = installed
             self.running = running
@@ -116,6 +120,7 @@ public enum PermissionDiagnostics {
             self.appFullDiskAccess = appFullDiskAccess
             self.selfTestPassedAt = selfTestPassedAt
             self.lastPageRead = lastPageRead
+            self.extensionLine = extensionLine
         }
 
         public static func == (a: BrowserFacts, b: BrowserFacts) -> Bool {
@@ -123,6 +128,7 @@ public enum PermissionDiagnostics {
                 && a.jsPref == b.jsPref && a.prefsLocationKnown == b.prefsLocationKnown
                 && a.appFullDiskAccess == b.appFullDiskAccess && a.selfTestPassedAt == b.selfTestPassedAt
                 && a.lastPageRead?.platformID == b.lastPageRead?.platformID && a.lastPageRead?.at == b.lastPageRead?.at
+                && a.extensionLine == b.extensionLine
         }
     }
 
@@ -140,6 +146,10 @@ public enum PermissionDiagnostics {
             let f = facts(bundleID)
             let head = "- \(bundleID) (paired for \(platformsByBrowser[bundleID, default: []].sorted().joined(separator: ", ")))"
             guard f.installed else { lines.append(head + ": not installed"); continue }
+            if let line = f.extensionLine {
+                lines.append(head + ": " + line)
+                continue
+            }
             guard f.family != nil else {
                 lines.append(head + ": not scriptable (no JavaScript command in its scripting dictionary)")
                 continue
@@ -175,7 +185,7 @@ public enum PermissionDiagnostics {
     /// 是引擎,`LocalCacheAccess` 头注)。纯函数,selftest 覆盖。
     public static func accessLines(
         selected: Set<PlaybackPlayer>, isRunning: (PlaybackPlayer) -> Bool,
-        accessibilityTrusted: Bool, accessibilityEverGranted: Bool,
+        accessibility: AccessibilityAccess.Scope, accessibilityAllows: (PlaybackPlayer) -> Bool, accessibilityEverGranted: Bool,
         appFullDiskAccess: Bool, fullDiskAccessEverGranted: Bool,
         engineState: LocalCacheAccess.State?
     ) -> [String] {
@@ -183,13 +193,14 @@ public enum PermissionDiagnostics {
         let players = PlayerReportingDiagnostics.watchedPlayers(selected: selected, isRunning: isRunning)
         if selected.contains(.auto) { lines.append("Auto-detect is on: running built-in players are listed too") }
 
-        lines.append("Accessibility (Lyrimuse): " + grantText(accessibilityTrusted, everGranted: accessibilityEverGranted))
+        lines.append("Accessibility (Lyrimuse): " + (accessibility == .partial ? "granted for selected apps only" : grantText(accessibility == .full, everGranted: accessibilityEverGranted)))
         let axPlayers = players.filter(\.needsAccessibilityPermission)
         if axPlayers.isEmpty { lines.append("  (no selected or running player uses it)") }
         for player in axPlayers {
             guard let use = player.accessibilityUse else { continue }
-            lines.append("  - \(player.rawValue): \(describe(use).uses)")
-            if !accessibilityTrusted { lines.append("      without it: \(describe(use).without)") }
+            let allowed = accessibilityAllows(player)
+            lines.append("  - \(player.rawValue): \(describe(use).uses)" + (accessibility == .partial ? " | \(allowed ? "allowed" : "NOT allowed")" : ""))
+            if !allowed { lines.append("      without it: \(describe(use).without)") }
         }
 
         lines.append("Full Disk Access (Lyrimuse app process): " + grantText(appFullDiskAccess, everGranted: fullDiskAccessEverGranted))
@@ -255,8 +266,8 @@ public enum PermissionDiagnostics {
         case .switchesModeAndTransport:
             return ("reads and presses the play-mode button on its window; presses its favorite menu item; presses its playback menu while another app holds Now Playing focus",
                     "no shuffle / repeat / favorite buttons; playback controls do nothing while it lacks Now Playing focus")
-        case .pressesWebPlayBar:
-            return ("presses the play-order and favorite buttons on its web player bar; presses its play / pause / previous / next buttons while another app holds Now Playing focus",
+        case .pressesPlayBar:
+            return ("presses the play-order and favorite buttons on its player bar; presses its play / pause / previous / next buttons while another app holds Now Playing focus",
                     "no shuffle / repeat / favorite buttons; playback controls do nothing while it lacks Now Playing focus")
         }
     }
@@ -272,6 +283,12 @@ public enum PermissionDiagnostics {
         case .readsQueue:
             return ("engine reads its play queue in its private container",
                     "pre-resolve falls back to other tracks of the same album")
+        case .readsTranscripts:
+            return ("engine reads the episode transcripts it caches in its containers",
+                    "episodes are not shown, transcripts or not")
+        case .readsSongCache:
+            return ("engine reads its song cache in its private container for song lengths, lyrics and song pages",
+                    "song lengths come from the lyrics instead, its own lyrics are skipped and no song page is shown")
         }
     }
 }
@@ -293,6 +310,8 @@ public enum AutomationReadProbe {
                     "P.track()")
         case .audirvana:
             return ("P.playerState()", "P.playingTrackTitle()")
+        case .vlc:
+            return ("P.playing() ? 'playing' : 'not playing'", "P.nameOfCurrentItem()")
         case .kaset:
             return ("(() => { const i = JSON.parse(P.getPlayerInfo()); return i.isPlaying ? 'playing' : i.isPaused ? 'paused' : 'idle'; })()",
                     "(JSON.parse(P.getPlayerInfo()).currentTrack || {}).name")

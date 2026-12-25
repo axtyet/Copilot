@@ -11,7 +11,8 @@ extension AppSettings {
 
     /// 枚举类设置里有意不报取值的(`setting_values`)。别的枚举类设置都要登记进 Core `TelemetrySettingChoices.values`,
     /// selftest telemetry 组扫源码核对;新加枚举设置时两处选一处加。
-    static let telemetryUnreportedChoiceSettings: Set<String> = []
+    /// `updateSource` 的取值随心跳的 `update.source_setting` 发,这里不重复。
+    static let telemetryUnreportedChoiceSettings: Set<String> = ["listeningStatsSource", "updateSource"]
 
     /// 此刻各项设置的值,拿去后台比、取多选一的取值。
     func telemetrySettingSnapshot() -> TelemetrySettingSnapshot {
@@ -23,6 +24,7 @@ extension AppSettings {
             ("overlayLyricsKaraoke", overlayLyricsKaraoke),
             ("notchLyricsKaraoke", notchLyricsKaraoke),
             ("receiveBetaUpdates", receiveBetaUpdates),
+            ("updateSource", updateSource),
             ("youTubeMusicAutoSkipAds", youTubeMusicAutoSkipAds),
             ("lyricsChineseVariant", lyricsChineseVariant),
             ("japaneseReadingStyle", japaneseReadingStyle),
@@ -49,6 +51,7 @@ extension AppSettings {
             ("obsLyricsAllowLAN", obsLyricsAllowLAN),
             ("obsSongCard", obsSongCard),
             ("obsLyricsPort", obsLyricsPort),
+            ("listeningStatsSource", listeningStatsSource),
             ("discordPresenceEnabled", discordPresenceEnabled),
             ("discordStatusDisplay", discordStatusDisplay),
             ("discordListeningName", discordListeningName),
@@ -93,8 +96,10 @@ extension AppSettings {
             ("touchBarLyricsAlignment", touchBarLyricsAlignment),
             ("touchBarHidesControlStrip", touchBarHidesControlStrip),
             ("touchBarShowsMoreKey", touchBarShowsMoreKey),
+            ("touchBarHidesCollapseKey", touchBarHidesCollapseKey),
             ("touchBarExpandOnPlay", touchBarExpandOnPlay),
             ("touchBarCollapseWhenPaused", touchBarCollapseWhenPaused),
+            ("touchBarPauseCollapseDelaySecs", touchBarPauseCollapseDelaySecs),
             ("touchBarCollapseWhenNoLyrics", touchBarCollapseWhenNoLyrics),
             ("touchBarCollapseWhileTyping", touchBarCollapseWhileTyping),
             ("menuBarLyricsMaxChars", menuBarLyricsMaxChars),
@@ -178,6 +183,7 @@ extension AppSettings {
             ("lyricsWindowHDRHighlight", lyricsWindowHDRHighlight),
             ("lyricsWindowLyricsAlignment", lyricsWindowLyricsAlignment),
             ("lyricsWindowControlScalePercent", lyricsWindowControlScalePercent),
+            ("lyricsWindowTitleScalePercent", lyricsWindowTitleScalePercent),
             ("lyricsWindowFontScalePercent", lyricsWindowFontScalePercent),
             ("lyricsWindowRomanizationSizePercent", lyricsWindowRomanizationSizePercent),
             ("lyricsWindowTranslationSizePercent", lyricsWindowTranslationSizePercent),
@@ -264,6 +270,7 @@ extension AppSettings {
             ("notchCornerRadius", notchCornerRadius),
             ("notchExpandedCornerRadius", notchExpandedCornerRadius),
             ("foregroundColorHex", foregroundColorHex),
+            ("overlayTranslationColorHex", overlayTranslationColorHex),
             ("backgroundColorHex", backgroundColorHex),
             ("overlayRainbow", overlayRainbow),
             ("overlayBackgroundGlass", overlayBackgroundGlass),

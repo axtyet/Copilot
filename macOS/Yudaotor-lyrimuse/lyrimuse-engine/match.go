@@ -17,9 +17,9 @@ import (
 )
 
 // 小数部分可选:`[mm:ss]` 也是合法的 LRC 时间戳,App 的 LRCParser 同样认。要求小数的话只用这种写法的歌词
-// 整份被判成「没有时间戳」,重挂、平移、曲长端点也都看不到这些行。
-var lrcTimestampRe = regexp.MustCompile(`\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]`)
-var lrcTimestampCaptureRe = regexp.MustCompile(`\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]`)
+// 整份被判成「没有时间戳」,重挂、平移、曲长端点也都看不到这些行。分钟到三位:播客、听书、长混音过了 99:59 照样是时间戳。
+var lrcTimestampRe = regexp.MustCompile(`\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]`)
+var lrcTimestampCaptureRe = regexp.MustCompile(`\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]`)
 
 // isTimedLRC reports whether s is genuinely逐行加了时间戳的 LRC 歌词，而不是网易云/
 // QQ 音乐偶尔返回的"纯文本歌词"——后者可能带 [Verse 1]/[Chorus] 这类段落标签,或者只有
@@ -64,7 +64,7 @@ func lrcCaptureMs(m []string) int {
 
 // cjkRatio 是去掉时间戳标签后,歌词正文里中日韩表意文字(\p{Han})占非空白字符的比例。
 func cjkRatio(s string) float64 {
-	stripped := lrcTimestampRe.ReplaceAllString(s, "")
+	stripped := replaceLRCTimestamps(s, "")
 	total, cjk := 0, 0
 	for _, r := range stripped {
 		if unicode.IsSpace(r) {
@@ -152,6 +152,9 @@ var genericHanCreditLineRe = regexp.MustCompile(`^\p{Han}{1,8}[:：]`)
 // creditLineRe(手工枚举的中英文关键词)和 genericHanCreditLineRe(结构化兜底)两条规则
 // 任一命中即算,理由分别见各自的注释。同形异码字(「制作⼈」)先换回标准字再比(hancompat.go)。
 func isCreditLine(text string) bool {
+	if !hasLabelColon(text) {
+		return false
+	}
 	text = normalizeHanCompat(text)
 	return creditLineRe.MatchString(text) || genericHanCreditLineRe.MatchString(text)
 }
@@ -198,6 +201,9 @@ func isCreditTableLine(text string, speakers map[string]bool) bool {
 	if isRelaxedCreditLine(text, speakers) {
 		return true
 	}
+	if !hasLabelColon(text) && strings.IndexByte(text, '|') < 0 && !strings.Contains(text, "｜") {
+		return false
+	}
 	text = normalizeHanCompat(text)
 	if len(speakers) > 0 {
 		if label, _, ok := lyricSplitLabel(text); ok && speakers[label] {
@@ -220,6 +226,9 @@ func isCreditTableLine(text string, speakers map[string]bool) bool {
 //
 // 演唱者标签(男：/女：)的豁免两套都走,理由见 lyricspeaker.go;正文那几处先按标签剥出正文,剩下的才判署名。
 func isRelaxedCreditLine(text string, speakers map[string]bool) bool {
+	if !hasLabelColon(text) {
+		return false
+	}
 	text = normalizeHanCompat(text)
 	if isCreditLineWithSpeakers(text, speakers) {
 		return true
@@ -255,7 +264,7 @@ func isCreditOnlyLRC(lrc string) bool {
 	speakers := lyricSpeakerLabels(lrc)
 	credit, latin, nonCredit := 0, 0, 0
 	for _, l := range splitLyricLines(lrc) {
-		text := strings.TrimSpace(lrcTimestampRe.ReplaceAllString(l, ""))
+		text := strings.TrimSpace(replaceLRCTimestamps(l, ""))
 		// 元信息标签行(`[ti:]` `[offset:0]`)也不算正文:源常把它们留在正文开头。见 09 章决策 206。
 		switch {
 		case text == "" || lrcMetaTagPrefixRe.MatchString(text):
@@ -286,7 +295,7 @@ func lyricsAreCreditsOnly(lrc string) bool {
 	speakers := lyricSpeakerLabels(lrc)
 	credit, other := 0, 0
 	for _, l := range splitLyricLines(lrc) {
-		text := strings.TrimSpace(lrcTimestampRe.ReplaceAllString(l, ""))
+		text := strings.TrimSpace(replaceLRCTimestamps(l, ""))
 		if text == "" || lrcMetaTagPrefixRe.MatchString(text) {
 			continue
 		}
@@ -334,7 +343,7 @@ func lastLRCTimestampSecs(lrc string) (float64, bool) {
 		if len(matches) == 0 {
 			continue
 		}
-		text := strings.TrimSpace(lrcTimestampRe.ReplaceAllString(line, ""))
+		text := strings.TrimSpace(replaceLRCTimestamps(line, ""))
 		if text == "" || isRelaxedCreditLine(text, speakers) || isLyricMarkerLine(text) || isBodyNoticeLine(text) {
 			continue
 		}
@@ -379,13 +388,17 @@ type lyricCandidate struct {
 	sourceReportedDurationSecs float64
 	// isrc:源报的这条录音的 ISRC,没有时为空。只透传,不参与打分,见 isrcretry.go。
 	isrc string
-	// sourceURL:这份歌词在源网站上的页面,没有时为空。只透传,不参与打分;megalobiz、amll 和自定义歌词来源给。
+	// sourceURL:这份歌词在源网站上的页面,没有时为空。只透传,不参与打分;megalobiz、amll、unison 和自定义歌词来源给。
 	sourceURL string
 	// canonicalArtist:对方曲库里这位歌手的规范写法,没有时为空。只透传,不参与打分;只有自定义歌词来源给,怎么用见
 	// candidateCanonicalArtist。
 	canonicalArtist string
 	// refetch:这份歌词是哪个自定义来源的哪一条取回来的,没有时是零值。只透传,不参与打分。
 	refetch lyricsRefetchRecord
+	// credit:这份歌词要跟着显示的出处(lyricsCreditRecord),没有时是零值。只透传,不参与打分。
+	credit lyricsCreditRecord
+	// lowConfidence:源自己标的可信度是低,见 applyLowConfidenceYield。
+	lowConfidence bool
 	// title/artist/album/cover 是这个源实际匹配到的歌名/歌手/专辑/封面,给"搜索候选歌词"
 	// 弹窗展示("这个候选到底对应哪首歌/哪个版本")。不同源可能匹配到同一首歌的不同版本
 	// (不同专辑/live/合集),各自如实展示,不做跨源统一。
@@ -428,8 +441,15 @@ type lyricCandidate struct {
 	// 的理由——但分数依旧钉死在 -1,不会被 pickLyricCandidate/自动路径当成可用候选。
 	plainTextOnly bool
 	// machineGenerated:正文是机器生成的(lyricMachineGenerated,或源从原件里认出的 lyricSourceResult.machineGenerated)。
-	// 没有别家正文互证时打分判 scoreRejectMachineGenerated。
+	// 没有别家正文互证、也没有人工词作证(machineWitness)时打分判 scoreRejectMachineGenerated。
 	machineGenerated bool
+	// machineWitness:替这份机器转写作证的那份人工词是谁(vouchMachineTranscripts 批级算好,或 LRCLIB 同名词核对过的那一条),
+	// 没有时为空。有它就不判 scoreRejectMachineGenerated;不加分。
+	machineWitness string
+	// saidNoVocals:这份是机器转写,而那一轮有源说这首没有人声(markSaidNoVocals)。不许有人工词替它作证。
+	saidNoVocals bool
+	// ownPlain:这个源另有一份本录音的纯文本(lyricSourceResult.ownPlain)。不参与打分。
+	ownPlain recordingPlainText
 	// identityFromLocalClient:这条候选的**身份**(是哪首歌)由播放器客户端自己的本地数据
 	// 给定,不是拿歌名去搜索猜出来的。这几条路径置位,各自给的东西不同:
 	//   - kugou / applemusic:歌词正文就在本地(KRC / TTML),零网络;applemusic 另有一条:Music.app 报的目录 id
@@ -604,7 +624,7 @@ const lyricOvershootToleranceSecs = 5.0
 // 当前维度、权重与每一版改动的真实案例/全库回放证据,记在
 // docs/features/09-lyrics-resolution.md 的打分维度表与「设计决策与已知坑」决策日志
 // (按版本号可查,如决策 31/33/36/43/44/49/50/58/64/69/82)——这里不重复。
-const lyricsScoringVersion = 34
+const lyricsScoringVersion = 35
 
 const lyricsScoringRevision = 0
 
@@ -690,6 +710,8 @@ const (
 	scoreTermGarbledText = "garbledText" // 正文有还原不了的乱码、别家有干净的,重扣(lyricmojibake.go)
 	// v32.3 新增:
 	scoreTermNativeSourceYield = "nativeSourceYield" // 同源那份只有逐行、别家有对得上的逐字版,撤销同源加分(lyricnativewordyield.go)
+	// 只给自己标了可信度低的候选(unison),不改别的候选的分,不换版本号:
+	scoreTermLowConfidence = "lowConfidence" // 源标的可信度低,让到别家后面(lyriclowconfidence.go)
 	// 只给导入库里的那份(importstore.go),不改别的候选的分,不换版本号:
 	scoreTermImported = "imported" // 用户导入的歌词
 )
@@ -709,6 +731,7 @@ func lyricScoreTermKinds() []string {
 		scoreTermRoma, scoreTermSourceDurationOff, scoreTermWordTimingOverride,
 		scoreTermLiveAlbumConflict, scoreTermTimelineOffset, scoreTermTimelineIntrusion,
 		scoreTermSourceDurationNearMiss, scoreTermGarbledText, scoreTermImported, scoreTermNativeSourceYield,
+		scoreTermLowConfidence,
 	}
 }
 
@@ -1023,7 +1046,7 @@ func scoreLyricCandidateDetailed(
 	if isCreditOnlyLRC(c.lyrics) {
 		return reject(scoreRejectCreditOnly)
 	}
-	if c.machineGenerated && consensusPeers < 1 {
+	if c.machineGenerated && consensusPeers < 1 && c.machineWitness == "" {
 		return reject(scoreRejectMachineGenerated)
 	}
 	if localIsInstrumentalVersion(localTitle, localAlbum) {
@@ -1151,16 +1174,23 @@ func scoreLyricCandidateDetailed(
 	// agrees 时把语种标签从两边集合里拿掉再比(它只是平台消歧用的标注,不是另一个版本);
 	// 两者都不成立退回 v14 原样。v27 再加一条:歌词自己的 [ti:] 带出本地没有的版本限定词(见
 	// lyricHeaderClaimsOtherVersion)。几条路只可能落一次 -600,不叠加。
+	// DJ 自己发的歌只多一个 DJ 版名(djOwnVersionNaming)的不扣;[ti:] 那一条这时拿候选的歌名、专辑名比,同一个版名不算多出来的。
+	versionsDiffer := versionTagsMismatchIgnoringLanguage(localTitle, localAlbum, c.title, c.album, c.languageVersionAgrees) &&
+		!sameRecordingDespiteVersionTagsIgnoringLanguage(localTitle, localAlbum, durationSecs,
+			c.title, c.album, c.sourceReportedDurationSecs, c.languageVersionAgrees)
+	headerTitle, headerAlbum := localTitle, localAlbum
+	if versionsDiffer && djOwnVersionNaming(localArtist, localTitle, localAlbum, durationSecs, c.artist, c.title, c.album, c.sourceReportedDurationSecs) {
+		versionsDiffer = false
+		headerTitle, headerAlbum = c.title, c.album
+	}
 	switch {
 	case c.languageVersionMismatch:
 		add(scoreTermVersionTags, -versionMismatchPenalty)
 	// 标题和歌词头的版本限定词都跟反查坐实的正式歌名对得上(applyVerifiedTitleVersion):本地标签只是没写,下面两条都不扣。
 	case c.verifiedTitleVersionAgrees:
-	case versionTagsMismatchIgnoringLanguage(localTitle, localAlbum, c.title, c.album, c.languageVersionAgrees) &&
-		!sameRecordingDespiteVersionTagsIgnoringLanguage(localTitle, localAlbum, durationSecs,
-			c.title, c.album, c.sourceReportedDurationSecs, c.languageVersionAgrees):
+	case versionsDiffer:
 		add(scoreTermVersionTags, -versionMismatchPenalty)
-	case lyricHeaderClaimsOtherVersion(localTitle, localAlbum, durationSecs, c.lyrics, c.album, c.sourceReportedDurationSecs):
+	case lyricHeaderClaimsOtherVersion(headerTitle, headerAlbum, durationSecs, c.lyrics, c.album, c.sourceReportedDurationSecs):
 		add(scoreTermVersionTags, -versionMismatchPenalty)
 	}
 	// v7:两场不同命名的演出 → 同级重扣。versionTagsMismatch 在「两边都是 Live」时限定词
@@ -1332,6 +1362,36 @@ func normLooseUncached(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// looseKeyPart:名字在按归一化拼的缓存键、比对里的那一段。一般就是 normLoose;名字的主体只有符号(symbolOnlyName,专辑「?」
+// 「÷ (Deluxe)」「? - Single」)时 normLoose 是空串或只剩后缀词,不同的名字会撞成同一个键,改用原文去掉空白、小写。
+// 全角 ASCII(「？」「！」)折成半角。只有空白时是空串。见 09 章决策 520。
+func looseKeyPart(s string) string {
+	if k := normLoose(s); k != "" && !symbolOnlyName(s) {
+		return k
+	}
+	return strings.ToLower(strings.Join(strings.Fields(foldFullwidthASCII(s)), ""))
+}
+
+// foldFullwidthASCII 把全角 ASCII(U+FF01–U+FF5E)和全角空格折成半角。纯函数。
+func foldFullwidthASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\u3000':
+			return ' '
+		case r >= 0xFF01 && r <= 0xFF5E:
+			return r - 0xFEE0
+		}
+		return r
+	}, s)
+}
+
+// symbolOnlyName:去掉「 - Single」「 - EP」后缀和括号段之后还有字符,但 normLoose 之后是空串(「?」「÷ (Deluxe)」「... - EP」)。
+// 整个名字都在括号里(「(Untitled)」)不算。纯函数。
+func symbolOnlyName(s string) bool {
+	base := stripParens(trimSingleOrEPSuffix(s))
+	return strings.TrimSpace(base) != "" && normLoose(base) == ""
 }
 
 // looseContains reports whether two names refer to the same title/album after
@@ -2451,6 +2511,11 @@ func albumScore(candidate, target string) int {
 	// 为"包含"、拿到 100 分,若跟真正的原版专辑同分,谁先出现在候选里就赢,原版反而可能
 	// 被更晚出现的重发版顶替。
 	nc, nt := normLoose(candidate), normLoose(target)
+	// 只有符号的专辑名 normLoose 之后是空串或只剩后缀词:空串被任何串包含,下面的包含档对哪张专辑都会给分,两边不同的符号
+	// 还会判成相等。
+	if nc == "" || nt == "" || symbolOnlyName(candidate) || symbolOnlyName(target) {
+		return symbolAlbumScore(candidate, target)
+	}
 	if nc == nt {
 		return 200
 	}
@@ -2470,6 +2535,23 @@ func albumScore(candidate, target string) int {
 		}
 	}
 	return n
+}
+
+// symbolAlbumScore:albumScore 里至少一边只有符号(symbolOnlyName)时的打分,按 looseKeyPart 比原文:相等 200;去掉「 - Single」
+// 「 - EP」后缀和括号段后相等 100(「÷ (Deluxe)」对「÷」);否则 0,不走包含和词元档。见 09 章决策 520。
+func symbolAlbumScore(candidate, target string) int {
+	kc, kt := looseKeyPart(candidate), looseKeyPart(target)
+	if kc == "" || kt == "" {
+		return 0
+	}
+	if kc == kt {
+		return 200
+	}
+	bc, bt := looseKeyPart(stripParens(trimSingleOrEPSuffix(candidate))), looseKeyPart(stripParens(trimSingleOrEPSuffix(target)))
+	if bc != "" && bc == bt {
+		return 100
+	}
+	return 0
 }
 
 // stripParens removes (...) / [...] groups (and collapses spaces). Track titles
@@ -3583,14 +3665,15 @@ func sameRecordingDespiteVersionTags(
 
 // versionTagsRejected 是检索层的版本闸:版本限定词对不上(versionTagsMismatch),而且 sameRecordingDespiteVersionTags 的四道门
 // 证明不了是同一次录音,才把这条候选扔掉。跟打分层 versionTags 那道 -600 同一对组合,不然打分层会豁免的同一录音在检索层就被
-// 扔掉、进不了打分。拿得到候选时长的检索闸都用它;拿不到时长或专辑的照旧直接调 versionTagsMismatch,名单和理由在
+// 扔掉、进不了打分。DJ 自己发的歌只多一个 DJ 版名的(djOwnVersionNaming)同样放行。拿得到候选时长的检索闸都用它;拿不到时长或专辑的照旧直接调 versionTagsMismatch,名单和理由在
 // TestRetrievalVersionGatesUseSameRecordingExemption 里。见 09 章决策 458。
 func versionTagsRejected(
-	localTitle, localAlbum string, localDurationSecs float64,
-	candTitle, candAlbum string, candDurationSecs float64,
+	localArtist, localTitle, localAlbum string, localDurationSecs float64,
+	candArtist, candTitle, candAlbum string, candDurationSecs float64,
 ) bool {
 	return versionTagsMismatch(localTitle, localAlbum, candTitle, candAlbum) &&
-		!sameRecordingDespiteVersionTags(localTitle, localAlbum, localDurationSecs, candTitle, candAlbum, candDurationSecs)
+		!sameRecordingDespiteVersionTags(localTitle, localAlbum, localDurationSecs, candTitle, candAlbum, candDurationSecs) &&
+		!djOwnVersionNaming(localArtist, localTitle, localAlbum, localDurationSecs, candArtist, candTitle, candAlbum, candDurationSecs)
 }
 
 // sameRecordingDespiteVersionTagsIgnoringLanguage 是 sameRecordingDespiteVersionTags 的 v15 实体,
@@ -3906,7 +3989,7 @@ func lyricConsensusBody(lyrics string) string {
 		if isLRCMetaTagLine(line) {
 			continue
 		}
-		text := strings.TrimSpace(lrcTimestampRe.ReplaceAllString(line, ""))
+		text := strings.TrimSpace(replaceLRCTimestamps(line, ""))
 		if text == "" {
 			continue
 		}
@@ -3933,7 +4016,7 @@ func eachContentLyricLine(lyrics string, fn func(text string)) {
 		if isLRCMetaTagLine(line) {
 			continue
 		}
-		text := strings.TrimSpace(lrcTimestampRe.ReplaceAllString(line, ""))
+		text := strings.TrimSpace(replaceLRCTimestamps(line, ""))
 		if text == "" {
 			continue
 		}
@@ -4398,6 +4481,9 @@ func titleMatchTierPointsIgnoringLanguage(candidateTitle, localTitle string, ign
 	if nct == nlt {
 		return 120
 	}
+	// 本地歌名的「X - 尾段」按「X (尾段)」算,必须跟 lyricTitleAccepted 用同一个改写:闸放行了、这里判 0 的候选会被
+	// inheritIdentityTerms 当成换了语种的歌名,补上互证伙伴的专辑分。见 09 章决策 537。
+	localTitle = dashVersionTailAsBracket(localTitle)
 	sc, sl := normLoose(stripParens(candidateTitle)), normLoose(stripParens(localTitle))
 	if sc != "" && sl != "" && sc == sl {
 		ct, lt := parenOnlyVersionTags(candidateTitle), parenOnlyVersionTags(localTitle)
@@ -4508,7 +4594,7 @@ func timedNonEmptyLRCLines(lrc string) int {
 		if !lrcTimestampRe.MatchString(line) {
 			continue
 		}
-		if strings.TrimSpace(lrcTimestampRe.ReplaceAllString(line, "")) != "" {
+		if strings.TrimSpace(replaceLRCTimestamps(line, "")) != "" {
 			n++
 		}
 	}
@@ -4518,7 +4604,7 @@ func timedNonEmptyLRCLines(lrc string) int {
 // kanaRatio:去戳正文中平/片假名字符占非空白字符的比例。判"这首歌是日文形态"用
 // (罗马音只对日文歌词有增值)。
 func kanaRatio(s string) float64 {
-	stripped := lrcTimestampRe.ReplaceAllString(s, "")
+	stripped := replaceLRCTimestamps(s, "")
 	total, kana := 0, 0
 	for _, r := range stripped {
 		if unicode.IsSpace(r) {
@@ -4575,7 +4661,7 @@ func usableValueAdd(lyrics, tr, trLang, roma, targetLang string) (usableTr, usab
 // 源大多带拼音,那样会给一个默认看不见的东西加分、改掉大批中文歌的选源。
 func usableRomaForResult(lyrics, roma string) bool {
 	return roma != "" && isTimedLRC(roma) && romaWorthyLyrics(lyrics) &&
-		dominantScript(lrcTimestampRe.ReplaceAllString(roma, "")) == scriptLatin
+		dominantScript(replaceLRCTimestamps(roma, "")) == scriptLatin
 }
 
 // romaWorthyLyrics:这份原文值得配罗马音 —— 日文 / 韩文 / 中文(romaScriptOf 判得出来)。
@@ -4594,7 +4680,7 @@ func romaScriptOf(lyrics string) lyricScript {
 		return scriptKana
 	}
 	lines, hangul, han := 0, 0, 0
-	for _, line := range strings.Split(lrcTimestampRe.ReplaceAllString(lyrics, ""), "\n") {
+	for _, line := range strings.Split(replaceLRCTimestamps(lyrics, ""), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}

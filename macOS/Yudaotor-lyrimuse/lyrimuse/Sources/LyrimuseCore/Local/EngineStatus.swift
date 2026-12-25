@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 读引擎落盘的状态文件(lyrimuse-collector-status.json)。
 ///
@@ -30,7 +32,7 @@ public enum EngineStatus {
     public static var current: Info? {
         lock.lock()
         defer { lock.unlock() }
-        let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        let mtime = FileIO.modificationDate(url)
         guard let mtime else {
             cachedMTime = nil
             cached = nil

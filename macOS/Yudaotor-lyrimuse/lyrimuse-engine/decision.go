@@ -59,6 +59,9 @@ type lyricsDecision struct {
 	// statsSkips:给各源近况统计的本轮没问到名单(lyricSourceRound.statsSkips),不落盘。nil = 这份决策不是从一轮
 	// 现查里来的,统计退回按 SourcesSkipped 算。
 	statsSkips map[string]string
+	// statsAsked:这一轮真的问了的联网源(lyricSourceRound.askedSources),给各源近况统计算分母,不落盘。nil = 不是从一轮现查里来的,
+	// 统计退回按「设置里开着」算。
+	statsAsked []string
 	// skipStats:被取消(用户点停止搜索、引擎退出)的那一轮,没问完,不进各源近况统计。不落盘。
 	skipStats bool
 	// 胜者的源名;空 = 这一轮没选出任何可用候选。
@@ -157,6 +160,8 @@ type lyricsDecisionCandidate struct {
 	// 中位 23 分、55.9% 是"分差<=40 且双方都有共识分")。名单由 contentConsensusPeers
 	// 算好、经 scoredLyricCandidateResult.ConsensusPeers 抄进来,服从"只写不读"铁律。
 	ConsensusPeers []string `json:"consensus_peers,omitempty"`
+	// MachineWitness:见 lyricCandidate.machineWitness:这份机器转写是谁的人工词作的证。
+	MachineWitness string `json:"machine_witness,omitempty"`
 }
 
 // 决策存档的 path 取值全集。
@@ -248,6 +253,7 @@ func newLyricsDecision(
 			PlayerInstrumental:         c.PlayerInstrumental,
 			BakedTranslationLines:      c.BakedTranslationLines,
 			ConsensusPeers:             c.ConsensusPeers,
+			MachineWitness:             c.MachineWitness,
 		})
 	}
 	d.WinnerArtist = decisionWinnerArtist(d)

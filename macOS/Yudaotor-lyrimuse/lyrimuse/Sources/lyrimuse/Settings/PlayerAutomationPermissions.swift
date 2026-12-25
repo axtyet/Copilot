@@ -72,10 +72,11 @@ final class PlayerAutomationPermissions: ObservableObject {
     /// `clearRequestUI` 给"切去系统设置手动开完又切回来"那条路用:状态已经不是
     /// `.notDetermined` 了就把转圈/超时提示一起清掉,不然文字变了、下面还卡着。
     func refresh(_ players: [PlaybackPlayer], clearRequestUI: Bool = false) {
+        let table = PlayerProcess.ProcessTable()
         for player in players {
             let bundleID = PlayerBundleAliases.automationBundleID(for: player)
             guard !bundleID.isEmpty else { continue }
-            let runningBefore = MusicAutomationPermission.isRunning(bundleID: bundleID)
+            let runningBefore = MusicAutomationPermission.isRunning(bundleID: bundleID, table: table)
             Task { [weak self] in
                 guard let latest = await MusicAutomationPermission.status(bundleID: bundleID, askIfNeeded: false),
                       let self else { return }
@@ -160,7 +161,7 @@ final class PlayerAutomationPermissions: ObservableObject {
         if status(player) == .notDetermined {
             request(player, launchIfNeeded: true)
         } else {
-            NSWorkspace.shared.open(MusicAutomationPermission.systemSettingsURL)
+            ExternalOpener.open(MusicAutomationPermission.systemSettingsURL)
         }
     }
 
@@ -172,8 +173,11 @@ final class PlayerAutomationPermissions: ObservableObject {
     }
 
     /// 设置页那张卡卡头「?」里的一句,按用途(`PlaybackPlayer.automationUse`)分开说:
-    /// 只让进度更准的那几家没授权照样认得出曲目,曲目整份靠它的那几家没授权就认不准在放哪首。
+    /// 只让进度更准的那几家没授权照样认得出曲目,曲目整份靠它的那几家没授权就认不准在放哪首;只管控制的(VLC)只少了控制和音量。
     func unauthorizedHelp(_ players: [PlaybackPlayer]) -> String {
+        if !players.isEmpty, players.allSatisfy({ $0.automationUse == .controlsPlayback }) {
+            return L10n.t("未授权时无法调节音量，失去系统媒体焦点时也无法控制播放")
+        }
         let tracks = players.filter { $0.automationUse == .readsTrack }
         guard !tracks.isEmpty else { return L10n.t("未授权时无法准确读取播放进度，也无法控制播放") }
         if tracks.count == players.count {
@@ -226,8 +230,10 @@ struct PlayerAutomationWaitingNote: View {
         if timedOut {
             Text(L10n.t("此次请求耗时较长。如已出现系统对话框，请先处理；如未找到对话框，可直接在系统设置中手动开启"))
             Button(L10n.t("打开系统设置")) {
-                NSWorkspace.shared.open(MusicAutomationPermission.systemSettingsURL)
+                ExternalOpener.open(MusicAutomationPermission.systemSettingsURL)
             }
+            .settingsGlassButtons()
+            .buttonBorderShape(.capsule)
         } else {
             Text(L10n.t("请查看屏幕上弹出的系统授权对话框，选择「允许」"))
         }

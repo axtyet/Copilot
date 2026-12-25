@@ -1,5 +1,7 @@
 import Foundation
 import OSLog
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 // 常驻订阅 media-control 的 Now Playing 变化事件,让"歌换了/暂停了"这类状态不必等下一次
 // 2 秒轮询才被发现。
@@ -269,6 +271,10 @@ public final class MediaControlStreamWatcher {
                 // 只翻 playing、不带锚点的那一行:暂停中发布的锚点从这一刻开始计时(见 notePlaybackStarted)。
                 MediaControlClient.notePlaybackStarted(at: arrivedAt)
             }
+            if digest.anchorKey != nil || digest.pausedAtArrival || digest.resumedAtArrival {
+                VLCPlayhead.observe(merged: digest.merged, arrivedAt: arrivedAt, pausedAtArrival: digest.pausedAtArrival)
+                BodianPlayhead.observe(merged: digest.merged, arrivedAt: arrivedAt, pausedAtArrival: digest.pausedAtArrival)
+            }
             if let changed = digest.trackChangeKey, let at = digest.trackChangeAt {
                 MediaControlClient.noteTrackChangeObserved(key: changed, at: at)
                 MediaControlClient.noteTitleChangeObserved(
@@ -351,7 +357,17 @@ public final class MediaControlStreamWatcher {
             }
         }
         // 酷狗认恢复、认单曲循环回到开头要看速率(见 KugouIPadNowPlaying),合并状态只为它的两个版本多存速率和在放。
+        // VLC、波点音乐的位置表要分在放、暂停和速率(见 VLCPlayhead、BodianPlayhead),同样多存这两项(下面另一段)。
         if KugouIPadNowPlaying.normalizes(bundleID: next["bundleIdentifier"] as? String) {
+            for key in ["playbackRate", "playing"] where payload.keys.contains(key) {
+                if payload[key] is NSNull {
+                    next.removeValue(forKey: key)
+                } else {
+                    next[key] = payload[key]
+                }
+            }
+        }
+        if [VLCPlayhead.bundleID, BodianPlayhead.bundleID].contains(next["bundleIdentifier"] as? String ?? "") {
             for key in ["playbackRate", "playing"] where payload.keys.contains(key) {
                 if payload[key] is NSNull {
                     next.removeValue(forKey: key)
@@ -378,10 +394,10 @@ public final class MediaControlStreamWatcher {
         if NetEaseIPadNowPlaying.isBareStart(payload: payload, merged: next), let timestamp = next["timestamp"] as? String {
             NetEaseIPadNowPlaying.noteBareStart(timestamp: timestamp, full: payload["elapsedTime"] != nil)
         }
-        let before = KugouIPadNowPlaying.normalizedFields(
-            QQIPadNowPlaying.normalizedFields(NetEaseIPadNowPlaying.normalizedFields(merged)))
-        let identity = KugouIPadNowPlaying.normalizedFields(
-            QQIPadNowPlaying.normalizedFields(NetEaseIPadNowPlaying.normalizedFields(next)))
+        let before = BodianPlayerInfo.normalizedFields(KugouIPadNowPlaying.normalizedFields(
+            QQIPadNowPlaying.normalizedFields(NetEaseIPadNowPlaying.normalizedFields(merged))))
+        let identity = BodianPlayerInfo.normalizedFields(KugouIPadNowPlaying.normalizedFields(
+            QQIPadNowPlaying.normalizedFields(NetEaseIPadNowPlaying.normalizedFields(next))))
         // iPad 版酷狗:只换时间戳的那一行就是它恢复播放的那一刻;补成在放之后,进度变了、速率还是 0 的那一行是暂停,
         // 它这时不再报 `playing:false`(见 KugouIPadNowPlaying)。按 Mac 版的 `playingFromRate` 认 `playbackRate:0`。
         if next["bundleIdentifier"] as? String == KugouIPadNowPlaying.bundleID {
@@ -389,6 +405,13 @@ public final class MediaControlStreamWatcher {
             if now, !was { resumed = true }
             if was, !now { paused = true }
             if (payload["playbackRate"] as? NSNumber)?.doubleValue == 0 { paused = true }
+        }
+        // 酷狗概念版:暂停帧带 `playbackRate:0`;认出恢复之后 Lyrimuse 发出的跳转那一行速率还是 0、整理过是在放,不算暂停
+        // (见 KugouLiteNowPlaying)。
+        if next["bundleIdentifier"] as? String == KugouLiteNowPlaying.bundleID {
+            let was = before["playing"] as? Bool == true, now = identity["playing"] as? Bool == true
+            if (payload["playbackRate"] as? NSNumber)?.doubleValue == 0 { paused = !now }
+            if now, !was { resumed = true }
         }
         let changed = changedTrackKey(before: before, after: identity)
         guard payload.keys.contains("elapsedTime") || payload.keys.contains("timestamp") else {

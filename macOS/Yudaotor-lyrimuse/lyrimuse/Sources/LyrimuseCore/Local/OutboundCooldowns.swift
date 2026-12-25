@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// App 与引擎共享的限流窗口,引擎侧 `sharedcooldown.go` 的镜像。
 ///
@@ -67,7 +69,7 @@ public final class OutboundCooldownStore: @unchecked Sendable {
         defer { lock.unlock() }
         if now.timeIntervalSince(readAt) >= 1 {
             readAt = now
-            let m = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+            let m = FileIO.modificationDate(url)
             if m == nil {
                 cache = [:]
                 mtime = nil
@@ -94,6 +96,6 @@ public final class OutboundCooldownStore: @unchecked Sendable {
         guard FileIO.write(data, to: url) else { return }
         cache = merged
         readAt = now
-        mtime = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        mtime = FileIO.modificationDate(url)
     }
 }

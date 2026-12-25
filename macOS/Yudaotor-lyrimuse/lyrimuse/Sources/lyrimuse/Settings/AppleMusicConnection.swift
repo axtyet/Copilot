@@ -52,7 +52,7 @@ public final class AppleMusicConnection: ObservableObject {
     /// 重新读盘。连接成功、断开、以及设置页每次出现时都调一次。
     public func refresh() {
         Self.moveFileTokenIntoVault()
-        let fileDate = (try? FileManager.default.attributesOfItem(atPath: Self.tokenURL.path))?[.modificationDate] as? Date
+        let fileDate = FileIO.modificationDate(Self.tokenURL)
         let vaultToken = CredentialVaultStore.shared.load()?[CredentialVault.mediaUserTokenKey] as? String
         guard let data = FileIO.read(Self.tokenURL),
               let info = AppleMusicTokenFile.parse(data, fileDate: fileDate ?? Date(),
@@ -194,6 +194,7 @@ final class AppleMusicLoginWindowController: NSWindowController, WKNavigationDel
             backing: .buffered, defer: false
         )
         window.title = L10n.t("连接 Apple Music")
+        window.identifier = NSUserInterfaceItemIdentifier("apple-music-login")
         window.contentView = web
         window.center()
         window.isReleasedWhenClosed = false

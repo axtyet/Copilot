@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// iPad 版网易云(iOS 应用跑在 Apple 芯片 Mac 上,bundle id `com.netease.cloudmusic`)报给系统的 Now Playing,在按网易云 Mac 版认
 /// (`PlayerBundleAliases`)之前整理成真名。
@@ -7,10 +9,13 @@ import Foundation
 ///   (暂停、进度 0)出现。记住最近一份真名,artist 正好是「真歌手/真歌名」、专辑相同的帧还原回真名。没记到真名(歌放到一半才开始读)
 ///   时,连着两帧歌手、专辑、时长都没变、只有 title 在变,而且 artist 里有「/」,按最后一个「/」拆出真名。关掉这个开关时 title 不会变,
 ///   碰不到这一条。
+/// - 冷启动点开播,第一帧直接就是歌词帧(真名那一帧不报)。引擎读客户端自己记的「此刻这首」写在 `stateURL` 里(比这一帧早约 1 秒):
+///   artist 正好是「它的歌手/它的歌名」就是歌词帧,一帧就拆得准,歌名里带「/」也不会拆错。没有这份文件(没授权、引擎没在跑)时,
+///   title 是「作词:…」「作曲:…」这类制作名单行的也认,按最后一个「/」拆;别的歌词单看一帧分不出,等下一句。
 /// - 换歌那一刻第一帧还是上一首的 title / artist、时长已经是新歌的:按上一首的时长报,不然新歌那一帧会被当成「时长没跟上」的撕裂按住
 ///   (`TornTrackHold.durationLags`)。「锁屏歌词」开着时第一帧多半是 title 还是上一首的某一句歌词(它在后台时不逐句重报,未必是报过的
-///   那句)、artist 已是新歌的「歌手/歌名」写法、专辑时长也是新歌的:整帧按上一首报,不然它被当成新歌,紧跟着的真名帧只换了 title,
-///   会被当成撕裂按住十几秒。真名帧之后紧跟的歌词帧(artist 正好是上一帧的「歌手/歌名」)把上一帧认回真名。撕裂帧只出现在手动换歌
+///   那句),artist、专辑有两种写法:都已是新歌的(artist 是新歌的「歌手/歌名」),整帧按上一首报,不然它被当成新歌,紧跟着的真名帧
+///   只换了 title,会被当成撕裂按住十几秒;或者都还是上一首的、只有时长是新歌的,时长按上一首报。真名帧之后紧跟的歌词帧(artist 正好是上一帧的「歌手/歌名」)把上一帧认回真名。撕裂帧只出现在手动换歌
 ///   那一帧暂停帧里;自动连播整帧开播的那一行(多位歌手的 artist 也带「/」)不按撕裂帧认。
 /// - 含不良内容的歌 title 末尾带「🅴」,去掉。
 /// - 开播那一行比真实起播晚:手动换歌多数只补一行速率翻 1 的差量(不带进度,进度还是暂停帧那个 0),晚约 0.45 秒;自动连播是整帧
@@ -20,7 +25,7 @@ import Foundation
 ///   `earlyReportMaxDrift` 的,按开播锚点推过来的报。
 ///
 /// 轮询、媒体事件流、单问会话和封面几条路都过这里,状态共用一份;同一帧再过一次结果不变(事件流会把上一帧再整理一次来比)。
-/// 见 02 章决策 198。
+/// 见 02 章决策 198、401、405。
 public enum NetEaseIPadNowPlaying {
     public static let bundleID = "com.netease.cloudmusic"
 
@@ -66,6 +71,17 @@ public enum NetEaseIPadNowPlaying {
         }
     }
 
+    /// 引擎写的「iPad 版此刻放的这首歌」(`neteaseipad.go` 的 `neteaseIPadSong`)。`title` 不带别名,系统那份报成「歌名 (别名)」。
+    public struct Current: Equatable, Sendable {
+        public var title: String
+        public var artists: [String]
+
+        public init(title: String, artists: [String]) {
+            self.title = title
+            self.artists = artists
+        }
+    }
+
     /// 换歌那一帧的进度上限:撕裂那一帧报在开头。
     static let tornFrameMaxElapsed: Double = 0.5
 
@@ -92,10 +108,41 @@ public enum NetEaseIPadNowPlaying {
         guard bundleID == Self.bundleID else { return frame }
         lock.lock()
         defer { lock.unlock() }
-        return normalized(frame, memory: &shared)
+        return normalized(frame, memory: &shared, current: { cachedCurrent(at: stateURL) })
     }
 
-    /// 整份 JSON 载荷(单问会话那一路,解出来的快照字段不能改)里的 title / artist / 时长 / 进度换成整理过的,别的键原样留着。
+    static var stateURL: URL { NeteasePodcastQueue.iPadStateURL }
+
+    /// 引擎写的那份里的这首歌;不是这种形状、放的是节目时返回 nil。纯函数,selftest 覆盖。
+    public static func current(fromStateJSON data: Data) -> Current? {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let song = root["song"] as? [String: Any], let title = song["title"] as? String, !title.isEmpty,
+              let artists = song["artists"] as? [String], !artists.isEmpty else { return nil }
+        return Current(title: title, artists: artists)
+    }
+
+    private struct CachedCurrent {
+        let path: String
+        let mtime: Date
+        let size: Int
+        let current: Current?
+    }
+
+    private static let currentLock = NSLock()
+    nonisolated(unsafe) private static var currentCache: CachedCurrent?
+
+    /// 文件按 mtime + 大小缓存,变了才重新解析;文件不在返回 nil。
+    static func cachedCurrent(at url: URL) -> Current? {
+        guard let info = FileIO.fileStat(url) else { return nil }
+        currentLock.lock()
+        defer { currentLock.unlock() }
+        if let c = currentCache, c.path == url.path, c.mtime == info.modified, c.size == info.size { return c.current }
+        let current = FileIO.read(url).flatMap(current(fromStateJSON:))
+        currentCache = CachedCurrent(path: url.path, mtime: info.modified, size: info.size, current: current)
+        return current
+    }
+
+    /// 整份 JSON 载荷(单问会话那一路,解出来的快照字段不能改)里的 title / artist / 专辑 / 时长 / 进度换成整理过的,别的键原样留着。
     /// 不是 iPad 版报的、解不开的原样交回。时长键带 `Micros` 后缀的(`--micros`)按微秒读写。
     /// helper 那份的时间戳是 epoch 秒数(换成事件流同一种写法再比),锚点进度在 `anchorElapsedTime`、`elapsedTime` 是外推到此刻的:
     /// 按锚点进度整理,补的提前量几个进度键一起挪。
@@ -123,6 +170,7 @@ public enum NetEaseIPadNowPlaying {
             bundleID: Self.bundleID)
         object["title"] = frame.title ?? NSNull()
         object["artist"] = frame.artist ?? NSNull()
+        if let album = frame.album { object["album"] = album }
         if let duration = frame.duration { write("duration", duration) }
         if let anchor, let lead = frame.elapsed.map({ $0 - anchor }), lead != 0 {
             for key in ["anchorElapsedTime", "elapsedTime", "elapsedTimeNow"] {
@@ -132,8 +180,8 @@ public enum NetEaseIPadNowPlaying {
         return (SafeSerialization.jsonData(object)) ?? data
     }
 
-    /// 媒体事件流的合并状态(键名同 media-control 输出,时间已换成秒)里的 title / artist / duration / elapsedTime 换成整理过的,
-    /// 别的键原样留着。
+    /// 媒体事件流的合并状态(键名同 media-control 输出,时间已换成秒)里的 title / artist / album / duration / elapsedTime 换成
+    /// 整理过的,别的键原样留着。
     public static func normalizedFields(_ fields: [String: Any]) -> [String: Any] {
         guard fields["bundleIdentifier"] as? String == Self.bundleID else { return fields }
         let elapsed = (fields["elapsedTime"] as? NSNumber)?.doubleValue
@@ -145,6 +193,7 @@ public enum NetEaseIPadNowPlaying {
         var out = fields
         out["title"] = frame.title
         out["artist"] = frame.artist
+        out["album"] = frame.album
         out["duration"] = frame.duration
         if elapsed != nil { out["elapsedTime"] = frame.elapsed }
         return out
@@ -169,27 +218,36 @@ public enum NetEaseIPadNowPlaying {
         lock.unlock()
     }
 
+    /// 这个时间戳是不是最近一次开播那一份的(进度补过提前量)。
+    public static func isStartFrame(_ timestamp: String?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isStartStamp(timestamp, start: shared.bareStartTimestamp)
+    }
+
     /// 只有歌名、歌手的那几份(封面载荷)按记住的真名还原,不改状态:没有专辑、时长,拿它更新状态会把歌词当成真名记下。
     public static func names(title: String?, artist: String?, bundleID: String?) -> (title: String?, artist: String?) {
         guard bundleID == Self.bundleID else { return (title, artist) }
         lock.lock()
         defer { lock.unlock() }
-        return names(title: title, artist: artist, memory: shared)
+        return names(title: title, artist: artist, memory: shared, current: { cachedCurrent(at: stateURL) })
     }
 
     /// 纯函数,selftest 覆盖。
-    public static func names(title: String?, artist: String?, memory: Memory) -> (title: String?, artist: String?) {
+    public static func names(title: String?, artist: String?, memory: Memory,
+                             current: () -> Current? = { nil }) -> (title: String?, artist: String?) {
         var frame = withoutExplicitMark(Frame(title: title, artist: artist, album: nil, duration: nil, elapsed: nil))
         if let real = memory.real {
             frame.album = real.album
             if isLyricLine(frame, real: real) { return (real.title, real.artist) }
         }
+        if let split = lyricLineNow(frame, current: current) ?? creditLineSplit(frame) { return (split.title, split.artist) }
         return (frame.title, frame.artist)
     }
 
     /// 纯函数(状态由调用方给),selftest 覆盖。
-    public static func normalized(_ raw: Frame, memory: inout Memory) -> Frame {
-        var frame = normalizedNames(raw, memory: &memory)
+    public static func normalized(_ raw: Frame, memory: inout Memory, current: () -> Current? = { nil }) -> Frame {
+        var frame = normalizedNames(raw, memory: &memory, current: current)
         guard let timestamp = raw.timestamp, let start = memory.bareStartTimestamp, let elapsed = frame.elapsed else { return frame }
         let lead = memory.fullStart ? fullStartLead : bareStartLead
         if isStartStamp(timestamp, start: start) {
@@ -220,18 +278,23 @@ public enum NetEaseIPadNowPlaying {
         return abs(carried - elapsed) <= earlyReportMaxDrift ? carried : nil
     }
 
-    static func normalizedNames(_ raw: Frame, memory: inout Memory) -> Frame {
+    static func normalizedNames(_ raw: Frame, memory: inout Memory, current: () -> Current?) -> Frame {
         let frame = withoutExplicitMark(raw)
         defer { memory.last = frame }
         if let real = memory.real, isLyricLine(frame, real: real) {
             memory.lyricTitle = frame.title
-            return Frame(title: real.title, artist: real.artist, album: frame.album, duration: frame.duration,
-                         elapsed: frame.elapsed)
+            return Frame(title: real.title, artist: real.artist, album: frame.album,
+                         duration: isTornLineOfReal(frame, real: real) ? real.duration : frame.duration, elapsed: frame.elapsed)
         }
-        if let last = memory.last, let split = lyricLineSplit(frame, last: last) ?? lyricLineOfLast(frame, last: last) {
+        func adopt(_ split: Frame) -> Frame {
             memory.real = split
             memory.lyricTitle = frame.title
             return Frame(title: split.title, artist: split.artist, album: frame.album, duration: frame.duration, elapsed: frame.elapsed)
+        }
+        // 对得上此刻这首的排在撕裂帧那几条前面:记住的真名可能是上次退出前那首,冷启动的歌词帧会被当成它的撕裂帧、报成那一首。
+        if let split = lyricLineNow(frame, current: current)
+            ?? memory.last.flatMap({ lyricLineSplit(frame, last: $0, current: current) ?? lyricLineOfLast(frame, last: $0) }) {
+            return adopt(split)
         }
         if let real = memory.real, isTornFirstFrame(frame, real: real) {
             return Frame(title: frame.title, artist: frame.artist, album: frame.album, duration: real.duration,
@@ -239,30 +302,86 @@ public enum NetEaseIPadNowPlaying {
         }
         let isFullStart = memory.fullStart && isStartStamp(raw.timestamp, start: memory.bareStartTimestamp)
         if !isFullStart, let real = memory.real,
-           isTornLyricFrame(frame, real: real, lyricTitle: memory.lyricTitle, last: memory.last) {
+           isTornLyricFrame(frame, real: real, lyricTitle: memory.lyricTitle, last: memory.last),
+           !(current().map { isRealFrame(frame, of: $0) } ?? false) {
             return Frame(title: real.title, artist: real.artist, album: real.album, duration: real.duration,
                          elapsed: frame.elapsed)
         }
+        // 只凭制作名单行认的排在最后:撕裂帧的 title 常常就是上一首的制作名单行。
+        if let split = creditLineSplit(frame) { return adopt(split) }
         memory.real = frame
         memory.lyricTitle = nil
         return frame
     }
 
-    /// artist 正好是「真歌手/真歌名」、专辑相同。
+    /// artist 正好是「真歌手/真歌名」、专辑相同。不看 title:唱到跟歌名一样的那句时 title 正好是歌名。
     static func isLyricLine(_ frame: Frame, real: Frame) -> Bool {
         guard let artist = frame.artist, let realArtist = real.artist, let realTitle = real.title,
               !realArtist.isEmpty, !realTitle.isEmpty, frame.album == real.album else { return false }
-        return artist == realArtist + "/" + realTitle && frame.title != realTitle
+        return artist == realArtist + "/" + realTitle
     }
 
-    /// 没记到真名时,从连着两帧认出歌词模式:歌手、专辑、时长都没变,只有 title 在变,artist 里有「/」。拆出来的真名。
-    static func lyricLineSplit(_ frame: Frame, last: Frame) -> Frame? {
-        guard let artist = frame.artist, let title = frame.title, !title.isEmpty, artist == last.artist,
-              frame.album == last.album, frame.duration == last.duration, title != last.title,
-              let slash = artist.lastIndex(of: "/") else { return nil }
+    /// 换歌第一帧的歌手、专辑、歌词都还是上一首的,只有时长已是新歌的:这份真名的歌词帧,进度在开头、时长跟真名的不一样。
+    static func isTornLineOfReal(_ frame: Frame, real: Frame) -> Bool {
+        guard isLyricLine(frame, real: real), let duration = frame.duration, let realDuration = real.duration else { return false }
+        return abs(duration - realDuration) >= 0.01 && (frame.elapsed ?? 0) <= tornFrameMaxElapsed
+    }
+
+    /// 对得上引擎写的此刻这首的歌词帧拆出的真名。artist 里没有「/」时不去读那份文件。
+    static func lyricLineNow(_ frame: Frame, current: () -> Current?) -> Frame? {
+        guard let artist = frame.artist, artist.contains("/"), let title = frame.title, !title.isEmpty,
+              let current = current() else { return nil }
+        return lyricLineOfCurrent(frame, current: current)
+    }
+
+    /// title 是制作名单行的歌词帧拆出的真名。
+    static func creditLineSplit(_ frame: Frame) -> Frame? {
+        guard let title = frame.title, isCreditTitle(title) else { return nil }
+        return splitAtLastSlash(frame)
+    }
+
+    /// artist 正好是「此刻这首的歌手/歌名」,歌名后面可以多一段「 (别名)」。不看 title,同 `isLyricLine`。
+    static func lyricLineOfCurrent(_ frame: Frame, current: Current) -> Frame? {
+        let artist = current.artists.joined(separator: "/"), name = stripExplicitMark(current.title)
+        guard !artist.isEmpty, !name.isEmpty, let reported = frame.artist, reported.hasPrefix(artist + "/" + name) else { return nil }
+        let alias = reported.dropFirst(artist.count + 1 + name.count)
+        guard isAlias(alias) else { return nil }
+        return Frame(title: name + alias, artist: artist, album: frame.album, duration: frame.duration, elapsed: frame.elapsed)
+    }
+
+    /// 这一帧就是此刻这首的真名帧(歌手连写正好、歌名可以多一段「 (别名)」)。
+    static func isRealFrame(_ frame: Frame, of current: Current) -> Bool {
+        let name = stripExplicitMark(current.title)
+        guard frame.artist == current.artists.joined(separator: "/"), let title = frame.title, title.hasPrefix(name) else { return false }
+        return isAlias(title.dropFirst(name.count))
+    }
+
+    /// 歌名后面多出来的一截:没有,或者是「 (别名)」。
+    private static func isAlias(_ tail: Substring) -> Bool {
+        tail.isEmpty || (tail.hasPrefix(" (") && tail.hasSuffix(")"))
+    }
+
+    /// 「作词: …」「作曲：…」这类制作名单行:署名词开头,而且带冒号(「Lyrics To Go」这类歌名不算)。
+    static func isCreditTitle(_ title: String) -> Bool {
+        guard let colon = title.firstIndex(where: { $0 == ":" || $0 == "：" }), colon != title.startIndex else { return false }
+        return EnrichTitleAliases.isCreditLine(title.lowercased())
+    }
+
+    static func splitAtLastSlash(_ frame: Frame) -> Frame? {
+        guard let artist = frame.artist, let slash = artist.lastIndex(of: "/") else { return nil }
         let realArtist = String(artist[..<slash]), realTitle = stripExplicitMark(String(artist[artist.index(after: slash)...]))
         guard !realArtist.isEmpty, !realTitle.isEmpty else { return nil }
         return Frame(title: realTitle, artist: realArtist, album: frame.album, duration: frame.duration, elapsed: frame.elapsed)
+    }
+
+    /// 没记到真名时,从连着两帧认出歌词模式:歌手、专辑、时长都没变,只有 title 在变,artist 里有「/」。拆出来的真名。
+    /// 两帧里有一帧就是此刻这首的真名帧时不拆:那是同一张专辑、多位歌手、时长相同的两首歌相邻。
+    static func lyricLineSplit(_ frame: Frame, last: Frame, current: () -> Current?) -> Frame? {
+        guard let artist = frame.artist, let title = frame.title, !title.isEmpty, artist == last.artist,
+              frame.album == last.album, frame.duration == last.duration, title != last.title,
+              let split = splitAtLastSlash(frame) else { return nil }
+        if let now = current(), isRealFrame(frame, of: now) || isRealFrame(last, of: now) { return nil }
+        return split
     }
 
     /// title、artist 还是上一首的,时长换了、进度在开头。
@@ -273,19 +392,20 @@ public enum NetEaseIPadNowPlaying {
     }
 
     /// 「锁屏歌词」开着时新歌的第一帧:artist 是带「/」的歌词帧写法、不是这份真名的,进度在开头。上一帧的 artist 正好是这一帧的
-    /// 「歌手/歌名」的,是紧跟在撕裂帧后面的真名帧(多位歌手的 artist 本身也带「/」),不算。
+    /// 「歌手/歌名」的,或上一帧就是换歌第一帧、时长跟这一帧一样的(见 `isTornLineOfReal`),是紧跟在撕裂帧后面的真名帧
+    /// (多位歌手的 artist 本身也带「/」),不算。
     static func isTornLyricFrame(_ frame: Frame, real: Frame, lyricTitle: String?, last: Frame?) -> Bool {
         guard lyricTitle != nil, let artist = frame.artist, artist.contains("/"), let realArtist = real.artist,
               let realTitle = real.title, artist != realArtist + "/" + realTitle, artist != realArtist else { return false }
         if let title = frame.title, let lastArtist = last?.artist, lastArtist == artist + "/" + title { return false }
+        if let last, isTornLineOfReal(last, real: real), last.duration == frame.duration { return false }
         return (frame.elapsed ?? 0) <= tornFrameMaxElapsed
     }
 
-    /// 上一帧是真名帧、这一帧是它的歌词帧:artist 正好是上一帧的「歌手/歌名」、专辑相同、title 变了。认回上一帧的真名。
-    static func lyricLineOfLast(_ frame: Frame, last: Frame) -> Frame? {
+    /// 上一帧是真名帧、这一帧是它的歌词帧:artist 正好是上一帧的「歌手/歌名」、专辑相同。认回上一帧的真名。不看 title,同 `isLyricLine`。
+    public static func lyricLineOfLast(_ frame: Frame, last: Frame) -> Frame? {
         guard let artist = frame.artist, let lastArtist = last.artist, let lastTitle = last.title, !lastArtist.isEmpty,
-              !lastTitle.isEmpty, artist == lastArtist + "/" + lastTitle, frame.album == last.album,
-              frame.title != lastTitle else { return nil }
+              !lastTitle.isEmpty, artist == lastArtist + "/" + lastTitle, frame.album == last.album else { return nil }
         return Frame(title: lastTitle, artist: lastArtist, album: last.album, duration: last.duration, elapsed: frame.elapsed)
     }
 

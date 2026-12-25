@@ -34,8 +34,8 @@ func hasKana(s string) bool {
 }
 
 // 端上翻译按整批识别一个源语言:批里有假名就当日文,拉丁行原样退回。
-func fakeOnDeviceJapaneseBatch(batches *[][]string, mu *sync.Mutex) func(context.Context, string, []string) ([]string, error) {
-	return func(_ context.Context, _ string, lines []string) ([]string, error) {
+func fakeOnDeviceJapaneseBatch(batches *[][]string, mu *sync.Mutex) func(context.Context, string, string, []string) ([]string, error) {
+	return func(_ context.Context, _, _ string, lines []string) ([]string, error) {
 		mu.Lock()
 		*batches = append(*batches, append([]string(nil), lines...))
 		mu.Unlock()
@@ -86,7 +86,7 @@ func TestMixedScriptSongTranslatesEveryScript(t *testing.T) {
 // 端上翻不了的那一组(比如语言包没装)交给 Google 补,端上已经翻好的那组不再送出去。
 func TestOnDeviceFailedGroupFilledByGoogle(t *testing.T) {
 	saved := onDeviceTranslator
-	onDeviceTranslator = func(_ context.Context, _ string, lines []string) ([]string, error) {
+	onDeviceTranslator = func(_ context.Context, _, _ string, lines []string) ([]string, error) {
 		if !hasKana(lines[0]) {
 			return nil, errOnDeviceUnavailable
 		}
@@ -128,7 +128,7 @@ func TestOnDeviceFailedGroupFilledByGoogle(t *testing.T) {
 // Google 只翻出一小部分、不够数时,MyMemory 只补还没翻出来的行,Google 翻好的那几行保留。
 func TestMyMemoryOnlyFillsWhatIsStillMissing(t *testing.T) {
 	saved := onDeviceTranslator
-	onDeviceTranslator = func(context.Context, string, []string) ([]string, error) { return nil, errOnDeviceUnavailable }
+	onDeviceTranslator = func(context.Context, string, string, []string) ([]string, error) { return nil, errOnDeviceUnavailable }
 	t.Cleanup(func() { onDeviceTranslator = saved })
 	useFakeGoogle(t, func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -284,11 +284,11 @@ func TestChineseSongWithOnlyNoiseLinesHasNothingToTranslate(t *testing.T) {
 	lrc := "[00:00.00]熊猫 - 江语晨 (Jessie Chiang)\n[00:05.00]母带后期处理工程师：黄文萱@Purring Sound Studio\n" +
 		"[00:06.00]Mastering Engineer: Dale Becker\n" +
 		"[00:10.00]我想要一只熊猫\n[00:15.00]陪我看月亮\n[00:20.00]Woo woo\n"
-	if hasTranslatableLines(lrc, "zh-CN", "江語晨 (Jessie Chiang)", "熊貓") {
-		t.Fatalf("送翻筛选: %q", selectTranslationWork(lrc, "zh-CN", "江語晨 (Jessie Chiang)", "熊貓").uniqueTexts)
+	if hasTranslatableLines(lrc, "zh-CN", "江語晨 (Jessie Chiang)", "熊貓", "") {
+		t.Fatalf("送翻筛选: %q", selectTranslationWork(lrc, "zh-CN", "江語晨 (Jessie Chiang)", "熊貓", "").uniqueTexts)
 	}
 	// 同一首歌真有一行英文歌词,照样要翻。
-	if !hasTranslatableLines(lrc+"[00:25.00]I'll be there for you\n", "zh-CN", "江語晨 (Jessie Chiang)", "熊貓") {
+	if !hasTranslatableLines(lrc+"[00:25.00]I'll be there for you\n", "zh-CN", "江語晨 (Jessie Chiang)", "熊貓", "") {
 		t.Fatal("真英文歌词行被一起跳过了")
 	}
 }

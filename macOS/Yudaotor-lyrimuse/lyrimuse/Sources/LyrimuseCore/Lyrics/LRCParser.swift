@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 public struct LyricLine: Equatable {
     public let timeMs: Int
@@ -14,7 +15,8 @@ public struct LyricLine: Equatable {
 // 逐字写法(增强 LRC 的 `<mm:ss.xx>`、正文中间夹着的 `[mm:ss.xx]`)只取行首的时间戳、去掉正文里的时间标记:
 // 引擎在存进缓存前已经把它们拆成逐行 + 逐字(wordtimedlrc.go),这里兜住拆之前存下的条目。网页两份 parseLRC 收的是引擎拆过的正文,不跟。
 public enum LRCParser {
-    private static let tagRegex = try! NSRegularExpression(pattern: #"\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]"#)
+    /// 分钟收到三位:播客、听书的转录过了 99:59 接着往上写(`[100:00.00]`)。
+    private static let tagRegex = try! NSRegularExpression(pattern: #"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]"#)
     private static let bracketRegex = try! NSRegularExpression(pattern: #"\[[^\]]*\]"#)
     private static let wordTimeTagRegex = try! NSRegularExpression(pattern: #"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>"#)
     /// 包了两层的段落标记(`[[Verse 1]]`,有的源还把它夹在两句中间、粘成一行):连同两侧空白整段换成一个空格。
@@ -147,9 +149,14 @@ public enum LRCParser {
         scan(text).compactMap { $0.text.isEmpty ? $0.timeMs : nil }
     }
 
+    /// `parse` 和 `parseEndMarks` 两份一起要时用它:整份歌词只扫一遍。
+    public static func parseWithEndMarks(_ text: String) -> (lines: [LyricLine], endMarks: [Int]) {
+        let all = scan(text)
+        return (all.filter { !$0.text.isEmpty }, all.compactMap { $0.text.isEmpty ? $0.timeMs : nil })
+    }
+
     /// parse / parseEndMarks 共用的扫描:带时间戳的每一行按每个时间戳各出一条,正文可以是空串。
     private static func scan(_ text: String) -> [LyricLine] {
-        var out: [LyricLine] = []
         // 见 YRCParser.parse 同一处注释:CRLF 换行的社区上传内容(酷狗尤其常见)会让
         // split(separator:"\n") 按 Character 比较时把整份文本当一整行切不开。这里的
         // 后果比 YRCParser 更隐蔽也更严重——tagRegex(找 [mm:ss.xx])没有 `^` 锚点,会在
@@ -157,39 +164,90 @@ public enum LRCParser {
         // 对整份文本只算了一次,于是每个时间戳都各自生成一条 LyricLine、但 text 字段
         // 全部是同一份"整首歌歌词拼在一起"的巨大字符串——播放到任意一个时间戳都会把
         // 全曲歌词当成"这一行"整个显示出来,表现正是"整个桌面都是歌词"。
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty else { continue }
-            let nsLine = line as NSString
-            let fullRange = NSRange(location: 0, length: nsLine.length)
-            let matches = tagRegex.matches(in: line, range: fullRange)
-            if matches.isEmpty { continue }
-            let unbracketed = doubleBracketRegex.stringByReplacingMatches(in: line, range: fullRange, withTemplate: " ")
-            let unwrapped = wordTimeTagRegex.stringByReplacingMatches(
-                in: unbracketed, range: NSRange(location: 0, length: (unbracketed as NSString).length), withTemplate: "")
-            let stripped = bracketRegex
-                .stringByReplacingMatches(in: unwrapped, range: NSRange(location: 0, length: (unwrapped as NSString).length),
-                                          withTemplate: "")
-                .trimmingCharacters(in: .whitespaces)
-            for m in leadingTags(matches, in: nsLine) {
-                let minutes = Int(nsLine.substring(with: m.range(at: 1))) ?? 0
-                let seconds = Int(nsLine.substring(with: m.range(at: 2))) ?? 0
-                var fracMs = 0
-                let fracRange = m.range(at: 3)
-                if fracRange.location != NSNotFound {
-                    // 小数位可能是 1~3 位(.5/.50/.500 都代表 500ms):右补两个0再截前3位,
-                    // 跟 JS 版 (m[3]+'00').slice(0,3) 是同一个归一化写法。
-                    var frac = nsLine.substring(with: fracRange)
-                    frac += "00"
-                    frac = String(frac.prefix(3))
-                    fracMs = Int(frac) ?? 0
-                }
-                let t = (minutes * 60 + seconds) * 1000 + fracMs
-                out.append(LyricLine(timeMs: t, text: stripped))
-            }
+        var normalized = text
+        if text.utf8.contains(UInt8(ascii: "\r")) {
+            normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        }
+        // Foundation 返回的桥接字符串逐字节取很慢,先换成连续的 UTF-8 再切。
+        normalized.makeContiguousUTF8()
+        var out: [LyricLine] = []
+        for rawLine in normalized.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false) {
+            var line = Substring(rawLine).trimmingCharacters(in: .whitespaces)
+            line.makeContiguousUTF8()
+            if let single = singleStampLine(line) { out.append(single) } else { out += scanLine(line) }
         }
         return out.sorted { $0.timeMs < $1.timeMs }
+    }
+
+    /// 最常见的写法:行首一个时间戳,后面没有别的方括号、尖括号。这种行按字节取,不过正则,结果跟 `scanLine` 逐字相同;
+    /// 别的写法返回 nil,交给 `scanLine`。`tagRegex` 收的格式改了这里要一起改。见 11 章决策 205。
+    public static func singleStampLine(_ line: String) -> LyricLine? {
+        let bytes = line.utf8
+        var i = bytes.startIndex
+        func digits(_ limit: Int) -> (value: Int, count: Int) {
+            var value = 0, count = 0
+            while count < limit, i < bytes.endIndex, bytes[i] >= UInt8(ascii: "0"), bytes[i] <= UInt8(ascii: "9") {
+                value = value * 10 + Int(bytes[i] - UInt8(ascii: "0"))
+                count += 1
+                i = bytes.index(after: i)
+            }
+            return (value, count)
+        }
+        func take(_ byte: UInt8) -> Bool {
+            guard i < bytes.endIndex, bytes[i] == byte else { return false }
+            i = bytes.index(after: i)
+            return true
+        }
+        guard take(UInt8(ascii: "[")) else { return nil }
+        let minutes = digits(3)
+        guard minutes.count > 0, take(UInt8(ascii: ":")) else { return nil }
+        let seconds = digits(2)
+        guard seconds.count == 2 else { return nil }
+        var fracMs = 0
+        if take(UInt8(ascii: ".")) || take(UInt8(ascii: ":")) {
+            let frac = digits(3)
+            guard frac.count > 0 else { return nil }
+            fracMs = frac.value * [100, 10, 1][frac.count - 1]
+        }
+        guard take(UInt8(ascii: "]")) else { return nil }
+        let rest = bytes[i...]
+        guard !rest.contains(where: { $0 == UInt8(ascii: "[") || $0 == UInt8(ascii: "<") }) else { return nil }
+        return LyricLine(timeMs: (minutes.value * 60 + seconds.value) * 1000 + fracMs,
+                         text: String(line[i...]).trimmingCharacters(in: .whitespaces))
+    }
+
+    /// `scan` 里的一行:每个时间戳出一条,没有时间戳就一条都没有。
+    public static func scanLine(_ line: String) -> [LyricLine] {
+        var out: [LyricLine] = []
+        guard !line.isEmpty else { return out }
+        let nsLine = line as NSString
+        let fullRange = NSRange(location: 0, length: nsLine.length)
+        let matches = tagRegex.matches(in: line, range: fullRange)
+        if matches.isEmpty { return out }
+        let unbracketed = doubleBracketRegex.stringByReplacingMatches(in: line, range: fullRange, withTemplate: " ")
+        let unwrapped = wordTimeTagRegex.stringByReplacingMatches(
+            in: unbracketed, range: NSRange(location: 0, length: (unbracketed as NSString).length), withTemplate: "")
+        let stripped = bracketRegex
+            .stringByReplacingMatches(in: unwrapped, range: NSRange(location: 0, length: (unwrapped as NSString).length),
+                                      withTemplate: "")
+            .trimmingCharacters(in: .whitespaces)
+        for m in leadingTags(matches, in: nsLine) {
+            let minutes = Int(nsLine.substring(with: m.range(at: 1))) ?? 0
+            let seconds = Int(nsLine.substring(with: m.range(at: 2))) ?? 0
+            var fracMs = 0
+            let fracRange = m.range(at: 3)
+            if fracRange.location != NSNotFound {
+                // 小数位可能是 1~3 位(.5/.50/.500 都代表 500ms):右补两个0再截前3位,
+                // 跟 JS 版 (m[3]+'00').slice(0,3) 是同一个归一化写法。
+                var frac = nsLine.substring(with: fracRange)
+                frac += "00"
+                frac = String(frac.prefix(3))
+                fracMs = Int(frac) ?? 0
+            }
+            let t = (minutes * 60 + seconds) * 1000 + fracMs
+            out.append(LyricLine(timeMs: t, text: stripped))
+        }
+        return out
     }
 
     /// 行首连着的那几个时间戳(中间只隔空白)。正文中间夹着的是逐字时间,不另起一行;行首一个都没有时取第一个。

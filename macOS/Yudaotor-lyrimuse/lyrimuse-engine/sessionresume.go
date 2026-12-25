@@ -21,7 +21,7 @@ import (
 //
 // 不会重复上送:收听提交过的(listenSent,含退出兜底那一刻交给 LB 或待重发队列的)续接回来不再提交;Last.fm 发过的
 // (lastfmSettled)不再发,还挂着的照原来的开播时刻接着等 scrobble 时点。开播时刻沿用原值,Last.fm 那一路的 uts
-// 守卫(lfmMirrored)和 ListenBrainz 按 listened_at 去重也还认得是同一次。见 12 章决策 89。
+// 守卫(lfmMirrored)和 ListenBrainz 按 listened_at + msid(同一份载荷)去重也还认得是同一次。见 12 章决策 89。
 //
 // 文件只读一次:新进程读到就删,不管用没用上。
 var sessionResumePath string
@@ -35,6 +35,8 @@ type sessionResumeFile struct {
 	ListenSent    bool    `json:"listen_sent"`
 	LastfmSettled bool    `json:"lastfm_settled"`
 	LastfmPending bool    `json:"lastfm_pending"`
+	// LBPending:ListenBrainz 那一条还挂着等提交时点(playSession.lbPending),续接回来照原来的开播时刻接着等。
+	LBPending bool `json:"lb_pending,omitempty"`
 	// ScrobbleHold:这一首认成测试播放的原因(playSession.scrobbleHold),空 = 照常记。开关在重启前后被收掉,续接回来的这一首
 	// 照旧不记。只跟着续接走:App 也重启了(app_pid 变了)就是另一次起播,不带过去(见 12 章决策 101)。
 	ScrobbleHold string `json:"scrobble_hold,omitempty"`
@@ -55,7 +57,7 @@ func (p *poller) saveSessionResume(now time.Time) {
 	}
 	f := sessionResumeFile{Key: s.key, AppPID: p.app.marks.pid, PlaySeq: p.app.marks.playSeq, StartedAt: s.listenStart().Unix(),
 		PlayedSecs: s.playedSecs, ListenSent: s.listenSent, LastfmSettled: s.lastfmSettled, LastfmPending: s.lastfmPending != nil,
-		ScrobbleHold: s.scrobbleHold, SavedAt: now.UnixMilli()}
+		LBPending: s.lbPending != nil, ScrobbleHold: s.scrobbleHold, SavedAt: now.UnixMilli()}
 	if !s.lastSeen.IsZero() {
 		f.LastSeenAt, f.LastSeenPos, f.LastSeenHasPos = s.lastSeen.UnixMilli(), s.lastSeenPos, s.lastSeenHasPos
 	}
@@ -91,18 +93,28 @@ func takeSessionResume(path string) *sessionResumeFile {
 	return &f
 }
 
+// noteDroppedResumeLBNotDue:退出时 ListenBrainz 那一条还挂着、续接又没接上,那一条再也到不了提交时点,跟会话结束时
+// 没到点一样记一行 "bn"(noteLBNotDue),补交不交它。
+func noteDroppedResumeLBNotDue(r *sessionResumeFile) {
+	if !r.LBPending {
+		return
+	}
+	_ = markLBBackfilled([]listenLogLine{{UTS: r.StartedAt}}, "bn")
+}
+
 // resumeSession:新进程第一次开会话时,s 是刚建的这一首,符合续接条件就把上次退出时的状态接上。不管接没接上,
 // 记录都用掉了(只给第一次开的会话用)。接上了返回 true,调用方不再按新开播处理计时起点。
 func (p *poller) resumeSession(s *playSession, now time.Time) bool {
 	r := p.resume
 	p.resume = nil
-	if r == nil || p.app == nil {
+	if r == nil {
 		return false
 	}
 	savedAt := time.UnixMilli(r.SavedAt)
 	gap := now.Sub(savedAt)
-	if r.Key != s.key || r.AppPID != p.app.marks.pid || r.PlaySeq != p.app.marks.playSeq || p.app.marks.key != s.key ||
+	if p.app == nil || r.Key != s.key || r.AppPID != p.app.marks.pid || r.PlaySeq != p.app.marks.playSeq || p.app.marks.key != s.key ||
 		gap < 0 || gap >= nullResumeGraceWindow {
+		noteDroppedResumeLBNotDue(r)
 		return false
 	}
 	s.startedAt = time.Unix(r.StartedAt, 0)
@@ -113,9 +125,15 @@ func (p *poller) resumeSession(s *playSession, now time.Time) bool {
 	s.listenSent, s.lastfmSettled = r.ListenSent, r.LastfmSettled
 	if r.ScrobbleHold != "" {
 		s.scrobbleHold = r.ScrobbleHold
+		if r.ScrobbleHold != testTrackHoldReason {
+			p.parked.park(s.meta.Bundle, s.meta.Artist, s.meta.Title, now)
+		}
 	}
 	if r.LastfmPending && !r.LastfmSettled && !s.lastfmExcluded {
 		s.lastfmPending = &pendingLastfmListen{artistName: lbMeta(s.meta).ArtistName, meta: s.meta, startedAt: r.StartedAt}
+	}
+	if r.LBPending && !s.lbExcluded {
+		s.lbPending = &pendingLBListen{meta: s.meta, lm: s.lbListenMeta(s.meta), startedAt: r.StartedAt}
 	}
 	if r.LastPosAt > 0 {
 		s.lastPos, s.lastPosAt = r.LastPos, time.UnixMilli(r.LastPosAt)

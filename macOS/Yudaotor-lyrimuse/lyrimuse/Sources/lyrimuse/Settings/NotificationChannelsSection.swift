@@ -22,7 +22,7 @@ final class NotificationDeliveryWatcher: ObservableObject {
     var latestByChannel: [String: NotificationDeliveryLog.Entry] { NotificationDeliveryLog.latestByChannel(entries) }
 
     func refresh() {
-        let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        let mtime = FileIO.modificationDate(url)
         guard mtime != cachedMTime else { return }
         cachedMTime = mtime
         let next = mtime == nil ? [] : (FileIO.read(url).map(NotificationDeliveryLog.parse) ?? [])
@@ -34,8 +34,8 @@ final class NotificationDeliveryWatcher: ObservableObject {
 @MainActor
 enum NotificationTestRunner {
     enum Outcome: Equatable {
-        /// sample:测一下推的是示例报告(取不到收听数据)。
-        case delivered(seconds: Double, sample: Bool)
+        /// sample:测一下推的是示例报告(取不到收听数据);needsLastfmPro:取不到是因为读 Last.fm 要 Pro。
+        case delivered(seconds: Double, sample: Bool, needsLastfmPro: Bool)
         case failed(NotificationFailure)
         /// 请求写不出去,或引擎一直没接手(后台服务没在跑)。
         case noEngine
@@ -63,10 +63,20 @@ enum NotificationTestRunner {
             do { try await Task.sleep(nanoseconds: 400_000_000) } catch { return nil }
             guard let data = FileIO.read(resultURL), let result = NotificationTest.result(id: id, in: data) else { continue }
             NotificationDeliveryWatcher.shared.refresh()
-            if let failure = result.failure { return .failed(failure) }
-            return .delivered(seconds: Double(result.elapsedMS) / 1000, sample: result.sample ?? false)
+            return outcome(result)
         }
         return .noEngine
+    }
+
+    static func outcome(_ result: NotificationTest.Result) -> Outcome {
+        if let failure = result.failure { return .failed(failure) }
+        return .delivered(seconds: Double(result.elapsedMS) / 1000, sample: result.sample ?? false,
+                          needsLastfmPro: result.sampleNeedsLastfmPro)
+    }
+
+    /// `debug/notify-test-result`:结果文件里这一次的结论,没有就 nil。
+    static func recordedOutcome(id: String) -> Outcome? {
+        FileIO.read(resultURL).flatMap { NotificationTest.result(id: id, in: $0) }.map(outcome)
     }
 }
 
@@ -231,6 +241,10 @@ struct NotificationChannelsCard: View {
         .onReceive(NotificationCenter.default.publisher(for: DebugDeepLinks.editNotifyChannelNotification)) { note in
             let id = note.object as? String ?? ""
             editing = config.notificationChannels.first { id.isEmpty || $0.id == id }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DebugDeepLinks.notifyPreviewNotification)) { note in
+            guard let id = note.object as? String else { previewing = nil; return }
+            previewing = config.notificationChannels.first { id.isEmpty || $0.id == id }?.id
         }
         .alert(
             String(format: L10n.t("删除「%@」？"), pendingDelete?.displayName ?? ""),
@@ -502,12 +516,14 @@ struct NotificationRoutePicker: View {
 /// 「每类列出」那一行的小步进器:− 数字 + 的玻璃胶囊(同「时间轴偏移」那颗),1～10(`DigestTopN.range`),到头那颗变灰。
 struct DigestTopNStepper: View {
     @Binding var value: Int
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack(spacing: 0) {
             step("minus", enabled: value > DigestTopN.range.lowerBound) { value -= 1 }
             Text("\(value)")
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
                 .frame(minWidth: 20)
             step("plus", enabled: value < DigestTopN.range.upperBound) { value += 1 }
         }
@@ -523,7 +539,7 @@ struct DigestTopNStepper: View {
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
         }
-        .foregroundStyle(enabled ? .secondary : .tertiary)
+        .foregroundStyle(enabled && isEnabled ? .secondary : .tertiary)
         .disabled(!enabled)
     }
 }
@@ -596,6 +612,9 @@ struct NotificationChannelEditor: View {
         .padding(20)
         .frame(width: 480)
         .onDisappear { testTask?.cancel() }
+        .onReceive(NotificationCenter.default.publisher(for: DebugDeepLinks.notifyTestResultNotification)) { note in
+            testOutcome = (note.object as? String).flatMap(NotificationTestRunner.recordedOutcome(id:))
+        }
         .sheet(item: $templateEdit, onDismiss: templateEditorClosed) { edit in
             DigestTemplateEditor(original: edit.seed) { saved in
                 let style = DigestStyle.matching(saved, lang: .ui)
@@ -839,9 +858,10 @@ struct NotificationChannelEditor: View {
             .foregroundStyle(.secondary)
         } else if let outcome = testOutcome {
             switch outcome {
-            case .delivered(let seconds, let sample):
-                Label(String(format: sample ? L10n.t("已送达（%.1f 秒），取不到收听数据，推的是示例报告")
-                                            : L10n.t("已送达（%.1f 秒），去手机或群聊里看看收到没有"), seconds),
+            case .delivered(let seconds, let sample, let needsLastfmPro):
+                Label(String(format: !sample ? L10n.t("已送达（%.1f 秒），去手机或群聊里看看收到没有")
+                                 : needsLastfmPro ? L10n.t("已送达（%.1f 秒），读取 Last.fm 数据需要 Pro，推的是示例报告")
+                                 : L10n.t("已送达（%.1f 秒），取不到收听数据，推的是示例报告"), seconds),
                       systemImage: "checkmark.circle.fill")
                     .font(.system(size: 12))
                     .foregroundStyle(.green)
@@ -890,6 +910,7 @@ struct NotificationChannelEditor: View {
             Button(L10n.t("保存")) { onSave(cleaned) }
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canSave)
+                .settingsProminentGlassButton(tint: .accentColor, inSheet: true)
         }
     }
 
@@ -1027,6 +1048,8 @@ struct NotificationLogCard: View {
                 Button(L10n.t("重发")) { resend(entry) }
                     .controlSize(.small)
                     .disabled(resending != nil)
+                    .settingsGlassButtons()
+                    .buttonBorderShape(.capsule)
             } else {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(.red).font(.system(size: 12))
             }

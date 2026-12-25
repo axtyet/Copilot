@@ -315,6 +315,7 @@ struct LyricsLayerRowPlan: @unchecked Sendable {
     enum Kind: Equatable, Sendable {
         case line(Int)
         case footer
+        case credit
     }
 
     struct Element {
@@ -357,6 +358,8 @@ struct LyricsLayerRowPlan: @unchecked Sendable {
     var pictures: [Picture]
     var textFrame: CGRect
     var accessibilityText: String
+    /// 点这一行打开的网页(末尾的署名)。
+    var link: URL? = nil
 }
 
 /// 列表里的一项:一句歌词、末尾的创作者行。间奏「•••」不是这个类型(它是 `GapDotsNSView`,见 `LyricsLayerListView`)。
@@ -373,12 +376,16 @@ final class LyricsLayerRow {
     /// 正文那几行字实际占的框(行坐标),鼠标悬停 / 点按只认整行宽,这个只给无障碍用。
     let textFrame: CGRect
     let accessibilityText: String
+    /// 整段画成图的那几块字合起来占的框(行坐标),署名行按它判点没点中。
+    let inkFrame: CGRect
+    var isCredit: Bool { kind == .credit }
 
     init(_ plan: LyricsLayerRowPlan, scale: CGFloat) {
         kind = plan.kind
         size = plan.size
         textFrame = plan.textFrame
         accessibilityText = plan.accessibilityText
+        inkFrame = plan.pictures.reduce(CGRect.null) { $0.union($1.frame) }
         layer.anchorPoint = .zero
         layer.bounds = CGRect(origin: .zero, size: size)
         layer.actions = ["position": NSNull(), "bounds": NSNull(), "opacity": NSNull(), "filters": NSNull(),
@@ -419,12 +426,13 @@ final class LyricsLayerRow {
 
     // MARK: - 逐字状态
 
-    /// 非当前行:整行定格全填色;唱过的行字停在上浮的高度(`raised`,07 章决策 83)。
-    func showRest(raised: Bool, style: LyricsLayerRowStyle) {
-        let lifted = LyricsLayerTiming.Pose(lift: style.riseAmplitude, scale: 1, glow: 0)
+    /// 非当前行:整行定格全填色;唱过的行字停在上浮的高度(`pose.raised`,07 章决策 83)。这里读到的入参
+    /// 必须全在 `LyricsLayerRestPose` 里:列表按它判这一行要不要重套,多读一样别的,那一样变了不会重套。
+    func showRest(_ pose: LyricsLayerRestPose) {
+        let lifted = LyricsLayerTiming.Pose(lift: pose.lift, scale: 1, glow: 0)
         for e in elements {
             e.setActive(false)
-            e.setStatic(center: LyricsLayerTiming.sungCenter, pose: raised && e.motion != nil ? lifted : .rest)
+            e.setStatic(center: LyricsLayerTiming.sungCenter, pose: pose.raised && e.motion != nil ? lifted : .rest)
         }
     }
 
@@ -458,9 +466,11 @@ final class LyricsLayerRow {
 // MARK: - 排版与画字
 
 extension LyricsLayerRowPlan {
-    /// 一句歌词排成一行。`width` 是这一列的宽(对唱留白在里面扣)。
+    /// 一句歌词排成一行。`width` 是这一列的宽(对唱留白在里面扣)。`silhouettes` 为 nil 时只量高度、不画字:
+    /// 返回的 `size` 跟画的那一份一样,元素和图都是空的(长内容先量后画,`LyricsLayerListView.startBuild`)。
     static func line(index: Int, line: SyncedLyricLine, width: CGFloat, style: LyricsLayerRowStyle,
-                     ink: LyricsLayerRowInk, silhouettes: LyricsLayerListText.Silhouettes) -> LyricsLayerRowPlan {
+                     ink: LyricsLayerRowInk, silhouettes: LyricsLayerListText.Silhouettes?) -> LyricsLayerRowPlan {
+        let draws = silhouettes != nil
         let side = style.forcedSide ?? line.side ?? (style.centered ? .center : .leading)
         let insets = duetInsets(style.forcedSide == nil ? line.side : nil, unit: style.duetInsetUnit)
         let blockX = insets.leading
@@ -471,6 +481,16 @@ extension LyricsLayerRowPlan {
         var y: CGFloat = 0
         var textFrame = CGRect.zero
         let perWordRoma = style.showRomanization && line.wordGroups?.isEmpty == false && line.words != nil
+        // 整行读音跟「注音位置」:上方时顺序是读音、正文、背景人声的读音、背景人声、译文,下方时读音排在正文(和背景人声)下面。
+        let readingsAbove = style.readingPosition == .above
+        let romaPara = style.showRomanization && !perWordRoma
+            ? line.romanization.flatMap { $0.isEmpty ? nil : paragraph($0, font: ink.roma, color: ink.romanization, translation: false,
+                                                                       width: blockW, side: side, scale: style.scale, draws: draws) }
+            : nil
+        if readingsAbove, let para = romaPara {
+            pictures += placed(para, x: blockX, y: y)
+            y += para.text.height + style.layout.romanizationGap(style.fontSize)
+        }
         if let words = line.words, !words.isEmpty {
             let block = wordBlock(words: words, groups: perWordRoma ? line.wordGroups : nil, font: ink.main,
                                   romaFont: ink.roma, romaColor: ink.perWordRomanization, color: ink.text, activeColor: ink.activeText,
@@ -481,18 +501,33 @@ extension LyricsLayerRowPlan {
             textFrame = CGRect(x: blockX, y: y, width: blockW, height: block.height)
             y += block.height
         } else if let para = paragraph(line.plainText ?? line.mainText ?? "", font: ink.main, color: ink.text,
-                                       translation: false, width: blockW, side: side, scale: style.scale) {
+                                       translation: false, width: blockW, side: side, scale: style.scale, draws: draws) {
             pictures += placed(para, x: blockX, y: y)
             textFrame = CGRect(x: blockX, y: y, width: blockW, height: para.text.height)
             y += para.text.height
         }
         let backgroundShown = style.wordRise ? SyncedLyricLine.backgroundDisplayWords(line.backgroundWords) : nil
+        // 背景人声的读音跟背景人声一样淡(同 SwiftUI 版 `LyricsLineRow`),排在背景人声上面或主句读音下面。
+        let backgroundRomaPara = style.showRomanization && backgroundShown != nil
+            ? line.backgroundRomanization.flatMap {
+                $0.isEmpty ? nil : paragraph($0, font: ink.roma,
+                                             color: ink.romanization.copy(alpha: ink.romanization.alpha
+                                                                          * CGFloat(LyricsLayerRowStyle.backgroundOpacity))
+                                                 ?? ink.romanization,
+                                             translation: false, width: blockW, side: side, scale: style.scale, draws: draws)
+            }
+            : nil
+        if readingsAbove, let para = backgroundRomaPara {
+            y += LyricsLayerRowStyle.blockSpacing
+            pictures += placed(para, x: blockX, y: y)
+            y += para.text.height
+        }
         if let bg = backgroundShown, line.words == nil {
             // 整行形态(「卡拉OK效果」关着):背景人声整句静态画,同正文那一行;淡的那一层直接压进颜色。
             y += LyricsLayerRowStyle.blockSpacing
             let faded = ink.text.copy(alpha: ink.text.alpha * CGFloat(LyricsLayerRowStyle.backgroundOpacity)) ?? ink.text
             if let para = paragraph(bg.map(\.text).joined(), font: ink.background, color: faded, translation: false,
-                                    width: blockW, side: side, scale: style.scale) {
+                                    width: blockW, side: side, scale: style.scale, draws: draws) {
                 pictures += placed(para, x: blockX, y: y)
                 y += para.text.height
             }
@@ -504,34 +539,30 @@ extension LyricsLayerRowPlan {
             background = block.elements
             y += block.height
         }
-        if style.showRomanization, !perWordRoma, let roma = line.romanization, !roma.isEmpty,
-           let para = paragraph(roma, font: ink.roma, color: ink.romanization, translation: false, width: blockW,
-                                side: side, scale: style.scale) {
+        if !readingsAbove, let para = romaPara {
             y += style.layout.romanizationGap(style.fontSize)
             pictures += placed(para, x: blockX, y: y)
             y += para.text.height
         }
-        // 背景人声的读音排在主句读音下面,跟背景人声一样淡(同 SwiftUI 版 `LyricsLineRow`)。
-        if style.showRomanization, backgroundShown != nil, let roma = line.backgroundRomanization, !roma.isEmpty,
-           let para = paragraph(roma, font: ink.roma,
-                                color: ink.romanization.copy(alpha: ink.romanization.alpha * CGFloat(LyricsLayerRowStyle.backgroundOpacity))
-                                    ?? ink.romanization,
-                                translation: false, width: blockW, side: side, scale: style.scale) {
+        if !readingsAbove, let para = backgroundRomaPara {
             y += LyricsLayerRowStyle.blockSpacing
             pictures += placed(para, x: blockX, y: y)
             y += para.text.height
         }
         if style.showTranslation, let tr = line.translation, !tr.isEmpty,
            let para = paragraph(tr, font: ink.translation, color: ink.translationColor, translation: true, width: blockW,
-                                side: side, scale: style.scale) {
+                                side: side, scale: style.scale, draws: draws) {
             y += style.layout.translationGap(style.fontSize)
             pictures += placed(para, x: blockX, y: y)
             y += para.text.height
         }
         return LyricsLayerRowPlan(kind: .line(index), size: CGSize(width: width, height: max(1, y)), elements: elements,
                                   background: background, pictures: pictures, textFrame: textFrame,
-                                  accessibilityText: line.plainText ?? line.mainText ?? "")
+                                  accessibilityText: accessibilityText(line))
     }
+
+    /// 读屏念的那一行字。
+    static func accessibilityText(_ line: SyncedLyricLine) -> String { line.plainText ?? line.mainText ?? "" }
 
     /// 末尾「创作者：甲、乙」:标签加粗、名单常规字重,字号和颜色跟正文一样(07 章「列表末尾的创作者」)。
     static func footer(names: [String], width: CGFloat, style: LyricsLayerRowStyle, ink: LyricsLayerRowInk) -> LyricsLayerRowPlan? {
@@ -552,6 +583,24 @@ extension LyricsLayerRowPlan {
                                   pictures: placed((para, masked ? ink.text : nil), x: 0, y: 0),
                                   textFrame: CGRect(x: 0, y: 0, width: width, height: para.height),
                                   accessibilityText: ink.footerLabel + list)
+    }
+
+    /// 末尾的署名:「Lyrics from Unison」「Submitted by 提交者」各一行,字号约为正文的四成五,带链接的画下划线、整行字都能点。
+    static func credit(_ credit: LyricsCredit, width: CGFloat, style: LyricsLayerRowStyle, ink: LyricsLayerRowInk) -> [LyricsLayerRowPlan] {
+        credit.rows.compactMap { row in
+            let font = NSFontManager.shared.convert(ink.footerNames, toSize: max(11, style.fontSize * 0.45))
+            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor(cgColor: ink.text) ?? .white]
+            if row.url != nil { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+            let text = NSAttributedString(string: row.text, attributes: attributes)
+            let masked = !LyricsLayerListText.hasColorGlyphs(text)
+            guard let para = LyricsLayerListText.paragraph(text, width: width, alignment: textAlignment(style.listSide),
+                                                           mask: masked, scale: style.scale)
+            else { return nil }
+            return LyricsLayerRowPlan(kind: .credit, size: CGSize(width: width, height: para.height), elements: [], background: [],
+                                      pictures: placed((para, masked ? ink.text : nil), x: 0, y: 0),
+                                      textFrame: CGRect(x: 0, y: 0, width: width, height: para.height),
+                                      accessibilityText: row.text, link: row.url)
+        }
     }
 
     /// 这几行用到的位图一共多少字节(同一张图只算一次),给建表的调试日志用。
@@ -600,14 +649,14 @@ extension LyricsLayerRowPlan {
 
     /// 一种颜色的一段字:画成遮罩、`tint` 是那个颜色;含彩色字形时画成 RGBA、`tint` 为 nil。
     private static func paragraph(_ text: String, font: NSFont, color: CGColor, translation: Bool, width: CGFloat,
-                                  side: LyricDuet.Side, scale: CGFloat) -> (text: LyricsLayerListText.Paragraph, tint: CGColor?)? {
+                                  side: LyricDuet.Side, scale: CGFloat, draws: Bool) -> (text: LyricsLayerListText.Paragraph, tint: CGColor?)? {
         guard !text.isEmpty else { return nil }
         let attrs = LyricTypesetting.attributes([.font: font, .foregroundColor: NSColor(cgColor: color) ?? .white],
                                                 for: text, translation: translation)
         let string = NSAttributedString(string: text, attributes: attrs)
-        let masked = !LyricsLayerListText.hasColorGlyphs(string)
+        let masked = !draws || !LyricsLayerListText.hasColorGlyphs(string)
         guard let para = LyricsLayerListText.paragraph(string, width: width, alignment: textAlignment(side), mask: masked,
-                                                       scale: scale) else { return nil }
+                                                       scale: scale, draws: draws) else { return nil }
         return (para, masked ? color : nil)
     }
 
@@ -620,10 +669,11 @@ extension LyricsLayerRowPlan {
     /// 逐字的那一块(正文或背景人声):按宽度折行(`WrapLayoutMath`,同 SwiftUI 版 `WrapLayout`)、每个 token 一个元素。
     /// 开了逐词罗马音时折行单位是一组(字 + 读音一列),列宽取字和读音里更宽的那个;读音在字的上方还是下方按
     /// `style.readingPosition`,列高两档一样。读音标在上方时跟着这一组一起上浮,跟字的间距不变(10 章决策 78)。
+    /// `silhouettes` 为 nil 时只量高度,元素为空。
     private static func wordBlock(words: [SyncedLyricWord], groups: [SyncedLyricWordGroup]?, font: NSFont, romaFont: NSFont,
                                   romaColor fixedRomaColor: CGColor?, color: CGColor, activeColor: CGColor, rises: Bool, origin: CGPoint, width: CGFloat,
                                   side: LyricDuet.Side, style: LyricsLayerRowStyle,
-                                  silhouettes: LyricsLayerListText.Silhouettes) -> (elements: [Element], height: CGFloat) {
+                                  silhouettes: LyricsLayerListText.Silhouettes?) -> (elements: [Element], height: CGFloat) {
         let dim = CGFloat(WordKaraokeGradient.windowDimOpacity)
         // 逐词读音离正文多远:按「读音间距」比默认多出的那一截挪(默认 0,紧贴正文)。
         let romaOffset = groups?.isEmpty == false ? style.layout.perWordRomanizationOffset(style.fontSize) : 0
@@ -682,6 +732,8 @@ extension LyricsLayerRowPlan {
         let ascents: [CGFloat]? = groups?.isEmpty == false ? nil : words.indices.map { wordMetrics[$0].ascent }
         var rows = WrapLayoutMath.rows(sizes: sizes, maxWidth: width, horizontalSpacing: 0, breakBefore: breakBefore)
         if let ascents { rows = WrapLayoutMath.baselineRows(rows, sizes: sizes, ascents: ascents) }
+        let height = WrapLayoutMath.totalSize(rows: rows, maxWidth: width, verticalSpacing: LyricsLayerRowStyle.wrapRowSpacing).height
+        guard let silhouettes else { return ([], height) }
         let placements = WrapLayoutMath.placements(rows: rows, sizes: sizes,
                                                    bounds: CGRect(x: origin.x, y: origin.y, width: width, height: .greatestFiniteMagnitude),
                                                    horizontalSpacing: 0, verticalSpacing: LyricsLayerRowStyle.wrapRowSpacing,
@@ -753,7 +805,6 @@ extension LyricsLayerRowPlan {
                     anchor: CGPoint(x: 0.5, y: 0.5), hidden: !roma.visible, pad: roma.metrics.pad))
             }
         }
-        let height = WrapLayoutMath.totalSize(rows: rows, maxWidth: width, verticalSpacing: LyricsLayerRowStyle.wrapRowSpacing).height
         return (elements, height)
     }
 

@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// App 代引擎跑的播放器查询里,交回「一串曲目」的那几种 —— Music.app 的系统待播队列、当前列表往后几首、资料库里
 /// 一张专辑的曲目,浏览器里 YouTube Music / Spotify 网页版的待播队列 —— 统一整理成这一份,`PlayerQueryServer` 把它的
@@ -51,18 +53,19 @@ public struct PlayerQueryTracks: Codable, Equatable, Sendable {
         self.tracks = tracks
     }
 
+    private struct Payload: Decodable {
+        struct Item: Decodable {
+            var title: String?
+            var artist: String?
+            var album: String?
+            var duration: Double?
+        }
+        var items: [Item]
+    }
+
     /// 系统待播队列:App 包里那套加载器的输出 `{"items":[…]}`(`NowPlayingClientsProbe.queue`),第一项是 Music.app
     /// 认为正在播的那首,之后是打乱后的真实顺序。加载器报 null、不是 JSON 都当没有。
     public static func appleMusicSystemQueue(_ output: String) -> PlayerQueryTracks {
-        struct Payload: Decodable {
-            struct Item: Decodable {
-                var title: String?
-                var artist: String?
-                var album: String?
-                var duration: Double?
-            }
-            var items: [Item]
-        }
         guard let payload = try? JSONDecoder().decode(Payload.self, from: Data(output.utf8)),
               let first = payload.items.first else { return PlayerQueryTracks() }
         func track(_ item: Payload.Item) -> Track {

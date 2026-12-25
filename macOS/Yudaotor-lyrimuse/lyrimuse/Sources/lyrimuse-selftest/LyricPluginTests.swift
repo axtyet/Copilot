@@ -4,6 +4,11 @@ import LyrimuseCore
 // 自定义歌词来源(14 章「自定义歌词来源」、09 章插件来源):features 里 `lyric_plugins` 的读写、App 装插件写的 meta.json
 // 过引擎把关、来源名怎么显示、失败原因跟引擎对拍、遥测和诊断包里不带插件信息。
 
+private typealias B = LyricPluginBanner
+private typealias Entry = LyricPluginStatusFile.Entry
+private typealias P = LyricPluginPriority
+private typealias S = LyricPluginsSummary
+
 @MainActor
 func runLyricPluginTests() {
     lyricPluginFeaturesRoundTrip()
@@ -28,7 +33,6 @@ func runLyricPluginTests() {
     lyricPluginListPage()
     lyricPluginSourceGrid()
     lyricPluginSettingsModel()
-    lyricPluginSecretStore()
     lyricPluginSettingsWiring()
     lyricPluginFolderModel()
     lyricPluginFolderWiring()
@@ -36,12 +40,24 @@ func runLyricPluginTests() {
     lyricPluginIcons()
 }
 
+/// 凭据读写真起 `/usr/bin/security`、读写临时钥匙串,几十次子进程基本都在等:单独一组,跟上面那组的计算并行。
+@MainActor
+func runLyricPluginSecretTests() {
+    lyricPluginSecretStore()
+}
+
 private let lyricPluginRepoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
 
+/// 同一个文件读一次就记住(目录文件十几 MB,好几段都要读)。只在主线程上用。
 private func lyricPluginRepoText(_ path: String) -> String {
-    (try? String(contentsOfFile: lyricPluginRepoRoot.appendingPathComponent(path).path, encoding: .utf8)) ?? ""
+    if let hit = lyricPluginRepoTexts[path] { return hit }
+    let text = (try? String(contentsOfFile: lyricPluginRepoRoot.appendingPathComponent(path).path, encoding: .utf8)) ?? ""
+    lyricPluginRepoTexts[path] = text
+    return text
 }
+
+nonisolated(unsafe) private var lyricPluginRepoTexts: [String: String] = [:]
 
 /// 跟 App 的 FeatureFlagsFile 同一个键、同一种类型,写盘走同一条路(编码 → 字典 → `JSONConfigDocument.merging`)。
 private struct LyricPluginFeaturesProbe: Codable {
@@ -187,7 +203,6 @@ private func lyricPluginIndependentSetting() {
 
 private func lyricPluginPriorityOrder() {
     // 没排进顺序表的来源接在表的末尾、按来源名排(引擎对没排进表里的来源是登记的先后 = 目录名的先后);表里已有的不动。
-    typealias P = LyricPluginPriority
     let order = ["kugou", "plugin:com.example.ranked", "player_local", "qq"]
     expectEqual(P.appendingMissing(order, sources: ["plugin:org.example.z", "plugin:com.example.ranked", "plugin:com.example.a", "plugin:org.example.z"]),
                 order + ["plugin:com.example.a", "plugin:org.example.z"], "顺序表: 没排的接在末尾、按来源名排、不重复")
@@ -290,7 +305,7 @@ private func lyricPluginFailureReasons() {
     for key in ["脚本尚未完成配置（地址或令牌），请按脚本说明填写", "服务拒绝了脚本的凭据，请检查令牌或账号",
                 "脚本运行出错，本次未能查询，可在「实验室 › 自定义歌词来源」中测试"] {
         expectEqual(sourceHas(app, "L10n.t(\"\(key)\")"), true, "失败原因: 文案「\(key.prefix(8))…」在用")
-        expectEqual(catalog.contains("\"\(key)\" : {"), true, "失败原因: 文案「\(key.prefix(8))…」在目录里")
+        expectEqual(sourceBytes(catalog, contain: "\"\(key)\" : {"), true, "失败原因: 文案「\(key.prefix(8))…」在目录里")
     }
 }
 
@@ -478,9 +493,9 @@ private func lyricPluginConsentLines() {
     let catalog = lyricPluginRepoText("lyrimuse/Localization/Localizable.xcstrings")
     for line in lines {
         expectEqual(sourceHas(body, "L10n.t(\"\(line)\")"), true, "添加面板: 确认文案「\(line.prefix(8))…」在用")
-        expectEqual(catalog.contains("\"\(line)\" : {"), true, "添加面板: 确认文案「\(line.prefix(8))…」在目录里")
+        expectEqual(sourceBytes(catalog, contain: "\"\(line)\" : {"), true, "添加面板: 确认文案「\(line.prefix(8))…」在目录里")
     }
-    expectEqual(catalog.contains("仅保存在这台 Mac 上\" : {"), false, "添加面板: 「歌词仅保存在这台 Mac 上」那句连键一起删了")
+    expectEqual(sourceBytes(catalog, contain: "仅保存在这台 Mac 上\" : {"), false, "添加面板: 「歌词仅保存在这台 Mac 上」那句连键一起删了")
 
     let wire = sourceBody("func pluginWireQuery(", in: lyricPluginRepoText("lyrimuse-engine/pluginsource.go"))
     var keys: Set<String> = []
@@ -514,7 +529,7 @@ private func lyricPluginGuideLink() {
                     "编写说明: 仓库里有 \(path)")
     }
     let page = lyricPluginRepoText("lyrimuse/Sources/lyrimuse/Settings/LyricPluginsPage.swift")
-    expectEqual(sourceHas(page, #"Button(L10n.t("编写说明")) { NSWorkspace.shared.open(LyricPluginGuideLink.url(language: L10n.current)) }"#), true,
+    expectEqual(sourceHas(page, #"Button(L10n.t("编写说明")) { ExternalOpener.open(LyricPluginGuideLink.url(language: L10n.current)) }"#), true,
                 "编写说明: 列表页的链接按界面语言开")
 }
 
@@ -541,6 +556,14 @@ private func lyricPluginRemovalCleanup() {
     expectEqual(sourceHas(body, "artistTracksFetched = [:]") && sourceHas(body, "if persistedStateLoaded { scheduleSnapshotSave() }"), true,
                 "歌手榜过期: 展开行一并过期,快照里的新鲜戳跟着去掉(启动时的快照还没并进来时不存)")
     expectEqual(body.contains("charts["), false, "歌手榜过期: 榜上现有的行留着显示")
+    // ListenBrainz 歌手榜同一个引擎合并函数,跟着重算(12 章决策 157)。
+    let lbStale = remove.range(of: "ListenBrainzStatsService.shared.chartsModel.artistMergeWentStale()")?.lowerBound
+    expectEqual(sent != nil && lbStale != nil && sent! < lbStale!, true, "移除来源: 引擎做完后 ListenBrainz 歌手榜也重算")
+    let lbModel = lyricPluginRepoText("lyrimuse/Sources/lyrimuse/Settings/ListenBrainzChartsModel.swift")
+    let lbBody = sourceBody("func artistMergeWentStale() {", in: lbModel)
+    expectEqual(sourceHas(lbBody, "for key in localStamps.keys where Self.parse(key)?.kind == .artists { refreshLocal(key: key, force: true) }")
+                && sourceHas(lbBody, "for (key, pool) in artistPools { remergeServerArtists(key: key, pool: pool) }"), true,
+                "ListenBrainz 歌手榜重算: 本机算榜的歌手档强制重算,服务端口径的歌手档按原始行重新交给引擎合并")
 }
 
 private func lyricPluginPrivacy() {
@@ -716,7 +739,7 @@ private func lyricPluginLimitNames() {
         let files = (try? fm.contentsOfDirectory(atPath: lyricPluginRepoRoot.appendingPathComponent(dir).path)) ?? []
         for file in files where file.hasSuffix(".go") && !file.hasSuffix("_test.go") {
             let text = lyricPluginRepoText(dir + "/" + file)
-            guard text.contains("limit") || text.contains("pluginThrottle") else { continue }
+            guard sourceBytes(text, contain: "limit") || sourceBytes(text, contain: "pluginThrottle") else { continue }
             for pattern in patterns {
                 guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
                 for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
@@ -757,7 +780,7 @@ private func lyricPluginSwiftKind(_ type: String) -> String? {
 /// 引擎 Go 结构体的 json 字段名 → 类型(内嵌的结构体展开)。
 private func lyricPluginGoFields(_ name: String, in sources: [String]) -> [String: String] {
     for text in sources {
-        guard let start = text.range(of: "\ntype \(name) struct {\n") else { continue }
+        guard sourceBytes(text, contain: "\ntype \(name) struct {\n"), let start = text.range(of: "\ntype \(name) struct {\n") else { continue }
         guard let end = text.range(of: "\n}\n", range: start.upperBound..<text.endIndex) else { return [:] }
         var fields: [String: String] = [:]
         for raw in text[start.upperBound..<end.lowerBound].split(separator: "\n") {
@@ -877,7 +900,6 @@ private func lyricPluginTestReportEngineShape() {
 private func lyricPluginAutoDisable() {
     // 引擎把连着出错的来源自动停用(状态文件里 not_loaded / auto_disabled,detail 是原因);App 把它的开关显示成关着、
     // 写明原因,用户再打开就是恢复:往 meta.json 里记一笔,引擎看到内容变了就丢掉停用的记录(09 章决策 482)。
-    typealias Entry = LyricPluginStatusFile.Entry
     expectEqual(Entry(id: "a", state: "not_loaded", reason: "auto_disabled", detail: "errors").autoDisabledReason, "errors", "自动停用: 连续出错")
     expectEqual(Entry(id: "a", state: "not_loaded", reason: "auto_disabled", detail: "memory").autoDisabledReason, "memory", "自动停用: 内存超限")
     expectEqual(Entry(id: "a", state: "not_loaded", reason: "auto_disabled").autoDisabledReason, "", "自动停用: 没带原因也认")
@@ -964,10 +986,11 @@ private func lyricPluginAutoDisable() {
     expectEqual(sourceHas(links, "if allowed { store.toggle(id, on) }"), true, "自动停用: 调试深链拨开关走同一条路")
 }
 
+private struct Location: Hashable { let panel: String; let section: String? }
+
 /// 实验室那一行入口(14 章决策 274):没有开关,整行点了进列表页,行尾是摘要;「歌词 › 来源」来源网格最后一格的加号
 /// (14 章决策 261、14 章决策 268):两种匹配算法下都在、点了进列表页并留得下后退;列表页卡顶的提示。
 private func lyricPluginSourcesEntry() {
-    typealias S = LyricPluginsSummary
     // 两种:一个都没装;装着就报开着且已加载的个数,全都停用着是 0 个。
     expectEqual(S.of(installed: 0, inUse: 0, problems: 0), .noneAdded, "入口摘要: 没有来源")
     expectEqual(S.of(installed: 0, inUse: 3, problems: 2), .noneAdded, "入口摘要: 没有来源时不看别的数")
@@ -976,7 +999,6 @@ private func lyricPluginSourcesEntry() {
     expectEqual(S.of(installed: 3, inUse: 2, problems: 1), .inUse(2, problems: 1), "入口摘要: 带上异常的个数")
     expectEqual(S.of(installed: 1, inUse: 0, problems: 1), .inUse(0, problems: 1), "入口摘要: 全是异常时照报 0 个")
 
-    typealias B = LyricPluginBanner
     expectEqual(B.of(hostAvailable: nil, anyOn: false, engineRunning: true), nil, "列表页提示: 没有开着的来源时不说")
     expectEqual(B.of(hostAvailable: nil, anyOn: false, engineRunning: false), nil, "列表页提示: 没有开着的来源时不说引擎没在跑")
     expectEqual(B.of(hostAvailable: false, anyOn: false, engineRunning: true), .hostUnavailable, "列表页提示: 缺运行组件优先")
@@ -1086,7 +1108,6 @@ private func lyricPluginSourcesEntry() {
     expectEqual(sourceHas(settings, ".onReceive(AppActions.shared.selectionRequests) { item in selection = item"), true,
                 "加号跳转: 设置窗口接到请求就换页")
     expectEqual(sourceHas(settings, ".onChange(of: currentLocation) { _, location in"), true, "加号跳转: 位置变化记进前进 / 后退")
-    struct Location: Hashable { let panel: String; let section: String? }
     var history = NavigationHistory<Location>()
     history.seed(Location(panel: "lyrics", section: "fetch"))
     history.record(Location(panel: SettingsDeepLink.lyricPluginsPath, section: nil))
@@ -1101,7 +1122,7 @@ private func lyricPluginSourcesEntry() {
     expectEqual(store.contains("自定义歌词来源未开启") || page.contains("自定义歌词来源未开启") || page.contains("switchedOffRow")
                     || page.contains(#"L10n.t("启用")"#), false, "列表页提示: 没有「未开启」那一条,也没有「启用」按钮")
     let l10n = lyricPluginRepoText("lyrimuse/Localization/Localizable.xcstrings")
-    expectEqual(l10n.isEmpty || l10n.contains("自定义歌词来源未开启"), false, "列表页提示: 用不到的那条文案从目录里删掉")
+    expectEqual(l10n.isEmpty || sourceBytes(l10n, contain: "自定义歌词来源未开启"), false, "列表页提示: 用不到的那条文案从目录里删掉")
     expectEqual(sourceHas(page, "if store.installed.isEmpty { emptyState } else {"), true, "列表页: 没有来源时照旧是带「添加…」的空状态")
 }
 
@@ -1181,7 +1202,7 @@ private func lyricPluginSourceGrid() {
                 "列表页: 指引点了翻到「歌词 › 来源」")
     expectEqual(SettingsSearchCatalog.lyricsSectionDefault, "fetch", "列表页: 指引落在「来源」段")
     let l10n = lyricPluginRepoText("lyrimuse/Localization/Localizable.xcstrings")
-    expectEqual(l10n.isEmpty || l10n.contains("在「歌词 › 来源」中启用或停用"), true, "列表页: 指引的文案在目录里")
+    expectEqual(l10n.isEmpty || sourceBytes(l10n, contain: "在「歌词 › 来源」中启用或停用"), true, "列表页: 指引的文案在目录里")
 }
 
 /// 列表页(14 章第 11 节):重新排过之后每个入口都还在,两张卡、行的尺寸跟实验室页的入口行一致。
@@ -1251,7 +1272,7 @@ private func lyricPluginListPage() {
                     && sourceHas(sourceBody("struct LyricPluginsLabsCard: View {", in: page), "lyricPluginFeatureIcon(size: 28)"), true,
                 "行的尺寸: 跟实验室页的入口行同一套")
     let options = sourceBody("private var optionsCard: some View {", in: page)
-    expectEqual(sourceHas(options, #"Button(L10n.t("编写说明")) { NSWorkspace.shared.open(LyricPluginGuideLink.url(language: L10n.current)) } .buttonStyle(LyricPluginsLinkRowStyle(systemImage: "book.fill", tint: 0xFF8A00, top: 0xFFA126))"#), true,
+    expectEqual(sourceHas(options, #"Button(L10n.t("编写说明")) { ExternalOpener.open(LyricPluginGuideLink.url(language: L10n.current)) } .buttonStyle(LyricPluginsLinkRowStyle(systemImage: "book.fill", tint: 0xFF8A00, top: 0xFFA126))"#), true,
                 "编写说明: 跟自动检查更新同一张卡里的一行")
 }
 
@@ -1329,9 +1350,9 @@ private func lyricPluginSettingsModel() {
     expectEqual(directory.userSettings(id), LyricPluginUserSettings(), "设置项: 没有 settings.json 是一项都没填")
     expectEqual(directory.updateUserSettings(id) { $0.values["server"] = "http://127.0.0.1:8765" }, true, "设置项: 写 settings.json")
     expectEqual(directory.userSettings(id).values, ["server": "http://127.0.0.1:8765"], "设置项: 写进去的读得回来")
-    let stamp = (try? fm.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+    let stamp = FileIO.modificationDate(file)
     expectEqual(directory.updateUserSettings(id) { $0.values["server"] = "http://127.0.0.1:8765" }, true, "设置项: 存同样的值算成功")
-    expectEqual((try? fm.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date, stamp, "设置项: 内容没变不重写 settings.json")
+    expectEqual(FileIO.modificationDate(file), stamp, "设置项: 内容没变不重写 settings.json")
     expectEqual(directory.updateUserSettings(id) { $0.values["server"] = nil }, true, "设置项: 清掉最后一项")
     expectEqual(fm.fileExists(atPath: file.path), false, "设置项: 改完是空的就删掉 settings.json")
 

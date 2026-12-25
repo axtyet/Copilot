@@ -1,20 +1,22 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// Amazon Music 的「喜欢」= 当前这首在不在它的资料库(它对点播的歌没有赞;正在播放页上那颗「+」)。见 07 章决策 150。
 ///
 /// - 读:当前这首的 ASIN(日志里开播那一行,`AmazonMusicLogWatcher.currentTrackASIN`)在不在本地资料库 `Data/Library`
-///   (LevelDB,每首一条 `track.<资料库 ID>`,值里带 `asin`)。界面上那颗键加没加进去类名都一样,读不出来。
+///   (LevelDB,每首一条 `track.ML-<资料库 ID>`,值里带 `asin`)。界面上那颗键加没加进去类名都一样,读不出来。
 /// - 写:播放条上没有这颗键。先打开正在播放页(按播放条封面),按「+」;已在库里时按的是删除,还要按确认框的确认键;
 ///   自己打开的页按完收起。按完等资料库里真的有 / 没有了才算到(加入要走网络,约一秒)。
 /// - 它的网页树不跟着界面刷新,每找一个元素都切一次 `AXEnhancedUserInterface` 让整棵重建(同模式那两颗键),
 ///   跟读进度那边共用 `AmazonMusicUIProbe.treeLock`。只认类名,不认界面文字(英文以外的界面也认得)。
 public enum AmazonMusicFavoriteControl {
     public static let bundleID = "com.amazon.music"
-    /// 按完等资料库确认:最多等这么久、隔这么久看一次。加入要走网络再同步回本地,实测按下后几秒才落库;等不到会把这一首的心藏起来,
+    /// 按完等资料库确认:最多等这么久、隔这么久看一次。加入要走网络再同步回本地,实测按下后 5~12 秒才落库;等不到会把这一首的心藏起来,
     /// 宁可多等。
-    static let confirmWait: TimeInterval = 8
+    static let confirmWait: TimeInterval = 20
     static let confirmPollInterval: TimeInterval = 0.2
     /// 重建网页树后找一个元素最多等多久(页面刚打开、确认框刚弹出时要等它画出来)。
     static let findWait: TimeInterval = 1.5
@@ -44,11 +46,16 @@ public enum AmazonMusicFavoriteControl {
         return nil
     }
 
+    /// 这个 key 是不是资料库里的一首歌:加进资料库的是 `track.ML-<资料库 ID>`。`track.ML-subscription/<ASIN>` 不算,
+    /// 那是关注的歌单里出现过的歌的缓存,没加进资料库也有,见 07 章决策 245。纯函数,selftest 覆盖。
+    static func isLibraryTrackKey(_ key: [UInt8]) -> Bool {
+        key.starts(with: Array("track.".utf8)) && !key.starts(with: Array("track.ML-subscription/".utf8))
+    }
+
     /// 资料库里有没有这首;资料库目录不在为 nil。
     public static func libraryContains(asin: String, path: String = libraryPath) -> Bool? {
         guard FileManager.default.fileExists(atPath: path) else { return nil }
-        let prefix = Array("track.".utf8)
-        let tracks = LevelDBReader.scan(directory: path) { $0.starts(with: prefix) }
+        let tracks = LevelDBReader.scan(directory: path, match: isLibraryTrackKey)
         return tracks.values.contains { trackASIN(inRecord: $0) == asin }
     }
 
@@ -59,22 +66,27 @@ public enum AmazonMusicFavoriteControl {
     }
 
     /// 加进 / 移出资料库,返回到没到(以资料库为准)。要辅助功能权限、Amazon 在跑、正在放的是歌。会阻塞几秒,别在主线程调。
-    public static func setFavorited(_ value: Bool) -> Bool {
+    /// `shown` 是点的时候屏上那一首,在放的已经换了就不按(见 `FavoriteTrackCheck`)。
+    /// 日志换歌比系统会话早一点,所以按之前那次两样都核:ASIN 没变、会话里还是点的那首。
+    public static func setFavorited(_ value: Bool, shown: PlaybackStateFile.Tags?) -> FavoriteWriteResult {
         writeLock.lock()
         defer { writeLock.unlock() }
-        guard AXIsProcessTrusted(), let asin = AmazonMusicLogWatcher.shared.currentTrackASIN(),
-              let now = libraryContains(asin: asin) else { return false }
-        if now == value { return true }
-        guard let pid = PlayerProcess.pid(bundleID: bundleID) else { return false }
+        guard AXIsProcessTrusted() else { return .ignored }
+        guard FavoriteTrackCheck.stillPlaying(shown, player: .amazonMusic) else { return .skipped }
+        guard let asin = AmazonMusicLogWatcher.shared.currentTrackASIN(), let now = libraryContains(asin: asin) else { return .ignored }
+        func stillSame() -> Bool {
+            AmazonMusicLogWatcher.shared.currentTrackASIN() == asin && FavoriteTrackCheck.stillPlaying(shown, player: .amazonMusic)
+        }
+        if now == value { return stillSame() ? .landed : .skipped }
+        guard let pid = PlayerProcess.pid(bundleID: bundleID) else { return .ignored }
         let ax = MenuBarAX.timed(AXUIElementCreateApplication(pid))
         AmazonMusicUIProbe.treeLock.lock()
-        let pressed = pressAddToLibrary(ax, removing: now) { AmazonMusicLogWatcher.shared.currentTrackASIN() == asin }
+        let pressed = pressAddToLibrary(ax, removing: now, stillSame: stillSame)
         AXUIElementSetAttributeValue(ax, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
         AmazonMusicUIProbe.treeLock.unlock()
-        guard pressed else { return false }
-        return MenuBarAX.waitFor(value, polls: Int(confirmWait / confirmPollInterval), interval: confirmPollInterval) {
-            libraryContains(asin: asin)
-        }
+        guard pressed else { return stillSame() ? .ignored : .skipped }
+        return FavoriteWriteResult(landed: MenuBarAX.waitFor(value, polls: Int(confirmWait / confirmPollInterval),
+                                                             interval: confirmPollInterval) { libraryContains(asin: asin) })
     }
 
     /// 播放条上的封面(按它打开正在播放页)。纯函数,selftest 覆盖。
@@ -132,26 +144,13 @@ public enum AmazonMusicFavoriteControl {
     }
 
     private static func find(_ ax: AXUIElement, within: (([String]) -> Bool)?, where matches: ([String]) -> Bool) -> AXUIElement? {
-        var visited = 0
-        func classes(_ e: AXUIElement) -> [String] {
+        TreeWalk.first(in: MenuBarAX.children(ax, attribute: kAXWindowsAttribute), inside: within == nil, limit: 8000,
+                       children: { MenuBarAX.children($0) }) { e, inside in
             var value: AnyObject?
             AXUIElementCopyAttributeValue(e, "AXDOMClassList" as CFString, &value)
-            return (value as? [String]) ?? []
+            let classes = (value as? [String]) ?? []
+            let nowInside = inside || (within?(classes) ?? false)
+            return (nowInside, nowInside && matches(classes))
         }
-        func walk(_ e: AXUIElement, inside: Bool) -> AXUIElement? {
-            visited += 1
-            guard visited < 8000 else { return nil }
-            let list = classes(e)
-            let nowInside = inside || (within?(list) ?? false)
-            if nowInside, matches(list) { return e }
-            for child in MenuBarAX.children(e) {
-                if let hit = walk(child, inside: nowInside) { return hit }
-            }
-            return nil
-        }
-        for window in MenuBarAX.children(ax, attribute: kAXWindowsAttribute) {
-            if let hit = walk(window, inside: within == nil) { return hit }
-        }
-        return nil
     }
 }

@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -102,6 +103,10 @@ type lbTrackMeta struct {
 	TrackName      string         `json:"track_name"`
 	ReleaseName    string         `json:"release_name,omitempty"`
 	AdditionalInfo map[string]any `json:"additional_info,omitempty"`
+	// notAudio:这一首不是音乐音频(snapshot.NotAudio),编目判定按曲长未知(lbCatalogDuration)。不进载荷。
+	notAudio bool
+	// sent:这次收听发过、不能证明没送达的那份载荷,重发时原样用(lbsentpayload.go)。nil = 不记。不进载荷。
+	sent *lbSentPayload
 }
 
 func lbMeta(s snapshot) lbTrackMeta {
@@ -141,7 +146,7 @@ func lbMetaWith(s snapshot, enr map[string]string) lbTrackMeta {
 		info["progress_ts"] = s.AnchorTS.UnixMilli()
 		info["playback_rate"] = rate
 	}
-	for _, k := range []string{"cover_url", "accent_color", "netease_url", "apple_music_url", "qq_music_url", "spotify_url", "kkbox_url", "amazon_url", "youtube_music_url", "soda_url", "kugou_url", "kuwo_url", "cover_source", "lyrics_source"} {
+	for _, k := range []string{"cover_url", "accent_color", "netease_url", "apple_music_url", "qq_music_url", "spotify_url", "kkbox_url", "amazon_url", "youtube_music_url", "soda_url", "kugou_url", "kuwo_url", "streetvoice_url", "cover_source", "lyrics_source"} {
 		v := enr[k]
 		if k == "cover_url" {
 			// 这份 info 是**要离开这台机器**的(ListenBrainz 的 additional_info,
@@ -162,6 +167,9 @@ func lbMetaWith(s snapshot, enr map[string]string) lbTrackMeta {
 		if k == "cover_source" || k == "lyrics_source" {
 			// 插件来源只写 plugin,不带 id:ListenBrainz 的提交记录和网页中继(relayState 读的也是这份)都是公开的。见 09 章决策 503。
 			v = publicSourceName(v)
+		}
+		if k == "lyrics_source" && !publicLyrics(enr) {
+			continue
 		}
 		if v != "" {
 			info[k] = v
@@ -185,7 +193,7 @@ func lbMetaWith(s snapshot, enr map[string]string) lbTrackMeta {
 	// 累计超预算就丢后面的(逐字最大、最先被丢)——否则整条会被 LB 400 拒(含桥接的 iPhone 记录)。
 	budget := lyricBudgetBytes
 	for _, k := range []string{"lyrics", "lyrics_tr", "lyrics_roma", "lyrics_yrc"} {
-		if v := enr[k]; v != "" && len(v) <= budget {
+		if v := enr[k]; v != "" && len(v) <= budget && publicLyrics(enr) {
 			info[k] = v
 			budget -= len(v)
 		}
@@ -205,8 +213,12 @@ func lbMetaWith(s snapshot, enr map[string]string) lbTrackMeta {
 		// 播放器没报专辑名时用 Apple 目录回填的(snapshot.albumForUpload);报了就原样。
 		ReleaseName:    s.albumForUpload(),
 		AdditionalInfo: info,
+		notAudio:       s.NotAudio,
 	}
 }
+
+// lbSubmitBackoff:一次 submit 里第一次重试之前等多久,之后翻倍。变量只为单测调成 0。
+var lbSubmitBackoff = 500 * time.Millisecond
 
 // lbErrorBodyMaxBytes:ListenBrainz 非 200 响应最多读多少字节来找错误原因。
 const lbErrorBodyMaxBytes = 64 << 10
@@ -262,19 +274,41 @@ var errListenCredentialsUnavailable = errors.New("listenbrainz token unavailable
 // it is never retried. LB is only the worker's fallback source now, so submit
 // no longer drives alerts — the relay /push does (see run).
 func (c *lbClient) submit(ctx context.Context, listenType string, listenedAt int64, meta lbTrackMeta) error {
+	_, err := c.submitWithReceipt(ctx, listenType, listenedAt, meta)
+	return err
+}
+
+// submitWithReceipt 同 submit,另外交回 playing_now 回执里的 `recording_msid`(请求带 `return_msid=true`;别的类型和没回时为空)。
+// 完成收听交成功时记进回执文件(noteLBListenSubmitted)。
+func (c *lbClient) submitWithReceipt(ctx context.Context, listenType string, listenedAt int64, meta lbTrackMeta) (string, error) {
 	// 没配 token = 这条路整条不存在,一步准备工作都不做(前移:这道门原来开在
 	// 下面 marshal 之后,于是没配 token 的用户每次 playing_now(播放中每几秒一拍)和每条
 	// 完成收听,都会先剥一遍歌词字段、再 marshal 一份最大 10KB 的 JSON 然后原地丢掉)。
 	// 纯本地 CPU/分配,不产生请求,但对"用不到这个功能的人应当完全无感"这条来说仍是多余的。
 	//
 	// dry-run 是例外:`-dry-run` 的全部用途就是"让我看看会发出去什么",没 token 也得照印。
+	//
+	// 「提交收听到 ListenBrainz」关着时一条都不发,排在令牌判断前面。各调用方在前面已经各自挡过,这里兜住
+	// 请求排队期间刚关掉的那几条。
+	if lbSubmitPaused() && !c.dryRun {
+		return "", errLBSubmitPaused
+	}
 	if c.apiToken() == "" && !c.dryRun {
 		if listenType == "single" && c.apiUser() != "" && credentialVaultUnreadable() {
-			return errListenCredentialsUnavailable
+			return "", errListenCredentialsUnavailable
 		}
 		// main.go 启动时已经打过一次提示,这里静默跳过,不逐条打日志刷屏。
-		return nil
+		return "", nil
 	}
+	// 发过、结果不明的收听原样再发那一份,不查不改写(匹配模式中途换了也一样)。
+	record := meta.sent
+	sent, resend := record.load(listenedAt)
+	if resend {
+		meta = sent
+	}
+	// 下面剥歌词、lbSubmitBody 换来源名都会改 AdditionalInfo:先拷一份,不动调用方手里那张 map。退出兜底时同一条收听的 meta
+	// 可能同时在后台那次提交(还没被取消)和 settleLBPendingSync 里用,原地改会 concurrent map writes。
+	meta.AdditionalInfo = maps.Clone(meta.AdditionalInfo)
 	if listenType == "single" {
 		// 歌词只用于“正在播放”的同步显示；历史/完成收听不展示，剥掉全部歌词字段——既省
 		// listens?count=100 历史请求体积，也避免逐字 yrc 让单条超 LB 10KB 上限被 400 拒。
@@ -282,70 +316,105 @@ func (c *lbClient) submit(ctx context.Context, listenType string, listenedAt int
 			delete(meta.AdditionalInfo, k)
 		}
 	}
+	// 录音身份:带 ISRC 还没有 recording_mbid 的先按 ISRC 现查(lbisrc.go);再按写法(lbwritemode.go)判一次 Last.fm 编目写法、
+	// 查一次 MusicBrainz 录音(限时,查不到按原样)并改写。三步并行查,各自限时。「原始」档三步都不做、不联网,
+	// applyLBWriteMode 还会去掉载荷里已有的 MBID(12 章决策 165、199)。
+	if !resend && (listenType == "single" || listenType == "playing_now") && lbAttachesMBIDs() {
+		var wg sync.WaitGroup
+		wg.Go(func() { prefetchISRCRecording(ctx, meta) })
+		wg.Go(func() { prefetchLBCatalog(ctx, meta) })
+		c.prefetchLBLookup(ctx, meta)
+		wg.Wait()
+		meta = withISRCRecording(meta)
+	}
+	if !resend {
+		meta = applyLBWriteMode(meta)
+	}
 	body, err := lbSubmitBody(listenType, listenedAt, meta)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if c.dryRun {
 		log.Printf("[dry-run] would POST %s: %s", listenType, body)
-		return nil
+		return "", nil
 	}
 	if c.authRejected() {
-		return fmt.Errorf("post %s: skipped, the ListenBrainz token was rejected recently: %w", listenType, errListenAuth)
+		return "", fmt.Errorf("post %s: skipped, the ListenBrainz token was rejected recently: %w", listenType, errListenAuth)
 	}
 	if c.coolingDown() {
 		// 冷却未过:不发出任何网络请求。这个 error 刻意**不**包 errListenRejected——
 		// 调用方(poller.go 四个调用点)把 errListenRejected 当"LB 确实不收这条,别再试"
 		// (桥接那处甚至会把它计入去重集合、永久跳过);冷却中的跳过是"这条还没试,
 		// 下一轮再试",必须走调用方现有的"瞬时失败"分支,不能被当成永久拒绝而漏计。
-		return fmt.Errorf("post %s: skipped, ListenBrainz still cooling down after repeated 429", listenType)
+		return "", fmt.Errorf("post %s: skipped, ListenBrainz still cooling down after repeated 429", listenType)
 	}
 
 	tries, perTry := 1, playingNowTimeout
 	if listenType == "single" {
 		tries, perTry = singleMaxTries, singleTimeout
 	}
+	// 查写法那几步期间已经取消(进程在退出):一个字节都不会发,别去动退出兜底那次提交记下的载荷。
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("post %s: %w", listenType, err)
+	}
 	var lastErr error
 	var lastStatus int
+	// mayBeDelivered:发出去过、不能证明 ListenBrainz 没收下(收下了的也算:结果可能赶不上退出,那时还会再发)。
+	mayBeDelivered := false
+	if !resend {
+		undo := record.noteSending(listenedAt, meta)
+		defer func() {
+			if !mayBeDelivered {
+				undo()
+			}
+		}()
+	}
 	for attempt := 0; attempt < tries; attempt++ {
-		if attempt > 0 { // 退避重试：500ms, 1s, ...
+		if attempt > 0 { // 退避重试:第一次等 lbSubmitBackoff,之后翻倍
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Duration(500<<(attempt-1)) * time.Millisecond):
+				return "", ctx.Err()
+			case <-time.After(lbSubmitBackoff << (attempt - 1)):
 			}
 		}
 		// 结论只算发送时那把令牌的:请求在路上时令牌换了(热重读),晚到的 401 不能记到新令牌头上(写状态文件、停发),
 		// 晚到的成功也不能撤新令牌的被拒。
 		tok := c.apiToken()
-		status, err := c.submitOnce(ctx, body, perTry, tok)
+		tryCtx, wrote := withRequestWritten(ctx)
+		status, msid, err := c.submitOnce(tryCtx, body, perTry, tok, listenType == "playing_now")
+		if !lbNotDelivered(status, wrote.Load()) {
+			mayBeDelivered = true
+		}
 		if err == nil {
 			c.noteOutcome(true, status)
 			if tok == c.apiToken() {
 				noteLBSubmitOK()
 			}
-			return nil
+			if listenType == "single" {
+				noteLBListenSubmitted(meta, listenedAt)
+			}
+			return msid, nil
 		}
 		lastStatus = status
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
 			if tok != c.apiToken() {
 				slog.Debug("listenbrainz: rejection for a token replaced while the request was out, not recorded", "status", status)
-				return fmt.Errorf("post %s: %v (token replaced since): %w", listenType, err, errListenAuth)
+				return "", fmt.Errorf("post %s: %v (token replaced since): %w", listenType, err, errListenAuth)
 			}
 			noteLBAuthRejected(status)
 			if c.noteAuthRejected(tok) {
 				slog.Warn("listenbrainz: token rejected, holding submissions until the token changes",
 					"status", status, "hold", lbAuthRejectedHold)
 			}
-			return fmt.Errorf("post %s: %v: %w", listenType, err, errListenAuth)
+			return "", fmt.Errorf("post %s: %v: %w", listenType, err, errListenAuth)
 		}
 		if lbContentRejected(status) {
-			return fmt.Errorf("post %s: %v: %w", listenType, err, errListenRejected)
+			return "", fmt.Errorf("post %s: %v: %w", listenType, err, errListenRejected)
 		}
 		lastErr = fmt.Errorf("post %s: %w", listenType, err)
 	}
 	c.noteOutcome(false, lastStatus)
-	return lastErr
+	return "", lastErr
 }
 
 // lbHTTPClient:ListenBrainz 提交用的 client,先直连、不通再走 macOS 系统代理(proxyFallbackClient)。这台机器上
@@ -392,26 +461,35 @@ func lbSubmitBody(listenType string, listenedAt int64, meta lbTrackMeta) ([]byte
 }
 
 // submitOnce does one submit-listens POST with its own timeout, authorized with tok. It returns the
-// HTTP status (0 on transport error) and a non-nil error on any non-200 outcome.
-func (c *lbClient) submitOnce(ctx context.Context, body []byte, timeout time.Duration, tok string) (int, error) {
+// HTTP status (0 on transport error), the `recording_msid` of the receipt when wantMSID (playing_now with
+// `return_msid=true`), and a non-nil error on any non-200 outcome.
+func (c *lbClient) submitOnce(ctx context.Context, body []byte, timeout time.Duration, tok string, wantMSID bool) (int, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiRoot()+"/1/submit-listens", bytes.NewReader(body))
+	endpoint := c.apiRoot() + "/1/submit-listens"
+	if wantMSID {
+		endpoint += "?return_msid=true"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return 0, fmt.Errorf("build request: %w", err)
+		return 0, "", fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Authorization", "Token "+tok)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := doHTTPTracked(c.hc, req)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		// 读整段(上限 64 KB):400 的正文先回显整条提交,读到一半解析不了,取不到后面的 "error"。
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, lbErrorBodyMaxBytes))
-		return resp.StatusCode, fmt.Errorf("status %d: %s", resp.StatusCode, httpErrorBody(resp.Header.Get("Content-Type"), b))
+		return resp.StatusCode, "", fmt.Errorf("status %d: %s", resp.StatusCode, httpErrorBody(resp.Header.Get("Content-Type"), b))
 	}
-	io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
-	return http.StatusOK, nil
+	if !wantMSID {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
+		return http.StatusOK, "", nil
+	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return http.StatusOK, parseLBSubmitReceipt(b), nil
 }

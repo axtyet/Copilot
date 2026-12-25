@@ -1,5 +1,8 @@
+import AppKit
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 浏览器播放位置的地面真值探针:用 AppleScript 让浏览器执行一小段 JavaScript,读页面自己渲染的播放进度。
 ///
@@ -458,6 +461,8 @@ public final class BrowserPositionProbe: @unchecked Sendable {
     private var lastAttemptEndedAt: Date?
     /// 最近一次拖动进度的时刻(见 `discardReadings(before:)`)。这之前发起的探测回来也不采信。
     private var seekBarrier: Date?
+    /// 上一次换歌的时刻。扩展报告是浏览器自己推来的,换歌那一拍手里可能还是上一首的,早于它的不用(`readFromExtension`)。
+    private var trackChangedAt: Date?
     private var platformBrowserPairsStorage: [String: Set<String>] = [:]
     /// 最近一次**探测成功**是在哪个浏览器上、命中了哪个平台的站点规则。
     /// 这是"这个浏览器此刻在放哪个网页音乐平台"最硬的证据 —— 它意味着我们刚从那个站点
@@ -646,12 +651,23 @@ public final class BrowserPositionProbe: @unchecked Sendable {
     /// 只在真有歧义时才发起:配对了两个及以上平台、又没有未过期的证据。每首歌一次、失败不重试 ——
     /// 认不出来的代价只是角标画浏览器图标,不值得反复 tell。
     public func identifyIfNeeded(bundleIdentifier: String?, key: String, title: String) {
-        guard !title.isEmpty,
-              let host = Self.probeTargetBundleID(forReported: bundleIdentifier),
-              let family = BrowserAutomationPermission.family(forBundleID: host)
-        else { return }
+        guard !title.isEmpty, let host = Self.probeTargetBundleID(forReported: bundleIdentifier) else { return }
         let platformIDs = pairedPlatformIDs(forReported: bundleIdentifier)
         guard platformIDs.count >= 2 else { return }
+        // Firefox 系浏览器:各标签页的标题扩展一直在推,直接比,不用去读页面。
+        if BrowserExtensionBridge.isExtensionBrowser(host) {
+            let pages = (BrowserExtensionStore.shared.allReports()[host] ?? [])
+                .filter { platformIDs.contains($0.platform) && abs(Date().timeIntervalSince($0.readAt)) <= BrowserExtensionBridge.reportMaxAge }
+                .map { PageTitle(platformID: $0.platform, title: $0.title) }
+            guard let platformID = Self.platformMatchingTitle(title, pages: pages) else { return }
+            lock.lock()
+            if lastMatch?.bundleID != host || lastMatch?.platformID != platformID {
+                lastMatch = (bundleID: host, platformID: platformID, at: Date())
+            }
+            lock.unlock()
+            return
+        }
+        guard let family = BrowserAutomationPermission.family(forBundleID: host) else { return }
         let startedAt = Date()
         lock.lock()
         if let lastMatch, lastMatch.bundleID == host,
@@ -824,6 +840,7 @@ public final class BrowserPositionProbe: @unchecked Sendable {
         inFlightKey = nil
         consumedKey = nil
         generation += 1
+        trackChangedAt = Date()
         // 重试预算也跟着换歌重置 —— 上一首用完三次,不能让这一首一次都探不了。
         attemptKey = nil
         attemptCount = 0
@@ -858,6 +875,18 @@ public final class BrowserPositionProbe: @unchecked Sendable {
         Self.logger.notice("probe: resumed, reopening per-track probe budget (key=\(key, privacy: .public))")
     }
 
+    /// 网页版单集约好的重读到点(见 `WebEpisodeRereads`):不论上一次交没交出、试了几次,再开放一次探测额度。
+    public func reread(key: String) {
+        lock.lock()
+        if consumedKey == key { consumedKey = nil }
+        cached = nil
+        attemptKey = nil
+        attemptCount = 0
+        lastAttemptEndedAt = nil
+        lock.unlock()
+        Self.logger.notice("probe: web episode moved, reading the page again (key=\(key, privacy: .public))")
+    }
+
     /// 这首歌(`key`)发起过几次探测,换歌清零。发起那一刻同步计数,不等探测跑完。
     public func probeAttempts(forKey key: String) -> Int {
         lock.lock()
@@ -872,6 +901,11 @@ public final class BrowserPositionProbe: @unchecked Sendable {
     /// 往返开销。不等这次探测的结果,是刻意的:调用方(轮询循环)本身就是同步、高频跑的,
     /// 不能被一次上百毫秒的 AppleScript 往返卡住。
     public func kickIfNeeded(bundleIdentifier: String?, key: String, expectedDuration: Double) {
+        if let host = Self.probeTargetBundleID(forReported: bundleIdentifier),
+           BrowserExtensionBridge.isExtensionBrowser(host) {
+            kickViaExtension(bundleIdentifier: bundleIdentifier, host: host, key: key, expectedDuration: expectedDuration)
+            return
+        }
         // 先把「媒体代理进程」解析成宿主 App:Safari 播网页音频时 MediaRemote 报的是 `com.apple.WebKit.GPU`(解码跑在独立的
         // WebKit GPU 进程里,见 `TrustedPlayers.mediaProxyOwners`),而配对表里存的、AppleScript 要 tell 的都是 `com.apple.Safari`。
         // 不解析的话 `family(...)` 返回 nil、探测一次都不会发起,表现是"配对了 Safari、卡片也在、却永远不同步",而且不报任何错。
@@ -880,10 +914,41 @@ public final class BrowserPositionProbe: @unchecked Sendable {
         guard let hostBundleID = Self.probeTargetBundleID(forReported: bundleIdentifier),
               let family = BrowserAutomationPermission.family(forBundleID: hostBundleID)
         else { return }
+        startProbe(bundleIdentifier: bundleIdentifier, host: hostBundleID, family: family,
+                   platformIDs: pairedPlatformIDs(forReported: bundleIdentifier), key: key, expectedDuration: expectedDuration)
+    }
+
+    /// Firefox 系浏览器:YouTube Music 读扩展推来的报告(`readFromExtension`);Spotify 网页版走同一条两拍探测,
+    /// 每一拍由扩展的 `spotifyProbe` 命令读(`probe` 里 `family` 为 nil 的那一支)。
+    private func kickViaExtension(bundleIdentifier: String?, host: String, key: String, expectedDuration: Double) {
+        let platformIDs = pairedPlatformIDs(forReported: bundleIdentifier)
+        if platformIDs.contains(BrowserExtensionBridge.youTubeMusicPlatformID) {
+            readFromExtension(bundleID: host, key: key, expectedDuration: expectedDuration)
+        }
+        // 只去读真有页面在放的平台:配了 Spotify、放的却是 YouTube Music 时不白发命令。
+        let pulled = platformIDs.filter {
+            Self.extensionProbeAction(platformID: $0) != nil
+                && BrowserExtensionStore.shared.hasPlayingReport(bundleID: host, platform: $0)
+        }
+        guard !pulled.isEmpty else { return }
+        lock.lock()
+        let consumed = consumedKey == key || cached?.key == key
+        lock.unlock()
+        guard !consumed else { return }
+        startProbe(bundleIdentifier: bundleIdentifier, host: host, family: nil, platformIDs: pulled, key: key,
+                   expectedDuration: expectedDuration)
+    }
+
+    /// 扩展里读这个平台页面进度的命令;YouTube Music 不走命令(扩展一直在推报告)。
+    static func extensionProbeAction(platformID: String) -> String? {
+        platformID == "spotifyWeb" ? "spotifyProbe" : nil
+    }
+
+    private func startProbe(bundleIdentifier: String?, host hostBundleID: String, family: BrowserAutomationPermission.Family?,
+                            platformIDs: Set<String>, key: String, expectedDuration: Double) {
         // 没配对过任何平台——完全不发起探测(见类头注"配对即开关")。放在锁外面查是故意的:
         // `pairedPlatformIDs` 自己会拿锁,这里不需要跟下面 inFlightKey 的检查合并成一次
         // 加锁,提前 return 的路径越简单越好读。
-        let platformIDs = pairedPlatformIDs(forReported: bundleIdentifier)
         guard !platformIDs.isEmpty else { return }
         lock.lock()
         guard inFlightKey != key, consumedKey != key else { lock.unlock(); return }
@@ -916,6 +981,34 @@ public final class BrowserPositionProbe: @unchecked Sendable {
             self.applyProbeResult(hit, key: key, generation: myGeneration,
                                   bundleID: hostBundleID, startedAt: startedAt)
         }
+    }
+
+    /// Firefox 系浏览器:扩展送来的读数直接当一次采信的探测结果,精不精确按 `BrowserExtensionBridge.positionReading`
+    /// (同 `youtubeMusicScript` 的 `currentTime` 校验)。不用两拍判钟在走:报告里带着页面自己的暂停状态。挑标签页按在放、
+    /// 总时长对得上,不拆 `key`(歌手、标题都可能带 `|`,还可能是修正过的写法);对得上的不止一个就不用。
+    /// 一首歌同样只交一次(`consumedKey`),拖动之前、换歌之前的读数不用(`seekBarrier`、`trackChangedAt`);
+    /// 封面同 `parseReading`:只交曲库的方形专辑图,不是专辑图时把视频截图交给 Discord 兜底。
+    private func readFromExtension(bundleID: String, key: String, expectedDuration: Double) {
+        guard isPaired(bundleID: bundleID, platformID: "youtubeMusic") else { return }
+        let now = Date()
+        guard let report = BrowserExtensionStore.shared.playingReport(forBundleID: bundleID, expectedDuration: expectedDuration, now: now),
+              let reading = BrowserExtensionBridge.positionReading(report, expectedDuration: expectedDuration, now: now)
+        else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard consumedKey != key else { return }
+        if let barrier = seekBarrier, reading.readAt < barrier { return }
+        if let changed = trackChangedAt, reading.readAt < changed { return }
+        cached = CachedResult(key: key, seconds: reading.seconds, capturedAt: reading.readAt, isPrecise: reading.isPrecise)
+        lastMatch = (bundleID: bundleID, platformID: "youtubeMusic", at: now)
+        let video = Self.parseVideoIdentity(Substring(report.ident))
+        if let art = KasetPlayerInfo.coverArtworkURL(report.artwork) {
+            pageArtworkSink?(key, art)
+        } else if let video,
+                  let frame = KasetPlayerInfo.videoFrameURL(videoID: video.videoID, reportedArtwork: report.artwork) {
+            pageVideoFrameSink?(key, frame)
+        }
+        if let video { videoSink?(key, video) }
     }
 
     /// `lock`/`unlock` 直接写在 `Task.detached` 闭包体里,在 Swift 6 语言模式下是编译
@@ -1133,7 +1226,7 @@ public final class BrowserPositionProbe: @unchecked Sendable {
     }
 
     private static func probeAdvancing(
-        bundleID: String, family: BrowserAutomationPermission.Family,
+        bundleID: String, family: BrowserAutomationPermission.Family?,
         platformIDs: Set<String>, expectedDuration: Double, attempt: Int
     ) async -> (ProbeHit?, ProbeMiss?) {
         let expect = Int(expectedDuration.rounded())
@@ -1164,7 +1257,7 @@ public final class BrowserPositionProbe: @unchecked Sendable {
 
     /// 只试用户为这个浏览器配对过的平台对应的站点规则——哪怕另一个平台的站点规则也能
     /// 匹配上当前打开的标签页,没配对过就不试,尊重用户的显式选择(见类头注)。
-    private static func probeOnce(bundleID: String, family: BrowserAutomationPermission.Family, platformIDs: Set<String>, expectedDuration: Double) -> ProbeHit? {
+    private static func probeOnce(bundleID: String, family: BrowserAutomationPermission.Family?, platformIDs: Set<String>, expectedDuration: Double) -> ProbeHit? {
         for rule in siteRules where platformIDs.contains(rule.platformID) {
             if let reading = probe(bundleID: bundleID, family: family, rule: rule, expectedDuration: expectedDuration) {
                 return ProbeHit(seconds: reading.seconds, platformID: rule.platformID,
@@ -1175,7 +1268,17 @@ public final class BrowserPositionProbe: @unchecked Sendable {
         return nil
     }
 
-    private static func probe(bundleID: String, family: BrowserAutomationPermission.Family, rule: SiteRule, expectedDuration: Double) -> Reading? {
+    private static func probe(bundleID: String, family: BrowserAutomationPermission.Family?, rule: SiteRule, expectedDuration: Double) -> Reading? {
+        guard let family else {
+            // 扩展的命令跑同一段站点脚本的移植版,核对用的几个数跟 `filledScript` 填进去的一样。
+            guard let action = extensionProbeAction(platformID: rule.platformID) else { return nil }
+            let expect = expectedDuration > 0 ? Int(expectedDuration.rounded()) : 0
+            let args: [String: Any] = ["expect": expect, "tol": Int(pageDurationToleranceSecs), "ctSlack": currentTimeSlackSecs,
+                                       "spSlack": spotifyStateLeadSlackSecs]
+            guard let out = BrowserExtensionStore.shared.run(bundleID: bundleID, host: rule.urlContains, action: action,
+                                                             args: args, timeout: probeTimeout) else { return nil }
+            return parseReading(fromOsascriptOutput: out)
+        }
         let appleScript = buildAppleScript(bundleID: bundleID, family: family, urlContains: rule.urlContains, script: rule.script, expectedDuration: expectedDuration)
         guard let tempURL = writeTempScript(appleScript) else { return nil }
         defer { try? FileManager.default.removeItem(at: tempURL) }
@@ -1343,9 +1446,19 @@ public final class BrowserPositionProbe: @unchecked Sendable {
     /// Safari 报的是 `com.apple.WebKit.GPU`,不折回的话 `family` 为 nil、也 tell 不动。
     public static func revealPlayingTab(bundleID: String, platformID: String) -> Bool {
         guard let host = probeTargetBundleID(forReported: bundleID),
-              let rule = siteRules.first(where: { $0.platformID == platformID }),
-              let family = BrowserAutomationPermission.family(forBundleID: host)
+              let rule = siteRules.first(where: { $0.platformID == platformID })
         else { return false }
+        // Firefox 系浏览器:扩展切标签页、把那扇窗口提到最前,App 再激活浏览器(扩展自己抢不了前台)。
+        if BrowserExtensionBridge.isExtensionBrowser(host) {
+            let revealed = BrowserExtensionStore.shared.run(bundleID: host, host: rule.urlContains, action: "reveal",
+                                                            timeout: probeTimeout) == "OK"
+            if revealed {
+                DispatchQueue.main.async { NSRunningApplication.runningApplications(withBundleIdentifier: host).first?.activate() }
+            }
+            logger.notice("reveal tab (extension) platform=\(platformID, privacy: .public) bundle=\(host, privacy: .public) ok=\(revealed, privacy: .public)")
+            return revealed
+        }
+        guard let family = BrowserAutomationPermission.family(forBundleID: host) else { return false }
         let appleScript = buildRevealScript(bundleID: host, family: family, urlContains: rule.urlContains)
         guard let tempURL = writeTempScript(appleScript) else { return false }
         defer { try? FileManager.default.removeItem(at: tempURL) }
@@ -1433,7 +1546,7 @@ public final class BrowserPositionProbe: @unchecked Sendable {
 
     /// 解析规则(从 parseSeconds 扩出来):`<seconds>|<pausedFlag>[|<artworkURL>[|@<秒>,<epochMs>[|#<videoId>,<type> 或 spotify:track:<id>]]]`。
     /// 第二段非 "0"(暂停 / "NOTFOUND")整条作废、不猜;第三段可选,只认 Spotify 图床形状的地址
-    /// (`SpotifyArtworkURL.parse`)和 YouTube Music 曲库的方形专辑图(`KasetPlayerInfo.coverArtworkURL`),别的一律 nil(不是专辑图、
+    /// (专辑图 `SpotifyArtworkURL.parse`、单集封面 `parseEpisodeCover`)和 YouTube Music 曲库的方形专辑图(`KasetPlayerInfo.coverArtworkURL`),别的一律 nil(不是专辑图、
     /// 又认出了第五段的视频身份时,另给这支视频的截图 `videoFrameURL`,只给 Discord 状态兜底);第四段可选,是精确读数,形状不对就当没有、
     /// 整秒读数照旧成立;第五段是 YouTube Music 的视频身份或 Spotify 网页版的曲目 URI,形状不对一样当没有。纯函数,selftest 直接覆盖。
     public static func parseReading(fromOsascriptOutput raw: String) -> Reading? {
@@ -1445,7 +1558,8 @@ public final class BrowserPositionProbe: @unchecked Sendable {
         let parts = text.split(separator: "|", omittingEmptySubsequences: false)
         guard parts.count >= 2, parts[1] == "0", let seconds = Double(parts[0]) else { return nil }
         let artwork = parts.count >= 3
-            ? SpotifyArtworkURL.parse(String(parts[2])) ?? KasetPlayerInfo.coverArtworkURL(String(parts[2])) : nil
+            ? SpotifyArtworkURL.parse(String(parts[2])) ?? SpotifyArtworkURL.parseEpisodeCover(String(parts[2]))
+                ?? KasetPlayerInfo.coverArtworkURL(String(parts[2])) : nil
         var precise: PreciseReading?
         if parts.count >= 4, parts[3].hasPrefix("@") {
             let fields = parts[3].dropFirst().split(separator: ",")

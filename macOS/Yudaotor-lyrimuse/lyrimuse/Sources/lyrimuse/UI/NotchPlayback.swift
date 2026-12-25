@@ -17,7 +17,7 @@ import os
 /// seek/倍速变化时才重建锚点(稳定播放期间不赋值),它本身就是低频源,订阅无害。
 /// currentLyricsOffsetMs 仍由逐字填色的 TimelineView 闭包直读协调器,不入订阅。
 @MainActor
-final class NotchPlayback: ObservableObject {
+final class NotchPlayback: ObservableObject, PlayerCommandDimming {
     // ---- 来自 PlaybackCoordinator ----
     @Published private(set) var title = ""
     @Published private(set) var displayTitle = ""
@@ -34,6 +34,8 @@ final class NotchPlayback: ObservableObject {
     @Published private(set) var isPlayingNow = false
     /// 播放控制被拦下时的说明,没拦下是 nil(见 `PlaybackCoordinator.playbackControlsWithheldReason`)。
     @Published private(set) var controlsWithheldReason: String?
+    /// 播放器自己标成不可用的指令,对应的键画灰(见 `PlaybackCoordinator.blockedCommands`)。进度条能不能拖也随它重算。
+    @Published private(set) var blockedCommands: Set<PlayerCommand> = []
     @Published private(set) var currentLine: SyncedLyricLine?
     /// 歌词行**主行**画哪一句(是合成值,不再直接等于 PlaybackCoordinator 的
     /// compactLine):
@@ -67,9 +69,12 @@ final class NotchPlayback: ObservableObject {
     /// 副行这一首实际用哪一档(`PlaybackCoordinator.shownSecondaryLine`):整首没有译文 / 读音时按「无译文时 / 无读音时」
     /// 换成下一句或不显示。视图据此决定歌词行走单行排法还是双行排法、副行的透明度和排字;行高仍按设置(见 05 章决策 148)。
     @Published private(set) var shownSecondaryLine: LyricSecondaryLine = AppSettings.defaultNotchSecondaryLine
+    /// 「注音位置」选上方:副行显示读音时排在主行上面。
+    @Published private(set) var readingAbove = false
     @Published private(set) var hasLyricsContent = false
     @Published private(set) var isCurrentTrackInstrumental = false
     @Published private(set) var currentTrackHasNoLyrics = false
+    @Published private(set) var currentTrackUsesTranscript = false
     /// 这首只有纯文本歌词(没有时间戳):「暂无歌词」那一格改说「仅有纯文本，无时间戳」,同悬浮歌词。
     @Published private(set) var hasPlainLyrics = false
     @Published private(set) var engineNetworkDown = false
@@ -319,6 +324,7 @@ final class NotchPlayback: ObservableObject {
             p.$youtubeMusicAlbum.removeDuplicates().sink { [weak self] in self?.youtubeMusicAlbum = $0 },
             p.$isPlayingNow.removeDuplicates().sink { [weak self] in self?.isPlayingNow = $0 },
             p.$playbackControlsWithheldReason.removeDuplicates().sink { [weak self] in self?.controlsWithheldReason = $0 },
+            p.$blockedCommands.removeDuplicates().sink { [weak self] in self?.blockedCommands = $0 },
             // 当前句、要显示的那一句、下一句都取灵动岛自己那一份(按这一面的宽度断句,见
             // LocalPlaybackSource.notchLyrics),别混用逐行的 currentLine / compactLine / nextLine*。
             p.$notchLyrics.map(\.line).gated(by: live, assign: \.currentLine, on: self),
@@ -334,6 +340,7 @@ final class NotchPlayback: ObservableObject {
             p.$hasLyricsContent.removeDuplicates().sink { [weak self] in self?.hasLyricsContent = $0 },
             p.$isCurrentTrackInstrumental.removeDuplicates().sink { [weak self] in self?.isCurrentTrackInstrumental = $0 },
             p.$currentTrackHasNoLyrics.removeDuplicates().sink { [weak self] in self?.currentTrackHasNoLyrics = $0 },
+            p.$currentTrackUsesTranscript.removeDuplicates().sink { [weak self] in self?.currentTrackUsesTranscript = $0 },
             p.$currentTrackPlainLyrics.map { !$0.isEmpty }.removeDuplicates()
                 .sink { [weak self] in self?.hasPlainLyrics = $0 },
             p.$engineNetworkDown.removeDuplicates().sink { [weak self] in self?.engineNetworkDown = $0 },
@@ -407,6 +414,7 @@ final class NotchPlayback: ObservableObject {
                 .gated(by: live, assign: \.secondaryText, on: self),
             s.$notchSecondaryLine.removeDuplicates().sink { [weak self] in self?.secondaryLine = $0 },
             shown.sink { [weak self] in self?.shownSecondaryLine = $0 },
+            s.$perWordReadingPosition.map { $0 == .above }.removeDuplicates().sink { [weak self] in self?.readingAbove = $0 },
             // 展开区「下一句」预览:接主行显示的那一句往后数;副行这首显示的就是下一句时留空(`expandedPreviewText`)。
             Publishers.CombineLatest(p.$notchLyrics, shown)
                 .map { lyrics, secondary in secondary.expandedPreviewText(next: lyrics.nextText, afterCompact: lyrics.compactNextText) }

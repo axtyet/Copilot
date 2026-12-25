@@ -55,7 +55,7 @@ enum DiagnosticsExporter {
             await export(to: url)
             // 写包的每一步都是 try?:按结果判断有没有写成(文件在、而且是这次写的),没写成就明说,
             // 不要照样打开访达、让人对着一个空文件夹或上一次的旧文件。
-            let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+            let modified = FileIO.modificationDate(url)
             guard let modified, modified >= startedAt.addingTimeInterval(-1) else {
                 let alert = NSAlert()
                 alert.messageText = L10n.t("诊断信息导出失败，请选择其他位置后重试")
@@ -83,10 +83,11 @@ enum DiagnosticsExporter {
         let reporting = await Task.detached(priority: .userInitiated) { PlayerReportingDiagnostics.reportLines() }.value
         let permissions = await permissionLines()
         let entityAliasGaps = await EnrichCacheReader.songEntityAliasGapsText()
+        let screenGeometry = await ScreenGeometryDiagnostics.jsonText()
         await Task.detached(priority: .userInitiated) {
             writeDiagnosticsBundle(to: url, bundleName: bundleName, head: head + reporting + [""] + permissions + [""],
                                    secrets: secrets, currentTrackLines: currentTrackLines,
-                                   entityAliasGaps: entityAliasGaps)
+                                   entityAliasGaps: entityAliasGaps, screenGeometry: screenGeometry)
         }.value
     }
 
@@ -153,7 +154,15 @@ enum DiagnosticsExporter {
             }
         }
         let browserSnapshot = (browserRunning, browserGrants)
-        let accessibilityTrusted = AccessibilitySkipPress.isTrusted
+        var extensionLines: [String: String] = [:]
+        let server = BrowserExtensionServer.shared
+        for id in Set(browserPairs.values.flatMap { $0 }) where BrowserExtensionBridge.isExtensionBrowser(id) {
+            let seen = server.lastSeen[id].map { ISO8601DateFormatter().string(from: $0) } ?? "never"
+            let reports = BrowserExtensionStore.shared.allReports()[id]?.count ?? 0
+            extensionLines[id] = "Firefox-based, via the Lyrimuse extension | extension: \(server.status(for: id))"
+                + " | channel: \(server.state) | last connected: \(seen) | tab reports now: \(reports)"
+        }
+        let accessibilityScope = AccessibilityAccess.scope()
         let accessibilityEver = PermissionGrantMemory.everGranted(PermissionGrantMemory.accessibilityKey)
         let fullDiskEver = PermissionGrantMemory.everGranted(PermissionGrantMemory.fullDiskAccessKey)
         let snapshot = (running, grants, lastKnown)
@@ -172,12 +181,14 @@ enum DiagnosticsExporter {
                     jsPref: family == nil ? .unsupported : BrowserAutomationPermission.status(forBundleID: id),
                     prefsLocationKnown: BrowserAutomationPermission.hasKnownPrefsLocation(forBundleID: id),
                     appFullDiskAccess: appFullDiskAccess, selfTestPassedAt: selfTestPassedAt[id],
-                    lastPageRead: BrowserPositionProbe.shared.lastPageRead(forBundleID: id))
+                    lastPageRead: BrowserPositionProbe.shared.lastPageRead(forBundleID: id), extensionLine: extensionLines[id])
             }
             let access = PermissionDiagnostics.accessLines(
                 selected: selected,
                 isRunning: { PlayerBundleAliases.all(for: $0.bundleIdentifier).contains { PlayerProcess.pid(exactBundleID: $0) != nil } },
-                accessibilityTrusted: accessibilityTrusted, accessibilityEverGranted: accessibilityEver,
+                accessibility: accessibilityScope,
+                accessibilityAllows: { AccessibilityAccess.allows(PlayerBundleAliases.automationBundleID(for: $0)) },
+                accessibilityEverGranted: accessibilityEver,
                 appFullDiskAccess: appFullDiskAccess, fullDiskAccessEverGranted: fullDiskEver,
                 engineState: LocalCacheAccess.current)
             return automation + [""] + browsers + [""] + access
@@ -335,6 +346,8 @@ enum DiagnosticsExporter {
         lines.append(String(format: "Servo error EMA: %.3fs", clock.posErrEMASecs))
         // 自然切歌锚点超前的按曲校正(见 02 章)。非零时这首歌整体被拉过多少。
         lines.append(String(format: "Reported bias: %.3fs", clock.reportedBiasSecs))
+        // yes = 声音在别的设备上(Spotify Connect),这台 Mac 上的位置只是同步过来的。
+        lines.append("Spotify remote: \(clock.spotifyRemote ? "yes" : "no")")
         if let rate = clock.anchorRate, let age = clock.anchorAgeSecs {
             // 锚点年龄大得离谱 = 位置在长时间纯墙钟外推(浏览器那类只在切歌时报一次的源)。
             lines.append(String(format: "Anchor: rate=%.2f age=%.1fs", rate, age))
@@ -524,6 +537,7 @@ enum DiagnosticsExporter {
             var annotated = summary
             SimulatedCrash.attach(to: &annotated, in: LogFiles.crashNotes, reportModified: modified)
             WindowFrameLimit.attachNote(to: &annotated, in: LogFiles.crashNotes, reportModified: modified)
+            CrashOpenWindows.attach(to: &annotated, in: LogFiles.crashNotes)
             scan.reports.append((annotated, modified))
         }
         WindowFrameLimit.pruneNotes(in: LogFiles.crashNotes)
@@ -556,7 +570,7 @@ enum DiagnosticsExporter {
     /// 日志照样直接 grep,而 3MB 的 txt 两头都不讨好。
     private static func writeDiagnosticsBundle(
         to destination: URL, bundleName: String, head: [String],
-        secrets: [String: String], currentTrackLines: [String]?, entityAliasGaps: String?
+        secrets: [String: String], currentTrackLines: [String]?, entityAliasGaps: String?, screenGeometry: String
     ) {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("lyrimuse-diag-\(UUID().uuidString)")
@@ -585,6 +599,8 @@ enum DiagnosticsExporter {
         if let gaps = entityAliasGaps {
             files.append(("song-entity-alias-gaps.txt", LogRedactor.redactAll(gaps, secrets: secrets)))
         }
+        // 屏幕与灵动岛几何(`ScreenGeometryReport`,05 章决策 210):只有几何、系统信息和窗口归属,不含用户内容。
+        files.append((ScreenGeometryReport.fileName, screenGeometry))
         let home = fm.homeDirectoryForCurrentUser.path
         let pluginTokens = pluginRedactionTokens()
         for (name, text) in files {
@@ -629,7 +645,7 @@ enum DiagnosticsExporter {
         let directory = latest.deletingLastPathComponent()
         let cutoff = Date().addingTimeInterval(-TimeInterval(days) * 86_400)
         var samples: [(String, String)] = []
-        if let modified = (try? FileManager.default.attributesOfItem(atPath: latest.path))?[.modificationDate] as? Date,
+        if let modified = FileIO.modificationDate(latest),
            modified >= cutoff, let text = FileIO.readString(latest) {
             samples.append((latest.lastPathComponent, text))
         }

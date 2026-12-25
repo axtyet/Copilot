@@ -1,5 +1,7 @@
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 // 本机播放器的播放控制。正常焦点保留现有脚本或 media-control 通路;失焦时只用实际回退目标的定向通路。
 // Apple Music / Spotify / Kaset / VOX 用 AppleScript,QQ / 网易云只用已验证的三个 AX 菜单动作。
@@ -25,8 +27,9 @@ public enum MusicPlaybackController {
         return !shown
     }
 
+    /// `resumeOnly`:屏上停着、播放器可能已经自己放起来(见 `LocalPlaybackSource.endPausedSeekHold`),走 media-control 时发「播放」。
     @MainActor
-    public static func playPause(completion: Completion? = nil) {
+    public static func playPause(resumeOnly: Bool = false, completion: Completion? = nil) {
         // 模拟播放(`PlaybackSimulation`)时停 / 放的是模拟那一份,不发给真实播放器;上一首 / 下一首 / 跳转同理不发。
         if PlaybackSimulation.togglePlaying() {
             LocalPlaybackSource.shared.simulationChanged()
@@ -37,7 +40,7 @@ public enum MusicPlaybackController {
                  spotifyScript: #"tell application "Spotify" to playpause"#,
                  kasetScript: #"tell application "Kaset" to playpause"#,
                  voxScript: #"tell application "VOX" to playpause"#,
-                 mediaControlCommand: "toggle-play-pause", completion: completion)
+                 mediaControlCommand: "toggle-play-pause", sentAs: resumeOnly ? "play" : nil, completion: completion)
     }
 
     @MainActor
@@ -45,6 +48,12 @@ public enum MusicPlaybackController {
         guard !PlaybackSimulation.isActive else {
             logger.notice("simulation: next-track not sent to the player")
             completion?(nil)
+            return
+        }
+        guard !LocalPlaybackSource.shared.blockedCommands.contains(.next) else {
+            // 先调再交:写进 `completion?(…)` 的括号里,没传 completion 时整句不求值,提示音和日志都没有。
+            let route = withhold("next-track", reason: "the player marks it as unavailable")
+            completion?(route)
             return
         }
         dispatch(appleScript: #"tell application "Music" to next track"#,
@@ -59,6 +68,12 @@ public enum MusicPlaybackController {
         guard !PlaybackSimulation.isActive else {
             logger.notice("simulation: previous-track not sent to the player")
             completion?(nil)
+            return
+        }
+        guard !LocalPlaybackSource.shared.blockedCommands.contains(.previous) else {
+            // 先调再交:写进 `completion?(…)` 的括号里,没传 completion 时整句不求值,提示音和日志都没有。
+            let route = withhold("previous-track", reason: "the player marks it as unavailable")
+            completion?(route)
             return
         }
         dispatch(appleScript: #"tell application "Music" to previous track"#,
@@ -413,56 +428,68 @@ public enum MusicPlaybackController {
     /// (`KuwoModeControl`),音量读不出来、不接;Cog 的随机、两种循环按它菜单栏「Playlist」里的两个子菜单(`CogMenuControl`),
     /// 音量读它窗口里的滑块、按它「Control」菜单里的 Volume Up / Down 逐下调(`CogVolume`);IINA 只有两种循环,读菜单的勾、按它音乐模式
     /// 窗口里的循环键(`IINAControls`),随机读不出、音量写不进,不接;any-listen 的播放顺序读它的 config.json、按它网页播放条上的
-    /// 播放顺序键写(`AnyListenControls`),音量只读(`PlaybackCoordinator` 里灰着的音量胶囊)。网易云、酷狗等没有
+    /// 播放顺序键写(`AnyListenControls`),音量只读(`PlaybackCoordinator` 里灰着的音量胶囊);VLC 的音量走脚本的 `audio volume`,
+    /// 随机、两种循环按它菜单栏「播放」里的三项(`VLCMenuControl`,已有辅助功能权限才读得到);ytm-rs 开着遥控接口时有随机、
+    /// 两种循环和音量(`YtmRsRemote`);波点的模式读它的偏好、按它播放条上的模式键(`BodianControls`),音量不接。网易云、酷狗等没有
     /// .sdef(不可脚本化),而
     /// media-control 走的系统级 MediaRemote 只有播放控制 —— 对它们只能不显示这些控件(各家实测见 07 章决策 130)。
     public static func supportsExtendedControls(_ player: PlaybackPlayer) -> Bool {
         player == .appleMusic || player == .spotify || player == .kaset || player == .qqMusic || player == .amazonMusic
             || player == .reamp || player == .lxMusic || player == .vox || player == .pinePlayer || player == .foobar2000
             || player == .pearDesktop || player == .swinsian || player == .plexamp || player == .audirvana || player == .kuwo
-            || player == .cog || player == .iina || player == .anyListen
+            || player == .cog || player == .iina || player == .anyListen || player == .vlc || player == .ytmRs || player == .bodian
     }
 
     /// 这个播放器的循环档位里有没有「单曲循环」。见 MusicPlaybackMode.nextRepeat。
     public static func supportsRepeatOne(_ player: PlaybackPlayer) -> Bool {
         player == .appleMusic || player == .kaset || player == .qqMusic || player == .amazonMusic || player == .vox
             || player == .pinePlayer || player == .foobar2000 || player == .pearDesktop || player == .swinsian || player == .plexamp
-            || player == .audirvana || player == .kuwo || player == .cog || player == .iina || player == .anyListen
+            || player == .audirvana || player == .kuwo || player == .cog || player == .iina || player == .anyListen || player == .vlc
+            || player == .ytmRs || player == .bodian
     }
 
     /// 这个播放器有没有「喜欢」:Apple Music(收藏)、Kaset(YouTube Music 的赞)、QQ 音乐、网易云音乐和酷狗音乐(菜单栏「喜欢歌曲」)、
     /// Amazon Music(加进资料库)、汽水音乐(底部播放条那颗心)、洛雪音乐(「我的收藏」)、Pear Desktop(本机接口的赞)、
-    /// MyGo Music(本机曲目的喜欢,插件音源读不到、不显示)、酷我音乐(「我喜欢听」)、any-listen(「我喜欢」列表,按它播放条上的收藏键写)。
+    /// MyGo Music(本机曲目的喜欢,插件音源读不到、不显示)、酷我音乐(「我喜欢听」)、any-listen(「我喜欢」列表,按它播放条上的收藏键写)、
+    /// ytm-rs(遥控接口的赞,开着才有)、波点音乐(「我喜欢」,登录了才有,按它播放条上那颗心写)。
     public static func supportsFavorite(_ player: PlaybackPlayer) -> Bool {
         player == .appleMusic || player == .kaset || player == .qqMusic || player == .netease || player == .kugou
             || player == .amazonMusic || player == .soda || player == .lxMusic || player == .pearDesktop || player == .mygoMusic
-            || player == .kuwo || player == .anyListen
+            || player == .kuwo || player == .anyListen || player == .ytmRs || player == .bodian
     }
 
     /// 「喜欢」不走脚本接口、读的是别处的播放器:菜单栏那一项(`MenuTitleFavorite`,酷狗是播放条那颗心)、Amazon 的日志加资料库、
     /// 汽水的界面、MyGo 的本地库(换歌后要等这一首对上开着的文件才认得出是哪个文件)、酷我的 `cloud.db`(菜单按的是它此刻那首)、
-    /// any-listen 的库(按的是它播放条上此刻那首的收藏键)。
+    /// any-listen 和波点的库(按的是它们播放条上此刻那首的收藏键)。
     /// 换歌后那份状态要过一会儿才换成新那首的(网易云实测 0.16~0.27 秒),这段时间里读、写都按 `favoriteSettleSeconds` 往后推。
     /// 见 07 章决策 147。
     public static func favoriteSettlesAfterTrackChange(_ player: PlaybackPlayer) -> Bool {
         player == .qqMusic || player == .netease || player == .kugou || player == .amazonMusic || player == .soda
-            || player == .mygoMusic || player == .kuwo || player == .anyListen
+            || player == .mygoMusic || player == .kuwo || player == .anyListen || player == .bodian
     }
 
-    /// 按了「喜欢」没生效(没登录等)这一首藏起心、不再按:上面那几家,加上 Pear Desktop(登出后本机接口照报没赞、赞的请求不理)。
-    /// 见 07 章决策 147、193。
+    /// 按了「喜欢」没生效(没登录等)这一首藏起心、不再按:上面那几家(波点除外:窗口被整扇盖住、弹着会员浮层时按不了,露出来就按得了),加上 Pear Desktop(登出后本机接口照报没赞、赞的请求不理)
+    /// 和 ytm-rs(没登录时遥控接口的赞同样不理)。见 07 章决策 147、193。
     public static func hidesFavoriteWhenWriteIgnored(_ player: PlaybackPlayer) -> Bool {
-        favoriteSettlesAfterTrackChange(player) || player == .pearDesktop
+        (favoriteSettlesAfterTrackChange(player) && player != .bodian) || player == .pearDesktop || player == .ytmRs
     }
 
-    /// 快捷键「喜欢」等写入有了结果再提示:写入是本机接口一来一回、几毫秒就知道成没成的(Pear Desktop),没成提示不支持。
-    /// 其余照旧先提示,写入要等标题翻、等滞后的不拖慢提示。见 07 章决策 193。
+    /// 快捷键「喜欢」等写入有了结果再提示:写入是本机接口一来一回、几毫秒就知道成没成的(Pear Desktop、ytm-rs),没成提示不支持。
+    /// 其余照旧先提示,写入要等标题翻、等滞后的不拖慢提示。见 07 章决策 193。波点窗口被整扇盖住时按不了(`BodianControls.paints`),
+    /// 先提示就会报错结果,等它 0.4 秒左右落库。
     public static func shortcutAwaitsFavoriteWrite(_ player: PlaybackPlayer) -> Bool {
-        player == .pearDesktop
+        player == .pearDesktop || player == .ytmRs || player == .bodian
     }
 
     /// 换歌后多久那份状态才算换成了新那首的。
     public static let favoriteSettleSeconds: TimeInterval = 1
+
+    /// 换歌后过多少秒各补读一次「喜欢」:头一次一定读,后面几次只在还读不到时读。波点的日志读不到时要等历史库写进这一首,
+    /// 实测 0.2~5.7 秒。不用补读的播放器为空。
+    public static func favoriteRereadSeconds(for player: PlaybackPlayer) -> [TimeInterval] {
+        guard favoriteSettlesAfterTrackChange(player) else { return [] }
+        return player == .bodian ? [favoriteSettleSeconds, 2, 3, 4, 6] : [favoriteSettleSeconds]
+    }
 
     /// 换歌 `sinceTrackChange` 秒后要写「喜欢」,还得等多久;走脚本接口的播放器不用等。纯函数,selftest 覆盖。
     public static func favoriteWriteDelay(for player: PlaybackPlayer, sinceTrackChange: TimeInterval) -> TimeInterval {
@@ -493,6 +520,24 @@ public enum MusicPlaybackController {
         readback == nil && local == nil
     }
 
+    /// 给这一首的写入还没落定时,界面的回读要不要跳过:那时读到的是写之前的值,会把刚点亮的心盖灭;没写成的那次写完会自己回读。
+    /// 换歌后第一秒的补读正好跟推迟到那时的写入撞在一起,读别处状态的那几家都这样。纯函数,selftest 覆盖。
+    /// 见 02 章决策 391、07 章决策 244。
+    public static func favoriteRereadWaitsForWrite(_ player: PlaybackPlayer, writing: Bool) -> Bool {
+        favoriteSettlesAfterTrackChange(player) && writing
+    }
+
+    /// 换歌后歌名先到、歌手过一会儿才补上的播放器(汽水约 0.5 秒):只补了歌手时还是同一首,换歌后这么多秒内点的「喜欢」跟着走。
+    /// 别的播放器为 0。见 07 章决策 244。
+    public static func favoriteLateArtistSeconds(for player: PlaybackPlayer) -> TimeInterval { player == .soda ? 2 : 0 }
+
+    /// 曲目身份(「歌名|歌手」)从 `from` 变成 `to` 是不是只补上了歌手:歌名都是 `title`,离这个歌名换上不超过上面那几秒。
+    /// 纯函数,selftest 覆盖。
+    public static func isLateArtist(from: String, to: String, title: String, sinceTitleChange: TimeInterval, player: PlaybackPlayer) -> Bool {
+        !title.isEmpty && from != to && from.hasPrefix(title + "|") && to.hasPrefix(title + "|")
+            && sinceTitleChange < favoriteLateArtistSeconds(for: player)
+    }
+
     /// 按播放器读当前曲目的「喜欢」状态;不支持、读不到返回 nil。会阻塞到子进程结束,不要在主线程调用。
     public static func favoritedState(for player: PlaybackPlayer) -> Bool? {
         switch player {
@@ -508,46 +553,70 @@ public enum MusicPlaybackController {
         case .mygoMusic: return MyGoFavoriteControl.readFavorited()
         case .kuwo: return KuwoFavoriteControl.readFavorited()
         case .anyListen: return AnyListenControls.canWrite ? AnyListenPlayerInfo.readFavorited() : nil
+        case .ytmRs: return YtmRsRemote.shared.liked()
+        case .bodian: return BodianFavorite.readFavorited()
         default: return nil
         }
     }
 
-    /// 按播放器设「喜欢」,返回写成没有。Kaset 的 `like track` 是切换(赞过再按就取消,点了踩的按了变成赞),先看现在
+    /// 按播放器设「喜欢」。Kaset 的 `like track` 是切换(赞过再按就取消,点了踩的按了变成赞),先看现在
     /// 是不是赞过再决定按不按;它没登录时不理这条命令,所以按完再读一次,不是要的样子就算没写成(调用方据此回读纠正)。
+    /// `shown` 是点的时候屏上那一首的标签:这些播放器的「喜欢」都是对在放的那首按一下,已经换了就不写(`FavoriteTrackCheck`)。
+    /// Apple Music 不核。
     @discardableResult
-    public static func setFavorited(_ value: Bool, for player: PlaybackPlayer) -> Bool {
+    public static func setFavorited(_ value: Bool, for player: PlaybackPlayer, shown: PlaybackStateFile.Tags? = nil) -> FavoriteWriteResult {
         switch player {
         case .appleMusic:
-            return setFavorited(value)
+            return FavoriteWriteResult(landed: setFavorited(value))
         case .kaset:
-            let body = """
-                    const liked = () => JSON.parse(K.getPlayerInfo()).likeStatus === "liked";
-                    if (liked() !== \(value)) K.likeTrack();
-                    return liked() === \(value) ? "ok" : "no";
-                """
-            return runKasetJXACapturing(body) == "ok"
+            return setKasetFavorited(value, shown: shown)
         case .qqMusic:
-            return QQMusicMenuControl.setFavorited(value)
+            return QQMusicMenuControl.setFavorited(value, shown: shown)
         case .netease:
-            return NetEaseMenuControl.setFavorited(value)
+            return NetEaseMenuControl.setFavorited(value, shown: shown)
         case .kugou:
-            return KugouMenuControl.setFavorited(value)
+            return KugouMenuControl.setFavorited(value, shown: shown)
         case .amazonMusic:
-            return AmazonMusicFavoriteControl.setFavorited(value)
+            return AmazonMusicFavoriteControl.setFavorited(value, shown: shown)
         case .soda:
-            return SodaMusicControl.setFavorited(value)
+            return SodaMusicControl.setFavorited(value, shown: shown)
         case .lxMusic:
-            return LXMusicFavoriteControl.setFavorited(value)
+            return LXMusicFavoriteControl.setFavorited(value, shown: shown)
         case .pearDesktop:
-            return PearDesktopAPI.shared.setLiked(value)
+            return PearDesktopAPI.shared.setLiked(value, shown: shown)
         case .mygoMusic:
-            return MyGoFavoriteControl.setFavorited(value)
+            return MyGoFavoriteControl.setFavorited(value, shown: shown)
         case .kuwo:
-            return KuwoFavoriteControl.setFavorited(value)
+            return KuwoFavoriteControl.setFavorited(value, shown: shown)
         case .anyListen:
-            return AnyListenControls.setFavorited(value)
+            return AnyListenControls.setFavorited(value, shown: shown)
+        case .ytmRs:
+            return YtmRsRemote.shared.setLiked(value, shown: shown)
+        case .bodian:
+            return FavoriteWriteResult(landed: BodianControls.setFavorited(value, shown: shown))
         default:
-            return false
+            return .ignored
+        }
+    }
+
+    /// Kaset 的写入:先读它在放哪首、是不是点的那首(`KasetPlayerInfo.isShown`),按之前在同一段脚本里再比一次 videoId。
+    private static func setKasetFavorited(_ value: Bool, shown: PlaybackStateFile.Tags?) -> FavoriteWriteResult {
+        guard let out = runKasetJXACapturing("        return K.getPlayerInfo();"),
+              let now = KasetPlayerInfo.reading(fromJSON: Data(out.utf8)) else { return .ignored }
+        guard KasetPlayerInfo.isShown(now, shown: shown, first: MediaControlClient.kasetFirstReportSnapshot()) else { return .skipped }
+        let id = now.videoID.flatMap { $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") } ? $0 : nil } ?? ""
+        let body = """
+                const info = () => JSON.parse(K.getPlayerInfo());
+                const liked = () => info().likeStatus === "liked";
+                const same = () => "\(id)" === "" || (info().currentTrack || {}).videoId === "\(id)";
+                if (!same()) return "other";
+                if (liked() !== \(value)) K.likeTrack();
+                return !same() ? "other" : liked() === \(value) ? "ok" : "no";
+            """
+        switch runKasetJXACapturing(body) {
+        case "ok": return .landed
+        case "other": return .skipped
+        default: return .ignored
         }
     }
 
@@ -616,6 +685,64 @@ public enum MusicPlaybackController {
         let state = runAppleScriptCapturing(swinsianRunningGuard + #"tell application id "com.swinsian.Swinsian" to return (player state) as text"#)
         return state?.trimmingCharacters(in: .whitespacesAndNewlines) == "playing"
     }
+
+    /// VLC 的音量(0~100)。没在跑、读不出为 nil。
+    private static func vlcVolume() -> Int? {
+        guard let out = runAppleScriptCapturing(vlcGuardedScript(#"tell application id "org.videolan.vlc" to return (audio volume) as text"#)),
+              let value = Int(out.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        return vlcVolumePercent(scriptValue: value)
+    }
+
+    /// 停播页「继续播放」:VLC 的 `play` 是播放 / 暂停切换,只在没在放时发(停住时从当前这一项起放),隔一会儿读回在放才算。
+    /// 没在跑、没放起来为 false。阻塞约 1 秒,**不要在主线程调用**。
+    public static func resumeVLCPlayback() -> Bool {
+        guard runAppleScriptCapturing(vlcGuardedScript(vlcResumeScript)) != nil else { return false }
+        Thread.sleep(forTimeInterval: 0.8)
+        let state = runAppleScriptCapturing(vlcGuardedScript(#"tell application id "org.videolan.vlc" to return (playing) as text"#))
+        return state?.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
+    }
+
+    /// 停播页「继续播放」发给 VLC 的那一条:没在放才按 `play`(它是切换)。
+    public static let vlcResumeScript = """
+        tell application id "org.videolan.vlc"
+            if not playing then play
+        end tell
+        """
+
+    /// 失焦时发给 VLC 的那一条。它的 `play` 就是播放 / 暂停切换。纯函数,selftest 覆盖。
+    public static func vlcControlScript(_ command: PlaybackMenuControl.Command) -> String {
+        let verb = switch command {
+        case .playPause: "play"
+        case .nextTrack: "next"
+        case .previousTrack: "previous"
+        }
+        return "tell application id \"org.videolan.vlc\" to " + verb
+    }
+
+    /// VLC 脚本的 `audio volume` 换成 0~100:它的 100% 是 256,放大到 100% 以上的报 100。纯函数,selftest 覆盖。
+    public static func vlcVolumePercent(scriptValue: Int) -> Int {
+        min(100, max(0, Int((Double(scriptValue) * 100 / 256).rounded())))
+    }
+
+    /// 0~100 换成 VLC 脚本的 `audio volume`(100% 是 256)。纯函数,selftest 覆盖。
+    public static func vlcScriptVolume(percent: Int) -> Int {
+        Int((Double(min(100, max(0, percent))) * 256 / 100).rounded())
+    }
+
+    /// 发给 VLC 的脚本:没在跑就返回空串,在跑才把正文交给 `run script` 编译、执行。VLC 只有老式 `.scriptSuite`、没有 sdef,
+    /// 编译 `tell application id "org.videolan.vlc"` 里用到它的词时要向它要术语,没在跑就把它拉起来;正文直接写在这段脚本里时,
+    /// 编译在「没在跑就返回」之前,拦不住。纯函数,selftest 覆盖。见 02 章决策 338。
+    public static func vlcGuardedScript(_ body: String) -> String {
+        let literal = body.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return vlcRunningGuard + "return run script \"" + literal + "\""
+    }
+
+    private static let vlcRunningGuard = #"""
+        if application id "org.videolan.vlc" is not running then
+            return ""
+        end if
+
+        """#
 
     /// 停播页「继续播放」:经 media-control 发裸 `play`。any-listen 没有脚本字典、没有本机接口,
     /// 系统这条是唯一通路;它的 mediaSession 注册了 play 处理器,实测能从暂停起放。
@@ -872,8 +999,7 @@ public enum MusicPlaybackController {
                                          volume: c.volume)
         case .qqMusic:
             return ExtendedControlsState(favorited: includeFavorited ? QQMusicMenuControl.readFavorited() : nil,
-                                         mode: QQMusicMenuControl.readMode()
-                                             .map { PlaybackModeState(mode: $0, options: QQMusicMenuControl.options) },
+                                         mode: QQMusicMenuControl.readState(),
                                          volume: nil)
         case .amazonMusic:
             return ExtendedControlsState(favorited: includeFavorited ? AmazonMusicFavoriteControl.readFavorited() : nil,
@@ -913,6 +1039,10 @@ public enum MusicPlaybackController {
             return ExtendedControlsState(favorited: includeFavorited ? KuwoFavoriteControl.readFavorited() : nil,
                                          mode: KuwoModeControl.readMode().map { PlaybackModeState(mode: $0, options: KuwoModeControl.options) },
                                          volume: nil)
+        case .bodian:
+            return ExtendedControlsState(favorited: includeFavorited ? BodianFavorite.readFavorited() : nil,
+                                         mode: BodianControls.readMode().map { PlaybackModeState(mode: $0, options: BodianControls.options) },
+                                         volume: nil)
         case .vox:
             guard let c = voxControls() else { return .empty }
             return ExtendedControlsState(favorited: nil,
@@ -928,6 +1058,10 @@ public enum MusicPlaybackController {
             guard let c = swinsianControls() else { return .empty }
             return ExtendedControlsState(favorited: nil, mode: c.mode.map { PlaybackModeState(mode: $0, options: .all) },
                                          volume: c.volume)
+        case .vlc:
+            return ExtendedControlsState(favorited: nil,
+                                         mode: VLCMenuControl.readMode().map { PlaybackModeState(mode: $0, options: VLCMenuControl.options) },
+                                         volume: vlcVolume())
         case .lxMusic:
             // 音量只有用户在洛雪里打开了开放 API 才有(`LXMusicOpenAPI`);播放顺序它的接口不给改,不接。
             return ExtendedControlsState(favorited: includeFavorited ? LXMusicFavoriteControl.readFavorited() : nil,
@@ -944,6 +1078,10 @@ public enum MusicPlaybackController {
             // 随机、循环、音量和赞只有用户打开了它的本机接口才有(`PearDesktopAPI`)。
             return ExtendedControlsState(favorited: includeFavorited ? PearDesktopAPI.shared.liked() : nil,
                                          mode: PearDesktopAPI.shared.playbackMode(), volume: PearDesktopAPI.shared.volume())
+        case .ytmRs:
+            // 随机、循环、音量和赞只有用户打开了它的遥控接口才有(`YtmRsRemote`)。
+            return ExtendedControlsState(favorited: includeFavorited ? YtmRsRemote.shared.liked() : nil,
+                                         mode: YtmRsRemote.shared.playbackMode(), volume: YtmRsRemote.shared.volume())
         // 其余播放器一律没有这些控件 —— 它们的 .app 里根本没有 .sdef(不可脚本化),
         // 而 media-control 走的系统级 MediaRemote 只有播放控制、没有音量和模式的概念。
         // 写成 default 而不是逐个列举,是为了让「接一个新播放器」只需要改
@@ -1049,7 +1187,7 @@ public enum MusicPlaybackController {
             return kasetPlaybackMode(shuffling: c.shuffling, repeating: c.repeating)
                 .map { PlaybackModeState(mode: $0, options: .all) }
         case .qqMusic:
-            return QQMusicMenuControl.readMode().map { PlaybackModeState(mode: $0, options: QQMusicMenuControl.options) }
+            return QQMusicMenuControl.readState()
         case .amazonMusic:
             return AmazonMusicModeControl.readMode().map { PlaybackModeState(mode: $0, options: AmazonMusicModeControl.options) }
         case .reamp:
@@ -1062,10 +1200,14 @@ public enum MusicPlaybackController {
             return FoobarMenuControl.readMode().map { PlaybackModeState(mode: $0, options: FoobarMenuControl.options) }
         case .iina:
             return IINAControls.readSettableMode().map { PlaybackModeState(mode: $0, options: IINAControls.options) }
+        case .vlc:
+            return VLCMenuControl.readMode().map { PlaybackModeState(mode: $0, options: VLCMenuControl.options) }
         case .audirvana:
             return AudirvanaControls.readMode().map { PlaybackModeState(mode: $0, options: AudirvanaControls.options) }
         case .kuwo:
             return KuwoModeControl.readMode().map { PlaybackModeState(mode: $0, options: KuwoModeControl.options) }
+        case .bodian:
+            return BodianControls.readMode().map { PlaybackModeState(mode: $0, options: BodianControls.options) }
         case .vox:
             return voxControls().flatMap { voxPlaybackMode(repeatState: $0.repeatState) }
                 .map { PlaybackModeState(mode: $0, options: voxModeOptions) }
@@ -1077,6 +1219,8 @@ public enum MusicPlaybackController {
             return nil
         case .pearDesktop:
             return PearDesktopAPI.shared.playbackMode()
+        case .ytmRs:
+            return YtmRsRemote.shared.playbackMode()
         case .anyListen:
             guard AnyListenControls.canWrite else { return nil }
             return AnyListenPlayerInfo.currentSettings()?.mode.map { PlaybackModeState(mode: $0, options: AnyListenPlayerInfo.modeOptions) }
@@ -1165,10 +1309,14 @@ public enum MusicPlaybackController {
             return FoobarMenuControl.setMode(mode)
         case .iina:
             return IINAControls.setMode(mode)
+        case .vlc:
+            return VLCMenuControl.setMode(mode)
         case .audirvana:
             return AudirvanaControls.setMode(mode)
         case .kuwo:
             return KuwoModeControl.setMode(mode)
+        case .bodian:
+            return BodianControls.setMode(mode)
         case .vox:
             guard let state = voxRepeatState(for: mode) else { return false }
             return runAppleScriptCapturing(voxRunningGuard + #"tell application "VOX" to set repeat state to "# + String(state)) != nil
@@ -1180,6 +1328,8 @@ public enum MusicPlaybackController {
             return false
         case .pearDesktop:
             return PearDesktopAPI.shared.setPlaybackMode(mode)
+        case .ytmRs:
+            return YtmRsRemote.shared.setPlaybackMode(mode)
         case .anyListen:
             return AnyListenControls.setMode(mode)
         default: // 同上:没有可写 AppleScript 属性的播放器一律落这里。
@@ -1216,6 +1366,8 @@ public enum MusicPlaybackController {
             return nil
         case .anyListen: // 只读:读数在 `PlaybackCoordinator` 的音量提示里(灰着的胶囊),它的音量滑块按完弹层收不起来。见 02 章决策 327。
             return nil
+        case .bodian: // 它自己的音量只在界面的弹层里,只接模式。见 02 章决策 388。
+            return nil
         case .reamp:
             return ReampVolume.read()
         case .pinePlayer:
@@ -1232,10 +1384,14 @@ public enum MusicPlaybackController {
             return PlexampPlayerAPI.shared.volume()
         case .swinsian:
             return swinsianControls()?.volume
+        case .vlc:
+            return vlcVolume()
         case .lxMusic: // 开放 API 开着才有,没开时 nil(胶囊换成说明怎么打开)。
             return LXMusicOpenAPI.shared.currentState().flatMap(LXMusicOpenAPI.volumePercent)
         case .pearDesktop: // 本机接口开着才有,按它播放条滑块的位置(`PearDesktopAPI.sliderVolume`)。
             return PearDesktopAPI.shared.volume()
+        case .ytmRs: // 遥控接口开着才有。
+            return YtmRsRemote.shared.volume()
         default: // 同上:没有可写 AppleScript 属性的播放器一律落这里。
             return nil
         }
@@ -1257,7 +1413,7 @@ public enum MusicPlaybackController {
                 spotifyRunningGuard + #"tell application "Spotify" to set sound volume to \#(v)"#) != nil
         case .kaset:
             return runKasetJXACapturing("        K.setVolume(\(v));\n        return \"ok\";") == "ok"
-        case .qqMusic, .amazonMusic, .kuwo, .iina, .anyListen: // 同 soundVolume(for:):这几家不接音量。
+        case .qqMusic, .amazonMusic, .kuwo, .iina, .anyListen, .bodian: // 同 soundVolume(for:):这几家不接音量。
             return false
         case .reamp:
             return ReampVolume.set(v)
@@ -1275,10 +1431,14 @@ public enum MusicPlaybackController {
             return PlexampPlayerAPI.shared.setVolume(v)
         case .swinsian:
             return runAppleScriptCapturing(swinsianRunningGuard + "tell application id \"\(PlaybackPlayer.swinsian.bundleIdentifier)\" to set sound volume to \(v)") != nil
+        case .vlc:
+            return runAppleScriptCapturing(vlcGuardedScript("tell application id \"org.videolan.vlc\" to set audio volume to \(vlcScriptVolume(percent: v))")) != nil
         case .lxMusic:
             return LXMusicOpenAPI.shared.setVolume(v)
         case .pearDesktop:
             return PearDesktopAPI.shared.setVolume(v)
+        case .ytmRs:
+            return YtmRsRemote.shared.setVolume(v)
         default: // 同上:没有可写 AppleScript 属性的播放器一律落这里。
             return false
         }
@@ -1302,15 +1462,15 @@ public enum MusicPlaybackController {
     /// AppleScript 播放头,写路径也该走同一条,两边保持一致。
     /// 返回这一下走的哪条路,没发出去返回 nil。
     /// `kasetWasPlaying`:这一刻在放的是 Kaset 时传它跳转前在不在放,不是 Kaset 传 nil(见 `seekRoute`)。
-    /// `qqWasPaused`:这一刻是 QQ 音乐、而且暂停着。它暂停中收到跳转会自己放起来,跳完要停回去(见 `checkQQAfterPausedSeek`)。
+    /// `pausedBundleID`:这一刻暂停着的播放器,在放时传 nil。`startsPlayingAfterPausedSeek` 里的几家跳完要停回去(见 `checkAfterPausedSeek`)。
     @discardableResult
     public static func seek(toSeconds seconds: Double, preferAppleScript: Bool = false,
-                            kasetWasPlaying: Bool? = nil, qqWasPaused: Bool = false) -> ControlRoute? {
+                            kasetWasPlaying: Bool? = nil, pausedBundleID: String? = nil) -> ControlRoute? {
         guard !PlaybackSimulation.isActive else { return nil }
         let value = seekArgument(forSeconds: seconds)
         let script = #"tell application "Music" to set player position to "# + value
         if preferAppleScript {
-            runAppleScript(script)
+            runAppleScript(script, unless: seekQueue.enqueue(.appleMusicScript))
             return .appleMusicScript
         }
         // Kaset 的字典里没有跳转:焦点回退到它时这一下不发(见 dispatch 的 kasetScript);焦点就是它时定向发给它(`.kasetDirect`)。
@@ -1318,23 +1478,29 @@ public enum MusicPlaybackController {
                                   kasetScript: nil, voxScript: #"tell application "VOX" to set current time to "# + value,
                                   mediaControlCommand: "seek", mediaControlArguments: [value],
                                   kasetDirectSeek: kasetWasPlaying.map { KasetDirectSeek(seconds: seconds, wasPlaying: $0) })
-        if route == .mediaControl, qqWasPaused {
-            commandQueue.async { checkQQAfterPausedSeek(serial: commandSerial, attempt: 1) }
+        if route == .mediaControl, let pausedBundleID, startsPlayingAfterPausedSeek(bundleID: pausedBundleID) {
+            commandQueue.async { checkAfterPausedSeek(bundleID: pausedBundleID, serial: commandSerial, attempt: 1) }
         }
         return route
     }
 
-    /// 暂停中给 QQ 发了跳转(走 media-control,这时系统焦点就是它):每 `qqPausedSeekCheckInterval` 按 bundle id 问一次它那份会话,
-    /// 报在放了就发一个 `pause` 停回去,最多问 `qqPausedSeekCheckAttempts` 次;这期间又排进来过别的控制就不再问。它菜单那一项的
+    /// 暂停中收到跳转会自己放起来的播放器。纯函数,selftest 覆盖。见 02 章决策 118、414。
+    public nonisolated static func startsPlayingAfterPausedSeek(bundleID: String?) -> Bool {
+        bundleID == PlaybackPlayer.qqMusic.bundleIdentifier || bundleID == PlaybackPlayer.pinePlayer.bundleIdentifier
+            || bundleID == PlaybackPlayer.soda.bundleIdentifier
+    }
+
+    /// 暂停中给这几家发了跳转(走 media-control,这时系统焦点就是它):每 `pausedSeekCheckInterval` 按 bundle id 问一次它那份会话,
+    /// 报在放了就发一个 `pause` 停回去,最多问 `pausedSeekCheckAttempts` 次;这期间又排进来过别的控制就不再问。QQ 菜单那一项的
     /// 标题要晚将近一秒才变,不拿它判。只在 `commandQueue` 上调。见 02 章决策 118。
-    private static func checkQQAfterPausedSeek(serial: Int, attempt: Int) {
-        commandQueue.asyncAfter(deadline: .now() + qqPausedSeekCheckInterval) {
+    private static func checkAfterPausedSeek(bundleID: String, serial: Int, attempt: Int) {
+        commandQueue.asyncAfter(deadline: .now() + pausedSeekCheckInterval) {
             guard commandSerial == serial else { return }
-            guard NowPlayingClientsProbe.snapshot(forBundleID: PlaybackPlayer.qqMusic.bundleIdentifier)?.playing == true else {
-                if attempt < qqPausedSeekCheckAttempts { checkQQAfterPausedSeek(serial: serial, attempt: attempt + 1) }
+            guard NowPlayingClientsProbe.snapshot(forBundleID: bundleID)?.playing == true else {
+                if attempt < pausedSeekCheckAttempts { checkAfterPausedSeek(bundleID: bundleID, serial: serial, attempt: attempt + 1) }
                 return
             }
-            logger.notice("seek: QQ Music started playing after a seek while paused, pausing it again (check \(attempt))")
+            logger.notice("seek: \(bundleID, privacy: .public) started playing after a seek while paused, pausing it again (check \(attempt))")
             commandSerial &+= 1
             if let binaryPath = MediaControlClient.binaryPath() {
                 _ = ProcessRunner.run(binaryPath, ["pause"], timeout: appleScriptTimeout)
@@ -1342,10 +1508,10 @@ public enum MusicPlaybackController {
         }
     }
 
-    /// 见 checkQQAfterPausedSeek。实测跳转后它那份会话 0.1~0.3 秒就报在放。
-    static let qqPausedSeekCheckInterval: TimeInterval = 0.25
-    /// 见 checkQQAfterPausedSeek。
-    static let qqPausedSeekCheckAttempts = 8
+    /// 见 checkAfterPausedSeek。实测跳转后 QQ 那份会话 0.1~0.3 秒、Pine 约 0.1 秒就报在放。
+    static let pausedSeekCheckInterval: TimeInterval = 0.25
+    /// 见 checkAfterPausedSeek。
+    static let pausedSeekCheckAttempts = 8
 
     /// 把秒数格式化成两个后端都吃、且能安全拼进 AppleScript 源码的字符串。抽成独立的纯
     /// 函数是为了能被 lyrimuse-selftest 覆盖——seek 本身要发子进程,测不了。
@@ -1383,6 +1549,8 @@ public enum MusicPlaybackController {
         case lxMusicDirect
         /// 焦点被占、屏上这首是 Swinsian 时,播放 / 暂停、上下首发它自己的脚本;跳转不走这条(脚本只收整数秒)。
         case swinsianScript(PlaybackMenuControl.Command)
+        /// 焦点被占、屏上这首是 VLC 时,播放 / 暂停、上下首发它自己的脚本;跳转不走这条(脚本只收整数秒)。
+        case vlcScript(PlaybackMenuControl.Command)
         /// 焦点被占、屏上这首是 Plexamp 时,播放 / 暂停、上下首发到它的本机播放器接口(`PlexampPlayerAPI`)。
         case plexampAPI(PlaybackMenuControl.Command)
         /// 读数是 Audirvana 脚本顶替来的(它不往系统 Now Playing 报):播放 / 暂停、上下首、跳转都发它自己的脚本
@@ -1395,7 +1563,7 @@ public enum MusicPlaybackController {
     }
 
     /// 按实际回退目标决定控制通路。QQ / 网易云 / 酷狗 / 汽水 / Pine Player / reAMP / foobar2000 / MyGo Music 直查回退只允许三个已验证的 AX 动作,
-    /// Swinsian 同样三个动作改发它自己的脚本,Plexamp 发到它的本机播放器接口;
+    /// Swinsian、VLC 同样三个动作改发它自己的脚本,Plexamp 发到它的本机播放器接口;
     /// 其它无定向通路的命令仍不发。选择列表和前台窗口不能充当回退目标。`menuTargetMissing`:回退目标那几颗键此刻不在
     /// (IINA 只开着视频窗口、没有音乐模式窗口;any-listen 的网页树从没建好过、窗口又被盖住),跟没有通路一样不发、画灰。
     public static func controlRoute(exclusivelyAppleMusic: Bool, focusFallback: PlaybackPlayer?,
@@ -1422,6 +1590,9 @@ public enum MusicPlaybackController {
             }
             if directQueryFallback == .swinsian, let command = PlaybackMenuControl.Command(rawValue: mediaControlCommand) {
                 return .swinsianScript(command)
+            }
+            if directQueryFallback == .vlc, let command = PlaybackMenuControl.Command(rawValue: mediaControlCommand) {
+                return .vlcScript(command)
             }
             if directQueryFallback == .plexamp, let command = PlaybackMenuControl.Command(rawValue: mediaControlCommand) {
                 return .plexampAPI(command)
@@ -1461,16 +1632,18 @@ public enum MusicPlaybackController {
                             mediaControlCommand: mediaControlCommand,
                             menuTargetMissing: menuTargetMissing(directQueryTarget: focus.directQueryTarget,
                                                                  iinaMusicWindowOpen: IINAControls.musicWindowOpen(),
-                                                                 anyListenTreeUnreachable: AnyListenControls.treeUnreachableNow()))
+                                                                 anyListenTreeUnreachable: AnyListenControls.treeUnreachableNow(),
+                                                                 bodianWindowOpen: BodianControls.windowOpen()))
     }
 
     /// 回退目标那几颗键此刻在不在:IINA 看音乐模式窗口最近一次看到是不是关着的(见 02 章决策 317);any-listen 看网页树够不够得着
-    /// (`AnyListenControls.treeUnreachable`,见 02 章决策 331)。别家都当在。纯函数,selftest 覆盖。
+    /// (`AnyListenControls.treeUnreachable`,见 02 章决策 331);波点看窗口是不是关掉了(见 02 章决策 388)。别家都当在。纯函数,selftest 覆盖。
     public static func menuTargetMissing(directQueryTarget: PlaybackPlayer?, iinaMusicWindowOpen: Bool?,
-                                         anyListenTreeUnreachable: Bool = false) -> Bool {
+                                         anyListenTreeUnreachable: Bool = false, bodianWindowOpen: Bool? = nil) -> Bool {
         switch directQueryTarget {
         case .iina: return iinaMusicWindowOpen == false
         case .anyListen: return anyListenTreeUnreachable
+        case .bodian: return bodianWindowOpen == false
         default: return false
         }
     }
@@ -1478,34 +1651,36 @@ public enum MusicPlaybackController {
     /// `kasetScript` 为 nil = Kaset 的字典里没有这个动作:焦点回退到它时不发,理由同 `.withheld`。
     @MainActor
     private static func dispatch(appleScript: String, spotifyScript: String, kasetScript: String?, voxScript: String,
-                                 mediaControlCommand: String, completion: Completion?) {
+                                 mediaControlCommand: String, sentAs: String? = nil, completion: Completion?) {
         let route = dispatchRoute(appleScript: appleScript, spotifyScript: spotifyScript, kasetScript: kasetScript,
-                                  voxScript: voxScript, mediaControlCommand: mediaControlCommand, completion: completion)
+                                  voxScript: voxScript, mediaControlCommand: mediaControlCommand, sentAs: sentAs, completion: completion)
         if case .menuAccessibility? = route { return } // 菜单通路由后台 AX 结果回报,不能把入队当成功。
         completion?(route)
     }
 
-    /// 交回排入的通路;没有通路返回 nil。菜单通路另通过 completion 回报实际 AX 结果。
+    /// 交回排入的通路;没有通路返回 nil。菜单通路另通过 completion 回报实际 AX 结果。`sentAs`:通路照 `mediaControlCommand` 选,
+    /// 走 media-control 时换成这一条发。
     private static func dispatchRoute(appleScript: String, spotifyScript: String, kasetScript: String?, voxScript: String,
-                                      mediaControlCommand: String, mediaControlArguments: [String] = [],
+                                      mediaControlCommand: String, sentAs: String? = nil, mediaControlArguments: [String] = [],
                                       kasetDirectSeek: KasetDirectSeek? = nil,
                                       completion: Completion? = nil) -> ControlRoute? {
         let base = currentBaseRoute(mediaControlCommand: mediaControlCommand)
         let route = seekRoute(base, playerIsKaset: kasetDirectSeek != nil)
+        let superseded = mediaControlCommand == "seek" ? seekQueue.enqueue(route) : nil
         switch route {
         case .appleMusicScript:
-            runAppleScript(appleScript)
+            runAppleScript(appleScript, unless: superseded)
         case .spotifyScript:
-            runAppleScript(spotifyRunningGuard + spotifyScript)
+            runAppleScript(spotifyRunningGuard + spotifyScript, unless: superseded)
         case .kasetScript:
             guard let kasetScript else {
                 return withhold(mediaControlCommand, reason: "Kaset has no AppleScript command for it")
             }
             runAppleScript(kasetRunningGuard + kasetScript)
         case .voxScript:
-            runAppleScript(voxRunningGuard + voxScript)
+            runAppleScript(voxRunningGuard + voxScript, unless: superseded)
         case .mediaControl:
-            runMediaControl(mediaControlCommand, arguments: mediaControlArguments)
+            runMediaControl(sentAs ?? mediaControlCommand, arguments: mediaControlArguments, unless: superseded)
         case .kasetDirect:
             guard let kasetDirectSeek else { return nil }
             runKasetDirectSeek(kasetDirectSeek, fallbackCommand: mediaControlCommand, fallbackArguments: mediaControlArguments)
@@ -1513,6 +1688,8 @@ public enum MusicPlaybackController {
             dispatchMenuAccessibility(command, for: player, completion: completion)
         case .swinsianScript(let command):
             runAppleScript(swinsianRunningGuard + swinsianControlScript(command))
+        case .vlcScript(let command):
+            runAppleScript(vlcGuardedScript(vlcControlScript(command)))
         case .audirvanaScript:
             guard let appID = AudirvanaPlayerInfo.runningBundleID() else {
                 return withhold(mediaControlCommand, reason: "Audirvana is not running")
@@ -1587,8 +1764,12 @@ public enum MusicPlaybackController {
     /// 定向发给 Kaset 的跳转发出后多久核一次它停没停(见 `runKasetDirectSeek`)。
     static let kasetSeekResumeCheckDelay: TimeInterval = 1.0
 
-    private static func runAppleScript(_ script: String) {
+    /// 排在 `commandQueue` 里的跳转。
+    private static let seekQueue = SeekQueue()
+
+    private static func runAppleScript(_ script: String, unless superseded: (@Sendable () -> Bool)? = nil) {
         commandQueue.async {
+            guard superseded?() != true else { return }
             commandSerial &+= 1
             _ = ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: appleScriptTimeout)
         }
@@ -1611,12 +1792,14 @@ public enum MusicPlaybackController {
 
     // 二进制路径解析复用 MediaControlClient.binaryPath()(同目录,读取状态那条路径
     // 也要用这同一个二进制),不重复各写一份。
-    private static func runMediaControl(_ command: String, arguments: [String] = []) {
+    private static func runMediaControl(_ command: String, arguments: [String] = [],
+                                        unless superseded: (@Sendable () -> Bool)? = nil) {
         guard let binaryPath = MediaControlClient.binaryPath() else {
             _ = withhold(command, reason: "media-control binary not found")
             return
         }
         commandQueue.async {
+            guard superseded?() != true else { return }
             commandSerial &+= 1
             // 判通路到起子进程之间浏览器或换歌撤会话的原生播放器可能刚撤了会话,这时发出去会落到别家
             // (见 `MediaControlClient.webHostSessionGone`、`nativeGapSessionGone`)。
@@ -1628,6 +1811,10 @@ public enum MusicPlaybackController {
                 _ = withhold(command, reason: "player dropped its session between tracks")
                 return
             }
+            // 酷狗概念版恢复时多半一帧不报,自己发出的播放 / 切换记下来当恢复时刻(见 KugouLiteNowPlaying);iPad 版认跳转帧是不是
+            // 自己发的跳转(见 KugouIPadNowPlaying.seekLead)。
+            KugouLiteNowPlaying.noteCommandSent(command, arguments: arguments)
+            KugouIPadNowPlaying.noteCommandSent(command, arguments: arguments)
             _ = ProcessRunner.run(binaryPath, [command] + arguments, timeout: appleScriptTimeout)
         }
     }

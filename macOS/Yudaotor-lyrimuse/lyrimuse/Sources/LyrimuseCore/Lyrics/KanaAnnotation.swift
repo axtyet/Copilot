@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 /// 酷狗歌词自带的**假名标注**(furigana)——汉字该怎么读,由歌词源直接给出,不用再让
 /// 形态分析器在多个合法读音里挑。
@@ -37,7 +38,20 @@ public struct KanaAnnotation {
         public let utf16Start: Int
         public let utf16Length: Int
         public let reading: String
+        /// 用户手改的读音:比歌词括号里写的唱法(`Romanizer.glossedLine`)优先;源标注、借来的标注排在括号后面。
+        public let fromUser: Bool
         public var utf16End: Int { utf16Start + utf16Length }
+
+        public init(utf16Start: Int, utf16Length: Int, reading: String, fromUser: Bool = false) {
+            self.utf16Start = utf16Start
+            self.utf16Length = utf16Length
+            self.reading = reading
+            self.fromUser = fromUser
+        }
+
+        public func writtenByUser() -> Mark {
+            Mark(utf16Start: utf16Start, utf16Length: utf16Length, reading: reading, fromUser: true)
+        }
     }
 
     /// 行文本 → 这一行的标注。按行文本索引而不是行号:逐字歌词(YRC)的行集合跟 LRC 的
@@ -61,6 +75,17 @@ public struct KanaAnnotation {
     public static func parse(lrc: String, donor: String) -> KanaAnnotation? {
         parse(lrc: lrc) ?? (donor.isEmpty ? nil : parse(lrc: donor))
     }
+
+    /// 同上,再把用户在歌词管理里手改的那份(`lyrics_kana_user`,格式同 donor)逐行盖上去:用户标了的行用用户的。
+    /// 推开按盖完的那份学。user 要跟正文做过同样的文字变换,理由同 donor。
+    public static func parse(lrc: String, donor: String, user: String) -> KanaAnnotation? {
+        let base = parse(lrc: lrc, donor: donor)
+        guard !user.isEmpty, let mine = parse(lrc: user) else { return base }
+        return KanaAnnotation(byLine: (base?.byLine ?? [:]).merging(mine.byLine.mapValues { $0.map { $0.writtenByUser() } }) { _, new in new })
+    }
+
+    /// 这一份里明确标了的行(不含推开学到的)。
+    public var annotatedLines: [String: [Mark]] { byLine }
 
     /// 需要标注的字符:汉字,以及叠字符号 `々`(它不在 CJK 统一表意文字区里,单独算)。
     public static func needsAnnotation(_ c: Character) -> Bool {
@@ -218,7 +243,7 @@ public struct KanaAnnotation {
                     .sorted { $0.utf16Start < $1.utf16Start }
                 guard inside.reduce(0, { $0 + $1.utf16Length }) == run.end - run.start else { continue }
                 let relative = inside.map {
-                    Mark(utf16Start: $0.utf16Start - run.start, utf16Length: $0.utf16Length, reading: $0.reading)
+                    Mark(utf16Start: $0.utf16Start - run.start, utf16Length: $0.utf16Length, reading: $0.reading, fromUser: $0.fromUser)
                 }
                 for key in learnedKeys(run) {
                     if let prev = seen[key], prev != relative {
@@ -239,7 +264,7 @@ public struct KanaAnnotation {
         for run in Self.runs(in: line) {
             guard let relative = Self.learnedKeys(run).lazy.compactMap({ self.learned[$0] }).first else { continue }
             out += relative.map {
-                Mark(utf16Start: run.start + $0.utf16Start, utf16Length: $0.utf16Length, reading: $0.reading)
+                Mark(utf16Start: run.start + $0.utf16Start, utf16Length: $0.utf16Length, reading: $0.reading, fromUser: $0.fromUser)
             }
         }
         return out
@@ -257,6 +282,12 @@ public struct KanaAnnotation {
 
     // 两处都按 isNewline 切:`\r\n` 在 Swift 里是一个字符,按 "\n" 切不开 CRLF 歌词,[kana:] 那行就找不到。
     private static func kanaTag(in lrc: String) -> String? {
+        // 多数歌词没有这个标签,先按字节找,找不到就不逐字切行。
+        var bytes = lrc
+        let mayHaveTag = bytes.withUTF8 { text in
+            "[kana:".utf8.withContiguousStorageIfAvailable { memmem(text.baseAddress, text.count, $0.baseAddress, $0.count) != nil }
+        }
+        if mayHaveTag == false { return nil }
         for line in lrc.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             let s = line.trimmingCharacters(in: .whitespaces)
             guard s.hasPrefix("[kana:"), s.hasSuffix("]") else { continue }
@@ -315,7 +346,7 @@ public struct KanaAnnotation {
     }
 
     private static let lrcTimeTag = try! NSRegularExpression(
-        pattern: #"\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]"#)
+        pattern: #"\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]"#)
 }
 
 extension CharacterSet {

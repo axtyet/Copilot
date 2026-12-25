@@ -37,6 +37,10 @@ struct LastfmStatsSection: View {
     var selected: Tab
 
     @ObservedObject private var stats = LastfmStatsService.shared
+    /// 只读请求用不了时「最近记录」列的本机记录(`LastfmLocalRecent.source`)。
+    @ObservedObject private var localRecent = LastfmLocalRecentStore.shared
+    /// 本机记录翻到第几页(1 起)。只在这张卡里用,不进服务的 `recentPage`。
+    @State private var localPage = 1
     /// 设置窗口看不看得见。右键菜单的链接只在统计区挂着、且窗口看得见时才算(见 LastfmStatsService.chartAppLinksOnScreen)。
     @Environment(\.previewHostVisible) private var windowVisible
     // 刻意**不**订阅 PlaybackCoordinator:它在放歌时每个歌词行边界都发布一次,整个
@@ -67,9 +71,6 @@ struct LastfmStatsSection: View {
     /// 热力图卡当前画的年份。0 = 还没选过,读的时候折成"最近一个有数据的年份"
     /// (见 heatmapYearBinding)—— 有哪几年要等日桶同步落地才知道,定不到初始值上。
     @State private var heatmapYear = 0
-    /// 「听得最多」露出几行:标题旁「Top N」选的档位(ChartVisibleRows.choices),记住。
-    @AppStorage("np:lastfmChartRows") private var chartRowsRaw = ChartVisibleRows.initial
-    private var chartVisibleRows: Int { ChartVisibleRows.clamped(chartRowsRaw) }
     /// 歌手榜展开的那一行(歌手名),同一时间只展开一行。
     @State private var expandedArtist: String?
     /// 展开区点过「显示 10 首」的歌手。
@@ -77,10 +78,10 @@ struct LastfmStatsSection: View {
     /// 「最近记录」尾格的宽度:卡片里那份隐形的 `RecentTrailingWidthProbe` 量出来的,不低于保底宽度。
     @State private var recentTrailingWidth = recentRowTrailingMinWidth
 
-    private var kind: LastfmStatsService.ChartKind {
+    private var kind: ListeningChartKind {
         .init(rawValue: kindRaw) ?? .artists
     }
-    private var period: LastfmStatsService.Period {
+    private var period: ListeningChartPeriod {
         .init(rawValue: periodRaw) ?? .month
     }
 
@@ -98,11 +99,22 @@ struct LastfmStatsSection: View {
             case .chart:
                 VStack(spacing: 14) {
                     keyRejectedNotice
-                    chartCard
+                    // 只读请求被拒(要 Pro)时整段只留上面那张说明卡:榜单读不了,不画骨架、不画「加载失败 · 重试」。见 12 章决策 168。
+                    if !stats.keyRejected {
+                        ListeningChartCard(stats: stats, keys: .lastfm, expandedArtist: $expandedArtist, artistShowsTen: $artistShowsTen)
+                    }
                 }
                 .background { LastfmGlassGlow() }
             case .onThisDay:
-                LastfmFootprintView(heatmapYear: $heatmapYear)
+                // 足迹全靠读收听记录:被拒(要 Pro)时整段换成一句说明,不画方块、热力图和那年今日。见 12 章决策 168。
+                if stats.keyRejected {
+                    SettingsCard(cornerRadius: 18) {
+                        LastfmFootprintNeedsProRow()
+                    }
+                    .background { LastfmGlassGlow() }
+                } else {
+                    ListeningFootprintView(stats: stats, keys: .lastfm, heatmapYear: $heatmapYear)
+                }
             // 见 Tab.settings:内容由 AccountLinkingTab 画,这里只保持挂载不掉线。
             case .settings: EmptyView()
             }
@@ -187,19 +199,33 @@ struct LastfmStatsSection: View {
     static let recentCoverRadius: CGFloat = 7
     static let recentRowVerticalPadding: CGFloat = 6
 
+    /// 「最近记录」翻页器页码输入框的宽度:按总页数的位数,每位 7.5pt,至少 4 位(30pt)。
+    static func pageInputWidth(totalPages: Int) -> CGFloat {
+        CGFloat(max(4, String(max(totalPages, 1)).count)) * 7.5
+    }
+
     // MARK: - 三个数字
+
+    /// 读接口用不了时统计卡填本机数(跟最近记录卡同一个判据):今天、近 7 天数本机已上传的,总数没有本机来源、保持「—」。见 12 章决策 122。
+    private var localStats: Bool { LastfmLocalRecent.source(readsBlocked: stats.keyRejected) == .local }
 
     private var statsCard: some View {
         SettingsCard(cornerRadius: 18) {
             HStack(spacing: 0) {
-                statCell(value: stats.overview?.today, label: L10n.t("今天"))
+                if localStats {
+                    statCell(count: localRecent.counts?.today, label: L10n.t("今天"))
+                    Divider().padding(.vertical, 10)
+                    statCell(count: localRecent.counts?.week, label: L10n.t("近 7 天"))
+                } else {
+                    statCell(value: stats.overview?.today, label: L10n.t("今天"))
+                    Divider().padding(.vertical, 10)
+                    // 跟待机页那个「近 7 天」用**同一个口径**(自然日对齐,见
+                    // IdleListeningStats.lastSevenDays)—— 两处显示同一个名字的数字,
+                    // 算法必须一致,否则用户在设置页和待机页会看到两个不同的「近 7 天」。
+                    statCell(value: weekValue, label: L10n.t("近 7 天"))
+                }
                 Divider().padding(.vertical, 10)
-                // 跟待机页那个「近 7 天」用**同一个口径**(自然日对齐,见
-                // IdleListeningStats.lastSevenDays)—— 两处显示同一个名字的数字,
-                // 算法必须一致,否则用户在设置页和待机页会看到两个不同的「近 7 天」。
-                statCell(value: weekValue, label: L10n.t("近 7 天"))
-                Divider().padding(.vertical, 10)
-                statCell(value: stats.overview?.total, label: L10n.t("总 Scrobble"))
+                statCell(value: localStats ? nil : stats.overview?.total, label: L10n.t("总 Scrobble"))
             }
             // 首次连接的后台引导同步。数字/最近记录本身不依赖这轮扫描
             // (轻请求,见 LastfmStatsService 的说明),这里只是说明"热力图/次数合并
@@ -221,9 +247,10 @@ struct LastfmStatsSection: View {
             // 只在**手上什么都没有**时画失败态。有快照/上一轮数据在显示时,一次
             // 超时不该让这张卡长出一行「重试」——本机链路 16% 超时,设置页常开时这行会反复
             // 冒出来又消失;失败的观感交给最近记录卡头那处"N 分钟前更新"变暗 + 小图标。
-            if stats.baselineFailed, stats.overview == nil {
+            // 读接口用不了时重试也拿不到,不画。
+            if stats.baselineFailed, stats.overview == nil, !localStats {
                 CardDivider()
-                retryRow { stats.refreshBaseline() }
+                Self.retryRow { stats.refreshBaseline() }
             }
         }
     }
@@ -233,12 +260,22 @@ struct LastfmStatsSection: View {
     private var weekValue: Int? { stats.lastSevenDaysCount }
 
     private func statCell(value: Int?, label: String) -> some View {
+        statCell(text: value.map { $0.formatted() }, label: Text(label).font(.caption).foregroundStyle(.secondary))
+    }
+
+    /// 本机数那一格:标签后挂「本机」小标签;本机记录到了上限、窗口里可能更多时写成「200+」。
+    private func statCell(count: LastfmLocalRecent.Count?, label: String) -> some View {
+        statCell(text: count.map { $0.value.formatted() + ($0.atLeast ? "+" : "") },
+                 label: LastfmLocalStatLabel(text: label, font: .caption))
+    }
+
+    private func statCell(text: String?, label: some View) -> some View {
         VStack(spacing: 2) {
-            Text(value.map { $0.formatted() } ?? "—")
+            Text(text ?? "—")
                 .font(.system(size: 24, weight: .bold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(value == nil ? .secondary : .primary)
-            Text(label).font(.caption).foregroundStyle(.secondary)
+                .foregroundStyle(text == nil ? .secondary : .primary)
+            label
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 14)
@@ -246,321 +283,13 @@ struct LastfmStatsSection: View {
 
     // MARK: - 榜单
 
-    private enum ChartKindPickerStyle { case tabs, compactTabs, menu }
-
-    private func chartFilters(kindStyle: ChartKindPickerStyle) -> some View {
-        let kindBinding = Binding(
-            get: { kind },
-            set: {
-                kindRaw = $0.rawValue
-                resetChartExpansion()
-                stats.refreshChart(kind: kind, period: period)
-            }
-        )
-        return HStack(spacing: 8) {
-            SettingsGlassMenuPicker(
-                selection: Binding(
-                    get: { period },
-                    set: {
-                        periodRaw = $0.rawValue
-                        resetChartExpansion()
-                        stats.refreshChart(kind: kind, period: period)
-                    }
-                ),
-                options: LastfmStatsService.Period.allCases,
-                label: \.displayName
-            )
-            switch kindStyle {
-            case .tabs, .compactTabs:
-                SettingsGlassTabPicker(selection: kindBinding, options: LastfmStatsService.ChartKind.allCases,
-                                       label: \.displayName, compact: kindStyle == .compactTabs)
-            case .menu:
-                SettingsGlassMenuPicker(selection: kindBinding, options: LastfmStatsService.ChartKind.allCases,
-                                        label: \.displayName)
-            }
-            SettingsGlassMenuPicker(
-                selection: chartRowsBinding,
-                options: ChartVisibleRows.choices,
-                label: { "Top \($0)" }
-            )
-        }
-    }
-
-    private var chartCard: some View {
-        SettingsCard(cornerRadius: 18) {
-            // 标题和三颗玻璃胶囊同一排。收起后筛选控件既看不到内容也改不了什么,一起藏起来。
-            collapsibleHeader(icon: "chart.bar", title: L10n.t("收听最多"),
-                              collapsed: $chartCollapsed, centered: true) {
-                if !chartCollapsed {
-                    // 三颗都是自己定宽的,放不下(档名长的语言、窗口拖窄)时逐档换窄:种类换紧凑档,再换下拉;硬排会把整个分栏撑出窗口。
-                    ViewThatFits(in: .horizontal) {
-                        chartFilters(kindStyle: .tabs)
-                        chartFilters(kindStyle: .compactTabs)
-                        chartFilters(kindStyle: .menu)
-                    }
-                }
-            }
-            if !chartCollapsed {
-            CardDivider()
-            if let entries = stats.chart(kind, period) {
-                if entries.isEmpty {
-                    placeholderRow(L10n.t("此时段暂无记录"))
-                } else {
-                    let window = stats.chartWindow(kind, period)
-                    chartList(Array(entries.prefix(chartVisibleRows)), showMovement: (window?.listens ?? 0) > 0)
-                    chartFooter(summary: chartSummaryText(entries), window: window)
-                }
-            } else if stats.chartFailed(kind, period) {
-                retryRow { stats.refreshChart(kind: kind, period: period) }
-            } else {
-                // 骨架:10 行(跟真实榜单等行数),专辑/歌曲榜带第二行小字(真实行是两行),
-                // 加载完成不跳版;interactive: false —— 骨架不是内容,不该能悬停、更不该
-                // 点开 last.fm/music/占位占位(这个链接确实可点)。
-                chartList((1...10).map {
-                    .init(rank: $0, name: "占位占位", detail: kind == .artists ? "" : "占位",
-                          playcount: 0, imageURL: nil)
-                }, interactive: false)
-                .redacted(reason: .placeholder)
-            }
-            }
-        }
-        // 收起时不查榜:那是一次引擎进程 + 一轮网络请求,收起来了就别花
-        // (展开时补上,见下面的 onChange)
-        .onChange(of: chartCollapsed) { _, nowCollapsed in
-            if nowCollapsed { resetChartExpansion() }
-            if !nowCollapsed { stats.refreshChart(kind: kind, period: period) }
-        }
-        // 选了 Top 25 / 50 时,榜单到手只补了前 10 行的头像 / 封面:打开卡片、切种类 / 时段、榜单到点刷新换进来新名字,
-        // 都给露出的其余行补上(已经查过的不会重查)
-        .onChange(of: stats.chart(kind, period)?.map(\.name) ?? []) { _, _ in fillVisibleChartImages() }
-        .onAppear { fillVisibleChartImages() }
-        .task(id: artistTracksPrefetchID) {
-            if artistTracksPrefetchID != nil { stats.loadArtistTracks(period: period, full: false) }
-        }
-    }
-
-    /// 看歌手榜时预取这一档的「歌手 → 歌」(只取歌曲榜第 1 页),点开一行时多半已经有了。榜单条数变了就重新判
-    /// 一次(loadArtistTracks 自己按 15 分钟和榜上的名字判要不要真的去取)。
-    private var artistTracksPrefetchID: String? {
-        guard kind == .artists, !chartCollapsed,
-              let n = stats.chart(.artists, period)?.count, n > 0 else { return nil }
-        return "\(period.rawValue)|\(n)"
-    }
-
-    private func fillVisibleChartImages() {
-        if chartVisibleRows > ChartVisibleRows.initial {
-            stats.ensureChartImages(kind: kind, period: period, from: ChartVisibleRows.initial, rows: chartVisibleRows)
-        }
-    }
-
-    private func resetChartExpansion() {
-        expandedArtist = nil
-        artistShowsTen = []
-    }
-
-    /// 卡头右边的「Top 10 / 25 / 50」。调大时补新露出那几行的头像 / 封面;调小时展开的那一行如果不在范围里,一并收起。
-    private var chartRowsBinding: Binding<Int> {
-        Binding(
-            get: { chartVisibleRows },
-            set: { next in
-                let previous = chartVisibleRows
-                if let name = expandedArtist,
-                   let rank = stats.chart(kind, period)?.first(where: { $0.name == name })?.rank, rank > next {
-                    expandedArtist = nil
-                }
-                chartRowsRaw = next
-                if next > previous { stats.ensureChartImages(kind: kind, period: period, from: previous, rows: next) }
-            }
-        )
-    }
-
-    /// 歌手榜某一行展开后的内容:这段时间听这位歌手最多的 5 首(可以再露出到 10 首),底部是共几首和
-    /// Last.fm 链接。歌来自 stats.loadArtistTracks;还在取的时候先显示已经到手的前几首。
-    @ViewBuilder
-    private func artistTracksPanel(_ e: LastfmStatsService.ChartEntry, indent: CGFloat) -> some View {
-        let batch = stats.artistTracksBatch(period)
-        let top = batch?.rows[e.name]
-        let limit = artistShowsTen.contains(e.name) ? 10 : 5
-        let loading = stats.artistTracksLoading.contains(period.rawValue)
-        VStack(alignment: .leading, spacing: 0) {
-            if let top, !top.tracks.isEmpty {
-                let shown = Array(top.tracks.prefix(limit))
-                let maxCount = max(shown.map(\.playCount).max() ?? 1, 1)
-                ForEach(Array(shown.enumerated()), id: \.offset) { i, t in
-                    artistTrackRow(index: i + 1, track: t, rowName: e.name, maxCount: maxCount, indent: indent)
-                }
-                // 只有第 1 页的结果:歌是完整结果的前几首,可能不够数。还在取就说一声;取失败了给重试。
-                if batch?.partial == true, top.tracks.count < limit {
-                    if loading {
-                        Text(L10n.t("正在读取其余歌曲…"))
-                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                            .padding(.leading, indent + 24).padding(.vertical, 3)
-                    } else if stats.artistTracksFailed.contains(period.rawValue) {
-                        Button(L10n.t("重试")) { stats.loadArtistTracks(period: period, full: true, force: true) }
-                            .buttonStyle(.link).font(.system(size: 10.5))
-                            .padding(.leading, indent + 24).padding(.vertical, 3)
-                    }
-                }
-            } else if loading {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(0..<3, id: \.self) { _ in
-                        Text("占位占位占位占位").font(.system(size: 12))
-                    }
-                }
-                .redacted(reason: .placeholder)
-                .padding(.leading, indent + 24).padding(.vertical, 4)
-            } else if stats.artistTracksFailed.contains(period.rawValue) {
-                HStack(spacing: 8) {
-                    Text(L10n.t("加载失败")).font(.system(size: 11)).foregroundStyle(.secondary)
-                    Button(L10n.t("重试")) { stats.loadArtistTracks(period: period, full: true, force: true) }
-                        .buttonStyle(.link).font(.system(size: 11))
-                }
-                .padding(.leading, indent + 24).padding(.vertical, 4)
-            } else {
-                Text(L10n.t("此期间的歌曲排行中无该歌手的歌曲"))
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                    .padding(.leading, indent + 24).padding(.vertical, 4)
-            }
-            HStack(spacing: 10) {
-                if let top, limit < 10, top.tracks.count > limit {
-                    Button(L10n.t("显示 10 首")) { artistShowsTen.insert(e.name) }.buttonStyle(.link)
-                }
-                Button(L10n.t("在 Last.fm 上打开") + " ↗") {
-                    if let url = Self.lastfmURL(kind: .artists, entry: e) { NSWorkspace.shared.open(url) }
-                }
-                .buttonStyle(.link)
-            }
-            .font(.system(size: 10.5))
-            .padding(.leading, indent + 24)
-            .padding(.top, 3)
-        }
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.secondary.opacity(0.05))
-    }
-
-    /// 展开区里的一首歌。合唱署名在歌名后面用小字标出完整署名(跟行上的名字一样时不标,比如本名就带「&」的乐队);
-    /// 点一下打开这首歌的 Last.fm 页。
-    private func artistTrackRow(index: Int, track t: ArtistTopTracks.Track, rowName: String,
-                                maxCount: Int, indent: CGFloat) -> some View {
-        Button {
-            if let url = Self.trackURL(artist: t.artist, title: t.name) { NSWorkspace.shared.open(url) }
-        } label: {
-            HStack(spacing: 10) {
-                Text("\(index)")
-                    .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(.tertiary)
-                    .frame(width: 14, alignment: .trailing)
-                HStack(spacing: 4) {
-                    Text(t.name).font(.system(size: 12)).lineLimit(1)
-                    if ArtistTopTracks.isCollaboration(t.artist), t.artist.lowercased() != rowName.lowercased() {
-                        Text(t.artist).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-                .frame(width: 210, alignment: .leading)
-                GeometryReader { geo in
-                    Capsule().fill(Color.accentColor.opacity(0.45))
-                        .frame(width: max(geo.size.width * CGFloat(t.playCount) / CGFloat(maxCount), 3))
-                        .frame(maxHeight: .infinity, alignment: .center)
-                }
-                .frame(height: 4)
-                Text(String(format: L10n.t("%d 次"), t.playCount))
-                    .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(.secondary)
-                    .frame(width: 54, alignment: .trailing)
-            }
-            .padding(.leading, indent + 10)
-            .padding(.trailing, 34)
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .rowHoverHighlight()
-    }
-
-    private func chartList(_ entries: [LastfmStatsService.ChartEntry], interactive: Bool = true,
-                           showMovement: Bool = false) -> some View {
-        let maxCount = max(entries.map(\.playcount).max() ?? 1, 1)
-        return VStack(spacing: 0) {
-            ForEach(entries) { e in
-                let expanded = interactive && kind == .artists && expandedArtist == e.name
-                Button {
-                    guard interactive else { return }
-                    // 歌手行点一下是展开 / 收起它听得最多的歌,Last.fm 链接挪进展开区底部。
-                    if kind == .artists {
-                        withAnimation(.easeInOut(duration: 0.15)) {
-                            expandedArtist = expandedArtist == e.name ? nil : e.name
-                        }
-                        stats.loadArtistTracks(period: period, full: true)
-                    } else if let url = Self.lastfmURL(kind: kind, entry: e) {
-                        NSWorkspace.shared.open(url)
-                    }
-                } label: {
-                HStack(spacing: 10) {
-                    Text("\(e.rank)")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, alignment: .trailing)
-                    if showMovement {
-                        movementLabel(ChartMovement.of(rank: e.rank, previousRank: e.previousRank))
-                    }
-                    thumb(for: e)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(e.name).font(.system(size: 13)).lineLimit(1)
-                        if !e.detail.isEmpty {
-                            Text(e.detail).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                    .frame(width: 170, alignment: .leading)
-                    // 播放量条:相对榜首的比例。GeometryReader 只包这一个条,不影响行布局
-                    GeometryReader { geo in
-                        Capsule()
-                            .fill(LinearGradient(colors: [Color.accentColor, Color.accentColor.opacity(0.55)],
-                                                 startPoint: .leading, endPoint: .trailing))
-                            .frame(width: max(geo.size.width * CGFloat(e.playcount) / CGFloat(maxCount), 3))
-                            .frame(maxHeight: .infinity, alignment: .center)
-                    }
-                    .frame(height: 6)
-                    Text(String(format: L10n.t("%d 次"), e.playcount))
-                        .font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 64, alignment: .trailing)
-                    if kind == .artists {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(expanded ? Color.accentColor : Color.secondary.opacity(0.6))
-                            .rotationEffect(.degrees(expanded ? 90 : 0))
-                            .frame(width: 10)
-                            .opacity(interactive ? 1 : 0)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!interactive)
-                .rowHoverHighlight(enabled: interactive)
-                .modifier(ChartRowContextMenu(enabled: interactive && Self.appLinksHaveMenu(stats.appLinks(kind: kind, entry: e),
-                                                                                         track: Self.lxTrack(kind: kind, entry: e),
-                                                                                         search: Self.lxSearch(kind: kind, entry: e))) {
-                    Self.appLinksMenu(stats.appLinks(kind: kind, entry: e), artistName: e.name, track: Self.lxTrack(kind: kind, entry: e),
-                                      search: Self.lxSearch(kind: kind, entry: e))
-                })
-                if expanded {
-                    // 缩进对齐到缩略图那一列:名次 16 + 间距 10(有升降列再加 34 + 10)
-                    artistTracksPanel(e, indent: showMovement ? 76 : 32)
-                }
-            }
-        }
-        .padding(.vertical, 5)
-    }
-
     /// 榜单行、最近记录行和实时行的右键菜单:只放能直接进 App 的(Apple Music / Spotify / KKBOX 打开,Kaset / QQ 音乐播放;
     /// 链接来自本机歌词缓存,没装的播放器不列)。落到浏览器的平台页不放;一项都没有的行不弹菜单。`artistName` 只在歌手行取歌手页时用。
     /// `track` 是歌曲行的歌名歌手:洛雪按歌名歌手自己搜,不要缓存里的链接,装了就给「播放」「稍后播放」两项(`LXMusicLinks`);
     /// 「稍后播放」的那首另记下来给引擎预解析(`LXMusicPlayLater`)。`search` 是歌手、专辑行在洛雪里搜的字,装了就给「搜索」。
     @ViewBuilder
-    fileprivate static func appLinksMenu(_ links: ChartAppLinks?, artistName: String, track: LXMusicLinks.Track? = nil,
-                                         search: String? = nil) -> some View {
+    static func appLinksMenu(_ links: ChartAppLinks?, artistName: String, track: LXMusicLinks.Track? = nil,
+                             search: String? = nil) -> some View {
         if let url = links?.appleMusic {
             Button(L10n.t("在 Apple Music 中打开")) { Self.openInMusic(url) }
         } else if let url = links?.artistPages?.appleMusic {
@@ -576,11 +305,11 @@ struct LastfmStatsSection: View {
             Button(String(format: L10n.t("在 %@ 中打开"), "Spotify")) { Self.openArtistInSpotify(mbid: mbid) }
         }
         if let url = links?.kkbox, Self.isInstalled(.kkbox) {
-            Button(String(format: L10n.t("在 %@ 中打开"), "KKBOX")) { NSWorkspace.shared.open(url) }
+            Button(String(format: L10n.t("在 %@ 中打开"), "KKBOX")) { ExternalOpener.open(url) }
         }
         // Kaset 只有「从这首开始放」一种外部入口(会换掉它当前的队列),所以写「播放」不写「打开」。
         if let url = links?.kaset, Self.isInstalled(.kaset) {
-            Button(String(format: L10n.t("在 %@ 中播放"), "Kaset")) { NSWorkspace.shared.open(url) }
+            Button(String(format: L10n.t("在 %@ 中播放"), "Kaset")) { ExternalOpener.open(url) }
         }
         // Pear Desktop 经本机接口插在当前这首后面(「播放」再按一次下一首),不换掉它的队列;只在它开着、接口能用时出。
         if let pear = Self.pearTarget(links: links, track: track) {
@@ -596,14 +325,14 @@ struct LastfmStatsSection: View {
         if let track, Self.isInstalled(.lxMusic),
            let play = LXMusicLinks.searchPlayURL(track, playLater: false),
            let later = LXMusicLinks.searchPlayURL(track, playLater: true) {
-            Button(String(format: L10n.t("在 %@ 中播放"), PlaybackPlayer.lxMusic.displayName)) { NSWorkspace.shared.open(play) }
+            Button(String(format: L10n.t("在 %@ 中播放"), PlaybackPlayer.lxMusic.displayName)) { ExternalOpener.open(play) }
             Button(String(format: L10n.t("添加到 %@ 的稍后播放"), PlaybackPlayer.lxMusic.displayName)) {
                 Self.openInBackground(later)
                 Task.detached(priority: .utility) { LXMusicPlayLater.record(track) }
             }
         }
         if let search, Self.isInstalled(.lxMusic), let url = LXMusicLinks.searchURL(keywords: search) {
-            Button(String(format: L10n.t("在 %@ 中搜索"), PlaybackPlayer.lxMusic.displayName)) { NSWorkspace.shared.open(url) }
+            Button(String(format: L10n.t("在 %@ 中搜索"), PlaybackPlayer.lxMusic.displayName)) { ExternalOpener.open(url) }
         }
     }
 
@@ -623,12 +352,10 @@ struct LastfmStatsSection: View {
 
     /// 交给播放器、不把它带到前台:「稍后播放」不打断正在放的,用户也不用切过去。
     private static func openInBackground(_ url: URL) {
-        let config = NSWorkspace.OpenConfiguration()
-        config.activates = false
-        NSWorkspace.shared.open(url, configuration: config)
+        ExternalOpener.open(url, activates: false)
     }
 
-    fileprivate static func appLinksHaveMenu(_ links: ChartAppLinks?, track: LXMusicLinks.Track? = nil, search: String? = nil) -> Bool {
+    static func appLinksHaveMenu(_ links: ChartAppLinks?, track: LXMusicLinks.Track? = nil, search: String? = nil) -> Bool {
         if track != nil || search != nil, Self.isInstalled(.lxMusic) { return true }
         if pearTarget(links: links, track: track) != nil { return true }
         guard let links else { return false }
@@ -673,7 +400,7 @@ struct LastfmStatsSection: View {
     private static func openInMusic(_ url: URL) {
         Task {
             await MusicAutomationPermission.ensureMusicAppRunning()
-            NSWorkspace.shared.open(url)
+            ExternalOpener.open(url)
         }
     }
 
@@ -698,7 +425,7 @@ struct LastfmStatsSection: View {
                 return
             }
             await MusicAutomationPermission.ensureMusicAppRunning()
-            await MainActor.run { _ = NSWorkspace.shared.open(url) }
+            await MainActor.run { ExternalOpener.open(url) }
         }
     }
 
@@ -710,7 +437,7 @@ struct LastfmStatsSection: View {
                 return
             }
             await launchQQMusicIfNeeded()
-            NSWorkspace.shared.open(url)
+            ExternalOpener.open(url)
         }
     }
 
@@ -741,97 +468,6 @@ struct LastfmStatsSection: View {
         }
     }
 
-    /// 卡底概况:这段时间共多少次、前 N 名占多少。总次数还没取到时不显示。时段不写:卡头胶囊上就是。
-    /// 不写条目数:三种榜都是合并过的,Last.fm 的原始条目数把繁简 / 中英写法各算一条,跟榜单对不上。
-    private func chartSummaryText(_ entries: [LastfmStatsService.ChartEntry]) -> String? {
-        guard let total = stats.listens(period), total > 0 else { return nil }
-        var parts = [String(format: L10n.plural("共 %@ 次", count: total), total.formatted())]
-        let top = min(chartVisibleRows, entries.count)
-        if let share = ChartSummary.topShare(counts: entries.prefix(top).map(\.playcount), total: total) {
-            let format: String
-            switch kind {
-            case .artists: format = L10n.t("前 %1$d 位占 %2$d%%")
-            case .albums: format = L10n.t("前 %1$d 张占 %2$d%%")
-            case .tracks: format = L10n.t("前 %1$d 首占 %2$d%%")
-            }
-            parts.append(String(format: format, top, share))
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    /// 卡底一行:左边概况,右边 ⓘ 说明升降箭头跟哪一段比;上一期一条收听都没有时换成橙色感叹号,说明为什么没有箭头。
-    @ViewBuilder
-    private func chartFooter(summary: String?, window: LastfmStatsService.ChartWindow?) -> some View {
-        if summary != nil || window != nil {
-            HStack(spacing: 8) {
-                if let summary {
-                    Text(summary)
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                if let window {
-                    GlassInfoButton(text: chartWindowNote(window), warning: window.listens == 0)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 4)
-            .padding(.bottom, 10)
-        }
-    }
-
-    /// 名次升降:▲n 前进、▼n 后退、「新」上一期没进榜、– 没变。名次差超过 99 显示 99+(见 ChartMovement)。
-    @ViewBuilder
-    private func movementLabel(_ movement: ChartMovement?) -> some View {
-        Group {
-            switch movement {
-            case .up?:
-                Text("▲" + (movement?.stepText ?? "")).foregroundStyle(.green)
-                    .help(String(format: L10n.t("比上一期上升 %@ 名"), movement?.stepText ?? ""))
-            case .down?:
-                Text("▼" + (movement?.stepText ?? "")).foregroundStyle(.red)
-                    .help(String(format: L10n.t("比上一期下降 %@ 名"), movement?.stepText ?? ""))
-            case .same?:
-                Text("–").foregroundStyle(.tertiary)
-                    .help(L10n.t("名次与上一期相同"))
-            case .new?:
-                // 这一列固定 34pt 宽:译文较长时缩字号,别截断
-                Text(L10n.t("新"))
-                    .font(.system(size: 9.5, weight: .medium))
-                    .minimumScaleFactor(0.7)
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 4)
-                    .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
-                    .help(L10n.t("上一期未上榜"))
-            case nil:
-                Color.clear
-            }
-        }
-        .font(.system(size: 10.5))
-        .monospacedDigit()
-        .lineLimit(1)
-        .frame(width: 34, alignment: .leading)
-    }
-
-    /// ⓘ 里那句:对比的是哪一段;上一期一条收听都没有时说明为什么没有箭头。两头都在今年就不写年份。
-    private func chartWindowNote(_ window: LastfmStatsService.ChartWindow) -> String {
-        let calendar = Calendar.current
-        let thisYear = calendar.component(.year, from: Date())
-        let sameYear = calendar.component(.year, from: window.from) == thisYear
-            && calendar.component(.year, from: window.to) == thisYear
-        // 日期跟界面语言走(不指定 locale 就是系统语言:英文界面配中文系统时句子是英文、日期是中文)。
-        let style = sameYear
-            ? Date.FormatStyle.dateTime.month().day().locale(L10n.locale)
-            : Date.FormatStyle.dateTime.year().month().day().locale(L10n.locale)
-        let from = window.from.formatted(style)
-        let to = window.to.formatted(style)
-        return window.listens > 0
-            ? String(format: L10n.t("排名升降对比的是上一期（%@ – %@）"), from, to)
-            : String(format: L10n.t("上一期（%@ – %@）无收听记录，不显示排名变化"), from, to)
-    }
-
     /// Last.fm 的实体页地址。路径段里的 "/" 必须转义 —— 专辑名里带斜杠(The Hits/The
     /// B-Sides)会把路径切开;urlPathAllowed 本身放行 "/",要从集合里挖掉。
     static func lastfmURL(kind: LastfmStatsService.ChartKind, entry: LastfmStatsService.ChartEntry) -> URL? {
@@ -855,45 +491,6 @@ struct LastfmStatsSection: View {
         lastfmURL(kind: .tracks, entry: .init(rank: 0, name: title, detail: artist, playcount: 0, imageURL: nil))
     }
 
-    /// 榜单行的图:专辑有真封面;歌手/歌曲的 API 图是白星占位(见 LastfmStatsService
-    /// 的注释),画首字母色块 —— 色相由名字哈希决定,同一个名字永远同一个颜色。
-    @ViewBuilder
-    private func thumb(for e: LastfmStatsService.ChartEntry) -> some View {
-        // 歌手榜(detail 为空的就是歌手行)优先用引擎解析的真头像,圆形;
-        // 还没解析出来/查不到时落回首字母色块 —— 头像是异步补上的,先字母后照片。
-        // 歌曲榜(detail 非空、imageURL 为 nil 的行):用 track.getInfo 补出来的专辑封面;Last.fm 那边没有时
-        // (歌曲没挂专辑、专辑页没图),歌曲 / 专辑都退到本机缓存的封面
-        if e.imageURL == nil, !e.detail.isEmpty,
-           let cover = stats.trackCovers["\(e.detail)|\(e.name)"] ?? stats.chartLocalCover(kind: kind, entry: e) {
-            CachedImage(url: cover) {
-                RoundedRectangle(cornerRadius: 6).fill(.quaternary)
-            }
-            .frame(width: 30, height: 30)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-        } else if e.imageURL == nil, e.detail.isEmpty, let avatar = stats.artistAvatars[e.name] {
-            CachedImage(url: avatar) {
-                Circle().fill(Self.stableColor(for: e.name))
-            }
-            .frame(width: 30, height: 30)
-            .clipShape(Circle())
-        } else if let url = e.imageURL {
-            CachedImage(url: url) {
-                RoundedRectangle(cornerRadius: 6).fill(.quaternary)
-            }
-            .frame(width: 30, height: 30)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-        } else {
-            Circle()
-                .fill(Self.stableColor(for: e.name))
-                .frame(width: 30, height: 30)
-                .overlay(
-                    Text(e.name.prefix(1).uppercased())
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                )
-        }
-    }
-
     static func stableColor(for name: String) -> Color {
         var hash: UInt32 = 5381
         for u in name.unicodeScalars { hash = hash &* 33 &+ u.value }
@@ -902,10 +499,19 @@ struct LastfmStatsSection: View {
 
     // MARK: - 最近记录
 
+    /// 读接口能用时列 Last.fm 的最近记录,能用的 key 只读请求都被拒时列本机上传的记录(`LastfmLocalRecent.source`)。见 12 章决策 121。
+    @ViewBuilder
     private var recentCard: some View {
+        switch LastfmLocalRecent.source(readsBlocked: stats.keyRejected) {
+        case .lastfm: lastfmRecentCard
+        case .local: localRecentCard
+        }
+    }
+
+    private var lastfmRecentCard: some View {
         SettingsCard(cornerRadius: 18) {
-            collapsibleHeader(icon: "clock", title: L10n.t("最近记录"),
-                              collapsed: $recentCollapsed) {
+            Self.collapsibleHeader(icon: "clock", title: L10n.t("最近记录"),
+                              collapsed: $recentCollapsed, fixedTitle: true) {
                 if let at = stats.recentUpdatedAt {
                     // 这一页的数据是轮询来的(远端会话 45 秒一轮、否则两分钟),标一下它
                     // 是什么时候的,免得看着一个不动的列表猜是不是卡住了。
@@ -950,9 +556,9 @@ struct LastfmStatsSection: View {
             CardDivider()
             if stats.recent.isEmpty {
                 if stats.baselineFailed {
-                    retryRow { stats.refreshBaseline() }
+                    Self.retryRow { stats.refreshBaseline() }
                 } else {
-                    placeholderRow(L10n.t("暂无 Scrobble 记录"))
+                    Self.placeholderRow(L10n.t("暂无 Scrobble 记录"))
                 }
             } else {
                 // LazyVStack:展开到 100 行时行视图和封面按需实例化,不一口气全建
@@ -1000,12 +606,13 @@ struct LastfmStatsSection: View {
                             // 回车提交,越界/乱输由 goToPage 夹到合法范围,再由 onChange 同步回来。
                             HStack(spacing: 5) {
                                 Text(L10n.t("第")).font(.caption).foregroundStyle(.secondary)
-                                // 跟两边 26pt 的玻璃小圆钮同高。
+                                // 跟两边 26pt 的玻璃小圆钮同高。宽度按总页数的位数,4 位以内 30pt:5 位页码(20 万条以上)
+                                // 在 30pt 里放不下(见 12 章决策 125)。
                                 TextField("", text: $pageInput)
                                     .font(.caption)
                                     .monospacedDigit()
                                     .multilineTextAlignment(.center)
-                                    .frame(width: 30)
+                                    .frame(width: Self.pageInputWidth(totalPages: stats.recentTotalPages))
                                     .settingsGlassTextField()
                                     .disabled(stats.recentPaging)
                                     .onSubmit { submitPageInput() }
@@ -1045,6 +652,111 @@ struct LastfmStatsSection: View {
         .onChange(of: stats.baselineFailed) { _, failed in if failed { recentRefreshing = false } }
     }
 
+    /// 本机上传的记录:已收下的和待重发的,按时刻倒序、每页条数同 Last.fm 那份。没有次数、喜欢和实时行(那几样都要读接口)。
+    private var localRecentCard: some View {
+        SettingsCard(cornerRadius: 18) {
+            // 来源说明放尾部,跟 Last.fm 那份的「N 分钟前更新」同一个位置和字号。
+            Self.collapsibleHeader(icon: "clock", title: L10n.t("最近记录"), collapsed: $recentCollapsed, fixedTitle: true) {
+                Text(L10n.t("本机上传的收听"))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            if !recentCollapsed {
+                CardDivider()
+                if localRecent.rows.isEmpty {
+                    if localRecent.loaded {
+                        Self.placeholderRow(L10n.t("暂无本机上传记录"))
+                    } else {
+                        Color.clear.frame(height: 56)
+                    }
+                } else {
+                    let paged = LastfmLocalRecent.page(localRecent.rows, page: localPage, pageSize: LastfmStatsService.recentPageSize)
+                    LazyVStack(spacing: 0) {
+                        ForEach(paged.rows) { localRow($0) }
+                        if paged.totalPages > 1 {
+                            HStack(spacing: 10) {
+                                localPagerButton(systemImage: "chevron.left", label: L10n.t("上一页"), enabled: paged.page > 1) {
+                                    localPage = paged.page - 1
+                                }
+                                Text(verbatim: "\(paged.page) / \(paged.totalPages)")
+                                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                localPagerButton(systemImage: "chevron.right", label: L10n.t("下一页"),
+                                                 enabled: paged.page < paged.totalPages) {
+                                    localPage = paged.page + 1
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 8)
+                            .padding(.bottom, 4)
+                        }
+                    }
+                    .padding(.vertical, 5)
+                    .environment(\.recentTrailingWidth, recentTrailingWidth)
+                    .background(alignment: .topTrailing) {
+                        RecentTrailingWidthProbe(times: Self.relativeSamples())
+                    }
+                    .onPreferenceChange(RecentTrailingWidthKey.self) { recentTrailingWidth = max(recentRowTrailingMinWidth, $0) }
+                }
+            }
+        }
+        .settingsPolling(every: 5, runsOnAppear: true) { localRecent.refresh() }
+    }
+
+    /// 本机记录的一行:封面(本机缓存)、歌名、歌手、待重发标记、相对时间。点一下开 Last.fm 上这首歌的页面。
+    private func localRow(_ row: LastfmLocalRecent.Row) -> some View {
+        HStack(spacing: 10) {
+            CachedImage(url: localRecent.displayCoverURL(for: row)) {
+                RoundedRectangle(cornerRadius: Self.recentCoverRadius).fill(.quaternary)
+            }
+            .frame(width: Self.recentCoverSize, height: Self.recentCoverSize)
+            .clipShape(RoundedRectangle(cornerRadius: Self.recentCoverRadius))
+            let shown = ScrobbleRewriteDisplay.display(artist: row.artist, title: row.title)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(shown.title).font(.system(size: 13)).lineLimit(1)
+                Text(shown.artist).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            if row.status == .pending {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                    .help(L10n.t("等待重发"))
+                    .accessibilityLabel(L10n.t("等待重发"))
+            }
+            RecentRowTrailingCell {
+                Text(Self.relative(row.date))
+                    .font(.caption).foregroundStyle(.tertiary).monospacedDigit()
+                    .help(Self.absolute(row.date))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, Self.recentRowVerticalPadding)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if let url = Self.trackURL(artist: row.artist, title: row.title) { ExternalOpener.open(url) }
+        }
+        .rowHoverHighlight()
+    }
+
+    /// 本机记录的翻页钮,样子同 `pagerButton`,不看服务的翻页状态。
+    private func localPagerButton(systemImage: String, label: String,
+                                  enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(enabled ? Color.primary : Color.secondary.opacity(0.5))
+                .frame(width: 26, height: 26)
+                .contentShape(Circle())
+        }
+        .buttonStyle(SettingsGlassHoverButtonStyle(pressScale: 0.9))
+        .settingsCardBackground(cornerRadius: 13)
+        .help(label)
+        .accessibilityLabel(label)
+        .disabled(!enabled)
+    }
+
     /// 历史行:API 返回的 nowplaying 行(date 为 nil)丢掉 —— 那首歌由上面的实时行负责,
     /// 无论它在本机还是别的设备上放(见 LiveScrobbleRow.live 的两条分支);它还没结束、
     /// 也还没拿到 scrobble 时间,混进"最近记录"里会是一条没有时间的怪行。
@@ -1081,8 +793,8 @@ struct LastfmStatsSection: View {
             rowTotals: history.map { stats.ordinalPlayCountTotal(artist: $0.artist, title: $0.title) },
             preceding: stats.precedingRecentRows()?.filter { $0.date != nil }.map { RecentListMemo.Row(artist: $0.artist, title: $0.title) },
             hidden: history.map { $0.id == absorbed })
-        return result.runs.map { run in
-            RecentRun(entries: result.shown[run].map { (track: history[$0], count: result.counts[$0]) })
+        return result.groups.map { group in
+            RecentRun(entries: group.map { (track: history[$0], count: result.counts[$0]) })
         }
     }
 
@@ -1112,15 +824,11 @@ struct LastfmStatsSection: View {
             }
             .frame(width: Self.recentCoverSize, height: Self.recentCoverSize)
             .clipShape(RoundedRectangle(cornerRadius: Self.recentCoverRadius))
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 5) {
-                    Text(t.title).font(.system(size: 13)).lineLimit(1)
-                    if let repeatCount {
-                        repeatBadge(count: repeatCount, expanded: expanded) { onToggle?() }
-                    }
-                }
-                Text(t.artist).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-            }
+            RecentRowNameColumn(shown: ScrobbleRewriteDisplay.display(artist: t.artist, title: t.title),
+                                repeatCount: repeatCount, expanded: expanded,
+                                onToggle: onToggle, onOpen: Self.trackURL(artist: t.artist, title: t.title).map { url in
+                                    { ExternalOpener.open(url) }
+                                })
             Spacer()
             // 次数没解析出来时它自己画 `···` 占位(安静的,不转、不闪):不是没有,
             // 是还没查到——不给占位的话,翻到新页这里会空一截,看着像坏了。已确定
@@ -1149,37 +857,10 @@ struct LastfmStatsSection: View {
         .padding(.vertical, Self.recentRowVerticalPadding)
         .contentShape(Rectangle())
         .onTapGesture {
-            if let url = Self.trackURL(artist: t.artist, title: t.title) { NSWorkspace.shared.open(url) }
+            if let url = Self.trackURL(artist: t.artist, title: t.title) { ExternalOpener.open(url) }
         }
         .rowHoverHighlight()
-        .modifier(ChartRowContextMenu(enabled: Self.appLinksHaveMenu(stats.trackAppLinks(artist: t.artist, title: t.title),
-                                                                     track: LXMusicLinks.Track(title: t.title, artist: t.artist, album: t.album))) {
-            Self.appLinksMenu(stats.trackAppLinks(artist: t.artist, title: t.title), artistName: t.artist,
-                              track: LXMusicLinks.Track(title: t.title, artist: t.artist, album: t.album))
-        })
-    }
-
-    /// 组头歌名后面的「×N」:连续听了 N 次,点它展开/收起。自己是一颗按钮 —— 整行的点击是
-    /// 「打开 Last.fm 页面」,子视图的手势优先(同「第 N 次听」那一格)。
-    private func repeatBadge(count: Int, expanded: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 2) {
-                Text(verbatim: "×\(count)").monospacedDigit()
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 7, weight: .bold))
-                    .rotationEffect(.degrees(expanded ? 180 : 0))
-            }
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(SettingsGlassHoverButtonStyle())
-        .settingsCardBackground(cornerRadius: .greatestFiniteMagnitude)
-        .help(expanded ? L10n.t("收起") : String(format: L10n.t("连续收听 %d 次，点按展开每一次"), count))
-        .accessibilityLabel(String(format: L10n.t("连续收听 %d 次，点按展开每一次"), count))
-        .accessibilityValue(expanded ? L10n.t("展开") : L10n.t("收起"))
+        .trackAppLinksMenu(stats.trackAppLinks(artist: t.artist, title: t.title), title: t.title, artist: t.artist, album: t.album)
     }
 
     // MARK: - 小件
@@ -1210,17 +891,20 @@ struct LastfmStatsSection: View {
     /// 刻意不复用 SettingsRow:那个组件的整行不可点(它的尾部本来就放交互控件,再套一层
     /// Button 会把控件的点击吞掉)。这里手搭,但尺寸全部取自 SettingsRowMetrics,跟同一页
     /// 其它卡的图标列/文字起点/内边距严格对齐。
+    /// - Parameter fixedTitle: true = 标题按原尺寸排、不缩字号(本机记录那张卡:缩放时在有行 / 空着两态之间会被压到最小字号,
+    ///   见 12 章决策 121)。
     /// - Parameter help: 非 nil 时在折叠箭头后面挂一个 "?",悬停 0.5 秒或点一下弹出说明。
     ///   这个 "?" 必须留在折叠按钮**外面**——放进 Button 的 label 里点它只会折叠卡片,
     ///   Button 会吃掉 label 内部的 tap,说明根本弹不出来。为此 label 里那个撑满宽度的
     ///   Spacer 也要一并挪出来(否则 "?" 会被顶到最右边、离标题十万八千里),代价是标题
     ///   右侧那段空白不再能点着折叠。这个代价只落在传了 help 的那张卡上,其余保持原样。
-    private func collapsibleHeader<Trailing: View>(
+    static func collapsibleHeader<Trailing: View>(
         icon: String, title: String, subtitle: String? = nil,
         help: String? = nil,
         collapsed: Binding<Bool>,
         accessory: AnyView? = nil,
         centered: Bool = false,
+        fixedTitle: Bool = false,
         @ViewBuilder trailing: () -> Trailing
     ) -> some View {
         // centered:尾部控件比标题高一截(榜单那排 32pt 的玻璃胶囊)时按中线对齐,顶对齐的话标题看着偏上。
@@ -1237,7 +921,8 @@ struct LastfmStatsSection: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5) {
                             // 一行放不下时缩字号,别在单词中间折行(尾部控件宽的语言里会被挤到只剩几个字母宽)
-                            Text(title).font(.system(size: 13)).lineLimit(1).minimumScaleFactor(0.75)
+                            Text(title).font(.system(size: 13)).lineLimit(1).minimumScaleFactor(fixedTitle ? 1 : 0.75)
+                                .fixedSize(horizontal: fixedTitle, vertical: false)
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(.tertiary)
@@ -1253,6 +938,10 @@ struct LastfmStatsSection: View {
                     .layoutPriority(1)
                     if help == nil && accessory == nil { Spacer(minLength: 12) }
                 }
+                // 行内边距放在标签里:`.glassRow` 的淡底按标签往里收 4pt,标签只有字那么高时淡底只剩一条扁横条。
+                // 其余几格各自垫同样的上下边距,整排高度不变。
+                .padding(.leading, SettingsRowMetrics.horizontalPadding)
+                .padding(.vertical, SettingsRowMetrics.verticalPadding)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.glassRow)
@@ -1260,6 +949,7 @@ struct LastfmStatsSection: View {
             // 紧跟标题的控件(榜单的「Top N」):放在折叠按钮外面,空白处就不再是折叠的点击区
             if let accessory {
                 accessory.settingsGlassButtons()
+                    .padding(.vertical, SettingsRowMetrics.verticalPadding)
                 Spacer(minLength: 12)
             }
             if let help {
@@ -1268,14 +958,15 @@ struct LastfmStatsSection: View {
                 QuickHelpLabel(text: help) { EmptyView() }
                     .font(.system(size: 11))
                     .padding(.top, 2)
+                    .padding(.vertical, SettingsRowMetrics.verticalPadding)
                 Spacer(minLength: 12)
             }
             // trailing 一律渲染:收起时要不要藏由各卡自己决定(榜单的分段选择器收起后
             // 没有意义要藏;最近记录的"几分钟前更新"收起时照样有用,不藏)。
             trailing().labelsHidden().settingsGlassButtons()
+                .padding(.vertical, SettingsRowMetrics.verticalPadding)
         }
-        .padding(.horizontal, SettingsRowMetrics.horizontalPadding)
-        .padding(.vertical, SettingsRowMetrics.verticalPadding)
+        .padding(.trailing, SettingsRowMetrics.horizontalPadding)
     }
 
     private func pagerButton(systemImage: String, label: String,
@@ -1295,15 +986,14 @@ struct LastfmStatsSection: View {
         .disabled(!enabled || stats.recentPaging)
     }
 
-    /// 只读请求被拒时压在统计、榜单两段最上面的说明:数据停在旧的或空着,写明统计类功能要 Pro、Scrobble 照常。
-    /// 被拒的是内置 key 用内置那条(开通后自动恢复),个人 key 用个人那条(订阅 Pro),判据见 `LastfmStatsService.builtinKeyRejected`。
-    /// 个人 key 被拒、统计已改用内置 key 时同一处换成告知那条(`readsUseBuiltinKey`)。
+    /// 只读请求被拒时压在统计、榜单两段最上面的说明:数据停在旧的或空着,写明统计类功能要 Pro、Scrobble 照常,带赞助入口
+    /// (`LastfmReadsNeedProRow`,哪把 key 被拒都同一张)。个人 key 被拒、统计已改用内置 key 时同一处换成告知那条(`readsUseBuiltinKey`)。
     /// 跟「Last.fm 账号建议」页同一种卡:行距由 `LastfmSuggestionRowLayout` 自己留,这里别再套 padding。
     @ViewBuilder
     private var keyRejectedNotice: some View {
         if stats.keyRejected {
             SettingsCard(cornerRadius: 18) {
-                LastfmReadsNeedProRow(builtin: stats.builtinKeyRejected, builtinAlsoRejected: stats.builtinAlsoRejected)
+                LastfmReadsNeedProRow()
             }
         } else if stats.readsUseBuiltinKey {
             SettingsCard(cornerRadius: 18) {
@@ -1312,14 +1002,14 @@ struct LastfmStatsSection: View {
         }
     }
 
-    private func placeholderRow(_ text: String) -> some View {
+    static func placeholderRow(_ text: String) -> some View {
         Text(text)
             .font(.callout).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 18)
     }
 
-    private func retryRow(_ action: @escaping () -> Void) -> some View {
+    static func retryRow(_ action: @escaping () -> Void) -> some View {
         HStack(spacing: 8) {
             Text(L10n.t("加载失败")).font(.callout).foregroundStyle(.secondary)
             Button(L10n.t("重试"), action: action).buttonStyle(.link)
@@ -1399,7 +1089,7 @@ private let lastfmBrandRed = Color(nsColor: NSColor(name: "LastfmBrandRed") { ap
 /// assign 的是 publisher 发出的**元素值**(新值),不是回头读属性 —— @Published 在
 /// willSet 发射,回读属性拿到的是旧值(项目里实测踩过的坑,见 MenuBarStatusItem 订阅注释)。
 @MainActor
-private final class LiveRowPlayback: ObservableObject {
+final class LiveRowPlayback: ObservableObject {
     @Published private(set) var title = ""
     @Published private(set) var artist = ""
     @Published private(set) var album = ""
@@ -1407,6 +1097,8 @@ private final class LiveRowPlayback: ObservableObject {
     @Published private(set) var youtubeMusicAlbum = ""
     @Published private(set) var isPlayingNow = false
     @Published private(set) var isAdBreak = false
+    /// 有声内容(`LocalPlaybackSource.isCurrentTrackSpokenAudio`):不记收听,实时行不显示。
+    @Published private(set) var isSpokenAudio = false
     @Published private(set) var artworkImage: NSImage?
     /// 高清替代(见 `PlaybackCoordinator.highResArtworkImage`)。这一行只画到 26pt、分辨率
     /// 无所谓,但**画的是不是同一张图**有所谓:Chrome 里放 YouTube Music 时系统给的可能是
@@ -1426,6 +1118,7 @@ private final class LiveRowPlayback: ObservableObject {
             p.$youtubeMusicAlbum.removeDuplicates().sink { [weak self] in self?.youtubeMusicAlbum = $0 },
             p.$isPlayingNow.removeDuplicates().sink { [weak self] in self?.isPlayingNow = $0 },
             p.$isCurrentTrackAdBreak.removeDuplicates().sink { [weak self] in self?.isAdBreak = $0 },
+            LocalPlaybackSource.shared.$isCurrentTrackSpokenAudio.removeDuplicates().sink { [weak self] in self?.isSpokenAudio = $0 },
             p.$artworkImage.removeDuplicates(by: { $0 === $1 })
                 .sink { [weak self] in self?.artworkImage = $0 },
             // 高清替代是换歌后异步下载的,不订阅的话这一行会一直停在系统原图上。
@@ -1441,7 +1134,7 @@ private final class LiveRowPlayback: ObservableObject {
 /// 一律经 `RecentRowTrailingCell` 画,宽度取卡片量出来的 `recentTrailingWidth`,即这一格在当前语言下
 /// 可能放的每一种内容(`RecentTrailingWidthProbe`)里最宽的那个,不低于这个保底。中文、繁体最宽的是
 /// 状态标签 58pt,整列就是 62;英文的「Scrobbling now」93pt,整列跟着放宽。新加的语言照样按它自己量。
-private let recentRowTrailingMinWidth: CGFloat = 62
+let recentRowTrailingMinWidth: CGFloat = 62
 
 /// 实时行尾部的状态标签:Last.fm 确认收到了是「正在记录」,还没确认是「正在播放」。
 /// 样式只写这一份:量宽视图 `RecentTrailingWidthProbe` 里的那两份也是它,两边才量得一样宽。
@@ -1459,7 +1152,7 @@ private struct RecentLiveStatusLabel: View {
 
 /// 「最近记录」每行的尾格。宽度取环境里的 `recentTrailingWidth`(卡片按 `RecentTrailingWidthProbe` 量出来的):
 /// 这一行放的是时间还是状态、实时行在不在、状态有没有确认,整列都同宽,「第 N 次听」在哪种语言下都对齐。
-private struct RecentRowTrailingCell<Content: View>: View {
+struct RecentRowTrailingCell<Content: View>: View {
     @Environment(\.recentTrailingWidth) private var width
     @ViewBuilder let content: () -> Content
 
@@ -1471,14 +1164,17 @@ private struct RecentRowTrailingCell<Content: View>: View {
 /// 尾格可能放的每一种内容叠在一起:两个状态标签,和当前语言下相对时间的每一种写法(`RecentRelativeTimeSamples`)。
 /// 卡片在列表下面垫一份,隐形、不进旁白,量出来的宽度经 `RecentTrailingWidthKey` 报给卡片。
 /// 样式必须跟行上一致:状态标签用同一个 `RecentLiveStatusLabel`,相对时间同样是 `.caption` 加等宽数字。
-private struct RecentTrailingWidthProbe: View {
+struct RecentTrailingWidthProbe: View {
     let times: [String]
+    /// 别的页这一格还会放的状态标签(ListenBrainz 页「正在播放」那一行的),一起量。
+    var extra: AnyView?
 
     var body: some View {
         ZStack {
             RecentLiveStatusLabel(confirmed: true)
             RecentLiveStatusLabel(confirmed: false)
             ForEach(times, id: \.self) { Text($0).font(.caption).monospacedDigit() }
+            if let extra { extra }
         }
         .fixedSize()
         .hidden()
@@ -1490,7 +1186,7 @@ private struct RecentTrailingWidthProbe: View {
 }
 
 /// 量宽视图报上来的宽度。
-private struct RecentTrailingWidthKey: PreferenceKey {
+struct RecentTrailingWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
@@ -1501,7 +1197,7 @@ private struct RecentTrailingWidthEnvironmentKey: EnvironmentKey {
 
 extension EnvironmentValues {
     /// 「最近记录」尾格的宽度,卡片量好之后往下传给每一行。
-    fileprivate var recentTrailingWidth: CGFloat {
+    var recentTrailingWidth: CGFloat {
         get { self[RecentTrailingWidthEnvironmentKey.self] }
         set { self[RecentTrailingWidthEnvironmentKey.self] = newValue }
     }
@@ -1546,9 +1242,9 @@ private struct LiveScrobbleRow: View {
         // 本机实时行,不是 Last.fm 数据 —— 空心圆=服务器从未确认,引擎侧其实拦住了):
         // 广告不会被记录,这一行的语义是"正在被 Last.fm 记录的歌",广告不配出现。
         // 判定来自 LocalPlaybackSource(字段启发式+棘轮+AppleScript 权威),SwiftUI 观察
-        // 该标记,异步确认晚到几百毫秒也会即时把行收掉。
+        // 该标记,异步确认晚到几百毫秒也会即时把行收掉。有声内容同样不会被记录,同样不显示。
         if features.lastfmMirrorScrobble, playback.isPlayingNow, !playback.title.isEmpty,
-           !playback.isAdBreak {
+           !playback.isAdBreak, !playback.isSpokenAudio {
             // 封面优先跟列表里这首歌/这张专辑的历史行用同一张,本机位图只在列表给不出时兜底(第一次听这首歌 /
             // 这张专辑的第一首)。别直接用 poller.artworkImage:那是 Now Playing 会话里的图,跟历史行走的
             // coverURL(for:)(第一级是 Last.fm scrobble 自带的图)常常不是同一张,同一首歌会在同一张卡里显示两张不同的图。
@@ -1681,10 +1377,10 @@ private struct LiveScrobbleRow: View {
                     }
                     .frame(width: LastfmStatsSection.recentCoverSize, height: LastfmStatsSection.recentCoverSize)
                     .clipShape(RoundedRectangle(cornerRadius: LastfmStatsSection.recentCoverRadius))
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(live.title).font(.system(size: 13)).lineLimit(1)
-                        Text(live.artist).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-                    }
+                    RecentRowNameColumn(shown: ScrobbleRewriteDisplay.display(artist: live.artist, title: live.title),
+                                        onOpen: LastfmStatsSection.trackURL(artist: live.artist, title: live.title).map { url in
+                                            { ExternalOpener.open(url) }
+                                        })
                     Spacer()
                     // 这次播放已被 scrobble 时用落库的权威次数,否则用换歌时取的
                     // nowPlayingCount(见 absorbedRecent 注释:后者取晚了会多算一)。
@@ -1720,18 +1416,12 @@ private struct LiveScrobbleRow: View {
                 .contentShape(Rectangle())
                 .onTapGesture {
                     if let url = LastfmStatsSection.trackURL(artist: live.artist, title: live.title) {
-                        NSWorkspace.shared.open(url)
+                        ExternalOpener.open(url)
                     }
                 }
                 .environment(\.recentRowHovered, hovered)
                 .onHover { hovered = $0 }
-                .modifier(ChartRowContextMenu(
-                    enabled: LastfmStatsSection.appLinksHaveMenu(stats.trackAppLinks(artist: live.artist, title: live.title),
-                                                                 track: LXMusicLinks.Track(title: live.title, artist: live.artist))) {
-                    LastfmStatsSection.appLinksMenu(stats.trackAppLinks(artist: live.artist, title: live.title),
-                                                    artistName: live.artist,
-                                                    track: LXMusicLinks.Track(title: live.title, artist: live.artist))
-                })
+                .trackAppLinksMenu(stats.trackAppLinks(artist: live.artist, title: live.title), title: live.title, artist: live.artist)
             } else {
                 Color.clear.frame(height: 0)
             }
@@ -1873,6 +1563,116 @@ private struct ChartRowContextMenu<Menu: View>: ViewModifier {
     }
 }
 
+extension View {
+    /// 最近记录一行(两个详情页的历史行、Last.fm 的实时行、ListenBrainz 的「正在播放」行)的右键菜单:进 App 打开 / 播放 / 搜索 /
+    /// 稍后播放,内容同榜单那份(`LastfmStatsSection.appLinksMenu`),一项都没有的行不挂。
+    func trackAppLinksMenu(_ links: ChartAppLinks?, title: String, artist: String, album: String? = nil) -> some View {
+        let track = LXMusicLinks.Track(title: title, artist: artist, album: album)
+        return modifier(ChartRowContextMenu(enabled: LastfmStatsSection.appLinksHaveMenu(links, track: track)) {
+            LastfmStatsSection.appLinksMenu(links, artistName: artist, track: track)
+        })
+    }
+
+    /// 同上,菜单末尾另加几项(`hasExtra` 为假时不加;进 App 的项一项都没有、也没有另加的时不挂)。
+    func trackAppLinksMenu<Extra: View>(_ links: ChartAppLinks?, title: String, artist: String, album: String? = nil,
+                                        hasExtra: Bool, @ViewBuilder extra: @escaping () -> Extra) -> some View {
+        let track = LXMusicLinks.Track(title: title, artist: artist, album: album)
+        let hasLinks = LastfmStatsSection.appLinksHaveMenu(links, track: track)
+        return modifier(ChartRowContextMenu(enabled: hasLinks || hasExtra) {
+            LastfmStatsSection.appLinksMenu(links, artistName: artist, track: track)
+            if hasExtra {
+                if hasLinks { Divider() }
+                extra()
+            }
+        })
+    }
+
+    /// 歌手的右键菜单,内容同歌手榜那一行(打开歌手页、洛雪里搜这位歌手);一项都没有时不挂。
+    func artistAppLinksMenu(_ links: ChartAppLinks?, artist: String) -> some View {
+        modifier(ChartRowContextMenu(enabled: LastfmStatsSection.appLinksHaveMenu(links, search: artist)) {
+            LastfmStatsSection.appLinksMenu(links, artistName: artist, search: artist)
+        })
+    }
+}
+
+/// 最近记录一行的名字列:歌名(连播组组头后面挂「×N」)、歌手。点开详情靠外面整行的点按手势;读屏把歌名当一颗按钮,读出歌名和歌手、
+/// 按下同点整行(`onOpen`,nil 时不可按),「×N」仍是独立按钮。两个详情页的历史行和正在播放行共用。
+/// 动作挂在歌名这一个元素上,别改成整行 `.accessibilityElement(children: .contain)`:macOS 上动作会被丢掉。
+/// 显示的写法由调用处经 `ScrobbleRewriteDisplay.display` 换好再传进来(表换了父视图重画时跟着换);链接、次数、喜欢仍按行自己的写法。
+struct RecentRowNameColumn: View {
+    let title: String
+    let artist: String
+    var repeatCount: Int?
+    var expanded = false
+    var onToggle: (() -> Void)?
+    let onOpen: (() -> Void)?
+
+    init(shown: ScrobbleRewriteDisplay.Form, repeatCount: Int? = nil, expanded: Bool = false,
+         onToggle: (() -> Void)? = nil, onOpen: (() -> Void)?) {
+        title = shown.title
+        artist = shown.artist
+        self.repeatCount = repeatCount
+        self.expanded = expanded
+        self.onToggle = onToggle
+        self.onOpen = onOpen
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 5) {
+                titleText
+                if let repeatCount {
+                    RecentRepeatBadge(count: repeatCount, expanded: expanded) { onToggle?() }
+                }
+            }
+            Text(artist).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                .accessibilityHidden(onOpen != nil)
+        }
+    }
+
+    @ViewBuilder private var titleText: some View {
+        let text = Text(title).font(.system(size: 13)).lineLimit(1)
+        if let onOpen {
+            text
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(Text(verbatim: "\(title), \(artist)"))
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { onOpen() }
+        } else {
+            text
+        }
+    }
+}
+
+/// 最近记录连播组组头歌名后面的「×N」:连续听了 N 次,点它展开 / 收起。自己是一颗按钮:整行的点击是打开这首歌的页面,
+/// 子视图的手势优先。两个详情页共用。
+struct RecentRepeatBadge: View {
+    let count: Int
+    let expanded: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 2) {
+                Text(verbatim: "×\(count)").monospacedDigit()
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .bold))
+                    .rotationEffect(.degrees(expanded ? 180 : 0))
+            }
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(SettingsGlassHoverButtonStyle())
+        .settingsCardBackground(cornerRadius: .greatestFiniteMagnitude)
+        .help(expanded ? L10n.t("收起") : String(format: L10n.t("连续收听 %d 次，点按展开每一次"), count))
+        .accessibilityLabel(String(format: L10n.t("连续收听 %d 次，点按展开每一次"), count))
+        .accessibilityValue(expanded ? L10n.t("展开") : L10n.t("收起"))
+    }
+}
+
 /// QQ 音乐 songmid 对应的数字歌曲 ID,按 mid 记在内存里:同一首在这次运行里只查一次。查询失败不记,下次点还会再查。
 @MainActor
 private enum QQSongIDCache {
@@ -1942,4 +1742,568 @@ private enum ArtistPageCache {
             return nil
         }
     }
+}
+
+/// 本机数那一格的标签:标签文字后挂「本机」小标签,悬停「本机上传的收听」。放不下一行(长语言、窄窗)时小标签换到标签下面。
+/// 设置页统计卡和停播页「收听总览」共用。见 12 章决策 122。
+struct LastfmLocalStatLabel: View {
+    let text: String
+    let font: Font
+    var alignment: HorizontalAlignment = .center
+
+    var body: some View {
+        let tag = Text(L10n.t("本机"))
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(.quaternary))
+            .lineLimit(1)
+            .fixedSize()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                Text(text).font(font).foregroundStyle(.secondary).fixedSize()
+                tag
+            }
+            VStack(alignment: alignment, spacing: 2) {
+                Text(text).font(font).foregroundStyle(.secondary)
+                tag
+            }
+        }
+        .help(L10n.t("本机上传的收听"))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 「榜单」段的卡片存哪几个偏好(折叠、种类、时段、露出几行)。两页都用 `np:` 键、随配置导出,各存一份;ListenBrainz 页的旧
+/// `settings:` 键启动时搬过来(`ConfigPortability.renamedDefaultsKeys`)。
+struct ListeningChartCardKeys {
+    let collapsed: String
+    let kind: String
+    let period: String
+    let rows: String
+
+    static let lastfm = ListeningChartCardKeys(collapsed: "np:lastfmChartCollapsed", kind: "np:lastfmChartKind",
+                                               period: "np:lastfmChartPeriod", rows: "np:lastfmChartRows")
+    static let listenBrainz = ListeningChartCardKeys(collapsed: "np:listenBrainzChartCollapsed",
+                                                     kind: "np:listenBrainzChartKind",
+                                                     period: "np:listenBrainzChartPeriod",
+                                                     rows: "np:listenBrainzChartRows")
+
+    /// `debug/stats-view?expand=` 展开 / 收起歌手榜某一行:`object` 是那张卡的 `kind` 键,`userInfo["artist"]` 是歌手名(空 = 收起)。
+    static let debugExpand = Notification.Name("lyrimuse.debug.chartExpandArtist")
+}
+
+/// 两个详情页「榜单」段的那张卡:时段、种类、Top N,名次升降,歌手行点开看他的歌,右键进 App 打开,头像和本机封面兜底,
+/// 卡底概况。数据读 `ListeningStatsSource`,两个服务共用一份视图。ListenBrainz 的统计离线算:卡底 ⓘ 说口径和更新时刻,
+/// 还没算出来的档写「统计还在计算」。见 12 章决策 128、132。
+struct ListeningChartCard<Stats: ListeningStatsSource & ObservableObject>: View {
+    @ObservedObject var stats: Stats
+    /// 歌手榜展开的那一行(歌手名)、点过「显示 10 首」的歌手:宿主持有,切到别的段再回来不收起。
+    @Binding var expandedArtist: String?
+    @Binding var artistShowsTen: Set<String>
+    @AppStorage private var chartCollapsed: Bool
+    @AppStorage private var kindRaw: String
+    @AppStorage private var periodRaw: String
+    /// 「听得最多」露出几行:标题旁「Top N」选的档位(ChartVisibleRows.choices),记住。
+    @AppStorage private var chartRowsRaw: Int
+    /// 这张卡的种类键,认 `debug/stats-view?expand=` 是不是发给自己的。
+    private let kindKey: String
+
+    init(stats: Stats, keys: ListeningChartCardKeys, expandedArtist: Binding<String?>, artistShowsTen: Binding<Set<String>>) {
+        _stats = ObservedObject(wrappedValue: stats)
+        _expandedArtist = expandedArtist
+        _artistShowsTen = artistShowsTen
+        _chartCollapsed = AppStorage(wrappedValue: false, keys.collapsed)
+        _kindRaw = AppStorage(wrappedValue: ListeningChartKind.artists.rawValue, keys.kind)
+        _periodRaw = AppStorage(wrappedValue: ListeningChartPeriod.month.rawValue, keys.period)
+        _chartRowsRaw = AppStorage(wrappedValue: ChartVisibleRows.initial, keys.rows)
+        kindKey = keys.kind
+    }
+
+    private var chartVisibleRows: Int { ChartVisibleRows.clamped(chartRowsRaw) }
+    private var kind: ListeningChartKind { .init(rawValue: kindRaw) ?? .artists }
+    private var period: ListeningChartPeriod { .init(rawValue: periodRaw) ?? .month }
+
+    var body: some View { chartCard }
+
+    private enum ChartKindPickerStyle { case tabs, compactTabs, menu }
+
+    private func chartFilters(kindStyle: ChartKindPickerStyle) -> some View {
+        let kindBinding = Binding(
+            get: { kind },
+            set: {
+                kindRaw = $0.rawValue
+                resetChartExpansion()
+                stats.refreshChart(kind: kind, period: period)
+            }
+        )
+        return HStack(spacing: 8) {
+            SettingsGlassMenuPicker(
+                selection: Binding(
+                    get: { period },
+                    set: {
+                        periodRaw = $0.rawValue
+                        resetChartExpansion()
+                        stats.refreshChart(kind: kind, period: period)
+                    }
+                ),
+                options: ListeningChartPeriod.allCases,
+                label: { stats.chartPeriodName($0) }
+            )
+            switch kindStyle {
+            case .tabs, .compactTabs:
+                SettingsGlassTabPicker(selection: kindBinding, options: ListeningChartKind.allCases,
+                                       label: \.displayName, compact: kindStyle == .compactTabs)
+            case .menu:
+                SettingsGlassMenuPicker(selection: kindBinding, options: ListeningChartKind.allCases,
+                                        label: \.displayName)
+            }
+            SettingsGlassMenuPicker(
+                selection: chartRowsBinding,
+                options: ChartVisibleRows.choices,
+                label: { "Top \($0)" }
+            )
+        }
+    }
+
+    private var chartCard: some View {
+        SettingsCard(cornerRadius: 18) {
+            // 标题和三颗玻璃胶囊同一排。收起后筛选控件既看不到内容也改不了什么,一起藏起来。
+            // 标题不缩字号:「统计还在计算」「此时段暂无记录」这种只有一行占位的态会把它压到最小字号(同本机记录那张卡,12 章决策 121)。
+            LastfmStatsSection.collapsibleHeader(icon: "chart.bar", title: L10n.t("收听最多"),
+                              collapsed: $chartCollapsed, centered: true, fixedTitle: true) {
+                if !chartCollapsed {
+                    // 三颗都是自己定宽的,放不下(档名长的语言、窗口拖窄)时逐档换窄:种类换紧凑档,再换下拉;硬排会把整个分栏撑出窗口。
+                    ViewThatFits(in: .horizontal) {
+                        chartFilters(kindStyle: .tabs)
+                        chartFilters(kindStyle: .compactTabs)
+                        chartFilters(kindStyle: .menu)
+                    }
+                }
+            }
+            if !chartCollapsed {
+            CardDivider()
+            if let entries = stats.chart(kind, period) {
+                if entries.isEmpty {
+                    LastfmStatsSection.placeholderRow(L10n.t("此时段暂无记录"))
+                } else {
+                    let window = stats.chartWindow(kind, period)
+                    chartList(Array(entries.prefix(chartVisibleRows)), showMovement: (window?.listens ?? 0) > 0)
+                    chartFooter(summary: chartSummaryText(entries), window: window)
+                }
+            } else if stats.chartComputing(kind, period) {
+                LastfmStatsSection.placeholderRow(L10n.t("统计还在计算"))
+                chartFooter(summary: nil, window: nil)
+            } else if stats.chartFailed(kind, period) {
+                LastfmStatsSection.retryRow { stats.refreshChart(kind: kind, period: period) }
+            } else {
+                // 骨架:10 行(跟真实榜单等行数),专辑/歌曲榜带第二行小字(真实行是两行),
+                // 加载完成不跳版;interactive: false —— 骨架不是内容,不该能悬停、更不该
+                // 点开 last.fm/music/占位占位(这个链接确实可点)。
+                chartList((1...10).map {
+                    .init(rank: $0, name: "占位占位", detail: kind == .artists ? "" : "占位",
+                          playcount: 0, imageURL: nil)
+                }, interactive: false)
+                .redacted(reason: .placeholder)
+            }
+            }
+        }
+        // 收起时不查榜:那是一次引擎进程 + 一轮网络请求,收起来了就别花
+        // (展开时补上,见下面的 onChange)
+        .onChange(of: chartCollapsed) { _, nowCollapsed in
+            if nowCollapsed { resetChartExpansion() }
+            if !nowCollapsed { stats.refreshChart(kind: kind, period: period) }
+        }
+        // 选了 Top 25 / 50 时,榜单到手只补了前 10 行的头像 / 封面:打开卡片、切种类 / 时段、榜单到点刷新换进来新名字,
+        // 都给露出的其余行补上(已经查过的不会重查)
+        .onChange(of: stats.chart(kind, period)?.map(\.name) ?? []) { _, _ in fillVisibleChartImages() }
+        .onAppear { fillVisibleChartImages() }
+        // 种类、档不管从哪改的(卡头选择器、`debug/stats-view`),露出来的这一档都按自己的节流取一次。
+        .task(id: "\(kindRaw)|\(periodRaw)") {
+            if !chartCollapsed { stats.refreshChart(kind: kind, period: period) }
+        }
+        .task(id: artistTracksPrefetchID) {
+            if artistTracksPrefetchID != nil { stats.loadArtistTracks(period: period, full: false, force: false) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ListeningChartCardKeys.debugExpand)) { note in
+            guard note.object as? String == kindKey, let name = note.userInfo?["artist"] as? String else { return }
+            expandedArtist = name.isEmpty ? nil : name
+            if !name.isEmpty { stats.loadArtistTracks(period: period, full: true, force: false) }
+        }
+    }
+
+    /// 看歌手榜时预取这一档的「歌手 → 歌」(只取歌曲榜第 1 页),点开一行时多半已经有了。榜单条数变了就重新判
+    /// 一次(loadArtistTracks 自己按 15 分钟和榜上的名字判要不要真的去取)。
+    private var artistTracksPrefetchID: String? {
+        guard kind == .artists, !chartCollapsed,
+              let n = stats.chart(.artists, period)?.count, n > 0 else { return nil }
+        return "\(period.rawValue)|\(n)"
+    }
+
+    private func fillVisibleChartImages() {
+        if chartVisibleRows > ChartVisibleRows.initial {
+            stats.ensureChartImages(kind: kind, period: period, from: ChartVisibleRows.initial, rows: chartVisibleRows)
+        }
+    }
+
+    private func resetChartExpansion() {
+        expandedArtist = nil
+        artistShowsTen = []
+    }
+
+    /// 卡头右边的「Top 10 / 25 / 50」。调大时补新露出那几行的头像 / 封面;调小时展开的那一行如果不在范围里,一并收起。
+    private var chartRowsBinding: Binding<Int> {
+        Binding(
+            get: { chartVisibleRows },
+            set: { next in
+                let previous = chartVisibleRows
+                if let name = expandedArtist,
+                   let rank = stats.chart(kind, period)?.first(where: { $0.name == name })?.rank, rank > next {
+                    expandedArtist = nil
+                }
+                chartRowsRaw = next
+                if next > previous { stats.ensureChartImages(kind: kind, period: period, from: previous, rows: next) }
+            }
+        )
+    }
+
+    /// 歌手榜某一行展开后的内容:这段时间听这位歌手最多的 5 首(可以再露出到 10 首),底部是这位歌手在服务上的页面。
+    /// 歌来自 `stats.loadArtistTracks`;还在取的时候先显示已经到手的前几首。
+    @ViewBuilder
+    private func artistTracksPanel(_ e: ListeningChartEntry, indent: CGFloat) -> some View {
+        let batch = stats.artistTracksBatch(period)
+        let top = batch?.rows[e.name]
+        let limit = artistShowsTen.contains(e.name) ? 10 : 5
+        let loading = stats.artistTracksPending(period)
+        let entryURL = stats.chartEntryURL(kind: .artists, entry: e)
+        VStack(alignment: .leading, spacing: 0) {
+            if let top, !top.tracks.isEmpty {
+                let shown = Array(top.tracks.prefix(limit))
+                let maxCount = max(shown.map(\.playCount).max() ?? 1, 1)
+                ForEach(Array(shown.enumerated()), id: \.offset) { i, t in
+                    artistTrackRow(index: i + 1, track: t, rowName: e.name, maxCount: maxCount, indent: indent)
+                }
+                // 只有第 1 页的结果:歌是完整结果的前几首,可能不够数。还在取就说一声;取失败了给重试。
+                if batch?.partial == true, top.tracks.count < limit {
+                    if loading {
+                        Text(L10n.t("正在读取其余歌曲…"))
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                            .padding(.leading, indent + 24).padding(.vertical, 3)
+                    } else if stats.artistTracksDidFail(period) {
+                        Button(L10n.t("重试")) { stats.loadArtistTracks(period: period, full: true, force: true) }
+                            .buttonStyle(.link).font(.system(size: 10.5))
+                            .padding(.leading, indent + 24).padding(.vertical, 3)
+                    }
+                }
+            } else if loading {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(0..<3, id: \.self) { _ in
+                        Text("占位占位占位占位").font(.system(size: 12))
+                    }
+                }
+                .redacted(reason: .placeholder)
+                .padding(.leading, indent + 24).padding(.vertical, 4)
+            } else if stats.artistTracksDidFail(period) {
+                HStack(spacing: 8) {
+                    Text(L10n.t("加载失败")).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Button(L10n.t("重试")) { stats.loadArtistTracks(period: period, full: true, force: true) }
+                        .buttonStyle(.link).font(.system(size: 11))
+                }
+                .padding(.leading, indent + 24).padding(.vertical, 4)
+            } else {
+                Text(L10n.t("此期间的歌曲排行中无该歌手的歌曲"))
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .padding(.leading, indent + 24).padding(.vertical, 4)
+            }
+            HStack(spacing: 10) {
+                if let top, limit < 10, top.tracks.count > limit {
+                    Button(L10n.t("显示 10 首")) { artistShowsTen.insert(e.name) }.buttonStyle(.link)
+                }
+                if let entryURL {
+                    Button((stats.service == .lastfm ? L10n.t("在 Last.fm 上打开")
+                            : ListenBrainzStats.pageURL(entity: .artists, mbid: e.mbid) == nil ? L10n.t("在 MusicBrainz 上搜索") : L10n.t("在 ListenBrainz 上打开")) + " ↗") {
+                        ExternalOpener.open(entryURL)
+                    }
+                    .buttonStyle(.link)
+                }
+            }
+            .font(.system(size: 10.5))
+            .padding(.leading, indent + 24)
+            .padding(.top, 3)
+        }
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.05))
+    }
+
+    /// 展开区里的一首歌。合唱署名在歌名后面用小字标出完整署名(跟行上的名字一样时不标,比如本名就带「&」的乐队);
+    /// 点一下打开这首歌在服务上的页面(`artistTrackURL`)。
+    private func artistTrackRow(index: Int, track t: ArtistTopTracks.Track, rowName: String,
+                                maxCount: Int, indent: CGFloat) -> some View {
+        Button {
+            if let url = stats.artistTrackURL(period: period, track: t) { ExternalOpener.open(url) }
+        } label: {
+            HStack(spacing: 10) {
+                Text("\(index)")
+                    .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(.tertiary)
+                    .frame(width: 14, alignment: .trailing)
+                HStack(spacing: 4) {
+                    Text(t.name).font(.system(size: 12)).lineLimit(1)
+                    if ArtistTopTracks.isCollaboration(t.artist), t.artist.lowercased() != rowName.lowercased() {
+                        Text(t.artist).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .frame(width: 210, alignment: .leading)
+                GeometryReader { geo in
+                    Capsule().fill(Color.accentColor.opacity(0.45))
+                        .frame(width: max(geo.size.width * CGFloat(t.playCount) / CGFloat(maxCount), 3))
+                        .frame(maxHeight: .infinity, alignment: .center)
+                }
+                .frame(height: 4)
+                Text(String(format: L10n.t("%d 次"), t.playCount))
+                    .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(.secondary)
+                    .frame(width: 54, alignment: .trailing)
+            }
+            .padding(.leading, indent + 10)
+            .padding(.trailing, 34)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .rowHoverHighlight()
+    }
+
+    private func chartList(_ entries: [ListeningChartEntry], interactive: Bool = true,
+                           showMovement: Bool = false) -> some View {
+        let maxCount = max(entries.map(\.playcount).max() ?? 1, 1)
+        return VStack(spacing: 0) {
+            ForEach(entries) { e in
+                let expanded = interactive && kind == .artists && expandedArtist == e.name
+                let links = stats.appLinks(kind: kind, entry: e)
+                Button {
+                    guard interactive else { return }
+                    // 歌手行点一下是展开 / 收起它听得最多的歌,实体页链接挪进展开区底部;别的行打开实体页。
+                    if kind == .artists {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            expandedArtist = expandedArtist == e.name ? nil : e.name
+                        }
+                        stats.loadArtistTracks(period: period, full: true, force: false)
+                    } else if let url = stats.chartEntryURL(kind: kind, entry: e) {
+                        ExternalOpener.open(url)
+                    }
+                } label: {
+                HStack(spacing: 10) {
+                    Text("\(e.rank)")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, alignment: .trailing)
+                    if showMovement {
+                        movementLabel(ChartMovement.of(rank: e.rank, previousRank: e.previousRank))
+                    }
+                    thumb(for: e)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(e.name).font(.system(size: 13)).lineLimit(1)
+                        if !e.detail.isEmpty {
+                            Text(e.detail).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    .frame(width: 170, alignment: .leading)
+                    // 播放量条:相对榜首的比例。GeometryReader 只包这一个条,不影响行布局
+                    GeometryReader { geo in
+                        Capsule()
+                            .fill(LinearGradient(colors: [Color.accentColor, Color.accentColor.opacity(0.55)],
+                                                 startPoint: .leading, endPoint: .trailing))
+                            .frame(width: max(geo.size.width * CGFloat(e.playcount) / CGFloat(maxCount), 3))
+                            .frame(maxHeight: .infinity, alignment: .center)
+                    }
+                    .frame(height: 6)
+                    Text(String(format: L10n.t("%d 次"), e.playcount))
+                        .font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 64, alignment: .trailing)
+                    if kind == .artists {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(expanded ? Color.accentColor : Color.secondary.opacity(0.6))
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .frame(width: 10)
+                            .opacity(interactive ? 1 : 0)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!interactive)
+                .rowHoverHighlight(enabled: interactive)
+                .modifier(ChartRowContextMenu(enabled: interactive && LastfmStatsSection.appLinksHaveMenu(links,
+                                                                                         track: LastfmStatsSection.lxTrack(kind: kind, entry: e),
+                                                                                         search: LastfmStatsSection.lxSearch(kind: kind, entry: e))) {
+                    LastfmStatsSection.appLinksMenu(links, artistName: e.name, track: LastfmStatsSection.lxTrack(kind: kind, entry: e),
+                                      search: LastfmStatsSection.lxSearch(kind: kind, entry: e))
+                })
+                if expanded {
+                    // 缩进对齐到缩略图那一列:名次 16 + 间距 10(有升降列再加 34 + 10)
+                    artistTracksPanel(e, indent: showMovement ? 76 : 32)
+                }
+            }
+        }
+        .padding(.vertical, 5)
+    }
+
+    /// 卡底概况:这段时间共多少次、前 N 名占多少。总次数还没取到时不显示。时段不写:卡头胶囊上就是。
+    /// 不写条目数:三种榜都是合并过的,Last.fm 的原始条目数把繁简 / 中英写法各算一条,跟榜单对不上。
+    private func chartSummaryText(_ entries: [ListeningChartEntry]) -> String? {
+        guard let total = stats.listens(period), total > 0 else { return nil }
+        var parts = [String(format: L10n.plural("共 %@ 次", count: total), total.formatted())]
+        let top = min(chartVisibleRows, entries.count)
+        if let share = ChartSummary.topShare(counts: entries.prefix(top).map(\.playcount), total: total) {
+            let format: String
+            switch kind {
+            case .artists: format = L10n.t("前 %1$d 位占 %2$d%%")
+            case .albums: format = L10n.t("前 %1$d 张占 %2$d%%")
+            case .tracks: format = L10n.t("前 %1$d 首占 %2$d%%")
+            }
+            parts.append(String(format: format, top, share))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 卡底一行:左边概况,右边 ⓘ 说明升降箭头跟哪一段比;上一期一条收听都没有时换成橙色感叹号,说明为什么没有箭头。
+    /// ListenBrainz 收听历史汇总建成之前用离线统计(`footprintNaturalSpans`):ⓘ 里先说按 UTC 的自然周、月、年统计和更新时刻
+    /// (收听合计没取到时左边写「统计更新于 X」),这一档落后太久时换成橙色感叹号、说一句还没重新计算(`ListenBrainzStats.lagging`);
+    /// 建成后本机算,同 Last.fm。
+    @ViewBuilder
+    private func chartFooter(summary: String?, window: ListeningChartWindow?) -> some View {
+        let natural = stats.footprintNaturalSpans
+        let updated = stats.chartUpdatedAt(kind, period)
+        if summary != nil || window != nil || natural {
+            HStack(spacing: 8) {
+                if let summary {
+                    Text(summary)
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else if let updated {
+                    Text(String(format: L10n.t("统计更新于 %@"), LastfmStatsSection.coarseRelative(updated)))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .help(LastfmStatsSection.absolute(updated))
+                }
+                Spacer(minLength: 0)
+                if natural {
+                    let lagging = ListenBrainzStats.lagging(range: ListenBrainzStats.range(forPeriod: period.rawValue) ?? .allTime,
+                                                            lastUpdated: updated, now: Date())
+                    GlassInfoButton(text: naturalNote(window: window, lagging: lagging, updated: summary == nil ? nil : updated),
+                                    warning: lagging || window.map { $0.listens == 0 } == true)
+                } else if let window {
+                    GlassInfoButton(text: chartWindowNote(window), warning: window.listens == 0)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
+            .padding(.bottom, 10)
+        }
+    }
+
+    /// ListenBrainz 卡底 ⓘ 里的几句:统计口径、更新时刻(左边写着概况时)、落后时的说明、升降对比的是哪一段。
+    private func naturalNote(window: ListeningChartWindow?, lagging: Bool, updated: Date?) -> String {
+        var lines = [L10n.t("按 UTC 时间的自然周、月、年统计")]
+        if let updated { lines.append(String(format: L10n.t("统计更新于 %@"), LastfmStatsSection.coarseRelative(updated))) }
+        if lagging { lines.append(L10n.t("ListenBrainz 尚未重新计算这一档，最近的收听可能还没算进来")) }
+        if let window { lines.append(chartWindowNote(window)) }
+        return lines.joined(separator: "\n")
+    }
+
+    /// 名次升降:▲n 前进、▼n 后退、「新」上一期没进榜、– 没变。名次差超过 99 显示 99+(见 ChartMovement)。
+    @ViewBuilder
+    private func movementLabel(_ movement: ChartMovement?) -> some View {
+        Group {
+            switch movement {
+            case .up?:
+                Text("▲" + (movement?.stepText ?? "")).foregroundStyle(.green)
+                    .help(String(format: L10n.t("比上一期上升 %@ 名"), movement?.stepText ?? ""))
+            case .down?:
+                Text("▼" + (movement?.stepText ?? "")).foregroundStyle(.red)
+                    .help(String(format: L10n.t("比上一期下降 %@ 名"), movement?.stepText ?? ""))
+            case .same?:
+                Text("–").foregroundStyle(.tertiary)
+                    .help(L10n.t("名次与上一期相同"))
+            case .new?:
+                // 这一列固定 34pt 宽:译文较长时缩字号,别截断
+                Text(L10n.t("新"))
+                    .font(.system(size: 9.5, weight: .medium))
+                    .minimumScaleFactor(0.7)
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 4)
+                    .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                    .help(L10n.t("上一期未上榜"))
+            case nil:
+                Color.clear
+            }
+        }
+        .font(.system(size: 10.5))
+        .monospacedDigit()
+        .lineLimit(1)
+        .frame(width: 34, alignment: .leading)
+    }
+
+    /// ⓘ 里那句:对比的是哪一段;上一期一条收听都没有时说明为什么没有箭头。两头都在今年就不写年份。
+    private func chartWindowNote(_ window: ListeningChartWindow) -> String {
+        let calendar = Calendar.current
+        let thisYear = calendar.component(.year, from: Date())
+        let sameYear = calendar.component(.year, from: window.from) == thisYear
+            && calendar.component(.year, from: window.to) == thisYear
+        // 日期跟界面语言走(不指定 locale 就是系统语言:英文界面配中文系统时句子是英文、日期是中文)。
+        let style = sameYear
+            ? Date.FormatStyle.dateTime.month().day().locale(L10n.locale)
+            : Date.FormatStyle.dateTime.year().month().day().locale(L10n.locale)
+        let from = window.from.formatted(style)
+        let to = window.to.formatted(style)
+        return window.listens > 0
+            ? String(format: L10n.t("排名升降对比的是上一期（%@ – %@）"), from, to)
+            : String(format: L10n.t("上一期（%@ – %@）无收听记录，不显示排名变化"), from, to)
+    }
+
+    /// 榜单行的图:专辑有真封面;歌手/歌曲的 API 图是白星占位(见 LastfmStatsService
+    /// 的注释),画首字母色块 —— 色相由名字哈希决定,同一个名字永远同一个颜色。
+    @ViewBuilder
+    private func thumb(for e: ListeningChartEntry) -> some View {
+        // 歌手榜(detail 为空的就是歌手行)优先用引擎解析的真头像,圆形;
+        // 还没解析出来/查不到时落回首字母色块 —— 头像是异步补上的,先字母后照片。
+        // 专辑 / 歌曲榜(detail 非空、imageURL 为 nil 的行):服务补出来的封面,没有时退到本机缓存的封面(`chartCover`)
+        if e.imageURL == nil, !e.detail.isEmpty, let cover = stats.chartCover(kind: kind, entry: e) {
+            CachedImage(url: cover) {
+                RoundedRectangle(cornerRadius: 6).fill(.quaternary)
+            }
+            .frame(width: 30, height: 30)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        } else if e.imageURL == nil, e.detail.isEmpty, let avatar = stats.artistAvatar(e) {
+            CachedImage(url: avatar) {
+                Circle().fill(LastfmStatsSection.stableColor(for: e.name))
+            }
+            .frame(width: 30, height: 30)
+            .clipShape(Circle())
+        } else if let url = e.imageURL {
+            CachedImage(url: url) {
+                RoundedRectangle(cornerRadius: 6).fill(.quaternary)
+            }
+            .frame(width: 30, height: 30)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        } else {
+            Circle()
+                .fill(LastfmStatsSection.stableColor(for: e.name))
+                .frame(width: 30, height: 30)
+                .overlay(
+                    Text(e.name.prefix(1).uppercased())
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                )
+        }
+    }
+
 }

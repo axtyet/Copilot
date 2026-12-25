@@ -1,5 +1,7 @@
 import ApplicationServices
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// Pine Player 的循环。系统媒体遥控的循环命令它不接,通道是菜单栏「控制」里「重复模式」的子菜单:四项恰好一项打勾,依次是列表循环、
 /// 列表放一遍就停(简体界面误译成「选中的列表」,内部名 `repeat_mode_list_once`)、单曲循环、放完当前这首就停(「无」),对那一项 `AXPress` 切过去,勾 0.2 秒内跟上。它的菜单标题有十种语言、不在它的语言包里,所以按
@@ -9,6 +11,10 @@ public enum PineMenuControl {
     public static let bundleID = PlaybackPlayer.pinePlayer.bundleIdentifier
     /// 列表循环、单曲循环;没有随机。
     public static let options: MusicPlaybackController.PlaybackModeOptions = [.repeatAll, .repeatOne]
+
+    /// 隐藏启动时带上的参数:网页皮肤窗口这一次不打开。7.x 打开那扇窗时会把自己提到前台,隐藏、不激活启动也拦不住;圣诞季它一启动就
+    /// 自己开贺卡皮肤,不看上次关没关,要另外关掉。参数只对这一次启动有效。见 02 章决策 406。
+    public static let hiddenLaunchArguments = ["-christmasCardLaunchHidden", "YES", "-webPlayerShown", "NO"]
 
     /// 子菜单里打勾的那一项(序号)→ 档位:放一遍就停和「无」都显示成不循环。纯函数,selftest 覆盖。
     public static func mode(checkedIndex: Int) -> MusicPlaybackController.MusicPlaybackMode? {
@@ -58,6 +64,10 @@ public enum PineMenuControl {
     /// 「控制」菜单里「重复模式」子菜单的四项。
     private static func submenu() -> [AXUIElement]? {
         guard let bar = MenuBarAX.menuBar(bundleID: bundleID) else { return nil }
+        return submenu(in: bar).notingMenu(bundleID, .mode, in: bar)
+    }
+
+    private static func submenu(in bar: AXUIElement) -> [AXUIElement]? {
         for top in MenuBarAX.menuChildren(bar) {
             let entries = MenuBarAX.menuChildren(top)
             let transport = entries.compactMap { item -> PlaybackMenuControl.Command? in

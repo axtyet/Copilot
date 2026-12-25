@@ -62,6 +62,8 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
     @Published private(set) var isExpanded: Bool = false
     /// 此刻在报的收听里程碑(`ListenMilestoneCenter.current` 的镜像,见 setMilestone);nil = 没有。
     @Published private(set) var milestone: ListenMilestone?
+    /// 彩蛋链接 `lyrimuse://confetti` 撒过几把(`NotchConfettiCenter`),碎屑视图看它变了就落一把。
+    @Published private(set) var confettiBursts = 0
     /// 换歌翻牌:此刻从刘海里掉出来的那条歌名(见 applyReveal);nil = 没有。
     @Published private(set) var trackDrop: NotchTrackDrop?
     /// 换歌翻牌:最近一次揭晓的曲目(`NotchTrackDropRules.key`,见 applyReveal)。耳朵里的封面换歌后等揭晓了同一首才翻。
@@ -93,6 +95,8 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
     /// 「全屏时隐藏」(`NotchVisibility.fullScreenHides`)的结论,由 `applyFullScreenCover` 写入,进
     /// updateActualVisibility 的判据。主实例和镜像副本各看自己那块屏,别的屏全屏不算。
     private var coveredByFullScreen = false
+    /// 「全屏时隐藏」开关,由 `applyFullScreenCover` 按订阅参数写入(回读 AppSettings 在订阅回调里是旧值)。
+    private var hideInFullScreenEnabled = AppSettings.shared.notchHideInFullScreen
     /// 「纯音乐/无歌词时收起歌词行」开着、这首没有歌词(`NoLyricsAutoHide.hides`),由 init 里 `$notchCollapseLyricsWhenNoLyrics` 那条订阅写入,
     /// 跟三档一起算出 `showsLyrics`。每个实例(含镜像副本)各自订阅。
     private var lyricsCollapsedForNoLyrics = false
@@ -210,11 +214,13 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
     @Published private(set) var soundVolume: Int? = PlaybackCoordinator.shared.soundVolume
     /// 卡拉OK效果开着没有:快捷操作那颗键的点亮状态。
     @Published private(set) var karaokeOn: Bool = AppSettings.shared.notchLyricsKaraoke
-    /// 「在 Last.fm 上喜欢」能不能点(连着 Last.fm、在放歌)、当前这首喜欢了没有。这扇灵动岛开着、展开时画快捷操作、
-    /// 格子里放了这颗键才去读状态(`LastfmLoveModel.retain` / `release` 成对,见 `isVisible` 那条订阅)。
-    @Published private(set) var lastfmLoveAvailable: Bool = LastfmLoveModel.shared.target != nil
-    @Published private(set) var lastfmLoved: Bool? = LastfmLoveModel.shared.loved
-    private var retainsLastfmLove = false
+    /// 「喜欢」能不能点(统计来源那一边写得了、在放歌)、打到哪个服务、当前这首喜欢了没有(`ListeningLoveCoordinator`)。这扇灵动岛开着、
+    /// 展开时画快捷操作、格子里放了这颗键才去读状态(`retain` / `release` 成对,见 `isVisible` 那条订阅)。
+    @Published private(set) var loveAvailable: Bool = ListeningLoveCoordinator.shared.available
+    @Published private(set) var loveService: ListeningService? = ListeningLoveCoordinator.shared.service
+    @Published private(set) var loved: Bool? = ListeningLoveCoordinator.shared.loved
+    @Published private(set) var loveFailed: Bool = ListeningLoveCoordinator.shared.failed
+    private var retainsLove = false
     /// 展开时多行歌词那一格的高度(关着「多行歌词」为 0),由三项设置合成(`AppSettings.notchExpandedLyricListHeight`)。
     /// 窗口高度跟着它:订阅里先写镜像、再重算几何,`recomputeGeometry` 读镜像(同 `lyricRowHeight`)。
     @Published private(set) var expandedLyricListHeight: CGFloat = AppSettings.shared.notchExpandedLyricListHeight
@@ -222,8 +228,8 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
     /// 此刻有没有一首曲目 —— 决定歌词行整行占不占高度(见协议 NotchChromeSource.hasTrack)。
     /// 由 CombineLatest3 一次给全三个值,不存在"回头读存储属性拿到旧值"那个坑。
     @Published private(set) var hasTrack: Bool = false
-    /// 空闲面板此刻的高度,见协议 `NotchChromeSource.idlePanelHeight`。
-    @Published private(set) var idlePanelHeight: CGFloat = NotchIdleLastTrack.panelHeight(track: nil, quote: nil, promptShowing: false)
+    /// 空闲面板左边画什么(定高度那几档),见协议 `NotchChromeSource.idlePanelShape`。
+    @Published private(set) var idlePanelShape: NotchIdlePanelShape = .empty
 
     /// 有没有曲目的判据:歌名、歌手有一个不空,或正在放广告。设置页编辑台的预览(`NotchPreviewChrome`)用同一个。
     static func trackPresent(title: String, artist: String, isAdBreak: Bool) -> Bool {
@@ -437,7 +443,14 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
         // 尺寸完全由 recomputeGeometry 手动管理(窗口和 hostingView 的 frame 都是),
         // 默认 .standardBounds 的 intrinsic 尺寸汇报没有任何消费者,关掉(悬浮窗那边同样关着)。
         hosting.sizingOptions = []
-        panel.contentView = hosting
+        // 宿主不直接做 contentView,套一层普通容器(崩溃 C12):SwiftUI App 生命周期下,NSHostingView 一旦是窗口的
+        // contentView 就装上窗口尺寸桥(WindowSizeBridge),每次窗口布局都按 SwiftUI 算的最小 / 最大尺寸改窗口,
+        // 跟上面 sizingOptions 设成什么无关(本机逆向 animatesWindowRootSize 的判断条件、探针实测)。这扇窗的尺寸
+        // 全归 recomputeGeometry 管,那座桥只会跟它抢;27.2.1 上它把宽度一趟趟放大到 20 多亿撞 AppKit 断言。
+        // 做子视图时 SwiftUI 不装这座桥。见 05 章决策 209。
+        let container = NotchHostContainerView(frame: NSRect(origin: .zero, size: panel.frame.size))
+        container.addSubview(hosting)
+        panel.contentView = container
         hostingView = hosting
         passThrough = NotchLyricRowPassThrough(
             window: panel, hostView: hosting,
@@ -529,12 +542,12 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
             }
             .store(in: &subscriptions)
 
-        // 空闲面板三档高度:上次那首、挑出的那句、「发现新播放器」提议一起定,存 sink 参数值。
+        // 空闲面板左边画什么:上次那首、挑出的那句、「发现新播放器」提议一起定,存 sink 参数值。
         let idleTrack = NotchIdleLastTrack.shared
         Publishers.CombineLatest3(idleTrack.$track, idleTrack.$quote, NotchUnknownPlayerPrompt.shared.$offer)
             .sink { [weak self] track, quote, offer in
-                let height = NotchIdleLastTrack.panelHeight(track: track, quote: quote, promptShowing: offer != nil)
-                if self?.idlePanelHeight != height { self?.idlePanelHeight = height }
+                let shape = NotchIdleLastTrack.panelShape(track: track, quote: quote, promptShowing: offer != nil)
+                if self?.idlePanelShape != shape { self?.idlePanelShape = shape }
             }
             .store(in: &subscriptions)
 
@@ -564,6 +577,13 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
         }
         .store(in: &subscriptions)
         ListenMilestoneCenter.shared.registerSurface(self) { [weak self] in self?.canShowMilestone ?? false }
+        // 彩蛋链接的碎屑:在不在屏同报喜的判法,不在屏的实例不撒。
+        NotchConfettiCenter.shared.bursts.sink { [weak self] in
+            guard let self, self.canShowMilestone else { return }
+            self.confettiBursts &+= 1
+        }
+        .store(in: &subscriptions)
+        NotchConfettiCenter.shared.registerSurface(self) { [weak self] in self?.canShowMilestone ?? false }
 
         // 换歌翻牌的「掉歌名」:歌名 / 歌手 / 广告 / 在不在等开播去抖 300ms(常常一前一后到)再判。存 sink 参数值,理由同上。
         // 去抖挂主队列、别挂 RunLoop.main:菜单栏菜单开着时主线程在事件跟踪模式里转,RunLoop.main 的计时器要等菜单关了才走(见 05 章决策 67)。
@@ -802,12 +822,20 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
             self?.karaokeOn = on
         }
         .store(in: &subscriptions)
-        LastfmLoveModel.shared.$target.map { $0 != nil }.removeDuplicates().sink { [weak self] available in
-            self?.lastfmLoveAvailable = available
+        ListeningLoveCoordinator.shared.$available.removeDuplicates().sink { [weak self] available in
+            self?.loveAvailable = available
         }
         .store(in: &subscriptions)
-        LastfmLoveModel.shared.$loved.removeDuplicates().sink { [weak self] loved in
-            self?.lastfmLoved = loved
+        ListeningLoveCoordinator.shared.$service.removeDuplicates().sink { [weak self] service in
+            self?.loveService = service
+        }
+        .store(in: &subscriptions)
+        ListeningLoveCoordinator.shared.$loved.removeDuplicates().sink { [weak self] loved in
+            self?.loved = loved
+        }
+        .store(in: &subscriptions)
+        ListeningLoveCoordinator.shared.$failed.removeDuplicates().sink { [weak self] failed in
+            self?.loveFailed = failed
         }
         .store(in: &subscriptions)
         AppSettings.shared.$showLyricsInMenuBar.removeDuplicates().sink { [weak self] on in
@@ -863,16 +891,21 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
             .combineLatest($expandedShowsQuickActions, $quickSlots)
             .map { visible, shows, slots in visible && shows && slots.placed.contains(.lastfmLove) }
             .removeDuplicates()
-            .sink { [weak self] wants in self?.setLastfmLoveDemand(wants) }
+            .sink { [weak self] wants in self?.setLoveDemand(wants) }
         .store(in: &subscriptions)
-        // 头部那排没了(灵动岛关了 / 看不见了、没有曲目、关了「快捷操作」)就退出就地编辑。
-        $isVisible
-            .combineLatest($isSurfaceVisible, $hasTrack, $expandedShowsQuickActions)
-            .map { NotchQuickEdit.allowed(visible: $0, surfaceVisible: $1, hasTrack: $2, showsQuickActions: $3) }
+        // 那排没了(灵动岛关了 / 看不见了、关了「快捷操作」、空闲卡片换成新播放器提议)就退出就地编辑。
+        Publishers.CombineLatest4($isVisible, $isSurfaceVisible, $hasTrack, $expandedShowsQuickActions)
+            .combineLatest($idlePanelShape)
+            .map { NotchQuickEdit.allowed(visible: $0.0, surfaceVisible: $0.1, hasTrack: $0.2, showsQuickActions: $0.3,
+                                          idlePromptShowing: $1.promptShowing) }
             .removeDuplicates()
             .sink { [weak self] allowed in
                 if !allowed { self?.exitQuickEdit(.unavailable) }
             }
+        .store(in: &subscriptions)
+        // 有没有曲目一变,那排就在头部和空闲卡片之间换了地方、看得见的格数也跟着变:退出编辑。
+        $hasTrack.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in self?.exitQuickEdit(.unavailable) }
         .store(in: &subscriptions)
         // 音浪没了(灵动岛关了 / 看不见了、没有曲目、关了音浪)、进了就地编辑就收回声音面板;音浪换了耳朵,面板对不上了也收回。
         Publishers.CombineLatest4($isVisible, $isSurfaceVisible, $hasTrack, $showsEqualizer)
@@ -1008,14 +1041,14 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
-    /// 换一扇新窗口摆到当前桌面:托管视图整块搬过去(SwiftUI 树和里面的播放、歌词状态不重建),控制器、换句闸、
+    /// 换一扇新窗口摆到当前桌面:托管视图连同外面那层容器整块搬过去(SwiftUI 树和里面的播放、歌词状态不重建),控制器、换句闸、
     /// 窗口位置都不动。别改成在旧窗口上重设 `collectionBehavior` 或 `orderOut` 再 `orderFront`:出问题的系统上那样回不到
     /// 当前桌面(05 章决策 188)。
     ///
     /// `ignoresMouseEvents` 只在旧窗口是 true 时照搬:新窗口显式设成 false 会连透明处都接点击(05 章决策 126),
     /// 不设时透明像素照旧穿透;显式管点击的由 `passThrough.refresh()` 按此刻的指针位置重设。
     private func replacePanelForActiveSpace(from oldPanel: NotchLyricsWindow) -> NotchLyricsWindow? {
-        guard let hostingView = oldPanel.contentView else {
+        guard let hostContainer = oldPanel.contentView else {
             Self.spaceLog.error("space recovery cannot replace panel without its content view")
             return nil
         }
@@ -1033,7 +1066,7 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
         NotchSoundPanelWindow.shared.close(ifOwner: oldPanel, reason: .spaceChanged)
         NotchQuickAddPanel.shared.close(ifOwner: oldPanel)
         oldPanel.contentView = nil
-        replacement.contentView = hostingView
+        replacement.contentView = hostContainer
         if let occlusionObserver {
             NotificationCenter.default.removeObserver(occlusionObserver)
             self.occlusionObserver = nil
@@ -1252,7 +1285,7 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
 
     private var quickEditAllowed: Bool {
         NotchQuickEdit.allowed(visible: isVisible, surfaceVisible: isSurfaceVisible, hasTrack: hasTrack,
-                               showsQuickActions: expandedShowsQuickActions)
+                               showsQuickActions: expandedShowsQuickActions, idlePromptShowing: idlePanelShape.promptShowing)
     }
 
     /// 进入就地编辑:长按、右键(窗口那层)和 `debug/notch-quick-edit?enter=1` 都走这里。卡片撑着展开、头部画两行格子。
@@ -1282,21 +1315,21 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
     func quickEditRemove(_ cell: NotchQuickEdit.Cell) {
         guard quickEditing else { return }
         AppSettings.shared.notchQuickSlots = AppSettings.shared.notchQuickSlots.editClearing(
-            row: cell.row, slot: cell.slot, visibleSlots: expandedQuickVisibleSlots)
+            row: cell.row, slot: cell.slot, visibleSlots: quickVisibleSlots)
     }
 
     /// 拖动松手 / `move=&to=`:两格对调。两头都得是看得见的格子。
     func quickEditMove(_ from: NotchQuickEdit.Cell, to: NotchQuickEdit.Cell) {
         guard quickEditing else { return }
         AppSettings.shared.notchQuickSlots = AppSettings.shared.notchQuickSlots.editMoving(
-            fromRow: from.row, fromSlot: from.slot, toRow: to.row, toSlot: to.slot, visibleSlots: expandedQuickVisibleSlots)
+            fromRow: from.row, fromSlot: from.slot, toRow: to.row, toSlot: to.slot, visibleSlots: quickVisibleSlots)
     }
 
     /// 「+」列表里点一颗 / `add=`:放进那一格,没给格子放进第一个空格;放完关列表。
     func quickEditAdd(_ action: NotchQuickAction, at cell: NotchQuickEdit.Cell?) {
         guard quickEditing else { return }
         AppSettings.shared.notchQuickSlots = AppSettings.shared.notchQuickSlots.editAdding(
-            action, row: cell?.row, slot: cell?.slot, visibleSlots: expandedQuickVisibleSlots)
+            action, row: cell?.row, slot: cell?.slot, visibleSlots: quickVisibleSlots)
         NotchQuickAddPanel.shared.close(ifOwner: window)
     }
 
@@ -1311,7 +1344,7 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
             NotchQuickAddPanel.shared.close(ifOwner: window)
             return
         }
-        let visibleSlots = expandedQuickVisibleSlots
+        let visibleSlots = quickVisibleSlots
         guard quickEditing, let window, let card = cardScreenFrame,
               AppSettings.shared.notchQuickSlots.firstEmpty(visibleSlots: visibleSlots) != nil else { return }
         let anchorMidX = (window as? NotchLyricsWindow)?.quickAddScreenRect?.midX ?? card.minX + 40
@@ -1324,6 +1357,13 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
                 self?.setQuickAddHovered(false)
             })
         quickAddPanelOpen = true
+    }
+
+    /// 「+」挪了(`NotchQuickEditGrid` 报上来的布局位置,窗口根视图坐标):列表开着就横向对准它。
+    func quickAddAnchorMoved(midX: CGFloat) {
+        guard quickAddPanelOpen, let window, let root = window.contentView else { return }
+        let x = window.convertPoint(toScreen: root.convert(NSPoint(x: midX, y: 0), to: nil)).x
+        NotchQuickAddPanel.shared.follow(anchorMidX: x, owner: window)
     }
 
     private func setQuickAddHovered(_ hovered: Bool) {
@@ -1664,7 +1704,8 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
         let earLines = NotchEarLyricLines.resolve(
             left: leftEarModule.earLyric, right: rightEarModule.earLyric,
             currentOnLeft: NotchEarLyricLines.currentOnLeft(coordinator.notchLyrics, secondary: shown, showsCurrentLine: current != nil))
-        return ["passThrough": passThrough?.isActive ?? false, "ignoresMouseEvents": window?.ignoresMouseEvents ?? false,
+        return ["activeScreen": activeScreen.debugState,
+                "passThrough": passThrough?.isActive ?? false, "ignoresMouseEvents": window?.ignoresMouseEvents ?? false,
                 "managesHitTesting": passThrough?.managesHitTesting ?? false,
                 "pointerMonitors": passThrough?.monitorsInstalled ?? false, "surfaceVisible": isSurfaceVisible,
                 "windowNumber": window?.windowNumber ?? 0, "onActiveSpace": window?.isOnActiveSpace ?? false,
@@ -1702,9 +1743,13 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
                 "quickAddPanelFrame": NotchQuickAddPanel.shared.frame(ifOwner: window).map {
                     [$0.minX, $0.minY, $0.width, $0.height] as Any } ?? NSNull(),
                 "quickSlots": AppSettings.shared.notchQuickSlots.stored.map { $0.joined(separator: ",") },
-                "quickVisibleSlots": expandedQuickVisibleSlots,
+                "quickVisibleSlots": quickVisibleSlots,
+                "idleQuickLead": hasTrack ? [] : idleQuickLead.map(\.rawValue),
+                "idlePanelHeight": idlePanelHeight,
                 "quickRowRects": ((window as? NotchLyricsWindow)?.quickMarkerRects(.row) ?? []).map {
                     [$0.minX, $0.minY, $0.width, $0.height] },
+                "quickAddRect": ((window as? NotchLyricsWindow)?.quickMarkerRects(.add).first).map {
+                    [$0.minX, $0.minY, $0.width, $0.height] as Any } ?? NSNull(),
                 "cardFrame": cardScreenFrame.map { [$0.minX, $0.minY, $0.width, $0.height] as Any } ?? NSNull()]
     }
 
@@ -2116,6 +2161,10 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
     static let debugGeometryChanged = Notification.Name("me.yudaotor.lyrimuse.notch-debug-geometry")
 
     private func updateActualVisibility(isPlayingNow: Bool) {
+        // 该做哪一步由 Core 的 NotchVisibility 决定(selftest 覆盖),这里只执行。
+        let shouldShow = NotchVisibility.shouldShow(isVisible: isVisible, hideWhenNotPlaying: hideWhenNotPlaying,
+                                                    isPlaying: isPlayingNow, alertHold: alertHold,
+                                                    coveredByFullScreen: coveredByFullScreen)
         // 跟随当前窗口:显示状态定下来之后同步要不要盯焦点屏(主实例才盯),换屏放在这一步执行完之后。
         defer {
             syncFeedGate()
@@ -2125,17 +2174,24 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
                     alertHold: alertHold, coveredByFullScreen: false)
                 syncActiveScreenTracking()
             }
+            syncFullScreenInterest(shouldShow: shouldShow)
         }
-        // 该做哪一步由 Core 的 NotchVisibility 决定(selftest 覆盖),这里只执行。
-        let shouldShow = NotchVisibility.shouldShow(isVisible: isVisible, hideWhenNotPlaying: hideWhenNotPlaying,
-                                                    isPlaying: isPlayingNow, alertHold: alertHold,
-                                                    coveredByFullScreen: coveredByFullScreen)
         let step = NotchVisibility.step(shouldShow: shouldShow, isVisible: isVisible,
                                         lastApplied: lastAppliedShouldShow, isVanished: isVanished,
                                         reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
                                         hasPendingHide: pendingHideWork != nil)
         switch step {
         case .show(let orderFront, let replayReveal):
+            // 补查停表期间前台可能已进无边框全屏:等一次新结果再上屏,不然 .screenSaver 层的卡片先在游戏上闪一下再藏。
+            if orderFront, !presentsOnLockScreen, hideInFullScreenEnabled {
+                FullScreenSpaceMonitor.shared.setInterested(self, true)
+                if !FullScreenSpaceMonitor.shared.whenBorderlessFresh({ [weak self] in
+                    guard let self else { return }
+                    self.updateActualVisibility(isPlayingNow: self.isPlayingNow)
+                }) {
+                    return
+                }
+            }
             // 中途又播放了:挂着的延迟隐藏作废。
             cancelPendingHide()
             // 先加出场动画计数再 orderFront / 翻 isVanished —— 同一事务里 SwiftUI 看到的第一帧就是裁剪到
@@ -2390,15 +2446,27 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
     }
 
     private func applyFullScreenCover(enabled: Bool, displays: Set<String>) {
+        hideInFullScreenEnabled = enabled
         let screen = resolvedScreen()
         let covered = FullScreenSpaces.covers(
             screenID: screen.flatMap(ScreenIdentity.id(of:)),
             isMainScreen: screen != nil && screen == NSScreen.screens.first,
             fullScreenDisplays: displays)
         let hide = !presentsOnLockScreen && NotchVisibility.fullScreenHides(enabled: enabled, coveredByFullScreenApp: covered)
-        guard hide != coveredByFullScreen else { return }
+        guard hide != coveredByFullScreen else {
+            // 开关翻了、遮挡结论没变(没在全屏里):登记跟着开关走。
+            syncFullScreenInterest(shouldShow: lastAppliedShouldShow == true)
+            return
+        }
         coveredByFullScreen = hide
         updateActualVisibility(isPlayingNow: PlaybackCoordinator.shared.isPlayingSmoothed)
+    }
+
+    /// 无边框全屏补查的消费者:「全屏时隐藏」开着,窗口摆着或只因全屏藏着(后者靠补查在全屏退出时放回来)。开关关着时
+    /// 灵动岛在 `.screenSaver` 层、不用抬,补查结果它用不上。见 04 章决策 132。
+    private func syncFullScreenInterest(shouldShow: Bool) {
+        FullScreenSpaceMonitor.shared.setInterested(
+            self, !presentsOnLockScreen && isVisible && hideInFullScreenEnabled && (shouldShow || coveredByFullScreen))
     }
 
     /// 这个实例贴哪块屏:副本贴它被钉的那块,主实例走全局的 targetScreen()。
@@ -2450,15 +2518,17 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
     func teardown() {
         cancelPendingHide()
         ListenMilestoneCenter.shared.unregisterSurface(self)
+        NotchConfettiCenter.shared.unregisterSurface(self)
+        FullScreenSpaceMonitor.shared.setInterested(self, false)
         pendingShrinkWork?.cancel()
         pendingShrinkWork = nil
         window?.orderOut(nil)
         releaseCardCursor()
         subscriptions.removeAll()
         setEditorialDemand(false)
-        if retainsLastfmLove {
-            retainsLastfmLove = false
-            LastfmLoveModel.shared.release()
+        if retainsLove {
+            retainsLove = false
+            ListeningLoveCoordinator.shared.release()
         }
         NotchEditorialPanel.shared.close(ifOwner: window)
         revealGate.cancel()
@@ -2488,11 +2558,11 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
         hostingView = nil
     }
 
-    /// 画得出「在 Last.fm 上喜欢」时才让 `LastfmLoveModel` 去读这首喜欢没喜欢,画不出就放手(retain / release 成对)。
-    private func setLastfmLoveDemand(_ wants: Bool) {
-        guard wants != retainsLastfmLove else { return }
-        retainsLastfmLove = wants
-        if wants { LastfmLoveModel.shared.retain() } else { LastfmLoveModel.shared.release() }
+    /// 画得出「喜欢」那颗键时才让 `ListeningLoveCoordinator` 去读这首喜欢没喜欢,画不出就放手(retain / release 成对)。
+    private func setLoveDemand(_ wants: Bool) {
+        guard wants != retainsLove else { return }
+        retainsLove = wants
+        if wants { ListeningLoveCoordinator.shared.retain() } else { ListeningLoveCoordinator.shared.release() }
     }
 
     // 顶边固定贴在屏幕最顶端(screen.frame.maxY)、水平居中对齐刘海中心点、总高度 =
@@ -2567,6 +2637,7 @@ final class NotchLyricsWindowController: NSWindowController, ObservableObject, N
             // 歌词那一格按两种排法里高的那种留:这首有歌词、开着多行歌词时是列表,别的歌照旧是一行歌词。
             height: max(geo.notchHeight + max(lyricRowHeight, expandedLyricListHeight) + expandedExtraHeightMax,
                         geo.notchHeight + NotchMetrics.milestonePanelHeight + NotchMetrics.milestoneConfettiReach,
+                        geo.notchHeight + NotchExpandedMetrics.quickEditMaxHeight,
                         geo.notchHeight + NotchExpandedMetrics.idlePanelMaxHeight) + margin)
         // 必须先取成整点,规则跟 AppKit 自己对窗口 frame 做的一致(实测:原点向下取整、宽高
         // 向上取整)。刘海高度 `safeAreaInsets.top` 在部分机型 / 缩放档下带小数(如 33.5),

@@ -50,8 +50,10 @@ public final class EnrichCacheStore: ObservableObject {
         /// 这首的封面(缓存里的 `cover_url`:播放器送来的存成本机文件,其余是各家图床的地址);没有为 nil。
         public let coverURL: URL?
         public let lyricsSource: String
-        /// 这份歌词在源网站上的页面(`lyrics_source_url`,只有 Megalobiz、AMLL 给),详情页来源胶囊的链接用,见 `LyricsSourceLink`。
+        /// 这份歌词在源网站上的页面(`lyrics_source_url`,只有 `LyricsSourceLink.pageHosts` 里的源给),详情页来源胶囊的链接用。
         public let lyricsSourceURL: String
+        /// 这份歌词要跟着显示的出处(`lyrics_credit`,只有纯文本时是 `plain_lyrics_credit`),详情页的署名用,见 `LyricsCredit`。
+        public let lyricsCredit: LyricsCredit?
         public let hasWordTiming: Bool
         public let isManual: Bool
         /// 这份手改是从同一首歌的另一条写法同步来的副本时,原件的键(`lyrics_entity_origin`);不是副本时为空。
@@ -159,6 +161,8 @@ public final class EnrichCacheStore: ObservableObject {
         let looseKey: String
         /// 条目上的实体 id(`song`),没有为空。同曲写法计数(`songVersionCounts`)按它数。
         let songID: String
+        /// 引擎记的语种(`song_language`)里预览要分开处理的粤语、台语,其余为 `.other`。
+        let songLanguage: PreviewSongLanguage
 
         init(
             key: String,
@@ -173,6 +177,7 @@ public final class EnrichCacheStore: ObservableObject {
             coverURL: URL?,
             lyricsSource: String,
             lyricsSourceURL: String = "",
+            lyricsCredit: LyricsCredit? = nil,
             hasWordTiming: Bool,
             isManual: Bool,
             manualOrigin: String = "",
@@ -199,7 +204,8 @@ public final class EnrichCacheStore: ObservableObject {
             searchAlbumLower: String,
             reportedNames: [SongVersions.ReportedName] = [],
             songID: String = "",
-            lyricsScore: Int = 0
+            lyricsScore: Int = 0,
+            songLanguage: PreviewSongLanguage = .other
         ) {
             self.key = key
             self.artist = artist
@@ -213,6 +219,7 @@ public final class EnrichCacheStore: ObservableObject {
             self.coverURL = coverURL
             self.lyricsSource = lyricsSource
             self.lyricsSourceURL = lyricsSourceURL
+            self.lyricsCredit = lyricsCredit
             self.hasWordTiming = hasWordTiming
             self.isManual = isManual
             self.manualOrigin = manualOrigin
@@ -241,6 +248,7 @@ public final class EnrichCacheStore: ObservableObject {
             self.looseKey = EnrichCacheKeys.looseKey(key)
             self.songID = songID
             self.lyricsScore = lyricsScore
+            self.songLanguage = songLanguage
         }
 
         /// 只给排序/筛选归并用(normPrimaryArtist、EnrichCacheStore.artistMap→distinctArtists→筛选下拉),
@@ -434,9 +442,8 @@ public final class EnrichCacheStore: ObservableObject {
     }
 
     private nonisolated static func fileFingerprint(_ url: URL) -> FileFingerprint? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let mtime = attrs[.modificationDate] as? Date else { return nil }
-        return FileFingerprint(mtime: mtime, size: (attrs[.size] as? NSNumber)?.int64Value ?? 0)
+        guard let info = FileIO.fileStat(url) else { return nil }
+        return FileFingerprint(mtime: info.modified, size: Int64(info.size))
     }
 
     /// 在飞的那次 reload。设置页「歌词库」卡和歌词管理各自轮询、App 激活时也各调一次,扫库跑着的时候
@@ -843,8 +850,7 @@ public final class EnrichCacheStore: ObservableObject {
     // 这两个纯函数只碰 FileManager/URL,不touch 任何 actor 隔离状态,标 nonisolated
     // 避免编译器在严格并发检查下要求这里额外 await。
     private nonisolated static func fileSizeBytes(_ url: URL) -> Int64 {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return 0 }
-        return (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        Int64(FileIO.fileStat(url)?.size ?? 0)
     }
 
     private nonisolated static func directorySizeBytes(_ dir: URL) -> Int64 {
@@ -1140,8 +1146,7 @@ public final class EnrichCacheStore: ObservableObject {
         for base in [EnrichCacheKeys.sanitizeFilename(key), EnrichCacheKeys.disambiguatedName(forKey: key)] {
             var latest: Date?
             for suffix in EnrichCacheKeys.lyricsFileSuffixes {
-                guard let date = (try? FileManager.default.attributesOfItem(
-                    atPath: dir.appendingPathComponent(base + suffix).path))?[.modificationDate] as? Date else { continue }
+                guard let date = FileIO.modificationDate(dir.appendingPathComponent(base + suffix)) else { continue }
                 if latest.map({ date > $0 }) ?? true { latest = date }
             }
             if let latest { return latest }
@@ -1237,6 +1242,7 @@ public final class EnrichCacheStore: ObservableObject {
             coverURL: ManagerCoverURL.from(entry),
             lyricsSource: entry["lyrics_source"] as? String ?? "",
             lyricsSourceURL: entry["lyrics_source_url"] as? String ?? "",
+            lyricsCredit: LyricsCredit(json: entry[EnrichCacheSlim.hasMainLyrics(entry) ? "lyrics_credit" : "plain_lyrics_credit"]),
             hasWordTiming: bodyFields.contains(.yrc),
             isManual: entry["manual_lyrics"] as? Bool ?? false,
             manualOrigin: entry["lyrics_entity_origin"] as? String ?? "",
@@ -1263,7 +1269,8 @@ public final class EnrichCacheStore: ObservableObject {
             searchAlbumLower: displayAlbum.lowercased(),
             reportedNames: SongVersions.reportedNames(entry: entry),
             songID: entry["song"] as? String ?? "",
-            lyricsScore: entry["lyrics_score"] as? Int ?? 0
+            lyricsScore: entry["lyrics_score"] as? Int ?? 0,
+            songLanguage: PreviewSongLanguage(engineCode: entry["song_language"] as? String ?? "")
         )
     }
 
@@ -1410,9 +1417,24 @@ public final class EnrichCacheStore: ObservableObject {
         return result
     }
 
+    /// 这一条译文的语言(`lyrics_tr_lang`,在索引里,不用补正文),不详时为空。
+    public func translationLanguage(for key: String) -> String {
+        raw[key]?["lyrics_tr_lang"] as? String ?? ""
+    }
+
     /// 这一条借来的假名标注(`lyrics_kana`,在索引里,不用补正文),没有时为空。
     public func kanaDonor(for key: String) -> String {
         raw[key]?["lyrics_kana"] as? String ?? ""
+    }
+
+    /// 这一条用户手改的假名标注(`lyrics_kana_user`,在索引里),没有时为空。
+    public func kanaUser(for key: String) -> String {
+        raw[key]?["lyrics_kana_user"] as? String ?? ""
+    }
+
+    /// 这一条用户手改过的那几句罗马音的指纹(`lyrics_roma_user`,在索引里),没有时为空。
+    public func romaUser(for key: String) -> String {
+        raw[key]?["lyrics_roma_user"] as? String ?? ""
     }
 
     /// 这一条在哪些播放器里放时改用它自家平台那份(bundle id → 那份,`player_lyrics`,在索引里):只留换了正文、而且是对着
@@ -1482,7 +1504,8 @@ public final class EnrichCacheStore: ObservableObject {
     ///   - bg: 采纳候选时这条候选的背景人声轨(`Candidate.lyricsBG`);nil = 不是采纳候选。
     ///   - trLang: 采纳候选时这条候选的译文语言(`Candidate.lyricsTrLang`);nil = 不动。
     ///   - trFrom: 采纳候选时这条候选的译文借自哪个源(`Candidate.lyricsTrFrom`);空 = 自带的。
-    ///   - sourceURL: 采纳候选时这条候选在源网站上的页面(`Candidate.sourceURL`,只有 Megalobiz、AMLL 有);空 = 没给,来源没变时引擎留着原来的。
+    ///   - sourceURL: 采纳候选时这条候选在源网站上的页面(`Candidate.sourceURL`,只有 `LyricsSourceLink.pageHosts` 里的源有);空 = 没给,来源没变时引擎留着原来的。
+    ///   - credit: 采纳候选时这条候选的出处(`Candidate.credit`),整份交回引擎;nil = 没给,来源没变时引擎留着原来的。
     ///   - onDevice: 采纳候选时这条候选的正文是不是读自本机(`Candidate.onDevice`);nil = 不是采纳候选,来源没变时引擎留着原来的记录。
     /// - Returns: 引擎有没有执行成功。「采纳候选」的面板等着它
     ///   决定挪不挪「当前使用」徽标、给成功还是失败的回声;失败原因照旧写在 `lastError`。
@@ -1492,10 +1515,10 @@ public final class EnrichCacheStore: ObservableObject {
                          source: String? = nil, markManual: Bool = true,
                          sourceChoice: String? = nil, fromManualPick: Bool = false,
                          bg: String? = nil, trLang: String? = nil, trFrom: String = "", onDevice: Bool? = nil,
-                         sourceURL: String = "") async -> Bool {
+                         sourceURL: String = "", credit: LyricsCredit? = nil) async -> Bool {
         await saveEdit(key: key, lyrics: lyrics, tr: tr, roma: roma, yrc: yrc, source: source, markManual: markManual,
                        sourceChoice: sourceChoice, fromManualPick: fromManualPick, bg: bg, trLang: trLang, trFrom: trFrom,
-                       onDevice: onDevice, sourceURL: sourceURL, undoable: false).ok
+                       onDevice: onDevice, sourceURL: sourceURL, credit: credit, undoable: false).ok
     }
 
     /// 同上,交回引擎的整份结果。`undoable` 为真时引擎留下这首改之前的完整状态,成功时 `undoID` 是撤这一笔用的 id
@@ -1504,7 +1527,7 @@ public final class EnrichCacheStore: ObservableObject {
                   source: String? = nil, markManual: Bool = true,
                   sourceChoice: String? = nil, fromManualPick: Bool = false,
                   bg: String? = nil, trLang: String? = nil, trFrom: String = "", onDevice: Bool? = nil,
-                  sourceURL: String = "", undoable: Bool) async -> EnrichEditChannel.Result {
+                  sourceURL: String = "", credit: LyricsCredit? = nil, kanaUser: String? = nil, undoable: Bool) async -> EnrichEditChannel.Result {
         // 字段规则(译文换了清译文记录、罗马音描述旧正文就清掉、采纳留内容指纹……)都在引擎的
         // applySaveEdit,这里只把参数原样交过去。nil 的参数不传 = 引擎那边不动这个字段。
         var fields: [String: Any] = [
@@ -1518,7 +1541,9 @@ public final class EnrichCacheStore: ObservableObject {
         if let trLang { fields["tr_lang"] = trLang }
         if !trFrom.isEmpty { fields["tr_from"] = trFrom }
         if !sourceURL.isEmpty { fields["source_url"] = sourceURL }
+        if let credit { fields["credit"] = credit.jsonObject }
         if let onDevice { fields["on_device"] = onDevice }
+        if let kanaUser { fields["kana_user"] = kanaUser }
         if undoable { fields["undoable"] = true }
         return await commit("save_edit", fields)
     }
@@ -1602,9 +1627,11 @@ public final class EnrichCacheStore: ObservableObject {
         await savePlainTextEdit(key: key, plainLyrics: plainLyrics, source: source, undoable: false).ok
     }
 
-    /// 同上,交回引擎的整份结果;`undoable` 同 `saveEdit`。
-    func savePlainTextEdit(key: String, plainLyrics: String, source: String, undoable: Bool) async -> EnrichEditChannel.Result {
+    /// 同上,交回引擎的整份结果;`credit`、`undoable` 同 `saveEdit`。
+    func savePlainTextEdit(key: String, plainLyrics: String, source: String, credit: LyricsCredit? = nil,
+                           undoable: Bool) async -> EnrichEditChannel.Result {
         var fields: [String: Any] = ["key": key, "plain_lyrics": plainLyrics, "plain_lyrics_source": source]
+        if let credit { fields["credit"] = credit.jsonObject }
         if undoable { fields["undoable"] = true }
         return await commit("save_plain_text", fields)
     }

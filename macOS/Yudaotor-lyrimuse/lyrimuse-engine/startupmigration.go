@@ -92,10 +92,10 @@ const (
 	// v2:网易云取词在源头补上归并(netease.go),之前存下的网易云原生逐字里的空白词条重扫一遍,见 09 章决策 303。
 	migrationYRCWhitespace        = "yrc_whitespace"
 	migrationYRCWhitespaceVersion = 2
-	// migrationHokkienSongLanguage:存量台语歌补记 SongLanguage、清掉普通话拼音(hokkien.go)。
-	// 改了 lyricsLookHokkien 的判据就 +1。
+	// migrationHokkienSongLanguage:存量台语歌补记 SongLanguage、清掉普通话拼音、没有读音的标上台罗(hokkien.go)。
+	// 改了 lyricsLookHokkien 的判据、或改了 TailoOverrides.txt(先把旧条目拷进 TailoOverridesPrev.txt)就 +1。
 	migrationHokkienSongLanguage        = "hokkien_song_language"
-	migrationHokkienSongLanguageVersion = 2
+	migrationHokkienSongLanguageVersion = 5
 	// migrationCantoneseSongLanguage:存量里歌词是粤语口语、或者读音是粤拼的歌补记 SongLanguage、换成粤拼(cantoneselyrics.go)。
 	// 改了 lyricsLookCantonese / romaLooksJyutping 的判据就 +1。
 	migrationCantoneseSongLanguage        = "cantonese_song_language"
@@ -135,7 +135,7 @@ const (
 	// migrationStaleGeneratedRoma:存量里早先预生成、读音算法改过之后已经过时的读音按现在的算法重算(staleroma.go)。
 	// 改了读音算法(Swift 的 Romanizer、LyricsRomanization 的预处理)就 +1。
 	migrationStaleGeneratedRoma        = "stale_generated_roma"
-	migrationStaleGeneratedRomaVersion = 12
+	migrationStaleGeneratedRomaVersion = 13
 	// migrationWorldRoma:存量里日 / 韩 / 中以外几种文字的歌补预生成读音(worldroma.go)。运行期新解析的在
 	// maybeGenerateHelperRoma 就生成,不再产生。改了 hasWorldReadingScript 的判据就 +1,lyrics-romanize 回包的
 	// world_readings 改成同一个数(补存量认旧 helper 靠它)。
@@ -157,8 +157,9 @@ const (
 	// 新解析的在打分时判废(isCreditOnlyLRC),运行期不再产生。改了 isInstrumentalPlaceholderLyric 的判据
 	// (连同它用的 isRelaxedCreditLine)就 +1。
 	// v2:宽松版署名判据多认中英连写的职务(bilingualCreditLabelRe),见 09 章决策 303。
+	// v3:多认没有填词的 DJ 舞曲那句占位(danceMusicPlaceholders)。
 	migrationInstrumentalPlaceholder        = "instrumental_placeholder"
-	migrationInstrumentalPlaceholderVersion = 2
+	migrationInstrumentalPlaceholderVersion = 3
 	// migrationListenDurations:存量没有时长的条目从收听记录补播放器报的时长(enrich.go migrateListenDurations)。运行期
 	// trackEnrichment 放到没有时长的条目时自己补,不再产生。
 	migrationListenDurations        = "listen_durations"

@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 /// 歌词正文的简繁偏好。只影响**显示**,不动缓存里存的原文 —— 随时切回来都是无损的。
 public enum ChineseVariant: String, CaseIterable, Sendable {
@@ -27,6 +28,13 @@ public enum ChineseVariant: String, CaseIterable, Sendable {
     /// 共用同一个判据之后,这两类不一致都不可能出现:**菜单显示 ⟺ 转换真的会发生**。
     public static func affects(_ text: String) -> Bool {
         !text.isEmpty && Romanizer.containsHan(text) && !Romanizer.looksJapanese(text)
+    }
+
+    /// 设置「歌词 › 语言」的「繁简」卡出不出现:系统首选语言里有中文、界面语言是中文(`uiLanguage` 是界面实际用的语言包)、
+    /// 放过中文歌词,任一成立就出现;已经不是「不转换」时一定出现 —— 歌词正在被转换,开关不能不见。
+    public static func settingsCardShown(readsChinese: Bool, uiLanguage: String, hasSeenChineseLyrics: Bool,
+                                         current: ChineseVariant) -> Bool {
+        readsChinese || UILanguage.isChineseFamilyTag(uiLanguage) || hasSeenChineseLyrics || current != .off
     }
 
     /// 只对**中文**歌词生效,日文歌一律原样返回。
@@ -167,7 +175,7 @@ public enum Romanizer {
     // 的标准做法,kanji 的读音由词典决定,而不是逐字音译。
     private static let japaneseLocale = CFLocaleCreate(
         nil, CFLocaleIdentifier("ja_JP" as CFString))
-    private static let japaneseTokenizers = StringTokenizerPool(
+    static let japaneseTokenizers = StringTokenizerPool(
         unit: kCFStringTokenizerUnitWordBoundary, locale: japaneseLocale)
 
     /// 助词读音修正。は/へ/を 作助词时读 wa/e/o,而分词器给的是**字面**读音 ha/he/wo ——
@@ -295,6 +303,268 @@ public enum Romanizer {
         return out
     }
 
+    /// 只由符号组成的片段(「-」)被分词器读成了词(kara):读音用原文。标点本来就读不出字母,不受影响。见 10 章决策 81。
+    static func readsSymbolAsWord(_ piece: String, _ latin: String) -> Bool {
+        !piece.isEmpty && !piece.contains(where: { $0.isLetter || $0.isNumber || $0.isWhitespace })
+            && latin.contains(where: { $0.isASCII && $0.isLetter })
+    }
+
+    /// 量词连读的读音,下标依次是前面的数为 1…9、十、百、千、何;`plain` 是分词器给量词单独那段的读音里算作量词读法的。
+    private struct CounterForms {
+        let forms: [String]
+        let plain: Set<String>
+    }
+
+    private static let counterForms: [Character: CounterForms] = [
+        "匹": CounterForms(forms: ["ippiki", "nihiki", "sanbiki", "yonhiki", "gohiki", "roppiki", "nanahiki", "happiki",
+                                   "kyuuhiki", "juppiki", "hyappiki", "senbiki", "nanbiki"], plain: ["hiki", "piki", "biki"]),
+        "本": CounterForms(forms: ["ippon", "nihon", "sanbon", "yonhon", "gohon", "roppon", "nanahon", "happon",
+                                   "kyuuhon", "juppon", "hyappon", "senbon", "nanbon"], plain: ["hon", "pon", "bon"]),
+        "杯": CounterForms(forms: ["ippai", "nihai", "sanbai", "yonhai", "gohai", "roppai", "nanahai", "happai",
+                                   "kyuuhai", "juppai", "hyappai", "senbai", "nanbai"], plain: ["hai", "pai", "bai"]),
+        "分": CounterForms(forms: ["ippun", "nifun", "sanpun", "yonpun", "gofun", "roppun", "nanafun", "happun",
+                                   "kyuufun", "juppun", "hyappun", "senpun", "nanpun"], plain: ["fun", "pun"]),
+        "歩": CounterForms(forms: ["ippo", "niho", "sanpo", "yonho", "goho", "roppo", "nanaho", "happo",
+                                   "kyuuho", "juppo", "hyappo", "senpo", "nanpo"], plain: ["ho", "po"]),
+        "回": CounterForms(forms: ["ikkai", "nikai", "sankai", "yonkai", "gokai", "rokkai", "nanakai", "hakkai",
+                                   "kyuukai", "jukkai", "hyakkai", "senkai", "nankai"], plain: ["kai"]),
+        "階": CounterForms(forms: ["ikkai", "nikai", "sangai", "yonkai", "gokai", "rokkai", "nanakai", "hakkai",
+                                   "kyuukai", "jukkai", "hyakkai", "sengai", "nangai"], plain: ["kai", "gai"]),
+        "個": CounterForms(forms: ["ikko", "niko", "sanko", "yonko", "goko", "rokko", "nanako", "hakko",
+                                   "kyuuko", "jukko", "hyakko", "senko", "nanko"], plain: ["ko"]),
+        "曲": CounterForms(forms: ["ikkyoku", "nikyoku", "sankyoku", "yonkyoku", "gokyoku", "rokkyoku", "nanakyoku",
+                                   "hakkyoku", "kyuukyoku", "jukkyoku", "hyakkyoku", "senkyoku", "nankyoku"], plain: ["kyoku"]),
+        "軒": CounterForms(forms: ["ikken", "niken", "sangen", "yonken", "goken", "rokken", "nanaken", "hakken",
+                                   "kyuuken", "jukken", "hyakken", "sengen", "nangen"], plain: ["ken", "gen"]),
+        "件": CounterForms(forms: ["ikken", "niken", "sanken", "yonken", "goken", "rokken", "nanaken", "hakken",
+                                   "kyuuken", "jukken", "hyakken", "senken", "nanken"], plain: ["ken"]),
+        "冊": CounterForms(forms: ["issatsu", "nisatsu", "sansatsu", "yonsatsu", "gosatsu", "rokusatsu", "nanasatsu",
+                                   "hassatsu", "kyuusatsu", "jussatsu", "hyakusatsu", "sensatsu", "nansatsu"], plain: ["satsu"]),
+        "頭": CounterForms(forms: ["ittou", "nitou", "santou", "yontou", "gotou", "rokutou", "nanatou", "hattou",
+                                   "kyuutou", "juttou", "hyakutou", "sentou", "nantou"], plain: ["tou"]),
+        "着": CounterForms(forms: ["icchaku", "nichaku", "sanchaku", "yonchaku", "gochaku", "rokuchaku", "nanachaku",
+                                   "hacchaku", "kyuuchaku", "jucchaku", "hyakuchaku", "senchaku", "nanchaku"], plain: ["chaku"]),
+    ]
+
+    private static let kanjiDigits: [Character: Int] = [
+        "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+    ]
+    private static let kanjiUnits: [Character: Int] = ["十": 10, "百": 100, "千": 1000]
+
+    /// 数词的值:汉字数字(一…九、十、百、千、万)或阿拉伯数字,「何」为 0;逐位写、带「〇」的(二〇二六)按各位拼成的数。
+    /// 逐位写却没有「〇」的(一九九九)、「〇」打头的、汉字和阿拉伯数字混写的、超出 1 亿的返回 nil。
+    static func numeralValue(_ s: String) -> Int? {
+        if s == "何" { return 0 }
+        guard !s.isEmpty else { return nil }
+        if s.contains("〇") { return positionalValue(s) }
+        if s.unicodeScalars.allSatisfy({ asciiDigit($0) != nil }) {
+            let digits = String(String.UnicodeScalarView(s.unicodeScalars.compactMap(asciiDigit)))
+            guard !(digits.count > 1 && digits.hasPrefix("0")), let v = Int(digits), (1..<100_000_000).contains(v)
+            else { return nil }
+            return v
+        }
+        var total = 0, section = 0, digit = 0, lastUnit = Int.max, sawMan = false
+        for ch in s {
+            if let d = kanjiDigits[ch] {
+                guard digit == 0 else { return nil }
+                digit = d
+            } else if let u = kanjiUnits[ch] {
+                guard u < lastUnit else { return nil }
+                section += (digit == 0 ? 1 : digit) * u
+                digit = 0
+                lastUnit = u
+            } else if ch == "万" {
+                section += digit
+                guard !sawMan, section > 0 else { return nil }
+                total = section * 10_000
+                section = 0
+                digit = 0
+                lastUnit = Int.max
+                sawMan = true
+            } else {
+                return nil
+            }
+        }
+        let value = total + section + digit
+        return (1..<100_000_000).contains(value) ? value : nil
+    }
+
+    private static let digitLatin = ["", "ichi", "ni", "san", "yon", "go", "roku", "nana", "hachi", "kyuu"]
+
+    /// 数的读音(三十三 → sanjuusan、三百 → sanbyaku、二千一 → nisen'ichi),0 为空串。
+    static func numeralLatin(_ value: Int) -> String {
+        func below(_ v: Int) -> String {
+            let th = v / 1000, h = v / 100 % 10, t = v / 10 % 10, o = v % 10
+            var out = ""
+            if th > 0 { out += [1: "sen", 3: "sanzen", 8: "hassen"][th] ?? digitLatin[th] + "sen" }
+            if h > 0 {
+                out = joiningMorae(out, [1: "hyaku", 3: "sanbyaku", 6: "roppyaku", 8: "happyaku"][h] ?? digitLatin[h] + "hyaku")
+            }
+            if t > 0 { out = joiningMorae(out, (t == 1 ? "" : digitLatin[t]) + "juu") }
+            return joiningMorae(out, digitLatin[o])
+        }
+        let man = value / 10_000
+        return joiningMorae(man > 0 ? below(man) + "man" : "", below(value % 10_000))
+    }
+
+    /// 两段读音连写:前一段以 n 结尾、后一段以元音、y、n 开头时中间加撇号(sen'ichi、nisen'yon、sen'nana),
+    /// 跟分词器的转写写法一致;不加的话换回假名会读错(senichi → せにち)。
+    static func joiningMorae(_ head: String, _ tail: String) -> String {
+        guard head.hasSuffix("n"), let first = tail.first, "aiueoyn".contains(first) else { return head + tail }
+        return head + "'" + tail
+    }
+
+    /// 数加量词连读的读音(三十三匹 → sanjuusanbiki、二十本 → nijuppon、何回 → nankai):变音只看最后一位。
+    /// 最后一位落在百、千以上的倍数(三百、二千、一万)返回 nil。
+    static func counterLatin(_ value: Int, _ counter: Character) -> String? {
+        guard let forms = counterForms[counter]?.forms else { return nil }
+        if value == 0 { return forms[12] }
+        let ones = value % 10
+        if ones > 0 { return joiningMorae(numeralLatin(value - ones), forms[ones - 1]) }
+        let tens = value / 10 % 10
+        if tens > 0 { return joiningMorae(joiningMorae(numeralLatin(value - tens * 10), tens > 1 ? digitLatin[tens] : ""), forms[9]) }
+        if value == 100 { return forms[10] }
+        if value == 1000 { return forms[11] }
+        return nil
+    }
+
+    private static func isNumeralPiece(_ piece: String) -> Bool {
+        !piece.isEmpty && (piece == "何" || piece.allSatisfy { ch in
+            kanjiDigits[ch] != nil || kanjiUnits[ch] != nil || ch == "万"
+                || (ch.unicodeScalars.count == 1 && asciiDigit(ch.unicodeScalars.first!) != nil)
+        } || positionalValue(piece) != nil)
+    }
+
+    /// 数词(汉字数字、阿拉伯数字、「何」、`readingKanjiZeros` 并好的逐位数)后面紧挨着一个量词(匹、本、杯、分、回、個……)时并成一段,按促音、浊化
+    /// 连读(`counterLatin`)。分词器把量词切开、给固定读音(三匹 → san hiki,本一律读 pon),不随前面的数变音;
+    /// 整段切成一个词、读成人名地名的(三本 mimoto、千歩 chiho)也换。不动的:整段读音以数的读音开头的(十分 juubun、
+    /// 千本 senbon)、量词那段的读音不是量词读法的(百分 bun)、数词前面还连着数字或小数点的、带源假名标注的片段。
+    /// 跟 `numeralReading` 不同,这里按表连读,不把阿拉伯数字换成汉字再分词(三本会读成 mimoto)。见 10 章决策 81。
+    private static func joiningCounterReadings(
+        _ segments: [JapaneseSegment], in text: String, annotated: Set<Int>
+    ) -> [JapaneseSegment] {
+        let ns = text as NSString
+        func piece(_ seg: JapaneseSegment) -> String? {
+            annotated.contains(seg.utf16Start) ? nil : ns.substringIfInBounds(location: seg.utf16Start, length: seg.utf16Length)
+        }
+        guard segments.contains(where: { seg in piece(seg)?.last.map { counterForms[$0] != nil } ?? false }) else {
+            return segments
+        }
+        func joined(_ first: JapaneseSegment, _ last: JapaneseSegment, _ latin: String) -> JapaneseSegment {
+            JapaneseSegment(utf16Start: first.utf16Start, utf16Length: last.utf16End - first.utf16Start, latin: latin,
+                            kana: kanaFromLatin(latin))
+        }
+        func afterNumber(_ i: Int) -> Bool {
+            guard i > 0, segments[i - 1].utf16End == segments[i].utf16Start, let prev = piece(segments[i - 1])
+                ?? ns.substringIfInBounds(location: segments[i - 1].utf16Start, length: segments[i - 1].utf16Length),
+                let ch = prev.last
+            else { return false }
+            return ch.isNumber || ".,．，".contains(ch) || kanjiDigits[ch] != nil || kanjiUnits[ch] != nil || ch == "万"
+        }
+        var out: [JapaneseSegment] = []
+        var i = 0
+        while i < segments.count {
+            var j = i
+            var numeral = ""
+            if !afterNumber(i) {
+                while j < segments.count, j == i || segments[j].utf16Start == segments[j - 1].utf16End,
+                      let p = piece(segments[j]), isNumeralPiece(p), !(j > i && p == "何")
+                {
+                    numeral += p
+                    j += 1
+                }
+            }
+            if j > i, j < segments.count, segments[j].utf16Start == segments[j - 1].utf16End,
+               let p = piece(segments[j]), p.count == 1, let counter = p.first,
+               counterForms[counter]?.plain.contains(segments[j].latin.lowercased()) == true,
+               let value = numeralValue(numeral), let latin = counterLatin(value, counter)
+            {
+                out.append(joined(segments[i], segments[j], latin))
+                i = j + 1
+                continue
+            }
+            let seg = segments[i]
+            if !afterNumber(i), let p = piece(seg), p.count >= 2, let counter = p.last, counterForms[counter] != nil,
+               let value = numeralValue(String(p.dropLast())), let latin = counterLatin(value, counter),
+               !seg.latin.lowercased().hasPrefix(value == 0 ? "nan" : numeralLatin(value))
+            {
+                out.append(joined(seg, seg, latin))
+                i += 1
+                continue
+            }
+            out.append(seg)
+            i += 1
+        }
+        return out
+    }
+
+    /// 逐位写、带「〇」的汉字数字(二〇二四、一〇〇)的值:只由一…九和「〇」组成、两到八位、不以「〇」打头,其余返回 nil。
+    /// 不带「〇」的(七五三)不算,那多半是一个词。
+    static func positionalValue(_ s: String) -> Int? {
+        guard s.count >= 2, s.count <= 8, s.first != "〇", s.contains("〇") else { return nil }
+        var value = 0
+        for ch in s {
+            guard let d = ch == "〇" ? 0 : kanjiDigits[ch] else { return nil }
+            value = value * 10 + d
+        }
+        return value
+    }
+
+    /// 汉字数字里的「〇」:分词器的字典里没有它,单独切成一段、给普通话拼音(líng),日文语境的重分(`rereadingPinyinGuesses`)
+    /// 也读不出来。逐位写、带「〇」的数(二〇二四、一〇〇、二〇)各位的片段并成一段,按数值读(nisen'nijuuyon、hyaku、
+    /// nijuu),后面跟量词的再由 `joiningCounterReadings` 连读;前面挨着数字(含汉字数字、十百千万)、小数点,或后面挨着数字、
+    /// 十百千的(百二〇,混写看不出位值)不并,后面的万、億照常跟着读。不成数的「〇」(单独一个、打头的)跟「零」同读 rei。
+    /// 带源假名标注的片段不动。只在日文语境做:非日文歌的混排行照旧读拼音。见 10 章决策 81。
+    private static func readingKanjiZeros(
+        _ segments: [JapaneseSegment], in text: String, annotated: Set<Int>
+    ) -> [JapaneseSegment] {
+        guard text.contains("〇") else { return segments }
+        let ns = text as NSString
+        func piece(_ seg: JapaneseSegment) -> String? {
+            annotated.contains(seg.utf16Start) ? nil : ns.substringIfInBounds(location: seg.utf16Start, length: seg.utf16Length)
+        }
+        func isDigitRun(_ p: String) -> Bool { !p.isEmpty && p.allSatisfy { kanjiDigits[$0] != nil || $0 == "〇" } }
+        func isNumeralNeighbor(_ location: Int, before: Bool) -> Bool {
+            guard let ch = ns.substringIfInBounds(location: location, length: 1)?.first else { return false }
+            if before { return ch.isNumber || ".,．，・".contains(ch) }
+            return kanjiDigits[ch] != nil || kanjiUnits[ch] != nil || ch == "〇"
+                || (ch.unicodeScalars.count == 1 && asciiDigit(ch.unicodeScalars.first!) != nil)
+        }
+        func zeroOnly(_ seg: JapaneseSegment) -> JapaneseSegment {
+            guard let p = piece(seg), !p.isEmpty, p.allSatisfy({ $0 == "〇" }), looksPinyin(seg.latin) else { return seg }
+            let latin = Array(repeating: "rei", count: p.count).joined(separator: " ")
+            return JapaneseSegment(utf16Start: seg.utf16Start, utf16Length: seg.utf16Length, latin: latin, kana: kanaFromLatin(latin))
+        }
+        var out: [JapaneseSegment] = []
+        var i = 0
+        while i < segments.count {
+            var j = i
+            var digits = ""
+            while j < segments.count, j == i || segments[j].utf16Start == segments[j - 1].utf16End,
+                  let p = piece(segments[j]), isDigitRun(p)
+            {
+                digits += p
+                j += 1
+            }
+            guard j > i else {
+                out.append(segments[i])
+                i += 1
+                continue
+            }
+            let start = segments[i].utf16Start, end = segments[j - 1].utf16End
+            if digits.contains("〇"), let value = positionalValue(digits),
+               !isNumeralNeighbor(start - 1, before: true), !isNumeralNeighbor(end, before: false)
+            {
+                let latin = numeralLatin(value)
+                out.append(JapaneseSegment(utf16Start: start, utf16Length: end - start, latin: latin, kana: kanaFromLatin(latin)))
+            } else {
+                out.append(contentsOf: segments[i..<j].map(zeroOnly))
+            }
+            i = j
+        }
+        return out
+    }
+
     /// 一段日文按分词器切出来的片段:每片带它在原文里的 UTF-16 范围和拉丁读音。
     ///
     /// `japaneseReading` 把这些片段拼成一整行就丢掉了位置信息;要做 Apple Music 那种
@@ -306,6 +576,7 @@ public enum Romanizer {
         public let utf16Length: Int
         public let latin: String
         /// 含汉字的片段的平假名读音(整个片段的,含送假名),给读音样式选了假名时用;不含汉字、拿不到读音的为 nil。
+        /// 已经当了前一个词读音的括号(`glossedLine`)`latin`、`kana` 都是空串:不读,假名那一行里也不留。
         public var kana: String? = nil
         public var utf16End: Int { utf16Start + utf16Length }
 
@@ -430,8 +701,8 @@ public enum Romanizer {
         var cursor = 0
         for seg in segments.sorted(by: { $0.utf16Start < $1.utf16Start }) where seg.utf16End <= units.count {
             let piece = String(utf16CodeUnits: Array(units[seg.utf16Start..<seg.utf16End]), count: seg.utf16Length)
-            guard piece.contains(where: KanaAnnotation.needsAnnotation), seg.utf16Start >= cursor,
-                  let kana = seg.kana else { continue }
+            guard let kana = seg.kana, kana.isEmpty || piece.contains(where: KanaAnnotation.needsAnnotation),
+                  seg.utf16Start >= cursor else { continue }
             out += String(utf16CodeUnits: Array(units[cursor..<seg.utf16Start]), count: seg.utf16Start - cursor) + kana
             spans.append((seg.utf16Start, seg.utf16End, kana.utf16.count))
             cursor = seg.utf16End
@@ -668,12 +939,27 @@ public enum Romanizer {
         _ segs: [JapaneseSegment], original text: String
     ) -> String? {
         guard !segs.isEmpty else { return nil }
-        let joined = joinLatin(mergingVerbatimRuns(segs, in: text).map(\.latin))
+        let joined = joinLatin(droppingSokuon(mergingVerbatimRuns(segs, in: text), in: text).map(\.latin).filter { !$0.isEmpty })
         // 刻意允许返回空串(整行只有促音「っ」这类病态行,归并后读音为空):旧路径
         // romanize(japanese:true) 对它返回 "" 而不落 ICU —— 落 ICU 会产出字面垃圾
         // "~tsu" 被展示出来。只有"读音跟原文一模一样"才算没有信息增量、交还 ICU 路径。
         guard joined != text else { return nil }
         return joined
+    }
+
+    /// 拉丁字母单词前面收尾的促音不双写它的首字母(「あっ baby」→「a baby」,不是「abbaby」),跟行尾的促音一样不出声。
+    private static func droppingSokuon(_ segs: [JapaneseSegment], in text: String) -> [JapaneseSegment] {
+        guard segs.contains(where: { $0.latin.hasSuffix("~tsu") }) else { return segs }
+        let ns = text as NSString
+        return segs.indices.map { i in
+            let seg = segs[i]
+            guard seg.latin.hasSuffix("~tsu"), i + 1 < segs.count,
+                  let next = ns.substringIfInBounds(location: segs[i + 1].utf16Start, length: segs[i + 1].utf16Length),
+                  next == segs[i + 1].latin
+            else { return seg }
+            return JapaneseSegment(utf16Start: seg.utf16Start, utf16Length: seg.utf16Length,
+                                   latin: String(seg.latin.dropLast(4)), kana: seg.kana)
+        }
     }
 
     /// 原文里本来连写、读音又是原样穿透的相邻片段,拼接成整行时不该被拆出空格。
@@ -1033,52 +1319,134 @@ public enum Romanizer {
         _ text: String, marks: [KanaAnnotation.Mark] = [], songLooksJapanese: Bool = true,
         hanRuns: HanRunReading = .latin
     ) -> [JapaneseSegment] {
-        let cf = text as CFString
+        if let line = glossedLine(text, marks: marks) {
+            return line.restoring(readSegments(line.text, marks: line.marks, songLooksJapanese: songLooksJapanese,
+                                               hanRuns: hanRuns, glossed: line.glossed))
+        }
+        return readSegments(text, marks: marks, songLooksJapanese: songLooksJapanese, hanRuns: hanRuns, glossed: [])
+    }
+
+    /// `glossed`:读音由歌词括号给的那几段,非日文歌里也不换成拼音。
+    private static func readSegments(
+        _ text: String, marks: [KanaAnnotation.Mark], songLooksJapanese: Bool, hanRuns: HanRunReading, glossed: [Range<Int>]
+    ) -> [JapaneseSegment] {
         // 整行 UTF-16 只物化一次,供 annotatedReading 的每个 token 共用(没有标注时它
         // 用不到,不白建)。
         let units: [UTF16.CodeUnit]? = marks.isEmpty ? nil : Array(text.utf16)
-        var out = japaneseTokenizers.withTokenizer(for: cf) { tokenizer -> [JapaneseSegment]? in
-            var out: [JapaneseSegment] = []
-            while CFStringTokenizerAdvanceToNextToken(tokenizer) != [] {
-                let r = CFStringTokenizerGetCurrentTokenRange(tokenizer)
-                let piece = CFStringCreateWithSubstring(nil, cf, r) as String? ?? ""
-                var latin = CFStringTokenizerCopyCurrentTokenAttribute(
-                    tokenizer, kCFStringTokenizerAttributeLatinTranscription) as? String ?? ""
-                if let numeral = numeralReading(piece) { latin = numeral }
-                // 歌词源自带的假名标注优先于分词器 —— 多音词该念哪个,标注说了算。
-                let annotatedKanaText = marks.isEmpty ? nil : annotatedKana(
-                    in: text, utf16Start: r.location, utf16Length: r.length, marks: marks,
-                    unitsHint: units)
-                if let kana = annotatedKanaText, let annotated = kana.applyingTransform(.toLatin, reverse: false),
-                   annotated != kana
-                {
-                    latin = annotated.trimmingCharacters(in: .whitespaces)
-                }
-                let kana = piece.contains(where: KanaAnnotation.needsAnnotation)
-                    ? (annotatedKanaText.map(hiragana) ?? kanaFromLatin(latin)) : nil
-                if let fixed = particleLatin(for: piece) { latin = fixed }
-                // 日文行里夹的西里尔、泰文这些片段,分词器给的是逐字母转写,换成各自标准的写法
-                // (跟中文行里夹的同一套,见 10 章决策 49)。
-                if let family = WorldRomanization.dominantFamily(piece), family != .arabic {
-                    latin = WorldRomanization.romanize(piece, song: .other)
-                }
-                if latin.isEmpty {
-                    // 拿不到读音的(标点/拉丁词本身)原样留着 —— 但纯空白不值得占一个片段。
-                    guard !piece.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
-                    latin = piece
-                }
-                // ICU 对促音「っ」会吐出字面的 "~tsu",单片段里也要按双写辅音归并
-                // (mergeSokuon 是按片段序列做的,这里先各自留着,拼接时再交给它)。
-                out.append(JapaneseSegment(
-                    utf16Start: r.location, utf16Length: r.length, latin: latin, kana: kana))
+        var annotatedStarts = Set<Int>()
+        var out: [JapaneseSegment] = []
+        for token in japaneseTokens(text, joining: glossed, marks: marks) {
+            let r = token.range
+            let piece = token.piece
+            var latin = token.latin
+            if let numeral = numeralReading(piece) { latin = numeral }
+            // 歌词源自带的假名标注优先于分词器 —— 多音词该念哪个,标注说了算。
+            let annotatedKanaText = marks.isEmpty ? nil : annotatedKana(
+                in: text, utf16Start: r.location, utf16Length: r.length, marks: marks,
+                unitsHint: units)
+            if let kana = annotatedKanaText, let annotated = kana.applyingTransform(.toLatin, reverse: false),
+               annotated != kana
+            {
+                latin = annotated.trimmingCharacters(in: .whitespaces)
+                annotatedStarts.insert(r.location)
             }
-            return out
-        } ?? []
+            let kana = piece.contains(where: KanaAnnotation.needsAnnotation)
+                ? (annotatedKanaText.map(hiragana) ?? kanaFromLatin(latin)) : nil
+            if let fixed = particleLatin(for: piece) { latin = fixed }
+            if readsSymbolAsWord(piece, latin) { latin = piece }
+            // 日文行里夹的西里尔、泰文这些片段,分词器给的是逐字母转写,换成各自标准的写法
+            // (跟中文行里夹的同一套,见 10 章决策 49)。
+            if let family = WorldRomanization.dominantFamily(piece), family != .arabic {
+                latin = WorldRomanization.romanize(piece, song: .other)
+            }
+            if latin.isEmpty {
+                // 拿不到读音的(标点/拉丁词本身)原样留着 —— 但纯空白不值得占一个片段。
+                guard !piece.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+                latin = piece
+            }
+            // ICU 对促音「っ」会吐出字面的 "~tsu",单片段里也要按双写辅音归并
+            // (mergeSokuon 是按片段序列做的,这里先各自留着,拼接时再交给它)。
+            out.append(JapaneseSegment(
+                utf16Start: r.location, utf16Length: r.length, latin: latin, kana: kana))
+        }
+        let japaneseContext = songLooksJapanese || looksJapaneseSentence(text)
+        if japaneseContext {
+            out = readingKanjiZeros(out, in: text, annotated: annotatedStarts)
+            out = rereadingPinyinGuesses(out, in: text)
+        }
         out = readingUnreadKanji(out, in: text)
         out = mergingNumeralCounters(out, in: text)
-        guard !songLooksJapanese, !looksJapaneseSentence(text) else { return out }
-        return applyCodeSwitchFallback(to: out, in: text, reading: hanRuns)
+        out = joiningCounterReadings(out, in: text, annotated: annotatedStarts)
+        guard !japaneseContext else { return out }
+        return applyCodeSwitchFallback(to: out, in: text, reading: hanRuns, keeping: glossed)
     }
+
+    /// 分词器按整句猜语言,日文 locale 也拦不住:空白隔开的几段纯汉字常被整句猜成中文、给出拼音
+    /// (「大丈夫 大丈夫」「九匹 十匹」)。读成拼音的片段所在那一段(空白隔开)单独再分词,还是拼音就这个片段单独分;
+    /// 都读不出日文读音就留原样。见 10 章决策 80。
+    private static func rereadingPinyinGuesses(_ segs: [JapaneseSegment], in text: String) -> [JapaneseSegment] {
+        let ns = text as NSString
+        func guessedChinese(_ seg: JapaneseSegment) -> Bool {
+            guard looksPinyin(seg.latin),
+                let piece = ns.substringIfInBounds(location: seg.utf16Start, length: seg.utf16Length)
+            else { return false }
+            return containsHan(piece)
+        }
+        guard segs.contains(where: guessedChinese) else { return segs }
+        func reread(_ location: Int, _ length: Int) -> [JapaneseSegment]? {
+            guard length < ns.length, let sub = ns.substringIfInBounds(location: location, length: length) else { return nil }
+            let read = japaneseSegments(sub)
+            guard !read.contains(where: { looksPinyin($0.latin) }) else { return nil }
+            return read.map {
+                JapaneseSegment(utf16Start: $0.utf16Start + location, utf16Length: $0.utf16Length, latin: $0.latin, kana: $0.kana)
+            }
+        }
+        var out: [JapaneseSegment] = []
+        var i = 0
+        while i < segs.count {
+            let seg = segs[i]
+            guard guessedChinese(seg) else {
+                out.append(seg)
+                i += 1
+                continue
+            }
+            var start = seg.utf16Start
+            while start > 0, !isWhitespaceUnit(ns.character(at: start - 1)) { start -= 1 }
+            var end = seg.utf16Start + seg.utf16Length
+            while end < ns.length, !isWhitespaceUnit(ns.character(at: end)) { end += 1 }
+            var j = i
+            while j < segs.count, segs[j].utf16Start < end { j += 1 }
+            var k = i
+            while k > 0, segs[k - 1].utf16Start >= start { k -= 1 }
+            out.removeLast(i - k)
+            let runSegs = segs[k..<j]
+            if let run = reread(start, end - start) {
+                out.append(contentsOf: run)
+            } else {
+                for s in runSegs {
+                    if guessedChinese(s), let alone = reread(s.utf16Start, s.utf16Length) {
+                        out.append(contentsOf: alone)
+                    } else {
+                        out.append(s)
+                    }
+                }
+            }
+            i = j
+        }
+        return out
+    }
+
+    static func isWhitespaceUnit(_ unit: UTF16.CodeUnit) -> Bool {
+        guard let scalar = Unicode.Scalar(unit) else { return false }
+        return scalar.properties.isWhitespace
+    }
+
+    /// 带普通话声调符号(赫本式罗马字只有长音符号,不会出现这些)。
+    public static func looksPinyin(_ latin: String) -> Bool {
+        latin.precomposedStringWithCanonicalMapping.unicodeScalars.contains { pinyinToneMarks.contains($0) }
+    }
+
+    private static let pinyinToneMarks = Set("àáǎèéěìíǐòóǒùúǔǖǘǚǜü".unicodeScalars)
 
     /// 分词器没读出来、原样吐回的汉字(日文歌里混的简体字、异体字:梦、尘、铃木)按繁体再分词读一次,
     /// 读出来了才换。繁体是 ICU 的简繁转换,跟 `JapaneseKanjiRepair` 同一个来源。见 10 章决策 54。
@@ -1165,9 +1533,10 @@ public enum Romanizer {
         return .other
     }
 
+    private struct Run { let kind: ScriptRunKind; let start: Int; let end: Int }
+
     /// 纯汉字连续段的 UTF16 区间,且至少一侧挨着硬边界——判据见上面的注释。
     private static func independentHanUTF16Ranges(in text: String) -> [Range<Int>] {
-        struct Run { let kind: ScriptRunKind; let start: Int; let end: Int }
         var runs: [Run] = []
         var utf16Pos = 0
         var runStart = 0
@@ -1201,13 +1570,14 @@ public enum Romanizer {
     /// 日语词,比如"取った"的"取っ")一律不动——那正是"两侧都紧贴别的文字"的日语词根,
     /// 不该被拆开。
     private static func applyCodeSwitchFallback(
-        to segments: [JapaneseSegment], in text: String, reading: HanRunReading
+        to segments: [JapaneseSegment], in text: String, reading: HanRunReading, keeping glossed: [Range<Int>]
     ) -> [JapaneseSegment] {
         let ranges = independentHanUTF16Ranges(in: text)
         guard !ranges.isEmpty else { return segments }
         let units = Array(text.utf16)
         return segments.map { seg in
-            guard ranges.contains(where: { $0.lowerBound <= seg.utf16Start && $0.upperBound >= seg.utf16End })
+            guard ranges.contains(where: { $0.lowerBound <= seg.utf16Start && $0.upperBound >= seg.utf16End }),
+                  !glossed.contains(where: { $0.overlaps(seg.utf16Start ..< seg.utf16End) })
             else { return seg }
             guard seg.utf16End <= units.count else { return seg }
             let piece = String(utf16CodeUnits: Array(units[seg.utf16Start..<seg.utf16End]), count: seg.utf16Length)
@@ -1225,34 +1595,36 @@ public enum Romanizer {
         }
     }
 
+    /// 不带位置的整行读音:跟 `readingFromSegments(japaneseSegments(text))` 一致,后处理只有符号、「〇」两条。
     private static func japaneseReading(
-        _ text: String, marks: [KanaAnnotation.Mark] = []
+        _ original: String, marks originalMarks: [KanaAnnotation.Mark] = []
     ) -> String? {
-        let cf = text as CFString
-        let tokens = japaneseTokenizers.withTokenizer(for: cf) { tokenizer -> [String]? in
-            var tokens: [String] = []
-            while CFStringTokenizerAdvanceToNextToken(tokenizer) != [] {
-                let tokenRange = CFStringTokenizerGetCurrentTokenRange(tokenizer)
-                let piece = CFStringCreateWithSubstring(nil, cf, tokenRange) as String? ?? ""
-                if let fixed = particleLatin(for: piece) {
-                    tokens.append(fixed)
-                } else if let annotated = annotatedReading(
-                    in: text, utf16Start: tokenRange.location, utf16Length: tokenRange.length,
-                    marks: marks)
-                {
-                    tokens.append(annotated)
-                } else if let reading = CFStringTokenizerCopyCurrentTokenAttribute(
-                    tokenizer, kCFStringTokenizerAttributeLatinTranscription) as? String,
-                    !reading.isEmpty
-                {
-                    tokens.append(reading)
-                } else if !piece.trimmingCharacters(in: .whitespaces).isEmpty {
-                    // 标点/符号之类拿不到读音的,原样保留,别把它们吞掉。
-                    tokens.append(piece)
-                }
+        let glossed = glossedLine(original, marks: originalMarks)
+        let text = glossed?.text ?? original, marks = glossed?.marks ?? originalMarks
+        var tokens: [String] = []
+        for token in japaneseTokens(text, joining: glossed?.glossed ?? [], marks: marks) {
+            let piece = token.piece
+            if token.foreign, let last = tokens.last, last.hasSuffix("~tsu") {
+                tokens[tokens.count - 1] = String(last.dropLast(4))
             }
-            return tokens
-        } ?? []
+            if let fixed = particleLatin(for: piece) {
+                tokens.append(fixed)
+            } else if let annotated = annotatedReading(
+                in: text, utf16Start: token.range.location, utf16Length: token.range.length, marks: marks)
+            {
+                tokens.append(annotated)
+            } else if !token.latin.isEmpty {
+                if piece.allSatisfy({ $0 == "〇" }), looksPinyin(token.latin) {
+                    tokens.append(Array(repeating: "rei", count: piece.count).joined(separator: " "))
+                } else {
+                    tokens.append(readsSymbolAsWord(piece, token.latin) ? piece : token.latin)
+                }
+            } else if !piece.trimmingCharacters(in: .whitespaces).isEmpty {
+                // 标点/符号之类拿不到读音的,原样保留,别把它们吞掉。
+                tokens.append(piece)
+            }
+        }
+        tokens.removeAll(where: \.isEmpty)
         guard !tokens.isEmpty else { return nil }
         return joinLatin(tokens)
     }
@@ -1423,6 +1795,8 @@ public struct RomanizationScripts: OptionSet, Sendable, Codable {
     public static let telugu = RomanizationScripts(rawValue: 1 << 20)
     public static let kannada = RomanizationScripts(rawValue: 1 << 21)
     public static let malayalam = RomanizationScripts(rawValue: 1 << 22)
+    /// 台语(闽南语)歌的汉字行:显示条目里的台语读音(歌词源自带的,没有时引擎标的台罗),客户端不现算(10 章决策 24)。
+    public static let hokkien = RomanizationScripts(rawValue: 1 << 23)
 
     /// 用西里尔字母写的那几种语言。
     public static let cyrillic: RomanizationScripts = [
@@ -1437,7 +1811,7 @@ public struct RomanizationScripts: OptionSet, Sendable, Codable {
 
     /// 全开。只作 Core 内部的占位初值(`LocalPlaybackSource` / `LyricsSyncEngine` 启动时
     /// 会被 App 的设置覆盖);用户没手动改过时的默认值走 `defaultScripts(chineseUI:)`。
-    public static let `default`: RomanizationScripts = RomanizationScripts([.japanese, .korean, .chinese, .cantonese])
+    public static let `default`: RomanizationScripts = RomanizationScripts([.japanese, .korean, .chinese, .cantonese, .hokkien])
         .union(.world)
 
     /// 用户没手动改过时的默认值,跟界面语言走:中文界面(简体 / 繁体)不标普通话拼音 ——
@@ -1539,13 +1913,47 @@ extension Romanizer {
     }
 
     /// 整首歌是不是日文歌。**只**用来给纯汉字行的读音做兜底判断,行内有假名的一律按行算。
+    /// 含假名的行过半,而且假名不是装饰(`kanaLooksDecorative`)。见 10 章决策 81。
     public static func looksJapaneseSong(_ text: String) -> Bool {
-        kanaLineRatio(text) >= japaneseSongKanaLineRatio
+        // 整份没有假名时占比必为 0,不逐行数:几千行的转录逐行切一遍要几十毫秒。
+        looksJapanese(text) && kanaLineRatio(text) >= japaneseSongKanaLineRatio && !kanaLooksDecorative(text)
+    }
+
+    /// 含假名的行至少 3 行,整首却只用到一两个假名:中文歌每行包一个装饰用的片假名(「灬メ」)。只有一两行的短歌词不算。
+    static func kanaLooksDecorative(_ text: String) -> Bool {
+        var seen = Set<Substring>()
+        var kanaLines = 0
+        for raw in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let line = String(raw)
+            var hasKana = false
+            kanaPattern.enumerateMatches(in: line, range: NSRange(location: 0, length: (line as NSString).length)) { match, _, _ in
+                guard let match, let range = Range(match.range, in: line) else { return }
+                seen.insert(Substring(line[range]))
+                hasKana = true
+            }
+            if hasKana { kanaLines += 1 }
+            if seen.count >= 3 { return false }
+        }
+        return kanaLines >= 3
+    }
+
+    /// 日文歌里的纯汉字行是对照的中文翻译(日语教学歌这类日中对照的双语歌):纯汉字行里认得出是中文写的
+    /// (`looksChineseWritten`)至少 3 行且过半。成立时纯汉字行整首按中文读,带假名的行照旧按日文。见 10 章决策 81。
+    public static func hanLinesLookChinese(_ text: String) -> Bool {
+        var han = 0
+        var chinese = 0
+        for raw in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard containsHan(line), !looksJapanese(line), !containsHangul(line) else { continue }
+            han += 1
+            if looksChineseWritten(line) { chinese += 1 }
+        }
+        return chinese >= 3 && chinese * 2 >= han
     }
 
     /// 整首歌的文字种类。跟 script(of:) 的唯一区别是日文那一档按**行占比**判。
     public static func songScript(of text: String) -> LyricScript {
-        if looksJapaneseSong(text) { return .japanese }
+        if looksJapaneseSong(text) { return hanLinesLookChinese(text) ? .chinese : .japanese }
         if containsHangul(text) { return .korean }
         if containsHan(text) { return .chinese }
         guard let family = WorldRomanization.dominantFamily(text) else { return .other }

@@ -4,10 +4,13 @@ import Foundation
 // 卡顿证据:主线程卡顿采样留往期(MainThreadStallArchive)、换歌落定的日志(TrackChangeSettle)。
 // 由 runOpsDiagnosticsTests 调用。
 
+private typealias A = MainThreadStallArchive
+private typealias R = TrackChangeSettle.Reading
+private typealias S = TrackChangeSettle
+
 @MainActor
 func stallEvidenceChecks() {
     print("\n== 卡顿采样留往期 ==")
-    typealias A = MainThreadStallArchive
     let latest = "lyrimuse-main-thread-stall.txt"
     let utc = TimeZone(identifier: "UTC")!
     let t0 = Date(timeIntervalSince1970: 1_795_000_000)
@@ -81,8 +84,6 @@ func stallEvidenceChecks() {
                 "dSYM 留存(契约): build.sh 换进 /Applications 之后另存这次的 dSYM,--no-restart 也存,存不成不让装机失败")
 
     print("\n== 换歌落定 ==")
-    typealias S = TrackChangeSettle
-    typealias R = S.Reading
     var t = S.Tracker(start: R(at: 100, mainCPU: 1_000_000, pageins: 100))
     expectEqual(t.answered(sent: R(at: 100, mainCPU: 1_000_000, pageins: 100), answeredAt: 100.8), nil, "换歌落定: 慢回应不算落定")
     expectEqual(t.answered(sent: R(at: 100.9, mainCPU: 1_600_000, pageins: 400), answeredAt: 100.91), nil, "换歌落定: 一个快回应还不够")
@@ -125,6 +126,10 @@ func stallEvidenceChecks() {
                     .logText(pressure: "warning"),
                 "main thread settled after 1.23s (main thread CPU 430 ms, 702 page-ins, longest wait 830 ms, memory pressure warning)",
                 "换歌落定: 日志行")
+    expectEqual(S.Report(outcome: .settled, seconds: 1, mainCPUMilliseconds: 5, pageins: nil, longestWaitMilliseconds: 8)
+                    .logText(pressure: nil, screen: "screen locked, display asleep"),
+                "main thread settled after 1.00s (main thread CPU 5 ms, longest wait 8 ms, screen locked, display asleep)",
+                "换歌落定: 锁屏 / 熄屏时带上标记")
     expectEqual(S.Report(outcome: .timedOut, seconds: 20.4, mainCPUMilliseconds: nil, pageins: nil, longestWaitMilliseconds: 20000)
                     .logText(pressure: nil),
                 "main thread not settled within 20s (longest wait 20000 ms)", "换歌落定: 超时、读不到的不写")

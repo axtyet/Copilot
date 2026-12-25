@@ -1,5 +1,7 @@
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 系统会话里不报歌手和专辑、把「歌手 - 歌名」拼在标题里的播放器(reAMP),在快照的公开出口换回歌手、歌名、专辑和时长。
 /// 见 02 章决策 126。
@@ -19,10 +21,11 @@ public enum PlayerTitleSplit {
     /// 按这个规则换的播放器。只登记实测见过这种标题的。
     public static let bundleIDs: Set<String> = [PlaybackPlayer.reamp.bundleIdentifier]
 
-    /// 没有标签时标题里会带的音频扩展名(小写),也是找正在放的文件时认的扩展名。
+    /// 没有标签时标题里会带的音频扩展名(小写),也是找正在放的文件时认的扩展名。`mka` 只装音频,Matroska 视频是 `mkv`,
+    /// 别加进来。见 02 章决策 342。
     static let audioExtensions: Set<String> = [
         "mp3", "mp2", "flac", "m4a", "m4b", "mp4", "aac", "alac", "wav", "wave", "aif", "aiff", "ogg", "oga", "opus",
-        "ape", "wv", "wma", "mpc", "tta", "dsf", "dff", "mod", "xm", "s3m", "it",
+        "ape", "wv", "wma", "mpc", "tta", "dsf", "dff", "mka", "mod", "xm", "s3m", "it",
     ]
 
     private static let logger = Logger(subsystem: LyrimuseIdentity.logSubsystem, category: "player-file")
@@ -394,7 +397,7 @@ public enum PlayerTitleSplit {
         }
     }
 
-    private static func openAudioPaths(pid: pid_t) -> [String] {
+    static func openAudioPaths(pid: pid_t) -> [String] {
         ProcessOpenFiles.paths(pid: pid).filter { audioExtensions.contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }
     }
 
@@ -439,7 +442,7 @@ public enum PlayerTitleSplit {
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dir.path),
               let name = folderCoverName(audioFileName: file.lastPathComponent, directoryEntries: entries) else { return nil }
         let url = dir.appendingPathComponent(name)
-        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int,
+        guard let size = FileIO.fileStat(url)?.size,
               size > 0, size <= folderCoverMaxBytes, let data = FileIO.read(url), CoverArtReplacementGate.isImage(data)
         else { return nil }
         return (data, url.pathExtension.lowercased() == "png" ? "image/png" : "image/jpeg")

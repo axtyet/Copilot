@@ -1,5 +1,7 @@
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// Pine Player(DigiPine)系统 Now Playing 那份的曲目解读。它没有脚本字典,曲目和位置都只从系统那份来:曲目在这里按它开着的
 /// 文件换,位置换成 `PinePlayhead` 那块表。
@@ -304,7 +306,7 @@ public enum PinePlayerInfo {
     }
 
     /// 开着的文件按扩展名筛:通用那张表加上 Pine 能放、那张表里没有的几种。
-    public static let openFileExtensions = PlayerTitleSplit.audioExtensions.union(["aifc", "amr", "bwf", "caf", "dts", "ac3", "m4r", "mka", "w64"])
+    public static let openFileExtensions = PlayerTitleSplit.audioExtensions.union(["aifc", "amr", "bwf", "caf", "dts", "ac3", "m4r", "w64"])
 
     static let fileRetry: TimeInterval = 3
 

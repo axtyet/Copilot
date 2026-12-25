@@ -37,8 +37,7 @@ public enum LevelDBReader {
     }
 
     static func readFile(_ path: String) -> [UInt8]? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = attrs[.size] as? Int, size <= maxFileBytes,
+        guard let size = FileIO.fileStat(atPath: path)?.size, size <= maxFileBytes,
               let data = FileManager.default.contents(atPath: path) else { return nil }
         return [UInt8](data)
     }
@@ -66,7 +65,7 @@ public enum LevelDBReader {
     }
 
     /// 调用方保证 `at + 8 <= b.count`。
-    static func le64(_ b: [UInt8], _ at: Int) -> UInt64 {
+    package static func le64(_ b: [UInt8], _ at: Int) -> UInt64 {
         (0..<8).reduce(UInt64(0)) { $0 | UInt64(b[at + $1]) << (8 * UInt64($1)) }
     }
 

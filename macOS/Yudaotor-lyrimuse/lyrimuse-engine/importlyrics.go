@@ -217,6 +217,7 @@ func parseImportedLyrics(files []importLyricsFile, trTarget string) importLyrics
 			return res
 		}
 		c.Lyrics, c.LyricsYRC, c.LyricsTr, c.LyricsTrLang, c.LyricsRoma, c.LyricsBG = r.lrc, r.yrc, r.tr, r.trLang, r.roma, r.bg
+		c.Credit = lyricsCreditInFile(plain)
 		if head := decodeTTMLWordText(plain); head.title != "" {
 			c.Title, c.Artist, c.Album = head.title, head.artist, head.album
 		}
@@ -270,6 +271,11 @@ func parseImportedLyrics(files []importLyricsFile, trTarget string) importLyrics
 	case importKindText:
 		text, _ := openPlainLyricsText(main.file.Data)
 		body, id := importBody(text)
+		if lyricTextIsMarkup(body) {
+			// 认不出的 XML / JSON:不当歌词文字。
+			res.Error = "unrecognized"
+			return res
+		}
 		own = id
 		c.Lyrics = strings.TrimSpace(body)
 		c.PlainTextOnly = true
@@ -289,8 +295,11 @@ func parseImportedLyrics(files []importLyricsFile, trTarget string) importLyrics
 		res.Format = "text"
 	}
 	res.Used = append(res.Used, main.file.Name)
-	if own.ok && c.Title == "" {
-		c.Title, c.Artist, c.Album = own.title, own.artist, own.album
+	if own.ok {
+		c.Credit = own.credit
+		if c.Title == "" {
+			c.Title, c.Artist, c.Album = own.title, own.artist, own.album
+		}
 	}
 	if tagText != "" {
 		for _, m := range importTagRe.FindAllStringSubmatch(tagText, -1) {

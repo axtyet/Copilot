@@ -5,10 +5,25 @@ import Foundation
 // 由 main.swift 的注册表按组调用;往这一组加断言就写进下面这个函数体里(顺序执行,失败只计
 // 数不中断)。要开新的一组见 main.swift 顶部说明。
 
+private typealias CV = LocalPlaybackSource
+private typealias H = HanScript
+private typealias JK = JapaneseKanjiRepair
+private typealias N = ConfigSnapshotName
+private typealias V = ChineseVariant
+
+private final class MismatchCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func add() { lock.lock(); count += 1; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+}
+
 @MainActor
 func runRomanizationTests() {
     runExportRomanizationChecks()
     checkRomanizationPunctuation()
+    checkUserReading()
+    checkMixedLineReading()
     // ---- Romanizer: 罗马音客户端兜底(服务端没给 lyrics_roma 时用系统 ICU 音译现算一份) ----
 
     expectEqual(Romanizer.romanize(""), nil, "Romanizer: 空输入返回 nil")
@@ -165,7 +180,6 @@ func runRomanizationTests() {
     // 11 次/《我不是農人》3 次,对拍坐实)。显示端拿孪生写法再查一次求和,
     // 这里锁死孪生写法的推导规则。 它只用于发起查询,绝不用于显示或构造 key。
     do {
-        typealias H = HanScript
         let t = H.siblingPair(artist: "方大同", title: "我不是農人")
         expectEqual(t?.artist ?? "", "方大同", "孪生写法: 繁→简 歌手同形不动")
         expectEqual(t?.title ?? "", "我不是农人", "孪生写法: 繁→简 歌名")
@@ -471,6 +485,8 @@ func runRomanizationTests() {
                     "推开: 两个字以上的按汉字本身也认,整段盖住")
         let conflicted = KanaAnnotation.parse(lrc: "[00:01.00]何を見る\n[00:02.00]何を言う\n[kana:1なに1み1なん1い]")
         expectEqual(conflicted?.marks(forLine: "何を聞く").isEmpty, true, "推开: 同一个键这首歌里标得不一样就不推")
+        let long = KanaAnnotation.parse(lrc: "[99:59.00]明日へ\n[100:02.50]星を\n[kana:2あした1ほし]")
+        expectEqual(long?.marks(forLine: "星を").first?.reading, "ほし", "假名标注: 过了 99:59 的行照样对得上")
         // 正文自己不带标注时用借来的那份,自己带就用自己的。
         let donorOnly = KanaAnnotation.parse(lrc: "[00:01.00]明日へ", donor: "[kana:2あした]\n[00:00.00]明日へ")
         expectEqual(donorOnly?.marks(forLine: "明日へ").first?.reading, "あした", "借来的标注: 正文不带时用它")
@@ -756,7 +772,6 @@ func runRomanizationTests() {
         // 例如米津玄师《Petrichor》,正文纯日文(带假名,affects 判 false,
         // 对的),但 enrich 缓存里带一份中文机翻 lyrics_tr(lyrics_tr_source: machine),
         // 老判据无条件把译文算进来,于是一首日文歌的悬浮窗菜单里出现了「简繁转换」。
-        typealias CV = LocalPlaybackSource
         let jpLine = "これは夢かもしれない 深く霧の立ちこめた場所で"
         let cnTr = "这可能是一场梦，在雾气弥漫的地方"
         expectEqual(CV.supportsChineseVariant(lyrics: jpLine, translation: cnTr,
@@ -859,7 +874,6 @@ func runRomanizationTests() {
 
     do {
         print("\n== 配置文件名识别(iCloud 换机链路) ==")
-        typealias N = ConfigSnapshotName
         let real = "Lyrimuse-Config-2026-08-10-164500.json"
         expectEqual(N.realName(ofDirectoryEntry: real), real, "普通文件名原样认出")
         // 这一条是整条链路的命门:新电脑上那份配置几乎必然还没下载,只以占位符形态存在
@@ -878,18 +892,17 @@ func runRomanizationTests() {
         // 代价是用户在另一台机器上报的 bug —— 备份还没从 iCloud 下载下来时点
         // 「导入」,提示"等一会儿再试",但下载**从来没被发起过**,等多久都没用。
         print("\n== iCloud 备份能不能直接读(换机链路的另一半) ==")
-        typealias R = ICloudFileReadiness
-        expectEqual(R.isReadyToRead(downloadingStatus: .current, realPathExists: true), true,
+        expectEqual(ICloudFileReadiness.isReadyToRead(downloadingStatus: .current, realPathExists: true), true,
                     "已经是最新的本地副本 → 直接读")
-        expectEqual(R.isReadyToRead(downloadingStatus: .notDownloaded, realPathExists: true), false,
+        expectEqual(ICloudFileReadiness.isReadyToRead(downloadingStatus: .notDownloaded, realPathExists: true), false,
                     "dataless 占位(真名路径在、但还没下载)→ 先下载")
-        expectEqual(R.isReadyToRead(downloadingStatus: .downloaded, realPathExists: true), false,
+        expectEqual(ICloudFileReadiness.isReadyToRead(downloadingStatus: .downloaded, realPathExists: true), false,
                     "本地有旧副本、云端有更新 → 仍然先等最新那份")
         // 下一条就是修的那一档。`.<真名>.icloud` 形态下真名路径压根不存在,查状态会抛错,
         //   原来无条件当"能读",于是跳过 startDownloadingUbiquitousItem、读一个不存在的路径。
-        expectEqual(R.isReadyToRead(downloadingStatus: nil, realPathExists: false), false,
+        expectEqual(ICloudFileReadiness.isReadyToRead(downloadingStatus: nil, realPathExists: false), false,
                     "查不到状态且真名路径不存在 = iCloud 占位符,必须先下载")
-        expectEqual(R.isReadyToRead(downloadingStatus: nil, realPathExists: true), true,
+        expectEqual(ICloudFileReadiness.isReadyToRead(downloadingStatus: nil, realPathExists: true), true,
                     "查不到状态但文件就在那儿 = 普通本地文件(Dropbox/手动拷贝),能直接读")
     }
 
@@ -1040,6 +1053,200 @@ func runRomanizationTests() {
         expectEqual(Romanizer.looksChineseWritten("优しさに说"), false, "中文行: 有假名的不算")
         expectEqual(Romanizer.script(ofLine: "妈妈听见了说", song: .japanese), .chinese, "中文行: 日文歌里归中文")
         expectEqual(Romanizer.script(ofLine: "未開拓領域", song: .japanese), .japanese, "中文行: 日文的纯汉字行仍归日文")
+        // 日文歌里没有假名的行(纯汉字、汉字夹英文)也按日文分词逐词标;中文写的行、中文歌的汉字行不按日文分(10 章决策 80)。
+        do {
+            let jaYRC = [
+                "[1000,1000](1000,250,0)大(1250,250,0)胆(1500,250,0)party(1750,250,0) time",
+                "[3000,1000](3000,200,0)未(3200,200,0)開(3400,200,0)拓(3600,200,0)領(3800,200,0)域",
+                "[5000,1000](5000,500,0)那么 (5500,500,0)感谢大家的支持",
+                "[7000,1000](7000,300,0)君(7300,300,0)の(7600,400,0)声",
+                "[9000,1000](9000,500,0)手に(9500,500,0)触れた",
+                "[11000,1000](11000,500,0)夢を(11500,500,0)見た",
+                "[13000,1000](13000,500,0)願い(13500,500,0)よ",
+            ].joined(separator: "\n")
+            func jaLine(_ ms: Int, _ scripts: RomanizationScripts = [.japanese]) -> SyncedLyricLine? {
+                let engine = LyricsSyncEngine()
+                engine.load(lyrics: "", lyricsTr: "", lyricsRoma: "", lyricsYRC: jaYRC, romanizationScripts: scripts)
+                return engine.activeLine(atMs: ms)
+            }
+            let mixed = jaLine(1100)?.wordGroups
+            expectEqual(mixed?.map { $0.words.map(\.text).joined() }, ["大胆", "party", " time"],
+                        "日文无假名行: 汉字夹英文按分词并组")
+            expectEqual(mixed?.map(\.romanization), ["daitan", nil, nil], "日文无假名行: 汉字标日文读音,英文不标")
+            expectEqual(jaLine(3100)?.wordGroups?.compactMap(\.romanization).isEmpty, false,
+                        "日文无假名行: 纯汉字行逐词标")
+            expectEqual(jaLine(3100, [.chinese])?.wordGroups, nil, "日文无假名行: 日文开关关着不标")
+            expectEqual(jaLine(5100)?.wordGroups, nil, "日文无假名行: 中文写的行拼音关着不标")
+            let zhInJa = jaLine(5100, [.japanese, .chinese])
+            expectEqual(zhInJa?.wordGroups != nil && zhInJa?.wordGroups?.compactMap(\.romanization).joined(separator: " ") == zhInJa?.romanization, true,
+                        "日文无假名行: 中文写的行拼音开着逐字标拼音,不按日文分")
+            expectEqual(jaLine(7100)?.wordGroups?.map(\.romanization), ["kimi", "no", "koe"],
+                        "日文无假名行: 有假名的行照旧")
+            let jaPreview = LyricsSyncEngine()
+            jaPreview.load(lyrics: "[00:01.00]未開拓領域\n[00:02.00]君の声\n[00:03.00]手に触れた", lyricsTr: "",
+                           lyricsRoma: "", lyricsYRC: "", romanizationScripts: [.japanese])
+            expectEqual(jaPreview.romanizationGroups(lineText: "未開拓領域", timeMs: 1000) != nil, true,
+                        "日文无假名行: 预览的纯汉字行也逐词标")
+            let zhYRC = [
+                "[1000,1000](1000,500,0)你(1500,500,0)好",
+                "[3000,1000](3000,500,0)怪不得(3500,500,0)你会点起火来",
+            ].joined(separator: "\n")
+            func zhLine(_ scripts: RomanizationScripts) -> SyncedLyricLine? {
+                let engine = LyricsSyncEngine()
+                engine.load(lyrics: "", lyricsTr: "", lyricsRoma: "", lyricsYRC: zhYRC, romanizationScripts: scripts)
+                return engine.activeLine(atMs: 1100)
+            }
+            expectEqual(zhLine([.japanese])?.wordGroups, nil, "日文无假名行: 中文歌的汉字行拼音关着不标")
+            let zhOn = zhLine([.japanese, .chinese])
+            expectEqual(zhOn?.wordGroups != nil && zhOn?.wordGroups?.compactMap(\.romanization).joined(separator: " ") == zhOn?.romanization, true,
+                        "日文无假名行: 中文歌的汉字行拼音开着逐字标拼音,不按日文分")
+            let kanjiWords = "未開拓領域".map { SyncedLyricWord(text: String($0), startMs: 0, durationMs: 1) }
+            expectEqual(LyricsSyncEngine.buildWordGroups(words: kanjiWords, line: "未開拓領域", japanese: true,
+                                                         japaneseLine: true) != nil, true,
+                        "日文无假名行: 调用方判成日文行时按分词分组")
+            expectEqual(LyricsSyncEngine.buildWordGroups(words: kanjiWords, line: "未開拓領域", japanese: true), nil,
+                        "日文无假名行: 不给判定时只认假名")
+            let skipRoma = LyricsSyncEngine()
+            skipRoma.load(lyrics: "", lyricsTr: "",
+                          lyricsRoma: "[00:01.00]daitan party time\n[00:05.00]nà me gǎn xiè dà jiā de zhī chí\n[00:07.00]kimi no koe\n[00:09.00]te ni fureta\n[00:11.00]yume wo mita\n[00:13.00]negai yo",
+                          lyricsYRC: jaYRC, romanizationScripts: [.japanese])
+            let skipped = skipRoma.activeLine(atMs: 3100)
+            expectEqual(skipped?.romanization == nil && skipped?.wordGroups == nil, true,
+                        "日文无假名行: 源读音轨没给这一行时整行、逐词都不标:\(String(describing: skipped?.romanization)) \(String(describing: skipped?.wordGroups?.map(\.romanization)))")
+            expectEqual(skipRoma.activeLine(atMs: 7100)?.wordGroups != nil, true, "日文无假名行: 源读音轨在时有假名的行照旧逐词标")
+        }
+        // 分词器把空白隔开的几段纯汉字整句猜成中文时,按段重分读日文(10 章决策 80)。
+        expectEqual(Romanizer.japaneseSegments("大丈夫 大丈夫").map(\.latin), ["daijoubu", "daijoubu"],
+                    "猜成中文: 空格隔开的纯汉字按段重分")
+        expectEqual(Romanizer.japaneseSegments("未開拓領域 未開拓領域").map(\.latin).joined(separator: " "),
+                    "mi kaitaku ryouiki mi kaitaku ryouiki", "猜成中文: 整段一起重分,读音带上下文")
+        expectEqual(Romanizer.japaneseSegments("九匹 十匹").map(\.latin).contains { Romanizer.looksPinyin($0) }, false,
+                    "猜成中文: 数词加量词也读日文")
+        expectEqual(Romanizer.looksPinyin("dàzhàngfū"), true, "猜成中文: 声调符号认成拼音")
+        expectEqual(Romanizer.looksPinyin("dēto sukāto"), false, "猜成中文: 赫本式长音符号不算拼音")
+        // 只由符号组成的片段不读成词:「-」不读 kara(10 章决策 81)。
+        for line in ["大空港 - 離婚伝説", "大空港-離婚伝説"] {
+            let reading = Romanizer.lineReading(line, songLooksJapanese: true, segments: Romanizer.japaneseSegments(line)) ?? ""
+            expectEqual(reading.contains("kara") || !reading.contains("-"), false, "符号片段: 「-」原样留着: \(line) → \(reading)")
+            let fallback = Romanizer.romanize(line, japanese: true) ?? ""
+            expectEqual(fallback.contains("kara"), false, "符号片段: 兜底路径同样不读: \(line) → \(fallback)")
+        }
+        expectEqual(Romanizer.lineReading("君の手、離さない。", songLooksJapanese: true,
+                                          segments: Romanizer.japaneseSegments("君の手、離さない。")),
+                    "kimi no te, hanasa nai.", "符号片段: 标点照旧换写")
+        // 数词加量词按促音、浊化连读,源自带的假名标注不改(10 章决策 81)。
+        for (text, reading) in [
+            ("九匹", "kyuuhiki"), ("十匹", "juppiki"), ("三十三匹", "sanjuusanbiki"), ("三匹", "sanbiki"), ("一匹", "ippiki"),
+            ("一本", "ippon"), ("三本", "sanbon"), ("六本", "roppon"), ("十本", "juppon"), ("二十本", "nijuppon"),
+            ("一杯", "ippai"), ("三杯", "sanbai"), ("八杯", "happai"),
+            ("一分", "ippun"), ("三分", "sanpun"), ("十分後", "juppun go"),
+            ("一回", "ikkai"), ("六回", "rokkai"), ("十回", "jukkai"), ("百回", "hyakkai"), ("何回", "nankai"),
+            ("一個", "ikko"), ("十個", "jukko"), ("何個", "nanko"),
+            ("3匹", "sanbiki"), ("10本", "juppon"), ("千歩", "senpo"),
+        ] {
+            expectEqual(Romanizer.japaneseSegments(text).map(\.latin).joined(separator: " "), reading, "量词连读: \(text)")
+        }
+        expectEqual(Romanizer.japaneseSegments("十匹").first?.kana, "じゅっぴき", "量词连读: 假名读音跟着连读")
+        for (text, kept) in [("十分な", "juubun"), ("千本桜", "senbon"), ("一本道", "ichi")] {
+            expectEqual(Romanizer.japaneseSegments(text).first?.latin, kept, "量词连读: 本来是一个词的不拆: \(text)")
+        }
+        expectEqual(Romanizer.japaneseSegments("百分").map(\.latin).joined(), "hyakubun", "量词连读: 量词那段不是量词读法不动")
+        expectEqual(Romanizer.japaneseSegments("1.5本").map(\.latin).contains { $0.contains("gohon") }, false,
+                    "量词连读: 小数不连读")
+        expectEqual(Romanizer.japaneseSegments("３．５杯").map(\.latin).contains { $0.contains("gohai") }, false,
+                    "量词连读: 全角小数点后面的数不连读")
+        if let annotation = KanaAnnotation.parse(lrc: "[00:01.00]猫が三匹\n[kana:1ねこ1さん1ひき]") {
+            let marked = Romanizer.japaneseSegments("猫が三匹", marks: annotation.marks(forLine: "猫が三匹"))
+            expectEqual(marked.map(\.latin).joined(separator: " "), "neko ga san hiki", "量词连读: 源标注过的片段不改")
+        } else {
+            expectEqual(false, true, "量词连读: 标注没解析出来")
+        }
+        // 汉字数字里的「〇」不读拼音:逐位写的数按数值读、接量词连读,单独的跟「零」同读 rei(10 章决策 81)。
+        func zeroReading(_ text: String) -> String {
+            Romanizer.japaneseSegments(text).map(\.latin).filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: " ")
+        }
+        for (text, reading) in [
+            ("二〇匹", "nijuppiki"), ("一〇回", "jukkai"), ("三〇本", "sanjuppon"), ("一〇〇個", "hyakko"),
+            ("二〇匹 三〇匹", "nijuppiki sanjuppiki"), ("猫が二〇匹いる", "neko ga nijuppiki iru"),
+        ] {
+            expectEqual(zeroReading(text), reading, "汉字数字〇: 数词加量词连读: \(text)")
+        }
+        for (text, reading) in [
+            ("二〇二四年", "nisen'nijuuyon nen"), ("一〇〇円", "hyaku en"), ("二〇〇一年", "nisen'ichi nen"),
+            ("一九二〇年", "senkyuuhyakunijuu nen"), ("二〇万円", "nijuu man en"),
+        ] {
+            expectEqual(zeroReading(text), reading, "汉字数字〇: 逐位写的数按数值读: \(text)")
+        }
+        expectEqual(Romanizer.japaneseSegments("二〇〇一年").first?.kana, "にせんいち", "汉字数字〇: 假名读音按数值、n 后接元音不连读")
+        expectEqual(Romanizer.lineReading("西暦二〇二四年の夏", songLooksJapanese: true,
+                                          segments: Romanizer.japaneseSegments("西暦二〇二四年の夏")),
+                    "seireki nisen'nijuuyon nen no natsu", "汉字数字〇: 整行读音")
+        for (text, reading) in [("〇", "rei"), ("〇から", "rei kara"), ("〇点", "rei ten"), ("〇三", "rei san"), ("〇〇", "rei rei")] {
+            expectEqual(zeroReading(text), reading, "汉字数字〇: 单独的〇跟零同读: \(text)")
+        }
+        expectEqual(zeroReading("百二〇").contains { Romanizer.looksPinyin(String($0)) } || zeroReading("百二〇").contains("nijuu"),
+                    false, "汉字数字〇: 跟十百千混写的不按逐位读: \(zeroReading("百二〇"))")
+        expectEqual(Romanizer.romanize("〇から", japanese: true), "rei kara", "汉字数字〇: 兜底路径同样不读拼音")
+        do {
+            let zhLRC = ["我用琴鍵穿梭 一九二〇錯過的不朽", "一〇一 变不见 才惊喜", "你说的话我都记得", "这是我们的歌"]
+                .enumerated().map { String(format: "[00:%02d.00]", $0.offset + 1) + $0.element }.joined(separator: "\n")
+            let jaLRC = ["西暦二〇二四年の夏", "君の声が聞こえる", "夢を見ていた", "風に乗って"]
+                .enumerated().map { String(format: "[00:%02d.00]", $0.offset + 1) + $0.element }.joined(separator: "\n")
+            func reading(_ lrc: String, atMs: Int) -> String {
+                let engine = LyricsSyncEngine()
+                engine.load(lyrics: lrc, lyricsTr: "", lyricsRoma: "", lyricsYRC: "", romanizationScripts: [.japanese, .chinese])
+                return engine.activeLine(atMs: atMs)?.romanization ?? ""
+            }
+            let zh = [reading(zhLRC, atMs: 1100), reading(zhLRC, atMs: 2100)]
+            let ja = reading(jaLRC, atMs: 1100)
+            expectEqual(zh.map { $0.contains("líng") } + [Romanizer.looksPinyin(ja), ja.contains("nisen")], [true, true, false, true],
+                        "汉字数字〇: 中文歌照旧读 líng,日文歌按日文读: \(zh) / \(ja)")
+            let mixed = Romanizer.japaneseSegments("二〇二四年 さよなら", songLooksJapanese: false).map(\.latin).joined(separator: " ")
+            expectEqual(mixed.contains("líng") && !mixed.contains("nisen"), true, "汉字数字〇: 非日文歌里独立的汉字段照旧拼音: \(mixed)")
+        }
+        // 整首判日文:装饰用的单个片假名不算;日中对照的双语歌,纯汉字行按中文读(10 章决策 81)。
+        do {
+            let decorated = ["Οο` KissGoodbye灬メ", "Οο` 不要害怕灬メ", "Οο` 唯一灬メ", "Οο` 一次Kiss Good灬メ",
+                             "Οο` 沉默不离的感觉灬メ", "这些都是我们的歌OH", "可是我还想在写一首我们的歌送给你"].joined(separator: "\n")
+            expectEqual(Romanizer.looksJapaneseSong(decorated), false, "整首判日文: 每行一个装饰片假名的中文歌不算")
+            expectEqual(Romanizer.looksJapaneseSong("明日へ\n僕らの歌を"), true, "整首判日文: 只有一两行的短歌词照旧按假名判")
+            expectEqual(Romanizer.script(ofLine: "不要害怕", song: Romanizer.songScript(of: decorated)), .chinese,
+                        "整首判日文: 装饰片假名歌里的纯汉字行归中文")
+            let bilingual = [
+                "みんな笑（わら）っていた", "大家都笑了",
+                "父（ちち）はそう妹（いもうと）に言（い）った", "爸爸这样对妹妹说“奶奶乘着风，去了很远的地方旅行”",
+                "私（わたし）はそう思（おも）っていた", "我这样觉得",
+                "妹（いもうと）はそう言った", "妈妈听见了说“真是的，在胡说什么”",
+                "隣（となり）のおばさんは", "那时候的风，带着思念的味道",
+            ].joined(separator: "\n")
+            expectEqual(Romanizer.looksJapaneseSong(bilingual), true, "整首判日文: 日中对照的教学歌仍是日文歌")
+            expectEqual(Romanizer.hanLinesLookChinese(bilingual), true, "整首判日文: 对照歌的纯汉字行是中文翻译")
+            expectEqual(Romanizer.script(ofLine: "大家都笑了", song: Romanizer.songScript(of: bilingual)), .chinese,
+                        "整首判日文: 对照歌里认不出中文写法的纯汉字行也归中文")
+            let lrc = bilingual.split(separator: "\n").enumerated()
+                .map { String(format: "[00:%02d.00]", $0.offset + 1) + $0.element }.joined(separator: "\n")
+            func line(_ text: String, _ scripts: RomanizationScripts) -> SyncedLyricLine? {
+                let engine = LyricsSyncEngine()
+                engine.load(lyrics: lrc, lyricsTr: "", lyricsRoma: "", lyricsYRC: "", romanizationScripts: scripts)
+                guard let index = bilingual.split(separator: "\n").firstIndex(where: { $0 == text }) else { return nil }
+                return engine.activeLine(atMs: (index + 1) * 1000 + 100)
+            }
+            expectEqual(line("大家都笑了", [.japanese])?.romanization, nil, "整首判日文: 对照歌的中文行拼音关着不标")
+            let pinyin = line("大家都笑了", [.japanese, .chinese])?.romanization ?? ""
+            expectEqual(Romanizer.looksPinyin(pinyin), true, "整首判日文: 对照歌的中文行按拼音标: \(pinyin)")
+            expectEqual(line("みんな笑（わら）っていた", [.japanese])?.romanization?.hasPrefix("min'na") ?? false, true,
+                        "整首判日文: 对照歌的日文行照旧")
+            expectEqual(LyricsRomanization.romanizeLRC(lrc)?.contains("taika") ?? true, false, "整首判日文: 预生成同样不按日文读")
+            let kanjiHeavy = ["心像放映", "東京都渋谷区恵比寿", "未開拓領域", "君の声", "夢を見た", "風に乗って"].joined(separator: "\n")
+            expectEqual(Romanizer.looksJapaneseSong(kanjiHeavy), true, "整首判日文: 汉字多、假名少的日文歌仍是日文歌")
+            expectEqual(Romanizer.hanLinesLookChinese(kanjiHeavy), false, "整首判日文: 日文歌的纯汉字行不算中文翻译")
+            expectEqual(Romanizer.script(ofLine: "心像放映", song: Romanizer.songScript(of: kanjiHeavy)), .japanese,
+                        "整首判日文: 日文歌的纯汉字行仍归日文")
+            let fewChinese = ["心像放映", "我们说过的话", "你还记得吗", "君の声", "夢を見た", "風に乗って"].joined(separator: "\n")
+            expectEqual(["我们说过的话", "你还记得吗"].map(Romanizer.looksChineseWritten), [true, true], "整首判日文: 样本里两行是中文写法")
+            expectEqual(Romanizer.script(ofLine: "心像放映", song: Romanizer.songScript(of: fewChinese)), .japanese,
+                        "整首判日文: 中文写法的纯汉字行不到 3 行,其余纯汉字行仍归日文")
+        }
         // 非日文歌里一整句日文的行不做混排兜底(10 章决策 57)。
         expectEqual(Romanizer.looksJapaneseSentence("手に触れた さよなら"), true, "整句日文: 假名多、汉字都是日文字")
         expectEqual(Romanizer.looksJapaneseSentence("三更半夜 さびし的我"), false, "整句日文: 汉字比假名多不算")
@@ -1102,12 +1309,6 @@ func runRomanizationTests() {
         // 分词器借来用、用完收回:多个线程同时切,切到数字时遍历途中再借一个,结果都跟单线程一样。
         expectEqual(Romanizer.japaneseSegments("2人だけの世界").map(\.latin), ["futari", "dake", "no", "sekai"],
                     "分词器复用: 切到数字时另借一个分词器读数字,这一行后面的词照常切完")
-        final class MismatchCount: @unchecked Sendable {
-            private let lock = NSLock()
-            private var count = 0
-            func add() { lock.lock(); count += 1; lock.unlock() }
-            var value: Int { lock.lock(); defer { lock.unlock() }; return count }
-        }
         let poolLines = ["2人だけの世界", "君が好きだってこと以外は", "3つ数えて Honey", "東京特許許可局ありがとう"]
         let serialSegments = poolLines.map { Romanizer.japaneseSegments($0).map(\.latin) }
         let serialBreaks = poolLines.map { line in
@@ -1327,7 +1528,7 @@ func runRomanizationTests() {
         expectEqual(yueRomanization(scripts: [.chinese], isCantonese: false), "nei5 hou2",
                     "开关: 普通话歌走拼音开关")
 
-        // ---- 台语歌:汉字行不标罗马音(拼音按普通话读,对台语是错的读音),日文行照常 ----
+        // ---- 台语歌:汉字行只显示源自带的读音(开关是「闽南语」),不现算(拼音按普通话读,对台语是错的读音);日文行照常 ----
         do {
             var lines: [String] = []
             for i in 0..<24 {
@@ -1335,21 +1536,50 @@ func runRomanizationTests() {
             }
             lines.append("[00:30.00]サヨナラ")
             let hokLyrics = lines.joined(separator: "\n")
-            func hokRomanization(_ ms: Int, roma: String, isHokkien: Bool) -> String? {
+            func hokRomanization(_ ms: Int, roma: String, isHokkien: Bool,
+                                 scripts: RomanizationScripts = [.chinese, .japanese]) -> String? {
                 let engine = LyricsSyncEngine()
                 engine.load(lyrics: hokLyrics, lyricsTr: "", lyricsRoma: roma, lyricsYRC: "",
-                            romanizationScripts: [.chinese, .japanese], songIsHokkien: isHokkien)
+                            romanizationScripts: scripts, songIsHokkien: isHokkien)
                 return engine.activeLine(atMs: ms)?.romanization
             }
+            let tailo = "[00:01.00]lí bē kì tit gún"
             expectEqual(hokRomanization(1_000, roma: "", isHokkien: true), nil,
                         "台语歌: 开着拼音,汉字行也不现算")
-            expectEqual(hokRomanization(1_000, roma: "[00:01.00]ni mei ji de ruan", isHokkien: true), nil,
-                        "台语歌: 源自带的拼音也不显示")
+            expectEqual(hokRomanization(1_000, roma: "", isHokkien: true, scripts: [.hokkien, .chinese, .japanese]), nil,
+                        "台语歌: 开着「闽南语」也不现算")
+            expectEqual(hokRomanization(1_000, roma: tailo, isHokkien: true, scripts: [.hokkien]), "lí bē kì tit gún",
+                        "台语歌: 开着「闽南语」显示源自带的读音")
+            expectEqual(hokRomanization(1_000, roma: tailo, isHokkien: true), nil,
+                        "台语歌: 关着「闽南语」时源自带的读音也不显示(拼音开关管不着)")
             expectEqual(hokRomanization(1_000, roma: "", isHokkien: false) != nil, true,
                         "对照: 不是台语歌时汉字行照常出拼音")
             let jaRoma = hokRomanization(30_000, roma: "", isHokkien: true)
             expectEqual(jaRoma?.contains("sayonara") ?? false, true,
                         "台语歌: 歌里的日文行照常出罗马字(实际 \(jaRoma ?? "nil"))")
+            // 预览(歌词管理、搜索候选)跟播放走同一条:按语种传 songIsHokkien,开关是「闽南语」。
+            let preview = LyricsPreviewText.rows(lyrics: hokLyrics, translation: "", romanization: tailo,
+                                                 romanizationScripts: [.hokkien], songLanguage: .hokkien)
+            expectEqual(preview.first { $0.timeMs == 1_000 }?.romanization, "lí bē kì tit gún", "预览: 台语歌显示源自带的读音")
+            let previewNoSource = LyricsPreviewText.rows(lyrics: hokLyrics, translation: "",
+                                                         romanizationScripts: .default, songLanguage: .hokkien)
+            expectEqual(previewNoSource.prefix(24).allSatisfy { $0.romanization == nil }, true,
+                        "预览: 台语歌没有源读音时汉字行不现算")
+            expectEqual(LyricsPreviewText.mayHaveRomanization("你袂记得阮", scripts: [.chinese], songLanguage: .hokkien), false,
+                        "预览: 台语歌只开拼音时汉字行不算可标读音")
+            expectEqual(LyricsPreviewText.mayHaveRomanization("你袂记得阮", scripts: [.hokkien], songLanguage: .hokkien), true,
+                        "预览: 台语歌开着「闽南语」时汉字行算可标读音")
+            expectEqual(LyricsPreviewText.mayHaveRomanization("你好", scripts: [.cantonese], songLanguage: .cantonese), true,
+                        "预览: 粤语歌只开粤拼时汉字行算可标读音")
+            expectEqual(LyricsPreviewText.mayHaveRomanization("你好", scripts: [.chinese], songLanguage: .cantonese), false,
+                        "预览: 粤语歌只开拼音时汉字行不算可标读音")
+            expectEqual(PreviewSongLanguage(engineCode: "nan"), .hokkien, "语种: nan → 台语")
+            expectEqual(PreviewSongLanguage(engineCode: "yue"), .cantonese, "语种: yue → 粤语")
+            expectEqual(PreviewSongLanguage(engineCode: "cmn"), .other, "语种: 其余 → other")
+            expectEqual(RomanizationScripts.default.contains(.hokkien), true, "默认开着「闽南语」")
+            expectEqual(RomanizationScripts.addingNewLanguages(storedRaw: RomanizationScripts.japanese.rawValue,
+                                                               knownRaw: RomanizationScripts.world.union(RomanizationScripts.legacyKnown).rawValue)
+                .contains(.hokkien), true, "老用户升级后「闽南语」默认开")
         }
 
         // ---- 逐字歌词的粤拼对齐:字要跟对应的音节配成一组,不是整行摆在下面 ----
@@ -1459,7 +1689,6 @@ func runRomanizationTests() {
     // ICU 把 37 种字符全转对了,只剩「妳」没动而它出现 21 次。「妳」不是「你」的繁体,是异体字,
     // ICU 和 OpenCC 的繁简表里都没有它(gocc 三张字典全库 grep 过,零条目)。
     do {
-        typealias V = ChineseVariant
 
         // ① 用户那一句的原文,端到端
         expectEqual(V.simplified.converted("整個畫面是妳 想妳想到睡不著"),
@@ -1746,7 +1975,6 @@ func runRomanizationTests() {
     // ICU 简→繁 → 转出来的字能编码才换」,两道守卫(整首日文歌 + 该行含假名)。样例是本机缓存里
     // 神山羊《journey》酷狗版的真实受害行。
     do {
-        typealias JK = JapaneseKanjiRepair
         expectEqual(JK.repairLine("あれに饮まれちまう奴は居ねえ"), "あれに飲まれちまう奴は居ねえ",
                     "日文修回: 饮→飲")
         expectEqual(JK.repairLine("はじまりの合図が闻こえたら"), "はじまりの合図が聞こえたら",
@@ -1828,14 +2056,13 @@ func runRomanizationTests() {
 
     // ---- 罗马音默认值:新装跟界面语言走,升级上来的老用户保留四项全开 ----
     do {
-        typealias R = RomanizationScripts
-        expectEqual(R.upgradeDefaultToPersist(storedRaw: nil, completedOnboarding: true, migrated: false), R.default,
+        expectEqual(RomanizationScripts.upgradeDefaultToPersist(storedRaw: nil, completedOnboarding: true, migrated: false), RomanizationScripts.default,
                     "罗马音默认值: 老用户(走完过引导、没手动改过)保留四项全开")
-        expectEqual(R.upgradeDefaultToPersist(storedRaw: nil, completedOnboarding: false, migrated: false), nil,
+        expectEqual(RomanizationScripts.upgradeDefaultToPersist(storedRaw: nil, completedOnboarding: false, migrated: false), nil,
                     "罗马音默认值: 新装的人按界面语言取默认值")
-        expectEqual(R.upgradeDefaultToPersist(storedRaw: R.japanese.rawValue, completedOnboarding: true, migrated: false), nil,
+        expectEqual(RomanizationScripts.upgradeDefaultToPersist(storedRaw: RomanizationScripts.japanese.rawValue, completedOnboarding: true, migrated: false), nil,
                     "罗马音默认值: 手动改过的不动")
-        expectEqual(R.upgradeDefaultToPersist(storedRaw: nil, completedOnboarding: true, migrated: true), nil,
+        expectEqual(RomanizationScripts.upgradeDefaultToPersist(storedRaw: nil, completedOnboarding: true, migrated: true), nil,
                     "罗马音默认值: 只判一次,之后新装的人走完引导不会被当成老用户")
         let settings = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("lyrimuse/Settings/AppSettings.swift"), encoding: .utf8)) ?? ""
@@ -1919,7 +2146,6 @@ func runRomanizationTests() {
 /// 读音行里的标点不单独成词:贴到相邻的词上;逐词读音里只有标点的格留空。见 10 章决策 76。
 @MainActor
 func checkRomanizationPunctuation() {
-    typealias R = Romanizer
     let attached: [(String, String)] = [
         ("｢ suki da yo ｣", "「suki da yo」"),
         ("hontou ni ? ano yume ni ､ hontou ni ? tte ima mo", "hontou ni? ano yume ni, hontou ni? tte ima mo"),
@@ -1937,15 +2163,15 @@ func checkRomanizationPunctuation() {
         ("ne … “( a )", "ne… “(a)"),
     ]
     for (raw, want) in attached {
-        expectEqual(R.attachingPunctuation(raw), want, "标点贴词: \(raw)")
+        expectEqual(Romanizer.attachingPunctuation(raw), want, "标点贴词: \(raw)")
     }
     for kept in ["rock & roll", "a — i", "a / b", "teu reul  kkae", "plain words", "", "  "] {
-        expectEqual(R.attachingPunctuation(kept), kept, "标点贴词: 分隔用的符号、原有空白不动: [\(kept)]")
+        expectEqual(Romanizer.attachingPunctuation(kept), kept, "标点贴词: 分隔用的符号、原有空白不动: [\(kept)]")
     }
-    expectEqual(R.attachingPunctuation("ra ･ ra ･ rando"), "ra · ra · rando", "标点贴词: 中点换成 ·,两边照旧留空格")
-    expectEqual(R.joinLatin(["｢", "suki", "da", "yo", "｣"]), "「suki da yo」", "标点贴词: joinLatin 拼接时就贴上")
+    expectEqual(Romanizer.attachingPunctuation("ra ･ ra ･ rando"), "ra · ra · rando", "标点贴词: 中点换成 ·,两边照旧留空格")
+    expectEqual(Romanizer.joinLatin(["｢", "suki", "da", "yo", "｣"]), "「suki da yo」", "标点贴词: joinLatin 拼接时就贴上")
     for (text, want) in [("｢", true), ("?", true), ("､", true), ("…!", true), ("—", true), ("a", false), ("a?", false), ("", false)] {
-        expectEqual(R.isPunctuationOnly(text), want, "只有标点: \(text)")
+        expectEqual(Romanizer.isPunctuationOnly(text), want, "只有标点: \(text)")
     }
 
     // 分词器出来的整行读音(现算和引擎预生成是同一个函数):日文全角 / 半角括号、？、、、！
@@ -1960,9 +2186,9 @@ func checkRomanizationPunctuation() {
         ("夢」「君", "yume」 「kimi"),
     ]
     for (line, want) in lines {
-        let reading = R.lineReading(line, songLooksJapanese: true, songScript: .japanese, segments: R.japaneseSegments(line))
+        let reading = Romanizer.lineReading(line, songLooksJapanese: true, songScript: .japanese, segments: Romanizer.japaneseSegments(line))
         expectEqual(reading, want, "整行读音: \(line) 的标点贴在相邻的词上")
-        expectEqual(R.romanize(line, japanese: true), reading, "整行读音: \(line) 两条管线一致")
+        expectEqual(Romanizer.romanize(line, japanese: true), reading, "整行读音: \(line) 两条管线一致")
     }
 
     // 缓存里早先预生成的读音标点两边还带空格:判「是不是我们生成的」时照样认得出(两边先按行贴好标点再比)。

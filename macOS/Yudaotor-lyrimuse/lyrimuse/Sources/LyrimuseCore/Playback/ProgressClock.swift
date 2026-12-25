@@ -1,7 +1,7 @@
 import Foundation
 
 // 进度外推:锚点(progressMs)不会每一拍都刷新,真实位置 = progressMs + 锚点年龄(ms) * rate,
-// 不限龄,夹在 [0, durationMs]。
+// 不限龄,夹在 [0, durationMs]。durationMs 为 0 表示总时长未知,只限制下界。
 public struct ProgressAnchor {
     public let durationMs: Int
     public let progressMs: Int
@@ -29,7 +29,8 @@ public struct ProgressAnchor {
     // 本地模式的锚点由 LocalPlaybackSource 直接用 memberwise init 构造。
 
     public func extrapolatedPositionMs(now: Date = Date()) -> Int {
-        Int(min(Double(durationMs), unclampedPositionMs(now: now)))
+        let position = unclampedPositionMs(now: now)
+        return Int(durationMs == 0 ? position : min(Double(durationMs), position))
     }
 
     /// 外推出的位置,只夹住 0、不按锚点时长截;按哪个总时长截由调用方定(`shownPositionMs`)。
@@ -54,15 +55,18 @@ public struct ProgressAnchor {
 }
 
 extension ProgressAnchor {
+    /// 同一首歌两版混音(立体声 / 空间音频)的时长差的上限,超过就不是同一份录音。
+    public static let spatialDurationMaxSecs: Double = 15
+
     /// 界面上的总时长(进度条的分母、剩余时间、拖进度换算):有在放那一版的时长(`currentDurationMs`)就用它,没有才用锚点
     /// 自带的。锚点的 `durationMs` 是快照里的时长,Apple Music 放空间音频版时那是目录里立体声版的(08 章决策 54)。
-    /// 两者差出空间音频那个区间(`LocalPlaybackSource.spatialDurationMaxSecs`)就不是同一份录音(换歌那一拍两样先后到),
+    /// 两者差出空间音频那个区间(`spatialDurationMaxSecs`)就不是同一份录音(换歌那一拍两样先后到),
     /// 用锚点自带的、跟外推的位置配套(05 章决策 89)。没锚点时只看在放那一版的;都拿不到是 nil。见 05 章决策 186。
     public static func shownDurationMs(anchor: ProgressAnchor?, playingDurationMs: Int?) -> Int? {
         let playing = playingDurationMs.flatMap { $0 > 0 ? $0 : nil }
         guard let anchor, anchor.durationMs > 0 else { return playing }
         guard let playing,
-              Double(abs(playing - anchor.durationMs)) <= LocalPlaybackSource.spatialDurationMaxSecs * 1000 else { return anchor.durationMs }
+              Double(abs(playing - anchor.durationMs)) <= spatialDurationMaxSecs * 1000 else { return anchor.durationMs }
         return playing
     }
 

@@ -1,11 +1,12 @@
 import Foundation
 import LyrimuseCore
 
+private typealias L = LocalPlaybackSource
+
 /// 封面整模块审计的修复(03 章决策 66)。cover-art 组开头调。
 func checkArtworkAudit() {
     // ---- 均值色:预乘 alpha 的那一个像素除回 alpha ----
     do {
-        typealias L = LocalPlaybackSource
         expectEqual(L.averageHex(premultipliedRGBA: [200, 100, 50, 255]), "#C86432FF", "均值色: 不透明的原样")
         expectEqual(L.averageHex(premultipliedRGBA: [100, 50, 25, 128]), "#C76432FF",
                     "均值色: 半透明封面除回 alpha,不按黑色压暗")
@@ -24,13 +25,13 @@ func checkArtworkAudit() {
 
     // 取图
     do {
-        let fetch = sourceBody("private func fetchArtworkForCurrentTrack(expectedKey: String, album: String?, bundleID: String?)", in: lps)
+        let fetch = sourceBody("private func fetchArtworkForCurrentTrack(expectedKey: String, album: String?, bundleID: String?, fileSwitch: Bool = false)", in: lps)
         expectEqual(sourceHas(fetch, "@MainActor func current() -> Bool {\n generation == self.artworkFetchGeneration && expectedKey == self.lastKey")
                     && fetch.components(separatedBy: "guard current() else { return }").count - 1 == 7
                     && !fetch.contains("guard expectedKey == self.lastKey else { return }"), true,
                     "取图: 重试与二次确认每一步都核这一轮还作数(代次 + 曲目),A→B→A 切回时旧那一轮让位")
         expectEqual(sourceHas(fetch, "self.artworkStaleTimeoutTask = nil\n // 字节没变也重新发布一次")
-                    && sourceHas(fetch, "self.artworkData = confirmData\n continue"), true,
+                    && sourceHas(fetch, "if !fileSwitch { self.artworkData = confirmData }\n continue"), true,
                     "取图: 留着的旧封面恰好就是这首的,也重新发布一次(引擎按发布时的 play_seq 认设备封面)")
     }
 

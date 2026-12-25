@@ -388,7 +388,7 @@ func miguFetchFile(ctx context.Context, url string, maxBytes int64) ([]byte, err
 var miguMetaLineRe = regexp.MustCompile(`^(歌曲名|歌手名)(\s|[:：]|$)|^@migu music@$`)
 
 // metaLineTimestampRe 同 lrcTimestampRe,秒数允许一位:咪咕个别文件把开头那行写成 [00:1.00]。只用来认元数据行。
-var metaLineTimestampRe = regexp.MustCompile(`\[\d{1,2}:\d{1,2}(?:[.:]\d{1,3})?\]`)
+var metaLineTimestampRe = regexp.MustCompile(`\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]`)
 
 // miguStripMetaLines 把 CRLF 归一成 LF,剥掉元数据行和空行。只有时间戳的行留着:它标的是上一句在哪儿唱完
 // (间奏从这里起),跟别的源一样交给下游。纯函数,便于单测。
@@ -425,7 +425,7 @@ func miguCandidateScore(item miguSearchItem, artist, title, album string, durati
 		!lyricRecordingTriangleMatchesGuarded(item.Name, item.albumName(), item.artistName(), item.durationSecs(), title, album, artist, durationSecs) {
 		return -1
 	}
-	if versionTagsRejected(title, album, durationSecs, item.Name, item.albumName(), item.durationSecs()) {
+	if versionTagsRejected(artist, title, album, durationSecs, item.artistName(), item.Name, item.albumName(), item.durationSecs()) {
 		return -1
 	}
 	if !sourceDurationFits(durationSecs, item.durationSecs()) {
@@ -445,7 +445,7 @@ func miguAliasCandidate(item miguSearchItem, artist, title, album string, durati
 		return false
 	}
 	if !lyricSourceArtistMatches(item.artistName(), artist) ||
-		versionTagsRejected(title, album, durationSecs, item.Name, item.albumName(), item.durationSecs()) {
+		versionTagsRejected(artist, title, album, durationSecs, item.artistName(), item.Name, item.albumName(), item.durationSecs()) {
 		return false
 	}
 	for _, a := range item.aliasNames() {

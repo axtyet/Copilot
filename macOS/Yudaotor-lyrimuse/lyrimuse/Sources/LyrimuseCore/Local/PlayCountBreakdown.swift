@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 「第 N 次听」点开后的合并明细:这一族由哪几种写法(= 几个 Last.fm 条目)凑成、
 /// 各自几次、合并后逐次的时刻。纯数据 + 纯函数,网络取数在 App 侧(PlayCountBreakdownLoader,
@@ -23,7 +25,8 @@ public struct PlayCountBreakdown: Equatable {
         /// (见 `ordinalCutoff`)—— 宁可不编号,不编错号。
         public let failed: Bool
 
-        public var id: String { artist.lowercased() + "|" + title.lowercased() }
+        /// 原样区分:ListenBrainz 那边只差大小写的两种写法是两条。
+        public var id: String { artist + "\u{1F}" + title }
         /// 全部拉完了(取数失败的永远算没拉完)。
         public var exhausted: Bool { !failed && loaded >= total }
         public init(artist: String, title: String, total: Int, isSelf: Bool,

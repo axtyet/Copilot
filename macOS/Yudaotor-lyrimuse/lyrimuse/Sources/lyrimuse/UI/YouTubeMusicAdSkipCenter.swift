@@ -78,7 +78,10 @@ final class YouTubeMusicAdSkipCenter: ObservableObject {
         guard wanted else {
             if gateTask != nil {
                 Self.logger.notice("gate: stop")
-                Task.detached(priority: .utility) { PearDesktopAdSkip.releaseTree() }
+                Task.detached(priority: .utility) {
+                    PearDesktopAdSkip.releaseTree()
+                    AccessibilitySkipPress.releaseGeckoAccessibility()
+                }
             }
             gateTask?.cancel()
             gateTask = nil
@@ -176,7 +179,7 @@ final class YouTubeMusicAdSkipCenter: ObservableObject {
             NotchTransientCenter.shared.show(.init(icon: "forward.end", text: L10n.t("已自动跳过广告"), progress: nil))
         case .needsAccessibility:
             promptedAccessibilityForAuto = true
-            AccessibilitySkipPress.promptForTrust()
+            AccessibilitySkipPress.promptForTrust(AccessibilityPermission.adSkipApps)
             NotchTransientCenter.shared.show(.init(icon: "hand.raised", text: L10n.t("跳过广告需要「辅助功能」权限"), progress: nil),
                                              for: 2.4)
         case .none:
@@ -199,7 +202,7 @@ final class YouTubeMusicAdSkipCenter: ObservableObject {
             let text = seconds.map { String(format: L10n.t("%@ 秒后可跳过"), String($0)) } ?? L10n.t("此广告暂不可跳过")
             NotchTransientCenter.shared.show(.init(icon: "forward.end", text: text, progress: nil))
         case .needsAccessibility?:
-            AccessibilitySkipPress.promptForTrust()
+            AccessibilitySkipPress.promptForTrust(AccessibilityPermission.adSkipApps)
             NotchTransientCenter.shared.show(.init(icon: "hand.raised", text: L10n.t("跳过广告需要「辅助功能」权限"), progress: nil),
                                              for: 2.4)
         case .tabNotFrontmost?:

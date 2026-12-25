@@ -45,13 +45,16 @@ enum MenuBarSceneActions {
         guard let mainMenu = NSApp.mainMenu else { return nil }
         for top in mainMenu.items {
             guard let submenu = top.submenu else { continue }
-            if let hit = submenu.items.first(where: {
-                $0.keyEquivalent == "," && $0.keyEquivalentModifierMask == .command
-            }) {
+            if let hit = submenu.items.first(where: isSettingsItem) {
                 return hit
             }
         }
         return nil
+    }
+
+    /// 主菜单「设置…」那一项:认 ⌘,(见 mainMenuSettingsItem)。`WindowActivation` 按它认用户从主菜单打开设置。
+    static func isSettingsItem(_ item: NSMenuItem) -> Bool {
+        item.keyEquivalent == "," && item.keyEquivalentModifierMask == .command
     }
 
     /// 打开设置窗口。见 mainMenuSettingsItem 上那段说明。
@@ -62,6 +65,7 @@ enum MenuBarSceneActions {
         WindowActivation.prepareOpen("settings")
         if WindowActivation.surfaceIfOnScreen("settings") { return }
         WindowActivation.activateApp()
+        OpenWindowsObserver.expect("settings")
         if let item = mainMenuSettingsItem(), let action = item.action,
            NSApp.sendAction(action, to: item.target, from: item) {
             WindowActivation.hideNewWindows()
@@ -174,8 +178,9 @@ private struct SceneActionRegistrar: View {
                             openWindowAction(id: "lyrics-window")
                         }
                     }
-                } else if plan.forgetsOpenLyricsWindow {
-                    LyricsWindowSession.forgetOpen()
+                } else {
+                    if plan.forgetsOpenLyricsWindow { LyricsWindowSession.forgetOpen() }
+                    LyricsWindowLaunchRestorer.skip()
                 }
                 if plan.showsOnboarding {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {

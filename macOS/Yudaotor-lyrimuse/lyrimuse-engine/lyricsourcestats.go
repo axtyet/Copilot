@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -63,6 +64,8 @@ const (
 	// 够格的天数不到 lyricSourceBaselineMinDays 的那一类没有基线。
 	lyricSourceBaselineMinRounds = 20
 	lyricSourceBaselineMinDays   = 7
+	// 这两天问了这么多次、一首都没给的源,数同类条件时当它不在组里(silentLyricSources)。
+	lyricSourceSilentMinAsked = 20
 	// 大部分时间在冷却:2 天窗口里被跳过的轮数超过这个比例。
 	lyricSourceCoolingRatio     = 0.5
 	lyricSourceCoolingMinRounds = 20
@@ -80,6 +83,7 @@ const (
 	lyricSourceDegradedRatio      = 0.5
 	lyricSourceDegradedMinSamples = 30
 	lyricSourceDegradedMinUsual   = 0.3
+	lyricSourcePooledMinSamples   = 60
 	// 质量那两项按歌手封顶:同一天里每位歌手(第一位署名)只算前这么多轮。同专辑预取、按歌手连听一口气查十几首,
 	// 这个源恰好只收了这位歌手的纯文本 / 逐行版时,不封顶会把整个窗口的比例拉下来(09 章决策 290)。
 	lyricSourceQualityPerArtist = 3
@@ -119,8 +123,8 @@ func lyricSourceClassOf(cjk bool) int {
 	return lyricSourceClassOther
 }
 
-// lyricSourceDayCounts:一个源一天的计数。asked = 开着、这一轮问了它;skipped = 开着但因熔断冷却 / 限流
-// 没问(两者互斥,合起来是这个源开着的现查轮数)。peer_rounds / peer_hits 只在问了它的轮里数。
+// lyricSourceDayCounts:一个源一天的计数。asked = 开着、这一轮真的问了它(按规矩不问的轮次不算,见 lyricSourceRound.asked);skipped = 开着但因熔断冷却 / 限流
+// 没问(两者互斥,合起来是这个源该问的现查轮数)。peer_rounds / peer_hits 只在问了它的轮里数。
 type lyricSourceDayCounts struct {
 	Asked   int `json:"asked,omitempty"`
 	Skipped int `json:"skipped,omitempty"`
@@ -144,6 +148,8 @@ type lyricSourceDayCounts struct {
 	PeerHitsCJK   int `json:"peer_hits_cjk,omitempty"`
 	// Trips:熔断跳闸次数,按原因(sourcebreaker.go 的 lyricSourceCooldownReason*)。
 	Trips map[string]int `json:"trips,omitempty"`
+	// CacheStatus:对方应答头 X-Cache-Status 的计数(HIT / MISS / NEGATIVE_HIT / STALE),只读别人缓存的源记(betterlyrics.go)。
+	CacheStatus map[string]int `json:"cache_status,omitempty"`
 }
 
 // classPeers:这一类的同类条件轮数和命中数。
@@ -185,7 +191,7 @@ func (d *lyricSourceStatsDay) counts(source string) *lyricSourceDayCounts {
 const lyricSourceSkipReasonUnknown = "cooldown"
 
 // lyricSourceRecentRound:一个源的一轮结局,快速判定(lyricSourceStreakOf)用。只记同类条件成立的轮(同组另有
-// 至少两家给了候选),外加它给了候选的轮 —— 同类不够两家时它给了,也说明它还活着。
+// 至少两家给了候选),外加它给了候选的轮 —— 同类不够两家时它给了,也说明它还活着;不计数的现查路径同理(addLyricSourceAlive)。
 type lyricSourceRecentRound struct {
 	At  int64 `json:"t"`
 	Hit bool  `json:"h,omitempty"`
@@ -200,7 +206,7 @@ type lyricSourceRecentRound struct {
 type lyricSourceStatsSummary struct {
 	Source  string `json:"source"`
 	Enabled bool   `json:"enabled"`
-	// 近 7 天:这个源开着的现查轮数(问了 + 被跳过)、交出候选的轮数、胜出的轮数。
+	// 近 7 天:这个源该问的现查轮数(问了 + 被跳过)、交出候选的轮数、胜出的轮数。
 	Rounds    int `json:"rounds"`
 	Responded int `json:"responded"`
 	Won       int `json:"won"`
@@ -219,6 +225,9 @@ type lyricSourceStatsSummary struct {
 	BlockedRounds int `json:"blocked_rounds,omitempty"`
 	// Degraded:degraded 那条掉的是哪一项(lyricSourceDegradedWord / Usable);比例、平时、样本数沿用 PeerRate、UsualRate、PeerRounds。
 	Degraded string `json:"degraded,omitempty"`
+	// Reason:报「给得少 / 给得差」那几档(lyricSourceAlertTakesReason)时,这个源此刻认得出的失败原因(diagnosedLyricSourceFailure
+	// 的稳定代码,如地区限制);认不出为空。说明文字优先写它。
+	Reason string `json:"reason,omitempty"`
 }
 
 type lyricSourceStatsFile struct {
@@ -229,9 +238,11 @@ type lyricSourceStatsFile struct {
 	Summary []lyricSourceStatsSummary           `json:"summary"`
 }
 
-// lyricSourceRoundOutcome:一轮现查里各源的结局。enabled 是这一轮该问的源(开着、而且配置上用得了)。
+// lyricSourceRoundOutcome:一轮现查里各源的结局。enabled 是这一轮问了的、和在冷却被跳过的源(开着、而且配置上用得了)。
 type lyricSourceRoundOutcome struct {
 	enabled []string
+	// silent:这两天问了很多次、一首都没给过的源(silentLyricSources),数同类条件时当它不在组里。
+	silent  map[string]bool
 	skipped map[string]bool
 	// skipReason:被跳过的源当时为什么不能问(sourcebreaker.go cooldownReason),只有被跳过的源才有。
 	skipReason map[string]string
@@ -257,6 +268,37 @@ func lyricSourcePeersResponded(o lyricSourceRoundOutcome, src string) int {
 		}
 	}
 	return n
+}
+
+// lyricSourcePeerRound:这一轮算不算 src 的同类条件轮:同组另有至少两家给了候选。同组别的源大半哑着(Deezer、LyricFind 同时被
+// 地区挡住)、除 src 外只剩一家给得出时,那一家给了就算 —— 不放宽的话剩下两家的样本变成 0,那段时间它们坏了也判不出来。
+// 放宽前后的命中率差不多,不用另立基线,见 09 章决策 523。
+func lyricSourcePeerRound(o lyricSourceRoundOutcome, src string) bool {
+	alive := 0
+	for _, p := range lyricSourcePeerGroup(src) {
+		if p != src && !o.silent[p] {
+			alive++
+		}
+	}
+	return lyricSourcePeersResponded(o, src) >= max(1, min(2, alive))
+}
+
+// silentLyricSources:today 和前一天合计问了 lyricSourceSilentMinAsked 次以上、一首都没给过的源。
+func silentLyricSources(days map[string]*lyricSourceStatsDay, today time.Time) map[string]bool {
+	silent := map[string]bool{}
+	for _, src := range networkLyricSourceNames() {
+		asked, responded := 0, 0
+		for _, k := range lyricSourceDayKeys(today, 0, 2) {
+			if d := days[k]; d != nil && d.Sources[src] != nil {
+				asked += d.Sources[src].Asked
+				responded += d.Sources[src].Responded
+			}
+		}
+		if asked >= lyricSourceSilentMinAsked && responded == 0 {
+			silent[src] = true
+		}
+	}
+	return silent
 }
 
 // addLyricSourceRound 把一轮结局加进当天的计数。纯函数,单测直接覆盖。
@@ -301,7 +343,7 @@ func addLyricSourceRound(day *lyricSourceStatsDay, o lyricSourceRoundOutcome) {
 		if o.winner == src {
 			c.Won++
 		}
-		if lyricSourcePeersResponded(o, src) >= 2 {
+		if lyricSourcePeerRound(o, src) {
 			c.PeerRounds++
 			if o.cjk {
 				c.PeerRoundsCJK++
@@ -324,7 +366,7 @@ func addLyricSourceRecent(recent map[string][]lyricSourceRecentRound, o lyricSou
 			continue
 		}
 		hit := !o.skipped[src] && o.responded[src]
-		if !hit && lyricSourcePeersResponded(o, src) < 2 {
+		if !hit && !lyricSourcePeerRound(o, src) {
 			continue
 		}
 		r := lyricSourceRecentRound{At: at.Unix(), Hit: hit, CJK: o.cjk, Artist: o.artist}
@@ -335,6 +377,24 @@ func addLyricSourceRecent(recent map[string][]lyricSourceRecentRound, o lyricSou
 			}
 		}
 		list := append(recent[src], r)
+		if len(list) > lyricSourceRecentKeep {
+			list = slices.Clone(list[len(list)-lyricSourceRecentKeep:])
+		}
+		recent[src] = list
+	}
+}
+
+// addLyricSourceAlive 给这一轮问了、也给出候选的源记一次命中,打断它「连续没给」的那一段(lyricSourceStreakOf)。补搜会
+// 成批查冷门歌,一个源可以在那里连着几十轮都没有、同一时间在别的路径上首首都给。没给的不记;末尾已经是命中就不重复记,
+// 免得把逐轮记录里别的轮挤出去。
+func addLyricSourceAlive(recent map[string][]lyricSourceRecentRound, o lyricSourceRoundOutcome, at time.Time) {
+	for _, src := range o.enabled {
+		list := recent[src]
+		if lyricSourcePeerGroup(src) == nil || o.skipped[src] || !o.responded[src] ||
+			(len(list) > 0 && list[len(list)-1].Hit) {
+			continue
+		}
+		list = append(list, lyricSourceRecentRound{At: at.Unix(), Hit: true, CJK: o.cjk, Artist: o.artist})
 		if len(list) > lyricSourceRecentKeep {
 			list = slices.Clone(list[len(list)-lyricSourceRecentKeep:])
 		}
@@ -392,8 +452,16 @@ func lyricSourceOutcomeFromDecision(d *lyricsDecision, enabled, eligible func(st
 			}
 		}
 	}
+	asked := map[string]bool{}
+	for _, s := range d.statsAsked {
+		asked[s] = true
+	}
 	for _, s := range networkLyricSourceNames() {
 		if !enabled(s) || !eligible(s) || queued[s] {
+			continue
+		}
+		// 按规矩没问的(批量轮次不问的源、「只查这些源」名单外的)不是这个源的一轮。
+		if d.statsAsked != nil && !asked[s] && !o.skipped[s] && !o.responded[s] {
 			continue
 		}
 		o.enabled = append(o.enabled, s)
@@ -422,6 +490,12 @@ func lyricSourceStatsCountsPath(path string) bool {
 		return true
 	}
 	return false
+}
+
+// lyricSourceStatsProvesAlive:这条路径也现查,但不进各源的计数:搜的是缓存里已经有词的歌,算进命中率会把平时的比例抬高。
+// 它只用来说明一个源还活着(addLyricSourceAlive)。
+func lyricSourceStatsProvesAlive(path string) bool {
+	return path == lyricsDecisionPathSongEntityShare || path == lyricsDecisionPathManualRematch
 }
 
 // ---- 判定 ----
@@ -483,7 +557,10 @@ func summarizeLyricSourceStats(days map[string]*lyricSourceStatsDay, recent map[
 				s.Won += c.Won
 			}
 		}
-		if lyricSourcePeerGroup(src) != nil && judgeLyricSource(&s, days, recent[src], last2, last3, base) {
+		if lyricSourcePeerGroup(src) == nil {
+			// 不在同类组里的源没有「同类命中率」,给没给那几档判不了,只看质量。
+			judgeLyricSourceQuality(&s, days, last3, base)
+		} else if judgeLyricSource(&s, days, recent[src], last2, last3, base) {
 			coolingNetwork[src] = true
 		}
 		out = append(out, s)
@@ -584,20 +661,35 @@ func lyricSourceQualityOf(d *lyricSourceStatsDay, source, kind string, window bo
 	return lyricSourceQuality{c.Usable, c.Responded}, true
 }
 
-// judgeLyricSourceQuality:「给没给」那几档都没事时,看质量掉没掉(lyricSourceDegradedRatio)。逐字率先看:逐字解不开
-// 退成逐行时候选照样可用,可用率看不出来。
+// judgeLyricSourceQuality:「给没给」那几档都没事、或不在同类组里时,看质量掉没掉(lyricSourceDegradedRatio)。逐字率先看:逐字
+// 解不开退成逐行时候选照样可用,可用率看不出来。
+//
+// 「平时」是够格的那些天各自比例的中位数。不在同类组里的源多是小语种曲库,一天常只有几份,攒不出够格的天;这时改用
+// 那 14 天合起来的比例(lyricSourcePooledUsual)。同类组里的源不用合起来的:它们天天有样本,合起来会被批量补空那几天带偏。
+// 见 09 章决策 523。
 func judgeLyricSourceQuality(s *lyricSourceStatsSummary, days map[string]*lyricSourceStatsDay, last3, base []string) {
 	for _, kind := range []string{lyricSourceDegradedWord, lyricSourceDegradedUsable} {
 		var rates []float64
+		var daily []lyricSourceQuality
 		for _, k := range base {
-			if q, ok := lyricSourceQualityOf(days[k], s.Source, kind, false); ok && q.den >= lyricSourceBaselineMinRounds {
+			q, ok := lyricSourceQualityOf(days[k], s.Source, kind, false)
+			if !ok || q.den == 0 {
+				continue
+			}
+			daily = append(daily, q)
+			if q.den >= lyricSourceBaselineMinRounds {
 				rates = append(rates, float64(q.num)/float64(q.den))
 			}
 		}
-		if len(rates) < lyricSourceBaselineMinDays {
+		var usual float64
+		switch pooled, ok := lyricSourcePooledUsual(daily); {
+		case len(rates) >= lyricSourceBaselineMinDays:
+			usual = lyricSourceMedian(rates)
+		case ok && lyricSourcePeerGroup(s.Source) == nil:
+			usual = pooled
+		default:
 			continue
 		}
-		usual := lyricSourceMedian(rates)
 		var win lyricSourceQuality
 		for _, k := range last3 {
 			if q, ok := lyricSourceQualityOf(days[k], s.Source, kind, true); ok {
@@ -615,6 +707,20 @@ func judgeLyricSourceQuality(s *lyricSourceStatsSummary, days map[string]*lyricS
 			return
 		}
 	}
+}
+
+// lyricSourcePooledUsual:这些天合起来的比例;有样本的天数不到 lyricSourceBaselineMinDays、或样本合计不到
+// lyricSourcePooledMinSamples 时 ok=false。
+func lyricSourcePooledUsual(daily []lyricSourceQuality) (usual float64, ok bool) {
+	var sum lyricSourceQuality
+	for _, q := range daily {
+		sum.num += q.num
+		sum.den += q.den
+	}
+	if len(daily) < lyricSourceBaselineMinDays || sum.den < lyricSourcePooledMinSamples {
+		return 0, false
+	}
+	return float64(sum.num) / float64(sum.den), true
 }
 
 // lyricSourceClassBaseline:两类各自的基线 = keys 那几天(只认带 classes 标记的)里这一类样本
@@ -761,6 +867,8 @@ type lyricSourceStats struct {
 	data     lyricSourceStatsFile
 	dirty    bool
 	lastSave time.Time
+	// noted:这个进程记过现查了。之前各源都还没问过,认不出失败原因,落盘时沿用文件里上次认出的那份。
+	noted bool
 	// stopLoop / loopDone:定时落盘那个 goroutine 的开关和「已经停下」的信号,给 stopLyricSourceStats 用。
 	stopLoop context.CancelFunc
 	loopDone chan struct{}
@@ -805,7 +913,7 @@ func startLyricSourceStats(ctx context.Context) {
 	s.stopLoop, s.loopDone = cancel, make(chan struct{})
 	go func() {
 		defer close(s.loopDone)
-		t := time.NewTicker(lyricSourceStatsFlushEvery)
+		t := newCadence(lyricSourceStatsFlushEvery)
 		defer t.Stop()
 		for {
 			select {
@@ -845,19 +953,40 @@ func lyricSourceStatsOff(ctx context.Context) bool {
 	return v
 }
 
-// noteLyricSourceDecision:一轮决策定下来时记一笔(traceLyricsDecision 开头调)。不是现查、或者不在常驻
+// noteLyricSourceDecision:一轮决策定下来时记一笔(traceLyricsDecision 开头调)。不是现查、放的是合成测试曲、或者不在常驻
 // 进程里时是空操作。
 func noteLyricSourceDecision(d *lyricsDecision) {
 	s := lyricSourceStatsShared.Load()
 	if s == nil || d == nil || d.skipStats || !lyricSourceStatsCountsPath(d.Path) {
+		noteLyricSourceAlive(s, d)
+		return
+	}
+	if isTestTrack(d.QueryArtist, d.QueryTitle) {
 		return
 	}
 	// 冷却原因在 s.mu 外面问:熔断器是持着自己的锁调 noteLyricSourceTrip 进来的,持着 s.mu 再去拿它的锁会反过来。
 	o := lyricSourceOutcomeFromDecision(d, lyricSourceEnabled, lyricSourceStatsEligible, sharedLyricSourceBreaker().cooldownReason)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.noted = true
+	o.silent = silentLyricSources(s.data.Days, s.now())
 	addLyricSourceRound(s.today(), o)
 	addLyricSourceRecent(s.data.Recent, o, s.now())
+	s.dirty = true
+}
+
+// noteLyricSourceAlive:不计数的现查路径上,真问了、也给出候选的源记一次「还活着」。没有逐源「问了没有」的记录
+// 时一个都不记:分不清候选是现查来的还是存下来的。
+func noteLyricSourceAlive(s *lyricSourceStats, d *lyricsDecision) {
+	if s == nil || d == nil || d.skipStats || !lyricSourceStatsProvesAlive(d.Path) ||
+		isTestTrack(d.QueryArtist, d.QueryTitle) {
+		return
+	}
+	o := lyricSourceOutcomeFromDecision(d, lyricSourceEnabled, lyricSourceStatsEligible, nil)
+	o.enabled = slices.DeleteFunc(o.enabled, func(src string) bool { return !slices.Contains(d.statsAsked, src) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	addLyricSourceAlive(s.data.Recent, o, s.now())
 	s.dirty = true
 }
 
@@ -874,6 +1003,24 @@ func noteLyricSourceTrip(source, reason string) {
 		c.Trips = map[string]int{}
 	}
 	c.Trips[reason]++
+	s.dirty = true
+}
+
+// noteLyricSourceCacheStatus:对方报的这次应答是不是缓存命中(X-Cache-Status 原文,转大写),按源按天计数。空值不记;
+// 一次性子命令里是空操作。
+func noteLyricSourceCacheStatus(source, status string) {
+	status = strings.ToUpper(strings.TrimSpace(status))
+	s := lyricSourceStatsShared.Load()
+	if s == nil || source == "" || status == "" || len(status) > 32 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.today().counts(source)
+	if c.CacheStatus == nil {
+		c.CacheStatus = map[string]int{}
+	}
+	c.CacheStatus[status]++
 	s.dirty = true
 }
 
@@ -899,15 +1046,22 @@ func (s *lyricSourceStats) saveIfNeeded() {
 
 func (s *lyricSourceStats) save() {
 	// 开关在锁外取:noteLyricSourceTrip 是熔断器持着自己的锁调进来的,持 s.mu 时别再调 features 这类外部函数。
-	on := map[string]bool{}
+	on, reasons := map[string]bool{}, map[string]string{}
 	for _, src := range networkLyricSourceNames() {
 		on[src] = lyricSourceEnabled(src)
+		reasons[src] = diagnosedLyricSourceFailure(src)
 	}
 	s.mu.Lock()
 	now := s.now()
 	pruneLyricSourceStats(s.data.Days, now, lyricSourceStatsKeepDays)
 	pruneLyricSourceRecent(s.data.Recent, now, lyricSourceRecentMaxAge)
+	if !s.noted {
+		for _, prev := range s.data.Summary {
+			reasons[prev.Source] = cmp.Or(reasons[prev.Source], prev.Reason)
+		}
+	}
 	s.data.Summary = summarizeLyricSourceStats(s.data.Days, s.data.Recent, now, func(src string) bool { return on[src] })
+	noteLyricSourceAlertReasons(s.data.Summary, reasons)
 	s.data.UpdatedAt = now.Unix()
 	b, err := json.Marshal(s.data)
 	s.dirty = false
@@ -970,6 +1124,24 @@ func lyricSourceStatsHealthItems(f *lyricSourceStatsFile, now time.Time) []healt
 	return append([]healthCheckItem{head}, items...)
 }
 
+// lyricSourceAlertTakesReason:这一档说的是「它给得少 / 给得差」,认出了具体原因时说原因。冷却、网络、被拦那几档本身就是原因。
+func lyricSourceAlertTakesReason(alert string) bool {
+	switch alert {
+	case lyricSourceAlertBarely, lyricSourceAlertBelowUsual, lyricSourceAlertStopped, lyricSourceAlertDegraded:
+		return true
+	}
+	return false
+}
+
+// noteLyricSourceAlertReasons 把认出的失败原因填进该带原因的那几条摘要;认不出的(空串)不动。
+func noteLyricSourceAlertReasons(summary []lyricSourceStatsSummary, reasons map[string]string) {
+	for i := range summary {
+		if r := reasons[summary[i].Source]; r != "" && lyricSourceAlertTakesReason(summary[i].Alert) {
+			summary[i].Reason = r
+		}
+	}
+}
+
 func percentOf(n, total int) int {
 	if total <= 0 {
 		return 0
@@ -978,13 +1150,20 @@ func percentOf(n, total int) int {
 }
 
 func lyricSourceAlertDetail(s lyricSourceStatsSummary) string {
+	// cause:认出了具体原因就写原因,没认出时写 guess。
+	cause := func(guess string) string {
+		if t := lyricSourceFailureText(s.Reason); t != "" {
+			return ":" + t
+		}
+		return guess
+	}
 	switch s.Alert {
 	case lyricSourceAlertBarely:
-		return fmt.Sprintf("最近 3 天同类曲库至少两家找到歌词的 %d 次查询里,它只在 %d%% 给出了歌词:接口可能变了,或者请求被拦了",
-			s.PeerRounds, int(math.Round(s.PeerRate*100)))
+		return fmt.Sprintf("最近 3 天同类曲库别家找到歌词的 %d 次查询里,它只在 %d%% 给出了歌词%s",
+			s.PeerRounds, int(math.Round(s.PeerRate*100)), cause(":接口可能变了,或者请求被拦了"))
 	case lyricSourceAlertBelowUsual:
-		return fmt.Sprintf("最近 3 天同类曲库至少两家找到歌词的 %d 次查询里,它在 %d%% 给出了歌词,按这几天的语种构成平时约 %d%%",
-			s.PeerRounds, int(math.Round(s.PeerRate*100)), int(math.Round(s.UsualRate*100)))
+		return fmt.Sprintf("最近 3 天同类曲库别家找到歌词的 %d 次查询里,它在 %d%% 给出了歌词,按这几天的语种构成平时约 %d%%%s",
+			s.PeerRounds, int(math.Round(s.PeerRate*100)), int(math.Round(s.UsualRate*100)), cause(""))
 	case lyricSourceAlertCooling:
 		return fmt.Sprintf("最近 2 天有 %d%% 的查询因为它接连出错被熔断跳过", int(math.Round(s.SkipRate*100)))
 	case lyricSourceAlertNetwork:
@@ -993,8 +1172,17 @@ func lyricSourceAlertDetail(s lyricSourceStatsSummary) string {
 	case lyricSourceAlertBlocked:
 		return fmt.Sprintf("被它的反爬拦下了,最近 %d 次查询因此没问它;已暂停,隔一阵自动再试", s.BlockedRounds)
 	case lyricSourceAlertStopped:
-		return fmt.Sprintf("最近连续 %d 次同类曲库至少两家找到歌词的查询里,它一次都没给,按平时本该给约 %d 次:接口可能变了,或者请求被拦了",
-			s.Streak, s.ExpectedHits)
+		return fmt.Sprintf("最近连续 %d 次同类曲库别家找到歌词的查询里,它一次都没给,按平时本该给约 %d 次%s",
+			s.Streak, s.ExpectedHits, cause(":接口可能变了,或者请求被拦了"))
+	case lyricSourceAlertDegraded:
+		if s.Degraded == lyricSourceDegradedWord {
+			return fmt.Sprintf("最近 3 天它给出的 %d 份可用歌词里 %d%% 带逐字时间,平时约 %d%%%s",
+				s.PeerRounds, int(math.Round(s.PeerRate*100)), int(math.Round(s.UsualRate*100)),
+				cause(":多半是对方不再给逐字,或格式变了、解不开"))
+		}
+		return fmt.Sprintf("最近 3 天它给出的 %d 份歌词里 %d%% 可用,平时约 %d%%%s",
+			s.PeerRounds, int(math.Round(s.PeerRate*100)), int(math.Round(s.UsualRate*100)),
+			cause(":多半是对方只给没有时间轴的歌词了,或格式变了"))
 	}
 	return ""
 }

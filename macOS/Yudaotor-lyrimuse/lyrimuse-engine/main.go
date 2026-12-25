@@ -73,7 +73,8 @@ const (
 	// Standard scrobble rule: half the track or 4 minutes, whichever is less.
 	listenCapSecs = 240.0
 	// Tracks shorter than this are not submitted as listens unless the user opts in
-	// (features().ScrobbleShortTracks; see tooShortToScrobble in poller.go). Last.fm's
+	// (features().ScrobbleShortTracks for Last.fm, ListenBrainzShortTracks for ListenBrainz;
+	// see tooShortForLastfm / tooShortForLB in poller.go). Last.fm's
 	// scrobbling guidelines: "The track must be longer than 30 seconds."
 	minTrackSecs = 30.0
 	// LB rejects any single listen larger than 10240 bytes. Lyrics (esp. word-level
@@ -146,10 +147,27 @@ func main() {
 		runBackfillLastfmCLI(os.Args[2:])
 		return
 	}
-	// `lyrimuse-engine delete-listen -uts <秒>`:从本地收听日志里删掉指定记录(见
-	// deletelistencli.go)。给"本地已记录 N 首"那个清单上的删除按钮用。
+	// `lyrimuse-engine backfill-listenbrainz [-dry-run]`:把本地收听日志里 ListenBrainz 还没有的收听按 import 补交
+	// (见 lbbackfillcli.go / lbbackfill.go)。一次性子命令。
+	if len(os.Args) > 1 && os.Args[1] == "backfill-listenbrainz" {
+		runBackfillListenBrainzCLI(os.Args[2:])
+		return
+	}
+	// `lyrimuse-engine sync-listens -dir lfm2lb|lb2lfm [-dry-run]`:Last.fm 与 ListenBrainz 之间补「只在对面有」的收听
+	// (见 listensynccli.go / listensync.go)。一次性子命令。
+	if len(os.Args) > 1 && os.Args[1] == "sync-listens" {
+		runSyncListensCLI(os.Args[2:])
+		return
+	}
+	// `lyrimuse-engine delete-listen -uts <秒>`:从本地收听日志里整条删掉指定记录(见 deletelistencli.go),命令行手工用。
 	if len(os.Args) > 1 && os.Args[1] == "delete-listen" {
 		runDeleteListenCLI(os.Args[2:])
+		return
+	}
+	// `lyrimuse-engine dismiss-listen -service lastfm|listenbrainz -uts <秒>`:待补清单上的删除,只对那一边生效
+	// (见 dismisslistencli.go)。
+	if len(os.Args) > 1 && os.Args[1] == "dismiss-listen" {
+		runDismissListenCLI(os.Args[2:])
 		return
 	}
 	// `lyrimuse-engine healthcheck [-json] [-local-only] [-probe-timeout 10s]`:一次性诊断"歌词为什么不出来"
@@ -163,6 +181,16 @@ func main() {
 	// healthcheck 同一套探测逻辑,输出形状不同(一个源一行,不是一次性整份报告)。
 	if len(os.Args) > 1 && os.Args[1] == "test-lyric-sources" {
 		runTestLyricSourcesCLI(os.Args[2:])
+		return
+	}
+	// `lyrimuse-engine test-translation-service`:标准输入给服务和密钥,试翻一句(见 testtranslationcli.go)。
+	if len(os.Args) > 1 && os.Args[1] == "test-translation-service" {
+		runTestTranslationCLI()
+		return
+	}
+	// `lyrimuse-engine list-llm-models`:标准输入给大模型的地址和密钥,回能选的模型名(见 translate_llm_models.go)。
+	if len(os.Args) > 1 && os.Args[1] == "list-llm-models" {
+		runListLLMModelsCLI()
 		return
 	}
 	// `lyrimuse-engine top-artists ...`:合并同名歌手后的 Top 榜(见 topartistscli.go)。
@@ -191,6 +219,12 @@ func main() {
 	// 的请求体和推给网页中继的状态,不读缓存、不联网(见 outboundpreview.go)。
 	if len(os.Args) > 1 && os.Args[1] == "outbound-preview" {
 		runOutboundPreviewCLI(os.Args[2:])
+		return
+	}
+	// `lyrimuse-engine translate-lyrics -file x.lrc [-target ja] [-without google,on-device] [-bergamot] [-on-device-only]`:
+	// 把一份歌词按机翻链翻一遍,不碰缓存(见 translatecli.go)。
+	if len(os.Args) > 1 && os.Args[1] == "translate-lyrics" {
+		runTranslateLyricsCLI(os.Args[2:])
 		return
 	}
 	// 开发者手动跑的存量修数据子命令只在带 devtools 构建标签时才有(见 devtools.go)。
@@ -407,9 +441,9 @@ func main() {
 	startupStep("migrateUntranslatedMachineLines", migrateUntranslatedMachineLines)
 	// 存量机翻里原文那一行现在不用翻的行(见 untranslatedmachine.go dropUnneededLines),位置同上。
 	startupStep("migrateUnneededMachineLines", migrateUnneededMachineLines)
-	// 夹在 import 和 export 之间:见 invalidateStaleTranslations 的注释——前者让
-	// lyrics/ 文件夹赢,后者负责把这里清空的译文同步成删掉对应的 .tr.lrc。
-	startupStep("invalidateStaleTranslations", func() { invalidateStaleTranslations() })
+	// 夹在 import 和 export 之间:见 shelveStaleTranslations 的注释——前者让
+	// lyrics/ 文件夹赢,后者负责把这里收起 / 放回的译文同步成删掉或重写对应的 .tr.lrc。
+	startupStep("shelveStaleTranslations", func() { shelveStaleTranslations() })
 	// 逐字歌词的空白词条清洗(存量,见 yrcwhitespace.go)。
 	// 必须夹在 import(权威内容已从 lyrics/ 文件夹导回缓存)与 export(把修好的内容写回
 	// 导出文件)之间,顺序错了修的就是马上要被覆盖的那一份。
@@ -480,7 +514,7 @@ func main() {
 	startupStep("exportLyricsFiles", exportLyricsFiles)
 	// 判决记录的候选明细挪到旁路目录(decisionstore.go)。
 	startupStep("externalizeDecisions", externalizeDecisionsAtStartup)
-	startupStep("removeStaleEnrichTemps", removeStaleEnrichTemps)
+	startupStep("removeStaleSaveTemps", removeStaleSaveTemps)
 	startupStep("removeOldMigrationBackups", removeOldMigrationBackups)
 	// 给 App 的精简索引 + 正文小文件(enrichindex.go):缺失或比主缓存旧就重新生成。排在所有会改缓存的
 	// 启动迁移之后。
@@ -504,7 +538,16 @@ func main() {
 	lbRetryPath = filepath.Join(filepath.Dir(*cfgPath), clientName+"-lb-retry.json")
 	// 测试期开关(scrobblehold.go):App 的调试深链写,开着时测试播放不记收听。
 	scrobbleHoldPath = filepath.Join(filepath.Dir(*cfgPath), clientName+"-scrobble-hold.json")
+	// 停在播放器里的测试曲(scrobblehold.go 的 parkedTestTracks):开关收掉、重启之后照旧挡,换歌才放掉。
+	scrobbleHoldParkedPath = filepath.Join(filepath.Dir(*cfgPath), clientName+"-scrobble-hold-parked.json")
+	scrobbleHoldUnparkPath = filepath.Join(filepath.Dir(*cfgPath), clientName+"-scrobble-hold-unpark-request.json")
+	// 推送暂停(pushhold.go):App 的调试深链写,开着时听歌报告不推。
+	pushHoldPath = filepath.Join(filepath.Dir(*cfgPath), clientName+"-push-hold.json")
 	lfmRetryPath = filepath.Join(filepath.Dir(*cfgPath), clientName+"-lastfm-retry.json")
+	// 已收下的收听(lastfmscrobbled.go),设置页「最近记录」在只读请求用不了时列它。补交子命令写同一个文件。
+	lastfmScrobbledPath = filepath.Join(filepath.Dir(*cfgPath), clientName+"-lastfm-scrobbled.json")
+	// 收听同步的防回流台账(listensync.go):sync-listens 子命令写,桥接转发前读,同步搬过去的不再转。
+	listenSyncLedgerPath = filepath.Join(filepath.Dir(*cfgPath), clientName+"-listen-sync.json")
 	lastfmStatusPath = filepath.Join(filepath.Dir(*cfgPath), clientName+"-lastfm-status.json")
 	clearLegacyLastfmReadStatus()
 	// 各把 Last.fm key 最近的结论(自己的 / 内置的),App 读它挑 key、显示内置 key 的状态(lastfmkeystate.go)。
@@ -512,6 +555,8 @@ func main() {
 	// 「智能」档的编目判定缓存(见 lastfmcatalog.go)。必须在 lastfmScrobblerIfEnabled
 	// 之前设好 —— 匹配器构造时就读它。backfillcli.go 用同一个文件名,两条路径共读一份。
 	lastfmCatalogPath = filepath.Join(filepath.Dir(*cfgPath), clientName+"-lastfm-catalog.json")
+	// ListenBrainz 智能 / 自定义档按 Last.fm 编目结论改过的写法,App 读它算「第 N 次」(lbrewrites.go)。补交、互相同步子命令写同一个文件。
+	lbRewritesPath = filepath.Join(filepath.Dir(*cfgPath), clientName+lbRewritesFileName)
 	// 编目判定里现在的判据不会再判出的 match 删掉、下次放到时重判(lastfmcatalogmigrate.go)。要在匹配器读这份缓存
 	// (run 里建 Last.fm 客户端)之前。
 	migrateLastfmCatalogStaleMatches()
@@ -526,8 +571,12 @@ func main() {
 	// 引擎→App 的网页推送健康度(见 relaystatus.go),同样一登记就清掉上次运行留下的那份。
 	setRelayStatusPath(filepath.Join(filepath.Dir(*cfgPath), clientName+"-relay-status.json"))
 	setLBStatusPath(filepath.Join(filepath.Dir(*cfgPath), clientName+"-lb-status.json"))
+	setUserKeyStatusPath(filepath.Join(filepath.Dir(*cfgPath), clientName+"-translate-status.json"))
+	// ListenBrainz 回执(lbreceipts.go):本机正在播放的 msid、最近一次交成功的收听,App 喜欢和提前拉统计用。
+	setLBReceiptsPath(filepath.Join(filepath.Dir(*cfgPath), clientName+"-lb-receipts.json"))
 	lbUnsentPath = filepath.Join(filepath.Dir(*cfgPath), clientName+"-lb-unsent.jsonl")
 	setParserDriftPath(filepath.Join(filepath.Dir(*cfgPath), clientName+"-parser-drift.json"))
+	setQueueMissPath(filepath.Join(filepath.Dir(*cfgPath), clientName+"-queue-reads.json"))
 	// App 侧"停止搜索"按钮的信号文件路径(见 enrichcancel.go)——跟 Swift 那边
 	// LyricsManagerView.cancelPlaceholderSearch 写入的路径逐字节一致。
 	setEnrichCancelRequestPath(filepath.Join(filepath.Dir(*cfgPath), clientName+"-enrich-cancel-request.txt"))
@@ -537,6 +586,8 @@ func main() {
 	setLyricsFillPaths()
 	// 「歌词管理」的「重新自动匹配」请求文件 + 状态文件(见 lyricsrematch.go)。
 	setLyricsRematchPaths()
+	// 「播客」单集文字稿的请求文件 + 回复文件(见 applepodcaststranscript.go)。
+	setPodcastTranscriptPaths()
 	// App 显示自定义歌词来源交的封面时请引擎代取的请求目录和封面目录(见 plugincoverapp.go)。
 	setPluginCoverDirs()
 	// 换逐字格式的进度状态文件(见 lyricswordformatstatus.go)。

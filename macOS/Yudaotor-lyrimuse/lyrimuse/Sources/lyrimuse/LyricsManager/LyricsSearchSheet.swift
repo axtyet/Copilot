@@ -3,6 +3,7 @@ import Combine
 import LyrimuseCore
 import SwiftUI
 import UniformTypeIdentifiers
+import os
 
 // "联网搜索候选歌词"弹窗。左边一块浮起来的侧栏:查询词(歌名 / 歌手 / 专辑)、「重新搜索」和搜出来的
 // 候选(来源 + 分数 + 是否逐字);右边是选中候选的预览,"采用此候选"把内容交回调用方
@@ -125,6 +126,7 @@ struct LyricsSearchSheet: View {
         let appliedPick: ManualPickLock.Mark
         let instrumentalOverride: Bool?
         let storedCandidate: LyricsSearchService.Candidate?
+        let keptCurrentHit: LyricsSearchService.Candidate?
         let importedCandidate: LyricsSearchService.Candidate?
         let selectedSource: String?
     }
@@ -142,6 +144,9 @@ struct LyricsSearchSheet: View {
     /// 这首歌现在缓存里存着的那一版(`isStored`),打开面板就摆进「当前使用」那一块、先选中它,其他源接着搜;搜到同一份(来源和
     /// 正文都一样)就换成搜到的那条,没搜到(手改过、来源是播放器本地歌词、那个源这次没回)就一直留着。见 currentShown、11 章决策 99、100。
     @State private var storedCandidate: LyricsSearchService.Candidate?
+    /// 最近一次在搜索结果里认出的「当前使用」那条(刚采纳的那条也算)。存着的那一版拿不到、或者跟当前使用对不上时,
+    /// 重新搜索那一轮那个源没回,「当前使用」靠它留着。换歌时清掉;不再是当前使用时 `currentShown` 不认它。见 11 章决策 194。
+    @State private var keptCurrentHit: LyricsSearchService.Candidate?
     /// 这个面板作为搜索发起方的身份,见 `LyricsSearchService.Owner`。
     @State private var searchOwner = LyricsSearchService.Owner()
     /// 预览区那份按行拆好的正文(`LyricsPreviewText.rows` 要整首走一遍播放引擎),而查询词每敲一个字、
@@ -162,6 +167,10 @@ struct LyricsSearchSheet: View {
     @State private var previewIsWide = false
     /// 对照结果按两边内容缓存(`comparison`)。
     @State private var comparisonMemo = ComparisonMemo()
+    @State private var compareCellsMemo = CompareCellsMemo()
+    /// 候选列表每一行跟当前使用的对照结论,后台算、按两边内容缓存(`CandidateRowDiffStore`)。用 @State 拿着、面板本身
+    /// 不观察它:结果陆续交回时只重算各行的悬停说明(`CandidateRowDiffNote` 自己观察),整张面板不跟着重算。
+    @State private var rowDiffs = CandidateRowDiffStore()
     @StateObject private var nowPlaying = LyricsSearchNowPlaying()
     /// 这首在窗口开着期间放过(打开时正在放也算)。换歌后的「正在播放」那一行只在它为 true 时出。
     @State private var playedWhileOpen = false
@@ -204,8 +213,8 @@ struct LyricsSearchSheet: View {
 
         func rows(_ c: LyricsSearchService.Candidate, scripts: RomanizationScripts,
                   reading: JapaneseReadingStyle) -> PreviewRows {
-            let inputs = [c.lyrics, c.lyricsTr, c.lyricsRoma, c.lyricsYRC, c.title, c.artist, String(scripts.rawValue),
-                          c.lyricsKana, reading.rawValue]
+            let inputs = [c.lyrics, c.lyricsTr, c.lyricsRoma, c.lyricsRomaGenerated, c.lyricsYRC, c.title, c.artist,
+                          String(scripts.rawValue), c.lyricsKana, reading.rawValue, "\(c.songLanguage)"]
             if let cached, inputs == self.inputs { return cached }
             // 当前句逐字染色的字取自这条候选自己的逐字轨(见 11 章决策 101)。
             func withKaraoke(_ rows: [LyricsPreviewRow]) -> [LyricsPreviewRow] {
@@ -213,11 +222,15 @@ struct LyricsSearchSheet: View {
             }
             let plain = withKaraoke(
                 LyricsPreviewText.rows(lyrics: c.lyrics, translation: c.lyricsTr, title: c.title, artist: c.artist))
-            let mayRomanize = c.hasRomanization || LyricsPreviewText.mayHaveRomanization(c.lyrics, scripts: scripts)
+            // 台语候选没有歌词源的读音时用引擎标的台罗,跟采纳后条目里存的一样。
+            let roma = c.lyricsRoma.isEmpty ? c.lyricsRomaGenerated : c.lyricsRoma
+            let mayRomanize = !roma.isEmpty
+                || LyricsPreviewText.mayHaveRomanization(c.lyrics, scripts: scripts, songLanguage: c.songLanguage)
             let romanized = mayRomanize
-                ? withKaraoke(LyricsPreviewText.rows(lyrics: c.lyrics, translation: c.lyricsTr, romanization: c.lyricsRoma,
+                ? withKaraoke(LyricsPreviewText.rows(lyrics: c.lyrics, translation: c.lyricsTr, romanization: roma,
                                                      romanizationScripts: scripts, kanaDonor: c.lyricsKana,
-                                                     japaneseReading: reading, title: c.title, artist: c.artist))
+                                                     japaneseReading: reading, songLanguage: c.songLanguage,
+                                                     title: c.title, artist: c.artist))
                 : []
             let hasRomanization = romanized.contains { !($0.romanization ?? "").isEmpty }
             let embedded = LRCParser.parseOffsetMs(c.lyrics)
@@ -225,8 +238,8 @@ struct LyricsSearchSheet: View {
                 plain: plain, romanized: romanized,
                 hasTranslation: plain.contains { !($0.translation ?? "").isEmpty },
                 hasRomanization: hasRomanization,
-                romanizationOffInSettings: !hasRomanization && (c.hasRomanization
-                    || LyricsPreviewText.mayHaveRomanization(c.lyrics, scripts: .default)),
+                romanizationOffInSettings: !hasRomanization && (!roma.isEmpty
+                    || LyricsPreviewText.mayHaveRomanization(c.lyrics, scripts: .default, songLanguage: c.songLanguage)),
                 timed: plain.contains { $0.timeMs != nil },
                 embeddedOffsetMs: embedded != 0 ? embedded : LRCParser.parseOffsetMs(c.lyricsYRC))
             self.inputs = inputs
@@ -643,6 +656,7 @@ struct LyricsSearchSheet: View {
             autoMatchLine = nil
             // 上一首那一轮还在跑也不挂在这一首上;按钮由 LyricsRematchActivity 挡着,等那一轮跑完。
             autoMatching = false
+            keptCurrentHit = nil
             importedCandidate = nil
             takePendingImport()
         }
@@ -661,6 +675,7 @@ struct LyricsSearchSheet: View {
             appliedFingerprint = nil
             appliedPick = .none
             storedCandidate = makeStoredCandidate()
+            keepCurrentHit()
             autoSelect()
         }
         .onChange(of: currentFingerprint) { _, value in
@@ -669,6 +684,7 @@ struct LyricsSearchSheet: View {
             appliedFingerprint = nil
             appliedPick = .none
             storedCandidate = makeStoredCandidate()
+            keepCurrentHit()
             autoSelect()
         }
         .onChange(of: currentPick) { _, value in
@@ -1062,6 +1078,25 @@ struct LyricsSearchSheet: View {
                 .onAppear { takeListFocus() }
             }
         }
+        .task(id: rowDiffInputs) {
+            guard !LyricsSearchService.debugRowDiffOff else { return }
+            await rowDiffs.refresh((importedCandidate.map { [$0] } ?? []) + candidates, current: currentShown)
+        }
+    }
+
+    /// 整份歌词当缓存 key 用的哈希,按 UTF-8 字节算。这些 key 在主线程上每批结果、每次重画都要算,`String.hashValue`
+    /// 逐个字符做 Unicode 规范化,整份歌词慢一两个数量级;写法不同、规范化后相同的两份记成两个 key,只是多算一次。
+    static func byteHash(_ text: String) -> Int {
+        var hasher = Hasher()
+        var copy = text
+        copy.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
+        return hasher.finalize()
+    }
+
+    /// 行上的对照要重算的时机:这一批候选换了、导入了一份、当前使用换了内容。
+    private var rowDiffInputs: String {
+        [String(candidatesRevision), importedCandidate?.id ?? "",
+         currentShown.map { CandidateRowDiffStore.Input($0).key } ?? ""].joined(separator: "#")
     }
 
     /// 开窗、每轮搜索之后,候选列表一出来就把焦点交给它:↑ / ↓ 直接换候选,不用先点一下列表。查询词在这一轮发出之后
@@ -1073,15 +1108,21 @@ struct LyricsSearchSheet: View {
         Task { @MainActor in candidateListFocused = true }
     }
 
-    /// 「当前使用」那一块摆的:搜索结果里有同一份(来源和正文都一样)就是搜到的那条(带分数),否则是缓存里存着的那一版。
+    /// 「当前使用」那一块摆的:搜索结果里有同一份(来源和正文都一样)就是搜到的那条(带分数),否则是缓存里存着的那一版,
+    /// 那一版也没有就是之前几轮认出的那条(`keptCurrentHit`)。只看这一轮的 `candidates` 的话,那个源这一轮没回,
+    /// 整块就没了(见 11 章决策 194)。
     /// 搜到的那条没有封面(LRCLIB 这类源不给)时用这首自己的封面,是这首的、不是借别的候选的(见 11 章决策 175)。
     private var currentShown: LyricsSearchService.Candidate? {
-        if var hit = candidates.first(where: isCurrentCandidate) {
-            if hit.coverURL == nil { hit.coverURL = storedCandidate?.coverURL }
-            return hit
-        }
-        guard let stored = storedCandidate, isCurrentCandidate(stored) else { return nil }
-        return stored
+        guard var shown = LyricsCandidateDuplicates.currentShown(
+            round: candidates, stored: storedCandidate, kept: keptCurrentHit, isCurrent: isCurrentCandidate)
+        else { return nil }
+        if shown.coverURL == nil { shown.coverURL = storedCandidate?.coverURL }
+        return shown
+    }
+
+    /// 这一批搜索结果里有「当前使用」那条就记下来(`keptCurrentHit`)。
+    private func keepCurrentHit() {
+        if let hit = candidates.first(where: isCurrentCandidate) { keptCurrentHit = hit }
     }
 
     /// 候选列表摆的:这一轮的搜索结果,去掉已经摆进「当前使用」的那条。
@@ -1229,7 +1270,7 @@ struct LyricsSearchSheet: View {
     /// 缓存里这首现在存着的那一版,做成一条候选(没有分数)。条目读不全、标成纯音乐、没有正文、不知道来源时没有。
     /// 只有纯文本时按纯文本候选摆。
     private func makeStoredCandidate() -> LyricsSearchService.Candidate? {
-        guard let source = host.source, !source.isEmpty,
+        guard !LyricsSearchService.debugHidesStored, let source = host.source, !source.isEmpty,
               let entry = EnrichCacheReader.storedEntry(forKey: songKey), entry.complete, !entry.instrumental
         else { return nil }
         let plainOnly = entry.lyrics.isEmpty
@@ -1252,6 +1293,8 @@ struct LyricsSearchSheet: View {
             isStored: true)
         stored.lyricsKana = plainOnly ? "" : entry.lyricsKana
         stored.sourceURL = entry.lyricsSourceURL
+        stored.credit = plainOnly ? entry.plainLyricsCredit : entry.lyricsCredit
+        stored.songLanguage = PreviewSongLanguage(engineCode: entry.songLanguage)
         return stored
     }
 
@@ -1311,6 +1354,7 @@ struct LyricsSearchSheet: View {
                     .foregroundStyle(.orange)
                 Text(msg).font(.callout).multilineTextAlignment(.center).padding(.horizontal, 40)
                 Button(L10n.t("重试")) { Task { await load() } }
+                    .settingsGlassButtons()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if shownCandidates.isEmpty {
@@ -1326,6 +1370,7 @@ struct LyricsSearchSheet: View {
                     Text(L10n.t("所有已启用的歌词源请求均失败，可能是网络连接问题，并不代表这首歌曲无歌词。请检查网络后点按下方的「重试」"))
                 } actions: {
                     Button(L10n.t("重试")) { Task { await load() } }
+                        .settingsGlassButtons()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !unreachableSourcesByCode.isEmpty {
@@ -1367,6 +1412,7 @@ struct LyricsSearchSheet: View {
                     }
                 } actions: {
                     Button(L10n.t("重试")) { Task { await load() } }
+                        .settingsGlassButtons()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if instrumental {
@@ -1416,6 +1462,7 @@ struct LyricsSearchSheet: View {
                         Button(L10n.t("重新搜索")) { Task { await load() } }
                         markInstrumentalAction
                     }
+                    .settingsGlassButtons()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -1469,6 +1516,7 @@ struct LyricsSearchSheet: View {
         .settingsHoverRow(cornerRadius: 13, inset: 0)
         .background(shape.fill(isSelected ? Color.accentColor.opacity(0.15) : Color.clear))
         .contentShape(shape)
+        .modifier(rowDiffNote(c, isSelected: isSelected))
         // 整行可点;分数旁的问号自己接点击(QuickHelpLabel),子视图的手势先于这里。
         .onTapGesture { select(c.id) }
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
@@ -1490,8 +1538,7 @@ struct LyricsSearchSheet: View {
             }
             if c.hasRomanization {
                 characteristicIcon(L10n.t("自带读音"), "textformat.abc", LyricsFeatureTint.romanization,
-                                   note: L10n.t("歌词源自带的读音。无此标记的歌词也将按设置中的「标注读音的语言」自动标注"),
-                                   latinIcon: true)
+                                   note: Self.sourceRomanizationNote, latinIcon: true)
             }
             if let duplicate {
                 characteristicIcon(
@@ -1577,7 +1624,7 @@ struct LyricsSearchSheet: View {
         }
 
         private static func key(_ c: LyricsSearchService.Candidate) -> String {
-            "\(c.id)|\(c.title)|\(c.artist)|\(c.lyrics.hashValue)|\(c.lyricsYRC.hashValue)"
+            "\(c.id)|\(c.title)|\(c.artist)|\(LyricsSearchSheet.byteHash(c.lyrics))|\(LyricsSearchSheet.byteHash(c.lyricsYRC))"
         }
 
         private func signature(_ c: LyricsSearchService.Candidate, key: String) -> (fingerprint: String, timeline: [[Int]]) {
@@ -1589,6 +1636,13 @@ struct LyricsSearchSheet: View {
             cache[key] = signature
             return signature
         }
+    }
+
+    /// 这一行跟当前使用的对照结论,只在悬停这张卡片时弹出(见 11 章决策 200)。这一行就是当前使用、没有当前使用时没有。
+    private func rowDiffNote(_ c: LyricsSearchService.Candidate, isSelected: Bool) -> CandidateRowDiffNote {
+        let key = !isCurrentCandidate(c) && !LyricsSearchService.debugRowDiffOff
+            ? currentShown.map { CandidateRowDiffStore.resultKey(c, current: $0) } : nil
+        return CandidateRowDiffNote(store: rowDiffs, key: key, popsUp: !isSelected)
     }
 
     private func applyButtonTitle(for c: LyricsSearchService.Candidate) -> String {
@@ -1621,6 +1675,7 @@ struct LyricsSearchSheet: View {
             // 跟宿主 onApply 的写法对上:仅纯文本走 savePlainTextEdit、不留选定指纹;导入的文件和开着「锁定手选歌词」时锁定。
             appliedPick = c.isPlainTextOnly ? .none
                 : c.isImported || AppSettings.shared.manualPickLocksLyrics ? .pickedLocked : .picked
+            if !c.isImported, !c.isStored { keptCurrentHit = c }
             autoMatchLine = nil
             // 存进歌词时引擎顺带撤掉纯音乐标记(enrichedit.go 的 save_edit / save_plain_text)。
             instrumentalOverride = false
@@ -1649,7 +1704,9 @@ struct LyricsSearchSheet: View {
     private var undoBaseline: PendingUndo {
         PendingUndo(id: "", appliedSource: effectiveCurrentSource ?? "", appliedFingerprint: effectiveCurrentFingerprint,
                     appliedPick: effectiveCurrentPick, instrumentalOverride: instrumentalOverride,
-                    storedCandidate: storedCandidate, importedCandidate: importedCandidate,
+                    storedCandidate: storedCandidate,
+                    keptCurrentHit: currentShown.flatMap { $0.isStored || $0.isImported ? nil : $0 } ?? keptCurrentHit,
+                    importedCandidate: importedCandidate,
                     selectedSource: selectedSource)
     }
 
@@ -1673,6 +1730,7 @@ struct LyricsSearchSheet: View {
         appliedPick = pending.appliedPick
         instrumentalOverride = pending.instrumentalOverride
         storedCandidate = pending.storedCandidate
+        keptCurrentHit = pending.keptCurrentHit
         importedCandidate = pending.importedCandidate
         if let selected = pending.selectedSource { selectedSource = selected }
         showApplyFeedback(L10n.t("已撤销"), ok: true)
@@ -1944,6 +2002,7 @@ struct LyricsSearchSheet: View {
                 Label(L10n.t("标为纯音乐"), systemImage: "pianokeys")
             }
             .disabled(settingInstrumental || applyingSource != nil || autoMatching)
+            .settingsGlassButtons()
         }
     }
 
@@ -2072,6 +2131,13 @@ struct LyricsSearchSheet: View {
                     .padding(.top, 12)
             }
             lyricsPreview(c, rows: rows, comparison: sideBySide ? comparison : nil)
+            if let credit = c.credit {
+                LyricsCreditView(credit: credit)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 8)
+            }
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
             // 带回差:宽度停在阈值附近时不在并排和单栏之间来回切。
@@ -2099,7 +2165,7 @@ struct LyricsSearchSheet: View {
             // 指纹只看词不看时间:词和行数不变、只是时间轴变了(引擎重挂时间轴、同一个源换了一条录音)时,
             // 两份正文的哈希也要并进来,不然「时间相差」的计数和对齐还是旧的。
             key: [c.id, c.fingerprint, current.id, current.fingerprint,
-                  String(c.lyrics.hashValue), String(current.lyrics.hashValue),
+                  String(Self.byteHash(c.lyrics)), String(Self.byteHash(current.lyrics)),
                   String(rows.embeddedOffsetMs), String(currentRows.embeddedOffsetMs),
                   String(rows.plain.count), String(currentRows.plain.count)].joined(separator: "|")
         ) {
@@ -2108,6 +2174,34 @@ struct LyricsSearchSheet: View {
                 current: LyricsCandidateComparison.lines(currentRows.plain, embeddedOffsetMs: currentRows.embeddedOffsetMs))
         }
         return Comparison(current: current, currentRows: currentRows, pairs: pairs)
+    }
+
+    /// 并排对照时交给预览的行、对照格、对照栏时间。两边的行和对齐结果都没变时交回同一份数组:搜索小窗哪个状态一变整个
+    /// body 就重算,每次现拼一份的话预览要逐格比内容才知道没变(见 11 章决策 196)。
+    private final class CompareCellsMemo {
+        private var own: [LyricsPreviewRow] = []
+        private var other: [LyricsPreviewRow] = []
+        private var pairs: [LyricsCandidateComparison.Pair] = []
+        private var cached: (rows: [LyricsPreviewRow], cells: [LyricsCompareCell], times: [Int?])?
+
+        func build(own: [LyricsPreviewRow], other: [LyricsPreviewRow], pairs: [LyricsCandidateComparison.Pair])
+            -> (rows: [LyricsPreviewRow], cells: [LyricsCompareCell], times: [Int?]) {
+            if let cached, own == self.own, other == self.other, pairs == self.pairs { return cached }
+            let rows = pairs.map { pair in
+                pair.candidate.map { own[$0] } ?? LyricsPreviewRow(timeMs: nil, text: "", translation: nil)
+            }
+            let cells = pairs.map { pair in
+                LyricsCompareCell(currentRows: pair.current.map { other[$0] }, currentIndices: pair.current,
+                                  kind: pair.kind, continuation: pair.continuation, deltaMs: pair.deltaMs,
+                                  candidateMarks: pair.candidateMarks, currentMarks: pair.currentMarks)
+            }
+            let built = (rows: rows, cells: cells, times: other.map(\.timeMs))
+            self.own = own
+            self.other = other
+            self.pairs = pairs
+            cached = built
+            return built
+        }
     }
 
     /// 只记最近一对。两份差得多时对齐一次要几十毫秒,面板每次刷新(搜索结果陆续到、在查询框里打字)都重算会卡
@@ -2121,6 +2215,117 @@ struct LyricsSearchSheet: View {
             cached = compute()
             self.key = key
             return cached
+        }
+    }
+
+    /// 候选列表每一行跟当前使用的对照结论(`LyricsCandidateComparison.rowDigest`)。对齐一对要几毫秒到几十毫秒(11 章决策 109),
+    /// 不能在主线程算:放到后台一条接一条算,结果攒满 `flushInterval` 再一起交回(每交回一次各行那句小字重画一遍)。
+    /// 按两边内容记:搜索结果陆续到时只算新来的;每份歌词解析出的句子也按内容记,当前使用换了只重做对齐。
+    /// 只留这一批候选用得着的,面板开着跨很多首歌也不会一直涨。见 11 章决策 193。
+    @MainActor
+    final class CandidateRowDiffStore: ObservableObject {
+        enum Result: Equatable, Sendable {
+            case digest(LyricsCandidateComparison.RowDigest)
+            case unavailable
+        }
+
+        /// 参与对照的一份歌词。`key` 只由决定对照结果的内容拼成(正文、译文影响挂靠、逐字轨影响自带偏移、歌名歌手影响署名过滤)。
+        struct Input: Sendable {
+            let key: String
+            let lyrics: String
+            let translation: String
+            let yrc: String
+            let title: String
+            let artist: String
+
+            init(_ c: LyricsSearchService.Candidate) {
+                lyrics = c.lyrics
+                translation = c.lyricsTr
+                yrc = c.lyricsYRC
+                title = c.title
+                artist = c.artist
+                key = "\(LyricsSearchSheet.byteHash(c.lyrics))|\(LyricsSearchSheet.byteHash(c.lyricsTr))|"
+                    + "\(LyricsSearchSheet.byteHash(c.lyricsYRC))|\(c.title)|\(c.artist)"
+            }
+        }
+
+        @Published private(set) var results: [String: Result] = [:]
+        /// 每份歌词参与对照的句子;不带时间戳的记空数组。
+        private var lines: [String: [LyricsCandidateComparison.Line]] = [:]
+        private static let flushInterval: Duration = .milliseconds(100)
+        /// 每轮算完记一行用了多久(`row diffs: 算了几条/要算几条 of 这一批几条 in 墙钟 ms`),量候选多时的耗时用。
+        private static let logger = Logger(subsystem: LyrimuseIdentity.logSubsystem, category: "lyrics-search-rows")
+
+        private static func ms(_ d: Duration) -> Int {
+            Int(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000)
+        }
+
+        static func resultKey(_ c: LyricsSearchService.Candidate, current: LyricsSearchService.Candidate) -> String {
+            resultKey(Input(c).key, Input(current).key)
+        }
+
+        /// 两份的 key 用单元分隔符连起来:歌名里可能有「#」「|」这类字。
+        private static func resultKey(_ candidate: String, _ current: String) -> String { candidate + "\u{1F}" + current }
+
+        func refresh(_ candidates: [LyricsSearchService.Candidate], current: LyricsSearchService.Candidate?) async {
+            // 重新搜索那一轮刚开始列表是空的:这时不清,结果陆续回来时同一份内容直接用记下的。
+            guard let current, !candidates.isEmpty else { return }
+            let cur = Input(current)
+            var seen = Set<String>()
+            let inputs = candidates.map(Input.init).filter { seen.insert($0.key).inserted }
+            let todo = inputs.filter { results[Self.resultKey($0.key, cur.key)] == nil }
+            var pending: [String: Result] = [:]
+            let started = ContinuousClock.now
+            var lastFlush = started
+            var done = 0
+            var workerTotal: Duration = .zero
+            var workerMax: Duration = .zero
+            for input in todo {
+                if Task.isCancelled { break }
+                let known = (lines[input.key], lines[cur.key])
+                let out = await Task.detached(priority: .utility) {
+                    let t0 = ContinuousClock.now
+                    let a = known.0 ?? Self.lines(input)
+                    let b = known.1 ?? Self.lines(cur)
+                    let result: Result = a.isEmpty || b.isEmpty ? .unavailable
+                        : .digest(LyricsCandidateComparison.rowDigest(
+                            LyricsCandidateComparison.align(candidate: a, current: b), candidate: a, current: b))
+                    return (a, b, result, ContinuousClock.now - t0)
+                }.value
+                lines[input.key] = out.0
+                lines[cur.key] = out.1
+                pending[Self.resultKey(input.key, cur.key)] = out.2
+                done += 1
+                workerTotal += out.3
+                workerMax = max(workerMax, out.3)
+                if ContinuousClock.now - lastFlush >= Self.flushInterval {
+                    results.merge(pending) { $1 }
+                    pending = [:]
+                    lastFlush = .now
+                }
+            }
+            if !pending.isEmpty { results.merge(pending) { $1 } }
+            if !todo.isEmpty {
+                Self.logger.notice("row diffs: \(done, privacy: .public)/\(todo.count, privacy: .public) of \(inputs.count, privacy: .public) in \(Self.ms(ContinuousClock.now - started), privacy: .public) ms, worker total \(Self.ms(workerTotal), privacy: .public) ms, slowest \(Self.ms(workerMax), privacy: .public) ms")
+            }
+            // 换了一批被取消的这一轮不剪:新一轮可能已经并进了新候选的结果,拿旧一批的 key 剪会把它们删掉、
+            // 新一轮又不再重算,那几行就一直停在「对照中」。剪留给新一轮做。
+            guard !Task.isCancelled else { return }
+            let keep = Set(inputs.map(\.key) + [cur.key])
+            // 没删掉什么就不写回:每次写回各行的小字都要重画一遍。
+            let kept = results.filter { keep.contains(String($0.key.prefix { $0 != "\u{1F}" })) }
+            if kept.count != results.count { results = kept }
+            lines = lines.filter { keep.contains($0.key) }
+        }
+
+        /// 同预览的 `PreviewRowsMemo`:走播放引擎取显示出来的行,自带偏移先看整行歌词、为 0 再看逐字。
+        nonisolated private static func lines(_ input: Input) -> [LyricsCandidateComparison.Line] {
+            let rows = LyricsPreviewText.rows(lyrics: input.lyrics, translation: input.translation,
+                                              title: input.title, artist: input.artist)
+            guard rows.contains(where: { $0.timeMs != nil }) else { return [] }
+            let embedded = LRCParser.parseOffsetMs(input.lyrics)
+            return LyricsCandidateComparison.lines(
+                rows, embeddedOffsetMs: embedded != 0 ? embedded : LRCParser.parseOffsetMs(input.yrc))
         }
     }
 
@@ -2176,13 +2381,18 @@ struct LyricsSearchSheet: View {
         }
     }
 
+    /// 「自带读音」的悬停说明。
+    private static var sourceRomanizationNote: String {
+        L10n.t("歌词源自带的读音。无此标记的歌词也将按设置中的「标注读音的语言」自动标注")
+    }
+
     private func unavailableModeHelp(_ mode: LyricsManagerDisplayMode, _ rows: PreviewRows) -> String {
         switch mode {
         case .original: return ""
         case .translation: return L10n.t("这条候选歌词无译文")
         case .romanization:
-            return rows.romanizationOffInSettings
-                ? L10n.t("这首歌曲的语言未在设置的「标注读音的语言」中开启") : L10n.t("这条候选歌词无读音")
+            if rows.romanizationOffInSettings { return L10n.t("这首歌曲的语言未在设置的「标注读音的语言」中开启") }
+            return L10n.t("这条候选歌词无读音")
         }
     }
 
@@ -2212,16 +2422,11 @@ struct LyricsSearchSheet: View {
         var cells: [LyricsCompareCell]?
         var compareTimes: [Int?] = []
         if let comparison {
-            let other = Self.rowsForMode(mode, comparison.currentRows)
-            shown = comparison.pairs.map { pair in
-                pair.candidate.map { own[$0] } ?? LyricsPreviewRow(timeMs: nil, text: "", translation: nil)
-            }
-            cells = comparison.pairs.map { pair in
-                LyricsCompareCell(currentRows: pair.current.map { other[$0] }, currentIndices: pair.current,
-                                  kind: pair.kind, continuation: pair.continuation, deltaMs: pair.deltaMs,
-                                  candidateMarks: pair.candidateMarks, currentMarks: pair.currentMarks)
-            }
-            compareTimes = other.map(\.timeMs)
+            let built = compareCellsMemo.build(own: own, other: Self.rowsForMode(mode, comparison.currentRows),
+                                               pairs: comparison.pairs)
+            shown = built.rows
+            cells = built.cells
+            compareTimes = built.times
         }
         return LyricsManagerPreviewList(
             rows: shown,
@@ -2229,7 +2434,7 @@ struct LyricsSearchSheet: View {
             isNowPlaying: playing,
             follow: $followPlayback,
             canSeek: playing && PlaybackCoordinator.shared.acceptsSeek,
-            onSeek: { ms in PlaybackCoordinator.shared.seek(toMs: max(0, ms - highlight.offsetMs)) },
+            onSeek: { ms in PlaybackCoordinator.shared.seek(toLyricsMs: ms, totalOffsetMs: highlight.offsetMs) },
             highlight: highlight,
             showsTimeColumn: rows.timed,
             horizontalInset: 24,
@@ -2315,7 +2520,7 @@ struct LyricsSearchSheet: View {
             // 悬停说清楚,不然看着像标记和预览对不上。
             if c.hasRomanization {
                 characteristicBadge(L10n.t("自带读音"), "textformat.abc", LyricsFeatureTint.romanization, latinIcon: true)
-                    .help(L10n.t("歌词源自带的读音。无此标记的歌词也将按设置中的「标注读音的语言」自动标注"))
+                    .help(Self.sourceRomanizationNote)
             }
             // 来源:用它在别处(歌词管理列表、设置里的来源勾选)一贯的身份色,一眼能对上号。
             sourceBadge(source, link: LyricsSourceLink.url(source: source, stored: c.sourceURL))
@@ -2351,7 +2556,7 @@ struct LyricsSearchSheet: View {
     }
 
     /// 名字和颜色走全局那一份:Spotify、Amazon Music、KKBOX 的本地歌词不在 `LyricsSource` 里,别改成按枚举取名
-    /// (取不到就露出小写的原始 id)。要链回的源(Megalobiz、AMLL)带了歌词页时,同歌词管理详情的来源胶囊:名字后加「↗」,
+    /// (取不到就露出小写的原始 id)。要链回的源(`LyricsSourceLink.pageHosts`)带了歌词页时,同歌词管理详情的来源胶囊:名字后加「↗」,
     /// 点了经 `LyricsSourceLinkOpener` 打开;按钮先接住点击,不会顺带选中这一行。
     @ViewBuilder
     private func sourceBadge(_ source: String, link: URL? = nil) -> some View {
@@ -2539,6 +2744,7 @@ struct LyricsSearchSheet: View {
                 defer { revealSelection() }
                 candidates = update.candidates
                 candidatesRevision &+= 1
+                keepCurrentHit()
                 // 列表是懒加载的:不预热,封面要等滚到那一行才开始下。上一批的预热先停,新一批按排序从头取图,
                 // 前几张多半就是上一批正在下的,会并进同一个请求。
                 coverPrewarm?.cancel()
@@ -2583,6 +2789,9 @@ private final class LyricsSearchNowPlaying: ObservableObject {
     @Published private(set) var displayText: String?
     /// 屏上换成了播放器自家那份时是哪份,显示主歌词时 nil。
     @Published private(set) var playerLyrics: PlayerLyricsShown?
+    /// 播放器标成不可用的指令。变了就重算预览里能不能点句子跳转(`acceptsSeek` 自己不发布)。
+    @Published private(set) var blockedCommands: Set<PlayerCommand> = []
+    private var commandsSub: AnyCancellable?
     private var sub: AnyCancellable?
     private var playerLyricsSub: AnyCancellable?
     private var displaySub: AnyCancellable?
@@ -2604,6 +2813,7 @@ private final class LyricsSearchNowPlaying: ObservableObject {
             }
             .removeDuplicates()
             .sink { [weak self] in self?.displayText = $0 }
+        commandsSub = p.$blockedCommands.removeDuplicates().sink { [weak self] in self?.blockedCommands = $0 }
         playerLyricsSub = LocalPlaybackSource.shared.$currentPlayerLyricsShown
             .removeDuplicates()
             .sink { [weak self] in self?.playerLyrics = $0 }
@@ -2626,5 +2836,74 @@ struct WindowSurfaceCapture: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         // 推到下一拍:attach 会改 @Published 的 isVisible,不能在视图更新当中改。
         if let window = nsView.window { DispatchQueue.main.async { surface.attach(window) } }
+    }
+}
+
+/// 候选卡片上「跟当前使用差在哪」:卡片上不占一行,悬停整张卡片时在卡片右侧弹整句;选中那张不弹(预览里已有同一句小结)。
+/// 不悬停时整句仍在无障碍标签里。卡片高度不随悬停变,别改回卡片里的一行字。自己观察 `CandidateRowDiffStore`:
+/// 结果交回时只重算这层,卡片内容不跟着重算。key 为 nil 时没有对照(在用那条、没有当前使用)。
+private struct CandidateRowDiffNote: ViewModifier {
+    @ObservedObject var store: LyricsSearchSheet.CandidateRowDiffStore
+    let key: String?
+    let popsUp: Bool
+
+    func body(content: Content) -> some View {
+        let result = key.flatMap { store.results[$0] }
+        let full: String? = if case .digest(let d)? = result { Self.text(d).full } else { nil }
+        let pending = key != nil && result == nil
+        content
+            .hoverNote(popsUp ? full ?? (pending ? L10n.t("对照中…") : nil) : nil, arrowEdge: .trailing)
+            .overlay(alignment: .bottomLeading) {
+                if let full {
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .accessibilityElement()
+                        .accessibilityLabel(full)
+                }
+            }
+    }
+
+    struct Texts {
+        let short: String
+        let full: String
+        let icon: String
+        let tint: Color
+    }
+
+    /// 行上的短句和悬停的整句。计数口径同预览里的 `comparisonSummary`(改字、时间差按块,只一边有的按句);时间轴整体错开时
+    /// 写「整体晚 0.42 秒」,不再把错开的每一块各算一处时间差。「文字一致 · …」用整句键,别拿「文字一致」跟别的片段拼:
+    /// 它在别处是标签,有的语言首字母大写、跟后面的片段性数不搭。
+    static func text(_ d: LyricsCandidateComparison.RowDigest) -> Texts {
+        let s = d.summary
+        var parts: [String] = []
+        if s.changed > 0 { parts.append(String(format: L10n.plural("%@ 处文字不同", count: s.changed), "\(s.changed)")) }
+        if s.onlyCandidate > 0 { parts.append(String(format: L10n.plural("多 %@ 句", count: s.onlyCandidate), "\(s.onlyCandidate)")) }
+        if s.onlyCurrent > 0 { parts.append(String(format: L10n.plural("少 %@ 句", count: s.onlyCurrent), "\(s.onlyCurrent)")) }
+        let textSame = parts.isEmpty
+        if let shift = d.overallShiftMs {
+            parts.append(String(format: shift < 0 ? L10n.t("整体早 %@ 秒") : L10n.t("整体晚 %@ 秒"),
+                                LyricsCompareLayout.secondsText(shift)))
+        }
+        if d.residualRetimed > 0 {
+            parts.append(String(format: L10n.plural("%@ 处时间相差超过 0.5 秒", count: d.residualRetimed), "\(d.residualRetimed)"))
+        }
+        if d.mostlyDifferent {
+            return Texts(short: L10n.t("歌词大部分不同"), full: String(format: L10n.t("与当前使用相比：%@"), L10n.list(parts)),
+                         icon: "xmark.circle", tint: .red)
+        }
+        if parts.isEmpty {
+            let full = s.scriptVariants > 0 ? L10n.t("与当前使用的歌词文字一致，仅繁简写法不同")
+                : s.resegmented > 0 ? L10n.t("与当前使用的歌词文字一致，仅分行不同")
+                : L10n.t("与当前使用的歌词逐句一致")
+            let short = s.scriptVariants > 0 ? L10n.t("文字一致 · 繁简写法不同")
+                : s.resegmented > 0 ? L10n.t("文字一致 · 分行不同")
+                : L10n.t("逐句一致")
+            return Texts(short: short, full: full, icon: "checkmark.circle", tint: .green)
+        }
+        let full = String(format: L10n.t("与当前使用相比：%@"), L10n.list(parts))
+        if textSame {
+            return Texts(short: String(format: L10n.t("文字一致 · %@"), parts.joined(separator: " · ")), full: full, icon: "clock", tint: .blue)
+        }
+        return Texts(short: parts.joined(separator: " · "), full: full, icon: "arrow.left.arrow.right.circle", tint: .orange)
     }
 }

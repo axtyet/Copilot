@@ -1,6 +1,26 @@
 import AppKit
 import Foundation
+import os
 import LyrimuseCore
+
+private final class Counter: @unchecked Sendable { var n = 0 }
+
+private final class Flags: @unchecked Sendable { var readOnMain: Bool?; var applied: [Int] = [] }
+
+private final class Seen: @unchecked Sendable { var finished: [Int] = [] }
+
+private final class Threads: @unchecked Sendable {
+    let lock = NSLock()
+    var onMain: [Bool] = []
+    func add(_ v: Bool) { lock.lock(); onMain.append(v); lock.unlock() }
+}
+
+private final class Runs: @unchecked Sendable { var order: [Int] = []; var inScope: [Bool] = []; var onMain: [Bool] = [] }
+
+private final class NestedLoopBox: @unchecked Sendable { var direct: Bool?; var viaNextTurn: Bool?; var viaRun: Bool?; var result: Int? }
+
+// 行为:Core Text 在后台读的那份跟 NSFontManager 的逐项一致(族名、顺序、本地化名)。
+private final class SystemFontsBox: @unchecked Sendable { var snapshot: SystemFontFamilies.Snapshot?; var onMain: Bool? }
 
 // 主线程上的同步 I/O、异常守卫、运行环境(14 章决策 194「同类第二轮」、15 章决策 104 / 110)。
 // 行为测 Core 里的复用件,App 目标里的接线按源码契约钉住:读取器只在后台那一处被读,旧写法回来这里就红。
@@ -32,7 +52,6 @@ func runMainThreadIOTests() {
         try? FileManager.default.setAttributes([.modificationDate: second], ofItemAtPath: url.path)
         expectEqual(FileIO.modificationDate(url), second, "mtime: 同一个 URL 再问一次读到新值(不吃 URL 对象的资源值缓存)")
 
-        final class Counter: @unchecked Sendable { var n = 0 }
         let parses = Counter()
         let file = MTimeCachedFile(url: url) { data -> String? in
             parses.n += 1
@@ -49,11 +68,59 @@ func runMainThreadIOTests() {
     }
 
     do {
+        print("\n== 主线程 I/O:FileIO.modificationDate / fileStat 跟 attributesOfItem 逐位相同(14 章决策 327) ==")
+        let fm = FileManager.default
+        let dir = tmp.appendingPathComponent("stat")
+        let target = dir.appendingPathComponent("target.json"), link = dir.appendingPathComponent("link.json")
+        let dangling = dir.appendingPathComponent("dangling.json"), sealed = dir.appendingPathComponent("sealed")
+        try? fm.createDirectory(at: sealed, withIntermediateDirectories: true)
+        try? Data("12345".utf8).write(to: target)
+        try? Data().write(to: sealed.appendingPathComponent("inner"))
+        try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_600_000_000.123456789)], ofItemAtPath: target.path)
+        try? fm.createSymbolicLink(atPath: link.path, withDestinationPath: target.path)
+        try? fm.createSymbolicLink(atPath: dangling.path, withDestinationPath: dir.appendingPathComponent("gone").path)
+        chmod(sealed.path, 0)
+        defer { chmod(sealed.path, 0o755) }
+        func viaAttributes(_ u: URL) -> [String] {
+            guard let a = try? fm.attributesOfItem(atPath: u.path) else { return ["nil"] }
+            return ["\((a[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate.bitPattern ?? 0)",
+                    "\((a[.size] as? NSNumber)?.intValue ?? -1)", "\(a[.type] as? FileAttributeType == .typeRegular)"]
+        }
+        func viaFileStat(_ u: URL) -> [String] {
+            guard let s = FileIO.fileStat(u) else { return ["nil"] }
+            return ["\(s.modified.timeIntervalSinceReferenceDate.bitPattern)", "\(s.size)", "\(s.isRegularFile)"]
+        }
+        func viaModificationDate(_ u: URL) -> String {
+            FileIO.modificationDate(u).map { "\($0.timeIntervalSinceReferenceDate.bitPattern)" } ?? "nil"
+        }
+        for (name, u) in [("普通文件", target), ("软链接", link), ("悬空软链接", dangling), ("不存在", dir.appendingPathComponent("none")),
+                          ("目录", sealed), ("读不到", sealed.appendingPathComponent("inner"))] {
+            let expected = viaAttributes(u)
+            expectEqual(viaFileStat(u), expected, "stat 对照: \(name) 的 fileStat 三项同 attributesOfItem")
+            expectEqual(viaModificationDate(u), expected[0], "stat 对照: \(name) 的 modificationDate 同 attributesOfItem")
+        }
+        expectEqual([FileIO.fileStat(link)?.isRegularFile, FileIO.fileStat(target)?.isRegularFile], [false, true],
+                    "stat 对照: 不跟软链接,指向普通文件的软链接本身不算普通文件")
+        expectEqual(FileIO.modificationDate(link) != FileIO.modificationDate(target) && FileIO.fileStat(link)?.size != 5, true,
+                    "stat 对照: 软链接取的是链接自己的修改时间和大小")
+        expectEqual(FileIO.fileStat(dir.appendingPathComponent("none")) == nil && FileIO.fileStat(sealed.appendingPathComponent("inner")) == nil,
+                    true, "stat 对照: 不存在、读不到都是 nil")
+        // 真实文件的纳秒级 mtime:引擎服务的二进制指纹按毫秒持久化,末位差了会被当成换过二进制。
+        let walker = fm.enumerator(at: sources, includingPropertiesForKeys: nil)
+        var checked = 0, mismatched: [String] = []
+        while let u = walker?.nextObject() as? URL, checked < 400 {
+            checked += 1
+            let expected = viaAttributes(u)
+            if viaFileStat(u) != expected || viaModificationDate(u) != expected[0] { mismatched.append(u.lastPathComponent) }
+        }
+        expectEqual(checked > 100 ? mismatched : ["只扫到 \(checked) 个"], [], "stat 对照: 源码树里的真实文件逐位相同")
+    }
+
+    do {
         print("\n== 主线程 I/O:单飞的后台读 ==")
         MainActor.assumeIsolated {
             let reads = SingleFlightBackgroundRead<Int>()
             let gate = DispatchSemaphore(value: 0)
-            final class Flags: @unchecked Sendable { var readOnMain: Bool?; var applied: [Int] = [] }
             let flags = Flags()
             let started = reads.start(read: {
                 flags.readOnMain = Thread.isMainThread
@@ -84,23 +151,21 @@ func runMainThreadIOTests() {
     do {
         print("\n== 主线程 I/O:冷启动的整份歌词缓存在后台解,主线程只等头一回(02 章决策 304) ==")
         MainActor.assumeIsolated {
-            final class Seen: @unchecked Sendable { var finished: [Int] = [] }
             let seen = Seen()
-            let gate = DispatchSemaphore(value: 0)
+            let gate = DispatchSemaphore(value: 0), asked = DispatchSemaphore(value: 0)
             let slow = BoundedWaitBackgroundWork<Int>(work: {
                 gate.wait()
                 return 7
             }) { seen.finished.append($0) }
-            let firstAsk = Date()
+            // 活在两次都问完后才放行,最迟 30 秒自己放行:头一回等到做完、或第二回又等 60 秒的话,拿到的是 7 不是 nil。
+            DispatchQueue.global().async {
+                _ = asked.wait(timeout: .now() + 30)
+                gate.signal()
+            }
             let firstResult = slow.result(firstWait: 0.05)
-            let firstTook = Date().timeIntervalSince(firstAsk)
-            let secondAsk = Date()
-            let secondResult = slow.result(firstWait: 5)
-            let secondTook = Date().timeIntervalSince(secondAsk)
-            expectEqual([firstResult, secondResult], [nil, nil], "后台活: 没做完时拿不到结果")
-            expectEqual(firstTook < 1 && secondTook < 1, true,
-                        "后台活: 头一回最多等 firstWait,之后不再等(实测 \(firstTook) / \(secondTook) 秒)")
-            gate.signal()
+            let secondResult = slow.result(firstWait: 60)
+            asked.signal()
+            expectEqual([firstResult, secondResult], [nil, nil], "后台活: 没做完时拿不到结果,头一回最多等 firstWait,之后不再等")
             spin(until: { !seen.finished.isEmpty })
             expectEqual([seen.finished, [slow.result(firstWait: 0) ?? -1]], [[7], [7]], "后台活: 做完回主线程交一次,之后问得到结果")
             expectEqual(slow.ranOnMain, false, "后台活: 活在后台线程上跑")
@@ -125,7 +190,11 @@ func runMainThreadIOTests() {
                     true, "冷启动解码(契约): 每拍轮询的冷启动那一支走后台解码,主线程只等头一回")
         expectEqual(EnrichCacheReader.coldDecodeFirstWait < MainThreadWatchdog.sampleAfter, true,
                     "冷启动解码: 主线程头一回等的时长不够看门狗起采,等满也不算卡顿")
-        let aliases = sourceBody("public static func computeLocalAliasTables() async -> LocalAliasTables? {", in: reader)
+        expectEqual(sourceHas(sourceBody("public static func computeLocalAliasTables() async -> LocalAliasTables? {", in: reader),
+                              "await aliasRecompute.value(ready: { cachedAliasTables }, generation: { aliasTablesGeneration }, compute: deriveAliasTables)"),
+                    true, "别名表(契约): 同一时刻只算一份")
+        MainActor.assumeIsolated { checkSharedRecompute() }
+        let aliases = sourceBody("private static func deriveAliasTables() async -> LocalAliasTables? {", in: reader)
         let aliasesBackground = aliases.components(separatedBy: "await Task.detached(priority: .utility) {")
         expectEqual(aliasesBackground.count == 2 && !aliasesBackground[0].contains("ArtistIdentityCaches.load(")
                     && aliasesBackground[1].contains("caches: ArtistIdentityCaches.load()"), true,
@@ -134,11 +203,6 @@ func runMainThreadIOTests() {
 
     do {
         print("\n== 主线程 I/O:播放状态写盘 ==")
-        final class Threads: @unchecked Sendable {
-            let lock = NSLock()
-            var onMain: [Bool] = []
-            func add(_ v: Bool) { lock.lock(); onMain.append(v); lock.unlock() }
-        }
         let threads = Threads()
         let url = tmp.appendingPathComponent("playback.json")
         let writer = PlaybackStateFileWriter(url: url) { threads.add($0) }
@@ -196,14 +260,14 @@ func runMainThreadIOTests() {
         expectEqual(sourceCount(poll, "EnrichCacheReader.readDiskState(hint: diskHint)"), 2,
                     "播放轮询(契约): 真播放和模拟播放两条路都在 pollQueue 上取缓存状态")
         if let enter = poll.range(of: "diskScope = EnrichCacheReader.enterDiskState(disk)"),
-           let apply = poll.range(of: "self.apply(snapshot)") {
+           let apply = poll.range(of: "self.apply(self.holdingPausedSeek(snapshot") {
             expectEqual(enter.lowerBound < apply.lowerBound, true, "播放轮询(契约): apply 之前交进取好的状态")
         } else {
             expectEqual(true, false, "播放轮询(契约): 找不到 enterDiskState / apply(snapshot)")
         }
         expectEqual(sourceHas(poll, "defer { self.finishPoll() if let diskScope { EnrichCacheReader.leaveDiskState(diskScope) } }"), true,
                     "播放轮询(契约): 收尾(含 finishPoll)之后才退出,任何一条 return 都退得出来")
-        let stats = sourceBody("private func refreshLocalCoversOnCacheAdvance()", in: app("Settings/LastfmStatsService.swift"))
+        let stats = sourceBody("func refreshLocalCachesOnAdvance()", in: app("Settings/LastfmStatsService.swift"))
         expectEqual(sourceHas(stats, "cacheDiskReads.start(read: { EnrichCacheReader.readDiskState(hint: hint) })")
                     && sourceHas(stats, "EnrichCacheReader.withDiskState(disk) {")
                     && !sourceHas(stats.components(separatedBy: "cacheDiskReads.start").first ?? "", "EnrichCacheReader.decodedContentVersion"), true,
@@ -223,7 +287,6 @@ func runMainThreadIOTests() {
     do {
         print("\n== 主线程 I/O:换歌后的封面补查先在后台取缓存状态(14 章决策 292) ==")
         MainActor.assumeIsolated {
-            final class Runs: @unchecked Sendable { var order: [Int] = []; var inScope: [Bool] = []; var onMain: [Bool] = [] }
             let runs = Runs()
             @MainActor func mainReads() -> Int { ((EnrichCacheReader.debugState["diskReads"] as? [String: Int]) ?? [:])["main"] ?? -1 }
             let before = mainReads()
@@ -261,8 +324,10 @@ func runMainThreadIOTests() {
         let relay = app("Settings/RelayPushStatusWatcher.swift")
         expectEqual(appCodeOccurrences(of: "ListenBrainzSubmitStatus.parse") == ["lyrimuse/Settings/ListenBrainzSubmitStatusWatcher.swift"]
                     && sourceHas(lb, "MTimeCachedFile(url: LyrimusePaths.configFile(ListenBrainzSubmitStatus.fileName)")
-                    && sourceHas(sourceBody("func refresh()", in: lb), "reads.start(read: { file.read() })"), true,
-                    "ListenBrainz 状态(契约): 只在观察器的后台读里读文件")
+                    && sourceHas(lb, "MTimeCachedFile(url: LyrimusePaths.configFile(ListenBrainzRetryQueue.fileName)")
+                    && sourceHas(lb, "MTimeCachedFile(url: LyrimusePaths.configFile(ListenBrainzReceipts.fileName)")
+                    && sourceHas(sourceBody("func refresh()", in: lb), "reads.start(read: { (file.read(), retryFile.read() ?? [], receiptsFile.read()) })"), true,
+                    "ListenBrainz 状态(契约): 状态文件和待重发队列只在观察器的后台读里读")
         expectEqual(sourceHas(app("Settings/ListenBrainzAuthNotifier.swift"), "watcher.$fileInfo.combineLatest(watcher.$loaded) .filter { $0.1 }"), true,
                     "ListenBrainz 状态(契约): 通知等第一次读落下再看,读到之前的 nil 不撤通知")
         expectEqual(appCodeOccurrences(of: "RelayPushStatus.parse") == ["lyrimuse/Settings/RelayPushStatusWatcher.swift"]
@@ -280,10 +345,16 @@ func runMainThreadIOTests() {
         expectEqual(sourceHas(sourceBody("func runBackfill(", in: backfill),
                               "await Task.detached(priority: .utility) { FileIO.decodeJSON(Progress.self, from: progressURL) }.value"), true,
                     "补提交进度(契约): 进度文件在后台读解")
-        for (name, text) in [("ListenBrainzSubmitStatusWatcher", lb), ("RelayPushStatusWatcher", relay),
-                             ("ScrobbleBackfillService", backfill), ("LastfmStatsService", app("Settings/LastfmStatsService.swift"))] {
-            expectEqual(sourceHas(text, "attributesOfItem"), false, "mtime(契约): \(name) 用 FileIO.modificationDate,不用 attributesOfItem")
-        }
+        expectEqual(appCodeOccurrences(of: "attributesOfItem"),
+                    ["LyrimuseCore/Util/HomeFolderAccess.swift", "LyrimuseCore/Util/StorageMigration.swift"],
+                    "mtime(守卫): 只取修改时间、大小、类型的走 FileIO.modificationDate / FileIO.fileStat,不用每次查属主属组名的 attributesOfItem;"
+                        + "只剩要属主名(主目录权限体检)和权限位(存储迁移)的两处(14 章决策 327)")
+        let enrichReader = core("Local/EnrichCacheReader.swift")
+        expectEqual(!sourceHas(enrichReader, "FileManager.default.attributesOfItem")
+                    && sourceHas(sourceBody("private nonisolated static func mtime(of url: URL) -> Date?", in: enrichReader), "FileIO.modificationDate(url)")
+                    && sourceHas(sourceBody("private nonisolated static func fileStat(_ url: URL) -> DiskState.Stat", in: enrichReader),
+                                 "DiskState.Stat(mtime: mtime(of: url), inode: inode(of: url))"), true,
+                    "mtime(契约): 歌词缓存几份文件的 mtime 都走 FileIO.modificationDate、inode 走 lstat,不用每次查属主属组名的 attributesOfItem")
     }
 
     do {
@@ -362,6 +433,15 @@ func runMainThreadIOTests() {
         let luma = app("UI/DesktopWallpaperLuma.swift")
         expectEqual(sourceHas(sourceBody("func luma(for screen: NSScreen?)", in: luma), "desktopImageURL"), false,
                     "壁纸亮度(契约): 壁纸地址也走 5 秒缓存")
+        // `desktopImageURL(for:)` 会 stat 壁纸文件:全 App 只许在这三处后台队列里调。
+        expectEqual(appCodeOccurrences(of: "NSWorkspace.shared.desktopImageURL(for:"),
+                    ["lyrimuse/UI/DesktopWallpaperLuma.swift", "lyrimuse/UI/OverlayDesktopSurface.swift",
+                     "lyrimuse/UI/OverlayDesktopSurface.swift"],
+                    "壁纸地址(契约): 取壁纸地址只有壁纸亮度、两张壁纸样图三处")
+        expectEqual(sourceHas(sourceBody("Self.queue.async {", in: sourceBody("private func lookUpWallpaperURL(", in: luma)),
+                              "let url = NSWorkspace.shared.desktopImageURL(for: screen)")
+                        && !sourceHas(sourceBody("private func wallpaperURL(for screen: NSScreen, now: Date)", in: luma), "desktopImageURL"),
+                    true, "壁纸亮度(契约): 壁纸地址在后台队列上取,主线程只查地址缓存")
         let lumaQueued = sourceBody("Self.queue.async {", in: sourceBody("private func refresh(_ url: URL, known: Entry?)", in: luma))
         func count(_ text: String, _ needle: String) -> Int { text.components(separatedBy: needle).count - 1 }
         expectEqual([count(luma, "FileIO.modificationDate("), count(lumaQueued, "FileIO.modificationDate("),
@@ -373,13 +453,13 @@ func runMainThreadIOTests() {
                     "壁纸亮度(契约): 查修改时间和解码壁纸只在后台队列上做,主线程只查缓存")
         let surface = app("UI/OverlayDesktopSurface.swift")
         let images = sourceBody("final class DesktopWallpaperImages: ObservableObject {", in: surface)
-        expectEqual(sourceHas(sourceBody("func loadSample()", in: images),
-                              "Self.queue.async {\nlet thumb = DesktopWallpaperSample.thumbnail(url: url)")
-                    && sourceHas(sourceBody("func loadTopBand()", in: images),
-                                 "Self.queue.async {\nlet band = DesktopWallpaperTopBand.render(url: url,")
+        let sampleQueued = sourceBody("Self.queue.async {", in: sourceBody("func loadSample()", in: images))
+        let topBandQueued = sourceBody("Self.queue.async {", in: sourceBody("func loadTopBand()", in: images))
+        expectEqual(sourceHas(sampleQueued, "let url = NSWorkspace.shared.desktopImageURL(for: screen)\nlet thumb = url.flatMap(DesktopWallpaperSample.thumbnail(url:))")
+                    && sourceHas(topBandQueued, "let url = NSWorkspace.shared.desktopImageURL(for: screen)\nlet band = url.flatMap { DesktopWallpaperTopBand.render(url: $0,")
                     && !sourceHas(sourceBody("struct OverlayDesktopSurface: View {", in: surface), "thumbnail(url:")
                     && !sourceHas(sourceBody("var desktopSurface: some View", in: app("UI/SectionPreviewBars.swift")), "render(url:"), true,
-                    "壁纸样图(契约): 设置页预览垫的两张壁纸图在后台读,body 只拿读好的")
+                    "壁纸样图(契约): 设置页预览垫的两张壁纸图连同取壁纸地址都在后台,body 只拿读好的")
         let raster = app("UI/OverlayScrollingLyricRow.swift")
         expectEqual(sourceHas(sourceBody("static func prewarmStrokeContext()", in: raster), "prewarmQueue.async { _ = ciContext }")
                     && sourceHas(delegate, "settings.$textStrokeEnabled\n.first { $0 }\n.sink { _ in OverlayRowRaster.prewarmStrokeContext() }"), true,
@@ -489,7 +569,7 @@ func runMainThreadIOTests() {
         let install = sourceBody("public static func install()", in: core("Diagnostics/SwallowedExceptionGuard.swift"))
         expectEqual(sourceHas(install, "WindowFrameLimit.noteThrown(name: exception.name.rawValue, reason: exception.reason)"), true,
                     "帧越界(契约): 异常预处理器里认这句断言")
-        expectEqual(sourceHas(sourceBody("public static func noteThrown(", in: core("Diagnostics/WindowFrameLimit.swift")), "MainActor"), false,
+        expectEqual(sourceHas(sourceBody("public static func noteThrown(", in: core("Telemetry/WindowFrameLimit.swift")), "MainActor"), false,
                     "帧越界(契约): 预处理器里那一步不带主线程隔离")
         expectEqual(sourceHas(sourceBody("func applicationWillFinishLaunching(_ notification: Notification)", in: app("AppDelegate.swift")),
                               "WindowFrameLimit.notesDirectory = LogFiles.crashNotes"), true,
@@ -497,9 +577,10 @@ func runMainThreadIOTests() {
         let scan = app("Settings/DiagnosticsExporter.swift")
         expectEqual(sourceHas(scan, "SimulatedCrash.attach(to: &annotated, in: LogFiles.crashNotes, reportModified: modified)\n"
                                   + "WindowFrameLimit.attachNote(to: &annotated, in: LogFiles.crashNotes, reportModified: modified)\n"
+                                  + "CrashOpenWindows.attach(to: &annotated, in: LogFiles.crashNotes)\n"
                                   + "scan.reports.append((annotated, modified))")
                         && sourceHas(scan, "WindowFrameLimit.pruneNotes(in: LogFiles.crashNotes)"), true,
-                    "帧越界(契约): 扫崩溃报告时标上模拟崩溃、补上说明(诊断导出和遥测共用)")
+                    "帧越界(契约): 扫崩溃报告时标上模拟崩溃、补上说明和开着的窗口(诊断导出和遥测共用)")
     }
 
     do {
@@ -609,6 +690,15 @@ func runMainThreadIOTests() {
                      "for rel in \"${own_binaries[@]}\" \"${bundled_binaries[@]}\"; do"].allSatisfy { gate.contains($0) }
                         && !gate.contains("warn-only") && !package.contains("warn-only"), true,
                     "发版闸门(契约): minos 查到 media-control 的两个 Mach-O,超了一律拒绝")
+        let manifest = repoText("lyrimuse/Package.swift")
+        expectEqual(sourceHas(manifest, ".unsafeFlags([\"-Xlinker\", \"-exported_symbol\", \"-Xlinker\", \"__mh_execute_header\"], .when(configuration: .release))")
+                        && sourceHas(manifest, "resources: [.process(\"Resources\")], linkerSettings: exportsOnlyMachHeader")
+                        && sourceHas(manifest, "path: \"Sources/lyrics-romanize\", linkerSettings: exportsOnlyMachHeader"), true,
+                    "发版闸门(契约): 正式版的主程序和 lyrics-romanize 链接时只导出文件头那一个符号")
+        let exports = sourceBody("check_exports() {", in: gate)
+        expectEqual(sourceHas(exports, "if [ \"$bytes\" -gt \"$max_exports_bytes\" ]; then") && gate.contains("max_exports_bytes=4096")
+                        && sourceHas(gate, "for rel in \"Contents/MacOS/lyrimuse\" \"Contents/Resources/lyrics-translate\" \"Contents/Resources/lyrics-romanize\"; do check_exports \"$rel\""), true,
+                    "发版闸门(契约): 打包时查三个 Swift 可执行文件的导出表大小,超了拒绝")
     }
 
     do {
@@ -676,6 +766,47 @@ func runMainThreadIOTests() {
                               "for id in ids {\nif let pid = knownPID(bundleID: id, excludingPID: gone) { return pid }\nlet apps = NSRunningApplication.runningApplications(withBundleIdentifier: id)"),
                     true, "进程缓存(契约): 先核记下的进程号,对不上才问 LaunchServices,本体优先的次序不变")
 
+        // 一轮共用一份进程表:没用到不翻,判多少个 App 都只翻一遍;下一轮重新翻,刚启动的认得出来。
+        let bundles = FileManager.default.temporaryDirectory.appendingPathComponent("lyrimuse-selftest-table-\(me)")
+        defer { try? FileManager.default.removeItem(at: bundles) }
+        let players = (1...7).map { n -> (url: URL, executable: String) in
+            let url = bundles.appendingPathComponent("Player\(n).app")
+            let macOS = url.appendingPathComponent("Contents/MacOS")
+            try? FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
+            try? Data().write(to: macOS.appendingPathComponent("Player\(n)"))
+            let info = ["CFBundleExecutable": "Player\(n)", "CFBundleIdentifier": "me.yudaotor.selftest.player\(n)", "CFBundlePackageType": "APPL"]
+            try? PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+                .write(to: url.appendingPathComponent("Contents/Info.plist"))
+            return (url, macOS.appendingPathComponent("Player\(n)").resolvingSymlinksInPath().path)
+        }
+        var scans = 0
+        var processes: [(pid: pid_t, path: String)] = [(501, "/usr/bin/other"), (502, players[2].executable), (503, players[2].executable + "-helper")]
+        func round() -> [[pid_t]] {
+            let table = PlayerProcess.ProcessTable { scans += 1; return processes }
+            return players.map { PlayerProcess.appPIDs(bundleURL: $0.url, in: table) }
+        }
+        _ = PlayerProcess.ProcessTable { scans += 1; return processes }
+        expectEqual(scans, 0, "进程表: 建了没用到就不翻")
+        expectEqual(round(), [[], [], [502], [], [], [], []], "进程表: 七个播放器各认各的主程序,同目录的助手程序不算")
+        expectEqual(scans, 1, "进程表: 一轮判七个播放器只翻一遍")
+        processes.append((504, players[5].executable))
+        expectEqual([round()[5], [pid_t(scans)]], [[504], [2]], "进程表: 刚启动的播放器下一轮就认得出来,每轮重新翻一遍")
+        // 真的走 isRunning:装着、没在跑的系统 App 每个都要翻进程表。
+        let idle = ["com.apple.Chess", "com.apple.grapher", "com.apple.FontBook", "com.apple.ScriptEditor2", "com.apple.Dictionary"].filter {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil && NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty
+        }
+        var systemScans = 0
+        let systemTable = PlayerProcess.ProcessTable { systemScans += 1; return PlayerProcess.allProcesses() }
+        expectEqual(idle.map { PlayerProcess.isRunning(bundleID: $0, includingAliases: false, table: systemTable) }, idle.map { _ in false },
+                    "进程表: 没在跑的系统 App 判为没在跑")
+        expectEqual(systemScans, idle.isEmpty ? 0 : 1, "进程表: isRunning 挨个判 \(idle.count) 个没在跑的 App 只翻一遍")
+        expectEqual(PlayerProcess.allProcesses().contains { $0.pid == me && $0.path == myPath }, true, "进程表: 列得出自己的进程号和路径")
+        var asked = 0
+        func running() -> Bool { asked += 1; return true }
+        let grants: [AutomationAlert.Grant?] = [.authorized, .denied, nil]
+        expectEqual([grants.map { PlayerHealth.automationIsMissing($0, isRunning: running()) }, [asked == 0]], [[false, true, false], [true]],
+                    "健康检查: 权限已有结论或查询超时,不去判在不在跑")
+
         let note = Notification(name: NSWorkspace.didLaunchApplicationNotification, object: nil,
                                 userInfo: ["NSApplicationBundleIdentifier": "com.example.player", "NSApplicationProcessIdentifier": NSNumber(value: 4321)])
         expectEqual([WorkspaceAppNote.bundleID(note), WorkspaceAppNote.pid(note).map(String.init)], ["com.example.player", "4321"],
@@ -716,15 +847,29 @@ func runMainThreadIOTests() {
                               "PlayerBundleAliases.isInstalled(player)"), true, "装没装(契约): 选播放器网格走同一个判断")
         expectEqual(PlayerBundleAliases.isInstalled(.appleMusic), true, "装没装: 系统自带的 Apple Music 算装了")
         expectEqual(sourceHas(sourceBody("public static func automationBundleID(", in: aliases),
-                              "guard ids.count > 1 else { return player.bundleIdentifier }"), true,
+                              "guard ids.count > 1 else { return ids.first ?? player.bundleIdentifier }"), true,
                     "自动化对象(契约): 没有别的版本时不问在不在跑、装没装")
         expectEqual(PlayerBundleAliases.automationBundleID(for: .spotify), PlaybackPlayer.spotify.bundleIdentifier,
                     "自动化对象: 只有本体的就是本体")
 
         expectEqual(sourceHas(app("Settings/PlayerHealthMonitor.swift"), "nonisolated static func automationMissing("), true,
                     "设置侧栏健康(契约): 每拍的自动化查询(挑版本、判在跑)不在主线程上跑")
+        let missingBody = sourceBody("nonisolated static func automationMissing(", in: app("Settings/PlayerHealthMonitor.swift"))
         let browser = sourceBody("private func refreshBrowserLiveStatus()", in: app("SettingsView.swift"))
-        expectEqual(sourceHas(browser, "Task.detached(priority: .utility)") && sourceHas(browser, "running: MusicAutomationPermission.isRunning(bundleID: id),")
+        let permissionRefresh = sourceBody("func refresh(_ players: [PlaybackPlayer], clearRequestUI: Bool = false)",
+                                           in: app("Settings/PlayerAutomationPermissions.swift"))
+        let discordWaiting = sourceBody("nonisolated private static func desktopWaiting()", in: discordController)
+        func sharesTable(_ body: String, loop: String, _ use: String) -> Bool {
+            guard let made = body.range(of: "let table = PlayerProcess.ProcessTable()"), let start = body.range(of: loop),
+                  body.components(separatedBy: "ProcessTable()").count == 2 else { return false }
+            return made.lowerBound < start.lowerBound && sourceHas(body, use)
+        }
+        expectEqual([sharesTable(missingBody, loop: "for player in targets", "isRunning: MusicAutomationPermission.isRunning(bundleID: bundleID, table: table)"),
+                     sharesTable(browser, loop: "for id in pairedIDs", "MusicAutomationPermission.isRunning(bundleID: id, table: table)"),
+                     sharesTable(permissionRefresh, loop: "for player in players", "let runningBefore = MusicAutomationPermission.isRunning(bundleID: bundleID, table: table)"),
+                     sharesTable(discordWaiting, loop: "desktopBundleIDs.contains", "PlayerProcess.isRunning(bundleID: $0, table: table)")],
+                    [true, true, true, true], "进程表(契约): 一轮里挨个判在不在跑的几处,进循环之前建一份进程表共用")
+        expectEqual(sourceHas(browser, "Task.detached(priority: .utility)") && sourceHas(browser, "running: MusicAutomationPermission.isRunning(bundleID: id, table: table),")
                         && !sourceHas(browser, "let running = Dictionary("), true,
                     "浏览器实时状态(契约): 判在不在跑挪进后台那一段")
         let pear = sourceBody("public func canControl()", in: core("Local/PearDesktopAPI.swift"))
@@ -743,8 +888,7 @@ func runMainThreadIOTests() {
             while !ran, Date() < end { _ = RunLoop.main.run(mode: .default, before: end) }
             return ran
         }
-        final class Box: @unchecked Sendable { var direct: Bool?; var viaNextTurn: Bool?; var viaRun: Bool?; var result: Int? }
-        let box = Box()
+        let box = NestedLoopBox()
         DispatchQueue.main.async {
             box.direct = nestedLoopDrainsMainQueue()
             NestedLoopLaunch.nextTurn { box.viaNextTurn = nestedLoopDrainsMainQueue() }
@@ -955,7 +1099,7 @@ func runMainThreadIOTests() {
                     [true, true], "暂停送声探测(契约): 结果回主线程先核代次;续播信号作废还没回来的那次")
         let probe = core("Local/PauseOutputProbe.swift")
         expectEqual([sourceHas(probe, "runInBackground: { work in queue.async(execute: work) },"),
-                     sourceHas(probe, "deliverOnMain: { work in DispatchQueue.main.async(execute: work) })"),
+                     sourceHas(probe, "deliverOnMain: { work in DispatchQueue.main.async(execute: work) },"),
                      sourceHas(probe, #"public static let queue = DispatchQueue(label: "me.yudaotor.lyrimuse.pause-output-probe""#),
                      sourceHas(sourceBody("public static var live: PlaybackPositionEnvironment {",
                                           in: core("Local/PlaybackPositionEnvironment.swift")), "pauseOutputProbe: .live)")],
@@ -963,18 +1107,61 @@ func runMainThreadIOTests() {
         expectEqual([ProcessAudioOutput.outputtingBundleIDs(among: []),
                      ProcessAudioOutput.outputtingBundleIDs(among: ["me.yudaotor.lyrimuse.no-such-app"]) ?? []],
                     [[], []] as [Set<String>?], "暂停送声探测: 空集合不问、表里没有的进程不算在送声")
+
+    }
+
+    do {
+        print("\n== 主线程 I/O:续播那一拍,洛雪、foobar2000 都没在跑时不问 CoreAudio(15 章决策 182) ==")
+        let lx = PlaybackPlayer.lxMusic.bundleIdentifier
+        let foobar = LocalPlaybackSource.coldStartAudioProcesses.map(\.player).first { $0 != lx } ?? ""
+        let runningNow = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+        let presence = ColdStartPlayerPresence(isPlayerRunning: { id in runningNow.withLock { $0.contains(id) } })
+        var seen: [Bool?] = [presence.running]
+        for set in [Set<String>(), [lx], [foobar], ["com.apple.Music"]] {
+            runningNow.withLock { $0 = set }
+            presence.refresh()
+            seen.append(presence.running)
+        }
+        expectEqual(seen, [nil, false, true, true, false],
+                    "冷恢复播放器在不在跑: 还没问过是 nil;洛雪或 foobar2000 任一在跑为 true,只有别的播放器为 false")
+        let playback = core("Local/LocalPlaybackSource.swift")
+        expectEqual(sourceHas(sourceBody("private func handlePlayerInfoChanged(", in: playback),
+                              "if lxColdStart == nil, env.pauseOutputProbe.coldStartPlayersRunning() != false,\n"
+                              + "let device = ProcessAudioOutput.defaultOutputDeviceState(), !device.running {"), true,
+                    "冷恢复播放器在不在跑(契约): 续播分支先读后台记下的值,确定都没在跑才跳过问 CoreAudio(还没问到时照问)")
+        let probe = core("Local/PauseOutputProbe.swift")
+        let start = sourceBody("public func start() {", in: probe)
+        expectEqual([sourceHas(sourceBody("public static var live: PauseOutputProbe {", in: probe),
+                               "coldStartPlayersRunning: { presence.running })"),
+                     sourceHas(start, "PauseOutputProbe.queue.async { self?.refresh() }"),
+                     sourceHas(start, "PauseOutputProbe.queue.async { [weak self] in self?.refresh() }"),
+                     sourceHas(start, "WorkspaceAppNote."), sourceHas(start, "NSRunningApplication")],
+                    [true, true, true, false, false],
+                    "冷恢复播放器在不在跑(契约): 线上实例启动时和每次 App 起停都在后台重问,通知里不读是哪个 App")
+    }
+
+    do {
+        print("\n== 主线程 I/O:原生全屏的 Space 表在后台读(04 章决策 134) ==")
+        let monitor = app("UI/FullScreenSpaceMonitor.swift")
+        let refresh = sourceBody("private func refresh() {", in: monitor)
+        expectEqual([sourceHas(refresh, "Self.spaceQueue.async { [weak self] in"),
+                     sourceHas(refresh, "DispatchQueue.main.async {\nMainActor.assumeIsolated { self?.applySpaces(displays) }"),
+                     sourceHas(refresh, "publish()"), sourceHas(refresh, "spaceDisplays =")],
+                    [true, true, false, false],
+                    "原生全屏(契约): 私有函数在后台队列上问,主线程只收解析好的结果")
+        expectEqual(sourceHas(monitor, #"private static let spaceQueue = DispatchQueue(label: "me.yudaotor.lyrimuse.fullscreen-spaces", qos: .userInitiated)"#),
+                    true, "原生全屏(契约): 读 Space 表用自己的高优先级队列,不排在无边框那条的窗口清单后面")
     }
 
     do {
         print("\n== 主线程 I/O:灵动岛自家图标在后台读(05 章决策 154) ==")
         let icon = app("UI/NotchIdleAppIcon.swift")
         let own = sourceBody("final class NotchOwnAppIcon: ObservableObject {", in: icon)
-        expectEqual(sourceHas(own, "read.start(priority: .userInitiated, read: {\nAppIconResolver.bundledOwnIcon().flatMap { NotchIdleAppIcon.rasterize($0, pixelSide: pixelSide) }")
-                        && sourceHas(own, "if let image { self?.bitmaps[pixelSide] = image }"), true,
+        expectEqual(sourceHas(own, "read.start(priority: .userInitiated, read: {\nif let artwork { return NotchIdleAppIcon.rasterize(artwork, pixelSide: key.pixelSide) }\nreturn AppIconResolver.bundledOwnIcon().flatMap { NotchIdleAppIcon.rasterize($0, pixelSide: key.pixelSide) }\n}) { [weak self] image in\nself?.finish(key, image)\n}"), true,
                     "灵动岛自家图标(契约): 包里的图标在后台读、光栅化,回主线程才放进缓存")
-        expectEqual(sourceHas(sourceBody("func bitmap(pixelSide: Int) -> CGImage? {", in: own),
-                              "if let hit = bitmaps[pixelSide] { return hit }\nguard pixelSide > 0, reads[pixelSide] == nil else { return nil }"), true,
-                    "灵动岛自家图标(契约): 每个像素边长只派一次后台读,读不出来不反复派")
+        expectEqual(sourceHas(sourceBody("private func load(_ key: Key, artwork: FestivalArtwork?) {", in: own),
+                              "guard key.pixelSide > 0, reads[key] == nil else { return }"), true,
+                    "灵动岛自家图标(契约): 每份位图只派一次后台读,读不出来不反复派")
         expectEqual(sourceHas(sourceBody("nonisolated static func bundledOwnIcon() -> NSImage? {", in: app("Settings/AppIconResolver.swift")),
                               "Bundle.main.url(forResource: \"AppIcon\", withExtension: \"icns\")")
                         && sourceHas(repoText("lyrimuse/build.sh"), "cp AppIcon.icns \"$APP_DIR/Contents/Resources/AppIcon.icns\""), true,
@@ -989,11 +1176,16 @@ func runMainThreadIOTests() {
         let resolverFile = app("Settings/AppIconResolver.swift")
         let cache = sourceBody("final class AppIconCache: ObservableObject {", in: resolverFile)
         // 取图标的两个系统接口:进程里第一次取、按没画过的尺寸第一次画,都要同步等 iconservicesagent。
-        expectEqual(appCodeOccurrences(of: "applicationIconImage") + appCodeOccurrences(of: "applicationIconName"), [],
-                    "App 图标(契约): App 代码里不再读 NSApplication.applicationIconImage / NSImage.applicationIconName")
-        expectEqual(appCodeOccurrences(of: "icon(forFile:"), ["lyrimuse/Settings/AppIconResolver.swift"],
+        expectEqual(appCodeOccurrences(of: "applicationIconName"), [], "App 图标(契约): App 代码里不读 NSImage.applicationIconName")
+        // 节日程序坞图标要写它;写不经过 iconservicesagent,读照旧禁止。
+        expectEqual(appCodeOccurrences(of: "applicationIconImage"), ["lyrimuse/Settings/FestivalDockIconController.swift"],
+                    "App 图标(契约): NSApplication.applicationIconImage 只在 FestivalDockIconController 里出现一次")
+        expectEqual(sourceHas(sourceBody("private func set(_ image: NSImage?) {", in: app("Settings/FestivalDockIconController.swift")),
+                              "NSApp.applicationIconImage = image\n"), true,
+                    "App 图标(契约): 那一处是写,不是读")
+        expectEqual(Set(appCodeOccurrences(of: "icon(forFile:")), ["lyrimuse/Settings/AppIconResolver.swift"],
                     "App 图标(契约): NSWorkspace.icon(forFile:) 只在 AppIconResolver 里取")
-        let installed = sourceBody("nonisolated static func loadInstalledIcon(bundleID: String) -> NSImage? {", in: resolverFile)
+        let installed = sourceBody("nonisolated static func loadInstalledIcon(bundleID: String) -> InstalledIconRead {", in: resolverFile)
         expectEqual(sourceHas(installed, "rasterizedRepresentations(of: NSWorkspace.shared.icon(forFile: url.path), maxPixels: 256)"), true,
                     "App 图标(契约): 系统给的图标在读它的那条后台线程上逐张画成位图,主线程画它不再找 iconservicesagent")
         expectEqual(sourceHas(sourceBody("static func icon(forBundleID bundleID: String) -> NSImage? {", in: resolverFile),
@@ -1001,9 +1193,9 @@ func runMainThreadIOTests() {
                         && !sourceHas(sourceBody("static func icon(forBundleID bundleID: String) -> NSImage? {", in: resolverFile), "NSWorkspace"), true,
                     "App 图标(契约): AppIconResolver.icon(forBundleID:) 只读缓存")
         expectEqual(sourceHas(sourceBody("private func load(_ bundleID: String, priority: Operation.QueuePriority) {", in: cache),
-                              "enqueue(key: bundleID, priority: priority, read: { AppIconResolver.loadInstalledIcon(bundleID: bundleID) }) { cache, image in\ncache.stage(bundleID, image)"), true,
+                              "enqueue(key: bundleID, priority: priority, read: { AppIconResolver.loadInstalledIcon(bundleID: bundleID) }) { cache, read in\ncache.stage(bundleID, read)"), true,
                     "App 图标(契约): 播放器图标在后台读,回主线程才放进缓存")
-        let stage = sourceBody("private func stage(_ bundleID: String, _ image: NSImage?) {", in: cache)
+        let stage = sourceBody("private func stage(_ bundleID: String, _ read: AppIconResolver.InstalledIconRead) {", in: cache)
         expectEqual(sourceHas(stage, "stagedIcons[bundleID] = image") && !sourceHas(stage, "icons[bundleID] = image")
                         && sourceHas(stage, "guard !flushScheduled else { return }")
                         && sourceHas(stage, "DispatchQueue.main.asyncAfter(deadline: .now() + Self.publishDelay)"), true,
@@ -1020,7 +1212,7 @@ func runMainThreadIOTests() {
         expectEqual(sourceHas(sourceBody("private func loadOwnIcon(priority: Operation.QueuePriority) {", in: cache),
                               "enqueue(key: Self.ownKey, priority: priority, read: {\nAppIconResolver.bundledOwnIcon().map { AppIconResolver.rasterizedRepresentations(of: $0, maxPixels: 512) }"), true,
                     "App 图标(契约): Lyrimuse 自己的图标从包里的 icns 在后台读")
-        let enqueue = sourceBody("private func enqueue(key: String, priority: Operation.QueuePriority,", in: cache)
+        let enqueue = sourceBody("private func enqueue<Value>(key: String, priority: Operation.QueuePriority,", in: cache)
         expectEqual(sourceHas(enqueue, "let operation = BlockOperation {\nlet image = LoadedIcon(image: read())\nDispatchQueue.main.async {")
                         && sourceHas(enqueue, "Self.loadQueue.addOperation(operation)")
                         && sourceHas(cache, "queue.maxConcurrentOperationCount = 2")
@@ -1034,8 +1226,9 @@ func runMainThreadIOTests() {
         expectEqual(sourceHas(sourceBody("struct LyrimuseAppIconImage: View {", in: resolverFile),
                               "@ObservedObject private var cache = AppIconCache.shared"), true,
                     "App 图标(契约): 画自家图标的视图观察缓存,读好时重画")
-        expectEqual(appCodeOccurrences(of: "LyrimuseAppIconImage()").count, 11,
-                    "App 图标(契约): 引导、设置、新功能介绍、分享图、Discord 与通知预览那 11 处自家图标走缓存")
+        // 哪几处节日里跟着换由 festival-dock-icon 组守。
+        expectEqual(appCodeOccurrences(of: "LyrimuseAppIconImage()").count, 9,
+                    "App 图标(契约): 引导、分享图、Discord 与通知预览那 8 处,加 LyrimuseFestivalAppIcon 平时画的那一处,自家图标都走缓存")
         expectEqual(sourceHas(sourceBody("static func bitmap(of source: NSImage, cacheKey: String, pixelSide: Int) -> CGImage? {",
                                          in: app("UI/NotchIdleAppIcon.swift")),
                               "guard pixelSide > 0, source !== AppIconCache.pendingPlaceholder else { return nil }"), true,
@@ -1100,10 +1293,80 @@ func runMainThreadIOTests() {
     }
 
     do {
+        print("\n== App 图标:换了图标不用重启就跟着换(14 章决策 324) ==")
+        // 造一个 .app,像 App 自带的「换图标」那样用 NSWorkspace.setIcon 设 / 去掉 Finder 自定义图标。
+        let appURL = tmp.appendingPathComponent("IconProbe.app")
+        try? FileManager.default.createDirectory(at: appURL.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
+        let plist: NSDictionary = ["CFBundleIdentifier": "me.yudaotor.lyrimuse.selftest.icon-probe", "CFBundlePackageType": "APPL"]
+        _ = plist.write(to: plistURL, atomically: true)
+        func centerColor() -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+            guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8,
+                                             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                             bytesPerRow: 0, bitsPerPixel: 0) else { return (-1, -1, -1) }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            NSWorkspace.shared.icon(forFile: appURL.path).draw(in: NSRect(x: 0, y: 0, width: 32, height: 32))
+            NSGraphicsContext.restoreGraphicsState()
+            guard let c = rep.colorAt(x: 16, y: 16)?.usingColorSpace(.deviceRGB) else { return (-1, -1, -1) }
+            return (c.redComponent, c.greenComponent, c.blueComponent)
+        }
+        let solidRed = NSImage(size: NSSize(width: 256, height: 256), flipped: false) { rect in
+            NSColor.red.setFill()
+            rect.fill()
+            return true
+        }
+        let key = "probe"
+        let before = AppIconSourceStamp.current(appPath: appURL.path)
+        expectEqual(AppIconSourceStamp.changed([key: before]), [], "App 图标换了(行为): 什么都没动,戳不变、不重读")
+        let plain = centerColor()
+        expectEqual(NSWorkspace.shared.setIcon(solidRed, forFile: appURL.path, options: []), true, "App 图标换了(行为): 设上自定义图标")
+        expectEqual(AppIconSourceStamp.changed([key: before]), [key], "App 图标换了(行为): 设了自定义图标,戳变了")
+        let red = centerColor()
+        expectEqual(red.r > 0.9 && red.g < 0.1 && red.b < 0.1 && !(plain.r > 0.9 && plain.g < 0.1), true,
+                    "App 图标换了(行为): 同一个进程里再取就是新图标,不用重启(换前 \(plain),换后 \(red))")
+        let custom = AppIconSourceStamp.current(appPath: appURL.path)
+        expectEqual(NSWorkspace.shared.setIcon(nil, forFile: appURL.path, options: []), true, "App 图标换了(行为): 去掉自定义图标")
+        expectEqual(AppIconSourceStamp.changed([key: custom]), [key], "App 图标换了(行为): 去掉自定义图标,戳变了")
+        let restored = centerColor()
+        expectEqual(abs(restored.r - plain.r) < 0.05 && abs(restored.g - plain.g) < 0.05, true,
+                    "App 图标换了(行为): 去掉之后再取是原来的图标")
+        let cleared = AppIconSourceStamp.current(appPath: appURL.path)
+        _ = plist.write(to: plistURL, atomically: true)
+        expectEqual(AppIconSourceStamp.changed([key: cleared]), [key], "App 图标换了(行为): 包里的 Info.plist 换了(原地更新),戳变了")
+        let updated = AppIconSourceStamp.current(appPath: appURL.path)
+        try? FileManager.default.removeItem(at: appURL)
+        expectEqual(AppIconSourceStamp.changed([key: updated]), [key], "App 图标换了(行为): .app 不在了,戳变了")
+
+        let resolverFile = app("Settings/AppIconResolver.swift")
+        let cache = sourceBody("final class AppIconCache: ObservableObject {", in: resolverFile)
+        let installed = sourceBody("nonisolated static func loadInstalledIcon(bundleID: String) -> InstalledIconRead {", in: resolverFile)
+        expectEqual(sourceHas(installed, "let source = AppIconSourceStamp.current(appPath: url.path)\nlet image = fullBleedLegacyIcon(appURL: url)"), true,
+                    "App 图标换了(契约): 取图标之前先记下 .app 的戳(取的过程中又换了,下一轮还能判出来)")
+        expectEqual(sourceHas(sourceBody("private func stage(_ bundleID: String, _ read: AppIconResolver.InstalledIconRead) {", in: cache),
+                              "sources[bundleID] = read.source"), true,
+                    "App 图标换了(契约): 读好的图标记下来源戳")
+        expectEqual(sourceHas(sourceBody("private init() {", in: cache),
+                              "forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main\n) { _ in\nMainActor.assumeIsolated { AppIconCache.shared.revalidateSources() }"), true,
+                    "App 图标换了(契约): 有 App 切到前台时比一遍戳")
+        let revalidate = sourceBody("func revalidateSources() {", in: cache)
+        expectEqual(sourceHas(revalidate, "let operation = BlockOperation {\nlet changed = AppIconSourceStamp.changed(recorded)")
+                        && sourceHas(revalidate, "Self.loadQueue.addOperation(operation)")
+                        && sourceHas(revalidate, "guard !revalidating else {\nrevalidateAgain = true\nreturn\n}")
+                        && !sourceHas(cache, "Timer"), true,
+                    "App 图标换了(契约): 比戳在后台队列上、一次只跑一轮,不定时轮询")
+        let reload = sourceBody("private func reloadChanged(_ changed: [String]) {", in: cache)
+        expectEqual(sourceHas(reload, "sources[bundleID] = nil\nload(bundleID, priority: .normal)") && !sourceHas(reload, "icons["), true,
+                    "App 图标换了(契约): 戳变了的重读,读好之前照旧显示旧图(不先拿掉,那一格不闪)")
+        expectEqual(sourceHas(sourceBody("static func bitmap(of source: NSImage, cacheKey: String, pixelSide: Int) -> CGImage? {",
+                                         in: app("UI/NotchIdleAppIcon.swift")),
+                              "if let hit = cache[key], hit.source === source { return hit.bitmap }"), true,
+                    "App 图标换了(契约): 灵动岛按 bundle id 存的位图,源图换了就重画")
+    }
+
+    do {
         print("\n== 主线程 I/O:字体选单的系统字体列表在后台读(04 章决策 105) ==")
-        // 行为:Core Text 在后台读的那份跟 NSFontManager 的逐项一致(族名、顺序、本地化名)。
-        final class Box: @unchecked Sendable { var snapshot: SystemFontFamilies.Snapshot?; var onMain: Bool? }
-        let box = Box()
+        let box = SystemFontsBox()
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
             box.onMain = Thread.isMainThread
@@ -1171,28 +1434,27 @@ func runMainThreadIOTests() {
     }
 }
 
+private final class Rig: @unchecked Sendable {
+    var running: Set<String> = []
+    var lxToDefault = true
+    var outputting: Set<String> = []
+    var device: PauseOutputProbe.Device? = PauseOutputProbe.Device(id: 7, running: false)
+    var asked: [Set<String>] = []
+    var deviceReads = 0
+    var lxConfigReads = 0
+    var background: [@Sendable () -> Void] = []
+    var delivered: [@Sendable () -> Void] = []
+}
+
 /// 暂停那一拍的送声探测(15 章决策 136):主线程上只排一次后台探测、不问 CoreAudio;洛雪、foobar2000 都没在跑时不问;
 /// 晚到的旧结果不盖掉新状态。后台队列和回主线程都换成手动排空的队列,同步断言。
 @MainActor
 private func pauseOutputProbeChecks() {
-    final class Rig: @unchecked Sendable {
-        var running: Set<String> = []
-        var lxToDefault = true
-        var outputting: Set<String> = []
-        var device: PauseOutputProbe.Device? = PauseOutputProbe.Device(id: 7, running: false)
-        var asked: [Set<String>] = []
-        var deviceReads = 0
-        var lxConfigReads = 0
-        var background: [@Sendable () -> Void] = []
-        var delivered: [@Sendable () -> Void] = []
-    }
     let foobar = PlaybackPlayer.foobar2000.bundleIdentifier
     let lx = PlaybackPlayer.lxMusic.bundleIdentifier
     let lxHelper = "cn.toside.music.desktop.helper"
     let t0 = Date(timeIntervalSince1970: 1_795_000_000)
-    let suite = "lyrimuse-selftest.pause-output-probe.\(ProcessInfo.processInfo.processIdentifier)"
-    let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = InMemoryUserDefaults.make()!
 
     func make() -> (Rig, LocalPlaybackSource) {
         let rig = Rig()

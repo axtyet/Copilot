@@ -4,6 +4,9 @@ import LyrimuseCore
 // 自定义歌词来源从网上取脚本的那一段(14 章「自定义歌词来源」):地址怎么认、下载的几条规矩(桩传输层,不连真实网络)、
 // 取到的新内容跟装着的那份差在哪、换目录时旧的一份怎么保住,以及 App 里几处接线的源码契约。
 
+private typealias Outcome = LyricPluginUpdate.Outcome
+private typealias Problem = LyricPluginAddress.Problem
+
 @MainActor
 func runLyricPluginRemoteTests() {
     lyricPluginAddressParsing()
@@ -26,7 +29,6 @@ private func remoteRepoText(_ path: String) -> String {
 // MARK: - 地址
 
 private func lyricPluginAddressParsing() {
-    typealias Problem = LyricPluginAddress.Problem
     func parsed(_ text: String) -> String { (try? LyricPluginAddress.parse(text).get().absoluteString) ?? "" }
     func problem(_ text: String) -> Problem? {
         if case .failure(let p) = LyricPluginAddress.parse(text) { return p }
@@ -58,6 +60,7 @@ private enum RemoteReply {
     case body(Int, Data, [String: String])
     case redirect(String)
     case error(URLError.Code)
+    /// 30 秒后才答 200。
     case hang
 }
 
@@ -85,7 +88,10 @@ private final class RemoteStub: @unchecked Sendable {
     }
 }
 
-private final class RemoteStubProtocol: URLProtocol {
+private final class RemoteStubProtocol: URLProtocol, @unchecked Sendable {
+    /// 只在 startLoading 那条线程上读写。
+    private var stopped = false
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
@@ -106,11 +112,30 @@ private final class RemoteStubProtocol: URLProtocol {
         case .error(let code):
             client?.urlProtocol(self, didFailWithError: URLError(code))
         case .hang:
-            break
+            answerLate(url)
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() { stopped = true }
+
+    /// 回调要回到 startLoading 那条线程上发;会话先超时的话 stopLoading 已经调过,不再答。
+    private func answerLate(_ url: URL) {
+        let loop = RemoteRunLoop(CFRunLoopGetCurrent())
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30) { [self] in
+            CFRunLoopPerformBlock(loop.value, CFRunLoopMode.defaultMode.rawValue) { [self] in
+                guard !stopped, let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:]) else { return }
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data("late".utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            CFRunLoopWakeUp(loop.value)
+        }
+    }
+}
+
+private struct RemoteRunLoop: @unchecked Sendable {
+    let value: CFRunLoop
+    init(_ value: CFRunLoop) { self.value = value }
 }
 
 private final class RemoteBox<T>: @unchecked Sendable { var value: T? }
@@ -215,10 +240,9 @@ private func lyricPluginFetchRules() {
     var hurried = fetcher
     hurried.idleTimeout = 0.1
     hurried.totalTimeout = 0.2
-    let start = Date()
+    // slow.js 30 秒后才答 200:没按 0.1 / 0.2 秒的超时放弃就会收下它。
     let slow = fetch("https://example.com/slow.js", with: hurried)
-    expectEqual(slow, .failure(.unreachable), "下载: 一直不应答按超时算下不到")
-    expectEqual(Date().timeIntervalSince(start) < 5, true, "下载: 超时到点就返回")
+    expectEqual(slow, .failure(.unreachable), "下载: 一直不应答按超时算下不到,到点就返回")
 
     // 自动检查更新发的请求跟手动检查的是同一个:方法、地址、请求头逐项相同,只有审计日志里的用途不同。
     stub.reset(["https://example.com/source.js": .body(200, script, [:])])
@@ -307,7 +331,6 @@ private func lyricPluginUpdateSourceAndOutcome() {
     expectEqual(LyricPluginUpdate.isCurrent(new, meta: installed), false, "检查更新: 内容变了不是最新")
     expectEqual(LyricPluginUpdate.isCurrent(old, meta: nil), false, "检查更新: 没有记录时不当成最新")
 
-    typealias Outcome = LyricPluginUpdate.Outcome
     func outcome(_ validation: LyricPluginValidation) -> Outcome {
         LyricPluginUpdate.outcome(installedID: "com.example.remote", meta: installed, validation: validation, script: new)
     }

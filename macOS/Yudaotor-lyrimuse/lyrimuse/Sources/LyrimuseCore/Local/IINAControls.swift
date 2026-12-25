@@ -2,6 +2,8 @@ import AppKit
 import ApplicationServices
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// IINA 没有脚本接口(mpv 的 IPC 默认关),菜单栏里的播放项在它不在前台时都灰着、按不动。失焦时的三项播放控制和循环档都走
 /// 音乐模式窗口里的键(不激活 IINA、不发按键),循环档和待播列表读菜单栏(灰着也读得到,内容是此刻的):
@@ -49,6 +51,7 @@ public enum IINAControls {
     /// 排在播放控制的命令队列里。
     public static func press(_ command: PlaybackMenuControl.Command) -> PlaybackMenuControl.Outcome {
         guard AXIsProcessTrusted() else { return .notTrusted }
+        if AccessibilityAccess.refuses(bundleID: bundleID) { return .notTrusted }
         guard let pid = PlayerProcess.pid(bundleID: bundleID) else { return .playerNotRunning }
         let found = musicWindow(pid: pid)
         noteMusicWindow(open: found != nil, at: Date())
@@ -163,6 +166,10 @@ public enum IINAControls {
     /// 读一次菜单栏:找到两项循环的那个菜单就停,不往后翻。
     public static func readMenu(includePlaylist: Bool = false) -> MenuState? {
         guard let bar = MenuBarAX.menuBar(bundleID: bundleID) else { return nil }
+        return readMenu(in: bar, includePlaylist: includePlaylist).notingMenu(bundleID, .mode, in: bar)
+    }
+
+    private static func readMenu(in bar: AXUIElement, includePlaylist: Bool) -> MenuState? {
         let fileTitles = IINALocalized.values(table: "MainMenu", key: "D1y-kv-85s.title", fallback: ["File Loop"])
         let playlistLoopTitles = IINALocalized.values(table: "MainMenu", key: "aSc-P6-fiZ.title", fallback: ["Playlist Loop"])
         let playlistTitles = IINALocalized.values(table: "MainMenu", key: "aXa-aM-Jaq.title", fallback: ["Playlist"])

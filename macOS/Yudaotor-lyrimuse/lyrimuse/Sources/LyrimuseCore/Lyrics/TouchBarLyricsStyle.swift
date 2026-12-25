@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 /// 触控栏歌词句的颜色从哪来:白色、封面主色(取不到时白色)、用户自选的颜色、沿歌词流动的彩虹(`RainbowLyrics`)。
 /// 见 17 章决策 51、17 章决策 54。
@@ -53,6 +54,20 @@ public enum TouchBarLyricsStyle {
     public static let twoRowSecondaryTop: Double = 16
     public static let twoRowSecondaryHeight: Double = 15
 
+    /// 读音在上(副行是整行读音、「注音位置」选上方)时两格的上缘。**不是把上面那两个数镜像过来**:两行字号不同、
+    /// 墨迹在各自那一格里也不居中 —— 14pt 那张位图的 g / y 下伸到格内 18.0(格高 19)、底下只剩 1pt,镜像过去
+    /// 整条触控栏的下缘就把它裁了。按同一套量法重定:读音那一格贴着上缘(大写字母上的重音符正好顶到边),歌词那一格
+    /// 往下排到下伸离下缘还剩 0.5pt。量出来读音汉字顶离上缘 1.5pt、歌词汉字底离下缘 2.0pt、两行汉字之间空 2.0pt、
+    /// 读音的 g / y 下伸离歌词汉字顶 1.5pt。见 17 章决策 68。
+    public static let twoRowReadingAboveSecondaryTop: Double = 0
+    public static let twoRowReadingAboveMainTop: Double = 11.5
+
+    /// 两行各自那一格的上缘,按读音排在上面还是下面取。
+    public static func twoRowTops(readingOnTop: Bool) -> (main: Double, secondary: Double) {
+        readingOnTop ? (twoRowReadingAboveMainTop, twoRowReadingAboveSecondaryTop)
+                     : (twoRowMainTop, twoRowSecondaryTop)
+    }
+
     /// 副行的不透明度(乘在歌词色上),同灵动岛副行那三档:译文 75%、读音 60%、下一句 45%(它是预告,不跟正在唱的
     /// 这一句抢眼)。不显示是 0。
     public static func secondaryRowOpacity(for kind: LyricSecondaryLine) -> Double {
@@ -94,10 +109,10 @@ public enum TouchBarLyricsStyle {
 
     /// 黑底上打折的歌词色(未唱的部分、副行):效果同在黑底上打 `opacity` 这个透明度,但压暗之后的感知亮度(Rec.709
     /// luma)不低于白色打同一个折 —— 封面色本来就比白暗,直接打折在黑底上发糊。不够时朝白色混到那个亮度(同
-    /// `LocalPlaybackSource.accentForDarkBackdrop` 的提法),色相族不变、饱和度跟着变淡;白色进来就是白打这个折的灰。
+    /// `CoverAccentMath.accentForDarkBackdrop` 的提法),色相族不变、饱和度跟着变淡;白色进来就是白打这个折的灰。
     /// 结果按不透明色用,只对恒黑的触控栏底成立。见 17 章决策 30。
     public static func dimmedOnBlack(r: Double, g: Double, b: Double, opacity: Double) -> (r: Double, g: Double, b: Double) {
-        LocalPlaybackSource.accentForDarkBackdrop(r: r * opacity, g: g * opacity, b: b * opacity, lumaFloor: opacity)
+        CoverAccentMath.accentForDarkBackdrop(r: r * opacity, g: g * opacity, b: b * opacity, lumaFloor: opacity)
     }
 
     // MARK: - 展开态的版面(实测)
@@ -142,13 +157,51 @@ public enum TouchBarLyricsStyle {
     public static let fullWidthModalWidthWithEscapeKey: Double = 1085
 
     /// 歌词那一格分到的宽:收起键、封面、三键、「⋯」键之后剩下的全给它。`escapeKey`(1st generation,左端放了自己的
-    /// esc 键)时前面多一个 Esc 那一格。
+    /// esc 键)时前面多一个 Esc 那一格。`hidesCollapseKey`(「隐藏收起键」生效,`TouchBarSlot.hidesCollapseKey`)时
+    /// 左端没有收起键那一段,第一项贴左缘(或贴着 Esc 那一格)。
     public static func lyricsWidth(showsArtwork: Bool, showsControls: Bool, hidesControlStrip: Bool = false,
-                                   escapeKey: Bool = false, showsMoreKey: Bool = false) -> Double {
+                                   escapeKey: Bool = false, showsMoreKey: Bool = false,
+                                   hidesCollapseKey: Bool = false) -> Double {
         let modal = escapeKey
             ? (hidesControlStrip ? fullWidthModalWidthWithEscapeKey : systemModalWidthWithEscapeKey)
             : (hidesControlStrip ? fullWidthModalWidth : systemModalWidth)
-        return modal - (escapeKey ? escapeSlotWidth : 0) - firstItemX
+        return modal - (escapeKey ? escapeSlotWidth : 0) - (hidesCollapseKey ? 0 : firstItemX)
             - (showsArtwork ? artworkSlot : 0) - (showsControls ? controlsSlot : 0) - (showsMoreKey ? moreKeySlot : 0)
+    }
+
+    /// 机身中线落在整条触控栏的哪一点(从触控栏左缘算)。触控栏在机身上不居中:2nd generation 左边的实体 esc 比右边的
+    /// Touch ID 宽,中线在栏中点左边;1st generation 的虚拟 Esc 那一格算在栏里,中线在栏中点右边一点。见 17 章决策 69。
+    public static let machineCenterX: Double = 489.67
+    public static let machineCenterXWithEscapeKey: Double = 546
+
+    /// 占满整条时「居中」对准机身中线而不是栏中点,要在栏中点的基础上再挪多少点(负 = 往左)。不占满时对齐的是给 App
+    /// 的那一块,不加这一段。
+    public static func machineCenterOffset(escapeKey: Bool, fullWidth: Bool) -> Double {
+        guard fullWidth else { return 0 }
+        return escapeKey ? machineCenterXWithEscapeKey - fullWidthModalWidthWithEscapeKey / 2
+            : machineCenterX - fullWidthModalWidth / 2
+    }
+
+    /// 「居中」时歌词那一格的中心要挪多少点才对上展开条的中心(负 = 往左;`LyricLayerRowSpec.centerShift`)。
+    /// 歌词格填满左右两侧之间的宽,它的中心比展开条中心偏 (左侧占的宽 − 右侧占的宽) / 2,跟展开条多宽无关。
+    /// 左侧:收起键那一段(系统的 ✕ 或自己那颗,`firstItemX`,`slots` 里有没有 `.collapse` 都算;「隐藏收起键」生效时
+    /// `hidesCollapseKey` 不算)、`escapeKey` 时的 Esc 那一格,加摆在歌词左边的封面 / 三键;右侧:摆在右边的封面 / 三键
+    /// 和「⋯」键。展开条不占满时对齐的是给 App 的那一块(右边的功能栏不算);`fullWidth`(隐藏功能栏、占满整条)时
+    /// 再加 `machineCenterOffset`,对准机身中线。偏移是看到的方向,从右往左的行由图层行取反。见 17 章决策 66、69。
+    public static func centerShift(slots: [TouchBarSlot], escapeKey: Bool, fullWidth: Bool,
+                                   hidesCollapseKey: Bool = false) -> Double {
+        guard let lyrics = slots.firstIndex(of: .lyrics) else { return 0 }
+        func width(_ slot: TouchBarSlot) -> Double {
+            switch slot {
+            case .artwork: return artworkSlot
+            case .controls: return controlsSlot
+            case .more: return moreKeySlot
+            case .collapse, .lyrics: return 0
+            }
+        }
+        let leading = (escapeKey ? escapeSlotWidth : 0) + (hidesCollapseKey ? 0 : firstItemX)
+            + slots[..<lyrics].map(width).reduce(0, +)
+        let trailing = slots[(lyrics + 1)...].map(width).reduce(0, +)
+        return (trailing - leading) / 2 + machineCenterOffset(escapeKey: escapeKey, fullWidth: fullWidth)
     }
 }

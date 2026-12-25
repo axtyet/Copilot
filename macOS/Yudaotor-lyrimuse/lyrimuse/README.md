@@ -10,12 +10,20 @@ App 从本机播放器读取状态,从 `../lyrimuse-engine/` 写入的缓存读�
 可通过 AppleScript 读取和控制,需要「自动化」权限;其余内置播放器的基础曲目信息通过系统级 MediaRemote
 读取,不需要权限。引擎随 `.app` 打包,负责联网查歌词和封面,常驻服务在引导或设置中启用。
 
-QQ 音乐、网易云音乐、酷狗音乐、酷我音乐、汽水音乐和 Amazon Music 的随机、循环、喜欢这类按键,以及 reAMP、foobar2000、Cog 的随机、循环和音量,any-listen 的随机、循环、喜欢,要读、按播放器
-自己的界面,需要「辅助功能」权限(any-listen 按它网页播放条上的键,`AnyListenControls`);reAMP 暂停着重新打开同一首时,读它的进度条认出是从头放,也用这份权限。Pine Player 报的进度只到整秒,
+QQ 音乐、网易云音乐、酷狗音乐、酷我音乐、波点音乐、汽水音乐和 Amazon Music 的随机、循环、喜欢这类按键,以及 reAMP、foobar2000、Cog 的随机、循环和音量,Any Listen 的随机、循环、喜欢,要读、按播放器
+自己的界面,需要「辅助功能」权限(Any Listen 按它网页播放条上的键,`AnyListenControls`);reAMP 暂停着重新打开同一首时,读它的进度条认出是从头放,也用这份权限。Pine Player 报的进度只到整秒,
 跳转、恢复之后读它界面上的进度条把位置补准(`PinePlayhead`),也用这份权限。Cog 每来一份新锚点就读它窗口里的 Position 滑块把位置补准(`CogPlayhead`),同样用这份权限。IINA 开播、改速之后读它窗口里的进度滑块把位置补准(`IINAPlayhead`),同样用这份权限。系统的「正在播放」被别的 App(浏览器视频)占着时,QQ 音乐 / 网易云 / 酷我 / Pine Player / foobar2000 / Cog 的播放 / 暂停、上一首、
-下一首改按它们自己菜单栏里的项、IINA 改按它音乐模式窗口里的键、any-listen 改按它网页播放条上的键(`PlaybackMenuControl`),也用这份权限,IINA 只开着视频窗口时、
-any-listen 的网页树从没建好过而窗口又被盖满时三键画灰;
+下一首改按它们自己菜单栏里的项、IINA 改按它音乐模式窗口里的键、波点改按它播放条上的键(`BodianControls`)、Any Listen 改按它网页播放条上的键(`PlaybackMenuControl`),也用这份权限,IINA 只开着视频窗口时、
+Any Listen 的网页树从没建好过而窗口又被盖满时三键画灰;
 IINA 的循环读它菜单里的勾、按音乐模式窗口里的循环键(`IINAControls`),同样用这份权限;没授权时按这几颗键打开设置的播放器页。
+VLC 的位置按系统那份整秒读数逐份收窄(`VLCPlayhead`),不读界面;随机、两种循环读写它菜单「播放」里三项的勾(`VLCMenuControl`)、
+待播读它主窗口的播放列表(`VLCPlaylist`),也用这份权限,但只在已授权时读,没授权两颗键不显示、待播退回同专辑预取,不弹框。
+音量、焦点被占时的播放 / 暂停、上一首、下一首和停播页「继续播放」发它自己的
+AppleScript,要「自动化」权限;没授权时后台不读音量、不替用户弹授权框。
+Spotify 的播客单集当有声内容显示单集名、节目名和封面,不搜歌词、不记收听;Spotify 自己下载到本机的同步文字稿逐词显示(`SpotifyEpisodes`,引擎读)。网页版同样:单集按页面播放器状态认(`SpotifyWebEpisodeProbe`),文字稿只读页面自己下载好的那份;Firefox 系浏览器要 1.0.4 起的扩展。
+macOS 自带的「播客」(Apple Podcasts)只读系统会话、不要权限;它放的全是播客单集,整个当没在放音乐:不显示、不搜歌词、不记收听。
+ytm-rs(Rust 写的 YouTube Music 客户端)读系统会话、不要权限;它「设置 › 连接」里的 Stream Deck 开着时再连它本机的遥控接口,读写随机、循环、喜欢、音量,进度按它报的校准、加载中不走字,认得出 videoId 的播客单集不当歌;换歌、循环回到开头时晚半秒才补的开播锚点挪回换会话那一刻
+(`YtmRsSessionAnchor`),待播由引擎读它设置文件里的会话快照(`ytmrsqueue.go`)。
 
 如果想要跨设备/跨房间同步展示（比如手机上也能看当前播放），或者想把"正在播放"做成一个
 公开网页/飞书卡片分享出去，见独立仓库
@@ -59,21 +67,22 @@ IINA 的循环读它菜单里的勾、按音乐模式窗口里的循环键(`IINA
 
 ```bash
 ./build.sh               # release 构建(本机架构) + 装到 /Applications/Lyrimuse.app + 重启(如果当前有实例在跑)
-./build.sh --universal   # 编 arm64 + x86_64(给 Intel 的兼容包)
+./build.sh --universal   # 编 arm64 + x86_64 两种都有的包
 ./build.sh --no-restart  # 只构建
-./build.sh --dest <路径> # 组装到指定路径(隐含 --no-restart),package.sh 用这个一次出两种架构
+./build.sh --dest <路径> # 组装到指定路径(隐含 --no-restart),package.sh 用
 swift run lyrimuse-selftest   # 跑歌词解析器的合成字符串测试
 ```
 
-发布资产由 `package.sh` 打(输出到 `lyrimuse/dist/`)。它**自己调 `build.sh --dest` 构建两份**,
+发布资产由 `package.sh` 打(输出到 `lyrimuse/dist/`)。它**自己调 `build.sh --universal --dest` 编一次**,
 不打包 `/Applications` 那份:
 
 ```bash
 LYRIMUSE_VERSION=1.2.1 ./package.sh
 ```
 
-出两套资产 —— 主包 arm64-only(`Lyrimuse-v*-macos.*`)和 Intel 兼容包 universal
-(`Lyrimuse-v*-macos-intel.*`),各含 zip + sha256 + dmg。为什么要分成两份、以及为什么主包
+出三个安装包:主包只含 arm64(`Lyrimuse-v*-macos.*`)、Intel 包只含 x86_64(`Lyrimuse-v*-macos-intel.*`),
+各有 zip + sha256 + tar.xz + dmg;兼容包两种都有,只有一个 dmg(`Lyrimuse-v*-macos-universal.dmg`),只给手动下载。
+两个单架构包由 `scripts/thin-app.sh` 从兼容包切出来再重签,三个包是同一批机器码。为什么主包
 必须彻底不含 x86_64(含了 macOS 27 就会对多数用户弹"需要更新 App"),见 `build.sh` 顶部注释。
 
 打包前有两道**硬闸门**(不是警告):每个二进制的架构必须跟该变体的目标完全一致(缺一半、

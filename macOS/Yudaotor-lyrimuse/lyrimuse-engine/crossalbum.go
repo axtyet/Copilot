@@ -125,6 +125,8 @@ func adoptCrossAlbumSiblingLyrics(key string, e *enrichEntry) bool {
 	e.LyricsYRC = src.LyricsYRC
 	e.LyricsBG, e.LyricsBGChecked = src.LyricsBG, src.LyricsBGChecked
 	e.LyricsKana, e.LyricsKanaChecked, e.LyricsKanaRomaFor = src.LyricsKana, src.LyricsKanaChecked, src.LyricsKanaRomaFor
+	e.LyricsKanaUser, e.LyricsRomaUser = src.LyricsKanaUser, src.LyricsRomaUser
+	e.LyricsWordLookup = src.LyricsWordLookup
 	e.LyricsTr = src.LyricsTr
 	e.LyricsTrSource = src.LyricsTrSource
 	e.LyricsTrLang = src.LyricsTrLang
@@ -132,6 +134,7 @@ func adoptCrossAlbumSiblingLyrics(key string, e *enrichEntry) bool {
 	e.LyricsRoma = src.LyricsRoma
 	e.LyricsSource, e.LyricsSourceURL, e.LyricsOrigin = src.LyricsSource, src.LyricsSourceURL, src.LyricsOrigin
 	e.LyricsRefetch = src.LyricsRefetch
+	e.LyricsCredit = src.LyricsCredit
 	e.LyricsScore = src.LyricsScore
 	if len(e.LyricsSongwriters) == 0 {
 		e.LyricsSongwriters = src.LyricsSongwriters

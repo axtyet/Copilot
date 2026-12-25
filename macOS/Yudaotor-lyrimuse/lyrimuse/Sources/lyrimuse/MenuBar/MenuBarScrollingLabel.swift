@@ -131,6 +131,8 @@ final class MenuBarScrollingLabel: NSView {
         var showsArtwork = false
         /// 这一刻画的封面原图;nil = 画款式图标。
         var artwork: NSImage?
+        /// 画的是「App 图标」那一款时,此刻的那张图(读好、进出节日会换实例);画封面或单色款时 nil。
+        var appIcon: NSImage?
         /// 「图标大小」。
         var size: MenuBarIconSize = .standard
         /// 律动(`MenuBarSlotPolicy.lyricsIconAnimates`):两份 `MenuBarLiveIconView` 叠着演,进度照样裁在上面。
@@ -138,7 +140,7 @@ final class MenuBarScrollingLabel: NSView {
 
         static func == (a: IconBadge, b: IconBadge) -> Bool {
             a.style == b.style && a.position == b.position && a.showsArtwork == b.showsArtwork
-                && a.artwork === b.artwork && a.size == b.size && a.animates == b.animates
+                && a.artwork === b.artwork && a.size == b.size && a.animates == b.animates && a.appIcon === b.appIcon
         }
 
         /// 按此刻的设置和封面拼一枚;`position == .off` 时 nil。菜单栏本体和设置页预览都调这一份。
@@ -146,13 +148,15 @@ final class MenuBarScrollingLabel: NSView {
             guard position != .off else { return nil }
             let settings = AppSettings.shared
             let artwork = MenuBarIconArtwork.currentSource()
+            let appIcon = artwork == nil && settings.menuBarIconStyle == .appIcon
+                ? MenuBarAppIcon.shared.image(size: settings.menuBarIconSize) : nil
             return IconBadge(style: settings.menuBarIconStyle, position: position,
                              showsArtwork: settings.menuBarIconShowsArtwork,
-                             artwork: artwork, size: settings.menuBarIconSize,
+                             artwork: artwork, appIcon: appIcon, size: settings.menuBarIconSize,
                              animates: MenuBarSlotPolicy.lyricsIconAnimates(
                                  iconAnimates: settings.menuBarIconAnimates,
                                  playing: PlaybackCoordinator.shared.isPlayingNow,
-                                 drawsArtwork: artwork != nil))
+                                 drawsPicture: artwork != nil || !settings.menuBarIconStyle.hasAnimation))
         }
     }
 
@@ -199,6 +203,9 @@ final class MenuBarScrollingLabel: NSView {
         /// 副行四选一。`.off` = 单行排法;其余 = 双排,主行换成 10pt、副行 9pt
         /// (见 MenuBarLyricRows)。它同时决定副行图层的透明度(译文 / 罗马音 / 下一句各一档)。
         var secondaryKind: LyricSecondaryLine
+        /// 副行排在主行上面(副行是整行读音、「注音位置」选上方,`LyricSecondaryLine.readingSitsAboveMain`)。
+        /// 只换两行上下,位图、宽度、字号都不变。
+        var secondaryOnTop = false
         /// 主行接着译文排成一行时,译文那段(含分隔符)从第几个 UTF-16 单元起,那段画淡(`MenuBarLyricText`);nil = 没有。
         var inlineTranslationStart: Int?
         /// 这一档是前奏/间奏三点时,那段间奏的起止(歌词时间轴毫秒)。点亮进度按它算。
@@ -373,6 +380,12 @@ final class MenuBarScrollingLabel: NSView {
     /// 双排里窄的那一行也得居中;宽度模式与「对齐方式」两项管的是状态栏那一格。
     var alignmentOverride: LyricsRestingAlignment?
 
+    /// 暂停时按时钟滚的长句回到句首:暂停 `MarqueeMath.pausedRestDelay` 秒后从滚到的地方缓回开头,恢复播放按位置接着走。
+    /// 只给设置页预览(`Representable`)开;状态栏那一格和菜单栏正中暂停时停在滚到的地方(06 章决策 108、123)。
+    var restsAtStartWhenPaused = false
+    /// 已经缓回句首的那一句(`Plan.text`):同一句暂停期间再对表不重装,不然每次重算都从半截再缓一遍。
+    private var pausedRestText: String?
+
     /// 显示(或更新)一句要滚动的歌词。同一句用同样的参数重复调用是空操作 ——
     /// 否则每次 recompute 都会把滚动打回开头,用户永远看不到后半句。
     /// - Parameter secondaryText / secondaryKind: 副行(双排),见 Plan 里两个字段的注释。
@@ -398,6 +411,8 @@ final class MenuBarScrollingLabel: NSView {
                         pacing: pacing, fillPath: fillPath, followPath: followPath,
                         clockPaced: clockPaced, lineIndex: lineIndex, icon: icon,
                         secondaryText: secondaryText, secondaryKind: secondaryKind,
+                        secondaryOnTop: secondaryKind.readingSitsAboveMain(
+                            AppSettings.shared.perWordReadingPosition),
                         inlineTranslationStart: inlineTranslationStart,
                         gapWindow: gapWindow, holdsStill: holdsStill)
         guard next != plan else {
@@ -421,6 +436,8 @@ final class MenuBarScrollingLabel: NSView {
             && plan?.fontSize == next.fontSize
             && plan?.fontFamily == next.fontFamily
             // 副行文字 / 档位变了要重出位图(副行那张,以及单双排切换时主行那张 —— 字号变了)。
+            // 两行上下对调(`secondaryOnTop`)**不进**这道判定,也不算滚动参数:两张位图一个像素都没变、
+            // 滚动距离也没变,只是落位换了 —— 下面那句 `needsLayout = true` 会把两格重摆一遍。
             && plan?.secondaryText == next.secondaryText
             && plan?.secondaryKind == next.secondaryKind
             && plan?.inlineTranslationStart == next.inlineTranslationStart
@@ -711,7 +728,8 @@ final class MenuBarScrollingLabel: NSView {
     func contentGeometry() -> ContentGeometry? {
         guard let plan else { return nil }
         // 双排(副行开着):主行位图高 = 10pt 字面高取整,副行同理;两行纵向按 MenuBarLyricRows.layout
-        // 落位(10/9pt 实测 12 + 11 = 23 > 22,主行贴顶、副行贴底、中间重叠 1pt)。副行**没有文字**时那一格
+        // 落位(10/9pt 实测 12 + 11 = 23 > 22,上面那行贴顶、下面那行贴底、中间重叠 1pt;副行是读音、
+        // 「注音位置」选上方时两行对调)。副行**没有文字**时那一格
         // 照样占位(高度按副行字体算),主行不会因为这一句缺译文就上下跳。单行:主行在按钮里垂直居中。
         let twoRows = plan.secondaryKind.showsSecondaryRow
         let height = prepared?.pointHeight
@@ -721,7 +739,7 @@ final class MenuBarScrollingLabel: NSView {
             mainHeight: height,
             secondaryHeight: preparedSecondary?.pointHeight
                 ?? MenuBarMarqueeRenderer.boxHeight(for: MenuBarMarqueeRenderer.doubleRowSecondaryFont),
-            buttonHeight: bounds.height) : nil
+            buttonHeight: bounds.height, secondaryOnTop: plan.secondaryOnTop) : nil
         // 可视窗口跟 NSStatusBarButton 画 image 的位置对齐:水平居中 + 垂直居中。
         // 宽度用 plan.windowWidth 而不是 bounds.width —— 按钮比它宽一圈(系统给状态栏项
         // 留的左右内边距),文字必须落在中间那一块,否则会顶到相邻图标上。
@@ -1032,7 +1050,9 @@ final class MenuBarScrollingLabel: NSView {
             // 强调色这一张跟 `plan.fillPath` **没有**关系:逐字染色关掉了(或者这首歌
             // 没有逐字数据)时,进度图标照样要染 —— 它的进度来自播放位置,不是歌词时间轴。
             if let icon = plan.icon {
-                iconBase = MenuBarProgressIcon.tinted(icon: icon, color: color, played: false, scale: scale)
+                // 菜单开着时只露这一张、不画进度,「App 图标」这时不压淡。
+                iconBase = MenuBarProgressIcon.tinted(icon: icon, color: color, played: highlighted && icon.appIcon != nil,
+                                                      scale: scale)
                 iconFill = MenuBarProgressIcon.tinted(icon: icon, color: karaokeFillColor, played: true,
                                                       scale: scale)
             }
@@ -1242,6 +1262,7 @@ final class MenuBarScrollingLabel: NSView {
             // 见 MenuBarAppearanceStore 头注。
             view.appearance = MenuBarAppearanceStore.shared.appearance
             view.alignmentOverride = alignmentOverride
+            view.restsAtStartWhenPaused = true
             // present 对"参数没变"是空操作,所以设置页每次重算 body 都不会把滚动打回开头。
             view.present(text: text, windowWidth: windowWidth, pacing: pacing, fillPath: fillPath,
                          followPath: followPath, icon: icon,
@@ -1346,6 +1367,10 @@ final class MenuBarScrollingLabel: NSView {
     @discardableResult
     private func applyFollowScroll() -> Bool {
         guard let path = clockScrollPath() else { return false }
+        if restsAtStartWhenPaused, karaokeClock?.playing == false, pausedRestText != nil, pausedRestText == plan?.text {
+            return true
+        }
+        pausedRestText = nil
         contentLayer.removeAnimation(forKey: Self.scrollAnimationKey)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1376,6 +1401,19 @@ final class MenuBarScrollingLabel: NSView {
             animation.fillMode = .forwards
             MenuBarAnimation.capped(animation, fps: MenuBarAnimation.scrollFPS)
             contentLayer.add(animation, forKey: Self.scrollAnimationKey)
+        } else if restsAtStartWhenPaused, !clock.playing,
+                  case let offset = MenuBarMarquee.followScrollOffset(atMs: nowMs, path: path), offset > 0 {
+            // 模型值放句首,一条延后起步的缓动盖着,延后的那一段停在滚到的地方。
+            rest(at: 0)
+            let ease = CABasicAnimation(keyPath: "position.x")
+            ease.fromValue = NSNumber(value: Double(-offset))
+            ease.toValue = NSNumber(value: 0)
+            ease.beginTime = contentLayer.convertTime(CACurrentMediaTime(), from: nil) + MarqueeMath.pausedRestDelay
+            ease.duration = MarqueeMath.pausedRestDuration
+            ease.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            ease.fillMode = .backwards
+            contentLayer.add(ease, forKey: Self.scrollAnimationKey)
+            pausedRestText = plan?.text
         } else {
             rest(at: MenuBarMarquee.followScrollOffset(atMs: nowMs, path: path))
         }
@@ -1597,6 +1635,7 @@ final class MenuBarScrollingLabel: NSView {
         guard let icon = preparedIcon else { return }
         let w = icon.base.size.width
         let h = icon.base.size.height
+        let inset = icon.base.progressInset
         // 两对互补的裁剪:静态那对裁剪层,和律动那两份活体图标的蒙版。几何关系、动画逐条相同。
         let pairs = [(fill: iconFillClipLayer, base: iconBaseClipLayer),
                      (fill: liveIconFillMask, base: liveIconBaseMask)]
@@ -1626,10 +1665,11 @@ final class MenuBarScrollingLabel: NSView {
         iconFillClipLayer.isHidden = false
         if let ramp = MenuBarMarquee.progressFillRamp(
             positionMs: nowMs, durationMs: clock.durationMs,
-            rate: clock.playing ? clock.rate : 0, fullLength: h) {
+            rate: clock.playing ? clock.rate : 0, fullLength: h - 2 * inset) {
+            let from = inset + ramp.from, to = inset + ramp.to
             // 模型值直接放终态(动画 fillMode=forwards 盖着;动画一旦被摘,这首歌也已经
             // 放完了,终态正确)。
-            setBoundary(ramp.to)
+            setBoundary(to)
             func install(_ keyPath: String, from: Any, to: Any, on layer: CALayer, key: String, start: CFTimeInterval) {
                 let animation = CABasicAnimation(keyPath: keyPath)
                 animation.fromValue = from
@@ -1651,22 +1691,22 @@ final class MenuBarScrollingLabel: NSView {
                 // 双色缝或空缝(同逐字染色那三条)。蒙版挂在活体图标自己的图层上,时间按那一层换算。
                 let start = pair.fill.convertTime(CACurrentMediaTime(), from: nil)
                 install("bounds.size.height",
-                        from: NSNumber(value: Double(ramp.from)),
-                        to: NSNumber(value: Double(ramp.to)),
+                        from: NSNumber(value: Double(from)),
+                        to: NSNumber(value: Double(to)),
                         on: pair.fill, key: Self.iconFillAnimationKey, start: start)
                 install("position.y",
-                        from: NSNumber(value: Double(min(ramp.from, h))),
-                        to: NSNumber(value: Double(min(ramp.to, h))),
+                        from: NSNumber(value: Double(min(from, h))),
+                        to: NSNumber(value: Double(min(to, h))),
                         on: pair.base, key: Self.iconBasePositionAnimationKey, start: start)
                 install("bounds",
-                        from: NSValue(rect: baseRect(ramp.from)),
-                        to: NSValue(rect: baseRect(ramp.to)),
+                        from: NSValue(rect: baseRect(from)),
+                        to: NSValue(rect: baseRect(to)),
                         on: pair.base, key: Self.iconBaseBoundsAnimationKey, start: start)
             }
         } else {
             // 暂停 / 已放完:静止停在此刻该有的边界。
-            setBoundary(MenuBarMarquee.progressFillLength(
-                positionMs: nowMs, durationMs: clock.durationMs, fullLength: h))
+            setBoundary(inset + MenuBarMarquee.progressFillLength(
+                positionMs: nowMs, durationMs: clock.durationMs, fullLength: h - 2 * inset))
         }
         CATransaction.commit()
     }

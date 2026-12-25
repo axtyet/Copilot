@@ -21,7 +21,7 @@ private let panelLogger = Logger(subsystem: LyrimuseIdentity.logSubsystem, categ
 /// 三个悬浮层开关和触控栏开关转发进来只为触发 body 重估 —— LyricsSurface.isEnabled /
 /// PanelQuickTarget.isEnabled 自己读 AppSettings.shared 的存储值(body 重估发生在落库后,读到的是新值)。
 @MainActor
-private final class PanelPlayback: ObservableObject {
+private final class PanelPlayback: ObservableObject, PlayerCommandDimming {
     // ---- 来自 PlaybackCoordinator ----
     @Published private(set) var title = ""
     @Published private(set) var displayTitle = ""
@@ -31,15 +31,20 @@ private final class PanelPlayback: ObservableObject {
     @Published private(set) var isPlayingNow = false
     /// 播放控制被拦下时的说明,没拦下是 nil(见 `PlaybackCoordinator.playbackControlsWithheldReason`)。
     @Published private(set) var controlsWithheldReason: String?
+    /// 播放器自己标成不可用的指令,对应的键画灰(见 `PlaybackCoordinator.blockedCommands`)。进度条能不能拖也随它重算。
+    @Published private(set) var blockedCommands: Set<PlayerCommand> = []
     /// 播放键图标用的乐观状态(点了当场翻,见 PlaybackCoordinator.userTogglePlayPause)。isPlayingNow 要等
     /// 0.5~1 秒回读才翻,容易被当成没点上而连点,媒体层假暂停那几秒还会闪成 ▶。
     @Published private(set) var isPlayingSmoothed = false
     /// 单行展示面取这一行,见 CompactLyricLead。面板那一格也是**定高单行**,跟灵动岛/
     /// 菜单栏文字同一处境,所以一起走这套。
     @Published private(set) var compactLine: SyncedLyricLine?
+    /// 歌词那一行此刻该换成署名时的那份(唱完最后一句之后),见 `LyricsSyncEngine.SurfaceLyrics.isCredit`。
+    @Published private(set) var lineCredit: LyricsCredit?
     @Published private(set) var hasLyricsContent = false
     @Published private(set) var isCurrentTrackInstrumental = false
     @Published private(set) var currentTrackHasNoLyrics = false
+    @Published private(set) var currentTrackUsesTranscript = false
     @Published private(set) var engineNetworkDown = false
     @Published private(set) var engineNotRunning = false
     @Published private(set) var isCurrentTrackAdBreak = false
@@ -116,12 +121,17 @@ private final class PanelPlayback: ObservableObject {
             p.$displayAlbum.removeDuplicates().sink { [weak self] in self?.displayAlbum = $0 },
             p.$isPlayingNow.removeDuplicates().sink { [weak self] in self?.isPlayingNow = $0 },
             p.$playbackControlsWithheldReason.removeDuplicates().sink { [weak self] in self?.controlsWithheldReason = $0 },
+            p.$blockedCommands.removeDuplicates().sink { [weak self] in self?.blockedCommands = $0 },
             // 面板只读 compactLine、不读 currentLine:两者每句各变一次、不同步,订后者等于每句多重绘一次整个面板。
             p.$isPlayingSmoothed.removeDuplicates().sink { [weak self] in self?.isPlayingSmoothed = $0 },
             // 面板里那一行歌词跟状态栏项是同一个展示面(菜单栏),吃同一颗「卡拉OK效果」
             // (`menuBarLyricsKaraoke`,是它唯一的闸):关着时把行
             // 压成整行(`SyncedLyricLine.lineLevel`),`lyricContent` 的判定链自然落到 `.plain`。
             // 状态栏项自己在 `MenuBarStatusItem.karaokeFillPath` 里判这颗开关,不经这里。
+            Publishers.CombineLatest(p.$menuBarLyrics.map(\.isCredit), p.$currentLyricsCredit)
+                .map { $0 ? $1 : nil }
+                .removeDuplicates()
+                .sink { [weak self] in self?.lineCredit = $0 },
             Publishers.CombineLatest(p.$menuBarLyrics.map(\.compactLine), s.$menuBarLyricsKaraoke)
                 .map { line, karaoke in karaoke ? line : line?.lineLevel }
                 .removeDuplicates()
@@ -129,6 +139,7 @@ private final class PanelPlayback: ObservableObject {
             p.$hasLyricsContent.removeDuplicates().sink { [weak self] in self?.hasLyricsContent = $0 },
             p.$isCurrentTrackInstrumental.removeDuplicates().sink { [weak self] in self?.isCurrentTrackInstrumental = $0 },
             p.$currentTrackHasNoLyrics.removeDuplicates().sink { [weak self] in self?.currentTrackHasNoLyrics = $0 },
+            p.$currentTrackUsesTranscript.removeDuplicates().sink { [weak self] in self?.currentTrackUsesTranscript = $0 },
             p.$engineNetworkDown.removeDuplicates().sink { [weak self] in self?.engineNetworkDown = $0 },
             p.$engineNotRunning.removeDuplicates().sink { [weak self] in self?.engineNotRunning = $0 },
             p.$isCurrentTrackAdBreak.removeDuplicates().sink { [weak self] in self?.isCurrentTrackAdBreak = $0 },
@@ -262,6 +273,7 @@ final class MenuBarPanelController {
 
     private func open(quick: PanelQuickTarget?, editing: Bool, anchorWindow: NSWindow?) {
         isInvisible = invisibleRequest
+        OpenWindowsObserver.expect("menubar-panel")
         let window = MenuBarPanelWindow()
         window.appearance = MenuBarPanelDebugState.nsAppearance
         window.onCancel = { [weak self] in self?.close() }
@@ -736,6 +748,50 @@ private struct WhatsNewBanner: View {
     }
 }
 
+// MARK: - 「点个 star」横条
+
+/// 用够一阵子之后面板顶部那一行(`StarPromptCenter.showsInPanel`),尺寸同 `WhatsNewBanner`:点它开 GitHub 仓库页,点 ✕ 收起,
+/// 两样都永久不再出。各语言的两句合起来要一行放得下,不缩字号(selftest whats-new 组按真实字宽量)。见 14 章决策 368。
+struct StarPromptBanner: View {
+    let open: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: open) { label }
+                .buttonStyle(.plain)
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(L10n.t("关闭"))
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.accentColor.opacity(0.14)))
+    }
+
+    private var label: some View {
+        HStack(spacing: 8) {
+            GitHubStarSymbol(size: 12, weight: .semibold)
+            Text(L10n.t("喜欢 Lyrimuse？点个 star"))
+                .font(.system(size: 12.5, weight: .medium))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text(L10n.t("去 GitHub"))
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .lineLimit(1)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
 // MARK: - 「改用这种语言」横条
 
 /// 升级后多了这个人系统语言的界面、他又手动选过别的界面语言时,面板顶部那一条(`WhatsNewCenter.languageOffer`):
@@ -802,6 +858,8 @@ private struct MenuBarPanelView: View {
     @State private var whatsNewVersion = WhatsNewCenter.shared.bannerVersion
     /// 面板顶部「改用这种语言」(见 LanguageOfferBanner):开面板那一刻取一次。
     @State private var languageOffer = WhatsNewCenter.shared.languageOffer
+    /// 面板顶部「点个 star」(见 StarPromptBanner):开面板那一刻定一次,上面两条有一条在就不出。
+    @State private var showsStarPrompt = StarPromptCenter.shared.showsInPanel
 
     /// 在编辑格子布局(底栏最右那颗进、「完成」出):钮块网格和底栏换成编辑版,见 `editingSection`。
     @State private var editing: Bool
@@ -847,6 +905,8 @@ private struct MenuBarPanelView: View {
     @Environment(\.displayScale) private var displayScale
     /// Discord「正在听」的连接情况,开窗那一刻取一次快照,理由同 lastfmStatus(见 discordFooterItem)。
     @State private var discordStatus: DestinationStatus?
+    /// ListenBrainz 的连接情况,开窗那一刻取一次快照,理由同 lastfmStatus(见 listenBrainzFooterItem)。
+    @State private var listenBrainzStatus: DestinationStatus?
     /// Last.fm 连接情况,开窗那一刻取一次快照(见 lastfmFooterItem)。
     @State private var lastfmStatus: DestinationStatus?
     /// 有没有查到还没装的新版本,开窗那一刻取一次快照(同 lastfmStatus 的理由:面板是短命
@@ -870,6 +930,15 @@ private struct MenuBarPanelView: View {
                     close()
                     AppActions.shared.openWhatsNew?()
                 }, dismiss: { whatsNewVersion = nil })
+            }
+            if showsStarPrompt {
+                StarPromptBanner(open: {
+                    close()
+                    StarPromptCenter.shared.openRepository()
+                }, dismiss: {
+                    StarPromptCenter.shared.dismiss()
+                    showsStarPrompt = false
+                })
             }
             // 正在播放卡平时是网格里的一格(`MenuBarPanelLayout.Tile.nowPlaying`,见 06 章决策 87);翻到简介或快捷设置时
             // 网格整块换掉,卡片单独留在上面 —— 它是这张面板的身份,连它一起换掉就像换了一扇窗(网格里移除了卡片就不摆)。
@@ -927,8 +996,13 @@ private struct MenuBarPanelView: View {
                 lastfmConnect: .shared,
                 // 取观察器此刻发布的值、不订阅:这张面板活不过一次开合,读一次当下的状态正好。不直接读
                 // LastfmMirrorStatus.current:主线程上不 stat 状态文件(14 章决策 194)。
-                mirrorInfo: LastfmMirrorStatusWatcher.shared.info)
+                mirrorInfo: LastfmMirrorStatusWatcher.shared.info,
+                lastfmBacklog: LastfmMirrorStatusWatcher.shared.scrobbleBacklog, lastfmScrobbling: FeatureSettingsStore.shared.lastfmMirrorScrobble)
             discordStatus = destinationStatus(for: .discord, config: .shared, lastfmConnect: .shared, mirrorInfo: nil)
+            listenBrainzStatus = destinationStatus(for: .listenBrainz, config: .shared, lastfmConnect: .shared, mirrorInfo: nil,
+                                                   lbInfo: ListenBrainzSubmitStatusWatcher.shared.info,
+                                                   lbBacklog: ListenBrainzSubmitStatusWatcher.shared.backlog,
+                                                   lbSubmitting: FeatureSettingsStore.shared.listenBrainzSubmit)
         }
     }
 
@@ -990,12 +1064,17 @@ private struct MenuBarPanelView: View {
         }
     }
 
-    /// 「今日收听」那一格:先收面板,把设置窗翻到 Last.fm 那一页的「统计」那一段。
+    /// 「今日收听」那一格:先收面板,把设置窗翻到当前数据源那个账号页的「统计」那一段。
     private var openLastfmStatsAction: () -> Void {
         {
             close()
-            UserDefaults.standard.set(SettingsSearchCatalog.lastfmSectionDefault, forKey: SettingsSearchCatalog.lastfmSectionKey)
-            AppActions.shared.requestSettings(.account(.lastfm))
+            if ListeningStatsHub.shared.currentService == .listenBrainz {
+                UserDefaults.standard.set(SettingsSearchCatalog.listenBrainzSectionDefault, forKey: SettingsSearchCatalog.listenBrainzSectionKey)
+                AppActions.shared.requestSettings(.account(.listenBrainz))
+            } else {
+                UserDefaults.standard.set(SettingsSearchCatalog.lastfmSectionDefault, forKey: SettingsSearchCatalog.lastfmSectionKey)
+                AppActions.shared.requestSettings(.account(.lastfm))
+            }
             AppActions.shared.openSettings?()
         }
     }
@@ -1077,6 +1156,7 @@ private struct MenuBarPanelView: View {
         }
         .frame(width: Self.grid.width, height: Self.grid.height(rows: layout.rowCount(including: tileAvailable)),
                alignment: .topLeading)
+        .panelTileTitlesAligned()
     }
 
     /// 网格的几何:宽 316 对的是面板 336 减两边各 10 的内边距(`body` 里那两处),行高让大号是正方形,见 `PanelGridGeometry.menuBarPanel`。
@@ -1089,12 +1169,12 @@ private struct MenuBarPanelView: View {
 
     /// 「触控栏歌词」只在这台 Mac 此刻有触控栏时画(真机,或 Xcode 的触控栏模拟器开着;判据同设置页「触控栏」那一段、
     /// 右键菜单「快速开关」那一项),没有时留在布局里、不画,也不进「可添加」。见 06 章决策 37。
-    /// 「今日收听」只在连着 Last.fm 时有(数字从那来),没连时同上留在布局里、不画、不进「可添加」。编辑时这几格也拿掉
-    /// (`editLayout`)。
+    /// 「今日收听」只在有收听数据源时有(Last.fm、ListenBrainz 任一连着,`ListeningStatsHub.source`),都没连时同上留在布局里、
+    /// 不画、不进「可添加」。编辑时这几格也拿掉(`editLayout`)。
     private func tileAvailable(_ tile: MenuBarPanelLayout.Tile) -> Bool {
         switch tile {
         case .touchBar: return playback.touchBarPresent
-        case .todayListening: return LastfmStatsService.shared.isConnected
+        case .todayListening: return ListeningStatsHub.shared.source != nil
         default: return true
         }
     }
@@ -1165,7 +1245,7 @@ private struct MenuBarPanelView: View {
             }
         case .searchLyrics:
             // 给正在放的这首手动搜歌词(同快捷键):先收面板,搜索窗要到前台。
-            knobTile(symbol: "magnifyingglass", title: tile.panelTitle, on: false) {
+            knobTile(symbol: "magnifyingglass", title: tile.panelTitle, on: false, enabled: !playback.currentTrackUsesTranscript) {
                 close()
                 LyrimuseActionRunner.perform(.lyricsQuickSearchHotkey)
             }
@@ -1463,13 +1543,13 @@ private struct MenuBarPanelView: View {
     /// 大号那一格的三个走带键;停播卡(`PanelIdleNowPlaying`)用同一排。
     private var compactTransportRow: some View {
         HStack(spacing: 0) {
-            controlButton("backward.fill", size: 12) {
+            controlButton("backward.fill", size: 12, command: .previous) {
                 MenuBarStatusItem.withMusicPermission { MusicPlaybackController.previousTrack() }
             }
             Spacer(minLength: 0)
             controlButton(playback.isPlayingSmoothed ? "pause.fill" : "play.fill", size: 16, action: playPauseOrResume)
             Spacer(minLength: 0)
-            controlButton("forward.fill", size: 12) {
+            controlButton("forward.fill", size: 12, command: .next) {
                 MenuBarStatusItem.withMusicPermission { MusicPlaybackController.nextTrack() }
             }
         }
@@ -1536,11 +1616,11 @@ private struct MenuBarPanelView: View {
             Spacer(minLength: 0)
             HStack(spacing: 28) {
                 // 三个键跟状态栏悬停三键同一道「点了才校验权限」(没授权时响一声,不是静默失败)。
-                controlButton("backward.fill", size: 13) {
+                controlButton("backward.fill", size: 13, command: .previous) {
                     MenuBarStatusItem.withMusicPermission { MusicPlaybackController.previousTrack() }
                 }
                 controlButton(playback.isPlayingSmoothed ? "pause.fill" : "play.fill", size: 18, action: playPauseOrResume)
-                controlButton("forward.fill", size: 13) {
+                controlButton("forward.fill", size: 13, command: .next) {
                     MenuBarStatusItem.withMusicPermission { MusicPlaybackController.nextTrack() }
                 }
             }
@@ -1553,7 +1633,8 @@ private struct MenuBarPanelView: View {
     /// 卡片右上角标下面的喜欢,同歌词窗口那颗心、灵动岛展开区那颗:当前播放器没有「喜欢」或在放广告时不出现。
     @ViewBuilder private var favoriteControl: some View {
         if let favorited = playback.isFavorited, !playback.isCurrentTrackAdBreak {
-            sideControl(favorited ? "heart.fill" : "heart", active: favorited,
+            // 红色同悬浮歌词那颗已喜欢的心(06 章决策 132)。
+            sideControl(favorited ? "heart.fill" : "heart", active: favorited, activeColor: .red,
                         label: favorited ? L10n.t("取消喜欢") : L10n.t("喜欢")) {
                 PlaybackCoordinator.shared.toggleFavorited()
             }
@@ -1583,13 +1664,13 @@ private struct MenuBarPanelView: View {
         }
     }
 
-    /// 喜欢、随机、循环三颗小键:点亮时字形换强调色,熄灭时次要色。
-    private func sideControl(_ symbol: String, active: Bool, label: String,
+    /// 喜欢、随机、循环三颗小键:点亮时字形换 `activeColor`(默认强调色),熄灭时次要色。
+    private func sideControl(_ symbol: String, active: Bool, activeColor: Color = .accentColor, label: String,
                              action: @escaping () -> Void) -> some View {
         ChipButton(cornerRadius: 13, action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                .foregroundStyle(active ? activeColor : Color.secondary)
                 .frame(width: 28, height: 26)
         }
         .help(label)
@@ -1661,11 +1742,13 @@ private struct MenuBarPanelView: View {
     /// 一句地弹高弹矮,比不显示还烦。长句交给 MarqueeText 滚,不换行、不省略号;有逐字时间轴的那一档走图层行(见 layerKaraokeLine)。
     private var lyricLine: some View {
         Group {
-            if lyricDisplay == .words {
+            if let credit = playback.lineCredit {
+                LyricsCreditView(credit: credit, alignment: .center).lineLimit(1)
+            } else if lyricDisplay == .words {
                 layerKaraokeLine(playback.compactLine?.words ?? [])
             } else {
                 // id 用**纯文本**:拿会变的东西当 id 会把正在进行的滚动一直打回开头(MarqueeText 头注说的就是这件事)。
-                MarqueeText(id: playback.compactLine?.plainText ?? "") {
+                MarqueeText(id: playback.compactLine?.plainText ?? "", holdsAtStart: !playback.isPlayingNow) {
                     lyricContent
                 }
             }
@@ -1707,7 +1790,7 @@ private struct MenuBarPanelView: View {
         case .instrumental:
             statusText(L10n.t("纯音乐"))
         case .noLyrics:
-            statusText(L10n.t("暂无歌词"))
+            statusText(NoLyricsStatusText.text(usesTranscript: playback.currentTrackUsesTranscript))
         case .engineNotRunning:
             // 点一下收面板、翻到设置的播放器页(歌词引擎那一行有「启用」),同歌词窗口空状态那颗「打开设置」。
             Button {
@@ -1757,7 +1840,9 @@ private struct MenuBarPanelView: View {
                 paused: !playback.lyricsClockRunning || playback.currentLineFillSettled,
                 timingEpoch: LyricsTimingEpoch.of(anchor: playback.anchor, pausedPositionMs: playback.pausedPositionMs,
                                                   offsetMs: playback.lyricsOffsetMs),
-                rate: playback.playbackRate),
+                rate: playback.playbackRate,
+                // 播放器暂停时长句回到句首;唱完一句停表(`currentLineFillSettled`)不算(06 章决策 123)。
+                restsAtLineStart: !playback.isPlayingNow),
             nowMs: Self.lyricsNowMs)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement()
@@ -1820,16 +1905,17 @@ private struct MenuBarPanelView: View {
         }
     }
 
-    private func controlButton(_ symbol: String, size: CGFloat,
+    /// `command`:这颗键发的是哪条指令,播放器把它标成不可用时画灰;播放 / 暂停不传。
+    private func controlButton(_ symbol: String, size: CGFloat, command: PlayerCommand? = nil,
                                action: @escaping () -> Void) -> some View {
         // cornerRadius 13 = 26pt 高的胶囊,视觉上就是个圆钮;命中区 30×26,
         // 不改尺寸(改了会把卡片撑高)。
         ChipButton(cornerRadius: 13, action: action) {
-            // 被拦下时把透明度给颜色本身,别写成整个视图 `.opacity`:面板内容在玻璃里按加深混合画,视图透明度只把字形
+            // 被拦下、不可用时把透明度给颜色本身,别写成整个视图 `.opacity`:面板内容在玻璃里按加深混合画,视图透明度只把字形
             // 压浅一个固定量,灰底上几乎还是黑的,看不出画灰(见 06 章决策 115)。
             Image(systemName: symbol)
                 .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(playback.controlsWithheldReason == nil
+                .foregroundStyle(playback.controlsWithheldReason == nil && playback.commandOpacity(command) == 1
                                  ? AnyShapeStyle(.primary)
                                  : AnyShapeStyle(Color.primary.opacity(PlaybackCoordinator.withheldControlOpacity)))
                 .frame(width: 30, height: 26)
@@ -1875,6 +1961,7 @@ private struct MenuBarPanelView: View {
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @Environment(\.panelTileSize) private var size
         @Environment(\.panelTileEditing) private var editing
+        @Environment(\.panelTileTitleHeight) private var titleHeight
 
         private var cornerRadius: CGFloat { panelTileCornerRadius }
 
@@ -1956,7 +2043,14 @@ private struct MenuBarPanelView: View {
             case .small, .medium, .bar:
                 VStack(spacing: 5) {
                     iconCircle(36, glyph: 16)
+                    // 报自己排出来的高、按同一片里最高的那个留高(`panelTileTitlesAligned`),名字贴上沿。
                     titleText(size: 11, lines: 2)
+                        .background {
+                            GeometryReader { proxy in
+                                Color.clear.preference(key: PanelTileTitleHeightPreference.self, value: proxy.size.height)
+                            }
+                        }
+                        .frame(minHeight: titleHeight, alignment: .top)
                 }
                 .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2051,6 +2145,7 @@ private struct MenuBarPanelView: View {
         // 网格是这一列的第一块,编辑页坐标就是网格坐标。
         .coordinateSpace(name: Self.editGridSpace)
         .overlay(alignment: .topLeading) { draggedTileCopy }
+        .panelTileTitlesAligned()
         .onAppear { PanelEditBridge.shared.galleryDrag = { tile, screen in handleGalleryDrag(tile, screen) } }
         .onDisappear { PanelEditBridge.shared.galleryDrag = nil }
     }
@@ -2124,11 +2219,17 @@ private struct MenuBarPanelView: View {
         }
         .frame(width: 336, alignment: .leading)
         .overlay(alignment: .topLeading) { galleryDragCopy }
+        .panelTileTitlesAligned()
         // Last.fm 那一项只在连着时能加,判据同底栏;这一份不走主面板的 onAppear,自己取一次。
         .onAppear {
             lastfmStatus = destinationStatus(for: .lastfm, config: .shared, lastfmConnect: .shared,
-                                             mirrorInfo: LastfmMirrorStatusWatcher.shared.info)
+                                             mirrorInfo: LastfmMirrorStatusWatcher.shared.info,
+                                             lastfmBacklog: LastfmMirrorStatusWatcher.shared.scrobbleBacklog, lastfmScrobbling: FeatureSettingsStore.shared.lastfmMirrorScrobble)
             discordStatus = destinationStatus(for: .discord, config: .shared, lastfmConnect: .shared, mirrorInfo: nil)
+            listenBrainzStatus = destinationStatus(for: .listenBrainz, config: .shared, lastfmConnect: .shared, mirrorInfo: nil,
+                                                   lbInfo: ListenBrainzSubmitStatusWatcher.shared.info,
+                                                   lbBacklog: ListenBrainzSubmitStatusWatcher.shared.backlog,
+                                                   lbSubmitting: FeatureSettingsStore.shared.listenBrainzSubmit)
         }
     }
 
@@ -2415,6 +2516,8 @@ private struct MenuBarPanelView: View {
             lastfmBadge(size: 11)
         } else if item == .discord {
             accountIconBadge(.discord, size: 11, cornerRadius: 3)
+        } else if item == .listenBrainz {
+            accountIconBadge(.listenBrainz, size: 11, cornerRadius: 3)
         } else {
             Image(systemName: item.panelSymbol).font(.system(size: 10.5))
         }
@@ -2513,6 +2616,8 @@ private struct MenuBarPanelView: View {
             versionFooterItem(compact: compact)
         case .discord:
             discordFooterItem(compact: compact)
+        case .listenBrainz:
+            listenBrainzFooterItem(compact: compact)
         case .shortcuts:
             footerButton(item.panelSymbol, L10n.t("快捷键"), compact: compact) {
                 close()
@@ -2523,7 +2628,7 @@ private struct MenuBarPanelView: View {
             // 同「关于」页那颗「官网」:按界面语言开对应的那一版。
             footerButton(item.panelSymbol, L10n.t("官网"), compact: compact) {
                 close()
-                NSWorkspace.shared.open(FeedbackLinks.websiteURL(language: L10n.current))
+                ExternalOpener.open(FeedbackLinks.websiteURL(language: L10n.current))
             }
         // 下面四项同右键菜单里那几项,走同一个动作。
         case .whatsNew:
@@ -2610,6 +2715,7 @@ private struct MenuBarPanelView: View {
         switch item {
         case .lastfm: return lastfmFooterVisible
         case .discord: return discordFooterVisible
+        case .listenBrainz: return MenuBarPanelLayout.FooterItem.panelShows(listenBrainzStatus)
         default: return true
         }
     }
@@ -2633,6 +2739,29 @@ private struct MenuBarPanelView: View {
                        icon: { accountIconBadge(.discord, size: 11, cornerRadius: 3) }, action: open)
         case .error(let message), .missingCreds(let message), .warning(let message):
             footerItem(compact: compact, title: "Discord", tint: .orange, help: message,
+                       icon: { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)) }, action: open)
+        case .notConfigured, .disabled, .none:
+            EmptyView()
+        }
+    }
+
+    /// ListenBrainz 的连接情况,点了跳设置里的 ListenBrainz 那一页。连着画品牌图和 @用户名;令牌被拒、待重发积压满 30 分钟时换橙色
+    /// 警告(原因进悬停提示),判据跟侧栏 ListenBrainz 那一行同一个(`destinationStatus`,14 章决策 308)。同 Last.fm、Discord 那两项,
+    /// 只在连着(或连着出了问题)时出现。
+    @ViewBuilder private func listenBrainzFooterItem(compact: Bool) -> some View {
+        let user = ConfigStore.shared.listenbrainzUser
+        let title = user.isEmpty ? "ListenBrainz" : "@" + user
+        let open = {
+            close()
+            AppActions.shared.requestSettings(.account(.listenBrainz))
+            AppActions.shared.openSettings?()
+        }
+        switch listenBrainzStatus {
+        case .active:
+            footerItem(compact: compact, title: title, tint: .secondary, help: nil,
+                       icon: { accountIconBadge(.listenBrainz, size: 11, cornerRadius: 3) }, action: open)
+        case .error(let message), .missingCreds(let message), .warning(let message):
+            footerItem(compact: compact, title: title, tint: .orange, help: message,
                        icon: { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)) }, action: open)
         case .notConfigured, .disabled, .none:
             EmptyView()

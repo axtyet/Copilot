@@ -3,9 +3,29 @@ import Foundation
 import PackageDescription
 
 // 这台机器只装了 Command Line Tools、没有完整 Xcode——XCTest/Testing 两个测试框架都
-// 用不了(swift test 会报 "no such module")。LyrimuseCore 拆成独立 library target
+// 用不了(swift test 会报 "no such module")。LyrimuseCore 拆成独立 library target(内分三层,见 targets)
 // 装纯逻辑(歌词解析/数据模型/网络/进度外推),lyrimuse-selftest 是个普通可执行
 // target,用 assert 风格的手写小断言跑合成字符串测试,不依赖任何测试框架。
+// LyrimuseCore 三层共用 Sources/LyrimuseCore/,各管下面几个目录。每层把别层的目录写进 exclude:
+// 不写的话 SwiftPM 每次构建都把别层的文件当成未处理文件,三层合计逐个列出一千多行警告(15 章决策 156)。
+let coreLayerDirs: [(name: String, dirs: [String])] = [
+    ("LyrimuseCoreBase", ["Playback", "Util"]),
+    ("LyrimuseCoreLyrics", ["Lyrics", "Models", "Networking", "Telemetry"]),
+    ("LyrimuseCore", ["Diagnostics", "Integrations", "Local"]),
+]
+
+func coreLayer(_ name: String, dependencies: [Target.Dependency]) -> Target {
+    let own = coreLayerDirs.first { $0.name == name }!.dirs
+    let others = coreLayerDirs.flatMap(\.dirs).filter { !own.contains($0) }
+    return .target(name: name, dependencies: dependencies, path: "Sources/LyrimuseCore", exclude: others, sources: own)
+}
+
+// 正式版的可执行文件只导出文件头那一个符号。build.sh 的 strip 本来就把导出表清到只剩它,但清掉的内容还占着文件
+// (主程序和 lyrics-romanize 各约 1.1 MB);链接时就不写进去。打包时 scripts/check-release-binaries.sh 查。见 14 章决策 365、15 章决策 187。
+let exportsOnlyMachHeader: [LinkerSetting] = [
+    .unsafeFlags(["-Xlinker", "-exported_symbol", "-Xlinker", "__mh_execute_header"], .when(configuration: .release)),
+]
+
 let package = Package(
     name: "lyrimuse",
     // 加多语言支持:defaultLocalization 是 SwiftPM 处理 .lproj 资源的硬性
@@ -47,19 +67,26 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
     ],
     targets: [
-        .target(
-            name: "LyrimuseCore",
-            path: "Sources/LyrimuseCore"
-        ),
+        // LyrimuseCore 按目录分三层,单向依赖 Base ← Lyrics ← Core:下层 import 不到上层,反向引用编译不过。
+        // 新文件放进它依赖的最高那一层的目录里;下游只写 `import LyrimuseCore`(Integrations/LyrimuseCoreExports.swift 重导出两层)。
+        coreLayer("LyrimuseCoreBase", dependencies: []),
+        coreLayer("LyrimuseCoreLyrics", dependencies: ["LyrimuseCoreBase"]),
+        coreLayer("LyrimuseCore", dependencies: ["LyrimuseCoreBase", "LyrimuseCoreLyrics"]),
+        // 设置侧栏的节日摆件。单独一个 target、不进 LyrimuseCore:lyrics-romanize 链着整个 Core,放进去安装包里就有两份。
+        .target(name: "LyrimuseOrnament", dependencies: ["LyrimuseCoreBase"], path: "Sources/LyrimuseOrnament",
+                // 正式版按体积优化:它只在点一下、换节日、卡片堆积长一步时跑一小会儿。独占访问检查和反射元数据这里都用不上。
+                swiftSettings: [.unsafeFlags(["-Osize", "-enforce-exclusivity=unchecked", "-Xfrontend", "-disable-reflection-metadata"],
+                                             .when(configuration: .release))]),
         .executableTarget(
             name: "lyrimuse",
-            dependencies: ["LyrimuseCore", "KeyboardShortcuts", "Sparkle"],
+            dependencies: ["LyrimuseCore", "LyrimuseOrnament", "KeyboardShortcuts", "Sparkle"],
             path: "Sources/lyrimuse",
-            resources: [.process("Resources")]
+            resources: [.process("Resources")],
+            linkerSettings: exportsOnlyMachHeader
         ),
         .executableTarget(
             name: "lyrimuse-selftest",
-            dependencies: ["LyrimuseCore"],
+            dependencies: ["LyrimuseCore", "LyrimuseOrnament"],
             path: "Sources/lyrimuse-selftest"
         ),
         // 端上歌词翻译小助手。单独一个可执行文件而不是并进 App:调用方是 Go 写的
@@ -78,7 +105,8 @@ let package = Package(
         .executableTarget(
             name: "lyrics-romanize",
             dependencies: ["LyrimuseCore"],
-            path: "Sources/lyrics-romanize"
+            path: "Sources/lyrics-romanize",
+            linkerSettings: exportsOnlyMachHeader
         ),
     ]
 )

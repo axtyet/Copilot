@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -185,6 +187,9 @@ func TestSessionResumeKeepsScrobbleHold(t *testing.T) {
 		t.Fatalf("续接回来照旧挡: hold=%q announcing=%v inflight=%d sent=%v",
 			p.sess.scrobbleHold, p.sess.announcing, len(p.submitsInflight), p.sess.listenSent)
 	}
+	if !p.parked.holds(song.Bundle, song.Artist, song.Title) {
+		t.Fatal("续接回来的开关期测试播放记成这个播放器停着的测试曲")
+	}
 	path := filepath.Join(t.TempDir(), "resume.json")
 	saved := sessionResumePath
 	sessionResumePath = path
@@ -202,5 +207,52 @@ func TestSessionResumeKeepsScrobbleHold(t *testing.T) {
 	}
 	if q.sess.scrobbleHold != "" || len(q.submitsInflight) != 1 {
 		t.Fatalf("真歌续接照常提交: hold=%q inflight=%d", q.sess.scrobbleHold, len(q.submitsInflight))
+	}
+}
+
+// 退出时 LB 那一条还挂着、续接没接上(换了歌):记一行 "bn",补交不交它;接上了的不记。
+func TestSessionResumeDroppedMarksLBNotDue(t *testing.T) {
+	at := handleClock()
+	song, other := handleSong("浮夸", 0, time.Time{}), handleSong("十年", 0, time.Time{})
+	bnLines := func() []listenLogLine {
+		var out []listenLogLine
+		data, _ := os.ReadFile(listenLogPath)
+		for _, ln := range strings.Split(string(data), "\n") {
+			var l listenLogLine
+			if json.Unmarshal([]byte(ln), &l) == nil && l.T == "bn" {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	p := resumePoller(t, song, other)
+	r := resumeRecord(song, at, 130, 60, 60, false)
+	r.LBPending = true
+	p.app.marks.key = other.key()
+	p.resume = r
+	first := other
+	first.Position, first.AnchorTS = 5, at(0)
+	handleTick(p, at(0), first)
+	if got := bnLines(); len(got) != 1 || got[0].UTS != r.StartedAt {
+		t.Fatalf("续接丢掉、LB 那一条还挂着:该记一行 bn,got %+v", got)
+	}
+
+	q := resumePoller(t, song)
+	r2 := resumeRecord(song, at, 130, 60, 60, false)
+	r2.LBPending = true
+	q.resume = r2
+	before := len(bnLines())
+	handleTick(q, at(0), handleSong("浮夸", 65, at(0)))
+	if q.sess.lbPending == nil || len(bnLines()) != before {
+		t.Fatalf("接上了的照常挂着、不记 bn: pending=%v bn=%d→%d", q.sess.lbPending != nil, before, len(bnLines()))
+	}
+
+	w := resumePoller(t, song, other)
+	w.app.marks.key = other.key()
+	w.resume = resumeRecord(song, at, 130, 60, 60, false)
+	before = len(bnLines())
+	handleTick(w, at(0), first)
+	if len(bnLines()) != before {
+		t.Fatalf("续接丢掉、但 LB 那一条没挂着:不记 bn,bn=%d→%d", before, len(bnLines()))
 	}
 }

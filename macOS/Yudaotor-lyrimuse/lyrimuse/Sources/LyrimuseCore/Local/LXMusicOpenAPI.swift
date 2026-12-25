@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 洛雪音乐的开放 API:用户在洛雪「设置 › 开放 API」里勾「启用开放 API 服务」才有(默认关着),本机 HTTP,默认端口 23330。
 /// 开着时订阅它的状态推送(`/subscribe-player-status`,SSE:连上先把各项推一遍,之后哪项变了推哪项),拿到洛雪自己的播放进度、
@@ -282,7 +284,7 @@ public final class LXMusicOpenAPI: NSObject, URLSessionDataDelegate, @unchecked 
 
     /// 洛雪配置里开放 API 那几项(文件修改时间没变不重读);没有配置文件时 nil。
     public func currentConfig() -> Config? {
-        guard let modified = (try? FileManager.default.attributesOfItem(atPath: configURL.path))?[.modificationDate] as? Date else {
+        guard let modified = FileIO.modificationDate(configURL) else {
             return nil
         }
         lock.lock()

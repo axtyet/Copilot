@@ -1,6 +1,8 @@
 import ApplicationServices
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// IINA 的位置。它报给系统的锚点取的是界面定时器缓存的位置,不是当场读 mpv 的:
 ///
@@ -145,7 +147,7 @@ public enum IINAPlayhead {
 
     /// 两份锚点是不是同一份。纯函数,selftest 覆盖。
     public static func sameAnchor(_ a: Anchor, _ b: Anchor) -> Bool {
-        a.track == b.track && a.elapsed == b.elapsed && a.playing == b.playing && a.rate == b.rate
+        a.track == b.track && MediaControlMicros.sameSeconds(a.elapsed, b.elapsed) && a.playing == b.playing && a.rate == b.rate
             && abs(a.at.timeIntervalSince(b.at)) <= anchorJitterSecs
     }
 

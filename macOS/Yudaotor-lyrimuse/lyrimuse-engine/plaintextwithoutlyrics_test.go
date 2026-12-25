@@ -26,6 +26,8 @@ func TestPlainTextWithoutLyrics(t *testing.T) {
 		{"两句经文", "Gate gate paragate\nParasamgate bodhi svaha", "The Heart Sutra", false},
 		{"一长句念白", `"...de nem, nem hagynám itt a földet. olyan gyönyörű tavasszal..."`, "SZÉP AZ ÉLET (feat. SOMODY)", false},
 		{"歌名加一句歌词", "Who dares to believe in me\nI believe in me", "Who Dares to Believe in Me", false},
+		{"TTML 源码", embeddedTTML, "Song", true},
+		{"JSON 源码", `{"lines": ["a", "b", "c"]}`, "Song", true},
 		{"三行都是歌名", "Cookie\nCookie\nCookie", "Cookie", false},
 		{"不知道歌名", "贝贝", "", false},
 		{"不知道歌名、正文只剩标点", "...", "", false},
@@ -41,22 +43,22 @@ func TestPlainTextWithoutLyrics(t *testing.T) {
 func TestPlainTextFallbackSkipsTextWithoutLyrics(t *testing.T) {
 	beibei := scoredLyricCandidateResult{Source: lyricSourceLRCLIB, Score: -1, PlainTextOnly: true, Lyrics: "贝贝", Title: "贝贝"}
 	credits := scoredLyricCandidateResult{Source: lyricSourceNetease, Score: -1, Lyrics: "[00:00.00]贝贝 - 李荣浩\n[00:01.00]词：李荣浩\n[00:02.00]曲：李荣浩", Title: "贝贝"}
-	if lyrics, source := plainTextFallbackFromScored([]scoredLyricCandidateResult{credits, beibei}); lyrics != "" || source != "" {
+	if lyrics, source := plainTextFallbackFor([]scoredLyricCandidateResult{credits, beibei}, plainTextQuery{}); lyrics != "" || source != "" {
 		t.Fatalf("只有一行歌名的纯文本不该收:%q from %q", lyrics, source)
 	}
-	if lyrics, source := autoPlainTextFallback([]scoredLyricCandidateResult{credits, beibei}, ""); lyrics != "" || source != "" {
+	if lyrics, source := autoPlainTextFallback([]scoredLyricCandidateResult{credits, beibei}, "", plainTextQuery{}); lyrics != "" || source != "" {
 		t.Fatalf("自动兜底同样不该收:%q from %q", lyrics, source)
 	}
 	real := scoredLyricCandidateResult{Source: lyricSourceQQ, Score: -1, PlainTextOnly: true, Lyrics: "第一句\n第二句\n第三句", Title: "贝贝"}
-	if lyrics, source := plainTextFallbackFromScored([]scoredLyricCandidateResult{beibei, real}); source != lyricSourceQQ || lyrics != real.Lyrics {
+	if lyrics, source := plainTextFallbackFor([]scoredLyricCandidateResult{beibei, real}, plainTextQuery{}); source != lyricSourceQQ || lyrics != real.Lyrics {
 		t.Fatalf("别家有真纯文本时用别家的,得到 %q from %q", lyrics, source)
 	}
 	local := scoredLyricCandidateResult{Source: "localfile", Score: -1, PlainTextOnly: true, Lyrics: "贝贝", Title: "贝贝"}
-	if lyrics, source := plainTextFallbackFromScored([]scoredLyricCandidateResult{local, real}); source != lyricSourceQQ || lyrics != real.Lyrics {
+	if lyrics, source := plainTextFallbackFor([]scoredLyricCandidateResult{local, real}, plainTextQuery{}); source != lyricSourceQQ || lyrics != real.Lyrics {
 		t.Fatalf("本地文件那一档里没有歌词的同样跳过,得到 %q from %q", lyrics, source)
 	}
 	short := scoredLyricCandidateResult{Source: lyricSourceLRCLIB, Score: -1, PlainTextOnly: true, Lyrics: "Gate gate paragate\nParasamgate bodhi svaha", Title: "The Heart Sutra"}
-	if lyrics, _ := plainTextFallbackFromScored([]scoredLyricCandidateResult{short}); lyrics != short.Lyrics {
+	if lyrics, _ := plainTextFallbackFor([]scoredLyricCandidateResult{short}, plainTextQuery{}); lyrics != short.Lyrics {
 		t.Fatalf("两句的真歌词照收,得到 %q", lyrics)
 	}
 }
@@ -103,10 +105,12 @@ func TestClearPlainTextWithoutLyrics(t *testing.T) {
 		"李荣浩|手改|贝贝":                                                 manual,
 		pinnedKey:                                                   plain("校准过", lyricSourceLRCLIB),
 	}
+	const markupKey = "A|Song|标签里是 TTML"
 	enrichMu.Lock()
 	for k, e := range entries {
 		enrichCache[k] = e
 	}
+	enrichCache[markupKey] = plain(embeddedTTML, localFileLyricsSource)
 	enrichDirty = true
 	enrichMu.Unlock()
 	saveEnrichCache()
@@ -146,6 +150,11 @@ func TestClearPlainTextWithoutLyrics(t *testing.T) {
 	if !migrationDone(migrationPlainTextWithoutLyrics, migrationPlainTextWithoutLyricsVersion) {
 		t.Error("跑完应记上水位")
 	}
+	enrichMu.Lock()
+	if e := enrichCache[markupKey]; !e.PlainLyrics.IsZero() || e.PlainLyricsSource != "" || e.LyricsFillTS != 0 || e.LyricsFillCount != 0 {
+		t.Errorf("文件标签里的 TTML 源码应清掉、退避归零,得到 %.40q from %q fill=%d/%d", e.PlainLyrics.String(), e.PlainLyricsSource, e.LyricsFillTS, e.LyricsFillCount)
+	}
+	enrichMu.Unlock()
 	main := readTestdata(t, "main.go")
 	step := strings.Index(main, `startupStep("clearPlainTextWithoutLyrics", clearPlainTextWithoutLyrics)`)
 	prev := strings.Index(main, `startupStep("demoteLowConfidenceLyrics"`)

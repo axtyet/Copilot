@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import LyrimuseCoreBase
 
 // 歌词窗口里不依赖视图的判定与公式。视图只负责把状态喂进来、把结果画出去;
 // 放在 Core 是为了 selftest 能直接调(App target 里的逻辑只能扫源码文本)。
@@ -22,6 +23,8 @@ public enum LyricsWindowEmptyState: Equatable, Sendable {
     case radioTalk
     case instrumental
     case noLyrics
+    /// 词只来自字幕 / 文字稿的那一类(`LocalPlaybackSource.currentTrackUsesTranscript`)没有文字稿。
+    case noTranscript
     case engineNotRunning
     case networkDown
     case searching
@@ -33,13 +36,14 @@ public enum LyricsWindowEmptyState: Equatable, Sendable {
         public var isRadioTalkBreak: Bool
         public var isInstrumental: Bool
         public var hasNoLyrics: Bool
+        public var usesTranscript: Bool
         public var engineNotRunning: Bool
         public var engineNetworkDown: Bool
         public var hasLyricsContent: Bool
         public var isPlaying: Bool
 
         public init(hasTitle: Bool, isAdBreak: Bool = false, isRadioTalkBreak: Bool = false,
-                    isInstrumental: Bool = false, hasNoLyrics: Bool = false,
+                    isInstrumental: Bool = false, hasNoLyrics: Bool = false, usesTranscript: Bool = false,
                     engineNotRunning: Bool = false, engineNetworkDown: Bool = false, hasLyricsContent: Bool = false,
                     isPlaying: Bool = false) {
             self.hasTitle = hasTitle
@@ -47,6 +51,7 @@ public enum LyricsWindowEmptyState: Equatable, Sendable {
             self.isRadioTalkBreak = isRadioTalkBreak
             self.isInstrumental = isInstrumental
             self.hasNoLyrics = hasNoLyrics
+            self.usesTranscript = usesTranscript
             self.engineNotRunning = engineNotRunning
             self.engineNetworkDown = engineNetworkDown
             self.hasLyricsContent = hasLyricsContent
@@ -59,7 +64,7 @@ public enum LyricsWindowEmptyState: Equatable, Sendable {
         if i.isAdBreak { return .adBreak }
         if i.isRadioTalkBreak { return .radioTalk }
         if i.isInstrumental { return .instrumental }
-        if i.hasNoLyrics { return .noLyrics }
+        if i.hasNoLyrics { return i.usesTranscript ? .noTranscript : .noLyrics }
         if i.engineNotRunning && i.isPlaying && !i.hasLyricsContent { return .engineNotRunning }
         if i.engineNetworkDown && !i.hasLyricsContent { return .networkDown }
         if i.isPlaying && !i.hasLyricsContent { return .searching }
@@ -73,7 +78,7 @@ public enum LyricsWindowEmptyState: Equatable, Sendable {
         case .adBreak: return "megaphone"
         case .radioTalk: return "dot.radiowaves.left.and.right"
         case .instrumental: return "waveform"
-        case .noLyrics: return "text.badge.xmark"
+        case .noLyrics, .noTranscript: return "text.badge.xmark"
         case .engineNotRunning: return "exclamationmark.triangle"
         case .networkDown: return "wifi.slash"
         case .searching: return "magnifyingglass"
@@ -82,7 +87,7 @@ public enum LyricsWindowEmptyState: Equatable, Sendable {
     }
 
     /// 这一档要不要给「搜索歌词」入口:只有确定没找到(没有 / 网络失败)时才给,还在搜、
-    /// 纯音乐、广告这些给了也没意义。
+    /// 纯音乐、广告这些给了也没意义;词只来自文字稿的那一类搜到了也不显示,不给。
     public var offersSearch: Bool {
         switch self {
         case .noLyrics, .networkDown: return true

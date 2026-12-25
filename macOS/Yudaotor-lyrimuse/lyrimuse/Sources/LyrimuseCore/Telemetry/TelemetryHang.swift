@@ -1,5 +1,6 @@
 import Foundation
 import MachO
+import LyrimuseCoreBase
 
 /// 一次主线程卡顿(`MainThreadWatchdog` 报「unresponsive」)的概况,跟着那一天的活动随心跳发出。
 /// 只有分档、枚举值、换页次数、主线程 CPU 时间和调用栈帧(系统库符号、Lyrimuse 自己的偏移),不带歌名、路径和账号。见 14 章决策 183。
@@ -16,6 +17,9 @@ public struct TelemetryHang: Codable, Equatable, Sendable {
     public var windows: [String]
     /// 卡住时设置窗口停在哪一页(`settingsPages` 里的取值,读 `SettingsPageSnapshot`);设置窗口关着为 nil,编码时不带这个键。
     public var settingsPage: String?
+    /// 停顿期间设置窗口页面列布局跑了几次(`SettingsLayoutCounter` 的差值,不超过 `maxSettingsLayouts`):先记到报卡顿那一刻为止的,
+    /// 恢复时补成整段的。设置窗口关着、这段里又一次都没跑时为 nil,编码时不带这个键。见 14 章决策 347。
+    public var settingsLayouts: Int?
     /// 系统温度状态:nominal / fair / serious / critical。
     public var thermal: String
     /// 采样到的主线程调用栈:最深的几帧,再接最深的几个 Lyrimuse 自己的帧,都按从深到浅排;没采样时为空。
@@ -29,6 +33,8 @@ public struct TelemetryHang: Codable, Equatable, Sendable {
     /// 停顿期间主线程用掉的 CPU 时间(毫秒,`MainThreadCPU`):先记到报卡顿那一刻为止的,恢复时补成整段的;
     /// 读不到为 nil,编码时不带这个键。
     public var mainCPUMilliseconds: Int?
+    /// 报卡顿那一刻 App 进程的内存占用分档(`TelemetryPerformance.memoryBuckets`);读不到为 nil,编码时不带这个键。见 14 章决策 310。
+    public var appMemory: String?
     /// 记这一条时的 App 版本(`CFBundleShortVersionString`)。心跳带的是发出时的版本,升级当天旧版记的卡顿要按这一项归版本;
     /// 取不到为 nil,编码时不带这个键,接收端退回心跳的版本。
     public var appVersion: String?
@@ -39,11 +45,22 @@ public struct TelemetryHang: Codable, Equatable, Sendable {
     /// 调试深链 / 启动参数故意造的停顿(`MainThreadWatchdog.simulateStall`)为 true:接收端照存,统计不算,
     /// 当天活动也不计进卡顿次数。真卡顿为 nil,编码时不带这个键。
     public var simulated: Bool?
+    /// 没恢复的卡顿另带同一份采样里别的线程的栈(`otherThreads(fromSample:executable:excludingQueues:)`):主线程等锁时看得到
+    /// 别的线程在干什么。恢复了的不带(`TelemetryActivity.finishHang` 清掉);没采样、别的线程都闲着时为 nil,编码时不带这个键。
+    /// 见 14 章决策 329。
+    public var otherThreads: [OtherThread]?
+
+    /// 离上一次解锁多久(`elapsedBuckets`,读 `ScreenLockState`);启动以来没解锁过为 nil,编码时不带这个键。见 14 章决策 339。
+    public var sinceUnlock: String?
+    /// 报卡顿那一刻屏幕熄着为 true;亮着为 nil,编码时不带这个键。见 14 章决策 339。
+    public var displayAsleep: Bool?
 
     public init(duration: String = TelemetryHang.unrecovered, sinceLaunch: String, sinceWake: String?, player: String? = nil,
                 windows: [String], thermal: String, stack: [TelemetryCrash.Frame] = [], throttled: [String]? = nil,
                 memoryPressure: String? = nil, pageins: Int? = nil, mainCPUMilliseconds: Int? = nil, appVersion: String? = nil,
-                binaryUUID: String? = nil, simulated: Bool? = nil, settingsPage: String? = nil) {
+                binaryUUID: String? = nil, simulated: Bool? = nil, settingsPage: String? = nil, appMemory: String? = nil,
+                otherThreads: [OtherThread]? = nil, sinceUnlock: String? = nil, displayAsleep: Bool? = nil,
+                settingsLayouts: Int? = nil) {
         self.duration = duration
         self.sinceLaunch = sinceLaunch
         self.sinceWake = sinceWake
@@ -59,15 +76,46 @@ public struct TelemetryHang: Codable, Equatable, Sendable {
         self.binaryUUID = binaryUUID
         self.simulated = simulated
         self.settingsPage = settingsPage
+        self.settingsLayouts = settingsLayouts
+        self.appMemory = appMemory
+        self.otherThreads = otherThreads
+        self.sinceUnlock = sinceUnlock
+        self.displayAsleep = displayAsleep
+    }
+
+    /// 主线程以外的一条线程:名字(派发队列名,没有时取线程名;只认 `isReportableThreadName` 的,别的为 nil)、
+    /// 在这份采样里占的样本比例(百分数,按主线程的样本数算)、调用栈(取法同主线程,`stack(deepestFirst:executable:)`)。
+    public struct OtherThread: Codable, Equatable, Sendable {
+        public var name: String?
+        public var share: Int
+        public var stack: [TelemetryCrash.Frame]
+
+        public init(name: String?, share: Int, stack: [TelemetryCrash.Frame]) {
+            self.name = name
+            self.share = share
+            self.stack = stack
+        }
     }
 
     enum CodingKeys: String, CodingKey {
         case duration, sinceLaunch = "since_launch", sinceWake = "since_wake", player, windows, thermal, stack, throttled
         case memoryPressure = "memory_pressure", pageins, mainCPUMilliseconds = "main_cpu_ms", appVersion = "app_version"
-        case binaryUUID = "binary_uuid", simulated, settingsPage = "settings_page"
+        case binaryUUID = "binary_uuid", simulated, settingsPage = "settings_page", settingsLayouts = "settings_layouts", appMemory = "app_memory"
+        case otherThreads = "other_threads", sinceUnlock = "since_unlock", displayAsleep = "display_asleep"
     }
 
     public static let unrecovered = "unrecovered"
+    /// `settingsLayouts` 的上限,跟 Worker 的 MAX_HANG_SETTINGS_LAYOUTS 一致。
+    public static let maxSettingsLayouts = 1_000_000
+
+    /// 停顿期间设置页列布局跑了几次:`start` 是投探测时 `SettingsLayoutCounter` 的读数,`now` 是此刻的。
+    /// 设置窗口关着(`settingsOpen` 为 false)且一次都没跑时为 nil;开着时 0 也报(卡在别处、设置页没在排版)。
+    public static func settingsLayouts(from start: UInt64?, to now: UInt64?, settingsOpen: Bool) -> Int? {
+        guard let start, let now, now >= start else { return nil }
+        let passes = now - start
+        guard passes > 0 || settingsOpen else { return nil }
+        return Int(min(passes, UInt64(maxSettingsLayouts)))
+    }
     /// 本进程的 App 版本,看门狗记概况时填进 `appVersion`;不是以 App 身份跑(selftest)时为 nil。
     public static let currentAppVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
     /// 本进程主程序的 Mach-O UUID(dyld 第 0 个映像的 `LC_UUID`),看门狗记概况时填进 `binaryUUID`。
@@ -104,7 +152,7 @@ public struct TelemetryHang: Codable, Equatable, Sendable {
         "appearance", "appearance/overlay", "appearance/notch", "appearance/menu-bar", "appearance/touch-bar",
         "appearance/lyrics-window",
         "shortcuts", "general", "about",
-        "account/listenbrainz", "account/relay", "account/bark",
+        "account/listenbrainz", "account/listenbrainz/stats", "account/listenbrainz/chart", "account/listenbrainz/footprint", "account/listenbrainz/settings", "account/relay", "account/bark",
         "account/lastfm", "account/lastfm/stats", "account/lastfm/chart", "account/lastfm/on-this-day", "account/lastfm/settings",
         "account/discord", "account/discord/display", "account/discord/buttons", "account/discord/privacy",
         "software-update", "lastfm-suggestions", "labs", "labs/lyric-plugins",
@@ -161,6 +209,8 @@ public struct TelemetryHang: Codable, Equatable, Sendable {
     /// `executable` 自己的帧(前面已经取到的不重复),都按从深到浅排。自家帧不够 `ownFrames` 个时(常见的是只剩进程入口,
     /// 主线程停在系统代码里的 `mach_msg`),空出来的名额给路径上的系统帧:先给 `nestingMarkers`(嵌套的事件循环、主队列回调、
     /// 弹菜单这类,说明为什么主队列上的探测任务等不到),再给最深的、不属于 run loop 等事件那几层(`runLoopPlumbing`)的帧。
+    /// 路径上除入口外一个自家帧都没有时,线索帧之后先给界面框架帧(`entryUIImages`):离入口最近的一帧说明是哪一段显示周期 /
+    /// 事务提交 / 事件派发,再给最深的一帧说明是哪个视图、哪一层在画;接收端归并键只取最深一帧和自家帧,这些补位不改签名(14 章决策 336)。
     /// 发版包剥了符号,自家帧只有偏移(跟崩溃摘要的 `imageOffset` 同一口径,用发版符号包能还原);有符号的(本机构建)带符号。
     /// 找不到主线程时返回空。见 14 章决策 194。
     ///
@@ -170,7 +220,7 @@ public struct TelemetryHang: Codable, Equatable, Sendable {
     public static func mainThreadStack(fromSample text: String, executable: String) -> [TelemetryCrash.Frame] {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         guard let graph = lines.firstIndex(where: { $0.hasPrefix("Call graph:") }) else { return [] }
-        let threads = lines[(graph + 1)...].indices.filter { lines[$0].contains("Thread_") && countColumn(lines[$0]) != nil }
+        let threads = lines[(graph + 1)...].indices.filter { isThreadHeader(lines[$0]) }
         guard let header = threads.first(where: { lines[$0].contains("com.apple.main-thread") }) ?? threads.first,
               let tree = SampleTree(lines: lines, header: header) else { return [] }
         let heaviest = tree.path { tree.count[$0] }
@@ -179,9 +229,15 @@ public struct TelemetryHang: Codable, Equatable, Sendable {
            Double(tree.busy[0]) >= minStallShare * Double(tree.count[0]) {
             path = tree.path { tree.busy[$0] }
         }
-        let deepestFirst = Array(path.compactMap { tree.frame[$0] }.reversed())
+        return stack(deepestFirst: Array(path.compactMap { tree.frame[$0] }.reversed()), executable: executable)
+    }
+
+    /// 一条调用路径(从深到浅)里挑出要报的帧:最深的 `leafFrames` 帧,再接 `ownFrames` 个自家帧,不够时空名额给线索帧和
+    /// 最深的非 run loop 帧(规则见 `mainThreadStack`)。
+    static func stack(deepestFirst: [TelemetryCrash.Frame], executable: String) -> [TelemetryCrash.Frame] {
         let rest = Array(deepestFirst.indices.dropFirst(leafFrames))
-        var chosen = Array(rest.filter { deepestFirst[$0].image == executable }.prefix(ownFrames))
+        let own = rest.filter { deepestFirst[$0].image == executable }
+        var chosen = Array(own.prefix(ownFrames))
         let spare = ownFrames - chosen.count
         if spare > 0 {
             let system = rest.filter { deepestFirst[$0].image != executable && !isRunLoopPlumbing(deepestFirst[$0]) }
@@ -191,9 +247,124 @@ public struct TelemetryHang: Codable, Equatable, Sendable {
                 return seenKinds.insert(kind).inserted
             }
             let others = system.filter { nestingKind(deepestFirst[$0]) == nil }
-            chosen.append(contentsOf: (markers + others).prefix(spare))
+            var ui: [Int] = []
+            if own.count <= 1 {
+                let uiFrames = others.filter { deepestFirst[$0].image.map(entryUIImages.contains) ?? false }
+                if let nearestEntry = uiFrames.last { ui.append(nearestEntry) }
+                if let deepest = uiFrames.first, deepest != uiFrames.last { ui.append(deepest) }
+            }
+            let rankedOthers = ui + others.filter { !ui.contains($0) }
+            chosen.append(contentsOf: (markers + rankedOthers).prefix(spare))
         }
         return Array(deepestFirst.prefix(leafFrames)) + chosen.sorted().map { deepestFirst[$0] }
+    }
+
+    /// 别的线程最多报几条。接收端(telemetry-worker/src/index.js 的 MAX_HANG_THREADS)收同样多,两处一起改。
+    public static let maxOtherThreads = 4
+    /// 线程名最长几个字符,超了不报名字。接收端同一个数(HANG_THREAD_NAME_RE)。
+    public static let threadNameLimit = 80
+    /// 栈里有这些帧的线程排最前:AppKit 的视图层级锁,主线程等它的写锁时,拿着读锁的那条线程栈里多半有它。
+    static let viewLockMarkers = ["NSViewHierarchyLock", "lockForReading", "lockForWriting"]
+    /// 栈里有这些镜像的帧的线程排第二:界面框架的活跑在别的线程上,常跟主线程抢同一把锁。
+    static let uiImages: Set<String> = ["AppKit", "SwiftUI", "SwiftUICore", "QuartzCore", "HIToolbox", "AttributeGraph", "ViewBridge", "CoreUI"]
+    /// 在这几个镜像里、停在这几个函数上的线程是空闲的 workqueue / 派发管理线程,不报。
+    static let idleThreadImages: Set<String> = ["libsystem_pthread.dylib", "libsystem_kernel.dylib", "libdispatch.dylib"]
+    static let idleThreadLeaves: Set<String> = ["__workq_kernreturn", "kevent_id", "kevent_qos", "kevent64", "start_wqthread", "thread_start"]
+
+    /// 从同一份 `/usr/bin/sample` 输出里取主线程以外的线程:每条取最重的那条路径,栈的取法同主线程。闲着的不要
+    /// (`isIdleThread`),主线程按派发队列拆出来的别的段不要,派发队列名在 `excludingQueues` 里的不要(看门狗自己探测、采样的队列),
+    /// 跟前面已取的栈一模一样的不要。
+    /// 按跟主线程卡住多相关排(`threadRank`),同一档样本多的在前,再按出现顺序;最多 `limit` 条。
+    /// 找不到调用图时返回空。
+    public static func otherThreads(fromSample text: String, executable: String, excludingQueues: [String] = [],
+                                    limit: Int = maxOtherThreads) -> [OtherThread] {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        guard let graph = lines.firstIndex(where: { $0.hasPrefix("Call graph:") }) else { return [] }
+        let headers = lines[(graph + 1)...].indices.filter { isThreadHeader(lines[$0]) }
+        guard let main = headers.first(where: { lines[$0].contains("com.apple.main-thread") }) ?? headers.first,
+              let total = sampleCount(lines[main]), total > 0 else { return [] }
+        let mainID = threadID(lines[main])
+        var candidates: [(rank: Int, count: Int, order: Int, thread: OtherThread)] = []
+        for (order, header) in headers.enumerated() where header != main && (mainID == nil || threadID(lines[header]) != mainID) {
+            let label = threadLabel(lines[header])
+            if let queue = label.queue, excludingQueues.contains(queue) { continue }
+            guard let tree = SampleTree(lines: lines, header: header) else { continue }
+            let path = tree.path { tree.count[$0] }.compactMap { tree.frame[$0] }
+            guard !path.isEmpty, !isIdleThread(path) else { continue }
+            let deepestFirst = Array(path.reversed())
+            let count = tree.count[0]
+            let name = (label.queue ?? label.thread).flatMap { isReportableThreadName($0) ? $0 : nil }
+            let thread = OtherThread(name: name, share: min(100, count * 100 / total),
+                                     stack: stack(deepestFirst: deepestFirst, executable: executable))
+            candidates.append((threadRank(path, executable: executable), count, order, thread))
+        }
+        candidates.sort { ($0.rank, $0.count, -$0.order) > ($1.rank, $1.count, -$1.order) }
+        var chosen: [OtherThread] = []
+        for candidate in candidates where !chosen.contains(where: { $0.stack == candidate.thread.stack }) {
+            chosen.append(candidate.thread)
+            if chosen.count == limit { break }
+        }
+        return chosen
+    }
+
+    /// 这条线程(路径从浅到深)闲着:在顶层 run loop 里等事件(`isTopLevelIdle`),或者只剩线程库 / 派发库的帧、停在等活的系统调用上。
+    public static func isIdleThread(_ path: [TelemetryCrash.Frame]) -> Bool {
+        if isTopLevelIdle(path) { return true }
+        guard let leaf = path.last?.symbol, idleThreadLeaves.contains(leaf) else { return false }
+        return path.allSatisfy { idleThreadImages.contains($0.image ?? "") }
+    }
+
+    /// 排序档:3 = 栈里有视图层级锁的帧,2 = 有界面框架的帧,1 = 有自家帧,0 = 都没有。
+    static func threadRank(_ path: [TelemetryCrash.Frame], executable: String) -> Int {
+        if path.contains(where: { frame in viewLockMarkers.contains { frame.symbol?.contains($0) == true } }) { return 3 }
+        if path.contains(where: { uiImages.contains($0.image ?? "") }) { return 2 }
+        return path.contains { $0.image == executable } ? 1 : 0
+    }
+
+    /// 线程名只报看得出是代码里写死的标识的:非空、不超过 `threadNameLimit` 个字符,只有字母、数字和 `. _ -`。
+    public static func isReportableThreadName(_ name: String) -> Bool {
+        !name.isEmpty && name.count <= threadNameLimit
+            && name.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || ".-_".unicodeScalars.contains($0)) }
+    }
+
+    /// 线程那一行里的派发队列名和线程名:`1540 Thread_1   DispatchQueue_763: me.x.queue  (concurrent)`、
+    /// `1540 Thread_2: com.apple.NSEventThread`。没有的为 nil。
+    static func threadLabel(_ line: Substring) -> (queue: String?, thread: String?) {
+        var queue: String?
+        var threadPart = line[...]
+        if let range = line.range(of: "DispatchQueue_") {
+            threadPart = line[..<range.lowerBound]
+            let afterNumber = line[range.upperBound...].drop { $0.isNumber }
+            if afterNumber.hasPrefix(": ") {
+                let body = afterNumber.dropFirst(2)
+                let label = (body.range(of: "  (").map { body[..<$0.lowerBound] } ?? body).trimmingCharacters(in: .whitespaces)
+                queue = label.isEmpty ? nil : label
+            }
+        }
+        guard let range = threadPart.range(of: "Thread_") else { return (queue, nil) }
+        let afterNumber = threadPart[range.upperBound...].drop { $0.isNumber }
+        guard afterNumber.hasPrefix(": ") else { return (queue, nil) }
+        let name = afterNumber.dropFirst(2).trimmingCharacters(in: .whitespaces)
+        return (queue, name.isEmpty ? nil : name)
+    }
+
+    /// 调用图里是不是线程那一行:`    1704 Thread_<号>…`,数字前面只有空格;几条同栈的线程合成一行时号写成 `Thread_<multiple>`。
+    /// 帧行前面带 `+` / `!` / `:` / `|`,符号名里也会有 `Thread_`(`__NSThread__start__`),不能按含不含这个词认。
+    public static func isThreadHeader(_ line: Substring) -> Bool {
+        let rest = line.drop { $0 == " " }
+        let digits = rest.prefix { $0.isNumber }
+        guard !digits.isEmpty else { return false }
+        let label = rest[digits.endIndex...].drop { $0 == " " }
+        guard label.hasPrefix("Thread_") else { return false }
+        let id = label.dropFirst("Thread_".count)
+        return id.first?.isNumber == true || id.hasPrefix("<multiple>")
+    }
+
+    /// 线程那一行的 `Thread_<号>`;同一条线程按派发队列拆成几段时每段都是这个号。
+    static func threadID(_ line: Substring) -> Substring? {
+        guard let range = line.range(of: "Thread_") else { return nil }
+        let digits = line[range.upperBound...].prefix { $0.isNumber }
+        return digits.isEmpty ? nil : line[range.lowerBound..<digits.endIndex]
     }
 
     /// 最重路径是顶层空闲时,不在等的样本占到这么多才改取它们(14 章决策 243)。
@@ -264,6 +435,9 @@ public struct TelemetryHang: Codable, Equatable, Sendable {
             return nodes
         }
     }
+
+    /// 栈里除入口外没有自家帧时,空名额先给这几个界面框架的帧(见 `mainThreadStack`)。
+    static let entryUIImages: Set<String> = ["AppKit", "SwiftUI", "SwiftUICore", "QuartzCore"]
 
     /// 主线程在等事件时每次都有的那几层(加上进程入口):空名额不给它们。
     static let runLoopPlumbing = ["mach_msg", "__CFRunLoop", "CFRunLoopRunSpecific", "_CFRunLoopRunSpecific", "RunCurrentEventLoopInMode",

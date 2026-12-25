@@ -104,7 +104,7 @@ func TestBackfillTranslationUnreachableDoesNotCountAttempt(t *testing.T) {
 	}
 }
 
-// 翻译期间改了译文语言:按旧语言翻出来的那份不挂。
+// 翻译期间改了译文语言:按旧语言翻出来的那份不挂、不收进架子。
 func TestBackfillTranslationDropsResultAfterLanguageChange(t *testing.T) {
 	setupTranslateStart(t)
 	srv := fakeMyMemory(t, func(w http.ResponseWriter, r *http.Request) {
@@ -123,8 +123,8 @@ func TestBackfillTranslationDropsResultAfterLanguageChange(t *testing.T) {
 	backfillTranslation(key)
 	enrichMu.Lock()
 	defer enrichMu.Unlock()
-	if !enrichCache[key].LyricsTr.IsZero() {
-		t.Fatalf("改了语言之后不该挂上旧语言的机翻: %q", enrichCache[key].LyricsTr.String())
+	if !enrichCache[key].LyricsTr.IsZero() || enrichCache[key].LyricsTrShelf != nil {
+		t.Fatalf("改了语言之后不该挂上旧语言的机翻,也不收进架子: %q %+v", enrichCache[key].LyricsTr.String(), enrichCache[key].LyricsTrShelf)
 	}
 }
 
@@ -150,7 +150,7 @@ func TestTranslateKeepsOtherChunksWhenOneHasNoTranslation(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		fmt.Fprintf(&lrc, "%sSecond half line %d\n", formatLRCTime(60000+i*3000), i)
 	}
-	if n := len(chunkForTranslation(selectTranslationWork(lrc.String(), "zh-CN", "", "").uniqueTexts)); n < 2 {
+	if n := len(chunkForTranslation(selectTranslationWork(lrc.String(), "zh-CN", "", "", "").uniqueTexts)); n < 2 {
 		t.Fatalf("样例要分成至少两块,只有 %d 块", n)
 	}
 	res, err := machineTranslateLRCWithBase(context.Background(), srv.Client(), srv.URL, lrc.String(), "zh-CN", "", "")

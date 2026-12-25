@@ -51,17 +51,18 @@ type call struct {
 
 	// 以下由 server.mu 保护。done:已经应答;dead:它名下的脚本不许再跑(被打断的、作废了 runtime 的)。
 	// cancelCode 非零:已被取消(codeCancelled)或过了截止(codeDeadlineExceeded),脚本怎么结束都按它应答。
-	done          bool
-	dead          bool
-	cancelCode    int
-	deadlineTimer *time.Timer
-	graceTimer    *time.Timer
+	done         bool
+	dead         bool
+	cancelCode   int
+	stopDeadline func() bool
+	stopGrace    func() bool
 
-	// 以下只在事件循环里读写。
-	handle  int
-	started bool
-	logs    int
-	timers  int
+	// 以下只在事件循环里读写。returned:脚本的函数已经结束(经 native.finish 交回过)。
+	handle   int
+	started  bool
+	returned bool
+	logs     int
+	timers   int
 }
 
 // engineSide 是握手时引擎报过来、plugin-host 要守的东西。
@@ -110,6 +111,25 @@ type serverOptions struct {
 	version string
 	// exit 结束进程。产品里是 os.Exit:读线程发现引擎断开、看门狗发现内存越线时直接调它,不经事件循环。
 	exit func(code int)
+	// clock 是脚本定时器用的时钟,零值用真时钟。测试替换它来决定到点时刻和投递次序。
+	clock timerClock
+	// afterCall 起调用的截止、取消宽限两个定时器,语义同 timerClock.afterFunc,零值用 time.AfterFunc。
+	// 测试替换它来决定什么时候到截止、什么时候宽限到点。
+	afterCall func(d time.Duration, f func()) (stop func() bool)
+}
+
+// timerClock:now 给脚本定时器算到点时刻;afterFunc 在 d 之后调 f,返回的函数取消它(语义同 time.Timer.Stop)。
+// f 只往事件循环投任务,在哪个 goroutine 里调都行。
+type timerClock struct {
+	now       func() time.Time
+	afterFunc func(d time.Duration, f func()) (stop func() bool)
+}
+
+func realTimerClock() timerClock {
+	return timerClock{
+		now:       time.Now,
+		afterFunc: func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop },
+	}
 }
 
 // server 是协议的服务端。三个长驻的 goroutine:读线程(分帧、报文形状、状态机,都在它里面同步做完)、
@@ -123,6 +143,9 @@ type server struct {
 	out     *outbox
 	diagOut *outbox
 	exitFn  func(code int)
+	clock   timerClock
+
+	afterCall func(d time.Duration, f func()) (stop func() bool)
 
 	loop *eventLoop
 	js   *jsHost
@@ -150,9 +173,16 @@ type server struct {
 func newServer(o serverOptions) *server {
 	s := &server{
 		lim: o.limits, cfg: o.config, sandbox: o.sandbox, version: o.version,
-		in: o.in, out: newOutbox(o.out), diagOut: newOutbox(o.stderr), exitFn: o.exit,
+		in: o.in, out: newOutbox(o.out), diagOut: newOutbox(o.stderr), exitFn: o.exit, clock: o.clock,
 		loop: newEventLoop(), quit: make(chan struct{}), busyWake: make(chan struct{}, 1),
 		inflight: map[string]*call{}, active: map[*call]struct{}{},
+	}
+	if s.clock.now == nil || s.clock.afterFunc == nil {
+		s.clock = realTimerClock()
+	}
+	s.afterCall = o.afterCall
+	if s.afterCall == nil {
+		s.afterCall = realTimerClock().afterFunc
 	}
 	s.js = newJSHost(s)
 	s.loop.afterJob = s.js.checkMemory
@@ -530,7 +560,7 @@ func (s *server) callLocked(id rpcID, kind callKind, params json.RawMessage) {
 	}
 	c := &call{id: id, kind: kind, callID: *p.Call.ID, query: p.Query, item: p.Item}
 	c.deadline = time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
-	c.deadlineTimer = time.AfterFunc(time.Duration(timeoutMs)*time.Millisecond, func() { s.cancel(c, codeDeadlineExceeded) })
+	c.stopDeadline = s.afterCall(time.Duration(timeoutMs)*time.Millisecond, func() { s.cancel(c, codeDeadlineExceeded) })
 	s.calls++
 	s.registerLocked(c)
 	s.armHeartbeatLocked()
@@ -598,12 +628,15 @@ func (s *server) cancelLocked(c *call, code int) {
 		return
 	}
 	c.cancelCode = code
-	c.graceTimer = time.AfterFunc(s.lim.cancelGrace, func() { s.cancelGraceExpired(c) })
+	c.stopGrace = s.afterCall(s.lim.cancelGrace, func() { s.cancelGraceExpired(c) })
 	s.loop.post(func() { s.js.cancelInScript(c) })
 }
 
 func (s *server) cancelGraceExpired(c *call) {
 	if s.js.interruptIfRunning(c, tokenCancel) {
+		// 这一段脚本恰好在打断发出时跑完,runJS 收尾的 ClearInterrupt 会把它清掉、没人应答:排在这一段之后补一次。
+		// 打断落了地时那边已经应答,这里什么都不做。见 15 章决策 160。
+		s.loop.post(func() { s.finish(c, cancelLine(c, s.cancelCodeOf(c)), true) })
 		return
 	}
 	s.finish(c, cancelLine(c, s.cancelCodeOf(c)), false)
@@ -641,9 +674,9 @@ func (s *server) finish(c *call, line []byte, dead bool) bool {
 	if c.kind != kindLoad {
 		s.calls--
 	}
-	for _, t := range []*time.Timer{c.deadlineTimer, c.graceTimer} {
-		if t != nil {
-			t.Stop()
+	for _, stop := range []func() bool{c.stopDeadline, c.stopGrace} {
+		if stop != nil {
+			stop()
 		}
 	}
 	if len(line) > s.engine.maxLineBytes {
@@ -732,10 +765,11 @@ func (s *server) heartbeat() {
 		}
 	}
 	s.armHeartbeatLocked()
-	s.mu.Unlock()
+	// 在锁里发:跟 finish 的应答同一把锁排先后,心跳不会列出一个应答已经发出去的调用。
 	if len(entries) > 0 {
 		s.out.send(notificationLine("$/heartbeat", map[string]any{"heapBytes": heapObjectsBytes(), "calls": entries}))
 	}
+	s.mu.Unlock()
 }
 
 func (s *server) busy() bool {

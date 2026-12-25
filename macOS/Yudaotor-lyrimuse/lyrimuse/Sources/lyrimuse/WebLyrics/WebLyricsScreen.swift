@@ -38,6 +38,9 @@ final class WebLyricsScreenHub {
         var statsDrops = 0
     }
     private var viewers: [ObjectIdentifier: Viewer] = [:]
+    /// 有没有看得见的网页。变了时在主线程上发 `visibleViewersChanged`,发的时候已是新值。
+    private(set) var hasVisibleViewer = false
+    let visibleViewersChanged = PassthroughSubject<Void, Never>()
     private var statsTimer: Timer?
     private static let log = Logger(subsystem: "me.yudaotor.lyrimuse", category: "web-lyrics")
 
@@ -68,6 +71,7 @@ final class WebLyricsScreenHub {
 
     func remove(_ connection: WebLyricsConnection) {
         guard let entry = viewers.removeValue(forKey: ObjectIdentifier(connection)) else { return }
+        noteVisibleViewers()
         refreshStatsTimer()
         guard !viewers.values.contains(where: { $0.key == entry.key }) else {
             refreshBacklog(entry.key)
@@ -123,6 +127,14 @@ final class WebLyricsScreenHub {
     /// 这一尺寸的网页里只要有一个看得见就照常出帧,全看不见时降到暂停那一档。
     private func refreshVisibility(_ key: Key) {
         renderers[key]?.setViewersVisible(viewers.values.contains { $0.key == key && $0.visible })
+        noteVisibleViewers()
+    }
+
+    private func noteVisibleViewers() {
+        let visible = viewers.values.contains { $0.visible }
+        guard visible != hasVisibleViewer else { return }
+        hasVisibleViewer = visible
+        visibleViewersChanged.send()
     }
 
     private func broadcastText(_ text: String, for key: Key) {
@@ -292,9 +304,11 @@ final class WebLyricsScreenRenderer {
     private var moreMenuTrack: String?
     /// 上一次发给网页的链接位置,没变就不重发。
     private var sentLinks: String?
+    /// 上次报出去的链接里有歌词末尾署名的。换到不用署名的歌后还要再报一次,把它们撤掉。
+    private var sentCreditLinks = false
     /// 「你的常听」两排分段的选择(同歌词窗口的默认:歌曲、近 7 天)。
-    private var chartKind: LastfmStatsService.ChartKind = .tracks
-    private var chartPeriod: LastfmStatsService.Period = .week
+    private var chartKind: ListeningChartKind = .tracks
+    private var chartPeriod: ListeningChartPeriod = .week
     /// 简介正文滚到哪了。
     private var panelScroll: CGFloat = 0
     /// 「显示简介」打开时读的歌词来源与平台链接(同歌词窗口 `loadInfoPanelDetails`),换歌、缓存内容版本变了时重读。
@@ -392,14 +406,10 @@ final class WebLyricsScreenRenderer {
             NSApp.publisher(for: \.effectiveAppearance).sink { [weak self] _ in self?.scheduleCommit() },
             PlaybackCoordinator.shared.$soundVolume.removeDuplicates().sink { [weak self] _ in self?.scheduleCommit() },
             PlaybackCoordinator.shared.$trackLyricsOffsetMs.removeDuplicates().sink { [weak self] _ in self?.scheduleCommit() },
-            LastfmStatsService.shared.$nowPlayingCount.removeDuplicates().sink { [weak self] _ in self?.scheduleCommit() },
+            ListeningStatsHub.shared.objectWillChange.sink { [weak self] _ in self?.scheduleCommit() },
             moreMenu.objectWillChange.sink { [weak self] _ in self?.scheduleCommit() },
-            LastfmLoveModel.shared.objectWillChange.sink { [weak self] _ in self?.scheduleCommit() },
+            ListeningLoveCoordinator.shared.objectWillChange.sink { [weak self] _ in self?.scheduleCommit() },
             EditorialNotesStore.shared.objectWillChange.sink { [weak self] _ in self?.scheduleCommit() },
-            LastfmStatsService.shared.objectWillChange.sink { [weak self] _ in
-                guard let self, self.menu == .charts || self.menu == .info else { return }
-                self.scheduleCommit()
-            },
         ]
     }
 
@@ -418,7 +428,7 @@ final class WebLyricsScreenRenderer {
 
     func stop() {
         EditorialNotesStore.shared.release()
-        if moreMenuTrack != nil { LastfmLoveModel.shared.release() }
+        if moreMenuTrack != nil { ListeningLoveCoordinator.shared.release() }
         moreMenuTrack = nil
         timer?.invalidate()
         timer = nil
@@ -636,21 +646,21 @@ final class WebLyricsScreenRenderer {
             menu = .editorial(kind)
         case .showCharts:
             menu = .charts
-            LastfmStatsService.shared.refreshChart(kind: chartKind, period: chartPeriod)
+            ListeningStatsHub.shared.source?.refreshChart(kind: chartKind, period: chartPeriod)
         case let .chartKind(kind):
             chartKind = kind
-            LastfmStatsService.shared.refreshChart(kind: chartKind, period: chartPeriod)
+            ListeningStatsHub.shared.source?.refreshChart(kind: chartKind, period: chartPeriod)
         case let .chartPeriod(period):
             chartPeriod = period
-            LastfmStatsService.shared.refreshChart(kind: chartKind, period: chartPeriod)
+            ListeningStatsHub.shared.source?.refreshChart(kind: chartKind, period: chartPeriod)
         case .chartRetry:
-            LastfmStatsService.shared.refreshChart(kind: chartKind, period: chartPeriod)
+            ListeningStatsHub.shared.source?.refreshChart(kind: chartKind, period: chartPeriod)
         case let .chartRow(index):
-            if let entries = LastfmStatsService.shared.chart(chartKind, chartPeriod), entries.indices.contains(index) {
+            if let entries = ListeningStatsHub.shared.source?.chart(chartKind, chartPeriod), entries.indices.contains(index) {
                 LyricsMoreMenuModel.openChartEntry(entries[index], kind: chartKind)
             }
         case .lastfmLove:
-            LastfmLoveModel.shared.toggle()
+            ListeningLoveCoordinator.shared.toggle()
         case .platform:
             menu = .none
         }
@@ -660,18 +670,18 @@ final class WebLyricsScreenRenderer {
         guard !list.isHidden, listFrame.contains(p),
               let index = list.lineIndex(at: NSPoint(x: p.x - listFrame.minX, y: p.y - listFrame.minY)),
               playback.allLines.indices.contains(index) else { return }
-        // 减去当前歌词偏移,同歌词窗口的 onTapLine
-        PlaybackCoordinator.shared.seek(
-            toMs: max(0, playback.allLines[index].timeMs - PlaybackCoordinator.shared.currentLyricsOffsetMs))
+        PlaybackCoordinator.shared.seek(toLyricsMs: playback.allLines[index].timeMs)
     }
 
-    /// 执行了返回 true。播放控制被拦下时上一首 / 播放 / 下一首不执行;随机、循环只在画出来时能点。
+    /// 执行了返回 true。播放控制被拦下时上一首 / 播放 / 下一首不执行,播放器标成不可用的那颗也不执行;随机、循环只在画出来时能点。
     private func perform(_ button: WebLyricsControlsLayout.Button) -> Bool {
         let mode = playback.playbackMode
         let options = playback.playbackModeOptions
         switch button {
         case .previous, .playPause, .next:
-            guard playback.controlsWithheldReason == nil else { return false }
+            guard playback.controlsWithheldReason == nil,
+                  !(button == .previous && playback.blockedCommands.contains(.previous)),
+                  !(button == .next && playback.blockedCommands.contains(.next)) else { return false }
             switch button {
             case .previous: MusicPlaybackController.previousTrack()
             case .next: MusicPlaybackController.nextTrack()
@@ -693,9 +703,13 @@ final class WebLyricsScreenRenderer {
 
     private var width: CGFloat { CGFloat(viewport.width) }
     private var height: CGFloat { CGFloat(viewport.height) }
-    /// 封面边长照歌词窗口按宽度算,另按高度封顶:左栏整组约「封面 + 160」高、居中后再上挪 `paneVerticalOffset`,
-    /// 又宽又矮的画面(手机横放)只按宽度算会把封面上缘挤出画面。歌词窗口有最小高度,碰不到。
-    private var coverWidth: CGFloat { max(80, min(width * 0.279, 460, height - 216)) }
+    /// 封面边长照歌词窗口按宽度算,另按高度封顶:左栏整组约「封面 + 160」高(「歌名大小」放大后再加 `titleExtraHeight`)、
+    /// 居中后再上挪 `paneVerticalOffset`,又宽又矮的画面(手机横放)只按宽度算会把封面上缘挤出画面。歌词窗口有最小高度,碰不到。
+    private var coverWidth: CGFloat { max(80, min(width * 0.279, 460, height - 216 - titleExtraHeight)) }
+    /// 歌名、「歌手 — 专辑」两行比 100% 时多出来的高(「歌名大小」)。
+    private var titleExtraHeight: CGFloat {
+        LyricsWindowTitleScale.Metrics(factor: playback.fullTitleScale).height - LyricsWindowTitleScale.Metrics().height
+    }
     private var arrangement: WebLyricsViewport.Arrangement { viewport.arrangement }
     /// 安全区四边(点):背景铺满整幅,顶上那一块、歌词左右边距、胶囊和右下一排让开这几条边。
     private var safeTop: CGFloat { CGFloat(viewport.safeArea.top) }
@@ -710,7 +724,8 @@ final class WebLyricsScreenRenderer {
     private var phoneStackedPaneRect: CGRect {
         let side = min(width * 0.56, height * 0.3).rounded()
         return CGRect(x: ((width - side) / 2).rounded(), y: 16 + safeTop, width: side,
-                      height: WebLyricsPlayerPane.columnHeight(width: side, controlScale: playback.fullControlScale))
+                      height: WebLyricsPlayerPane.columnHeight(width: side, controlScale: playback.fullControlScale,
+                                                               titleScale: playback.fullTitleScale))
     }
     private var listX: CGFloat { width * 0.111 + coverWidth }
     /// 左栏在画面里的框(左上为原点,y 向下,同指针坐标);设给图层时经 `wrapperFrame` 翻一次。
@@ -745,7 +760,7 @@ final class WebLyricsScreenRenderer {
             let top = phoneStackedPaneRect.maxY + 16
             return CGRect(x: 0, y: top, width: width, height: height - top)
         case .compact:
-            let top = WebLyricsPlayerPane.compactHeaderBottom + safeTop + 12
+            let top = WebLyricsPlayerPane.compactHeaderBottom(titleScale: playback.fullTitleScale) + safeTop + 12
             return CGRect(x: 0, y: top, width: width, height: height - top)
         }
     }
@@ -891,6 +906,8 @@ final class WebLyricsScreenRenderer {
         // 不手动跑一次就是零尺寸遮罩,整列歌词被遮掉。
         list.layoutSubtreeIfNeeded()
         backdrop.layoutSubtreeIfNeeded()
+        // 末尾的署名跟着歌词滚,露出来、挪了位置、控件收起露出都要重报。
+        if playback.lyricsCredit != nil || sentCreditLinks { sendLinks() }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let backdropLayer = backdrop.layer, !backdropLayer.isHidden { DetachedLayerTree.assemble(backdrop) }
@@ -973,6 +990,7 @@ final class WebLyricsScreenRenderer {
         let state = LyricsWindowEmptyState.resolve(.init(
             hasTitle: !isIdle, isAdBreak: playback.isCurrentTrackAdBreak, isRadioTalkBreak: playback.isRadioTalkBreak,
             isInstrumental: playback.isCurrentTrackInstrumental, hasNoLyrics: playback.currentTrackHasNoLyrics,
+            usesTranscript: playback.currentTrackUsesTranscript,
             engineNotRunning: playback.engineNotRunning, engineNetworkDown: playback.engineNetworkDown, hasLyricsContent: playback.hasLyricsContent,
             isPlaying: playback.isPlayingNow))
         let showsList = !isIdle && !lyricsOnHold && !playback.allLines.isEmpty
@@ -1031,13 +1049,16 @@ final class WebLyricsScreenRenderer {
                     repeatActive: playback.playbackMode == .repeatOne || playback.playbackMode == .repeatAll,
                     repeatOne: playback.playbackMode == .repeatOne,
                     withheld: playback.controlsWithheldReason != nil,
+                    previousOpacity: playback.commandOpacity(.previous),
+                    nextOpacity: playback.commandOpacity(.next),
                     activeFill: onArtwork ? NSColor.white.withAlphaComponent(0.22)
                         : resolved(.primary).withAlphaComponent(0.12),
                     reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion),
                 favorited: playback.isFavorited,
                 countText: countText,
                 onArtwork: onArtwork,
-                controlScale: playback.fullControlScale))
+                controlScale: playback.fullControlScale,
+                titleScale: playback.fullTitleScale))
         }
         syncMoreMenu()
         let primary = onArtwork ? NSColor.white : resolved(.primary)
@@ -1089,7 +1110,7 @@ final class WebLyricsScreenRenderer {
             // 手机竖放不画滚动指示条:上面那一列居中,右缘一根条跟它不搭
             list.apply(LyricsLayerList.Spec(
                 lines: playback.allLines, gapMarkers: playback.lyricsGapMarkersByIndex, songwriters: playback.songwriters,
-                style: style, lineSpacing: tuning.lineSpacing(fs), extraLineSpacingEm: tuning.extraLineSpacingEm,
+                credit: playback.lyricsCredit, style: style, lineSpacing: tuning.lineSpacing(fs), extraLineSpacingEm: tuning.extraLineSpacingEm,
                 depth: tuning.depth, showsScrollIndicator: arrangement != .phoneStacked,
                 indicatorBottomInset: indicatorBottomInset,
                 leading: listLeading, trailing: listTrailing, onArtwork: onArtwork, suspendsBlur: false,
@@ -1107,12 +1128,12 @@ final class WebLyricsScreenRenderer {
     }
 
     /// 「…」菜单刚打开、或开着时换了歌:刷新资料库状态和平台链接(同歌词窗口开菜单时 `moreMenu.refresh`);
-    /// Last.fm「喜欢」那一行开着菜单时才去取状态。
+    /// 「喜欢」那一行开着菜单时才去取状态(`ListeningLoveCoordinator`)。
     private func syncMoreMenu() {
         let track = menu == .more ? "\(playback.title)|\(playback.artist)|\(playback.album)" : nil
         guard track != moreMenuTrack else { return }
-        if moreMenuTrack == nil, track != nil { LastfmLoveModel.shared.retain() }
-        if moreMenuTrack != nil, track == nil { LastfmLoveModel.shared.release() }
+        if moreMenuTrack == nil, track != nil { ListeningLoveCoordinator.shared.retain() }
+        if moreMenuTrack != nil, track == nil { ListeningLoveCoordinator.shared.release() }
         moreMenuTrack = track
         if track != nil { moreMenu.refresh(title: playback.title, artist: playback.artist, album: playback.album) }
     }
@@ -1151,13 +1172,13 @@ final class WebLyricsScreenRenderer {
         if editorial.song != nil { items.append(row(L10n.t("显示歌曲简介"), .showEditorial(.song))) }
         if editorial.artist != nil { items.append(row(L10n.t("显示歌手简介"), .showEditorial(.artist))) }
         if editorial.album != nil { items.append(row(L10n.t("显示专辑简介"), .showEditorial(.album))) }
-        let love = LastfmLoveModel.shared
-        if love.target != nil {
+        let love = ListeningLoveCoordinator.shared
+        if love.available, let service = love.service {
             let loved = love.loved == true
-            items.append(row(L10n.t(loved ? "已在 Last.fm 上喜欢" : "在 Last.fm 上喜欢"), .lastfmLove,
-                             trailing: loved ? "checkmark" : nil))
+            items.append(row(ListeningLoveCoordinator.title(service: service, loved: loved), .lastfmLove,
+                             trailing: love.failed ? "exclamationmark.circle" : (loved ? "checkmark" : nil)))
         }
-        if LastfmStatsService.shared.isConnected { items.append(row(L10n.t("你的常听"), .showCharts)) }
+        if ListeningStatsHub.shared.source != nil { items.append(row(L10n.t("你的常听"), .showCharts)) }
         items.append(.offset)
         return items
     }
@@ -1165,7 +1186,7 @@ final class WebLyricsScreenRenderer {
     /// 「显示简介」各行,同歌词窗口 `trackInfoPanel`:歌名、歌手、专辑、时长、播放器、歌词形态、来源(要链回的源是链接)、本平台的网页,
     /// 连着 Last.fm 时再加累计次数与首次 / 上次收听。
     private func infoRows() -> [WebLyricsInfoRow] {
-        let track = "\(playback.title)|\(playback.artist)|\(playback.album)"
+        let track = "\(playback.title)|\(playback.artist)|\(playback.album)|\(ListeningStatsHub.shared.nowPlayingIsSpoken)"
         // 来源和链接是引擎换歌后几秒才写进缓存的,解码上来之前读到的是空的:内容版本变了也重读,计数只在换歌时刷新。
         let version = LocalPlaybackSource.shared.enrichContentVersion
         if infoDetails?.track != track || infoDetails?.version != version {
@@ -1173,9 +1194,9 @@ final class WebLyricsScreenRenderer {
             let sourceInfo = EnrichCacheReader.sourceInfo(artist: playback.artist, title: playback.title, album: playback.album)
             infoDetails = (track, version, sourceInfo?.lyricsSource, sourceInfo?.lyricsSourceLink,
                            EnrichCacheReader.platformLinks(artist: playback.artist, title: playback.title, album: playback.album))
-            if trackChanged, !playback.title.isEmpty, LastfmStatsService.shared.isConnected {
-                LastfmStatsService.shared.refreshNowPlayingCount(title: playback.title, artist: playback.artist)
-                LastfmStatsService.shared.refreshNowPlayingSpan(title: playback.title, artist: playback.artist)
+            if trackChanged, !playback.title.isEmpty, let stats = ListeningStatsHub.shared.nowPlayingSource {
+                stats.refreshNowPlayingCount(title: playback.title, artist: playback.artist)
+                stats.refreshNowPlayingSpan(title: playback.title, artist: playback.artist)
             }
         }
         let lyricsKind: String = {
@@ -1202,19 +1223,21 @@ final class WebLyricsScreenRenderer {
         }
         rows.append(.init(label: L10n.t("歌词"), value: lyricsKind))
         if let source = infoDetails?.source, !source.isEmpty {
-            // 同歌词窗口:要链回的源(Megalobiz、AMLL)存了歌词页时是链接,网页在看副屏的那台设备上打开。
+            // 同歌词窗口:要链回的源(`LyricsSourceLink.pageHosts`)存了歌词页时是链接,网页在看副屏的那台设备上打开。
             rows.append(.init(label: L10n.t("来源"), value: sourceDisplayName(source), link: infoDetails?.sourceLink))
+            if let credit = playback.lyricsCredit, !credit.submitter.isEmpty {
+                rows.append(.init(label: L10n.t("提交者"), value: credit.submitter, link: credit.submitterURL))
+            }
         }
         if let link = infoDetails?.links?.songLink(forPlayerBundleID: PlaybackCoordinator.shared.resolvedPlayerBundleID,
                                                    webPlatformID: PlaybackCoordinator.shared.resolvedWebPlatformID) {
             rows.append(.init(label: L10n.t("网页"), value: LyricsWindowView.platformDisplayName(link.platform), link: link.url))
         }
-        let stats = LastfmStatsService.shared
-        if stats.isConnected {
+        if let stats = ListeningStatsHub.shared.nowPlayingSource {
             if let n = stats.nowPlayingCount {
                 rows.append(.init(label: L10n.t("累计"), value: String(format: L10n.t("第 %@ 次收听"), "\(n)")))
             }
-            if let span = stats.nowPlayingSpan, span.total > 0 {
+            if let span = stats.nowPlayingSpanDates {
                 if let first = span.first {
                     rows.append(.init(label: L10n.t("首次收听"),
                                       value: first.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: L10n.locale))))
@@ -1228,17 +1251,30 @@ final class WebLyricsScreenRenderer {
         return rows
     }
 
+    /// 「你的常听」读统计来源那一边(`ListeningStatsHub.source`),档名跟着它的叫法。
     private func chartsState() -> WebLyricsChartsState {
-        let stats = LastfmStatsService.shared
+        guard let stats = ListeningStatsHub.shared.source else {
+            return WebLyricsChartsState(kind: chartKind, period: chartPeriod, entries: nil, loading: false, failed: false)
+        }
         return WebLyricsChartsState(kind: chartKind, period: chartPeriod, entries: stats.chart(chartKind, chartPeriod),
                                     loading: stats.chartLoading(chartKind, chartPeriod),
-                                    failed: stats.chartFailed(chartKind, chartPeriod))
+                                    failed: stats.chartFailed(chartKind, chartPeriod),
+                                    computing: stats.chartComputing(chartKind, chartPeriod),
+                                    periodNames: ListeningChartPeriod.allCases.map { stats.chartPeriodName($0) })
     }
 
-    /// 菜单里平台页那几行的位置(画面相对坐标)和网址,变了就告诉网页:手机浏览器只肯在手指抬起那一刻开新标签页,
+    /// 菜单里平台页那几行、歌词末尾署名的位置(画面相对坐标)和网址,变了就告诉网页:手机浏览器只肯在手指抬起那一刻开新标签页,
     /// 等 App 回话再开会被拦掉,所以由网页自己判、自己开,在看副屏的那台设备上打开。
     private func sendLinks() {
-        let items: [[Any]] = chrome.linkTargets.map { target in
+        var targets = chrome.linkTargets
+        sentCreditLinks = false
+        // 控件收着时点一下只唤出控件,同点歌词(见 19 章决策 16)。
+        if menu == .none, chromeShown, lyricsPaneVisible, !list.isHidden {
+            let credits = list.visibleCreditLinks()
+            sentCreditLinks = !credits.isEmpty
+            targets += credits.map { (rect: $0.rect.offsetBy(dx: listFrame.minX, dy: listFrame.minY), url: $0.url) }
+        }
+        let items: [[Any]] = targets.map { target in
             [Double(target.rect.minX / width), Double(target.rect.minY / height),
              Double(target.rect.width / width), Double(target.rect.height / height), target.url.absoluteString]
         }
@@ -1257,7 +1293,7 @@ final class WebLyricsScreenRenderer {
         case .columns:
             break
         case .stacked:
-            let side = min(width * 0.6, height - 216, 520).rounded()
+            let side = min(width * 0.6, height - 216 - titleExtraHeight, 520).rounded()
             paneRect = lyricsPaneVisible
                 ? CGRect(x: stackedSide + safeLeft, y: Self.stackedTop + safeTop,
                          width: width - stackedSide * 2 - safeLeft - safeRight, height: stackedCover)
@@ -1296,19 +1332,19 @@ final class WebLyricsScreenRenderer {
         pane.add(spring, forKey: "lyrimuse.web-lyrics-pane-x")
     }
 
-    /// 时间行正中的「收听次数」(连了 Last.fm 才有),同歌词窗口 `NowPlayingCountBadge`;换歌时请它取一次数。
+    /// 时间行正中的「收听次数」(统计来源那一边有数时才有),同歌词窗口 `NowPlayingCountBadge`;换歌、换了数据源时请它取一次数。
     private var countText: String? {
-        guard LastfmStatsService.shared.isConnected, !playback.title.isEmpty,
-              let n = LastfmStatsService.shared.nowPlayingCount else { return nil }
+        guard !playback.title.isEmpty, let n = ListeningStatsHub.shared.nowPlayingSource?.nowPlayingCount else { return nil }
         return String(format: L10n.t("收听次数：%@"), "\(n)")
     }
 
     private func refreshCount() {
-        let key = "\(playback.artist)|\(playback.title)"
+        let hub = ListeningStatsHub.shared
+        let key = "\(playback.artist)|\(playback.title)|\(hub.currentService?.rawValue ?? "")|\(hub.nowPlayingIsSpoken)"
         guard key != countKey else { return }
         countKey = key
-        guard !playback.title.isEmpty, LastfmStatsService.shared.isConnected else { return }
-        LastfmStatsService.shared.refreshNowPlayingCount(title: playback.title, artist: playback.artist)
+        guard !playback.title.isEmpty, let stats = hub.nowPlayingSource else { return }
+        stats.refreshNowPlayingCount(title: playback.title, artist: playback.artist)
     }
 
     private func applyBackground(onArtwork: Bool) {
@@ -1360,6 +1396,7 @@ final class WebLyricsScreenRenderer {
         case .radioTalk: return L10n.t("口白")
         case .instrumental: return L10n.t("纯音乐")
         case .noLyrics: return L10n.t("暂无歌词")
+        case .noTranscript: return L10n.t("暂无文字稿")
         case .engineNotRunning: return L10n.t("歌词引擎未运行")
         case .networkDown: return L10n.t("网络连接失败")
         case .searching: return L10n.t("搜索歌词中…")
@@ -1718,7 +1755,11 @@ final class WebLyricsPlayerPane: CALayer {
     static let compactSide: CGFloat = 24
     static let compactTop: CGFloat = 16
     static let compactCover: CGFloat = 44
-    static var compactHeaderBottom: CGFloat { compactTop + compactCover }
+    /// 顶上那一行的高:小封面和歌名两行里高的那个(「歌名大小」放大后两行比封面高,封面在这一行里竖直居中)。
+    static func compactHeaderHeight(titleScale: CGFloat) -> CGFloat {
+        max(compactCover, LyricsWindowTitleScale.Metrics(factor: titleScale).height)
+    }
+    static func compactHeaderBottom(titleScale: CGFloat) -> CGFloat { compactTop + compactHeaderHeight(titleScale: titleScale) }
     /// 底部播放条离画面下缘、左右缘的距离。
     static let compactBarMargin: CGFloat = 12
 
@@ -1748,6 +1789,8 @@ final class WebLyricsPlayerPane: CALayer {
         var onArtwork: Bool
         /// 「控件大小」的倍数(歌词窗口完整尺寸那一档):播放键、标题旁圆钮跟着放大。
         var controlScale: CGFloat
+        /// 「歌名大小」的倍数(歌词窗口完整尺寸那一档):歌名、歌手两行跟着放大。
+        var titleScale: CGFloat
 
         /// 前景色是深色(浅色外观、没有封面背景),底部播放条的底跟着取浅色。
         var isDarkPrimary: Bool {
@@ -1762,6 +1805,9 @@ final class WebLyricsPlayerPane: CALayer {
         var repeatActive: Bool
         var repeatOne: Bool
         var withheld: Bool
+        /// 播放器把那条指令标成不可用时上一首 / 下一首各自再乘的一档(`PlayerCommandDimming.commandOpacity`)。
+        var previousOpacity: Double
+        var nextOpacity: Double
         /// 随机 / 循环点亮时那圈胶囊底的颜色。
         var activeFill: NSColor
         var reduceMotion: Bool
@@ -1870,8 +1916,9 @@ final class WebLyricsPlayerPane: CALayer {
 
     /// 「封面在上」那一列整组多高:封面 + 歌名两行 + 进度、时间 + 播放键,间距照歌词窗口左栏。`layoutColumn` 和手机竖放时
     /// 顶上那一块的高都按它,两处不各算一遍。
-    static func columnHeight(width w: CGFloat, controlScale: CGFloat) -> CGFloat {
-        w + 19 + 41 + 19 + 6 + 5 + 13 + 17 + controlsHeight(width: w, controlScale: controlScale)
+    static func columnHeight(width w: CGFloat, controlScale: CGFloat, titleScale: CGFloat) -> CGFloat {
+        w + 19 + LyricsWindowTitleScale.Metrics(factor: titleScale).height + 19 + 6 + 5 + 13 + 17
+            + controlsHeight(width: w, controlScale: controlScale)
     }
 
     /// 播放键那一行的高:播放字形的字号 × 1.21。
@@ -1883,12 +1930,12 @@ final class WebLyricsPlayerPane: CALayer {
     private func layoutColumn(_ next: Content, scale: CGFloat) {
         let w = bounds.width
         let controlsHeight = Self.controlsHeight(width: w, controlScale: next.controlScale)
-        let total = Self.columnHeight(width: w, controlScale: next.controlScale)
+        let total = Self.columnHeight(width: w, controlScale: next.controlScale, titleScale: next.titleScale)
         let top = ((next.height - total) / 2 - next.verticalOffset).rounded()
         placeCover(next, side: w, origin: CGPoint(x: 0, y: top), small: false)
         var y = top + w + 19
         layoutTitleRow(next, x: 0, rowTop: y, width: w, scale: scale)
-        y += 22 - 3 + 22 + 19
+        y += LyricsWindowTitleScale.Metrics(factor: next.titleScale).height + 19
         y = layoutProgress(next, x: 0, barTop: y, width: w, scale: scale)
         layoutControls(next, x: 0, width: w, rowTop: y + 13 + 17, rowHeight: controlsHeight, scale: scale)
     }
@@ -1900,22 +1947,25 @@ final class WebLyricsPlayerPane: CALayer {
         let x = side + 24
         let w = bounds.width - x
         let controlsHeight = Self.controlsHeight(width: w, controlScale: next.controlScale)
-        let total = 41 + 18 + 6 + 5 + 13 + 16 + controlsHeight
+        let titleHeight = LyricsWindowTitleScale.Metrics(factor: next.titleScale).height
+        let total = titleHeight + 18 + 6 + 5 + 13 + 16 + controlsHeight
         var y = ((side - total) / 2).rounded()
         layoutTitleRow(next, x: x, rowTop: y, width: w, scale: scale)
-        y += 41 + 18
+        y += titleHeight + 18
         y = layoutProgress(next, x: x, barTop: y, width: w, scale: scale)
         layoutControls(next, x: x, width: w, rowTop: y + 13 + 16, rowHeight: controlsHeight, scale: scale)
     }
 
-    /// 手机:顶上一行小封面 + 歌名(两行跟封面竖直居中);底部一块圆角底装进度、时间、播放键,左右、下缘各留 12,
-    /// 里面左右 14。都从安全区量起,底部横条比 12 高时播放条贴着它上面。
+    /// 手机:顶上一行小封面 + 歌名(两行跟封面竖直居中,这一行的高见 `compactHeaderHeight`);底部一块圆角底装进度、时间、
+    /// 播放键,左右、下缘各留 12,里面左右 14。都从安全区量起,底部横条比 12 高时播放条贴着它上面。
     private func layoutCompact(_ next: Content, scale: CGFloat) {
         let safe = next.safeArea
         let side = Self.compactSide + CGFloat(safe.left), top = Self.compactTop + CGFloat(safe.top), c = Self.compactCover
-        placeCover(next, side: c, origin: CGPoint(x: side, y: top), small: true)
+        let header = Self.compactHeaderHeight(titleScale: next.titleScale)
+        let titleHeight = LyricsWindowTitleScale.Metrics(factor: next.titleScale).height
+        placeCover(next, side: c, origin: CGPoint(x: side, y: (top + (header - c) / 2).rounded()), small: true)
         let x = side + c + 12
-        layoutTitleRow(next, x: x, rowTop: (top + (c - 41) / 2).rounded(),
+        layoutTitleRow(next, x: x, rowTop: (top + (header - titleHeight) / 2).rounded(),
                        width: bounds.width - Self.compactSide - CGFloat(safe.right) - x, scale: scale)
         let margin = Self.compactBarMargin
         let barLeft = margin + CGFloat(safe.left)
@@ -2024,9 +2074,10 @@ final class WebLyricsPlayerPane: CALayer {
         transportGroup.add(a, forKey: "lyrimuse.web-transport-fade")
     }
 
-    /// 标题行(同 `trackInfoRow`):左边歌名、歌手两行跑马灯(各 22 高、叠 −3,左端渐隐 24、右端 32),右边 26 的圆钮
-    /// 星、「…」间隔 8,跟两行字整体竖直居中;字和圆钮之间至少 12 + 8 + 12。圆底有封面背景时白 0.16、否则前景色 0.08,
-    /// 字形 14pt 半粗、前景色 0.9。圆钮和字形按「控件大小」放大,左栏放不下时收小、歌名至少留 80(同歌词窗口,07 章决策 200;19 章决策 48)。
+    /// 标题行(同 `trackInfoRow`):左边歌名、歌手两行跑马灯(100% 时各 22 高、叠 −3,按「歌名大小」放大,尺寸同歌词窗口那一份
+    /// `LyricsWindowTitleScale.Metrics`;左端渐隐 24、右端 32),右边 26 的圆钮星、「…」间隔 8,跟两行字整体竖直居中;
+    /// 字和圆钮之间至少 12 + 8 + 12。圆底有封面背景时白 0.16、否则前景色 0.08,字形 14pt 半粗、前景色 0.9。
+    /// 圆钮和字形按「控件大小」放大,左栏放不下时收小、歌名至少留 80(同歌词窗口,07 章决策 200;19 章决策 48)。
     private func layoutTitleRow(_ next: Content, x: CGFloat, rowTop y: CGFloat, width w: CGFloat, scale: CGFloat) {
         let factor = LyricsWindowControlScale.titleButtonsFactor(
             columnWidth: w, buttons: next.favorited == nil ? 1 : 2, requested: next.controlScale,
@@ -2036,13 +2087,14 @@ final class WebLyricsPlayerPane: CALayer {
         let buttons: CGFloat = next.favorited == nil ? d : d + 8 + d
         let textWidth = max(40, w - buttons - LyricsWindowControlScale.webTitleRowGaps)
         let animating = !next.controls.reduceMotion
-        titleLayer.show(next.title, font: .systemFont(ofSize: 17, weight: .semibold), color: next.primary,
-                        frame: CGRect(x: x, y: y, width: textWidth, height: 22), scale: scale,
+        let text = LyricsWindowTitleScale.Metrics(factor: next.titleScale)
+        titleLayer.show(next.title, font: .systemFont(ofSize: text.titleFontSize, weight: .semibold), color: next.primary,
+                        frame: CGRect(x: x, y: y, width: textWidth, height: text.lineHeight), scale: scale,
                         leadingFade: 24, trailingFade: 32, animating: animating)
-        artistLayer.show(next.artistAlbum, font: .systemFont(ofSize: 15.5), color: next.secondary,
-                         frame: CGRect(x: x, y: y + 19, width: textWidth, height: 22), scale: scale,
+        artistLayer.show(next.artistAlbum, font: .systemFont(ofSize: text.subtitleFontSize), color: next.secondary,
+                         frame: CGRect(x: x, y: y + text.subtitleTop, width: textWidth, height: text.lineHeight), scale: scale,
                          leadingFade: 24, trailingFade: 32, animating: animating)
-        let centerY = y + 41 / 2
+        let centerY = y + text.height / 2
         let fill = (next.onArtwork ? NSColor.white.withAlphaComponent(0.16) : next.primary.withAlphaComponent(0.08)).cgColor
         let ink = next.primary.withAlphaComponent(0.9)
         moreButtonFrame = CGRect(x: x + w - d, y: centerY - d / 2, width: d, height: d)
@@ -2134,9 +2186,9 @@ final class WebLyricsPlayerPane: CALayer {
         let mainOpacity: Float = c.withheld ? Float(PlaybackCoordinator.withheldControlOpacity) : 1
         let items: [(WebLyricsControlsLayout.Button, String, CGFloat, Float, Bool)] = [
             (.shuffle, "shuffle", layout.modeFontSize, c.shuffleActive ? 1 : 0.55, c.shuffleShown),
-            (.previous, "backward.fill", layout.skipFontSize, 0.72 * mainOpacity, true),
+            (.previous, "backward.fill", layout.skipFontSize, 0.72 * mainOpacity * Float(c.previousOpacity), true),
             (.playPause, next.isPlaying ? "pause.fill" : "play.fill", layout.playFontSize, 0.85 * mainOpacity, true),
-            (.next, "forward.fill", layout.skipFontSize, 0.72 * mainOpacity, true),
+            (.next, "forward.fill", layout.skipFontSize, 0.72 * mainOpacity * Float(c.nextOpacity), true),
             (.repeatMode, c.repeatOne ? "repeat.1" : "repeat", layout.modeFontSize, c.repeatActive ? 1 : 0.55, c.repeatShown),
         ]
         for (button, name, size, opacity, shown) in items {

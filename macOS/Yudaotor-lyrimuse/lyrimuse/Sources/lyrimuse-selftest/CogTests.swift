@@ -1,11 +1,15 @@
 import Foundation
 import LyrimuseCore
 
+private typealias H = CogPlayhead
+private typealias M = CogMenuControl
+private typealias O = CogVolume.StepOutcome
+private typealias S = CogStream
+
 /// Cog:位置那块表(开播、跳转、恢复补 0.33 秒、暂停接上、重发续接、按 Position 滑块校准与量速率)、认滑块、
 /// Playlist 菜单里随机 / 循环两个子菜单的读写计划、音量滑块、失焦时的菜单标题、接线契约。数照真机录到的锚点时序。
 @MainActor
 func runCogTests() {
-    typealias H = CogPlayhead
     let t0 = Date(timeIntervalSinceReferenceDate: 1000)
     func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
     func anchor(_ el: Double, _ s: Double, playing: Bool = true, track: String = "a") -> H.Anchor {
@@ -34,6 +38,12 @@ func runCogTests() {
         expectEqual([carried.kind == .paused, carried.pausedPosition.map { near($0, 5) } == true, carried.sampleAt == nil],
                     [true, true, true], "Cog 表: 刚报停、锚点还是在放时那份,停在表推到现在的位置")
         expectEqual(H.position(carried, now: at(30)), 5, "Cog 表: 暂停中位置不走")
+        expectEqual([H.sameAnchor(anchor(42.5, 5), anchor(42.5 + 0.0000004, 5)), H.sameAnchor(anchor(42.5, 5), anchor(42.50001, 5))],
+                    [true, false], "Cog 表: 单问那份进度是原始浮点,跟整微秒差不到 2 微秒算同一份,差 10 微秒不算")
+        let mid = H.advance(nil, anchor: anchor(12, 0), now: at(0))
+        let mixedPause = H.advance(mid, anchor: anchor(12 + 0.0000004, 0, playing: false), now: at(5))
+        expectEqual([mixedPause.kind == .paused, mixedPause.pausedPosition.map { near($0, 17) } == true], [true, true],
+                    "Cog 表: 单问那份刚报停的锚点(进度差不到 1 微秒)照样停在表推到现在的位置")
 
         let paused = H.advance(nil, anchor: anchor(20, 0, playing: false), now: at(0))
         expectEqual(paused.pausedPosition.map { near($0, 20.33) }, true, "Cog 表: 没有表时暂停锚点补上恢复那 0.33 秒")
@@ -57,6 +67,16 @@ func runCogTests() {
         let pausedSeek = H.advance(carriedPause, anchor: anchor(30, 20, playing: false), now: at(20))
         expectEqual([pausedSeek.kind == .paused, pausedSeek.pausedPosition == 30], [true, true],
                     "Cog 表: 停着时跳到别处,停住的位置就是跳到的值、不补")
+        // 停着时 Lyrimuse 自己往回跳不到 0.8 秒:报的就是目标,不当补发的旧值再补 0.33 秒。
+        let own = H.sought(pausedSeek, to: 29.6)
+        let ownLanded = H.advance(own, anchor: anchor(29.6, 40, playing: false), now: at(40))
+        expectEqual([own, ownLanded].map { $0.pausedPosition.map { near($0, 29.6) } == true }, [true, true],
+                    "Cog 表: 停着时自己跳转,停在目标上")
+        let ownElsewhere = H.advance(ownLanded, anchor: anchor(50, 42, playing: false), now: at(42))
+        expectEqual([ownElsewhere.pausedPosition == 50, ownElsewhere.soughtPosition == nil], [true, true], "Cog 表: 之后在 Cog 里拖到别处照它报的")
+        let ownResumed = H.advance(ownLanded, anchor: anchor(29.6, 45), now: at(45))
+        expectEqual([ownResumed.kind == .resume, ownResumed.soughtPosition == nil], [true, true], "Cog 表: 恢复后目标作废")
+        expectEqual(H.sought(seek, to: 3), seek, "Cog 表: 在放时自己跳转不动表,照它报的锚点")
         expectEqual(H.advance(carriedPause, anchor: anchor(12.2, 13, playing: false), now: at(13)).pausedPosition.map { near($0, 12.53) }, true,
                     "Cog 表: 停住后补发的暂停锚点(停住位置往下 0.8 秒内)照旧补 0.33 秒")
         let seekResume = H.advance(pausedSeek, anchor: anchor(30, 25), now: at(25))
@@ -149,7 +169,6 @@ func runCogTests() {
                      CogVolume.isVolumeSlider(description: "Position", min: 0, max: 100),
                      CogVolume.isVolumeSlider(description: nil, min: 0, max: 100)],
                     [false, false, false], "Cog 音量: 取值不是 0~100、描述不是音量都不认")
-        typealias O = CogVolume.StepOutcome
         expectEqual([CogVolume.direction(target: 50, current: 50), CogVolume.direction(target: 60, current: 50),
                      CogVolume.direction(target: 40, current: 50)], [nil, true, false],
                     "Cog 音量: 到了不按,要大按 Volume Up,要小按 Volume Down")
@@ -197,7 +216,6 @@ func runCogTests() {
 
     // ---- 随机 / 循环 ----
     do {
-        typealias M = CogMenuControl
         expectEqual([M.mode(repeat: .all, shuffle: .off), M.mode(repeat: .album, shuffle: .off),
                      M.mode(repeat: .one, shuffle: .off), M.mode(repeat: .off, shuffle: .off),
                      M.mode(repeat: .one, shuffle: .all), M.mode(repeat: .off, shuffle: .albums)],
@@ -235,7 +253,6 @@ func runCogTests() {
 
     // ---- 放网络流:标题分三种、电台每首自己的表(数照本机 ICY 测试台开头多推 4 秒那一轮录到的锚点) ----
     do {
-        typealias S = CogStream
         let cog = S.bundleID
         expectEqual([S.kind(bundleID: cog, title: "radio", artist: nil, duration: 0) == .placeholder,
                      S.kind(bundleID: cog, title: "Some Title Only", artist: "", duration: 0) == .placeholder,
@@ -436,7 +453,7 @@ func runCogTests() {
         expectEqual(sourceHas(sourceText("lyrimuse/UI/IdlePlaybackActions.swift"), "case .swinsian, .kuwo, .cog: PlayerProcess.pid(bundleID: player.bundleIdentifier) != nil"),
                     true, "Cog 接线: 停播页只在它开着时给继续播放")
         expectEqual(sourceHas(sourceBody("public static func applied(to snapshot: MediaControlSnapshot?", in: sourceText("LyrimuseCore/Local/PlayerOpenFile.swift")),
-                              "bundleIDs.contains(bundleID),\n!playsNetworkStream(bundleID: bundleID, duration: snapshot.duration),")
+                              "guard !playsNetworkStream(bundleID: bundleID, duration: snapshot.duration) else {")
                         && sourceHas(sourceBody("public static func playsNetworkStream(", in: sourceText("LyrimuseCore/Local/PlayerOpenFile.swift")),
                                      "return CogStream.isNetworkStream(bundleID: bundleID, duration: duration)"),
                     true, "Cog 接线: 按开着的文件认曲目跳过放流(同名本机文件的时长不套到电台里的歌上)")

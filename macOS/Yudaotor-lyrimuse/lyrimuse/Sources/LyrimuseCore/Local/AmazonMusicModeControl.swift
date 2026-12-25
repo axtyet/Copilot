@@ -1,6 +1,8 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// Amazon Music 的随机 / 循环。它没有脚本接口,菜单栏里也没有播放控制;播放条(放起来才出现)上那两颗键
 /// (`button repeat …` / `button shuffle …`,没有文字)能 `AXPress`,但它的网页树不跟着界面刷新,每次按之前都要切一次
@@ -93,9 +95,9 @@ public enum AmazonMusicModeControl {
         return out
     }
 
-    /// 当前档;没有辅助功能权限(按不了键)、日志读不到为 nil。
+    /// 当前档;辅助功能权限没放行它(按不了键)、日志读不到为 nil。
     public static func readMode(logPath: String = AmazonMusicLogWatcher.defaultPath) -> MusicPlaybackController.MusicPlaybackMode? {
-        guard AXIsProcessTrusted() else { return nil }
+        guard AccessibilityAccess.allows(bundleID) else { return nil }
         return readSettings(logPath: logPath)?.mode
     }
 
@@ -240,29 +242,13 @@ public enum AmazonMusicModeControl {
     }
 
     private static func findButton(_ root: AXUIElement, classToken: String) -> AXUIElement? {
-        var visited = 0
-        func walk(_ e: AXUIElement) -> AXUIElement? {
-            visited += 1
-            guard visited < 5000 else { return nil }
-            var role: AnyObject?
-            AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &role)
-            if (role as? String) == kAXButtonRole {
-                var classes: AnyObject?
-                AXUIElementCopyAttributeValue(e, "AXDOMClassList" as CFString, &classes)
-                if let list = classes as? [String], list.contains("button"), list.contains(classToken) { return e }
-            }
-            var children: AnyObject?
-            AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &children)
-            for child in (children as? [AXUIElement]) ?? [] {
-                if let hit = walk(child) { return hit }
-            }
-            return nil
+        TreeWalk.first(in: MenuBarAX.children(root, attribute: kAXWindowsAttribute), limit: 5000,
+                       children: { MenuBarAX.children($0) }) { e, _ in
+            guard MenuBarAX.string(e, kAXRoleAttribute) == kAXButtonRole else { return (true, false) }
+            var classes: AnyObject?
+            AXUIElementCopyAttributeValue(e, "AXDOMClassList" as CFString, &classes)
+            let list = (classes as? [String]) ?? []
+            return (true, list.contains("button") && list.contains(classToken))
         }
-        var windows: AnyObject?
-        AXUIElementCopyAttributeValue(root, kAXWindowsAttribute as CFString, &windows)
-        for window in (windows as? [AXUIElement]) ?? [] {
-            if let hit = walk(window) { return hit }
-        }
-        return nil
     }
 }

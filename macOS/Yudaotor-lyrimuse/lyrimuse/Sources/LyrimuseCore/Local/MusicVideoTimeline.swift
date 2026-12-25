@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// MV 的时间轴换算:把 MV 里「不是音乐」的片段(SponsorBlock 的 `music_offtopic`)扣掉,
 /// MV 播到第 t 秒对应歌曲版的第几秒。歌词源只有歌曲版的时间轴,这个换算让歌词跟上画面。
@@ -123,6 +125,23 @@ public struct MusicVideoTimeline: Equatable, Sendable {
         return -Int((removed * 1000).rounded())
     }
 
+    /// `offsetMs(atVideoMs:)` 反过来:歌曲第 `songMs` 毫秒在视频的哪一刻。正好落在插段停住的那一刻时取插段之前。
+    /// 片头里的歌曲时间是负的,照样给出片头里的那一刻。
+    public func videoMs(atSongMs songMs: Int) -> Int {
+        var removed = 0
+        for c in cuts {
+            let length = Int(((c.end - c.start) * 1000).rounded())
+            if c.start <= Self.edgeSlackSecs {
+                removed += length
+            } else if isMiddle(c), songMs + removed > Int((c.start * 1000).rounded()) {
+                removed += length
+            } else {
+                break
+            }
+        }
+        return songMs + removed
+    }
+
     /// 从歌词判决的候选明细(`DecisionSidecar.loadRecord` 读出的旁路记录)里取歌曲版时长:
     /// 优先取「此刻显示的那份歌词」的来源自报的曲长,取不到就取所有候选曲长的中位数。
     /// MV 本身不报歌曲版时长,这是唯一现成、而且跟显示的歌词同一版本的来源。
@@ -142,5 +161,27 @@ public struct MusicVideoTimeline: Equatable, Sendable {
         guard !all.isEmpty else { return nil }
         let sorted = all.sorted()
         return sorted[sorted.count / 2]
+    }
+}
+
+/// 播放位置和歌词时间轴互换。MV 夹着插段时扣掉的长度随位置变,不能只加减此刻那一个总偏移。见 08 章决策 81。
+public struct LyricsPlaybackClock: Equatable {
+    /// 不随位置变的那部分偏移(基准、单曲微调、歌词自带的)。
+    private let steadyOffsetMs: Int
+    private let timeline: MusicVideoTimeline?
+
+    /// `totalOffsetMs` 是此刻的总偏移,里面已经含了 MV 在此刻位置扣掉的 `musicVideoOffsetMs`。
+    public init(totalOffsetMs: Int, musicVideoOffsetMs: Int, timeline: MusicVideoTimeline?) {
+        steadyOffsetMs = totalOffsetMs - musicVideoOffsetMs
+        self.timeline = timeline
+    }
+
+    public func lyricsMs(atPlaybackMs ms: Int) -> Int {
+        ms + steadyOffsetMs + (timeline?.offsetMs(atVideoMs: ms) ?? 0)
+    }
+
+    public func playbackMs(atLyricsMs ms: Int) -> Int {
+        let songMs = ms - steadyOffsetMs
+        return timeline?.videoMs(atSongMs: songMs) ?? songMs
     }
 }

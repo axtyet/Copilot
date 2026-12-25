@@ -1,5 +1,7 @@
 import Foundation
 import ImageIO
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 系统 Now Playing 那份封面「像不像一张封面」的判定,两处用它,判据只在这里:
 /// - 展示:要不要换成引擎缓存里的高清替代(`reason` / `accepts`,`PlaybackCoordinator.refreshHighResCover`);
@@ -38,7 +40,7 @@ public enum CoverArtReplacementGate {
     }
 
     /// 系统会话里这一首没有封面时,改用引擎按歌手 + 歌名匹配到的那张(`reason` 的 `systemNeverHasArtwork` 传它)。
-    /// 除了从不报封面的播放器,还有放本地文件的 reAMP、VOX、Pine Player、foobar2000、Swinsian、Audirvana、Cog、Serato DJ、IINA:文件里没嵌、同目录也没有封面就没有,匹配到的可能是同一首别的
+    /// 除了从不报封面的播放器,还有放本地文件的 reAMP、VOX、Pine Player、foobar2000、Swinsian、Audirvana、Cog、Serato DJ、IINA、VLC:文件里没嵌、同目录也没有封面就没有,匹配到的可能是同一首别的
     /// 专辑版本,仍比整首占位音符强。见 02 章决策 126。洛雪:有的源给不出封面,系统会话里留着的又是上一首的、到期被清空
     /// (`LocalPlaybackSource.lxMusicArtworkIsPrevious`),见 02 章决策 135。纯函数,selftest 覆盖。
     public static func missingArtworkUsesMatchedCover(bundleID: String?) -> Bool {
@@ -47,7 +49,7 @@ public enum CoverArtReplacementGate {
             || bundleID == PlaybackPlayer.pinePlayer.bundleIdentifier || bundleID == PlaybackPlayer.foobar2000.bundleIdentifier
             || bundleID == PlaybackPlayer.swinsian.bundleIdentifier || bundleID == PlaybackPlayer.audirvana.bundleIdentifier
             || bundleID == PlaybackPlayer.cog.bundleIdentifier || bundleID == PlaybackPlayer.seratoDJ.bundleIdentifier
-            || bundleID == PlaybackPlayer.iina.bundleIdentifier
+            || bundleID == PlaybackPlayer.iina.bundleIdentifier || bundleID == PlaybackPlayer.vlc.bundleIdentifier
     }
 
     /// 长宽比偏离正方形的容差。

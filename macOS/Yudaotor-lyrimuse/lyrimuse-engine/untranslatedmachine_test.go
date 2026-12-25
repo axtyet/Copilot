@@ -80,7 +80,7 @@ func hasLatinOnly(s string) bool {
 // Google 给的只转了简体的行不写进译文;够数时不再去问 MyMemory。
 func TestGooglePseudoTranslationsNotWritten(t *testing.T) {
 	saved := onDeviceTranslator
-	onDeviceTranslator = func(context.Context, string, []string) ([]string, error) { return nil, errOnDeviceUnavailable }
+	onDeviceTranslator = func(context.Context, string, string, []string) ([]string, error) { return nil, errOnDeviceUnavailable }
 	t.Cleanup(func() { onDeviceTranslator = saved })
 	var sent []string
 	pseudoGoogle(t, &sent)
@@ -99,7 +99,7 @@ func TestGooglePseudoTranslationsNotWritten(t *testing.T) {
 // Google 只真翻了一小部分、不够数时,只转了简体的那几行跟没翻的一样交给 MyMemory;MyMemory 给的只转了简体的也不写。
 func TestGooglePseudoTranslationsGoToMyMemory(t *testing.T) {
 	saved := onDeviceTranslator
-	onDeviceTranslator = func(context.Context, string, []string) ([]string, error) { return nil, errOnDeviceUnavailable }
+	onDeviceTranslator = func(context.Context, string, string, []string) ([]string, error) { return nil, errOnDeviceUnavailable }
 	t.Cleanup(func() { onDeviceTranslator = saved })
 	var sent []string
 	pseudoGoogle(t, &sent)
@@ -136,7 +136,7 @@ func TestGooglePseudoTranslationsGoToMyMemory(t *testing.T) {
 // 端上给的只转了简体的行不算翻成:那一组判没翻成,整组交给 Google。
 func TestOnDevicePseudoTranslationsGoToGoogle(t *testing.T) {
 	saved := onDeviceTranslator
-	onDeviceTranslator = func(_ context.Context, _ string, lines []string) ([]string, error) {
+	onDeviceTranslator = func(_ context.Context, _, _ string, lines []string) ([]string, error) {
 		out := make([]string, len(lines))
 		for i, l := range lines {
 			out[i] = toSimplified(l)
@@ -267,22 +267,22 @@ func TestDropUnneededLines(t *testing.T) {
 		"[00:05.00]振动的拼贴画\n[00:06.00]中国女士我爱你\n[00:07.00]哦哦哦\n[00:08.00]Re So So Si C 西拉\n" +
 		"[00:09.00]母带工程师：Dale Becker\n[00:10.00]它代表我的心\n[00:12.00]对不上原文的行"
 	want := "[00:02.00]它代表我的心\n[00:03.00]哈利勒\n[00:05.00]振动的拼贴画\n[00:10.00]它代表我的心\n[00:12.00]对不上原文的行"
-	if got, ok := dropUnneededLines(unneededKey, unneededLyrics, tr, "zh-CN"); !ok || got != want {
+	if got, ok := dropUnneededLines(unneededKey, unneededLyrics, tr, "zh-CN", ""); !ok || got != want {
 		t.Fatalf("got %v %q, want %q", ok, got, want)
 	}
-	if got, ok := dropUnneededLines(unneededKey, unneededLyrics, want, "zh-CN"); ok || got != want {
+	if got, ok := dropUnneededLines(unneededKey, unneededLyrics, want, "zh-CN", ""); ok || got != want {
 		t.Errorf("没有要删的该原样返回: %v %q", ok, got)
 	}
 	none := "[00:01.00]跟着我流程\n[00:06.00]中国女士我爱你"
-	if got, ok := dropUnneededLines(unneededKey, unneededLyrics, none, "zh-CN"); !ok || got != "" {
+	if got, ok := dropUnneededLines(unneededKey, unneededLyrics, none, "zh-CN", ""); !ok || got != "" {
 		t.Errorf("一行不剩该返回空串: %v %q", ok, got)
 	}
-	if got, ok := dropUnneededLines(unneededKey, unneededLyrics, none, "en"); ok || got != none {
+	if got, ok := dropUnneededLines(unneededKey, unneededLyrics, none, "en", ""); ok || got != none {
 		t.Errorf("目标是英文时汉字为主的行要翻,不该删: %v %q", ok, got)
 	}
 	// 抬头按 key 里的歌名认:换一个歌名,那一行就是要翻的英文行
 	header := "[00:00.50]必须做出改变 - 方大同"
-	if got, ok := dropUnneededLines("方大同|Flow|", unneededLyrics, header, "zh-CN"); ok || got != header {
+	if got, ok := dropUnneededLines("方大同|Flow|", unneededLyrics, header, "zh-CN", ""); ok || got != header {
 		t.Errorf("歌名对不上时抬头那一行照常要翻: %v %q", ok, got)
 	}
 }

@@ -713,8 +713,8 @@ enum WebLyricsPages {
               retry = Math.min(retry * 2, 10000);
             };
           }
-          let pointerId = null, lastMove = 0, links = [], downLink = null;
-          // 菜单里平台页那几行:手机浏览器只肯在手指抬起那一刻开新标签页,所以按下、抬起都落在同一行时由网页自己开
+          let pointerId = null, lastMove = 0, links = [], downLink = null, downX = 0, downY = 0;
+          // 菜单里平台页那几行、歌词末尾的署名:手机浏览器只肯在手指抬起那一刻开新标签页,所以按下、抬起都落在同一行时由网页自己开
           function linkAt(u, v) {
             for (const l of links) { if (u >= l[0] && u <= l[0] + l[2] && v >= l[1] && v <= l[1] + l[3]) return l[4]; }
             return null;
@@ -765,6 +765,8 @@ enum WebLyricsPages {
             if (u < 0 || u > 1 || v < 0 || v > 1) return;
             pointerId = e.pointerId;
             downLink = linkAt(u, v);
+            downX = e.clientX;
+            downY = e.clientY;
             try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
             sendPointer('d', e);
             showTouchDot(e);
@@ -792,6 +794,8 @@ enum WebLyricsPages {
           }, { passive: false });
           canvas.addEventListener('pointermove', (e) => {
             if (e.pointerId !== pointerId) return;
+            // 署名跟着歌词滚:拖动之后抬手时它还在手指底下,不算点了它
+            if (downLink && Math.hypot(e.clientX - downX, e.clientY - downY) > 8) downLink = null;
             const now = performance.now();
             if (now - lastMove < 16 || (ws && ws.bufferedAmount > 4096)) return;
             lastMove = now;
@@ -868,14 +872,17 @@ enum WebLyricsPages {
         .w.r { --dir: 270deg; }
         .w > .e { color: #000; -webkit-text-fill-color: currentColor; }
         #card.rainbow .w > .e { color: #000 !important; }
-        #card.rainbow .rb, #card.rainbow .w { -webkit-background-clip: text; background-clip: text; color: transparent !important;
-             background-image: var(--rb); background-size: var(--rbw) 100%; background-repeat: repeat-x; background-attachment: fixed;
+        #card.rainbow .rb > .in, #card.rainbow .w { -webkit-background-clip: text; background-clip: text; color: transparent !important;
+             background-image: var(--rb); background-size: var(--rbw) 100%; background-repeat: repeat-x;
+             background-position-x: calc(0px - var(--rbx, 0px));
              animation: lmRainbow var(--rbs) linear infinite; animation-delay: var(--rbd, 0s); }
+        #card.rainbow .w.split { background-attachment: fixed; }
+        #card.rainbow .in.bleed { border: solid transparent; border-width: 0 2em; margin: 0 -2em; }
         #card.rainbow .w { -webkit-mask-image: linear-gradient(var(--dir, 90deg), #000 0, #000 var(--p, 0%), rgba(0,0,0,var(--rbu)) var(--p, 0%), rgba(0,0,0,var(--rbu)) 100%);
              mask-image: linear-gradient(var(--dir, 90deg), #000 0, #000 var(--p, 0%), rgba(0,0,0,var(--rbu)) var(--p, 0%), rgba(0,0,0,var(--rbu)) 100%); }
-        #card.rainbow.paused .rb, #card.rainbow.paused .w { animation-play-state: paused; }
-        @media (prefers-reduced-motion: reduce) { #card.rainbow .rb, #card.rainbow .w { animation: none; } }
-        @keyframes lmRainbow { from { background-position-x: 0; } to { background-position-x: var(--rbw); } }
+        #card.rainbow.paused .rb > .in, #card.rainbow.paused .w { animation-play-state: paused; }
+        @media (prefers-reduced-motion: reduce) { #card.rainbow .rb > .in, #card.rainbow .w { animation: none; } }
+        @keyframes lmRainbow { from { background-position-x: calc(0px - var(--rbx, 0px)); } to { background-position-x: calc(var(--rbw) - var(--rbx, 0px)); } }
         .dots { display: flex; gap: .3em; padding-top: .25em; }
         .dots > i { width: .32em; height: .32em; border-radius: 50%; background: var(--sung); }
         .ghost { position: absolute; left: 0; right: 0; pointer-events: none; }
@@ -1033,7 +1040,7 @@ enum WebLyricsPages {
             card.style.setProperty('--sung', style.sung);
             card.style.setProperty('--unsung', style.unsung);
             card.style.setProperty('--sung-reading', `color-mix(in srgb, ${style.sung} 75%, transparent)`);
-            // 彩虹(同悬浮歌词):一圈 = 卡片内容宽,按整页坐标铺,逐字分段的颜色连得上;未唱打 `RainbowLyrics.unsungOpacity` 的折。
+            // 彩虹(同悬浮歌词):一圈 = 卡片内容宽,按各片段在页面里的左沿错开(`anchorRainbow`),逐字分段的颜色连得上;未唱打 `RainbowLyrics.unsungOpacity` 的折。
             card.classList.toggle('rainbow', !!style.rainbow);
             if (style.rainbow) {
               const stops = style.rainbow.stops;
@@ -1073,13 +1080,14 @@ enum WebLyricsPages {
             return { key: 'l' + idx, line: idx, next: idx + 1 < lines.length ? idx + 1 : -1 };
           }
           function color(pct) { return `color-mix(in srgb, var(--sung) ${pct}%, transparent)`; }
-          // 彩虹时字是透明的(颜色由流动渐变给),副行打的折改用整行不透明度(`pct`)。渐变只铺在没有逐字片段的行上(`rb`):
+          // 彩虹时字是透明的(颜色由流动渐变给),副行打的折改用整行不透明度(`pct`)。渐变只铺在没有逐字片段的行的 `.in` 上(`rb`):
           // 铺在含逐字片段的行上会从半透明的未唱字底下透上来,逐字的已唱 / 未唱就看不出了;那种行由每个逐字片段自己铺。
           function row(inner, o) {
-            const fade = style.rainbow && o.pct ? `opacity:${o.pct / 100};` : '';
-            const rb = /class="w[ "]/.test(inner) ? '' : ' rb';
+            // 自定义译文色自带不透明度,不参与彩虹蒙版和整行淡化。
+            const rb = o.fixedColor || /class="w[ "]/.test(inner) ? '' : ' rb';
+            const fade = style.rainbow && !o.fixedColor && o.pct ? `opacity:${o.pct / 100};` : '';
             return `<div class="row tx${rb}${o.cls ? ' ' + o.cls : ''}" data-side="${o.side || ''}"${o.rtl ? ' data-rtl="1"' : ''} style="font-size:${o.em}em;font-weight:${o.weight};${o.fit ? `--fit:${o.fit};` : ''}` +
-              `color:${o.color};${fade}margin-top:${(o.top || 0) * unit()}px"><span class="in${o.cols ? ' cols' : ''}"${dirAttr(o.rtl)}>${inner}</span></div>`;
+              `color:${o.fixedColor || o.color};${fade}margin-top:${(o.top || 0) * unit()}px"><span class="in${o.cols ? ' cols' : ''}"${dirAttr(o.rtl)}>${inner}</span></div>`;
           }
           function perWord(line) { return !!(style.karaoke && style.roma && line.w && line.g); }
           function wordSpans(ws, fill, lineRtl) {
@@ -1116,39 +1124,41 @@ enum WebLyricsPages {
             if (i < line.w.length) html += `<span class="col"><span>${wordSpans(line.w.slice(i), fill, lineRtl)}</span></span>`;
             return html;
           }
-          function mainRow(line) {
-            const opts = { em: 1, weight: style.weights[0], color: 'var(--sung)', side: line.s, cls: 'main', rtl: rtlText(line.text) };
+          function mainRow(line, top) {
+            const opts = { em: 1, weight: style.weights[0], color: 'var(--sung)', side: line.s, cls: 'main', rtl: rtlText(line.text), top };
             if (perWord(line)) return row(columns(line, true, 1), { ...opts, cols: true });
             return row(style.karaoke && line.w ? wordSpans(line.w, true, opts.rtl) : esc(line.text), opts);
           }
-          // afterDots:前奏 / 间奏「下一句」没画时,这几行直接接在「•••」下面:圆点那一行底下没有字那样的空白,
-          // 紧跟圆点的那一行负间距夹到 0(同 `OverlayRowSpacing.spacing(belowIntroDots:)`)。
-          function secondaryRows(line, side, cls, afterDots) {
+          // 整行读音那一行(没有逐词读音时)。「注音位置」选上方(rubyUp)时排在原文上面:读音、原文、译文
+          // (同 `OverlayRowPlan.Plan.romanizationAbove`)。
+          function wholeReading(line) { return !!(style.roma && line.roma && !perWord(line)); }
+          function romaAbove(line) { return wholeReading(line) && !!style.rubyUp; }
+          function romaRow(line, side, cls, top) {
+            return row(esc(line.roma), { em: rowEm(0), weight: style.weights[1], color: color(60), pct: 60, top, side, cls,
+                                         rtl: rtlText(line.roma) });
+          }
+          // 原文下面的几行:排在原文下面的整行读音、译文。
+          function secondaryRows(line, side, cls) {
             let html = '';
-            if (style.roma && line.roma && !perWord(line)) {
-              const romaTop = afterDots ? Math.max(0, style.spacing[0]) : style.spacing[0];
-              html += row(esc(line.roma), { em: rowEm(0), weight: style.weights[1], color: color(60), pct: 60, top: romaTop, side, cls,
-                                            rtl: rtlText(line.roma) });
-            }
+            if (wholeReading(line) && !style.rubyUp) html += romaRow(line, side, cls, style.spacing[0]);
             // 紧跟读音(整行或逐词)的译文不往上挤:网页的行框比原生卡片里的窄,负的行距会让读音的下伸部(g、p)压到译文上。
-            // 逐词读音标在字上方(rubyUp)时那一块的底边是字,译文跟没有读音的行一样(同 `OverlayRowSpacing.spacing`)。
-            // 逐词那种行同样带着整行读音 `line.roma`(只是不画那一行),第一项要排除它,不然上方档照样夹。
-            const afterReading = (style.roma && line.roma && !perWord(line)) || (perWord(line) && !style.rubyUp);
-            const trTop = afterReading || afterDots ? Math.max(0, style.spacing[1]) : style.spacing[1];
-            if (style.tr && line.tr) html += row(esc(line.tr), { em: rowEm(1), weight: style.weights[2], color: color(75), pct: 75, top: trTop, side, cls,
-                                                                 rtl: rtlText(line.tr) });
+            // 读音标在字上方(rubyUp,整行或逐词)时译文上面是字,跟没有读音的行一样(同 `OverlayRowSpacing.spacing`)。
+            const afterReading = !style.rubyUp && (wholeReading(line) || perWord(line));
+            const trTop = afterReading ? Math.max(0, style.spacing[1]) : style.spacing[1];
+            if (style.tr && line.tr) html += row(esc(line.tr), { em: rowEm(1), weight: style.weights[2], color: color(75), pct: 75,
+                                                                 fixedColor: style.trColor, top: trTop, side, cls, rtl: rtlText(line.tr) });
             return html;
           }
-          // 这一句下面最后一行是读音带:没有译文那一行,最后是整行读音那一行,或标在字下方的逐词读音。
+          // 这一句下面最后一行是读音带:没有译文那一行,读音在字下方,最后是整行读音那一行或逐词读音。
           function endsWithReading(line) {
-            return !(style.tr && line.tr) && ((style.roma && line.roma && !perWord(line)) || (perWord(line) && !style.rubyUp));
+            return !(style.tr && line.tr) && !style.rubyUp && (wholeReading(line) || perWord(line));
           }
           // 下一句同样逐词标读音,读音按这一行的字号缩(columns 的 mainEm 传 1):开唱那一刻各列不挪位,整块放大。
           // 下一句那一块最宽只到行宽 × 字号比例:按小字号折行的断点跟开唱后主句按整宽折的一致(04 章决策 84)。
           // tight:上面紧挨着「•••」或读音带(endsWithReading)。它或这一行顶上是逐词读音(rubyUp)时负间距夹到 0
-          // (同 `OverlayRowSpacing.spacing(nextLine:…)`)。
-          function nextRow(next, em, weight, tight) {
-            const top = tight || (perWord(next) && style.rubyUp) ? Math.max(0, style.spacing[2]) : style.spacing[2];
+          // (同 `OverlayRowSpacing.spacing(nextLine:…)`)。top 给了就用它(前奏时上面是排在它上面的整行读音,读音那一项)。
+          function nextRow(next, em, weight, tight, top) {
+            if (top === undefined) top = tight || (perWord(next) && style.rubyUp) ? Math.max(0, style.spacing[2]) : style.spacing[2];
             const opts = { em, weight, color: color(40), pct: 40, top, side: next.s, rtl: rtlText(next.text), cls: 'next', fit: em };
             if (perWord(next)) return row(columns(next, false, 1), { ...opts, cols: true });
             return row(esc(next.text), opts);
@@ -1158,14 +1168,21 @@ enum WebLyricsPages {
             let html = '';
             if (v.gap) {
               html += '<div class="row dots"><i></i><i></i><i></i></div>';
+              // 读音、译文是接下来那句的,跟着那句的预览走:「下一句」关着时只显示「•••」。
               const up = lines[v.next];
-              if (up) {
-                if (style.next) html += nextRow(up, 1, style.weights[0], true);
-                html += secondaryRows(up, up.s, 'sub', !style.next);
+              if (up && style.next) {
+                if (romaAbove(up)) {
+                  html += romaRow(up, up.s, 'sub', Math.max(0, style.spacing[2]));
+                  html += nextRow(up, 1, style.weights[0], true, style.spacing[0]);
+                } else {
+                  html += nextRow(up, 1, style.weights[0], true);
+                }
+                html += secondaryRows(up, up.s, 'sub');
               }
             } else {
               const line = lines[v.line];
-              html += mainRow(line) + secondaryRows(line, line.s, 'sub');
+              if (romaAbove(line)) html += romaRow(line, line.s, 'sub', 0);
+              html += mainRow(line, romaAbove(line) ? style.spacing[0] : 0) + secondaryRows(line, line.s, 'sub');
               const next = lines[v.next];
               if (style.next && next) {
                 // 下一句换了个人唱时用主行的字号,换过去那一刻不跳。
@@ -1217,6 +1234,22 @@ enum WebLyricsPages {
               const flex = FLEX[overflows ? 'leading' : sideOf(raw)];
               if (inner.classList.contains('cols')) inner.style.justifyContent = r.dataset.rtl === '1' ? (FLEX_MIRROR[flex] || flex) : flex;
               r.dataset.over = overflows ? '1' : '';
+            }
+            if (style.rainbow) anchorRainbow();
+          }
+          // 每个铺渐变的元素记下自己在页面里的左沿(`--rbx`),渐变往回挪这么多,同一行各片段的颜色就连成一条;滚动、换句动画
+          // 挪动时颜色跟着字走(同原生滚动行)。渐变要铺在 `.in` 和它里面的片段上,别铺在 `.row` 上,也别改回整页都用
+          // `background-attachment: fixed`:`.in` 带 `will-change` / `transform`,那两种写法字会画错位置或整行不见(19 章决策 50)。
+          // 换行模式里自己折成两行的片段(`split`)没有唯一的左沿,这种仍按整页坐标铺。
+          // 裁字的范围到边框为止,手写体的首尾字母会伸出 `.in`:量完再给它左右补一段透明边框(`bleed`),负外边距抵掉,
+          // 排版不变。要用边框、别用内边距:`tickScroll` 按 `scrollWidth` 算滚动量,边框不算在里面。
+          function anchorRainbow() {
+            const spans = [...card.querySelectorAll('.rb > .in, .w')].map((el) => [el, el.getClientRects()]);
+            for (const [el, rects] of spans) {
+              const split = style.overflow !== 'scroll' && el.classList.contains('w') && rects.length > 1;
+              el.classList.toggle('split', split);
+              el.style.setProperty('--rbx', (split || !rects.length ? 0 : rects[0].left) + 'px');
+              if (el.classList.contains('in')) el.classList.add('bleed');
             }
           }
           // 换句动画:上一拍的下一句那一格量好位置,新的一句(连同读音、译文)从那里、按那一格的字号和亮度起步走到终点;

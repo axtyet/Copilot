@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 private let logger = Logger(subsystem: LyrimuseIdentity.logSubsystem, category: "media-control")
 
@@ -152,6 +154,9 @@ public enum MediaControlClient {
             PearDesktopAPI.shared.noteAppRunning(
                 !NSRunningApplication.runningApplications(withBundleIdentifier: PlaybackPlayer.pearDesktop.bundleIdentifier).isEmpty)
         }
+        // ytm-rs 开着就连它的遥控接口(它没打开这项时连不上,隔几秒静默再试)。
+        YtmRsRemote.shared.keepAlive(wanted: (players.contains(.auto) || players.contains(.ytmRs))
+            && !NSRunningApplication.runningApplications(withBundleIdentifier: PlaybackPlayer.ytmRs.bundleIdentifier).isEmpty)
         if players.contains(.auto) {
             let found = fetchAutoDetectedSnapshot()
             noteSystemReading(found)
@@ -177,9 +182,10 @@ public enum MediaControlClient {
     // MARK: - 切歌间隙保持(见 PlayerGapHold)
 
     /// 这一拍是「播放器在放、但不是音乐」(KKBOX / Amazon 的播客单集,见 `TrustedPlayers.artistlessContent`;网易云的
-    /// 播客单集,见 `NeteasePodcastQueue`;Spotify 的播客单集与 DJ 口播,见 `spotifyNoticeSaysNotMusic`;reAMP 电台流连上、攒缓冲
+    /// 播客单集,见 `NeteasePodcastQueue`;Spotify 的 DJ 口播、有声书,桌面版见 `spotifyNoticeSaysNotMusic`、网页版见 `SpotifyWebEpisodeProbe`;reAMP 电台流连上、攒缓冲
     /// 那几拍,见 `PlayerTitleSplit.streamPlaceholder`;Pine 放网络电台、放视频,见 `PinePlayerInfo.isNetworkRadio` / `isVideo`;
-    /// Swinsian 的播客单集,见 `SwinsianPlayerInfo.isPodcastEpisode`;IINA 放视频,见 `IINAPlayerInfo`;
+    /// Swinsian 的播客单集,见 `SwinsianPlayerInfo.isPodcastEpisode`;IINA、VLC 放视频(VLC 还有网络电台、播客单集),见 `IINAPlayerInfo`、`VLCPlayerInfo`;
+    /// macOS 自带的「播客」放的一切,见 `applePodcastsContent`;ytm-rs 的播客单集,见 `YtmRsRemote.withholds`;
     /// 网易云放 MV 时拿 App 名当歌名,见 `TrustedPlayers.appNameAsTitle`)就当没在放:
     /// 切歌间隙保持当场放手(不然会把上一首撑满整个窗口),调用方直接交回 nil、不退回去问别家的暂停会话。
     private static func playerContentNotMusic(bundleID: String, snapshot: MediaControlSnapshot) -> Bool {
@@ -187,6 +193,7 @@ public enum MediaControlClient {
                                                           duration: snapshot.duration, playing: snapshot.playing)
         guard artistless || neteasePodcastEpisode(bundleID: bundleID, snapshot: snapshot)
                 || spotifyContentNotMusic(bundleID: bundleID, snapshot: snapshot)
+                || SpotifyWebEpisodeProbe.shared.knownNotMusic(bundleID: bundleID, title: snapshot.title, artist: snapshot.artist)
                 || appNameAsTitle(bundleID: bundleID, snapshot: snapshot)
                 || PlayerTitleSplit.streamPlaceholder(bundleID: bundleID, title: snapshot.title, artist: snapshot.artist,
                                                       duration: snapshot.duration, playing: snapshot.playing)
@@ -195,6 +202,10 @@ public enum MediaControlClient {
                                            duration: snapshot.duration)
                 || SwinsianPlayerInfo.isPodcastEpisode(snapshot)
                 || IINAPlayerInfo.classify(snapshot) == .video
+                || [.video, .radio, .podcast].contains(VLCPlayerInfo.classify(snapshot))
+                || applePodcastsContent(bundleID: bundleID, snapshot: snapshot)
+                || (bundleID == PlaybackPlayer.ytmRs.bundleIdentifier
+                    && YtmRsRemote.shared.withholds(title: snapshot.title, artist: snapshot.artist))
         else { return false }
         setSnapshotFailure(.targetNotPlayingMusic)
         gapHoldLock.lock()
@@ -208,6 +219,42 @@ public enum MediaControlClient {
         }
         return true
     }
+
+    /// macOS 自带的「播客」放的全是播客单集(换单集那一帧「正在加载…」占位也一样),不当歌:本机有文字稿的单集放行,
+    /// 当有声内容显示文字稿(`ApplePodcastTranscripts`);其余整个当没在放音乐,不显示、不搜歌词、不记收听、不推 Discord。
+    /// 按 bundle id 认,不看媒体类型(占位那帧不带)。同一条只打一条日志。见 02 章决策 349、350。
+    public static func applePodcastsContent(bundleID: String, snapshot: MediaControlSnapshot) -> Bool {
+        guard bundleID == PlaybackPlayer.applePodcasts.bundleIdentifier else { return false }
+        let transcript = (snapshot.artist ?? "").isEmpty ? nil
+            : ApplePodcastTranscripts.transcript(episode: applePodcastsEpisode(bundleID: bundleID, snapshot: snapshot),
+                                                 title: snapshot.title, artist: snapshot.artist)
+        let logKey = (transcript == nil ? "-|" : "t|") + (snapshot.title ?? "")
+        neteasePodcastLogLock.lock()
+        let log = applePodcastsLoggedTitle != logKey
+        if log { applePodcastsLoggedTitle = logKey }
+        neteasePodcastLogLock.unlock()
+        if let transcript {
+            if log {
+                logger.notice("apple podcasts: episode with a local transcript, shown as spoken audio episode=\(transcript.episode, privacy: .public) track=\(snapshot.title ?? "", privacy: .public)")
+            }
+            return false
+        }
+        if log {
+            logger.notice("apple podcasts: podcast episode, not reported as a song track=\(snapshot.title ?? "", privacy: .public) mediaType=\(snapshot.mediaType ?? "-", privacy: .public)")
+        }
+        return true
+    }
+
+    /// 「播客」这一条的单集商店 id:系统会话的 `uniqueIdentifier`,播放器、单集名、节目名都对得上这一拍记下的标识才用。
+    /// 焦点被别家占着、按 bundle id 单问的那份不记标识,这时为 nil(按没有文字稿算)。
+    static func applePodcastsEpisode(bundleID: String, snapshot: MediaControlSnapshot) -> Int64? {
+        guard let ids = currentNowPlayingIdentifiers(), ids.bundleID == bundleID,
+              ids.title == (snapshot.title ?? ""), ids.artist == (snapshot.artist ?? "") else { return nil }
+        return ids.catalogTrackID
+    }
+
+    /// 认成「播客」单集时打过日志的那一条(有没有文字稿 + 歌名),同一条只打一条;锁同 `neteasePodcastLogLock`。
+    private static var applePodcastsLoggedTitle: String?
 
     /// 认成网易云播客单集时打过日志的那一条(歌名),同一条只打一条。
     private static var neteasePodcastLoggedTitle: String?
@@ -263,9 +310,9 @@ public enum MediaControlClient {
         return true
     }
 
-    /// Spotify 原生客户端这一拍放的是不是播客单集、DJ 口播这类不是音乐的内容:最近一条通知(或 AppleScript 补记的同形记录,
+    /// Spotify 原生客户端这一拍放的是不是 DJ 口播这类不是音乐的内容:最近一条通知(或 AppleScript 补记的同形记录,
     /// 见 `LocalPlaybackSource.classifySpotifyViaAppleScript`)的 URI 类型说不是音乐,而且说的就是这一条(歌名对得上)。
-    /// 不看在不在放:暂停着的单集同样不报。见 02 章决策 117。纯函数,selftest 覆盖。
+    /// 不看在不在放:暂停着的同样不报。播客单集不归这里,照有声内容显示(`SpotifyEpisodes`)。见 02 章决策 117、379。纯函数,selftest 覆盖。
     public nonisolated static func spotifyNoticeSaysNotMusic(bundleID: String, snapshot: MediaControlSnapshot,
                                                              notice: SpotifyNotificationHint?) -> Bool {
         guard bundleID == PlaybackPlayer.spotify.bundleIdentifier, let notice,
@@ -277,10 +324,12 @@ public enum MediaControlClient {
     /// 「在加载」交回空(留着上一首,见 `loadingGraceSeconds`),不去问别家暂停着的会话:焦点回退不问,Kaset 只在放或正要放时
     /// 才顶上来(`kasetWins`)。见 02 章决策 106。歌名还是播放器内部 id 的那一帧(`TrustedPlayers.titleIsPlaceholderID`,哪家都算)
     /// 同样是在加载这一首,一并按这一档处理。IINA 换文件时那一帧过渡(类型 Video、还是上一首的位置,见 `IINAPlayerInfo`)也是,
-    /// 之后新文件那份还带着上一个文件的位置的那一拍(`IINAPlayhead.holdsCarriedPosition`)同样。
+    /// 之后新文件那份还带着上一个文件的位置的那一拍(`IINAPlayhead.holdsCarriedPosition`)同样。VLC 第一次放某个文件时先报的
+    /// 那一帧文件名(还没读标签,见 `VLCPlayerInfo`)也是。
     private static func artistNotYetReported(bundleID: String, snapshot: MediaControlSnapshot) -> Bool {
         guard TrustedPlayers.artistNotYetReported(bundleID: bundleID, artist: snapshot.artist)
                 || TrustedPlayers.titleIsPlaceholderID(title: snapshot.title, album: snapshot.album)
+                || VLCPlayerInfo.classify(snapshot) == .loading
                 || IINAPlayerInfo.classify(snapshot) == .loading
                 || IINAPlayhead.holdsCarriedPosition(bundleID: bundleID, track: snapshot.trackKey) else { return false }
         setSnapshotFailure(.targetLoading)
@@ -626,6 +675,9 @@ public enum MediaControlClient {
     /// (`SpotifyStartKind`),别当它是真值直接用。
     ///
     /// duration 是毫秒(296533 = 4:56),Music.app 那份是秒:这里除 1000,别照抄上面。
+    ///
+    /// 每个属性是单独一次 Apple Event,读到一半 Spotify 可能正好换了一条,前几项是上一条的、后几项是下一条的。所以读完再问一次 URI,
+    /// 跟开头那次不一样就重读;位置在核对之后才读。读三遍还对不上交 null,当没问到。见 02 章决策 385。
     private static let spotifyScript = """
     (() => {
         \(JXARunningApp.attach("S", player: .spotify, notRunning: "JSON.stringify(null)"))
@@ -638,11 +690,22 @@ public enum MediaControlClient {
         if (state === "stopped") return JSON.stringify(null);
         try {
             const t = S.currentTrack;
+            const currentURI = () => { try { return t.spotifyUrl(); } catch (e) { return null; } };
+            let uri = currentURI();
+            let track = null;
+            for (let i = 0; i < 3 && !track; i++) {
+                const read = { title: t.name(), artist: t.artist(), album: t.album(), duration: t.duration() / 1000 };
+                const after = currentURI();
+                if (after === uri) track = read;
+                uri = after;
+            }
+            if (!track) return JSON.stringify(null);
             return JSON.stringify({
-                title: t.name(),
-                artist: t.artist(),
-                album: t.album(),
-                duration: t.duration() / 1000,
+                spotifyURI: uri,
+                title: track.title,
+                artist: track.artist,
+                album: track.album,
+                duration: track.duration,
                 elapsedTime: S.playerPosition(),
                 playing: state === "playing",
                 playbackRate: state === "playing" ? 1 : 0,
@@ -662,14 +725,86 @@ public enum MediaControlClient {
             return nil
         }
         guard var decoded = try? JSONDecoder().decode(MediaControlSnapshot.self, from: r.stdout) else {
-            // 脚本自己 return 了 null(Spotify 没在跑 / stopped / 没有曲目)。
+            // 脚本自己 return 了 null(Spotify 没在跑 / stopped / 没有曲目 / 一直在换)。
             setSnapshotFailure(.appleScriptUnavailable)
             return nil
         }
         // 位置是在脚本快结束时读的(实测慢调用的读数跟着调用结束时刻走,±0.05s),就按这一刻记。
         decoded.capturedAt = Date()
-        return decoded
+        return presentingSpotifyEpisode(decoded, uri: (try? JSONDecoder().decode(SpotifyScriptURI.self, from: r.stdout))?.spotifyURI)
     }
+
+    private struct SpotifyScriptURI: Decodable { let spotifyURI: String? }
+
+    /// 脚本那份说的是播客单集时换成单集的写法(见 `SpotifyEpisodes`);是别的(歌、广告、DJ 口播)就记下单集放完了。
+    private static func presentingSpotifyEpisode(_ snapshot: MediaControlSnapshot, uri: String?) -> MediaControlSnapshot {
+        guard let uri, !uri.isEmpty else { return snapshot }
+        guard let id = SpotifyEpisodes.episodeID(ofURI: uri) else {
+            SpotifyEpisodes.leave()
+            return snapshot
+        }
+        let notice = currentSpotifyNotice().flatMap { $0.trackID == uri ? $0 : nil }
+        let show = [snapshot.album, notice?.album, snapshot.artist].compactMap { $0 }.first { !$0.isEmpty } ?? ""
+        let episode = SpotifyEpisodes.note(id: id, title: snapshot.title ?? "", show: show,
+                                           notice: notice?.duration, script: snapshot.trackDuration)
+        return shownSpotifyEpisode(episode, snapshot)
+    }
+
+    /// 问不到脚本时按最近那条通知认单集,系统会话那份换成单集的写法;不是单集原样返回。
+    private static func spotifyEpisodeFromNotice(_ session: MediaControlSnapshot) -> MediaControlSnapshot {
+        guard session.bundleIdentifier == PlaybackPlayer.spotify.bundleIdentifier else { return session }
+        guard let notice = currentSpotifyNotice(), notice.describesEpisode(title: session.title, artist: session.artist),
+              let id = SpotifyEpisodes.episodeID(ofURI: notice.trackID) else {
+            let notice = currentSpotifyNotice()
+            // 通知说的就是这一条、又不是单集:它的话算数。
+            if notice?.matches(title: session.title, artist: session.artist) != true,
+               let episode = SpotifyEpisodes.noteUnidentified(session) {
+                return shownSpotifyEpisode(episode, session)
+            }
+            if notice?.isEpisode == false { SpotifyEpisodes.leave() }
+            return session
+        }
+        SpotifyEpisodes.note(id: id, title: notice.name, show: notice.album, notice: notice.duration)
+        return SpotifyEpisodes.noteSession(session, forEpisode: id).map { shownSpotifyEpisode($0, session) } ?? session
+    }
+
+    /// 浏览器的会话是 Spotify 网页版放的播客单集时换成单集的写法;不是、或者页面还没认出来的原样返回。
+    private static func spotifyWebReading(_ session: MediaControlSnapshot, bundleID: String) -> MediaControlSnapshot {
+        guard let page = SpotifyWebEpisodeProbe.shared.episode(bundleID: bundleID, title: session.title, artist: session.artist),
+              let id = page.episodeID else { return session }
+        let episode = SpotifyEpisodes.noteWeb(id: id, title: session.title ?? "", show: page.show, bundleID: bundleID,
+                                              publisher: session.artist ?? "", originalDuration: page.originalDuration,
+                                              sessionDuration: session.duration)
+        return shownSpotifyEpisode(episode, session)
+    }
+
+    /// 单集的快照换成单集的写法,顺带问引擎要文字稿;时间轴对不上(中间插了广告)的不要,已经显示着的撤下来。
+    private static func shownSpotifyEpisode(_ episode: SpotifyEpisodes.Episode, _ snapshot: MediaControlSnapshot) -> MediaControlSnapshot {
+        var transcript: ApplePodcastTranscripts.Transcript?
+        if episode.timelineMatchesTranscript, !episode.id.isEmpty {
+            transcript = ApplePodcastTranscripts.transcript(episodeID: episode.id, title: episode.title, artist: episode.show)
+        } else {
+            ApplePodcastTranscripts.withdraw(title: episode.title, artist: episode.show)
+        }
+        // 网页版的文字稿、单集原来的长度都在页面里:还缺的话边放边去读。时长已知、对不上的(插了广告)不读。
+        if episode.webBundleID != nil, transcript == nil, snapshot.playing == true,
+           episode.timelineMatchesTranscript || episode.originalDuration == nil {
+            SpotifyWebEpisodeProbe.shared.pullTranscript(for: episode)
+        }
+        let transcriptState = !episode.timelineMatchesTranscript ? "timeline off" : transcript == nil ? "none" : "synced"
+        neteasePodcastLogLock.lock()
+        let log = spotifyEpisodeLogged[episode.bundleID] != episode.id + transcriptState
+        if log { spotifyEpisodeLogged[episode.bundleID] = episode.id + transcriptState }
+        neteasePodcastLogLock.unlock()
+        if log {
+            logger.notice("spotify: podcast episode shown as spoken audio episode=\(episode.id, privacy: .public) player=\(episode.bundleID, privacy: .public) transcript=\(transcriptState, privacy: .public) duration=\(episode.originalDuration ?? 0, format: .fixed(precision: 3))/\(episode.sessionDuration ?? 0, format: .fixed(precision: 3)) track=\(episode.title, privacy: .public)")
+        }
+        return SpotifyEpisodes.presented(snapshot, as: episode)
+    }
+
+    /// 上一条 Spotify 单集日志说的那一集和文字稿状态,变了才再打。桌面版和各浏览器各记各的:两边同时有单集时每拍都会各读一遍。
+    /// 锁同 `neteasePodcastLogLock`。
+    private static var spotifyEpisodeLogged: [String: String] = [:]
 
     /// Spotify 此刻放的是不是视频版。设置里「视频和 Canvas → MV」开着时带 MV 的歌能切到视频,系统会话类型跟着从 Audio
     /// 换成 Video,歌名歌手不变,脚本那份是另一首曲目、时长按视频报。视频 true、音频 false(明说不是 MV,切回音频那一拍就作废)、
@@ -744,6 +879,12 @@ public enum MediaControlClient {
     private static var kasetLastVideo: (trackKey: String, videoID: String)?
     /// 这首最先报的歌名与署名(`KasetPlayerInfo.steadyIdentity`)。
     private static var kasetFirstReport: KasetPlayerInfo.FirstReport?
+    /// 最近一拍读到的那首最先报的那份,写「喜欢」时核对用。
+    static func kasetFirstReportSnapshot() -> KasetPlayerInfo.FirstReport? {
+        kasetLock.lock()
+        defer { kasetLock.unlock() }
+        return kasetFirstReport
+    }
     /// 内嵌网页在放别的(广告)时打过日志的那首(videoId),同一首只打一条:某一拍没问到网页那份会话时
     /// 判定会说不上来,按「翻成 true 才打」的话一段广告会打好几遍。
     private static var kasetWebAdLoggedVideoID: String?
@@ -1394,7 +1535,8 @@ public enum MediaControlClient {
             pausedFocusScan?.scannedAt = now
             pausedFocusLock.unlock()
             let ids = NowPlayingClientsProbe.allSessions().map {
-                pausedFocusContenders($0, focusBundleID: focusID, accepts: { accepted($0) != nil })
+                pausedFocusContenders($0, focusBundleID: focusID, excluded: PlayerVariants.excluded,
+                                      accepts: { accepted($0) != nil })
             } ?? []
             for id in ids where id != preferred?.0.bundleID {
                 guard let target = accepted(id), let reading = pausedFocusReading(target), reading.playing == true else { continue }
@@ -1463,6 +1605,12 @@ public enum MediaControlClient {
             if target.bundleID == IINAPlayhead.bundleID {
                 snapshot = iinaProbedSnapshot(probed.snapshot, anchor: probed.anchor, now: now)
             }
+            if target.bundleID == VLCPlayhead.bundleID {
+                snapshot = vlcProbedSnapshot(probed.snapshot, anchor: probed.anchor, now: now)
+            }
+            if target.bundleID == BodianPlayhead.bundleID {
+                snapshot = bodianProbedSnapshot(probed.snapshot, anchor: probed.anchor, now: now)
+            }
             if target.bundleID == PlaybackPlayer.foobar2000.bundleIdentifier {
                 snapshot = foobarProbedSnapshot(probed.snapshot, now: now)
             }
@@ -1474,6 +1622,9 @@ public enum MediaControlClient {
             }
             if target.bundleID == PlaybackPlayer.kuwo.bundleIdentifier {
                 snapshot = kuwoProbedSnapshot(probed.snapshot, anchor: probed.anchor, now: now)
+            }
+            if target.bundleID == PlaybackPlayer.ytmRs.bundleIdentifier {
+                snapshot = ytmRsProbedSnapshot(probed.snapshot, anchor: probed.anchor, now: now)
             }
             if let reading = amazonMusicReading(
                 bundleID: target.bundleID, trackKey: probed.snapshot.trackKey, title: probed.snapshot.title,
@@ -1508,12 +1659,19 @@ public enum MediaControlClient {
         return FocusFallbackTarget(bundleID: bundleID, player: player)
     }
 
-    /// 全部会话里在放的别家(报在放、速率大于 0),按 bundle id 去重(别的版本换成本体),最近发布锚点的排前面。纯函数,selftest 覆盖。
+    /// 系统报来的这个 bundle id 是版本浮层里关掉的版本。纯函数,selftest 覆盖。
+    public static func isTurnedOffVariant(_ reportedBundleID: String, excluded: Set<String>) -> Bool {
+        excluded.contains(reportedBundleID)
+    }
+
+    /// 全部会话里在放的别家(报在放、速率大于 0),按 bundle id 去重(别的版本换成本体),最近发布锚点的排前面。版本浮层里关掉的
+    /// 版本(`excluded`)在换成本体之前去掉。纯函数,selftest 覆盖。
     public static func pausedFocusContenders(_ sessions: [NowPlayingClientsProbe.ClientSession], focusBundleID: String,
-                                             accepts: (String) -> Bool) -> [String] {
+                                             excluded: Set<String> = [], accepts: (String) -> Bool) -> [String] {
         var seen = Set<String>()
         return sessions
             .filter { $0.playing == true && ($0.playbackRate ?? 0) > 0 }
+            .filter { !excluded.contains($0.bundleIdentifier ?? "") }
             .sorted { ($0.timestamp ?? 0) > ($1.timestamp ?? 0) }
             .compactMap { $0.bundleIdentifier.map(PlayerBundleAliases.canonical) }
             .filter { $0 != focusBundleID && accepts($0) && seen.insert($0).inserted }
@@ -1655,7 +1813,7 @@ public enum MediaControlClient {
     /// 说明它确实停了,该按 nilSnapshotGrace 的短宽限清掉。
     public static func isFocusHeldElsewhere(_ failure: SnapshotFailure?) -> Bool {
         switch failure {
-        case .focusHeldByOtherApp, .playerNotSelected, .notASong: return true
+        case .focusHeldByOtherApp, .playerNotSelected, .notASong, .variantTurnedOff: return true
         default: return false
         }
     }
@@ -1863,10 +2021,10 @@ public enum MediaControlClient {
         let elapsedTime: Double?
         let elapsedTimeNow: Double?
         var playing: Bool?
-        let playbackRate: Double?
+        var playbackRate: Double?
         /// elapsedTime 是"在这一刻"的位置。ISO8601(带 Z),用来在 elapsedTimeNow 不可信时
         /// 自己补算 —— 见 livePositionSeconds。
-        let timestamp: String?
+        var timestamp: String?
         /// 电台 / 直播流才有的电台标识(实测:Apple Music Radio 播放时非空,
         /// 值形如 "CgkIBRoFwOSKqxkQBA")。只当"这是不是电台"的判据用,值本身不看。
         let radioStationHash: String?
@@ -1916,13 +2074,16 @@ public enum MediaControlClient {
                 bundleID: bundleIdentifier)
             // iPad 版 QQ 音乐改写成「歌名 — 歌手」、专辑空的那一帧还原(见 QQIPadNowPlaying)。
             let qqNames = QQIPadNowPlaying.normalized(
-                .init(title: names.title, artist: names.artist, album: reportedAlbum), bundleID: bundleIdentifier)
+                .init(title: names.title, artist: names.artist, album: names.album), bundleID: bundleIdentifier)
             // iPad 版酷狗自然连播偶尔只换时长、不报新歌名,按引擎读的队列认出这一首,认不出报空(见 KugouIPadTitleRepair)。
             let kugouNames = KugouIPadTitleRepair.repaired(
                 .init(title: qqNames.title, artist: qqNames.artist, album: qqNames.album, duration: names.duration),
                 elapsed: names.elapsed, timestamp: MediaControlClient.parseTimestamp(times.timestamp), bundleID: bundleIdentifier)
-            title = kugouNames.title
-            artist = kugouNames.artist
+            // 酷狗概念版歌名报成「歌手 - 歌名」、不报歌手,拆开(见 KugouLiteNowPlaying)。
+            let liteNames = KugouLiteNowPlaying.split(title: kugouNames.title, artist: kugouNames.artist,
+                                                      bundleID: bundleIdentifier)
+            title = liteNames?.title ?? kugouNames.title
+            artist = liteNames?.artist ?? kugouNames.artist
             album = kugouNames.album
             duration = names.duration
             var lead = 0.0
@@ -1946,13 +2107,23 @@ public enum MediaControlClient {
             let mygo = MyGoSessionAnchor.filled(
                 bundleID: bundleIdentifier, identity: [title ?? "", artist ?? "", album ?? ""].joined(separator: "|"),
                 playing: playing, elapsed: plexamp.elapsed, timestamp: plexamp.timestamp, rate: plexamp.rate)
+            // ytm-rs 换歌、循环回到开头时晚半秒才补的开播锚点挪回真起点,带过来的旧钟不当位置(见 YtmRsSessionAnchor)。
+            let ytmRs = YtmRsSessionAnchor.filled(
+                bundleID: bundleIdentifier, identity: [title ?? "", artist ?? "", album ?? ""].joined(separator: "|"),
+                playing: playing, elapsed: mygo.elapsed, timestamp: mygo.timestamp, rate: plexamp.rate, duration: names.duration)
             // 酷我在放时报的进度比出声早一截,时刻往后挪,外推值同扣(见 KuwoSessionAnchor)。
             let kuwoLead = KuwoSessionAnchor.lead(bundleID: bundleIdentifier, playing: playing)
-            timestamp = KuwoSessionAnchor.shifted(mygo.timestamp, by: kuwoLead)
+            timestamp = KuwoSessionAnchor.shifted(ytmRs.timestamp, by: kuwoLead)
+            // VOX 重开同一个文件时系统那份一字不变,按换歌通知补一次开播(见 VoxPlayerInfo.unpublishedRestart)。
+            let voxRestart = VoxPlayerInfo.unpublishedRestart(
+                bundleID: bundleIdentifier, playing: playing, timestamp: MediaControlClient.parseTimestamp(ytmRs.timestamp),
+                notice: VoxPlayerInfo.lastTrackChange())
+            if let voxRestart { timestamp = MediaControlMicros.timestampString(voxRestart.timeIntervalSince1970 * 1_000_000) }
             // VOX 那份播放中缺位置、恢复后速率报 0,补成能外推的锚点(见 VoxPlayerInfo.systemAnchor)。
             let anchor = VoxPlayerInfo.systemAnchor(
-                bundleID: bundleIdentifier, playing: playing, elapsed: mygo.elapsed,
+                bundleID: bundleIdentifier, playing: playing, elapsed: voxRestart == nil ? ytmRs.elapsed : nil,
                 elapsedNow: !kugouRewrote && plexamp.elapsed == names.elapsed && mygo.timestamp == plexamp.timestamp
+                    && ytmRs.timestamp == mygo.timestamp && ytmRs.elapsed == mygo.elapsed
                     ? times.elapsedTimeNow.map { $0 + lead - kuwoLead * (plexamp.rate ?? 1) } : nil,
                 rate: plexamp.rate, hasTimestamp: plexamp.timestamp != nil)
             elapsedTime = anchor.elapsed
@@ -1991,6 +2162,9 @@ public enum MediaControlClient {
     /// 九张左右换一次);系统一直不给封面、回答很小的歌,答满这么多次也换。见 02 章决策 146。
     static let artworkServerRecycleAfterBytes = 1_500_000
     static let artworkServerRecycleAfterRequests = 60
+    /// 取封面的常驻进程只在换歌后那半分钟里被问(首轮重试加 `artworkConfirmDelays`,相邻两次最多隔 15 秒),
+    /// 这么久没被问就关掉,下一首再起(冷启动多几十毫秒,只落在取封面上)。见 02 章决策 366。
+    public static let artworkServerIdleStop: TimeInterval = 30
     /// 常驻 osascript 每答这么多次换一个:每答一次,进程涨 24~72KB。
     static let appleScriptServerRecycleAfterRequests = 100
     /// 某一家的常驻 osascript 这么久没被问过就关掉(那家退出了、或者一直有别的来源顶着),下次问再起。
@@ -2026,7 +2200,7 @@ public enum MediaControlClient {
     static let artworkServer = PersistentScriptServer(
         label: "media-control artwork server", endMarker: scriptServerEndMarker,
         recycleAfterRequests: artworkServerRecycleAfterRequests, recycleAfterBytes: artworkServerRecycleAfterBytes,
-        launch: { getServerLaunch() })
+        idleStop: artworkServerIdleStop, launch: { getServerLaunch() })
 
     /// 常驻取数进程的起法:`/usr/bin/perl -e getServerScript <适配框架>`。没走 build.sh 打包、找不到适配框架时为 nil。
     private static func getServerLaunch() -> PersistentScriptServer.Launch? {
@@ -2146,6 +2320,28 @@ public enum MediaControlClient {
         for idleName in idle { appleScriptServers[idleName]?.stop() }
     }
 
+    /// 常驻 osascript 的请求名各是哪个内置播放器的;`appleScriptServerNames` 里每一个都要有。
+    public static let appleScriptServerPlayers: [String: PlaybackPlayer] = [
+        "music": .appleMusic, "spotify": .spotify, "kaset": .kaset, "vox": .vox, "audirvana": .audirvana, "swinsian": .swinsian,
+    ]
+
+    /// 这个播放器(本体 bundle id,`PlayerBundleAliases.canonical` 换过)的常驻 osascript 请求名,没有为 nil。纯函数,selftest 覆盖。
+    public static func appleScriptServerName(forPlayerBundleID bundleID: String) -> String? {
+        appleScriptServerPlayers.first { $0.value.bundleIdentifier == bundleID }?.key
+    }
+
+    /// 播放器进程退出了:它那家的常驻 osascript 当场关掉,不等 `appleScriptServerIdleStop`;同一播放器(含别的版本)还有进程在跑就不关。
+    /// `stop()` 要等正在答的那一次答完,不能在主线程上调。`bundleID` 是本体的。见 02 章决策 367。
+    public static func playerExited(bundleID: String, pid: pid_t) {
+        guard let name = appleScriptServerName(forPlayerBundleID: bundleID), let server = appleScriptServers[name] else { return }
+        DispatchQueue.global(qos: .utility).async {
+            guard server.currentPID != nil, !PlayerProcess.isRunning(bundleID: bundleID, excludingPID: pid) else { return }
+            appleScriptServerLastUse.withLock { $0[name] = nil }
+            server.stop()
+            logger.notice("\(server.label, privacy: .public) stopped: \(bundleID, privacy: .public) exited")
+        }
+    }
+
     // 只认一个 bundle id 的读取:真正跑 media-control 子进程、解析原始输出的逻辑收在 fetchRawMediaControlSnapshot 里,
     // 这里只核对 bundle id 对不对得上。
     private static func fetchMediaControlSnapshot(expectedBundleID: String) -> MediaControlSnapshot? {
@@ -2177,7 +2373,7 @@ public enum MediaControlClient {
             return snapshotAfterFocusLost()
         }
         guard let (snapshot, bundleID) = resolvingSpotifyConnectMirror(fetchRawMediaControlSnapshot()) else {
-            return fallback() ?? snapshotWhileChannelBroken(players: players)
+            return fallback() ?? bodianWithoutFocus(players: players) ?? snapshotWhileChannelBroken(players: players)
         }
         if !acceptedBundleIDs.contains(bundleID) {
             guard TrustedPlayers.isTrusted(bundleID) else {
@@ -2232,6 +2428,8 @@ public enum MediaControlClient {
         /// 报的就是我们要的播放器,它在加载下一首(Kaset 的开播占位、新的一条还没问到是不是播客)。不是没在放:留着上一首,
         /// 按 `loadingGraceSeconds` 清,不然换歌那一下界面整个空掉(见 02 章决策 92)。
         case targetLoading = "the selected player is loading the next track"
+        /// 报的是版本浮层里关掉的那个版本(`PlayerVariants`):按焦点被占处理,不当成没人在报。
+        case variantTurnedOff = "the reporting app is a player version the user turned off"
     }
 
     private static let failureLock = NSLock()
@@ -2304,6 +2502,7 @@ public enum MediaControlClient {
         BrowserAutomationPermission.family(forBundleID: bundleID) != nil
             || BrowserAutomationPermission.knownBrowserBundleIDs.contains(bundleID)
             || TrustedPlayers.mediaProxyOwner(of: bundleID) != nil
+            || BrowserExtensionBridge.isExtensionBrowser(bundleID)
     }
     /// 此刻是不是正处在回退状态(只为让那条 notice 日志在**状态翻转**时打一次,不是每拍都打)。
     private static var fallbackActive = false
@@ -2572,8 +2771,17 @@ public enum MediaControlClient {
             if target.bundleID == IINAPlayhead.bundleID {
                 snapshot = iinaProbedSnapshot(probed.snapshot, anchor: probed.anchor, now: now)
             }
+            if target.bundleID == VLCPlayhead.bundleID {
+                snapshot = vlcProbedSnapshot(probed.snapshot, anchor: probed.anchor, now: now)
+            }
+            if target.bundleID == BodianPlayhead.bundleID {
+                snapshot = bodianProbedSnapshot(probed.snapshot, anchor: probed.anchor, now: now)
+            }
             if target.bundleID == PlaybackPlayer.foobar2000.bundleIdentifier {
                 snapshot = snapshot.map { foobarProbedSnapshot($0, now: now) }
+            }
+            if target.bundleID == PlaybackPlayer.spotify.bundleIdentifier {
+                snapshot = snapshot.map(spotifyEpisodeFromNotice)
             }
             if target.bundleID == SwinsianPlayerInfo.bundleID {
                 snapshot = swinsianProbedSnapshot(probed.snapshot, anchor: probed.anchor, now: now)
@@ -2583,6 +2791,9 @@ public enum MediaControlClient {
             }
             if target.bundleID == PlaybackPlayer.kuwo.bundleIdentifier {
                 snapshot = kuwoProbedSnapshot(probed.snapshot, anchor: probed.anchor, now: now)
+            }
+            if target.bundleID == PlaybackPlayer.ytmRs.bundleIdentifier {
+                snapshot = ytmRsProbedSnapshot(probed.snapshot, anchor: probed.anchor, now: now)
             }
             if let reading = amazonMusicReading(
                 bundleID: target.bundleID, trackKey: probed.snapshot.trackKey, title: probed.snapshot.title,
@@ -2635,6 +2846,28 @@ public enum MediaControlClient {
             logger.notice("now playing focus lost to another app; falling back to \(via, privacy: .public) for \(name, privacy: .public)")
         }
         return snapshot
+    }
+
+    /// 系统焦点是空的时要不要单问一次波点:认它(自动识别或勾了它),并且回退没有别的目标可问。上一家还在问着时不抢,它可能只是
+    /// 切歌撤会话。纯函数,selftest 覆盖。
+    public static func asksBodianWithoutFocus(fallbackTarget: FocusFallbackTarget?, players: Set<PlaybackPlayer>) -> Bool {
+        fallbackTarget == nil && (players.contains(.auto) || players.contains(.bodian))
+    }
+
+    /// 别的播放器占过焦点、停止播放撤了会话但进程还开着时,系统焦点变成空的,不会还给一直在放的波点,要到它换歌或暂停才回来。
+    /// 这时按 bundle id 单问一次,它在放就记成回退目标,之后每拍走 `snapshotAfterFocusLost`。见 02 章决策 390。
+    private static func bodianWithoutFocus(players: Set<PlaybackPlayer>) -> MediaControlSnapshot? {
+        appleMusicFocusLock.lock()
+        let current = lastAcceptedDirectQueryTarget
+        appleMusicFocusLock.unlock()
+        guard asksBodianWithoutFocus(fallbackTarget: current, players: players), runningPID(BodianPlayhead.bundleID) != nil,
+              NowPlayingClientsProbe.snapshotWithAnchor(forBundleID: BodianPlayhead.bundleID)?.snapshot.playing == true else { return nil }
+        appleMusicFocusLock.lock()
+        lastAcceptedDirectQueryTarget = FocusFallbackTarget(bundleID: BodianPlayhead.bundleID, player: .bodian)
+        fallbackFailureStreak = 0
+        appleMusicFocusLock.unlock()
+        logger.notice("now playing: nobody holds the focus while \(BodianPlayhead.bundleID, privacy: .public) is playing; reading it per-client")
+        return snapshotAfterFocusLost()
     }
 
     // MARK: - media-control 通道坏了时直问 Apple Music / Spotify
@@ -2757,7 +2990,7 @@ public enum MediaControlClient {
         // 长得一模一样,而前者下播放器往往还在放。理由与收敛性见那个函数的头注。
         guard let (snapshot, bundleID) = resolvingSpotifyConnectMirror(fetchRawMediaControlSnapshot()) else {
             // 失败原因已由 fetchRawMediaControlSnapshot 记下,别在这里覆盖掉。
-            return snapshotAfterFocusLost() ?? snapshotWhileChannelBroken(players: [.auto])
+            return snapshotAfterFocusLost() ?? bodianWithoutFocus(players: [.auto]) ?? snapshotWhileChannelBroken(players: [.auto])
         }
         guard TrustedPlayers.isAccepted(bundleID) else {
             setSnapshotFailure(.focusHeldByOtherApp)
@@ -2883,6 +3116,25 @@ public enum MediaControlClient {
         return apple.withDuration(duration)
     }
 
+    /// 最近一次读 Spotify 时它在不在这台 Mac 上出声。读快照的后台线程写,位置状态机在主线程取。
+    private static let spotifyOutputLock = NSLock()
+    private static var spotifyOutput: (state: ProcessAudioOutput.OutputState, at: Date)?
+
+    static func noteSpotifyOutput(_ state: ProcessAudioOutput.OutputState, at: Date) {
+        spotifyOutputLock.lock()
+        defer { spotifyOutputLock.unlock() }
+        spotifyOutput = (state, at)
+    }
+
+    /// 隔了 `spotifyOutputFreshSecs` 以上没再读过的当读不到,别拿旧状态判遥控。
+    public static func latestSpotifyOutput(now: Date) -> ProcessAudioOutput.OutputState {
+        spotifyOutputLock.lock()
+        defer { spotifyOutputLock.unlock() }
+        guard let last = spotifyOutput, now.timeIntervalSince(last.at) <= spotifyOutputFreshSecs else { return .unavailable }
+        return last.state
+    }
+    static let spotifyOutputFreshSecs = 5.0
+
     /// Spotify 这一拍的读数:先问它自己,问不到退回它的通知,再退回系统那份补上等掉的时间。
     private static func spotifyReading(_ mediaControl: MediaControlSnapshot) -> MediaControlSnapshot {
         // 这里跟 Apple Music **不一样**:暂停态也问。Spotify 的两个钟不重合 ——
@@ -2890,8 +3142,15 @@ public enum MediaControlClient {
         // 链路的领先量。播放中显示后者、暂停那一拍换成前者,就是一次肉眼可见的回跳;从头到尾
         // 只用一个钟才没有接缝。
         let asked = Date()
-        if let spotify = fetchSpotifySnapshot() { return spotify }
+        noteSpotifyOutput(ProcessAudioOutput.outputState(bundleIDs: [PlaybackPlayer.spotify.bundleIdentifier]), at: asked)
+        if let spotify = fetchSpotifySnapshot() {
+            // 单集的倍速和连插播广告的时长只有系统会话有。
+            guard let known = SpotifyEpisodes.episode(spotify),
+                  let episode = SpotifyEpisodes.noteSession(mediaControl, forEpisode: known.id) else { return spotify }
+            return shownSpotifyEpisode(episode, spotify)
+        }
         let now = Date()
+        let mediaControl = spotifyEpisodeFromNotice(mediaControl)
         if let fromNotice = spotifyNoticeReading(mediaControl, notice: currentSpotifyNotice(),
                                                  sampledAt: asked, now: now) {
             return fromNotice
@@ -2926,6 +3185,8 @@ public enum MediaControlClient {
         guard mediaControl.isRadio != true || perTrackRadio else { return mediaControl }
         // Pear Desktop 不读脚本,按它的本机接口补几样,不进下面那个只放脚本读数的 switch(决定表的源码契约按它点名的几家核对)。
         if bundleID == PlaybackPlayer.pearDesktop.bundleIdentifier { return pearDesktopReading(mediaControl) }
+        // ytm-rs 同样不读脚本,开着遥控接口时按它补加载中和开播时刻。
+        if bundleID == PlaybackPlayer.ytmRs.bundleIdentifier { return ytmRsRemoteReading(mediaControl) }
         // 拿不到(没授「自动化」权限 / 播放器不可达 / 超时)一律退回 media-control 这份,不整个放弃。
         switch bundleID {
         case PlaybackPlayer.appleMusic.bundleIdentifier:
@@ -2956,7 +3217,7 @@ public enum MediaControlClient {
             setSnapshotFailure(.targetNotPlayingMusic)
             return nil
         default:
-            return mediaControl
+            return spotifyWebReading(mediaControl, bundleID: bundleID)
         }
     }
 
@@ -3043,6 +3304,10 @@ public enum MediaControlClient {
         // iPad 版网易云的歌名按记住的真名还原(见 NetEaseIPadNowPlaying),iPad 版 QQ 音乐的去掉改写的那一截(见 QQIPadNowPlaying)。
         var (keyTitle, keyArtist) = NetEaseIPadNowPlaying.names(title: raw.title, artist: raw.artist, bundleID: raw.bundleIdentifier)
         (keyTitle, keyArtist) = QQIPadNowPlaying.names(title: keyTitle, artist: keyArtist, bundleID: raw.bundleIdentifier)
+        // 酷狗概念版的「歌手 - 歌名」拆开(见 KugouLiteNowPlaying)。
+        (keyTitle, keyArtist) = KugouLiteNowPlaying.names(title: keyTitle, artist: keyArtist, bundleID: raw.bundleIdentifier)
+        // 波点歌手里夹的零宽空格去掉(见 BodianPlayerInfo)。
+        keyArtist = BodianPlayerInfo.cleaned(keyArtist, bundleID: raw.bundleIdentifier)
         var adapterPath: String??
         if bundleID == VoxPlayerInfo.bundleID {
             let identity = VoxPlayerInfo.artworkIdentity(title: raw.title, artist: raw.artist)
@@ -3050,6 +3315,9 @@ public enum MediaControlClient {
         } else if bundleID == PinePlayerInfo.bundleID {
             let identity = PinePlayerInfo.artworkIdentity(title: raw.title, artist: raw.artist)
             (keyTitle, keyArtist, adapterPath) = (identity.title, identity.artist, .some(identity.path))
+        }
+        if SpotifyEpisodes.isEmbeddedPageSession(bundleID: bundleID, rawArtist: raw.artist, rawTitle: raw.title) {
+            return (nil, prefix + "Spotify's embedded video page reports only the browser icon")
         }
         // 只在要退回文件时才找(会问播放器开着哪些文件)。
         func filePath() -> String? {
@@ -3109,6 +3377,9 @@ public enum MediaControlClient {
     /// 自带的封面(同主路径)。
     private static func focusTargetArtwork(_ target: FocusFallbackTarget) -> (data: Data, mimeType: String, trackKey: String)? {
         let report = SourceKnockout.isOut(.systemArtwork) ? nil : NowPlayingClientsProbe.artworkReport(forBundleID: target.bundleID)
+        if SpotifyEpisodes.isEmbeddedPageSession(bundleID: target.bundleID, rawArtist: report?.rawArtist, rawTitle: report?.rawTitle) {
+            return nil
+        }
         if target.bundleID == AnyListenPlayerInfo.bundleID, let title = report?.rawTitle,
            let path = AnyListenPlayerInfo.currentFilePath(artist: report?.rawArtist ?? "", title: title) {
             return anyListenFileArtwork(path: path, keyArtist: report?.rawArtist, keyTitle: title, prefix: "").artwork
@@ -3187,6 +3458,7 @@ public enum MediaControlClient {
         out.republishDueBy = snapshot.republishDueBy
         out.positionIsPrecise = snapshot.positionIsPrecise
         out.isWaitingToPlay = snapshot.isWaitingToPlay
+        out.isChangingTrack = snapshot.isChangingTrack
         out.nowPlayingItemID = snapshot.nowPlayingItemID
         return out
     }
@@ -3213,6 +3485,49 @@ public enum MediaControlClient {
         snapshot.republishDueBy = foobarLoopCheckAt(bundleID: probed.bundleIdentifier, playing: probed.playing,
                                                     position: position, duration: probed.duration, now: now)
         return snapshot
+    }
+
+    /// 按 bundle id 单问到的 ytm-rs 那份(焦点被别的 App 占着时):锚点过主路同一套挪法(`YtmRsSessionAnchor.probedPosition`),
+    /// 没在放、缺锚点的不挪;再同主路按遥控接口补(`ytmRsRemoteReading`)。
+    private static func ytmRsProbedSnapshot(_ probed: MediaControlSnapshot, anchor: NowPlayingClientsProbe.SessionAnchor,
+                                            now: Date) -> MediaControlSnapshot {
+        guard let position = YtmRsSessionAnchor.probedPosition(
+            identity: [probed.title ?? "", probed.artist ?? "", probed.album ?? ""].joined(separator: "|"),
+            playing: probed.playing, elapsed: probed.anchorElapsedTime, anchorAt: anchor.timestamp,
+            rate: probed.playbackRate, duration: probed.duration, now: now)
+        else { return ytmRsRemoteReading(probed, now: now) }
+        var snapshot = probed.withPlayerClock(position, capturedAt: now)
+        snapshot.processIdentifier = probed.processIdentifier ?? anchor.processIdentifier.map { Int($0) }
+        snapshot.nowPlayingItemID = probed.nowPlayingItemID
+        return ytmRsRemoteReading(snapshot, now: now)
+    }
+
+    /// ytm-rs 开着遥控接口时按它补系统那份(`YtmRsRemote`):它说没在放、系统那份报在放的(加载中,或者暂停先到)停在它的位置、
+    /// 标成等着出声;系统那份的开播时刻跟它夹出来的对不上的,位置换成它那块表;倍速不是 1、量得出速度的,位置和速度都换成它量出来的。
+    /// 没连上、不是同一首的原样交回。
+    private static func ytmRsRemoteReading(_ snapshot: MediaControlSnapshot, now: Date = Date()) -> MediaControlSnapshot {
+        var out: MediaControlSnapshot
+        let identity = [snapshot.title ?? "", snapshot.artist ?? "", snapshot.album ?? ""].joined(separator: "|")
+        let anchor = YtmRsSessionAnchor.latestAnchor(identity: identity).map { (elapsed: $0.elapsed, at: Date(timeIntervalSince1970: $0.at)) }
+        switch YtmRsRemote.shared.reading(
+            trackKey: snapshot.trackKey, title: snapshot.title, artist: snapshot.artist, playing: snapshot.playing == true,
+            elapsed: snapshot.elapsedTime, capturedAt: snapshot.capturedAt, anchor: anchor, now: now) {
+        case .system:
+            return snapshot
+        case .waiting(let position):
+            out = snapshot.withLXMusicClock(position: position, playing: true, rate: 1, waiting: true)
+            out.capturedAt = now
+        case .clock(let position):
+            out = snapshot.withPlayerClock(position, capturedAt: now)
+        case .tempo(let position, let rate):
+            out = snapshot.withPlayerClock(position, capturedAt: now, rate: rate)
+        }
+        // 换位置的副本不带这几样。
+        out.isMusicVideo = snapshot.isMusicVideo
+        out.processIdentifier = snapshot.processIdentifier
+        out.nowPlayingItemID = snapshot.nowPlayingItemID
+        out.mediaType = snapshot.mediaType
+        return out
     }
 
     /// 按 bundle id 单问到的酷我那份(焦点被别的 App 占着时):位置同主路扣掉在放锚点比出声早的那一截
@@ -3272,6 +3587,47 @@ public enum MediaControlClient {
         if reading.precise { snapshot.positionIsPrecise = true }
         snapshot.republishDueBy = reading.dueBy
         return snapshot
+    }
+
+    /// 按 bundle id 单问到的 VLC 那份(焦点被别的 App 占着时):位置过主路径同一块表(`VLCPlayhead`)。单问那份没有原始锚点时原样交回。
+    private static func vlcProbedSnapshot(_ probed: MediaControlSnapshot, anchor: NowPlayingClientsProbe.SessionAnchor,
+                                          now: Date) -> MediaControlSnapshot {
+        var snapshot = probed
+        if snapshot.processIdentifier == nil { snapshot.processIdentifier = anchor.processIdentifier.map { Int($0) } }
+        guard let reading = VLCPlayhead.reading(
+            track: probed.trackKey, title: probed.title, artist: probed.artist, playing: probed.playing == true,
+            rate: probed.playbackRate, anchorElapsed: probed.anchorElapsedTime,
+            anchorAt: anchor.timestamp.map { Date(timeIntervalSince1970: $0) }, pauseAt: lastPauseObservedAt(), now: now)
+        else { return snapshot }
+        let pid = snapshot.processIdentifier
+        snapshot = snapshot.withPlayerClock(reading.position, capturedAt: now)
+        snapshot.processIdentifier = pid
+        snapshot.nowPlayingItemID = probed.nowPlayingItemID
+        if reading.precise { snapshot.positionIsPrecise = true }
+        return snapshot
+    }
+
+    /// 按 bundle id 单问到的波点音乐那份(焦点被别的 App 占着时):清过歌手里的零宽空格,位置过主路径同一块表(`BodianPlayhead`)。
+    /// 报在放、声音还没走起来的按等着出声处理。单问那份没有原始锚点时只清文字。
+    private static func bodianProbedSnapshot(_ probed: MediaControlSnapshot, anchor: NowPlayingClientsProbe.SessionAnchor,
+                                             now: Date) -> MediaControlSnapshot {
+        // 焦点被占时播放控制按它窗口里播放条上的键,画不画灰看窗口开没开着(`MusicPlaybackController.menuTargetMissing`)。
+        BodianControls.refreshWindow(now: now)
+        let clean = BodianPlayerInfo.cleaned(probed)
+        let pid = clean.processIdentifier ?? anchor.processIdentifier.map { Int($0) }
+        guard let reading = BodianPlayhead.reading(
+            track: clean.trackKey, playing: clean.playing == true, rate: clean.playbackRate,
+            anchorElapsed: clean.anchorElapsedTime, anchorAt: anchor.timestamp.map { Date(timeIntervalSince1970: $0) },
+            pauseAt: lastPauseObservedAt(), now: now) else { return clean }
+        var snapshot = reading.waiting
+            ? clean.withLXMusicClock(position: reading.position, playing: true, rate: 1, waiting: true)
+            : clean.withPlayerClock(reading.position, capturedAt: now)
+        snapshot.processIdentifier = pid
+        snapshot.nowPlayingItemID = clean.nowPlayingItemID
+        if reading.precise { snapshot.positionIsPrecise = true }
+        snapshot.republishDueBy = reading.dueBy
+        BodianFavorite.notePlaying(snapshot)
+        return BodianTrackChange.applied(to: snapshot, now: now)
     }
 
     /// 按 bundle id 单问到的 Cog 那份(焦点被别的 App 占着时):位置过主路径同一块表(放流时 `CogStream`,否则 `CogPlayhead`)。
@@ -3483,6 +3839,32 @@ public enum MediaControlClient {
             elapsedTime: reported,
             anchorAge: anchorTimestamp.map { now.timeIntervalSince($0) },
             lastPlayingPosition: lastPlaying.position)
+    }
+
+    /// 交给 `pausedPositionSeconds` 的暂停时刻。iPad 版、概念版酷狗的暂停帧(速率 0)时间戳就是声音停的那一刻,取它;
+    /// 事件流看到暂停的到达时刻可能晚得多(焦点被别家占着时暂停,交回后才补来这一帧),按到达时刻会把上一拍的位置外推过头。
+    /// 网易云、汽水、酷狗 Mac 版同样:暂停帧的时间戳实测就是暂停那一刻,焦点交回时才到(晚 5～7 秒),按到达时刻会多走这一段。
+    /// QQ Mac 版的暂停增量帧只有 playing:false 和 el / 时间戳、没有速率字段,合并后的速率是暂停前那份(1)或空,不看速率。
+    /// 暂停帧有两种:带新锚点、时间戳就是暂停那一刻的(取它),和还是这一段开播时那份旧锚点的
+    /// (时间戳早于最后一拍在放的采样,不能当暂停时刻,仍按到达时刻,屏上停在哪由 LocalPlaybackSource.unseenPauseInstant 管)。
+    /// 判别靠 `lastPlayingSampledAt`:时间戳不早于它 0.5 秒以上才算新帧。不占焦点时暂停帧随即就到,取哪个时刻结果一样。
+    /// 别家、速率不是 0 的原样交回 `observedAt`。纯函数,selftest 覆盖。见 02 章决策 292、361、363。
+    public nonisolated static let pauseFrameTimestampBundleIDs: Set<String> = [
+        KugouIPadNowPlaying.bundleID, KugouLiteNowPlaying.bundleID,
+        PlaybackPlayer.netease.bundleIdentifier, PlaybackPlayer.soda.bundleIdentifier, PlaybackPlayer.kugou.bundleIdentifier,
+    ]
+    public nonisolated static func pauseInstant(
+        bundleID: String?, observedAt: Date?, playbackRate: Double?, anchorTimestamp: Date?,
+        lastPlayingSampledAt: Date? = nil
+    ) -> Date? {
+        guard let bundleID, let anchorTimestamp else { return observedAt }
+        if bundleID == PlaybackPlayer.qqMusic.bundleIdentifier {
+            guard let lastPlayingSampledAt,
+                  anchorTimestamp >= lastPlayingSampledAt.addingTimeInterval(-0.5) else { return observedAt }
+            return anchorTimestamp
+        }
+        guard pauseFrameTimestampBundleIDs.contains(bundleID), playbackRate == 0 else { return observedAt }
+        return anchorTimestamp
     }
 
     /// 从 media-control 的原始字段推出"当前播放位置"(秒)。纯函数,selftest 直接覆盖。
@@ -4169,20 +4551,30 @@ public enum MediaControlClient {
 
     /// 这次读到的播放锚点是不是上一个播放锚点的陈旧重发。纯函数,selftest 直接覆盖。
     /// `bundleID` 只用于 elapsed == 0 那条分支的准入(见上面那段);elapsed > 0 的签名是通用的
-    /// MediaRemote 行为,只排除酷我(它同 elapsed 换时间戳是如实报「还没走」)和 iPad 版酷狗挪过的恢复晚锚点
+    /// MediaRemote 行为,只排除酷我(它同 elapsed 换时间戳是如实报「还没走」)、波点音乐(整秒读数每秒报两份)和 iPad 版酷狗挪过的恢复晚锚点
     /// (`lateResumeFrame`,见 `KugouIPadNowPlaying.isLateResumeFrame`;这里拿到的 bundle id 可能已换成 Mac 版)。
+    /// `startFrame`:进度从 0(或没报)补成固定提前量的开播那一份,同一首从头再放也逐 ms 相等:按 0 那条的窗口算,过了窗口就是真的
+    /// 又开播一次。iPad 版网易云见 `NetEaseIPadNowPlaying.isStartFrame`(02 章决策 407),VOX 见 `VoxPlayerInfo.isStartFrame`(02 章决策 408)。
     public nonisolated static func isStaleAnchorRepublish(
         last: PlayingAnchor?, track: String, elapsed: Double?, timestamp: String?, duration: Double?,
-        bundleID: String?, now: Date, lateResumeFrame: Bool = false
+        bundleID: String?, now: Date, startFrame: Bool = false, lateResumeFrame: Bool = false, ownSeek: OwnSeek? = nil
     ) -> Bool {
         guard let last, let elapsed, let timestamp, last.track == track, last.timestamp != timestamp else { return false }
         if isFoobarArtworkRepublish(last: last, elapsed: elapsed, timestamp: timestamp, bundleID: bundleID) { return true }
+        if VoxPlayerInfo.isStartRepeat(bundleID: bundleID, lastElapsed: last.elapsed, elapsed: elapsed,
+                                       gap: republishGapSeconds(last: last, timestamp: timestamp, now: now)) { return true }
         guard last.elapsed == elapsed else { return false }
+        if let ownSeek, isOwnSeekAnchor(ownSeek, elapsed: elapsed, timestamp: timestamp, previous: last.timestamp) { return false }
         // 酷我同 elapsed 换时间戳是如实报「还没走」(跳转后缓冲、长暂停恢复第一下),按重发判会从旧时刻外推、超前一个暂停长度(见 02 章决策 272)。
         if elapsed > 0, bundleID == PlaybackPlayer.kuwo.bundleIdentifier { return false }
+        // 波点音乐每半秒报一份整秒读数,同一秒会报两份,每份都是真的(见 BodianPlayhead)。
+        if bundleID == BodianPlayhead.bundleID { return false }
         // iPad 版酷狗恢复那一帧早、晚锚点挪过之后才是真起点:比保留的那份晚、在补来的窗口之内就采信(见 02 章决策 292)。
         if elapsed > 0, lateResumeFrame, let newTS = parseTimestamp(timestamp), let oldTS = parseTimestamp(last.timestamp),
            newTS > oldTS, newTS.timeIntervalSince(oldTS) <= KugouIPadNowPlaying.lateResumeFrameWindowSecs {
+            return false
+        }
+        if elapsed > 0, startFrame, republishGapSeconds(last: last, timestamp: timestamp, now: now) > zeroAnchorRepublishWindowSecs {
             return false
         }
         if elapsed <= 0 {
@@ -4289,7 +4681,36 @@ public enum MediaControlClient {
         return now.timeIntervalSince(last.instant)
     }
 
+    /// Lyrimuse 自己发出的一次跳转。
+    public struct OwnSeek: Equatable, Sendable {
+        public let target: Double
+        public let at: Date
+
+        public init(target: Double, at: Date) {
+            self.target = target
+            self.at = at
+        }
+    }
+
+    /// 同一个位置跳第二次(重听这句、再点一次同一句),播放器回的那份跟上一次逐 ms 相等,不是重发:时刻在这次跳转之后、上一份在它之前,
+    /// 位置是目标(QQ 音乐这类报下取整的整秒)。纯函数,selftest 覆盖。见 02 章决策 410。
+    public nonisolated static func isOwnSeekAnchor(_ seek: OwnSeek, elapsed: Double, timestamp: String, previous: String) -> Bool {
+        guard let newTS = parseTimestamp(timestamp), let oldTS = parseTimestamp(previous) else { return false }
+        return newTS >= seek.at && oldTS < seek.at && elapsed > seek.target - 1 && elapsed < seek.target + ownSeekAnchorSlackSecs
+    }
+
+    /// 见 `isOwnSeekAnchor`:回的那份最多比目标多这么多。
+    public static let ownSeekAnchorSlackSecs: Double = 0.3
+
+    /// 记下自己发出的跳转,见 `isOwnSeekAnchor`。
+    public nonisolated static func noteOwnSeek(to target: Double, at: Date) {
+        playingAnchorLock.lock()
+        defer { playingAnchorLock.unlock() }
+        lastOwnSeek = OwnSeek(target: target, at: at)
+    }
+
     private static let playingAnchorLock = NSLock()
+    nonisolated(unsafe) private static var lastOwnSeek: OwnSeek?
     nonisolated(unsafe) private static var lastPlayingAnchor: PlayingAnchor?
     nonisolated(unsafe) private static var lastIgnoredRepublishTimestamp: String?
 
@@ -4304,7 +4725,10 @@ public enum MediaControlClient {
         if let last = lastPlayingAnchor,
            isStaleAnchorRepublish(last: last, track: track, elapsed: elapsed, timestamp: timestamp,
                                   duration: duration, bundleID: bundleID, now: now,
-                                  lateResumeFrame: KugouIPadNowPlaying.isLateResumeFrame(parseTimestamp(timestamp))) {
+                                  startFrame: VoxPlayerInfo.isStartFrame(bundleID: bundleID, elapsed: elapsed)
+                                      || NetEaseIPadNowPlaying.isStartFrame(timestamp),
+                                  lateResumeFrame: KugouIPadNowPlaying.isLateResumeFrame(parseTimestamp(timestamp)),
+                                  ownSeek: lastOwnSeek) {
             if lastIgnoredRepublishTimestamp != timestamp {
                 lastIgnoredRepublishTimestamp = timestamp
                 logger.notice("stale anchor republish ignored: elapsed=\(elapsed, format: .fixed(precision: 3)) newTs=\(timestamp, privacy: .public) keepingAnchorTs=\(last.timestamp, privacy: .public) track=\(track, privacy: .public)")
@@ -4390,6 +4814,15 @@ public enum MediaControlClient {
         guard var raw = try? JSONDecoder().decode(RawPayload.self, from: data),
               let reportedBundleID = raw.bundleIdentifier else {
             setSnapshotFailure(.nobodyReporting)
+            KugouLiteNowPlaying.noteNowPlayingClient(nil)
+            return nil
+        }
+        // 版本浮层里关掉的版本:在记报告方、喂「发现未知播放器」之前挡下,两种模式都不认(见 02 章决策 362)。
+        if isTurnedOffVariant(reportedBundleID, excluded: PlayerVariants.excluded) {
+            PlayerVariants.noteDropped(reportedBundleID)
+            setSnapshotFailure(.variantTurnedOff)
+            KugouLiteNowPlaying.noteNowPlayingClient(nil)
+            noteChannelReadSnapshot()
             return nil
         }
         // WebKit 的媒体进程替谁报的按负责进程认,Kaset 内嵌网页那份记在 Kaset 名下(见 `reportingPlayerBundleID`)。
@@ -4397,6 +4830,7 @@ public enum MediaControlClient {
             ? raw.processIdentifier.flatMap { responsibleBundleID(ofPID: $0) } : nil
         let bundleID = reportingPlayerBundleID(reportedBundleID, owner: owner)
         noteReportingClient(reportedBundleID, forBundleID: bundleID)
+        KugouLiteNowPlaying.noteNowPlayingClient(reportedBundleID)
         // 真读到了一份快照:通道是好的,自检留下的「坏了」也作废。
         noteChannelReadSnapshot()
         // Cog 放流时系统那份可能留着上一首的歌手(见 CogStream.checkedArtist),排在一切按歌手认曲目的地方之前。
@@ -4404,6 +4838,8 @@ public enum MediaControlClient {
             raw.artist = CogStream.checkedArtist(bundleID: bundleID, title: raw.title, artist: raw.artist,
                                                  duration: raw.duration, pid: raw.processIdentifier)
         }
+        // 波点音乐的歌手每个字后面夹着零宽空格(见 BodianPlayerInfo),同样排在按歌手认曲目之前清掉。
+        raw.artist = BodianPlayerInfo.cleaned(raw.artist, bundleID: bundleID)
         setNowPlayingIdentifiers(bundleID: bundleID, title: raw.title, artist: raw.artist,
                                  uniqueIdentifier: raw.uniqueIdentifier, trackNumber: raw.trackNumber,
                                  mediaType: raw.mediaType)
@@ -4459,7 +4895,9 @@ public enum MediaControlClient {
             lastPlayingPosition: Self.rememberedPlayingPosition(forTrack: trackKey),
             sighting: sighting, republishedAnchorInstant: republishedAnchorInstant,
             lastPlayingSampledAt: Self.rememberedPlayingSampledAt(forTrack: trackKey),
-            pauseObservedAt: Self.lastPauseObservedAt(),
+            pauseObservedAt: Self.pauseInstant(bundleID: raw.bundleIdentifier, observedAt: Self.lastPauseObservedAt(),
+                                               playbackRate: raw.playbackRate, anchorTimestamp: timestampDate,
+                                               lastPlayingSampledAt: Self.rememberedPlayingSampledAt(forTrack: trackKey)),
             playbackStartedAt: Self.startsPausedAnchorOnPlay(bundleID: raw.bundleIdentifier)
                 ? Self.playbackStart(forAnchorKey: anchorKey) : nil)
         // Safari 卡住时什么都不报:照页面的钟扣掉少走的,卡着就停住(见 SafariStallWatch)。Chromium 那条(webStall)不经这里。
@@ -4565,6 +5003,18 @@ public enum MediaControlClient {
                                    anchorElapsed: raw.elapsedTime, anchorAt: timestampDate, duration: raw.duration,
                                    pid: raw.processIdentifier, now: sampledAt)
             : nil
+        // VLC 的锚点只到整秒、每零点几秒到一秒多整份重报:位置换成 VLCPlayhead 那块表(逐份收窄起点区间),理由同 Amazon。
+        let vlc = bundleID == VLCPlayhead.bundleID && !isRadio
+            ? VLCPlayhead.reading(track: trackKey, title: raw.title, artist: raw.artist, playing: playing == true,
+                                  rate: raw.playbackRate, anchorElapsed: raw.elapsedTime, anchorAt: timestampDate,
+                                  pauseAt: Self.lastPauseObservedAt(), now: sampledAt)
+            : nil
+        // 波点音乐的锚点只到整秒、每半秒重报一次,恢复和换歌先报在放、声音还没走起来:位置换成 BodianPlayhead 那块表,理由同 Amazon。
+        let bodian = bundleID == BodianPlayhead.bundleID && !isRadio
+            ? BodianPlayhead.reading(track: trackKey, playing: playing == true, rate: raw.playbackRate,
+                                     anchorElapsed: raw.elapsedTime, anchorAt: timestampDate,
+                                     pauseAt: Self.lastPauseObservedAt(), now: sampledAt)
+            : nil
         // Swinsian 的位置换成 SwinsianPlayhead 那块表:按脚本整秒的跳变对时,理由同 Amazon。
         let swinsian = bundleID == SwinsianPlayerInfo.bundleID && !isRadio
             ? swinsianReading(track: trackKey, title: raw.title, artist: raw.artist, playing: playing == true,
@@ -4583,16 +5033,21 @@ public enum MediaControlClient {
            Self.noteFoobarLoopLogged(trackKey + "|" + String(Int(stretched / duration))) {
             logger.notice("repeat-one loop (\(bundleID ?? "", privacy: .public)): \(raw.title ?? "", privacy: .public) past the end without a new anchor, extrapolated=\(stretched, format: .fixed(precision: 3)) duration=\(duration, format: .fixed(precision: 3)) → \(foobarLoop, format: .fixed(precision: 3))")
         }
-        let held = republish.hold != nil || pine?.waiting == true || webStallHeld
+        let held = republish.hold != nil || pine?.waiting == true || bodian?.waiting == true || webStallHeld
         let reportedElapsed: Double?
         let reportedAnchor: Double?
         if let cogStream {
             reportedElapsed = cogStream.position
             reportedAnchor = cogStream.anchorPosition
         } else {
-            reportedElapsed = amazonPosition ?? radioPosition ?? pine?.position ?? cog?.position ?? iina?.position ?? swinsian?.position ?? foobarLoop ?? stretched
+            // 依次取第一个有值的。别写回一条 ?? 长链:类型检查要两秒多(见 15 章决策 149)。
+            let positions: [Double?] = [amazonPosition, radioPosition, pine?.position, cog?.position, iina?.position,
+                                        vlc?.position, bodian?.position, swinsian?.position, foobarLoop, stretched]
+            reportedElapsed = positions.lazy.compactMap { $0 }.first
             reportedAnchor = amazonPosition ?? radioPosition ?? foobarLoop ?? raw.elapsedTime
         }
+        // VLC、波点音乐暂停时照报速率 1,按暂停报 0。
+        if vlc != nil || bodian != nil, playing != true { raw.playbackRate = 0 }
         var snapshot = MediaControlSnapshot(
             title: raw.title,
             artist: raw.artist,
@@ -4615,14 +5070,17 @@ public enum MediaControlClient {
         // 读到之后主线程可能要等一两百毫秒才处理(换歌那一刻加载封面 / 歌词,实测 0.21s),位置得按读到的时刻
         // 补到处理那一刻(见 MediaControlSnapshot.capturedAt)。只对实测过的播放器开(02 章决策 41)。
         if Self.stampsCaptureTime(bundleID: bundleID) || amazonPosition != nil || pine != nil || cog != nil || cogStream != nil
-            || swinsian != nil || iina != nil
+            || swinsian != nil || iina != nil || vlc != nil || bodian != nil
             || bundleID == PlaybackPlayer.foobar2000.bundleIdentifier {
             snapshot.capturedAt = sampledAt
         }
         if held { snapshot.isWaitingToPlay = true }
         if pine?.precise == true || cog?.precise == true || swinsian?.precise == true { snapshot.positionIsPrecise = true }
         if iina?.precise == true { snapshot.positionIsPrecise = true }
-        snapshot.republishDueBy = republish.dueBy ?? pine?.dueBy ?? cog?.dueBy ?? iina?.dueBy ?? swinsian?.dueBy
+        if vlc?.precise == true { snapshot.positionIsPrecise = true }
+        if bodian?.precise == true { snapshot.positionIsPrecise = true }
+        let clockDueBy: Date? = pine?.dueBy ?? cog?.dueBy ?? iina?.dueBy ?? swinsian?.dueBy ?? bodian?.dueBy
+        snapshot.republishDueBy = republish.dueBy ?? clockDueBy
             ?? Self.foobarLoopCheckAt(bundleID: bundleID, playing: playing, position: foobarLoop ?? stretched,
                                       duration: raw.duration, now: sampledAt)
         snapshot.processIdentifier = raw.processIdentifier
@@ -4632,6 +5090,8 @@ public enum MediaControlClient {
         // 系统那份不报时长的播放器按它界面上的进度条补(见 progressBarFilled)。
         snapshot = Self.progressBarFilled(snapshot, bundleID: bundleID, trackKey: trackKey, position: snapshot.elapsedTime,
                                           now: sampledAt)
+        BodianFavorite.notePlaying(snapshot)
+        snapshot = BodianTrackChange.applied(to: snapshot, now: sampledAt)
         return (snapshot, bundleID)
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import LyrimuseCoreBase
 
 /// 全局快捷键能做的每一件事,也是 `lyrimuse://action/<名字>` 能触发的那一套。rawValue 就是快捷键的内部名
 /// (`KeyboardShortcuts.Name`,存在用户偏好里,不能改);链接里用 `linkName`(小写加连字符)。两边执行同一份逻辑
@@ -32,6 +33,12 @@ public enum LyrimuseAction: String, CaseIterable, Sendable {
     case toggleFavoriteHotkey
     case openPlayerHotkey
     case toggleMenuBarPanelHotkey
+    case copyLyricHotkey
+    case seekBackwardHotkey
+    case seekForwardHotkey
+    case replayLineHotkey
+    case previousLineHotkey
+    case nextLineHotkey
 
     /// `lyrimuse://action/<linkName>` 里那一段。对外契约,改名前先看对外说过没有。
     public var linkName: String {
@@ -61,6 +68,12 @@ public enum LyrimuseAction: String, CaseIterable, Sendable {
         case .toggleFavoriteHotkey: return "toggle-favorite"
         case .openPlayerHotkey: return "open-player"
         case .toggleMenuBarPanelHotkey: return "toggle-menubar-panel"
+        case .copyLyricHotkey: return "copy-lyric"
+        case .seekBackwardHotkey: return "seek-backward"
+        case .seekForwardHotkey: return "seek-forward"
+        case .replayLineHotkey: return "replay-line"
+        case .previousLineHotkey: return "previous-line"
+        case .nextLineHotkey: return "next-line"
         }
     }
 
@@ -79,6 +92,16 @@ public enum LyrimuseAction: String, CaseIterable, Sendable {
             return true
         default:
             return false
+        }
+    }
+
+    /// 对当前播放器发控制的:播放 / 暂停、上一首、下一首、喜欢、快退 / 快进、按句跳。深链能带 `expect=<播放器 id>`,当前播放器不是这家就不发
+    /// (`LyrimuseDeepLink.playerControlRefusal(currentPlayerID:)`);快捷键不带。「切换到播放器」只把播放器 App 摆到前台,不算。
+    public var controlsPlayer: Bool {
+        switch self {
+        case .playPauseHotkey, .nextTrackHotkey, .previousTrackHotkey, .toggleFavoriteHotkey,
+             .seekBackwardHotkey, .seekForwardHotkey, .replayLineHotkey, .previousLineHotkey, .nextLineHotkey: return true
+        default: return false
         }
     }
 
@@ -114,7 +137,10 @@ public enum LyrimuseAction: String, CaseIterable, Sendable {
         (.window, [.openLyricsManagerHotkey, .openLyricsWindowHotkey, .toggleLyricsWindowMiniHotkey,
                    .lyricsQuickSearchHotkey, .openSettingsHotkey, .openPlayerHotkey, .toggleMenuBarPanelHotkey]),
         (.timing, [.lyricsAdvanceHotkey, .lyricsDelayHotkey, .lyricsOffsetResetHotkey]),
-        (.playback, [.playPauseHotkey, .nextTrackHotkey, .previousTrackHotkey, .toggleFavoriteHotkey]),
+        // 两列排,成对的动作各占一行。
+        (.playback, [.playPauseHotkey, .toggleFavoriteHotkey, .previousTrackHotkey, .nextTrackHotkey,
+                     .seekBackwardHotkey, .seekForwardHotkey, .previousLineHotkey, .nextLineHotkey,
+                     .replayLineHotkey, .copyLyricHotkey]),
     ]
 
     /// 给用户看的名字(简体就是 L10n 的键):快捷键页那一格、撞键提示、设置搜索共用。
@@ -145,6 +171,12 @@ public enum LyrimuseAction: String, CaseIterable, Sendable {
         case .nextTrackHotkey: return "下一首"
         case .previousTrackHotkey: return "上一首"
         case .toggleFavoriteHotkey: return "喜欢/取消喜欢"
+        case .copyLyricHotkey: return "拷贝当前歌词"
+        case .seekBackwardHotkey: return "快退 10 秒"
+        case .seekForwardHotkey: return "快进 10 秒"
+        case .replayLineHotkey: return "重听这句"
+        case .previousLineHotkey: return "上一句"
+        case .nextLineHotkey: return "下一句"
         }
     }
 
@@ -176,6 +208,12 @@ public enum LyrimuseAction: String, CaseIterable, Sendable {
         case .nextTrackHotkey: return "forward"
         case .previousTrackHotkey: return "backward"
         case .toggleFavoriteHotkey: return "heart"
+        case .copyLyricHotkey: return "doc.on.doc"
+        case .seekBackwardHotkey: return "gobackward.10"
+        case .seekForwardHotkey: return "goforward.10"
+        case .replayLineHotkey: return "text.line.first.and.arrowtriangle.forward"
+        case .previousLineHotkey: return "arrow.up.to.line"
+        case .nextLineHotkey: return "arrow.down.to.line"
         }
     }
 
@@ -205,6 +243,10 @@ public enum LyrimuseAction: String, CaseIterable, Sendable {
         case .playPauseHotkey: return ["播放控制"]
         case .nextTrackHotkey, .previousTrackHotkey: return ["播放控制", "切歌"]
         case .toggleFavoriteHotkey: return ["喜欢", "收藏", "红心", "星标", "favorite", "love"]
+        case .copyLyricHotkey: return ["拷贝", "复制", "剪贴板", "copy"]
+        case .seekBackwardHotkey, .seekForwardHotkey: return ["播放控制", "跳转", "进度", "seek"]
+        case .replayLineHotkey: return ["播放控制", "跳转", "重播", "复读", "跟唱", "replay"]
+        case .previousLineHotkey, .nextLineHotkey: return ["播放控制", "跳转", "逐句", "跟唱"]
         }
     }
 }

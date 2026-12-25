@@ -63,9 +63,9 @@ enum L10n {
     /// 左边是「英语」右边是 "Downloaded",中英混排。
     ///
     /// 不是所有 `Locale.current` 都该换成它 —— 判断标准是"这个值是说给眼睛看的界面文本,
-    /// 还是关于用户这个人/这台机器的事实":`AppSettings.userReadsChinese`(这个人读不读中文)
-    /// 和译文目标语言的"跟随系统"档(母语可能既非中也非英,而界面只有中英两版)都必须继续
-    /// 跟随**系统**语言,换成界面语言反而是 bug。
+    /// 还是关于用户这个人/这台机器的事实":`AppSettings.userReadsChinese`(系统首选语言里有没有中文)
+    /// 和译文目标语言的"跟随系统"档(母语不一定有界面语言包)都跟随**系统**语言。只影响没改过的默认值和
+    /// 自动排列的「读不读中文」按 `UserLanguagePreference`:手动选了界面语言就按界面语言。
     static var locale: Locale {
         let calendar = (Calendar.autoupdatingCurrent as NSCalendar).calendarIdentifier.rawValue
         return Locale(identifier: UILanguage.formattingLocaleIdentifier(for: current, systemCalendar: calendar))
@@ -123,6 +123,9 @@ enum L10n {
     static func formatNames(_ template: String, _ names: String...) -> String {
         MixedScriptSpacing.format(template, names)
     }
+
+    /// 一句话里几个分句之间的逗号:中文用「，」,其余语言用列表逗号那个键(英文 ", "、日文「、」)。
+    static var clauseSeparator: String { current.hasPrefix("zh") ? "，" : t("、") }
 
     /// 把几样东西拼成句子里的列表(「A、B和C」/ "A, B, and C"),按**界面语言**拼(`locale`)。
     /// 别用 `ListFormatter.localizedString(byJoining:)`:它按系统语言拼。

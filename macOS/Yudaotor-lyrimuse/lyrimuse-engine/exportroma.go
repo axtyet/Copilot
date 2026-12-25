@@ -213,10 +213,11 @@ func noteExportRomaSeen(key string, s exportRomaSeen) {
 	exportRomaSeenMu.Unlock()
 }
 
-// isExportRomaCandidate:有正文、不是纯音乐、不是手改条目,而且原样有读音或者存着导出读音(原样没读音、该有的那种由
-// missingroma.go 先补原样)。
+// isExportRomaCandidate:有正文、不是纯音乐、不是手改条目、读音里没有用户写的句子(hasUserRoma,照原样导出),而且原样有读音
+// 或者存着导出读音(原样没读音、该有的那种由 missingroma.go 先补原样)。
 func isExportRomaCandidate(e enrichEntry) bool {
-	return !e.Lyrics.IsZero() && !e.Instrumental && !e.ManualLyrics && (!e.LyricsRoma.IsZero() || e.LyricsRomaExport != nil)
+	return !e.Lyrics.IsZero() && !e.Instrumental && !e.ManualLyrics && (!e.LyricsRoma.IsZero() || e.LyricsRomaExport != nil) &&
+		!e.hasUserRoma()
 }
 
 // startExportRomaRefresh:常驻进程启动后调。
@@ -226,15 +227,21 @@ func startExportRomaRefresh(ctx context.Context) {
 	go func() {
 		wait := exportRomaDelay
 		for {
-			select {
-			case <-ctx.Done():
+			if !waitBackgroundStart(ctx, wait) {
 				return
-			case <-time.After(wait):
 			}
-			refreshExportRoma(ctx, nil)
-			wait = exportRomaInterval
+			_, paused := refreshExportRomaPass(ctx, nil)
+			wait = exportRomaWaitAfter(paused)
 		}
 	}()
+}
+
+// exportRomaWaitAfter:核完一遍之后隔多久再核。停在半路的不等,低电量模式一关就接着核,核过的不会再问。
+func exportRomaWaitAfter(paused bool) time.Duration {
+	if paused {
+		return 0
+	}
+	return exportRomaInterval
 }
 
 // requestExportRoma:这几条要导出了,过 exportRomaDebounce 再按屏上规则核一遍它们的导出读音。补算没起时什么都不做。
@@ -268,17 +275,28 @@ func requestExportRoma(keys ...string) {
 // 读正文、起 helper 都在锁外;写回时正文、读音、借来的假名、语种都还是当初那份才写。只看几条时按 key 查,
 // 不遍历整个缓存(单首导出每首歌都会排一次)。
 func refreshExportRoma(ctx context.Context, only map[string]bool) int {
+	changed, _ := refreshExportRomaPass(ctx, only)
+	return changed
+}
+
+// refreshExportRomaPass 同 refreshExportRoma。全部那一遍碰上低电量模式就停下、核完的照写,paused 返回 true;不在里面等:
+// 等的时候握着 exportRomaMu,单首导出会跟着卡住。
+func refreshExportRomaPass(ctx context.Context, only map[string]bool) (changedCount int, paused bool) {
 	exportRomaMu.Lock()
 	defer exportRomaMu.Unlock()
 	if only != nil && !hasExportRomaCandidate(only) {
-		return 0
+		return 0, false
 	}
 	rules, err := exportRomaRules(only == nil)
 	if err != nil {
 		if !errors.Is(err, errRomanizeHelperMissing) {
 			warnf("export romanization: helper unavailable: %v", err)
 		}
-		return 0
+		return 0, false
+	}
+	holds := func() bool {
+		paused = only == nil && lowPower.on()
+		return paused
 	}
 	type pending struct {
 		key    string
@@ -331,7 +349,7 @@ func refreshExportRoma(ctx context.Context, only map[string]bool) int {
 	exportRomaSeenMu.Unlock()
 	enrichMu.Unlock()
 	if len(picked) == 0 {
-		return 0
+		return 0, false
 	}
 
 	type job struct {
@@ -342,8 +360,8 @@ func refreshExportRoma(ctx context.Context, only map[string]bool) int {
 	}
 	var jobs []job
 	for _, p := range picked {
-		if ctx.Err() != nil {
-			return 0
+		if ctx.Err() != nil || holds() {
+			return 0, paused
 		}
 		lyrics, e1 := p.seen.lyrics.load()
 		roma, e2 := p.seen.roma.load()
@@ -373,7 +391,7 @@ func refreshExportRoma(ctx context.Context, only map[string]bool) int {
 	var answers []answer
 	failed := 0
 	for start := 0; start < len(jobs); start += exportRomaBatch {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || holds() {
 			break
 		}
 		batch := jobs[start:min(start+exportRomaBatch, len(jobs))]
@@ -399,8 +417,7 @@ func refreshExportRoma(ctx context.Context, only map[string]bool) int {
 		}
 	}
 
-	var changed []string
-	stored := 0
+	var changed, stored []string
 	enrichMu.Lock()
 	for _, a := range answers {
 		e, ok := enrichCache[a.key]
@@ -413,7 +430,8 @@ func refreshExportRoma(ctx context.Context, only map[string]bool) int {
 			e.LyricsRomaExport, e.LyricsRomaExportSrc)
 		e.LyricsRomaExport, e.LyricsRomaExportSrc, e.LyricsRomaExportRules = a.export, a.src, rules
 		enrichCache[a.key] = e
-		stored++
+		stored = append(stored, a.key)
+		noteEnrichPendingLocked(a.key)
 		seen := a.seen
 		seen.src, seen.rules = a.src, rules
 		noteExportRomaSeen(a.key, seen)
@@ -423,23 +441,24 @@ func refreshExportRoma(ctx context.Context, only map[string]bool) int {
 			changed = append(changed, a.key)
 		}
 	}
-	if stored > 0 {
+	if len(stored) > 0 {
 		enrichDirty = true
 	}
 	enrichMu.Unlock()
-	if stored > 0 {
-		if err := saveEnrichCacheChecked(); err != nil {
-			warnf("export romanization: save failed stored=%d: %v", stored, err)
-		}
+	if len(stored) > 0 {
+		// 每解析一首歌都会走到这里,别当场整份写主缓存(15 章决策 197)。
+		saveEnrichPendingBatch(stored)
 	}
 	if len(changed) > 0 {
+		// 先把小文件写下去再导出:文件夹里已经是新读音、缓存里却没记着时,下次启动会当成用户手改的。
+		enrichPendingNow()
 		exportLyricsFilesFor(changed...)
 	}
 	if only == nil || len(jobs) > 0 {
 		slog.Info("export romanization: done", "candidates", len(picked), "computed", len(answers),
 			"export_changed", len(changed), "failed", failed, "rules", rules)
 	}
-	return len(changed)
+	return len(changed), paused
 }
 
 // exportRomaAliases:同曲其它写法的歌名、歌手(写法键前两段),排序、去重、最多 exportRomaMaxAliases 组 ——

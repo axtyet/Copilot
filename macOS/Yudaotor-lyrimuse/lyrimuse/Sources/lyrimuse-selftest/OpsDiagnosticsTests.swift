@@ -5,19 +5,64 @@ import Foundation
 // 由 main.swift 的注册表按组调用;往这一组加断言就写进下面这个函数体里(顺序执行,失败只计
 // 数不中断)。要开新的一组见 main.swift 顶部说明。
 
+private typealias A = EnrichTitleAliases
+private typealias C = MainThreadCPU
+private typealias Dog = MainThreadWatchdog
+private typealias G = GitHubStars
+private typealias H = DiagnosticsHealthCheck
+private typealias L = EngineLivenessTracker
+private typealias M = HangMemory
+private typealias R = LogRedactor
+private typealias S = MainThreadWatchdog.SampleState
+private typealias T = MainThreadThrottle
+private typealias W = MainThreadWatchdog
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    func bump() { lock.lock(); n += 1; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return n }
+}
+
+private final class Slot: @unchecked Sendable {
+    let done = DispatchSemaphore(value: 0)
+    var value: Int?
+}
+
+// 接线:真的投探测、主线程执行到、报事件。间隔与阈值调短,事件交给回调(不记日志、不采样)。
+// 空闲那段要比卡顿阈值短一截:机器被别的编译占满时主线程晚几百毫秒才执行到探测是常事,
+// 空闲窗口长过阈值就会把这种调度延迟当成卡顿报出来。
+// 停顿和收尾都等事件、不按固定时长(15 章决策 150):事件经看门狗自己的队列交出,机器忙时晚多久没有上限,
+// 按时长切的窗口会把上一例迟到的事件算进下一例。
+private final class EventBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private let arrived = DispatchSemaphore(value: 0)
+    private var items: [MainThreadWatchdog.Tracker.Event] = []
+    func append(_ event: MainThreadWatchdog.Tracker.Event) {
+        lock.lock(); items.append(event); lock.unlock()
+        arrived.signal()
+    }
+    var events: [MainThreadWatchdog.Tracker.Event] { lock.lock(); defer { lock.unlock() }; return items }
+    /// 当前线程干等(不跑 run loop,主线程上调就是让主线程卡住),直到 `done` 成立或过了 `timeout` 秒。
+    func block(until done: ([MainThreadWatchdog.Tracker.Event]) -> Bool, timeout: TimeInterval) {
+        let deadline = DispatchTime.now() + timeout
+        while !done(events), arrived.wait(timeout: deadline) == .success {}
+    }
+}
+
 @MainActor
 func runOpsDiagnosticsTests() {
-    credentialVaultChecks()
     stallEvidenceChecks()
     playerReportingDiagnosticsChecks()
     permissionDiagnosticsChecks()
+    accessibilityAccessChecks()
+    screenGeometryReportChecks()
     // ---- LogRedactor(诊断包脱敏) ----
     //
     // 这一组断言守的是一条会被贴进公开 GitHub issue 的输出:实测坐实,诊断报告
     // 末尾附的引擎日志里带着 Last.fm API Key 原文。用例全部是合成的假密钥。
     do {
         print("\n== 诊断日志脱敏 ==")
-        typealias R = LogRedactor
         // 用例里的"密钥"都是合成串,长度贴着真实凭据(32/36/48)。
         let apiKey = "0123456789abcdef0123456789abcdef"
         let relayToken = "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
@@ -168,23 +213,22 @@ func runOpsDiagnosticsTests() {
     // state_relay_url 决定收听状态和 relay token 往哪台服务器发。
     do {
         print("\n== 导入配置的地址校验 ==")
-        typealias P = ImportPolicy
-        expectEqual(P.isAcceptableRelayURL("https://np.yudaotor.me"), true, "https 放行")
-        expectEqual(P.isAcceptableRelayURL("https://np.yudaotor.me/"), true, "https 带斜杠放行")
-        expectEqual(P.isAcceptableRelayURL("  https://np.yudaotor.me  "), true, "两侧空白要先 trim")
-        expectEqual(P.isAcceptableRelayURL("http://attacker.example.com"), false,
+        expectEqual(ImportPolicy.isAcceptableRelayURL("https://np.yudaotor.me"), true, "https 放行")
+        expectEqual(ImportPolicy.isAcceptableRelayURL("https://np.yudaotor.me/"), true, "https 带斜杠放行")
+        expectEqual(ImportPolicy.isAcceptableRelayURL("  https://np.yudaotor.me  "), true, "两侧空白要先 trim")
+        expectEqual(ImportPolicy.isAcceptableRelayURL("http://attacker.example.com"), false,
                     "明文 http 发到公网必须拒绝(token 会跟着请求头一起走)")
-        expectEqual(P.isAcceptableRelayURL("http://localhost:8787"), true, "本地调试放行")
-        expectEqual(P.isAcceptableRelayURL("http://127.0.0.1:8787"), true, "回环 IP 放行")
-        expectEqual(P.isAcceptableRelayURL("file:///etc/passwd"), false, "file: 拒绝")
-        expectEqual(P.isAcceptableRelayURL("javascript:alert(1)"), false, "自定义 scheme 拒绝")
-        expectEqual(P.isAcceptableRelayURL("np.yudaotor.me"), false, "没有 scheme 的裸 host 拒绝")
-        expectEqual(P.isAcceptableRelayURL("https://"), false, "有 scheme 但没 host 拒绝")
-        expectEqual(P.isAcceptableRelayURL(""), false, "空串在这里判 false,由调用方先行区分'没配置'")
+        expectEqual(ImportPolicy.isAcceptableRelayURL("http://localhost:8787"), true, "本地调试放行")
+        expectEqual(ImportPolicy.isAcceptableRelayURL("http://127.0.0.1:8787"), true, "回环 IP 放行")
+        expectEqual(ImportPolicy.isAcceptableRelayURL("file:///etc/passwd"), false, "file: 拒绝")
+        expectEqual(ImportPolicy.isAcceptableRelayURL("javascript:alert(1)"), false, "自定义 scheme 拒绝")
+        expectEqual(ImportPolicy.isAcceptableRelayURL("np.yudaotor.me"), false, "没有 scheme 的裸 host 拒绝")
+        expectEqual(ImportPolicy.isAcceptableRelayURL("https://"), false, "有 scheme 但没 host 拒绝")
+        expectEqual(ImportPolicy.isAcceptableRelayURL(""), false, "空串在这里判 false,由调用方先行区分'没配置'")
 
         // sanitizedConfig:地址不合规时连 token 一起清,其余字段一个不动。
         func clean(_ obj: Any) -> (dict: NSDictionary?, dropped: Bool) {
-            let r = P.sanitizedConfig(obj)
+            let r = ImportPolicy.sanitizedConfig(obj)
             return ((r.config as? [String: Any]).map { NSDictionary(dictionary: $0) }, r.droppedRelay)
         }
         let bad = clean(["state_relay_url": "http://attacker.example.com", "state_relay_token": "secret",
@@ -204,18 +248,18 @@ func runOpsDiagnosticsTests() {
         expectEqual(clean(["state_relay_token": "t"]).dropped, false, "导入净化: 没有地址字段不动")
         expectEqual(clean(["state_relay_url": 42, "state_relay_token": "t"]).dropped, false,
                     "导入净化: 地址不是字符串的不管(跟原实现一致)")
-        let notDict = P.sanitizedConfig(["x"])
+        let notDict = ImportPolicy.sanitizedConfig(["x"])
         expectEqual(notDict.droppedRelay == false && (notDict.config as? [String]) == ["x"], true,
                     "导入净化: config 段不是字典的原样返回")
 
         // isConfigBundle:认不出是设置备份的 JSON 不写、不重启。
-        expectEqual(P.isConfigBundle(["version": 3, "appSettings": [String: Any]()]), true, "设置备份: 只有 appSettings 也算")
-        expectEqual(P.isConfigBundle(["config": ["lastfm_username": "a"]]), true, "设置备份: 有 config 段")
-        expectEqual(P.isConfigBundle(["features": ["lyrics_dir": "/x"]]), true, "设置备份: 有 features 段")
-        expectEqual(P.isConfigBundle([:]), false, "设置备份: 空对象不算")
-        expectEqual(P.isConfigBundle(["name": "package", "dependencies": ["a": "1"]]), false,
+        expectEqual(ImportPolicy.isConfigBundle(["version": 3, "appSettings": [String: Any]()]), true, "设置备份: 只有 appSettings 也算")
+        expectEqual(ImportPolicy.isConfigBundle(["config": ["lastfm_username": "a"]]), true, "设置备份: 有 config 段")
+        expectEqual(ImportPolicy.isConfigBundle(["features": ["lyrics_dir": "/x"]]), true, "设置备份: 有 features 段")
+        expectEqual(ImportPolicy.isConfigBundle([:]), false, "设置备份: 空对象不算")
+        expectEqual(ImportPolicy.isConfigBundle(["name": "package", "dependencies": ["a": "1"]]), false,
                     "设置备份: 别的 JSON 对象(一段都认不出)不算")
-        expectEqual(P.isConfigBundle(["config": ["x"], "appSettings": "y"]), false, "设置备份: 几段都不是字典不算")
+        expectEqual(ImportPolicy.isConfigBundle(["config": ["x"], "appSettings": "y"]), false, "设置备份: 几段都不是字典不算")
         let portability = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("lyrimuse/Settings/ConfigPortability.swift"),
             encoding: .utf8)) ?? ""
@@ -232,7 +276,7 @@ func runOpsDiagnosticsTests() {
             .components(separatedBy: "\n    ]\n").first ?? ""
         let retired = ["np:lastfmOnThisDayCollapsed", "np:lastfmFootprintCollapsed", "np:lastfmHeatmapCollapsed",
                        "np:lastfmHoursCollapsed", "np:lastfmRegionsCollapsed", "np:lastfmRegionsSpan",
-                       "np:debugHUD", "np:menuBarLyricsScroll", "np:notchShowArtwork"]
+                       "np:debugHUD", "np:menuBarLyricsScroll", "np:notchShowArtwork", "np:lastfmSponsorNoteDismissed"]
         expectEqual(retired.filter { !obsolete.contains("\"\($0)\",") }, [],
                     "设置备份(契约): 发布版留下的死键都登记进 obsoleteDefaultsKeys")
     }
@@ -272,7 +316,6 @@ func runOpsDiagnosticsTests() {
     // 覆盖 config.json(凭据全丢)——这一组断言就是不让它回来。
     do {
         print("\n== 配置文件三态读写 ==")
-        typealias D = JSONConfigDocument
         let fm = FileManager.default
         let dir = fm.temporaryDirectory
             .appendingPathComponent("lyrimuse-selftest-cfgdoc-\(ProcessInfo.processInfo.processIdentifier)")
@@ -283,29 +326,29 @@ func runOpsDiagnosticsTests() {
             ((try? fm.attributesOfItem(atPath: url.path))?[.posixPermissions] as? NSNumber)?.intValue ?? -1
         }
         func isRefused(_ error: Error?) -> Bool {
-            if let failure = error as? D.Failure, case .refusedCorruptFile = failure { return true }
+            if let failure = error as? JSONConfigDocument.Failure, case .refusedCorruptFile = failure { return true }
             return false
         }
 
         // ① 不存在 → missing;首次保存允许创建;写完状态推进到 loaded、凭据模式落成 0600。
         let fresh = dir.appendingPathComponent("fresh.json")
-        var d1 = D.load(url: fresh)
+        var d1 = JSONConfigDocument.load(url: fresh)
         expectEqual(d1.state, .missing, "三态: 文件不存在 → missing")
         var err1: Error?
         do { try d1.save(fields: ["listenbrainz_token": "t1"], secure: true) } catch { err1 = error }
         expectEqual(err1 == nil, true, "三态: missing 允许首次创建(\(String(describing: err1)))")
         expectEqual(d1.state, .loaded, "三态: 首次创建成功后状态推进到 loaded")
         expectEqual(perm(fresh), 0o600, "三态: secure 模式落地 0600")
-        expectEqual(D.load(url: fresh).raw["listenbrainz_token"] as? String, "t1", "三态: 重新读回是刚写的值")
+        expectEqual(JSONConfigDocument.load(url: fresh).raw["listenbrainz_token"] as? String, "t1", "三态: 重新读回是刚写的值")
 
         // ② 正常文件:未知键原样保留、已知键以本次为准、没给的已知键删掉(遗留迁移字段的语义)。
         let normal = dir.appendingPathComponent("normal.json")
         try? Data(#"{"api_root":"https://x","listenbrainz_token":"old","player":"apple_music"}"#.utf8).write(to: normal)
-        var d2 = D.load(url: normal)
+        var d2 = JSONConfigDocument.load(url: normal)
         expectEqual(d2.state, .loaded, "三态: 正常文件 → loaded")
         expectEqual(d2.raw["api_root"] as? String, "https://x", "三态: 镜像含 UI 不管的键")
         try? d2.save(fields: ["listenbrainz_token": "new"], knownKeys: ["listenbrainz_token", "player"], secure: false)
-        let reread = D.load(url: normal).raw
+        let reread = JSONConfigDocument.load(url: normal).raw
         expectEqual(reread["api_root"] as? String, "https://x", "合并: 未知键原样保留")
         expectEqual(reread["listenbrainz_token"] as? String, "new", "合并: 已知键覆盖")
         expectEqual(reread["player"] == nil, true, "合并: 本次没给的已知键从文件删掉")
@@ -316,7 +359,7 @@ func runOpsDiagnosticsTests() {
         let bad = dir.appendingPathComponent("bad.json")
         let badBytes = Data(#"{"listenbrainz_token": "SECRETTOKENVALUE", oops"#.utf8)
         try? badBytes.write(to: bad)
-        var d3 = D.load(url: bad)
+        var d3 = JSONConfigDocument.load(url: bad)
         expectEqual(d3.isCorrupt, true, "三态: 坏 JSON → corrupt")
         expectEqual(d3.corruptReason?.contains("SECRETTOKENVALUE") ?? true, false, "三态: 损坏原因不许带出文件内容")
         var err3: Error?
@@ -329,19 +372,19 @@ func runOpsDiagnosticsTests() {
         // 顶层不是对象 / 空文件 / 路径是目录,都算 corrupt。
         let array = dir.appendingPathComponent("array.json")
         try? Data("[1,2]".utf8).write(to: array)
-        expectEqual(D.load(url: array).isCorrupt, true, "三态: 顶层是数组 → corrupt")
+        expectEqual(JSONConfigDocument.load(url: array).isCorrupt, true, "三态: 顶层是数组 → corrupt")
         let empty = dir.appendingPathComponent("empty.json")
         try? Data().write(to: empty)
-        expectEqual(D.load(url: empty).isCorrupt, true, "三态: 空文件 → corrupt")
+        expectEqual(JSONConfigDocument.load(url: empty).isCorrupt, true, "三态: 空文件 → corrupt")
         let asDir = dir.appendingPathComponent("dir.json")
         try? fm.createDirectory(at: asDir, withIntermediateDirectories: true)
-        expectEqual(D.load(url: asDir).isCorrupt, true, "三态: 路径是目录 → corrupt")
-        expectEqual(D.load(url: asDir).state == .missing, false, "三态: 目录不算「不存在」,否则会往目录上写")
-        switch D.parseObject(Data("   \n".utf8)) {
+        expectEqual(JSONConfigDocument.load(url: asDir).isCorrupt, true, "三态: 路径是目录 → corrupt")
+        expectEqual(JSONConfigDocument.load(url: asDir).state == .missing, false, "三态: 目录不算「不存在」,否则会往目录上写")
+        switch JSONConfigDocument.parseObject(Data("   \n".utf8)) {
         case .success: expectEqual(true, false, "parseObject: 只有空白 → 失败")
         case .failure: expectEqual(true, true, "parseObject: 只有空白 → 失败")
         }
-        switch D.parseObject(Data("{}".utf8)) {
+        switch JSONConfigDocument.parseObject(Data("{}".utf8)) {
         case .success(let obj): expectEqual(obj.isEmpty, true, "parseObject: {} → 空对象")
         case .failure: expectEqual(true, false, "parseObject: {} 必须成功")
         }
@@ -349,7 +392,7 @@ func runOpsDiagnosticsTests() {
         // ④ 写失败不污染内存:目标路径的父目录不存在 → 写盘抛错 → raw / state 不变。secure 与否都要成立。
         for secure in [true, false] {
             let orphan = dir.appendingPathComponent("no-such-dir/orphan.json")
-            var d4 = D(url: orphan, raw: ["keep": "me"], state: .loaded)
+            var d4 = JSONConfigDocument(url: orphan, raw: ["keep": "me"], state: .loaded)
             var threw = false
             do { try d4.save(fields: ["keep": "changed"], secure: secure) } catch { threw = true }
             expectEqual(threw, true, "写失败不污染内存(secure=\(secure)): 父目录不存在 → 写盘抛错")
@@ -357,28 +400,28 @@ func runOpsDiagnosticsTests() {
             expectEqual(d4.state, .loaded, "写失败不污染内存(secure=\(secure)): 状态不变")
         }
         // 目标路径被一个目录占着(清单里那条「LP 的技巧」)同样是写失败。
-        var d4b = D(url: asDir, raw: ["keep": "me"], state: .loaded)
+        var d4b = JSONConfigDocument(url: asDir, raw: ["keep": "me"], state: .loaded)
         var threw4b = false
         do { try d4b.save(fields: ["keep": "changed"], secure: false) } catch { threw4b = true }
         expectEqual(threw4b, true, "写失败不污染内存: 目标路径是目录 → 写盘抛错")
         expectEqual(d4b.raw["keep"] as? String, "me", "写失败不污染内存: 目录占位时字典不变")
 
         // 序列化不了(字典里混进 Date)→ notSerializable,文件与内存都不动。
-        var d4c = D.load(url: normal)
+        var d4c = JSONConfigDocument.load(url: normal)
         var err4c: Error?
         do { try d4c.save(fields: ["when": Date()], secure: false) } catch { err4c = error }
-        expectEqual((err4c as? D.Failure) == .notSerializable, true, "写失败不污染内存: 非 JSON 类型 → notSerializable")
-        expectEqual(D.load(url: normal).raw["when"] == nil, true, "写失败不污染内存: notSerializable 时文件没动")
+        expectEqual((err4c as? JSONConfigDocument.Failure) == .notSerializable, true, "写失败不污染内存: 非 JSON 类型 → notSerializable")
+        expectEqual(JSONConfigDocument.load(url: normal).raw["when"] == nil, true, "写失败不污染内存: notSerializable 时文件没动")
         expectEqual(d4c.raw["when"] == nil, true, "写失败不污染内存: notSerializable 时字典没动")
 
         // ⑤ markCorrupt:对象层面之上判定不可用(字段类型对不上)→ 一样拒绝保存。
-        var d5 = D.load(url: normal)
+        var d5 = JSONConfigDocument.load(url: normal)
         d5.markCorrupt(reason: "fields do not decode")
         expectEqual(d5.isCorrupt, true, "markCorrupt: loaded → corrupt")
         var err5: Error?
         do { try d5.save(fields: ["a": "b"], secure: false) } catch { err5 = error }
         expectEqual(isRefused(err5), true, "markCorrupt: 之后保存同样拒绝")
-        var d5m = D(url: fresh, state: .missing)
+        var d5m = JSONConfigDocument(url: fresh, state: .missing)
         d5m.markCorrupt(reason: "x")
         expectEqual(d5m.state, .missing, "markCorrupt: missing 没有文件可言,不降级")
 
@@ -392,13 +435,13 @@ func runOpsDiagnosticsTests() {
         var err6: Error?
         do { try d3.save(fields: ["listenbrainz_token": "rebuilt"], secure: true) } catch { err6 = error }
         expectEqual(err6 == nil, true, "放弃坏文件: 之后能重建")
-        expectEqual(D.load(url: bad).raw["listenbrainz_token"] as? String, "rebuilt", "放弃坏文件: 重建的文件读得回来")
+        expectEqual(JSONConfigDocument.load(url: bad).raw["listenbrainz_token"] as? String, "rebuilt", "放弃坏文件: 重建的文件读得回来")
         // 同一秒内再放弃一份同名坏文件:不覆盖上一份隔离件。
         try? badBytes.write(to: bad)
-        var d6 = D.load(url: bad)
+        var d6 = JSONConfigDocument.load(url: bad)
         let moved2 = try? d6.quarantineCorruptFile(now: Date(timeIntervalSince1970: 0))
         expectEqual(moved2 != nil && moved2 != moved, true, "放弃坏文件: 同名隔离件已存在时另起名字,不覆盖")
-        var d6ok = D.load(url: normal)
+        var d6ok = JSONConfigDocument.load(url: normal)
         expectEqual((try? d6ok.quarantineCorruptFile()) ?? nil, nil, "放弃坏文件: 非损坏状态是空操作")
         expectEqual(fm.fileExists(atPath: normal.path), true, "放弃坏文件: 空操作没有动正常文件")
     }
@@ -547,46 +590,44 @@ func runOpsDiagnosticsTests() {
     // ---- EngineDaemonProbe(要不要再问 launchd) ----
     do {
         print("\n== 引擎常驻进程探针 ==")
-        typealias P = EngineDaemonProbe
         let running = LaunchdJobState.running(pid: 4242)
-        expectEqual(P.needsLaunchdQuery(last: nil, secondsSinceQuery: nil, daemonPID: 4242, maxAge: 60), true,
+        expectEqual(EngineDaemonProbe.needsLaunchdQuery(last: nil, secondsSinceQuery: nil, daemonPID: 4242, maxAge: 60), true,
                     "引擎探针: 还没问过 launchd 就问")
-        expectEqual(P.needsLaunchdQuery(last: running, secondsSinceQuery: 10, daemonPID: 4242, maxAge: 60), false,
+        expectEqual(EngineDaemonProbe.needsLaunchdQuery(last: running, secondsSinceQuery: 10, daemonPID: 4242, maxAge: 60), false,
                     "引擎探针: 还是上次那个 pid,沿用")
-        expectEqual(P.needsLaunchdQuery(last: running, secondsSinceQuery: 10, daemonPID: 5151, maxAge: 60), true,
+        expectEqual(EngineDaemonProbe.needsLaunchdQuery(last: running, secondsSinceQuery: 10, daemonPID: 5151, maxAge: 60), true,
                     "引擎探针: pid 变了(重启过)要再问")
-        expectEqual(P.needsLaunchdQuery(last: running, secondsSinceQuery: 10, daemonPID: nil, maxAge: 60), true,
+        expectEqual(EngineDaemonProbe.needsLaunchdQuery(last: running, secondsSinceQuery: 10, daemonPID: nil, maxAge: 60), true,
                     "引擎探针: 进程没了要再问")
-        expectEqual(P.needsLaunchdQuery(last: running, secondsSinceQuery: 60, daemonPID: 4242, maxAge: 60), true,
+        expectEqual(EngineDaemonProbe.needsLaunchdQuery(last: running, secondsSinceQuery: 60, daemonPID: 4242, maxAge: 60), true,
                     "引擎探针: 满 maxAge 隔一阵重读")
-        expectEqual(P.needsLaunchdQuery(last: .registeredNotRunning(lastExitCode: 78), secondsSinceQuery: 10, daemonPID: nil,
+        expectEqual(EngineDaemonProbe.needsLaunchdQuery(last: .registeredNotRunning(lastExitCode: 78), secondsSinceQuery: 10, daemonPID: nil,
                                         maxAge: 60), false, "引擎探针: 照旧没有进程,沿用「注册了没跑」")
-        expectEqual(P.needsLaunchdQuery(last: .notRegistered, secondsSinceQuery: 10, daemonPID: nil, maxAge: 60), false,
+        expectEqual(EngineDaemonProbe.needsLaunchdQuery(last: .notRegistered, secondsSinceQuery: 10, daemonPID: nil, maxAge: 60), false,
                     "引擎探针: 照旧没有进程,沿用「没注册」")
-        expectEqual(P.needsLaunchdQuery(last: .notRegistered, secondsSinceQuery: 10, daemonPID: 4242, maxAge: 60), true,
+        expectEqual(EngineDaemonProbe.needsLaunchdQuery(last: .notRegistered, secondsSinceQuery: 10, daemonPID: 4242, maxAge: 60), true,
                     "引擎探针: 进程冒出来了要再问")
-        expectEqual(P.needsLaunchdQuery(last: .unknown, secondsSinceQuery: 1, daemonPID: 4242, maxAge: 60), true,
+        expectEqual(EngineDaemonProbe.needsLaunchdQuery(last: .unknown, secondsSinceQuery: 1, daemonPID: 4242, maxAge: 60), true,
                     "引擎探针: 上次读不懂每次都问")
-        expectEqual(P.needsLaunchdQuery(last: running, secondsSinceQuery: -5, daemonPID: 4242, maxAge: 60), true,
+        expectEqual(EngineDaemonProbe.needsLaunchdQuery(last: running, secondsSinceQuery: -5, daemonPID: 4242, maxAge: 60), true,
                     "引擎探针: 时间倒退当成过期")
-        expectEqual(P.daemonPID(names: ["lyrimuse-no-such-process"]) == nil, true, "引擎探针: 没有这个名字的进程返回 nil")
+        expectEqual(EngineDaemonProbe.daemonPID(names: ["lyrimuse-no-such-process"]) == nil, true, "引擎探针: 没有这个名字的进程返回 nil")
         // selftest 自己的父进程不是 launchd;进程名比 15 个字符长,顺带钉住按完整进程名认。
         let ownName = ProcessInfo.processInfo.processName
         expectEqual(ownName.count > 15, true, "引擎探针: 用来对照的进程名要比 pbi_comm 的 15 个字符长")
-        expectEqual(P.processName(pid: getpid()), ownName, "引擎探针: 读到的是完整进程名、没截成 15 个字符")
-        expectEqual(P.daemonPID(names: [ownName]) == nil, true, "引擎探针: 父进程不是 launchd 的同名进程不算")
+        expectEqual(EngineDaemonProbe.processName(pid: getpid()), ownName, "引擎探针: 读到的是完整进程名、没截成 15 个字符")
+        expectEqual(EngineDaemonProbe.daemonPID(names: [ownName]) == nil, true, "引擎探针: 父进程不是 launchd 的同名进程不算")
         let engineNames = LyrimuseIdentity.engineProcessNames
-        expectEqual(P.isDaemon(ppid: 1, name: "lyrimuse-engine", names: engineNames), true, "引擎探针: launchd 起的引擎认得出")
-        expectEqual(P.isDaemon(ppid: 1, name: "collector", names: engineNames), true, "引擎探针: 旧名的引擎也认得出")
-        expectEqual(P.isDaemon(ppid: 4242, name: "lyrimuse-engine", names: engineNames), false,
+        expectEqual(EngineDaemonProbe.isDaemon(ppid: 1, name: "lyrimuse-engine", names: engineNames), true, "引擎探针: launchd 起的引擎认得出")
+        expectEqual(EngineDaemonProbe.isDaemon(ppid: 1, name: "collector", names: engineNames), true, "引擎探针: 旧名的引擎也认得出")
+        expectEqual(EngineDaemonProbe.isDaemon(ppid: 4242, name: "lyrimuse-engine", names: engineNames), false,
                     "引擎探针: App 起的一次性子命令不算")
-        expectEqual(P.isDaemon(ppid: 1, name: "lyrimuse", names: engineNames), false, "引擎探针: 名字不对不算")
+        expectEqual(EngineDaemonProbe.isDaemon(ppid: 1, name: "lyrimuse", names: engineNames), false, "引擎探针: 名字不对不算")
     }
 
     // ---- EngineLivenessTracker(展示面「歌词引擎未运行」的宽限) ----
     do {
         print("\n== 引擎存活宽限 ==")
-        typealias L = EngineLivenessTracker
         func run(_ probes: [(present: Bool, at: TimeInterval)]) -> [Bool] {
             var tracker = L()
             return probes.map { tracker.observe(daemonPresent: $0.present, now: $0.at) }
@@ -614,102 +655,6 @@ func runOpsDiagnosticsTests() {
                     "引擎存活: 中间看到过一次进程,不在的起点从那之后算")
     }
 
-    // ---- ProcessRunner ----
-    //
-    // 跑真实子进程（/bin/echo、/bin/sleep、/usr/bin/yes），不是合成数据 —— 这里要验证的
-    // 恰恰是跟真实进程/管道打交道时的行为。
-    do {
-        // 正常命令。
-        let hello = ProcessRunner.run("/bin/echo", ["hello"], timeout: 5)
-        expectEqual(hello?.status, 0, "ProcessRunner: 正常命令退出码 0")
-        expectEqual(hello?.stdoutText, "hello\n", "ProcessRunner: 拿得到 stdout")
-        expectEqual(hello?.timedOut, false, "ProcessRunner: 正常命令没有超时")
-        expectEqual(hello?.succeeded, true, "ProcessRunner: succeeded")
-
-        // 非零退出：跑了但失败，跟"没跑起来"是两回事。
-        // environment:不传 = 继承本进程;传了 = 子进程只有这一份。
-        // 这个参数是「待补提交删除按钮点了没反应」那个 bug 的修法,值得有行为断言而不是
-        // 只靠调用点的注释。
-        let inherited = ProcessRunner.run("/bin/sh", ["-c", "echo \"[$LYRIMUSE_SELFTEST_ENV]\""], timeout: 5)
-        expectEqual(inherited?.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines), "[]",
-                    "ProcessRunner: 不传 environment 时继承本进程(这个变量本来就没有 → 空)")
-        let explicit = ProcessRunner.run(
-            "/bin/sh", ["-c", "echo \"[$LYRIMUSE_SELFTEST_ENV]\""], timeout: 5,
-            environment: ["LYRIMUSE_SELFTEST_ENV": "on"])
-        expectEqual(explicit?.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines), "[on]",
-                    "ProcessRunner: 传了 environment 就真的传进子进程")
-
-        // 超时定时器、读 stderr 的那条线优先级不能低于轮询队列(userInitiated),否则系统很忙时到点了也杀不掉、
-        // 读不完 stderr 调用方也回不来(02 章决策 105)。
-        expectEqual(ProcessRunner.helperQoS, .userInitiated, "ProcessRunner: 超时定时器与读 stderr 挂 userInitiated")
-        let runnerSource = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("LyrimuseCore/Util/ProcessRunner.swift"), encoding: .utf8)) ?? ""
-        expectEqual(!runnerSource.isEmpty && !runnerSource.contains("qos: .utility"), true,
-                    "ProcessRunner: 没有挂 utility 的辅助任务")
-
-        // 不理 SIGTERM 的子进程(osascript 等授权弹窗时就是这样):超时后补 SIGKILL,不能一直卡着。
-        let stubbornStart = Date()
-        let stubborn = ProcessRunner.run("/bin/sh", ["-c", "trap '' TERM; exec /bin/sleep 30"], timeout: 0.3)
-        let stubbornSecs = Date().timeIntervalSince(stubbornStart)
-        expectEqual(stubborn?.timedOut, true, "ProcessRunner: 不理 SIGTERM 的也按超时处理")
-        expectEqual(stubbornSecs < 0.3 + ProcessRunner.killGraceSeconds + 1.5, true,
-                    "ProcessRunner: 不理 SIGTERM 的宽限后被 SIGKILL,不等满 30 秒(\(String(format: "%.1f", stubbornSecs))s)")
-
-        let failed = ProcessRunner.run("/bin/sh", ["-c", "exit 3"], timeout: 5)
-        expectEqual(failed?.status, 3, "ProcessRunner: 非零退出码如实返回")
-        expectEqual(failed?.succeeded, false, "ProcessRunner: 非零退出不算成功")
-
-        // stderr:默认不接(空),显式要了才接得到。
-        //
-        // 这不是可有可无的开关 —— media-control 的 `test` 失败时 stdout 全空、原因只写在
-        // stderr 上,不接那根管子界面上就只剩一句「exit status 4」(真的发生过)。
-        let quiet = ProcessRunner.run("/bin/sh", ["-c", "echo oops >&2; exit 4"], timeout: 5)
-        expectEqual(quiet?.stderrText, "", "ProcessRunner: 默认不接 stderr —— 空,不是子进程没写")
-        let loud = ProcessRunner.run("/bin/sh", ["-c", "echo oops >&2; exit 4"], timeout: 5,
-                                     captureStderr: true)
-        expectEqual(loud?.stderrText, "oops\n", "ProcessRunner: captureStderr 真的把 stderr 接出来了")
-        expectEqual(loud?.status, 4, "ProcessRunner: 接了 stderr 不影响退出码")
-
-        // 两根管子必须并发读空。这一句往 stderr 灌 256KB(远超 64KB 管道缓冲区):
-        // 串行读的写法会在这里死锁,超时杀进程之后 stderr 也收不全。
-        let flood = ProcessRunner.run(
-            "/bin/sh", ["-c", "/usr/bin/head -c 262144 /dev/zero | /usr/bin/tr '\\0' 'x' >&2; echo done"],
-            timeout: 10, captureStderr: true)
-        expectEqual(flood?.timedOut, false, "ProcessRunner: stderr 灌满管道也不会卡死(两根管子并发读)")
-        expectEqual(flood?.stdoutText, "done\n", "ProcessRunner: stderr 灌满时 stdout 照样完整")
-        expectEqual(flood?.stderr.count, 262144, "ProcessRunner: 大块 stderr 一字节不少")
-
-        // 可执行文件不存在 → nil（"根本没起来"），不是 status 非零。
-        expectEqual(ProcessRunner.run("/nonexistent/binary", [], timeout: 5) == nil, true,
-                    "ProcessRunner: 起不来的命令返回 nil")
-
-        // 超时：这是这个类型存在的全部理由。
-        // 不加超时的话这一句会等满 10 秒 —— 而 Music.app 卡住时 osascript 会等 60 秒。
-        let started = Date()
-        let slept = ProcessRunner.run("/bin/sleep", ["10"], timeout: 0.2)
-        let elapsed = Date().timeIntervalSince(started)
-        expectEqual(slept?.timedOut, true, "ProcessRunner: 超时的命令标记 timedOut")
-        expectEqual(slept?.succeeded, false, "ProcessRunner: 超时不算成功")
-        expectEqual(elapsed < 5, true, "ProcessRunner: 超时后立刻返回,不等命令自己跑完")
-
-        // 大输出不能死锁。管道缓冲区 64KB，写满之后子进程会阻塞在 write 上；如果先
-        // waitUntilExit 再读管道，两边互相等 —— 这正是各调用点原来那个形状的隐患。
-        // 1MB 远超缓冲区。
-        let big = ProcessRunner.run("/bin/sh", ["-c", "/usr/bin/yes ABCDEFGH | /usr/bin/head -c 1000000"], timeout: 20)
-        expectEqual(big?.stdout.count, 1_000_000, "ProcessRunner: 1MB 输出完整读回,不死锁")
-        expectEqual(big?.timedOut, false, "ProcessRunner: 大输出不该触发超时")
-
-        // stderr 不该混进 stdout（丢 nullDevice，也不会因为没人读而把子进程卡住）。
-        let noisy = ProcessRunner.run("/bin/sh", ["-c", "/bin/echo out; /bin/echo err >&2"], timeout: 5)
-        expectEqual(noisy?.stdoutText, "out\n", "ProcessRunner: stderr 不混进 stdout")
-
-        // 子进程往 stderr 狂写也不能卡住 —— nullDevice 不会满。
-        let noisyBig = ProcessRunner.run(
-            "/bin/sh", ["-c", "/usr/bin/yes ERRORLINE | /usr/bin/head -c 500000 >&2; /bin/echo done"], timeout: 20)
-        expectEqual(noisyBig?.stdoutText, "done\n", "ProcessRunner: stderr 狂写不影响 stdout")
-        expectEqual(noisyBig?.timedOut, false, "ProcessRunner: stderr 狂写不该超时")
-    }
-
     // ---- BlockingCallGate(可能永久阻塞的同步调用) ----
     //
     // 自动化权限查询(AEDeterminePermissionToAutomateTarget)会无限期不返回,见 02 章决策 8。
@@ -717,16 +662,6 @@ func runOpsDiagnosticsTests() {
     // 因为反复请求越占越多线程、卡住的调用最终返回时还在等的人拿得到结果。
     do {
         print("\n== 阻塞调用闸门 ==")
-        final class Counter: @unchecked Sendable {
-            private let lock = NSLock()
-            private var n = 0
-            func bump() { lock.lock(); n += 1; lock.unlock() }
-            var value: Int { lock.lock(); defer { lock.unlock() }; return n }
-        }
-        final class Slot: @unchecked Sendable {
-            let done = DispatchSemaphore(value: 0)
-            var value: Int?
-        }
         let gate = BlockingCallGate<String, Int>(label: "selftest.blocking-call-gate")
         let release = DispatchSemaphore(value: 0)
         let calls = Counter()
@@ -737,12 +672,11 @@ func runOpsDiagnosticsTests() {
             return slot
         }
 
-        let started = Date()
         let first = ask("a", timeout: 0.05, stuck)
+        // 卡住的调用要到最后 release 才返回,3 秒内回得来就说明没陪它等;别再加墙钟上限,机器忙时会误红。
         let firstReturned = first.done.wait(timeout: .now() + 3) == .success
         expectEqual(firstReturned, true, "闸门: 调用卡住时,等待者按超时返回")
         expectEqual(first.value, nil, "闸门: 超时的等待者拿到 nil")
-        expectEqual(Date().timeIntervalSince(started) < 2, true, "闸门: 超时不陪卡住的调用一起等")
         expectEqual(gate.isInFlight("a"), true, "闸门: 等待者超时后,底下那次调用仍记为在飞")
 
         let second = ask("a", timeout: 0.05, stuck)
@@ -774,7 +708,6 @@ func runOpsDiagnosticsTests() {
     // fetchedAt 落在未来时差值恒为负、恒判新鲜,数字就永远冻在十几个小时前。
     do {
         print("\n== GitHub star 数 ==")
-        typealias G = GitHubStars
         let now = Date(timeIntervalSince1970: 1_800_000_000)
 
         // 解析:只认 stargazers_count 一个字段
@@ -991,7 +924,7 @@ func runOpsDiagnosticsTests() {
             let entry = (try? String(contentsOf: sources.appendingPathComponent("lyrimuse/StorageMigrationRunner.swift"), encoding: .utf8)) ?? ""
             expectEqual(sourceHas(sourceBody("static func main()", in: entry), "DisplayCycleLimit.registerNonAsserting() SwallowedExceptionGuard.install() StorageMigrationRunner.runAtLaunch() LyrimuseApp.main()"), true,
                         "异常守卫(契约): App 入口先登记显示周期上限不崩,再在一切别的代码之前装上守卫")
-            let scratch = UserDefaults(suiteName: "me.yudaotor.lyrimuse.selftest-display-cycle-\(getpid())")!
+            let scratch = InMemoryUserDefaults.make()!
             expectEqual(scratch.object(forKey: DisplayCycleLimit.assertKey) == nil, true, "显示周期上限: 登记前没有这一项")
             DisplayCycleLimit.registerNonAsserting(in: scratch)
             expectEqual(scratch.object(forKey: DisplayCycleLimit.assertKey) as? Bool, false, "显示周期上限: 登记成不崩(AppKit 读的就是这个键)")
@@ -1124,7 +1057,6 @@ func runOpsDiagnosticsTests() {
     // ---- 诊断导出:健康检查那一段 ----
     do {
         print("\n== 诊断导出:健康检查 ==")
-        typealias H = DiagnosticsHealthCheck
         expectEqual(H.arguments, ["healthcheck", "-probe-timeout", "\(H.probeBudgetSeconds)s"],
                     "健康检查: 联网探测的时限显式传给引擎")
         // 引擎到点之后最多再等 2 秒收尾(healthProbeGrace),本地检查不到 1 秒。
@@ -1166,7 +1098,6 @@ func runOpsDiagnosticsTests() {
     // ---- 主线程卡顿探针 ----
     do {
         print("\n== 主线程卡顿探针 ==")
-        typealias W = MainThreadWatchdog
         // 引擎判 App 状态过期:放歌时 15 秒、别的状态 90 秒(appstate.go appStateFreshnessFor):探针要在那之前留下记录。
         expectEqual(W.stallThreshold <= W.sampleAfter && W.hangAfter + W.probeInterval < 15, true,
                     "卡顿探针: 起采不早于记一行停顿,卡顿那一行最晚隔一拍报出,都早于引擎判过期")
@@ -1232,7 +1163,6 @@ func runOpsDiagnosticsTests() {
                     "起采: 拍子误了、卡满 5 秒还没起采的,照样起一次")
 
         // 起采那份的收尾(14 章决策 244):采完且判过才动手、只动一次;判了丢掉的还没轮到就不跑,没采成的一律删。
-        typealias S = W.SampleState
         let ticketKey = "selftest.stallSampleTicket.\(getpid())"
         let ticketActivity = TelemetryActivity(defaults: .standard, key: ticketKey, recording: .on)
         let ticket = ticketActivity.noteHang(nil)
@@ -1263,7 +1193,6 @@ func runOpsDiagnosticsTests() {
                     "采样收尾: 没采成的留下也删临时文件,只收一次尾")
 
         // 节流标记(14 章决策 202):停顿期间任何一次看到主线程被系统压着就算,报过卡顿之后才看到的另报一次。
-        typealias T = MainThreadThrottle
         var throttled = W.Tracker()
         _ = throttled.shouldProbe(now: 200)
         expectEqual(throttled.observe(throttle: []), nil, "节流标记: 没看到不报")
@@ -1282,11 +1211,20 @@ func runOpsDiagnosticsTests() {
                      T.Reading(screenLocked: true, priority: 0).reasons, T.Reading(screenLocked: false, priority: nil).reasons],
                     [[], [], [T.lowPriority], [T.locked], [T.locked, T.lowPriority], []],
                     "节流判据: 锁屏,或主线程优先级落到后台档(4 及以下);读不到优先级不算")
-        expectEqual([T.Reading(simulating: T.locked)?.reasons, T.Reading(simulating: T.lowPriority)?.reasons],
-                    [[T.locked], [T.lowPriority]], "节流判据: 调试深链造的读数各对上一种")
+        expectEqual([T.Reading(simulating: T.locked)?.reasons, T.Reading(simulating: T.lowPriority)?.reasons,
+                     T.Reading(simulating: T.notThrottled)?.reasons],
+                    [[T.locked], [T.lowPriority], []], "节流判据: 调试深链造的读数各对上一种,none 是没被压着")
+        expectEqual(T.simulatable.filter { !T.reasons.contains($0) }, [T.notThrottled], "节流判据: 上报的取值里没有 none")
         expectEqual(T.Reading(simulating: "asleep") == nil && T.logNote([], priority: 4) == "", true, "节流判据: 认不出的不造;没看到节流时日志不加说明")
         expectEqual(T.logNote([T.lowPriority, T.locked], priority: 4), " (throttled: locked,low_priority; main thread priority 4)",
                     "节流判据: 日志说明")
+        let cap = W.throttledIdleCPUMilliseconds
+        expectEqual([W.isThrottledIdle(throttle: [T.locked], mainCPUMilliseconds: 0), W.isThrottledIdle(throttle: [T.locked, T.lowPriority], mainCPUMilliseconds: cap),
+                     W.isThrottledIdle(throttle: [T.lowPriority], mainCPUMilliseconds: 0),
+                     W.isThrottledIdle(throttle: [T.locked], mainCPUMilliseconds: cap + 1), W.isThrottledIdle(throttle: [], mainCPUMilliseconds: 0),
+                     W.isThrottledIdle(throttle: [T.locked], mainCPUMilliseconds: nil)],
+                    [true, true, false, false, false, false],
+                    "采栈条件: 锁着屏、CPU 不超过上限的不采;只是优先级低的(堵在同步调用里同样几乎不用 CPU)、真在算的、没被压着的、读不到 CPU 时间的照采")
         // 锁屏标志位(14 章决策 231):由通知维护,通知在自己的队列上收,主线程堵着也收得到;没开始听时照旧当场问。
         // 用本进程自己的通知名,别发系统的锁屏通知(正在跑的 Lyrimuse 会去拆关着的窗口)。
         let lockState = ScreenLockState(lockedName: Notification.Name("me.yudaotor.lyrimuse.selftest.locked.\(getpid())"),
@@ -1325,7 +1263,6 @@ func runOpsDiagnosticsTests() {
                     "节流读数: 跨线程读得到优先级,后台档的线程读到 4 及以下,平常的线程在它之上")
 
         // 卡顿期间的内存情况(14 章决策 222):内存压力取停顿期间最紧的一档,换页次数取两次累计读数的差。
-        typealias M = HangMemory
         expectEqual([1, 2, 4, 0, 3, 8].map { M.pressureTag(kernelLevel: $0) }, [M.normal, M.warning, M.critical, nil, nil, nil],
                     "内存压力: 内核的 1 / 2 / 4 对上三档,认不出的不报")
         expectEqual([M.tighter(M.normal, M.warning), M.tighter(M.critical, M.normal), M.tighter(nil, M.normal),
@@ -1377,7 +1314,6 @@ func runOpsDiagnosticsTests() {
                     "内存读数: 换页累计和内存压力在这台机器上读得到")
 
         // 停顿期间主线程用掉的 CPU 时间(14 章决策 238):两次累计读数(微秒)之间的毫秒数。
-        typealias C = MainThreadCPU
         expectEqual([C.millisecondsBetween(1_000_000, 3_500_000), C.millisecondsBetween(7, 7), C.millisecondsBetween(nil, 9),
                      C.millisecondsBetween(9, nil), C.millisecondsBetween(5_000, 4_000), C.millisecondsBetween(2_000, 2_999),
                      C.millisecondsBetween(0, UInt64(C.maxMilliseconds + 5) * 1_000)],
@@ -1424,7 +1360,6 @@ func runOpsDiagnosticsTests() {
                      C.readMicroseconds(thread: nil) == nil, C.readMicrosecondsOnCurrentThread() != nil], [true, true, true, true],
                     "主线程 CPU: 跨线程读得到,忙着算 100 毫秒的线程读到约 100 毫秒、睡着的接近 0(\(busyCPU.map(String.init) ?? "nil") / \(idleCPU.map(String.init) ?? "nil") ms)")
 
-        typealias Dog = MainThreadWatchdog
         expectEqual([Dog.shouldSample(tookDetailSlot: true, lastSampleAt: 100, now: 101),
                      Dog.shouldSample(tookDetailSlot: false, lastSampleAt: 100, now: 101),
                      Dog.shouldSample(tookDetailSlot: false, lastSampleAt: 100, now: 100 + Dog.sampleCooldown),
@@ -1456,6 +1391,11 @@ func runOpsDiagnosticsTests() {
         sleepDog.simulateStall(seconds: 0.02)
         expectEqual([sleepDog.isSimulatedProbe(sentAt: sleepFrom + 0.01), sleepDog.isSimulatedProbe(sentAt: sleepFrom + 1)],
                     [true, false], "模拟停顿: 睡着停的同样标、同样收起")
+        let lockDog = W(probeInterval: 0.05, stallThreshold: 0.5, sampleAfter: 0.5, hangAfter: 0.8) { _ in }
+        let lockFrom = ProcessInfo.processInfo.systemUptime
+        lockDog.simulateStall(seconds: 0.05, lock: true, unrecovered: true)
+        expectEqual([ProcessInfo.processInfo.systemUptime - lockFrom >= 0.05, lockDog.isSimulatedProbe(sentAt: lockFrom + 0.01)],
+                    [true, true], "模拟停顿: 等后台线程拿着的锁停,停够时长、锁放开就返回,同样标成模拟的")
         let dogSource = (try? String(contentsOf: repoRoot.appendingPathComponent("Sources/LyrimuseCore/Diagnostics/MainThreadWatchdog.swift"),
                                      encoding: .utf8)) ?? ""
         let handleBody = sourceBody("private func handle(_ event: Tracker.Event", in: dogSource)
@@ -1465,18 +1405,9 @@ func runOpsDiagnosticsTests() {
                     && sourceHas(sourceBody("private func takeAnswer()", in: dogSource), "let sentAt = tracker.pendingSince")
                     && sourceHas(sourceBody("private func tick()", in: dogSource), "let sentAt = tracker.pendingSince"), true,
                     "预期停顿: 记遥测、采样之前先看是不是预期内的,两处判卡顿都带上探测投出的时刻")
-        // 接线:真的投探测、主线程执行到、报事件。间隔与阈值调短,事件交给回调(不记日志、不采样)。
-        // 空闲那段要比卡顿阈值短一截:机器被别的编译占满时主线程晚几百毫秒才执行到探测是常事,
-        // 空闲窗口长过阈值就会把这种调度延迟当成卡顿报出来。
-        final class EventBox: @unchecked Sendable {
-            private let lock = NSLock()
-            private var items: [MainThreadWatchdog.Tracker.Event] = []
-            func append(_ event: MainThreadWatchdog.Tracker.Event) { lock.lock(); items.append(event); lock.unlock() }
-            var events: [MainThreadWatchdog.Tracker.Event] { lock.lock(); defer { lock.unlock() }; return items }
-        }
         let box = EventBox()
         // 节流读数一直报锁屏:空闲时不该因此报任何事件,卡住时报的那次带上标记。
-        // 起采 0.5 秒、算卡顿 1.4 秒:先停 0.8 秒(起采了、没算卡顿、恢复时丢掉),再停 1.7 秒(起采早于卡顿、恢复时不丢)。
+        // 起采 0.5 秒、算卡顿 1.4 秒:先停到起采报出来就放开(没算卡顿、恢复时丢掉),再停到报出卡顿才放开(起采早于卡顿、恢复时不丢)。
         let probe = W(probeInterval: 0.05, stallThreshold: 0.5, sampleAfter: 0.5, hangAfter: 1.4,
                       throttle: { MainThreadThrottle.Reading(screenLocked: true, priority: nil) }) { box.append($0) }
         probe.start()
@@ -1491,14 +1422,23 @@ func runOpsDiagnosticsTests() {
             case .throttled: return "throttled"
             }
         }
-        Thread.sleep(forTimeInterval: 0.8)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-        let short = box.events.map(kind)
+        func kinds(from start: Int) -> [String] { box.events.dropFirst(start).map(kind) }
+        // 恢复后跑主 run loop(探测块要在主线程上执行),直到这一例最后一个事件交到;上限只有测试失败时才等得满。
+        func settle(from start: Int, until last: String) {
+            let deadline = Date().addingTimeInterval(5)
+            while !kinds(from: start).contains(last), Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+        }
+        // 等不到起采也在卡顿时长之前放开,别让这一例串成卡顿。
+        box.block(until: { $0.map(kind).contains("sample") }, timeout: 1.2)
+        settle(from: 0, until: "discarded")
+        let short = kinds(from: 0)
         expectEqual(short, ["sample", "recovered", "discarded"],
                     "卡顿探针(接线): 停过起采时刻、没到卡顿就恢复,起采一次、恢复后丢掉,不报卡顿")
         let shortCount = box.events.count
-        Thread.sleep(forTimeInterval: 1.7)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        box.block(until: { $0.dropFirst(shortCount).map(kind).contains("stalled") }, timeout: 5)
+        settle(from: shortCount, until: "recovered")
         probe.stop()
         let got = Array(box.events.dropFirst(shortCount))
         expectEqual(got.map(kind).filter { $0 != "throttled" }, ["sample", "stalled", "recovered"],
@@ -1618,8 +1558,8 @@ func runOpsDiagnosticsTests() {
             expectEqual(sourceHas(pkg, "./scripts/check-plugin-host.sh \"$app\""), true,
                         "发布包必备组件: 每个变体都真跑一次包里的 plugin-host(握手、沙箱复核、加载脚本),不过就不打包")
             let gate = pkg.range(of: "missing=\"$(missing_contents \"$app\")\"")
-            let archGate = pkg.range(of: "done < <(find \"$app\" -type f)")
-            expectEqual(gate != nil, true, "发布包必备组件: 每个变体都过这道闸")
+            let archGate = pkg.range(of: "bad=\"$(arch_problems \"$app\" \"$want\")\"")
+            expectEqual(gate != nil && archGate != nil, true, "发布包必备组件: 每个变体都过这道闸和架构闸")
             if let gate, let archGate {
                 expectEqual(gate.lowerBound < archGate.lowerBound, true,
                             "发布包必备组件: 排在架构闸前面(缺整件时架构闸不会响)")
@@ -1648,21 +1588,20 @@ func runOpsDiagnosticsTests() {
 
     // ---- 缓存索引整份重解的节奏(15 章决策 23)----
     do {
-        typealias P = EnrichIndexRefreshPolicy
-        expectEqual(P.shouldRedecode(hasDecoded: false, lastKick: 100, now: 101), true, "重解节奏: 还没解过一律要解")
-        expectEqual(P.shouldRedecode(hasDecoded: true, lastKick: nil, now: 101), true, "重解节奏: 没起过解一律要解")
-        expectEqual(P.shouldRedecode(hasDecoded: true, lastKick: 100, now: 100 + P.minimumInterval - 1), false,
+        expectEqual(EnrichIndexRefreshPolicy.shouldRedecode(hasDecoded: false, lastKick: 100, now: 101), true, "重解节奏: 还没解过一律要解")
+        expectEqual(EnrichIndexRefreshPolicy.shouldRedecode(hasDecoded: true, lastKick: nil, now: 101), true, "重解节奏: 没起过解一律要解")
+        expectEqual(EnrichIndexRefreshPolicy.shouldRedecode(hasDecoded: true, lastKick: 100, now: 100 + EnrichIndexRefreshPolicy.minimumInterval - 1), false,
                     "重解节奏: 离上次起解不到间隔先不解")
-        expectEqual(P.shouldRedecode(hasDecoded: true, lastKick: 100, now: 100 + P.minimumInterval), true,
+        expectEqual(EnrichIndexRefreshPolicy.shouldRedecode(hasDecoded: true, lastKick: 100, now: 100 + EnrichIndexRefreshPolicy.minimumInterval), true,
                     "重解节奏: 到点就解")
         let t0 = Date(timeIntervalSince1970: 1000), t1 = Date(timeIntervalSince1970: 1010)
-        expectEqual(P.shouldRedecodeOnMiss(fileMTime: nil, decodedMTime: t0, lastForcedMTime: nil), false,
+        expectEqual(EnrichIndexRefreshPolicy.shouldRedecodeOnMiss(fileMTime: nil, decodedMTime: t0, lastForcedMTime: nil), false,
                     "重解节奏: 文件没了不为查不到提前解")
-        expectEqual(P.shouldRedecodeOnMiss(fileMTime: t0, decodedMTime: t0, lastForcedMTime: nil), false,
+        expectEqual(EnrichIndexRefreshPolicy.shouldRedecodeOnMiss(fileMTime: t0, decodedMTime: t0, lastForcedMTime: nil), false,
                     "重解节奏: 磁盘上就是解出来的那版,查不到也不重解")
-        expectEqual(P.shouldRedecodeOnMiss(fileMTime: t1, decodedMTime: t0, lastForcedMTime: nil), true,
+        expectEqual(EnrichIndexRefreshPolicy.shouldRedecodeOnMiss(fileMTime: t1, decodedMTime: t0, lastForcedMTime: nil), true,
                     "重解节奏: 磁盘上更新,查不到就提前解")
-        expectEqual(P.shouldRedecodeOnMiss(fileMTime: t1, decodedMTime: t0, lastForcedMTime: t1), false,
+        expectEqual(EnrichIndexRefreshPolicy.shouldRedecodeOnMiss(fileMTime: t1, decodedMTime: t0, lastForcedMTime: t1), false,
                     "重解节奏: 同一版只为查不到提前解一次")
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let reader = (try? String(contentsOf: sources.appendingPathComponent("LyrimuseCore/Local/EnrichCacheReader.swift"),
@@ -1695,7 +1634,6 @@ func runOpsDiagnosticsTests() {
         expectEqual(EnrichCacheReader.betterEntry(leanWith, leanWithout, "b", "a"), true,
                     "主歌词不常驻: 精简条目没解主歌词,宽松胜者照样是有词的那条(同引擎 betterEnrichEntry)")
 
-        typealias A = EnrichTitleAliases
         let lrcHans = """
         [00:00.50]作词 : 方大同
         [00:12.10]我在黑洞里 找不到出口
@@ -1756,26 +1694,25 @@ func runOpsDiagnosticsTests() {
 
     // ---- 缓存索引增量采纳(15 章决策 25)----
     do {
-        typealias D = EnrichIndexDiff
         func data(_ s: String) -> Data { Data(s.utf8) }
-        let tricky = D.fingerprints(of: data(#" { "a" : {"x":1} , "b\"q":{"y":"\"}"},"k\\":{"v":"a\\"},"c":[1,{"z":"]"}] }"# + "\n"))
+        let tricky = EnrichIndexDiff.fingerprints(of: data(#" { "a" : {"x":1} , "b\"q":{"y":"\"}"},"k\\":{"v":"a\\"},"c":[1,{"z":"]"}] }"# + "\n"))
         expectEqual(tricky.map { Set($0.keys.values) }, ["a", "b\"q", "k\\", "c"],
                     "增量采纳: 切分认得转义引号、连着的反斜杠、嵌套、空白,key 按 JSON 解码")
-        expectEqual(D.fingerprints(of: data("{}"))?.values.count, 0, "增量采纳: 空对象切出 0 条")
+        expectEqual(EnrichIndexDiff.fingerprints(of: data("{}"))?.values.count, 0, "增量采纳: 空对象切出 0 条")
         for (bad, what) in [(#"{"a":{}"#, "截断"), (#"{"a":{}}x"#, "尾部多出字节"), (#"{"a" {}}"#, "少了冒号"),
                             (#"{"a&b":{},"a\u0026b":{}}"#, "两条 key 解码后相同")] {
-            expectEqual(D.fingerprints(of: data(bad)) == nil, true, "增量采纳: \(what) → 切不开,只能整份解")
+            expectEqual(EnrichIndexDiff.fingerprints(of: data(bad)) == nil, true, "增量采纳: \(what) → 切不开,只能整份解")
         }
 
         let a = #"{"x|1|a":{"lyrics":"l","body_crc":5,"cover_url":"c1","duration_secs":100},"x|2|a":{"cover_url":"c2","spotify_url":"s"},"# +
             #""x|3|a":{"duration_secs":200},"y\u0026z|4|":{"ts":1}}"#
-        let base = D.full(data(a))
+        let base = EnrichIndexDiff.full(data(a))
         expectEqual(base?.fingerprints != nil, true, "增量采纳: 基线整份解码并算出校验值表")
         if let base, let baseFP = base.fingerprints {
         let b = #"{"x|1|a":{"body_crc":5,"cover_url":"c1","duration_secs":100},"x|2|a":{"cover_url":"c2","spotify_url":"s2"},"# +
             #""y\u0026z|4|":{"ts":1},"x|5|a":{"ts":3}}"#
-        let inc = D.incremental(data(b), entries: base.entries, fingerprints: baseFP)
-        let full = D.full(data(b))
+        let inc = EnrichIndexDiff.incremental(data(b), entries: base.entries, fingerprints: baseFP)
+        let full = EnrichIndexDiff.full(data(b))
         expectEqual(inc?.changedKeys, ["x|1|a", "x|2|a", "x|3|a", "x|5|a"], "增量采纳: 改了 / 新增 / 删掉的 key 都认出来")
         expectEqual(inc?.fingerprints != nil && inc?.fingerprints == full?.fingerprints, true,
                     "增量采纳: 校验值表跟整份解码算出来的一样")
@@ -1784,8 +1721,8 @@ func runOpsDiagnosticsTests() {
         expectEqual(inc?.entries["x|1|a"]?.hasLyrics, false, "增量采纳: 变了的条目按新的一版解")
         expectEqual(inc.map { [$0.derivedInputsChanged, $0.aliasInputsChanged] }, [true, true], "增量采纳: 有增删时派生索引和别名表都要重建")
 
-        func onlyChange(_ from: String, _ to: String) -> D.Refresh? {
-            D.incremental(data(a.replacingOccurrences(of: from, with: to)), entries: base.entries, fingerprints: baseFP)
+        func onlyChange(_ from: String, _ to: String) -> EnrichIndexDiff.Refresh? {
+            EnrichIndexDiff.incremental(data(a.replacingOccurrences(of: from, with: to)), entries: base.entries, fingerprints: baseFP)
         }
         let spotify = onlyChange(#""spotify_url":"s""#, #""spotify_url":"s9""#)
         expectEqual(spotify.map { [$0.derivedInputsChanged, $0.aliasInputsChanged] }, [false, false],
@@ -1802,9 +1739,9 @@ func runOpsDiagnosticsTests() {
         let apple = onlyChange(#""spotify_url":"s""#, #""spotify_url":"s","apple_music_url":"https://music.apple.com/cn/album/x/1?i=2""#)
         expectEqual(apple.map { [$0.derivedInputsChanged, $0.aliasInputsChanged] }, [false, true],
                     "增量采纳: Apple 链接变了,只作废别名表(同专辑不同歌曲 id 的否决看它)")
-        expectEqual(D.refresh(data(#"{"a":"#), entries: base.entries, fingerprints: baseFP) == nil, true,
+        expectEqual(EnrichIndexDiff.refresh(data(#"{"a":"#), entries: base.entries, fingerprints: baseFP) == nil, true,
                     "增量采纳: 新的一版切不开、整份也解不开 → nil,保留旧缓存")
-        expectEqual(D.refresh(data(b), entries: nil, fingerprints: nil).map { $0.changedKeys == nil }, true,
+        expectEqual(EnrichIndexDiff.refresh(data(b), entries: nil, fingerprints: nil).map { $0.changedKeys == nil }, true,
                     "增量采纳: 没有上一版就整份解")
         }
 
@@ -1921,6 +1858,24 @@ func runOpsDiagnosticsTests() {
                         && compiles.allSatisfy { $0.contains("-c \"$SWIFT_CONFIG\"") }
                         && code.contains("LYRIMUSE_MEDIA_CONTROL_PREFIX LYRIMUSE_RELEASE_BUILD; do"), true,
                         "构建编法: 普通装机用调试配置加 -O,带参数或设了构建变量(含 LYRIMUSE_RELEASE_BUILD)的照旧 release(15 章决策 79)")
+            // 编译段先送另一台机器:只送普通装机的本机架构;函数里每一步失败都返回 1,回到本机那条路;它排在拍快照之后、重活闸之前,
+            // 不占闸。五个程序的名字跟下面本机编的一样,少取一个就会把上一步留下的空文件装进包(15 章决策 194)。
+            if let remote = code.range(of: "compile_remotely() {"),
+               let call = code.range(of: "REMOTE_BUILT=0\nif compile_remotely; then REMOTE_BUILT=1; fi\n\nif [ \"$REMOTE_BUILT\" = 0 ]; then\n"),
+               let gate = code.range(of: "heavy_gate_acquire \"build.sh"),
+               let shot = code.range(of: "cd \"$SNAPSHOT_ROOT/lyrimuse\"") {
+                let body = code[remote.upperBound..<call.lowerBound]
+                expectEqual(body.contains("[ \"$PLAIN_INSTALL\" = 1 ] && [ \"$ARCHES\" = arm64 ] && [ -n \"$SNAPSHOT_AT\" ] && [ -x \"$REMOTE_BUILD\" ] || return 1"), true,
+                            "另一台机器编: 带参数、发布编法、别的架构、没有那个工具时不送")
+                expectEqual(body.contains("for name in lyrimuse lyrics-translate lyrics-romanize \"$ENGINE_NAME\" \"$PLUGIN_HOST_NAME\"; do")
+                            && body.contains("cp \"$REMOTE_DIR/$name\" \"$FAT_DIR/$name\" || return 1")
+                            && body.contains("codesign --force --sign \"$SIGN_ID\" \"$REMOTE_DIR/$name\""), true,
+                            "另一台机器编: 五个程序都要取回来、用这次的身份签得上")
+                expectEqual(shot.lowerBound < call.lowerBound && call.upperBound <= gate.lowerBound, true,
+                            "另一台机器编: 在拍完快照之后、排重活闸之前试,没编成才排闸在本机编")
+            } else {
+                expectEqual(true, false, "另一台机器编: 找不到 compile_remotely 或它的调用(改写法了?)")
+            }
             expectEqual(code.contains("if [ \"$PLAIN_INSTALL\" = 1 ] && [ \"$BUILD_LOCK\" = \"$HOME/Library/Caches/lyrimuse-build.sh.lock\" ]; then\nSNAPSHOT_ROOT=\"$HOME/Library/Caches/lyrimuse-build-snapshot\"\nSNAPSHOT_RSYNC=(-rlpgoD -c)\nelse\nSNAPSHOT_ROOT=\"$PWD/.build/source-snapshot\"\nSNAPSHOT_RSYNC=(-a)\nfi")
                         && codeLines.filter { $0.hasPrefix("rsync ") && $0.contains("$SNAPSHOT_ROOT") || $0.hasPrefix("rsync ") && $0.hasSuffix("\\") }
                             .allSatisfy { $0.hasPrefix("rsync \"${SNAPSHOT_RSYNC[@]}\" --delete") }, true,

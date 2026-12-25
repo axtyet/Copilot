@@ -64,19 +64,17 @@ func startStaleGeneratedRomaMigration(ctx context.Context) {
 		return
 	}
 	go func() {
-		select {
-		case <-ctx.Done():
+		if !waitBackgroundStart(ctx, staleRomaDelay) {
 			return
-		case <-time.After(staleRomaDelay):
 		}
 		migrateStaleGeneratedRoma(ctx, scope)
 	}()
 }
 
 // isStaleRomaCandidate:有读音、正文里有假名 / 谚文 / 汉字或 helper 会出读音的别的文字(hasWorldReadingScript,含冒充
-// 拉丁字母的形近字母)、用户没手改过、不是粤语或台语歌的条目值得问 helper。见 10 章决策 65。
+// 拉丁字母的形近字母)、正文和读音用户都没手改过(userRomaHeld)、不是粤语或台语歌的条目值得问 helper。见 10 章决策 65。
 func isStaleRomaCandidate(e enrichEntry) bool {
-	if e.Lyrics.IsZero() || e.LyricsRoma.IsZero() || e.ManualLyrics ||
+	if e.Lyrics.IsZero() || e.LyricsRoma.IsZero() || e.ManualLyrics || e.userRomaHeld() ||
 		e.SongLanguage == songLanguageCantonese || e.SongLanguage == songLanguageHokkien {
 		return false
 	}
@@ -127,7 +125,7 @@ func regenerateStoredRoma(ctx context.Context, items []storedRomaItem, m storedR
 	complete := true
 	failed := 0
 	for _, it := range items {
-		if ctx.Err() != nil {
+		if !waitLowPowerOff(ctx) {
 			complete = false
 			break
 		}

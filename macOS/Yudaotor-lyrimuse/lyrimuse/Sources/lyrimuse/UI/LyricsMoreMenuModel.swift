@@ -155,8 +155,10 @@ final class LyricsMoreMenuModel: ObservableObject {
         } else if bundleID == PlaybackPlayer.kugou.bundleIdentifier {
             if let u = links.kugouSong { out.append(.init(id: "kugou-song", title: L10n.t("酷狗音乐歌曲页"), url: u)) }
             if let u = links.kugouAlbum { out.append(.init(id: "kugou-album", title: L10n.t("酷狗音乐专辑页"), url: u)) }
-        } else if bundleID == PlaybackPlayer.kuwo.bundleIdentifier {
+        } else if bundleID == PlaybackPlayer.kuwo.bundleIdentifier || bundleID == PlaybackPlayer.bodian.bundleIdentifier {
             if let u = links.kuwoSong { out.append(.init(id: "kuwo-song", title: L10n.t("酷我音乐歌曲页"), url: u)) }
+        } else if bundleID == PlaybackPlayer.streetVoiceCN.bundleIdentifier {
+            if let u = links.streetVoiceSong { out.append(.init(id: "streetvoice-song", title: L10n.t("街声歌曲页"), url: u)) }
         } else if bundleID == PlaybackPlayer.kkbox.bundleIdentifier {
             // KKBOX 的是进 App 的深链(见 PlatformLinks.kkboxAlbumAppURL),文案跟上面几条浏览器页不同。这首歌本身走菜单里
             // 「在 KKBOX 中显示」那一行(有歌曲深链时打开它),别在这里再加一行同名的。
@@ -171,7 +173,8 @@ final class LyricsMoreMenuModel: ObservableObject {
             if let u = links.amazonSong { out.append(.init(id: "amazon-song", title: L10n.t("Amazon Music 歌曲页"), url: u)) }
             if let u = links.amazonAlbum { out.append(.init(id: "amazon-album", title: L10n.t("Amazon Music 专辑页"), url: u)) }
             if let u = links.amazonArtist { out.append(.init(id: "amazon-artist", title: L10n.t("Amazon Music 歌手页"), url: u)) }
-        } else if bundleID == PlaybackPlayer.kaset.bundleIdentifier || bundleID == PlaybackPlayer.pearDesktop.bundleIdentifier {
+        } else if bundleID == PlaybackPlayer.kaset.bundleIdentifier || bundleID == PlaybackPlayer.pearDesktop.bundleIdentifier
+                    || bundleID == PlaybackPlayer.ytmRs.bundleIdentifier {
             // 落到浏览器的网页,不是 Kaset 自己的深链(那条一打开就开始放,见 PlatformLinks.youtubeMusicSong)。
             if let u = links.youtubeMusicSong { out.append(.init(id: "ytm-song", title: L10n.t("YouTube Music 歌曲页"), url: u)) }
             if let u = links.youtubeMusicAlbum { out.append(.init(id: "ytm-album", title: L10n.t("YouTube Music 专辑页"), url: u)) }
@@ -197,7 +200,7 @@ final class LyricsMoreMenuModel: ObservableObject {
         } else if bundleID == PlaybackPlayer.spotify.bundleIdentifier {
             SpotifyReveal.revealCurrentTrack { PlaybackCoordinator.shared.openResolvedPlayerApp() }
         } else if bundleID == PlaybackPlayer.kkbox.bundleIdentifier, let song = platformLinks?.kkboxSong {
-            NSWorkspace.shared.open(song)
+            ExternalOpener.open(song)
         } else {
             PlaybackCoordinator.shared.openResolvedPlayer()
         }
@@ -215,7 +218,7 @@ final class LyricsMoreMenuModel: ObservableObject {
 
     /// 「你的常听」榜单里点一行:与 openCatalogPage 同一条跳转管线(iTunes Search 解析 → music:// 原生跳页)。
     /// 查不到 / 没有对应页面时响一声:点了之后什么都不发生,分不清是没找到还是还在找。
-    static func openChartEntry(_ entry: LastfmStatsService.ChartEntry, kind: LastfmStatsService.ChartKind) {
+    static func openChartEntry(_ entry: ListeningChartEntry, kind: ListeningChartKind) {
         Task.detached(priority: .userInitiated) {
             let storefront = Locale.current.region?.identifier.lowercased() ?? "us"
             let title: String
@@ -249,7 +252,7 @@ final class LyricsMoreMenuModel: ObservableObject {
             }
             // Music.app 没在跑时先等它真正启动完,理由见 openCatalogPage 同一处注释。
             await MusicAutomationPermission.ensureMusicAppRunning()
-            await MainActor.run { NSWorkspace.shared.open(url) }
+            await MainActor.run { ExternalOpener.open(url) }
         }
     }
 
@@ -291,7 +294,7 @@ final class LyricsMoreMenuModel: ObservableObject {
             // Music.app 没在跑时直接 open(music://…) 会被 LaunchServices 吞掉(冷启动走到
             // 能接 Apple Event 之前 URL 就丢了),表现成「App 打开了但停在上次退出的页面」。
             await MusicAutomationPermission.ensureMusicAppRunning()
-            await MainActor.run { NSWorkspace.shared.open(url) }
+            await MainActor.run { ExternalOpener.open(url) }
         }
     }
 }

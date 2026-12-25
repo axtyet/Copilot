@@ -24,6 +24,60 @@ private let searchLyricsHealthMarkers = ["rejected (code", "backing off", "cooli
 final class LyricsSearchService {
     static let shared = LyricsSearchService()
 
+    /// `debug/lyrics-search-mute`:这几个源给的候选不交给面板,当作这一轮没回。在读子进程输出的队列上读。
+    nonisolated static let debugMutedSources = OSAllocatedUnfairLock(initialState: Set<String>())
+    /// `debug/lyrics-search-mute?stored=0`:「搜索歌词…」当作缓存里存着的那一版读不到。
+    @MainActor static var debugHidesStored = false
+
+    /// 设定 `debug/lyrics-search-mute` 的两样状态;`?off=1` 和 `debug/restore` 都传空,一起收掉。
+    @MainActor static func setDebugMute(sources: [String], hidesStored: Bool) {
+        debugMutedSources.withLock { $0 = Set(sources) }
+        debugHidesStored = hidesStored
+    }
+
+    /// `debug/lyrics-search-pad`:候选不到这么多条时拿已有的做变体补满,0 = 不补。在读子进程输出的队列上读。
+    nonisolated static let debugPadCount = OSAllocatedUnfairLock(initialState: 0)
+    /// `debug/lyrics-search-pad?row-diff=0`:候选行上不算、不画跟当前使用的对照。
+    @MainActor static var debugRowDiffOff = false
+
+    /// 设定 `debug/lyrics-search-pad` 的两样状态;`?off=1` 和 `debug/restore` 都传 0 / true,一起收掉。
+    @MainActor static func setDebugPad(count: Int, rowDiff: Bool) {
+        debugPadCount.withLock { $0 = count }
+        debugRowDiffOff = !rowDiff
+    }
+
+    /// 补满到 `count` 条:按轮数 r = 1, 2, … 给每条原有候选各做一个变体(`LyricsSearchDebugPadding.variant`,来源名后缀
+    /// `-pad<r>`),凑够为止。变体只由原候选和 r 定:结果陆续到、排序变了,已经补上的内容不变,行上对照不用重算。
+    nonisolated static func debugPadded(_ candidates: [Candidate], to count: Int) -> [Candidate] {
+        guard !candidates.isEmpty, candidates.count < count else { return candidates }
+        var out = candidates
+        var round = 1
+        while out.count < count {
+            for c in candidates where out.count < count { out.append(debugVariant(c, round: round)) }
+            round += 1
+        }
+        return out
+    }
+
+    nonisolated private static func debugVariant(_ c: Candidate, round: Int) -> Candidate {
+        let lyrics = LyricsSearchDebugPadding.variant(c.lyrics, round: round)
+        var v = Candidate(source: c.source + "-pad\(round)", lyrics: lyrics, lyricsTr: c.lyricsTr, lyricsRoma: c.lyricsRoma,
+                          lyricsYRC: c.lyricsYRC, lyricsBG: c.lyricsBG, lyricsTrLang: c.lyricsTrLang, lyricsTrFrom: c.lyricsTrFrom,
+                          hasWordTiming: c.hasWordTiming, score: c.score, scoreTerms: c.scoreTerms, title: c.title,
+                          artist: c.artist, album: c.album, coverURL: c.coverURL, isPlainTextOnly: c.isPlainTextOnly,
+                          lineCount: Candidate.countLines(of: lyrics), fingerprint: ManualPickLock.fingerprint(lyrics: lyrics),
+                          timeline: LyricsCandidateDuplicates.lineTimestamps(lyrics),
+                          sourceDurationSecs: c.sourceDurationSecs, durationBorrowedFrom: c.durationBorrowedFrom)
+        // 构造参数之外的内容字段也照抄,变体的预览、采纳跟原候选一样;isStored / isImported 是身份,不抄。
+        v.lyricsRomaGenerated = c.lyricsRomaGenerated
+        v.songLanguage = c.songLanguage
+        v.lyricsKana = c.lyricsKana
+        v.sourceURL = c.sourceURL
+        v.credit = c.credit
+        v.onDevice = c.onDevice
+        return v
+    }
+
     /// 一个发起方:一个搜索面板(「搜索歌词…」窗口里的那一个)。调用方各自在 @State 里持有一个。
     ///
     /// 在跑的子进程按发起方分开记:同一个发起方起新一轮时把自己上一轮杀掉(「重新搜索」在搜索途中也放开,
@@ -205,6 +259,7 @@ final class LyricsSearchService {
             case "sourceDurationNearMiss": return L10n.t("源自报曲长偏离吻合版本")
             // v32.1:见引擎侧 lyricmojibake.go。
             case "garbledText": return L10n.t("正文有乱码")
+            case "lowConfidence": return L10n.t("来源标注的可信度低")
             // 见引擎侧 lyricnativewordyield.go。
             case "nativeSourceYield": return L10n.t("有对齐的逐字版，撤销同源加分")
             // 见引擎侧 importstore.go。
@@ -236,7 +291,7 @@ final class LyricsSearchService {
             // 见引擎 match.go 的 scoreRejectPeersSayNoLyrics 头注。
             case "rejectPeersSayNoLyrics": return L10n.t("其他源说这首没有歌词，这份无其他源印证")
             // 见引擎 match.go 的 scoreRejectNoPeerConsensus 头注。
-            case "rejectNoPeerConsensus": return L10n.t("网友上传的歌词，无其他源印证")
+            case "rejectNoPeerConsensus": return L10n.t("用户贡献的歌词，无其他源印证")
             default: return kind
             }
         }
@@ -272,6 +327,8 @@ final class LyricsSearchService {
                 return L10n.t("至少两个时长与本地一致的歌词源显示此段为间奏、无歌词，而这份歌词在此处填入了其他段落的歌词，时间轴有误，播放至中段时将错位")
             case "sourceDurationNearMiss":
                 return L10n.t("其他歌词源标注的曲目时长与本地一致，该源标注的时长却相差 5% 以上，可能是现场版、混音版等其他录音")
+            case "lowConfidence":
+                return L10n.t("Unison 标注这份歌词尚未经过足够的投票核实；有其他可用的候选时排在它们后面")
             case "garbledText":
                 return L10n.t("正文里有乱码（问号框或错乱的字母），是歌词源存的数据坏了；有其他正常的候选时排在它们后面")
             case "nativeSourceYield":
@@ -293,7 +350,7 @@ final class LyricsSearchService {
             case "rejectPeersSayNoLyrics":
                 return L10n.t("其他歌词源明确表示这首是纯音乐或没有歌词，而没有其他歌词源收录与这份相同的内容，常见于纯音乐被配上其他歌曲的歌词")
             case "rejectNoPeerConsensus":
-                return L10n.t("由网友上传，且没有其他歌词源收录相同内容，这类歌词常是译文、罗马音或其他歌曲的歌词")
+                return L10n.t("由用户贡献，且没有其他歌词源收录相同内容，这类歌词常是译文、罗马音或其他歌曲的歌词")
             case "rejectContinuousMix":
                 return L10n.t("当前播放的是 DJ Mix 专辑中的片段（歌名带 [Mixed]，专辑名带 (DJ Mix)）。此类曲目截取自完整演出，前后带有过渡，时长与原版不同，原版歌词的时间轴无法对齐，且暂无歌词源收录混音版的时间轴")
             default: return ""
@@ -331,6 +388,8 @@ final class LyricsSearchService {
         let lyrics: String
         let lyricsTr: String
         let lyricsRoma: String
+        /// 台语候选没有歌词源的读音时引擎标的台罗(`lyrics_roma_generated`),只给预览;「自带读音」不算它,采纳时引擎自己再标。
+        var lyricsRomaGenerated = ""
         let lyricsYRC: String
         /// 背景人声轨(引擎的 lyrics_bg)与译文语言(lyrics_tr_lang)。不展示,
         /// 采纳时原样交给 saveEdit,条目跟自动选中这条候选时写的一样。
@@ -353,10 +412,14 @@ final class LyricsSearchService {
         let album: String
         /// 搜索窗口摆「当前使用」时,这条没有封面会补上这首自己的(`LyricsSearchSheet.currentShown`)。
         var coverURL: URL?
-        /// 这份歌词在源网站上的页面(引擎 `source_url`,只有 Megalobiz、AMLL 给),采纳时写进条目,来源处做成链接。
+        /// 这份歌词在源网站上的页面(引擎 `source_url`,只有 `LyricsSourceLink.pageHosts` 里的源给),采纳时写进条目,来源处做成链接。
         var sourceURL = ""
+        /// 这份歌词要跟着显示的出处(引擎 `credit`),预览末尾写署名,采纳时整份交回引擎。
+        var credit: LyricsCredit?
         /// 正文读自本机(引擎 `on_device`;从本机文件导入的也算),采纳时交给 saveEdit,遥测分本机 / 联网用。
         var onDevice = false
+        /// 引擎按这条的正文判的语种(`song_language`),预览按粤语 / 台语处理汉字读音用;「当前使用」那条取条目记的。
+        var songLanguage: PreviewSongLanguage = .other
         // true 时 lyrics 装的是没有时间戳的纯文本(见引擎
         // scoredLyricCandidateResult.PlainTextOnly 头注)。跟别的候选不同,这条**不能**
         // 用来做逐字/逐行同步展示,只能当静态文字读——「搜索候选歌词」弹窗要用它决定
@@ -644,8 +707,11 @@ final class LyricsSearchService {
                         continue
                     }
                     box.lastUpdate = raw
+                    let muted = Self.debugMutedSources.withLock { $0 }
+                    let padCount = Self.debugPadCount.withLock { $0 }
                     let update = SearchUpdate(
-                        candidates: raw.candidates.map(Candidate.init),
+                        candidates: Self.debugPadded(raw.candidates.map(Candidate.init).filter { !muted.contains($0.source) },
+                                                     to: padCount),
                         networkLooksDown: raw.networkLooksDown,
                         // 可选 + 兜底 0:字段缺失不该让整行解码失败、把这一批候选整批丢掉。
                         sourcesDone: raw.sourcesDone ?? 0,
@@ -775,6 +841,7 @@ private struct RawCandidate: Decodable {
     let lyrics: String
     let lyricsTr: String?
     let lyricsRoma: String?
+    let lyricsRomaGenerated: String?
     let lyricsYRC: String?
     let lyricsBG: String?
     let lyricsTrLang: String?
@@ -795,14 +862,18 @@ private struct RawCandidate: Decodable {
     let borrowedDurationSecs: Double?
     let borrowedDurationFrom: String?
     let sourceURL: String?
+    let credit: LyricsCredit?
     let onDevice: Bool?
+    let songLanguage: String?
 
     enum CodingKeys: String, CodingKey {
-        case source, lyrics, score, title, artist, album
+        case source, lyrics, score, title, artist, album, credit
         case onDevice = "on_device"
+        case songLanguage = "song_language"
         case sourceURL = "source_url"
         case lyricsTr = "lyrics_tr"
         case lyricsRoma = "lyrics_roma"
+        case lyricsRomaGenerated = "lyrics_roma_generated"
         case lyricsYRC = "lyrics_yrc"
         case lyricsBG = "lyrics_bg"
         case lyricsTrLang = "lyrics_tr_lang"
@@ -849,7 +920,10 @@ private extension LyricsSearchService.Candidate {
             durationBorrowedFrom: borrowed > 0 ? raw.borrowedDurationFrom ?? "" : ""
         )
         sourceURL = raw.sourceURL ?? ""
+        credit = raw.credit
         onDevice = raw.onDevice ?? false
+        songLanguage = PreviewSongLanguage(engineCode: raw.songLanguage ?? "")
+        lyricsRomaGenerated = raw.lyricsRomaGenerated ?? ""
     }
 }
 

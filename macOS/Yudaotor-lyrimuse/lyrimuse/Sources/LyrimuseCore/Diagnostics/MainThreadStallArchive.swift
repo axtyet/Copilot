@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 主线程卡顿采样留往期:新的一份挪成 `LogFiles.mainThreadStall` 之前,把原来那份改名成 `<名>-<yyyyMMdd-HHmmss><扩展名>`
 /// (时刻取它的修改时间,本地时区),往期最多留 `keepArchives` 份,多出来的从最旧的删起。最新那份的文件名不变;诊断导出带最新那份
@@ -56,7 +58,7 @@ public enum MainThreadStallArchive {
         let names = (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
         let entries: [(name: String, modified: Date)] = names.compactMap { name in
             guard isArchiveName(name, latestName: latestName),
-                  let modified = (try? fm.attributesOfItem(atPath: directory.appendingPathComponent(name).path))?[.modificationDate] as? Date
+                  let modified = FileIO.modificationDate(directory.appendingPathComponent(name))
             else { return nil }
             return (name, modified)
         }
@@ -70,7 +72,7 @@ public enum MainThreadStallArchive {
         let fm = FileManager.default
         let latest = directory.appendingPathComponent(latestName)
         var archived: String?
-        if let modified = (try? fm.attributesOfItem(atPath: latest.path))?[.modificationDate] as? Date {
+        if let modified = FileIO.modificationDate(latest) {
             let name = archiveName(latestName: latestName, modified: modified, timeZone: timeZone)
             if rename(latest.path, directory.appendingPathComponent(name).path) == 0 { archived = name }
         }

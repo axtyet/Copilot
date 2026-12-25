@@ -40,6 +40,8 @@ public enum FeedbackLinks {
     public static let lyricsTemplate = "2-lyrics.yml"
     /// 歌词类 issue 的标题前缀,不跟界面语言走;表单文件里的默认标题是同一串。
     public static let lyricsTitlePrefix = "[Lyrics] "
+    /// 仓库页,点 star 的入口都开它。
+    public static let repositoryURL = URL(string: LegalNoticeLinks.repo)!
     /// 没有 GitHub 账号时用的邮箱。
     public static let feedbackEmail = "yudaotor@qq.com"
     /// 「使用求助」:讨论区的问答分类。
@@ -55,6 +57,15 @@ public enum FeedbackLinks {
     /// 页面由 `scripts/gen-feature-list.py` 的数据生成,跟 GitHub 上的 docs/feature-list*.md 是同一份,见 14 章决策 68。
     public static func featureListURL(language: String) -> URL {
         URL(string: websiteURL(language: language).absoluteString + "features/")!
+    }
+
+    /// 「软件更新」页发版说明卡右上角的「更新日志」:落地页 changelog/ 按界面语言开那一份,跟官网同一张语言表。
+    /// 正式版(只有数字和点)带 `#v<版本>` 锚点跳到那一节;测试版不在落地页上,只开页面顶部。
+    public static func changelogURL(language: String, version: String) -> URL {
+        let base = websiteURL(language: language).absoluteString + "changelog/"
+        let isRelease = !version.isEmpty && version.allSatisfy { $0.isASCII && ($0.isNumber || $0 == ".") }
+            && !version.hasPrefix(".") && !version.hasSuffix(".")
+        return URL(string: base + (isRelease ? "#v" + version : ""))!
     }
 
     /// 「关于」页的「官网」:落地页按界面语言开那一份,认不出的语言开英文。日、韩、西、法、德、意、葡、越、俄、乌、泰、土、印地十三种页面跟带这几种界面语言的版本同一次
@@ -129,8 +140,8 @@ public enum FeedbackLinks {
         return url("mailto:" + feedbackEmail, [("subject", subject), ("body", "\n\n—\n" + footer)])
     }
 
-    /// 芯片架构的产品名(不本地化:Apple 自己的界面里这几个词也不翻)。universal 包在两种机器上跑的是各自原生那一半;
-    /// 在「显示简介」里勾了「使用 Rosetta 打开」时,Apple Silicon 上跑的是 Intel 那一半,这时写成「Apple Silicon, Rosetta」。
+    /// 芯片架构的产品名(不本地化:Apple 自己的界面里这几个词也不翻)。兼容包在两种机器上跑的是各自原生那一半;
+    /// Intel 包装到 Apple Silicon 上(或者兼容包勾了「使用 Rosetta 打开」)跑的是 Intel 代码,这时写成「Apple Silicon, Rosetta」。
     public static var architectureName: String {
         #if arch(arm64)
         let nativeArm64 = true
@@ -147,7 +158,7 @@ public enum FeedbackLinks {
     }
 
     /// 读 `sysctl.proc_translated`;Intel 机器上没有这个键,读不到按没有转译。
-    private static var runsUnderRosetta: Bool {
+    static var runsUnderRosetta: Bool {
         var translated: Int32 = 0
         var size = MemoryLayout<Int32>.size
         return sysctlbyname("sysctl.proc_translated", &translated, &size, nil, 0) == 0 && translated == 1

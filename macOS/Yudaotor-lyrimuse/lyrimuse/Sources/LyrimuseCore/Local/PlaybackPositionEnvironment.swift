@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 位置状态机(`LocalPlaybackSource.applyPosition`)碰到的外部世界:学习表存哪、偏置文件怎么读写、
 /// 两个一次性真值探针、此刻的输出设备。线上用 `.live`;selftest 换成内存里的假实现,
@@ -20,6 +22,8 @@ public struct PlaybackPositionEnvironment {
     public var browserProbeReopenAfterResume: (_ key: String) -> Void
     /// 用户拖了进度条(`LocalPlaybackSource.seek`):探针丢掉拖动之前的读数。
     public var browserProbeSeeked: (_ at: Date) -> Void
+    /// 网页版单集在放时再读一次页面位置(见 `WebEpisodeRereads`)。
+    public var browserProbeReread: (_ key: String) -> Void
 
     public var spotifyProbeTrackChanged: (_ key: String, _ isSpotifyNative: Bool) -> Void
     public var spotifyProbeConsume: (_ key: String, _ rate: Double, _ now: Date) -> Double?
@@ -37,6 +41,8 @@ public struct PlaybackPositionEnvironment {
     public var anyListenPlayMode: () -> MusicPlaybackController.MusicPlaybackMode?
     /// 洛雪开放 API 推来的状态(见 `LXMusicOpenAPI`);`active` 是这一拍在不在放洛雪,线上据此保持或断开订阅。没开 / 没连上时 nil。
     public var lxMusicOpenAPI: (_ active: Bool) -> LXMusicOpenAPI.State?
+    /// 桌面版 Spotify 最近一次读数时在不在这台 Mac 上出声(见 `SpotifyRemotePlayback`)。线上取读快照的后台线程记下的,别在这里现问 CoreAudio。
+    public var spotifyOutputState: () -> ProcessAudioOutput.OutputState
     /// 暂停那一拍问送声进程和默认输出设备(见 `PauseOutputProbe`)。
     public var pauseOutputProbe: PauseOutputProbe
 
@@ -54,17 +60,21 @@ public struct PlaybackPositionEnvironment {
         spotifyProbeRequestConfirmation: @escaping (String) -> Void,
         latestAnchorPublishedWhilePaused: @escaping () -> Bool,
         browserProbeSeeked: @escaping (Date) -> Void = { _ in },
+        browserProbeReread: @escaping (String) -> Void = { _ in },
         lxMusicPlaybackRate: @escaping () -> LXMusicPlaybackRate.Setting? = { nil },
         anyListenPlaybackRate: @escaping () -> LXMusicPlaybackRate.Setting? = { nil },
         anyListenPlayMode: @escaping () -> MusicPlaybackController.MusicPlaybackMode? = { nil },
         lxMusicOpenAPI: @escaping (Bool) -> LXMusicOpenAPI.State? = { _ in nil },
         latestGapHoldEnd: @escaping () -> (bundleID: String, at: Date)? = { nil },
+        spotifyOutputState: @escaping () -> ProcessAudioOutput.OutputState = { .unavailable },
         pauseOutputProbe: PauseOutputProbe = .idle
     ) {
+        self.spotifyOutputState = spotifyOutputState
         self.latestGapHoldEnd = latestGapHoldEnd
         self.lxMusicOpenAPI = lxMusicOpenAPI
         self.pauseOutputProbe = pauseOutputProbe
         self.browserProbeSeeked = browserProbeSeeked
+        self.browserProbeReread = browserProbeReread
         self.lxMusicPlaybackRate = lxMusicPlaybackRate
         self.anyListenPlaybackRate = anyListenPlaybackRate
         self.anyListenPlayMode = anyListenPlayMode
@@ -97,6 +107,7 @@ public struct PlaybackPositionEnvironment {
             spotifyProbeRequestConfirmation: { SpotifyPositionProbe.shared.requestConfirmation(forKey: $0) },
             latestAnchorPublishedWhilePaused: { MediaControlClient.latestAnchorPublishedWhilePaused() },
             browserProbeSeeked: { BrowserPositionProbe.shared.discardReadings(before: $0) },
+            browserProbeReread: { BrowserPositionProbe.shared.reread(key: $0) },
             lxMusicPlaybackRate: { LXMusicPlaybackRate.shared.cached() },
             anyListenPlaybackRate: { LXMusicPlaybackRate.anyListen.cached() },
             anyListenPlayMode: { AnyListenPlayerInfo.cachedSettings()?.mode },
@@ -105,6 +116,7 @@ public struct PlaybackPositionEnvironment {
                 return active ? LXMusicOpenAPI.shared.currentState() : nil
             },
             latestGapHoldEnd: { MediaControlClient.latestGapHoldEnd() },
+            spotifyOutputState: { MediaControlClient.latestSpotifyOutput(now: Date()) },
             pauseOutputProbe: .live)
     }
 }

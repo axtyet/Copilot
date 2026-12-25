@@ -42,7 +42,7 @@ struct NotchExpandedLyricList: View {
                 handle: listHandle)
         }
         .overlay {
-            if PlaybackCoordinator.shared.acceptsSeek {
+            if PlaybackCoordinator.shared.acceptsSeek || feed.credit != nil {
                 Color.clear
                     .contentShape(Rectangle())
                     .onContinuousHover { phase in
@@ -52,6 +52,10 @@ struct NotchExpandedLyricList: View {
                         }
                     }
                     .gesture(SpatialTapGesture().onEnded { value in
+                        if let url = listHandle.view?.creditLink(at: value.location) {
+                            LyricsSourceLinkOpener.open(url)
+                            return
+                        }
                         guard let index = listHandle.view?.lineIndex(at: value.location) else { return }
                         seek(toLine: index)
                     })
@@ -64,12 +68,10 @@ struct NotchExpandedLyricList: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// 减回歌词偏移,理由同歌词窗口点行跳转。
     private func seek(toLine index: Int) {
         let lines = feed.lines
         guard PlaybackCoordinator.shared.acceptsSeek, lines.indices.contains(index) else { return }
-        PlaybackCoordinator.shared.seek(
-            toMs: max(0, lines[index].timeMs - PlaybackCoordinator.shared.currentLyricsOffsetMs))
+        PlaybackCoordinator.shared.seek(toLyricsMs: lines[index].timeMs)
     }
 
     /// 当前句上面正好放下整数行、渐隐只淡行距那道缝(`NotchExpandedMetrics.lyricListPlacement`)。行距按这首歌实际排出来的算:
@@ -92,7 +94,7 @@ struct NotchExpandedLyricList: View {
         return .init(
             lines: feed.lines,
             gapMarkers: feed.gapMarkers,
-            songwriters: [],
+            songwriters: [], credit: feed.credit,
             style: .init(fontSize: fontSize, romaFontSize: secondarySize, translationFontSize: secondarySize,
                          fontFamily: feed.fontFamily, textColor: ink,
                          secondaryColor: ink.withAlphaComponent(ink.alphaComponent * 0.75),
@@ -101,7 +103,8 @@ struct NotchExpandedLyricList: View {
                          centered: false, wordRise: false, reduceMotion: reduceMotion,
                          duetInsetUnit: LyricDuetLayout.insets(for: .leading, availableWidth: column, fontSize: fontSize).trailing,
                          scale: displayScale, weight: feed.fontWeight,
-                         forcedSide: feed.alignment.forcedDuetSide),
+                         forcedSide: feed.alignment.forcedDuetSide,
+                         readingPosition: feed.readingPosition),
             lineSpacing: NotchExpandedMetrics.lyricListLineSpacing,
             showsScrollIndicator: false,
             leading: Self.horizontalInset, trailing: Self.horizontalInset,
@@ -126,6 +129,7 @@ private final class NotchLyricListFeed: ObservableObject {
     /// 整首的行;灵动岛「卡拉OK效果」关着时压成整行(`MiniLyricsSelection.lines`,同歌词窗口)。
     @Published private(set) var lines: [LyricsWindowLine] = []
     @Published private(set) var gapMarkers: [Int: LyricsGapMarker] = [:]
+    @Published private(set) var credit: LyricsCredit?
     @Published private(set) var currentLineIndex: Int?
     @Published private(set) var scrollLineIndex: Int?
     @Published private(set) var overlapping: Set<Int> = []
@@ -137,9 +141,12 @@ private final class NotchLyricListFeed: ObservableObject {
     @Published private(set) var fontFamily = AppSettings.shared.notchFontFamilyName
     @Published private(set) var fontWeight = AppSettings.shared.notchFontWeight
     @Published private(set) var secondaryLine = AppSettings.shared.notchSecondaryLine
+    @Published private(set) var readingPosition = AppSettings.shared.perWordReadingPosition
     @Published private(set) var alignment = AppSettings.shared.notchLyricsAlignment
     /// 这首歌每句下面真有那行小字(`LyricSecondaryLine.showsLyricListSecondary(in:)`),摆法按它算行距。
     @Published private(set) var showsSecondaryRow = false
+    /// 播放器标成不可用的指令。变了就重算能不能点句子跳转(`acceptsSeek` 自己不发布)。
+    @Published private(set) var blockedCommands: Set<PlayerCommand> = []
     private var subs: [AnyCancellable] = []
     /// 读设置的那几条,换一份设置整组重建(同 `NotchPlayback.settingsSubs`)。
     private var settingsSubs: [AnyCancellable] = []
@@ -155,6 +162,7 @@ private final class NotchLyricListFeed: ObservableObject {
             p.$currentLineIndex.removeDuplicates().sink { [weak self] in self?.currentLineIndex = $0 },
             p.$scrollLineIndex.removeDuplicates().sink { [weak self] in self?.scrollLineIndex = $0 },
             p.$overlappingLineIndices.removeDuplicates().map(Set.init).sink { [weak self] in self?.overlapping = $0 },
+            p.$currentLyricsCredit.removeDuplicates().sink { [weak self] in self?.credit = $0 },
             p.$currentGapIndex.removeDuplicates().sink { [weak self] in self?.currentGapIndex = $0 },
             p.$currentLineFillSettled.removeDuplicates().sink { [weak self] in self?.fillSettled = $0 },
             Publishers.CombineLatest(p.$isPlayingNow, p.$anchor)
@@ -166,6 +174,7 @@ private final class NotchLyricListFeed: ObservableObject {
                 .removeDuplicates()
                 .sink { [weak self] in self?.timingEpoch = $0 },
             p.$anchor.map { $0?.rate ?? 1 }.removeDuplicates().sink { [weak self] in self?.rate = $0 },
+            p.$blockedCommands.removeDuplicates().sink { [weak self] in self?.blockedCommands = $0 },
         ]
         if let settings {
             settingsSource = settings.sink { [weak self] in self?.bindSettings($0) }
@@ -183,6 +192,7 @@ private final class NotchLyricListFeed: ObservableObject {
             s.$notchFontFamilyName.removeDuplicates().sink { [weak self] in self?.fontFamily = $0 },
             s.$notchFontWeight.removeDuplicates().sink { [weak self] in self?.fontWeight = $0 },
             s.$notchSecondaryLine.removeDuplicates().sink { [weak self] in self?.secondaryLine = $0 },
+            s.$perWordReadingPosition.removeDuplicates().sink { [weak self] in self?.readingPosition = $0 },
             s.$notchLyricsAlignment.removeDuplicates().sink { [weak self] in self?.alignment = $0 },
             // 跟 `lines` 同一份来源(压成整行之后),小字在不在跟列表真正排出来的一致。
             Publishers.CombineLatest3(p.$allLines, s.$notchLyricsKaraoke, s.$notchSecondaryLine)

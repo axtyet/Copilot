@@ -2,6 +2,8 @@ import AppKit
 import ApplicationServices
 import Foundation
 import os
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 private let logger = Logger(subsystem: LyrimuseIdentity.logSubsystem, category: "ytmusic-skip")
 
@@ -25,7 +27,7 @@ private let logger = Logger(subsystem: LyrimuseIdentity.logSubsystem, category: 
 ///
 /// ## 权限
 ///
-/// 要用户在「系统设置 → 隐私与安全性 → 辅助功能」里勾上 Lyrimuse。`isTrusted` 为 false 时不动手、回 `.notTrusted`,
+/// 要用户在系统设置里给 Lyrimuse 这项权限(页面名随系统版本变,见 `AccessibilityPermission.settingsPath`)。`isTrusted` 为 false 时不动手、回 `.notTrusted`,
 /// 由调用方 `promptForTrust()` 弹系统那个"想要控制这台电脑"的对话框 + 横幅说明。 **ad-hoc 签名的构建(build.sh
 /// 找不到证书时退回的 `codesign --sign -`)每次重装 cdhash 都变**,TCC 存的是按 cdhash 的 designated requirement ——
 /// 重装之后设置里那个勾还在,但 `AXIsProcessTrusted()` 回 false,要用户把勾**取消再勾上**。本机开发构建和发布包都用
@@ -56,6 +58,17 @@ public enum AccessibilitySkipPress {
     public static let skipButtonClassPrefixes = ["ytp-ad-skip-button", "ytp-skip-ad-button"]
     /// 按标题兜底(class 读不到时)。只列实测见过的几种界面语言。
     public static let skipButtonTitles = ["跳过", "略過", "Skip", "スキップ", "건너뛰기"]
+    /// Firefox 系浏览器的 AX 树不给 `AXDOMClassList`、给 `AXDOMIdentifier`:跳过键的 DOM id 以它开头
+    /// (同 `YouTubeMusicAdSkipper.skipJS` 里的 `button[id^=skip-button]`),按钮上的字在描述里、标题是空的。
+    public static let skipButtonIDPrefix = "skip-button"
+    /// Firefox 系浏览器要先有辅助功能客户端「要求增强界面」才把网页挂进 AX 树:设 `AXEnhancedUserInterface`
+    /// (返回「未实现」,但 Firefox 照样打开辅助功能),设完异步建树,最多等这么多轮 `webAreaRetryDelay`。开着会拖慢 Firefox、
+    /// 窗口管理工具挪它的窗口时出动画,所以广告态结束就关回去(`releaseGeckoAccessibility`,同 `PearDesktopAdSkip.releaseTree`)。
+    /// 只在刚设的那一次等,树里出现了别的网页区域(前台标签页)就算建好、不再等:之后找不到就是标签页不在前台,
+    /// 照常只重试一次、交给调用方切标签页。
+    static let geckoWarmupRounds = 12
+    private static let geckoLock = NSLock()
+    nonisolated(unsafe) private static var geckoActivated: Set<pid_t> = []
 
     /// 一组 DOM class 里有没有跳过键的(纯函数,selftest 钉着)。 排除 `…-slot` / `…-container` / `…-text` /
     /// `…-icon` 这些包裹 / 子元素 —— 它们的 class 同样以那个前缀开头,但不是 `<button>`;AX 树里它们多半不是 AXButton,
@@ -70,6 +83,10 @@ public enum AccessibilitySkipPress {
         }
     }
 
+    public static func matchesSkipIdentifier(_ identifier: String) -> Bool {
+        identifier.hasPrefix(skipButtonIDPrefix)
+    }
+
     public static func matchesSkipTitle(_ title: String) -> Bool {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         return skipButtonTitles.contains { t == $0 || t.hasPrefix($0 + " ") }
@@ -77,10 +94,9 @@ public enum AccessibilitySkipPress {
 
     public static var isTrusted: Bool { AXIsProcessTrusted() }
 
-    /// 弹系统的授权对话框(macOS 自己会带「打开系统设置」按钮)。已授权时什么都不弹。
-    public static func promptForTrust() {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
+    /// 弹系统的授权对话框(macOS 自己会带「打开系统设置」按钮),`bundleIDs` 是要按的那几个浏览器。已授权时什么都不弹。
+    public static func promptForTrust(_ bundleIDs: [String] = []) {
+        AccessibilityAccess.request(bundleIDs)
     }
 
     /// 找不到网页区域时**隔多久再试一次**。
@@ -100,10 +116,14 @@ public enum AccessibilitySkipPress {
             logger.info("ax: browser \(browserBundleID, privacy: .public) not running")
             return .browserNotRunning
         }
+        if AccessibilityAccess.refuses(pid: app.processIdentifier) { return .notTrusted }
         let appElement = AXUIElementCreateApplication(app.processIdentifier)
+        let justActivated = BrowserExtensionBridge.isExtensionBrowser(browserBundleID)
+            && activateGeckoAccessibility(appElement, pid: app.processIdentifier)
         var webArea = locateWebArea(appElement, hostMarker: hostMarker)
-        if webArea == nil {
-            // 热身重试,见 webAreaRetryDelay。
+        for round in 0 ..< (justActivated ? geckoWarmupRounds : 1) where webArea == nil {
+            if round > 0, hasAnyWebArea(appElement) { break }
+            // 热身重试,见 webAreaRetryDelay;Firefox 系刚打开辅助功能时要等它建树。
             Thread.sleep(forTimeInterval: webAreaRetryDelay)
             webArea = locateWebArea(appElement, hostMarker: hostMarker)
         }
@@ -196,6 +216,15 @@ public enum AccessibilitySkipPress {
         return nil
     }
 
+    private static func hasAnyWebArea(_ appElement: AXUIElement) -> Bool {
+        var urls: [String] = []
+        for window in children(appElement) where role(window) == "AXWindow" {
+            collectWebAreaURLs(window, depth: 0, into: &urls)
+            if !urls.isEmpty { return true }
+        }
+        return false
+    }
+
     /// 只为诊断:把树里所有 `AXWebArea` 的 URL 收上来(host 部分就够判"是不是那一页",别把整条带参数的
     /// 地址写进日志)。
     private static func collectWebAreaURLs(_ element: AXUIElement, depth: Int, into out: inout [String]) {
@@ -222,13 +251,40 @@ public enum AccessibilitySkipPress {
         return nil
     }
 
+    /// 广告态结束:我们给 Firefox 系浏览器打开的 `AXEnhancedUserInterface` 关回去。没打开过、浏览器已退出都是空操作。
+    public static func releaseGeckoAccessibility() {
+        geckoLock.lock()
+        let pids = geckoActivated
+        geckoActivated = []
+        geckoLock.unlock()
+        for pid in pids where NSRunningApplication(processIdentifier: pid) != nil {
+            AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+            logger.info("ax: gecko pid \(pid) accessibility off")
+        }
+    }
+
+    /// 每个 Firefox 系浏览器进程一段广告态里只设一次。这一次刚设的回 true。
+    private static func activateGeckoAccessibility(_ appElement: AXUIElement, pid: pid_t) -> Bool {
+        geckoLock.lock()
+        let fresh = geckoActivated.insert(pid).inserted
+        geckoLock.unlock()
+        guard fresh else { return false }
+        let result = AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        logger.info("ax: asked gecko pid \(pid) for accessibility (\(result.rawValue))")
+        return true
+    }
+
     private static func findSkipButton(_ element: AXUIElement, depth: Int) -> AXUIElement? {
         guard depth <= maxDepth else { return nil }
         if role(element) == "AXButton" {
             let classes = (attribute(element, "AXDOMClassList") as? [String]) ?? []
             if matchesSkipClass(classes) { return element }
-            if classes.isEmpty, matchesSkipTitle((attribute(element, kAXTitleAttribute) as? String) ?? "") {
-                return element
+            if classes.isEmpty {
+                if matchesSkipIdentifier((attribute(element, "AXDOMIdentifier") as? String) ?? "") { return element }
+                if matchesSkipTitle((attribute(element, kAXTitleAttribute) as? String) ?? "")
+                    || matchesSkipTitle((attribute(element, kAXDescriptionAttribute) as? String) ?? "") {
+                    return element
+                }
             }
         }
         for child in children(element) {

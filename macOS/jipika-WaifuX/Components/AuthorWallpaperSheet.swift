@@ -1,0 +1,316 @@
+import SwiftUI
+import Kingfisher
+
+// MARK: - 作者壁纸右侧滑出面板
+struct AuthorWallpaperSheet: View {
+    let uploader: Wallpaper.Uploader
+    let sourceName: String
+    let contentTitle: String
+    let wallpapers: [Wallpaper]
+    let isLoading: Bool
+    /// 是否还有更多页；为 false 时不再触发 onLoadMore
+    var hasMore: Bool = true
+    let activeWallpaperID: String?
+    let onSelectWallpaper: (Wallpaper) -> Void
+    let onDismiss: () -> Void
+    let onLoadMore: (() -> Void)?
+    let onDownloadLoaded: (([Wallpaper]) -> Void)?
+    let onDownloadAll: (([Wallpaper]) -> Void)?
+
+    @State private var isVisible = false
+    @Binding var isDownloadingAll: Bool
+    /// 触底加载冷却（NSCollectionView onReachBottom 会随滚动反复回调，靠冷却 + isLoading 去重）
+    @State private var loadMoreCooldownUntil: Date?
+    /// 当前项高亮切换（数量不变的内容变化）时递增，强制刷新可见 Cell
+    @State private var activeReloadToken = 0
+
+    private let panelWidth: CGFloat = 360
+    private let cornerRadius: CGFloat = 22
+    private let colors = ThemeColors(isDarkMode: true)
+
+    var body: some View {
+        GeometryReader { geometry in
+            // 右侧面板
+            VStack(spacing: 0) {
+                // 拖拽指示条
+                Capsule()
+                    .fill(colors.textQuaternary)
+                    .frame(width: 36, height: 4)
+                    .padding(.top, 10)
+                    .padding(.bottom, 6)
+
+                authorHeader
+                    .padding(.horizontal, 20)
+                    // 顶部留出右上角关闭按钮的避让空间
+                    .padding(.top, 18)
+                    .padding(.bottom, 14)
+                    .guideAnchor(.authorSheetHeader)
+
+                dividerLine
+                    .padding(.horizontal, 20)
+
+                HStack(spacing: 8) {
+                    Text(contentTitle)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(colors.textSecondary)
+
+                    if !wallpapers.isEmpty {
+                        Text("\(wallpapers.count)")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(colors.textTertiary)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if isLoading {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+
+                    if !wallpapers.isEmpty {
+                        downloadActions
+                    }
+                }
+                .frame(minHeight: 32)
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 8)
+
+                wallpaperGrid
+                    .frame(maxHeight: .infinity)
+            }
+            .frame(width: panelWidth)
+            .frame(maxHeight: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color(hex: "0D0F14").opacity(0.45))
+            )
+            .liquidGlassSurface(
+                .prominent,
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .overlay(alignment: .topTrailing) {
+                // 关闭按钮固定在面板右上角
+                closeButton
+                    .padding(.top, 8)
+                    .padding(.trailing, 12)
+            }
+            .shadow(color: .black.opacity(0.35), radius: 48, x: -8, y: 0)
+            .environment(\.colorScheme, .dark)
+            .environment(\.themeColors, colors)
+            .offset(x: isVisible ? 0 : panelWidth + 20)
+            .opacity(isVisible ? 1 : 0)
+            .padding(.vertical, 16)
+            .padding(.trailing, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        }
+        .onAppear {
+            withAnimation(.spring(response: 0.40, dampingFraction: 0.85, blendDuration: 0)) {
+                isVisible = true
+            }
+        }
+    }
+
+    // MARK: - 作者信息头部
+    private var authorHeader: some View {
+        HStack(spacing: 14) {
+            authorAvatar
+                .frame(width: 48, height: 48)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(uploader.username)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(colors.textPrimary)
+                    .lineLimit(1)
+
+                Label(sourceName, systemImage: sourceName.caseInsensitiveCompare("pixiv") == .orderedSame ? "paintpalette" : "photo.stack")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(colors.textTertiary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // MARK: - 右上角关闭按钮
+    private var closeButton: some View {
+        Button {
+            dismiss()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(colors.textSecondary)
+                .frame(width: 26, height: 26)
+                .background(
+                    Circle()
+                        .fill(Color.white.opacity(0.08))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var downloadActions: some View {
+        HStack(spacing: 6) {
+            if let onDownloadLoaded {
+                AuthorDownloadIconButton(
+                    systemImage: "square.stack.3d.down.forward",
+                    title: t("downloadLoadedByAuthor.tooltip"),
+                    isDisabled: isDownloadingAll
+                ) {
+                    isDownloadingAll = true
+                    onDownloadLoaded(wallpapers)
+                }
+            }
+
+            if let onDownloadAll {
+                AuthorDownloadIconButton(
+                    systemImage: "tray.and.arrow.down.fill",
+                    title: t("downloadAllByAuthor.tooltip"),
+                    isDisabled: isDownloadingAll
+                ) {
+                    isDownloadingAll = true
+                    onDownloadAll(wallpapers)
+                }
+            }
+        }
+    }
+
+    // MARK: - 作者头像
+    @ViewBuilder
+    private var authorAvatar: some View {
+        let avatarURL = selectBestAvatarURL()
+
+        if let url = avatarURL {
+            KFImage(url)
+                .placeholder { _ in
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: 24))
+                        .foregroundStyle(colors.textTertiary)
+                }
+                .resizable()
+                .scaledToFill()
+                .frame(width: 48, height: 48)
+                .clipShape(Circle())
+                .overlay(
+                    Circle()
+                        .stroke(colors.borderSubtle, lineWidth: 1)
+                )
+        } else {
+            Image(systemName: "person.crop.circle.fill")
+                .font(.system(size: 24))
+                .foregroundStyle(colors.textTertiary)
+                .frame(width: 48, height: 48)
+                .background(
+                    Circle()
+                        .fill(Color.white.opacity(0.08))
+                )
+        }
+    }
+
+    // MARK: - 壁纸网格（NSCollectionView 固定 2 列，复用 ExploreGrid cell 基建保证滚动流畅）
+    private var wallpaperGrid: some View {
+        Group {
+            if wallpapers.isEmpty && !isLoading {
+                ScrollView(.vertical, showsIndicators: false) {
+                    emptyState
+                }
+            } else {
+                AuthorSheetGridContainer(
+                    itemCount: { wallpapers.count },
+                    heightForItem: { index in
+                        guard index >= 0, index < wallpapers.count else {
+                            return AuthorSheetCardMetrics.mediaCardHeight
+                        }
+                        let wallpaper = wallpapers[index]
+                        return AuthorSheetCardMetrics.wallpaperCardHeight(
+                            hasTitle: wallpaper.title?.isEmpty == false,
+                            hasCategory: !wallpaper.category.isEmpty,
+                            hasResolution: !wallpaper.resolution.isEmpty
+                        )
+                    },
+                    configureCell: { cell, index in
+                        guard index >= 0, index < wallpapers.count else { return }
+                        (cell as? AuthorWallpaperGridCell)?.configure(
+                            with: wallpapers[index],
+                            isActive: wallpapers[index].id == activeWallpaperID
+                        )
+                    },
+                    cellClass: AuthorWallpaperGridCell.self,
+                    onSelect: { index in
+                        guard index >= 0, index < wallpapers.count else { return }
+                        onSelectWallpaper(wallpapers[index])
+                    },
+                    onReachBottom: {
+                        handleReachBottom()
+                    },
+                    reloadToken: activeReloadToken,
+                    layoutWidth: panelWidth
+                )
+            }
+        }
+        .onChange(of: activeWallpaperID) { _, _ in
+            activeReloadToken += 1
+        }
+    }
+
+    // MARK: - 触底加载
+    /// onReachBottom 在近底区间会随滚动反复回调；
+    /// 与旧哨兵方案相同语义：isLoading / hasMore 拦截 + 0.8s 冷却。
+    private func handleReachBottom() {
+        guard let onLoadMore,
+              hasMore,
+              !isLoading,
+              !wallpapers.isEmpty else { return }
+
+        if let cooldown = loadMoreCooldownUntil, Date() < cooldown { return }
+
+        loadMoreCooldownUntil = Date().addingTimeInterval(0.8)
+        onLoadMore()
+    }
+
+    // MARK: - 空状态
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 28))
+                .foregroundStyle(colors.textQuaternary)
+
+            Text(t("noWallpapers"))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(colors.textTertiary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 60)
+    }
+
+    // MARK: - 分隔线
+    private var dividerLine: some View {
+        Rectangle()
+            .fill(colors.borderSubtle)
+            .frame(height: 1)
+    }
+
+    // MARK: - Helper
+    private func selectBestAvatarURL() -> URL? {
+        let urls = [
+            uploader.avatar.px200,
+            uploader.avatar.px128,
+            uploader.avatar.px32
+        ]
+        for urlString in urls {
+            if let url = URL(string: urlString), !urlString.isEmpty {
+                return url
+            }
+        }
+        return nil
+    }
+
+    private func dismiss() {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.88, blendDuration: 0)) {
+            isVisible = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            onDismiss()
+        }
+    }
+}

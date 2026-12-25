@@ -1,4 +1,6 @@
 import Foundation
+import LyrimuseCoreBase
+import LyrimuseCoreLyrics
 
 /// 「听得最多」榜单一行右键菜单里能直接进 App 打开的目标。只收进 App 的:Apple Music(`music://`)、
 /// Spotify(`spotify:track:`)、KKBOX(`kkbox://song/…#view`)、Kaset(`kaset://play?v=`,打开就从这首开始放,菜单写成
@@ -58,6 +60,15 @@ public struct ChartAppLinks: Sendable, Equatable {
         let links = ([(artist, name)] + variants.map { ($0.artist, $0.name) })
             .reduce(ChartAppLinks()) { $0.filling(from: lookup($1.0, $1.1)) }
         return links.isEmpty ? nil : links
+    }
+
+    /// 歌手的进 App 目标,只用 MusicBrainz 身份缓存(`mbids`)和引擎预取的平台主页,不查歌词缓存(不用建整份 `ChartLinkIndex`)。
+    /// `names` 是并成这一位的各种写法(显示的在前),依次在身份缓存里找 mbid,都找不到用服务给的 `serviceMBID`;没有 mbid 返回 nil。
+    public static func artist(names: [String], serviceMBID: String?, mbids: [String: String],
+                              pages: PlatformPagesCache) -> ChartAppLinks? {
+        let found = names.lazy.compactMap { ArtistPlatformPages.mbid(for: $0, in: mbids) }.first
+        guard let mbid = found ?? serviceMBID.flatMap({ $0.isEmpty ? nil : $0 }) else { return nil }
+        return ChartAppLinks(artistMBID: mbid, artistPages: pages.artistPages(mbid: mbid))
     }
 }
 
@@ -290,9 +301,10 @@ public enum ArtistPlatformPages {
         return cache.first { $0.key.lowercased() == lower && !$0.value.isEmpty }?.value
     }
 
+    private struct Identity: Decodable { var mbid: String? }
+
     /// 读本机 MusicBrainz 身份缓存,只取 mbid。文件不在或解析不了返回空表。
     public static func loadMBIDs(directory: URL = LyrimusePaths.cachesDir) -> [String: String] {
-        struct Identity: Decodable { var mbid: String? }
         let url = directory.appendingPathComponent("lyrimuse-artist-identity-cache.json")
         guard let data = FileIO.read(url), let m = FileIO.decodeJSON([String: Identity].self, from: data, source: url) else { return [:] }
         return m.compactMapValues { $0.mbid }.filter { !$0.value.isEmpty }

@@ -63,7 +63,7 @@ final class UnknownPlayerNotifier: NSObject {
     private var pendingSince: Date?
     private var pendingHits = 0
 
-    private var timer: Timer?
+    private lazy var poller = HiddenAwarePoller(.unknownPlayer, tolerance: 1) { [weak self] in self?.tick() }
     private var askedAuthorization = false
 
     // MARK: - 启动
@@ -87,7 +87,7 @@ final class UnknownPlayerNotifier: NSObject {
             intentIdentifiers: [], options: [])
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        center.setNotificationCategories([category])
+        center.setNotificationCategories([category, BrowserExtensionNotifier.category])
         // 按钮标题只在注册这一刻按界面语言求值:在 App 里换了语言就重注册一次,不然要重启才换。
         if languageSink == nil {
             languageSink = AppSettings.shared.$appLanguage.dropFirst().removeDuplicates()
@@ -101,13 +101,9 @@ final class UnknownPlayerNotifier: NSObject {
     /// 开始盯。5 秒一拍 —— 只是**读**一个已经被主轮询填好的静态变量,不起子进程
     /// (记录那一笔挂在 LocalPlaybackSource 既有的 media-control 调用上)。
     /// 不用 2 秒:未知播放器被闸挡掉时 App 自身是空闲态、主轮询本来就退到 10 秒一拍,
-    /// 这里跟得再紧也没有更新的数据。
+    /// 这里跟得再紧也没有更新的数据。屏幕看不见时 60 秒一拍,攒够稳定次数要两三分钟(`HiddenAwarePoller`)。
     func start() {
-        guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tick() }
-        }
-        timer?.tolerance = 1
+        poller.start()
     }
 
     // MARK: - 一拍
@@ -115,6 +111,10 @@ final class UnknownPlayerNotifier: NSObject {
     private func tick() {
         let prompt = NotchUnknownPlayerPrompt.shared
         guard let seen = MediaControlClient.lastUngatedNowPlaying else {
+            resetPending(); prompt.update(offer: nil); return
+        }
+        // Firefox 系浏览器不提议信任:该走的是装扩展(`BrowserExtensionNotifier`),只信任不配对、不经扩展,网页播放器照样用不了。
+        guard !BrowserExtensionBridge.isExtensionBrowser(seen.bundleID) else {
             resetPending(); prompt.update(offer: nil); return
         }
         let features = FeatureSettingsStore.shared
@@ -364,6 +364,18 @@ extension UnknownPlayerNotifier: UNUserNotificationCenterDelegate {
             }
             return
         }
+        // ListenBrainz 不再导入 Spotify、这边又排除了 Spotify:点正文打开 ListenBrainz 页「规则」段(提示那一行在那里)。
+        if category == ListenBrainzServicesMonitor.categoryID {
+            if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+                await MainActor.run {
+                    UserDefaults.standard.set("settings", forKey: SettingsSearchCatalog.listenBrainzSectionKey)
+                    AppActions.shared.requestSettings(.account(.listenBrainz))
+                    NSApp.activate(ignoringOtherApps: true)
+                    AppActions.shared.openSettings?()
+                }
+            }
+            return
+        }
         // 媒体信息通道不可用:点正文打开「播放器」那页(卡下面写着哪几个还读得到)。
         if category == MediaChannelNotifier.categoryID {
             if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
@@ -372,6 +384,15 @@ extension UnknownPlayerNotifier: UNUserNotificationCenterDelegate {
                     NSApp.activate(ignoringOtherApps: true)
                     AppActions.shared.openSettings?()
                 }
+            }
+            return
+        }
+        // Firefox 系浏览器没装扩展:按钮和正文都只打开扩展商店。
+        if category == BrowserExtensionNotifier.categoryID {
+            let bundleID = response.notification.request.content.userInfo[BrowserExtensionNotifier.bundleIDKey] as? String
+            if response.actionIdentifier == UNNotificationDefaultActionIdentifier
+                || response.actionIdentifier == BrowserExtensionNotifier.getActionID, let bundleID {
+                await MainActor.run { BrowserExtensionNotifier.getExtension(for: bundleID) }
             }
             return
         }
