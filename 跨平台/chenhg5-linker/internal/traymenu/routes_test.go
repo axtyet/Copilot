@@ -273,7 +273,7 @@ func TestRouteWordsMatchThePages(t *testing.T) {
 				t.Errorf("%s %s: menu %q, page %q", lang, key, got, d[key])
 			}
 		}
-		for _, c := range []string{"ai", "google", "streaming", "social", "telegram", "github", "microsoft", "apple", "games", "ads", "cn"} {
+		for _, c := range []string{"ai", "google", "streaming", "social", "telegram", "github", "microsoft", "apple", "games", "ads", "cn", "ru", "ir"} {
 			if tx.categories[c] == "" {
 				t.Errorf("%s: no name for %s", lang, c)
 			}

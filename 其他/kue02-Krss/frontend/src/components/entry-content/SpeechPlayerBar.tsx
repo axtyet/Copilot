@@ -11,7 +11,7 @@ import { Pause, Play, SkipBack, SkipForward, Square } from "lucide-react";
 import { Select } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import type { TtsStatus } from "@/hooks/useTextToSpeech";
-import { SPEECH_RATE_OPTIONS as RATE_OPTIONS } from "@/lib/speech/rate";
+import { SPEECH_RATES } from "@/lib/speech/rate";
 
 interface SpeechPlayerBarProps {
   status: TtsStatus;
@@ -19,6 +19,8 @@ interface SpeechPlayerBarProps {
   total: number;
   progress: number;
   rate: number;
+  /** 当前路由可选的语速列表（Realtime 路径上限 1.5×，其他路径沿用全量）。 */
+  rates?: readonly number[];
   supported: boolean;
   /** 移动端：避让底部安全区，并收窄信息区避免溢出。 */
   mobile?: boolean;
@@ -38,6 +40,7 @@ export function SpeechPlayerBar({
   total,
   progress,
   rate,
+  rates = SPEECH_RATES,
   supported,
   mobile = false,
   onPlay,
@@ -134,7 +137,7 @@ export function SpeechPlayerBar({
                 ariaLabel={t("entry.tts_rate")}
                 value={String(rate)}
                 onChange={(value) => onRateChange(Number.parseFloat(value))}
-                options={RATE_OPTIONS.map((r) => ({ value: r, label: `${r}×` }))}
+                options={rates.map((r) => ({ value: String(r), label: `${r}×` }))}
               />
             </div>
           </>

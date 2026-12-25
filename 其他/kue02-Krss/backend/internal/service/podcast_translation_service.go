@@ -243,8 +243,9 @@ func (s *podcastTranscriptService) runTranslation(
 	result, err := s.ai.TranslatePodcastSubtitles(ctx, req, onProgress)
 	if err != nil {
 		if ctx.Err() != nil {
-			// 取消时仓库行已被标 cancelled，旧协程不要再改状态。
-			_, _ = s.transcripts.CancelTranslationJob(context.Background(), entryID)
+			// 用户取消时仓库行已被标 cancelled（按 token 更新不会再动它）；超时则按本任务 token
+			// 标 failed。不能不带 token 调 CancelTranslationJob，否则旧协程可能误取消刚续上的新任务。
+			_ = s.transcripts.FailTranslationJob(context.Background(), entryID, token, "subtitle translation cancelled")
 			return
 		}
 		_ = s.transcripts.FailTranslationJob(context.Background(), entryID, token, err.Error())

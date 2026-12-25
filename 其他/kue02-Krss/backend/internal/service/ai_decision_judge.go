@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -14,7 +15,7 @@ import (
 // 阅读判定（阅读判定层 v1 §1.3）：正文截断 ≤4000 rune，单次调用 30s 超时。
 const (
 	decisionTruncateRunes = 4000
-	decisionCallTimeout    = 30 * time.Second
+	decisionCallTimeout   = 30 * time.Second
 )
 
 // ReadingDecisionScore 一次阅读判定的归一结果：want 阅读价值 0..1；skipProb 命中「不想看」概率 0..1；
@@ -27,18 +28,61 @@ type ReadingDecisionScore struct {
 	Topic      string  `json:"topic"`
 }
 
-// JudgeReadingDecision 见接口注释。自动画像 learned 为空、场景非 TypeSafe 都按 fail open 返回 (nil, nil)，
+// readingDecisionConfig 取「推荐 · 阅读判定」场景配置：场景键为空、值无效或指向已删除的提供商
+// 都按未配置处理（不判定，也绝不回落到扁平「当前使用」），与质量打分/自动化完全解耦。
+// 只查一次 ai.* 设置；返回 configured=false 表示场景没有指向已保存的提供商。
+func (s *aiService) readingDecisionConfig(ctx context.Context) (cfg ai.Config, configured bool, err error) {
+	settings, err := s.settingsRepo.GetByPrefix(ctx, "ai.")
+	if err != nil {
+		return ai.Config{}, false, fmt.Errorf("get AI settings: %w", err)
+	}
+	settingsMap := make(map[string]string, len(settings))
+	for _, item := range settings {
+		settingsMap[item.Key] = item.Value
+	}
+	raw := strings.TrimSpace(settingsMap[sceneSettingKey(SceneRecommendJudge)])
+	after, ok := strings.CutPrefix(raw, "provider:")
+	if !ok {
+		return ai.Config{}, false, nil
+	}
+	id, _ := splitSceneProvider(after)
+	if id == "" {
+		return ai.Config{}, false, nil
+	}
+	var saved []AIProviderConfig
+	if list := settingsMap["ai.providers"]; list != "" {
+		_ = json.Unmarshal([]byte(list), &saved)
+	}
+	found := false
+	for _, item := range saved {
+		if item.ID == id && item.Provider != "" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return ai.Config{}, false, nil
+	}
+	cfg, err = getAIConfigForSceneFromMap(settingsMap, SceneRecommendJudge)
+	if err != nil {
+		return ai.Config{}, true, err
+	}
+	return cfg, true, nil
+}
+
+// JudgeReadingDecision 见接口注释。自动画像 learned 为空、场景未配置或非 TypeSafe 都按 fail open 返回 (nil, nil)，
 // 不写表、不报错；只有真正出请求 / 解析响应失败才返回 error。
 func (s *aiService) JudgeReadingDecision(ctx context.Context, title, content, learned string) (*ReadingDecisionScore, error) {
 	learned = strings.TrimSpace(learned)
 	if learned == "" {
 		return nil, nil
 	}
-	cfg, err := s.getAIConfigForScene(ctx, SceneQuality)
+	cfg, configured, err := s.readingDecisionConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Provider != ai.ProviderTypeSafe {
+	// 场景为空 = 不判定；只接受 TypeSafe（Jev / System One）提供商。
+	if !configured || cfg.Provider != ai.ProviderTypeSafe {
 		return nil, nil
 	}
 	// 正文先去标签再截断：避免 HTML 标签噪声挤占 4000 rune 预算、干扰判定。
@@ -73,10 +117,11 @@ func (s *aiService) JudgeReadingDecision(ctx context.Context, title, content, le
 	return composeReadingDecision(resp.Answers, cfg.Model, topics), nil
 }
 
-// ReadingDecisionSceneReady 阅读判定场景是否解析得到 TypeSafe 提供商。画像是否为空由触发侧再判。
+// ReadingDecisionSceneReady 阅读判定场景是否解析得到 TypeSafe 提供商（场景为空视为未就绪，不判定）。
+// 画像是否为空由触发侧再判。
 func (s *aiService) ReadingDecisionSceneReady(ctx context.Context) bool {
-	cfg, err := s.getAIConfigForScene(ctx, SceneQuality)
-	if err != nil {
+	cfg, configured, err := s.readingDecisionConfig(ctx)
+	if err != nil || !configured {
 		return false
 	}
 	return cfg.Provider == ai.ProviderTypeSafe
@@ -134,7 +179,7 @@ func buildDecisionTypeSafeQuestions(learned string, topics []string) map[string]
 			Criteria: []string{"不想看", "可有可无", "想读", "必读"},
 		},
 		"skip": {
-			Type: "noul",
+			Type:         "noul",
 			Instructions: "这篇内容是否命中读者画像『不想看』部分描述的内容。电平越高=越命中；命中「不想看」部分的内容判高。",
 		},
 	}

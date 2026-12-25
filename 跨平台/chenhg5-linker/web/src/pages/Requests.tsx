@@ -4,7 +4,7 @@ import { ArrowRight, ChevronRight, Layers, Pause, Play, Radio, Sparkles, Split, 
 import { collapseRequests, matchQuery, parseQuery } from "../requests";
 import { api, type Request } from "../api";
 import { useApp } from "../state";
-import { useT, type T } from "../i18n";
+import { chain, type T, useT } from "../i18n";
 import { age, bytes, siteOf, speed } from "../format";
 import { Empty, PageHeader, PageLoad, Segmented, usePoll, useToast } from "../components/ui";
 import { ActiveFilters, count, FilterChips, FilterPopover, FilterSection, FilterSummary, SearchToggle, useDebounced, useStored } from "../components/filters";
@@ -276,11 +276,11 @@ const Row = memo(
         data-request={r.id}
         className={`group flex w-full items-center border-b border-line/60 last:border-0 ${selected ? "bg-accent/[0.08]" : "hover:bg-fg/[0.02]"}`}
       >
-        <button onClick={() => onPick(r.id, false)} className="flex min-w-0 flex-1 items-center gap-3 py-2 pl-4 text-left">
+        <button onClick={() => onPick(r.id, false)} className="flex min-w-0 flex-1 items-center gap-3 py-2 ps-4 text-start">
           <AppBadge app={r.app} />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <span className="truncate text-[13px] font-medium">{r.host || r.dest_ip}</span>
+              <span dir="auto" className="truncate text-[13px] font-medium">{r.host || r.dest_ip}</span>
               {(r.count ?? 0) > 1 && (
                 <span className="shrink-0 rounded bg-fg/[0.07] px-1 font-mono text-[10.5px] tabular-nums text-muted" title={t("req.repeats", { n: r.count ?? 0 })} data-testid="req-count">
                   ×{r.count}
@@ -295,7 +295,7 @@ const Row = memo(
               )}
             </div>
             <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted">
-              <span className="truncate">{r.app || t("req.unknownApp")}</span>
+              <span dir="auto" className="truncate">{r.app || t("req.unknownApp")}</span>
               <span>·</span>
               <span
                 className={`shrink-0 rounded px-1 ${last === "DIRECT" ? "bg-fg/[0.07]" : last === "REJECT" ? "bg-bad/15 text-bad" : "bg-accent/15 text-accent-ink"}`}
@@ -306,12 +306,12 @@ const Row = memo(
               <span className="truncate font-mono">{r.rule}</span>
             </div>
           </div>
-          <div className="shrink-0 pr-2 text-right font-mono text-[11px] tabular-nums text-muted">
+          <div className="shrink-0 pe-2 text-end font-mono text-[11px] tabular-nums text-muted">
             <div>{bytes(r.upload + r.download)}</div>
             <div>{r.active ? age(r.start) : clock(r.start)}</div>
           </div>
         </button>
-        <div className="w-24 shrink-0 pr-3 text-right">
+        <div className="w-24 shrink-0 pe-3 text-end">
           {!isIP(r.host) && (
             <button
               className="btn-ghost h-7 px-2 text-[12px] opacity-0 focus:opacity-100 group-hover:opacity-100"
@@ -355,7 +355,7 @@ function Detail({
   onDisconnect: () => void;
   onMore: () => void;
 }) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const toast = useToast();
   const { countries, lines, groups } = useRouteChoices();
   const site = siteOf(r.host);
@@ -392,7 +392,7 @@ function Detail({
   return (
     <aside
       aria-label={t("req.details")}
-      className="card w-[360px] shrink-0 overflow-y-auto p-4 max-[1000px]:absolute max-[1000px]:bottom-10 max-[1000px]:right-10 max-[1000px]:top-0 max-[1000px]:z-10 max-[1000px]:floating"
+      className="card w-[360px] shrink-0 overflow-y-auto p-4 max-[1000px]:absolute max-[1000px]:bottom-10 max-[1000px]:end-10 max-[1000px]:top-0 max-[1000px]:z-10 max-[1000px]:floating"
     >
       <div className="flex items-start gap-2.5">
         <AppBadge app={r.app} size={28} />
@@ -479,7 +479,7 @@ function Detail({
         <button
           className="btn-ghost"
           onClick={() =>
-            askAssistant(t("asst.askRequest", { app: r.app || r.process || t("req.unknownApp"), host: r.host || r.dest_ip || "—", rule: r.rule || "—", route: r.chain.join(" → ") || "—" }))
+            askAssistant(t("asst.askRequest", { app: r.app || r.process || t("req.unknownApp"), host: r.host || r.dest_ip || "—", rule: r.rule || "—", route: chain(lang, r.chain) || "—" }))
           }
         >
           <Sparkles size={13} />
@@ -555,18 +555,18 @@ function AppList({ rows, sort, onSort, onPick }: { rows: Request[]; sort: "speed
             role="listitem"
             onClick={() => onPick(a.app)}
             title={t("req.appOpenList", { app: a.app || t("req.unknownApp") })}
-            className="flex w-full items-center gap-3 border-b border-line/60 py-2.5 pl-4 pr-4 text-left last:border-0 hover:bg-fg/[0.02]"
+            className="flex w-full items-center gap-3 border-b border-line/60 py-2.5 ps-4 pe-4 text-start last:border-0 hover:bg-fg/[0.02]"
             data-req-app={a.app}
           >
             <AppBadge app={a.app} />
             <div className="min-w-0 flex-1">
-              <div className="truncate text-[13px] font-medium">{a.app || t("req.unknownApp")}</div>
+              <div dir="auto" className="truncate text-[13px] font-medium">{a.app || t("req.unknownApp")}</div>
               <div className="flex items-center gap-1.5 text-[11px] text-muted">
                 {a.active > 0 && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-good" />}
                 <span>{t("req.appCounts", { open: a.active, n: a.requests })}</span>
               </div>
             </div>
-            <div className="w-36 shrink-0 text-right font-mono text-[11.5px] tabular-nums" data-testid="req-app-speed">
+            <div className="w-36 shrink-0 text-end font-mono text-[11.5px] tabular-nums" data-testid="req-app-speed">
               {a.upBps + a.downBps > 0 ? (
                 <>
                   <div className="text-fg">↓{speed(a.downBps)}</div>
@@ -576,7 +576,7 @@ function AppList({ rows, sort, onSort, onPick }: { rows: Request[]; sort: "speed
                 <div className="text-muted">—</div>
               )}
             </div>
-            <div className="w-20 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted">
+            <div className="w-20 shrink-0 text-end font-mono text-[11px] tabular-nums text-muted">
               <div>{bytes(a.up + a.down)}</div>
               <div className="text-[10.5px]">{t("req.appTotal")}</div>
             </div>

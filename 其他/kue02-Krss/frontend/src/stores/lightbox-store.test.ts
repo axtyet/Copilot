@@ -76,6 +76,16 @@ describe("lightbox-store", () => {
       const state = useLightboxStore.getState();
       expect(state.feed).toBeNull();
     });
+
+    it("记录/清空已读判定视图：推荐流传 recommended，普通图片流缺省为 null", () => {
+      useLightboxStore
+        .getState()
+        .open(mockEntry, mockFeed, mockImages, 0, undefined, "recommended");
+      expect(useLightboxStore.getState().readDecisionView).toBe("recommended");
+
+      useLightboxStore.getState().open(mockEntry, mockFeed, mockImages);
+      expect(useLightboxStore.getState().readDecisionView).toBeNull();
+    });
   });
 
   describe("close", () => {

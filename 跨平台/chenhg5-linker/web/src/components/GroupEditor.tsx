@@ -172,11 +172,11 @@ export function GroupEditor({
             <span className="w-24 shrink-0">{t("grp.name")}</span>
             <input className="field flex-1" data-group-name value={name} maxLength={64} autoFocus onChange={(e) => setName(e.target.value)} />
           </label>
-          {nameProblem && <p className="ml-[6.75rem] mt-1 text-[12px] text-bad">{nameProblem}</p>}
+          {nameProblem && <p className="ms-[6.75rem] mt-1 text-[12px] text-bad">{nameProblem}</p>}
           {follows.length > 0 && (
-            <div className="ml-[6.75rem] mt-1 text-[12px] text-muted" data-group-follows>
+            <div className="ms-[6.75rem] mt-1 text-[12px] text-muted" data-group-follows>
               {t("grp.follow")}
-              <ul className="mt-0.5 list-disc pl-4">
+              <ul className="mt-0.5 list-disc ps-4">
                 {follows.map((c, i) => (
                   <li key={i} className="break-words">
                     {followText(c, t)}
@@ -197,7 +197,7 @@ export function GroupEditor({
           </select>
         </label>
         {mainAuto && (
-          <p className="ml-[6.75rem] text-[12px] text-muted" data-main-auto>
+          <p className="ms-[6.75rem] text-[12px] text-muted" data-main-auto>
             {t("grp.mainAuto", { name: group.name })}
           </p>
         )}
@@ -337,7 +337,7 @@ export function DeleteGroup({ name, onClose, onDone }: { name: string; onClose: 
           <>
             <p>{state.refs.length ? t("grp.inUseBody") : state.text}</p>
             {state.refs.length > 0 && (
-              <ul className="mt-2 max-h-64 list-disc space-y-0.5 overflow-y-auto pl-5 text-[12px]">
+              <ul className="mt-2 max-h-64 list-disc space-y-0.5 overflow-y-auto ps-5 text-[12px]">
                 {state.refs.map((r) => (
                   <li key={r} className="break-words font-mono">
                     {r}

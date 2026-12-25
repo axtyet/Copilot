@@ -14,6 +14,7 @@ import {
   applyCachedTranslations,
   planListTranslationWarmTargets,
   pickTranslationCandidates,
+  DEFAULT_LIST_TRANSLATE_CONCURRENCY,
 } from "@/hooks/useListTranslations";
 import { translationActions, useTranslationStore } from "@/stores/translation-store";
 import type { Entry, Feed } from "@/types/api";
@@ -165,5 +166,11 @@ describe("applyCachedTranslations", () => {
     );
     expect(applied).toBe(0);
     expect(translationActions.get("1", "zh-CN", false)).toBeUndefined();
+  });
+});
+
+describe("列表翻译并发固定值（2026-12-25 统一为 5）", () => {
+  it("DEFAULT_LIST_TRANSLATE_CONCURRENCY 固定为 5", () => {
+    expect(DEFAULT_LIST_TRANSLATE_CONCURRENCY).toBe(5);
   });
 });

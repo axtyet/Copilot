@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -85,6 +86,12 @@ func WithSiteCredentialPluginWriter(writer pluginSettingsWriter) SiteCredentialO
 	return func(s *siteCredentialService) { s.pluginWriter = writer }
 }
 
+// WithSiteCredentialAccountRemoved 在删除站点账号（或退出全部登录）后清掉该账号的收藏数据。
+// 传回调而不是直接依赖 FavoriteService，避免凭证服务与收藏服务循环依赖。
+func WithSiteCredentialAccountRemoved(fn func(ctx context.Context, site, accountID string) error) SiteCredentialOption {
+	return func(s *siteCredentialService) { s.accountRemoved = fn }
+}
+
 // SiteCookieAccount 站点下的一个 Cookie 账号。同一站点可保存多个账号，
 // 收藏同步会逐个拉取并合并去重；评论/播放器等只用主账号。
 type SiteCookieAccount struct {
@@ -142,6 +149,7 @@ type siteCredentialService struct {
 	pluginHost      pluginSettingsHost
 	pluginWriter    pluginSettingsWriter
 	profileResolver SiteProfileResolver
+	accountRemoved  func(ctx context.Context, site, accountID string) error
 }
 
 func NewSiteCredentialService(settings repository.SettingsRepository, opts ...SiteCredentialOption) SiteCredentialService {
@@ -508,6 +516,14 @@ func (s *siteCredentialService) DeleteCookie(ctx context.Context, site string) e
 	if s.settings == nil {
 		return nil
 	}
+	accountIDs := make([]string, 0)
+	if s.accountRemoved != nil {
+		for _, account := range s.GetCookieAccounts(ctx, site) {
+			if account.ID != "" {
+				accountIDs = append(accountIDs, account.ID)
+			}
+		}
+	}
 	if err := s.settings.Delete(ctx, siteCredentialKey(site)); err != nil {
 		return err
 	}
@@ -519,6 +535,11 @@ func (s *siteCredentialService) DeleteCookie(ctx context.Context, site string) e
 	}
 	// 显式「退出全部登录」：同步回写插件空串，做到「一处退出，处处退出」。
 	s.writePluginCookie(ctx, site, "")
+	for _, accountID := range accountIDs {
+		if err := s.accountRemoved(ctx, site, accountID); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -572,6 +593,11 @@ func (s *siteCredentialService) DeleteCookieAccount(ctx context.Context, site, a
 			s.writePluginCookie(ctx, site, "")
 		} else {
 			s.writePluginCookie(ctx, site, newPrimary)
+		}
+	}
+	if s.accountRemoved != nil {
+		if err := s.accountRemoved(ctx, site, accountID); err != nil {
+			return fmt.Errorf("账号已删除，但清理收藏数据失败: %w", err)
 		}
 	}
 	return nil

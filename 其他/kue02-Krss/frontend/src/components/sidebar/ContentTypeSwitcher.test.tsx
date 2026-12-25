@@ -12,7 +12,7 @@ import type { AppearanceViewType } from "@/types/settings";
 
 const uiState = vi.hoisted(() => ({
   viewSwitcherStyle: "panel" as "panel" | "classic" | undefined,
-  viewSwitcherOverflow: "squeeze" as "scroll" | "squeeze" | "wrap",
+  viewSwitcherOverflow: undefined as "scroll" | "squeeze" | "wrap" | undefined,
 }));
 
 vi.mock("@/hooks/useUISettings", async (importOriginal) => ({
@@ -81,7 +81,7 @@ const DEFAULT_EIGHT: AppearanceViewType[] = [
 
 afterEach(() => {
   uiState.viewSwitcherStyle = "panel";
-  uiState.viewSwitcherOverflow = "squeeze";
+  uiState.viewSwitcherOverflow = undefined;
   cleanup();
 });
 
@@ -237,11 +237,12 @@ describe("ContentTypeSwitcher「当前视图条 + 视图面板」重做（2026-1
 });
 
 describe("ContentTypeSwitcher 经典样式（分段胶囊，2026-12-24）", () => {
-  it("未设置/默认时按经典渲染（不是面板），排布默认挤压", () => {
+  it("未设置/默认时按经典渲染（不是面板），排布默认换行", () => {
     uiState.viewSwitcherStyle = undefined;
+    uiState.viewSwitcherOverflow = undefined;
     renderSwitcher(ALL_TYPES.slice(0, 5));
     const classic = screen.getByTestId("view-switcher-classic");
-    expect(classic.getAttribute("data-layout")).toBe("squeeze");
+    expect(classic.getAttribute("data-layout")).toBe("wrap");
     expect(screen.queryByTestId("view-switcher-trigger")).toBeNull();
     expect(screen.queryByTestId("view-switcher-board")).toBeNull();
   });
@@ -629,5 +630,36 @@ describe("ContentTypeSwitcher 收藏入口（合入主树）", () => {
     expect(buttons[2]!.className).not.toContain("bg-card");
     fireEvent.click(favorite);
     expect(onSelectFavorites).toHaveBeenCalledTimes(1);
+  });
+
+  it("推荐选中的路由下切到收藏时只高亮收藏，不再同时点亮推荐（面板 + 经典）", async () => {
+    uiState.viewSwitcherStyle = "panel";
+    renderSwitcher(["recommended", "article", "favorites"], {
+      active: "recommended",
+      favoritesActive: true,
+    });
+    const trigger = screen.getByTestId("view-switcher-trigger");
+    expect(trigger.textContent).toContain("favorites.title");
+    fireEvent.click(trigger);
+    const board = await screen.findByTestId("view-switcher-board");
+    const items = within(board).getAllByTestId("view-switcher-board-item");
+    expect(items.map((el) => el.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "true",
+    ]);
+
+    cleanup();
+    uiState.viewSwitcherStyle = "classic";
+    renderSwitcher(["recommended", "article", "favorites"], {
+      active: "recommended",
+      favoritesActive: true,
+    });
+    const classic = screen.getByTestId("view-switcher-classic");
+    expect(
+      within(classic)
+        .getAllByRole("button")
+        .map((el) => el.getAttribute("aria-pressed")),
+    ).toEqual(["false", "false", "true"]);
   });
 });

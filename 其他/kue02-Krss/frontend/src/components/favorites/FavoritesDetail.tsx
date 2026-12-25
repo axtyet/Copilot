@@ -4,6 +4,7 @@ import { AlertDialog, Button } from "@heroui/react";
 import { ExternalLink, LoaderCircle, Sparkles, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useFavorite, useRemoveFavorite, useUpdateFavoriteKind } from "@/hooks/useFavorites";
+import { useUISettingKey } from "@/hooks/useUISettings";
 import { showToast } from "@/stores/toast-store";
 import { BackIcon, BookmarkIcon } from "@/components/ui/icons";
 import { Select } from "@/components/ui/select";
@@ -54,6 +55,8 @@ export function FavoritesDetail({
   const removeMutation = useRemoveFavorite();
   const kindMutation = useUpdateFavoriteKind();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const contentPanelBackground = useUISettingKey("contentPanelBackground") ?? true;
+  const panelBgClass = contentPanelBackground ? "bg-card" : "bg-background";
 
   const handleRemove = async () => {
     if (!item) return;
@@ -85,7 +88,7 @@ export function FavoritesDetail({
 
   if (!favoriteId) {
     return (
-      <div className="flex h-full items-center justify-center bg-background px-6">
+      <div className={cn("flex h-full items-center justify-center px-6", panelBgClass)}>
         <div className="flex max-w-xs flex-col items-center gap-3 text-center">
           <div className="flex size-14 items-center justify-center rounded-2xl bg-secondary/60 text-muted-foreground">
             <BookmarkIcon className="size-6" />
@@ -101,7 +104,7 @@ export function FavoritesDetail({
 
   if (isLoading) {
     return (
-      <div className="flex h-full items-center justify-center bg-background text-muted-foreground">
+      <div className={cn("flex h-full items-center justify-center text-muted-foreground", panelBgClass)}>
         <LoaderCircle className="size-5 animate-spin" />
       </div>
     );
@@ -109,7 +112,7 @@ export function FavoritesDetail({
 
   if (isError || !item) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 bg-background px-6 text-center">
+      <div className={cn("flex h-full flex-col items-center justify-center gap-3 px-6 text-center", panelBgClass)}>
         <div className="text-sm text-muted-foreground">
           {t("favorites.not_found")}
         </div>
@@ -160,10 +163,11 @@ export function FavoritesDetail({
     );
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div className={cn("flex h-full min-h-0 flex-col", panelBgClass)}>
       <div
         className={cn(
-          "flex h-14 shrink-0 items-center gap-2 border-b border-border/45 bg-background/88 px-3 backdrop-blur-xl",
+          "flex h-14 shrink-0 items-center gap-2 border-b border-border/45 px-3 backdrop-blur-xl",
+          contentPanelBackground ? "bg-card/88" : "bg-background/88",
           isMobile && "h-auto min-h-14 pt-[env(safe-area-inset-top)]",
         )}
       >

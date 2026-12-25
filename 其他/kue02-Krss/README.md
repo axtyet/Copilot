@@ -111,6 +111,12 @@
 - RSSHub 地址与 Access Key 配置，图标反解真实站点
 - 代理：可按订阅 / 文件夹单独覆盖，密码字段掩码显示；直连失败自动走代理并按域名记住结论
 
+### 版本更新
+
+- 稳定版 / 开发版双通道：在「设置 → 关于」切换，稳定版跟正式 Release，开发版跟 `main` 最新构建（`develop` prerelease）
+- Docker 部署支持容器内自更新：点「立即更新」自动下载、校验 sha256、备份数据库、切换版本并重启；新版本起不来时由容器引导器自动回滚并恢复数据库备份
+- Watchtower / `docker compose pull` 换镜像仍兼容：没用过软件内更新时始终以镜像内置版本为准
+
 ### 界面与体验
 
 - 5 套主题（3 套浅色、2 套深色）并支持跟随系统；主题色、圆角、列表密度、正文字体 / 字号 / 行高可调
@@ -151,10 +157,13 @@ services:
 ```bash
 docker run -d \\
   --name krss \\
+  --restart unless-stopped \\
   -p 8090:8090 \\
   -v ./data:/app/data \\
   ghcr.io/kue02/krss:latest
 ```
+
+> 需要「应用内更新」时请保留 `--restart unless-stopped`（compose 的 `restart: always` 同理）：更新后进程会退出，由重启策略拉起新版本。
 
 ### 本地开发
 
@@ -213,6 +222,8 @@ bun run build              # 产物输出到 dist/
 | `KRSS_SWAGGER`        | `false`          | 设为 `true` 开启 `/swagger/index.html`            |
 | `KRSS_ENABLE_PPROF`   | `false`          | 开启 pprof 性能分析                               |
 | `KRSS_PPROF_ADDR`     | `127.0.0.1:6060` | pprof 监听地址（开启后生效）                      |
+| `KRSS_UPDATE_MODE`    | 空（容器内 `managed`） | 设为 `managed` 才启用容器内自更新；容器 entrypoint 会自动设置，本地运行保持空即禁用 |
+| `KRSS_UPDATE_BASE_URL`| 空               | 静态更新源根地址（`{base}/{channel}/manifest.json` 与同目录资产，仅 http/https）；空则走 GitHub Releases / `develop` prerelease |
 
 `KRSS_CORS_ORIGINS` 会在内置的默认来源（桌面 / 移动客户端的 `mygo://localhost`、`https://mygo.localhost`、`null`）之外追加来源，方便换域名时无需改代码。
 
@@ -220,6 +231,8 @@ bun run build              # 产物输出到 dist/
 
 - 所有数据（SQLite 数据库、缓存、日志）都在数据目录（默认 `./data`，容器内 `/app/data`），备份该目录即可完整迁移。
 - 升级：`docker compose pull && docker compose up -d`。升级后服务启动时可能自动回填订阅图标等缓存，属正常现象。
+- 在「设置 → 关于」切换稳定 / 开发通道并在应用内更新时：更新前会用 `VACUUM INTO` 把数据库备份到 `data/backups/`（保留最近 3 份），旧版本目录保留在 `data/versions/`（当前版本 + 最近 2 个）；新版本启动失败时容器引导器会自动回滚到旧版本并恢复这份备份（会丢弃失败版本启动前那一小段写入）。
+- 只要点过一次「立即更新」，数据目录就会出现 `.selfmanaged` 标记，之后运行版本以 `data/versions/` 与 `data/current` 为准，换镜像不会覆盖软件内安装的版本。想改回跟随镜像：停容器 → 删除 `data/.selfmanaged` → 启动（建议先备份 `data/`；需镜像种子的数据库结构版本不低于当前库，否则会被 schema 守卫拒绝）。
 - 版本说明见 [docs/releases/](docs/releases/)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 - 自己写插件：从 [docs/plugins/](docs/plugins/) 开始（清单、Go API、外部进程协议、沙箱 bridge）。
 

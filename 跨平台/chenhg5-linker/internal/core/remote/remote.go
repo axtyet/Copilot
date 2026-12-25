@@ -42,6 +42,9 @@ type (
 		Names     []string
 		URL       string
 		TimeoutMS int64
+		// User: a test the user asked for (core.UserTest). An older
+		// helper ignores it and only records the results.
+		User bool `json:",omitempty"`
 	}
 	groupProbeReq struct {
 		Group, Dest string
@@ -193,7 +196,11 @@ func Handler(c core.Core) http.Handler {
 		if err := dec(r, &q); err != nil {
 			return nil, err
 		}
-		return c.Test(r.Context(), q.Names, q.URL, time.Duration(q.TimeoutMS)*time.Millisecond)
+		ctx := r.Context()
+		if q.User {
+			ctx = core.UserTest(ctx)
+		}
+		return c.Test(ctx, q.Names, q.URL, time.Duration(q.TimeoutMS)*time.Millisecond)
 	})
 	h("/group-probe", func(r *http.Request) (any, error) {
 		var q groupProbeReq
@@ -524,7 +531,7 @@ func (c *Client) Select(group, member string) error {
 
 func (c *Client) Test(ctx context.Context, names []string, url string, timeout time.Duration) ([]core.Delay, error) {
 	var d []core.Delay
-	return d, c.call(ctx, "/test", testReq{Names: names, URL: url, TimeoutMS: timeout.Milliseconds()}, &d)
+	return d, c.call(ctx, "/test", testReq{Names: names, URL: url, TimeoutMS: timeout.Milliseconds(), User: core.IsUserTest(ctx)}, &d)
 }
 
 // ProbeGroup implements core.GroupProber. A helper too old to probe says

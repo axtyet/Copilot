@@ -1,0 +1,68 @@
+diff --git a/core/src/upstream/content.rs b/core/src/upstream/content.rs
+index f020e2c..68a7065 100644
+--- a/core/src/upstream/content.rs
++++ b/core/src/upstream/content.rs
+@@ -247,7 +247,7 @@ impl Gear {
+     }
+ }
+ 
+-#[derive(Clone)]
++#[derive(Clone, serde::Serialize, serde::Deserialize)]
+ struct MiniReelDevice {
+     device_id: String,
+     install_id: String,
+@@ -2364,7 +2364,11 @@ impl Content {
+         out
+     }
+ 
++    /// 播放用匿名设备身份：落盘复用（有效期 2 小时），进程重启不重新注册——
++    /// 同一出口短时间反复注册新设备会被上游风控，取播放地址返回空。
+     async fn get_playback_identity(&self, force_refresh: bool) -> Result<MiniReelDevice, String> {
++        const TTL_MS: i64 = 7_200_000;
++        let path = self.devices.dir().join("playback_identity.json");
+         let mut g = self.playback_identity.lock().await;
+         if !force_refresh {
+             if let Some((dev, exp)) = &*g {
+@@ -2372,9 +2376,25 @@ impl Content {
+                     return Ok(dev.clone());
+                 }
+             }
++            if let Some((dev, at)) = std::fs::read_to_string(&path)
++                .ok()
++                .and_then(|raw| serde_json::from_str::<(MiniReelDevice, i64)>(&raw).ok())
++            {
++                let left = TTL_MS - (now_ms() - at);
++                if left > 60_000 && left <= TTL_MS && !dev.device_id.is_empty() {
++                    *g = Some((dev.clone(), Instant::now() + Duration::from_millis(left as u64)));
++                    return Ok(dev);
++                }
++            }
+         }
+         let dev = register_mini_reel_device(&self.http).await?;
+-        *g = Some((dev.clone(), Instant::now() + Duration::from_secs(7200)));
++        *g = Some((dev.clone(), Instant::now() + Duration::from_millis(TTL_MS as u64)));
++        if let Ok(json) = serde_json::to_string(&(&dev, now_ms())) {
++            let tmp = path.with_extension("json.tmp");
++            if std::fs::write(&tmp, json).is_ok() {
++                let _ = std::fs::rename(&tmp, &path);
++            }
++        }
+         Ok(dev)
+     }
+ 
+diff --git a/core/src/upstream/device.rs b/core/src/upstream/device.rs
+index fe6d668..de4d001 100644
+--- a/core/src/upstream/device.rs
++++ b/core/src/upstream/device.rs
+@@ -228,6 +228,11 @@ pub struct DeviceStore {
+ }
+ 
+ impl DeviceStore {
++    /// 数据目录（device.json 所在目录），给其它需要落盘的小状态共用。
++    pub fn dir(&self) -> PathBuf {
++        self.path.parent().map(Path::to_path_buf).unwrap_or_default()
++    }
++
+     pub fn new(dir: &Path, http: Client) -> Self {
+         let path = dir.join("device.json");
+         let mut dev = Device::default();

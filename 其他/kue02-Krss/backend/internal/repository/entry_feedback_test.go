@@ -410,6 +410,40 @@ func TestEntryRepository_MarkAllAsRead_Recommended(t *testing.T) {
 	require.False(t, get(stale.ID).Read, "超 7 天窗不标")
 }
 
+// TestEntryRepository_MarkAllAsRead_RecommendedScoped 推荐视图选中订阅/文件夹时只标该范围候选。
+func TestEntryRepository_MarkAllAsRead_RecommendedScoped(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	repo := repository.NewEntryRepository(db)
+	ctx := context.Background()
+
+	root := testutil.SeedFolder(t, db, "Root", nil, "article")
+	child := testutil.SeedFolder(t, db, "Child", &root, "article")
+	feedOne := testutil.SeedFeed(t, db, model.Feed{Title: "F1", URL: "u1", FolderID: &child})
+	feedTwo := testutil.SeedFeed(t, db, model.Feed{Title: "F2", URL: "u2"})
+
+	e1 := newFeedbackEntry(t, repo, feedOne, "one", "https://example.com/scoped-one")
+	e2 := newFeedbackEntry(t, repo, feedTwo, "two", "https://example.com/scoped-two")
+	ct := "recommended"
+
+	require.NoError(t, repo.MarkAllAsRead(ctx, &feedOne, nil, &ct))
+	got1, err := repo.GetByID(ctx, e1.ID)
+	require.NoError(t, err)
+	got2, err := repo.GetByID(ctx, e2.ID)
+	require.NoError(t, err)
+	require.True(t, got1.Read, "选中订阅的候选应标已读")
+	require.False(t, got2.Read, "其它订阅的候选不应被标")
+
+	// 再按文件夹（含子文件夹里的订阅）标一次：只剩 feedTwo 仍保持已读状态不变。
+	e3 := newFeedbackEntry(t, repo, feedOne, "three", "https://example.com/scoped-three")
+	require.NoError(t, repo.MarkAllAsRead(ctx, nil, &root, &ct))
+	got3, err := repo.GetByID(ctx, e3.ID)
+	require.NoError(t, err)
+	require.True(t, got3.Read, "文件夹子树里的候选应标已读")
+	got2, err = repo.GetByID(ctx, e2.ID)
+	require.NoError(t, err)
+	require.False(t, got2.Read, "文件夹外订阅的候选不应被标")
+}
+
 func boolToIntForTest(v bool) int {
 	if v {
 		return 1

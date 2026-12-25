@@ -144,7 +144,7 @@ func parseSingBox(body []byte) (*ImportResult, error) {
 		}
 	}
 	for _, e := range endpoints {
-		if typ := e.str("type"); typ != "wireguard" {
+		if typ := e.str("type"); typ != "wireguard" && typ != "linker-amneziawg" {
 			res.Skipped = append(res.Skipped, SkippedItem{Item: sbItem(e), Reason: fmt.Sprintf("endpoint type %q is not supported", typ)})
 			continue
 		}
@@ -460,6 +460,21 @@ func singBoxWireGuardEndpoint(e sbObj) (*Node, error) {
 	for _, p := range e.list("peers") {
 		w.Peers = append(w.Peers, WireGuardPeer{Server: p.str("address"), Port: p.int("port"), PublicKey: p.str("public_key"),
 			PreSharedKey: p.str("pre_shared_key"), AllowedIPs: p.strs("allowed_ips"), Reserved: sbReserved(p, "reserved")})
+	}
+	// Linker's own AmneziaWG endpoint ("linker-amneziawg"), as it exports it.
+	if opt := e.obj("amnezia"); len(opt) > 0 {
+		a := &Amnezia{}
+		for k, v := range opt {
+			if !isAmneziaKey(k) {
+				return nil, fmt.Errorf("amnezia: unknown setting %q", k)
+			}
+			if err := a.set(k, fmt.Sprint(v)); err != nil {
+				return nil, err
+			}
+		}
+		if !a.Plain() {
+			w.Amnezia = a
+		}
 	}
 	return wireGuardNode(sbName(e), w)
 }

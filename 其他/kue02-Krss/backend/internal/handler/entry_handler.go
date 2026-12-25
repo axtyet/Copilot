@@ -127,6 +127,8 @@ type entryListResponse struct {
 
 type entryCountResponse struct {
 	Count int `json:"count"`
+	// FeedCounts 仅推荐视图计数返回：当前推荐范围内各订阅的条数（第一栏只列参与推荐的订阅）。
+	FeedCounts map[string]int `json:"feedCounts,omitempty"`
 }
 
 // recommendEntryResponse 推荐列表条目：基础条目字段 + 挂载在该条目上的理由。
@@ -352,7 +354,8 @@ func isFoldedOnlyQuery(c echo.Context) bool {
 // @Failure 400 {object} errorResponse
 // @Router /entries [get]
 func (h *EntryHandler) List(c echo.Context) error {
-	// 推荐视图 v1：contentType=recommended 走独立推荐服务，忽略 feedId/folderId 等其它筛选。
+	// 推荐视图 v1：contentType=recommended 走独立推荐服务；feedId/folderId 用于第一栏选中订阅/文件夹时
+	// 在推荐候选内做范围过滤（folderId 覆盖整棵子树），其余筛选（starredOnly 等）不参与。
 	// 折叠页脚（foldedOnly=true）走「推荐候选被规则折叠」专用查询（7 天窗、排除静音/已反馈）。
 	if strings.TrimSpace(c.QueryParam("contentType")) == "recommended" {
 		if isFoldedOnlyQuery(c) {
@@ -481,15 +484,40 @@ func parseRecommendPaging(c echo.Context) (limit, offset int) {
 	return limit, offset
 }
 
+// parseRecommendQuery 解析推荐列表/计数的查询条件：unreadOnly + 可选的 feedId / folderId（第一栏范围）。
+func parseRecommendQuery(c echo.Context) (service.RecommendQuery, error) {
+	query := service.RecommendQuery{
+		UnreadOnly: parseBoolQuery(c.QueryParam("unreadOnly")),
+	}
+	if raw := c.QueryParam("feedId"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return query, errors.New("invalid feedId")
+		}
+		query.FeedID = &id
+	}
+	if raw := c.QueryParam("folderId"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return query, errors.New("invalid folderId")
+		}
+		query.FolderID = &id
+	}
+	return query, nil
+}
+
 // listRecommended 推荐视图列表：limit 默认 50、最多 100；返回挂载理由的条目 + 顶层推荐元信息。
 func (h *EntryHandler) listRecommended(c echo.Context) error {
 	if h.recommend == nil {
 		return c.JSON(http.StatusServiceUnavailable, errorResponse{Error: "recommend service unavailable"})
 	}
-	unreadOnly := parseBoolQuery(c.QueryParam("unreadOnly"))
+	query, queryErr := parseRecommendQuery(c)
+	if queryErr != nil {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: queryErr.Error()})
+	}
 	limit, offset := parseRecommendPaging(c)
 
-	result, err := h.recommend.ListRecommended(c.Request().Context(), limit, offset, unreadOnly)
+	result, err := h.recommend.ListRecommended(c.Request().Context(), limit, offset, query)
 	if err != nil {
 		logger.Error("recommend list failed", "module", "handler", "action", "list", "resource", "entry", "result", "failed", "error", err)
 		return writeServiceError(c, err)
@@ -579,13 +607,20 @@ func (h *EntryHandler) Count(c echo.Context) error {
 			}
 			return c.JSON(http.StatusOK, entryCountResponse{Count: total})
 		}
-		unreadOnly := parseBoolQuery(c.QueryParam("unreadOnly"))
-		total, err := h.recommend.CountRecommended(c.Request().Context(), unreadOnly)
+		query, queryErr := parseRecommendQuery(c)
+		if queryErr != nil {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: queryErr.Error()})
+		}
+		result, err := h.recommend.CountRecommended(c.Request().Context(), query)
 		if err != nil {
 			logger.Error("recommend count failed", "module", "handler", "action", "count", "resource", "entry", "result", "failed", "error", err)
 			return writeServiceError(c, err)
 		}
-		return c.JSON(http.StatusOK, entryCountResponse{Count: total})
+		feedCounts := make(map[string]int, len(result.FeedCounts))
+		for feedID, count := range result.FeedCounts {
+			feedCounts[strconv.FormatInt(feedID, 10)] = count
+		}
+		return c.JSON(http.StatusOK, entryCountResponse{Count: result.Total, FeedCounts: feedCounts})
 	}
 
 	params := service.EntryListParams{}

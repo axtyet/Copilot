@@ -74,11 +74,11 @@ export function Markdownish({ text }: { text: string }) {
           const ordered = /^\s*\d/.test(lines[0]);
           const items = lines.map((l, li) => <li key={li}>{inline(l.replace(/^\s*([-*•]|\d+[.)])\s+/, ""))}</li>);
           return ordered ? (
-            <ol key={bi} className="list-decimal space-y-0.5 pl-5">
+            <ol key={bi} className="list-decimal space-y-0.5 ps-5">
               {items}
             </ol>
           ) : (
-            <ul key={bi} className="list-disc space-y-0.5 pl-5">
+            <ul key={bi} className="list-disc space-y-0.5 ps-5">
               {items}
             </ul>
           );
@@ -236,11 +236,11 @@ function SetupCard({ info, onSaved, onClose }: { info: AssistantInfo; onSaved: (
           </>
         )}
       </div>
-      <p className="mt-4 border-l-[3px] border-accent pl-3 text-[12px] text-muted">{t(cc ? "asst.cc.privacy" : "asst.privacy")}</p>
+      <p className="mt-4 border-s-[3px] border-accent ps-3 text-[12px] text-muted">{t(cc ? "asst.cc.privacy" : "asst.privacy")}</p>
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
         {keySet && !cc && (
           <button
-            className="btn-ghost mr-auto"
+            className="btn-ghost me-auto"
             disabled={busy}
             onClick={async () => {
               try {
@@ -331,7 +331,7 @@ function ProposalCard({ p, primary, onDone }: { p: AssistantProposal; primary: b
 
   const edge = p.status === "pending" ? (destructive ? "border-bad" : "border-accent") : p.status === "failed" ? "border-bad" : "border-line";
   return (
-    <div className={`card border-l-[3px] ${edge} p-4`} data-proposal={p.id}>
+    <div className={`card border-s-[3px] ${edge} p-4`} data-proposal={p.id}>
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <div className="text-[13px] font-semibold">{title}</div>
@@ -374,7 +374,7 @@ function ProposalCard({ p, primary, onDone }: { p: AssistantProposal; primary: b
         )}
         {p.status === "applied" && (
           <>
-            <span className="mr-auto flex items-center gap-1 text-[12px] text-good">
+            <span className="me-auto flex items-center gap-1 text-[12px] text-good">
               <Check size={13} /> {t("asst.card.applied")}
               {p.done_at && <span className="text-muted"> · {new Date(p.done_at).toLocaleTimeString(dateLocale(lang))}</span>}
             </span>
@@ -385,8 +385,8 @@ function ProposalCard({ p, primary, onDone }: { p: AssistantProposal; primary: b
             )}
           </>
         )}
-        {(p.status === "rejected" || p.status === "expired") && <span className="mr-auto text-[12px] text-muted">{t(p.status === "rejected" ? "asst.card.rejected" : "asst.card.expired")}</span>}
-        {p.status === "failed" && <span className="mr-auto text-[12px] text-bad">{t("asst.card.failed")}</span>}
+        {(p.status === "rejected" || p.status === "expired") && <span className="me-auto text-[12px] text-muted">{t(p.status === "rejected" ? "asst.card.rejected" : "asst.card.expired")}</span>}
+        {p.status === "failed" && <span className="me-auto text-[12px] text-bad">{t("asst.card.failed")}</span>}
       </div>
     </div>
   );
@@ -421,7 +421,7 @@ function Steps({ events }: { events: AssistantEvent[] }) {
         <ChevronRight size={12} className={`transition-transform ${open ? "rotate-90" : ""}`} />
         {running ? t("asst.stepsRunning", { n: events.length }) : t("asst.steps", { n: events.length })}
       </button>
-      {open && <div className="mt-1 pl-4">{list}</div>}
+      {open && <div className="mt-1 ps-4">{list}</div>}
     </div>
   );
 }
@@ -490,8 +490,8 @@ function HistoryDialog({ current, onPick, onClose }: { current: string; onPick: 
         <ul className="-mx-2 divide-y divide-line/60">
           {list.map((c) => (
             <li key={c.id} className="group flex items-center gap-2 px-2 py-2">
-              <button className={`min-w-0 flex-1 text-left ${c.id === current ? "font-semibold" : ""}`} onClick={() => onPick(c.id)}>
-                <span className="block truncate text-[13px]">{c.title || "—"}</span>
+              <button className={`min-w-0 flex-1 text-start ${c.id === current ? "font-semibold" : ""}`} onClick={() => onPick(c.id)}>
+                <span dir="auto" className="block truncate text-[13px]">{c.title || "—"}</span>
                 <span className="text-[11px] text-muted">
                   {new Date(c.updated_at).toLocaleString(dateLocale(lang))}
                   {c.pending > 0 && <span className="text-accent"> · {t("asst.pending", { n: c.pending })}</span>}
@@ -737,7 +737,7 @@ export function AssistantChat({ web }: { web?: boolean }) {
               case "error": {
                 const h = reasonText(ev.code, ev.args, ev.message ?? "", t) ?? { text: ev.message ?? "", hint: undefined };
                 return (
-                  <div key={ev.id} className="card border-l-[3px] border-bad px-4 py-3" role="alert">
+                  <div key={ev.id} className="card border-s-[3px] border-bad px-4 py-3" role="alert">
                     <div className="text-[13px] font-medium text-bad">{h.text}</div>
                     {h.hint && <div className="mt-0.5 text-[12px] text-muted">{h.hint}</div>}
                     {(ev.code === "assistant.key_invalid" || ev.code === "assistant.not_setup") && (

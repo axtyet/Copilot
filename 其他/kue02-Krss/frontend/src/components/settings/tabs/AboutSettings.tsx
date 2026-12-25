@@ -1,6 +1,12 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Alert, Button } from "@heroui/react";
+import {
+  Alert,
+  Button,
+  ProgressBar,
+  ToggleButton,
+  ToggleButtonGroup,
+} from "@heroui/react";
 import {
   AlertCircle,
   ArrowUpCircle,
@@ -22,6 +28,16 @@ import {
   useUpdateCheckStore,
   type UpdateErrorKind,
 } from "@/stores/update-check-store";
+import {
+  applyUpdate,
+  getUpdateStatus,
+  setUpdateChannel,
+} from "@/api";
+import type {
+  UpdateChannel,
+  UpdateResult,
+  UpdateStatus,
+} from "@/types/settings";
 import { cn } from "@/lib/utils";
 
 const version =
@@ -34,6 +50,76 @@ function formatTime(date: Date): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function formatDateTime(iso: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(unit === 0 || value >= 10 ? 0 : 1)} ${units[unit]}`;
+}
+
+/** 更新器仍在推进中的阶段；进入 idle / failed 即停止轮询。 */
+const ACTIVE_UPDATE_STATES = new Set([
+  "downloading",
+  "verifying",
+  "extracting",
+  "backing_up",
+  "switching",
+  "restarting",
+]);
+
+const PROGRESS_KEYS: Record<string, string> = {
+  downloading: "update.progress_downloading",
+  verifying: "update.progress_verifying",
+  extracting: "update.progress_extracting",
+  backing_up: "update.progress_backing_up",
+  switching: "update.progress_switching",
+  restarting: "update.progress_restarting",
+};
+
+const BLOCKED_KEYS: Record<string, string> = {
+  not_managed: "update.blocked_not_managed",
+  no_manifest: "update.blocked_no_manifest",
+  no_asset: "update.blocked_no_asset",
+  schema_too_new: "update.blocked_schema_too_new",
+  channel_mismatch: "update.blocked_channel_mismatch",
+};
+
+const SOURCE_KEYS: Record<string, string> = {
+  seed: "update.version_source_seed",
+  self: "update.version_source_self",
+  local: "update.version_source_local",
+};
+
+function emptyStatus(state: string, targetVersion: string): UpdateStatus {
+  return {
+    state,
+    progress: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    targetVersion,
+    error: "",
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 function GithubMark({ className }: { className?: string }) {
@@ -104,23 +190,168 @@ export function AboutSettings() {
 
   const checkedAt = checkedAtMs === null ? null : new Date(checkedAtMs);
 
+  // 自更新（容器内）状态：通道切换 / 立即更新 / 进度轮询。
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  // 通道以 /api/update/status 返回的后端持久化值为准：检查失败时 result 可能为空
+  // 或停留在旧通道，不能再拿 result 回落成 stable，否则界面会把开发版显示成稳定版、
+  // 而且点「稳定版」还会被当成已选中而忽略。
+  const channel: UpdateChannel =
+    updateStatus?.channel === "dev" ||
+    updateStatus?.channel === "stable"
+      ? updateStatus.channel
+      : result?.channel === "dev"
+        ? "dev"
+        : "stable";
+  const [channelBusy, setChannelBusy] = useState(false);
+  const [actionBusy, setActionBusy] = useState<"apply" | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const refreshStatus = useCallback(async (): Promise<UpdateStatus | null> => {
+    try {
+      const next = await getUpdateStatus();
+      setUpdateStatus(next);
+      return next;
+    } catch {
+      // 服务重启期间状态接口会失败（连接被拒/超时），交给轮询重试，不打扰用户。
+      return null;
+    }
+  }, []);
+
+  // 进关于页先读一次状态：可能刷新页面时后台还在下载/重启，也可能是启动失败自动回滚后的结果。
+  useEffect(() => {
+    void refreshStatus();
+  }, [refreshStatus]);
+
+  const activeState =
+    !!updateStatus && ACTIVE_UPDATE_STATES.has(updateStatus.state);
+
+  // 有进行中的阶段就轮询；restarting 期间接口会失败，失败也继续等它回来。
+  // 回到 idle/failed 后停轮询，并强刷一次版本信息（新版本号 / 上次结果）。
+  useEffect(() => {
+    if (!activeState) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const tick = async () => {
+      const next = await refreshStatus();
+      if (cancelled) return;
+      if (next && (next.state === "idle" || next.state === "failed")) {
+        if (next.state === "failed" && next.error) {
+          setActionError(next.error);
+        }
+        void check({ force: true });
+        return;
+      }
+      timer = setTimeout(() => {
+        void tick();
+      }, 1000);
+    };
+
+    timer = setTimeout(() => {
+      void tick();
+    }, 600);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [activeState, refreshStatus, check]);
+
+  const describeActionError = (message: string): string => {
+    if (message.includes("schema_too_new")) {
+      return t("update.blocked_schema_too_new");
+    }
+    if (message.includes("not_managed")) {
+      return t("update.blocked_not_managed");
+    }
+    if (message.includes("no_asset")) {
+      return t("update.blocked_no_asset");
+    }
+    return message;
+  };
+
+  const handleChannelChange = async (next: UpdateChannel) => {
+    if (next === channel || channelBusy || activeState) return;
+    setChannelBusy(true);
+    setActionError(null);
+    try {
+      await setUpdateChannel(next);
+      // 即使随后检查失败，后端通道已经切换成功，先同步选中态。
+      setUpdateStatus((prev) =>
+        prev ? { ...prev, channel: next } : prev,
+      );
+      await refreshStatus();
+      await check({ force: true });
+    } catch (error) {
+      setActionError(
+        `${t("update.channel_switch_failed")}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      setChannelBusy(false);
+    }
+  };
+
+  const handleApply = async () => {
+    if (!result || actionBusy || activeState) return;
+    const targetVersion = result.targetVersion ?? "";
+    setActionBusy("apply");
+    setActionError(null);
+    try {
+      await applyUpdate();
+      // 后端在返回 202 前已同步写下 downloading 状态；读取失败时先乐观进入下载态。
+      const next = await refreshStatus();
+      if (!next) setUpdateStatus(emptyStatus("downloading", targetVersion));
+    } catch (error) {
+      setActionError(
+        `${t("update.install_start_failed")}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
   // 只看结果、不看 status：手动重新检查时如果也依赖 status，
   // 横幅会先消失再出现（闪烁），而这段时间里「有更新」这个事实并没有变。
   const hasUpdate = !!result?.hasUpdate;
   const checking = status === "checking";
   // 用户已经点过「忽略本次更新」的这一版，不再用顶部横幅催他。
   const ignored = !!result && result.latestVersion === ignoredVersion;
+  // 顶部横幅什么时候出现：它同时是「有更新 + 可自更新」时的默认安装入口。
+  // 关掉自动检查、忽略这一版或不能自更新时横幅不在，安装入口要落到下面的设置行里，
+  // 否则用户手动检查出更新后找不到按钮。
+  const bannerVisible = hasUpdate && !!result && !ignored && autoCheckUpdate;
 
   // 版本号统一取后端上报的当前版本：前端构建期注入的 __APP_VERSION__ 和后端
   // 编译进二进制的 config.AppVersion 可能不同（自建镜像尤其常见），
   // 同页显示两个不同版本会让人以为哪儿出错了。
   const currentVersion = result?.currentVersion ?? version;
 
+  const canSelfUpdate = !!result?.canSelfUpdate;
+  // 不提供降级：只有当前通道存在比当前更新的版本时才出现安装入口；
+  // 切回稳定版而稳定版更旧时只显示「已是最新」，等下一个稳定版发布。
+  const showInstall = !!result && result.hasUpdate;
+  const blockedReason = result?.blockedReason ?? "";
+  const blockedText = blockedReason
+    ? t(BLOCKED_KEYS[blockedReason] ?? "update.blocked_generic")
+    : null;
+  const lastResult: UpdateResult | null =
+    updateStatus?.lastResult ?? result?.lastResult ?? null;
+  const progressPercent = Math.max(
+    0,
+    Math.min(100, updateStatus?.progress ?? 0),
+  );
+  const busy = actionBusy !== null || channelBusy || activeState;
+  const actionButtonClass =
+    "shrink-0 border border-foreground bg-foreground text-background shadow-none hover:bg-foreground/90";
+  const installLabel =
+    actionBusy === "apply"
+      ? t("update.starting_update")
+      : t("update.install_now");
+
   return (
     <div className="space-y-5">
       {/* 有更新时的提示：用 HeroUI Alert，warning 状态在明暗两套主题下都清晰
           （主题的 --accent 默认是 #000000，primary 在暗色下会变成黑底黑字） */}
-      {hasUpdate && result && !ignored && autoCheckUpdate && (
+      {bannerVisible && result && (
         <Alert
           status="warning"
           className="items-center border border-warning/40 bg-warning-soft"
@@ -143,13 +374,26 @@ export function AboutSettings() {
           {/* 强调按钮刻意不用 variant="primary"：这套主题的 --accent 默认是 #000000，
               暗色下会变成黑底黑字、和「有更新」的语义也对不上；
               用 foreground 反色，两套主题都翻得过来（同 MCPServersSection 的主按钮） */}
-          <Button
-            size="sm"
-            className="shrink-0 border border-foreground bg-foreground text-background shadow-none hover:bg-foreground/90"
-            onPress={() => setDetailOpen(true)}
-          >
-            {t("update.view_details")}
-          </Button>
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+            {canSelfUpdate && !activeState && (
+              <Button
+                size="sm"
+                className={actionButtonClass}
+                isDisabled={busy}
+                onPress={() => void handleApply()}
+              >
+                {installLabel}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              onPress={() => setDetailOpen(true)}
+            >
+              {t("update.view_details")}
+            </Button>
+          </div>
         </Alert>
       )}
 
@@ -204,6 +448,33 @@ export function AboutSettings() {
       >
         <div className="divide-y divide-border/50">
           <SettingRow
+            label={t("update.channel")}
+            hint={t("update.channel_desc")}
+          >
+            <div className="flex items-center gap-2">
+              {channelBusy && (
+                <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+              )}
+              <ToggleButtonGroup
+                selectionMode="single"
+                size="sm"
+                selectedKeys={new Set([channel])}
+                isDisabled={channelBusy || actionBusy !== null || activeState}
+                onSelectionChange={(keys) => {
+                  const first = [...keys].map(String)[0];
+                  if (first === "stable" || first === "dev") {
+                    void handleChannelChange(first);
+                  }
+                }}
+              >
+                <ToggleButton id="stable">
+                  {t("update.channel_stable")}
+                </ToggleButton>
+                <ToggleButton id="dev">{t("update.channel_dev")}</ToggleButton>
+              </ToggleButtonGroup>
+            </div>
+          </SettingRow>
+          <SettingRow
             label={t("update.auto_check")}
             hint={t("update.auto_check_desc")}
           >
@@ -214,11 +485,59 @@ export function AboutSettings() {
             />
           </SettingRow>
           <SettingRow label={t("update.current_version")}>
-            <span className="font-mono text-[13px] text-muted-foreground">
-              v{currentVersion}
-            </span>
+            <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-sm text-muted-foreground">
+              <span className="font-mono text-[13px] text-foreground">
+                v{currentVersion}
+              </span>
+              {result?.currentCommit && (
+                <>
+                  <span aria-hidden className="text-border">
+                    ·
+                  </span>
+                  <span
+                    className="font-mono text-[13px]"
+                    title={result.currentCommit}
+                  >
+                    {result.currentCommit.slice(0, 7)}
+                  </span>
+                </>
+              )}
+              {result?.currentBuiltAt && (
+                <>
+                  <span aria-hidden className="text-border">
+                    ·
+                  </span>
+                  <span>{formatDateTime(result.currentBuiltAt)}</span>
+                </>
+              )}
+              {result?.versionSource && (
+                <>
+                  <span aria-hidden className="text-border">
+                    ·
+                  </span>
+                  <span>
+                    {t(
+                      SOURCE_KEYS[result.versionSource] ??
+                        "update.version_source_local",
+                    )}
+                  </span>
+                </>
+              )}
+            </div>
           </SettingRow>
-          <SettingRow label={t("update.latest_version")}>
+          <SettingRow
+            label={t("update.latest_version")}
+            hint={
+              status === "success" &&
+              result &&
+              !result.hasUpdate &&
+              result.channel === "stable" &&
+              result.currentAheadOfChannel
+                ? t("update.ahead_of_stable_hint")
+                : undefined
+            }
+            hintMode="inline"
+          >
             {checking && (
               <span className="flex items-center gap-2 text-sm text-muted-foreground">
                 <Loader2 className="size-3.5 animate-spin" />
@@ -291,10 +610,135 @@ export function AboutSettings() {
               </Button>
             </SettingRow>
           )}
+          {/* 可自更新且横幅在时横幅里已经有主按钮；这里补上横幅不在时的入口
+              （自动检查关闭 / 忽略本次更新 / 切回稳定版），以及不能自更新时的原因说明 */}
+          {status === "success" &&
+            result &&
+            showInstall &&
+            (!hasUpdate || !bannerVisible || !canSelfUpdate) && (
+              <SettingRow label={t("update.install_action")}>
+                {canSelfUpdate ? (
+                  <Button
+                    size="sm"
+                    className={actionButtonClass}
+                    isDisabled={busy}
+                    onPress={() => void handleApply()}
+                  >
+                    {actionBusy === "apply" ? (
+                      <span className="flex items-center gap-1.5">
+                        <Loader2 className="size-3.5 animate-spin" />
+                        {installLabel}
+                      </span>
+                    ) : (
+                      installLabel
+                    )}
+                  </Button>
+                ) : blockedText ? (
+                  <span className="max-w-md text-end text-xs leading-relaxed text-muted-foreground">
+                    {blockedText}
+                  </span>
+                ) : null}
+              </SettingRow>
+            )}
         </div>
+        {updateStatus && activeState && (
+          <div className="space-y-2 px-1 py-3">
+            <div className="flex items-center justify-between gap-3 text-sm">
+              <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-foreground">
+                <Loader2 className="size-3.5 shrink-0 animate-spin" />
+                {t(PROGRESS_KEYS[updateStatus.state] ?? "update.progress_label")}
+                {updateStatus.targetVersion && (
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {updateStatus.targetVersion}
+                  </span>
+                )}
+              </span>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {t("update.progress_percent", { percent: progressPercent })}
+              </span>
+            </div>
+            <ProgressBar
+              value={progressPercent}
+              aria-label={t("update.progress_label")}
+              className="block w-full"
+            >
+              <ProgressBar.Track className="h-1.5 bg-content2">
+                <ProgressBar.Fill />
+              </ProgressBar.Track>
+            </ProgressBar>
+            {updateStatus.state === "downloading" &&
+              updateStatus.totalBytes > 0 && (
+                <p className="text-[11px] text-muted-foreground">
+                  {t("update.progress_bytes", {
+                    downloaded: formatBytes(updateStatus.downloadedBytes),
+                    total: formatBytes(updateStatus.totalBytes),
+                  })}
+                </p>
+              )}
+          </div>
+        )}
+        {lastResult && !activeState && (
+          <Alert
+            status={
+              lastResult.result === "ok"
+                ? "success"
+                : lastResult.result === "rolled_back"
+                  ? "warning"
+                  : "danger"
+            }
+            className={cn(
+              "mb-2 items-start",
+              lastResult.result === "rolled_back" &&
+                "border border-warning/40 bg-warning-soft",
+            )}
+          >
+            <Alert.Indicator>
+              {lastResult.result === "ok" ? (
+                <CheckCircle2 className="size-4" />
+              ) : (
+                <AlertCircle className="size-4" />
+              )}
+            </Alert.Indicator>
+            <Alert.Content>
+              <Alert.Title className="text-sm text-foreground">
+                {lastResult.result === "ok"
+                  ? t("update.result_ok", { to: lastResult.to })
+                  : lastResult.result === "rolled_back"
+                    ? t("update.result_rolled_back", {
+                        from: lastResult.from,
+                        to: lastResult.to,
+                      })
+                    : t("update.result_failed")}
+              </Alert.Title>
+              {(lastResult.reason || lastResult.backup) && (
+                <Alert.Description className="text-xs leading-relaxed">
+                  {lastResult.reason && (
+                    <span className="block break-words">
+                      {lastResult.reason}
+                    </span>
+                  )}
+                  {lastResult.backup && (
+                    <span className="block break-all">
+                      {t("update.result_backup", { path: lastResult.backup })}
+                    </span>
+                  )}
+                </Alert.Description>
+              )}
+            </Alert.Content>
+          </Alert>
+        )}
+        {actionError && (
+          <p className="px-1 pb-2 pt-1 text-xs break-words text-destructive">
+            {describeActionError(actionError)}
+          </p>
+        )}
         {status === "error" && (
           <p className="px-1 pb-2 pt-1 text-xs text-muted-foreground">
-            {t(ERROR_HINT_KEYS[errorKind])}
+            {t(
+              errorKind === "notFound" && channel === "dev"
+                ? "update.check_not_found_dev"
+                : ERROR_HINT_KEYS[errorKind],
+            )}
           </p>
         )}
         {status === "success" && checkedAt && (

@@ -1,0 +1,11 @@
+core/node_modules/
+build/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+release.local.sh
+install.local.sh
+testflight.local.sh
+
+__pycache__/
+*.pyc

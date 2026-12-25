@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,6 +91,12 @@ func Migrate(db *sql.DB) error {
 	// Run incremental migrations
 	if err := runMigrations(db); err != nil {
 		return fmt.Errorf("run migrations: %w", err)
+	}
+
+	// 记录数据库结构版本（SQLite 内建的 32 位头字段）。下次启动 Open 先比对它：
+	// 库被更新版本迁移过（user_version > SchemaVersion）时拒绝旧二进制启动。
+	if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion)); err != nil {
+		return fmt.Errorf("stamp schema version: %w", err)
 	}
 
 	return nil
@@ -1195,6 +1202,246 @@ func runMigrations(db *sql.DB) error {
 		return err
 	}
 
+	// Migration 70: 收藏渐进式同步 —— favorite_scopes 持久化每个收藏夹/列表的
+	// 总数、已加载数量、下一页游标与状态；favorites.scope_key 标记条目所属抓取范围，
+	// 便于按范围清理已取消的收藏夹，并且后续同步只刷新首页、不重复拉旧页。
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS favorite_scopes (
+			id           INTEGER PRIMARY KEY,
+			scope_key    TEXT NOT NULL UNIQUE,
+			source       TEXT NOT NULL,
+			account_key  TEXT NOT NULL,
+			kind         TEXT NOT NULL,
+			external_key TEXT NOT NULL DEFAULT '',
+			folder       TEXT NOT NULL DEFAULT '',
+			title        TEXT NOT NULL DEFAULT '',
+			total        INTEGER NOT NULL DEFAULT 0,
+			loaded       INTEGER NOT NULL DEFAULT 0,
+			next_cursor  TEXT NOT NULL DEFAULT '',
+			has_more     INTEGER NOT NULL DEFAULT 0,
+			meta         TEXT NOT NULL DEFAULT '{}',
+			last_error   TEXT NOT NULL DEFAULT '',
+			synced_at    TEXT,
+			loaded_at    TEXT,
+			created_at   TEXT NOT NULL,
+			updated_at   TEXT NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_favorite_scopes_account ON favorite_scopes(source, account_key);
+		CREATE INDEX IF NOT EXISTS idx_favorite_scopes_folder ON favorite_scopes(source, folder);
+	`); err != nil {
+		return fmt.Errorf("create favorite_scopes table: %w", err)
+	}
+	if err := addColumnIfMissing(db, "favorites", "scope_key", `ALTER TABLE favorites ADD COLUMN scope_key TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_favorites_scope ON favorites(source, scope_key)`); err != nil {
+		return fmt.Errorf("create favorites scope index: %w", err)
+	}
+
+	// Migration 71: 收藏范围-条目归属表 —— 同一收藏可以同时属于多个收藏夹/合集范围
+	// （favorites.scope_key 单列只能记最近一次归属），清理某个已删除收藏夹或取消的条目时
+	// 用归属表判断条目是否仍属于其它范围，避免误删。
+	// 同时规范化旧版 B站收藏夹内合集的条目 ID / 范围键，并回填已有 scope_key 的归属。
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS favorite_scope_items (
+			favorite_id INTEGER NOT NULL,
+			scope_key   TEXT NOT NULL,
+			source      TEXT NOT NULL,
+			created_at  TEXT NOT NULL,
+			PRIMARY KEY (favorite_id, scope_key),
+			FOREIGN KEY (favorite_id) REFERENCES favorites(id) ON DELETE CASCADE
+		);
+		CREATE INDEX IF NOT EXISTS idx_favorite_scope_items_scope ON favorite_scope_items(scope_key, favorite_id);
+		CREATE INDEX IF NOT EXISTS idx_favorite_scope_items_source ON favorite_scope_items(source);
+	`); err != nil {
+		return fmt.Errorf("create favorite_scope_items table: %w", err)
+	}
+	if err := migrateLegacyBilibiliSeasonScopes(db); err != nil {
+		return err
+	}
+	if err := migrateLegacyBilibiliSeasonItemIDs(db); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`
+		INSERT OR IGNORE INTO favorite_scope_items (favorite_id, scope_key, source, created_at)
+		SELECT id, scope_key, source, COALESCE(NULLIF(updated_at, ''), created_at)
+		FROM favorites
+		WHERE TRIM(scope_key) != ''
+	`); err != nil {
+		return fmt.Errorf("backfill favorite_scope_items: %w", err)
+	}
+
+	// Migration 72: 推荐视图 AI 场景拆分 —— 画像生成不再借「自动化」场景、阅读判定不再借「质量打分」场景；
+	// 升级时把旧配置一次性复制到两个新场景（仅当新键还没写过），升级前后行为保持不变：
+	//   - ai.scene_automation 非空（且不是 typesafe）→ 复制到 ai.scene_recommend_profile；
+	//   - ai.scene_quality 指向 typesafe 提供商 → 复制到 ai.scene_recommend_judge（普通模型不复制，空 = 不判定）。
+	if err := migrateRecommendAISceneDefaults(db); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// migrateLegacyBilibiliSeasonScopes 把旧版「收藏夹内合集」的 4 段范围键
+// season:<folderID>:<seasonID>:<ownerMid> 归一并到规范键 season:<ownerMid>:<seasonID>，
+// 与「收藏的合集」共享同一条范围，避免同一合集重复入库。幂等。
+func migrateLegacyBilibiliSeasonScopes(db *sql.DB) error {
+	rows, err := db.Query(`SELECT id, scope_key, account_key, external_key FROM favorite_scopes WHERE kind = 'bilibili_season' AND external_key LIKE 'season:%'`)
+	if err != nil {
+		return fmt.Errorf("select legacy bilibili season scopes: %w", err)
+	}
+	type legacyScope struct {
+		id         int64
+		scopeKey   string
+		accountKey string
+		external   string
+	}
+	var pending []legacyScope
+	for rows.Next() {
+		var row legacyScope
+		if err := rows.Scan(&row.id, &row.scopeKey, &row.accountKey, &row.external); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan legacy bilibili season scope: %w", err)
+		}
+		parts := strings.Split(row.external, ":")
+		if len(parts) != 4 || parts[0] != "season" {
+			continue
+		}
+		if _, err := strconv.ParseInt(parts[1], 10, 64); err != nil {
+			continue
+		}
+		if _, err := strconv.ParseInt(parts[2], 10, 64); err != nil {
+			continue
+		}
+		if _, err := strconv.ParseInt(parts[3], 10, 64); err != nil {
+			continue
+		}
+		pending = append(pending, row)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate legacy bilibili season scopes: %w", err)
+	}
+	rows.Close()
+	for _, row := range pending {
+		parts := strings.Split(row.external, ":")
+		// 旧键 season:<folderID>:<seasonID>:<ownerMid> → 规范键 season:<ownerMid>:<seasonID>
+		canonicalExternal := fmt.Sprintf("season:%s:%s", parts[3], parts[2])
+		canonicalKey := row.accountKey + "|bilibili_season|" + canonicalExternal
+		if canonicalKey == row.scopeKey {
+			continue
+		}
+		var existingID int64
+		err := db.QueryRow(`SELECT id FROM favorite_scopes WHERE scope_key = ?`, canonicalKey).Scan(&existingID)
+		switch err {
+		case nil:
+			if _, err := db.Exec(`
+				INSERT OR IGNORE INTO favorite_scope_items (favorite_id, scope_key, source, created_at)
+				SELECT favorite_id, ?, source, created_at FROM favorite_scope_items WHERE scope_key = ?
+			`, canonicalKey, row.scopeKey); err != nil {
+				return fmt.Errorf("merge legacy season scope links: %w", err)
+			}
+			if _, err := db.Exec(`DELETE FROM favorite_scope_items WHERE scope_key = ?`, row.scopeKey); err != nil {
+				return fmt.Errorf("delete legacy season scope links: %w", err)
+			}
+			if _, err := db.Exec(`UPDATE favorites SET scope_key = ? WHERE scope_key = ?`, canonicalKey, row.scopeKey); err != nil {
+				return fmt.Errorf("update legacy season favorite scope: %w", err)
+			}
+			if _, err := db.Exec(`DELETE FROM favorite_scopes WHERE id = ?`, row.id); err != nil {
+				return fmt.Errorf("delete duplicate legacy season scope: %w", err)
+			}
+		case sql.ErrNoRows:
+			if _, err := db.Exec(`
+				INSERT OR IGNORE INTO favorite_scope_items (favorite_id, scope_key, source, created_at)
+				SELECT favorite_id, ?, source, created_at FROM favorite_scope_items WHERE scope_key = ?
+			`, canonicalKey, row.scopeKey); err != nil {
+				return fmt.Errorf("move legacy season scope links: %w", err)
+			}
+			if _, err := db.Exec(`DELETE FROM favorite_scope_items WHERE scope_key = ?`, row.scopeKey); err != nil {
+				return fmt.Errorf("delete moved legacy season scope links: %w", err)
+			}
+			if _, err := db.Exec(`UPDATE favorites SET scope_key = ? WHERE scope_key = ?`, canonicalKey, row.scopeKey); err != nil {
+				return fmt.Errorf("move legacy season favorite scope: %w", err)
+			}
+			if _, err := db.Exec(`UPDATE favorite_scopes SET scope_key = ?, external_key = ? WHERE id = ?`, canonicalKey, canonicalExternal, row.id); err != nil {
+				return fmt.Errorf("rename legacy season scope: %w", err)
+			}
+		default:
+			return fmt.Errorf("lookup canonical season scope: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateLegacyBilibiliSeasonItemIDs 把旧版收藏夹内合集条目 ID
+// <folderID>:season:<seasonID>:<aid|bvid> 规范成 season:<seasonID>:<aid|bvid>，
+// 与「收藏的合集」使用同一 ID；与规范条目重复时合并账号/范围归属后删除旧行。幂等。
+func migrateLegacyBilibiliSeasonItemIDs(db *sql.DB) error {
+	rows, err := db.Query(`SELECT id, source_item_id FROM favorites WHERE source = 'bilibili' AND source_item_id LIKE '%:season:%' AND source_item_id NOT LIKE 'season:%'`)
+	if err != nil {
+		return fmt.Errorf("select legacy bilibili season items: %w", err)
+	}
+	type legacyItem struct {
+		id        int64
+		itemID    string
+		canonical string
+	}
+	var pending []legacyItem
+	for rows.Next() {
+		var row legacyItem
+		if err := rows.Scan(&row.id, &row.itemID); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan legacy bilibili season item: %w", err)
+		}
+		idx := strings.Index(row.itemID, ":season:")
+		if idx <= 0 {
+			continue
+		}
+		if _, err := strconv.ParseInt(row.itemID[:idx], 10, 64); err != nil {
+			continue
+		}
+		row.canonical = row.itemID[idx+1:]
+		pending = append(pending, row)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate legacy bilibili season items: %w", err)
+	}
+	rows.Close()
+	for _, row := range pending {
+		var existingID int64
+		err := db.QueryRow(`SELECT id FROM favorites WHERE source = 'bilibili' AND source_item_id = ?`, row.canonical).Scan(&existingID)
+		switch err {
+		case nil:
+			if _, err := db.Exec(`
+				INSERT OR IGNORE INTO favorite_accounts (favorite_id, account_key, source, created_at)
+				SELECT ?, account_key, source, created_at FROM favorite_accounts WHERE favorite_id = ?
+			`, existingID, row.id); err != nil {
+				return fmt.Errorf("merge legacy season item account links: %w", err)
+			}
+			if _, err := db.Exec(`
+				INSERT OR IGNORE INTO favorite_scope_items (favorite_id, scope_key, source, created_at)
+				SELECT ?, scope_key, source, created_at FROM favorite_scope_items WHERE favorite_id = ?
+			`, existingID, row.id); err != nil {
+				return fmt.Errorf("merge legacy season item scope links: %w", err)
+			}
+			if _, err := db.Exec(`DELETE FROM favorite_accounts WHERE favorite_id = ?`, row.id); err != nil {
+				return fmt.Errorf("delete legacy season item account links: %w", err)
+			}
+			if _, err := db.Exec(`DELETE FROM favorite_scope_items WHERE favorite_id = ?`, row.id); err != nil {
+				return fmt.Errorf("delete legacy season item scope links: %w", err)
+			}
+			if _, err := db.Exec(`DELETE FROM favorites WHERE id = ?`, row.id); err != nil {
+				return fmt.Errorf("delete duplicate legacy season item: %w", err)
+			}
+		case sql.ErrNoRows:
+			if _, err := db.Exec(`UPDATE favorites SET source_item_id = ? WHERE id = ?`, row.canonical, row.id); err != nil {
+				return fmt.Errorf("canonicalize legacy season item id: %w", err)
+			}
+		default:
+			return fmt.Errorf("lookup canonical season item: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -2314,6 +2561,101 @@ func migrateAppearanceAddPodcast(db *sql.DB) error {
 	} else if err != nil && err != sql.ErrNoRows {
 		return err
 	}
+	return setMigrationMarker(db, marker)
+}
+
+func migrateRecommendAISceneDefaults(db *sql.DB) error {
+	const marker = "migration.recommend_ai_scene_defaults"
+	if migrationMarkerSet(db, marker) {
+		return nil
+	}
+	readValue := func(key string) (string, bool, error) {
+		var value string
+		err := db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&value)
+		if err == sql.ErrNoRows {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("read setting %s: %w", key, err)
+		}
+		return value, true, nil
+	}
+	// 新键已经写过（哪怕是空串 = 用户显式选择不判定/跟随）就不覆盖。
+	copyIfAbsent := func(dst, srcKey, srcValue string) error {
+		if _, exists, err := readValue(dst); err != nil {
+			return err
+		} else if exists {
+			return nil
+		}
+		now := time.Now().UTC().Format(time.RFC3339)
+		if _, err := db.Exec(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)`, dst, srcValue, now); err != nil {
+			return fmt.Errorf("copy %s to %s: %w", srcKey, dst, err)
+		}
+		return nil
+	}
+	// 场景值是否指向清单里的 TypeSafe 提供商（"provider:<id>" / "provider:<id>#<model>"）。
+	usesTypeSafe := func(sceneValue string) (bool, error) {
+		after, ok := strings.CutPrefix(strings.TrimSpace(sceneValue), "provider:")
+		if !ok {
+			return false, nil
+		}
+		id := after
+		if i := strings.Index(after, "#"); i >= 0 {
+			id = after[:i]
+		}
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return false, nil
+		}
+		raw, exists, err := readValue("ai.providers")
+		if err != nil || !exists || strings.TrimSpace(raw) == "" {
+			return false, err
+		}
+		var providers []struct {
+			ID       string `json:"id"`
+			Provider string `json:"provider"`
+		}
+		if err := json.Unmarshal([]byte(raw), &providers); err != nil {
+			return false, nil
+		}
+		for _, item := range providers {
+			if item.ID == id {
+				return item.Provider == "typesafe", nil
+			}
+		}
+		return false, nil
+	}
+
+	// 推荐 · 画像生成：旧行为 = 跟随「自动化」场景（空 = 跟随当前使用，无需复制）。
+	if value, ok, err := readValue("ai.scene_automation"); err != nil {
+		return err
+	} else if ok && strings.TrimSpace(value) != "" {
+		typeSafe, err := usesTypeSafe(value)
+		if err != nil {
+			return err
+		}
+		if !typeSafe {
+			if err := copyIfAbsent("ai.scene_recommend_profile", "ai.scene_automation", value); err != nil {
+				return err
+			}
+		}
+	}
+
+	// 推荐 · 阅读判定：旧行为 = 借「质量打分」场景且只有 TypeSafe 才会真正判定。
+	if value, ok, err := readValue("ai.scene_quality"); err != nil {
+		return err
+	} else if ok && strings.TrimSpace(value) != "" {
+		typeSafe, err := usesTypeSafe(value)
+		if err != nil {
+			return err
+		}
+		if typeSafe {
+			if err := copyIfAbsent("ai.scene_recommend_judge", "ai.scene_quality", value); err != nil {
+				return err
+			}
+		}
+	}
+
 	return setMigrationMarker(db, marker)
 }
 

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { SettingsTab } from "@/components/settings/SettingsModal";
+import type { SettingsTabDeepLink } from "@/components/settings/SettingsModal";
 
 /**
  * 设置弹窗的开关。
@@ -16,9 +16,9 @@ interface SettingsModalStore {
   open: boolean;
   setOpen: (open: boolean) => void;
   close: () => void;
-  initialTab: SettingsTab | null;
-  openWithTab: (tab: SettingsTab) => void;
-  consumeInitialTab: () => SettingsTab | null;
+  initialTab: SettingsTabDeepLink | null;
+  openWithTab: (tab: SettingsTabDeepLink) => void;
+  consumeInitialTab: () => SettingsTabDeepLink | null;
 }
 
 export const useSettingsModalStore = create<SettingsModalStore>((set, get) => ({

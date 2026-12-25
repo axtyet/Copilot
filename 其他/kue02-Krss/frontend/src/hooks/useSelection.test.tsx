@@ -122,6 +122,12 @@ describe("selectionToParams 内容类型口径", () => {
     ).toEqual({ feedId: "e1" });
   });
 
+  it("推荐视图点订阅要带 contentType=recommended，列表与计数才走推荐口径", () => {
+    expect(
+      selectionToParams({ type: "feed", feedId: "e1" }, "recommended"),
+    ).toEqual({ feedId: "e1", contentType: "recommended" });
+  });
+
   it("全部视图仍按当前内容类型筛", () => {
     expect(selectionToParams({ type: "all" }, "picture")).toEqual({
       contentType: "picture",

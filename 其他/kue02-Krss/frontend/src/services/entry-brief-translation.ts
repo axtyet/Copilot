@@ -34,7 +34,7 @@ export async function prepareEntryBriefTranslation(
     return;
   }
 
-  let worth = true;
+  let worth: boolean;
   try {
     worth = await translateWorthPrefetching(entry, targetLanguage);
   } catch {

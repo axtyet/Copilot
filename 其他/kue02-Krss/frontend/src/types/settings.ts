@@ -56,12 +56,17 @@ export interface AISettings {
   providers?: AIProviderConfig[];
   activeProviderId?: string;
   /** 分场景模型覆盖：空 = 跟随当前使用；provider:<id>#<model> = 用该提供商下的指定模型；
-   *  provider:<id>（旧）= 用该提供商的默认模型；free = 免费通道（仅翻译） */
+   *  provider:<id>（旧）= 用该提供商的默认模型。
+   *  翻译：free = 只用免费翻译通道；摘要：free = 免费翻译 + 本地规则，local = 只用本地规则 */
   sceneTranslate?: string;
   sceneSummary?: string;
   sceneAutomation?: string;
-  /** 质量打分场景（issue #12）；仅此场景允许选 typesafe 提供商 */
+  /** 质量打分场景（issue #12）；仅此场景与「推荐 · 阅读判定」允许选 typesafe 提供商 */
   sceneQuality?: string;
+  /** 推荐 · 画像生成场景：只走聊天补全（普通提供商）；空 = 跟随当前使用 */
+  sceneRecommendProfile?: string;
+  /** 推荐 · 阅读判定场景：只接受 typesafe（jev）提供商；空 = 不判定（不跟随当前使用） */
+  sceneRecommendJudge?: string;
 }
 
 /** 单条条目的 AI 质量打分结果（issue #12） */
@@ -278,12 +283,47 @@ export interface SettingsImportResponse {
   imported: number;
 }
 
-/** 检查更新：GitHub Release 里的一个可下载附件 */
+/** 检查更新：一个可下载附件（GitHub Release 资产或 manifest.json 里的本地运行包） */
 export interface UpdateAsset {
   name: string;
   url: string;
   /** 字节数，0 或缺省表示未知 */
   size: number;
+  /** 目标架构（来自 manifest.json，旧 Release 没有） */
+  arch?: string;
+  /** 运行包 SHA-256（来自 manifest.json，旧 Release 没有） */
+  sha256?: string;
+}
+
+/** 更新通道：稳定版（正式 Release）/ 开发版（develop prerelease，跟随 main 构建） */
+export type UpdateChannel = "stable" | "dev";
+
+/** 一次更新/回滚的结果（后端 data/update-result.env） */
+export interface UpdateResult {
+  /** ok | rolled_back | failed */
+  result: string;
+  from: string;
+  to: string;
+  reason: string;
+  /** 数据库备份路径 */
+  backup: string;
+  updatedAt: string;
+}
+
+/** 更新器当前阶段（GET /api/update/status） */
+export interface UpdateStatus {
+  /** 当前保存的更新通道（stable | dev），不依赖检查是否成功 */
+  channel?: "stable" | "dev";
+  /** idle | downloading | verifying | extracting | backing_up | switching | restarting | failed */
+  state: string;
+  /** 0-100 */
+  progress: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  targetVersion: string;
+  error: string;
+  updatedAt: string;
+  lastResult?: UpdateResult | null;
 }
 
 /** 一个比当前版本新的 Release（GET /api/update/check 的 releases 元素） */
@@ -320,4 +360,32 @@ export interface UpdateCheckResult {
    * 「已是最新版也想看看这版更新了什么」时用它填充详情弹窗。
    */
   currentRelease?: UpdateRelease | null;
+
+  // ── 双通道 / 容器内自更新（以 `?` 保持对旧响应与旧测试夹具的兼容）──
+  /** 当前选择的更新通道（stable | dev） */
+  channel?: UpdateChannel;
+  /** 运行二进制自身的构建通道（ldflags 注入） */
+  currentChannel?: UpdateChannel;
+  /** 当前二进制的提交号 / 构建时间 */
+  currentCommit?: string;
+  currentBuiltAt?: string;
+  /** 目标版本的提交号 / 构建时间 */
+  latestCommit?: string;
+  latestBuiltAt?: string;
+  /** 当前通道的最新版本（去掉 v 前缀）；只有比当前新时才可安装 */
+  targetVersion?: string;
+  /** 当前运行版本比当前通道最新版更新（如开发版切回稳定版、稳定版尚未发新版）：只提示等待，不可降级 */
+  currentAheadOfChannel?: boolean;
+  /** 目标版本 manifest 声明的数据库 schema 版本（无 manifest 为 0） */
+  targetSchemaVersion?: number;
+  /** 当前架构是否有对应运行包 */
+  assetAvailable?: boolean;
+  /** 是否可在软件内安装（容器引导器托管 + manifest 齐全 + 架构有包 + schema 允许） */
+  canSelfUpdate?: boolean;
+  /** 不能自更新的原因码：not_managed / no_manifest / no_asset / schema_too_new / channel_mismatch */
+  blockedReason?: string;
+  /** 当前版本来源：seed（镜像种子）| self（软件内更新）| local（非容器） */
+  versionSource?: "seed" | "self" | "local";
+  /** 上次更新/回滚结果 */
+  lastResult?: UpdateResult | null;
 }

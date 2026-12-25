@@ -109,8 +109,8 @@ func Parse(args []string) (Action, bool) {
 // separator, then Open and Quit. Titles are the tray menu's words.
 func Tasks(lang i18n.Lang, name string) []Task {
 	w := traymenu.WordsFor(lang, name)
-	modeTitle := i18n.Pick(lang, "%s Mode", "%s模式", "%s模式")
-	switchTo := i18n.Pick(lang, "Switch %s to %s", "将 %s 切换到%s", "將 %s 切換到%s")
+	modeTitle := i18n.Pick(lang, "%s Mode", "%s模式", "%s模式", "Режим: %s", "حالت: %s")
+	switchTo := i18n.Pick(lang, "Switch %s to %s", "将 %s 切换到%s", "將 %s 切換到%s", "%s — %s", "%s — %s")
 	var tasks []Task
 	for i, label := range []string{w.Rule, w.Global, w.Direct} {
 		title := fmt.Sprintf(modeTitle, label)

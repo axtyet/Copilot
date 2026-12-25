@@ -31,6 +31,9 @@ func TestStartFailMessage(t *testing.T) {
 	if msg := StartFailMessage(busy, i18n.Zh, "app.log", holder("")); !strings.Contains(msg, "9097") || !strings.Contains(msg, "另一个程序") {
 		t.Errorf("unknown holder: %q", msg)
 	}
+	if msg := StartFailMessage(busy, i18n.Ru, "app.log", holder("clash-verge.exe")); !strings.Contains(msg, "порт 9097") || strings.Count(msg, "clash-verge.exe") != 2 || !strings.Contains(msg, "external controller") {
+		t.Errorf("ru: %s", msg)
+	}
 	if msg := StartFailMessage(errors.New("boom"), i18n.En, `C:\x\app.log`, holder("x")); !strings.Contains(msg, "boom") || !strings.Contains(msg, `C:\x\app.log`) {
 		t.Errorf("generic: %q", msg)
 	}

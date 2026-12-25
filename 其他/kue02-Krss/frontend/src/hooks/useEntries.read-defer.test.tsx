@@ -127,6 +127,55 @@ describe("useMarkAsRead —— 47-1 手动标已读不当场摘条目", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["unreadCounts"] });
   });
 
+  it("skipInvalidate 的打开条目路径（skipInvalidate:true）也会记进 deferred，重拉后按原位插回", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    seed(client);
+    // 单条缓存先有未读态，模拟正文页已加载
+    client.setQueryData(["entry", "b"], makeEntry("b"));
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+
+    const { result } = renderHook(() => useMarkAsRead(), {
+      wrapper: wrapper(client),
+    });
+
+    await act(async () => {
+      result.current.mutate({ id: "b", read: true, skipInvalidate: true });
+    });
+
+    await waitFor(() => expect(deferredRemovalIds()).toContain("b"));
+    // 模拟推荐自动重判 / 切页返回后的未读列表重拉：服务端只回了 a
+    client.setQueryData(["entries", { unreadOnly: true, tag: "u" }], {
+      pages: [{ entries: [makeEntry("a")], hasMore: false }],
+    });
+    const merged = mergeDeferredRemovals([makeEntry("a")]);
+    expect(merged.map((e) => e.id)).toEqual(["a", "b"]);
+    expect(merged[1]?.read).toBe(true);
+    // skipInvalidate 时不触发 entries 重拉，只刷未读计数
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["entries"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["unreadCounts"] });
+  });
+
+  it("useMarkManyAsRead 在 skipInvalidate 时同样把已读条目记进 deferred", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    seed(client);
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+
+    const { result } = renderHook(() => useMarkManyAsRead(), {
+      wrapper: wrapper(client),
+    });
+
+    await act(async () => {
+      result.current.mutate({ ids: ["a", "b"], read: true, skipInvalidate: true });
+    });
+
+    await waitFor(() => expect(deferredRemovalIds()).toEqual(["a", "b"]));
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["entries"] });
+  });
+
   it("read=false 时仍照旧 invalidate entries（标未读不涉及「先别摘」）", async () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

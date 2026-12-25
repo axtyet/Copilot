@@ -8,35 +8,21 @@ import (
 	"sync/atomic"
 
 	"github.com/chenhg5/linker/internal/i18n"
+	"github.com/chenhg5/linker/internal/region"
 )
 
 // systemLang is the language of the tray menu, notifications and prompts:
-// the system's preferred languages (systemLangs, per platform) decide, by
+// the system's preferred languages (region.Langs, per platform) decide, by
 // the same rule as the app's pages.
 func systemLang() i18n.Lang {
-	return i18n.Detect(systemLangs())
-}
-
-// envLangs reads the POSIX locale variables, most specific first. LANGUAGE
-// is a list (zh_TW:zh_CN:en).
-func envLangs() []string {
-	var tags []string
-	if v := os.Getenv("LANGUAGE"); v != "" {
-		tags = append(tags, strings.Split(v, ":")...)
-	}
-	for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
-		if v := os.Getenv(k); v != "" {
-			tags = append(tags, v)
-		}
-	}
-	return tags
+	return i18n.Detect(region.Langs())
 }
 
 // langFile keeps the language chosen in the app's Settings, so the tray,
 // notifications and prompts use it from the start, before the window opens.
 const langFile = "app-lang"
 
-// langPref is that choice ("en", "zh" or "zh-TW"), or "" to follow the
+// langPref is that choice ("en", "zh", "zh-TW", "ru" or "fa"), or "" to follow the
 // system. The window keeps its own copy in browser storage and tells the
 // app through PUT /v1/app/lang.
 var langPref atomic.Value // string
@@ -45,7 +31,11 @@ var langPref atomic.Value // string
 var onLangChange func()
 
 func validLang(p string) bool {
-	return p == string(i18n.En) || p == string(i18n.Zh) || p == string(i18n.ZhTW)
+	switch i18n.Lang(p) {
+	case i18n.En, i18n.Zh, i18n.ZhTW, i18n.Ru, i18n.Fa:
+		return true
+	}
+	return false
 }
 
 // appLang is the language of the tray menu, notifications and prompts:
@@ -55,6 +45,16 @@ func appLang() i18n.Lang {
 		return i18n.Lang(p)
 	}
 	return systemLang()
+}
+
+// startRegion is the country whose sites a new profile sends directly:
+// the system's, else the app language's (see region.Detect).
+func startRegion() string {
+	langs := region.Langs()
+	if p, _ := langPref.Load().(string); validLang(p) {
+		langs = append([]string{p}, langs...)
+	}
+	return region.Detect(region.Country(), langs)
 }
 
 // loadLangPref reads the saved choice from home.

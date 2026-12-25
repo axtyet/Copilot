@@ -18,16 +18,37 @@ import (
 	"github.com/chenhg5/linker/internal/appblock"
 	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/region"
 )
 
-// DefaultSites are what an everyday user wants to know they can open.
+// DefaultSites are what an everyday user wants to know they can open;
+// everydaySites adds one of the country's own.
 var DefaultSites = []api.Site{
 	{ID: "google", Name: "Google", URL: "https://www.google.com/generate_204"},
 	{ID: "youtube", Name: "YouTube", URL: "https://www.youtube.com/"},
 	{ID: "chatgpt", Name: "ChatGPT", URL: "https://chatgpt.com/"},
 	{ID: "github", Name: "GitHub", URL: "https://github.com/"},
 	{ID: "netflix", Name: "Netflix", URL: "https://www.netflix.com/"},
-	{ID: "baidu", Name: "百度", URL: "https://www.baidu.com/"},
+}
+
+// everydaySites is DefaultSites and one site of each country whose sites
+// go directly (Baidu when there is none).
+func everydaySites(direct []string) []api.Site {
+	out := slices.Clone(DefaultSites)
+	if len(direct) == 0 {
+		direct = []string{region.China}
+	}
+	for _, id := range direct {
+		switch id {
+		case region.China:
+			out = append(out, api.Site{ID: "baidu", Name: "百度", URL: "https://www.baidu.com/"})
+		case region.Russia:
+			out = append(out, api.Site{ID: "yandex", Name: "Yandex", URL: "https://ya.ru/"})
+		case region.Iran:
+			out = append(out, api.Site{ID: "digikala", Name: "Digikala", URL: "https://www.digikala.com/"})
+		}
+	}
+	return out
 }
 
 // CheckSites opens each site through Linker's local proxy and reports
@@ -36,10 +57,10 @@ func (s *Service) CheckSites(ctx context.Context, sites []api.Site) ([]api.SiteR
 	if !s.core.Running() {
 		return nil, actFirst(errorf(api.CodeUnavailable, "turn Linker on first", "Linker is off"))
 	}
-	if len(sites) == 0 {
-		sites = DefaultSites
-	}
 	s.mu.Lock()
+	if len(sites) == 0 {
+		sites = everydaySites(localDirect(s.prof))
+	}
 	host, port, err := s.listenHostPort()
 	s.mu.Unlock()
 	if err != nil {

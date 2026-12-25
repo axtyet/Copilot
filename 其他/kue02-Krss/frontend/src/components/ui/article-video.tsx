@@ -9,8 +9,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { ArrowUpRight } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { getProxiedImageUrl } from "@/lib/image-proxy";
-import { API_BASE_URL } from "@/lib/server-url";
+import { getProxiedImageUrl, getProxiedVideoUrl } from "@/lib/image-proxy";
 import { useAuthedImageUrl } from "@/lib/use-authed-image";
 import { ArticleLinkContext } from "./article-image";
 import type { VideoQualityOption } from "./video-control-extras";
@@ -23,8 +22,8 @@ import type { VideoQualityOption } from "./video-control-extras";
  * - `src` / `<source src>` / `poster` 都过一遍同一个图片 / 媒体代理
  *   （浏览器直连外站图床 / 视频在部分网络下拉不动，见 `proxy_service.go` 的 FetchMedia，
  *   代理对 Range 回 206，拖动进度条可用）；
- * - App（自定义 scheme）里 `<video src>` 带不上 Authorization，用带 token 的 fetch
- *   换成 blob URL 交给播放器（`useAuthedImageUrl`，同源网页构建直接透传不增加请求）；
+ * - 视频地址用带 query token 的代理 URL 直连（网页与 App 均可加载），不整段 fetch 成 blob
+ *   —— blob 拿不到流式/Range，拖动进度条会重新整段下载；封面图仍走 `useAuthedImageUrl`；
  * - 播放器重依赖走 `React.lazy`，没视频的文章不进首屏 chunk。
  *
  * 播放器下面按 NextFlux 的做法挂一个居中的来源药丸（hostname + ↗），外链打开原视频。
@@ -118,26 +117,19 @@ export function ArticleVideo({
   const primarySrc = src || sourceChildren[0]?.src;
 
   const proxyRef = referer ?? articleUrl;
-  const proxiedSrc = useMemo(
-    () =>
-      primarySrc
-        ? dash
-          ? primarySrc
-          : getProxiedImageUrl(primarySrc, proxyRef)
-        : undefined,
-    [primarySrc, proxyRef, dash],
-  );
+  // 不 useMemo：getProxiedVideoUrl 每次都读当前登录 token，登录态轮换后重渲染即拿到新 URL。
+  const proxiedSrc = primarySrc
+    ? dash
+      ? primarySrc
+      : getProxiedVideoUrl(primarySrc, proxyRef)
+    : undefined;
   const proxiedPoster = useMemo(
     () => (poster ? getProxiedImageUrl(poster, proxyRef) : undefined),
     [poster, proxyRef],
   );
 
-  // 同源网页构建：直接透传代理地址（可流式 + Range 拖动）。
-  // App 构建：带 token fetch 成 blob（整段下载，受 §2.61 Range 限制，属既有取舍）。
-  const authedSrcRaw = useAuthedImageUrl(proxiedSrc, {
-    enabled: Boolean(API_BASE_URL) && !dash,
-  });
-  const authedSrc = dash ? proxiedSrc : authedSrcRaw;
+  // 视频直连用带 token 的代理地址（可流式 + Range 拖动），不整段 fetch 成 blob。
+  const authedSrc = proxiedSrc;
   const authedPoster = useAuthedImageUrl(proxiedPoster);
 
   const locale = i18n.language?.toLowerCase().startsWith("zh")

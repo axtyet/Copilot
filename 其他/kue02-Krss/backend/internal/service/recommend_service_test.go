@@ -18,9 +18,19 @@ type fakeRecommendEntries struct {
 	allEntries       []repository.RecommendedCandidate
 	foldedCandidates []repository.RecommendedCandidate
 	stats            map[int64]repository.FeedFeedbackStat
+	folderFeedIDs    map[int64][]int64
+	// scopedCandidates / scopedAllEntries 非 nil 时模拟「SQL 下推后再 LIMIT」的返回值，
+	// 与全站列表（前 500 条）不同；nil 时从全站列表按范围过滤，保持既有用例语义。
+	scopedCandidates []repository.RecommendedCandidate
+	scopedAllEntries []repository.RecommendedCandidate
+	scopedCalls      int
 	lastFoldedSince  time.Time
 	lastFoldedLimit  int
 	foldedCalls      int
+}
+
+func (f *fakeRecommendEntries) ListFeedIDsByFolderSubtree(_ context.Context, folderID int64) ([]int64, error) {
+	return f.folderFeedIDs[folderID], nil
 }
 
 func (f *fakeRecommendEntries) ListRecommendedCandidates(_ context.Context, _ time.Time, _ int) ([]repository.RecommendedCandidate, error) {
@@ -29,6 +39,46 @@ func (f *fakeRecommendEntries) ListRecommendedCandidates(_ context.Context, _ ti
 
 func (f *fakeRecommendEntries) ListRecommendedAll(_ context.Context, _ time.Time, _ int) ([]repository.RecommendedCandidate, error) {
 	return f.allEntries, nil
+}
+
+func filterFakeRecommended(candidates []repository.RecommendedCandidate, feedID, folderID *int64, folderFeedIDs map[int64][]int64) []repository.RecommendedCandidate {
+	if feedID == nil && folderID == nil {
+		return candidates
+	}
+	var allowed map[int64]bool
+	if folderID != nil {
+		allowed = make(map[int64]bool)
+		for _, id := range folderFeedIDs[*folderID] {
+			allowed[id] = true
+		}
+	}
+	out := make([]repository.RecommendedCandidate, 0, len(candidates))
+	for _, cand := range candidates {
+		if feedID != nil && cand.Entry.FeedID != *feedID {
+			continue
+		}
+		if allowed != nil && !allowed[cand.Entry.FeedID] {
+			continue
+		}
+		out = append(out, cand)
+	}
+	return out
+}
+
+func (f *fakeRecommendEntries) ListRecommendedCandidatesScoped(_ context.Context, _ time.Time, _ int, feedID, folderID *int64) ([]repository.RecommendedCandidate, error) {
+	f.scopedCalls++
+	if f.scopedCandidates != nil {
+		return f.scopedCandidates, nil
+	}
+	return filterFakeRecommended(f.candidates, feedID, folderID, f.folderFeedIDs), nil
+}
+
+func (f *fakeRecommendEntries) ListRecommendedAllScoped(_ context.Context, _ time.Time, _ int, feedID, folderID *int64) ([]repository.RecommendedCandidate, error) {
+	f.scopedCalls++
+	if f.scopedAllEntries != nil {
+		return f.scopedAllEntries, nil
+	}
+	return filterFakeRecommended(f.allEntries, feedID, folderID, f.folderFeedIDs), nil
 }
 
 func (f *fakeRecommendEntries) ListRecommendedFoldedCandidates(_ context.Context, since time.Time, limit int) ([]repository.RecommendedCandidate, error) {
@@ -329,7 +379,7 @@ func TestListRecommended_Integration(t *testing.T) {
 		}},
 		&fakeProfileSource{profile: profile},
 	)
-	result, err := svc.ListRecommended(context.Background(), 10, 0, true)
+	result, err := svc.ListRecommended(context.Background(), 10, 0, RecommendQuery{UnreadOnly: true})
 	require.NoError(t, err)
 	require.Len(t, result.Entries, 3)
 	require.Equal(t, 3, result.Total)
@@ -346,7 +396,7 @@ func TestListRecommended_Integration(t *testing.T) {
 		}},
 		&fakeProfileSource{profile: profile},
 	)
-	staleResult, err := staleSvc.ListRecommended(context.Background(), 10, 0, true)
+	staleResult, err := staleSvc.ListRecommended(context.Background(), 10, 0, RecommendQuery{UnreadOnly: true})
 	require.NoError(t, err)
 	require.Equal(t, 0, staleResult.Decided, "过期 hash 的判定不算当前已判")
 	for _, entry := range staleResult.Entries {
@@ -363,7 +413,7 @@ func TestListRecommended_Integration(t *testing.T) {
 	}
 
 	// 分页：offset 截断。
-	result, err = svc.ListRecommended(context.Background(), 1, 1, true)
+	result, err = svc.ListRecommended(context.Background(), 1, 1, RecommendQuery{UnreadOnly: true})
 	require.NoError(t, err)
 	require.Len(t, result.Entries, 1)
 	require.Equal(t, 3, result.Total)
@@ -374,14 +424,14 @@ func TestListRecommended_Integration(t *testing.T) {
 		&fakeRecommendDecisions{byID: map[int64]model.EntryAIDecision{}},
 		&fakeProfileSource{profile: &ReadingProfile{}},
 	)
-	result, err = emptySvc.ListRecommended(context.Background(), 10, 0, true)
+	result, err = emptySvc.ListRecommended(context.Background(), 10, 0, RecommendQuery{UnreadOnly: true})
 	require.NoError(t, err)
 	require.True(t, result.ProfileEmpty)
 	require.True(t, result.Basic)
 
-	count, err := emptySvc.CountRecommended(context.Background(), true)
+	count, err := emptySvc.CountRecommended(context.Background(), RecommendQuery{UnreadOnly: true})
 	require.NoError(t, err)
-	require.Equal(t, 3, count)
+	require.Equal(t, 3, count.Total)
 }
 
 func TestListRecommended_EveryEntryHasReason(t *testing.T) {
@@ -427,7 +477,7 @@ func TestListRecommended_EveryEntryHasReason(t *testing.T) {
 		&fakeRecommendDecisions{byID: decisions},
 		&fakeProfileSource{profile: profile},
 	)
-	result, err := svc.ListRecommended(context.Background(), 20, 0, true)
+	result, err := svc.ListRecommended(context.Background(), 20, 0, RecommendQuery{UnreadOnly: true})
 	require.NoError(t, err)
 	checkAll(t, result)
 	// 中性判定条目走「已判定中性」兜底。
@@ -446,7 +496,7 @@ func TestListRecommended_EveryEntryHasReason(t *testing.T) {
 		&fakeRecommendDecisions{byID: decisions},
 		&fakeProfileSource{profile: &ReadingProfile{}},
 	)
-	emptyResult, err := emptySvc.ListRecommended(context.Background(), 20, 0, true)
+	emptyResult, err := emptySvc.ListRecommended(context.Background(), 20, 0, RecommendQuery{UnreadOnly: true})
 	require.NoError(t, err)
 	checkAll(t, emptyResult)
 	for _, entry := range emptyResult.Entries {
@@ -469,7 +519,7 @@ func TestListRecommended_EveryEntryHasReason(t *testing.T) {
 		&fakeRecommendDecisions{byID: decisions},
 		&fakeProfileSource{profile: profile},
 	)
-	allResult, err := allSvc.ListRecommended(context.Background(), 20, 0, false)
+	allResult, err := allSvc.ListRecommended(context.Background(), 20, 0, RecommendQuery{UnreadOnly: false})
 	require.NoError(t, err)
 	checkAll(t, allResult)
 }
@@ -505,7 +555,7 @@ func TestListRecommended_UnreadOnlyToggle(t *testing.T) {
 	)
 
 	// unreadOnly=true：未读候选，CandidateTotal 与 Total 都是候选数，Decided 只统计候选内有效判定。
-	unreadResult, err := svc.ListRecommended(context.Background(), 10, 0, true)
+	unreadResult, err := svc.ListRecommended(context.Background(), 10, 0, RecommendQuery{UnreadOnly: true})
 	require.NoError(t, err)
 	require.Len(t, unreadResult.Entries, 2)
 	require.Equal(t, 2, unreadResult.Total)
@@ -513,7 +563,7 @@ func TestListRecommended_UnreadOnlyToggle(t *testing.T) {
 	require.Equal(t, 1, unreadResult.Decided)
 
 	// unreadOnly=false（全部）：7 天窗内未读+已读全部条目（含 notInterested / interested），按同一推荐分排。
-	allResult, err := svc.ListRecommended(context.Background(), 10, 0, false)
+	allResult, err := svc.ListRecommended(context.Background(), 10, 0, RecommendQuery{UnreadOnly: false})
 	require.NoError(t, err)
 	require.Len(t, allResult.Entries, 5)
 	require.Equal(t, 5, allResult.Total)
@@ -528,12 +578,12 @@ func TestListRecommended_UnreadOnlyToggle(t *testing.T) {
 	require.True(t, seen[12], "感兴趣只是标记，仍应出现在全部列表")
 
 	// count 与列表同口径。
-	cnt, err := svc.CountRecommended(context.Background(), true)
+	cnt, err := svc.CountRecommended(context.Background(), RecommendQuery{UnreadOnly: true})
 	require.NoError(t, err)
-	require.Equal(t, 2, cnt)
-	cnt, err = svc.CountRecommended(context.Background(), false)
+	require.Equal(t, 2, cnt.Total)
+	cnt, err = svc.CountRecommended(context.Background(), RecommendQuery{UnreadOnly: false})
 	require.NoError(t, err)
-	require.Equal(t, 5, cnt)
+	require.Equal(t, 5, cnt.Total)
 }
 
 // TestListRecommendedFolded 推荐折叠页脚：与推荐候选同 7 天窗、limit 500 上限取数，分页与 Count 同口径。
@@ -583,4 +633,110 @@ func TestListRecommendedFolded(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, result.Total, count)
 	require.Equal(t, 3, count)
+}
+
+// TestRecommendFilter_PushdownBeforeLimit 全站前 500 条被其它订阅占满时，选中订阅仍应通过 SQL 下推拿到自己的候选与计数。
+func TestRecommendFilter_PushdownBeforeLimit(t *testing.T) {
+	now := time.Now()
+	global := make([]repository.RecommendedCandidate, 0, 500)
+	for i := 0; i < 500; i++ {
+		global = append(global, repository.RecommendedCandidate{
+			Entry:     testRecommendEntry(int64(i+1), 1, now.Add(-time.Duration(i)*time.Minute), false),
+			FeedTitle: "A",
+		})
+	}
+	feedID := int64(9)
+	scoped := []repository.RecommendedCandidate{
+		{Entry: testRecommendEntry(1001, feedID, now.Add(-5*time.Hour), false), FeedTitle: "Target"},
+		{Entry: testRecommendEntry(1002, feedID, now.Add(-6*time.Hour), false), FeedTitle: "Target"},
+	}
+	fake := &fakeRecommendEntries{
+		candidates:       global,
+		allEntries:       global,
+		scopedCandidates: scoped,
+		scopedAllEntries: scoped,
+		stats:            map[int64]repository.FeedFeedbackStat{},
+	}
+	svc := NewRecommendService(
+		fake,
+		&fakeRecommendDecisions{byID: map[int64]model.EntryAIDecision{}},
+		&fakeProfileSource{profile: &ReadingProfile{}},
+	).(*recommendService)
+
+	res, err := svc.ListRecommended(context.Background(), 10, 0, RecommendQuery{UnreadOnly: true, FeedID: &feedID})
+	require.NoError(t, err)
+	require.Equal(t, 2, res.Total, "目标订阅候选不应因全站 LIMIT 500 被截掉")
+	require.Equal(t, 2, res.CandidateTotal)
+	for _, e := range res.Entries {
+		require.Equal(t, feedID, e.FeedID)
+	}
+	require.GreaterOrEqual(t, fake.scopedCalls, 1, "选中订阅应走 SQL 下推取候选")
+
+	all, err := svc.ListRecommended(context.Background(), 10, 0, RecommendQuery{UnreadOnly: false, FeedID: &feedID})
+	require.NoError(t, err)
+	require.Equal(t, 2, all.Total)
+
+	counts, err := svc.CountRecommended(context.Background(), RecommendQuery{UnreadOnly: true, FeedID: &feedID})
+	require.NoError(t, err)
+	require.Equal(t, 2, counts.Total, "计数也应走同一范围下推口径")
+	require.GreaterOrEqual(t, fake.scopedCalls, 3)
+}
+
+// TestRecommendFilter_FeedAndFolder 推荐视图第一栏选中订阅/文件夹时，候选与计数按范围过滤；
+// FeedCounts 始终给出未叠加选择的全量参与订阅条数（第一栏只列参与推荐的订阅）。
+func TestRecommendFilter_FeedAndFolder(t *testing.T) {
+	now := time.Now()
+	candidates := []repository.RecommendedCandidate{
+		{Entry: testRecommendEntry(1, 1, now.Add(-1*time.Hour), false), FeedTitle: "A"},
+		{Entry: testRecommendEntry(2, 2, now.Add(-2*time.Hour), false), FeedTitle: "B"},
+		{Entry: testRecommendEntry(3, 1, now.Add(-3*time.Hour), false), FeedTitle: "A"},
+		{Entry: testRecommendEntry(4, 3, now.Add(-4*time.Hour), false), FeedTitle: "C"},
+	}
+	svc := NewRecommendService(
+		&fakeRecommendEntries{
+			candidates:    candidates,
+			allEntries:    candidates,
+			stats:         map[int64]repository.FeedFeedbackStat{},
+			folderFeedIDs: map[int64][]int64{7: {1, 2}},
+		},
+		&fakeRecommendDecisions{byID: map[int64]model.EntryAIDecision{}},
+		&fakeProfileSource{profile: &ReadingProfile{}},
+	).(*recommendService)
+
+	// 不筛：全部 4 条 + 各订阅条数。
+	counts, err := svc.CountRecommended(context.Background(), RecommendQuery{UnreadOnly: true})
+	require.NoError(t, err)
+	require.Equal(t, 4, counts.Total)
+	require.Equal(t, map[int64]int{1: 2, 2: 1, 3: 1}, counts.FeedCounts)
+
+	// 选中订阅 1：列表/计数都只剩订阅 1，FeedCounts 仍是全量。
+	feedID := int64(1)
+	filtered, err := svc.ListRecommended(context.Background(), 10, 0, RecommendQuery{UnreadOnly: true, FeedID: &feedID})
+	require.NoError(t, err)
+	require.Equal(t, 2, filtered.Total)
+	require.Equal(t, 2, filtered.CandidateTotal)
+	for _, e := range filtered.Entries {
+		require.Equal(t, feedID, e.FeedID)
+	}
+	counts, err = svc.CountRecommended(context.Background(), RecommendQuery{UnreadOnly: true, FeedID: &feedID})
+	require.NoError(t, err)
+	require.Equal(t, 2, counts.Total)
+	require.Equal(t, map[int64]int{1: 2, 2: 1, 3: 1}, counts.FeedCounts)
+
+	// 选中文件夹 7（子树订阅 {1,2}）：只剩订阅 1/2 的 3 条。
+	folderID := int64(7)
+	folderList, err := svc.ListRecommended(context.Background(), 10, 0, RecommendQuery{UnreadOnly: true, FolderID: &folderID})
+	require.NoError(t, err)
+	require.Equal(t, 3, folderList.Total)
+	for _, e := range folderList.Entries {
+		require.NotEqual(t, int64(3), e.FeedID)
+	}
+	folderCounts, err := svc.CountRecommended(context.Background(), RecommendQuery{UnreadOnly: false, FolderID: &folderID})
+	require.NoError(t, err)
+	require.Equal(t, 3, folderCounts.Total)
+
+	// 全部档（unreadOnly=false）同样过滤。
+	allFeed, err := svc.ListRecommended(context.Background(), 10, 0, RecommendQuery{UnreadOnly: false, FeedID: &feedID})
+	require.NoError(t, err)
+	require.Equal(t, 2, allFeed.Total)
 }

@@ -12,6 +12,22 @@ import (
 // ErrNotRunning is returned by operations that need a running core.
 var ErrNotRunning = errors.New("core is not running")
 
+type userTestKey struct{}
+
+// UserTest marks a Test the user asked for (a speed test on a page or
+// `linker test`). After one, an automatic group moves to the fastest
+// member of the results; a test Linker runs by itself only adds to what
+// the groups know.
+func UserTest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, userTestKey{}, true)
+}
+
+// IsUserTest reports whether ctx carries UserTest.
+func IsUserTest(ctx context.Context) bool {
+	v, _ := ctx.Value(userTestKey{}).(bool)
+	return v
+}
+
 // Core is a running proxy engine.
 type Core interface {
 	// Name identifies the core implementation, e.g. "sing-box".

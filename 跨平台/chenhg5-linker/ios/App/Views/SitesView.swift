@@ -268,7 +268,7 @@ struct SitesView: View {
         case "apple": return "applelogo"
         case "games": return "gamecontroller"
         case "ads": return "nosign"
-        case "cn": return "building.columns"
+        case "cn", "ru", "ir": return "building.columns"
         default: return "globe"
         }
     }

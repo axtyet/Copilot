@@ -1,0 +1,36 @@
+{
+  "sourceLanguage" : "zh-Hans",
+  "strings" : {
+    "图片超过 25 MB，请换一张。" : {
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "圖片超過 25 MB，請換一張。"
+          }
+        }
+      }
+    },
+    "识别请求已达上限，请稍后再试。" : {
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "辨識請求已達上限，請稍後再試。"
+          }
+        }
+      }
+    },
+    "链接里没有可读取的图片" : {
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連結中沒有可讀取的圖片"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

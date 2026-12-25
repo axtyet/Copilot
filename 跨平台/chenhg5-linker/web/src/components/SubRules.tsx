@@ -145,7 +145,7 @@ export function SubRules({ onChanged }: { onChanged?: () => void }) {
           )}
           <div className="flex items-center justify-end gap-2">
             {current && (
-              <button className="btn-ghost mr-auto text-bad" disabled={busy} onClick={() => run(() => api.removeSubRules(current.name), () => pick(tables.find((x) => x.name !== current.name)))}>
+              <button className="btn-ghost me-auto text-bad" disabled={busy} onClick={() => run(() => api.removeSubRules(current.name), () => pick(tables.find((x) => x.name !== current.name)))}>
                 <Trash2 size={13} />
                 {t("sub2.remove")}
               </button>

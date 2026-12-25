@@ -8,6 +8,7 @@ on:
       - "frontend/**"
       - "backend/**"
       - "docker/**"
+      - "scripts/**"
       - ".dockerignore"
       - ".github/workflows/docker-build.yml"
   workflow_dispatch:
@@ -16,8 +17,113 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
+# 防止两次 push 并发覆盖 develop prerelease 的资产（固定 tag develop，用 --clobber 覆盖上传）。
+concurrency:
+  group: docker-build-main
+  cancel-in-progress: false
+
 jobs:
+  # 计算开发版版本号：<最近稳定 tag 的 PATCH+1>-dev.<run_number>+<短 sha>
+  # 例：最近 tag v1.4.6 → 1.4.7-dev.1234+abc1234
+  # 发版提交（package.json 版本已高于最新稳定 tag、但 tag 还没打）不构建开发版：
+  # 只跑测试门，等打 tag 后由 release.yml 出稳定版，避免发版时多出一个 <旧版 PATCH+1>-dev 中间构建。
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      commit: ${{ steps.ver.outputs.commit }}
+      build_time: ${{ steps.ver.outputs.build_time }}
+      skip_dev: ${{ steps.ver.outputs.skip_dev }}
+      notes_file: ${{ steps.ver.outputs.notes_file }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Compute dev version
+        id: ver
+        run: |
+          set -euo pipefail
+          LATEST=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+          PKG_VERSION=$(grep -m1 '"version"' frontend/package.json | sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+          if [ -n "$LATEST" ]; then
+            BASE=${LATEST#v}
+            MAJOR=$(echo "$BASE" | cut -d. -f1)
+            MINOR=$(echo "$BASE" | cut -d. -f2)
+            PATCH=$(echo "$BASE" | cut -d. -f3)
+            NEXT="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          else
+            NEXT="0.0.1"
+          fi
+          SKIP_DEV=false
+          if [ -n "$LATEST" ] && [ "$PKG_VERSION" != "$BASE" ] && \
+             [ "$(printf '%s\n%s\n' "$BASE" "$PKG_VERSION" | sort -V | tail -n 1)" = "$PKG_VERSION" ]; then
+            SKIP_DEV=true
+          fi
+          echo "version=${NEXT}-dev.${{ github.run_number }}+${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "skip_dev=${SKIP_DEV}" >> "$GITHUB_OUTPUT"
+          # 开发版更新说明取「即将发布的下一版」日志（docs/releases/v<NEXT>.md），存在才写入 manifest.notes。
+          echo "notes_file=docs/releases/v${NEXT}.md" >> "$GITHUB_OUTPUT"
+
+  # 开发版是「有就装」的自更新通道，挂测试门：测试不过不构建、不发资产。
+  test-backend:
+    name: Backend Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.25"
+          cache-dependency-path: backend/go.sum
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Run tests
+        run: go test ./... -race
+
+      - name: Run lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: latest
+          working-directory: backend
+
+  test-frontend:
+    name: Frontend Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Type check
+        run: bun run tsc -b
+
+      - name: Run tests
+        run: bun run test
+
   build:
+    needs: [prepare, test-backend, test-frontend]
+    if: needs.prepare.outputs.skip_dev != 'true'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -60,6 +166,11 @@ jobs:
           context: .
           file: docker/Dockerfile
           platforms: ${{ matrix.platform }}
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.version }}
+            COMMIT=${{ needs.prepare.outputs.commit }}
+            BUILD_TIME=${{ needs.prepare.outputs.build_time }}
+            CHANNEL=dev
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ steps.meta.outputs.image_name }}:buildcache-${{ matrix.arch }}
           cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ steps.meta.outputs.image_name }}:buildcache-${{ matrix.arch }},mode=max
           outputs: type=image,name=${{ env.REGISTRY }}/${{ steps.meta.outputs.image_name }},push-by-digest=true,name-canonical=true,push=true
@@ -122,3 +233,88 @@ jobs:
       - name: Inspect image
         run: |
           docker buildx imagetools inspect ${{ env.REGISTRY }}/${{ steps.tags.outputs.image_name }}:develop
+
+  # 打「运行包」：krss-server + 前端 dist（双架构 tar.gz）+ checksums.txt + manifest.json
+  package:
+    name: Package dev runtime assets
+    needs: [prepare, test-backend, test-frontend]
+    if: needs.prepare.outputs.skip_dev != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.25"
+          cache-dependency-path: backend/go.sum
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Package runtime assets
+        env:
+          KRSS_VERSION: ${{ needs.prepare.outputs.version }}
+          KRSS_COMMIT: ${{ needs.prepare.outputs.commit }}
+          KRSS_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          KRSS_NOTES_FILE: ${{ needs.prepare.outputs.notes_file }}
+        run: |
+          ARGS=(
+            --version "$KRSS_VERSION"
+            --commit "$KRSS_COMMIT"
+            --built-at "$KRSS_BUILD_TIME"
+            --channel dev
+            --out dist-release
+          )
+          if [ -n "$KRSS_NOTES_FILE" ] && [ -s "$KRSS_NOTES_FILE" ]; then
+            ARGS+=(--notes-file "$KRSS_NOTES_FILE")
+          fi
+          bash scripts/package-release.sh "${ARGS[@]}"
+
+      - name: Upload dev runtime assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: develop-assets
+          path: dist-release/*
+          if-no-files-found: error
+          retention-days: 3
+
+  # 覆盖固定 tag develop 的 prerelease：它天然被现有「过滤 prerelease」排除，不挤稳定版列表。
+  publish-develop:
+    name: Publish develop prerelease
+    needs: [prepare, package]
+    if: needs.prepare.outputs.skip_dev != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download runtime assets
+        uses: actions/download-artifact@v8
+        with:
+          name: develop-assets
+          path: develop-assets
+
+      - name: Upload to develop prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          TAG="develop"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            IS_PRE=$(gh release view "$TAG" --repo "$REPO" --json isPrerelease --jq '.isPrerelease')
+            if [ "$IS_PRE" != "true" ]; then
+              echo "error: release '$TAG' exists but is not a prerelease" >&2
+              exit 1
+            fi
+            gh release upload "$TAG" develop-assets/* --clobber --repo "$REPO"
+          else
+            gh release create "$TAG" develop-assets/* \
+              --repo "$REPO" \
+              --title "develop" \
+              --prerelease \
+              --notes "开发通道滚动构建，每次推送 main 覆盖资产（自动生成，请勿手动改）。"
+          fi

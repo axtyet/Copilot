@@ -34,12 +34,14 @@ export function Lightbox() {
     prev,
     gallery,
     galleryIndex,
+    readDecisionView,
     updateEntryStarred,
   } = useLightboxStore();
   const { mutate: markAsRead } = useMarkAsRead();
   const { getDecision } = useReadDecisionSetting();
-  // 「手动标记已读」档：打开灯箱不自动标已读
-  const autoMarkOnOpen = getDecision("picture") !== "manual";
+  // 「手动标记已读」档：打开灯箱不自动标已读（推荐流里按推荐视图的已读判定解析）
+  const autoMarkOnOpen =
+    getDecision(readDecisionView ?? "picture") !== "manual";
   const { mutate: markAsStarred } = useMarkAsStarred();
   const removeFromUnreadList = useRemoveFromUnreadList();
 

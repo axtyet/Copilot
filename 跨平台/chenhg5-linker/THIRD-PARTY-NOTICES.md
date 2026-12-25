@@ -5,6 +5,43 @@ Its Go module dependencies keep their own licences in their module
 directories. This file records components that are distributed **inside the
 built binaries** and need a notice.
 
+## Xray-core (XHTTP lines)
+
+Builds with the `with_xhttp` tag (every build `make` produces) link
+**Xray-core** (`github.com/xtls/xray-core`, v1.260327.0) to run VLESS lines over
+the XHTTP transport, which sing-box lacks (`internal/core/singbox/xhttp_xray.go`).
+Only its dispatcher, outbound manager, policy, VLESS client, XHTTP
+(splithttp), TLS and REALITY client code is linked; no Xray server, inbound or
+config loader.
+
+Linker carries one modification, in
+`third_party/xray-core/transport/internet/splithttp/dialer.go`. It lets the
+iOS build limit the receive windows of the HTTP/2 client. The change is in
+`third_party/xray-core-patches/`. `third_party/xray-core` is a copy of the
+linked packages with that patch applied (made by `scripts/xray-vendor.sh`),
+and `go.mod` points to it. The modified file stays under MPL-2.0, and its
+source is in this repository.
+
+Xray-core and REALITY (`github.com/xtls/reality`) are licensed under the
+**Mozilla Public License 2.0**. Neither carries the "Incompatible With
+Secondary Licenses" notice, so MPL-2.0 §3.3 lets Linker, the larger work,
+be distributed under the GPL-3.0-or-later. Their files stay under MPL-2.0:
+the source of the exact versions linked is at
+<https://github.com/XTLS/Xray-core/tree/v26.3.27> (module version
+v1.260327.0) and in the Go module proxy
+(`go mod download github.com/xtls/xray-core@v1.260327.0`, and
+`github.com/xtls/reality` at the version in `go.sum`). The MPL-2.0 text is at
+<https://mozilla.org/MPL/2.0/>.
+
+Copyright the Project X (XTLS) authors (Xray-core); Copyright (c) 2023 RPRX (REALITY).
+
+Linked with them, each under its own licence (in its module directory):
+`github.com/refraction-networking/utls` (BSD-3-Clause),
+`github.com/apernet/quic-go` (MIT), `github.com/cloudflare/circl`
+(BSD-3-Clause), `github.com/gorilla/websocket` (BSD-2-Clause),
+`github.com/pires/go-proxyproto` (Apache-2.0) and `github.com/juju/ratelimit`
+(LGPL-3.0 with a static-linking exception).
+
 ## Wintun
 
 Windows enhanced mode creates its virtual network interface with Wintun.

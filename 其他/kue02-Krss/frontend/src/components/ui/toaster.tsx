@@ -1,13 +1,36 @@
+import { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { dismissToast, useToasts } from "@/stores/toast-store";
 
 /** 全局提示条：底部居中，自动消失（配合 stores/toast-store 使用） */
 export function Toaster() {
   const toasts = useToasts();
+  const hasToasts = toasts.length > 0;
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
-  if (toasts.length === 0) return null;
+  // React Aria 的 Modal 会把 body 下所有非弹窗节点（包括本浮层）标成 inert，
+  // 弹窗里触发的同步完成提示因此既看得到也点不了，这里在挂载/被重新标 inert 时清掉。
+  useEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+    const clearInert = () => {
+      if (node.hasAttribute("inert")) node.removeAttribute("inert");
+    };
+    clearInert();
+    const observer = new MutationObserver(clearInert);
+    observer.observe(node, { attributes: true, attributeFilter: ["inert"] });
+    return () => observer.disconnect();
+  }, [hasToasts]);
 
-  return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-20 z-[60] flex flex-col items-center gap-2">
+  if (!hasToasts) return null;
+
+  // HeroUI Modal/Drawer/Select 的 overlay 层是 100000（toast 旧值 z-[60] 会被弹窗遮住），
+  // 同步完成、添加来源这类提示常发生在弹窗里，必须挂到 body 并压在所有浮层最上面。
+  return createPortal(
+    <div
+      ref={containerRef}
+      className="pointer-events-none fixed inset-x-0 bottom-20 z-[100010] flex flex-col items-center gap-2"
+    >
       {toasts.map((toast) => (
         <button
           key={toast.id}
@@ -23,6 +46,7 @@ export function Toaster() {
           {toast.message}
         </button>
       ))}
-    </div>
+    </div>,
+    document.body,
   );
 }

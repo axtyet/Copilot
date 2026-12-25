@@ -305,6 +305,7 @@
 "imp.fmt.links" = "share links";
 "imp.fmt.singbox" = "sing-box config";
 "imp.fmt.surge" = "Surge policy list";
+"imp.fmt.wireguard" = "WireGuard configuration";
 "imp.found" = "{n, plural, one {# line} other {# lines}} ({format})";
 "imp.import" = "Import";
 "imp.inSub" = "{n, plural, one {# line is} other {# lines are}} already in a subscription, not added again";
@@ -327,6 +328,11 @@
 "imp.replace" = "Detected {format} configuration. Preview first: importing replaces lines, groups and rules, and saves a recovery point.";
 "imp.skipped" = "skipped {item}: {reason}";
 "imp.title" = "Add lines";
+"imp.why.amnezia_key" = "{item}: Linker can't read Amnezia app keys (vpn://). In the Amnezia app, share the connection as an AmneziaWG configuration file (.conf) and import that.";
+"imp.why.amneziawg" = "{item} is an AmneziaWG line, which Linker can't connect with yet. Plain WireGuard and VLESS lines work.";
+"imp.why.amneziawg_15" = "{item} uses AmneziaWG 1.5 settings (J1–J3, Itime) that later versions dropped. Ask for an AmneziaWG 2.0 or newer configuration.";
+"imp.why.amneziawg_conf" = "This is an AmneziaWG configuration ({item}). Linker can't connect with AmneziaWG yet; plain WireGuard and VLESS lines work.";
+"imp.why.xhttp" = "{item} uses the XHTTP transport, which Linker can't connect with yet.";
 "loc.add" = "Add";
 "loc.all" = "All";
 "loc.autoAdd" = "Add";
@@ -921,7 +927,9 @@
 "sites.cat.games" = "Steam";
 "sites.cat.github" = "GitHub";
 "sites.cat.google" = "Google";
+"sites.cat.ir" = "Iranian sites";
 "sites.cat.microsoft" = "Microsoft";
+"sites.cat.ru" = "Russian sites";
 "sites.cat.social" = "Social";
 "sites.cat.streaming" = "Video and music";
 "sites.cat.telegram" = "Telegram";
@@ -932,7 +940,9 @@
 "sites.catEx.games" = "Store, community, downloads";
 "sites.catEx.github" = "github.com, downloads, Copilot code";
 "sites.catEx.google" = "Search, Gmail, Drive, Maps, Play";
+"sites.catEx.ir" = "Digikala, Aparat, Divar … and Iranian addresses";
 "sites.catEx.microsoft" = "Office, Outlook, Teams, OneDrive, Windows Update";
+"sites.catEx.ru" = "Yandex, VK, Ozon … and Russian addresses";
 "sites.catEx.social" = "X, Facebook, Instagram, WhatsApp, Discord, TikTok";
 "sites.catEx.streaming" = "YouTube, Netflix, Disney+, HBO, Prime Video, Spotify";
 "sites.catEx.telegram" = "Its sites and its servers' addresses";

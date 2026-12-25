@@ -134,7 +134,13 @@ export const useUpdateCheckStore = create<UpdateCheckState>((set, get) => ({
   ignoredVersion: readIgnoredVersion(),
 
   check: async (options = {}) => {
-    if (inFlight) return inFlight;
+    if (inFlight) {
+      // 非强制调用直接复用进行中的请求；强制调用（切通道 / 更新完成后的刷新）
+      // 不能复用切换前发起的那次检查，否则会把旧通道的结果再写回来。
+      if (!options.force) return inFlight;
+      await inFlight;
+      if (inFlight) return inFlight;
+    }
 
     const { lastAttemptAt } = get();
     const throttled =

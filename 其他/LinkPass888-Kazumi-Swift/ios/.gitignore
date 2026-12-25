@@ -1,0 +1,15 @@
+# 工程由 XcodeGen 生成；配置以 project.yml 为准。
+Runner.xcodeproj/
+Runner.xcworkspace/
+
+# Xcode 本机状态与编译缓存
+**/xcuserdata/
+*.xcuserstate
+*.mode1v3
+*.mode2v3
+*.moved-aside
+*.pbxuser
+*.perspectivev3
+**/DerivedData/
+**/SourcePackages/
+.build/

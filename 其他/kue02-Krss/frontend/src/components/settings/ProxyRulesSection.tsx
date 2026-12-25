@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Input } from "@heroui/react";
 import { Globe, Plus, Trash2 } from "lucide-react";
@@ -81,7 +81,7 @@ function toInput(draft: RuleDraft, enabled: boolean, sortOrder: number): ProxyRu
  * 不依赖订阅，按「请求目标域名」生效 —— 媒体下发、插件代抓、主题仓库这些没有 feedID
  * 的出网路径也能被覆盖。优先级：调用方显式 > 域名规则 > 订阅/文件夹 > 全局。
  */
-export function ProxyRulesSection() {
+export function ProxyRulesSection({ header }: { header?: ReactNode } = {}) {
   const { t } = useTranslation();
   const [rules, setRules] = useState<ProxyRule[] | null>(null);
   const [loadError, setLoadError] = useState(false);
@@ -196,16 +196,29 @@ export function ProxyRulesSection() {
     <>
       <SectionCard
         icon={<Globe className="size-4" />}
-        title={t("proxy.rules_title")}
-        description={t("proxy.rules_description")}
-        inlineAction
-        action={
+        title={t("proxy.rules_group_title")}
+        description={t("proxy.rules_group_description")}
+      >
+        {header}
+        <div
+          className={cn(
+            "flex flex-wrap items-start justify-between gap-3 px-1 pb-2 pt-3",
+            header && "mt-1 border-t border-border/50",
+          )}
+        >
+          <div className="min-w-0">
+            <h3 className="text-sm font-medium text-foreground">
+              {t("proxy.rules_title")}
+            </h3>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              {t("proxy.rules_description")}
+            </p>
+          </div>
           <Button size="sm" variant="outline" onPress={openNew}>
             <Plus className="size-4" />
             {t("proxy.rules_add")}
           </Button>
-        }
-      >
+        </div>
         {rules === null && !loadError && (
           <p className="px-1 py-3 text-sm text-muted-foreground">
             {t("entry.loading")}

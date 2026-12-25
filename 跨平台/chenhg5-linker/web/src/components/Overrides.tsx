@@ -119,7 +119,7 @@ export function WarningLine({ w }: { w: OverrideWarning }) {
       <span className="min-w-0 break-words">
         {warnLabel(w, t)}
         {w.node && w.code !== "override.insecure" ? ` (${w.node})` : ""}
-        <span className="ml-1 font-mono text-[11px] text-muted">{w.text}</span>
+        <span className="ms-1 font-mono text-[11px] text-muted">{w.text}</span>
       </span>
     </li>
   );
@@ -224,7 +224,7 @@ export function OverrideDiffView({ diff, skipped }: { diff: OverrideDiff; skippe
         <DiffSection title={t("ovr.diff.rules")}>
           {r.added?.map((x, i) => (
             <li key={`a${i}`} className="flex min-w-0 items-baseline gap-2">
-              <span className="w-10 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted">#{x.at}</span>
+              <span className="w-10 shrink-0 text-end font-mono text-[11px] tabular-nums text-muted">#{x.at}</span>
               <Mono className="text-good">+ {x.line}</Mono>
             </li>
           ))}
@@ -236,7 +236,7 @@ export function OverrideDiffView({ diff, skipped }: { diff: OverrideDiff; skippe
           ))}
           {r.moved?.map((x, i) => (
             <li key={`m${i}`} className="flex min-w-0 items-baseline gap-2">
-              <span className="w-10 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted">#{x.to}</span>
+              <span className="w-10 shrink-0 text-end font-mono text-[11px] tabular-nums text-muted">#{x.to}</span>
               <Mono>{x.line}</Mono>
               <span className="shrink-0 text-[11px] text-muted">{t("ovr.diff.moved", { from: x.from, to: x.to })}</span>
             </li>
@@ -277,7 +277,7 @@ function NameList({ label, values, options, onChange }: { label: string; values:
         <button
           key={v}
           type="button"
-          className="flex h-6 max-w-[14rem] items-center gap-1 rounded-full bg-accent/[0.12] pl-2.5 pr-1.5 text-[12px] hover:bg-accent/20"
+          className="flex h-6 max-w-[14rem] items-center gap-1 rounded-full bg-accent/[0.12] ps-2.5 pe-1.5 text-[12px] hover:bg-accent/20"
           onClick={() => onChange(values.filter((x) => x !== v))}
           title={v}
           aria-label={t("ovr.removeName", { name: v })}
@@ -601,7 +601,7 @@ function NodesTab({ draft, set, names, patchFields, policies }: { draft: Overrid
             const name = entryName(e);
             return (
               <li key={i} className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg bg-fg/[0.03] px-2.5 py-1.5" data-added={name}>
-                <span className="min-w-0 flex-1 truncate font-medium">{name || "—"}</span>
+                <span dir="auto" className="min-w-0 flex-1 truncate font-medium">{name || "—"}</span>
                 <span className="shrink-0 font-mono text-[11px] text-muted">{e.uri ? e.uri.split("://")[0] : e.type}</span>
                 <input
                   className="field h-7 w-40 text-[12px]"
@@ -672,7 +672,7 @@ function GroupsTab({ draft, set, types, subs }: { draft: Override; set: (o: Over
         {Object.entries(members).map(([name, m]) => (
           <div key={name} className="space-y-1.5 rounded-lg border border-line p-3" data-members={name}>
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate font-medium">{name}</span>
+              <span dir="auto" className="truncate font-medium">{name}</span>
               <button type="button" className="btn-icon shrink-0" aria-label={t("ovr.remove")} onClick={() => put({ members: Object.fromEntries(Object.entries(members).filter(([k]) => k !== name)) })}>
                 <Trash2 size={13} />
               </button>
@@ -864,7 +864,7 @@ export function OverrideEditor({
       footer={
         phase === "edit" ? (
           <>
-            <span className="mr-auto self-center text-[12px] text-muted">{t("ovr.previewFirst")}</span>
+            <span className="me-auto self-center text-[12px] text-muted">{t("ovr.previewFirst")}</span>
             <button className="btn-ghost" onClick={onClose}>
               {t("route.cancel")}
             </button>
@@ -874,7 +874,7 @@ export function OverrideEditor({
           </>
         ) : (
           <>
-            <span className="mr-auto self-center text-[12px] text-muted">{t("ovr.savesPoint")}</span>
+            <span className="me-auto self-center text-[12px] text-muted">{t("ovr.savesPoint")}</span>
             <button className="btn-ghost" onClick={() => setPhase("edit")}>
               {t("ovr.back")}
             </button>
@@ -1205,7 +1205,7 @@ export function OverridesDialog({
       onClose={onClose}
       footer={
         <>
-          <button className="btn-ghost mr-auto" onClick={() => setView({ kind: "cvr" })}>
+          <button className="btn-ghost me-auto" onClick={() => setView({ kind: "cvr" })}>
             {t("ovr.cvr.open")}
           </button>
           <button className="btn-primary" onClick={() => setView({ kind: "edit", o: { name: "", scope }, isNew: true })}>
@@ -1222,7 +1222,7 @@ export function OverridesDialog({
             <div className="flex min-w-0 items-center gap-3">
               <Switch label={t("ovr.switch", { name: o.name })} on={on(o)} disabled={!!busy} onChange={(v) => toggle(o, v)} />
               <div className="min-w-0 flex-1">
-                <div className="truncate font-medium">{o.name}</div>
+                <div dir="auto" className="truncate font-medium">{o.name}</div>
                 <div className="truncate text-[12px] text-muted">
                   {on(o) ? (o.active ? opsSummary(o, t) : t("ovr.inactive")) : t("ovr.offHint")}
                 </div>

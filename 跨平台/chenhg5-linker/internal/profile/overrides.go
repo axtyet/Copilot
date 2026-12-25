@@ -195,7 +195,7 @@ var vmessCiphers = []string{"auto", "aes-128-gcm", "chacha20-poly1305", "aes-128
 
 // secretFields are refused by name with a clearer message than "unknown".
 var secretFields = []string{"password", "uuid", "private_key", "private_key_passphrase", "obfs_password",
-	"pre_shared_key", "server", "port", "username", "method", "type", "name"}
+	"pre_shared_key", "header_protection_key", "server", "port", "username", "method", "type", "name"}
 
 // PatchFields lists the fields a node patch may set, sorted.
 func PatchFields() []string {

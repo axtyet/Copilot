@@ -66,10 +66,10 @@ export function MagpieCard({ magpie, lines, groups, onChanged }: { magpie: Magpi
   if (!l && hidden === "1") return null;
   return (
     <section className="card space-y-3 px-5 py-4" aria-label="Magpie" data-magpie={l ? "on" : "off"}>
-      <div className="relative pr-8">
+      <div className="relative pe-8">
         {!l && (
           <button
-            className="btn-ghost absolute -right-2 -top-1 p-1.5"
+            className="btn-ghost absolute -end-2 -top-1 p-1.5"
             aria-label={t("common.close")}
             title={t("common.close")}
             onClick={() => setHidden("1")}
@@ -107,12 +107,12 @@ export function MagpieCard({ magpie, lines, groups, onChanged }: { magpie: Magpi
           </select>
         </label>
         {l ? (
-          <button className="btn-ghost ml-auto" disabled={busy} onClick={() => run(() => api.removeListener(l.name))} data-magpie-remove>
+          <button className="btn-ghost ms-auto" disabled={busy} onClick={() => run(() => api.removeListener(l.name))} data-magpie-remove>
             <Trash2 size={14} /> {t("mag.remove")}
           </button>
         ) : (
           <button
-            className="btn-primary ml-auto"
+            className="btn-primary ms-auto"
             disabled={busy || !magpie.free_listen || !policy}
             onClick={() => run(() => api.setListener({ name: "magpie", type: "mixed", listen: magpie.free_listen!, policy }))}
             data-magpie-add

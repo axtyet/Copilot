@@ -19,6 +19,13 @@ var (
 	ErrUpdateRateLimited = fmt.Errorf("%w: rate limited", ErrUpdateCheckFailed)
 	// ErrUpdateReleaseNotFound 仓库或 Release 不存在（GitHub 404）—— handler 回 502 但文案不同。
 	ErrUpdateReleaseNotFound = fmt.Errorf("%w: release not found", ErrUpdateCheckFailed)
+	// ErrUpdateNotManaged 进程不是容器引导器拉起的（裸机 go run）—— 不允许软件内自更新，handler 回 409。
+	ErrUpdateNotManaged = errors.New("update not managed")
+	// ErrUpdateInProgress 已有更新在执行 —— handler 回 409。
+	ErrUpdateInProgress = errors.New("update in progress")
+	// ErrUpdateBlocked 目标版本当前不可安装（schema / 资产 / 通道限制）—— handler 回 409，
+	// 文案带原因码（如 update blocked: schema_too_new），前端按原因码出 i18n 提示。
+	ErrUpdateBlocked = errors.New("update blocked")
 	// ErrUnknownSettingKey 导入设置时出现白名单以外的键（21 批）——
 	// 单独一个错误是为了给前端一句能看懂的话（列出到底哪个键不认），而不是笼统的 400。
 	ErrUnknownSettingKey = errors.New("unknown setting key")

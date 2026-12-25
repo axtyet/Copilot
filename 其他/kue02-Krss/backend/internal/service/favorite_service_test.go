@@ -333,15 +333,17 @@ func TestXAdapter_FetchAndRemove(t *testing.T) {
 }
 
 type stubFavoriteAdapter struct {
-	id            string
-	mu            sync.Mutex
-	fetchItems    []model.Favorite
-	fetchByCookie map[string][]model.Favorite
-	cookies       []string
-	truncated     bool
-	fetchErr      error
-	removeErr     error
-	removed       []string
+	id                string
+	mu                sync.Mutex
+	fetchItems        []model.Favorite
+	fetchByCookie     map[string][]model.Favorite
+	fetchErrByCookie  map[string]error
+	truncatedByCookie map[string]bool
+	cookies           []string
+	truncated         bool
+	fetchErr          error
+	removeErr         error
+	removed           []string
 }
 
 func (s *stubFavoriteAdapter) ID() string   { return s.id }
@@ -350,6 +352,9 @@ func (s *stubFavoriteAdapter) Fetch(ctx context.Context, client *http.Client, co
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cookies = append(s.cookies, cookie)
+	if err := s.fetchErrByCookie[cookie]; err != nil {
+		return nil, false, err
+	}
 	if s.fetchErr != nil {
 		return nil, false, s.fetchErr
 	}
@@ -357,7 +362,11 @@ func (s *stubFavoriteAdapter) Fetch(ctx context.Context, client *http.Client, co
 	if s.fetchByCookie != nil {
 		items = s.fetchByCookie[cookie]
 	}
-	return append([]model.Favorite(nil), items...), s.truncated, nil
+	truncated := s.truncated
+	if s.truncatedByCookie != nil {
+		truncated = s.truncatedByCookie[cookie]
+	}
+	return append([]model.Favorite(nil), items...), truncated, nil
 }
 func (s *stubFavoriteAdapter) Remove(ctx context.Context, client *http.Client, cookie string, fav model.Favorite) error {
 	s.mu.Lock()

@@ -1362,7 +1362,7 @@ type Probe struct {
 }
 
 // RouteCheckRequest is POST /v1/route/check: visit these sites (ids from
-// GET /v1/route/check's sites; none: all) through Linker as it runs now.
+// GET /v1/route/check's sites; none: the usual ones) through Linker as it runs now.
 type RouteCheckRequest struct {
 	Sites []string `json:"sites,omitempty"`
 }
@@ -1385,7 +1385,10 @@ type RouteCheckSite struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Host     string `json:"host"`
-	Category string `json:"category"` // china, global or ai
+	Category string `json:"category"` // china, russia, iran, global or ai
+	// Usual (in RouteCheck.Sites): a check visits it when no site is asked
+	// for. A country's sites are usual when the rules send them directly.
+	Usual bool `json:"usual,omitempty"`
 }
 
 // RouteCheckResult is how the visits to one site went.
@@ -1425,8 +1428,8 @@ type RouteCheckResult struct {
 	// (route explain's uncertain), so the prediction may be wrong. Set
 	// only with Chain empty: a difference is never hinted from a guess.
 	PredictedUnsure bool `json:"predicted_unsure,omitempty"`
-	// Hint is what looks wrong, as a hint: china_via_line, blocked_direct
-	// or differs (the matched rule or the policy it names is not the
+	// Hint is what looks wrong, as a hint: china_via_line,
+	// russia_via_line, iran_via_line, blocked_direct or differs (the matched rule or the policy it names is not the
 	// predicted one; another final line only through select groups, since
 	// other group types pick per connection or site); empty for none.
 	Hint string `json:"hint,omitempty"`

@@ -123,3 +123,44 @@ func TestAndroidPerApp(t *testing.T) {
 		t.Fatal(string(b))
 	}
 }
+
+// On Android a plain WireGuard line runs on the AmneziaWG endpoint with
+// every setting off (WireGuard on the wire, without sing-box's batches of
+// 64 KB buffers); a WARP line with reserved bytes, and every line on the
+// other platforms, stays on sing-box's endpoint.
+func TestAndroidPlainWireGuardIsUnbatched(t *testing.T) {
+	y := `proxies:
+  - {name: WG, type: wireguard, server: 203.0.113.1, port: 51820, wireguard: {private_key: aaaa, local_address: [10.0.0.2/32], peers: [{public_key: bbbb}]}}
+  - {name: WARP, type: wireguard, server: 203.0.113.2, port: 2408, wireguard: {private_key: aaaa, local_address: [10.0.0.3/32], peers: [{public_key: bbbb, reserved: [1, 2, 3]}]}}
+  - {name: AWG, type: wireguard, server: 203.0.113.3, port: 51820, wireguard: {private_key: aaaa, local_address: [10.0.0.4/32], peers: [{public_key: bbbb}], amnezia: {jc: 4, jmin: 40, jmax: 70}}}
+groups:
+  - {name: Proxy, type: select, proxies: [WG, WARP, AWG]}
+rules:
+  - MATCH,Proxy
+`
+	types := func(platform string) map[string]string {
+		got := map[string]string{}
+		for _, e := range build(t, y, Options{Platform: platform})["endpoints"].([]any) {
+			e := e.(map[string]any)
+			typ := e["type"].(string)
+			if a, ok := e["amnezia"].(map[string]any); ok && len(a) == 0 {
+				typ += " (plain)"
+			}
+			got[e["tag"].(string)] = typ
+		}
+		return got
+	}
+	want := map[string]map[string]string{
+		PlatformAndroid: {"WG": TypeAmneziaWG + " (plain)", "WARP": "wireguard", "AWG": TypeAmneziaWG},
+		PlatformIOS:     {"WG": "wireguard", "WARP": "wireguard", "AWG": TypeAmneziaWG},
+		"":              {"WG": "wireguard", "WARP": "wireguard", "AWG": TypeAmneziaWG},
+	}
+	for platform, w := range want {
+		got := types(platform)
+		for tag, typ := range w {
+			if got[tag] != typ {
+				t.Errorf("platform %q: %s is %q, want %q", platform, tag, got[tag], typ)
+			}
+		}
+	}
+}

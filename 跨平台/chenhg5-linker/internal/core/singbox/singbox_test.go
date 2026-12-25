@@ -22,6 +22,7 @@ import (
 	"github.com/chenhg5/linker/internal/helper"
 	"github.com/chenhg5/linker/internal/netinfo"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/region"
 	"github.com/chenhg5/linker/internal/ruleset"
 	"net/netip"
 )
@@ -60,19 +61,20 @@ func TestCheckDefaultAndRichProfiles(t *testing.T) {
 			t.Fatal("Helper-filtered compiler output rejected by core:", err)
 		}
 	}
-	def, err := profile.Default().Resolve(nil)
-	if err != nil {
-		t.Fatal(err)
+	for _, r := range region.All {
+		def, err := profile.DefaultFor(r.ID).Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := compile.SingBox(def, compile.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Check(res.JSON()); err != nil {
+			t.Fatalf("default profile for %s: %v\n%s", r.ID, err, res.JSON())
+		}
+		checkHelper(res.JSON())
 	}
-	res, err := compile.SingBox(def, compile.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Check(res.JSON()); err != nil {
-		t.Fatalf("default profile: %v\n%s", err, res.JSON())
-	}
-
-	checkHelper(res.JSON())
 	rich := `
 mode: rule
 listen: 127.0.0.1:17890
@@ -103,6 +105,8 @@ proxies:
   - {name: Restored SOCKS, type: socks, server: 10.0.0.3, port: 1080, missing_credentials: true, missing_fields: [password, username]}
   - uri: "vless://b831381d-6324-4d53-ad4f-8cda48b30811@us.example.com:443?flow=xtls-rprx-vision&security=reality&sni=www.apple.com&fp=chrome&pbk=0WOx43KCPMbdN4RKzO7dRrfqT0Q3ZCnZ3vOv3fGyO0A&sid=6ba85179&type=tcp#VLESS"
   - uri: "vless://b831381d-6324-4d53-ad4f-8cda48b30811@g.example.com:443?security=tls&type=grpc&serviceName=gun#GRPC"
+  - uri: "vless://b831381d-6324-4d53-ad4f-8cda48b30811@ru.example.com:443?security=reality&sni=www.apple.com&fp=firefox&pbk=0WOx43KCPMbdN4RKzO7dRrfqT0Q3ZCnZ3vOv3fGyO0A&sid=6ba85179&type=xhttp&path=%2Fxh&mode=packet-up&flow=xtls-rprx-vision&extra=%7B%22xPaddingBytes%22%3A%22100-1000%22%2C%22xmux%22%3A%7B%22maxConcurrency%22%3A%2216-32%22%7D%2C%22headers%22%3A%7B%22User-Agent%22%3A%22ua%22%7D%7D#XHTTP"
+  - {name: XHTTP TLS, type: vless, server: 5.6.7.8, port: 443, uuid: b831381d-6324-4d53-ad4f-8cda48b30811, tls: {enabled: true, sni: cdn.example.com, alpn: [h2]}, transport: {type: xhttp, host: cdn.example.com, path: /x, mode: stream-one, extra: {noGRPCHeader: true, scMaxEachPostBytes: "500000-1000000"}}}
   - uri: "trojan://pw@t.example.com:443?type=ws&path=%2Fws%3Fed%3D2048&host=t.example.com#TROJAN"
   - uri: "hy2://pw@h.example.com:443?obfs=salamander&obfs-password=x&sni=h.example.com#HY2"
   - uri: "tuic://b831381d-6324-4d53-ad4f-8cda48b30811:pw@tu.example.com:443?congestion_control=bbr&alpn=h3#TUIC"
@@ -118,7 +122,7 @@ rule_sets:
   - {name: later, url: "https://example.com/later.list", format: list}
 groups:
   - {name: Proxy, type: select, proxies: [Auto, SS, VLESS, DIRECT, REJECT]}
-  - {name: Auto, type: url-test, proxies: [SS, VLESS, GRPC, TROJAN, HY2, TUIC, VMESS], interval: 10m, tolerance: 80}
+  - {name: Auto, type: url-test, proxies: [SS, VLESS, GRPC, TROJAN, HY2, TUIC, VMESS, XHTTP, XHTTP TLS], interval: 10m, tolerance: 80}
   - {name: Backup, type: fallback, proxies: [SOCKS, HTTP], interval: 1h, timeout: 3000}
   - {name: Smart, type: smart, proxies: [SOCKS, HTTP], interval: 1h, timeout: 3000}
   - {name: Everything, type: url-test, include_all: true}
@@ -134,6 +138,7 @@ via:
   SOCKS: TROJAN
   HTTP: Sticky
   Restored: SS # a block outbound takes no detour
+  XHTTP TLS: SS # an XHTTP line dials its server through another line
 listeners:
   - {name: work, type: mixed, listen: 127.0.0.1:17894, rules: work, limit: {down: 20, up: 0.5}}
   - {name: game, type: socks, listen: 0.0.0.0:17895, policy: Auto, users: [{username: u, password: p}]}
@@ -232,7 +237,7 @@ overrides:
 	rich = strings.Replace(rich, "proxies:\n", "proxies:\n"+protocolProxies(t), 1)
 	rich = strings.Replace(rich, "  - {name: Proxy, type: select, proxies: [Auto, SS, VLESS, DIRECT, REJECT]}",
 		"  - {name: Proxy, type: select, proxies: [Auto, SS, VLESS, DIRECT, REJECT]}\n"+
-			"  - {name: More, type: select, proxies: [SS2022, SS-STLS, VLESS-WS, VMESS-H2, TROJAN-GRPC, HY2-HOP, HY1, TUIC5, ANYTLS, WG, WG-MULTI, SSH, SNELL4, SNELL5, SNELL6, ECH-DNS, ECH-CFG]}", 1)
+			"  - {name: More, type: select, proxies: [SS2022, SS-STLS, VLESS-WS, VMESS-H2, TROJAN-GRPC, HY2-HOP, HY1, TUIC5, ANYTLS, WG, WG-MULTI, AWG2, AWG3, SSH, SNELL4, SNELL5, SNELL6, ECH-DNS, ECH-CFG]}", 1)
 	rich = strings.Replace(rich, "  - MATCH,Proxy", "  - DOMAIN,wg.example,WG\n  - MATCH,Proxy", 1)
 	// A downloaded, converted list is loaded from disk; one not yet
 	// downloaded ("later") stands in as an empty inline rule set.
@@ -409,7 +414,9 @@ tun: true
 		y = strings.Replace(y, `direct: ["223.5.5.5"]`, `direct: [system]`, 1)
 		ab := compileProfile(t, y, compile.Options{Platform: compile.PlatformAndroid, Network: network, CacheFile: filepath.Join(t.TempDir(), "cache.db"),
 			RuleSetFiles: map[string]compile.LocalRuleSet{"openai": {Path: listPath, Format: list.Format}, profile.ASNRuleSetName("13335"): {Path: asnPath, Format: "source"}}})
-		if !strings.Contains(string(ab), `"package_name"`) || !strings.Contains(string(ab), `"`+perApp+`_package"`) || strings.Contains(string(ab), `"type": "mixed"`) {
+		// The plain WireGuard lines run on the AmneziaWG endpoint, every
+		// setting off (compile.unbatchedWireGuard).
+		if !strings.Contains(string(ab), `"package_name"`) || !strings.Contains(string(ab), `"`+perApp+`_package"`) || strings.Contains(string(ab), `"type": "mixed"`) || !strings.Contains(string(ab), `"amnezia": {}`) {
 			t.Fatalf("Android %s profile:\n%s", perApp, ab)
 		}
 		if err := c.Check(ab); err != nil {

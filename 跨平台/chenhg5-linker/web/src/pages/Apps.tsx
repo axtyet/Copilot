@@ -144,8 +144,10 @@ export function RouteControl({
   const shownCountries = countries.filter((c) => has(c.place, c.code));
   const shownLines = bestFirst(lines.filter((l) => has(l.label, l.name, l.sub)), checks);
   const searchable = groups.length + countries.length + lines.length >= 6;
+  // Longer words (Russian) sit closer in a narrow window, to stay in one row.
+  const long = wrap && [...head, ...tail, { label: t("apps.country") }].reduce((n, s) => n + s.label.length, 0) > 55;
   const seg = (active: boolean) =>
-    `flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-[13px] font-medium transition-all ${active ? "bg-panel text-fg shadow-sm" : "text-muted hover:text-fg"}`;
+    `flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-[13px] ${long ? "max-[1060px]:px-2 max-[930px]:px-1.5 max-[930px]:text-[12px]" : ""} font-medium transition-all ${active ? "bg-panel text-fg shadow-sm" : "text-muted hover:text-fg"}`;
   const button = (s: RouteSeg) => (
     <button key={s.value} className={seg(s.active ? s.active(route) : route === s.value)} onClick={() => onChange(s.value)} disabled={s.disabled}>
       {s.label}
@@ -159,7 +161,7 @@ export function RouteControl({
   // With a temporary duration a choice that is already in force is still
   // a change (it becomes temporary), so no check marks then.
   const on = (via: string) => !temp && route === via;
-  const item = "flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-[13px] hover:bg-fg/[0.05] focus:bg-fg/[0.05] focus:outline-none";
+  const item = "flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-start text-[13px] hover:bg-fg/[0.05] focus:bg-fg/[0.05] focus:outline-none";
   const segItems = temp ? [...head, ...tail].filter((s) => !s.disabled && !noTemporary.includes(s.value)) : [];
   const extraItems = (temp ? extras.filter((x) => !noTemporary.includes(x.value)) : extras).filter((x) => has(x.label));
   return (
@@ -186,7 +188,7 @@ export function RouteControl({
         <div
           ref={p.panelRef}
           role="menu"
-          className={`${panelClass} w-72 p-1 text-left`}
+          className={`${panelClass} w-72 p-1 text-start`}
           style={p.pos}
           onKeyDown={(e) => {
             p.onKeyDown(e);
@@ -219,12 +221,12 @@ export function RouteControl({
           {temp && segItems.length > 0 && <div className="px-3 pb-1 pt-2 text-[12px] text-muted">{t("dur.pick")}</div>}
           {segItems.map((s) => (
             <button key={s.value} role="menuitem" onClick={() => pick(s.value)} className={item}>
-              <span className="flex-1 truncate">{s.label}</span>
+              <span dir="auto" className="flex-1 truncate">{s.label}</span>
             </button>
           ))}
           {extraItems.map((x) => (
             <button key={x.value} role="menuitem" onClick={() => pick(x.value)} className={item}>
-              <span className="flex-1 truncate">{x.label}</span>
+              <span dir="auto" className="flex-1 truncate">{x.label}</span>
               {on(x.value) && <Check size={13} className="text-accent" />}
             </button>
           ))}
@@ -263,7 +265,7 @@ export function RouteControl({
             <button key={l.name} role="menuitem" onClick={() => pick(`node:${l.name}`)} className={item} title={l.sub ? `${l.name} · ${l.sub}` : l.name}>
               <Flag code={l.code} size={16} />
               <span className="min-w-0 flex-1">
-                <span className="block truncate">{l.label}</span>
+                <span dir="auto" className="block truncate">{l.label}</span>
                 {checks && <LineCheckTags c={checks} line={l.name} />}
               </span>
               {l.sub && <span className="max-w-[7rem] shrink-0 truncate text-[11px] text-muted">{l.sub}</span>}
@@ -396,7 +398,7 @@ export default function Apps() {
         <HelperStaleNote />
         {setAside && (
           // Per-app choices are rules; Global and Direct set rules aside.
-          <div className="card flex flex-wrap items-center gap-x-4 gap-y-2 border-l-2 border-warn px-5 py-3.5">
+          <div className="card flex flex-wrap items-center gap-x-4 gap-y-2 border-s-2 border-warn px-5 py-3.5">
             <p className="min-w-[16rem] flex-1 text-[13px] leading-relaxed">{t(`apps.modeNotice.${status!.mode as "global" | "direct"}`)}</p>
             {status!.mode === "direct" && (
               // Direct for everything but the apps given a line: Rule mode
@@ -443,7 +445,7 @@ export default function Apps() {
                 <div key={a.path} className="flex items-center gap-4 px-5 py-3.5">
                   <AppIcon key={a.path} app={a} />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[14px] font-medium">{a.name}</div>
+                    <div dir="auto" className="truncate text-[14px] font-medium">{a.name}</div>
                     {a.routes?.length ? (
                       // Where its open connections go now, by route: one app often
                       // talks to its server through a line and to a mainland

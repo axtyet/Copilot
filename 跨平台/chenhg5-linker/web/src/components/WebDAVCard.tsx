@@ -174,7 +174,7 @@ export function WebDAVCard({ onRestore }: { onRestore: (req: RestoreSource, labe
           </span>
         </label>
         <input
-          className="field ml-6 w-[calc(100%-1.5rem)] max-w-sm text-[12.5px]"
+          className="field ms-6 w-[calc(100%-1.5rem)] max-w-sm text-[12.5px]"
           type="password"
           value={passphrase}
           placeholder={d.passphrase_set ? t("webdav.saved.placeholder") : t("webdav.passphrase")}
@@ -186,7 +186,7 @@ export function WebDAVCard({ onRestore }: { onRestore: (req: RestoreSource, labe
         {d.passphrase_set && (
           <button
             type="button"
-            className="ml-2 text-[11.5px] text-accent hover:underline disabled:opacity-50"
+            className="ms-2 text-[11.5px] text-accent hover:underline disabled:opacity-50"
             disabled={!!busy || d.include_secrets}
             title={d.include_secrets ? t("webdav.forgetPassphraseHint") : undefined}
             onClick={() => apply({ clear_passphrase: true })}

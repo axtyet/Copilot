@@ -116,16 +116,27 @@ func TestMedianSelectHint(t *testing.T) {
 	if _, err := Select([]string{"nope"}); err == nil {
 		t.Fatal("unknown site selected")
 	}
-	baidu, google := Sites[0], Sites[2]
+	bySite := func(id string) Site {
+		s, err := Select([]string{id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s[0]
+	}
+	baidu, vk, aparat, google := bySite("baidu"), bySite("vk"), bySite("aparat"), bySite("google")
 	for _, c := range []struct {
 		site            Site
 		f               Facts
 		direct, reached bool
 		fail, want      string
 	}{
-		{baidu, Facts{ChinaDirect: true}, false, true, "", HintChinaViaLine},
-		{baidu, Facts{}, false, true, "", ""}, // no sign the person is in China
-		{baidu, Facts{ChinaDirect: true}, true, true, "", ""},
+		{baidu, Facts{LocalDirect: []string{"cn"}}, false, true, "", HintChinaViaLine},
+		{vk, Facts{LocalDirect: []string{"ru"}}, false, true, "", HintRussiaViaLine},
+		{aparat, Facts{LocalDirect: []string{"ru", "ir"}}, false, true, "", HintIranViaLine},
+		{vk, Facts{LocalDirect: []string{"cn"}}, false, true, "", ""},
+		{vk, Facts{}, true, false, FailTimeout, ""}, // down, not blocked
+		{baidu, Facts{}, false, true, "", ""},       // no sign the person is in China
+		{baidu, Facts{LocalDirect: []string{"cn"}}, true, true, "", ""},
 		{google, Facts{}, true, false, FailTimeout, HintBlockedDirect},
 		{google, Facts{}, true, true, FailTimeout, ""}, // reached on another try
 		{google, Facts{}, false, false, FailTimeout, ""},

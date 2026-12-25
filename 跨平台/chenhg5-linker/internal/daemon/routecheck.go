@@ -13,6 +13,7 @@ import (
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/region"
 	"github.com/chenhg5/linker/internal/route"
 	"github.com/chenhg5/linker/internal/sitecheck"
 )
@@ -50,10 +51,22 @@ func (s *Service) siteList() []sitecheck.Site {
 	return sitecheck.Sites
 }
 
-func siteInfos(sites []sitecheck.Site) []api.RouteCheckSite {
+func siteInfos(sites []sitecheck.Site, direct []string) []api.RouteCheckSite {
 	out := make([]api.RouteCheckSite, len(sites))
 	for i, x := range sites {
 		out[i] = siteInfo(x)
+		out[i].Usual = x.Usual(direct)
+	}
+	return out
+}
+
+// usualSites are the sites a check visits when none is asked for.
+func usualSites(all []sitecheck.Site, direct []string) []sitecheck.Site {
+	var out []sitecheck.Site
+	for _, x := range all {
+		if x.Usual(direct) {
+			out = append(out, x)
+		}
 	}
 	return out
 }
@@ -61,6 +74,9 @@ func siteInfos(sites []sitecheck.Site) []api.RouteCheckSite {
 // LastRouteCheck is GET /v1/route/check: the last result, and the sites.
 func (s *Service) LastRouteCheck() api.RouteCheck {
 	sites := s.siteList()
+	s.mu.Lock()
+	direct := localDirect(s.prof)
+	s.mu.Unlock()
 	s.sitechk.mu.Lock()
 	defer s.sitechk.mu.Unlock()
 	out := s.sitechk.last
@@ -68,7 +84,7 @@ func (s *Service) LastRouteCheck() api.RouteCheck {
 	if out.Results == nil {
 		out.Results = []api.RouteCheckResult{}
 	}
-	out.Sites = siteInfos(sites)
+	out.Sites = siteInfos(sites, direct)
 	return out
 }
 
@@ -84,7 +100,10 @@ func (s *Service) CheckRoutes(ctx context.Context, req api.RouteCheckRequest) (a
 	running := s.core.Running()
 	host, port, lerr := s.listenHostPort()
 	mode := s.effectiveMode(s.prof)
-	facts := sitecheck.Facts{ChinaDirect: chinaDirect(s.prof)}
+	facts := sitecheck.Facts{LocalDirect: localDirect(s.prof)}
+	if len(req.Sites) == 0 {
+		sites = usualSites(all, facts.LocalDirect)
+	}
 	s.mu.Unlock()
 	if !running {
 		return api.RouteCheck{}, errorf(api.CodeUnavailable, "turn Linker on first (`linker core start`): the check goes through it", "Linker is off")
@@ -111,7 +130,7 @@ func (s *Service) CheckRoutes(ctx context.Context, req api.RouteCheckRequest) (a
 	}()
 
 	proxy := net.JoinHostPort(host, strconv.Itoa(port))
-	out := api.RouteCheck{CheckedAt: time.Now().UTC(), Mode: mode, Results: make([]api.RouteCheckResult, len(sites)), Sites: siteInfos(all)}
+	out := api.RouteCheck{CheckedAt: time.Now().UTC(), Mode: mode, Results: make([]api.RouteCheckResult, len(sites)), Sites: siteInfos(all, facts.LocalDirect)}
 	sem := make(chan struct{}, siteConcurrency)
 	var wg sync.WaitGroup
 	for i, site := range sites {
@@ -278,25 +297,36 @@ func findBySource(conns []core.Connection, localPort int) *core.Connection {
 	return nil
 }
 
-// chinaDirect: the profile sends mainland sites directly (a GEOSITE,cn or
-// GEOIP,cn rule, also inside AND/OR, with DIRECT).
-func chinaDirect(p *profile.Profile) bool {
+// localDirect lists the countries (region ids) whose sites the profile
+// sends directly: a rule of the region's (GEOSITE,cn or GEOIP,ru, also
+// inside AND/OR) with DIRECT.
+func localDirect(p *profile.Profile) []string {
+	of := map[string]string{} // rule key -> region
+	for _, r := range region.All {
+		for _, spec := range r.Rules {
+			typ, value, _ := catSpec(spec)
+			of[ruleKey(typ, value)] = r.ID
+		}
+	}
+	found := map[string]bool{}
 	for _, line := range p.Rules {
 		r, err := profile.ParseRule(line)
 		if err != nil || r.Policy != profile.PolicyDirect {
 			continue
 		}
-		found := false
 		r.Walk(func(x profile.Rule) {
-			if (x.Type == profile.RuleGeoSite || x.Type == profile.RuleGeoIP) && strings.EqualFold(x.Value, "cn") {
-				found = true
+			if id, ok := of[ruleKey(x.Type, x.Value)]; ok {
+				found[id] = true
 			}
 		})
-		if found {
-			return true
+	}
+	var out []string
+	for _, r := range region.All {
+		if found[r.ID] {
+			out = append(out, r.ID)
 		}
 	}
-	return false
+	return out
 }
 
 // SetRouteCheckSites replaces the route check's sites and TLS settings:

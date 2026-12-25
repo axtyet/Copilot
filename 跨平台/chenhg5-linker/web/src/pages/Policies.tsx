@@ -3,7 +3,7 @@ import { Fragment, useState } from "react";
 import { ArrowDownUp, ChevronDown, Download, Layers, Loader2, Pencil, Plus, ScanSearch, Share2, Square, Trash2, Zap } from "lucide-react";
 import { api, type GroupState, type NodeInfo, type ProfileGroup } from "../api";
 import { useApp } from "../state";
-import { useT, type T } from "../i18n";
+import { chain, dir, type T, useT } from "../i18n";
 import { Empty, PageHeader, usePoll, useToast } from "../components/ui";
 import { HelperStaleNote } from "../components/Enhanced";
 import { count, CurrentTag, currentBar, currentTint, DelayCell, FilterChips, FilterSummary, SearchToggle, useDebounced, useStored } from "../components/filters";
@@ -274,7 +274,7 @@ export default function Policies() {
                         onChange={(v) => setVia(n.name, v)}
                       />
                     </td>
-                    <td className="w-20 whitespace-nowrap px-2 py-2 text-right">
+                    <td className="w-20 whitespace-nowrap px-2 py-2 text-end">
                       <button
                         className="btn-icon opacity-0 focus:opacity-100 group-hover:opacity-100"
                         aria-label={t("share.action", { name: n.name })}
@@ -369,7 +369,7 @@ function CellText({ text, keep }: { text: string; keep: string }) {
       title={text}
     >
       <span className={shrinkable}>
-        <span className="truncate">{text}</span>
+        <span dir="auto" className="truncate">{text}</span>
       </span>
     </span>
   );
@@ -436,7 +436,7 @@ const scoreBadge = (g: GroupState, m: string, t: T) => {
 // switches the groups above it too (Tree.pick), so traffic really takes it.
 function MemberGrid({ g, shown, path, tree, long }: { g: GroupState; shown: string[]; path: Step[]; tree: Tree; long?: boolean }) {
   const { delays, testing } = useApp();
-  const { t } = useT();
+  const { t, lang } = useT();
   // The one member group open here, remembered for each place in the tree.
   const [open, setOpen] = useStored(`linker.pol.open.${[...path.map((s) => s.g.name), g.name].join("/")}`, "");
   return (
@@ -466,19 +466,19 @@ function MemberGrid({ g, shown, path, tree, long }: { g: GroupState; shown: stri
                 }}
                 disabled={g.type !== "select"}
                 title={g.scores ? scoreDetail(g, m, t) : undefined}
-                className={`group relative flex h-full w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-lg border py-2 pl-3 text-left transition-all active:scale-[0.99] disabled:cursor-default ${sub ? "pr-10" : "pr-3"} ${
+                className={`group relative flex h-full w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-lg border py-2 ps-3 text-start transition-all active:scale-[0.99] disabled:cursor-default ${sub ? "pe-10" : "pe-3"} ${
                   on ? `border-accent shadow-[0_0_0_0.5px_rgb(var(--accent))] ${currentTint}` : "border-line hover:border-fg/20 hover:bg-fg/[0.02]"
                 }`}
               >
                 {on && currentBar}
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate font-medium" title={m}>
+                    <span dir="auto" className="truncate font-medium" title={m}>
                       {m}
                     </span>
                     {g.scores && (
                       <span
-                        className={`ml-auto shrink-0 rounded px-1.5 py-px text-[10px] font-medium tabular-nums ${
+                        className={`ms-auto shrink-0 rounded px-1.5 py-px text-[10px] font-medium tabular-nums ${
                           sc?.down ? "bg-bad/15 text-bad" : !sc || sc.samples === 0 || sc.few ? "bg-fg/5 text-muted" : "bg-accent/10 text-accent-ink"
                         }`}
                         data-score
@@ -496,7 +496,7 @@ function MemberGrid({ g, shown, path, tree, long }: { g: GroupState; shown: stri
                       : m === "DIRECT" || m === "REJECT"
                         ? t("pol.builtin")
                         : subNow
-                          ? `→ ${subNow}`
+                          ? `${dir(lang) === "rtl" ? "←" : "→"} ${subNow}`
                           : t("pol.group")}
                     </span>
                   </div>
@@ -506,7 +506,7 @@ function MemberGrid({ g, shown, path, tree, long }: { g: GroupState; shown: stri
               </button>
               {sub && (
                 <button
-                  className="btn-icon absolute right-1.5 top-1/2 -translate-y-1/2"
+                  className="btn-icon absolute end-1.5 top-1/2 -translate-y-1/2"
                   aria-expanded={isOpen}
                   aria-label={t(isOpen ? "pol.closeGroup" : "pol.openGroup", { name: m })}
                   title={t(isOpen ? "pol.closeGroup" : "pol.openGroup", { name: m })}
@@ -612,9 +612,9 @@ function GroupCard({
   };
   return (
     <section className="card p-4" data-group={g.name}>
-      <div className={`flex items-start gap-3 ${folded ? "" : "mb-3"}`}>
+      <div className={`flex flex-wrap items-start gap-x-3 gap-y-2 ${folded ? "" : "mb-3"}`}>
         <button
-          className="btn-icon -ml-1.5 -mt-0.5"
+          className="btn-icon -ms-1.5 -mt-0.5"
           aria-expanded={!folded}
           aria-label={t(folded ? "pol.unfold" : "pol.fold", { name: g.name })}
           title={t(folded ? "pol.unfold" : "pol.fold", { name: g.name })}
@@ -623,7 +623,7 @@ function GroupCard({
         >
           <ChevronDown size={15} className={`transition-transform ${folded ? "-rotate-90" : ""}`} />
         </button>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[9rem] flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <h2 className="text-[14px] font-semibold">{g.name}</h2>
             <span className="rounded bg-fg/5 px-1.5 py-px text-[10px] text-muted">
@@ -636,7 +636,7 @@ function GroupCard({
                 <span className="cursor-help rounded bg-warn/15 px-1.5 py-px text-[10px] font-medium text-warn">{t("pol.onBackup")}</span>
                 <span
                   role="tooltip"
-                  className="pointer-events-none absolute left-0 top-full z-20 mt-1.5 floating hidden w-72 whitespace-pre-line rounded-lg px-3 py-2 text-[12px] leading-relaxed text-fg group-hover/backup:block group-focus/backup:block"
+                  className="pointer-events-none absolute start-0 top-full z-20 mt-1.5 floating hidden w-72 whitespace-pre-line rounded-lg px-3 py-2 text-[12px] leading-relaxed text-fg group-hover/backup:block group-focus/backup:block"
                 >
                   {fallbackWhy(g)}
                 </span>
@@ -646,8 +646,8 @@ function GroupCard({
           {current && (
             // What the group uses now, as a quiet line; the member itself is
             // marked in the grid.
-            <p className="mt-1 truncate text-[12px] text-muted" title={exit ? `${current} → ${exit}` : current} data-group-current>
-              {t("pol.using", { name: exit ? `${current} → ${exit}` : current })}
+            <p className="mt-1 truncate text-[12px] text-muted" title={exit ? chain(lang, [current, exit]) : current} data-group-current>
+              {t("pol.using", { name: exit ? chain(lang, [current, exit]) : current })}
             </p>
           )}
         </div>
@@ -662,7 +662,7 @@ function GroupCard({
               </button>
             </>
           )}
-          <button className="btn-ghost ml-1" onClick={onTest}>
+          <button className="btn-ghost ms-1" onClick={onTest}>
             <Zap size={13} /> {t("pol.test")}
           </button>
           {unlock &&

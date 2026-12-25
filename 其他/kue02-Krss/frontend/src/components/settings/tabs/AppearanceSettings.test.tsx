@@ -7,13 +7,11 @@ const setFetchReadableForView = vi.fn();
 const setExpandLongForView = vi.fn();
 const setReduceMotion = vi.fn();
 const setTimelineGranularityForView = vi.fn();
-const setTimelineCollapseForView = vi.fn();
 const setTimelineTimeBasisForView = vi.fn();
 const setEntryFontSize = vi.fn();
 const setEntryLineHeight = vi.fn();
 const setArticlePaneFrame = vi.fn();
 const setUiScale = vi.fn();
-const setEntryPrefetchConcurrency = vi.fn();
 const uiMocks = vi.hoisted(() => ({ setUISetting: vi.fn() }));
 const appearanceState = vi.hoisted(() => ({
   data: undefined as { contentTypes?: string[] } | undefined,
@@ -126,7 +124,6 @@ vi.mock("@/hooks/useUISettings", async () => {
     expandLongByView: {
       article: false,
       picture: false,
-      notification: false,
       social: false,
     },
     scrollReadByView: {
@@ -146,12 +143,6 @@ vi.mock("@/hooks/useUISettings", async () => {
       picture: "hour",
       notification: "hour",
       social: "hour",
-    },
-    timelineCollapseByView: {
-      article: "2",
-      picture: "2",
-      notification: "2",
-      social: "2",
     },
     timelineTimeBasisByView: {
       article: "published",
@@ -187,7 +178,7 @@ vi.mock("@/hooks/useUISettings", async () => {
     videoLayout: "grid",
     contentPanelBackground: true,
     viewSwitcherStyle: "classic",
-    viewSwitcherOverflow: "squeeze",
+    viewSwitcherOverflow: "wrap",
     uiScale: 1,
     readDecisionByView: {},
   };
@@ -198,7 +189,6 @@ vi.mock("@/hooks/useUISettings", async () => {
       uiOverride[key as keyof typeof uiOverride] ?? values[key],
     useUISettingActions: () => ({
       setUiScale,
-      setEntryPrefetchConcurrency,
       setCardImageSize: vi.fn(),
       setCardPreviewLines: vi.fn(),
       setEntryFont: vi.fn(),
@@ -216,8 +206,8 @@ vi.mock("@/hooks/useUISettings", async () => {
       setArticlePushDirection: vi.fn(),
       setArticleCoverList: vi.fn(),
       setTimelineGranularityForView,
-      setTimelineCollapseForView,
       setTimelineTimeBasisForView,
+      setEntryToolbar: vi.fn(),
     }),
   };
 });
@@ -261,7 +251,28 @@ function rowOf(labelKey: string, index = 0): HTMLElement {
   return label.parentElement;
 }
 
-describe("AppearanceSettings 按视图设置", () => {
+
+function clickSubTab(sub: "theme" | "reading" | "views") {
+  const bar = screen.getByTestId("appearance-subtabs");
+  fireEvent.click(within(bar).getByRole("button", { name: sub }));
+}
+
+function clickViewTab(view: string) {
+  const tabs = screen.getByTestId("appearance-view-tabs");
+  fireEvent.click(within(tabs).getByRole("button", { name: view }));
+}
+
+function openDetails(view: string) {
+  const toggle = screen.getByTestId(`appearance-view-details-toggle-${view}`);
+  fireEvent.click(toggle);
+}
+
+function openCategoryModal() {
+  clickSubTab("views");
+  fireEvent.click(screen.getByTestId("appearance-category-manage-button"));
+}
+
+describe("AppearanceSettings 设置页精简第二批", () => {
   beforeEach(() => {
     setFetchReadableForView.mockClear();
     setExpandLongForView.mockClear();
@@ -274,9 +285,7 @@ describe("AppearanceSettings 按视图设置", () => {
         : ("clickOnly" as const),
     );
     setUiScale.mockClear();
-    setEntryPrefetchConcurrency.mockClear();
     setTimelineGranularityForView.mockClear();
-    setTimelineCollapseForView.mockClear();
     setTimelineTimeBasisForView.mockClear();
     setArticlePaneFrame.mockClear();
     uiMocks.setUISetting.mockClear();
@@ -287,18 +296,393 @@ describe("AppearanceSettings 按视图设置", () => {
     uiOverride.videoLayout = undefined;
     uiOverride.uiFontFamily = undefined;
     uiOverride.uiFontFamilyCjk = undefined;
+    uiOverride.articleLayout = undefined;
+    uiOverride.pictureLayout = undefined;
+    uiOverride.pictureMultiStack = undefined;
+    uiOverride.experimentalFeaturesEnabled = undefined;
+    uiOverride.experimentalArticleHover = undefined;
+    uiOverride.experimentalPictureHover = undefined;
+    uiOverride.experimentalPictureWall = undefined;
   });
 
-  it("六个内容类型（含社交媒体、视频与播客）各有一组按视图设置", () => {
+  it("外观顶部有「主题 / 阅读 / 视图」三个子标签，默认只显示主题", () => {
     render(<AppearanceSettings />);
-
-    const readRows = screen.getAllByText("appearance_view.read_decision");
-    expect(readRows).toHaveLength(6);
+    const bar = screen.getByTestId("appearance-subtabs");
+    for (const sub of ["theme", "reading", "views"]) {
+      expect(within(bar).getByRole("button", { name: sub })).toBeTruthy();
+    }
+    expect(screen.getByText("theme.label")).toBeTruthy();
+    expect(screen.queryByText("appearance_reading.title")).toBeNull();
+    expect(screen.queryByText("appearance_view.title")).toBeNull();
   });
 
-  it("视频视图有「每行视频数」设置（issue #11）", () => {
+  it("子标签条固定在独立头区（非 sticky），正文在下方独立滚动，不压住首张卡", () => {
     render(<AppearanceSettings />);
+    const bar = screen.getByTestId("appearance-subtabs");
+    const body = screen.getByTestId("appearance-subtabs-body");
+    // 不再用 sticky + 负边距贴进滚动内容里
+    expect(bar.className).not.toContain("sticky");
+    expect(bar.className).not.toContain("-mt-");
+    // 头区与正文是兄弟节点；主题卡只属于正文
+    expect(bar.nextElementSibling).toBe(body);
+    expect(bar.contains(screen.getByText("theme.label"))).toBe(false);
+    expect(body.contains(screen.getByText("theme.label"))).toBe(true);
+    // 各子标签内容都留在正文滚动区里；切换子标签时正文回到顶部
+    body.scrollTop = 300;
+    clickSubTab("reading");
+    expect(body.contains(screen.getByText("appearance_reading.title"))).toBe(true);
+    expect(body.scrollTop).toBe(0);
+    body.scrollTop = 300;
+    clickSubTab("views");
+    expect(body.contains(screen.getByText("appearance_view.title"))).toBe(true);
+    expect(body.scrollTop).toBe(0);
+  });
 
+  it("阅读子标签：阅读与列表 + 文章工具栏入口 + 移动端折叠卡（默认收起）", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("reading");
+    expect(screen.getByText("appearance_reading.title")).toBeTruthy();
+    expect(screen.queryByText("theme.label")).toBeNull();
+    expect(screen.queryByText("appearance_view.title")).toBeNull();
+    // 文章工具栏入口一行
+    expect(screen.getByText("appearance_reading.entry_toolbar_title")).toBeTruthy();
+    expect(
+      screen.getByTestId("appearance-toolbar-manage-button"),
+    ).toBeTruthy();
+    // 移动端样式折叠卡：默认收起，点开显示 3 项，再点收起
+    const collapsible = screen.getByTestId("appearance-mobile-collapsible");
+    const toggle = within(collapsible).getByRole("button", {
+      name: /appearance_mobile\.title/,
+    });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("appearance_mobile.sidebar_views")).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("appearance_mobile.sidebar_views")).toBeTruthy();
+    expect(screen.getByText("appearance_mobile.entry_menu")).toBeTruthy();
+    expect(screen.getByText("appearance_mobile.swipe_action_style")).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(screen.queryByText("appearance_mobile.sidebar_views")).toBeNull();
+  });
+
+  it("视图子标签：视图切换、已读按钮、按视图设置、分类视图入口", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    expect(screen.getByText("appearance_view.view_switcher_title")).toBeTruthy();
+    expect(screen.getByText("appearance_view.mark_read_section")).toBeTruthy();
+    expect(screen.getByText("appearance_view.title")).toBeTruthy();
+    expect(screen.getByText("settings.appearance_categories")).toBeTruthy();
+    expect(screen.getByTestId("appearance-category-manage-button")).toBeTruthy();
+    // 移到视图子标签后，阅读子标签不再出现视图切换
+    clickSubTab("reading");
+    expect(screen.queryByText("appearance_reading.view_switcher_style")).toBeNull();
+  });
+
+  it("视图切换样式：经典/面板两档，默认经典，可切面板；滑动方式仍在另一行（未合并）", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    const styleRow = rowOf("appearance_reading.view_switcher_style");
+    expect(within(styleRow).getByText("classic")).toBeTruthy();
+    expect(within(styleRow).getByText("panel")).toBeTruthy();
+    expect(
+      styleRow.querySelector("[data-value]")?.getAttribute("data-value"),
+    ).toBe("classic");
+    fireEvent.click(within(styleRow).getByText("panel"));
+    expect(uiMocks.setUISetting).toHaveBeenCalledWith(
+      "viewSwitcherStyle",
+      "panel",
+    );
+
+    const overflowRow = rowOf("appearance_reading.view_switcher_overflow");
+    for (const value of ["scroll", "squeeze", "wrap"]) {
+      expect(within(overflowRow).getByText(value)).toBeTruthy();
+    }
+    expect(
+      overflowRow.querySelector("[data-value]")?.getAttribute("data-value"),
+    ).toBe("wrap");
+    fireEvent.click(within(overflowRow).getByText("squeeze"));
+    expect(uiMocks.setUISetting).toHaveBeenCalledWith(
+      "viewSwitcherOverflow",
+      "squeeze",
+    );
+  });
+
+  it("全局「已读按钮」：全部已读 / 标记以上已读，切换写入 markReadAction", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    const row = rowOf("appearance_view.mark_read_action_row");
+    expect(within(row).getByText("all")).toBeTruthy();
+    expect(within(row).getByText("above")).toBeTruthy();
+    fireEvent.click(within(row).getByText("above"));
+    expect(uiMocks.setUISetting).toHaveBeenCalledWith("markReadAction", "above");
+  });
+
+  it("按视图设置：7 视图分段条（含推荐）+ 单面板，一次只显示当前视图", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    const tabs = screen.getByTestId("appearance-view-tabs");
+    for (const view of [
+      "recommended",
+      "article",
+      "picture",
+      "notification",
+      "social",
+      "video",
+      "podcast",
+    ]) {
+      expect(within(tabs).getByRole("button", { name: view })).toBeTruthy();
+    }
+    // 推荐排在最前；默认仍是文章
+    expect(within(tabs).getAllByRole("button")[0]!.textContent).toBe("recommended");
+    expect(screen.getByTestId("appearance-view-panel-article")).toBeTruthy();
+    expect(screen.queryByTestId("appearance-view-panel-notification")).toBeNull();
+    expect(screen.getAllByText("appearance_view.read_decision")).toHaveLength(1);
+
+    for (const view of [
+      "recommended",
+      "article",
+      "picture",
+      "notification",
+      "social",
+      "video",
+      "podcast",
+    ]) {
+      clickViewTab(view);
+      expect(screen.getByTestId(`appearance-view-panel-${view}`)).toBeTruthy();
+      expect(screen.getAllByText("appearance_view.read_decision")).toHaveLength(1);
+    }
+  });
+
+  it("通知面板常驻行含「正文显示位置」两档，切换写入 notificationBodyOnHover", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    clickViewTab("notification");
+    const row = rowOf("appearance_view.notification_body");
+    expect(within(row).getByText("inline")).toBeTruthy();
+    expect(within(row).getByText("hover")).toBeTruthy();
+    expect(
+      row.querySelector("[data-value]")?.getAttribute("data-value"),
+    ).toBe("inline");
+    fireEvent.click(within(row).getByText("hover"));
+    expect(uiMocks.setUISetting).toHaveBeenCalledWith(
+      "notificationBodyOnHover",
+      true,
+    );
+    // 不埋进「更多细节」：详情未展开时这行就在
+    expect(
+      screen.queryByTestId("appearance-view-details-notification"),
+    ).toBeNull();
+  });
+
+  it("通知面板常驻布局 / 单列卡片 / 已读判定；更多细节含时间粒度与时间基准", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    clickViewTab("notification");
+    expect(screen.getByText("appearance_view.notification_layout")).toBeTruthy();
+    expect(screen.getByText("appearance_view.timeline_single_side")).toBeTruthy();
+    expect(screen.getByText("appearance_view.read_decision")).toBeTruthy();
+    // 细节默认收起
+    expect(screen.queryByText("appearance_view.timeline_granularity")).toBeNull();
+    expect(screen.queryByText("appearance_view.timeline_time_basis")).toBeNull();
+    openDetails("notification");
+    expect(screen.getByText("appearance_view.timeline_granularity")).toBeTruthy();
+    expect(screen.getByText("appearance_view.timeline_time_basis")).toBeTruthy();
+
+    const granRow = rowOf("appearance_view.timeline_granularity");
+    expect(
+      granRow.querySelector("[data-value]")?.getAttribute("data-value"),
+    ).toBe("hour");
+    for (const value of ["minute", "quarter", "hour", "day"]) {
+      expect(within(granRow).getByText(value)).toBeTruthy();
+    }
+    fireEvent.click(within(granRow).getByText("day"));
+    expect(setTimelineGranularityForView).toHaveBeenCalledWith(
+      "notification",
+      "day",
+    );
+
+    const basisRow = rowOf("appearance_view.timeline_time_basis");
+    expect(
+      basisRow.querySelector("[data-value]")?.getAttribute("data-value"),
+    ).toBe("published");
+    fireEvent.click(within(basisRow).getByText("fetched"));
+    expect(setTimelineTimeBasisForView).toHaveBeenCalledWith(
+      "notification",
+      "fetched",
+    );
+    expect(screen.queryByText("appearance_view.timeline_collapse")).toBeNull();
+  });
+
+  it("切换视图自动收起「更多细节」", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    clickViewTab("notification");
+    openDetails("notification");
+    expect(screen.getByTestId("appearance-view-details-notification")).toBeTruthy();
+    clickViewTab("article");
+    expect(
+      screen.queryByTestId("appearance-view-details-article"),
+    ).toBeNull();
+    clickViewTab("notification");
+    expect(
+      screen.queryByTestId("appearance-view-details-notification"),
+    ).toBeNull();
+  });
+
+  it("文章面板：常驻布局 / 缺全文时自动抓取 / 已读判定；细节按布局收纳", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    // 默认文章（list）：常驻项
+    const layoutRow = rowOf("appearance_view.article_layout");
+    expect(within(layoutRow).getByText("list")).toBeTruthy();
+    expect(within(layoutRow).getByText("inoreader")).toBeTruthy();
+    expect(screen.getByText("appearance_view.fetch_readable")).toBeTruthy();
+    expect(screen.getByText("appearance_view.read_decision")).toBeTruthy();
+
+    // 细节默认收起：列表图片 / 摘要行数不在常驻里
+    expect(screen.queryByText("appearance_reading.card_image")).toBeNull();
+    expect(screen.queryByText("appearance_reading.preview_lines")).toBeNull();
+    openDetails("article");
+    expect(screen.getAllByText("appearance_reading.card_image")).toHaveLength(1);
+    expect(screen.getAllByText("appearance_reading.preview_lines")).toHaveLength(1);
+    expect(screen.getByText("appearance_view.article_push_direction")).toBeTruthy();
+    expect(screen.getByText("appearance_view.article_cover_list")).toBeTruthy();
+    // 非 Inoreader 不显示仅 Inoreader 生效的 4 项
+    expect(screen.queryByText("appearance_view.article_pane_frame")).toBeNull();
+
+    const articleViewBlock = layoutRow.parentElement as HTMLElement;
+    expect(
+      within(articleViewBlock).queryByText("appearance_reading.card_image"),
+    ).not.toBeNull();
+    expect(
+      within(articleViewBlock).queryByText("appearance_reading.preview_lines"),
+    ).not.toBeNull();
+  });
+
+  it("文章 · Inoreader 下细节出现行高 / 正文栏外框 / 移动端完整标题 / 行内快捷按钮", () => {
+    uiOverride.articleLayout = "inoreader";
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    expect(screen.queryByText("appearance_view.article_pane_frame")).toBeNull();
+    openDetails("article");
+    expect(screen.getByText("appearance_view.article_list_row_height")).toBeTruthy();
+    expect(screen.getByText("appearance_view.article_mobile_full_title")).toBeTruthy();
+    expect(screen.getByText("appearance_view.article_quick_actions")).toBeTruthy();
+    const row = rowOf("appearance_view.article_pane_frame");
+    for (const value of ["subtle", "none", "full"]) {
+      expect(within(row).getByText(value)).toBeTruthy();
+    }
+    expect(
+      row.querySelector("[data-value]")?.getAttribute("data-value"),
+    ).toBe("subtle");
+    fireEvent.click(within(row).getByText("full"));
+    expect(setArticlePaneFrame).toHaveBeenCalledWith("full");
+    // 非「传统三栏」不显示列表图片 / 摘要行数
+    expect(screen.queryByText("appearance_reading.card_image")).toBeNull();
+  });
+
+  it("文章 · 非 Inoreader 布局不显示「正文栏外框」", () => {
+    uiOverride.articleLayout = "list";
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    openDetails("article");
+    expect(screen.queryByText("appearance_view.article_pane_frame")).toBeNull();
+  });
+
+  it("「缺全文时自动抓取」只在文章视图出现，默认关，可写入", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    const rows = screen.getAllByText("appearance_view.fetch_readable");
+    expect(rows).toHaveLength(1);
+    const row = rowOf("appearance_view.fetch_readable");
+    expect(within(row).queryByText("off")).not.toBeNull();
+    fireEvent.click(within(row).getByText("on"));
+    expect(setFetchReadableForView).toHaveBeenCalledWith("article", true);
+    for (const view of ["picture", "notification", "social", "video", "podcast"]) {
+      clickViewTab(view);
+      expect(screen.queryByText("appearance_view.fetch_readable")).toBeNull();
+    }
+  });
+
+  it("社交面板：「长贴自动展开」只在社交视图出现，默认关", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    clickViewTab("social");
+    expect(screen.getAllByText("appearance_view.expand_long")).toHaveLength(1);
+    const row = rowOf("appearance_view.expand_long");
+    expect(
+      row.querySelector("[data-value]")?.getAttribute("data-value"),
+    ).toBe("off");
+    fireEvent.click(within(row).getByText("on"));
+    expect(setExpandLongForView).toHaveBeenCalledWith("social", true);
+  });
+
+  it("图片面板：布局 / 多图叠加 / 已读判定常驻；网格档不显示悬停大图细节", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    clickViewTab("picture");
+    const pictureRow = rowOf("appearance_view.picture_layout");
+    expect(within(pictureRow).getByText("grid")).toBeTruthy();
+    expect(within(pictureRow).queryByText("hover")).toBeNull();
+    expect(within(pictureRow).queryByText("wall")).toBeNull();
+    expect(screen.queryByText("appearance_reading.card_image")).toBeNull();
+    const row = rowOf("appearance_view.picture_multi_stack");
+    expect(row.querySelector('[data-value="on"]')).not.toBeNull();
+    fireEvent.click(within(row).getByText("off"));
+    expect(uiMocks.setUISetting).toHaveBeenCalledWith("pictureMultiStack", false);
+    fireEvent.click(within(row).getByText("on"));
+    expect(uiMocks.setUISetting).toHaveBeenCalledWith("pictureMultiStack", true);
+    // 网格档没有悬停大图细分项 → 不显示「更多细节」
+    expect(
+      screen.queryByTestId("appearance-view-details-toggle-picture"),
+    ).toBeNull();
+  });
+
+  it("图片面板 · 悬停大图档：更多细节含行高 / 图片大小 / 多图切换 ×3", () => {
+    uiOverride.pictureLayout = "hover";
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    clickViewTab("picture");
+    expect(screen.getByText("appearance_view.picture_layout")).toBeTruthy();
+    expect(screen.queryByText("appearance_view.picture_multi_stack")).toBeNull();
+    openDetails("picture");
+    expect(screen.getByText("appearance_view.hover_row_height")).toBeTruthy();
+    expect(screen.getByText("appearance_view.hover_image_size")).toBeTruthy();
+    expect(screen.getByText("appearance_view.hover_multi_row_wheel")).toBeTruthy();
+    expect(screen.getByText("appearance_view.hover_multi_float_wheel")).toBeTruthy();
+    expect(screen.getByText("appearance_view.hover_multi_hswipe")).toBeTruthy();
+    const row = rowOf("appearance_view.hover_multi_row_wheel");
+    fireEvent.click(within(row).getByText("off"));
+    expect(uiMocks.setUISetting).toHaveBeenCalledWith("hoverMultiImage", {
+      rowWheel: false,
+      floatWheel: false,
+      hSwipe: false,
+    });
+  });
+
+  it("图片 · 照片墙档不显示「多图叠加」，也没有更多细节", () => {
+    uiOverride.pictureLayout = "wall";
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    clickViewTab("picture");
+    expect(screen.queryByText("appearance_view.picture_multi_stack")).toBeNull();
+    expect(
+      screen.queryByTestId("appearance-view-details-toggle-picture"),
+    ).toBeNull();
+  });
+
+  it("视频面板：布局常驻；每行视频数在更多细节里；横向列表时隐藏", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    clickViewTab("video");
+    const layoutRow = rowOf("appearance_view.video_layout");
+    expect(within(layoutRow).getByText("grid")).toBeTruthy();
+    expect(within(layoutRow).getByText("list")).toBeTruthy();
+    fireEvent.click(within(layoutRow).getByText("list"));
+    expect(uiMocks.setUISetting).toHaveBeenCalledWith("videoLayout", "list");
+
+    expect(screen.queryByText("appearance_view.video_columns")).toBeNull();
+    openDetails("video");
     const columnsRow = rowOf("appearance_view.video_columns");
     for (const value of ["auto", "2", "3", "4", "5", "6"]) {
       expect(within(columnsRow).getByText(value)).toBeTruthy();
@@ -306,7 +690,6 @@ describe("AppearanceSettings 按视图设置", () => {
     fireEvent.click(within(columnsRow).getByText("5"));
     expect(uiMocks.setUISetting).toHaveBeenCalledWith("videoColumns", 5);
 
-    // 写入 auto 或数字；越界/非数字都会经过 normalizeVideoColumns 回落为默认 auto
     const columnsControl = segmentedControls.handlers.find(
       (handler) => handler.values.join(",") === "auto,2,3,4,5,6",
     );
@@ -319,41 +702,25 @@ describe("AppearanceSettings 按视图设置", () => {
     expect(uiMocks.setUISetting).toHaveBeenCalledWith("videoColumns", "auto");
   });
 
-  it("新增全局「已读按钮」设置：全部已读 / 视区以上，切换写入 markReadAction", () => {
+  it("视频 · 横向列表布局下隐藏「每行视频数」，布局切换仍在", () => {
+    uiOverride.videoLayout = "list";
     render(<AppearanceSettings />);
-
-    const row = rowOf("appearance_view.mark_read_action");
-    expect(within(row).getByText("all")).toBeTruthy();
-    expect(within(row).getByText("above")).toBeTruthy();
-
-    fireEvent.click(within(row).getByText("above"));
-    expect(uiMocks.setUISetting).toHaveBeenCalledWith("markReadAction", "above");
-
-    const control = segmentedControls.handlers.find(
-      (handler) => handler.values.join(",") === "all,above",
-    );
-    expect(control).toBeTruthy();
-    control!.onChange("all");
-    expect(uiMocks.setUISetting).toHaveBeenCalledWith("markReadAction", "all");
+    clickSubTab("views");
+    clickViewTab("video");
+    expect(
+      screen.queryByTestId("appearance-view-details-toggle-video"),
+    ).toBeNull();
+    expect(screen.queryByText("appearance_view.video_columns")).toBeNull();
+    expect(screen.getByText("appearance_view.video_layout")).toBeTruthy();
   });
 
-  it("视频视图新增「布局」切换（网格 / 横向列表），切换写入 videoLayout", () => {
+  it("视频与播客的「已读判定」五档，默认播完自动标已读，选项互不串视图", () => {
     render(<AppearanceSettings />);
-
-    const layoutRow = rowOf("appearance_view.video_layout");
-    expect(within(layoutRow).getByText("grid")).toBeTruthy();
-    expect(within(layoutRow).getByText("list")).toBeTruthy();
-    fireEvent.click(within(layoutRow).getByText("list"));
-    expect(uiMocks.setUISetting).toHaveBeenCalledWith("videoLayout", "list");
-  });
-
-  it("视频与播客的「已读判定」含手动/点开/滚出顶部/看到即已读/播完五档，默认播完自动标已读", () => {
-    render(<AppearanceSettings />);
-
-    // 独立的「播完自动标已读」开关行已并入「已读判定」
+    clickSubTab("views");
     expect(screen.queryByText("appearance_view.mark_read_on_finish")).toBeNull();
-    const videoRow = rowOf("appearance_view.read_decision", 4);
-    const podcastRow = rowOf("appearance_view.read_decision", 5);
+
+    clickViewTab("video");
+    const videoRow = rowOf("appearance_view.read_decision");
     for (const optionValue of [
       "manual",
       "clickOnly",
@@ -362,288 +729,96 @@ describe("AppearanceSettings 按视图设置", () => {
       "onFinish",
     ]) {
       expect(within(videoRow).getAllByText(optionValue).length).toBeGreaterThan(0);
-      expect(within(podcastRow).getAllByText(optionValue).length).toBeGreaterThan(0);
     }
     expect(within(videoRow).queryByText("inherit")).toBeNull();
-    expect(videoRow.querySelector("[data-value]")?.getAttribute("data-value")).toBe("onFinish");
-    expect(podcastRow.querySelector("[data-value]")?.getAttribute("data-value")).toBe("onFinish");
-
+    expect(videoRow.querySelector("[data-value]")?.getAttribute("data-value")).toBe(
+      "onFinish",
+    );
     fireEvent.click(within(videoRow).getByText("scrollPast"));
-    expect(readDecisionState.setDecision).toHaveBeenCalledWith("video", "scrollPast");
-    fireEvent.click(within(podcastRow).getByText("onVisible"));
-    expect(readDecisionState.setDecision).toHaveBeenCalledWith("podcast", "onVisible");
-    fireEvent.click(within(videoRow).getByText("manual"));
-    expect(readDecisionState.setDecision).toHaveBeenCalledWith("video", "manual");
-    fireEvent.click(within(podcastRow).getByText("clickOnly"));
-    expect(readDecisionState.setDecision).toHaveBeenCalledWith("podcast", "clickOnly");
-  });
-
-  it("横向列表布局下隐藏「每行视频数」，布局切换仍在", () => {
-    uiOverride.videoLayout = "list";
-    render(<AppearanceSettings />);
-
-    expect(screen.queryByText("appearance_view.video_columns")).toBeNull();
-    expect(screen.getByText("appearance_view.video_layout")).toBeTruthy();
-  });
-
-  it("「缺全文时自动抓取」只在文章视图出现（社交链接抓回的是登录墙），默认关", () => {
-    render(<AppearanceSettings />);
-
-    const rows = screen.getAllByText("appearance_view.fetch_readable");
-    expect(rows).toHaveLength(1);
-
-    const row = rowOf("appearance_view.fetch_readable");
-    expect(within(row).queryByText("off")).not.toBeNull();
-    fireEvent.click(within(row).getByText("on"));
-
-    expect(setFetchReadableForView).toHaveBeenCalledWith("article", true);
-  });
-
-  it("「减少动态效果」默认关，可打开", () => {
-    render(<AppearanceSettings />);
-
-    const row = rowOf("appearance_reading.reduce_motion");
-    expect(within(row).queryByText("off")).not.toBeNull();
-    fireEvent.click(within(row).getByText("on"));
-
-    expect(setReduceMotion).toHaveBeenCalledWith(true);
-  });
-
-  it("正文字体改为自托管管理入口，字号/行高等排版移入统一「编辑外观」编辑器", () => {
-    render(<AppearanceSettings />);
-
-    // 字体管理入口仍在「阅读与列表」：标题行 + 「管理字体」按钮
-    const manageRow = rowOf("appearance_reading.font_manage_title");
-    expect(
-      within(manageRow).getByText("appearance_reading.font_manage"),
-    ).not.toBeNull();
-
-    // 老的「正文字号 / 行高」控件已并入统一编辑器，设置页不再单独出现
-    expect(screen.queryByText("appearance_reading.font_size")).toBeNull();
-    expect(screen.queryByText("appearance_reading.line_height")).toBeNull();
-
-    // 「按角色精修」不再是内联大编辑器，而是一张预览卡 + 「编辑外观」按钮
-    expect(
-      screen.getByText("appearance_reading.role_editor_open"),
-    ).not.toBeNull();
-  });
-
-  it("「文章目录」分组已从设置里移除（目录位置改由正文里的目录条自身控制）", () => {
-    render(<AppearanceSettings />);
-
-    expect(screen.queryByText("appearance_reading.group_toc")).toBeNull();
-    expect(screen.queryByText("appearance_reading.toc_side")).toBeNull();
-    expect(screen.queryByText("appearance_reading.toc_default")).toBeNull();
-  });
-
-  it("「列表图片」「摘要行数」挪进文章视图专属块（卡片分组不再出现，各只剩一处）", () => {
-    render(<AppearanceSettings />);
-
-    expect(screen.getAllByText("appearance_reading.card_image")).toHaveLength(1);
-    expect(screen.getAllByText("appearance_reading.preview_lines")).toHaveLength(1);
-
-    // 文章视图那组里应同时含 article_layout 与挪来的两项
-    const articleViewRow = rowOf("appearance_view.article_layout");
-    const articleViewBlock = articleViewRow.parentElement as HTMLElement;
-    expect(
-      within(articleViewBlock).queryByText("appearance_view.article_layout"),
-    ).not.toBeNull();
-    expect(
-      within(articleViewBlock).queryByText("appearance_reading.card_image"),
-    ).not.toBeNull();
-    expect(
-      within(articleViewBlock).queryByText("appearance_reading.preview_lines"),
-    ).not.toBeNull();
-
-    // 图片视图那组不该再出现这两项
-    const pictureViewRow = rowOf("appearance_view.picture_layout");
-    const pictureViewBlock = pictureViewRow.parentElement as HTMLElement;
-    expect(
-      within(pictureViewBlock).queryByText("appearance_reading.card_image"),
-    ).toBeNull();
-  });
-
-  /**
-   * 第十五批（15-5）：通知视图 = 时间线。设置里只有**粒度**与**折叠行数**两项 ——
-   * 「通知视图只有时间线这一种模式」（用户拍板），所以**没有**「切回列表 / 形态」这一类开关。
-   */
-  it("通知视图有「时间粒度」四档，默认每小时", () => {
-    render(<AppearanceSettings />);
-
-    expect(screen.getAllByText("appearance_view.timeline_granularity")).toHaveLength(1);
-    const row = rowOf("appearance_view.timeline_granularity");
-    // 四档都在，默认选中「每小时」
-    expect(row.querySelector("[data-value]")?.getAttribute("data-value")).toBe("hour");
-    expect(within(row).getByText("minute")).not.toBeNull();
-    expect(within(row).getByText("quarter")).not.toBeNull();
-    expect(within(row).getByText("hour")).not.toBeNull();
-    expect(within(row).getByText("day")).not.toBeNull();
-
-    fireEvent.click(within(row).getByText("day"));
-    expect(setTimelineGranularityForView).toHaveBeenCalledWith("notification", "day");
-  });
-
-  it("通知视图有「折叠行数」四档，默认 2 行", () => {
-    render(<AppearanceSettings />);
-
-    const row = rowOf("appearance_view.timeline_collapse");
-    expect(row.querySelector("[data-value]")?.getAttribute("data-value")).toBe("2");
-    expect(within(row).getByText("full")).not.toBeNull();
-
-    fireEvent.click(within(row).getByText("full"));
-    expect(setTimelineCollapseForView).toHaveBeenCalledWith("notification", "full");
-  });
-
-  /**
-   * 26-2：通知视图时间线的时间基准 —— 紧挨「时间粒度」，两档：发布时间（默认 = 现状）/
-   * 抓取时间（本机抓回 = 刷新批次）。
-   */
-  it("通知视图有「时间基准」两档，默认发布时间", () => {
-    render(<AppearanceSettings />);
-
-    expect(screen.getAllByText("appearance_view.timeline_time_basis")).toHaveLength(1);
-    const row = rowOf("appearance_view.timeline_time_basis");
-    // 两档都在，默认选中「发布时间」
-    expect(row.querySelector("[data-value]")?.getAttribute("data-value")).toBe(
-      "published",
-    );
-    expect(within(row).getByText("published")).not.toBeNull();
-    expect(within(row).getByText("fetched")).not.toBeNull();
-
-    fireEvent.click(within(row).getByText("fetched"));
-    expect(setTimelineTimeBasisForView).toHaveBeenCalledWith(
-      "notification",
-      "fetched",
-    );
-  });
-
-  it("「长贴自动展开」在社交与通知视图出现（文章/图片视图不显示），默认关", () => {
-    render(<AppearanceSettings />);
-
-    // 社交 + 通知各一行，文章/图片没有（视图顺序 article/picture/notification/social → 通知在前）
-    expect(screen.getAllByText("appearance_view.expand_long")).toHaveLength(2);
-
-    const row = rowOf("appearance_view.expand_long", 0);
-    expect(row.querySelector("[data-value]")?.getAttribute("data-value")).toBe(
-      "off",
-    );
-    fireEvent.click(within(row).getByText("on"));
-
-    expect(setExpandLongForView).toHaveBeenCalledWith("notification", true);
-  });
-
-  it("粒度与折叠行数只出现在通知视图（其余视图不显示）", () => {
-    render(<AppearanceSettings />);
-
-    // 时间粒度 / 折叠行数 / 时间基准 只出现在通知视图那组
-    expect(screen.getAllByText("appearance_view.timeline_granularity")).toHaveLength(1);
-    expect(screen.getAllByText("appearance_view.timeline_collapse")).toHaveLength(1);
-    expect(screen.getAllByText("appearance_view.timeline_time_basis")).toHaveLength(1);
-  });
-
-  it("没有「切回列表 / 呈现方式」这类项（通知视图只有时间线一种形态）", () => {
-    render(<AppearanceSettings />);
-
-    // 设置里任何把通知视图切回卡片列表的开关都不该存在
-    for (const key of [
-      "appearance_view.view_mode",
-      "appearance_view.timeline_mode",
-      "appearance_view.timeline_enabled",
-    ]) {
-      expect(screen.queryAllByText(key)).toHaveLength(0);
-    }
-  });
-
-  it("按视图「已读判定」一行四档（无「跟随通用」），选「滚出顶部」写入该视图", () => {
-    render(<AppearanceSettings />);
-
-    // 滚动类视图四档：手动标记已读 / 点开才标已读（默认）/ 滚出顶部 / 看到即已读
-    const firstRow = rowOf("appearance_view.read_decision");
-    for (const optionValue of ["manual", "clickOnly", "scrollPast", "onVisible"]) {
-      expect(within(firstRow).getAllByText(optionValue).length).toBeGreaterThan(0);
-    }
-    expect(within(firstRow).queryByText("inherit")).toBeNull();
-    expect(firstRow.querySelector("[data-value]")?.getAttribute("data-value")).toBe("clickOnly");
-
-    fireEvent.click(within(firstRow).getByText("scrollPast"));
     expect(readDecisionState.setDecision).toHaveBeenCalledWith(
-      "article",
+      "video",
       "scrollPast",
     );
 
-    fireEvent.click(within(firstRow).getByText("manual"));
-    expect(readDecisionState.setDecision).toHaveBeenCalledWith("article", "manual");
+    clickViewTab("podcast");
+    const podcastRow = rowOf("appearance_view.read_decision");
+    expect(podcastRow.querySelector("[data-value]")?.getAttribute("data-value")).toBe(
+      "onFinish",
+    );
+    fireEvent.click(within(podcastRow).getByText("onVisible"));
+    expect(readDecisionState.setDecision).toHaveBeenCalledWith(
+      "podcast",
+      "onVisible",
+    );
+    // 播客只有已读判定一张面板内容，无「更多细节」
+    expect(
+      screen.queryByTestId("appearance-view-details-toggle-podcast"),
+    ).toBeNull();
   });
 
-
-  it("实验布局批：实验关闭时，文章布局只余常规两档（传统三栏 / Inoreader列表）、图片选择器只余网格", () => {
+  it("按视图「已读判定」五个滚动类视图（含推荐）均为四档（无「跟随通用」）", () => {
     render(<AppearanceSettings />);
+    clickSubTab("views");
+    for (const view of ["recommended", "article", "picture", "notification", "social"]) {
+      clickViewTab(view);
+      const row = rowOf("appearance_view.read_decision");
+      for (const optionValue of ["manual", "clickOnly", "scrollPast", "onVisible"]) {
+        expect(within(row).getAllByText(optionValue).length).toBeGreaterThan(0);
+      }
+      expect(within(row).queryByText("inherit")).toBeNull();
+      expect(row.querySelector("[data-value]")?.getAttribute("data-value")).toBe(
+        "clickOnly",
+      );
+    }
+    // 推荐视图写入 recommended，不影响文章档
+    clickViewTab("recommended");
+    const recRow = rowOf("appearance_view.read_decision");
+    fireEvent.click(within(recRow).getByText("scrollPast"));
+    expect(readDecisionState.setDecision).toHaveBeenCalledWith(
+      "recommended",
+      "scrollPast",
+    );
+    clickViewTab("article");
+    const articleRow = rowOf("appearance_view.read_decision");
+    fireEvent.click(within(articleRow).getByText("scrollPast"));
+    expect(readDecisionState.setDecision).toHaveBeenLastCalledWith(
+      "article",
+      "scrollPast",
+    );
+  });
 
+  it("实验布局批：实验关闭时，文章布局只余常规两档、图片只余网格", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
     const articleRow = rowOf("appearance_view.article_layout");
     expect(within(articleRow).getByText("list")).toBeTruthy();
     expect(within(articleRow).getByText("inoreader")).toBeTruthy();
     expect(within(articleRow).queryByText("rows")).toBeNull();
     expect(within(articleRow).queryByText("hover")).toBeNull();
-
+    clickViewTab("picture");
     const pictureRow = rowOf("appearance_view.picture_layout");
     expect(within(pictureRow).getByText("grid")).toBeTruthy();
     expect(within(pictureRow).queryByText("hover")).toBeNull();
     expect(within(pictureRow).queryByText("wall")).toBeNull();
   });
 
-  it("Inoreader 下出现「正文栏外框」三档（默认淡边框），选中即写入 articlePaneFrame", () => {
-    uiOverride.articleLayout = "inoreader";
-    try {
-      render(<AppearanceSettings />);
-
-      const row = rowOf("appearance_view.article_pane_frame");
-      for (const optionValue of ["subtle", "none", "full"]) {
-        expect(within(row).getByText(optionValue)).toBeTruthy();
-      }
-      expect(row.querySelector("[data-value]")?.getAttribute("data-value")).toBe(
-        "subtle",
-      );
-
-      fireEvent.click(within(row).getByText("full"));
-      expect(setArticlePaneFrame).toHaveBeenCalledWith("full");
-    } finally {
-      uiOverride.articleLayout = undefined;
-    }
-  });
-
-  it("非 Inoreader 布局不显示「正文栏外框」", () => {
-    uiOverride.articleLayout = "list";
-    try {
-      render(<AppearanceSettings />);
-      expect(screen.queryByText("appearance_view.article_pane_frame")).toBeNull();
-    } finally {
-      uiOverride.articleLayout = undefined;
-    }
-  });
-
   it("M1 回归：实验关闭时，即使当前正用着 hover/wall，选择器也不泄漏这两个实验入口", () => {
     uiOverride.articleLayout = "hover";
     uiOverride.pictureLayout = "wall";
-    try {
-      render(<AppearanceSettings />);
-
-      const articleRow = rowOf("appearance_view.article_layout");
-      expect(within(articleRow).queryByText("hover")).toBeNull();
-      // 当前正用着已停用的实验布局时，给出解释性提示（长说明收敛为标签旁的问号 Tooltip）
-      expect(
-        within(articleRow).getByRole("button", { name: "common.more_info" }),
-      ).toBeTruthy();
-
-      const pictureRow = rowOf("appearance_view.picture_layout");
-      expect(within(pictureRow).queryByText("hover")).toBeNull();
-      expect(within(pictureRow).queryByText("wall")).toBeNull();
-      expect(
-        within(pictureRow).getByRole("button", { name: "common.more_info" }),
-      ).toBeTruthy();
-    } finally {
-      uiOverride.articleLayout = undefined;
-      uiOverride.pictureLayout = undefined;
-    }
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    const articleRow = rowOf("appearance_view.article_layout");
+    expect(within(articleRow).queryByText("hover")).toBeNull();
+    expect(
+      within(articleRow).getByRole("button", { name: "common.more_info" }),
+    ).toBeTruthy();
+    clickViewTab("picture");
+    const pictureRow = rowOf("appearance_view.picture_layout");
+    expect(within(pictureRow).queryByText("hover")).toBeNull();
+    expect(within(pictureRow).queryByText("wall")).toBeNull();
+    expect(
+      within(pictureRow).getByRole("button", { name: "common.more_info" }),
+    ).toBeTruthy();
   });
 
   it("实验布局批（正向）：总开关与对应子项都打开时，选择器出现 hover/wall 入口", () => {
@@ -651,33 +826,19 @@ describe("AppearanceSettings 按视图设置", () => {
     uiOverride.experimentalArticleHover = true;
     uiOverride.experimentalPictureHover = true;
     uiOverride.experimentalPictureWall = true;
-    try {
-      render(<AppearanceSettings />);
-
-      const articleRow = rowOf("appearance_view.article_layout");
-      expect(within(articleRow).getByText("hover")).toBeTruthy();
-
-      const pictureRow = rowOf("appearance_view.picture_layout");
-      expect(within(pictureRow).getByText("hover")).toBeTruthy();
-      expect(within(pictureRow).getByText("wall")).toBeTruthy();
-    } finally {
-      uiOverride.experimentalFeaturesEnabled = undefined;
-      uiOverride.experimentalArticleHover = undefined;
-      uiOverride.experimentalPictureHover = undefined;
-      uiOverride.experimentalPictureWall = undefined;
-    }
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    const articleRow = rowOf("appearance_view.article_layout");
+    expect(within(articleRow).getByText("hover")).toBeTruthy();
+    clickViewTab("picture");
+    const pictureRow = rowOf("appearance_view.picture_layout");
+    expect(within(pictureRow).getByText("hover")).toBeTruthy();
+    expect(within(pictureRow).getByText("wall")).toBeTruthy();
   });
 
-  it("按视图「已读判定」常显，不受已移除的通用总开关门控", () => {
+  it("分界限随机布局自动联动：外观设置不再暴露任何分界限开关或说明", () => {
     render(<AppearanceSettings />);
-
-    expect(screen.getAllByText("appearance_view.read_decision")).toHaveLength(6);
-  });
-
-  it("分界限改为随布局自动联动：外观设置不再暴露任何分界限开关或说明（2026-11-25）", () => {
-    render(<AppearanceSettings />);
-
-    // 分界限已随布局自动联动，设置页不再有手动开关，也不再有说明文案。
+    clickSubTab("views");
     for (const key of [
       "appearance_view.splitter_auto_title",
       "appearance_view.splitter_auto_note",
@@ -688,9 +849,61 @@ describe("AppearanceSettings 按视图设置", () => {
     }
   });
 
-  it("新增「第三栏白色背景」设置：默认开，切到关写入 contentPanelBackground=false", () => {
+  it("没有「切回列表 / 呈现方式」这类项（通知视图只有时间线一种形态）", () => {
     render(<AppearanceSettings />);
+    clickSubTab("views");
+    clickViewTab("notification");
+    for (const key of [
+      "appearance_view.view_mode",
+      "appearance_view.timeline_mode",
+      "appearance_view.timeline_enabled",
+    ]) {
+      expect(screen.queryAllByText(key)).toHaveLength(0);
+    }
+  });
 
+  it("阅读子标签：减少动态效果默认关，上方有下线提示和 Issue 链接", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("reading");
+    const row = rowOf("appearance_reading.reduce_motion");
+    expect(within(row).queryByText("off")).not.toBeNull();
+    fireEvent.click(within(row).getByText("on"));
+    expect(setReduceMotion).toHaveBeenCalledWith(true);
+    const link = screen.getByRole("link", {
+      name: "appearance_reading.reduce_motion_deprecation_link",
+    });
+    expect(link.getAttribute("href")).toBe("https://github.com/kue02/Krss/issues");
+    const hint = link.parentElement!;
+    expect(hint.textContent).toBe(
+      "appearance_reading.reduce_motion_deprecationappearance_reading.reduce_motion_deprecation_linkappearance_reading.reduce_motion_deprecation_suffix",
+    );
+    expect(
+      hint.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("阅读子标签保留项落位：第一栏订阅外观 / 引文样式 / 代码块行号 / 内容区背景 / 未读标记", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("reading");
+    for (const key of [
+      "appearance_reading.sidebar_feed_appearance",
+      "appearance_reading.quote_style",
+      "appearance_reading.code_line_numbers",
+      "appearance_reading.unread_style",
+      "appearance_reading.content_panel_background",
+    ]) {
+      expect(screen.getByText(key)).toBeTruthy();
+    }
+    // 这些保留项不随主题 / 视图子标签渲染
+    clickSubTab("theme");
+    expect(screen.queryByText("appearance_reading.quote_style")).toBeNull();
+    clickSubTab("views");
+    expect(screen.queryByText("appearance_reading.quote_style")).toBeNull();
+  });
+
+  it("「内容区白色背景」默认开，切到关写入 contentPanelBackground=false", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("reading");
     const row = rowOf("appearance_reading.content_panel_background");
     expect(within(row).getByText("on")).toBeTruthy();
     fireEvent.click(within(row).getByText("off"));
@@ -700,30 +913,31 @@ describe("AppearanceSettings 按视图设置", () => {
     );
   });
 
-  it("「视图切换样式」设置：经典/面板两档，默认选中经典，可切到面板（桌面与移动共用）", () => {
+  it("正文字体改为自托管管理入口，字号/行高等排版移入统一「编辑外观」编辑器", () => {
     render(<AppearanceSettings />);
+    clickSubTab("reading");
+    const manageRow = rowOf("appearance_reading.font_manage_title");
+    expect(within(manageRow).getByText("appearance_reading.font_manage")).not.toBeNull();
+    expect(screen.queryByText("appearance_reading.font_size")).toBeNull();
+    expect(screen.queryByText("appearance_reading.line_height")).toBeNull();
+    expect(screen.getByText("appearance_reading.role_editor_open")).not.toBeNull();
+  });
 
-    const row = rowOf("appearance_reading.view_switcher_style");
-    expect(within(row).getByText("classic")).toBeTruthy();
-    expect(within(row).getByText("panel")).toBeTruthy();
-    expect(row.querySelector("[data-value]")?.getAttribute("data-value")).toBe(
-      "classic",
-    );
-    fireEvent.click(within(row).getByText("panel"));
-    expect(uiMocks.setUISetting).toHaveBeenCalledWith(
-      "viewSwitcherStyle",
-      "panel",
-    );
+  it("「文章目录」分组与「条目透明悬浮样式」已从设置里移除", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("reading");
+    expect(screen.queryByText("appearance_reading.group_toc")).toBeNull();
+    expect(screen.queryByText("appearance_reading.toc_side")).toBeNull();
+    expect(screen.queryByText("appearance_reading.transparent_entry_cards")).toBeNull();
   });
 
   it("新增「界面字体」设置：默认不显示恢复默认按钮，可切分别设置并写入界面字体键", () => {
     render(<AppearanceSettings />);
-
+    clickSubTab("reading");
     const row = rowOf("appearance_reading.ui_font");
     expect(within(row).getByText("same")).toBeTruthy();
     expect(within(row).getByText("split")).toBeTruthy();
     expect(within(row).queryByLabelText("appearance_reading.role_reset")).toBeNull();
-
     fireEvent.click(within(row).getByText("split"));
     expect(uiMocks.setUISetting).toHaveBeenCalledWith("uiFontFamily", "");
     expect(uiMocks.setUISetting).toHaveBeenCalledWith("uiFontFamilyCjk", "");
@@ -732,7 +946,7 @@ describe("AppearanceSettings 按视图设置", () => {
   it("界面字体修改过后才显示恢复默认按钮，点击写回默认", () => {
     uiOverride.uiFontFamily = "serif";
     render(<AppearanceSettings />);
-
+    clickSubTab("reading");
     const row = rowOf("appearance_reading.ui_font");
     const reset = within(row).getByLabelText("appearance_reading.role_reset");
     fireEvent.click(reset);
@@ -740,25 +954,70 @@ describe("AppearanceSettings 按视图设置", () => {
     expect(uiMocks.setUISetting).toHaveBeenCalledWith("uiFontFamilyCjk", undefined);
   });
 
-  it("图片视图（网格档）新增「多图叠加」设置：默认开，切档写入 pictureMultiStack", () => {
+  it("界面字号改为比例预设（90%–150%）+ 可手动输入百分比", () => {
     render(<AppearanceSettings />);
-
-    const row = rowOf("appearance_view.picture_multi_stack");
-    expect(row.querySelector('[data-value="on"]')).not.toBeNull();
-    fireEvent.click(within(row).getByText("off"));
-    expect(uiMocks.setUISetting).toHaveBeenCalledWith(
-      "pictureMultiStack",
-      false,
+    clickSubTab("reading");
+    const row = rowOf("appearance_reading.ui_scale");
+    for (const preset of ["0.9", "1", "1.1", "1.25", "1.5"]) {
+      expect(within(row).getByText(preset)).toBeTruthy();
+    }
+    const input = within(row).getByRole("textbox");
+    expect(input.getAttribute("value") ?? (input as HTMLInputElement).value).toContain(
+      "100",
     );
-    fireEvent.click(within(row).getByText("on"));
-    expect(uiMocks.setUISetting).toHaveBeenCalledWith("pictureMultiStack", true);
+    fireEvent.click(within(row).getByText("1.25"));
+    expect(setUiScale).toHaveBeenCalledWith(1.25);
   });
 
-  it("照片墙档不显示「多图叠加」（只作用于网格/瀑布流档）", () => {
-    uiOverride.pictureLayout = "wall";
+  it("「进视口预载」与「预载并发数」设置项均已移除（并发固定为 5）", () => {
     render(<AppearanceSettings />);
+    clickSubTab("reading");
+    expect(screen.queryByText("appearance_reading.entry_prefetch")).toBeNull();
+    expect(screen.queryByText("appearance_reading.entry_prefetch_concurrency")).toBeNull();
+  });
 
-    expect(screen.queryByText("appearance_view.picture_multi_stack")).toBeNull();
+  it("文章工具栏入口：拖拽排序 · N 项入口弹层，弹层内保留 11 项与恢复默认", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("reading");
+    expect(screen.getByText("appearance_reading.entry_toolbar_summary")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("appearance-toolbar-manage-button"));
+    const modal = screen.getByTestId("appearance-toolbar-modal");
+    expect(modal).toBeTruthy();
+    for (const key of [
+      "appearance_reading.entry_toolbar_item_star",
+      "appearance_reading.entry_toolbar_item_appearance",
+    ]) {
+      expect(within(modal).getByText(key)).toBeTruthy();
+    }
+    expect(
+      within(modal).getByText("appearance_reading.entry_toolbar_reset"),
+    ).toBeTruthy();
+    // 11 项都在，且每一项都保留「工具栏 / 更多 / 隐藏」三档去向
+    const placementControls = modal.querySelectorAll("[data-value]");
+    expect(placementControls).toHaveLength(11);
+    for (const control of placementControls) {
+      expect(within(control as HTMLElement).getByText("toolbar")).toBeTruthy();
+      expect(within(control as HTMLElement).getByText("more")).toBeTruthy();
+      expect(within(control as HTMLElement).getByText("hidden")).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "actions.close" }));
+    expect(screen.queryByTestId("appearance-toolbar-modal")).toBeNull();
+  });
+
+  it("分类视图入口行：一行「N 个分类 · 拖拽排序 / 隐藏」入口弹层编辑", () => {
+    render(<AppearanceSettings />);
+    clickSubTab("views");
+    const row = rowOf("settings.appearance_categories_summary");
+    expect(
+      within(row).getByTestId("appearance-category-manage-button"),
+    ).toBeTruthy();
+    // 入口弹层前不直接铺开 chips
+    expect(screen.queryByTestId("appearance-category-list")).toBeNull();
+    fireEvent.click(screen.getByTestId("appearance-category-manage-button"));
+    expect(screen.getByTestId("appearance-category-modal")).toBeTruthy();
+    expect(screen.getByTestId("appearance-category-list")).toBeTruthy();
+    fireEvent.click(screen.getByText("actions.close"));
+    expect(screen.queryByTestId("appearance-category-modal")).toBeNull();
   });
 
   function categoryTypes(): string[] {
@@ -770,6 +1029,7 @@ describe("AppearanceSettings 按视图设置", () => {
 
   it("分类视图默认 8 项：推荐最前、收藏最后，顺序与默认配置一致", () => {
     render(<AppearanceSettings />);
+    openCategoryModal();
     expect(categoryTypes()).toEqual([
       "recommended",
       "article",
@@ -787,6 +1047,7 @@ describe("AppearanceSettings 按视图设置", () => {
       contentTypes: ["video", "recommended", "favorites", "article"],
     };
     render(<AppearanceSettings />);
+    openCategoryModal();
     expect(categoryTypes()).toEqual([
       "video",
       "recommended",
@@ -817,6 +1078,7 @@ describe("AppearanceSettings 按视图设置", () => {
         ],
       };
       render(<AppearanceSettings />);
+      openCategoryModal();
       const list = screen.getByTestId("appearance-category-list");
       fireEvent.click(list.querySelector('[data-type="podcast"] button')!);
       vi.advanceTimersByTime(200);
@@ -841,6 +1103,7 @@ describe("AppearanceSettings 按视图设置", () => {
     try {
       appearanceState.data = { contentTypes: ["article", "social"] };
       render(<AppearanceSettings />);
+      openCategoryModal();
       const hidden = screen.getByTestId("appearance-category-hidden");
       fireEvent.click(hidden.querySelector('[data-type="podcast"]')!);
       vi.advanceTimersByTime(200);
@@ -850,6 +1113,16 @@ describe("AppearanceSettings 按视图设置", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("分类视图至少保留 1 个：只剩 1 项时不显示隐藏按钮且提示保持", () => {
+    appearanceState.data = { contentTypes: ["article"] };
+    render(<AppearanceSettings />);
+    openCategoryModal();
+    const list = screen.getByTestId("appearance-category-list");
+    expect(categoryTypes()).toEqual(["article"]);
+    expect(list.querySelector('[data-type="article"] button')).toBeNull();
+    expect(screen.getByText("settings.appearance_keep_one")).toBeTruthy();
   });
 
   it("重排链路 hook：保存顺序=界面顺序，隐藏剩余顺序不乱，重新添加追加末尾", () => {
@@ -867,8 +1140,6 @@ describe("AppearanceSettings 按视图设置", () => {
       ];
       const settings = { contentTypes: initial };
       const { result } = renderHook(() => useAppearanceViewOrder(settings));
-
-      // 拖拽重排：把 video 挪到最前，保存收到的就是重排后的界面顺序
       const reordered: AppearanceViewType[] = [
         "video",
         "recommended",
@@ -886,7 +1157,6 @@ describe("AppearanceSettings 按视图设置", () => {
       });
       expect(result.current.orderedTypes).toEqual(reordered);
 
-      // 隐藏 podcast：剩余保持当前界面顺序
       act(() => result.current.handleRemoveType("podcast"));
       vi.advanceTimersByTime(200);
       expect(updateAppearanceSettings).toHaveBeenLastCalledWith({
@@ -910,7 +1180,6 @@ describe("AppearanceSettings 按视图设置", () => {
         "favorites",
       ]);
 
-      // 从隐藏区重新添加：追加到末尾并保存
       act(() => result.current.handleAddType("podcast"));
       vi.advanceTimersByTime(200);
       expect(updateAppearanceSettings).toHaveBeenLastCalledWith({
@@ -932,8 +1201,8 @@ describe("AppearanceSettings 按视图设置", () => {
 
   it("分类 chips 轨道：箭头按可滚动方向显示、不拦截事件", () => {
     render(<AppearanceSettings />);
+    openCategoryModal();
     const list = screen.getByTestId("appearance-category-list");
-    // 模拟轨道可向右滚动：初始只出现右箭头
     Object.defineProperty(list, "scrollWidth", { value: 1000, configurable: true });
     Object.defineProperty(list, "clientWidth", { value: 400, configurable: true });
     fireEvent.scroll(list);
@@ -941,58 +1210,14 @@ describe("AppearanceSettings 按视图设置", () => {
     expect(rightArrow.className).toContain("pointer-events-none");
     expect(screen.queryByTestId("appearance-category-arrow-left")).toBeNull();
 
-    // 滚到中间：左右箭头都出现
     Object.defineProperty(list, "scrollLeft", { value: 300, configurable: true });
     fireEvent.scroll(list);
     expect(screen.getByTestId("appearance-category-arrow-left")).toBeTruthy();
     expect(screen.getByTestId("appearance-category-arrow-right")).toBeTruthy();
 
-    // 滚到最右：左箭头保留、右箭头消失
     Object.defineProperty(list, "scrollLeft", { value: 600, configurable: true });
     fireEvent.scroll(list);
     expect(screen.getByTestId("appearance-category-arrow-left")).toBeTruthy();
     expect(screen.queryByTestId("appearance-category-arrow-right")).toBeNull();
   });
-
-  it("「视图切换滑动方式」默认挤压，有滑动/挤压/换行三档，可切滑动与换行", () => {
-    render(<AppearanceSettings />);
-    const row = rowOf("appearance_reading.view_switcher_overflow");
-    for (const optionValue of ["scroll", "squeeze", "wrap"]) {
-      expect(within(row).getByText(optionValue)).toBeTruthy();
-    }
-    expect(row.querySelector("[data-value]")?.getAttribute("data-value")).toBe("squeeze");
-    fireEvent.click(within(row).getByText("scroll"));
-    expect(uiMocks.setUISetting).toHaveBeenCalledWith(
-      "viewSwitcherOverflow",
-      "scroll",
-    );
-    fireEvent.click(within(row).getByText("wrap"));
-    expect(uiMocks.setUISetting).toHaveBeenCalledWith(
-      "viewSwitcherOverflow",
-      "wrap",
-    );
-  });
-  it("界面字号改为比例预设（90%–150%）+ 可手动输入百分比", () => {
-    render(<AppearanceSettings />);
-    const row = rowOf("appearance_reading.ui_scale");
-    for (const preset of ["0.9", "1", "1.1", "1.25", "1.5"]) {
-      expect(within(row).getByText(preset)).toBeTruthy();
-    }
-    // 右侧是 HeroUI NumberField（百分比格式），可手动输入
-    const input = within(row).getByRole("textbox");
-    expect(input.getAttribute("value") ?? (input as HTMLInputElement).value).toContain(
-      "100",
-    );
-    fireEvent.click(within(row).getByText("1.25"));
-    expect(setUiScale).toHaveBeenCalledWith(1.25);
-  });
-
-  it("「进视口预载」设置项已移除，预载并发数仍保留且始终可见", () => {
-    render(<AppearanceSettings />);
-    expect(screen.queryByText("appearance_reading.entry_prefetch")).toBeNull();
-    const row = rowOf("appearance_reading.entry_prefetch_concurrency");
-    expect(within(row).getByText("3")).toBeTruthy();
-    fireEvent.click(within(row).getByText("5"));
-    expect(setEntryPrefetchConcurrency).toHaveBeenCalledWith(5);
-  });
-});;
+});

@@ -1,21 +1,23 @@
 import { useEffect, useState } from "react";
 import { CircleAlert, CircleCheck, CircleX, Loader2, Route } from "lucide-react";
 import { api, type RouteCheck as Result, type RouteCheckResult } from "../api";
-import { useT } from "../i18n";
+import { chain, dateLocale, useT } from "../i18n";
 import { useToast } from "./ui";
 
-const order = ["china", "global", "ai"] as const;
+const order = ["china", "russia", "iran", "global", "ai"] as const;
 
 /** Sites › "Where sites go now": visits a few sites through Linker as it
- * runs and shows the rule and line each really used. Only when asked. */
-export function RouteCheckCard({ running }: { running: boolean }) {
-  const { t } = useT();
+ * runs and shows the rule and line each really used. Only when asked.
+ * direct (the kinds of sites that go directly) decides which countries'
+ * sites it visits. */
+export function RouteCheckCard({ running, direct }: { running: boolean; direct: string }) {
+  const { t, lang } = useT();
   const toast = useToast();
   const [data, setData] = useState<Result>();
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     api.routeCheck().then(setData, () => {});
-  }, []);
+  }, [direct]);
   const check = async () => {
     setBusy(true);
     try {
@@ -27,6 +29,8 @@ export function RouteCheckCard({ running }: { running: boolean }) {
     }
   };
   const results = data?.results ?? [];
+  const names = (data?.sites ?? []).filter((s) => s.usual).map((s) => s.name);
+  const sites = names.join(lang.startsWith("zh") ? "、" : lang === "fa" ? "، " : ", ");
   return (
     <div className="card" data-route-check>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3.5">
@@ -35,7 +39,7 @@ export function RouteCheckCard({ running }: { running: boolean }) {
         </span>
         <div className="min-w-[10rem] flex-1">
           <div className="text-[13.5px] font-medium">{t("rcheck.title")}</div>
-          <div className="text-[12px] leading-relaxed text-muted">{running ? t("rcheck.hint") : t("rcheck.off")}</div>
+          <div className="text-[12px] leading-relaxed text-muted">{running ? t("rcheck.hint", { sites }) : t("rcheck.off")}</div>
         </div>
         <button className="btn-ghost shrink-0" disabled={busy || !running} onClick={check}>
           {busy && <Loader2 size={14} className="animate-spin" />}
@@ -57,7 +61,7 @@ export function RouteCheckCard({ running }: { running: boolean }) {
             );
           })}
           <p className="px-5 py-2.5 text-[12px] leading-relaxed text-muted">
-            {data?.checked_at && t("rcheck.checkedAt", { when: new Date(data.checked_at).toLocaleTimeString() }) + " "}
+            {data?.checked_at && t("rcheck.checkedAt", { when: new Date(data.checked_at).toLocaleTimeString(dateLocale(lang)) }) + " "}
             {t("rcheck.limit")}
           </p>
         </div>
@@ -67,9 +71,9 @@ export function RouteCheckCard({ running }: { running: boolean }) {
 }
 
 function Row({ r, mode }: { r: RouteCheckResult; mode?: string }) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const predicted = !r.chain?.length && !!r.predicted;
-  const path = r.chain?.length ? r.chain.join(" → ") : predicted ? r.predicted! : "";
+  const path = r.chain?.length ? chain(lang, r.chain) : predicted ? r.predicted! : "";
   const rule = r.chain?.length ? r.rule : r.predicted_rule;
   const why = r.reached
     ? ""
@@ -86,7 +90,7 @@ function Row({ r, mode }: { r: RouteCheckResult; mode?: string }) {
         {r.reached ? (
           <span className="tabular-nums text-fg/80">
             {t("rcheck.ms", { ms: r.latency_ms ?? 0 })}
-            {r.status !== undefined && r.status !== 200 && <span className="ml-2 text-muted">HTTP {r.status}</span>}
+            {r.status !== undefined && r.status !== 200 && <span className="ms-2 text-muted">HTTP {r.status}</span>}
           </span>
         ) : (
           <span className="text-bad">{why}</span>
@@ -98,7 +102,7 @@ function Row({ r, mode }: { r: RouteCheckResult; mode?: string }) {
         </span>
       </div>
       {r.hint && (
-        <div className="ml-[27px] mt-0.5 flex items-start gap-1.5 text-[12px] leading-relaxed text-warn" data-hint={r.hint}>
+        <div className="ms-[27px] mt-0.5 flex items-start gap-1.5 text-[12px] leading-relaxed text-warn" data-hint={r.hint}>
           <CircleAlert size={13} className="mt-[3px] shrink-0" />
           <span>{r.hint === "differs" ? t("rcheck.hint.differs", { line: r.predicted ?? "" }) : t(`rcheck.hint.${r.hint}`)}</span>
         </div>

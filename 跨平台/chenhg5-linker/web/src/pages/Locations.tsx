@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { Check, ChevronDown, ClipboardPaste, Crosshair, LayoutGrid, Layers, List, Loader2, Pencil, RefreshCw, Rss, Sparkles, Trash2 } from "lucide-react";
 import { api, type NodeInfo } from "../api";
 import { useApp } from "../state";
-import { useT } from "../i18n";
+import { chain, useT } from "../i18n";
 import { countryName, placeOf, qualityOf, type Quality } from "../region";
 import { autoMember, exitPath, lostMainGroup, mainGroup } from "../simple";
 import { delayStale, Modal, PageHeader, PageLoad, ReasonButton, Segmented, usePoll, useToast } from "../components/ui";
@@ -77,7 +77,7 @@ function DeleteLines({ names, all, onClose, onDone }: { names: string[]; all: bo
         <p>{t("loc.del.body")}</p>
         {all && <p className="text-warn">{t("loc.del.all")}</p>}
         {names.length > 1 && (
-          <ul className="max-h-64 list-disc space-y-0.5 overflow-y-auto pl-5 text-[12px]">
+          <ul className="max-h-64 list-disc space-y-0.5 overflow-y-auto ps-5 text-[12px]">
             {names.map((n) => (
               <li key={n} className="break-words">
                 {n}
@@ -146,7 +146,7 @@ function DedupeLines({ lines, onClose, onDone }: { lines: NodeInfo[]; onClose: (
         <ul className="max-h-64 space-y-0.5 overflow-y-auto text-[12px]">
           {lines.map((n) => (
             <li key={n.name} className="flex gap-2">
-              <span className="min-w-0 flex-1 truncate">{n.name}</span>
+              <span dir="auto" className="min-w-0 flex-1 truncate">{n.name}</span>
               <span className="shrink-0 text-muted">{n.same_as_subscription}</span>
             </li>
           ))}
@@ -512,7 +512,7 @@ export default function Locations() {
   const cur = current ? all.find((r) => r.name === current) : undefined;
   const curPlace = current ? (cur ?? { ...placeOf(current, lang, regions[current]?.country, regions[current]?.city), nick: nicks[current] }) : undefined;
   const curLabel = curPlace
-    ? `${curPlace.place} · ${curPlace.nick || curPlace.label}${viaGroup ? ` (${t("loc.currentVia", { chain: [...path, current!].join(" → ") })})` : ""}`
+    ? `${curPlace.place} · ${curPlace.nick || curPlace.label}${viaGroup ? ` (${t("loc.currentVia", { chain: chain(lang, [...path, current!]) })})` : ""}`
     : "";
 
   // A plain function, not a component: an inner component would remount on
@@ -533,7 +533,7 @@ export default function Locations() {
         aria-current={tag ? "true" : undefined}
         onClick={() => editing !== name && choose(name)}
         onKeyDown={(e) => e.key === "Enter" && editing !== name && choose(name)}
-        className={`group relative flex w-full cursor-pointer items-center gap-4 px-5 py-3.5 text-left transition-colors ${
+        className={`group relative flex w-full cursor-pointer items-center gap-4 px-5 py-3.5 text-start transition-colors ${
           flash === name ? "bg-accent/20" : tag ? currentTint : "hover:bg-fg/[0.03]"
         }`}
       >
@@ -560,7 +560,7 @@ export default function Locations() {
             />
           ) : (
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className="max-w-[65%] shrink-0 truncate text-[14px] font-medium" title={nick ? label : undefined}>
+              <span dir="auto" className="max-w-[65%] shrink-0 truncate text-[14px] font-medium" title={nick ? label : undefined}>
                 {nick || label}
               </span>
               {tag && <CurrentTag>{tag}</CurrentTag>}
@@ -613,12 +613,12 @@ export default function Locations() {
         data-group-choice={name}
         aria-current={on ? "true" : undefined}
         onClick={() => choose(name)}
-        className={`relative flex w-full items-center gap-4 px-5 py-3.5 text-left transition-colors ${on ? currentTint : "hover:bg-fg/[0.03]"}`}
+        className={`relative flex w-full items-center gap-4 px-5 py-3.5 text-start transition-colors ${on ? currentTint : "hover:bg-fg/[0.03]"}`}
       >
         {on && currentBar}
         {choiceIcon(icon)}
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[14px] font-medium">{title}</div>
+          <div dir="auto" className="truncate text-[14px] font-medium">{title}</div>
           <div className="truncate text-[12px] text-muted">{hint}</div>
         </div>
         <span className={`flex h-5 w-5 items-center justify-center rounded-full ${on ? "bg-accent text-bg" : ""}`}>{on && <Check size={12} strokeWidth={3} />}</span>
@@ -641,13 +641,13 @@ export default function Locations() {
         aria-current={tag ? "true" : undefined}
         onClick={() => choose(name)}
         onKeyDown={(e) => e.key === "Enter" && choose(name)}
-        className={`card group relative flex cursor-pointer flex-col gap-1.5 px-3.5 py-3 text-left transition-all ${
+        className={`card group relative flex cursor-pointer flex-col gap-1.5 px-3.5 py-3 text-start transition-all ${
           flash === name ? "bg-accent/20" : tag ? `${currentTint} shadow-[0_0_0_1.5px_rgb(var(--accent))]` : "hover:shadow-[0_0_0_1px_rgb(var(--accent2)/0.4)]"
         }`}
       >
         <div className="flex min-w-0 items-center gap-2">
           <Flag code={code} size={18} />
-          <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium" title={nick ? label : name}>
+          <span dir="auto" className="min-w-0 flex-1 truncate text-[13.5px] font-medium" title={nick ? label : name}>
             {nick || label}
           </span>
           {missingTag(name)}
@@ -699,7 +699,7 @@ export default function Locations() {
         <HelperStaleNote />
         <LinesFromNote />
         {!dupesClosed && (
-          <div className="card flex items-center gap-3 border-l-[3px] border-accent p-4 text-[13px]" role="status" data-dup-lines={dupes.length}>
+          <div className="card flex items-center gap-3 border-s-[3px] border-accent p-4 text-[13px]" role="status" data-dup-lines={dupes.length}>
             <div className="min-w-0 flex-1">
               <div className="font-medium">{t("loc.dup.title", { n: dupes.length })}</div>
               <div className="mt-0.5 text-[12px] text-muted">{t("loc.dup.hint")}</div>
@@ -707,7 +707,7 @@ export default function Locations() {
             <button className="btn-ghost shrink-0" onClick={() => setDeduping(true)} data-dedupe>
               {t("loc.dup.action")}
             </button>
-            <DismissButton onClick={closeDupes} className="-ml-1.5 -mr-1.5" />
+            <DismissButton onClick={closeDupes} className="-ms-1.5 -me-1.5" />
           </div>
         )}
         {unlockOn && <UnlockNotes u={unl} />}
@@ -718,11 +718,11 @@ export default function Locations() {
               {t("loc.del.failedAction")}
             </button>
             {/* As tall as the text beside it, so the line keeps its height. */}
-            <DismissButton onClick={closeFailed} className="-my-1 -ml-1 !h-6 !w-6" />
+            <DismissButton onClick={closeFailed} className="-my-1 -ms-1 !h-6 !w-6" />
           </div>
         )}
         {selected === "DIRECT" && members.length > 0 && (
-          <div className="card flex items-center gap-3 border-l-[3px] border-accent p-4 text-[13px]" role="status">
+          <div className="card flex items-center gap-3 border-s-[3px] border-accent p-4 text-[13px]" role="status">
             <div className="min-w-0 flex-1">
               <div className="font-medium">{t("loc.directNow")}</div>
               <div className="mt-0.5 text-[12px] text-muted">{t("loc.directNowHint")}</div>

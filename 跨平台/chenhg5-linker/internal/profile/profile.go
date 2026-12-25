@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/chenhg5/linker/internal/node"
+	"github.com/chenhg5/linker/internal/region"
 	"gopkg.in/yaml.v3"
 )
 
@@ -357,9 +358,14 @@ func (p *Profile) UsesFakeIP() bool {
 	return (p.TUN || p.GatewayOn()) && p.Mode != ModeDirect && (p.FakeIP == nil || *p.FakeIP)
 }
 
-// Default returns a minimal working profile with no proxies.
-func Default() *Profile {
-	return &Profile{
+// Default returns a minimal working profile with no proxies: DefaultFor
+// China.
+func Default() *Profile { return DefaultFor(region.China) }
+
+// DefaultFor is Default for a region (see package region): that country's
+// sites and addresses go directly, the rest through Proxy.
+func DefaultFor(id string) *Profile {
+	p := &Profile{
 		Mode:    ModeRule,
 		Listen:  "127.0.0.1:7890",
 		TestURL: DefaultTestURL,
@@ -373,11 +379,13 @@ func Default() *Profile {
 			"IP-CIDR,10.0.0.0/8,DIRECT",
 			"IP-CIDR,172.16.0.0/12,DIRECT",
 			"IP-CIDR,127.0.0.0/8,DIRECT",
-			"GEOSITE,cn,DIRECT",
-			"GEOIP,cn,DIRECT",
-			"MATCH,Proxy",
 		},
 	}
+	for _, r := range region.Get(id).Rules {
+		p.Rules = append(p.Rules, r+","+PolicyDirect)
+	}
+	p.Rules = append(p.Rules, "MATCH,Proxy")
+	return p
 }
 
 // Load reads a profile from path.

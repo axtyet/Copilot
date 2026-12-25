@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import type { ContentType, ListViewType } from "@/types/api";
+import type { ListViewType } from "@/types/api";
 import {
   getUISettings,
   setUISetting,
@@ -48,40 +48,39 @@ export function useReadDecisionSetting() {
   );
 
   const getDecision = useCallback(
-    (view: ContentType): ReadDecision => resolveReadDecision(snapshot, view),
+    (view: ListViewType): ReadDecision => resolveReadDecision(snapshot, view),
     [snapshot],
   );
 
   /** 写一个视图的已读判定（只记显式改过的视图） */
-  const setDecision = useCallback((view: ContentType, decision: ReadDecision) => {
+  const setDecision = useCallback((view: ListViewType, decision: ReadDecision) => {
     const current = getUISettings().readDecisionByView ?? {};
     setUISetting("readDecisionByView", { ...current, [view]: decision });
   }, []);
 
-  /** 该视图是否开启滚动自动标已读（scrollPast / onVisible） */
+  /** 该视图是否开启滚动自动标已读（scrollPast / onVisible；推荐视图同样按自己的设置） */
   const resolveFor = useCallback(
-    (contentType: ListViewType): boolean => {
-      if (contentType === "recommended") return false;
-      return isScrollReadDecision(getDecision(contentType));
-    },
+    (contentType: ListViewType): boolean =>
+      isScrollReadDecision(getDecision(contentType)),
     [getDecision],
   );
 
   /** 滚动判定时机（仅 resolveFor 为 true 时有意义） */
   const timingFor = useCallback(
-    (view: ContentType) => readDecisionTiming(getDecision(view)),
+    (view: ListViewType) => readDecisionTiming(getDecision(view)),
     [getDecision],
   );
 
   /**
    * 打开条目（正文 / 详情 / 灯箱 / 时间线展开）时是否自动标已读。
+   * 推荐视图按自己的已读判定（推荐详情 / 通知内嵌 / 灯箱通过 readDecisionView 透传）；
    * 未知视图（未传 contentType）按默认「点开才标已读」处理。
    */
   const marksReadOnOpenFor = useCallback(
     (contentType?: ListViewType): boolean => {
-      const view: ContentType =
-        contentType && contentType !== "recommended" && contentType in DEFAULT_READ_DECISIONS
-          ? (contentType as ContentType)
+      const view: ListViewType =
+        contentType && contentType in DEFAULT_READ_DECISIONS
+          ? contentType
           : "article";
       return marksReadOnOpen(getDecision(view));
     },

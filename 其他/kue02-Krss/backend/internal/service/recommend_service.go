@@ -82,6 +82,21 @@ type RecommendFoldedResult struct {
 	Total   int
 }
 
+// RecommendQuery 推荐列表/计数查询条件：unreadOnly 决定「未读候选 / 7 天全部」；
+// FeedID / FolderID 来自第一栏选中订阅或文件夹（文件夹覆盖整棵子树），为空表示全量推荐。
+type RecommendQuery struct {
+	UnreadOnly bool
+	FeedID     *int64
+	FolderID   *int64
+}
+
+// RecommendCountResult 推荐计数结果：Total 为当前查询范围（含订阅/文件夹筛选）的条数；
+// FeedCounts 为未叠加订阅/文件夹筛选时各订阅在推荐范围内的条数（第一栏「参与推荐的订阅」用）。
+type RecommendCountResult struct {
+	Total      int
+	FeedCounts map[int64]int
+}
+
 // recommendEntryRepository 推荐服务对条目仓储的窄接口。
 type recommendEntryRepository interface {
 	ListRecommendedCandidates(ctx context.Context, since time.Time, limit int) ([]repository.RecommendedCandidate, error)
@@ -100,10 +115,24 @@ type recommendProfileSource interface {
 	GetReadingProfile(ctx context.Context) (*ReadingProfile, error)
 }
 
+// recommendFolderFeedLister 可选能力：按文件夹子树取订阅 id（用于推荐列表按文件夹筛选的
+// 内存回退路径；具体仓储实现了 SQL 下推时不会再走这里）。
+// 不放进 recommendEntryRepository 主接口，避免只为推荐视图改动仓储接口与既有替身。
+type recommendFolderFeedLister interface {
+	ListFeedIDsByFolderSubtree(ctx context.Context, folderID int64) ([]int64, error)
+}
+
+// recommendScopedCandidateRepository 可选能力：在 SQL 层先按订阅/文件夹过滤再 LIMIT 取候选，
+// 避免全站前 500 条截断把目标订阅挤出推荐列表；未实现的替身仍走 filterCandidates 内存过滤回退。
+type recommendScopedCandidateRepository interface {
+	ListRecommendedCandidatesScoped(ctx context.Context, since time.Time, limit int, feedID, folderID *int64) ([]repository.RecommendedCandidate, error)
+	ListRecommendedAllScoped(ctx context.Context, since time.Time, limit int, feedID, folderID *int64) ([]repository.RecommendedCandidate, error)
+}
+
 // RecommendService 推荐视图 v1：候选过滤 → 打分 → 多样性 rerank → 理由生成。
 type RecommendService interface {
-	ListRecommended(ctx context.Context, limit, offset int, unreadOnly bool) (*RecommendResult, error)
-	CountRecommended(ctx context.Context, unreadOnly bool) (int, error)
+	ListRecommended(ctx context.Context, limit, offset int, query RecommendQuery) (*RecommendResult, error)
+	CountRecommended(ctx context.Context, query RecommendQuery) (*RecommendCountResult, error)
 	// ListRecommendedFolded / CountRecommendedFolded：推荐折叠页脚（与推荐候选同 7 天窗、排除静音/已反馈）。
 	ListRecommendedFolded(ctx context.Context, limit, offset int) (*RecommendFoldedResult, error)
 	CountRecommendedFolded(ctx context.Context) (int, error)
@@ -133,7 +162,7 @@ type scoredEntry struct {
 }
 
 // ListRecommended 取条目（unreadOnly=true 未读候选；false 返回 7 天窗内未读+已读全部）→ 打分 → 排序 → 多样性 rerank → 分页。
-func (s *recommendService) ListRecommended(ctx context.Context, limit, offset int, unreadOnly bool) (*RecommendResult, error) {
+func (s *recommendService) ListRecommended(ctx context.Context, limit, offset int, query RecommendQuery) (*RecommendResult, error) {
 	if limit <= 0 {
 		limit = recommendListDfltLimit
 	}
@@ -155,19 +184,31 @@ func (s *recommendService) ListRecommended(ctx context.Context, limit, offset in
 	basic := profileEmpty
 	profileHash := HashReadingProfile(profile)
 
-	candidates, err := s.entries.ListRecommendedCandidates(ctx, since, recommendCandidateLimit)
+	candidates, preFiltered, err := s.loadRecommendedCandidates(ctx, since, recommendCandidateLimit, query, false)
 	if err != nil {
 		return nil, err
+	}
+	if !preFiltered {
+		candidates, err = s.filterCandidates(ctx, candidates, query)
+		if err != nil {
+			return nil, err
+		}
 	}
 	candidateTotal := len(candidates)
 
 	listed := candidates
-	if !unreadOnly {
+	if !query.UnreadOnly {
 		// 对齐普通视图「全部」语义：7 天窗内未读+已读全部（仅排除 muted/folded；
 		// interested / not_interested 只是标记，保留在列表里）。
-		allEntries, allErr := s.entries.ListRecommendedAll(ctx, since, recommendCandidateLimit)
+		allEntries, allPreFiltered, allErr := s.loadRecommendedCandidates(ctx, since, recommendCandidateLimit, query, true)
 		if allErr != nil {
 			return nil, allErr
+		}
+		if !allPreFiltered {
+			allEntries, allErr = s.filterCandidates(ctx, allEntries, query)
+			if allErr != nil {
+				return nil, allErr
+			}
 		}
 		listed = allEntries
 	}
@@ -250,21 +291,99 @@ func (s *recommendService) ListRecommended(ctx context.Context, limit, offset in
 }
 
 // CountRecommended 返回与列表同口径的条目总数（unreadOnly=true 未读候选；false 7 天窗全部）；不打分、不 rerank。
-func (s *recommendService) CountRecommended(ctx context.Context, unreadOnly bool) (int, error) {
+// 同时返回各订阅的参与条数（不叠加 FeedID/FolderID 筛选），供第一栏只展示「当前有推荐的订阅」。
+func (s *recommendService) CountRecommended(ctx context.Context, query RecommendQuery) (*RecommendCountResult, error) {
 	now := s.now()
 	since := now.Add(-recommendCandidateWindow)
-	if unreadOnly {
-		candidates, err := s.entries.ListRecommendedCandidates(ctx, since, recommendCandidateLimit)
-		if err != nil {
-			return 0, err
-		}
-		return len(candidates), nil
+	var source []repository.RecommendedCandidate
+	var err error
+	if query.UnreadOnly {
+		source, err = s.entries.ListRecommendedCandidates(ctx, since, recommendCandidateLimit)
+	} else {
+		source, err = s.entries.ListRecommendedAll(ctx, since, recommendCandidateLimit)
 	}
-	allEntries, err := s.entries.ListRecommendedAll(ctx, since, recommendCandidateLimit)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return len(allEntries), nil
+	feedCounts := make(map[int64]int)
+	for _, cand := range source {
+		feedCounts[cand.Entry.FeedID]++
+	}
+	filtered := source
+	if query.FeedID != nil || query.FolderID != nil {
+		var preFiltered bool
+		filtered, preFiltered, err = s.loadRecommendedCandidates(ctx, since, recommendCandidateLimit, query, !query.UnreadOnly)
+		if err != nil {
+			return nil, err
+		}
+		if !preFiltered {
+			filtered, err = s.filterCandidates(ctx, source, query)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return &RecommendCountResult{Total: len(filtered), FeedCounts: feedCounts}, nil
+}
+
+// loadRecommendedCandidates 取推荐候选；选中订阅/文件夹且仓储支持下推时在 SQL 里过滤后再 LIMIT
+// （preFiltered=true，调用方无需再做内存过滤），否则返回全站候选由调用方 filterCandidates。
+func (s *recommendService) loadRecommendedCandidates(ctx context.Context, since time.Time, limit int, query RecommendQuery, all bool) ([]repository.RecommendedCandidate, bool, error) {
+	if query.FeedID != nil || query.FolderID != nil {
+		if scoped, ok := s.entries.(recommendScopedCandidateRepository); ok {
+			var (
+				out []repository.RecommendedCandidate
+				err error
+			)
+			if all {
+				out, err = scoped.ListRecommendedAllScoped(ctx, since, limit, query.FeedID, query.FolderID)
+			} else {
+				out, err = scoped.ListRecommendedCandidatesScoped(ctx, since, limit, query.FeedID, query.FolderID)
+			}
+			return out, true, err
+		}
+	}
+	var (
+		out []repository.RecommendedCandidate
+		err error
+	)
+	if all {
+		out, err = s.entries.ListRecommendedAll(ctx, since, limit)
+	} else {
+		out, err = s.entries.ListRecommendedCandidates(ctx, since, limit)
+	}
+	return out, false, err
+}
+
+// filterCandidates 按第一栏选中的订阅/文件夹过滤推荐候选；文件夹展开为整棵子树内的订阅 id。
+func (s *recommendService) filterCandidates(ctx context.Context, candidates []repository.RecommendedCandidate, query RecommendQuery) ([]repository.RecommendedCandidate, error) {
+	if query.FeedID == nil && query.FolderID == nil {
+		return candidates, nil
+	}
+	var allowed map[int64]bool
+	if query.FolderID != nil {
+		allowed = make(map[int64]bool)
+		if lister, ok := s.entries.(recommendFolderFeedLister); ok {
+			feedIDs, err := lister.ListFeedIDsByFolderSubtree(ctx, *query.FolderID)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range feedIDs {
+				allowed[id] = true
+			}
+		}
+	}
+	out := make([]repository.RecommendedCandidate, 0, len(candidates))
+	for _, cand := range candidates {
+		if query.FeedID != nil && cand.Entry.FeedID != *query.FeedID {
+			continue
+		}
+		if allowed != nil && !allowed[cand.Entry.FeedID] {
+			continue
+		}
+		out = append(out, cand)
+	}
+	return out, nil
 }
 
 // ListRecommendedFolded 返回推荐折叠页脚：推荐候选口径（7 天窗、未静音、未标 interested/not_interested）

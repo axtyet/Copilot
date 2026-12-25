@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -73,6 +74,9 @@ const TypeFallback = core.TypeFallback
 // TypeSmart is Linker's smart outbound: the member that scores best on
 // recent real connections and health checks.
 const TypeSmart = core.TypeSmart
+
+// TypeAmneziaWG is a WireGuard line with AmneziaWG settings.
+const TypeAmneziaWG = core.TypeAmneziaWG
 
 // TypeTailscaleDNS queries an external Tailscale client's Quad100 resolver
 // through a verified interface. Only Linker's embedded core implements it.
@@ -228,6 +232,10 @@ type Options struct {
 	// interface (with a warning), for a core that does not take a line
 	// binding the unspecified address (an older Linker Helper).
 	NoUnboundDial bool
+	// NoXHTTP turns XHTTP lines into lines that refuse connections (with a
+	// warning), for a core that does not run them (a Linker Helper built
+	// without them, or too old to know them).
+	NoXHTTP bool
 	// Self are the paths of Linker's own executable (the app or the
 	// daemon, the CLI is the same file). With IPv6 off in enhanced mode
 	// its own connections are not refused: IPv6 off is for the apps, and
@@ -453,14 +461,24 @@ func (c *compiler) run() (*Result, error) {
 	r := c.r
 	var outbounds, endpoints []any
 	for _, n := range r.Nodes {
-		nc, err := NodeConfig(n)
-		if err != nil {
-			return nil, err
+		var nc *NodeObjects
+		blocked := n.MissingCredentials
+		if c.opt.NoXHTTP && xhttp(n) {
+			c.warn("node %q: the Linker Helper does not run XHTTP lines (update it); the line refuses connections until then", n.Name)
+			nc, blocked = &NodeObjects{Outbounds: []obj{{"type": "block", "tag": n.Name}}}, true
+		} else {
+			var err error
+			if nc, err = NodeConfig(n); err != nil {
+				return nil, err
+			}
+			if c.opt.Platform == PlatformAndroid {
+				unbatchedWireGuard(nc.Endpoint)
+			}
 		}
 		for _, w := range nc.Warnings {
 			c.warn("node %q: %s", n.Name, w)
 		}
-		if v := r.Chains[n.Name]; v != "" && !n.MissingCredentials {
+		if v := r.Chains[n.Name]; v != "" && !blocked {
 			// (A node without credentials is a block outbound, which has
 			// no detour: it goes nowhere, through nothing.)
 			// Proxy chain: the node's own connection goes out via v. For a
@@ -1719,11 +1737,65 @@ func NodeConfig(n node.Node) (*NodeObjects, error) {
 			"version": st.Version, "password": st.Password, "tls": t,
 		})
 	}
+	if xhttp(n) {
+		if n.Flow != "" {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("flow %q does not work over xhttp and is left out", n.Flow))
+		}
+		if _, dropped := xhttpExtra(n.Transport.Extra); len(dropped) > 0 {
+			res.Warnings = append(res.Warnings, "xhttp settings not supported and left out: "+strings.Join(dropped, ", "))
+		}
+	}
 	if n.Type == node.TypeSnell && n.Version == 5 {
 		res.Warnings = append(res.Warnings, "snell v5 connects with the v4 protocol, which v5 servers accept")
 	}
 	return res, nil
 }
+
+// xhttpExtra is the part of an xhttp "extra" the core takes
+// (node.XHTTPExtraKeys), and the names of what it leaves out:
+// downloadSettings (a separate download server), settings of newer Xray
+// versions, nested objects where a value belongs.
+func xhttpExtra(extra map[string]any) (obj, []string) {
+	out := obj{}
+	var dropped []string
+	scalar := func(v any) bool {
+		switch v.(type) {
+		case string, bool, float64, int, int64:
+			return true
+		}
+		return false
+	}
+	for k, v := range extra {
+		switch {
+		case k == "xmux":
+			m, ok := v.(map[string]any)
+			if !ok {
+				dropped = append(dropped, k)
+				continue
+			}
+			x := obj{}
+			for xk, xv := range m {
+				if contains(node.XHTTPXMUXKeys, xk) && scalar(xv) {
+					x[xk] = xv
+				} else {
+					dropped = append(dropped, "xmux."+xk)
+				}
+			}
+			if len(x) > 0 {
+				out[k] = x
+			}
+		case contains(node.XHTTPExtraKeys, k) && scalar(v):
+			out[k] = v
+		default:
+			dropped = append(dropped, k)
+		}
+	}
+	sort.Strings(dropped)
+	return out, dropped
+}
+
+// xhttp reports whether n is a line over the xhttp transport.
+func xhttp(n node.Node) bool { return n.Transport != nil && n.Transport.Type == "xhttp" }
 
 // serverPorts turns "20000-30000" into sing-box's "20000:30000".
 func serverPorts(ports []string) []string {
@@ -1774,7 +1846,82 @@ func wireGuardEndpoint(n node.Node) obj {
 		peers = append(peers, po)
 	}
 	e["peers"] = peers
+	if a := w.Amnezia; !a.Plain() {
+		e["type"] = TypeAmneziaWG
+		e["amnezia"] = amneziaOptions(a)
+	}
 	return e
+}
+
+// unbatchedWireGuard moves a plain WireGuard line to the AmneziaWG
+// endpoint with every AmneziaWG setting off, which is WireGuard on the
+// wire. sing-box's endpoint reads and writes UDP in batches of 128 on
+// Linux and Android, and two of its routines each keep a batch of 64 KB
+// buffers for as long as the line runs: about 16 MB per line, and every
+// line of the profile runs. The AmneziaWG endpoint's UDP goes one packet
+// at a time, about 1.5 MB per line. On iOS sing-box's batch is 1 and its
+// buffers 1700 bytes, and desktops have the memory, so this is for Android
+// only. A line with WARP's reserved bytes stays on sing-box's endpoint:
+// the AmneziaWG endpoint does not write them.
+func unbatchedWireGuard(e obj) {
+	if e == nil || e["type"] != "wireguard" {
+		return
+	}
+	for _, p := range e["peers"].([]any) {
+		if _, ok := p.(obj)["reserved"]; ok {
+			return
+		}
+	}
+	e["type"] = TypeAmneziaWG
+	e["amnezia"] = obj{}
+}
+
+// amneziaOptions are a line's AmneziaWG settings as the core's endpoint
+// takes them (internal/core/singbox/amneziawg.go).
+func amneziaOptions(a *node.Amnezia) obj {
+	o := obj{}
+	set := func(k string, v any) {
+		switch v := v.(type) {
+		case int:
+			if v != 0 {
+				o[k] = v
+			}
+		case string:
+			if v != "" {
+				o[k] = v
+			}
+		case bool:
+			if v {
+				o[k] = v
+			}
+		}
+	}
+	set("jc", a.Jc)
+	set("jmin", a.Jmin)
+	set("jmax", a.Jmax)
+	set("s1", a.S1)
+	set("s2", a.S2)
+	set("s3", a.S3)
+	set("s4", a.S4)
+	set("h1", a.H1)
+	set("h2", a.H2)
+	set("h3", a.H3)
+	set("h4", a.H4)
+	set("i1", a.I1)
+	set("i2", a.I2)
+	set("i3", a.I3)
+	set("i4", a.I4)
+	set("i5", a.I5)
+	set("header_protection_key", a.HeaderProtectionKey)
+	set("content_padding_addition", a.ContentPaddingAddition)
+	set("rekey_after_time", a.RekeyAfterTime)
+	set("rekey_timeout", a.RekeyTimeout)
+	set("reject_after_time", a.RejectAfterTime)
+	set("keepalive_timeout", a.KeepaliveTimeout)
+	set("max_handshake_attempts", a.MaxHandshakeAttempts)
+	set("random_trailers", a.RandomTrailers)
+	set("disable_cookies", a.DisableCookies)
+	return o
 }
 
 // Outbound converts one node into its main sing-box outbound (see
@@ -1810,6 +1957,13 @@ func Outbound(n node.Node) (obj, error) {
 	case node.TypeVLESS:
 		o["type"] = "vless"
 		o["uuid"] = n.UUID
+		if xhttp(n) {
+			// Xray carries it (core.TypeXHTTP); Vision needs a raw TLS
+			// stream, which XHTTP is not, so a flow is left out
+			// (NodeConfig warns).
+			o["type"] = core.TypeXHTTP
+			break
+		}
 		if n.Flow != "" {
 			o["flow"] = n.Flow
 		}
@@ -2050,6 +2204,25 @@ func transportOptions(n node.Node) (obj, error) {
 		}
 		if tr.Path != "" {
 			t["path"] = tr.Path
+		}
+		return t, nil
+	case "xhttp":
+		t := obj{"type": "xhttp"}
+		extra, _ := xhttpExtra(tr.Extra)
+		if tr.Host != "" {
+			t["host"] = tr.Host
+		}
+		if tr.Path != "" {
+			t["path"] = tr.Path
+		}
+		if tr.Mode != "" {
+			t["mode"] = tr.Mode
+		}
+		if len(tr.Headers) > 0 {
+			t["headers"] = tr.Headers
+		}
+		if len(extra) > 0 {
+			t["extra"] = extra
 		}
 		return t, nil
 	case "httpupgrade":

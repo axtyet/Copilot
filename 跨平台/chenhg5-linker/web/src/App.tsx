@@ -206,7 +206,7 @@ export default function App() {
         }`}
       >
         <Icon size={compact ? 15 : 16} strokeWidth={active ? 2.1 : 1.7} className={active ? "text-accent2" : ""} />
-        <span className="flex-1 text-left">{t(p.label)}</span>
+        <span className="flex-1 text-start">{t(p.label)}</span>
         {p.id === "subscriptions" && <Dot why={subDot} />}
         {p.id === "requests" && running && traffic && traffic.connections > 0 && (
           <span className="rounded-full bg-fg/[0.07] px-1.5 text-[10px] tabular-nums text-muted">{traffic.connections}</span>
@@ -249,8 +249,8 @@ export default function App() {
             aria-expanded={showAdvanced}
             title={showAdvanced ? undefined : subDot}
           >
-            <span className="flex-1 text-left">{t("nav.advanced")}</span>
-            {!showAdvanced && <Dot why={subDot} className="mr-2" />}
+            <span className="flex-1 text-start">{t("nav.advanced")}</span>
+            {!showAdvanced && <Dot why={subDot} className="me-2" />}
             <ChevronRight size={14} className={`transition-transform ${showAdvanced ? "rotate-90" : ""}`} />
           </button>
           {showAdvanced && (

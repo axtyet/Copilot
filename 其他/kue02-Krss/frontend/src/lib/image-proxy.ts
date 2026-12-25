@@ -97,3 +97,23 @@ export function getProxiedAudioUrl(src: string, articleUrl?: string): string {
   }
   return url;
 }
+
+/**
+ * 视频代理地址：与图片同一接口（支持 Range 206 流式与 video/*）。
+ *
+ * 网页同源构建靠 cookie 鉴权，但 cookie 可能被其它实例的 JWT secret 顶失效；App 自定义
+ * scheme 里 `<video>` 又带不了 Authorization 头、跨站也不带 cookie。因此网页与 App 构建
+ * 都把登录 token 附在查询串里（后端只对只读的 /api/proxy/image/* 认 query token，访问日志
+ * 只记 path、不落查询串）。token 缺失就不附；已有 `?ref=` 时用 `&` 拼接。
+ */
+export function getProxiedVideoUrl(src: string, articleUrl?: string): string {
+  let url = getProxiedImageUrl(src, articleUrl);
+  if (url.startsWith("data:")) {
+    return url;
+  }
+  const token = readLocalValue(LS_KEYS.authToken);
+  if (token) {
+    url += `${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+  }
+  return url;
+}

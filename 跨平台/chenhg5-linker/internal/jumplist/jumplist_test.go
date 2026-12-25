@@ -17,6 +17,7 @@ func TestTasks(t *testing.T) {
 		{i18n.En, []string{"Rule Mode", "Global Mode", "Direct Mode", "", "Open Linker", "Quit Linker"}, "Switch Linker to Rule Mode"},
 		{i18n.Zh, []string{"规则模式", "全局模式", "直连模式", "", "打开 Linker", "退出 Linker"}, "将 Linker 切换到规则模式"},
 		{i18n.ZhTW, []string{"規則模式", "全域模式", "直連模式", "", "開啟 Linker", "結束 Linker"}, "將 Linker 切換到規則模式"},
+		{i18n.Ru, []string{"Режим: Правила", "Режим: Глобально", "Режим: Напрямую", "", "Открыть Linker", "Завершить Linker"}, "Linker — Режим: Правила"},
 	} {
 		tasks := Tasks(c.lang, "Linker")
 		if len(tasks) != len(c.titles) {

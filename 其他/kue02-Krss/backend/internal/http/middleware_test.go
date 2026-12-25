@@ -44,6 +44,7 @@ func TestJWTAuthMiddleware(t *testing.T) {
 		c := e.NewContext(req, rec)
 
 		mockAuth.EXPECT().ValidateToken("invalid-token").Return(false, nil)
+		mockAuth.EXPECT().ValidateToken("stale-cookie").Return(false, nil)
 
 		err := middleware(handler)(c)
 		require.NoError(t, err)
@@ -122,6 +123,101 @@ func TestJWTAuthMiddleware(t *testing.T) {
 		err := middleware(handler)(c)
 		require.NoError(t, err)
 		require.Equal(t, http.StatusUnauthorized, rec.Code)
+	})
+}
+
+// TestJWTAuthMiddleware_TokenFallbackOrder 媒体代理路径按 Authorization → cookie → query
+// 的顺序取第一个有效 token；前面的来源无效时继续回退后面的，任一有效即放行且不清 cookie。
+func TestJWTAuthMiddleware_TokenFallbackOrder(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	mockAuth := mock.NewMockAuthService(ctrl)
+	middleware := gh.JWTAuthMiddleware(mockAuth)
+	e := echo.New()
+	handler := func(c echo.Context) error { return c.String(http.StatusOK, "ok") }
+
+	call := func(req *http.Request) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		require.NoError(t, middleware(handler)(e.NewContext(req, rec)))
+		return rec
+	}
+
+	// ① cookie 失效、query token 有效：放行，且不能清掉 cookie。
+	t.Run("InvalidCookieFallsBackToQuery", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/proxy/image/abc?token=query-token", nil)
+		req.AddCookie(&http.Cookie{Name: gh.AuthCookieName, Value: "stale-cookie"})
+		mockAuth.EXPECT().ValidateToken("stale-cookie").Return(false, nil)
+		mockAuth.EXPECT().ValidateToken("query-token").Return(true, nil)
+
+		rec := call(req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		for _, cookie := range rec.Result().Cookies() {
+			require.NotEqual(t, gh.AuthCookieName, cookie.Name, "有效放行时不许清 cookie")
+		}
+	})
+
+	// ② Authorization 失效、cookie 有效：放行（媒体路径与非媒体路径都回退 cookie）。
+	t.Run("InvalidHeaderFallsBackToCookie", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/proxy/image/abc", nil)
+		req.Header.Set("Authorization", "Bearer bad-header")
+		req.AddCookie(&http.Cookie{Name: gh.AuthCookieName, Value: "cookie-token"})
+		mockAuth.EXPECT().ValidateToken("bad-header").Return(false, nil)
+		mockAuth.EXPECT().ValidateToken("cookie-token").Return(true, nil)
+
+		rec := call(req)
+		require.Equal(t, http.StatusOK, rec.Code)
+	})
+
+	// ③ Authorization 失效、cookie 也失效，query 有效：放行。
+	t.Run("InvalidHeaderAndCookieFallbackToQuery", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/proxy/image/abc?token=query-token", nil)
+		req.Header.Set("Authorization", "Bearer bad-header")
+		req.AddCookie(&http.Cookie{Name: gh.AuthCookieName, Value: "stale-cookie"})
+		mockAuth.EXPECT().ValidateToken("bad-header").Return(false, nil)
+		mockAuth.EXPECT().ValidateToken("stale-cookie").Return(false, nil)
+		mockAuth.EXPECT().ValidateToken("query-token").Return(true, nil)
+
+		rec := call(req)
+		require.Equal(t, http.StatusOK, rec.Code)
+	})
+
+	// ④ 媒体路径三个来源全无效：401 并清 cookie。
+	t.Run("AllInvalidClearsCookie", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/proxy/image/abc?token=bad-query", nil)
+		req.Header.Set("Authorization", "Bearer bad-header")
+		req.AddCookie(&http.Cookie{Name: gh.AuthCookieName, Value: "stale-cookie"})
+		mockAuth.EXPECT().ValidateToken("bad-header").Return(false, nil)
+		mockAuth.EXPECT().ValidateToken("stale-cookie").Return(false, nil)
+		mockAuth.EXPECT().ValidateToken("bad-query").Return(false, nil)
+
+		rec := call(req)
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+		var cleared *http.Cookie
+		for _, cookie := range rec.Result().Cookies() {
+			if cookie.Name == gh.AuthCookieName {
+				cleared = cookie
+			}
+		}
+		require.NotNil(t, cleared)
+		require.Equal(t, -1, cleared.MaxAge)
+	})
+
+	// ⑤ 非媒体路径：query token 即使有效也不认（header/cookie 都缺 → 401）。
+	t.Run("QueryTokenIgnoredOutsideMedia", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/entries?token=query-token", nil)
+		rec := call(req)
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+	})
+
+	// ⑥ ValidateToken 报错等价于无效：继续回退下一个来源。
+	t.Run("ValidateErrorFallsBackToNext", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/proxy/image/abc?token=query-token", nil)
+		req.AddCookie(&http.Cookie{Name: gh.AuthCookieName, Value: "stale-cookie"})
+		mockAuth.EXPECT().ValidateToken("stale-cookie").Return(false, errors.New("boom"))
+		mockAuth.EXPECT().ValidateToken("query-token").Return(true, nil)
+
+		rec := call(req)
+		require.Equal(t, http.StatusOK, rec.Code)
 	})
 }
 

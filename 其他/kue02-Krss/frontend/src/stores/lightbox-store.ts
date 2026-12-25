@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { Entry, Feed } from "@/types/api";
+import type { Entry, Feed, ListViewType } from "@/types/api";
 
 /** 画廊里的一项 = 图片视图里的一个条目（它可能自带多张图） */
 export interface LightboxGalleryItem {
@@ -20,6 +20,8 @@ interface LightboxState {
    */
   gallery: LightboxGalleryItem[];
   galleryIndex: number;
+  /** 已读判定按哪个视图解析（缺省 picture；推荐流打开时传 recommended） */
+  readDecisionView: ListViewType | null;
 
   open: (
     entry: Entry,
@@ -27,6 +29,7 @@ interface LightboxState {
     images: string[],
     startIndex?: number,
     gallery?: LightboxGalleryItem[],
+    readDecisionView?: ListViewType,
   ) => void;
   close: () => void;
   reset: () => void;
@@ -44,12 +47,13 @@ const initialState = {
   currentIndex: 0,
   gallery: [] as LightboxGalleryItem[],
   galleryIndex: 0,
+  readDecisionView: null as ListViewType | null,
 };
 
 export const useLightboxStore = create<LightboxState>((set, get) => ({
   ...initialState,
 
-  open: (entry, feed, images, startIndex = 0, gallery) => {
+  open: (entry, feed, images, startIndex = 0, gallery, readDecisionView) => {
     const list: LightboxGalleryItem[] = gallery?.length
       ? gallery
       : [{ entry, feed, images }];
@@ -62,6 +66,7 @@ export const useLightboxStore = create<LightboxState>((set, get) => ({
       currentIndex: startIndex,
       gallery: list,
       galleryIndex: index >= 0 ? index : 0,
+      readDecisionView: readDecisionView ?? null,
     });
   },
 

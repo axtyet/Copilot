@@ -1,25 +1,62 @@
 package daemon
 
 import (
-	"github.com/chenhg5/linker/internal/route"
+	"slices"
 	"testing"
 
 	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/route"
+	"github.com/chenhg5/linker/internal/sitecheck"
 )
 
-func TestChinaDirect(t *testing.T) {
-	for rules, want := range map[string]bool{
-		"GEOSITE,cn,DIRECT":                       true,
-		"GEOIP,CN,DIRECT":                         true,
-		"AND,((GEOSITE,cn),(NETWORK,tcp)),DIRECT": true,
-		"GEOSITE,cn,Proxy":                        false,
-		"GEOSITE,google,DIRECT":                   false,
+func TestLocalDirect(t *testing.T) {
+	for rules, want := range map[string][]string{
+		"GEOSITE,cn,DIRECT":                       {"cn"},
+		"GEOIP,CN,DIRECT":                         {"cn"},
+		"AND,((GEOSITE,cn),(NETWORK,tcp)),DIRECT": {"cn"},
+		"GEOSITE,category-ru,DIRECT":              {"ru"},
+		"OR,((GEOIP,ir),(GEOIP,ru)),DIRECT":       {"ru", "ir"},
+		"GEOIP,ir,Proxy":                          nil,
+		"GEOSITE,cn,Proxy":                        nil,
+		"GEOSITE,google,DIRECT":                   nil,
 	} {
 		p := &profile.Profile{Rules: []string{rules, "MATCH,Proxy"}}
-		if got := chinaDirect(p); got != want {
+		if got := localDirect(p); !slices.Equal(got, want) {
 			t.Errorf("%s: %v, want %v", rules, got, want)
 		}
+	}
+}
+
+func TestUsualSites(t *testing.T) {
+	for _, c := range []struct {
+		direct []string
+		local  []string
+	}{
+		{nil, []string{"baidu", "bilibili"}}, // no country's sites go directly
+		{[]string{"cn"}, []string{"baidu", "bilibili"}},
+		{[]string{"ru"}, []string{"yandex", "vk"}},
+		{[]string{"cn", "ir"}, []string{"baidu", "bilibili", "digikala", "aparat"}},
+	} {
+		var got []string
+		for _, x := range usualSites(sitecheck.Sites, c.direct) {
+			got = append(got, x.ID)
+		}
+		if want := append(slices.Clone(c.local), "google", "youtube", "github", "chatgpt", "claude"); !slices.Equal(got, want) {
+			t.Errorf("%v: %v, want %v", c.direct, got, want)
+		}
+	}
+}
+
+func TestLocalTargets(t *testing.T) {
+	if got := localTargets([]string{"cn"}); !slices.Equal(got, LocalTargets) {
+		t.Errorf("China: %v", got)
+	}
+	if got := localTargets([]string{"ru"}); got[0] != russiaTargets[0] || got[1] != "1.1.1.1:443" || len(got) != 5 {
+		t.Errorf("Russia: %v", got)
+	}
+	if got := localTargets([]string{"ir"}); got[0] != "1.1.1.1:443" || got[2] != LocalTargets[0] || len(got) != 4 {
+		t.Errorf("Iran: %v", got)
 	}
 }
 

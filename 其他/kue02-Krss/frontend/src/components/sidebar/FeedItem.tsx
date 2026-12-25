@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/tooltip";
 import { RssIcon, ErrorIcon } from "@/components/ui/icons";
 import { FeedContextMenuItems } from "@/components/feed/FeedContextMenuItems";
+import { ContentTypeBadge } from "@/components/ui/content-type-badge";
 import { ListBox, Label, Description } from "@heroui/react";
 import { useContextMenu } from "@/hooks/useContextMenu";
 import { useTranslation } from "react-i18next";
@@ -48,6 +49,8 @@ interface FeedItemProps {
   /** 拖拽用：所属文件夹 id（顶层为 undefined）与内容类型 */
   folderId?: string;
   contentType?: ContentType;
+  /** 推荐视图第一栏：行尾显示所属视图/类型标签（订阅来自各视图，避免看不出归属） */
+  showTypeBadge?: boolean;
   onRefresh?: (feedId: string) => void;
   onEdit?: (feedId: string) => void;
   onDelete?: (feedId: string) => void;
@@ -105,6 +108,7 @@ export function FeedItem({
   folders = [],
   folderId,
   contentType,
+  showTypeBadge = false,
   onRefresh,
   onEdit,
   onDelete,
@@ -248,9 +252,17 @@ export function FeedItem({
               </Tooltip>
             )}
           </div>
-          {unreadCount !== undefined && unreadCount > 0 && (
-            <span className="shrink-0 text-[0.7rem] font-medium tabular-nums text-muted-foreground">
-              {unreadCount}
+          {(showTypeBadge ||
+            (unreadCount !== undefined && unreadCount > 0)) && (
+            <span className="flex shrink-0 items-center gap-1.5">
+              {showTypeBadge && contentType && (
+                <ContentTypeBadge type={contentType} />
+              )}
+              {unreadCount !== undefined && unreadCount > 0 && (
+                <span className="shrink-0 text-[0.7rem] font-medium tabular-nums text-muted-foreground">
+                  {unreadCount}
+                </span>
+              )}
             </span>
           )}
     </>

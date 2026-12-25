@@ -199,6 +199,26 @@ describe("EntryListItem", () => {
     expect(chips.textContent).toContain("符合画像「关注 AI、编程」");
   });
 
+  it("推荐视图：类型标签与推荐理由在同一行（文章/社交共用结构）", () => {
+    const { container } = render(
+      <EntryListItem
+        entry={{
+          ...entry,
+          reasons: [{ type: "interest", label: "符合画像", impact: "positive" }],
+        }}
+        feed={feed}
+        isSelected={false}
+        onClick={vi.fn()}
+        showContentTypeBadge
+      />,
+    );
+    const badge = container.querySelector('[data-content-type-badge="article"]');
+    const chips = screen.getByTestId("entry-reason-chips");
+    expect(badge).not.toBeNull();
+    expect(badge!.parentElement).toBe(chips.parentElement);
+    expect(badge!.parentElement!.className).toContain("flex-wrap");
+  });
+
   it("keeps published time outside the truncated feed title", () => {
     render(
       <EntryListItem

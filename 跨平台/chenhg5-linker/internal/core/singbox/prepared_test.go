@@ -143,37 +143,51 @@ func TestCheckedBoxClosedUnlessStarted(t *testing.T) {
 }
 
 // TestKeptWireGuardReleased: checks of changing WireGuard configs, none
-// started, leak no network stacks once their boxes go.
+// started, leak no network stacks once their boxes go. The same holds for
+// AmneziaWG lines, and for plain WireGuard lines on Android, which run on
+// the AmneziaWG endpoint.
 func TestKeptWireGuardReleased(t *testing.T) {
 	defer func(d time.Duration) { preparedTTL = d }(preparedTTL)
 	preparedTTL = 200 * time.Millisecond
 	priv, pub := wgKey(t)
-	cfg := func(port int) []byte {
-		return compileProfile(t, fmt.Sprintf("mode: rule\nproxies:\n  - {name: WG, type: wireguard, server: 127.0.0.1, port: %d, wireguard: {private_key: %q, local_address: [10.0.0.2/32], peers: [{public_key: %q}]}}\ngroups:\n  - {name: P, type: select, proxies: [WG]}\nrules:\n  - MATCH,P\n", port, priv, pub), compile.Options{})
-	}
-	c := New()
-	wait := func() {
-		deadline := time.Now().Add(3 * time.Second)
-		for pendingBox(c) != nil && time.Now().Before(deadline) {
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
-	if err := c.Check(cfg(51820)); err != nil { // warm up lazily started runtime goroutines
-		t.Fatal(err)
-	}
-	wait()
-	before := runtime.NumGoroutine()
-	for i := 0; i < 5; i++ {
-		if err := c.Check(cfg(51821 + i)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wait()
-	deadline := time.Now().Add(3 * time.Second)
-	for runtime.NumGoroutine() > before+2 && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-	}
-	if after := runtime.NumGoroutine(); after > before+2 {
-		t.Fatalf("goroutines grew from %d to %d over 5 checks", before, after)
+	for _, k := range []struct {
+		name    string
+		amnezia string
+		opt     compile.Options
+	}{
+		{"WireGuard", "", compile.Options{}},
+		{"AmneziaWG", ", amnezia: {jc: 4, jmin: 40, jmax: 70, h1: 1020}", compile.Options{}},
+		{"WireGuard on Android", "", compile.Options{Platform: compile.PlatformAndroid}},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			cfg := func(port int) []byte {
+				return compileProfile(t, fmt.Sprintf("mode: rule\nproxies:\n  - {name: WG, type: wireguard, server: 127.0.0.1, port: %d, wireguard: {private_key: %q, local_address: [10.0.0.2/32], peers: [{public_key: %q}]%s}}\ngroups:\n  - {name: P, type: select, proxies: [WG]}\nrules:\n  - MATCH,P\n", port, priv, pub, k.amnezia), k.opt)
+			}
+			c := New()
+			wait := func() {
+				deadline := time.Now().Add(3 * time.Second)
+				for pendingBox(c) != nil && time.Now().Before(deadline) {
+					time.Sleep(20 * time.Millisecond)
+				}
+			}
+			if err := c.Check(cfg(51820)); err != nil { // warm up lazily started runtime goroutines
+				t.Fatal(err)
+			}
+			wait()
+			before := runtime.NumGoroutine()
+			for i := 0; i < 5; i++ {
+				if err := c.Check(cfg(51821 + i)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wait()
+			deadline := time.Now().Add(3 * time.Second)
+			for runtime.NumGoroutine() > before+2 && time.Now().Before(deadline) {
+				time.Sleep(50 * time.Millisecond)
+			}
+			if after := runtime.NumGoroutine(); after > before+2 {
+				t.Fatalf("goroutines grew from %d to %d over 5 checks", before, after)
+			}
+		})
 	}
 }

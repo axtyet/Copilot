@@ -52,7 +52,9 @@ func noticeOlderCopy(home, exe string) {
 	messageBox(appName(), i18n.Pick(appLang(),
 		"Linker is installed in the Start menu. The shortcut you opened starts an older copy:\n"+exe+"\n\nLinker started the installed one instead. You can pin Linker from the Start menu and delete the old shortcut.",
 		"Linker 已安装在「开始」菜单中。你打开的快捷方式启动的是一个旧版本：\n"+exe+"\n\nLinker 已改为启动安装好的版本。可以从「开始」菜单重新固定 Linker，并删除旧的快捷方式。",
-		"Linker 已安裝在「開始」功能表中。你開啟的捷徑啟動的是一個舊版本：\n"+exe+"\n\nLinker 已改為啟動安裝好的版本。可以從「開始」功能表重新釘選 Linker，並刪除舊的捷徑。"),
+		"Linker 已安裝在「開始」功能表中。你開啟的捷徑啟動的是一個舊版本：\n"+exe+"\n\nLinker 已改為啟動安裝好的版本。可以從「開始」功能表重新釘選 Linker，並刪除舊的捷徑。",
+		"Linker установлен в меню «Пуск». Ярлык, который вы открыли, запускает старую копию:\n"+exe+"\n\nВместо неё Linker запустил установленную версию. Закрепите Linker заново из меню «Пуск» и удалите старый ярлык.",
+		"Linker در منوی Start نصب است. میان‌بری که باز کردید یک نسخهٔ قدیمی را اجرا می‌کند:\n"+exe+"\n\nLinker به‌جای آن نسخهٔ نصب‌شده را اجرا کرد. Linker را دوباره از منوی Start سنجاق کنید و میان‌بر قدیمی را حذف کنید."),
 		mbIconInformation|mbSetForegrund)
 }
 

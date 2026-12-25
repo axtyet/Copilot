@@ -106,6 +106,27 @@ describe("update-check-store", () => {
     expect(useUpdateCheckStore.getState().result?.hasUpdate).toBe(true);
   });
 
+  it("force 不复用进行中的旧请求，等它结束后再真查一次", async () => {
+    let releaseFirst: (value: UpdateCheckResult) => void = () => {};
+    mocks.checkForUpdate
+      .mockReturnValueOnce(
+        new Promise<UpdateCheckResult>((resolve) => {
+          releaseFirst = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(result({ channel: "dev", latestVersion: "1.5.1" }));
+
+    const store = useUpdateCheckStore.getState();
+    const first = store.check();
+    const forced = store.check({ force: true });
+    releaseFirst(result({ channel: "stable", latestVersion: "1.5.0" }));
+    await Promise.all([first, forced]);
+
+    expect(mocks.checkForUpdate).toHaveBeenCalledTimes(2);
+    expect(useUpdateCheckStore.getState().result?.channel).toBe("dev");
+    expect(useUpdateCheckStore.getState().result?.latestVersion).toBe("1.5.1");
+  });
+
   it("429 归类为限流、404 归类为仓库不存在、其余归为通用失败", async () => {
     const store = useUpdateCheckStore.getState();
 

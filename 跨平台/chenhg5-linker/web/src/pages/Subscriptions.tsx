@@ -157,7 +157,7 @@ export default function Subscriptions() {
               <Layers size={18} />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="truncate font-medium">{scopeTitle(s)}</div>
+              <div dir="auto" className="truncate font-medium">{scopeTitle(s)}</div>
               <div className="text-[12px] text-warn">{t("ovr.orphan")}</div>
               <OverridesLink items={inScope(s)} label={t("ovr.link")} onOpen={() => setScope(s)} />
             </div>

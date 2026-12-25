@@ -8,11 +8,9 @@ import {
   formatClockTime,
   pickStuckDateKeys,
   localDayKey,
-  resolveTimelineCollapse,
   resolveTimelineGranularity,
   resolveTimelineTimeBasis,
   splitTimelineSections,
-  timelineCollapseClampLines,
   type TimelineRow,
 } from "./timeline-model";
 import type { Entry } from "@/types/api";
@@ -48,19 +46,10 @@ function kinds(rows: TimelineRow[]) {
 }
 
 describe("timeline-model · 档位解析", () => {
-  it("认不出的粒度 / 折叠档一律回默认（每小时 / 2 行）", () => {
+  it("认不出的粒度一律回默认（每小时）", () => {
     expect(resolveTimelineGranularity("weekly")).toBe("hour");
     expect(resolveTimelineGranularity(undefined)).toBe("hour");
     expect(resolveTimelineGranularity("minute")).toBe("minute");
-    expect(resolveTimelineCollapse("9")).toBe("2");
-    expect(resolveTimelineCollapse(null)).toBe("2");
-    expect(resolveTimelineCollapse("full")).toBe("full");
-  });
-
-  it("折叠档位 → 行数：1/2/3 有值，全文 = null（不折）", () => {
-    expect(timelineCollapseClampLines("1")).toBe(1);
-    expect(timelineCollapseClampLines("3")).toBe(3);
-    expect(timelineCollapseClampLines("full")).toBeNull();
   });
 });
 

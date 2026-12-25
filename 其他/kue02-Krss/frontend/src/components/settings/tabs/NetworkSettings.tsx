@@ -314,42 +314,52 @@ export function NetworkSettings() {
         )}
       </SectionCard>
 
-      {/* 按来源覆盖：订阅 / 文件夹各自覆盖全局代理，就近优先 */}
-      <SectionCard
-        icon={<ShieldCheck className="size-4" />}
-        title={t("proxy.section_title")}
-        description={t("proxy.section_description")}
-        action={
-          <Button
-            size="sm"
-            variant="outline"
-            onPress={() => setManagerOpen(true)}
-          >
-            {t("proxy.manage")}
-          </Button>
+      {/* 代理规则：按来源覆盖 + 域名级规则收进同一张卡（2026-12-25 设置页精简第一批） */}
+      <ProxyRulesSection
+        header={
+          <div className="py-2">
+            <div className="flex flex-wrap items-start justify-between gap-3 px-1">
+              <div className="flex min-w-0 flex-1 gap-3">
+                <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-[var(--radius)] bg-primary/10 text-primary">
+                  <ShieldCheck className="size-4" />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-medium text-foreground">
+                    {t("proxy.section_title")}
+                  </h3>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    {t("proxy.section_description")}
+                  </p>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onPress={() => setManagerOpen(true)}
+              >
+                {t("proxy.manage")}
+              </Button>
+            </div>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 px-1">
+              <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
+                {t("proxy.counts_folders", { count: counts.folders })}
+              </span>
+              <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
+                {t("proxy.counts_feeds", { count: counts.feeds })}
+              </span>
+              <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
+                {t("proxy.counts_proxied", { count: counts.proxiedFeeds })}
+              </span>
+              {/* 全局总开关没开：只有「单独指定」的来源能走代理，说清楚免得被当成 bug */}
+              {counts.known && !counts.globalEnabled && (
+                <span className="rounded-full border border-dashed border-border px-2 py-0.5 text-xs text-muted-foreground">
+                  {t("proxy.global_disabled_warning")}
+                </span>
+              )}
+            </div>
+          </div>
         }
-      >
-        <div className="flex flex-wrap items-center gap-2 px-1 py-2.5">
-          <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
-            {t("proxy.counts_folders", { count: counts.folders })}
-          </span>
-          <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
-            {t("proxy.counts_feeds", { count: counts.feeds })}
-          </span>
-          <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
-            {t("proxy.counts_proxied", { count: counts.proxiedFeeds })}
-          </span>
-          {/* 全局总开关没开：只有「单独指定」的来源能走代理，说清楚免得被当成 bug */}
-          {counts.known && !counts.globalEnabled && (
-            <span className="rounded-full border border-dashed border-border px-2 py-0.5 text-xs text-muted-foreground">
-              {t("proxy.global_disabled_warning")}
-            </span>
-          )}
-        </div>
-      </SectionCard>
-
-      {/* 域名级代理规则（代理作用域 · 迁移 45）：不依赖订阅，按目标域名生效 */}
-      <ProxyRulesSection />
+      />
 
       {/* 代理配置：关掉代理后收成一行摘要，点开仍能编辑；测试按钮不再被禁用区困住 */}
       <SectionCard

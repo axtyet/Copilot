@@ -16,6 +16,8 @@ import (
 type ImportWarning struct {
 	Item   string `json:"item"`
 	Reason string `json:"reason"`
+	// Code: as node.SkippedItem's, for a line Linker cannot connect with.
+	Code string `json:"code,omitempty"`
 }
 
 // FromClash converts a Clash / mihomo config into a Linker profile. Parts
@@ -72,7 +74,8 @@ func ClashForImport(body []byte) (*Profile, []ImportWarning, error) {
 	for _, cp := range c.Proxies {
 		n, err := node.FromClash(cp)
 		if err != nil {
-			warns = append(warns, ImportWarning{Item: "proxy " + fmt.Sprint(cp["name"]), Reason: err.Error()})
+			reason, code := node.ClashReason(fmt.Sprint(cp["name"]), err)
+			warns = append(warns, ImportWarning{Item: "proxy " + fmt.Sprint(cp["name"]), Reason: reason, Code: code})
 			continue
 		}
 		if known[n.Name] {

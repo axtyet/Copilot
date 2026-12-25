@@ -187,10 +187,16 @@ func (h *ProxyHandler) ProxyImage(c echo.Context) error {
 		}
 	}
 
-	// <video> 会带 Range 来取片段（拖动进度条），透传给上游并原样回 206
+	// <video>/<audio> 会带 Range 来取片段（拖动进度条），透传给上游并原样回 206。
 	rangeHeader := c.Request().Header.Get("Range")
 	if rangeHeader != "" {
 		return h.streamMedia(c, imageURL, refererURL, rangeHeader)
+	}
+
+	// 无 Range：音视频也走流式转发（不 ReadAll 整段进内存）；图片仍走缓冲路径
+	// （Content-Type 不可信时要靠完整字节嗅探 magic bytes）。
+	if service.IsStreamableMediaURL(imageURL) {
+		return h.streamMedia(c, imageURL, refererURL, "")
 	}
 
 	result, err := h.proxyService.FetchMedia(

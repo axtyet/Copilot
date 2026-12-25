@@ -37,6 +37,7 @@ import {
 import { PictureMasonry, Lightbox } from "@/components/picture-masonry";
 import { VideoGrid, VideoDetail } from "@/components/video";
 import { PodcastList, PodcastDetail, MiniPodcastPlayer } from "@/components/podcast";
+import { RecommendedDetail } from "@/components/recommend/RecommendedDetail";
 import { MobileTabBar } from "@/components/mobile/MobileTabBar";
 import { MobileEntryContentSwitch } from "@/components/mobile/MobileEntryContentSwitch";
 import {
@@ -461,7 +462,7 @@ function AuthenticatedApp() {
   }, [selection, jumpBackFromFeedId]);
 
   const handleSelectFolder = useCallback(
-    (folderId: string, folderType?: ContentType) => {
+    (folderId: string, folderType?: ListViewType) => {
       const type = folderType ?? contentType;
       jumpToTopOnWeb(selectionScrollKey({ type: "folder", folderId }, type));
       closeSidebar();
@@ -711,6 +712,11 @@ function AuthenticatedApp() {
    * 三栏布局让出第三栏；移动端同样走这份内联合列（不再用详情页盖上来）。
    */
   const articlePushDirection = useUISettingKey("articlePushDirection");
+  /** 内容区白色背景：两栏视图的详情浮层要跟主内容面板同底色，开关关闭时透出页面底色。 */
+  const contentPanelBackground = useUISettingKey("contentPanelBackground") ?? true;
+  const detailPaneBackgroundClass = contentPanelBackground
+    ? "bg-card"
+    : "bg-background";
   const isArticleInlineLayout =
     contentType === "article" && articlePushDirection === "down" && !isMobile;
   /** 移动端详情页的推入方向：从右（水平）或 从下/向下（垂直上推，覆盖列表） */
@@ -837,20 +843,35 @@ function AuthenticatedApp() {
 
   const mobileEntryContent = retainedDetailEntryId ? (
     <MobileEntryContentSwitch entryId={retainedDetailEntryId}>
-      <Suspense fallback={<EntryContentFallback />}>
-        <LazyEntryContent
+      {contentType === "recommended" ? (
+        <RecommendedDetail
           key={retainedDetailEntryId}
           entryId={retainedDetailEntryId}
-          contentType={contentType}
           isMobile
+          onBack={handleMobileBack}
+          onSelectFeedFromEntry={handleJumpToFeed}
           tocSide={tocSide}
           tocDefaultExpanded={tocDefaultExpanded}
           tocOffsetY={tocOffsetY}
           tocPinned={tocPinned}
           onTocChange={handleTocChange}
-          onBack={handleMobileBack}
         />
-      </Suspense>
+      ) : (
+        <Suspense fallback={<EntryContentFallback />}>
+          <LazyEntryContent
+            key={retainedDetailEntryId}
+            entryId={retainedDetailEntryId}
+            contentType={contentType}
+            isMobile
+            tocSide={tocSide}
+            tocDefaultExpanded={tocDefaultExpanded}
+            tocOffsetY={tocOffsetY}
+            tocPinned={tocPinned}
+            onTocChange={handleTocChange}
+            onBack={handleMobileBack}
+          />
+        </Suspense>
+      )}
     </MobileEntryContentSwitch>
   ) : (
     <EntryContentPlaceholder message={t("entry.select_article")} />
@@ -1375,8 +1396,9 @@ function AuthenticatedApp() {
           />
         ) : null}
         <ScrollToTopZone />
-        {/* Lightbox for picture mode */}
+        {/* Lightbox for picture mode（推荐视图混排里的照片叠卡也用同一个灯箱） */}
         {contentType === "picture" && <Lightbox />}
+        {contentType === "recommended" && <Lightbox />}
         {/* ImagePreview for article/notification mode */}
         {contentType !== "picture" && (
           <>
@@ -1493,7 +1515,7 @@ function AuthenticatedApp() {
               </section>
 
               {selectedEntryId && (
-                <section className="absolute inset-0 z-10 overflow-hidden bg-background">
+                <section className={cn("absolute inset-0 z-10 overflow-hidden", detailPaneBackgroundClass)}>
                   <Suspense fallback={<EntryContentFallback />}>
                     <LazyEntryContent
                       key={selectedEntryId}
@@ -1520,6 +1542,78 @@ function AuthenticatedApp() {
           onOpenChange={(open) => shortcutsHelp.set(open)}
         />
         <SearchModal open={isSearchOpen} onOpenChange={setIsSearchOpen} />
+      </>
+    );
+  }
+
+  // Desktop recommended mode —— 两栏（侧栏 + 混排流），没有常驻第三栏；
+  // 列表常驻不卸载，点某条只在流上盖一层详情，并按被点条目所属类型复用对应详情样式。
+  if (contentType === "recommended") {
+    return (
+      <>
+        <ThreeColumnLayout
+          sidebar={sidebarContent}
+          list={null}
+          content={
+            <div className="relative h-full min-h-0">
+              <section
+                className={cn(
+                  "h-full min-h-0",
+                  selectedEntryId && "pointer-events-none select-none",
+                )}
+                aria-hidden={selectedEntryId ? true : undefined}
+                inert={selectedEntryId ? true : undefined}
+              >
+                <EntryList
+                  selection={selection}
+                  selectedEntryId={selectedEntryId}
+                  onSelectEntry={selectEntry}
+                  onMarkAllRead={handleMarkAllRead}
+                  unreadOnly={unreadOnly}
+                  onToggleUnreadOnly={toggleUnreadOnly}
+                  onToggleStarredViewOnly={handleToggleStarredViewOnly}
+                  onCloseEntry={() => selectEntry(null)}
+                  contentType={contentType}
+                  isActive={!selectedEntryId}
+                  isTablet={isTablet}
+                  onToggleSidebar={toggleSidebarVisible}
+                  sidebarVisible={sidebarVisible}
+                  onSelectFeedFromEntry={handleJumpToFeed}
+                  feedJumpBackHref={jumpBackHref}
+                  onBackFromFeedJump={handleBackFromFeedJump}
+                />
+              </section>
+
+              {selectedEntryId && (
+                <section
+                  data-testid="recommended-detail-pane"
+                  className={cn("absolute inset-0 z-10 overflow-hidden", detailPaneBackgroundClass)}
+                >
+                  <RecommendedDetail
+                    key={selectedEntryId}
+                    entryId={selectedEntryId}
+                    onBack={() => selectEntry(null)}
+                    onSelectFeedFromEntry={handleJumpToFeed}
+                    tocSide={tocSide}
+                    tocDefaultExpanded={tocDefaultExpanded}
+                    tocOffsetY={tocOffsetY}
+                    tocPinned={tocPinned}
+                    onTocChange={handleTocChange}
+                  />
+                </section>
+              )}
+            </div>
+          }
+          hideList
+          showSidebar={showSidebar}
+        />
+        <ImagePreview />
+        <ShortcutsHelpDialog
+          open={isShortcutsOpen}
+          onOpenChange={(open) => shortcutsHelp.set(open)}
+        />
+        <SearchModal open={isSearchOpen} onOpenChange={setIsSearchOpen} />
+        <Lightbox />
       </>
     );
   }
@@ -1591,7 +1685,7 @@ function AuthenticatedApp() {
               </section>
 
               {selectedEntryId && (
-                <section className="absolute inset-0 z-10 overflow-hidden bg-background">
+                <section className={cn("absolute inset-0 z-10 overflow-hidden", detailPaneBackgroundClass)}>
                   <PodcastDetail
                     entryId={selectedEntryId}
                     onBack={() => selectEntry(null)}
@@ -1651,7 +1745,7 @@ function AuthenticatedApp() {
               </section>
 
               {selectedEntryId && (
-                <section className="absolute inset-0 z-10 overflow-hidden bg-background">
+                <section className={cn("absolute inset-0 z-10 overflow-hidden", detailPaneBackgroundClass)}>
                   <VideoDetail
                     entryId={selectedEntryId}
                     onBack={() => selectEntry(null)}

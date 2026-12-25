@@ -34,7 +34,9 @@ import (
 	"github.com/chenhg5/linker/internal/mcp"
 	"github.com/chenhg5/linker/internal/netinfo"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/region"
 	"github.com/chenhg5/linker/internal/route"
+	"github.com/chenhg5/linker/internal/sitecheck"
 	"github.com/chenhg5/linker/internal/skill"
 	"github.com/chenhg5/linker/internal/version"
 	"gopkg.in/yaml.v3"
@@ -292,7 +294,7 @@ func init() {
 					noUpdates = "this Linker is updated by its package manager"
 				}
 				s, err := daemon.New(daemon.Config{Home: e.Home, Core: DaemonCore(NewCore(), e.Str("helper-label")),
-					HelperSetup: helperSetup(e.Str("helper-label")), InstallHelper: helperInstaller(e.Str("helper-label")), NoUpdates: noUpdates, Server: e.Bool("server")})
+					HelperSetup: helperSetup(e.Str("helper-label")), InstallHelper: helperInstaller(e.Str("helper-label")), NoUpdates: noUpdates, Server: e.Bool("server"), Region: region.System})
 				if err != nil {
 					return nil, err
 				}
@@ -1329,7 +1331,7 @@ func init() {
 			},
 		},
 		{
-			Noun: "site", Verb: "check", Summary: "can Google, YouTube, ChatGPT, GitHub, Netflix, Baidu be opened through Linker right now",
+			Noun: "site", Verb: "check", Summary: "can Google, YouTube, ChatGPT, GitHub, Netflix and a local site (Baidu, Yandex or Digikala, by your rules) be opened through Linker right now",
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				return do[[]api.SiteResult](ctx, e, http.MethodPost, "/v1/check", api.CheckRequest{})
 			},
@@ -2766,7 +2768,7 @@ func init() {
 		{
 			Noun: "route", Verb: "check", Summary: "visit common sites through Linker as it runs now and show, per site, latency, the rule the core matched and the line it left through (only this computer's path through the proxy port)",
 			Flags: []FlagSpec{
-				{Name: "site", Kind: KindStrings, Usage: "site id (baidu, bilibili, google, youtube, github, chatgpt, claude); default: every site"},
+				{Name: "site", Kind: KindStrings, Usage: "site id (" + strings.Join(sitecheck.IDs(), ", ") + "); default: the global and AI sites, and those of the countries your rules send directly (China when none is)"},
 				{Name: "last", Kind: KindBool, Usage: "show the last result instead of checking again"},
 			},
 			Example: "linker route check --site google --site chatgpt",
@@ -3202,9 +3204,11 @@ func humanStatus(w io.Writer, v any) {
 
 // routeHints say a route check's hints in words.
 var routeHints = map[string]string{
-	"china_via_line": "a site in China goes through a line although your rules send mainland sites directly (an earlier rule catches it)",
-	"blocked_direct": "goes directly and could not be reached: it may be blocked here; route it through a line",
-	"differs":        "the real rule or line differs from what `linker route explain` predicts (an app rule, a temporary rule or a module)",
+	"china_via_line":  "a site in China goes through a line although your rules send mainland sites directly (an earlier rule catches it)",
+	"russia_via_line": "a Russian site goes through a line although your rules send Russian sites directly (an earlier rule catches it)",
+	"iran_via_line":   "an Iranian site goes through a line although your rules send Iranian sites directly (an earlier rule catches it)",
+	"blocked_direct":  "goes directly and could not be reached: it may be blocked here; route it through a line",
+	"differs":         "the real rule or line differs from what `linker route explain` predicts (an app rule, a temporary rule or a module)",
 }
 
 // humanRouteCheck prints one line per site, and its hint below it.

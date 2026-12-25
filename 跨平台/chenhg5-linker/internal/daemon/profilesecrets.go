@@ -109,6 +109,9 @@ func nodeSecrets(n node.Node) []string {
 		for _, p := range n.WireGuard.Peers {
 			add(p.PreSharedKey)
 		}
+		if n.WireGuard.Amnezia != nil {
+			add(n.WireGuard.Amnezia.HeaderProtectionKey)
+		}
 	}
 	if n.ShadowTLS != nil {
 		add(n.ShadowTLS.Password)
@@ -306,6 +309,15 @@ func mergeEntrySecrets(entries, cur []profile.ProxyEntry) ([]string, error) {
 				}
 				ok = ok && keep(&w.Peers[j].PreSharedKey, psk)
 			}
+			if w.Amnezia != nil {
+				a := *w.Amnezia
+				hpk := ""
+				if ow.Amnezia != nil {
+					hpk = ow.Amnezia.HeaderProtectionKey
+				}
+				ok = ok && keep(&a.HeaderProtectionKey, hpk)
+				w.Amnezia = &a
+			}
 			n.WireGuard = &w
 		}
 		if ok && n.ShadowTLS != nil {
@@ -375,6 +387,9 @@ func hasPlaceholder(n node.Node) bool {
 			if p.PreSharedKey == secretPlaceholder {
 				return true
 			}
+		}
+		if a := n.WireGuard.Amnezia; a != nil && a.HeaderProtectionKey == secretPlaceholder {
+			return true
 		}
 	}
 	return n.ShadowTLS != nil && n.ShadowTLS.Password == secretPlaceholder

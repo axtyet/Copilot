@@ -1,0 +1,33 @@
+diff --git a/core/src/cenc/mp4.rs b/core/src/cenc/mp4.rs
+index 01bb0d2..616a71d 100644
+--- a/core/src/cenc/mp4.rs
++++ b/core/src/cenc/mp4.rs
+@@ -232,6 +232,12 @@ fn patch_parameter_set_level(d: &mut [u8], hvcc: BoxRef, level: u8) {
+ }
+ 
+ fn patch_hevc_level(d: &mut [u8]) -> Option<(usize, u8)> {
++    // GuoDuo：苹果平台不做等级修正。Apple 硬解本身能解 Level 6.2 的标注；
++    // 改了反而让 hvcC 和码流内 SPS/VPS 不一致时，只出声音不出画面（1.1.5 时踩过）。
++    // 返回 None 同时让调用方跳过码流内参数集的同步修正。
++    if cfg!(target_vendor = "apple") {
++        return None;
++    }
+     let top = find_box(d, 0, d.len(), T_MOOV)?;
+     let mut patched: Option<(usize, u8)> = None;
+     for trak in boxes(d, top.pay_start, top.end) {
+@@ -763,6 +769,7 @@ mod tests {
+     }
+ 
+     #[test]
++    #[cfg(not(target_vendor = "apple"))]
+     fn patches_bogus_hevc_level() {
+         // 最小 SPS：NAL 头 2 字节 + RBSP 13 字节（level 在 RBSP 第 13 字节）。
+         let mut sps = vec![
+@@ -816,6 +823,7 @@ mod tests {
+     }
+ 
+     #[test]
++    #[cfg(not(target_vendor = "apple"))]
+     fn patches_hvcc_and_inband_sps_consistently() {
+         let sps_init = vec![
+             0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,

@@ -6,23 +6,21 @@ import { Ripple } from "m3-ripple";
 import { Chip } from "@heroui/react";
 import { cn } from "@/lib/utils";
 import { apiUrl } from "@/lib/server-url";
-import { stripHtml } from "@/lib/html-utils";
 import { FeedIcon } from "@/components/ui/feed-icon";
 import { useEntrySourceJump } from "./entry-source-jump";
-import { EntryToc } from "@/components/entry-content/EntryToc";
 import { NotificationBodyPreview } from "./NotificationBodyPreview";
 import { SelectableEntryRow } from "./SelectableEntryRow";
 import { MachineTranslatedBadge } from "./machine-translated-badge";
 import { EntryBriefLine } from "./EntryBriefLine";
+import { NotificationModernExpandButton } from "./NotificationModernExpandButton";
+import {
+  pickNotificationCollapseAnchor,
+  revealCollapsedNotification,
+} from "./notification-collapse";
 import { QualityBadges } from "./quality-badges";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
-import {
-  EntryContextMenuContent,
-  SOCIAL_CLIPPED_SLACK_PX,
-  SOCIAL_COLLAPSED_PX,
-} from "./EntryListItem";
+import { EntryContextMenuContent } from "./EntryListItem";
 import { useFeedMenuActions } from "@/hooks/useFeedMenuActions";
-import { useInView } from "@/hooks/useInView";
 import { useFolders } from "@/hooks/useFolders";
 import { UnreadIndicator, unreadRowClass } from "./unread-indicator";
 import { useMarkAsRead } from "@/hooks/useEntries";
@@ -40,8 +38,6 @@ import {
   pickStuckDateKeys,
   resolveTimelineTimeBasis,
   splitTimelineSections,
-  timelineCollapseClampLines,
-  type TimelineCollapse,
   type TimelineGranularity,
   type TimelineRow,
   type TimelineSide,
@@ -76,8 +72,6 @@ const TIME_GAP_AFTER_NODE = 3;
 /** 节点直径（px）—— 头节点 9 / 小节点 6，与效果图一致，时间戳的落位也按它算 */
 const TIMELINE_DOT_MAJOR = 9;
 const TIMELINE_DOT_MINOR = 6;
-/** 空集合常量：让 `useMemo` 在「开关关」时返回同一个引用，不至于每次渲染都造新 Set */
-const EMPTY_ID_SET: ReadonlySet<string> = new Set<string>();
 /**
  * 40-2：「点空白收起所有展开容器」的自定义事件名。
  * 触发方是 `EntryList` 的滚动视口（卡片列两侧的留白在时间线根之外，挂在那里才收得到），
@@ -173,9 +167,8 @@ interface TimelineCardProps {
   node: "major" | "minor";
   /** 同桶里的条目数（> 1 时头节点上挂一个「N 条」计数） */
   bucketCount: number;
-  clampLines: number | null;
   expanded: boolean;
-  /** 29-1：正文悬停档 —— 卡片只留来源行 + 标题，不渲染正文/展开按钮/拖高手柄 */
+  /** 29-1（并入新样式）：正文悬停档 —— 卡片只留来源行 + 标题，不渲染正文/展开按钮 */
   bodyOnHover?: boolean;
   onHoverEnter?: (
     entryId: string,
@@ -185,85 +178,16 @@ interface TimelineCardProps {
     cardBottom: number,
   ) => void;
   onHoverLeave?: () => void;
-  /** 「长贴自动展开」：该条目是长贴时不钳制（与社交视图同一开关语义） */
-  autoExpandLongEntry?: boolean;
-  /** 把预览正文的自然高度上报给父级（= 不钳制时的渲染高度，长贴判据用） */
-  onNaturalHeightChange?: (entryId: string, height: number) => void;
   onToggleExpand: (entryId: string) => void;
   onSelect: (entryId: string) => void;
   /** 52-4：点源名/图标 → 第一栏选中该订阅 */
   onSelectFeedFromEntry?: (feedId: string) => void;
   /** 24-5：右键「标记上方为已读」（与卡片列表同一套菜单） */
   onMarkAbove?: () => void;
-  /** 24-8：展开的正文容器高度（默认 380，右下角手柄可拖，钳制 200~70vh） */
-  fullHeight: number;
-  onFullHeightChange: (entryId: string, height: number) => void;
-  /** 24-8：收起（选中展开时还要把选中交回列表） */
+  /** 24-8：收起展开态（并把收起后的卡片拉回视口） */
   onCollapse: (entryId: string) => void;
   autoTranslate: boolean;
   targetLanguage: string;
-}
-
-/** 24-8：时间线内展开的正文容器默认高度 */
-export const TIMELINE_FULL_DEFAULT_HEIGHT = 380;
-/** 钳制：最小 200px，最大 70vh */
-export const TIMELINE_FULL_MIN_HEIGHT = 200;
-export function timelineFullMaxHeight(): number {
-  if (typeof window === "undefined") return 1200;
-  return Math.floor(window.innerHeight * 0.7);
-}
-
-/**
- * 第四十三批（移动端性能）：正文自然高度上报 / 截断判定只在卡片接近视口时测量。
- *
- * 通知 tab 一屏几十张卡，两个 effect 无条件读 `scrollHeight` 会强制布局每一张
- * 离屏卡，正好抵消卡片根节点上的 `content-visibility:auto`。这里用
- * IntersectionObserver（rootMargin 200px）观察测量节点：进入视口附近才跑一次 +
- * 400ms 复测，离开时清掉复测定时器（避免给离屏卡留定时器）。
- *
- * 没有 IntersectionObserver（jsdom / 老浏览器）时退回原来的立即测量 + 400ms
- * 复测，现有单测语义不变。
- */
-function observeMeasureWhenVisible(
-  node: HTMLElement | null,
-  run: () => void,
-): () => void {
-  if (!node) {
-    run();
-    return () => {};
-  }
-  const Observer = globalThis.IntersectionObserver;
-  if (typeof Observer !== "function") {
-    run();
-    const retryNoIO = setTimeout(run, 400);
-    return () => clearTimeout(retryNoIO);
-  }
-  let retry: ReturnType<typeof setTimeout> | null = null;
-  const clearRetry = () => {
-    if (retry !== null) {
-      clearTimeout(retry);
-      retry = null;
-    }
-  };
-  const measureNow = () => {
-    run();
-    clearRetry();
-    retry = setTimeout(run, 400);
-  };
-  const observer = new Observer(
-    (entries) => {
-      for (const item of entries) {
-        if (item.isIntersecting) measureNow();
-        else clearRetry();
-      }
-    },
-    { rootMargin: "200px" },
-  );
-  observer.observe(node);
-  return () => {
-    observer.disconnect();
-    clearRetry();
-  };
 }
 
 const TimelineCard = memo(function TimelineCard({
@@ -274,19 +198,14 @@ const TimelineCard = memo(function TimelineCard({
   side,
   node,
   bucketCount,
-  clampLines,
   expanded,
   bodyOnHover = false,
   onHoverEnter,
   onHoverLeave,
-  autoExpandLongEntry = false,
-  onNaturalHeightChange,
   onToggleExpand,
   onSelect,
   onSelectFeedFromEntry,
   onMarkAbove,
-  fullHeight,
-  onFullHeightChange,
   onCollapse,
   autoTranslate,
   targetLanguage,
@@ -305,17 +224,6 @@ const TimelineCard = memo(function TimelineCard({
     [feed, allFolders],
   );
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  /**
-   * 第四十三批（移动端性能）：只有接近视口的卡片才计算正文纯文字预览。
-   *
-   * 通知 tab 一屏几十张卡，每张都对 `entry.content` 全量 `stripHtml` 纯属浪费；
-   * 用 `useInView("800px")`（与卡片 content-visibility 的 140px 估算配合）门控，
-   * 未进入视口的卡片 `previewText` 直接空串。观察节点绑在**正文预览容器**上。
-   * jsdom 无 IntersectionObserver 时 `useInView` 立即返回 true，测试行为不变。
-   */
-  const { ref: previewInViewRef, inView: previewInView } =
-    useInView<HTMLDivElement>("800px");
-  const [isClipped, setIsClipped] = useState(false);
   const unreadStyle = useUISettingKey("unreadStyle");
   const r18 = useIsR18(entry.feedId);
   const showIcon = feed?.iconPath && !iconError;
@@ -330,98 +238,12 @@ const TimelineCard = memo(function TimelineCard({
   );
   const displayTitle = translation?.title ?? entry.title;
 
-  /**
-   * 折叠态显示**纯文字预览**（与「展开后仍是同一段文字、只是不再截断」同一份内容，
-   * 就地展开因此只是把 clamp 摘掉，不会换一套 DOM、也不会把轴顶偏）。
-   *
-   * 54-4（用户 2026-10-20「在外面就能直接看到翻译后的内容」）：预览文字取
-   * **译文**优先。译文由 `useListTranslations` 批量从后端缓存读回（只读），没有
-   * 就照旧用原文 —— 卡片立刻可读，等预载落库后自然补上。
-   *
-   * 折叠行数、截断判定（`scrollHeight`）、展开容器里的完整正文页都不受影响：
-   * 这里只是把「同一段文字的来源」从原文换成译文。
-   */
-  const previewText = useMemo(() => {
-    // 第四十三批：未接近视口的卡片不做全量解析（离屏卡由 content-visibility 按 140px 估算）
-    if (!previewInView) return "";
-    const source = translation?.content ?? entry.content;
-    const raw = source ? stripHtml(source) : "";
-    const text = raw.replace(/\s+/g, " ").trim();
-    return text || (displayTitle ?? "");
-  }, [previewInView, entry.content, displayTitle, translation?.content]);
-
-  // 折叠态下正文是否真的被截断（用 scrollHeight 判定，图片异步加载会改高度 → 复测一次）
-  // 另把自然高度（= 不钳制时的渲染高度）上报给父级：父级拿它判「长贴」（> 300px），
-  // 口径与社交视图的 scrollHeight > 300 + 8 等价 —— 读的是同一段预览 DOM 的 scrollHeight，
-  // 不摘 clamp、不改视觉、不挂常驻 observer（只量两次）。
-  useEffect(() => {
-    // 29-1：悬停档下卡片里没有正文预览，不量自然高度、不判截断（不生效且不报错）
-    if (bodyOnHover) return undefined;
-    const node2 = bodyRef.current;
-    if (onNaturalHeightChange) {
-      const report = () => onNaturalHeightChange(entry.id, node2?.scrollHeight ?? 0);
-      // 第四十三批：只在卡片接近视口时测量，离屏卡不再强制布局
-      return observeMeasureWhenVisible(node2, report);
-    }
-    return undefined;
-  }, [entry.id, previewText, clampLines, onNaturalHeightChange, bodyOnHover]);
-  useEffect(() => {
-    // 29-1：悬停档下卡片里没有正文预览，不判截断
-    if (bodyOnHover) return undefined;
-    const node2 = bodyRef.current;
-    // 「长贴自动展开」命中的条目不再钳制：截断判定直接回短贴，展开按钮也不出
-    if (!node2 || clampLines === null || autoExpandLongEntry) {
-      setIsClipped(false);
-      return;
-    }
-    const measure = () => setIsClipped(node2.scrollHeight > node2.clientHeight + 1);
-    // 第四十三批：只在卡片接近视口时测量，离屏卡不再强制布局
-    return observeMeasureWhenVisible(node2, measure);
-  }, [previewText, clampLines, autoExpandLongEntry, bodyOnHover]);
-
-  const effectiveClampLines = autoExpandLongEntry ? null : clampLines;
-  const canExpand = effectiveClampLines !== null;
-  const showToggle = canExpand && (isClipped || expanded);
+  // 新样式只显示标题 + 一句话摘要 + 展开箭头；没有固定高度 / 行数钳制，只要有正文就常驻「展开」。
+  const hasFullContent = !!entry.content?.trim();
+  const showToggle = hasFullContent && !bodyOnHover;
   const feedName = feed?.title || t("entry.unknown_feed");
   /* 52-4：点卡片的「源名 / 图标」→ 第一栏选中该订阅（与条目列表同一份行为） */
   const { sourceProps } = useEntrySourceJump(feed, onSelectFeedFromEntry);
-  // 24-8：展开态是「正文级完整渲染」而不是去掉 clamp —— 有全文才进展开容器
-  const hasFullContent = !!entry.content?.trim();
-
-  // 24-8：右下角手柄拖高度（钳制 200 ~ 70vh），每条记自己的高度
-  const handleResizeStart = useCallback(
-    (event: React.PointerEvent<HTMLSpanElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const handle = event.currentTarget;
-      const startY = event.clientY;
-      const startHeight = fullHeight;
-      try {
-        handle.setPointerCapture(event.pointerId);
-      } catch {
-        // 非指针环境（单测 / 无鼠标）可跳过捕获，move 监听照样工作
-      }
-      const onMove = (moveEvent: PointerEvent) => {
-        const next = Math.round(startHeight + (moveEvent.clientY - startY));
-        onFullHeightChange(
-          entry.id,
-          Math.min(
-            Math.max(next, TIMELINE_FULL_MIN_HEIGHT),
-            timelineFullMaxHeight(),
-          ),
-        );
-      };
-      const onUp = () => {
-        handle.removeEventListener("pointermove", onMove);
-        handle.removeEventListener("pointerup", onUp);
-        handle.removeEventListener("pointercancel", onUp);
-      };
-      handle.addEventListener("pointermove", onMove);
-      handle.addEventListener("pointerup", onUp);
-      handle.addEventListener("pointercancel", onUp);
-    },
-    [entry.id, fullHeight, onFullHeightChange],
-  );
 
   return (
     <ContextMenu>
@@ -429,6 +251,7 @@ const TimelineCard = memo(function TimelineCard({
         <div
           data-entry-id={entry.id}
           data-timeline-card={node}
+          data-notification-style="modern"
           data-timeline-side={side}
           data-body-on-hover={bodyOnHover ? "true" : undefined}
           onClick={() => onSelect(entry.id)}
@@ -453,9 +276,13 @@ const TimelineCard = memo(function TimelineCard({
             // 估算跳过布局/绘制；进入视口再由浏览器收敛到真实高度。
             "[content-visibility:auto] [contain-intrinsic-size:auto_140px]",
             "group relative cursor-pointer overflow-hidden rounded-[10px] border p-2.5 transition-[background-color,border-color,box-shadow,opacity] duration-200",
-            isSelected
-              ? "border-border/60 bg-card shadow-nf"
-              : "border-transparent hover:bg-item-hover",
+            // 展开态（直点 / 「展开全文」/ 长贴自动展开任一来源）外层统一：
+            // 无边框、无背景、无阴影，只留内嵌 reader 自己的描边；收起态维持原样。
+            expanded
+              ? "border-transparent bg-transparent shadow-none"
+              : isSelected
+                ? "border-border/60"
+                : "border-transparent hover:bg-item-hover",
             unreadRowClass(isUnread, !!entry.starred, isSelected, unreadStyle),
           )}
         >
@@ -550,16 +377,13 @@ const TimelineCard = memo(function TimelineCard({
             <div className="mt-2">
               <div className="mx-auto w-full max-w-[clamp(45ch,60vw,65ch)]">
                 <div className="relative">
-                  {/* 20-4：不要 overscroll-contain——用户要的是内层到底后继续滚带动外层列表
-                      （默认链式滚动）。之前加的 contain 把链拦死，内层到底就停住、外层不动。 */}
                   <div
                     ref={bodyRef}
                     data-timeline-full={entry.id}
-                    data-timeline-full-height={fullHeight}
+                    data-notification-modern-full="true"
                     onClick={(event) => event.stopPropagation()}
-                    className="relative overflow-y-auto rounded-lg border border-border/60"
+                    className="relative rounded-lg border border-border/60"
                     data-timeline-reader={entry.id}
-                    style={{ height: fullHeight }}
                   >
                     {/* 39-1：这里挂的是**完整的正文页**（`EntryContent` 内嵌模式）——
                         工具栏（星标/已读/AI摘要/翻译/原网站/阅读模式/打开原文）、AI 摘要框、
@@ -586,82 +410,24 @@ const TimelineCard = memo(function TimelineCard({
                         containerRef={bodyRef}
                       />
                     </Suspense>
-                    <EntryToc scrollNode={bodyRef.current} entryId={entry.id} />
                   </div>
-                  <span
-                    data-timeline-resize={entry.id}
-                    title={t("timeline.resize_hint")}
-                    onPointerDown={handleResizeStart}
-                    onClick={(event) => event.stopPropagation()}
-                    className="absolute bottom-1.5 right-1.5 cursor-ns-resize select-none text-[12px] tracking-[-2px] text-muted-foreground transition-colors duration-200 hover:text-foreground"
-                  >
-                    ⋰
-                  </span>
                 </div>
-                <button
-                  type="button"
-                  data-timeline-collapse={entry.id}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onCollapse(entry.id);
-                  }}
-                  className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground transition-colors duration-200 hover:text-foreground"
-                >
-                  <ChevronUp className="size-3.5" />
-                  {t("timeline.collapse")}
-                </button>
+                <NotificationModernExpandButton
+                  entryId={entry.id}
+                  expanded
+                  onToggle={() => onCollapse(entry.id)}
+                />
               </div>
             </div>
           ) : (
             <>
-              {/* 正文预览：折叠态 clamp 到设置的行数。
-                  容器**常驻**（即使 previewText 为空串）—— 否则离屏卡
-                  `previewText=""` 时容器不挂，`useInView` 的 ref 永远观察不到，
-                  视口内也永远不会补算正文。离屏卡靠 content-visibility 按 140px 估算。 */}
-              <div
-                ref={(node) => {
-                  bodyRef.current = node;
-                  previewInViewRef.current = node;
-                }}
-                data-timeline-body={
-                  effectiveClampLines === null ? "full" : String(effectiveClampLines)
-                }
-                className={cn(
-                  "mt-1 text-[12.5px] leading-5 text-muted-foreground wrap-anywhere",
-                  !isUnread && "text-muted-foreground/70",
-                )}
-                style={
-                  effectiveClampLines !== null && !expanded
-                    ? {
-                        display: "-webkit-box",
-                        WebkitBoxOrient: "vertical",
-                        WebkitLineClamp: effectiveClampLines,
-                        overflow: "hidden",
-                      }
-                    : undefined
-                }
-              >
-                {previewText}
-              </div>
-
-              {/* 展开/收起：就地展开，不跳轴（节点钉在卡片顶部，长的部分往下长） */}
+              {/* 新样式：只显示标题 + 一句话摘要 + 展开箭头（悬停档不渲染展开箭头） */}
               {showToggle && (
-                <button
-                  type="button"
-                  data-timeline-expand={entry.id}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onToggleExpand(entry.id);
-                  }}
-                  className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground transition-colors duration-200 hover:text-foreground"
-                >
-                  {expanded ? (
-                    <ChevronUp className="size-3.5" />
-                  ) : (
-                    <ChevronDown className="size-3.5" />
-                  )}
-                  {expanded ? t("timeline.collapse") : t("timeline.expand")}
-                </button>
+                <NotificationModernExpandButton
+                  entryId={entry.id}
+                  expanded={false}
+                  onToggle={() => onToggleExpand(entry.id)}
+                />
               )}
             </>
           )}
@@ -735,17 +501,14 @@ export interface NotificationTimelineProps {
   /** 24-8：收起选中展开的条目（把选中交回列表） */
   onCloseEntry?: () => void;
   granularity: TimelineGranularity;
-  collapse: TimelineCollapse;
-  /** 「长贴自动展开」开关（通知视图槽位，与社交视图同一语义） */
-  autoExpandLong?: boolean;
   /** 26-2：时间基准（发布时间 / 抓取时间），默认发布时间 = 现状 */
   timeBasis?: TimelineTimeBasis;
   /** 窄栏自动合一栏（默认开；关掉则始终左右交替） */
   autoSingleSide?: boolean;
   autoTranslate: boolean;
   targetLanguage: string;
-  /** 29-1：正文悬停档（默认 false = 现状一字不改）。
-   * true = 卡片只留来源行 + 标题，正文走悬浮块；触屏（hover: none）由内部自动降级回卡片内正文。 */
+  /** 29-1（并入新样式）：正文悬停档（默认 false = 卡片内展开）。
+   * true = 卡片只留来源行 + 标题 + 摘要，正文走悬浮块；触屏（hover: none）自动降级回卡片内展开。 */
   bodyOnHover?: boolean;
   /** 52-4：点卡片的「源名 / 图标」→ 第一栏选中该订阅（与条目列表同一行为） */
   onSelectFeedFromEntry?: (feedId: string) => void;
@@ -857,8 +620,6 @@ export function NotificationTimeline({
   onMarkAboveEntry,
   onCloseEntry,
   granularity,
-  collapse,
-  autoExpandLong = false,
   timeBasis,
   autoSingleSide = true,
   autoTranslate,
@@ -870,95 +631,19 @@ export function NotificationTimeline({
 }: NotificationTimelineProps) {
   const { t, i18n } = useTranslation();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  // 收起后的滚动锚点：展开正文把外层列表撑高后，收起时把被收起的卡片拉回视口
+  const [collapseReveal, setCollapseReveal] = useState<{
+    id: string;
+    seq: number;
+  } | null>(null);
+  const collapseSeqRef = useRef(0);
+  const requestCollapseReveal = useCallback((entryId: string | null) => {
+    if (!entryId) return;
+    collapseSeqRef.current += 1;
+    setCollapseReveal({ id: entryId, seq: collapseSeqRef.current });
+  }, []);
   const width = useContainerWidth(containerRef);
   const singleSide = autoSingleSide && isSingleSideWidth(width);
-  const clampLines = timelineCollapseClampLines(collapse);
-  /**
-   * 「长贴自动展开」的长贴判据 —— 与社交视图同一口径（渲染高度 > 300px）。
-   *
-   * 做法：各卡片把自己的预览正文**自然高度**（scrollHeight = 不钳制时的渲染高度）
-   * 上报到这里，父级只记一个 id → 高度的 map，比 300 即得结论。
-   *   - 量的是**卡片里真实挂载的那段预览 DOM**（同字号/同行高/同列宽），只是读它的
-   *     scrollHeight 而不是 clientHeight —— 读 scrollHeight 不需要摘 clamp，
-   *     卡片视觉上仍是钳制态，不闪；
-   *   - 没量出来之前按短贴处理（保持现有行为，不先展开再塌回）；
-   *   - 上报只在「预览文本 / 钳制行数 / 开关」变化时跑一次 + 400ms 后复测一次
-   *     （对齐社交视图的图片异步复测），没有常驻 ResizeObserver，不影响滚动。
-   */
-  const [naturalHeights, setNaturalHeights] = useState<Record<string, number>>({});
-  /**
-   * 合批（性能）：卡片的自然高度上报先进这个待处理 Map，**不**立刻 setState。
-   *
-   * 真机长任务的第二来源（第一是 50 行一次挂满）：每张卡除了挂载上报一次，
-   * 还在 400ms 后复测一次（图片异步加载会改高度）。50 个 `setTimeout` 各自是
-   * 独立宏任务，浏览器两个宏任务之间会插入渲染 → 复测波 = 一串「一条高度 → 整棵
-   * 时间线重渲染」的长任务（实测切换后 @641ms 起连串 87~387ms）。上报现在折成
-   * **一次** setState：
-   *   - 挂载那批在同一趟 passive effect 里（子先父后），下面那条无依赖 effect 在
-   *     本轮 commit 末尾一次性 flush，展开结果与逐条 setState 时同步生效；
-   *   - 复测那类「父级本轮不重渲染」的上报排**一个宏任务**兜底（排程位防重复排程），
-   *     同一批到期回调全落进 Map 再一次 flush。
-   * 刻意不用 `requestAnimationFrame`：后台标签页 rAF 被节流 → 长贴永远不展开
-   * （实测过这个坑）。flush 先比 diff，全等就返回原引用 → 不发渲染。
-   * 长贴判据（> 300px）与展开/钳制/悬停/多选的业务判据一律没动。
-   */
-  const pendingHeightsRef = useRef<Map<string, number> | null>(null);
-  const heightFlushTimerRef = useRef<number | null>(null);
-  const cancelNaturalHeightFlush = useCallback(() => {
-    if (heightFlushTimerRef.current === null) return;
-    window.clearTimeout(heightFlushTimerRef.current);
-    heightFlushTimerRef.current = null;
-  }, []);
-  const flushPendingNaturalHeights = useCallback(() => {
-    cancelNaturalHeightFlush();
-    const pending = pendingHeightsRef.current;
-    if (!pending || pending.size === 0) return;
-    pendingHeightsRef.current = null;
-    setNaturalHeights((current) => {
-      let changed = false;
-      pending.forEach((height, entryId) => {
-        if (current[entryId] !== height) changed = true;
-      });
-      if (!changed) return current;
-      const next = { ...current };
-      pending.forEach((height, entryId) => {
-        next[entryId] = height;
-      });
-      return next;
-    });
-  }, [cancelNaturalHeightFlush]);
-  const handleNaturalHeightChange = useCallback(
-    (entryId: string, height: number) => {
-      let pending = pendingHeightsRef.current;
-      if (!pending) {
-        pending = new Map();
-        pendingHeightsRef.current = pending;
-      }
-      pending.set(entryId, height);
-      // 已排程就等那一次 flush；挂载那批由下面 effect 末尾的 flush 就地消费
-      if (heightFlushTimerRef.current !== null) return;
-      heightFlushTimerRef.current = window.setTimeout(() => {
-        heightFlushTimerRef.current = null;
-        flushPendingNaturalHeights();
-      }, 0);
-    },
-    [flushPendingNaturalHeights],
-  );
-  // 每轮 commit 的 effect 末尾兜一次：挂载/更新那一批上报全在同一趟 effect 里落进
-  // Map（子先父后），这里一次性 flush —— 不等宏任务，展开结果与改前同步生效。
-  useEffect(() => {
-    if (pendingHeightsRef.current && pendingHeightsRef.current.size > 0) {
-      flushPendingNaturalHeights();
-    }
-  });
-  // 卸载时取消还没跑的排程并丢掉待处理值，免得 setState 打在已卸载的树上
-  useEffect(
-    () => () => {
-      cancelNaturalHeightFlush();
-      pendingHeightsRef.current = null;
-    },
-    [cancelNaturalHeightFlush],
-  );
   /** 26-2：时间基准（缺值一律回发布时间 = 现状） */
   const basis = resolveTimelineTimeBasis(timeBasis);
 
@@ -975,6 +660,7 @@ export function NotificationTimeline({
     query.addEventListener("change", onChange);
     return () => query.removeEventListener("change", onChange);
   }, []);
+  // 新样式同样支持两档：卡片内展开 / 悬停浮块（触屏自动降级回卡片内展开）
   const hoverMode = bodyOnHover && !coarsePointer;
 
   /**
@@ -1021,67 +707,10 @@ export function NotificationTimeline({
   const [expandedEntries, setExpandedEntries] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  /**
-   * 用户显式收起过的条目（只记「长贴自动展开」命中的卡片）。
-   * 自然高度上报只在预览分支挂载时跑一次 + 400ms 复测，没有常驻 observer ——
-   * 收起后高度值还留在 `naturalHeights` 里，不记这一笔的话下一渲染就被同一个
-   * 判据又弹开。换一批条目时清空（与 `naturalHeights` 对齐）。
-   */
-  const [manuallyCollapsed, setManuallyCollapsed] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  /**
-   * 「长贴自动展开」命中 ⟺ 这张卡片是展开的。
-   * 命中条件 = 开关开 + 自然高度超长贴阈值 + 用户没显式收起过。
-   * 调用方（钳制 prop / `expanded` prop）都走它，卡片内部的正文内容区、
-   * 折叠判定、展开/收起按钮等所有按 `expanded` 分支的地方自然一致。
-   * 短贴 / 开关关时恒 false，行为与现状完全一致。
-   */
-  const isAutoExpanded = useCallback(
-    (entryId: string) =>
-      autoExpandLong &&
-      (naturalHeights[entryId] ?? 0) >
-        SOCIAL_COLLAPSED_PX + SOCIAL_CLIPPED_SLACK_PX &&
-      !manuallyCollapsed.has(entryId),
-    [autoExpandLong, naturalHeights, manuallyCollapsed],
-  );
-  /**
-   * 40-2：当前正被「长贴自动展开」撑开着的那些条目。
-   * 用 `naturalHeights` 现算（它是长贴判据的权威来源，见 `isAutoExpanded`），
-   * 「点空白收起全部」要把它们也一并收掉 —— 只清 `expandedEntries` 的话，
-   * 自动展开的那批下一次渲染又会被同一判据弹回来。
-   */
-  const autoExpandIds = useMemo(() => {
-    if (!autoExpandLong) return EMPTY_ID_SET;
-    const ids = new Set<string>();
-    for (const [id, height] of Object.entries(naturalHeights)) {
-      if (
-        height > SOCIAL_COLLAPSED_PX + SOCIAL_CLIPPED_SLACK_PX &&
-        !manuallyCollapsed.has(id)
-      ) {
-        ids.add(id);
-      }
-    }
-    return ids;
-  }, [autoExpandLong, naturalHeights, manuallyCollapsed]);
-  // 24-8：每条展开容器的高度（默认 380，右下角手柄可拖）
-  const [fullHeights, setFullHeights] = useState<Record<string, number>>({});
   const { mutate: markAsRead } = useMarkAsRead();
   // 按视图「已读判定」：手动标记已读档下，展开卡片不自动标已读
   const { marksReadOnOpenFor } = useReadDecisionSetting();
   const autoMarkOnOpen = marksReadOnOpenFor("notification");
-
-  const handleFullHeightChange = useCallback(
-    (entryId: string, height: number) => {
-      setFullHeights((current) =>
-        current[entryId] === height
-          ? current
-          : { ...current, [entryId]: height },
-      );
-    },
-    [],
-  );
-
   // 24-8：桌面端通知视图没有第三栏了，点条目 = 时间线内展开。
   // 顺手标已读（原来是第三栏的 EntryContent 干这事）：skipInvalidate + 记 deferred，
   // 离列表才摘（24-1 同语义），滚动标已读一行不动。
@@ -1098,9 +727,7 @@ export function NotificationTimeline({
     [entries, markAsRead, onSelectEntry, autoMarkOnOpen],
   );
 
-  // 24-8：收起 —— 手动展开的摘掉展开态；选中展开的把选中交回列表。
-  // 自动展开命中的卡片被用户收起 → 记一笔「显式收起」，不再自动弹开
-  // （自然高度值还留在 naturalHeights 里，没这笔记忆下一渲染就被同一判据弹开）。
+  // 24-8：收起 —— 摘掉展开态，并把收起后的卡片拉回视口。
   const handleCollapse = useCallback(
     (entryId: string) => {
       setExpandedEntries((current) => {
@@ -1109,41 +736,30 @@ export function NotificationTimeline({
         next.delete(entryId);
         return next;
       });
-      if (
-        autoExpandLong &&
-        (naturalHeights[entryId] ?? 0) >
-          SOCIAL_COLLAPSED_PX + SOCIAL_CLIPPED_SLACK_PX
-      ) {
-        setManuallyCollapsed((current) =>
-          current.has(entryId) ? current : new Set(current).add(entryId),
-        );
-      }
       if (selectedEntryId === entryId) onCloseEntry?.();
+      requestCollapseReveal(entryId);
     },
-    [selectedEntryId, onCloseEntry, autoExpandLong, naturalHeights],
+    [selectedEntryId, onCloseEntry, requestCollapseReveal],
   );
 
   /**
    * 40-2：点空白处把**所有**展开的容器收起来（事件由 `EntryList` 的滚动视口发，
    * 因为卡片列两侧的留白在时间线根之外 —— 见 `COLLAPSE_ALL_EVENT`）。
-   *
-   * 展开有**三个**来源（见下面 TimelineCard 的 `expanded` 判据），三样都要清：
-   * `expandedEntries`（手动点开）+ `selectedEntryId`（点卡片进的那条）+ `isAutoExpanded`
-   * （「长贴自动展开」命中）。漏掉任何一个，点完空白还会有一半容器开着。
+   * 展开来源：`expandedEntries`（点展开箭头）+ `selectedEntryId`（选中态）。
    */
   const handleCollapseAll = useCallback(() => {
-    if (expandedEntries.size === 0 && !selectedEntryId && autoExpandIds.size === 0) {
-      return;
-    }
+    if (expandedEntries.size === 0 && !selectedEntryId) return;
+    const candidateIds = new Set<string>(expandedEntries);
+    if (selectedEntryId) candidateIds.add(selectedEntryId);
+    const anchorId =
+      pickNotificationCollapseAnchor(containerRef.current, candidateIds) ??
+      selectedEntryId ??
+      candidateIds.values().next().value ??
+      null;
     setExpandedEntries(new Set<string>());
-    // 自动展开命中的那些要记「显式收起」，否则下一渲染又被同一判据弹开
-    setManuallyCollapsed((current) => {
-      const next = new Set(current);
-      for (const id of autoExpandIds) next.add(id);
-      return next.size === current.size ? current : next;
-    });
     if (selectedEntryId) onCloseEntry?.();
-  }, [expandedEntries, selectedEntryId, autoExpandIds, onCloseEntry]);
+    requestCollapseReveal(anchorId);
+  }, [expandedEntries, selectedEntryId, onCloseEntry, requestCollapseReveal]);
 
   useEffect(() => {
     const node = containerRef?.current;
@@ -1151,6 +767,17 @@ export function NotificationTimeline({
     node.addEventListener(COLLAPSE_ALL_EVENT, handleCollapseAll);
     return () => node.removeEventListener(COLLAPSE_ALL_EVENT, handleCollapseAll);
   }, [containerRef, handleCollapseAll]);
+
+  // 收起后下一帧（DOM 已缩回折叠高度）把锚点卡片拉回视口，避免停在全文中部。
+  useEffect(() => {
+    if (!collapseReveal) return;
+    const root = containerRef.current;
+    if (!root) return;
+    const frame = requestAnimationFrame(() => {
+      revealCollapsedNotification(root, collapseReveal.id);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [collapseReveal]);
 
   // 展开后跟随：展开是纯向下生长、卡片顶部本身不动，所以只处理一种情况——
   // 卡片顶部被顶出视口上方时，把它拉回来（向上滚）；其他情况一律不动，
@@ -1198,28 +825,6 @@ export function NotificationTimeline({
   useEffect(() => {
     setExpandedClusters(new Set());
   }, [granularity, timeBasis, entries]);
-  // 换一批条目时上一批的自然高度作废（id → 高度是按条目记的，不清会串）；
-  // 跳过首轮挂载 —— 挂载时子卡片的上报 effect 先跑，父级清零后跑会把刚上报的盖掉
-  const prevEntriesRef = useRef(entries);
-  useEffect(() => {
-    if (prevEntriesRef.current === entries) return;
-    prevEntriesRef.current = entries;
-    setNaturalHeights({});
-    // 「显式收起」记忆只清掉已不在列表里的 id：同 id 还在（后台刷新同数据）时
-    // 保留记忆，用户收起的卡片不会因为换一批数组引用又弹开
-    setManuallyCollapsed((current) => {
-      if (current.size === 0) return current;
-      const alive = new Set(entries.map((item) => item.id));
-      let dropped = false;
-      const next = new Set<string>();
-      current.forEach((id) => {
-        if (alive.has(id)) next.add(id);
-        else dropped = true;
-      });
-      return dropped ? next : current;
-    });
-  }, [entries]);
-
   const rows = useMemo(
     () =>
       buildTimelineRows(entries, {
@@ -1574,16 +1179,7 @@ export function NotificationTimeline({
             side={row.side}
             node={row.node}
             bucketCount={row.bucketCount}
-            clampLines={clampLines}
-            autoExpandLongEntry={hoverMode ? false : isAutoExpanded(entry.id)}
-            onNaturalHeightChange={hoverMode ? undefined : handleNaturalHeightChange}
-            expanded={
-              hoverMode
-                ? false
-                : expandedEntries.has(entry.id) ||
-                  entry.id === selectedEntryId ||
-                  isAutoExpanded(entry.id)
-            }
+            expanded={hoverMode ? false : expandedEntries.has(entry.id)}
             onToggleExpand={toggleEntry}
             onSelect={handleSelect}
             onSelectFeedFromEntry={onSelectFeedFromEntry}
@@ -1595,10 +1191,6 @@ export function NotificationTimeline({
                 ? () => onMarkAboveEntry(entry.id)
                 : undefined
             }
-            fullHeight={
-              fullHeights[entry.id] ?? TIMELINE_FULL_DEFAULT_HEIGHT
-            }
-            onFullHeightChange={handleFullHeightChange}
             onCollapse={handleCollapse}
             autoTranslate={autoTranslate}
             targetLanguage={targetLanguage}

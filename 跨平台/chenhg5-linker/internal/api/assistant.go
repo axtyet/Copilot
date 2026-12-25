@@ -100,7 +100,7 @@ type AssistantKey struct {
 type AssistantMessage struct {
 	Text         string `json:"text"`
 	Conversation string `json:"conversation,omitempty"`
-	// Lang is the app's language (en, zh, zh-TW); the assistant answers in it.
+	// Lang is the app's language (en, zh, zh-TW, ru, fa); the assistant answers in it.
 	Lang string `json:"lang,omitempty"`
 }
 

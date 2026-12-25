@@ -26,6 +26,9 @@ type ImportResult struct {
 type SkippedItem struct {
 	Item   string `json:"item"`
 	Reason string `json:"reason"`
+	// Code names a kind of line Linker recognises but cannot connect
+	// with (SkipXHTTP, SkipAmneziaWG, ...), for the apps' own words.
+	Code string `json:"code,omitempty"`
 }
 
 // ParseSubscription detects the format of body and returns its nodes.
@@ -45,23 +48,29 @@ func ParseSubscription(body []byte) (*ImportResult, error) {
 	if looksLikeClash(body) {
 		return parseClashProxies(body)
 	}
+	if looksLikeWireGuardConf(body) {
+		return parseWireGuardConf(body)
+	}
 	text := string(body)
 	if !strings.Contains(text, "://") {
 		dec, err := decodeB64(strings.Join(strings.Fields(text), ""))
 		if err != nil {
-			return nil, fmt.Errorf("subscription is neither share links, base64, Clash YAML nor sing-box JSON")
+			return nil, fmt.Errorf("subscription is neither share links, base64, Clash YAML, sing-box JSON nor a WireGuard configuration")
 		}
 		text = string(dec)
 	}
 	res := &ImportResult{Format: FormatURIList}
+	entry := 0
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+		entry++
 		n, err := ParseURI(line)
 		if err != nil {
-			res.Skipped = append(res.Skipped, SkippedItem{Item: truncate(line), Reason: err.Error()})
+			// Never the link itself: the rest of it is a password or a UUID.
+			res.Skipped = append(res.Skipped, SkippedItem{Item: lineLabel(line, entry), Reason: err.Error(), Code: skipCode(err)})
 			continue
 		}
 		res.Nodes = append(res.Nodes, *n)
@@ -139,7 +148,7 @@ func parseClashProxies(body []byte) (*ImportResult, error) {
 	for _, p := range c.Proxies {
 		n, err := FromClash(p)
 		if err != nil {
-			res.Skipped = append(res.Skipped, SkippedItem{Item: p.str("name"), Reason: err.Error()})
+			res.Skipped = append(res.Skipped, clashSkip(p.str("name"), err))
 			continue
 		}
 		res.Nodes = append(res.Nodes, *n)

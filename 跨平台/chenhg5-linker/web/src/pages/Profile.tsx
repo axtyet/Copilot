@@ -162,7 +162,7 @@ function ResultBar({ result, onClose }: { result: Result; onClose: () => void })
           {result.hint && <p className="text-muted">{result.hint}</p>}
           {result.warnings.length > 0 && <WarningGroups warnings={result.warnings} />}
         </div>
-        <button className="-mr-1 shrink-0 rounded p-0.5 text-muted hover:bg-fg/10" aria-label={t("toast.close")} onClick={onClose}>
+        <button className="-me-1 shrink-0 rounded p-0.5 text-muted hover:bg-fg/10" aria-label={t("toast.close")} onClick={onClose}>
           <X size={13} />
         </button>
       </div>

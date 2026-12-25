@@ -8,10 +8,7 @@ import { useFeeds } from "@/hooks/useFeeds";
 import { EntryListItem } from "@/components/entry-list/EntryListItem";
 import { useBottomScrollBlank } from "@/components/entry-list/useBottomScrollBlank";
 import { NotificationTimeline } from "@/components/entry-list/NotificationTimeline";
-import {
-  DEFAULT_TIMELINE_COLLAPSE,
-  DEFAULT_TIMELINE_GRANULARITY,
-} from "@/lib/timeline-model";
+import { DEFAULT_TIMELINE_GRANULARITY } from "@/lib/timeline-model";
 import { ViewIcon } from "@/components/automation/ViewIcon";
 import { cn } from "@/lib/utils";
 import { SandboxFrame } from "./SandboxFrame";
@@ -211,7 +208,6 @@ function DeclarativePluginView({
           selectedEntryId={null}
           onSelectEntry={handleSelect}
           granularity={DEFAULT_TIMELINE_GRANULARITY}
-          collapse={DEFAULT_TIMELINE_COLLAPSE}
           autoTranslate={false}
           targetLanguage="zh-CN"
         />

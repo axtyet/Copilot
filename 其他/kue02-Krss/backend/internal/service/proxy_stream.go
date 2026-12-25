@@ -77,17 +77,19 @@ func (s *proxyService) FetchMediaStream(ctx context.Context, mediaURL, refererUR
 		}
 	}
 
-	// 1) 先查缓存：整文件缓存能同时回答「无 Range 全量」和「任意 Range 片段」，
-	//    Range 直接从磁盘切片，完全不出网。
+	// 1) 先查缓存：分块缓存能同时回答「无 Range 全量」和「任意 Range 片段」，
+	//    命中分片直接流式从磁盘读，完全不出网、不整段进内存。
 	if s.mediaCache != nil {
+		var hit *cacheHit
+		var ok bool
 		if hasRange {
-			if hit, ok := s.mediaCache.GetRange(mediaURL, spec); ok {
-				logger.Debug("proxy media cache range hit", "module", "service", "action", "fetch", "resource", "proxy", "result", "ok", "host", safeHostLog(mediaURL))
-				return mediaStreamFromResult(hit), nil
-			}
-		} else if hit, ok := s.mediaCache.Get(mediaURL); ok {
-			logger.Debug("proxy media cache hit", "module", "service", "action", "fetch", "resource", "proxy", "result", "ok", "host", safeHostLog(mediaURL))
-			return mediaStreamFromResult(hit), nil
+			hit, ok = s.mediaCache.GetRangeStream(mediaURL, spec)
+		} else {
+			hit, ok = s.mediaCache.GetWholeStream(mediaURL)
+		}
+		if ok {
+			logger.Debug("proxy media cache range hit", "module", "service", "action", "fetch", "resource", "proxy", "result", "ok", "host", safeHostLog(mediaURL))
+			return streamHitToMediaStream(hit), nil
 		}
 	}
 
@@ -123,18 +125,12 @@ func (s *proxyService) FetchMediaStream(ctx context.Context, mediaURL, refererUR
 		return nil, err
 	}
 
-	// 2) 决定是否把整段 tee 到磁盘（只对「从头开始」的请求；见 streamCacheTotal）。
-	var writer *mediaCacheWriter
-	if total, ok := s.streamCacheTotal(resp, spec, hasRange); ok {
+	// 2) 决定是否把响应 tee 到 v2 分块磁盘。
+	total, upstreamStart, cacheable := streamCacheTotal(resp)
+	var writer *chunkWriter
+	if cacheable && s.mediaCache != nil && total > 0 && total <= maxCacheableMediaBytes {
 		if s.mediaCache.beginFill(mediaURL) {
-			meta := mediaCacheMeta{
-				ContentType:   contentType,
-				StatusCode:    http.StatusOK,
-				AcceptRanges:  resp.Header.Get("Accept-Ranges"),
-				ContentLength: total,
-				ContentRange:  fmt.Sprintf("bytes 0-%d/%d", total-1, total),
-			}
-			w, werr := s.mediaCache.newWriter(mediaURL, meta, total)
+			w, werr := s.mediaCache.newChunkWriter(mediaURL, contentType, resp.Header.Get("Accept-Ranges"), upstreamStart, total)
 			if werr == nil {
 				w.onDone = func() { s.mediaCache.endFill(mediaURL) }
 				writer = w
@@ -146,7 +142,7 @@ func (s *proxyService) FetchMediaStream(ctx context.Context, mediaURL, refererUR
 	}
 
 	return &MediaStream{
-		Body:          newCacheWritingBody(body, resp.Body, writer, resp.ContentLength, safeHostLog(mediaURL)),
+		Body:          newCacheWritingBody(body, resp.Body, writer, total, resp.ContentLength, safeHostLog(mediaURL)),
 		ContentType:   contentType,
 		StatusCode:    resp.StatusCode,
 		ContentRange:  resp.Header.Get("Content-Range"),
@@ -155,62 +151,73 @@ func (s *proxyService) FetchMediaStream(ctx context.Context, mediaURL, refererUR
 	}, nil
 }
 
-// streamCacheTotal 判断这次响应能不能整段落盘，能就返回总字节数。
-//
-// 只在「从头开始」时 tee：
-//   - 有 Range：必须是开放式 `bytes=0-`（start=0 且无结束），否则只是一段中间片段，
-//     单存它没意义（凑不成整文件）。
-//   - 无 Range：整段 200。
-//
-// 总长必须可信（Content-Range 的 total / Content-Length > 0）；分块传输（长度未知）不写。
-func (s *proxyService) streamCacheTotal(resp *http.Response, spec mediaRange, hasRange bool) (int64, bool) {
-	if s.mediaCache == nil {
-		return 0, false
+// streamHitToMediaStream 把缓存命中包成流式 MediaStream。
+func streamHitToMediaStream(hit *cacheHit) *MediaStream {
+	return &MediaStream{
+		Body:          hit.Body,
+		ContentType:   hit.ContentType,
+		StatusCode:    hit.StatusCode,
+		ContentRange:  hit.ContentRange,
+		ContentLength: hit.ContentLength,
+		AcceptRanges:  hit.AcceptRanges,
 	}
-	if hasRange {
-		if spec.suffix != 0 || spec.start != 0 || spec.end != -1 {
-			return 0, false
-		}
-		if resp.StatusCode == http.StatusPartialContent {
-			if total, ok := totalFromContentRange(resp.Header.Get("Content-Range")); ok {
-				if resp.ContentLength >= 0 && resp.ContentLength != total {
-					return 0, false // 声明长度与 Content-Range 不一致，不可信
-				}
-				return total, total > 0 && total <= maxCacheableMediaBytes
-			}
-			// 没有 Content-Range 就退回 Content-Length（`bytes=0-` 的 206 长度就是总长）
-			if resp.ContentLength > 0 {
-				return resp.ContentLength, resp.ContentLength <= maxCacheableMediaBytes
-			}
-			return 0, false
-		}
-		// 上游无视 Range 回 200 整段：也能整段落盘
-		if resp.StatusCode == http.StatusOK && resp.ContentLength > 0 {
-			return resp.ContentLength, resp.ContentLength <= maxCacheableMediaBytes
-		}
-		return 0, false
-	}
-	if resp.StatusCode != http.StatusOK {
-		return 0, false
-	}
-	if resp.ContentLength <= 0 {
-		return 0, false // chunked 未知长度不 tee
-	}
-	return resp.ContentLength, resp.ContentLength <= maxCacheableMediaBytes
 }
 
-// totalFromContentRange 从 `bytes 0-4194303/63176469` 取出总长 63176469。
-func totalFromContentRange(value string) (int64, bool) {
+// streamCacheTotal 判断这次响应能不能写 v2 分块缓存。
+// 返回 (total, upstreamStart, cacheable)：
+//   - 206：从 Content-Range `bytes S-E/total` 取总长与上游起始偏移；Content-Length 与区间
+//     长度不一致则不可信（不写）。
+//   - 200：上游无视 Range 回整段，起始偏移 0，总长取 Content-Length；chunked（长度未知）不写。
+//
+// 不再要求「必须从头开始」：任意 Range 都能把收到的字节按绝对偏移落进对应分片，
+// 已写满的分片后续直接复用，缺失分片再补。
+func streamCacheTotal(resp *http.Response) (total, upstreamStart int64, cacheable bool) {
+	if resp.StatusCode == http.StatusPartialContent {
+		start, end, crTotal, ok := rangeFromContentRange(resp.Header.Get("Content-Range"))
+		if !ok {
+			return 0, 0, false
+		}
+		if resp.ContentLength >= 0 && resp.ContentLength != end-start+1 {
+			return 0, 0, false // 声明长度与 Content-Range 区间不一致，不可信
+		}
+		return crTotal, start, crTotal > 0 && crTotal <= maxCacheableMediaBytes
+	}
+	if resp.StatusCode == http.StatusOK {
+		if resp.ContentLength > 0 {
+			return resp.ContentLength, 0, resp.ContentLength <= maxCacheableMediaBytes
+		}
+		return 0, 0, false // chunked 未知长度不 tee
+	}
+	return 0, 0, false
+}
+
+// rangeFromContentRange 解析 `bytes 0-4194303/63176469` → (start, end, total)。
+func rangeFromContentRange(value string) (start, end, total int64, ok bool) {
 	value = strings.TrimSpace(value)
 	slash := strings.LastIndexByte(value, '/')
 	if slash < 0 {
-		return 0, false
+		return 0, 0, 0, false
 	}
 	total, err := strconv.ParseInt(strings.TrimSpace(value[slash+1:]), 10, 64)
 	if err != nil || total <= 0 {
-		return 0, false
+		return 0, 0, 0, false
 	}
-	return total, true
+	span := strings.TrimSpace(value[:slash])
+	span = strings.TrimPrefix(span, "bytes")
+	span = strings.TrimSpace(span)
+	startStr, endStr, found := strings.Cut(span, "-")
+	if !found {
+		return 0, 0, 0, false
+	}
+	start, err = strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	end, err = strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
+	if err != nil || end < start {
+		return 0, 0, 0, false
+	}
+	return start, end, total, true
 }
 
 // streamContentType 定 Content-Type，尽量不消费 body：
@@ -238,22 +245,23 @@ func streamContentType(resp *http.Response, rawOnPartial bool) (string, io.Reade
 	return contentType, br, nil
 }
 
-// cacheWritingBody 把「边读边写缓存」和「声明长度校验」包在响应体外面。
+// cacheWritingBody 把「边读边写分块缓存」和「声明长度校验」包在响应体外面。
 //
 // reader 与 closer 分开传：嗅探分支下 reader 是 bufio.Reader，真正要关的
 // 还是上游的 resp.Body。
 type cacheWritingBody struct {
 	reader   io.Reader
 	closer   io.Closer
-	writer   *mediaCacheWriter
+	writer   *chunkWriter
+	total    int64 // 可信总长（Commit 写 meta 用）；0 = 未知
 	declared int64 // 上游声明的 Content-Length；-1 = 未知（分块）
 	host     string
 	count    int64 // 实际读出的字节数
 	done     bool
 }
 
-func newCacheWritingBody(reader io.Reader, closer io.Closer, writer *mediaCacheWriter, declared int64, host string) *cacheWritingBody {
-	return &cacheWritingBody{reader: reader, closer: closer, writer: writer, declared: declared, host: host}
+func newCacheWritingBody(reader io.Reader, closer io.Closer, writer *chunkWriter, total, declared int64, host string) *cacheWritingBody {
+	return &cacheWritingBody{reader: reader, closer: closer, writer: writer, total: total, declared: declared, host: host}
 }
 
 func (b *cacheWritingBody) Read(p []byte) (int, error) {
@@ -262,8 +270,10 @@ func (b *cacheWritingBody) Read(p []byte) (int, error) {
 		b.count += int64(n)
 		if b.writer != nil {
 			if _, werr := b.writer.Write(p[:n]); werr != nil {
-				// 写盘失败或超过单件上限：放弃缓存，但这一段的字节照旧回给客户端
-				// （writer.Write 内部已经 Abort 掉临时文件）。
+				// 写盘失败：放弃缓存，但这一段的字节照旧回给客户端。
+				// 必须显式 Abort：它会释放 beginFill 的填充标记（onDone），
+				// 否则该 URL 在进程重启前再也抢不到写盘方、永远不落缓存。
+				b.writer.Abort()
 				b.writer = nil
 			}
 		}
@@ -285,7 +295,7 @@ func (b *cacheWritingBody) Read(p []byte) (int, error) {
 }
 
 // Close 在没读到 EOF 时被调用 = 客户端提前断开（拖动进度条/关页面）：
-// 丢弃临时文件，绝不把半截片段 rename 成缓存条目。
+// 保留已写满的分片，只丢弃未写满的当前块。
 func (b *cacheWritingBody) Close() error {
 	b.abort()
 	return b.closer.Close()
@@ -297,7 +307,7 @@ func (b *cacheWritingBody) finish() {
 	}
 	b.done = true
 	if b.writer != nil {
-		b.writer.Commit()
+		b.writer.Commit(b.total)
 		b.writer = nil
 	}
 }

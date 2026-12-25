@@ -305,6 +305,7 @@
 "imp.fmt.links" = "分享链接";
 "imp.fmt.singbox" = "sing-box 配置";
 "imp.fmt.surge" = "Surge 节点列表";
+"imp.fmt.wireguard" = "WireGuard 配置";
 "imp.found" = "{n} 条线路（{format}）";
 "imp.import" = "导入";
 "imp.inSub" = "{n} 条订阅里已有，没有再加";
@@ -327,6 +328,11 @@
 "imp.replace" = "已识别 {format} 配置。请先预览：导入会替换线路、策略组和规则，并保存恢复点。";
 "imp.skipped" = "跳过 {item}：{reason}";
 "imp.title" = "添加线路";
+"imp.why.amnezia_key" = "{item}：Linker 无法读取 Amnezia 应用的密钥（vpn://）。请在 Amnezia 应用中把连接分享为 AmneziaWG 配置文件（.conf），再导入该文件。";
+"imp.why.amneziawg" = "{item} 是 AmneziaWG 线路，Linker 暂时无法连接。普通 WireGuard 和 VLESS 线路可以使用。";
+"imp.why.amneziawg_15" = "{item} 使用了 AmneziaWG 1.5 的设置（J1–J3、Itime），后续版本已不再支持。请索取 AmneziaWG 2.0 或更新版本的配置。";
+"imp.why.amneziawg_conf" = "这是 AmneziaWG 配置（{item}）。Linker 暂时无法连接 AmneziaWG；普通 WireGuard 和 VLESS 线路可以使用。";
+"imp.why.xhttp" = "{item} 使用 XHTTP 传输，Linker 暂时无法连接。";
 "loc.add" = "添加";
 "loc.all" = "全部";
 "loc.autoAdd" = "添加";
@@ -921,7 +927,9 @@
 "sites.cat.games" = "Steam";
 "sites.cat.github" = "GitHub";
 "sites.cat.google" = "Google";
+"sites.cat.ir" = "伊朗网站";
 "sites.cat.microsoft" = "微软";
+"sites.cat.ru" = "俄罗斯网站";
 "sites.cat.social" = "海外社交";
 "sites.cat.streaming" = "海外影音";
 "sites.cat.telegram" = "Telegram";
@@ -932,7 +940,9 @@
 "sites.catEx.games" = "商店、社区、游戏下载";
 "sites.catEx.github" = "github.com、下载、代码相关服务";
 "sites.catEx.google" = "搜索、Gmail、云端硬盘、地图、Play";
+"sites.catEx.ir" = "Digikala、Aparat、Divar…以及伊朗的 IP 地址";
 "sites.catEx.microsoft" = "Office、Outlook、Teams、OneDrive、Windows 更新";
+"sites.catEx.ru" = "Yandex、VK、Ozon…以及俄罗斯的 IP 地址";
 "sites.catEx.social" = "X、Facebook、Instagram、WhatsApp、Discord、TikTok";
 "sites.catEx.streaming" = "YouTube、Netflix、Disney+、HBO、Prime Video、Spotify";
 "sites.catEx.telegram" = "网站和它的服务器地址";

@@ -62,6 +62,14 @@ func writeServiceError(c echo.Context, err error) error {
 	// 不必去匹配错误文案（文案一改，前端会静默退回通用提示且两边都不报错）。
 	case errors.Is(err, service.ErrUpdateReleaseNotFound):
 		return c.JSON(http.StatusNotFound, errorResponse{Error: "update release not found"})
+	// 容器内自更新：裸机/非托管拒绝、已有更新进行中、目标被 schema/资产拦截 —— 都是状态冲突 409。
+	// ErrUpdateBlocked 带上原因码（如 "update blocked: schema_too_new"），前端按原因码出提示。
+	case errors.Is(err, service.ErrUpdateNotManaged):
+		return c.JSON(http.StatusConflict, errorResponse{Error: "update not managed"})
+	case errors.Is(err, service.ErrUpdateInProgress):
+		return c.JSON(http.StatusConflict, errorResponse{Error: "update in progress"})
+	case errors.Is(err, service.ErrUpdateBlocked):
+		return c.JSON(http.StatusConflict, errorResponse{Error: err.Error()})
 	case errors.Is(err, service.ErrUpdateCheckFailed):
 		return c.JSON(http.StatusBadGateway, errorResponse{Error: "update check failed"})
 	case errors.Is(err, service.ErrPluginNotFound):

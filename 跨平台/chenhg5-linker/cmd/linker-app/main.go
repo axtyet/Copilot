@@ -293,7 +293,7 @@ func run() error {
 		noUpdates = "a preview build; it is rebuilt, not updated"
 	}
 	svc, err := daemon.New(daemon.Config{Home: home, Core: cli.DaemonCore(singbox.New(), helperLabel()), AppExe: exe,
-		InstallHelper: installHelper, HelperRegistration: helperRegistrationFunc(), OpenHelperApproval: openHelperApprovalFunc(), InstallUpdate: updateInstaller(), NoUpdates: noUpdates, AppBlock: appBlockFirewall()})
+		InstallHelper: installHelper, HelperRegistration: helperRegistrationFunc(), OpenHelperApproval: openHelperApprovalFunc(), InstallUpdate: updateInstaller(), NoUpdates: noUpdates, AppBlock: appBlockFirewall(), Region: startRegion})
 	if err != nil {
 		return err
 	}

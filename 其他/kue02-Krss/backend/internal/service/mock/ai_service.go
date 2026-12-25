@@ -91,6 +91,21 @@ func (mr *MockAIServiceMockRecorder) Complete(ctx, systemPrompt, content any) *g
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Complete", reflect.TypeOf((*MockAIService)(nil).Complete), ctx, systemPrompt, content)
 }
 
+// CompleteRecommendProfile mocks base method.
+func (m *MockAIService) CompleteRecommendProfile(ctx context.Context, systemPrompt, content string) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CompleteRecommendProfile", ctx, systemPrompt, content)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CompleteRecommendProfile indicates an expected call of CompleteRecommendProfile.
+func (mr *MockAIServiceMockRecorder) CompleteRecommendProfile(ctx, systemPrompt, content any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CompleteRecommendProfile", reflect.TypeOf((*MockAIService)(nil).CompleteRecommendProfile), ctx, systemPrompt, content)
+}
+
 // FinishSummary mocks base method.
 func (m *MockAIService) FinishSummary(ctx context.Context, entryID int64, isReadability bool, errMsg string) error {
 	m.ctrl.T.Helper()

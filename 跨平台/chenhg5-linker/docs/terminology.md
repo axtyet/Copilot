@@ -1,9 +1,9 @@
 # Terminology
 
-The words the app uses in its three languages. Traditional Chinese follows
+The words the app uses in its languages. Traditional Chinese follows
 Taiwan's usage, not a character-by-character conversion of the Simplified
 text. New texts reuse these words; `web/src/i18n.tsx` holds the
-dictionaries (`en`, `zh`, `zhTW`).
+dictionaries (`en`, `zh`, `zhTW`, `ru`, `fa`).
 
 ## Linker's own terms
 
@@ -100,26 +100,106 @@ Where Taiwan uses a different word from mainland Chinese:
 Both Chinese forms quote with 「」 and keep Latin names (Linker, Clash,
 Surge, Wi-Fi, DNS, TLS) as they are.
 
+## Russian
+
+One word per concept, the ones Russian users of proxy clients know.
+
+| English | Русский | Notes |
+| --- | --- | --- |
+| Line | сервер | Everyday pages; the sidebar's *Lines* is «Серверы». Any other server is named in full: DNS-сервер, сервер WebDAV. |
+| Node | узел | Only in technical places, as in the other languages. |
+| Policy group | группа прокси | |
+| Policy | политика | What a rule leads to. |
+| Rule | правило | |
+| Rule list / rule set | список правил / набор правил | |
+| Subscription | подписка | |
+| Plan (subscription) | тариф | |
+| Profile | профиль | |
+| Configuration | конфигурация | |
+| Backup & restore | Резервные копии | |
+| Recovery point | точка восстановления | |
+| Enhanced mode | расширенный режим | TUN. |
+| Advanced | Дополнительно | |
+| System proxy | системный прокси | |
+| Rule / Global / Direct (modes) | Правила / Глобально / Напрямую | |
+| Network check | проверка сети | |
+| Tunnel audit | аудит туннеля | |
+| Temporary rule / route | временное правило / временный маршрут | |
+| Network policy | сетевая политика | |
+| Listener | входящий порт | |
+| Sub-rules | вложенные правила | |
+| Group member | участник | |
+| Home choice | Как на главной | A route that follows the line chosen on Home. |
+| Module | модуль | |
+| Override | переопределение | |
+| Data usage | трафик | |
+| Latency | задержка | |
+| Upload / Download | отдача / загрузка | |
+| Update / Release | обновление / выпуск | |
+
+Address the reader as «вы», in lower case; buttons are infinitives
+(«Сохранить»). Quote with «», write ё, and give counts all four plural
+forms: `{n, plural, one {# сервер} few {# сервера} many {# серверов}
+other {# сервера}}`. A value like `{name}` is put in unchanged, so word
+the sentence around it: «{app}: теперь {via}», not «через {via}», since
+{via} can be «Напрямую» or «Япония».
+
+## Persian
+
+| English | فارسی | Notes |
+| --- | --- | --- |
+| Line | سرور | Everyday pages. The computer Linker runs on is سرور میزبان. |
+| Node | نود | Technical places. |
+| Policy group | گروه پروکسی | |
+| Rule | قانون | |
+| Subscription | اشتراک | |
+| Profile | پروفایل | |
+| Backup & restore | پشتیبان‌گیری و بازیابی | |
+| Enhanced mode | حالت تقویت‌شده | TUN. |
+| System proxy | پروکسی سیستم | |
+| Rule / Global / Direct (modes) | طبق قانون‌ها / سراسری / مستقیم | |
+| Home choice | انتخاب خانه | |
+| Network policy | سیاست شبکه | |
+| Sub-rules | زیرقانون‌ها | |
+| Latency | تأخیر | |
+| Upload / Download | آپلود / دانلود | |
+| Port | پورت | |
+
+Persian is read right to left: `<html dir="rtl">` mirrors the layout.
+- Use logical classes: `ms-`, `me-`, `ps-`, `pe-`, `start-`, `end-`,
+  `text-start`, `border-s`, never `ml-`, `left-` or `text-left`.
+- `.font-mono` and `.tabular-nums` (addresses, sizes, code) keep left to
+  right; so do charts over time (`dir="ltr"`). Values put into a text keep
+  their own direction (`format`), and a path is written with `chain`.
+- Forward arrows and chevrons turn by CSS (`web/src/index.css`).
+- Digits are Latin, as in addresses and sizes; dates use Iran's calendar.
+- Write ی and ک (not ي and ك), and the zero-width non-joiner where words
+  need it (می‌شود).
+
 ## Which language is used
 
 - **The app's pages** follow Settings › Language: System, 简体中文,
-  繁體中文 or English. *System* uses the first English or Chinese entry
-  in the system's preferred languages: Chinese for Taiwan, Hong Kong or
-  Macau, or in the Hant script (zh-TW, zh-HK, zh-MO, zh-Hant), is
-  Traditional; other Chinese is Simplified; anything else is English.
+  繁體中文, English, Русский or فارسی. *System* uses the first entry in one of
+  these languages in the system's preferred languages: Chinese for
+  Taiwan, Hong Kong or Macau, or in the Hant script (zh-TW, zh-HK, zh-MO,
+  zh-Hant), is Traditional; other Chinese is Simplified; without one it is
+  English.
 - **The tray menu, system notifications and the helper's password prompt**
-  always follow the system language, by the same rule
+  use the language chosen in Settings too, else the system language, by
+  the same rule
   (`internal/i18n.Detect`): macOS's preferred languages, Windows' display
   languages, or `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG` on Linux.
 - **Release notes** in the update dialog show a `**繁體中文**` section to
   Traditional readers when the release has one, otherwise the `**中文**`
-  section.
+  section. Other readers see the English text.
 
 ## Checks
 
-- Every key exists in all three dictionaries (`internal/i18n/webdict`), and
+- Every key exists in every dictionary (`internal/i18n/webdict`), and
   every summary, reason, notification and module code has a text in each
   (`internal/api`, `internal/notify`, `internal/profile` tests).
+- Every translated text has the English text's `{placeholders}`, and
+  counts have the plural forms the language needs (`internal/i18n/webdict`).
 - Traditional texts must not contain Simplified-only characters; the list
   is `internal/i18n/simplified.txt`, used by the Go tests and by
   `make ui-smoke`, which also walks every page in Traditional Chinese.

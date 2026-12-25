@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode, type Ref } from "react";
 import { CircleHelp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button, Popover, Tooltip, TooltipContent, TooltipTrigger } from "@heroui/react";
@@ -117,7 +117,7 @@ export function InfoHint({
             <CircleHelp className="size-3" aria-hidden="true" />
           </Button>
         </Popover.Trigger>
-        <Popover.Content className="max-w-[16rem] whitespace-normal break-words rounded-lg px-3 py-2 text-left text-xs leading-relaxed">
+        <Popover.Content className="max-w-[16rem] whitespace-pre-line break-words rounded-lg px-3 py-2 text-left text-xs leading-relaxed">
           {content}
         </Popover.Content>
       </Popover.Root>
@@ -140,7 +140,7 @@ export function InfoHint({
       </TooltipTrigger>
       <TooltipContent
         offset={4}
-        className="max-w-[16rem] overflow-hidden rounded-lg border border-border/60 bg-popover/95 px-3 py-1 text-left text-xs leading-relaxed whitespace-normal break-words break-normal text-popover-foreground backdrop-blur-xl shadow-nf-md"
+        className="max-w-[16rem] overflow-hidden rounded-lg border border-border/60 bg-popover/95 px-3 py-1 text-left text-xs leading-relaxed whitespace-pre-line break-words break-normal text-popover-foreground backdrop-blur-xl shadow-nf-md"
       >
         {content}
       </TooltipContent>
@@ -244,6 +244,7 @@ export function SettingRow({
   disabled = false,
   hint,
   hintMode = "auto",
+  info,
 }: {
   label: string;
   children: ReactNode;
@@ -252,6 +253,8 @@ export function SettingRow({
   hint?: string;
   /** hint 呈现方式：auto=按长度（长说明转问号 Tooltip），inline=始终内联，tooltip=始终问号 */
   hintMode?: "auto" | "inline" | "tooltip";
+  /** 行内已有短提示时，额外的长说明走标签旁问号（不挤占行内提示的位置） */
+  info?: string;
 }) {
   const showHintTooltip =
     !!hint &&
@@ -268,6 +271,7 @@ export function SettingRow({
     >
       <div className="text-sm text-foreground">
         {label}
+        {info && <InfoHint className="-ml-0.5 align-middle" text={info} />}
         {showHintTooltip && (
           <InfoHint className="-ml-0.5 align-middle" text={hint!} />
         )}
@@ -280,6 +284,50 @@ export function SettingRow({
           "flex items-center gap-2",
           disabled && "pointer-events-none",
         )}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 带子标签的设置页骨架（草图 B：`.subtabs-wrap` + `.s-body`）。
+ *
+ * 子标签条固定在内容区顶部、不参与滚动；下面独立滚动，避免 sticky 条压住首张设置卡，
+ * 也避免滚动时内容从条底下透出来。`SettingsModal` 会给这类页签一个 `overflow-hidden`
+ * 的满高容器，让本组件自己分配「固定子标签 / 滚动正文」两段高度。
+ */
+export function SettingsSubTabsLayout({
+  tabs,
+  children,
+  tabsTestId,
+  bodyTestId,
+  bodyClassName,
+  bodyRef,
+}: {
+  tabs: ReactNode;
+  children: ReactNode;
+  tabsTestId?: string;
+  bodyTestId?: string;
+  bodyClassName?: string;
+  bodyRef?: Ref<HTMLDivElement>;
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div
+        className="shrink-0 px-6 pt-4 max-sm:px-4 max-sm:pt-3"
+        data-testid={tabsTestId}
+      >
+        {tabs}
+      </div>
+      <div
+        ref={bodyRef}
+        className={cn(
+          "min-h-0 flex-1 overflow-y-auto px-6 pb-4 pt-5 max-sm:px-4 max-sm:pb-4 max-sm:pt-3",
+          bodyClassName,
+        )}
+        data-testid={bodyTestId}
       >
         {children}
       </div>

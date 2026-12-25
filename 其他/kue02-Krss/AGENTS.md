@@ -36,7 +36,7 @@ Docker 镜像同流程：tag 一推 `release.yml` 同时构建推 `ghcr.io/kue02
 - 前端 React/TS：禁止 `any`；i18n 中英必须同步；HTML 渲染走 `unified` + `rehype` 管道。
 - 提交规范：Conventional Commits + 简体中文标题；**只 `git add <具体路径>`**，不要 `-A` / `git add .`；`main` 历史只前进。
 - **提交信息禁止出现 `Co-Authored-By: Hermes Agent`**：该署名邮箱绑定了无关的 GitHub 账号，会把合著算到别人头上、污染仓库 Contributors 图（2026-11-22 已因此重写历史清除一次）。协作署名只写真实贡献者，或干脆不写。
-- 迁移编号：**不要写死数字，取 `backend/internal/db/migrations.go` 里最后一个 `Migration` 号 +1**（历史上 21 过滤 / 25 视图图标 / 26 代理 / 27 MCP）。给**已经跑过迁移的开发库**补字段要**新建号**，不要改已应用的迁移（`addColumnIfMissing` 在已迁移副本上不会再生效，表现是「改了没反应」）。
+- 迁移编号：**不要写死数字，取 `backend/internal/db/migrations.go` 里最后一个 `Migration` 号 +1**（历史上 21 过滤 / 25 视图图标 / 26 代理 / 27 MCP）。给**已经跑过迁移的开发库**补字段要**新建号**，不要改已应用的迁移（`addColumnIfMissing` 在已迁移副本上不会再生效，表现是「改了没反应」）。**每新增一条迁移必须同步把 `backend/internal/db/migrations.go` 的 `SchemaVersion` +1**（写入 SQLite `PRAGMA user_version`；更新器/回滚与 `db.Open` 的 schema 守卫都依赖它，漏加会让新库被旧二进制当成兼容版本打开）。
 - **前端 dev server 连后端必须带 `KRSS_DEV_BACKEND`**（`vite.config.ts` 默认目标是 `localhost:8090`）：`KRSS_DEV_BACKEND=http://127.0.0.1:<后端端口> bunx vite --port <端口>`，不设则页面所有 `/api` 请求「Not Found」。Vite 的模块图缓存偶尔会继续跑旧组件实例（磁盘文件与 `curl` 取到的模块都已是新代码、页面却不变），改完组件没反应先重启 dev server 再排查。
 - 质量门（提交前）：后端 `cd backend && make test && make lint`（`PATH="$HOME/go/bin:$PATH"`；接口改过记得 `make gen` 重生成 mock、`swag init` 重生成文档）；前端 `cd frontend && bun run test`（退出码必须 0）+ `bunx tsc -b`。
 

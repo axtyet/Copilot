@@ -77,6 +77,26 @@ rules:
   - MATCH,Proxy
 ```
 
+### The rules a new profile starts with
+
+On its first start Linker writes a profile that sends private addresses and the sites of one country directly, and everything else through `Proxy`:
+
+| Region | Rules | Lists |
+|---|---|---|
+| China | `GEOSITE,cn,DIRECT`, `GEOIP,cn,DIRECT` | `geosite-cn`, `geoip-cn` |
+| Russia | `GEOSITE,category-ru,DIRECT`, `GEOIP,ru,DIRECT` | `geosite-category-ru` (with `.ru`, `.su`, `.рф`), `geoip-ru` |
+| Iran | `GEOSITE,category-ir,DIRECT`, `GEOIP,ir,DIRECT` | `geosite-category-ir` (with `.ir`), `geoip-ir` |
+
+The region is the country set on the device when it is one of these three. Otherwise the app's language decides: Russian means Russia, Persian means Iran, anything else China. Linker reads this on the device and asks no service:
+
+- macOS: Language & Region, `Region`.
+- Windows: Settings, `Country or region`.
+- Linux: the country in `LC_ALL`, `LC_MONETARY`, `LC_TIME` or `LANG`, in this order.
+- Android: the SIM's country, else the region set on the phone.
+- iPhone and iPad: Language & Region, `Region`.
+
+This happens only when there is no profile yet: an existing profile never changes. To switch later, set **Russian sites**, **Iranian sites** or **Mainland China sites** on the Sites page to Direct, and the others to Default (`linker site route --category ru --via direct`, `linker site route --category cn --via off`).
+
 ## Node types
 
 Nodes come from share links (`node import`, `uri:` entries), base64 subscription lists, Clash / mihomo YAML (subscriptions and `profile import-clash`), sing-box JSON (subscriptions and `node import`) or explicit fields in `proxies:`. A Clash configuration's `proxy-providers` with an http(s) URL become subscriptions on `profile import-clash`, so their lines stay up to date; file and inline providers are listed as not imported. A provider's `header` `User-Agent`, else the configuration's `global-ua`, becomes the subscription's `user_agent` (a subscription the profile already has with the same URL takes it when it has none); other request headers are listed as not imported. Linker never logs node secrets, and the API masks them (passwords, UUIDs, private keys, pre-shared keys) unless asked.
@@ -86,19 +106,30 @@ A sing-box JSON config, as the official sing-box apps take as a subscription, or
 | Type | Share link | Clash `type` | Notes |
 |---|---|---|---|
 | `shadowsocks` | `ss://` (SIP002, legacy) | `ss` | all sing-box ciphers, including `2022-blake3-*` (multi-user keys `k1:k2`); plugins `obfs-local`, `v2ray-plugin`; ShadowTLS, see below |
-| `vless` | `vless://` | `vless` | `flow: xtls-rprx-vision`, REALITY, transports `ws` `grpc` `http` (h2) `httpupgrade`; `xhttp` is not supported by the core and is skipped |
+| `vless` | `vless://` | `vless` | `flow: xtls-rprx-vision`, REALITY, transports `ws` `grpc` `http` (h2) `httpupgrade` `xhttp` (below) |
 | `vmess` | `vmess://` (v2rayN JSON or URI) | `vmess` | `alter_id`, `global_padding`, `authenticated_length`, the same transports; `security` (`scy`, Clash `cipher`) `auto` over TLS is sent as `aes-128-gcm`, as Clash and mihomo do (the core alone would use `zero`, which Xray-family servers refuse); the profile keeps `auto` |
 | `trojan` | `trojan://` | `trojan` | the same transports |
 | `hysteria2` | `hysteria2://`, `hy2://` | `hysteria2` | `obfs: salamander`, bandwidth, port hopping (below) |
 | `hysteria` | `hysteria://` | `hysteria` | Hysteria v1 over UDP (`faketcp` is not supported); `password` is the auth string, `obfs_password` the obfs key, `up_mbps`/`down_mbps` are required |
 | `tuic` | `tuic://` | `tuic` | TUIC v5 (`uuid` + `password`); `zero_rtt`, `heartbeat`; TUIC v4 (token) is not supported |
 | `anytls` | `anytls://` | `anytls` | idle-session settings |
-| `wireguard` | `wireguard://`, `wg://` (v2rayN) | `wireguard` | several peers, `reserved` (e.g. Cloudflare WARP); AmneziaWG is not supported |
+| `wireguard` | `wireguard://`, `wg://` (v2rayN) | `wireguard` | several peers, `reserved` (e.g. Cloudflare WARP); AmneziaWG 1.0, 2.0 and 3.x (`amnezia`, below; Clash `amnezia-wg-option`); a wg-quick or AmneziaWG `.conf` file too (below) |
 | `ssh` | `ssh://user:pass@host:port` | `ssh` | password or private key, `host_key` pinning |
 | `snell` | — | `snell` | versions 4, 5 and 6; v5 connects with the v4 protocol (v5 servers accept it); `obfs: http`/`tls` with `obfs_host` (v4/v5) |
 | `socks`, `http` | `socks5://`, `http(s)://` | `socks5`, `http` | |
 
 Naive (`naive+https://`) is reported as not supported yet: the core needs an extra native library for it.
+
+A WireGuard `.conf` file (as `wg-quick` and most WireGuard servers and apps write it: `[Interface]` with `PrivateKey`, `Address`, `MTU`, then each `[Peer]` with `PublicKey`, `PresharedKey`, `AllowedIPs`, `Endpoint`) can be pasted or chosen in the Add lines dialog, given to `node import`, or served by a subscription. It becomes one line named `WireGuard <endpoint>`; `DNS`, `ListenPort`, `PersistentKeepalive` and the `PreUp`/`PostUp` commands are wg-quick's own settings and are left out. An AmneziaWG `.conf` (the same, with `Jc`, `Jmin`, `Jmax`, `S1`-`S4`, `H1`-`H4`, `I1`-`I5` and 3.x's `HeaderProtectionKey`, `ContentPaddingAddition`, timers, `RandomTrailers`, `DisableCookies` in `[Interface]`) becomes a line named `AmneziaWG <endpoint>` with those settings. If they are all off (`Jc = 0`, `S* = 0`, `H1`-`H4` = 1-4), the file is plain WireGuard and imported as such. The Amnezia app writes such a file when you share a connection in the AmneziaWG format; its own `vpn://` keys are not read (their format is not documented).
+
+Lines Linker recognises but cannot connect with yet are skipped with a reason the apps show in their own language (the `code` of each skipped entry):
+
+- `xhttp`: VMess or Trojan over the XHTTP (`splithttp`) transport. Linker runs XHTTP for VLESS only (below). Builds without the `with_xhttp` tag also skip VLESS over XHTTP.
+- `amneziawg_15`: an AmneziaWG line or `.conf` that uses 1.5's `J1`-`J3` or `Itime`, which AmneziaWG 2.0 dropped (empty or 0 is fine).
+- `amnezia_key`: an Amnezia app key (`vpn://`); share the connection from the Amnezia app as an AmneziaWG `.conf` instead.
+- `amneziawg`, `amneziawg_conf`: AmneziaWG lines and files, from Linker versions before AmneziaWG support.
+
+A skipped share link is named by its name (`#name`), else as `vless line to host:port`, never by the link itself: the rest of a link is a password or a UUID.
 
 TLS options apply to every type that uses TLS:
 
@@ -121,6 +152,38 @@ An unknown fingerprint is replaced by `chrome`, with a warning. Share links carr
 proxies:
   - {name: HY2, type: hysteria2, server: h.example.com, port: 443, password: "...", ports: ["20000-30000"], hop_interval: 30s}
 ```
+
+**XHTTP** (VLESS over Xray's `xhttp` transport, formerly `splithttp`; common with REALITY in Russia). sing-box has no XHTTP, so Linker runs these lines through Xray (xray-core, MPL-2.0, see [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)) inside the same process: each such line hands its connections straight to its own small Xray instance, which reaches the server through the line's usual dialer (proxy chains, interface binding, DNS). Nothing listens on a port for this, so nothing is reachable from other devices. To the rest of Linker an XHTTP line is a line like any other: rules, groups (Automatic included), delay tests and per-line traffic work as usual.
+
+```yaml
+proxies:
+  - name: RU
+    type: vless
+    server: 1.2.3.4
+    port: 443
+    uuid: "..."
+    tls: {enabled: true, sni: www.example.com, fingerprint: chrome, reality: {public_key: ..., short_id: ...}}
+    transport:
+      type: xhttp
+      path: /xh
+      host: cdn.example.com          # optional
+      mode: auto                     # auto (default), packet-up, stream-up, stream-one
+      headers: {User-Agent: ...}     # optional
+      extra: {xPaddingBytes: "100-1000", xmux: {maxConcurrency: "16-32"}}   # optional, Xray's names
+```
+
+- Share links: `vless://uuid@host:port?type=xhttp&path=/xh&host=...&mode=packet-up&security=reality&pbk=...&sid=...&sni=...&fp=chrome&extra=<URL-encoded JSON>`. `type=splithttp` is read too. Headers in `extra` become `headers`.
+- Clash / mihomo: `network: xhttp` with `xhttp-opts: {path, host, mode, headers, no-grpc-header, x-padding-bytes, sc-max-each-post-bytes, reuse-settings: {max-concurrency, max-connections, c-max-reuse-times, h-max-request-times, h-max-reusable-secs}}`. A line with `download-settings` (downloads from another server) is not imported, with the reason.
+- `extra` keeps Xray's own setting names: `xPaddingBytes`, `xPaddingObfsMode`, `xPaddingKey`, `xPaddingHeader`, `xPaddingPlacement`, `xPaddingMethod`, `uplinkHTTPMethod`, `sessionPlacement`, `sessionKey`, `seqPlacement`, `seqKey`, `uplinkDataPlacement`, `uplinkDataKey`, `uplinkChunkSize`, `noGRPCHeader`, `noSSEHeader`, `scMaxEachPostBytes`, `scMinPostsIntervalMs`, `scMaxBufferedPosts`, `scStreamUpServerSecs` and `xmux` (`maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`). Others, such as `downloadSettings`, are left out with a warning; the profile keeps them.
+- XHTTP works with VLESS only. `flow: xtls-rprx-vision` does not work over XHTTP and is left out, with a warning. UDP goes to one destination per connection (XUDP over the line).
+- XHTTP lines export as share links and Clash (`node export`), not as sing-box JSON. Xray's mihomo-only names have no Clash form and are left out of a Clash export.
+- On iPhone and iPad the Packet Tunnel caps XHTTP's buffers to stay under its memory limit:
+  - packet-up posts are limited to 128 KB; a line's own `scMaxEachPostBytes` still takes precedence;
+  - each connection gets 64 KB inside Xray;
+  - HTTP/2 downloads get 256 KB per stream and 1 MB per HTTP/2 connection.
+
+  The defaults are 4 MiB per stream and 1 GiB per HTTP/2 connection. Fast downloads can go a little slower when the phone reads them slowly.
+- Builds without the `with_xhttp` tag skip XHTTP links and Clash proxies at import, with the code `xhttp`. XHTTP lines already in a profile are kept, but they refuse connections with a warning so the rest of the profile still works. An older Linker Helper in enhanced mode does the same.
 
 **ShadowTLS** (v2, v3) wraps a shadowsocks node; Linker adds a ShadowTLS outbound named `<node>/shadow-tls` that the node dials through. From Clash: `plugin: shadow-tls` with `plugin-opts: {host, password, version}`; from Shadowrocket links: the `shadow-tls=` parameter.
 
@@ -149,13 +212,44 @@ proxies:
         - {public_key: "...", reserved: [1, 2, 3]}
 ```
 
+On Android a WireGuard line without `reserved` runs on Linker's AmneziaWG endpoint with every AmneziaWG setting off, which is plain WireGuard on the wire. The core's own WireGuard reads and writes UDP in batches of 128 there and keeps about 16 MB of buffers per line, for every WireGuard line in the profile; the AmneziaWG endpoint sends one packet at a time and keeps about 1.5 MB. Lines with `reserved`, and every line on the desktop and iOS (where batches are already one packet of 1700 bytes), stay on the core's WireGuard.
+
+**AmneziaWG** is WireGuard with packets made to look like something else. A `wireguard` line becomes AmneziaWG with an `amnezia` block, whose settings must match the server's (they come from its `.conf`):
+
+```yaml
+  - name: AWG
+    type: wireguard
+    server: awg.example.com
+    port: 51820
+    wireguard:
+      private_key: "..."
+      local_address: [10.8.1.2/32]
+      peers:
+        - {public_key: "...", pre_shared_key: "..."}
+      amnezia:
+        jc: 4            # junk packets before each handshake, jmin-jmax bytes each
+        jmin: 40
+        jmax: 70
+        s1: 15           # padding of the handshake messages; s3, s4: AmneziaWG 2.0
+        s2: 68
+        h1: "1020-1040"  # message types: a number, or a range (2.0)
+        h2: "2020-2040"
+        h3: "3020-3040"
+        h4: "4020-4040"
+        i1: "<b 0xc2000000><r 16>"   # signature packets i1-i5
+```
+
+AmneziaWG 3.x adds `header_protection_key` (a secret, masked and exported as a placeholder like the private key; needs `s1`-`s4` of 12 or more), `content_padding_addition`, `rekey_after_time`, `rekey_timeout`, `reject_after_time`, `keepalive_timeout`, `max_handshake_attempts` (seconds or counts, a number or a range `a-b`), `random_trailers` and `disable_cookies`. 1.5's `j1`-`j3` and `itime` are not supported. Without an `amnezia` block, or with every setting off, the line is plain WireGuard. `reserved` bytes cannot be used with AmneziaWG: they are part of its message types.
+
+An AmneziaWG line runs on Linker's own network stack, as WireGuard does, on every platform. It exports as Clash `amnezia-wg-option` (1.0 to 2.0 settings; 3.x settings have no Clash form). It has no share link and no sing-box export, since the official sing-box has no AmneziaWG.
+
 ## Sharing and exporting nodes
 
 A node's share link (`linker node share --name <node>`, the share button on the Policies page, MCP `share_node`) is written the way the importer reads it, so importing the link gives the same node. Whole exports (`linker node export`, the Export button, MCP `export_nodes`) come as Clash YAML, sing-box outbounds (plus `endpoints` for WireGuard) or a base64 list of share links.
 
 - **Secrets** (passwords, UUIDs, private and pre-shared keys) are placeholders such as `YOUR_PASSWORD` unless asked for (`--secrets`; in the app, "Include secrets" and a second confirmation). The result keeps its shape and still imports, ready to fill in. Files written with secrets get mode 0600. QR codes appear only with secrets, since a link with placeholders cannot be used.
 - **Subscription nodes** are marked (a comment in Clash, a note in the app and the CLI): better to give the other person the subscription itself. Subscription URLs are never exported.
-- **What a format cannot hold** is reported: Snell has no share-link format (export it as Clash); Clash has no Trojan without TLS; a WireGuard link holds one peer; custom WebSocket headers, early data, VMess padding options, TUIC heartbeat and AnyTLS idle settings have no link form and are left out with a note.
+- **What a format cannot hold** is reported: Snell has no share-link format (export it as Clash); Clash has no Trojan without TLS; a WireGuard link holds one peer; AmneziaWG has no share link or sing-box form, and its 3.x settings have no Clash form; custom WebSocket headers, early data, VMess padding options, TUIC heartbeat and AnyTLS idle settings have no link form and are left out with a note.
 
 ## DNS
 
@@ -464,9 +558,9 @@ no lines to choose on the Lines page; **Show my lines** there, or `linker group 
 automatic group that `MATCH` goes to into such a main group.
 
 - `select`: you or an agent pick the member (`linker group select`); the choice survives reloads and restarts.
-- `url-test`: picks the fastest member automatically (`interval`, `tolerance` in ms, `url`).
+- `url-test`: picks the fastest member automatically (`interval`, `tolerance` in ms, `url`). It keeps its member unless another is more than `tolerance` faster (50 ms when not set), at its own checks and after a speed test you run.
 - `fallback`: uses the first member, in order, that works. A member is down when its health check fails (every `interval`, default 3m, against `url` or `test_url`, each check limited to `timeout` milliseconds, default 5000) or after 3 connections through it fail in a row; traffic then moves to the next member at once, and back to an earlier one as soon as its check passes again. Open connections stay where they are. When every member is down, the group keeps trying the one that went down first rather than refusing traffic. Checks pause while the group is unused (30 minutes, or the interval if longer) and run again on the next connection. The Policy groups page marks a group that is not on its first member ("On backup") and says why; `linker event list` records each switch. Clash and Surge `fallback` groups import as this type, with their `timeout` (Surge's in seconds). It is a Linker extension to sing-box (`linker-fallback`): with an older Linker Helper it runs as `url-test` until the Helper is updated.
-- `smart`: uses the member that has worked best lately, per destination (see **Auto** below). Every real connection through the group counts (did it open, how long it took), and so does a health check of every member (every `interval`, default 3m, against `url` or `test_url`, each limited to `timeout` milliseconds, default 5000). The last 50 results per member are kept, in memory; a result counts half as much after 10 minutes. A member's success rate is S = (weighted successes + 1) / (weighted results + 1), its latency L the weighted average time of its successes, and its score 100 × S² × 500 / (500 + L), from 0 to 100: reliability counts more than speed. The group moves at once when its member is down (3 connections in a row failed, or its latest check failed); otherwise it moves only to a member scoring at least 15% and 5 points more, and not within 5 minutes of its last move, so two similar members do not take turns. When every member is down it stays where it is. Open connections stay where they are. `linker group list`, `GET /v1/groups` and the Policy groups page show each member's score and the latest switch with its reason. For each member they show why it is down first; otherwise its success rate as it is (the share of recent results that worked, not the smoothed S) and the average time of the results that worked. With too few recent results (less than about 3) they say "just started" instead of a percentage, and a member that nothing has got through lately has no average time; `linker event list` records each switch (`group.failover` when the member was down, else `group.smart`). Clash (mihomo's Smart variant) and Surge `smart` groups import as this type with their `url`, `interval` and `timeout`; their other options (`policy-priority`, `uselightgbm` and the like) are reported and left out. It is a Linker extension to sing-box (`linker-smart`): with an older Linker Helper it runs as `url-test` until the Helper is updated.
+- `smart`: uses the member that has worked best lately, per destination (see **Auto** below). Every real connection through the group counts (did it open, how long it took), and so does a health check of every member (every `interval`, default 3m, against `url` or `test_url`, each limited to `timeout` milliseconds, default 5000). The last 50 results per member are kept, in memory; a result counts half as much after 10 minutes. A member's success rate is S = (weighted successes + 1) / (weighted results + 1), its latency L the weighted average time of its successes, and its score 100 × S² × 500 / (500 + L), from 0 to 100: reliability counts more than speed. The group moves at once when its member is down (3 connections in a row failed, or its latest check failed); otherwise it moves only to a member scoring at least 15% and 5 points more, and not within 5 minutes of its last move, so two similar members do not take turns. A speed test you run (the Lines page, the phone apps, `linker test`, `POST /v1/test`) counts as a health check of each member it measured, and when it measured the group's member and at least one other, the group moves to the fastest of them right away, whatever the 5 minutes and the 15%: what the results show fastest is what the group uses (a tie keeps the member). The switch reads "B was fastest in a speed test (B 80 ms, A 300 ms)". Its own checks and real connections go on as before, so it may move again later. When every member is down it stays where it is. Open connections stay where they are. `linker group list`, `GET /v1/groups` and the Policy groups page show each member's score and the latest switch with its reason. For each member they show why it is down first; otherwise its success rate as it is (the share of recent results that worked, not the smoothed S) and the average time of the results that worked. With too few recent results (less than about 3) they say "just started" instead of a percentage, and a member that nothing has got through lately has no average time; `linker event list` records each switch (`group.failover` when the member was down, else `group.smart`). Clash (mihomo's Smart variant) and Surge `smart` groups import as this type with their `url`, `interval` and `timeout`; their other options (`policy-priority`, `uselightgbm` and the like) are reported and left out. It is a Linker extension to sing-box (`linker-smart`): with an older Linker Helper it runs as `url-test` until the Helper is updated.
 - `load-balance`: spreads connections over the members that pass their latency test (all of them until the first test, or when none passes). `strategy: round-robin` (the default) sends each new connection to the next member; `strategy: consistent-hashing` keeps each site on one member, by registrable domain (`www.example.co.uk` and `api.example.co.uk` share one) or IP, and moves a site only when its member goes down. `url` and `interval` tune the test as for `url-test`. Existing connections stay on their member.
 
 ```yaml

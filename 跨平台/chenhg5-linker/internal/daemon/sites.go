@@ -23,6 +23,7 @@ import (
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/region"
 	"github.com/chenhg5/linker/internal/ruleset"
 )
 
@@ -35,7 +36,7 @@ type siteCategory struct {
 }
 
 // SiteCategories lists the categories in the order the app shows them.
-var SiteCategories = []siteCategory{
+var SiteCategories = append([]siteCategory{
 	{"ai", []string{"GEOSITE,category-ai-!cn"}},
 	{"google", []string{"GEOSITE,google"}},
 	{"streaming", []string{"GEOSITE,youtube", "GEOSITE,netflix", "GEOSITE,disney", "GEOSITE,hbo", "GEOSITE,primevideo", "GEOSITE,spotify"}},
@@ -48,17 +49,24 @@ var SiteCategories = []siteCategory{
 	{"apple", []string{"GEOSITE,apple"}},
 	{"games", []string{"GEOSITE,steam"}},
 	{"ads", []string{"GEOSITE,category-ads-all"}},
-	{"cn", []string{"GEOSITE,cn", "GEOIP,cn"}},
+}, regionCategories()...)
+
+// regionCategories are the sites of each country Linker has default rules
+// for ("cn", "ru", "ir"): a new profile sends one of them directly.
+func regionCategories() []siteCategory {
+	var out []siteCategory
+	for _, r := range region.All {
+		out = append(out, siteCategory{r.ID, r.Rules})
+	}
+	return out
 }
 
 // placeRank orders categories in the rule list: ad blocking first (an ad
-// host may also belong to a service), mainland sites last (the broadest).
+// host may also belong to a service), the sites of a country last (the
+// broadest).
 func placeRank(id string) int {
-	switch id {
-	case "ads":
+	if id == "ads" {
 		return -1
-	case "cn":
-		return len(SiteCategories)
 	}
 	return slices.IndexFunc(SiteCategories, func(c siteCategory) bool { return c.ID == id })
 }

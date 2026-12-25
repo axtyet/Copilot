@@ -3,7 +3,7 @@
   <h1>Linker</h1>
   <p><strong>看清網路，掌握每一條線路。</strong></p>
   <p>面向使用者與 Agent 的代理用戶端。桌面 App · 命令列 · 本機 API · MCP</p>
-  <p><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>繁體中文</strong></p>
+  <p><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>繁體中文</strong> · <a href="README.ru.md">Русский</a> · <a href="README.fa.md">فارسی</a></p>
   <p>
     <a href="https://github.com/chenhg5/linker/releases/latest"><img src="https://img.shields.io/github/v/release/chenhg5/linker?style=flat-square&color=7891ad" alt="最新版本" /></a>
     <a href="https://github.com/chenhg5/linker/actions/workflows/ci.yml"><img src="https://github.com/chenhg5/linker/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -25,7 +25,7 @@
 
 Linker 讓桌面操作和 Agent 自動化共用同一個代理引擎。你可以查看流量去向，為應用程式和網站選擇線路，透過可讀的 YAML 設定、JSON 命令列或本機 API 檢查結果。專案以 [sing-box](https://sing-box.sagernet.org/) 為核心，設計參考 Surge。
 
-**桌面 App：** macOS、Windows，介面有繁體中文、简体中文和 English（跟隨系統，或在設定裡選擇）。**命令列：** macOS、Windows、Linux。下文介紹 `main` 分支的功能，各版本實際包含的內容請查看[更新紀錄](CHANGELOG.md)。
+**桌面 App：** macOS、Windows，介面有繁體中文、简体中文、English、Русский 和 فارسی（跟隨系統，或在設定裡選擇）。**命令列：** macOS、Windows、Linux。下文介紹 `main` 分支的功能，各版本實際包含的內容請查看[更新紀錄](CHANGELOG.md)。
 
 ## Linker 能做什麼
 
@@ -129,7 +129,7 @@ claude mcp add linker -- linker mcp
 | 介面 | 入口 |
 | --- | --- |
 | **探索命令** | `linker schema` 以 JSON 列出命令、參數與結束代碼。 |
-| **解釋分流** | `linker route explain --host example.com` 顯示符合的規則與線路。`linker route check`（網站 › 檢查）按 Linker 現在的設定實際造訪百度、B 站、Google、YouTube、GitHub、ChatGPT 和 Claude，顯示每個的延遲、實際符合的規則與出口線路，看起來不對時給出提示；只代表本機經代理埠的路徑（[會傳送什麼](docs/privacy.md)）。 |
+| **解釋分流** | `linker route explain --host example.com` 顯示符合的規則與線路。`linker route check`（網站 › 檢查）按 Linker 現在的設定實際造訪幾個本地網站（依你的規則選中國大陸、俄羅斯或伊朗的）、Google、YouTube、GitHub、ChatGPT 和 Claude，顯示每個的延遲、實際符合的規則與出口線路，看起來不對時給出提示；只代表本機經代理埠的路徑（[會傳送什麼](docs/privacy.md)）。 |
 | **編輯規則** | `linker rule check --rule ...` 只驗證不儲存；`linker rule set --index N --rule ...` 原地修改一條；`linker rule types` 列出規則類型與可用策略。 |
 | **查看流量** | `linker traffic show`、`linker conn list`、`linker request list`（最近的請求記錄，活躍連線帶即時速度；`--q 'github -chrome'` 搜尋時多個詞都要符合、`-詞` 表示排除，`--collapse` 把連續重複的請求合成一列並顯示 ×N；請求頁也一樣，還可以暫停）、`linker request apps`（依應用程式彙總：活躍連線、目前速度和流量，最快的在前；即請求頁的「依應用程式」檢視）、`linker stats show`（按天、按月統計流量，可按 App 或線路看）、`linker network show`（目前網路與生效的網路策略）、`linker event list`，以及 `linker log list` / `linker log tail`（核心和 Linker 的日誌，金鑰已隱藏）。`linker diag export` 匯出一份不含金鑰、可以傳給支援人員的診斷報告；加上 `--profile 15` 還會記錄 Linker 的時間花在哪裡（CPU 占用高或卡住時使用）。 |
 | **檢查實際出口** | `linker node locate` 測量出口國家與城市。 |
@@ -160,7 +160,7 @@ stdout 不是終端機時，CLI 輸出 JSON；錯誤包含代碼、說明、建�
 | [HTTP API](docs/api.md) | 本機自動化介面約定。 |
 | [增強模式](docs/enhanced-mode.md) | TUN、特權 helper 及其邊界。 |
 | [隧道與路由健檢（macOS）](docs/network-audit.md) | 唯讀路由與 DNS 檢查、變更記錄及復原邊界。 |
-| [術語對照](docs/terminology.md) | 介面用詞的繁體、簡體與英文對照。 |
+| [術語對照](docs/terminology.md) | 介面用詞的繁體、簡體、英文、俄文與波斯文對照。 |
 | [瀏覽器擴充功能](browser-extension/README.md) | 安裝、設定與驗證啟動器。 |
 | [架構設計](docs/research-architecture.md) | 設計與工程背景。 |
 | [更新紀錄](CHANGELOG.md) | 發布內容與相容性說明。 |

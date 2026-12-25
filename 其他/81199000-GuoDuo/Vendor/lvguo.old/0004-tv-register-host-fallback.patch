@@ -1,0 +1,45 @@
+diff --git a/core/src/upstream/content.rs b/core/src/upstream/content.rs
+index 7a02af3..ca76362 100644
+--- a/core/src/upstream/content.rs
++++ b/core/src/upstream/content.rs
+@@ -35,7 +35,12 @@ const FEED_PLAN_ID: &str = "7294257258253254693";
+ const PATH_CELL_CHANGE: &str = "/reading/bookapi/bookmall/cell/change/v1/";
+ const PATH_BOOKMALL: &str = "/reading/bookapi/bookmall/tab/v1/";
+ const WEB_SEARCH_BASE: &str = "https://hongguoduanju.com";
+-const MINI_REEL_SINGLE_DEVICE_BASE: &str = "https://log5-applog-lq.fqnovel.com";
++/// 设备注册按机房分多个域名；某个机房拒发新设备时（返回 device_id=0）换下一个。
++const MINI_REEL_SINGLE_DEVICE_BASES: [&str; 3] = [
++    "https://log5-applog-lq.fqnovel.com",
++    "https://log5-applog-lf.fqnovel.com",
++    "https://log5-applog-hl.fqnovel.com",
++];
+ const MINI_REEL_SINGLE_UA: &str = "com.phoenix.read/73932 (Linux; U; Android 14; zh_CN; 23127PN0CC; Build/UKQ1.230804.001; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)";
+ const VIDEO_TAB_ENDPOINT: &str =
+     "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/";
+@@ -2644,6 +2649,17 @@ fn mini_reel_v5_query(d: &MiniReelDevice) -> Params {
+ }
+ 
+ async fn register_mini_reel_device(http: &Client) -> Result<MiniReelDevice, String> {
++    let mut last = String::new();
++    for base in MINI_REEL_SINGLE_DEVICE_BASES {
++        match register_mini_reel_device_at(http, base).await {
++            Ok(dev) => return Ok(dev),
++            Err(e) => last = e,
++        }
++    }
++    Err(last)
++}
++
++async fn register_mini_reel_device_at(http: &Client, base: &str) -> Result<MiniReelDevice, String> {
+     let cdid = Uuid::new_v4().to_string();
+     let clientudid = Uuid::new_v4().to_string();
+     let openudid = Uuid::new_v4().simple().to_string()[..16].to_string();
+@@ -2716,7 +2732,7 @@ async fn register_mini_reel_device(http: &Client) -> Result<MiniReelDevice, Stri
+         ("X-SS-STUB".into(), stub),
+         ("X-Gorgon".into(), crate::sign::passport::passport_gorgon(&query_enc, &body, ts, nonce)),
+     ];
+-    let u = format!("{MINI_REEL_SINGLE_DEVICE_BASE}/service/2/device_register/?{query_enc}");
++    let u = format!("{base}/service/2/device_register/?{query_enc}");
+     let r = do_request(http, "POST", &u, &h, Some(&body)).await?;
+     if r.status != 200 {
+         return Err(format!("播放设备注册返回 HTTP {}", r.status));

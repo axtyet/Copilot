@@ -1,13 +1,17 @@
 # sing-box features compiled into Linker. QUIC protocols (Hysteria2, TUIC)
 # need with_quic, uTLS/REALITY need with_utls, TUN needs with_gvisor.
-TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp
+# with_xhttp links Xray (xray-core, MPL-2.0; NOTICE) for VLESS over XHTTP
+# lines, which sing-box lacks (core/singbox xhttp_xray.go); without it
+# such lines refuse connections.
+TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp,with_xhttp
 # The iOS Packet Tunnel: no Clash API (stats are counted in process) and no
 # DHCP DNS (iOS keeps the system resolver), plus sing-box's low-memory
 # buffers for the extension's ~50 MiB limit (docs/ios-plan.md).
-IOS_TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_low_memory
+# with_low_memory also caps XHTTP's buffers (core/singbox xhttp_lowmem.go).
+IOS_TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_low_memory,with_xhttp
 # Android's VpnService: the same, without the low-memory buffers (Android
 # sets no 50 MiB limit on it; docs/android-plan.md).
-ANDROID_TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard
+ANDROID_TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_xhttp
 SINGBOX_VERSION := $(shell go list -m -f '{{.Version}}' github.com/sagernet/sing-box)
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 # Info.plist wants a plain number: v0.1.0 -> 0.1.0, anything else -> 0.0.0.
@@ -19,7 +23,7 @@ LDFLAGS := -s -w \
 # Everything except the desktop app, which needs cgo + WebKit (macOS) to build.
 PKGS = $(shell go list ./... | grep -v /cmd/linker-app)
 
-.PHONY: helper-revision build vet test check cross clean web app preview-app windows-app windows-resource-check linux-app linux-package openwrt tun-e2e bench gateway-e2e server-e2e ui-smoke ios-framework ios-project ios-build ios-screenshots ios-archive android-aar
+.PHONY: helper-revision build vet test check cross clean web app preview-app windows-app windows-resource-check linux-app linux-package openwrt tun-e2e bench gateway-e2e server-e2e ui-smoke ios-framework ios-project ios-build ios-screenshots ios-archive android-aar xray-vendor
 
 build:
 	go build -tags "$(TAGS)" -trimpath -ldflags "$(LDFLAGS)" -o bin/linker ./cmd/linker
@@ -36,6 +40,10 @@ vet:
 
 test:
 	go test -race -tags "$(TAGS)" $(PKGS)
+	# xray-core's XHTTP code has data races of its own, so its end-to-end
+	# tests skip under -race and run here without it.
+	go test -count=1 -tags "$(TAGS)" -run XHTTP ./internal/core/singbox
+	go test -count=1 -tags "$(TAGS),with_low_memory" -run XHTTP ./internal/core/singbox
 
 check: vet test
 
@@ -92,6 +100,11 @@ bench: build
 # changing code that runs in the Helper; a test fails while it is stale.
 helper-revision:
 	go run ./internal/helperrev/gen
+
+# third_party/xray-core: the Xray-core packages Linker links, patched
+# (scripts/xray-vendor.sh). Rerun after changing its version or imports.
+xray-vendor:
+	TAG_SETS="$(TAGS) $(IOS_TAGS) $(ANDROID_TAGS)" sh scripts/xray-vendor.sh
 
 # Router mode (profile gateway) end to end: a LAN device namespace behind a
 # "router" namespace running Linker (scripts/gateway-e2e). Linux, root.

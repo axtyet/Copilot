@@ -460,6 +460,7 @@ func TestAIHandler_Summarize_ServiceError(t *testing.T) {
 	err := h.Summarize(c)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.Contains(t, rec.Body.String(), "local error", "response should expose the real local fallback failure reason")
 }
 
 func TestAIHandler_Summarize_FallsBackToLocal(t *testing.T) {

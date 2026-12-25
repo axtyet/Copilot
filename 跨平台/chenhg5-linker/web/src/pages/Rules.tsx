@@ -39,7 +39,7 @@ const policyOf = (r: Rule, t: T) => (r.type === "SUB-RULE" && r.sub ? t("sub2.en
 function SourceTag({ source, t }: { source?: RuleSource; t: T }) {
   if (!source || source === "manual" || source === "final") return null;
   return (
-    <span className="ml-2 inline-flex shrink-0 items-center rounded border border-line px-1 py-px text-[10px] font-medium leading-none text-muted" title={t(`rules.srcHint.${source}`)}>
+    <span className="ms-2 inline-flex shrink-0 items-center rounded border border-line px-1 py-px text-[10px] font-medium leading-none text-muted" title={t(`rules.srcHint.${source}`)}>
       {t(`rules.src.${source}`)}
     </span>
   );
@@ -131,7 +131,7 @@ function RuleTest({ onResult }: { onResult: (ex?: Explanation) => void }) {
               </>
             ) : null}
           </div>
-          <button className="btn-icon -mr-1 -mt-0.5 h-6 w-6" onClick={clear} aria-label={t("rules.test.clear")}>
+          <button className="btn-icon -me-1 -mt-0.5 h-6 w-6" onClick={clear} aria-label={t("rules.test.clear")}>
             <X size={12} />
           </button>
         </div>
@@ -226,7 +226,7 @@ export default function Rules() {
         </div>
       </td>
       <td className="truncate whitespace-nowrap px-2 py-1.5 font-medium" title={policyOf(r, t)}>{policyOf(r, t)}</td>
-      <td className="whitespace-nowrap px-2 py-1.5 text-right">
+      <td className="whitespace-nowrap px-2 py-1.5 text-end">
         <button
           className="rounded px-1.5 py-0.5 text-[12px] text-accent2 hover:underline"
           aria-label={t("ovr.mark.open", { name: r.override })}
@@ -309,11 +309,11 @@ export default function Rules() {
             <span className={`selectable truncate font-mono text-[12px] ${r.removed_by ? "max-w-[60%] shrink-0" : ""} ${r.removed_by ? "text-muted line-through" : ""}`} title={r.error ? `${r.line}\n${r.error}` : (r.value ?? r.line)}>
               {r.error ? r.line : fixed ? <span className="font-sans text-muted">{t("rules.everythingElse")}</span> : (r.value ?? "")}
             </span>
-            {r.no_resolve && <span className="ml-1.5 shrink-0 text-[10px] text-muted">no-resolve</span>}
+            {r.no_resolve && <span className="ms-1.5 shrink-0 text-[10px] text-muted">no-resolve</span>}
             <SourceTag source={r.source} t={t} />
-            <GoneBadge gone={r.gone} className="ml-1.5" />
+            <GoneBadge gone={r.gone} className="ms-1.5" />
             {r.removed_by && (
-              <span className="ml-2 inline-flex min-w-[3.5rem] shrink-[4]">
+              <span className="ms-2 inline-flex min-w-[3.5rem] shrink-[4]">
                 <OverrideMark text={t("ovr.mark.removed", { name: r.removed_by })} title={t("ovr.mark.open", { name: r.removed_by })} onOpen={() => setOverride(r.removed_by)} />
               </span>
             )}
@@ -321,7 +321,7 @@ export default function Rules() {
           {r.error && <div className="truncate text-[11px] text-bad">{r.error}</div>}
         </td>
         <td className={`truncate whitespace-nowrap px-2 py-1.5 font-medium ${r.removed_by ? "text-muted line-through" : ""}`} title={policyOf(r, t)}>{policyOf(r, t)}</td>
-        <td className="whitespace-nowrap px-2 py-1.5 text-right">
+        <td className="whitespace-nowrap px-2 py-1.5 text-end">
           <button className="btn-icon opacity-0 focus:opacity-100 group-hover:opacity-100" aria-label={`${t("rules.editBtn")} ${i}`} title={t("rules.editBtn")} onClick={() => openEditor({ rule: r, index: i })}>
             <Pencil size={12} />
           </button>
@@ -347,7 +347,7 @@ export default function Rules() {
     <tr className="border-b border-line/60 bg-fg/[0.025]">
       <td colSpan={5} className="px-4 py-1.5">
         <span className="label">{label}</span>
-        <span className="ml-2 text-[11.5px] text-muted">{hint}</span>
+        <span className="ms-2 text-[11.5px] text-muted">{hint}</span>
       </td>
     </tr>
   );
@@ -377,7 +377,7 @@ export default function Rules() {
                 <col className="w-[76px] lg:w-[132px]" />
               </colgroup>
               <thead>
-                <tr className="border-b border-line text-left">
+                <tr className="border-b border-line text-start">
                   <th className="label px-4 py-2">#</th>
                   <th className="label px-2 py-2">{t("rules.type")}</th>
                   <th className="label px-2 py-2">{t("rules.value")}</th>

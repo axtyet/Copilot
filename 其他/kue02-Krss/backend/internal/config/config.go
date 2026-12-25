@@ -3,12 +3,23 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const (
-	AppName    = "Krss"
-	AppVersion = "1.4.6"
-	AppRepo    = "https://github.com/kue02/Krss"
+	AppName = "Krss"
+	AppRepo = "https://github.com/kue02/Krss"
+)
+
+// 构建期通过 -ldflags -X 注入的版本信息（见 docker/Dockerfile 与 scripts/package-release.sh）。
+// 本地 go build 不传 -X 时保持这里的默认值。
+var (
+	AppVersion   = "1.4.7"
+	AppCommit    = ""
+	AppBuildTime = ""
+	// AppChannel 是这份构建自身的来源通道：stable（tag 正式发布）或 dev（main 推送的滚动构建）。
+	// 用户选择的「更新通道」是另一回事，存在 settings 表的 update.channel 键里。
+	AppChannel = "stable"
 )
 
 // KrssUserAgent identifies as Krss RSS reader
@@ -31,6 +42,12 @@ type Config struct {
 	LogLevel      string
 	EnableSwagger bool
 	PprofAddr     string
+	// UpdateMode 为 "managed" 表示进程由容器引导器从数据卷里拉起（entrypoint 注入），
+	// 才允许在软件内自更新。本机 go run / 裸机二进制的值为空：不显示也不接受更新操作。
+	UpdateMode string
+	// UpdateBaseURL 非空时更新检查/下载走静态源：{base}/{channel}/manifest.json 与同目录资产
+	// （本地模拟演练、自建镜像源用）；为空走 GitHub Release。
+	UpdateBaseURL string
 }
 
 func Load() Config {
@@ -70,6 +87,8 @@ func Load() Config {
 		LogLevel:      logLevel,
 		EnableSwagger: enableSwagger,
 		PprofAddr:     pprofAddr,
+		UpdateMode:    os.Getenv("KRSS_UPDATE_MODE"),
+		UpdateBaseURL: strings.TrimRight(strings.TrimSpace(os.Getenv("KRSS_UPDATE_BASE_URL")), "/"),
 	}
 }
 

@@ -1,0 +1,43 @@
+{
+  "name": "果多官方源（GitHub）",
+  "identifier": "me.rrmm.guoduo.source.github",
+  "sourceURL": "https://raw.githubusercontent.com/81199000/GuoDuo/main/docs/source/guoduo-github.json",
+  "sourceicon": "https://raw.githubusercontent.com/81199000/GuoDuo/main/docs/brand/app-icon.png",
+  "message": "果多官方软件源。安装包均来自官方仓库发行版（未签名），需要自备证书签名。\n开源免费，非红果官方，仅供个人学习交流。",
+  "payURL": "",
+  "unlockURL": "",
+  "apps": [
+    {
+      "name": "果多",
+      "bundleIdentifier": "me.rrmm.hongguo",
+      "type": "1",
+      "version": "2.2",
+      "versionDate": "2026-12-25T12:05:24+00:00",
+      "versionDescription": "果多 2.2 · 壁纸广场新界面 · 默认清晰度和倍速\n\n壁纸广场\n- 换新界面：首张放大，分类浮在底部，排序和横竖收进「更多」\n- 横屏、竖屏都收，可以按横竖筛选；不连电视也能逛\n- 抖音作品显示原作者和原链接，可以复制；作者开放下载的才能分享\n- 电视壁纸支持连接多台电视，选哪台传哪台\n\n播放和设置\n- 设置里新增默认清晰度、默认倍速、铺满全屏\n- 「更多」里的清晰度、倍速、弹幕、定时关闭、投到电视，直接在气泡里选\n\n修复\n- 点榜单里的剧不再弹回榜单；筛选页和排行榜点剧直接进详情\n- 删掉的观看记录不再回来\n- 片源放不出来时自动换一路重试\n\n使用前要知道\n- 旧版不能再往壁纸广场分享抖音作品，更新到这一版就可以\n\n关注不走失\n项目在 GitHub 81199000/GuoDuo，官网 oneduo.app 是长期固定入口。",
+      "subtitle": "原生 SwiftUI 红果短剧客户端，适配折叠屏与 iPad",
+      "localizedDescription": "果多：开源免费的红果短剧客户端（非官方），原生 SwiftUI，适配 iPhone Duo 折叠屏、iPad 与普通 iPhone。安装包为未签名 IPA，需要用自己的证书签名。仅供个人学习交流。",
+      "lock": "0",
+      "downloadURL": "https://github.com/81199000/GuoDuo/releases/download/v2.2/GuoDuo-2.2-unsigned.ipa",
+      "isLanZouCloud": "0",
+      "iconURL": "https://raw.githubusercontent.com/81199000/GuoDuo/main/docs/brand/app-icon.png",
+      "tintColor": "EE3B45",
+      "size": "16519079"
+    },
+    {
+      "name": "果多",
+      "bundleIdentifier": "me.rrmm.hongguo",
+      "type": "1",
+      "version": "2.1",
+      "versionDate": "2026-12-24T15:38:25+00:00",
+      "versionDescription": "果多 2.1 · 遥控整个电视 · 壁纸广场 · 定时关闭\n\n电视\n- 遥控器能控制整个电视，不只是果多 TV；只列出连得上的电视\n- 安装到电视：除了果多 TV，也能装抖多 TV\n- 电视桌面和电视壁纸：给电视装 Aerial 桌面（随时能恢复），把图片、视频或抖音链接设成电视壁纸\n- 壁纸广场：浏览、点赞、一键传到电视，也能下载到相册；上传可匿名\n\n播放页\n- 定时关闭：15 / 30 / 60 / 90 分钟，或看完 1 / 2 / 3 / 5 集后暂停\n- 「更多」里加防误触开关：打开后单击先出暂停键\n- 灵动岛进度圈可以选颜色，默认彩虹\n- Duo 展开内屏：沉浸时可以保留时间和信号，进度圈绕着它走\n- 修复来回翻集时画面反复消失\n\n首页和设置\n- 专辑架新增西饭、河马两架，可以连续翻页\n- 打开设置时盒面视频会暂停，关掉后从原处接着放\n- 设置归成几类，点进去再看\n\n使用前要知道\n- 控制整个电视、安装应用、电视桌面和壁纸，需要先在电视上打开 ADB 调试\n- 壁纸广场的内容可以举报，侵权举报会先隐藏再复核\n\n关注不走失\n项目在 GitHub 81199000/GuoDuo，官网 oneduo.app 是长期固定入口。",
+      "subtitle": "原生 SwiftUI 红果短剧客户端，适配折叠屏与 iPad",
+      "localizedDescription": "果多：开源免费的红果短剧客户端（非官方），原生 SwiftUI，适配 iPhone Duo 折叠屏、iPad 与普通 iPhone。安装包为未签名 IPA，需要用自己的证书签名。仅供个人学习交流。",
+      "lock": "0",
+      "downloadURL": "https://github.com/81199000/GuoDuo/releases/download/v2.1/GuoDuo-2.1-unsigned.ipa",
+      "isLanZouCloud": "0",
+      "iconURL": "https://raw.githubusercontent.com/81199000/GuoDuo/main/docs/brand/app-icon.png",
+      "tintColor": "EE3B45",
+      "size": "16441690"
+    }
+  ]
+}

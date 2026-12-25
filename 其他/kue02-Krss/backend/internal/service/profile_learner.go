@@ -55,9 +55,9 @@ type profileStore interface {
 	SetReadingProfileLearned(ctx context.Context, learned, learnedAt string) error
 }
 
-// profileCompleter 聊天模型窄接口（复用现有 AIService.Complete）。
+// profileCompleter 聊天模型窄接口（走「推荐 · 画像生成」场景，与自动化/质量打分解耦）。
 type profileCompleter interface {
-	Complete(ctx context.Context, systemPrompt, content string) (string, error)
+	CompleteRecommendProfile(ctx context.Context, systemPrompt, content string) (string, error)
 }
 
 // profileEntryRepository 归纳样本与最新信号的窄接口。
@@ -185,7 +185,7 @@ func (s *profileLearnerService) summarize(ctx context.Context, positive, negativ
 		"不想看：\n- 1–3 条，每条 ≤20 字，写用户想避开的内容 / 营销 / 标题党等\n" +
 		"总字数 ≤200 字。只输出画像本身，不要解释、不要编号、不要额外标题。"
 	content := buildSamplesPrompt(positive, negative)
-	raw, err := s.completer.Complete(ctx, system, content)
+	raw, err := s.completer.CompleteRecommendProfile(ctx, system, content)
 	if err != nil {
 		return "", err
 	}

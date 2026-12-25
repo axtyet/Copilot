@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getProxiedImageUrl } from "./image-proxy";
+import { getProxiedImageUrl, getProxiedVideoUrl } from "./image-proxy";
 
 describe("image-proxy", () => {
   describe("toAbsoluteUrl (tested via getProxiedImageUrl)", () => {
@@ -122,6 +122,47 @@ describe("image-proxy", () => {
       expect(url).toContain("/api/proxy/image/");
       expect(url).toContain("?ref=");
     });
+  });
+});
+
+describe("getProxiedVideoUrl 视频代理地址", () => {
+  afterEach(() => {
+    localStorage.removeItem("krss_auth_token");
+  });
+
+  it("有登录 token 时网页构建也把 token 附在查询串", () => {
+    localStorage.setItem("krss_auth_token", "tok-123");
+    const url = getProxiedVideoUrl("https://x.example/v.mp4");
+    expect(url).toContain("/api/proxy/image/");
+    expect(url).toContain("?token=tok-123");
+  });
+
+  it("已有 ?ref= 时用 & 拼接 token", () => {
+    localStorage.setItem("krss_auth_token", "tok-123");
+    const url = getProxiedVideoUrl("https://x.example/v.mp4", "https://x.example/post");
+    expect(url).toMatch(/\?ref=[A-Za-z0-9_=-]+&token=tok-123$/);
+  });
+
+  it("没有 token 时不附 token", () => {
+    const url = getProxiedVideoUrl("https://x.example/v.mp4", "https://x.example/post");
+    expect(url).not.toContain("token=");
+    expect(url).toMatch(/\?ref=[A-Za-z0-9_=-]+$/);
+  });
+
+  it("data: URI 原样返回，不加代理", () => {
+    localStorage.setItem("krss_auth_token", "tok-123");
+    const dataUri = "data:video/mp4;base64,abc";
+    expect(getProxiedVideoUrl(dataUri)).toBe(dataUri);
+  });
+
+  it("App 构建（VITE_API_URL 非空）同样附 token", async () => {
+    vi.stubEnv("VITE_API_URL", "http://192.168.1.5:8090");
+    vi.resetModules();
+    localStorage.setItem("krss_auth_token", "tok-123");
+    const { getProxiedVideoUrl: videoUrl } = await import("./image-proxy");
+    const url = videoUrl("https://x.example/v.mp4");
+    expect(url.startsWith("http://192.168.1.5:8090/api/proxy/image/")).toBe(true);
+    expect(url).toContain("?token=tok-123");
   });
 });
 

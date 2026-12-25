@@ -41,6 +41,20 @@ func (m *MockUpdateService) EXPECT() *MockUpdateServiceMockRecorder {
 	return m.recorder
 }
 
+// Apply mocks base method.
+func (m *MockUpdateService) Apply(ctx context.Context) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Apply", ctx)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Apply indicates an expected call of Apply.
+func (mr *MockUpdateServiceMockRecorder) Apply(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Apply", reflect.TypeOf((*MockUpdateService)(nil).Apply), ctx)
+}
+
 // Check mocks base method.
 func (m *MockUpdateService) Check(ctx context.Context) (*service.UpdateInfo, error) {
 	m.ctrl.T.Helper()
@@ -54,4 +68,33 @@ func (m *MockUpdateService) Check(ctx context.Context) (*service.UpdateInfo, err
 func (mr *MockUpdateServiceMockRecorder) Check(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Check", reflect.TypeOf((*MockUpdateService)(nil).Check), ctx)
+}
+
+// SetChannel mocks base method.
+func (m *MockUpdateService) SetChannel(ctx context.Context, channel string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetChannel", ctx, channel)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetChannel indicates an expected call of SetChannel.
+func (mr *MockUpdateServiceMockRecorder) SetChannel(ctx, channel any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetChannel", reflect.TypeOf((*MockUpdateService)(nil).SetChannel), ctx, channel)
+}
+
+// Status mocks base method.
+func (m *MockUpdateService) Status(ctx context.Context) (*service.UpdateStatus, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Status", ctx)
+	ret0, _ := ret[0].(*service.UpdateStatus)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Status indicates an expected call of Status.
+func (mr *MockUpdateServiceMockRecorder) Status(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Status", reflect.TypeOf((*MockUpdateService)(nil).Status), ctx)
 }

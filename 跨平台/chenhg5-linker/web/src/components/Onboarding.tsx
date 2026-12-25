@@ -111,7 +111,7 @@ export function Onboarding({ onExit }: { onExit: (state: GuideState) => void }) 
     <button
       disabled={disabled || busy}
       onClick={onClick}
-      className="card flex w-full items-start gap-3.5 p-4 text-left transition-shadow hover:shadow-[0_0_0_1px_rgb(var(--accent2)/0.5)] disabled:opacity-50 disabled:hover:shadow-card"
+      className="card flex w-full items-start gap-3.5 p-4 text-start transition-shadow hover:shadow-[0_0_0_1px_rgb(var(--accent2)/0.5)] disabled:opacity-50 disabled:hover:shadow-card"
     >
       <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-soft/30 text-accent">{icon}</span>
       <span className="min-w-0 flex-1">
@@ -203,7 +203,7 @@ export function Onboarding({ onExit }: { onExit: (state: GuideState) => void }) 
                       role="listitem"
                       disabled={busy}
                       onClick={() => group && !active && run(async () => void (await api.select(group.name, m)))}
-                      className={`flex w-full items-center gap-3 px-4 py-2.5 text-left text-[13px] ${active ? "bg-soft/20" : "hover:bg-fg/[0.03]"}`}
+                      className={`flex w-full items-center gap-3 px-4 py-2.5 text-start text-[13px] ${active ? "bg-soft/20" : "hover:bg-fg/[0.03]"}`}
                     >
                       <span className="min-w-0 flex-1">
                         <span className="block truncate">{lineName(status, m, t("home.auto"))}</span>
@@ -288,7 +288,7 @@ export function Onboarding({ onExit }: { onExit: (state: GuideState) => void }) 
                   {checks.map((c) => (
                     <li key={c.id} className="flex items-center gap-2">
                       {c.ok ? <CheckCircle2 size={14} className="text-good" /> : <XCircle size={14} className="text-bad" />}
-                      <span className="min-w-0 flex-1 truncate">{c.name}</span>
+                      <span dir="auto" className="min-w-0 flex-1 truncate">{c.name}</span>
                       <span className="shrink-0 tabular-nums text-muted">{c.ok && c.ms !== undefined ? t("net.ms", { ms: c.ms }) : c.ok ? "" : t("q.down")}</span>
                     </li>
                   ))}

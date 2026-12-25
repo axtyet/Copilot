@@ -19,7 +19,7 @@ import {
   setEntryNotInterested,
   setEntryInterested,
 } from "@/api";
-import { countLoadedEntries } from "@/lib/entry-pagination";
+import { countLoadedEntriesMatchingFilter } from "@/lib/entry-pagination";
 import {
   deferUnreadRemovals,
   deferStarredRemovals,
@@ -191,8 +191,11 @@ function decrementFeedUnread(
   });
 }
 
-/** 推荐计数缓存（切换器角标 / 计数 hook）就地 −1。 */
-function decrementRecommendedCounts(queryClient: QueryClient): void {
+/** 推荐计数缓存（切换器角标 / 计数 hook）就地 −1，并同步扣掉对应订阅的 feedCounts。 */
+function decrementRecommendedCounts(
+  queryClient: QueryClient,
+  feedId?: string,
+): void {
   for (const query of queryClient.getQueryCache().findAll({
     queryKey: ["entries", "count"],
   })) {
@@ -203,23 +206,36 @@ function decrementRecommendedCounts(queryClient: QueryClient): void {
       typeof third === "object" && third !== null
         ? (third as EntryListParams)
         : undefined;
-    const recommended =
-      third === "recommended" ||
-      (params !== undefined && params.contentType === "recommended");
-    if (!recommended) continue;
+    // 新键结构：["entries", "count", "recommended", unreadOnly]（unreadOnly 在第 4 位）。
+    const isRecommendedKey = third === "recommended";
+    if (!isRecommendedKey && params?.contentType !== "recommended") continue;
     // 只扣未读候选口径的计数缓存（推荐「全部」unreadOnly=false 的条数只是打标，不 −1）。
-    if (
-      params?.contentType === "recommended" &&
-      params.unreadOnly !== true
-    ) {
+    if (isRecommendedKey) {
+      // 新键第 4 位是 unreadOnly；旧的三段键（无第 4 位）按未读口径兼容。
+      if (key.length > 3 && key[3] !== true) continue;
+    } else if (params?.unreadOnly !== true) {
       continue;
     }
-    const data = query.state.data as { count?: number } | undefined;
+    const data = query.state.data as
+      | { count?: number; feedCounts?: Record<string, number> }
+      | undefined;
     if (!data || typeof data.count !== "number") continue;
-    queryClient.setQueryData(query.queryKey, {
+    const next: typeof data = {
       ...data,
       count: Math.max(0, data.count - 1),
-    });
+    };
+    if (
+      feedId &&
+      data.feedCounts &&
+      typeof data.feedCounts[feedId] === "number"
+    ) {
+      const current = data.feedCounts[feedId];
+      next.feedCounts = {
+        ...data.feedCounts,
+        [feedId]: Math.max(0, current - 1),
+      };
+    }
+    queryClient.setQueryData(query.queryKey, next);
   }
 }
 
@@ -311,7 +327,10 @@ export function useEntriesInfinite(
       listEntries({ ...params, limit: pageSize, offset: pageParam }, signal),
     getNextPageParam: (lastPage, allPages) => {
       if (!lastPage.hasMore) return undefined;
-      return countLoadedEntries(allPages);
+      return countLoadedEntriesMatchingFilter(allPages, {
+        unreadOnly: params.unreadOnly,
+        starredOnly: params.starredOnly,
+      });
     },
     initialPageParam: 0,
   });
@@ -361,11 +380,11 @@ export function useEntryCount(params: EntryListParams, enabled = true) {
 }
 
 /** 推荐未读候选数（GET /api/entries/count?contentType=recommended&unreadOnly=true），供切换器角标。 */
-export function useRecommendedCount() {
+export function useRecommendedCount(unreadOnly = true) {
   return useQuery({
-    queryKey: ["entries", "count", "recommended"],
+    queryKey: ["entries", "count", "recommended", unreadOnly],
     queryFn: () =>
-      countEntries({ contentType: "recommended", unreadOnly: true }),
+      countEntries({ contentType: "recommended", unreadOnly }),
     staleTime: 30_000,
   });
 }
@@ -413,24 +432,33 @@ export function useMarkAsRead() {
       // Optimistically update entries list cache（只碰含该条目的列表）
       patchEntriesReadStatus(queryClient, new Set([id]), read);
 
+      // 先记「已读但先别消失」再发请求：即使是在点开条目时 markAsRead({skipInvalidate:true})，
+      // 或紧接着列表被刷新 / 推荐自动重判重拉，已读条目也要按原位留在列表里，离开列表才摘。
+      if (read) {
+        deferUnreadRemovals(queryClient, new Set([id]));
+        patchDeferredEntry(id, { read: true });
+      }
+
       return { previousEntry, previousEntries };
     },
 
     onSuccess: (_, { id, read, skipInvalidate }) => {
       // Always update unread counts immediately
       queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
-      // viewCounts 靠 useViewCounts 自带 120s 自动刷，这里不手动 invalidate
-      if (skipInvalidate) return;
       // 47-1：手动标已读时**不要当场把条目从「只看未读」列表里摘掉**。
       // 留到离开这个列表（resetKey 变）时由 useScrollMarkRead 统一清理；
       // 期间任何一次重拉丢掉的条目由 mergeDeferredRemovals 按原位插回。
       // 只标已读才需要「留」；标未读不影响列表归属，照旧刷新。
+      // 注意 defer 必须放在 skipInvalidate 返回之前，否则打开正文的路径（skipInvalidate:true）
+      // 一遇到列表重拉就丢条目。
       if (read) {
         deferUnreadRemovals(queryClient, new Set([id]));
         // 乐观更新在 onMutate 已把各缓存里的 read 置真，这里再确保 deferred 快照同步。
         patchDeferredEntry(id, { read: true });
-        return;
       }
+      // viewCounts 靠 useViewCounts 自带 120s 自动刷，这里不手动 invalidate
+      if (skipInvalidate) return;
+      if (read) return;
       queryClient.invalidateQueries({ queryKey: ["entries"] });
     },
 
@@ -485,22 +513,26 @@ export function useMarkManyAsRead() {
       }
 
       patchEntriesReadStatus(queryClient, idSet, read);
+      if (read) {
+        deferUnreadRemovals(queryClient, idSet);
+        for (const id of uniqueIds) patchDeferredEntry(id, { read: true });
+      }
 
       return { previousEntriesById, previousEntries };
     },
 
     onSuccess: (_, { ids, read, skipInvalidate }) => {
       queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
-      // viewCounts 靠 useViewCounts 自带 120s 自动刷，这里不手动 invalidate
-      if (skipInvalidate) return;
       // 47-1 同理：「批量标已读」也不要当场把条目从「只看未读」摘掉 ——
       // 与单条标已读一致，留到离开列表时由 useScrollMarkRead 统一清理。
       if (read) {
         const idSet = new Set(uniqueStrings(ids));
         deferUnreadRemovals(queryClient, idSet);
         for (const id of idSet) patchDeferredEntry(id, { read: true });
-        return;
       }
+      // viewCounts 靠 useViewCounts 自带 120s 自动刷，这里不手动 invalidate
+      if (skipInvalidate) return;
+      if (read) return;
       queryClient.invalidateQueries({ queryKey: ["entries"] });
     },
 
@@ -772,14 +804,16 @@ function useEntryFeedbackMutation(field: "interested" | "notInterested") {
         return { ...old, ...patch };
       });
       patchEntryFeedback(queryClient, id, patch, becomesRead);
+      // 与普通视图 22-3 一致：反馈会同时标已读，先把该条记入「先别摘」，
+      // 之后推荐列表重拉丢掉它时按原位插回；切视图 / 刷新后再按 unreadOnly 消失。
+      // 即使这条已经是已读（点开看过、靠上一轮 deferred 留在列表里）也要记：
+      // 推荐列表的 onSuccess 重拉会把它带走，不记的话点个赞卡片就当场消失。
+      deferUnreadRemovals(queryClient, new Set([id]));
+      // 已记下「先别摘」的条目同步更新快照，避免重拉时用旧反馈态插回。
+      patchDeferredEntry(id, patch);
       if (becomesRead) {
-        // 与普通视图 22-3 一致：反馈置真同时标已读，先把该条记入「先别摘」，
-        // 之后推荐列表重拉丢掉它时按原位插回；切视图 / 刷新后再按 unreadOnly 消失。
-        deferUnreadRemovals(queryClient, new Set([id]));
-        // 已记下「先别摘」的条目同步更新快照，避免重拉时用旧反馈态插回。
-        patchDeferredEntry(id, patch);
         decrementFeedUnread(queryClient, base?.feedId);
-        decrementRecommendedCounts(queryClient);
+        decrementRecommendedCounts(queryClient, base?.feedId);
       }
 
       return {

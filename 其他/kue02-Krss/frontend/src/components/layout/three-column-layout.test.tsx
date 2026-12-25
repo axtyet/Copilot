@@ -166,9 +166,10 @@ describe("ThreeColumnLayout 第一栏分界限按布局自动联动（2026-11-25
 
 /**
  * 2026-12-23 用户需求：外观设置新增「第三栏白色背景」开关（contentPanelBackground，默认开 = 现状）。
- * 关闭时只把正文栏背景改透明，阴影保留，透出页面底色。
+ * 2026-12-24 调整：改名为「内容区白色背景」，对所有视图生效（经典三栏、两栏 hideList、覆盖、
+ * 内联）；关闭时只把内容面板背景改透明，阴影保留，透出页面底色。
  */
-describe("ThreeColumnLayout 第三栏白色背景设置（contentPanelBackground）", () => {
+describe("ThreeColumnLayout 内容区白色背景设置（contentPanelBackground）", () => {
   function renderLayout(props: Partial<ComponentProps<typeof ThreeColumnLayout>> = {}) {
     const queryClient = new QueryClient();
     return render(
@@ -225,12 +226,30 @@ describe("ThreeColumnLayout 第三栏白色背景设置（contentPanelBackground
     );
   });
 
-  it("关闭：两栏页（hideList，如社交/图片/通知/播客/添加订阅）的主内容面板仍保留白色卡片", () => {
+  it("关闭：两栏页（hideList，如社交/图片/通知/播客/推荐）的主内容面板同样透明并保留阴影", () => {
     setUISetting("contentPanelBackground", false);
+    const { container } = renderLayout({ hideList: true });
+    const panel = container.querySelector("main > div");
+    expect(panel?.className).toContain("bg-transparent");
+    expect(panel?.className).not.toContain("bg-card");
+    expect(panel?.className).toContain("sm:shadow-nf");
+    expect(panel?.className).toContain("sm:rounded-[12.8px]");
+  });
+
+  it("默认开：两栏页主内容面板仍是 bg-card 白色卡片", () => {
     const { container } = renderLayout({ hideList: true });
     const panel = container.querySelector("main > div");
     expect(panel?.className).toContain("bg-card");
     expect(panel?.className).toContain("sm:shadow-nf");
-    expect(panel?.className).not.toContain("bg-transparent");
+  });
+
+  it("关闭：内联正文（inlineContent）合并面板同样透明并保留阴影", () => {
+    setUISetting("contentPanelBackground", false);
+    renderLayout({ inlineContent: true });
+    const panel = screen.getByText("list").parentElement;
+    expect(panel?.className).toContain("bg-transparent");
+    expect(panel?.className).not.toContain("bg-card");
+    expect(panel?.className).toContain("sm:shadow-nf");
+    expect(panel?.className).toContain("sm:rounded-[12.8px]");
   });
 });

@@ -136,6 +136,28 @@ func instanceTexts(lang i18n.Lang) instanceText {
 			foreign:    "另一個程式（處理程序 %d）正在使用 Linker 的資料夾 %s。結束它之後再開啟 Linker。",
 			stillHeld:  "另一個 Linker（處理程序 %d）還沒有結束。等它結束後再開啟 Linker。",
 		}
+	case i18n.Ru:
+		return instanceText{
+			title:      appName(),
+			hung:       "Linker уже запущен, но не отвечает (процесс %d). Завершить его и запустить снова?",
+			end:        "Завершить и запустить",
+			cancel:     "Отмена",
+			endFailed:  "Не удалось завершить Linker, который не отвечает (процесс %d): %v. Завершите его в «Мониторинге системы» или «Диспетчере задач» и снова откройте Linker.",
+			cliRunning: "Фоновая служба Linker уже запущена из командной строки (процесс %d). Сначала завершите её (linker daemon), затем откройте Linker.",
+			foreign:    "Другая программа (процесс %d) использует папку данных Linker %s. Закройте её и снова откройте Linker.",
+			stillHeld:  "Другой экземпляр Linker (процесс %d) ещё не завершился. Дождитесь этого и снова откройте Linker.",
+		}
+	case i18n.Fa:
+		return instanceText{
+			title:      appName(),
+			hung:       "Linker از قبل در حال اجراست، اما پاسخ نمی‌دهد (فرایند %d). بسته و دوباره اجرا شود؟",
+			end:        "بستن و اجرای دوباره",
+			cancel:     "لغو",
+			endFailed:  "Linker که پاسخ نمی‌دهد بسته نشد (فرایند %d): %v. آن را در Activity Monitor یا Task Manager ببندید و دوباره Linker را باز کنید.",
+			cliRunning: "سرویس پس‌زمینهٔ Linker از قبل از خط فرمان اجرا شده است (فرایند %d). ابتدا آن را ببندید (linker daemon)، سپس Linker را باز کنید.",
+			foreign:    "برنامهٔ دیگری (فرایند %d) از پوشهٔ دادهٔ Linker در %s استفاده می‌کند. آن را ببندید و دوباره Linker را باز کنید.",
+			stillHeld:  "نمونهٔ دیگری از Linker (فرایند %d) هنوز بسته نشده است. صبر کنید تا بسته شود و دوباره Linker را باز کنید.",
+		}
 	}
 	return instanceText{
 		title:      appName(),

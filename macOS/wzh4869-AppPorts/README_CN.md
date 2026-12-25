@@ -17,7 +17,6 @@
 <a href="https://github.com/wzh4869/AppPorts/blob/main/LICENSE"><img src="https://img.shields.io/github/license/wzh4869/AppPorts?style=flat-square" height="20" alt="License"></a>
 <img src="https://img.shields.io/badge/platform-macOS-black?style=flat-square&logo=apple&logoColor=white" height="20" alt="Platform">
 <img src="https://img.shields.io/badge/Swift-F05138?style=flat-square&logo=swift&logoColor=white" height="20" alt="Swift">
-<a href="https://linux.do"><img src="https://img.shields.io/badge/linux.do-%E7%A4%BE%E5%8C%BA-1f7aec?style=flat-square&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjAgMTIwIj48Y2xpcFBhdGggaWQ9ImEiPjxjaXJjbGUgY3g9IjYwIiBjeT0iNjAiIHI9IjQ3Ii8%2BPC9jbGlwUGF0aD48cGF0aCBmaWxsPSIjZmZmZmZmIiBjbGlwLXBhdGg9InVybCgjYSkiIGQ9Ik0xMCAxMGgxMDB2MzBIMTB6TTEwIDgwaDEwMHYzMEgxMHoiLz48L3N2Zz4%3D&logoColor=white" height="20" alt="linux.do"></a>
 <a href="https://docs-appports.shimoko.com/docs/sponsor"><img src="https://img.shields.io/badge/%E8%B5%9E%E8%B5%8F-Sponsor-ff69b4?style=flat-square&labelColor=ff69b4&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZmZmZiIgZD0iTTEyIDIxLjM1bC0xLjQ1LTEuMzJDNS40IDE1LjM2IDIgMTIuMjggMiA4LjUgMiA1LjQyIDQuNDIgMyA3LjUgM2MxLjc0IDAgMy40MS44MSA0LjUgMi4wOUMxMy4wOSAzLjgxIDE0Ljc2IDMgMTYuNSAzIDE5LjU4IDMgMjIgNS40MiAyMiA4LjVjMCAzLjc4LTMuNCA2Ljg2LTguNTUgMTEuNTRMMTIgMjEuMzV6Ii8%2BPC9zdmc%2B&logoColor=white" height="20" alt="赞赏 · Sponsor"></a>
 
 <p align="center">
@@ -36,7 +35,7 @@
 ---
 
 <div align="center">
-  <img src="assets/screenshots/appports-showcase.webp" alt="AppPorts" width="100%" />
+  <img src="assets/screenshots/zh/appports-overview-showcase.webp" alt="AppPorts" width="100%" />
 </div>
 
 ## ✨ 简介
@@ -84,21 +83,25 @@ Mac 的内置空间，留给正在做的事。**AppPorts** 是一款免费开源
 
 ## 🔍 定睛细看
 
+### 总览
+
+![AppPorts 总览](assets/screenshots/zh/appports-overview-showcase.webp)
+
 ### 应用迁移
 
-![AppPorts 应用迁移](assets/screenshots/appports-showcase.webp)
+![AppPorts 应用迁移](assets/screenshots/zh/appports-showcase.webp)
 
 ### 应用数据
 
-![AppPorts 应用数据](assets/screenshots/appports-app-data-showcase.webp)
+![AppPorts 应用数据](assets/screenshots/zh/appports-app-data-showcase.webp)
 
 ### 工具目录
 
-![AppPorts 工具目录](assets/screenshots/appports-tool-dirs-showcase.webp)
+![AppPorts 工具目录](assets/screenshots/zh/appports-tool-dirs-showcase.webp)
 
 ### 目录迁移
 
-![AppPorts 目录迁移](assets/screenshots/appports-dir-migration-showcase.webp)
+![AppPorts 目录迁移](assets/screenshots/zh/appports-dir-migration-showcase.webp)
 
 ## 🛠️ 安装与运行
 

@@ -3,7 +3,7 @@
   <h1>Linker</h1>
   <p><strong>Your network, with clear control.</strong></p>
   <p>A proxy client for people and agents. Desktop app · CLI · Local API · MCP</p>
-  <p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a></p>
+  <p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ru.md">Русский</a> · <a href="README.fa.md">فارسی</a></p>
   <p>
     <a href="https://github.com/chenhg5/linker/releases/latest"><img src="https://img.shields.io/github/v/release/chenhg5/linker?style=flat-square&color=7891ad" alt="Latest release" /></a>
     <a href="https://github.com/chenhg5/linker/actions/workflows/ci.yml"><img src="https://github.com/chenhg5/linker/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -25,7 +25,7 @@
 
 Linker brings desktop controls and agent automation to the same proxy engine. See where traffic goes, choose routes for apps and sites, and inspect the result through a readable YAML profile, a JSON CLI or a local API. It is built on the [sing-box](https://sing-box.sagernet.org/) core, in the spirit of Surge.
 
-**Desktop:** macOS, Windows and Linux, in English, Simplified Chinese or Traditional Chinese (following the system, or chosen in Settings). **Command line:** macOS, Windows and Linux. The features below describe `main`; check the [release notes](CHANGELOG.md) for what ships in each version.
+**Desktop:** macOS, Windows and Linux, in English, Simplified Chinese, Traditional Chinese, Russian or Persian (following the system, or chosen in Settings). **Command line:** macOS, Windows and Linux. The features below describe `main`; check the [release notes](CHANGELOG.md) for what ships in each version.
 
 ## Why Linker
 
@@ -133,7 +133,7 @@ Other MCP clients can run `linker mcp` as a stdio server. The [agent setup guide
 | Interface | Entry point |
 | --- | --- |
 | **Discover commands** | `linker schema` lists commands, flags and exit codes as JSON (`--brief` for an index, `--command "node test"` for one); `linker <noun> --help` lists a noun's verbs. |
-| **Explain routing** | `linker route explain --host example.com` shows the matching rule and route. `linker route check` (Sites › Check) visits Baidu, Bilibili, Google, YouTube, GitHub, ChatGPT and Claude through Linker as it runs and shows each one's latency, the rule the core really matched and the line it left through, with a hint where that looks wrong; only this computer's path through the proxy port ([what it sends](docs/privacy.md)). |
+| **Explain routing** | `linker route explain --host example.com` shows the matching rule and route. `linker route check` (Sites › Check) visits a few local sites (chosen by your rules: China, Russia or Iran), Google, YouTube, GitHub, ChatGPT and Claude through Linker as it runs and shows each one's latency, the rule the core really matched and the line it left through, with a hint where that looks wrong; only this computer's path through the proxy port ([what it sends](docs/privacy.md)). |
 | **Share nodes** | `linker node share --name "HK 01"` prints a share link; `linker node export --format clash\|singbox\|links` exports nodes. Secrets are placeholders unless `--secrets`. |
 | **Explain DNS** | `linker dns query --name example.com` shows which DNS server answers, what it answers and whether it is a fake IP. |
 | **Edit rules** | `linker rule check --rule ...` validates a rule without saving it; `linker rule set --index N --rule ...` edits one in place; `linker rule types` lists types and policies. |
@@ -171,7 +171,7 @@ This is **best-effort session guarding, not a zero-leak firewall**. Manually ope
 | [linker:// links](docs/links.md) | Switch modes, choose lines and open pages from Shortcuts, AppleScript, Raycast, Alfred or a script. |
 | [Tunnel and route audit (macOS)](docs/network-audit.md) | Read-only routing/DNS observations, change records and recovery limits. |
 | [Appearance](docs/appearance.md) | Light and dark, the accent colours, their contrast, and where the choice is kept. |
-| [Terminology](docs/terminology.md) | The words the app uses, in English, Simplified and Traditional Chinese. |
+| [Terminology](docs/terminology.md) | The words the app uses, in English, Simplified and Traditional Chinese, Russian and Persian. |
 | [Browser extension](browser-extension/README.md) | Install, configure and test the launcher. |
 | [Architecture](docs/research-architecture.md) | Design and engineering background. |
 | [Changelog](CHANGELOG.md) | Release contents and compatibility notes. |

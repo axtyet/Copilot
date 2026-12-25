@@ -15,12 +15,16 @@ import {
   deleteSiteCredentialAccount,
   listFavoritePublicAccounts,
   listFavorites,
+  loadMoreFavoriteScope,
   removeFavorite,
   saveSiteCredential,
+  syncFavoriteAccount,
   syncFavorites,
   updateFavoriteKind,
 } from "@/api";
+import i18n from "@/i18n";
 import { showToast } from "@/stores/toast-store";
+import { favoriteScopePollingInterval } from "@/components/favorites/favorite-scope-progress";
 import type {
   FavoriteKind,
   FavoriteSource,
@@ -48,24 +52,35 @@ export function useFavoriteStatus(enabled = true) {
   });
 }
 
-/** 收藏列表（分页加载；source / kind / account 为空 = 全部）。 */
+/** 收藏列表（分页加载；source / kind / account / folder 为空 = 全部）。 */
 export function useFavorites(params: {
   source?: FavoriteSource | null;
   kind?: FavoriteKind | null;
   account?: string | null;
+  folder?: string | null;
   query?: string;
 }) {
   const source = params.source ?? null;
   const kind = params.kind ?? null;
   const account = params.account ?? null;
+  const folder = params.folder ?? null;
   const query = params.query?.trim() ?? "";
   return useInfiniteQuery({
-    queryKey: ["favorites", "list", source ?? "all", kind ?? "all", account ?? "all", query],
+    queryKey: [
+      "favorites",
+      "list",
+      source ?? "all",
+      kind ?? "all",
+      account ?? "all",
+      folder ?? "all",
+      query,
+    ],
     queryFn: ({ pageParam }) =>
       listFavorites({
         source,
         kind,
         account,
+        folder,
         q: query,
         limit: FAVORITE_PAGE_SIZE,
         offset: pageParam,
@@ -76,6 +91,10 @@ export function useFavorites(params: {
       if (lastPage.items.length === 0 || loaded >= lastPage.total) return undefined;
       return loaded;
     },
+    // 首次同步后的后台补齐会自动逐页落库：还有活跃补齐范围时短间隔刷新进度；
+    // 只有冷却中的范围时放慢到 5 秒，冷却结束后台自动续跑后界面也能跟上。
+    refetchInterval: (query) =>
+      favoriteScopePollingInterval(query.state.data?.pages[0]?.scopes ?? []),
   });
 }
 
@@ -118,7 +137,20 @@ export function useSyncFavorites() {
       if (ok.length > 0) {
         const added = ok.reduce((sum, r) => sum + r.added, 0);
         const removed = ok.reduce((sum, r) => sum + r.removed, 0);
-        showToast(`收藏已同步：新增 ${added} 条${removed > 0 ? `，移除 ${removed} 条` : ""}`);
+        const remaining = ok.reduce((sum, r) => sum + (r.remaining ?? 0), 0);
+        showToast(
+          i18n.t("favorites.sync_toast", {
+            added,
+            removed:
+              removed > 0
+                ? i18n.t("favorites.sync_toast_removed", { count: removed })
+                : "",
+            remaining:
+              remaining > 0
+                ? i18n.t("favorites.sync_toast_remaining", { count: remaining })
+                : "",
+          }),
+        );
       }
       const firstWarning = ok.flatMap((r) => r.warnings ?? [])[0];
       if (firstWarning) {
@@ -127,6 +159,35 @@ export function useSyncFavorites() {
       if (failed.length > 0 && ok.length > 0) {
         showToast(`${failed.length} 个来源同步失败，点此查看`);
       }
+    },
+  });
+}
+
+/** 只刷新单个账号的收藏（独立 loading / 错误 toast 由调用方按账号维护）。 */
+export function useSyncFavoriteAccount() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      source,
+      accountId,
+    }: {
+      source: FavoriteSource;
+      accountId: string;
+    }) => syncFavoriteAccount(source, accountId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["favorites"] });
+    },
+  });
+}
+
+/** 按持久化游标继续加载某个收藏夹/列表下一页；成功后刷新列表与第一栏进度。 */
+export function useLoadMoreFavoriteScope() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (scopeId: string) => loadMoreFavoriteScope(scopeId),
+    // 失败（例如触发风控进入冷却）也刷新一次进度，让第一栏与底部看到冷却/错误状态。
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["favorites"] });
     },
   });
 }
@@ -196,7 +257,8 @@ export function useDeleteSiteCredentialAccount() {
       deleteSiteCredentialAccount(site, accountId),
     onSuccess: (cred) => {
       void queryClient.invalidateQueries({ queryKey: ["site-credentials", cred.site] });
-      void queryClient.invalidateQueries({ queryKey: ["favorites", "status"] });
+      // 删除账号会同时清理该账号名下的收藏与收藏夹，列表和收藏夹计数都要重新拉。
+      void queryClient.invalidateQueries({ queryKey: ["favorites"] });
       void queryClient.invalidateQueries({ queryKey: ["pluginSettings"] });
     },
   });
@@ -216,7 +278,7 @@ export function useFavoritePublicAccounts(enabled = true) {
 export function useAddFavoritePublicAccount() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (payload: { source: FavoriteSource; input: string; label?: string }) =>
+    mutationFn: (payload: { source?: FavoriteSource; input: string; label?: string }) =>
       addFavoritePublicAccount(payload),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["favorites", "public-accounts"] });
@@ -231,8 +293,8 @@ export function useDeleteFavoritePublicAccount() {
   return useMutation({
     mutationFn: (accountId: string) => deleteFavoritePublicAccount(accountId),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["favorites", "public-accounts"] });
-      void queryClient.invalidateQueries({ queryKey: ["favorites", "status"] });
+      // 删除公开账号会立即清掉它的收藏与范围，前缀失效同时刷新列表、状态与账号列表。
+      void queryClient.invalidateQueries({ queryKey: ["favorites"] });
     },
   });
 }

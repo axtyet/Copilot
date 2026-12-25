@@ -1,0 +1,387 @@
+---
+name: "release"
+
+on:
+  push:
+    tags:
+      - "*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (optional, e.g. v3.0.9)'
+        required: false
+        default: ''
+      logLevel:
+        description: 'Log level'
+        required: true
+        default: 'warning'
+
+env:
+  SCHEME: Runner
+  PROJECT: ios/Runner.xcodeproj
+  # 规则开发者凭据在原生版本中通过 Keychain / Info.plist 注入，这里保留同一套 Secret 出口。
+  DANDANAPI_APPID: ${{ secrets.DANDANAPI_APPID }}
+  DANDANAPI_KEY: ${{ secrets.DANDANAPI_KEY }}
+  KAZUMI_APPID: ${{ secrets.KAZUMI_APPID }}
+  KAZUMI_KEY: ${{ secrets.KAZUMI_KEY }}
+
+jobs:
+  build-ios:
+    name: "Release for iOS"
+    # 和 pr.yaml 用同一套镜像（public preview，label 就叫 xcode-27），不写死 27.x 的小版本。
+    # 之前这里是 macos-26（默认 Xcode 26.6 / iOS SDK 26.5）：那样编出来的包不认识
+    # iOS 27 的 NowPlaying 框架，canImport 直接为假，发出去的 IPA 会悄悄退回旧接口。
+    runs-on: "xcode-27"
+    permissions:
+      contents: read
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7
+
+      - name: Extract tag name
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "tag=${{ inputs.tag }}" >> $GITHUB_ENV
+          else
+            RAW_REF="${GITHUB_REF#refs/tags/}"
+            if [[ "$RAW_REF" == refs/* || -z "$RAW_REF" ]]; then
+              echo "tag=v$(date +'%Y.%m.%d')-dev" >> $GITHUB_ENV
+            else
+              echo "tag=${RAW_REF}" >> $GITHUB_ENV
+            fi
+          fi
+        shell: bash
+
+      - name: Echo build progress
+        run: echo "Kazumi_ios_${tag}.ipa build progress"
+
+      # 只把版本号打进日志：这个镜像的小版本会随 GitHub 更新，钉死路径反而会在镜像升级那天断掉。
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install xcodegen xcbeautify
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec ios/project.yml --project ios
+
+      - name: Cache Swift Packages
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/spm
+          key: ${{ runner.os }}-spm-ios-${{ hashFiles('ios/project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-ios-
+
+      - name: Resolve Swift Packages
+        run: |
+          set -o pipefail
+          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -resolvePackageDependencies \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" | xcbeautify
+
+      - name: Build archive (no codesign)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/Kazumi.xcarchive" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            DANDAN_APP_ID="${{ secrets.DANDANAPI_APPID }}" \
+            DANDAN_APP_SECRET="${{ secrets.DANDANAPI_KEY }}" \
+            | xcbeautify
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/Kazumi.xcarchive/Products/Applications/Runner.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "未找到 Runner.app：$APP_PATH" >&2
+            exit 1
+          fi
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/Runner.app
+          # 无签名打包：对嵌入的动态库做 ad-hoc 签名，便于侧载安装。
+          find Payload/Runner.app -type d -name "*.framework" -exec codesign --force --sign - {} \;
+          find Payload/Runner.app -type f -name "*.dylib" -exec codesign --force --sign - {} \;
+          zip -q -r -9 "Kazumi_ios_${tag}_no_sign.ipa" Payload
+          ls -lh "Kazumi_ios_${tag}_no_sign.ipa"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios_outputs
+          path: Kazumi_ios_*.ipa
+          if-no-files-found: error
+
+  # Mac Catalyst：与 iOS 同一个工程，编出能拖拽安装的 Mac App。
+  build-catalyst:
+    name: "Release for Mac Catalyst (${{ matrix.arch }})"
+    runs-on: "xcode-27"
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    permissions:
+      contents: read
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7
+
+      - name: Extract tag name
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "tag=${{ inputs.tag }}" >> $GITHUB_ENV
+          else
+            RAW_REF="${GITHUB_REF#refs/tags/}"
+            if [[ "$RAW_REF" == refs/* || -z "$RAW_REF" ]]; then
+              echo "tag=v$(date +'%Y.%m.%d')-dev" >> $GITHUB_ENV
+            else
+              echo "tag=${RAW_REF}" >> $GITHUB_ENV
+            fi
+          fi
+        shell: bash
+
+      - name: Show Xcode and SDK version
+        run: |
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+
+      - name: Install build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install xcodegen xcbeautify
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec ios/project.yml --project ios
+
+      - name: Cache Swift Packages
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/spm-catalyst
+          key: ${{ runner.os }}-spm-catalyst-${{ hashFiles('ios/project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-catalyst-
+
+      - name: Resolve Swift Packages
+        run: |
+          set -o pipefail
+          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -resolvePackageDependencies \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm-catalyst" | xcbeautify
+
+      - name: Restructure Catalyst frameworks to deep bundles
+        run: |
+          set -euo pipefail
+          echo "Restructuring MPVKit Mac Catalyst frameworks to standard deep bundles..."
+          find "$RUNNER_TEMP/spm-catalyst" -type d -path '*maccatalyst*/*.framework' | while read -r fw; do
+            if [ ! -d "$fw/Versions" ] && [ -f "$fw/Info.plist" ]; then
+              fw_name="$(basename "$fw" .framework)"
+              echo "Converting shallow framework to deep bundle: $fw"
+              mkdir -p "$fw/Versions/A/Resources"
+              mv "$fw/Info.plist" "$fw/Versions/A/Resources/Info.plist"
+              if [ -f "$fw/$fw_name" ]; then
+                mv "$fw/$fw_name" "$fw/Versions/A/$fw_name"
+              fi
+              if [ -d "$fw/Headers" ]; then
+                mv "$fw/Headers" "$fw/Versions/A/Headers"
+              fi
+              if [ -d "$fw/Modules" ]; then
+                mv "$fw/Modules" "$fw/Versions/A/Modules"
+              fi
+              (
+                cd "$fw/Versions"
+                ln -sfn A Current
+              )
+              (
+                cd "$fw"
+                if [ -f "Versions/A/$fw_name" ]; then
+                  ln -sfn "Versions/Current/$fw_name" "$fw_name"
+                fi
+                ln -sfn Versions/Current/Resources Resources
+                if [ -d "Versions/A/Headers" ]; then
+                  ln -sfn Versions/Current/Headers Headers
+                fi
+                if [ -d "Versions/A/Modules" ]; then
+                  ln -sfn Versions/Current/Modules Modules
+                fi
+              )
+            fi
+          done
+
+      - name: Build (no codesign)
+        env:
+          DANDAN_APP_ID: ${{ secrets.DANDANAPI_APPID }}
+          DANDAN_APP_SECRET: ${{ secrets.DANDANAPI_KEY }}
+        run: |
+          # 浅包校验（MPVKit 静态库壳）会判失败，但编译链接已完成：只容忍这一种。
+          set -o pipefail
+          set +e
+          xcodebuild build \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination "platform=macOS,variant=Mac Catalyst" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData-catalyst-${{ matrix.arch }}" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm-catalyst" \
+            ARCHS="${{ matrix.arch }}" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            SUPPORTS_MACCATALYST=YES \
+            DANDAN_APP_ID="${DANDAN_APP_ID:-}" \
+            DANDAN_APP_SECRET="${DANDAN_APP_SECRET:-}" \
+            2>&1 | tee "$RUNNER_TEMP/catalyst-build-${{ matrix.arch }}.log" | sed '/does not use shallow bundles/d' | xcbeautify
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            if grep -q "does not use shallow bundles" "$RUNNER_TEMP/catalyst-build-${{ matrix.arch }}.log"; then
+              echo "只有浅包校验失败，编译与链接已完成，继续打包"
+            else
+              echo "构建失败（不是浅包校验）" >&2
+              exit "$status"
+            fi
+          fi
+
+      - name: Package unsigned Catalyst dmg
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find "$RUNNER_TEMP/DerivedData-catalyst-${{ matrix.arch }}/Build/Products" -type d -name 'Runner.app' -print -quit)"
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "未找到 Catalyst 的 Runner.app" >&2
+            exit 1
+          fi
+          # MPVKit 的 framework 原样留着（浅包只影响 Xcode 的 Validate），只查依赖齐全。
+          # 校验主二进制的第三方依赖都在包里（@rpath / @executable_path 引用）。
+          # 注意别用 `grep 'Lib.*\.framework'`：那会连 /System/Library/... 一起命中。
+          BIN="$APP_PATH/Contents/MacOS/Kazumi"
+          BUILT_ARCHS="$(lipo -archs "$BIN")"
+          if [ "$BUILT_ARCHS" != "${{ matrix.arch }}" ]; then
+            echo "Catalyst 主程序架构不匹配: 期望 ${{ matrix.arch }}，实际 $BUILT_ARCHS" >&2
+            exit 1
+          fi
+          MISSING=0
+          while read -r ref; do
+            case "$ref" in
+              /System/*|/usr/lib/*) continue ;;
+              @rpath/*) rel="${ref#@rpath/}" ;;
+              @executable_path/*) rel="${ref#@executable_path/}" ;;
+              *) continue ;;
+            esac
+            target="$APP_PATH/Contents/Frameworks/$rel"
+            if [ ! -e "$target" ]; then
+              echo "缺失依赖: $ref -> $target" >&2
+              MISSING=1
+            fi
+          done < <(otool -L "$BIN" | awk 'NR>1 {print $1}' | grep -E '^@(rpath|executable_path)/')
+          if [ "$MISSING" -ne 0 ]; then
+            echo "包内依赖不完整，dmg 打出来也起不来" >&2
+            exit 1
+          fi
+          # arm64 二进制至少要 ad-hoc 签名才能跑。
+          codesign --force --deep --sign - "$APP_PATH"
+          STAGE="$RUNNER_TEMP/catalyst-dmg-stage-${{ matrix.arch }}"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp -R "$APP_PATH" "$STAGE/Kazumi.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "Kazumi" -srcfolder "$STAGE" -fs HFS+ \
+            -format UDZO -ov "Kazumi_catalyst_${tag}_${{ matrix.arch }}_no_sign.dmg"
+          ls -lh "Kazumi_catalyst_${tag}_${{ matrix.arch }}_no_sign.dmg"
+
+      - name: Upload Catalyst artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: catalyst_outputs_${{ matrix.arch }}
+          path: Kazumi_catalyst_*.dmg
+          if-no-files-found: error
+
+  release:
+    name: "Release"
+    runs-on: "ubuntu-latest"
+    needs: [build-ios, build-catalyst]
+    permissions:
+      contents: write
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7
+
+      - name: Extract tag name
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "tag=${{ inputs.tag }}" >> $GITHUB_ENV
+          else
+            RAW_REF="${GITHUB_REF#refs/tags/}"
+            if [[ "$RAW_REF" == refs/* || -z "$RAW_REF" ]]; then
+              echo "tag=v$(date +'%Y.%m.%d')-dev" >> $GITHUB_ENV
+            else
+              echo "tag=${RAW_REF}" >> $GITHUB_ENV
+            fi
+          fi
+        shell: bash
+
+      - name: Extract release notes from CHANGELOG
+        run: |
+          version="${tag#v}"
+          awk -v v="$version" '
+            index($0, "## " v " ") == 1 { found = 1; next }
+            found && (index($0, "## ") == 1 || $0 == "### 构建") { exit }
+            found { sub(/\r$/, ""); print }
+          ' CHANGELOG.md > RELEASE_NOTES.md
+          if [ ! -s RELEASE_NOTES.md ]; then
+            echo "Kazumi ${tag}" > RELEASE_NOTES.md
+          fi
+          echo "---------- release notes ----------"
+          cat RELEASE_NOTES.md
+        shell: bash
+
+      - name: Download IPA
+        uses: actions/download-artifact@v8
+        with:
+          name: ios_outputs
+          path: ios_outputs
+
+      - name: Download Catalyst app
+        uses: actions/download-artifact@v8
+        with:
+          pattern: catalyst_outputs_*
+          path: catalyst_outputs
+          merge-multiple: true
+
+      - name: List release files
+        run: |
+          ls -l ios_outputs
+          ls -l catalyst_outputs
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: RELEASE_NOTES.md
+          files: |
+            ios_outputs/Kazumi_ios_*.ipa
+            catalyst_outputs/Kazumi_catalyst_*.dmg
+
+      - name: Notify sideload source
+        # Best effort: a missing or expired token must never fail a release
+        # that has already been published.
+        if: success()
+        continue-on-error: true
+        uses: peter-evans/repository-dispatch@v3
+        with:
+          token: ${{ secrets.SIDELOAD_TOKEN }}
+          repository: LinkPass888/Sideload
+          event-type: upstream-release

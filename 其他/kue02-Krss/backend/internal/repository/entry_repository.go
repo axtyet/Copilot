@@ -767,15 +767,22 @@ func (r *entryRepository) MarkAllAsRead(ctx context.Context, feedID *int64, fold
 	now := formatTime(time.Now())
 
 	// 推荐视图「全部标为已读」：只标当前推荐候选（未读/未静音/未折叠/未不感兴趣，7 天内），
-	// 与 GET /api/entries?contentType=recommended 的候选口径一致。
+	// 与 GET /api/entries?contentType=recommended 的候选口径一致；选中订阅/文件夹时只清该范围，
+	// 不能把其它订阅的推荐候选一起标掉。
 	if contentType != nil && *contentType == "recommended" {
 		since := time.Now().Add(-7 * 24 * time.Hour)
-		_, err := r.db.ExecContext(ctx,
-			`UPDATE entries SET read = 1, updated_at = ?
-			  WHERE read = 0 AND muted = 0 AND folded = 0 AND interested = 0 AND not_interested = 0
-			    AND COALESCE(published_at, created_at) >= ?`,
-			now, formatTime(since),
-		)
+		query := `UPDATE entries SET read = 1, updated_at = ?
+			 WHERE read = 0 AND muted = 0 AND folded = 0 AND interested = 0 AND not_interested = 0
+			   AND COALESCE(published_at, created_at) >= ?`
+		args := []interface{}{now, formatTime(since)}
+		if folderID != nil {
+			query += " AND feed_id IN (SELECT id FROM feeds WHERE folder_id IN (" + folderSubtreeSQLFor(1) + "))"
+			args = append(args, *folderID)
+		} else if feedID != nil {
+			query += " AND feed_id = ?"
+			args = append(args, *feedID)
+		}
+		_, err := r.db.ExecContext(ctx, query, args...)
 		return err
 	}
 
@@ -1415,22 +1422,42 @@ func recommendCandidateColumns() string {
        e.interested, e.not_interested, e.read_completed, e.opened_at, e.open_count`
 }
 
+// appendRecommendedScope 把推荐视图第一栏选中的订阅/文件夹过滤下推到 SQL，
+// 保证 LIMIT 前先筛范围（否则全站前 500 条之外的目标订阅会整段被截掉）。
+func appendRecommendedScope(query string, args []interface{}, feedID, folderID *int64) (string, []interface{}) {
+	if folderID != nil {
+		query += " AND e.feed_id IN (SELECT id FROM feeds WHERE folder_id IN (" + folderSubtreeSQLFor(1) + "))"
+		args = append(args, *folderID)
+	} else if feedID != nil {
+		query += " AND e.feed_id = ?"
+		args = append(args, *feedID)
+	}
+	return query, args
+}
+
 // ListRecommendedCandidates 推荐视图候选：未读 / 未静音 / 未折叠 / 未标不感兴趣，发布时间 ≥ since；
 // 按时间倒序取 limit 条（进内存打分）。
 func (r *entryRepository) ListRecommendedCandidates(ctx context.Context, since time.Time, limit int) ([]RecommendedCandidate, error) {
+	return r.ListRecommendedCandidatesScoped(ctx, since, limit, nil, nil)
+}
+
+// ListRecommendedCandidatesScoped 同 ListRecommendedCandidates，但在 SQL 层先按订阅/文件夹过滤再 LIMIT。
+func (r *entryRepository) ListRecommendedCandidatesScoped(ctx context.Context, since time.Time, limit int, feedID, folderID *int64) ([]RecommendedCandidate, error) {
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT `+recommendCandidateColumns()+`, f.title
+	query := `SELECT ` + recommendCandidateColumns() + `, f.title
 		   FROM entries e
 		   INNER JOIN feeds f ON e.feed_id = f.id
 		  WHERE e.read = 0 AND e.muted = 0 AND e.folded = 0 AND e.interested = 0 AND e.not_interested = 0
-		    AND COALESCE(e.published_at, e.created_at) >= ?
+		    AND COALESCE(e.published_at, e.created_at) >= ?`
+	args := []interface{}{formatTime(since)}
+	query, args = appendRecommendedScope(query, args, feedID, folderID)
+	query += `
 		  ORDER BY COALESCE(e.published_at, e.created_at) DESC, e.id DESC
-		  LIMIT ?`,
-		formatTime(since), limit,
-	)
+		  LIMIT ?`
+	args = append(args, limit)
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list recommended candidates: %w", err)
 	}
@@ -1451,22 +1478,54 @@ func (r *entryRepository) ListRecommendedCandidates(ctx context.Context, since t
 	return out, nil
 }
 
+// ListFeedIDsByFolderSubtree 取某文件夹整棵子树（含自身与子/孙级）下的订阅 id。
+// 推荐视图第一栏选中文件夹时，推荐服务用它把候选过滤到该文件夹范围内。
+func (r *entryRepository) ListFeedIDsByFolderSubtree(ctx context.Context, folderID int64) ([]int64, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id FROM feeds WHERE folder_id IN (`+folderSubtreeSQLFor(1)+`)`,
+		folderID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list feed ids by folder subtree: %w", err)
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			return nil, fmt.Errorf("scan feed id: %w", scanErr)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 // ListRecommendedAll 推荐视图「全部」（unreadOnly=false）：7 天窗内未读+已读全部条目，仅排除 muted/folded；
 // interested / not_interested 只是标记仍保留，按时间倒序取 limit 条（进内存按同一推荐公式打分）。
 func (r *entryRepository) ListRecommendedAll(ctx context.Context, since time.Time, limit int) ([]RecommendedCandidate, error) {
+	return r.ListRecommendedAllScoped(ctx, since, limit, nil, nil)
+}
+
+// ListRecommendedAllScoped 同 ListRecommendedAll，但在 SQL 层先按订阅/文件夹过滤再 LIMIT。
+func (r *entryRepository) ListRecommendedAllScoped(ctx context.Context, since time.Time, limit int, feedID, folderID *int64) ([]RecommendedCandidate, error) {
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT `+recommendCandidateColumns()+`, f.title
+	query := `SELECT ` + recommendCandidateColumns() + `, f.title
 		   FROM entries e
 		   INNER JOIN feeds f ON e.feed_id = f.id
 		  WHERE e.muted = 0 AND e.folded = 0
-		    AND COALESCE(e.published_at, e.created_at) >= ?
+		    AND COALESCE(e.published_at, e.created_at) >= ?`
+	args := []interface{}{formatTime(since)}
+	query, args = appendRecommendedScope(query, args, feedID, folderID)
+	query += `
 		  ORDER BY COALESCE(e.published_at, e.created_at) DESC, e.id DESC
-		  LIMIT ?`,
-		formatTime(since), limit,
-	)
+		  LIMIT ?`
+	args = append(args, limit)
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list recommended all entries: %w", err)
 	}

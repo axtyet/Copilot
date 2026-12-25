@@ -1,0 +1,70 @@
+GuoDuo
+Copyright (C) 2026 GuoDuo contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License version 3 (GPL-3.0-only).
+See LICENSE for the full text.
+
+------------------------------------------------------------------------------
+Third-party code
+------------------------------------------------------------------------------
+
+core/upstream/  (GPL-3.0-only)
+  Copied from jackotom/hongguo-drama
+  https://github.com/jackotom/hongguo-drama
+  Commit: see core/UPSTREAM_COMMIT
+  Files are kept verbatim from upstream src/native/ (public.js from android/web/),
+  except that transport paths are rewired to core/shims/ for JavaScriptCore.
+  Per-file SPDX headers and attribution comments are preserved unchanged.
+
+  Upstream itself credits (see headers in each file):
+    - woshishiq1/drpys            (signing and Spade algorithms)
+    - N3urda/hongguoTV            (via which the above was adapted)
+    - tsukiyo-zero/hongguoTV      (ttEncrypt and registration fields)
+    - charlie901208/HGTV          (phone login, GPL-3.0-only)
+    - jayeeliu, PR #61            (export review limit, GPL-3.0)
+
+core/shims/
+  Follow the Native bridge conventions of upstream android/web/.
+
+Vendor/lvguo/ (static library built from source):
+  Amor5207/lvguo-core (绿果核心, GPL-3.0)
+  https://github.com/Amor5207/lvguo-core
+  Upstream commit: Vendor/lvguo/LVGUO_CORE_COMMIT
+  Local modifications: Vendor/lvguo/0001-local-fixes.patch
+    0002-upstream-59c02cc-argus-ladon-single-route.patch (upstream core 1.1.7 signing
+      fix backported to the pinned commit)
+    0003-tv-reuse-playback-identity.patch, 0004-tv-register-host-fallback.patch
+      (shared with GuoDuo TV)
+  Build script: scripts/build_lvcore.sh
+
+core/lv-single.cjs:
+  JavaScript port of Amor5207/lvguo-core commit 59c02cc19c (core 1.1.7, GPL-3.0):
+  register_mini_reel_device_at, mini_reel_v5_query, play_single and the
+  sign_mobile_v5 header set (X-Argus / X-Ladon / X-Gorgon). Signing primitives
+  are reused from jackotom/hongguo-drama core/upstream/playback-signature.js.
+
+Reference implementation (no files copied verbatim):
+  Amor5207/lvguo-tv (绿果TV, GPL-3.0)
+  https://github.com/Amor5207/lvguo-tv
+  core/account-feed.cjs, core/phone-login.cjs and core/catalog-more.cjs follow its
+  request shapes (account feed, cloud history / favorites, phone login, episode
+  comments, avatar URLs, signed write requests). Attribution comments are kept at
+  each adapted function.
+
+Player, gesture, danmaku and storage components under HongGuo/Player and
+HongGuo/Storage are adapted from DouDuo (https://github.com/81199000/DouDuo,
+MIT License, Copyright (c) 2026 DouDuo contributors) and are distributed here
+under GPL-3.0 as part of this combined work.
+
+npm dependencies bundled into HongGuo/Resources/hgcore.js:
+  buffer (MIT), core-js (MIT), abortcontroller-polyfill (MIT).
+  Their license comments are kept at the end of hgcore.js.
+
+------------------------------------------------------------------------------
+Disclaimer
+------------------------------------------------------------------------------
+GuoDuo is an unofficial client and is not affiliated with, endorsed by, or
+connected to Hongguo / ByteDance, Xifan, Hema or any content provider.
+It hosts no video content. All trademarks belong to their respective owners.
+For personal study and research only.

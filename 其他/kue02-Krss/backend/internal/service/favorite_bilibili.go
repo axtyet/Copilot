@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"krss/backend/internal/model"
@@ -78,6 +79,20 @@ type bilibiliFavoriteAdapter struct {
 	apiBase     string
 	foldersCap  int
 	pagesPerCap int
+	// requestDelay 只用于渐进式同步（列收藏夹 / 按游标翻页）的请求间隔：
+	// 放慢连续请求节奏，降低 B站 412 风控概率；旧的整来源 Fetch 保持原行为。
+	requestDelay time.Duration
+
+	paceMu      sync.Mutex
+	lastRequest time.Time
+	navMu       sync.Mutex
+	navCache    map[string]bilibiliNavInfo
+}
+
+type bilibiliNavInfo struct {
+	mid      int64
+	mixinKey string
+	expires  time.Time
 }
 
 func NewBilibiliFavoriteAdapter(apiBase string) *bilibiliFavoriteAdapter {
@@ -88,7 +103,16 @@ func NewBilibiliFavoriteAdapter(apiBase string) *bilibiliFavoriteAdapter {
 		apiBase:     strings.TrimRight(apiBase, "/"),
 		foldersCap:  100,
 		pagesPerCap: 25, // 每个收藏夹最多 500 条
+		// 只用于渐进式同步；默认 260ms 串行节流，单测用 WithRequestDelay(0) 关闭。
+		requestDelay: 260 * time.Millisecond,
+		navCache:     make(map[string]bilibiliNavInfo),
 	}
+}
+
+// WithRequestDelay 覆盖渐进式同步的请求间隔（单测传 0 直接关闭）。
+func (a *bilibiliFavoriteAdapter) WithRequestDelay(delay time.Duration) *bilibiliFavoriteAdapter {
+	a.requestDelay = delay
+	return a
 }
 
 func (a *bilibiliFavoriteAdapter) ID() string   { return model.FavoriteSourceBilibili }
@@ -186,6 +210,95 @@ type bilibiliFavResourceMeta struct {
 	Aid         int64  `json:"aid"`
 	Type        int    `json:"type"`
 	Bvid        string `json:"bvid"`
+	SeasonID    int64  `json:"seasonId,omitempty"`
+	SeasonTitle string `json:"seasonTitle,omitempty"`
+	// Kind：owned = 我创建的收藏夹里的视频；collected_folder = 收藏的收藏夹；
+	// season / season_in_folder = 关注（订阅）的合集 / 收藏夹里收藏的合集展开出来的视频。
+	Kind string `json:"kind,omitempty"`
+}
+
+// bilibiliCollectedFolder 是 /x/v3/fav/folder/collected/list?platform=web 的单条记录：
+// 既可能是「我收藏的别人的收藏夹」（type != 21），也可能是「我关注/订阅的合集」（type == 21，id 是 season_id）。
+type bilibiliCollectedFolder struct {
+	ID         int64  `json:"id"`
+	SeasonID   int64  `json:"season_id"`
+	SeriesID   int64  `json:"series_id"`
+	Type       int    `json:"type"`
+	Title      string `json:"title"`
+	Cover      string `json:"cover"`
+	MediaCount int    `json:"media_count"`
+	Mid        int64  `json:"mid"`
+	State      int    `json:"state"`
+	// 收藏/关注该收藏夹（合集）的时间，作为展开后单集缺失收藏时间时的兜底。
+	Ctime int64 `json:"ctime"`
+	Mtime int64 `json:"mtime"`
+	Upper struct {
+		Mid  int64  `json:"mid"`
+		Name string `json:"name"`
+	} `json:"upper"`
+}
+
+func (f bilibiliCollectedFolder) isSeason() bool {
+	if f.Type == 21 {
+		return true
+	}
+	return f.Type == 0 && (f.SeasonID > 0 || f.SeriesID > 0)
+}
+
+func (f bilibiliCollectedFolder) refID() int64 {
+	if f.ID > 0 {
+		return f.ID
+	}
+	if f.SeasonID > 0 {
+		return f.SeasonID
+	}
+	return f.SeriesID
+}
+
+func (f bilibiliCollectedFolder) ownerMid() int64 {
+	if f.Mid > 0 {
+		return f.Mid
+	}
+	return f.Upper.Mid
+}
+
+func (f bilibiliCollectedFolder) savedAt() int64 {
+	if f.Mtime > 0 {
+		return f.Mtime
+	}
+	return f.Ctime
+}
+
+type bilibiliSeasonArchive struct {
+	Aid     int64  `json:"aid"`
+	Bvid    string `json:"bvid"`
+	Title   string `json:"title"`
+	Pic     string `json:"pic"`
+	Desc    string `json:"desc"`
+	Pubdate int64  `json:"pubdate"`
+	Ctime   int64  `json:"ctime"`
+	Owner   struct {
+		Mid  int64  `json:"mid"`
+		Name string `json:"name"`
+	} `json:"owner"`
+}
+
+func bilibiliNormalizeCover(raw string) string {
+	cover := strings.TrimSpace(raw)
+	if strings.HasPrefix(cover, "//") {
+		cover = "https:" + cover
+	}
+	if strings.HasPrefix(cover, "http://") {
+		cover = "https://" + strings.TrimPrefix(cover, "http://")
+	}
+	return cover
+}
+
+func bilibiliVideoURL(bvid string, aid int64) string {
+	if strings.TrimSpace(bvid) != "" {
+		return "https://www.bilibili.com/video/" + strings.TrimSpace(bvid)
+	}
+	return fmt.Sprintf("https://www.bilibili.com/video/av%d", aid)
 }
 
 func (a *bilibiliFavoriteAdapter) Fetch(ctx context.Context, client *http.Client, cookie string) ([]model.Favorite, bool, error) {
@@ -222,9 +335,78 @@ func (a *bilibiliFavoriteAdapter) Fetch(ctx context.Context, client *http.Client
 	}
 	mixinKey := bilibiliMixinKey(nav.Data.WbiImg.ImgURL, nav.Data.WbiImg.SubURL)
 
-	// 2) 收藏夹列表
+	// 2) 我创建的收藏夹
+	folders, createdTruncated, err := a.fetchCreatedFolders(ctx, client, cookie, mixinKey, nav.Data.Mid)
+	if err != nil {
+		return nil, false, err
+	}
+	// 3) 我收藏的收藏夹 / 关注（订阅）的合集
+	collected, collectedTruncated, err := a.fetchCollectedEntries(ctx, client, cookie, mixinKey, nav.Data.Mid)
+	if err != nil {
+		// 新增范围失败不连累自建收藏夹；登录失效仍按原规则报错
+		if errors.Is(err, ErrFavoriteLoginRequired) || errors.Is(err, ErrFavoriteRiskControl) {
+			return nil, false, err
+		}
+		collected = nil
+		collectedTruncated = true
+	}
+
+	items := make([]model.Favorite, 0, 64)
+	truncated := createdTruncated || collectedTruncated
+	for _, folder := range folders {
+		folderItems, folderTruncated, err := a.fetchFolderItems(ctx, client, cookie, mixinKey, folder, "owned")
+		if err != nil {
+			return nil, false, err
+		}
+		if folderTruncated {
+			truncated = true
+		}
+		items = append(items, folderItems...)
+	}
+	for _, entry := range collected {
+		refID := entry.refID()
+		if refID <= 0 {
+			continue
+		}
+		title := strings.TrimSpace(entry.Title)
+		if entry.isSeason() {
+			ownerMid := entry.ownerMid()
+			if ownerMid <= 0 {
+				continue
+			}
+			seasonItems, seasonTruncated, err := a.fetchSeasonItems(ctx, client, cookie, mixinKey, ownerMid, refID, title, strings.TrimSpace(entry.Upper.Name), entry.savedAt(), 0, "", "season")
+			if err != nil {
+				if errors.Is(err, ErrFavoriteLoginRequired) || errors.Is(err, ErrFavoriteRiskControl) {
+					return nil, false, err
+				}
+				truncated = true
+				continue
+			}
+			if seasonTruncated {
+				truncated = true
+			}
+			items = append(items, seasonItems...)
+			continue
+		}
+		folderItems, folderTruncated, err := a.fetchFolderItems(ctx, client, cookie, mixinKey, bilibiliFavFolder{ID: refID, Title: title}, "collected_folder")
+		if err != nil {
+			if errors.Is(err, ErrFavoriteLoginRequired) || errors.Is(err, ErrFavoriteRiskControl) {
+				return nil, false, err
+			}
+			truncated = true
+			continue
+		}
+		if folderTruncated {
+			truncated = true
+		}
+		items = append(items, folderItems...)
+	}
+	return items, truncated, nil
+}
+
+func (a *bilibiliFavoriteAdapter) fetchCreatedFolders(ctx context.Context, client *http.Client, cookie, mixinKey string, mid int64) ([]bilibiliFavFolder, bool, error) {
 	folderQuery := bilibiliSignQuery(map[string]string{
-		"up_mid": strconv.FormatInt(nav.Data.Mid, 10),
+		"up_mid": strconv.FormatInt(mid, 10),
 		"type":   "0",
 	}, mixinKey)
 	folderReq, err := a.newRequest(ctx, http.MethodGet, a.apiBase+"/x/v3/fav/folder/created/list-all?"+folderQuery, cookie)
@@ -255,115 +437,348 @@ func (a *bilibiliFavoriteAdapter) Fetch(ctx context.Context, client *http.Client
 		}
 		return nil, false, fmt.Errorf("获取 B站收藏夹失败 (%d): %s", folderData.Code, folderData.Message)
 	}
-
 	folders := folderData.Data.List
 	truncated := false
 	if len(folders) > a.foldersCap {
 		folders = folders[:a.foldersCap]
 		truncated = true
 	}
+	return folders, truncated, nil
+}
 
-	items := make([]model.Favorite, 0, 64)
-	for _, folder := range folders {
-		for page := 1; page <= a.pagesPerCap; page++ {
-			query := bilibiliSignQuery(map[string]string{
-				"media_id":     strconv.FormatInt(folder.ID, 10),
-				"pn":           strconv.Itoa(page),
-				"ps":           "20",
-				"platform":     "web",
-				"order":        "mtime",
-				"type":         "0",
-				"tid":          "0",
-				"web_location": "333.1387",
-			}, mixinKey)
-			req, err := a.newRequest(ctx, http.MethodGet, a.apiBase+"/x/v3/fav/resource/list?"+query, cookie)
-			if err != nil {
-				return nil, false, err
+// fetchCollectedEntries 拉 /x/v3/fav/folder/collected/list?platform=web：
+// web 端这个接口同时返回「我收藏的别人的收藏夹」和「我关注/订阅的合集（type=21）」。
+// 旧版本或部分测试环境无该接口（HTTP 404）时按空列表处理，不影响自己创建的收藏夹。
+func (a *bilibiliFavoriteAdapter) fetchCollectedEntries(ctx context.Context, client *http.Client, cookie, mixinKey string, mid int64) ([]bilibiliCollectedFolder, bool, error) {
+	entries := make([]bilibiliCollectedFolder, 0, 16)
+	truncated := false
+	for page := 1; page <= 50; page++ {
+		query := bilibiliSignQuery(map[string]string{
+			"up_mid":   strconv.FormatInt(mid, 10),
+			"pn":       strconv.Itoa(page),
+			"ps":       "20",
+			"platform": "web",
+		}, mixinKey)
+		req, err := a.newRequest(ctx, http.MethodGet, a.apiBase+"/x/v3/fav/folder/collected/list?"+query, cookie)
+		if err != nil {
+			return nil, false, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, false, fmt.Errorf("获取 B站收藏的收藏夹失败: %w", err)
+		}
+		body, err := readJSONBody(resp)
+		if err != nil {
+			return nil, false, err
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			return entries, truncated, nil
+		}
+		var pageData struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Data    struct {
+				List    []bilibiliCollectedFolder `json:"list"`
+				Count   int                       `json:"count"`
+				HasMore bool                      `json:"has_more"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &pageData); err != nil {
+			return nil, false, fmt.Errorf("解析 B站收藏的收藏夹失败: %w", err)
+		}
+		if pageData.Code != 0 {
+			if pageData.Code == -101 || pageData.Code == -111 {
+				return nil, false, fmt.Errorf("%w: B站 Cookie 未登录或已过期", ErrFavoriteLoginRequired)
 			}
-			resp, err := client.Do(req)
-			if err != nil {
-				return nil, false, fmt.Errorf("获取 B站收藏夹「%s」失败: %w", folder.Title, err)
+			return nil, false, fmt.Errorf("获取 B站收藏的收藏夹失败 (%d): %s", pageData.Code, pageData.Message)
+		}
+		list := pageData.Data.List
+		entries = append(entries, list...)
+		if len(entries) >= a.foldersCap {
+			if len(entries) > a.foldersCap {
+				entries = entries[:a.foldersCap]
 			}
-			body, err := readJSONBody(resp)
-			if err != nil {
-				return nil, false, err
+			truncated = true
+			break
+		}
+		if len(list) == 0 {
+			break
+		}
+		if pageData.Data.Count > 0 && page*20 >= pageData.Data.Count {
+			break
+		}
+		if !pageData.Data.HasMore && len(list) < 20 {
+			break
+		}
+		if !pageData.Data.HasMore && pageData.Data.Count <= 0 {
+			break
+		}
+	}
+	return entries, truncated, nil
+}
+
+func (a *bilibiliFavoriteAdapter) fetchFolderItems(ctx context.Context, client *http.Client, cookie, mixinKey string, folder bilibiliFavFolder, kind string) ([]model.Favorite, bool, error) {
+	items := make([]model.Favorite, 0, 32)
+	truncated := false
+	for page := 1; page <= a.pagesPerCap; page++ {
+		query := bilibiliSignQuery(map[string]string{
+			"media_id":     strconv.FormatInt(folder.ID, 10),
+			"pn":           strconv.Itoa(page),
+			"ps":           "20",
+			"platform":     "web",
+			"order":        "mtime",
+			"type":         "0",
+			"tid":          "0",
+			"web_location": "333.1387",
+		}, mixinKey)
+		req, err := a.newRequest(ctx, http.MethodGet, a.apiBase+"/x/v3/fav/resource/list?"+query, cookie)
+		if err != nil {
+			return nil, false, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, false, fmt.Errorf("获取 B站收藏夹「%s」失败: %w", folder.Title, err)
+		}
+		body, err := readJSONBody(resp)
+		if err != nil {
+			return nil, false, err
+		}
+		var pageData struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Data    struct {
+				Info struct {
+					Title string `json:"title"`
+				} `json:"info"`
+				Medias  []bilibiliFavMedia `json:"medias"`
+				HasMore bool               `json:"has_more"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &pageData); err != nil {
+			return nil, false, fmt.Errorf("解析 B站收藏夹失败: %w", err)
+		}
+		if pageData.Code != 0 {
+			if pageData.Code == -101 || pageData.Code == -111 {
+				return nil, false, fmt.Errorf("%w: B站 Cookie 未登录或已过期", ErrFavoriteLoginRequired)
 			}
-			var pageData struct {
-				Code    int    `json:"code"`
-				Message string `json:"message"`
-				Data    struct {
-					Info struct {
-						Title string `json:"title"`
-					} `json:"info"`
-					Medias  []bilibiliFavMedia `json:"medias"`
-					HasMore bool               `json:"has_more"`
-				} `json:"data"`
-			}
-			if err := json.Unmarshal(body, &pageData); err != nil {
-				return nil, false, fmt.Errorf("解析 B站收藏夹失败: %w", err)
-			}
-			if pageData.Code != 0 {
-				if pageData.Code == -101 || pageData.Code == -111 {
-					return nil, false, fmt.Errorf("%w: B站 Cookie 未登录或已过期", ErrFavoriteLoginRequired)
+			return nil, false, fmt.Errorf("获取 B站收藏夹失败 (%d): %s", pageData.Code, pageData.Message)
+		}
+		folderTitle := folder.Title
+		if folderTitle == "" {
+			folderTitle = pageData.Data.Info.Title
+		}
+		for _, media := range pageData.Data.Medias {
+			if media.Type == 21 {
+				// 收藏夹/收藏的收藏夹里可能夹着一条「合集收藏」：按合集展开成视频列表。
+				seasonID := media.ID
+				ownerMid := media.Upper.Mid
+				if seasonID <= 0 || ownerMid <= 0 {
+					continue
 				}
-				return nil, false, fmt.Errorf("获取 B站收藏夹失败 (%d): %s", pageData.Code, pageData.Message)
+				seasonTitle := strings.TrimSpace(media.Title)
+				if seasonTitle == "" {
+					seasonTitle = folderTitle
+				}
+				seasonItems, seasonTruncated, err := a.fetchSeasonItems(ctx, client, cookie, mixinKey, ownerMid, seasonID, seasonTitle, strings.TrimSpace(media.Upper.Name), media.FavTime, folder.ID, folderTitle, "season_in_folder")
+				if err != nil {
+					return nil, false, err
+				}
+				if seasonTruncated {
+					truncated = true
+				}
+				items = append(items, seasonItems...)
+				continue
 			}
-			folderTitle := folder.Title
-			if folderTitle == "" {
-				folderTitle = pageData.Data.Info.Title
+			items = append(items, bilibiliFolderMediaFavorite(folder.ID, folderTitle, kind, media))
+		}
+		if !pageData.Data.HasMore || len(pageData.Data.Medias) == 0 {
+			break
+		}
+		if page == a.pagesPerCap {
+			truncated = true
+		}
+	}
+	return items, truncated, nil
+}
+
+func bilibiliFolderMediaFavorite(folderID int64, folderTitle, kind string, media bilibiliFavMedia) model.Favorite {
+	mediaType := media.Type
+	if mediaType == 0 {
+		mediaType = 2
+	}
+	cover := bilibiliNormalizeCover(media.Cover)
+	authorURL := ""
+	if media.Upper.Mid > 0 {
+		authorURL = fmt.Sprintf("https://space.bilibili.com/%d", media.Upper.Mid)
+	}
+	published := media.Pubtime
+	if published <= 0 {
+		published = media.Ctime
+	}
+	meta, _ := json.Marshal(bilibiliFavResourceMeta{
+		FolderID:    folderID,
+		FolderTitle: folderTitle,
+		Aid:         media.ID,
+		Type:        mediaType,
+		Bvid:        media.Bvid,
+		Kind:        kind,
+	})
+	item := model.Favorite{
+		Source:       model.FavoriteSourceBilibili,
+		SourceItemID: fmt.Sprintf("%d:%d:%d", folderID, mediaType, media.ID),
+		Title:        strings.TrimSpace(media.Title),
+		URL:          bilibiliVideoURL(media.Bvid, media.ID),
+		Author:       strings.TrimSpace(media.Upper.Name),
+		AuthorURL:    authorURL,
+		CoverURL:     cover,
+		Summary:      strings.TrimSpace(media.Intro),
+		Folder:       folderTitle,
+		PublishedAt:  unixTimePtr(published),
+		SourceMeta:   string(meta),
+	}
+	if media.FavTime > 0 {
+		item.SavedAt = time.Unix(media.FavTime, 0).UTC()
+	}
+	return item
+}
+
+// fetchSeasonItems 展开一个 UGC 合集（/x/polymer/web-space/seasons_archives_list）。
+// parentFolderID > 0 表示该合集是从某个收藏夹里收藏的合集条目展开的；否则是 collected/list 直接关注的合集。
+func (a *bilibiliFavoriteAdapter) fetchSeasonItems(ctx context.Context, client *http.Client, cookie, mixinKey string, ownerMid, seasonID int64, seasonTitle, ownerName string, savedAt, parentFolderID int64, parentFolderTitle, kind string) ([]model.Favorite, bool, error) {
+	const pageSize = 30
+	items := make([]model.Favorite, 0, pageSize)
+	truncated := false
+	resolvedTitle := strings.TrimSpace(seasonTitle)
+	resolvedOwner := strings.TrimSpace(ownerName)
+	for page := 1; page <= a.pagesPerCap; page++ {
+		query := bilibiliSignQuery(map[string]string{
+			"mid":          strconv.FormatInt(ownerMid, 10),
+			"season_id":    strconv.FormatInt(seasonID, 10),
+			"sort_reverse": "false",
+			"page_num":     strconv.Itoa(page),
+			"page_size":    strconv.Itoa(pageSize),
+			"web_location": "333.999",
+		}, mixinKey)
+		req, err := a.newRequest(ctx, http.MethodGet, a.apiBase+"/x/polymer/web-space/seasons_archives_list?"+query, cookie)
+		if err != nil {
+			return nil, false, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, false, fmt.Errorf("获取 B站合集「%s」失败: %w", seasonTitle, err)
+		}
+		body, err := readJSONBody(resp)
+		if err != nil {
+			return nil, false, err
+		}
+		var pageData struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Data    struct {
+				Meta struct {
+					Name        string `json:"name"`
+					Cover       string `json:"cover"`
+					Mid         int64  `json:"mid"`
+					Description string `json:"description"`
+				} `json:"meta"`
+				Archives []bilibiliSeasonArchive `json:"archives"`
+				Page     struct {
+					Total    int `json:"total"`
+					PageSize int `json:"page_size"`
+				} `json:"page"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &pageData); err != nil {
+			return nil, false, fmt.Errorf("解析 B站合集失败: %w", err)
+		}
+		if pageData.Code != 0 {
+			if pageData.Code == -101 || pageData.Code == -111 {
+				return nil, false, fmt.Errorf("%w: B站 Cookie 未登录或已过期", ErrFavoriteLoginRequired)
 			}
-			for _, media := range pageData.Data.Medias {
-				mediaType := media.Type
-				if mediaType == 0 {
-					mediaType = 2
-				}
-				videoURL := "https://www.bilibili.com/video/" + media.Bvid
-				if strings.TrimSpace(media.Bvid) == "" {
-					videoURL = fmt.Sprintf("https://www.bilibili.com/video/av%d", media.ID)
-				}
-				cover := strings.TrimSpace(media.Cover)
-				if strings.HasPrefix(cover, "http://") {
-					cover = "https://" + strings.TrimPrefix(cover, "http://")
-				}
-				authorURL := ""
-				if media.Upper.Mid > 0 {
-					authorURL = fmt.Sprintf("https://space.bilibili.com/%d", media.Upper.Mid)
-				}
-				published := media.Pubtime
-				if published <= 0 {
-					published = media.Ctime
-				}
-				meta, _ := json.Marshal(bilibiliFavResourceMeta{
-					FolderID:    folder.ID,
-					FolderTitle: folderTitle,
-					Aid:         media.ID,
-					Type:        mediaType,
-					Bvid:        media.Bvid,
-				})
-				item := model.Favorite{
-					Source:       model.FavoriteSourceBilibili,
-					SourceItemID: fmt.Sprintf("%d:%d:%d", folder.ID, mediaType, media.ID),
-					Title:        strings.TrimSpace(media.Title),
-					URL:          videoURL,
-					Author:       strings.TrimSpace(media.Upper.Name),
-					AuthorURL:    authorURL,
-					CoverURL:     cover,
-					Summary:      strings.TrimSpace(media.Intro),
-					Folder:       folderTitle,
-					PublishedAt:  unixTimePtr(published),
-					SourceMeta:   string(meta),
-				}
-				if media.FavTime > 0 {
-					item.SavedAt = time.Unix(media.FavTime, 0).UTC()
-				}
-				items = append(items, item)
+			return nil, false, fmt.Errorf("获取 B站合集失败 (%d): %s", pageData.Code, pageData.Message)
+		}
+		metaName := strings.TrimSpace(pageData.Data.Meta.Name)
+		if resolvedTitle == "" {
+			resolvedTitle = metaName
+		}
+		folderTitle := strings.TrimSpace(parentFolderTitle)
+		if folderTitle == "" {
+			folderTitle = resolvedTitle
+		}
+		for _, archive := range pageData.Data.Archives {
+			if archive.Aid == 0 && strings.TrimSpace(archive.Bvid) == "" {
+				continue
 			}
-			if !pageData.Data.HasMore || len(pageData.Data.Medias) == 0 {
-				break
+			author := strings.TrimSpace(archive.Owner.Name)
+			if author == "" {
+				author = resolvedOwner
 			}
-			if page == a.pagesPerCap {
-				truncated = true
+			uploaderMid := archive.Owner.Mid
+			if uploaderMid <= 0 {
+				uploaderMid = ownerMid
 			}
+			authorURL := ""
+			if uploaderMid > 0 {
+				authorURL = fmt.Sprintf("https://space.bilibili.com/%d", uploaderMid)
+			}
+			meta, _ := json.Marshal(bilibiliFavResourceMeta{
+				FolderID:    parentFolderID,
+				FolderTitle: folderTitle,
+				Aid:         archive.Aid,
+				Type:        2,
+				Bvid:        archive.Bvid,
+				SeasonID:    seasonID,
+				SeasonTitle: resolvedTitle,
+				Kind:        kind,
+			})
+			sourceItemID := fmt.Sprintf("season:%d:%d", seasonID, archive.Aid)
+			if archive.Aid == 0 {
+				sourceItemID = fmt.Sprintf("season:%d:%s", seasonID, strings.TrimSpace(archive.Bvid))
+			}
+			published := archive.Pubdate
+			if published <= 0 {
+				published = archive.Ctime
+			}
+			title := strings.TrimSpace(archive.Title)
+			if title == "" {
+				title = strings.TrimSpace(archive.Bvid)
+			}
+			item := model.Favorite{
+				Source:       model.FavoriteSourceBilibili,
+				SourceItemID: sourceItemID,
+				Title:        title,
+				URL:          bilibiliVideoURL(archive.Bvid, archive.Aid),
+				Author:       author,
+				AuthorURL:    authorURL,
+				CoverURL:     bilibiliNormalizeCover(archive.Pic),
+				Summary:      strings.TrimSpace(archive.Desc),
+				Folder:       folderTitle,
+				PublishedAt:  unixTimePtr(published),
+				SourceMeta:   string(meta),
+			}
+			// 合集接口不返回单集收藏时间：用收藏/关注该合集的时间兜底，避免全部落成零值。
+			if savedAt > 0 {
+				item.SavedAt = time.Unix(savedAt, 0).UTC()
+			}
+			items = append(items, item)
+		}
+		archives := pageData.Data.Archives
+		if len(archives) == 0 {
+			break
+		}
+		pageSizeActual := pageData.Data.Page.PageSize
+		if pageSizeActual <= 0 {
+			pageSizeActual = pageSize
+		}
+		total := pageData.Data.Page.Total
+		if total > 0 && page*pageSizeActual >= total {
+			break
+		}
+		if total <= 0 && len(archives) < pageSizeActual {
+			break
+		}
+		if page == a.pagesPerCap {
+			truncated = true
 		}
 	}
 	return items, truncated, nil
@@ -371,7 +786,16 @@ func (a *bilibiliFavoriteAdapter) Fetch(ctx context.Context, client *http.Client
 
 func (a *bilibiliFavoriteAdapter) Remove(ctx context.Context, client *http.Client, cookie string, fav model.Favorite) error {
 	var meta bilibiliFavResourceMeta
-	if err := json.Unmarshal([]byte(fav.SourceMeta), &meta); err != nil || meta.FolderID == 0 || meta.Aid == 0 {
+	if err := json.Unmarshal([]byte(fav.SourceMeta), &meta); err != nil {
+		return errors.New("B站收藏条目缺少收藏夹信息，无法取消收藏")
+	}
+	switch meta.Kind {
+	case "collected_folder":
+		return errors.New("暂不支持在 Krss 取消 B 站收藏的收藏夹，请前往 B 站操作")
+	case "season", "season_in_folder":
+		return errors.New("暂不支持在 Krss 取消 B 站合集内容，请前往 B 站操作")
+	}
+	if meta.FolderID == 0 || meta.Aid == 0 {
 		return errors.New("B站收藏条目缺少收藏夹信息，无法取消收藏")
 	}
 	typ := meta.Type

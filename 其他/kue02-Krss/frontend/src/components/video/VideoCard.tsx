@@ -25,6 +25,9 @@ import {
   EntryFeedbackButtons,
   entryFeedbackHoverClass,
 } from "@/components/entry-list/EntryFeedbackButtons";
+import { EntryReasonChips } from "@/components/entry-list/EntryReasonChips";
+import { EntryBriefLine } from "@/components/entry-list/EntryBriefLine";
+import { ContentTypeBadge } from "@/components/ui/content-type-badge";
 import { canHoverPreview, HOVER_DELAY_MS, startMutedPreview } from "./hover-preview";
 import { formatDuration } from "./video-duration";
 import type { Entry, Feed } from "@/types/api";
@@ -52,6 +55,8 @@ interface VideoCardProps {
   targetLanguage?: string;
   /** 卡片布局：grid = 多列缩略图墙（上缩略图下标题）；list = 横向列表（左缩略图右标题，每行一个）。 */
   layout?: "grid" | "list";
+  /** 推荐视图：在来源行前显示所属视图/类型标签（普通视频视图不显示） */
+  showContentTypeBadge?: boolean;
 }
 
 /**
@@ -75,6 +80,7 @@ export const VideoCard = memo(function VideoCard({
   onLongPress,
   targetLanguage = "zh-CN",
   layout = "grid",
+  showContentTypeBadge = false,
 }: VideoCardProps) {
   const { t } = useTranslation();
   const isList = layout === "list";
@@ -208,7 +214,8 @@ export const VideoCard = memo(function VideoCard({
           data-long-press-root
           data-layout={layout}
           className={cn(
-            "group flex cursor-pointer overflow-hidden rounded-xl border border-border/50 bg-card shadow-sm transition-shadow hover:shadow-md",
+            "group flex cursor-pointer overflow-hidden rounded-xl border transition-shadow",
+            "border-transparent bg-transparent hover:bg-item-hover",
             isList ? "flex-row gap-3 p-2.5" : "flex-col",
           )}
           onClick={handleOpen}
@@ -363,6 +370,22 @@ export const VideoCard = memo(function VideoCard({
                 className={cn("ml-1", entryFeedbackHoverClass)}
               />
             </div>
+            <EntryBriefLine entryId={entry.id} dimmed={entry.read} />
+            {/* 推荐视图混排：视图标签 + 推荐理由标签（画像行）；普通视图 reasons 为空、不渲染 */}
+            {(showContentTypeBadge ||
+              (entry.reasons && entry.reasons.length > 0)) && (
+              <div
+                className={cn(
+                  "mt-1 flex flex-wrap items-center gap-1.5",
+                  !isList && "px-2.5 pb-2",
+                )}
+              >
+                {showContentTypeBadge && (
+                  <ContentTypeBadge type={feed?.type ?? "video"} />
+                )}
+                <EntryReasonChips reasons={entry.reasons} />
+              </div>
+            )}
           </div>
           </R18Blur>
         </div>

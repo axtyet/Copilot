@@ -43,21 +43,6 @@ export const TIMELINE_TIME_BASES: readonly TimelineTimeBasis[] = [
 export const DEFAULT_TIMELINE_TIME_BASIS: TimelineTimeBasis = "published";
 
 /**
- * 折叠档位（15-3 拍板：默认折叠、折叠 2 行，档位 1/2/3/全文）。
- * `full` = 不折叠（正文全量显示，"展开"变成一个空操作）。
- */
-export type TimelineCollapse = "1" | "2" | "3" | "full";
-
-export const TIMELINE_COLLAPSES: readonly TimelineCollapse[] = [
-  "1",
-  "2",
-  "3",
-  "full",
-];
-
-export const DEFAULT_TIMELINE_COLLAPSE: TimelineCollapse = "2";
-
-/**
  * 窄栏退化阈值：时间线容器宽度**小于**这个值就退化成单侧时间线
  * （左时间列 + 右卡片，移动端就是这个形态）。
  * 768 对齐移动端断点（`MOBILE_BREAKPOINT` / `SETTINGS_MOBILE_BREAKPOINT`）——
@@ -163,19 +148,6 @@ export function resolveTimelineTimeBasis(value: unknown): TimelineTimeBasis {
   return TIMELINE_TIME_BASES.includes(value as TimelineTimeBasis)
     ? (value as TimelineTimeBasis)
     : DEFAULT_TIMELINE_TIME_BASIS;
-}
-
-export function resolveTimelineCollapse(value: unknown): TimelineCollapse {
-  return TIMELINE_COLLAPSES.includes(value as TimelineCollapse)
-    ? (value as TimelineCollapse)
-    : DEFAULT_TIMELINE_COLLAPSE;
-}
-
-/** 折叠档位 → CSS 行数；`null` = 全文（不折） */
-export function timelineCollapseClampLines(
-  value: TimelineCollapse,
-): number | null {
-  return value === "full" ? null : Number(value);
 }
 
 /** 条目在轴上的时间基准：没有 publishedAt 的条目退回 createdAt */

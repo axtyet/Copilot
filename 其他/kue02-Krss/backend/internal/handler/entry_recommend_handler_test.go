@@ -21,6 +21,8 @@ type fakeRecommendService struct {
 	foldedResult    *service.RecommendFoldedResult
 	foldedCount     int
 	lastUnreadOnly  bool
+	lastQuery       service.RecommendQuery
+	feedCounts      map[int64]int
 	lastFoldedLimit int
 	lastFoldedOff   int
 	listCalls       int
@@ -29,16 +31,18 @@ type fakeRecommendService struct {
 	foldedCntCalls  int
 }
 
-func (f *fakeRecommendService) ListRecommended(_ context.Context, _, _ int, unreadOnly bool) (*service.RecommendResult, error) {
-	f.lastUnreadOnly = unreadOnly
+func (f *fakeRecommendService) ListRecommended(_ context.Context, _, _ int, query service.RecommendQuery) (*service.RecommendResult, error) {
+	f.lastQuery = query
+	f.lastUnreadOnly = query.UnreadOnly
 	f.listCalls++
 	return f.result, nil
 }
 
-func (f *fakeRecommendService) CountRecommended(_ context.Context, unreadOnly bool) (int, error) {
-	f.lastUnreadOnly = unreadOnly
+func (f *fakeRecommendService) CountRecommended(_ context.Context, query service.RecommendQuery) (*service.RecommendCountResult, error) {
+	f.lastQuery = query
+	f.lastUnreadOnly = query.UnreadOnly
 	f.countCalls++
-	return f.count, nil
+	return &service.RecommendCountResult{Total: f.count, FeedCounts: f.feedCounts}, nil
 }
 
 func (f *fakeRecommendService) ListRecommendedFolded(_ context.Context, limit, offset int) (*service.RecommendFoldedResult, error) {
@@ -302,7 +306,7 @@ func TestEntryHandler_ListRecommended_TriggerLearnCheckWhenProfileReady(t *testi
 
 func TestEntryHandler_CountRecommended(t *testing.T) {
 	mockService := mock.NewMockEntryService(gomock.NewController(t))
-	recommend := &fakeRecommendService{count: 5}
+	recommend := &fakeRecommendService{count: 5, feedCounts: map[int64]int{11: 3, 22: 2}}
 	h := handler.NewEntryHandlerHelper(mockService, nil).WithRecommend(recommend)
 
 	e := newTestEcho()
@@ -313,6 +317,38 @@ func TestEntryHandler_CountRecommended(t *testing.T) {
 	var resp handler.EntryCountResponse
 	assertJSONResponse(t, rec, http.StatusOK, &resp)
 	require.Equal(t, 5, resp.Count)
+	require.Equal(t, map[string]int{"11": 3, "22": 2}, resp.FeedCounts, "推荐计数需带各订阅参与条数")
+}
+
+func TestEntryHandler_ListRecommended_FeedAndFolderFilters(t *testing.T) {
+	mockService := mock.NewMockEntryService(gomock.NewController(t))
+	recommend := &fakeRecommendService{result: &service.RecommendResult{
+		Entries: []model.Entry{},
+		Reasons: map[int64][]service.RecommendReason{},
+	}}
+	h := handler.NewEntryHandlerHelper(mockService, nil).WithRecommend(recommend)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/entries?contentType=recommended&feedId=11", nil)
+	c, rec := newTestContext(e, req)
+	require.NoError(t, h.List(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, recommend.lastQuery.FeedID)
+	require.Equal(t, int64(11), *recommend.lastQuery.FeedID)
+	require.Nil(t, recommend.lastQuery.FolderID)
+
+	req = newJSONRequest(http.MethodGet, "/entries?contentType=recommended&folderId=7", nil)
+	c, rec = newTestContext(e, req)
+	require.NoError(t, h.List(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, recommend.lastQuery.FolderID)
+	require.Equal(t, int64(7), *recommend.lastQuery.FolderID)
+	require.Nil(t, recommend.lastQuery.FeedID)
+
+	req = newJSONRequest(http.MethodGet, "/entries?contentType=recommended&feedId=bad", nil)
+	c, rec = newTestContext(e, req)
+	require.NoError(t, h.List(c))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
 func TestEntryHandler_ListRecommended_UnreadOnly(t *testing.T) {

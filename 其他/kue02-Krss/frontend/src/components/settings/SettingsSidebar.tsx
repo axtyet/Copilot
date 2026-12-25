@@ -161,8 +161,8 @@ export function SettingsSidebar({
       ),
     },
     {
-      id: "feeds",
-      label: t("settings.subscriptions"),
+      id: "feeds-folders",
+      label: t("settings.subscriptions_and_folders"),
       icon: (
         <svg
           className="size-[18px]"
@@ -175,25 +175,6 @@ export function SettingsSidebar({
             strokeLinejoin="round"
             strokeWidth={1.5}
             d="M6 5c7.18 0 13 5.82 13 13M6 11a7 7 0 017 7m-6 0a1 1 0 11-2 0 1 1 0 012 0z"
-          />
-        </svg>
-      ),
-    },
-    {
-      id: "folders",
-      label: t("settings.folders"),
-      icon: (
-        <svg
-          className="size-[18px]"
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth={1.5}
-            d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"
           />
         </svg>
       ),

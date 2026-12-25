@@ -110,7 +110,7 @@ export function AppBlockNotice({ block, onChanged }: { block?: AppBlockStatus; o
     }
   };
   return (
-    <div className="card flex flex-wrap items-center gap-x-4 gap-y-2 border-l-2 border-warn px-5 py-3.5" data-app-block-notice>
+    <div className="card flex flex-wrap items-center gap-x-4 gap-y-2 border-s-2 border-warn px-5 py-3.5" data-app-block-notice>
       <Lock size={15} className="shrink-0 text-muted" />
       <p className="min-w-[16rem] flex-1 text-[13px] leading-relaxed">
         {text}

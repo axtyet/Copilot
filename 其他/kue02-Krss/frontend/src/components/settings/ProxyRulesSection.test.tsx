@@ -29,6 +29,11 @@ vi.mock("@heroui/react", () => ({
     </button>
   ),
   Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
+  Tooltip: ({ children }: { children: ReactNode }) => <>{children}</>,
+  TooltipTrigger: ({ children, ...rest }: { children: ReactNode } & Record<string, unknown>) => (
+    <span {...rest}>{children}</span>
+  ),
+  TooltipContent: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
 
 const rule: ProxyRule = {
@@ -65,5 +70,21 @@ describe("ProxyRulesSection", () => {
     render(<ProxyRulesSection />);
     await waitFor(() => expect(screen.getByText("*.example.com")).toBeTruthy());
     expect(screen.getByText("proxy.direct")).toBeTruthy();
+  });
+
+  it("按来源覆盖入口（header）与域名规则收在同一张「代理规则」卡内", async () => {
+    mockGetProxyRules.mockResolvedValue([rule]);
+    render(
+      <ProxyRulesSection
+        header={<div data-testid="proxy-override-entry">overrides</div>}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("*.example.com")).toBeTruthy());
+    const header = screen.getByTestId("proxy-override-entry");
+    const list = screen.getByText("*.example.com");
+    expect(header.closest("section")).toBe(list.closest("section"));
+    // 标题是合并后的「代理规则」，域名规则是卡内子区块
+    expect(screen.getByText("proxy.rules_group_title")).toBeTruthy();
+    expect(screen.getByText("proxy.rules_title")).toBeTruthy();
   });
 });

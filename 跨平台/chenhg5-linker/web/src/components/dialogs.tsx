@@ -3,6 +3,7 @@ import { Loader2, Rss } from "lucide-react";
 import { api, LinkerError, type ImportResult, type ProfileImportResult, type Status } from "../api";
 import { useApp } from "../state";
 import { useT } from "../i18n";
+import { skipText } from "../skip";
 import { Modal, useToast } from "./ui";
 import { ProfileImportPreview, takenByDefault } from "./ProfileImportPreview";
 import { isAutoGroup, mainGroup } from "../simple";
@@ -30,7 +31,7 @@ export function lineName(status: Status | undefined, member: string, auto: strin
   return status?.nicknames?.[member] || member;
 }
 
-const formats: Record<string, string> = { "uri-list": "imp.fmt.links", base64: "imp.fmt.base64", clash: "imp.fmt.clash", singbox: "imp.fmt.singbox", surge: "imp.fmt.surge" };
+const formats: Record<string, string> = { "uri-list": "imp.fmt.links", base64: "imp.fmt.base64", clash: "imp.fmt.clash", singbox: "imp.fmt.singbox", surge: "imp.fmt.surge", wireguard: "imp.fmt.wireguard" };
 
 export function ImportDialog({ onClose, onDone, onSubscribe }: { onClose: () => void; onDone: () => void; onSubscribe?: (url: string) => void }) {
   const toast = useToast();
@@ -80,7 +81,7 @@ export function ImportDialog({ onClose, onDone, onSubscribe }: { onClose: () => 
           <button className="btn-ghost" disabled={!text.trim() || busy} onClick={() => run(true)}>
             {t("imp.preview")}
           </button>
-          <button className="btn-primary" disabled={!text.trim() || busy || (configuration && !preview)} onClick={() => run(false)}>
+          <button className="btn-primary" disabled={!text.trim() || busy || (configuration && !preview) || (!configuration && !!preview && !preview.imported.length && !!preview.skipped?.length)} onClick={() => run(false)}>
             {busy && <Loader2 size={13} className="animate-spin" />} {t("imp.import")}
           </button>
         </>
@@ -131,7 +132,7 @@ export function ImportDialog({ onClose, onDone, onSubscribe }: { onClose: () => 
             )}
             {preview.skipped?.filter((s) => !preview.in_subscription?.[s.item]).map((s, i) => (
               <div key={`${s.item}-${i}`} className="mt-1 text-bad">
-                {t("imp.skipped", { item: s.item, reason: s.reason })}
+                {skipText(t, s)}
               </div>
             ))}
           </div>

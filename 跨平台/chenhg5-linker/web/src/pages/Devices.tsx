@@ -4,7 +4,7 @@ import { Check, ChevronDown, Copy, Eye, EyeOff, MonitorSmartphone, Pencil, Refre
 import { QRCodeSVG } from "qrcode.react";
 import { api, type Device, type LAN, type GatewayPowerHold } from "../api";
 import { goTo, useApp } from "../state";
-import { dateLocale, useT, type Key } from "../i18n";
+import { chain, dateLocale, type Key, useT } from "../i18n";
 import { bytes } from "../format";
 import { PageHeader, PageLoad, Switch, usePoll, useToast } from "../components/ui";
 import { RouteControl, useRouteChoices } from "./Apps";
@@ -40,7 +40,7 @@ function GatewayCard({ g, busy, onSet, onTUN, onPower }: { g: NonNullable<LAN["d
   </div>;
   const row = (label: string, value: string, hint?: string) => <div className="flex items-baseline justify-between gap-3 py-2">
     <span className="text-[12px] text-muted">{label}</span>
-    <span className="min-w-0 text-right"><span className="select-text break-all font-mono text-[13px]">{value}</span>{hint && <span className="block text-[11px] text-muted">{hint}</span>}</span>
+    <span className="min-w-0 text-end"><span className="select-text break-all font-mono text-[13px]">{value}</span>{hint && <span className="block text-[11px] text-muted">{hint}</span>}</span>
   </div>;
   return <section className="card overflow-hidden" data-testid="desktop-gateway">
     <div className="flex items-center justify-between gap-4 border-b border-line px-5 py-3.5">
@@ -244,7 +244,7 @@ export default function Devices() {
       </section>}
       {dgw && !error && <GatewayCard g={dgw} busy={!!busy} onSet={setDesktopGateway} onTUN={tunOn} onPower={setGatewayPower} />}
       {data && <section className="space-y-3">
-        <div className="px-1"><h2 className="font-semibold">{t(gw ? "devices.r.clients" : "devices.clients")} <span className="ml-1 text-muted">{data.clients.devices.length}</span></h2><p className="mt-1 text-[12px] leading-relaxed text-muted">{t(gw ? "devices.r.scope" : "devices.scope")}</p></div>
+        <div className="px-1"><h2 className="font-semibold">{t(gw ? "devices.r.clients" : "devices.clients")} <span className="ms-1 text-muted">{data.clients.devices.length}</span></h2><p className="mt-1 text-[12px] leading-relaxed text-muted">{t(gw ? "devices.r.scope" : "devices.scope")}</p></div>
         {status?.running && status.mode !== "rule" && <p className="px-1 text-[12px] text-warn">{t("devices.mode")}</p>}
         {!data.clients.devices.length ? <div className="card flex items-start gap-3 p-5"><MonitorSmartphone size={22} className="shrink-0 text-muted" /><div><p className="font-medium">{t(gw ? "devices.r.empty" : "devices.empty")}</p><p className="mt-1 text-[12px] text-muted">{t(gw ? "devices.r.emptyHint" : "devices.emptyHint")}</p></div></div> : <div className="card divide-y divide-line overflow-hidden">
           {data.clients.devices.map(d => <div key={d.id ?? d.ip} className="px-5 py-4">
@@ -253,7 +253,7 @@ export default function Devices() {
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[28%] bg-fg/[0.06] text-muted"><MonitorSmartphone size={18} /></span>
                 <div className="min-w-0"><p className="flex items-center gap-1.5 font-medium"><span className="break-all">{d.name || d.ip || d.mac}</span><button className="shrink-0 rounded p-0.5 text-muted hover:text-fg" aria-label={t("devices.name")} title={t("devices.name")} onClick={() => { setEditing(d.id ?? d.ip); setDeviceName(d.custom_name ? d.name ?? "" : ""); }}><Pencil size={12} /></button></p>{(d.name || d.mac) && <p className="select-text font-mono text-[12px] text-muted">{d.name ? d.ip : ""}{d.name && d.mac ? " · " : ""}{d.mac}</p>}<p className="mt-0.5 text-[11px] text-muted">{d.active ? t("devices.active", { n: d.active }) : t("devices.idle")}</p></div>
               </div>
-              <div className="shrink-0 text-right"><div className="text-[12px] tabular-nums">↑ {bytes(d.up)} <span className="ml-2">↓ {bytes(d.down)}</span></div><p className="mt-1 text-[10px] text-muted">{t("devices.retained")}</p></div>
+              <div className="shrink-0 text-end"><div className="text-[12px] tabular-nums">↑ {bytes(d.up)} <span className="ms-2">↓ {bytes(d.down)}</span></div><p className="mt-1 text-[10px] text-muted">{t("devices.retained")}</p></div>
             </div>
             <div className={`mt-3 ${busy ? "pointer-events-none opacity-60" : ""}`} aria-busy={busy === (d.id ?? d.ip)}>
               {!d.mac && d.bind_mac ? <p className="text-[12px] text-muted">{t("devices.legacyIP")}{d.policy ? ` · ${d.policy}` : ""}</p> : <RouteControl route={d.route} countries={countries} lines={lines} groups={groups} onChange={v => route(d, v)} wrap before={[{ value: "follow", label: t("devices.follow") }, { value: "proxy", label: t("devices.proxy") }, { value: "auto", label: t("apps.fastest"), disabled: countries.length === 0 }]} after={[{ value: "direct", label: t("apps.direct") }, { value: "reject", label: t("sites.r.reject") }]} />}
@@ -272,7 +272,7 @@ export default function Devices() {
               <span>{t("devices.lastSeen")} · {seen(d.last_seen)}</span>
               {!!d.recent.length && <button className="flex items-center gap-1 hover:text-fg" aria-expanded={expanded === (d.id ?? d.ip)} onClick={() => setExpanded(expanded === (d.id ?? d.ip) ? undefined : (d.id ?? d.ip))}>{t("devices.recent")}<ChevronDown size={13} className={expanded === (d.id ?? d.ip) ? "rotate-180" : ""} /></button>}
             </div>
-            {expanded === (d.id ?? d.ip) && <div className="mt-3 space-y-2 border-t border-line pt-3">{d.recent.map(r => <div key={r.id} className="flex items-start justify-between gap-3 text-[11px]"><div className="min-w-0"><p className="break-all">{r.host || r.dest_ip}{r.dest_port ? `:${r.dest_port}` : ""}</p><p className="mt-0.5 break-all text-muted">{r.chain.join(" → ")} · {r.rule}</p></div><span className="shrink-0 text-muted">{seen(r.start)}</span></div>)}</div>}
+            {expanded === (d.id ?? d.ip) && <div className="mt-3 space-y-2 border-t border-line pt-3">{d.recent.map(r => <div key={r.id} className="flex items-start justify-between gap-3 text-[11px]"><div className="min-w-0"><p className="break-all">{r.host || r.dest_ip}{r.dest_port ? `:${r.dest_port}` : ""}</p><p className="mt-0.5 break-all text-muted">{chain(lang, r.chain)} · {r.rule}</p></div><span className="shrink-0 text-muted">{seen(r.start)}</span></div>)}</div>}
           </div>)}
         </div>}
         <p className="px-1 text-[11px] leading-relaxed text-muted">{t("devices.precedence")}</p>

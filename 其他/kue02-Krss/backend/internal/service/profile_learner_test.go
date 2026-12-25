@@ -50,7 +50,7 @@ type fakeLearnerCompleter struct {
 	called bool
 }
 
-func (c *fakeLearnerCompleter) Complete(context.Context, string, string) (string, error) {
+func (c *fakeLearnerCompleter) CompleteRecommendProfile(context.Context, string, string) (string, error) {
 	c.called = true
 	return c.out, c.err
 }

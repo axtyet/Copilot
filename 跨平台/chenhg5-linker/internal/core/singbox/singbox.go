@@ -218,15 +218,16 @@ func (c *Core) takePrepared(key []byte) *prepared {
 
 // discard closes a box that was built and never started.
 //
-// A WireGuard endpoint builds its network stack when created but
-// registers the stack's cleanup only when it starts, and such a box never
-// starts: run just that registration and clean up, or every check of such
-// a config leaks a stack and its goroutines.
+// A WireGuard endpoint (sing-box's, or Linker's AmneziaWG one) builds its
+// network stack when created but registers the stack's cleanup only when
+// it starts, and such a box never starts: run just that registration and
+// clean up, or every check of such a config leaks a stack and its
+// goroutines.
 func discard(ctx context.Context, b *box.Box, cancel context.CancelFunc) error {
 	defer cancel()
 	scope := adapter.NewScope(ctx, log.NewNOPFactory().Logger())
 	for _, e := range b.Endpoint().Endpoints() {
-		if e.Type() == C.TypeWireGuard {
+		if t := e.Type(); t == C.TypeWireGuard || t == core.TypeAmneziaWG {
 			_ = e.Start(adapter.StartStateInitialize, scope)
 		}
 	}
@@ -535,5 +536,6 @@ func (c *Core) Test(ctx context.Context, names []string, url string, timeout tim
 		}(i, ob)
 	}
 	wg.Wait()
+	c.recordSpeedTest(ctx, b, out)
 	return out, nil
 }

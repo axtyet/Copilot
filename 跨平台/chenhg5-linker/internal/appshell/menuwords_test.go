@@ -18,6 +18,9 @@ func TestMenuLabel(t *testing.T) {
 		{i18n.Zh, "Quit Linker Preview", "退出 Linker Preview"},
 		{i18n.ZhTW, "Hide Linker Preview", "隱藏 Linker Preview"},
 		{i18n.Zh, "Hide Others", "隐藏其他"},
+		{i18n.Ru, "Copy", "Скопировать"},
+		{i18n.Fa, "Quit Linker Preview", "خروج از Linker Preview"},
+		{i18n.Ru, "Quit Linker Preview", "Завершить Linker Preview"},
 		{i18n.Zh, "Linker Preview", "Linker Preview"},
 		{i18n.Zh, "Something new", "Something new"},
 	} {
@@ -25,10 +28,16 @@ func TestMenuLabel(t *testing.T) {
 			t.Errorf("%s %q = %q, want %q", c.lang, c.label, got, c.want)
 		}
 	}
-	for _, words := range []map[string][2]string{menuWords, menuAppWords} {
+	for _, words := range []map[string][4]string{menuWords, menuAppWords} {
 		for en, w := range words {
 			if w[0] == "" || w[1] == "" {
 				t.Errorf("%q has no Chinese text", en)
+			}
+			if w[2] == "" {
+				t.Errorf("%q has no Russian text", en)
+			}
+			if w[3] == "" {
+				t.Errorf("%q has no Persian text", en)
 			}
 			if bad := i18n.SimplifiedIn(w[1]); bad != "" {
 				t.Errorf("%q: Simplified characters %s in %q", en, bad, w[1])

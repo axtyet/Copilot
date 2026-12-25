@@ -258,7 +258,7 @@ func assistantCommands() []*Command {
 				{Name: "text", Kind: KindString, Usage: "the question or request"},
 				{Name: "file", Kind: KindString, Usage: "read it from a file (- for stdin)"},
 				{Name: "conversation", Kind: KindString, Usage: "continue this conversation (its id from the last answer or `linker assistant list`)"},
-				{Name: "lang", Kind: KindString, Enum: []string{"", "en", "zh", "zh-TW"}, Usage: "answer in this language (default en)"},
+				{Name: "lang", Kind: KindString, Enum: []string{"", "en", "zh", "zh-TW", "ru", "fa"}, Usage: "answer in this language (default en)"},
 			},
 			Example: `linker assistant ask --text "why does github.com go through Proxy?"`,
 			Run:     askAssistant, Human: humanAsk,

@@ -131,7 +131,7 @@ function CondEditor({
         )}
       </div>
       {isLogical(cond.type) && (
-        <div className="ml-3 mt-2 space-y-2 border-l-2 border-accent/30 pl-3">
+        <div className="ms-3 mt-2 space-y-2 border-s-2 border-accent/30 ps-3">
           {cond.children.map((c, i) => (
             <CondEditor
               key={i}
@@ -381,7 +381,7 @@ export function RuleEditor({
       footer={
         <>
           {index === undefined && (
-            <select className="field mr-auto" value={where} onChange={(e) => setWhere(e.target.value as "top" | "bottom")} aria-label={t("rules.where")}>
+            <select className="field me-auto" value={where} onChange={(e) => setWhere(e.target.value as "top" | "bottom")} aria-label={t("rules.where")}>
               <option value="top">{t("rules.whereTop")}</option>
               <option value="bottom">{t("rules.whereBottom")}</option>
             </select>

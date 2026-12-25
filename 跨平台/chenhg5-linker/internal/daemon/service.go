@@ -46,6 +46,7 @@ import (
 	"github.com/chenhg5/linker/internal/netinfo"
 	"github.com/chenhg5/linker/internal/node"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/region"
 	"github.com/chenhg5/linker/internal/route"
 	"github.com/chenhg5/linker/internal/secretstore"
 	"github.com/chenhg5/linker/internal/sysproxy"
@@ -69,6 +70,10 @@ func (osProxy) Get() (sysproxy.Status, error) { return sysproxy.Get() }
 
 // Config configures a Service.
 type Config struct {
+	// Region names the country whose sites a new profile sends directly
+	// (region.System on computers). It is asked only when there is no
+	// profile yet; nil: China. An existing profile never changes.
+	Region func() string
 	// Secrets keeps the WebDAV password and backup passphrase; nil: the
 	// platform's (secretstore.Open), or the file store with
 	// LINKER_SECRETS=file. Tests pass a file store.
@@ -653,7 +658,11 @@ func New(cfg Config) (*Service, error) {
 	p, err := profile.Load(s.profilePath())
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		p = profile.Default()
+		id := region.China
+		if cfg.Region != nil {
+			id = cfg.Region()
+		}
+		p = profile.DefaultFor(id)
 		// 7890 is popular (Clash, SSH tunnels): take the first free port.
 		p.Listen, p.BrowserListen = freeListen(7890, 7899), freeListen(7900, 7909)
 		if err := p.Save(s.profilePath()); err != nil {
@@ -849,7 +858,9 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 		// A Helper that does not take an unbound line would refuse it.
 		NoUnboundDial: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureUnboundDial),
 		// Nor one that does not know the system resolver's stand-in.
-		NoSystemDNS: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureSystemDNS)})
+		NoSystemDNS: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureSystemDNS),
+		// Nor XHTTP lines, from a Helper without them.
+		NoXHTTP: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureXHTTP)})
 	if err != nil {
 		return nil, nil, nil, errorf(api.CodeInvalid, "", "compile: %v", err)
 	}
@@ -2066,7 +2077,7 @@ func (s *Service) ImportNodes(req api.ImportRequest) (api.ImportResult, error) {
 	defer s.mu.Unlock()
 	parsed, err := node.ParseSubscription([]byte(req.Text))
 	if err != nil {
-		return api.ImportResult{}, errorf(api.CodeBadRequest, "pass share links (vless://, vmess://, ss://, trojan://, hy2://, tuic://), base64 of them, Clash YAML or sing-box JSON", "%v", err)
+		return api.ImportResult{}, errorf(api.CodeBadRequest, "pass share links (vless://, vmess://, ss://, trojan://, hy2://, tuic://), base64 of them, Clash YAML, sing-box JSON or a WireGuard .conf", "%v", err)
 	}
 	p := s.prof.Clone()
 	taken := map[string]bool{profile.PolicyDirect: true, profile.PolicyReject: true}
@@ -2131,7 +2142,24 @@ func (s *Service) ImportNodes(req api.ImportRequest) (api.ImportResult, error) {
 			res.Change = unchanged(sum(api.SumNodesImported, "imported %d node(s)", "count", 0).change(api.Change{DryRun: req.DryRun, Applied: !req.DryRun, Revision: s.rev}))
 			return res, nil
 		}
-		return res, errorf(api.CodeBadRequest, "", "nothing to import (%d skipped)", len(parsed.Skipped))
+		if req.DryRun && len(res.Skipped) > 0 {
+			// A preview says why each one was skipped (an XHTTP line, an
+			// AmneziaWG configuration): not an error with a bare count.
+			res.Change = unchanged(sum(api.SumNodesImported, "imported %d node(s)", "count", 0).change(api.Change{DryRun: true, Revision: s.rev}))
+			return res, nil
+		}
+		e := errorf(api.CodeBadRequest, "", "nothing to import (%d skipped)", len(res.Skipped))
+		for _, sk := range res.Skipped {
+			e.Details = append(e.Details, sk.Item+": "+sk.Reason)
+		}
+		if len(res.Skipped) > 0 {
+			first := res.Skipped[0]
+			e.Message = "nothing to import: " + first.Item + ": " + first.Reason
+			if len(res.Skipped) > 1 {
+				e.Message += fmt.Sprintf(" (and %d more skipped)", len(res.Skipped)-1)
+			}
+		}
+		return res, e
 	}
 	// Make the new nodes selectable right away.
 	for i := range p.Groups {
@@ -2371,7 +2399,8 @@ func (s *Service) Test(ctx context.Context, req api.TestRequest) (api.TestResult
 	if req.TimeoutMS > 0 {
 		timeout = time.Duration(req.TimeoutMS) * time.Millisecond
 	}
-	delays, err := s.core.Test(ctx, names, testURL, timeout)
+	// A test the user asked for: automatic groups move to its fastest line.
+	delays, err := s.core.Test(core.UserTest(ctx), names, testURL, timeout)
 	if err != nil {
 		return api.TestResult{}, errorf(api.CodeUnavailable, "", "%v", err)
 	}

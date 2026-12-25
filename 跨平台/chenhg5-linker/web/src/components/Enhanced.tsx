@@ -69,7 +69,7 @@ export function EnhancedSwitch() {
             <>
               {status?.features?.network_audit !== false && (
                 <button
-                  className="btn-ghost mr-auto"
+                  className="btn-ghost me-auto"
                   onClick={() => {
                     setPlan(undefined);
                     goTo("audit");
@@ -180,7 +180,7 @@ export function ElevateBanner() {
     }
   };
   return (
-    <div className="card flex shrink-0 items-center gap-4 border-l-[3px] border-warn px-5 py-2.5" data-testid="tun-needs-admin" title={t("tun.needsAdminBody")}>
+    <div className="card flex shrink-0 items-center gap-4 border-s-[3px] border-warn px-5 py-2.5" data-testid="tun-needs-admin" title={t("tun.needsAdminBody")}>
       <div className="min-w-0 flex-1">
         <p className="truncate text-[13px] font-medium">{t("tun.needsAdminTitle")}</p>
         <p className="truncate text-[12px] text-muted">{t("tun.needsAdminShort")}</p>
@@ -219,7 +219,7 @@ export function HelperStaleBanner() {
     }
   };
   return (
-    <div className="card flex shrink-0 items-center gap-4 border-l-2 border-warn px-5 py-3.5" data-testid="helper-stale">
+    <div className="card flex shrink-0 items-center gap-4 border-s-2 border-warn px-5 py-3.5" data-testid="helper-stale">
       <div className="min-w-0 flex-1">
         <p className="text-[13px] font-medium">{t("helper.staleTitle")}</p>
         <p className="mt-0.5 text-[12px] leading-relaxed text-muted">{t("helper.staleBody")}</p>
@@ -248,7 +248,7 @@ export function HelperStaleNote() {
   const { t } = useT();
   if (!status?.helper_stale) return null;
   return (
-    <button className="text-left text-[12px] text-warn hover:underline" onClick={() => goTo("home")} data-testid="helper-stale-note">
+    <button className="text-start text-[12px] text-warn hover:underline" onClick={() => goTo("home")} data-testid="helper-stale-note">
       {t("helper.staleNote")}
     </button>
   );
@@ -265,7 +265,7 @@ export function HelperRecoveryNotice() {
   const failed = r.state === "failed";
   return (
     <div
-      className={`card flex shrink-0 items-center gap-4 border-l-2 px-5 py-3.5 ${failed ? "border-bad" : "border-warn"}`}
+      className={`card flex shrink-0 items-center gap-4 border-s-2 px-5 py-3.5 ${failed ? "border-bad" : "border-warn"}`}
       role="status"
       data-testid="helper-recovery"
       data-state={r.state}

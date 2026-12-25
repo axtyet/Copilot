@@ -50,7 +50,7 @@ export function AddFeedPage({
   );
 
   return (
-    <div className="relative flex h-full flex-col bg-background">
+    <div className="relative flex h-full flex-col">
       {/* Back button - top left */}
       <button
         type="button"

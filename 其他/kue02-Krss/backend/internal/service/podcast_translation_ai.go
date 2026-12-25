@@ -120,10 +120,17 @@ func (s *aiService) TranslatePodcastSubtitles(
 	cfg, cfgErr := s.getAIConfigForScene(ctx, SceneTranslate)
 	aiReady := cfgErr == nil && cfg.APIKey != "" && cfg.Model != "" && !strings.EqualFold(cfg.Provider, ai.ProviderTypeSafe)
 	freeChannels := s.getFreeTranslateChannels(ctx)
+	translateFreeOnly := s.sceneSettingValue(ctx, keyAISceneTranslate) == "free"
 
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode == "" {
 		mode = PodcastTranslationModeFast
+	}
+	if translateFreeOnly && mode == PodcastTranslationModePolished {
+		return nil, fmt.Errorf("translation scene is set to free channels only; polished subtitle translation requires an AI model")
+	}
+	if translateFreeOnly && len(freeChannels) == 0 {
+		return nil, fmt.Errorf("translation scene is set to free channels only, but no free translate channel is enabled")
 	}
 	if mode == PodcastTranslationModeFast && len(freeChannels) > 0 {
 		providerName, usedChannel, freeErr := s.translatePodcastSegmentsFree(ctx, freeChannels, req, todo, out, report)
@@ -181,7 +188,7 @@ func (s *aiService) TranslatePodcastSubtitles(
 		if len(freeChannels) > 0 {
 			freeClient := s.httpClientForTranslate(ctx, req.EntryID)
 			for _, idx := range missing {
-				if translated, _, freeErr := ai.TranslateFreeTextChannelsWithChannel(ctx, freeClient, freeChannels, req.Segments[idx], normalizePodcastTargetLang(req.TargetLang)); freeErr == nil && strings.TrimSpace(translated) != "" {
+				if translated, _, freeErr := translateFreeTextGated(ctx, freeClient, freeChannels, req.Segments[idx], normalizePodcastTargetLang(req.TargetLang)); freeErr == nil && strings.TrimSpace(translated) != "" {
 					out[idx] = strings.TrimSpace(translated)
 				}
 			}
@@ -374,7 +381,7 @@ func translateFreeTranslationChunk(
 ) ([]string, string, error) {
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
-		translated, channel, err := ai.TranslateFreeTextsChannelsWithChannel(ctx, client, channels, texts, target)
+		translated, channel, err := translateFreeTextsGated(ctx, client, channels, texts, target)
 		if err == nil && len(translated) == len(texts) {
 			ok := true
 			for _, item := range translated {
@@ -399,7 +406,7 @@ func translateFreeTranslationChunk(
 	for i, text := range texts {
 		var itemErr error
 		for attempt := 0; attempt < 2; attempt++ {
-			value, channel, err := ai.TranslateFreeTextChannelsWithChannel(ctx, client, channels, text, target)
+			value, channel, err := translateFreeTextGated(ctx, client, channels, text, target)
 			if err == nil && strings.TrimSpace(value) != "" {
 				out[i] = strings.TrimSpace(value)
 				if used == "" {
@@ -446,7 +453,7 @@ func (s *aiService) translatePodcastSegmentsFreeSingle(
 			lastErr    error
 		)
 		for attempt := 0; attempt < 2; attempt++ {
-			translated, channel, lastErr = ai.TranslateFreeTextChannelsWithChannel(ctx, client, channels, text, target)
+			translated, channel, lastErr = translateFreeTextGated(ctx, client, channels, text, target)
 			if lastErr == nil && strings.TrimSpace(translated) != "" {
 				break
 			}

@@ -90,7 +90,6 @@ function renderTimeline(
         selectedEntryId={null}
         onSelectEntry={() => {}}
         granularity="hour"
-        collapse="2"
         autoTranslate={false}
         targetLanguage="zh-CN"
         {...options}
@@ -210,10 +209,12 @@ describe("通知视图 · 悬停正文档", () => {
     ).toBe("auto");
   });
 
-  it("默认档零变化：正文照旧在卡片里，不挂悬停标记", () => {
+  it("默认档：新样式卡片走卡片内展开（标题 + 摘要 + 展开箭头），不挂悬停标记", () => {
     const { container } = renderTimeline([entry("a", 14, 10)]);
     const card = cardOf(container);
-    expect(card.querySelector("[data-timeline-body]")).not.toBeNull();
+    expect(card.getAttribute("data-notification-style")).toBe("modern");
+    expect(card.querySelector("[data-notification-expand='a']")).not.toBeNull();
+    expect(card.querySelector("[data-notification-body-preview]")).toBeNull();
     expect(card.getAttribute("data-body-on-hover")).toBeNull();
     expect(floatOf(container)).toBeNull();
   });
@@ -224,10 +225,9 @@ describe("通知视图 · 悬停正文档", () => {
     });
     const card = cardOf(container);
     expect(card.getAttribute("data-body-on-hover")).toBe("true");
-    expect(card.querySelector("[data-timeline-body]")).toBeNull();
-    expect(card.querySelector("[data-timeline-expand]")).toBeNull();
+    expect(card.getAttribute("data-notification-style")).toBe("modern");
+    expect(card.querySelector("[data-notification-expand]")).toBeNull();
     expect(card.querySelector("[data-timeline-full]")).toBeNull();
-    expect(card.querySelector("[data-timeline-resize]")).toBeNull();
     // 标题与来源行仍在（只挪正文，不挪骨架）
     expect(card.textContent).toContain("title a");
     expect(card.getAttribute("data-entry-id")).toBe("a");
@@ -348,6 +348,7 @@ describe("通知视图 · 悬停正文档", () => {
     });
     const card = cardOf(container);
     expect(card.getAttribute("data-body-on-hover")).toBeNull();
-    expect(card.querySelector("[data-timeline-body]")).not.toBeNull();
+    // 降级回卡片内展开：新样式的展开箭头仍在
+    expect(card.querySelector("[data-notification-expand='a']")).not.toBeNull();
   });
 });

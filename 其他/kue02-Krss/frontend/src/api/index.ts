@@ -52,7 +52,9 @@ import type {
   UISettingsPayload,
   SettingsExportPayload,
   SettingsImportResponse,
+  UpdateChannel,
   UpdateCheckResult,
+  UpdateStatus,
   EntryQualityItemsResponse,
   QualityHistoryResponse,
 } from "@/types/settings";
@@ -91,8 +93,10 @@ import type {
   FavoriteListResponse,
   FavoritePublicAccount,
   FavoritePublicAccountsResponse,
+  FavoriteScopeLoadResult,
   FavoriteSource,
   FavoriteStatusResponse,
+  FavoriteSyncResult,
   FavoriteSyncResponse,
   SiteCredential,
 } from "@/types/favorites";
@@ -1305,9 +1309,31 @@ export async function rescoreDecisions(limit = 200): Promise<{ queued: number }>
   });
 }
 
-/** 检查 Krss 自身是否有新版本（后端请求 GitHub Release 列表并缓存 10 分钟） */
+/** 检查 Krss 自身是否有新版本（后端按当前更新通道请求源并缓存 10 分钟） */
 export async function checkForUpdate(): Promise<UpdateCheckResult> {
   return request<UpdateCheckResult>("/api/update/check");
+}
+
+/** 切换更新通道（stable | dev）；后端写 settings 并清空检查缓存 */
+export async function setUpdateChannel(
+  channel: UpdateChannel,
+): Promise<{ channel: UpdateChannel }> {
+  return request<{ channel: UpdateChannel }>("/api/update/channel", {
+    method: "PUT",
+    body: JSON.stringify({ channel }),
+  });
+}
+
+/** 开始安装当前通道的最新版本（后端只允许比当前新，不提供降级）；异步，进度看状态接口 */
+export async function applyUpdate(): Promise<{ status: string }> {
+  return request<{ status: string }>("/api/update/apply", {
+    method: "POST",
+  });
+}
+
+/** 更新器当前阶段 / 进度 / 错误 / 上次结果；服务重启期间请求会失败，需重试 */
+export async function getUpdateStatus(): Promise<UpdateStatus> {
+  return request<UpdateStatus>("/api/update/status");
 }
 
 export async function updateGeneralSettings(
@@ -2489,6 +2515,7 @@ export async function listFavorites(params: {
   source?: FavoriteSource | null;
   kind?: FavoriteKind | null;
   account?: string | null;
+  folder?: string | null;
   q?: string;
   limit?: number;
   offset?: number;
@@ -2497,6 +2524,7 @@ export async function listFavorites(params: {
   if (params.source) query.set("source", params.source);
   if (params.kind) query.set("kind", params.kind);
   if (params.account) query.set("account", params.account);
+  if (params.folder?.trim()) query.set("folder", params.folder.trim());
   if (params.q?.trim()) query.set("q", params.q.trim());
   if (params.limit != null) query.set("limit", String(params.limit));
   if (params.offset != null) query.set("offset", String(params.offset));
@@ -2507,6 +2535,20 @@ export async function listFavorites(params: {
 /** 单条收藏详情（刷新 / 直接打开 /favorites/:id 时用）。 */
 export async function getFavorite(id: string): Promise<FavoriteItem> {
   return request<FavoriteItem>(`/api/favorites/${encodeURIComponent(id)}`);
+}
+
+/** 按持久化游标继续加载某个收藏夹/列表的下一页（按需从平台拉取，不重拉旧页）。 */
+export async function loadMoreFavoriteScope(
+  scopeId: string,
+): Promise<FavoriteScopeLoadResult> {
+  return request<FavoriteScopeLoadResult>(
+    `/api/favorites/scopes/${encodeURIComponent(scopeId)}/load-more`,
+    {
+      method: "POST",
+      // 会真实访问平台分页接口并串行节流，给足超时避免前端先掐断。
+      timeoutMs: 120_000,
+    },
+  );
 }
 
 /** 收藏详情按内容形态解析出的内容（文章正文 / 音乐音频）。 */
@@ -2536,6 +2578,22 @@ export async function syncFavorites(
     method: "POST",
     body: JSON.stringify(source ? { source } : {}),
   });
+}
+
+/** 只刷新一个收藏账号（Cookie 账号或公开主页来源）自己的收藏；公开主页会顺带刷新昵称头像。 */
+export async function syncFavoriteAccount(
+  source: FavoriteSource,
+  accountId: string,
+): Promise<FavoriteSyncResult> {
+  return request<FavoriteSyncResult>(
+    `/api/favorites/accounts/${encodeURIComponent(accountId)}/refresh`,
+    {
+      method: "POST",
+      body: JSON.stringify({ source }),
+      // 公开主页刷新可能串行/并发拉多个平台收藏夹（B站等），单独放宽超时，避免 30s 被前端先掐断。
+      timeoutMs: 180_000,
+    },
+  );
 }
 
 /** 手动标注收藏的内容形态（传 "auto" 恢复自动识别）。 */
@@ -2593,7 +2651,7 @@ export async function listFavoritePublicAccounts(): Promise<FavoritePublicAccoun
 
 /** 添加公开主页来源（B站/知乎主页链接或 RSSHub 路由）。 */
 export async function addFavoritePublicAccount(payload: {
-  source: FavoriteSource;
+  source?: FavoriteSource;
   input: string;
   label?: string;
 }): Promise<FavoritePublicAccount> {

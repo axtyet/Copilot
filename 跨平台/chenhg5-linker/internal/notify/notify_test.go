@@ -107,7 +107,7 @@ func TestTexts(t *testing.T) {
 			}
 		}
 		n := api.Notification{Code: code, Args: vals}
-		for _, lang := range []i18n.Lang{i18n.En, i18n.Zh, i18n.ZhTW} {
+		for _, lang := range []i18n.Lang{i18n.En, i18n.Zh, i18n.ZhTW, i18n.Ru, i18n.Fa} {
 			title, body := Text(n, lang)
 			if title == "" || body == "" || strings.Contains(title+body, "{") {
 				t.Errorf("%q %s: %q / %q", code, lang, title, body)

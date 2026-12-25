@@ -295,6 +295,8 @@ export interface EntryListResponse {
 
 export interface EntryCountResponse {
   count: number;
+  /** 仅推荐视图计数返回：当前推荐范围内各订阅的条数（第一栏只列参与推荐的订阅）。 */
+  feedCounts?: Record<string, number>;
 }
 
 export interface EntryListParams {

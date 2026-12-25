@@ -202,6 +202,63 @@ func TestRuleLists(t *testing.T) {
 	}
 }
 
+// TestNewProfileRegion: the first start writes the rules of the region it
+// is given; a profile that exists stays as it is.
+func TestNewProfileRegion(t *testing.T) {
+	for _, c := range []struct{ region, direct, off string }{
+		{"", "cn", "ru"}, {"cn", "cn", "ir"}, {"ru", "ru", "cn"}, {"ir", "ir", "cn"},
+	} {
+		home := t.TempDir()
+		open := func(id string) *Service {
+			var on bool
+			cfg := Config{Home: home, Core: fakeCore{on: &on}, SystemProxy: nopProxy{}}
+			if id != "" {
+				cfg.Region = func() string { return id }
+			}
+			s, err := New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		s := open(c.region)
+		if got := category(s, c.direct); got.Route != "direct" {
+			t.Errorf("%q: %s is %+v", c.region, c.direct, got)
+		}
+		if got := category(s, c.off); got.Route != "off" {
+			t.Errorf("%q: %s is %+v", c.region, c.off, got)
+		}
+		before, err := os.ReadFile(home + "/profile.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		open("ir") // moved: an existing profile does not change
+		if after, _ := os.ReadFile(home + "/profile.yaml"); string(after) != string(before) {
+			t.Errorf("%q: the profile changed:\n%s", c.region, after)
+		}
+	}
+}
+
+// TestRegionCategories: switching from one country's sites to another's
+// keeps them last, before the final rule.
+func TestRegionCategories(t *testing.T) {
+	s := siteService(t)
+	for _, req := range []api.SiteRouteRequest{{Category: "ir", Via: "direct"}, {Category: "ru", Via: "direct"}, {Category: "ai", Via: "US"}, {Category: "cn", Via: "off"}} {
+		if _, err := s.RouteSite(req); err != nil {
+			t.Fatalf("%+v: %v", req, err)
+		}
+	}
+	rules := s.prof.Rules
+	n := len(rules)
+	want := []string{"GEOSITE,category-ru,DIRECT", "GEOIP,ru,DIRECT", "GEOSITE,category-ir,DIRECT", "GEOIP,ir,DIRECT"}
+	if n < 5 || !slices.Equal(rules[n-5:n-1], want) || !strings.HasPrefix(rules[n-1], "MATCH,") {
+		t.Fatalf("rules: %v", rules)
+	}
+	if got := localDirect(s.prof); !slices.Equal(got, []string{"ru", "ir"}) {
+		t.Fatalf("direct: %v", got)
+	}
+}
+
 func TestListPlaceholderBeforeDownload(t *testing.T) {
 	p := profile.Default()
 	p.RuleSets = []profile.RuleSet{{Name: "Ads", URL: "https://example.com/ads.list", Format: profile.RuleSetList}}

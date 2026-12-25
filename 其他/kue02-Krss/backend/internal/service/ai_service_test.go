@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,6 +96,77 @@ func TestAIService_SummarizeLocal_SavesCacheAndStatus(t *testing.T) {
 	require.Equal(t, service.LocalSummaryProvider, summaryRepo.lastProvider)
 	require.Equal(t, service.LocalSummaryModel, summaryRepo.lastModel)
 	require.Equal(t, "done", summaryRepo.lastStatus)
+}
+
+func TestAIService_Summarize_SummaryLocalModeSkipsModel(t *testing.T) {
+	repo := newSettingsRepoStub()
+	repo.data["ai.scene_summary"] = "local"
+	repo.data["ai.api_key"] = "sk-test"
+	repo.data["ai.model"] = "gpt-test"
+	repo.data["ai.translate_channels"] = "[]"
+	summaryRepo := &summaryRepoStub{}
+	svc := service.NewAIService(summaryRepo, &translationRepoStub{}, &listTranslationRepoStub{}, repo, ai.NewRateLimiter(100))
+
+	_, _, err := svc.Summarize(context.Background(), 9, "<p>正文内容</p>", "标题", false)
+	require.Error(t, err, "local summary mode must not call the AI model")
+	require.Contains(t, err.Error(), "local")
+
+	got, err := svc.SummarizeLocal(context.Background(), 9, "<p>正文内容</p>", "标题", false)
+	require.NoError(t, err)
+	require.NotEmpty(t, got)
+	require.Equal(t, service.LocalSummaryProvider, summaryRepo.lastProvider)
+	require.Equal(t, service.LocalSummaryModel, summaryRepo.lastModel)
+	require.Equal(t, "done", summaryRepo.lastStatus)
+}
+
+func TestAIService_SummarizeLocal_FreeModeUsesCachedTranslation(t *testing.T) {
+	repo := newSettingsRepoStub()
+	repo.data["ai.scene_summary"] = "free"
+	repo.data["ai.translate_channels"] = "[]"
+	translationRepo := &translationRepoStub{getResult: &model.AITranslation{
+		Content: "<p>免费翻译后的中文正文：这款开源阅读器支持离线摘要与本地规则整理。</p>",
+	}}
+	listRepo := &listTranslationRepoStub{getResult: &model.AIListTranslation{Title: "开源阅读器"}}
+	summaryRepo := &summaryRepoStub{}
+	svc := service.NewAIService(summaryRepo, translationRepo, listRepo, repo, ai.NewRateLimiter(100))
+
+	got, err := svc.SummarizeLocal(context.Background(), 9, "<p>Original English body about a reader app with offline summaries.</p>", "Reader App", false)
+	require.NoError(t, err)
+	require.NotEmpty(t, got)
+	require.NotContains(t, got, "Original English")
+	require.Equal(t, service.LocalSummaryProvider, summaryRepo.lastProvider)
+	require.Equal(t, "done", summaryRepo.lastStatus)
+}
+
+func TestAIService_SummarizeLocal_FreeModeFallsBackToOriginalWithoutChannels(t *testing.T) {
+	repo := newSettingsRepoStub()
+	repo.data["ai.scene_summary"] = "free"
+	repo.data["ai.translate_channels"] = "[]"
+	summaryRepo := &summaryRepoStub{}
+	svc := service.NewAIService(summaryRepo, &translationRepoStub{}, &listTranslationRepoStub{}, repo, ai.NewRateLimiter(100))
+
+	got, err := svc.SummarizeLocal(context.Background(), 9, "<p>苹果开源的 Docker 替代品 container 1.8.0：一年半过去，终于堪用了？</p>", "container 1.8.0", false)
+	require.NoError(t, err)
+	require.NotEmpty(t, got)
+	require.Equal(t, service.LocalSummaryProvider, summaryRepo.lastProvider)
+	require.Equal(t, "done", summaryRepo.lastStatus)
+}
+
+func TestAIService_TranslateFreeOnlyWithoutFreeChannelsErrors(t *testing.T) {
+	repo := newSettingsRepoStub()
+	repo.data["ai.scene_translate"] = "free"
+	repo.data["ai.translate_channels"] = "[]"
+	repo.data["ai.api_key"] = "sk-test"
+	repo.data["ai.model"] = "gpt-test"
+	svc := service.NewAIService(&summaryRepoStub{}, &translationRepoStub{}, &listTranslationRepoStub{}, repo, ai.NewRateLimiter(100))
+
+	_, _, _, err := svc.TranslateBlocks(context.Background(), 9, "<p>Hello world</p>", "title", false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "no free translate channel")
+
+	_, _, err = svc.TranslateBatch(context.Background(), []service.BatchArticleInput{{ID: "9", Title: "Hello", Summary: "World"}})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "no free translate channel")
 }
 
 func TestAIService_TranslateBlocks_EmptyContent(t *testing.T) {
@@ -776,4 +849,217 @@ func TestAIService_GetFreeTranslateChannels_Defaults(t *testing.T) {
 	repo3.data["ai.translate_channel"] = ""
 	got3 := service.FreeTranslateChannelsForTest(newSvc(repo3), context.Background())
 	require.Empty(t, got3)
+}
+
+func TestAIService_SummarizeLocal_FreeModeTranslatesTitleAndBodyViaFreeChannels(t *testing.T) {
+	repo := newSettingsRepoStub()
+	repo.data["ai.scene_summary"] = "free"
+	repo.data["ai.translate_channels"] = `["google"]`
+	repo.data["ai.summary_language"] = "zh-CN"
+	repo.data["ai.fallback_to_model"] = "true"
+	var modelCalls atomic.Int32
+	modelServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		modelCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"MODEL SHOULD NOT BE CALLED"}}]}`))
+	}))
+	t.Cleanup(modelServer.Close)
+	repo.data["ai.provider"] = "openai"
+	repo.data["ai.api_key"] = "sk-model"
+	repo.data["ai.base_url"] = modelServer.URL
+	repo.data["ai.model"] = "gpt-test"
+
+	var mu sync.Mutex
+	titleSeen := ""
+	bodyCalls := 0
+	maxChunkRunes := 0
+	restore := service.SetFreeTranslateTextFuncForTest(func(_ context.Context, _ *http.Client, _ []string, text, _ string) (string, string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.Contains(text, "English Title") {
+			titleSeen = text
+			return "免费译本标题", "google", nil
+		}
+		bodyCalls++
+		if n := len([]rune(text)); n > maxChunkRunes {
+			maxChunkRunes = n
+		}
+		return "这是一段免费翻译后的中文正文，介绍开源阅读器的本地摘要与自托管能力。", "google", nil
+	})
+	t.Cleanup(restore)
+
+	summaryRepo := &summaryRepoStub{}
+	svc := service.NewAIService(summaryRepo, &translationRepoStub{}, &listTranslationRepoStub{}, repo, ai.NewRateLimiter(100))
+	longBody := strings.Repeat("English article sentence about self hosted RSS readers. ", 120)
+	got, err := svc.SummarizeLocal(context.Background(), 9, "<p>"+longBody+"</p>", "English Title", false)
+	require.NoError(t, err)
+	require.NotEmpty(t, got)
+	require.NotContains(t, strings.ToLower(got), "english article")
+	require.NotContains(t, got, "MODEL SHOULD NOT BE CALLED")
+	require.Equal(t, int32(0), modelCalls.Load(), "summary free mode must not call the AI model")
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, "English Title", titleSeen)
+	require.Equal(t, 5, bodyCalls, "4000 rune cap / 800 rune chunk = 5 chunks")
+	require.LessOrEqual(t, maxChunkRunes, 800)
+	require.Equal(t, service.LocalSummaryProvider, summaryRepo.lastProvider)
+	require.Equal(t, "done", summaryRepo.lastStatus)
+}
+
+func TestAIService_SummarizeLocal_FreeModeFallsBackWhenChannelsFail(t *testing.T) {
+	repo := newSettingsRepoStub()
+	repo.data["ai.scene_summary"] = "free"
+	repo.data["ai.translate_channels"] = `["google"]`
+	repo.data["ai.fallback_to_model"] = "true"
+	var modelCalls atomic.Int32
+	modelServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		modelCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"MODEL SHOULD NOT BE CALLED"}}]}`))
+	}))
+	t.Cleanup(modelServer.Close)
+	repo.data["ai.provider"] = "openai"
+	repo.data["ai.api_key"] = "sk-model"
+	repo.data["ai.base_url"] = modelServer.URL
+	repo.data["ai.model"] = "gpt-test"
+	restore := service.SetFreeTranslateTextFuncForTest(func(_ context.Context, _ *http.Client, _ []string, _, _ string) (string, string, error) {
+		return "", "", errors.New("free channel down")
+	})
+	t.Cleanup(restore)
+
+	svc := service.NewAIService(&summaryRepoStub{}, &translationRepoStub{}, &listTranslationRepoStub{}, repo, ai.NewRateLimiter(100))
+	got, err := svc.SummarizeLocal(context.Background(), 9, "<p>Self hosted RSS reader adds offline summaries and local rules.</p>", "Reader update", false)
+	require.NoError(t, err, "free channel failure must fall back to original text + local rules")
+	require.NotEmpty(t, got)
+	require.Contains(t, got, "Self hosted RSS reader", "fallback summary must be generated from the original English text, not a translation")
+	require.Equal(t, int32(0), modelCalls.Load(), "summary free mode must never fall back to the AI model")
+}
+
+func TestAIService_TranslateFreeOnly_FreeFailureNeverFallsBackToModel(t *testing.T) {
+	var modelCalls atomic.Int32
+	modelServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		modelCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"MODEL SHOULD NOT BE CALLED"}}]}`))
+	}))
+	t.Cleanup(modelServer.Close)
+	repo := newSettingsRepoStub()
+	repo.data["ai.scene_translate"] = "free"
+	repo.data["ai.translate_channels"] = `["google"]`
+	repo.data["ai.fallback_to_model"] = "true"
+	repo.data["ai.provider"] = "openai"
+	repo.data["ai.api_key"] = "sk-model"
+	repo.data["ai.base_url"] = modelServer.URL
+	repo.data["ai.model"] = "gpt-test"
+	restore := service.SetFreeTranslateTextFuncForTest(func(_ context.Context, _ *http.Client, _ []string, _, _ string) (string, string, error) {
+		return "", "", errors.New("free channel down")
+	})
+	t.Cleanup(restore)
+
+	svc := service.NewAIService(&summaryRepoStub{}, &translationRepoStub{}, &listTranslationRepoStub{}, repo, ai.NewRateLimiter(100))
+
+	// 正文块翻译：错误异步经 errCh 返回，断言文案与不调模型。
+	_, _, errCh, err := svc.TranslateBlocks(context.Background(), 9, "<p>Hello world</p>", "title", false)
+	require.NoError(t, err)
+	select {
+	case blockErr := <-errCh:
+		require.Error(t, blockErr)
+		require.Contains(t, blockErr.Error(), "只用免费模式不回退模型")
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for TranslateBlocks error")
+	}
+
+	// 列表标题/摘要翻译：同样只走免费通道，失败不回退模型。
+	_, batchErrCh, err := svc.TranslateBatch(context.Background(), []service.BatchArticleInput{{ID: "9", Title: "Hello", Summary: "World"}})
+	require.NoError(t, err)
+	select {
+	case batchErr := <-batchErrCh:
+		require.Error(t, batchErr)
+		require.Contains(t, batchErr.Error(), "只用免费模式不回退模型")
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for TranslateBatch error")
+	}
+	require.Equal(t, int32(0), modelCalls.Load(), "translate free mode must never fall back to the AI model")
+}
+
+func TestTranslatePlainTextFree_ChunkJoinAndErrors(t *testing.T) {
+	restore := service.SetFreeTranslateTextFuncForTest(func(_ context.Context, _ *http.Client, _ []string, text, _ string) (string, string, error) {
+		if strings.Contains(text, "坏") {
+			return "", "", errors.New("chunk failed")
+		}
+		if strings.Contains(text, "空") {
+			return "   ", "google", nil
+		}
+		return "译:" + text, "google", nil
+	})
+	t.Cleanup(restore)
+
+	body := "开头段\n" + strings.Repeat("长", 900) + "\n结尾段"
+	got, err := service.TranslatePlainTextFreeForTest(context.Background(), nil, []string{"google"}, body, "zh-CN")
+	require.NoError(t, err)
+	require.Contains(t, got, "译:开头段")
+	require.Contains(t, got, "译:结尾段")
+	require.Equal(t, 4, strings.Count(got, "译:"), "开头段 + 800 + 100 + 结尾段 = 4 块")
+
+	_, err = service.TranslatePlainTextFreeForTest(context.Background(), nil, []string{"google"}, "好段\n坏段", "zh-CN")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "chunk failed")
+
+	_, err = service.TranslatePlainTextFreeForTest(context.Background(), nil, []string{"google"}, "好段\n空段", "zh-CN")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "free translate returned empty text")
+}
+
+func TestTruncateFreeSummaryBody(t *testing.T) {
+	short := "短文本"
+	got, truncated := service.TruncateFreeSummaryBodyForTest(short)
+	require.Equal(t, short, got)
+	require.False(t, truncated)
+
+	long := strings.Repeat("文", 4500)
+	got, truncated = service.TruncateFreeSummaryBodyForTest(long)
+	require.True(t, truncated)
+	require.Equal(t, 4000, len([]rune(got)))
+}
+
+func TestTranslateFreeTextGated_SharedGlobalLimit(t *testing.T) {
+	var active, maxActive atomic.Int32
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+	restore := service.SetFreeTranslateTextFuncForTest(func(ctx context.Context, _ *http.Client, _ []string, _, _ string) (string, string, error) {
+		cur := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		active.Add(-1)
+		return "译文", "google", nil
+	})
+	t.Cleanup(restore)
+	// 断言失败提前退出时也必须释放额度，避免毒化后续测试。
+	// 注册顺序在 restore 之后：LIFO 先 releaseAll 再恢复真实翻译函数，阻塞中的 goroutine 不会调到真实调度器。
+	t.Cleanup(releaseAll)
+
+	const callers = 6
+	errCh := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		go func() {
+			_, err := service.TranslatePlainTextFreeForTest(context.Background(), http.DefaultClient, []string{"google"}, "同一段文本", "zh-CN")
+			errCh <- err
+		}()
+	}
+	require.Eventually(t, func() bool { return active.Load() == 3 }, time.Second, 10*time.Millisecond)
+	require.Equal(t, int32(3), maxActive.Load(), "summary / translate / batch free calls must share one global limit of 3")
+	releaseAll()
+	for i := 0; i < callers; i++ {
+		require.NoError(t, <-errCh)
+	}
+	require.Equal(t, int32(3), maxActive.Load(), "global concurrency must never exceed the shared quota")
 }

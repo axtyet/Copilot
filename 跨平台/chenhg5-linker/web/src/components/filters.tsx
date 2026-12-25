@@ -208,7 +208,7 @@ function FitChips({
           <span className={chipClass(false)}>{t("loc.all")}</span>
           {head.map((o) => (
             <span key={o.key} className={chipClass(false)}>
-              <span className="flex min-w-0 items-center gap-1.5 truncate">{o.label}</span>
+              <span dir="auto" className="flex min-w-0 items-center gap-1.5 truncate">{o.label}</span>
               {o.count !== undefined && <span className="shrink-0 text-[11.5px] tabular-nums">{o.count}</span>}
             </span>
           ))}
@@ -297,7 +297,7 @@ export function CurrentTag({ children }: { children: ReactNode }) {
 }
 
 // currentRow: the accent bar and tint of the item in use; add `relative`.
-export const currentBar = <span className="absolute inset-y-0 left-0 w-[3px] bg-accent" aria-hidden />;
+export const currentBar = <span className="absolute inset-y-0 start-0 w-[3px] bg-accent" aria-hidden />;
 export const currentTint = "bg-accent/[0.08]";
 
 // DelayCell is a latency (or why the test failed) with when it was
@@ -309,7 +309,7 @@ export function DelayCell({ d, className = "", empty, inline }: { d?: Delay; cla
   const measured = !!(d && (d.ms || d.error));
   return (
     <span
-      className={`text-right text-[12px] tabular-nums ${stale ? "text-muted/60" : fail ? "text-bad" : "text-muted"} ${className}`}
+      className={`text-end text-[12px] tabular-nums ${stale ? "text-muted/60" : fail ? "text-bad" : "text-muted"} ${className}`}
       title={
         d?.at
           ? `${new Date(d.at).toLocaleString()}${stale ? ` · ${t("loc.stale")}` : ""}${fail ? ` · ${fail.cause ? `${fail.cause} — ${fail.raw}` : fail.raw}` : ""}`
@@ -319,7 +319,7 @@ export function DelayCell({ d, className = "", empty, inline }: { d?: Delay; cla
     >
       {fail ? fail.label : d?.ms ? `${d.ms} ms` : measured ? "" : empty}
       {measured && d?.at && (
-        <span className={`whitespace-nowrap text-muted/70 ${inline ? "ml-1.5 text-[11px]" : "block text-[10px] leading-tight"}`}>
+        <span className={`whitespace-nowrap text-muted/70 ${inline ? "ms-1.5 text-[11px]" : "block text-[10px] leading-tight"}`}>
           {inline ? `· ${ago(d.at, t)}` : ago(d.at, t)}
         </span>
       )}
@@ -363,7 +363,9 @@ export function usePopover(align: "start" | "end" = "end") {
     const vh = window.innerHeight;
     if (b.bottom < 0 || b.top > vh) return false;
     const w = Math.min(panel.offsetWidth, vw - 2 * EDGE);
-    const left = Math.max(EDGE, Math.min(align === "end" ? b.right - w : b.left, vw - w - EDGE));
+    // "end" is the left side when the page reads right to left.
+    const right = (align === "end") !== (document.documentElement.dir === "rtl");
+    const left = Math.max(EDGE, Math.min(right ? b.right - w : b.left, vw - w - EDGE));
     const below = vh - b.bottom - EDGE - 8;
     const above = b.top - EDGE - 8;
     const up = panel.scrollHeight > below && above > below;
@@ -509,10 +511,10 @@ export function SearchToggle({
   }
   return (
     <div className={`relative w-56 min-w-0 shrink ${className}`}>
-      <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
+      <Search size={13} className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-muted" />
       <input
         ref={input}
-        className="field h-8 w-full pl-8 pr-8 text-[13px]"
+        className="field h-8 w-full ps-8 pe-8 text-[13px]"
         placeholder={placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -529,7 +531,7 @@ export function SearchToggle({
       />
       {value && (
         <button
-          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-muted hover:text-fg"
+          className="absolute end-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-muted hover:text-fg"
           onClick={() => {
             onChange("");
             input.current?.focus();
@@ -580,12 +582,12 @@ export function ActiveFilters({ items }: { items: { key: string; label: string; 
       {items.map((f) => (
         <button
           key={f.key}
-          className="flex h-6 max-w-[18rem] items-center gap-1 rounded-full bg-accent/[0.12] pl-2.5 pr-1.5 text-[12px] hover:bg-accent/20"
+          className="flex h-6 max-w-[18rem] items-center gap-1 rounded-full bg-accent/[0.12] ps-2.5 pe-1.5 text-[12px] hover:bg-accent/20"
           onClick={f.clear}
           title={f.label}
           aria-label={t("req.removeFilter", { name: f.label })}
         >
-          <span className="truncate">{f.label}</span>
+          <span dir="auto" className="truncate">{f.label}</span>
           <X size={12} className="shrink-0 text-muted" />
         </button>
       ))}

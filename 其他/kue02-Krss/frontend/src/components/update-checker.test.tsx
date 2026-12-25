@@ -267,4 +267,21 @@ describe("UpdateChecker", () => {
     await waitFor(() => expect(mocks.toastClose).toHaveBeenCalledWith("toast-key"));
     expect(useUpdateCheckStore.getState().toastVisible).toBe(false);
   });
+
+  it("软件内更新完成（结果变成无更新）后，屏幕上的提示自动收起", async () => {
+    mocks.checkForUpdate.mockResolvedValue(result());
+
+    render(<UpdateChecker />);
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledTimes(1));
+    expect(useUpdateCheckStore.getState().toastVisible).toBe(true);
+
+    act(() =>
+      useUpdateCheckStore.setState({
+        result: result({ hasUpdate: false, currentVersion: "1.5.0" }),
+      }),
+    );
+
+    await waitFor(() => expect(mocks.toastClose).toHaveBeenCalledWith("toast-key"));
+    expect(useUpdateCheckStore.getState().toastVisible).toBe(false);
+  });
 });

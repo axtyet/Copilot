@@ -328,12 +328,16 @@ func (t *tray) run(a traymenu.Action) {
 			err = errors.New(i18n.Pick(appLang(),
 				"Enhanced mode needs administrator rights; nothing was changed.",
 				"增强模式需要管理员权限；没有做任何更改。",
-				"增強模式需要管理員權限；沒有做任何變更。"))
+				"增強模式需要管理員權限；沒有做任何變更。",
+				"Для расширенного режима нужны права администратора; ничего не изменено.",
+				"حالت تقویت‌شده به دسترسی مدیر نیاز دارد؛ چیزی تغییر نکرد."))
 		} else if errors.Is(err, elevation.ErrUnsupported) {
 			err = errors.New(i18n.Pick(appLang(),
 				"Restarting as administrator is only available on Windows.",
 				"以管理员身份重新启动仅适用于 Windows。",
-				"以管理員身分重新啟動僅適用於 Windows。"))
+				"以管理員身分重新啟動僅適用於 Windows。",
+				"Перезапуск от имени администратора доступен только в Windows.",
+				"راه‌اندازی دوباره با دسترسی مدیر فقط در Windows ممکن است."))
 		}
 	case traymenu.ActHelper:
 		err = t.svc.InstallHelper()

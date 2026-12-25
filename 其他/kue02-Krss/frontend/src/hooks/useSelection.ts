@@ -278,6 +278,9 @@ export function selectionToParams(
     contentType &&
     (selection.type === "all" ||
       selection.type === "folder" ||
+      // 推荐视图按订阅筛选时仍要带 contentType=recommended：推荐接口据此走推荐候选
+      // 再叠加 feedId 过滤；不带的话普通列表接口会把这个订阅的未读条目全量吐出来。
+      (selection.type === "feed" && contentType === "recommended") ||
       (selection.type === "starred" && selection.viewOnly))
   ) {
     base.contentType = contentType;

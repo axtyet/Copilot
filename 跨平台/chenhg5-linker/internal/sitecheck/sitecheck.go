@@ -22,12 +22,16 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/chenhg5/linker/internal/region"
 )
 
 // Site categories.
 const (
 	China  = "china"  // sites in mainland China
-	Global = "global" // sites often blocked from mainland China
+	Russia = "russia" // sites in Russia
+	Iran   = "iran"   // sites in Iran
+	Global = "global" // sites often blocked in these countries
 	AI     = "ai"     // AI services
 )
 
@@ -43,11 +47,37 @@ type Site struct {
 var Sites = []Site{
 	{"baidu", "Baidu", "www.baidu.com", China},
 	{"bilibili", "Bilibili", "www.bilibili.com", China},
+	{"yandex", "Yandex", "ya.ru", Russia},
+	{"vk", "VK", "vk.com", Russia},
+	{"digikala", "Digikala", "www.digikala.com", Iran},
+	{"aparat", "Aparat", "www.aparat.com", Iran},
 	{"google", "Google", "www.google.com", Global},
 	{"youtube", "YouTube", "www.youtube.com", Global},
 	{"github", "GitHub", "github.com", Global},
 	{"chatgpt", "ChatGPT", "chatgpt.com", AI},
 	{"claude", "Claude", "claude.ai", AI},
+}
+
+// local is the category of a country's sites, by its region id.
+var local = map[string]string{region.China: China, region.Russia: Russia, region.Iran: Iran}
+
+// Local says whether a site belongs to a country (it should open directly
+// there), rather than to the world.
+func (s Site) Local() bool {
+	return s.Category == China || s.Category == Russia || s.Category == Iran
+}
+
+// Usual reports whether a check visits s when no site is asked for: every
+// global and AI site, and those of the countries (region ids) the profile
+// sends directly; China's when there is none.
+func (s Site) Usual(direct []string) bool {
+	if !s.Local() {
+		return true
+	}
+	if len(direct) == 0 {
+		return s.Category == China
+	}
+	return slices.ContainsFunc(direct, func(id string) bool { return local[id] == s.Category })
 }
 
 // Select returns the sites with these ids, in list order; none: all.
@@ -224,13 +254,15 @@ func Median(ds []time.Duration) time.Duration {
 }
 
 // Hints: what looks wrong, in plain words in the app. A hint, not an
-// error: people have their own rules, and not everyone is in China.
+// error: people have their own rules, and not everyone is in one of these countries.
 const (
-	// HintChinaViaLine: a site in China went through a line although the
-	// profile sends mainland sites directly (an earlier rule catches it):
-	// slower, and some of these sites refuse foreign exits.
-	HintChinaViaLine = "china_via_line"
-	// HintBlockedDirect: a site often blocked from mainland China went
+	// These: a site of the country went through a line although the
+	// profile sends that country's sites directly (an earlier rule catches
+	// it): slower, and some of these sites refuse foreign exits.
+	HintChinaViaLine  = "china_via_line"
+	HintRussiaViaLine = "russia_via_line"
+	HintIranViaLine   = "iran_via_line"
+	// HintBlockedDirect: a site often blocked in these countries went
 	// directly and could not be reached.
 	HintBlockedDirect = "blocked_direct"
 	// HintDiffers: the rule the connection really matched is not the one
@@ -241,9 +273,9 @@ const (
 // Facts are what Linker already knows that decides whether a hint means
 // something. Nothing is asked of an outside service for them.
 type Facts struct {
-	// ChinaDirect: the profile sends mainland sites directly (a
-	// GEOSITE,cn or GEOIP,cn rule with DIRECT).
-	ChinaDirect bool
+	// LocalDirect are the countries (region ids) whose sites the profile
+	// sends directly (such as GEOSITE,cn or GEOIP,ru with DIRECT).
+	LocalDirect []string
 }
 
 // Hint is the hint for a site's outcome, "" for none. direct: the
@@ -251,9 +283,9 @@ type Facts struct {
 // fail is the last failure kind.
 func Hint(s Site, f Facts, direct, reached bool, fail string) string {
 	switch {
-	case s.Category == China && !direct && f.ChinaDirect:
-		return HintChinaViaLine
-	case s.Category != China && direct && !reached && fail != "" && fail != FailProxy:
+	case s.Local() && !direct && slices.ContainsFunc(f.LocalDirect, func(id string) bool { return local[id] == s.Category }):
+		return s.Category + "_via_line"
+	case !s.Local() && direct && !reached && fail != "" && fail != FailProxy:
 		return HintBlockedDirect
 	}
 	return ""

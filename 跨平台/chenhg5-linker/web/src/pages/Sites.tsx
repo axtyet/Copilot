@@ -23,7 +23,7 @@ import {
 import { api, type Change, type SiteRoute, type Temporary } from "../api";
 import { changeText } from "../errors";
 import { useApp } from "../state";
-import { useT, type Lang } from "../i18n";
+import { textDir, useT, type Lang } from "../i18n";
 import { PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
 import { checksFor, useUnlock, type LineChecks } from "../components/Unlock";
 import { RouteControl, useRouteChoices, type RouteSeg } from "./Apps";
@@ -40,6 +40,8 @@ const icons: Record<string, ReactNode> = {
   games: <Gamepad2 size={17} />,
   ads: <Ban size={17} />,
   cn: <Landmark size={17} />,
+  ru: <Landmark size={17} />,
+  ir: <Landmark size={17} />,
 };
 
 function Tile({ children }: { children: ReactNode }) {
@@ -64,6 +66,8 @@ function ago(iso: string | undefined, lang: Lang) {
   const h = Math.round(m / 60);
   if (lang === "zh") return m < 1 ? "刚刚" : m < 60 ? `${m} 分钟前` : h < 48 ? `${h} 小时前` : `${Math.round(h / 24)} 天前`;
   if (lang === "zh-TW") return m < 1 ? "剛剛" : m < 60 ? `${m} 分鐘前` : h < 48 ? `${h} 小時前` : `${Math.round(h / 24)} 天前`;
+  if (lang === "fa") return m < 1 ? "همین حالا" : m < 60 ? `${m} دقیقه پیش` : h < 48 ? `${h} ساعت پیش` : `${Math.round(h / 24)} روز پیش`;
+  if (lang === "ru") return m < 1 ? "только что" : m < 60 ? `${m} мин назад` : h < 48 ? `${h} ч назад` : `${Math.round(h / 24)} дн. назад`;
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
 }
 
@@ -135,6 +139,7 @@ export default function Sites() {
     if (kind === "ads")
       return (
         <RouteControl
+          wrap
           route={r.route}
           countries={[]}
           lines={[]}
@@ -147,6 +152,7 @@ export default function Sites() {
       );
     return (
       <RouteControl
+        wrap
         route={r.route}
         countries={countries}
         lines={lines}
@@ -165,12 +171,12 @@ export default function Sites() {
   const custom = (r: SiteRoute) => (
     <>
       {r.overridden_by && (
-        <span className="mr-1.5 rounded bg-accent/15 px-1.5 py-px text-[11px] text-accent-ink" title={t("sites.byModuleHint")}>
+        <span className="me-1.5 rounded bg-accent/15 px-1.5 py-px text-[11px] text-accent-ink" title={t("sites.byModuleHint")}>
           {t("sites.byModule", { name: r.overridden_by })}
         </span>
       )}
-      {r.route === "custom" && <span className="mr-1.5 rounded bg-warn/15 px-1.5 py-px text-[11px] text-warn">{t("sites.custom")}</span>}
-      <GoneBadge gone={r.gone} className="mr-1.5" />
+      {r.route === "custom" && <span className="me-1.5 rounded bg-warn/15 px-1.5 py-px text-[11px] text-warn">{t("sites.custom")}</span>}
+      <GoneBadge gone={r.gone} className="me-1.5" />
     </>
   );
 
@@ -199,7 +205,7 @@ export default function Sites() {
       <PageHeader title={t("sites.title")} subtitle={t("sites.subtitle")} />
       <div className="flex-1 space-y-7 overflow-y-auto px-10 pb-10">
         {setAside && (
-          <div className="card flex items-center gap-4 border-l-2 border-warn px-5 py-3.5">
+          <div className="card flex items-center gap-4 border-s-2 border-warn px-5 py-3.5">
             <p className="flex-1 text-[13px] leading-relaxed">{t(`sites.modeNotice.${status!.mode as "global" | "direct"}`)}</p>
             <button className="btn-ghost shrink-0" onClick={() => api.setMode("rule").then(() => (refresh(), toast.ok(t("apps.backToRuleDone"))), toast.fail)}>
               {t("apps.backToRule")}
@@ -218,7 +224,7 @@ export default function Sites() {
                     <div className="flex min-w-0 items-center text-[14px] font-medium">
                       <span className="truncate">{t(`sites.cat.${c.id}` as "sites.cat.ai")}</span>
                     </div>
-                    <div className="truncate text-[12px] text-muted">
+                    <div dir={textDir(t(`sites.catEx.${c.id}` as "sites.catEx.ai"))} className="truncate text-[12px] text-muted">
                       {custom(c)}
                       {t(`sites.catEx.${c.id}` as "sites.catEx.ai")}
                     </div>
@@ -300,7 +306,7 @@ export default function Sites() {
                   </Tile>
                   <div className="min-w-[10rem] flex-1">
                     <div className="flex min-w-0 items-center text-[14px] font-medium">
-                      <span className="truncate">{s.domain}</span>
+                      <span dir="auto" className="truncate">{s.domain}</span>
                     </div>
                     <div className="truncate text-[12px] text-muted">
                       {custom(s)}
@@ -374,7 +380,7 @@ export default function Sites() {
                   </Tile>
                   <div className="min-w-[10rem] flex-1">
                     <div className="flex min-w-0 items-center text-[14px] font-medium" title={l.url}>
-                      <span className="truncate">{l.name}</span>
+                      <span dir="auto" className="truncate">{l.name}</span>
                     </div>
                     <div className={`truncate text-[12px] ${l.error ? "text-bad" : "text-muted"}`} title={l.url}>
                       {custom(l)}
@@ -429,7 +435,7 @@ export default function Sites() {
         </div>
         {data && (
           <Section title={t("rcheck.section")}>
-            <RouteCheckCard running={!!status?.running} />
+            <RouteCheckCard running={!!status?.running} direct={data.categories.filter((c) => c.route === "direct").map((c) => c.id).join()} />
           </Section>
         )}
       </div>

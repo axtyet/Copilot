@@ -14,7 +14,23 @@ import type { UpdateCheckResult } from "@/types/settings";
 
 const mocks = vi.hoisted(() => ({
   checkForUpdate: vi.fn(),
+  setUpdateChannel: vi.fn(),
+  applyUpdate: vi.fn(),
+  getUpdateStatus: vi.fn(),
 }));
+
+function idleStatus(overrides: Record<string, unknown> = {}) {
+  return {
+    state: "idle",
+    progress: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    targetVersion: "",
+    error: "",
+    updatedAt: "",
+    ...overrides,
+  };
+}
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -33,6 +49,9 @@ vi.mock("@/api", async () => {
   return {
     ...actual,
     checkForUpdate: mocks.checkForUpdate,
+    setUpdateChannel: mocks.setUpdateChannel,
+    applyUpdate: mocks.applyUpdate,
+    getUpdateStatus: mocks.getUpdateStatus,
   };
 });
 
@@ -69,6 +88,14 @@ async function clickViewDetails() {
 describe("AboutSettings", () => {
   beforeEach(() => {
     mocks.checkForUpdate.mockReset();
+    mocks.setUpdateChannel.mockReset();
+    mocks.applyUpdate.mockReset();
+    mocks.getUpdateStatus.mockReset();
+    mocks.getUpdateStatus.mockResolvedValue(idleStatus());
+    mocks.applyUpdate.mockResolvedValue({ status: "started" });
+    mocks.setUpdateChannel.mockImplementation(
+      async (channel: "stable" | "dev") => ({ channel }),
+    );
     // store 是模块级单例：不重置的话上一个用例的结果/节流时间戳会漏到下一个用例，
     // 表现为「第一个用例过了，后面全部失败」。localStorage 里的设备级偏好也一并清掉。
     localStorage.clear();
@@ -272,9 +299,11 @@ describe("AboutSettings", () => {
     expect(useUpdateCheckStore.getState().detailOpen).toBe(true);
   });
 
-  it("被忽略的这一版不再用顶部横幅催，但版本状态仍照实显示可更新", async () => {
+  it("被忽略的这一版不再用顶部横幅催，但版本状态与安装入口仍保留", async () => {
     useUpdateCheckStore.setState({ ignoredVersion: "v1.5.0" });
-    mocks.checkForUpdate.mockResolvedValue(result());
+    mocks.checkForUpdate.mockResolvedValue(
+      result({ canSelfUpdate: true, targetVersion: "1.5.0" }),
+    );
 
     render(<AboutSettings />);
 
@@ -282,14 +311,16 @@ describe("AboutSettings", () => {
       expect(screen.getByText("update.has_update_short")).toBeTruthy(),
     );
     expect(screen.queryByText("update.available")).toBeNull();
+    expect(screen.getByText("update.install_now")).toBeTruthy();
   });
 
   it("关掉自动检查后，即便手里已有可更新结果也不用顶部横幅提醒", async () => {
-    // 用户明确关掉「不再检查更新」后，横幅也不再打扰；版本状态行仍照实显示。
+    // 用户明确关掉「不再检查更新」后，横幅也不再打扰；版本状态行仍照实显示，
+    // 但手动检查出更新时下面的安装入口不能跟着横幅一起消失。
     useUpdateCheckStore.setState({
       autoCheckUpdate: false,
       status: "success",
-      result: result(),
+      result: result({ canSelfUpdate: true, targetVersion: "1.5.0" }),
     });
 
     render(<AboutSettings />);
@@ -298,5 +329,245 @@ describe("AboutSettings", () => {
     expect(mocks.checkForUpdate).not.toHaveBeenCalled();
     expect(screen.queryByText("update.available")).toBeNull();
     expect(screen.getByText("update.has_update_short")).toBeTruthy();
+    expect(screen.getByText("update.install_now")).toBeTruthy();
   });
+
+  it("通道开关跟随检查结果，切换时 PUT 通道并强制重新检查", async () => {
+    mocks.checkForUpdate
+      .mockResolvedValueOnce(result({ hasUpdate: false, channel: "stable" }))
+      .mockResolvedValueOnce(
+        result({
+          channel: "dev",
+          hasUpdate: true,
+          latestVersion: "1.4.7-dev.9+abc1234",
+          targetVersion: "1.4.7-dev.9+abc1234",
+          canSelfUpdate: true,
+        }),
+      );
+    useUpdateCheckStore.setState({ result: null });
+
+    render(<AboutSettings />);
+
+    const radio = (label: string) =>
+      screen.getByText(label).closest('[role="radio"]') as HTMLElement;
+
+    await waitFor(() =>
+      expect(radio("update.channel_stable").getAttribute("data-selected")).toBe(
+        "true",
+      ),
+    );
+
+    fireEvent.click(radio("update.channel_dev"));
+
+    await waitFor(() =>
+      expect(mocks.setUpdateChannel).toHaveBeenCalledWith("dev"),
+    );
+    await waitFor(() => expect(mocks.checkForUpdate).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(radio("update.channel_dev").getAttribute("data-selected")).toBe(
+        "true",
+      ),
+    );
+    expect(screen.getByText("update.install_now")).toBeTruthy();
+  });
+
+  it("检查失败时按后端已保存通道显示选中态，并展示开发通道专门提示", async () => {
+    mocks.getUpdateStatus
+      .mockResolvedValueOnce(idleStatus({ channel: "dev" }))
+      .mockResolvedValue(idleStatus({ channel: "stable" }));
+    mocks.checkForUpdate
+      .mockRejectedValueOnce(new ApiError("release not found", 404))
+      .mockResolvedValueOnce(result({ hasUpdate: false, channel: "stable" }));
+    useUpdateCheckStore.setState({ result: null });
+
+    render(<AboutSettings />);
+
+    const radio = (label: string) =>
+      screen.getByText(label).closest('[role="radio"]') as HTMLElement;
+
+    await waitFor(() =>
+      expect(radio("update.channel_dev").getAttribute("data-selected")).toBe(
+        "true",
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("update.check_not_found_dev")).toBeTruthy(),
+    );
+    expect(radio("update.channel_stable").getAttribute("data-selected")).not.toBe(
+      "true",
+    );
+    expect(screen.queryByText("update.check_not_found")).toBeNull();
+
+    // 之前 result 为空会把通道回落成 stable，导致点「稳定版」被当成已选中而忽略。
+    fireEvent.click(radio("update.channel_stable"));
+
+    await waitFor(() =>
+      expect(mocks.setUpdateChannel).toHaveBeenCalledWith("stable"),
+    );
+    await waitFor(() => expect(mocks.checkForUpdate).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(radio("update.channel_stable").getAttribute("data-selected")).toBe(
+        "true",
+      ),
+    );
+  });
+
+  it("可自更新时点立即更新：调用 apply、显示进度，轮询回来后刷新版本与结果", async () => {
+    mocks.checkForUpdate
+      .mockResolvedValueOnce(
+        result({
+          hasUpdate: true,
+          latestVersion: "1.5.0",
+          targetVersion: "1.5.0",
+          canSelfUpdate: true,
+          versionSource: "seed",
+          currentCommit: "abc1234",
+          currentBuiltAt: "2026-12-01T10:00:00Z",
+        }),
+      )
+      .mockResolvedValueOnce(result({ hasUpdate: false, currentVersion: "1.5.0" }));
+    mocks.getUpdateStatus
+      .mockResolvedValueOnce(idleStatus())
+      .mockResolvedValueOnce(
+        idleStatus({
+          state: "downloading",
+          progress: 40,
+          downloadedBytes: 40,
+          totalBytes: 100,
+          targetVersion: "1.5.0",
+        }),
+      )
+      .mockResolvedValueOnce(
+        idleStatus({
+          state: "idle",
+          progress: 100,
+          targetVersion: "1.5.0",
+          lastResult: {
+            result: "ok",
+            from: "1.4.0",
+            to: "1.5.0",
+            reason: "",
+            backup: "",
+            updatedAt: "",
+          },
+        }),
+      );
+
+    render(<AboutSettings />);
+
+    expect(await screen.findByText("update.install_now")).toBeTruthy();
+    // 新字段展示：提交（短 sha）与版本来源
+    expect(screen.getByText("abc1234")).toBeTruthy();
+    expect(screen.getByText("update.version_source_seed")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("update.install_now"));
+
+    await waitFor(() =>
+      expect(mocks.applyUpdate).toHaveBeenCalledWith(),
+    );
+    expect(await screen.findByText("update.progress_downloading")).toBeTruthy();
+    expect(screen.getByText("update.progress_percent(percent=40)")).toBeTruthy();
+
+    await waitFor(
+      () => expect(screen.getByText("update.result_ok(to=1.5.0)")).toBeTruthy(),
+      { timeout: 3000 },
+    );
+    expect(mocks.checkForUpdate).toHaveBeenCalledTimes(2);
+  });
+
+  it("当前版本、提交、构建时间、版本来源合并在一行里展示", async () => {
+    mocks.checkForUpdate.mockResolvedValue(
+      result({
+        hasUpdate: false,
+        currentVersion: "1.4.11",
+        currentCommit: "9940320b1234567",
+        currentBuiltAt: "2026-12-25T05:30:00Z",
+        versionSource: "self",
+      }),
+    );
+
+    render(<AboutSettings />);
+
+    expect(await screen.findByText("v1.4.11")).toBeTruthy();
+    expect(screen.getByText("9940320")).toBeTruthy();
+    expect(screen.getByText("update.version_source_self")).toBeTruthy();
+    expect(screen.getByText("update.current_version")).toBeTruthy();
+    expect(screen.queryByText("update.current_commit")).toBeNull();
+    expect(screen.queryByText("update.current_built_at")).toBeNull();
+    expect(screen.queryByText("update.version_source")).toBeNull();
+  });
+
+  it("不能自更新时显示被拦原因，不给立即更新按钮", async () => {
+    mocks.checkForUpdate.mockResolvedValue(
+      result({
+        hasUpdate: true,
+        canSelfUpdate: false,
+        blockedReason: "schema_too_new",
+        targetVersion: "1.5.0",
+      }),
+    );
+
+    render(<AboutSettings />);
+
+    expect(
+      await screen.findByText("update.blocked_schema_too_new"),
+    ).toBeTruthy();
+    expect(screen.queryByText("update.install_now")).toBeNull();
+  });
+
+  it("稳定通道下当前是开发版且稳定版更旧：按已是最新处理，不提供切回稳定版/降级入口", async () => {
+    mocks.checkForUpdate.mockResolvedValue(
+      result({
+        hasUpdate: false,
+        channel: "stable",
+        latestVersion: "v1.4.6",
+        targetVersion: "1.4.6",
+        canSelfUpdate: true,
+        versionSource: "self",
+        currentVersion: "1.4.7-dev.9+abc1234",
+        currentAheadOfChannel: true,
+      }),
+    );
+
+    render(<AboutSettings />);
+
+    expect(await screen.findByText("update.up_to_date_short")).toBeTruthy();
+    expect(screen.getByText("update.ahead_of_stable_hint")).toBeTruthy();
+    expect(screen.queryByText("update.install_now")).toBeNull();
+    expect(screen.queryByText("update.rollback")).toBeNull();
+    expect(screen.queryByText("update.switch_to_stable")).toBeNull();
+    expect(screen.queryByText("update.downgrade_short")).toBeNull();
+    expect(mocks.applyUpdate).not.toHaveBeenCalled();
+  });
+
+  it("上次自动回滚结果显示原因与备份路径", async () => {
+    mocks.getUpdateStatus.mockResolvedValue(
+      idleStatus({
+        lastResult: {
+          result: "rolled_back",
+          from: "1.4.0",
+          to: "1.5.0",
+          reason: "new version exited unexpectedly",
+          backup: "/data/backups/krss-1.4.0-20261225.db",
+          updatedAt: "",
+        },
+      }),
+    );
+    mocks.checkForUpdate.mockResolvedValue(result({ hasUpdate: false }));
+
+    render(<AboutSettings />);
+
+    expect(
+      await screen.findByText(
+        "update.result_rolled_back(from=1.4.0,to=1.5.0)",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("new version exited unexpectedly")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "update.result_backup(path=/data/backups/krss-1.4.0-20261225.db)",
+      ),
+    ).toBeTruthy();
+  });
+
 });

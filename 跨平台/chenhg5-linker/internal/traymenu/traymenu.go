@@ -804,7 +804,7 @@ func texts(lang i18n.Lang, name string) text {
 			siteOff: "預設", allow: "不攔截", block: "攔截（不讓開啟）", custom: "自訂",
 			pickGroup: "走這個策略群組", pickCountry: "固定從這裡出去", pickLine: "或者固定用這一條線路", frontApp: "目前的應用程式 · %s",
 			categories: map[string]string{"ai": "AI 工具", "google": "Google", "streaming": "海外影音", "social": "海外社群", "telegram": "Telegram",
-				"github": "GitHub", "microsoft": "微軟", "apple": "蘋果服務", "games": "Steam", "ads": "廣告和追蹤", "cn": "國內網站"},
+				"github": "GitHub", "microsoft": "微軟", "apple": "蘋果服務", "games": "Steam", "ads": "廣告和追蹤", "cn": "中國大陸網站", "ru": "俄羅斯網站", "ir": "伊朗網站"},
 		}
 	}
 	if lang == i18n.Zh {
@@ -821,7 +821,40 @@ func texts(lang i18n.Lang, name string) text {
 			siteOff: "默认", allow: "不拦截", block: "拦截（不让打开）", custom: "自定义",
 			pickGroup: "走这个策略组", pickCountry: "固定从这里出去", pickLine: "或者固定用这一条线路", frontApp: "当前应用 · %s",
 			categories: map[string]string{"ai": "AI 工具", "google": "Google", "streaming": "海外影音", "social": "海外社交", "telegram": "Telegram",
-				"github": "GitHub", "microsoft": "微软", "apple": "苹果服务", "games": "Steam", "ads": "广告和跟踪", "cn": "国内网站"},
+				"github": "GitHub", "microsoft": "微软", "apple": "苹果服务", "games": "Steam", "ads": "广告和跟踪", "cn": "国内网站", "ru": "俄罗斯网站", "ir": "伊朗网站"},
+		}
+	}
+	if lang == i18n.Ru {
+		return text{
+			on: name + " включён · ", off: name + " выключен", turnOn: "Включить " + name, turnOff: "Выключить " + name + " (программы на его порту останутся без сети)",
+			sysProxy: "Сделать системным прокси", tun: "Расширенный режим", tunUnavailable: " (недоступен на этом компьютере)", tunInstall: " (в первый раз спросит пароль администратора)", tunUpgrade: " (сначала обновит Linker Helper)",
+			tunNeedsAdmin: " (нужны права администратора)", restartAdmin: "Перезапустить от имени администратора…",
+			rule: "Правила", global: "Глобально", direct: "Напрямую", byPolicy: " (сетевая политика «%s»)",
+			moreGroups: "Другие группы прокси (%d)…", allMembers: "Все (%d)…", test: "Проверить задержку", timeout: "тайм-аут",
+			copyProxy: "Скопировать команду прокси для терминала", open: "Открыть " + name, quit: "Завершить " + name,
+			helperStale: "⚠ Обновить Linker Helper (нужно этой версии; переподключится сам)…",
+			linesFrom:   "Подписка: ", allLines: "Все", manual: "Добавленные вручную",
+			routes: "Приложения и сайты", moreRoutes: "Ещё (%d)…", follow: "Как на главной", fastest: "Самый быстрый", directRoute: "Напрямую",
+			siteOff: "По умолчанию", allow: "Разрешить", block: "Блокировать (не открывать)", custom: "Своё",
+			pickGroup: "Через группу прокси", pickCountry: "Всегда выходить через", pickLine: "Или всегда этот сервер", frontApp: "Текущее приложение · %s",
+			categories: map[string]string{"ai": "ИИ-инструменты", "google": "Google", "streaming": "Видео и музыка", "social": "Соцсети", "telegram": "Telegram",
+				"github": "GitHub", "microsoft": "Microsoft", "apple": "Сервисы Apple", "games": "Steam", "ads": "Реклама и трекеры", "cn": "Сайты материкового Китая", "ru": "Российские сайты", "ir": "Иранские сайты"},
+		}
+	}
+	if lang == i18n.Fa {
+		return text{
+			on: name + " روشن است · ", off: name + " خاموش است", turnOn: "روشن کردن " + name, turnOff: "خاموش کردن " + name + " (برنامه‌هایی که از پورت آن استفاده می‌کنند قطع می‌شوند)",
+			sysProxy: "تنظیم به‌عنوان پروکسی سیستم", tun: "حالت تقویت‌شده", tunUnavailable: " (در این رایانه در دسترس نیست)", tunInstall: " (بار اول گذرواژهٔ مدیر را می‌پرسد)", tunUpgrade: " (ابتدا Linker Helper را به‌روز می‌کند)",
+			tunNeedsAdmin: " (دسترسی مدیر لازم است)", restartAdmin: "راه‌اندازی دوباره با دسترسی مدیر…",
+			rule: "طبق قانون‌ها", global: "سراسری", direct: "مستقیم", byPolicy: " (سیاست شبکهٔ «%s»)",
+			moreGroups: "گروه‌های پروکسی دیگر (%d)…", allMembers: "همه (%d)…", test: "آزمایش تأخیر", timeout: "پایان مهلت",
+			copyProxy: "کپی فرمان پروکسی ترمینال", open: "باز کردن " + name, quit: "خروج از " + name,
+			helperStale: "⚠ به‌روزرسانی Linker Helper (برای این نسخه لازم است؛ خودش دوباره وصل می‌شود)…",
+			linesFrom:   "اشتراک: ", allLines: "همه", manual: "افزوده‌شده با دست",
+			routes: "برنامه‌ها و سایت‌ها", moreRoutes: "بیشتر (%d)…", follow: "انتخاب خانه", fastest: "سریع‌ترین", directRoute: "مستقیم",
+			siteOff: "پیش‌فرض", allow: "اجازه دادن", block: "مسدود کردن (باز نشود)", custom: "سفارشی",
+			pickGroup: "از طریق گروه پروکسی", pickCountry: "خروج همیشه از", pickLine: "یا همیشه این سرور", frontApp: "برنامهٔ فعلی · %s",
+			categories: map[string]string{"ai": "ابزارهای هوش مصنوعی", "google": "Google", "streaming": "ویدئو و موسیقی", "social": "شبکه‌های اجتماعی", "telegram": "Telegram", "github": "GitHub", "microsoft": "Microsoft", "apple": "سرویس‌های Apple", "games": "Steam", "ads": "تبلیغات و ردیاب‌ها", "cn": "سایت‌های سرزمین اصلی چین", "ru": "سایت‌های روسی", "ir": "سایت‌های ایرانی"},
 		}
 	}
 	return text{
@@ -837,7 +870,7 @@ func texts(lang i18n.Lang, name string) text {
 		siteOff: "Default", allow: "Allow", block: "Block (don't open)", custom: "Custom",
 		pickGroup: "Through a policy group", pickCountry: "Always leave from", pickLine: "Or always this line", frontApp: "Current App · %s",
 		categories: map[string]string{"ai": "AI tools", "google": "Google", "streaming": "Video and music", "social": "Social", "telegram": "Telegram",
-			"github": "GitHub", "microsoft": "Microsoft", "apple": "Apple services", "games": "Steam", "ads": "Ads and trackers", "cn": "Mainland China sites"},
+			"github": "GitHub", "microsoft": "Microsoft", "apple": "Apple services", "games": "Steam", "ads": "Ads and trackers", "cn": "Mainland China sites", "ru": "Russian sites", "ir": "Iranian sites"},
 	}
 }
 

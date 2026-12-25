@@ -48,6 +48,9 @@ type Favorite struct {
 	// 订阅条目里已有同链接全文时，详情解析也会复用它，避免再打一次源站。
 	Content string
 	Folder  string
+	// ScopeKey 指这条收藏是从哪个分页抓取范围（收藏夹 / 赞同 / 划线 / 公开来源）拉到的，
+	// 供渐进式同步清理已删除收藏夹时按范围精确删除；旧版同步的条目为空。
+	ScopeKey string
 	// Kind 内容形态（video / article / picture / podcast / notification / social / other）；KindSource 记录是自动识别还是手动标注。
 	Kind        string
 	KindSource  string

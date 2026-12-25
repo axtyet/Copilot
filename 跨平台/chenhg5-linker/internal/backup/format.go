@@ -113,6 +113,9 @@ func publicNode(n node.Node) node.Node {
 		for i := range n.WireGuard.Peers {
 			n.WireGuard.Peers[i].PreSharedKey = ""
 		}
+		if n.WireGuard.Amnezia != nil {
+			n.WireGuard.Amnezia.HeaderProtectionKey = ""
+		}
 	}
 	if n.ShadowTLS != nil {
 		n.ShadowTLS.Password = ""

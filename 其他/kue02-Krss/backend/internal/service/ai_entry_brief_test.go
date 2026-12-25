@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -433,5 +434,50 @@ func TestEntryBrief_WaitsForInFlightTranslation(t *testing.T) {
 		require.True(t, translationRepo.statusIdx >= translationRepo.untilDone, "应先等到翻译完成再生成摘要")
 	case <-time.After(8 * time.Second):
 		require.FailNow(t, "等待翻译后的一句话摘要超时")
+	}
+}
+
+func TestEntryBrief_SummaryLocalModesSkipModel(t *testing.T) {
+	for _, mode := range []string{"local", "free"} {
+		t.Run(mode, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			var modelCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				modelCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"模型不应该被调用"}}]}`))
+			}))
+			t.Cleanup(server.Close)
+			settings := newBriefTestSettings(server)
+			settings.data["ai.scene_summary"] = mode
+			if mode == "free" {
+				settings.data["ai.translate_channels"] = "[]"
+			}
+			title := "开源阅读器更新"
+			content := "<p>这款开源阅读器新增离线摘要与本地规则整理，支持自托管部署。</p>"
+			entryRepo := repositorymock.NewMockEntryRepository(ctrl)
+			entryRepo.EXPECT().GetByID(gomock.Any(), int64(43)).Return(model.Entry{ID: 43, Title: &title, Content: &content}, nil).AnyTimes()
+			briefRepo := newEntryBriefRepoStub()
+			svc := service.NewAIServiceWithFeedContext(
+				&summaryRepoStub{}, &translationRepoStub{}, &listTranslationRepoStub{},
+				settings, ai.NewRateLimiter(100), entryRepo, nil,
+			).WithEntryBriefRepository(briefRepo)
+
+			ready, err := svc.WarmEntryBrief(context.Background(), 43)
+			require.NoError(t, err)
+			require.False(t, ready)
+			select {
+			case saved := <-briefRepo.saveCh:
+				require.Equal(t, "ready", saved.Status)
+				require.NotEmpty(t, saved.Brief)
+				require.Equal(t, service.LocalSummaryProvider, saved.Provider)
+				require.Equal(t, service.LocalBriefModel, saved.Model)
+			case <-time.After(3 * time.Second):
+				t.Fatal("entry brief was not saved")
+			}
+			require.Zero(t, modelCalls.Load(), "local summary modes must not call the AI model")
+		})
 	}
 }

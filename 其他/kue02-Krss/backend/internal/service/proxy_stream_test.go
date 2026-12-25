@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -322,7 +323,8 @@ func TestFetchMediaStream_CachesWhole200AfterFullRead(t *testing.T) {
 	require.NoError(t, stream.Body.Close())
 
 	files, bytesCached := svc.MediaCacheStats()
-	require.Equal(t, 1, files, "读完整段 200 后必须留下一个缓存条目")
+	// v2 分块条目：meta.json + 至少一个分片（2048 字节 < 1MiB，单分片）。
+	require.GreaterOrEqual(t, files, 2, "读完整段 200 后必须留下 meta + 分片条目")
 	require.GreaterOrEqual(t, bytesCached, int64(len(chunk)), "落盘含元信息头，必然不小于原始字节")
 
 	second, err := svc.FetchMediaStream(context.Background(), up.server.URL+"/v.mp4", "", "")
@@ -335,8 +337,10 @@ func TestFetchMediaStream_CachesWhole200AfterFullRead(t *testing.T) {
 	require.Equal(t, 1, up.written(), "第二次必须命中缓存、不再出网")
 }
 
-// 客户端只读一半就断开：缓存目录不能留下半截条目（.bin 与 .tmp 都不许有）。
-func TestFetchMediaStream_ClientAbortLeavesNoPartialCache(t *testing.T) {
+// 客户端只读一半就断开：未写满的分片必须丢弃（不留半截 .bin）；已写满的分片保留
+// （见 TestChunkCache_AbortKeepsCompletedChunkReusable）。这里总长 2048 < 1MiB，
+// 首块不可能写满，所以断开后不该留下任何 .bin 分片（meta.json 允许残留，由 TTL/裁剪清理）。
+func TestFetchMediaStream_AbortDropsIncompleteChunk(t *testing.T) {
 	first := bytes.Repeat([]byte("a"), 1024)
 	second := bytes.Repeat([]byte("b"), 1024)
 	up := newSlowChunkUpstream(t, http.StatusOK, first, second)
@@ -352,12 +356,10 @@ func TestFetchMediaStream_ClientAbortLeavesNoPartialCache(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, stream.Body.Close(), "模拟播放器中途断开")
 
-	// Close 是同步的：临时文件当场就该删掉，不用等 prune
 	entries := collectCacheFiles(t, cacheDir)
-	require.Empty(t, entries, "断开后不能留下半截缓存（实际 %v）", entries)
-
-	files, _ := svc.MediaCacheStats()
-	require.Zero(t, files)
+	for _, entry := range entries {
+		require.False(t, strings.HasSuffix(entry, ".bin"), "未写满的分片必须丢弃（实际 %v）", entries)
+	}
 }
 
 // collectCacheFiles 列出缓存目录下所有文件（含 .tmp），用于断言「什么都没留下」。
@@ -472,7 +474,8 @@ func TestFetchMediaStream_CachesWholeFileThenServesRangeFromDisk(t *testing.T) {
 	require.Equal(t, int32(1), up.hitCount(), "首播出网一次")
 
 	files, _ := svc.MediaCacheStats()
-	require.Equal(t, 1, files, "整段读完必须落一个整文件缓存")
+	// v2：meta.json + 4 个 1MiB 分片（4MiB 正好整除）。
+	require.Equal(t, 5, files, "整段读完必须留下 meta + 全部分片")
 
 	// 任意中间片段：命中磁盘，206 + 正确 Content-Range，且不再出网。
 	second, err := svc.FetchMediaStream(context.Background(), up.server.URL+"/v.mp4", "", "bytes=1000-2000")

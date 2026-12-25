@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useRef, useSt
 import { createPortal } from "react-dom";
 import { CircleAlert, X } from "lucide-react";
 import { LinkerError } from "../api";
-import { useT, type T } from "../i18n";
+import { dir, type T, useT } from "../i18n";
 import { delayFailure, errorText } from "../errors";
 import { groupWarnings, type WarningGroup, type WarningKind } from "../warnings";
 
@@ -16,7 +16,7 @@ export function Switch({ on, onChange, disabled, label }: { on: boolean; onChang
       onClick={() => onChange(!on)}
       className={`relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors disabled:opacity-50 ${on ? "bg-accent2" : "bg-fg/15"}`}
     >
-      <span className={`absolute top-[2px] h-[18px] w-[18px] rounded-full bg-white shadow transition-all ${on ? "left-[18px]" : "left-[2px]"}`} />
+      <span className={`absolute top-[2px] h-[18px] w-[18px] rounded-full bg-white shadow transition-all ${on ? "start-[18px]" : "start-[2px]"}`} />
     </button>
   );
 }
@@ -39,16 +39,21 @@ export function Segmented<T extends string>({
   options,
   onChange,
   compact,
+  oneRow,
   disabled,
 }: {
   value: T;
   options: { value: T; label: string }[];
   onChange: (v: T) => void;
   compact?: boolean;
+  oneRow?: boolean;
   disabled?: boolean;
 }) {
   return (
-    <div className={`inline-flex rounded-lg bg-fg/[0.06] p-0.5 ${disabled ? "opacity-70" : ""}`} aria-busy={disabled || undefined}>
+    // Longer words (Russian) take a second row rather than being cut off.
+    // With oneRow they stay in one: the space beside the words shrinks
+    // (a button gets narrower and its word reaches into the padding).
+    <div className={`inline-flex min-w-0 max-w-full ${oneRow ? "" : "flex-wrap"} rounded-lg bg-fg/[0.06] p-0.5 ${disabled ? "opacity-70" : ""}`} aria-busy={disabled || undefined}>
       {options.map((o) => (
         <button
           key={o.value}
@@ -56,7 +61,7 @@ export function Segmented<T extends string>({
           disabled={disabled}
           aria-pressed={value === o.value}
           onClick={() => onChange(o.value)}
-          className={`h-7 whitespace-nowrap rounded-md ${compact ? "px-2.5" : "px-3.5"} text-[13px] font-medium transition-all ${
+          className={`h-7 ${oneRow ? "flex min-w-0 items-center justify-center" : ""} whitespace-nowrap rounded-md ${compact ? "px-2.5" : "px-3.5"} ${oneRow ? "text-[1em]" : "text-[13px]"} font-medium transition-all ${
             value === o.value ? "bg-panel text-fg shadow-sm" : "text-muted hover:text-fg"
           }`}
         >
@@ -129,7 +134,7 @@ export function PageHeader({ title, subtitle, children }: { title: string; subti
         <h1 className="truncate text-[24px] font-semibold tracking-tight">{title}</h1>
         {subtitle && <p className="mt-1 line-clamp-2 text-[13px] text-muted">{subtitle}</p>}
       </div>
-      <div className="no-drag flex items-center gap-2">{children}</div>
+      <div className="no-drag flex flex-wrap items-center gap-2">{children}</div>
     </div>
   );
 }
@@ -156,7 +161,7 @@ export function ReasonButton({ off, title, onClick, children, ...rest }: { off?:
         <span
           id={id}
           role="tooltip"
-          className="pointer-events-none absolute left-0 top-full z-20 mt-1.5 floating hidden w-max max-w-[16rem] rounded-lg px-3 py-2 text-[12px] leading-relaxed text-fg group-focus-within/off:block group-hover/off:block"
+          className="pointer-events-none absolute start-0 top-full z-20 mt-1.5 floating hidden w-max max-w-[16rem] rounded-lg px-3 py-2 text-[12px] leading-relaxed text-fg group-focus-within/off:block group-hover/off:block"
         >
           {off}
         </span>
@@ -215,7 +220,7 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
   // Rendered into <body> so a dialog never inherits the page's layout
   // (a centred welcome screen made every line in it centred).
   return createPortal(
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-6 text-left" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-6 text-start" onMouseDown={onClose}>
       <div
         ref={box}
         role="dialog"
@@ -342,7 +347,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastCtx.Provider value={{ ok, fail, info, warn }}>
       {children}
       {/* The padding is room for the toasts' shadows, which the scroller would cut off. */}
-      <div className="pointer-events-none fixed bottom-0 right-0 z-50 flex max-h-screen w-[23rem] max-w-full flex-col gap-2.5 overflow-y-auto py-4 pl-8 pr-4" aria-live="polite">
+      <div className="pointer-events-none fixed bottom-0 end-0 z-50 flex max-h-screen w-[23rem] max-w-full flex-col gap-2.5 overflow-y-auto py-4 ps-8 pe-4" aria-live="polite">
         {hidden > 0 && (
           <button className="floating pointer-events-auto shrink-0 self-end px-3 py-1 text-[12px] text-muted" onClick={() => setAll(true)}>
             {t("toast.more", { n: hidden })}
@@ -351,7 +356,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {items.slice(hidden).map((m) => (
           <div
             key={m.id}
-            className={`floating pointer-events-auto shrink-0 px-3.5 py-2.5 text-[13px] ${m.kind === "error" ? "border-l-[3px] border-bad" : m.kind === "warn" ? "border-l-[3px] border-warn" : ""}`}
+            className={`floating pointer-events-auto shrink-0 px-3.5 py-2.5 text-[13px] ${m.kind === "error" ? "border-s-[3px] border-bad" : m.kind === "warn" ? "border-s-[3px] border-warn" : ""}`}
             title={m.raw}
             data-toast={m.kind}
           >
@@ -390,7 +395,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 function ToastClose({ onClick }: { onClick: () => void }) {
   const { t } = useT();
   return (
-    <button className="-mr-1 shrink-0 rounded p-0.5 text-muted hover:bg-fg/10" aria-label={t("toast.close")} onClick={onClick}>
+    <button className="-me-1 shrink-0 rounded p-0.5 text-muted hover:bg-fg/10" aria-label={t("toast.close")} onClick={onClick}>
       <X size={13} />
     </button>
   );
@@ -413,7 +418,7 @@ export function warningGroupTitle(g: WarningGroup, t: T): string {
 
 function WarningList({ items }: { items: string[] }) {
   return (
-    <ul className="mt-1.5 max-h-48 list-disc space-y-0.5 overflow-y-auto pl-4 text-[12px] text-muted">
+    <ul className="mt-1.5 max-h-48 list-disc space-y-0.5 overflow-y-auto ps-4 text-[12px] text-muted">
       {items.map((w, i) => (
         <li key={i} className="break-words">
           {w}
@@ -427,7 +432,7 @@ function WarningList({ items }: { items: string[] }) {
 // of more than one opens to its lines. For results shown in place (the
 // Profile page) rather than as toasts.
 export function WarningGroups({ warnings }: { warnings: readonly string[] }) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const [open, setOpen] = useState<Set<WarningKind>>(new Set());
   const groups = groupWarnings(warnings);
   return (
@@ -451,7 +456,7 @@ export function WarningGroups({ warnings }: { warnings: readonly string[] }) {
                 })
               }
             >
-              {open.has(g.kind) ? "▾" : "▸"} {warningGroupTitle(g, t)}
+              {open.has(g.kind) ? "▾" : dir(lang) === "rtl" ? "◂" : "▸"} {warningGroupTitle(g, t)}
             </button>
             {open.has(g.kind) && <WarningList items={g.items} />}
           </div>
@@ -548,7 +553,7 @@ function Skeleton({ shape }: { shape: SkeletonShape }) {
                 <div key={i} className="flex items-center gap-3">
                   <Bone className="h-[18px] w-[18px] shrink-0" i={i} />
                   <Bone className={`h-3 ${WIDTHS[(i + c) % WIDTHS.length]}`} i={i} />
-                  <Bone className="ml-auto h-3 w-12 shrink-0" i={i} />
+                  <Bone className="ms-auto h-3 w-12 shrink-0" i={i} />
                 </div>
               ))}
             </div>

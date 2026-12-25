@@ -20,6 +20,9 @@ import {
   EntryFeedbackButtons,
   entryFeedbackHoverClass,
 } from "@/components/entry-list/EntryFeedbackButtons";
+import { EntryReasonChips } from "@/components/entry-list/EntryReasonChips";
+import { EntryBriefLine } from "@/components/entry-list/EntryBriefLine";
+import { ContentTypeBadge } from "@/components/ui/content-type-badge";
 import { useIsR18 } from "@/hooks/useIsR18";
 import { R18Blur } from "@/components/r18/R18Blur";
 import { useMobileLongPress } from "@/hooks/useMobileLongPress";
@@ -45,6 +48,10 @@ interface PodcastEpisodeRowProps {
   onLongPress?: (entry: Entry, point: { x: number; y: number }) => void;
   /** 试看态：整行不可交互、不弹右键菜单 */
   preview?: boolean;
+  /** 窄栏紧凑态（推荐视图混排）：小封面 + 右侧竖排队列/播放，避免标题被挤成两三个字 */
+  compact?: boolean;
+  /** 推荐视图：在元信息行显示所属视图/类型标签（普通播客视图不显示） */
+  showContentTypeBadge?: boolean;
 }
 
 function episodeDescription(entry: Entry): string {
@@ -70,6 +77,8 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
   onMarkAboveEntry,
   onLongPress,
   preview = false,
+  compact = false,
+  showContentTypeBadge = false,
 }: PodcastEpisodeRowProps) {
   const { t } = useTranslation();
   const [thumbError, setThumbError] = useState(false);
@@ -119,7 +128,10 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
     ? formatRelativeTime(entry.publishedAt, t)
     : "";
   const hasMeta = Boolean(
-    feed?.title || relativeTime || durationLabel || entry.hasTranscript,
+    feed?.title ||
+      relativeTime ||
+      durationLabel ||
+      entry.hasTranscript,
   );
 
   const { position, total, completed } = useMemo(() => {
@@ -180,15 +192,30 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
       data-long-press-root
       data-testid="podcast-episode-row"
       className={cn(
-        "group flex cursor-pointer gap-3.5 rounded-2xl border border-border/50 bg-card p-3 shadow-sm transition-shadow hover:shadow-md sm:gap-4 sm:p-3.5",
-        // 选中态跟当前集走（暂停 / 刷新恢复后也保留），不只是正在播时
+        "group flex cursor-pointer rounded-2xl border transition-shadow",
+        "border-transparent bg-transparent",
+        !isCurrent && "hover:bg-item-hover",
+        compact ? "gap-2.5 p-2.5" : "gap-3.5 p-3 sm:gap-4 sm:p-3.5",
+        // 选中态跟当前集走（暂停 / 刷新恢复后也保留），不只是正在播时；
+        // 透明样式下选中只保留边框，不铺白底与投影。
         isCurrent && "border-primary/35",
       )}
       onClick={handleOpen}
     >
-      <R18Blur active={r18} className="flex flex-1 gap-3.5 sm:gap-4">
-        {/* 封面 88px */}
-        <div className="relative size-[72px] shrink-0 overflow-hidden rounded-xl bg-secondary sm:size-[88px]">
+      <R18Blur
+        active={r18}
+        className={cn(
+          "flex flex-1",
+          compact ? "gap-2.5" : "gap-3.5 sm:gap-4",
+        )}
+      >
+        {/* 封面 88px（紧凑态 64px） */}
+        <div
+          className={cn(
+            "relative shrink-0 overflow-hidden rounded-xl bg-secondary",
+            compact ? "size-[64px]" : "size-[72px] sm:size-[88px]",
+          )}
+        >
           {authedCover && !thumbError ? (
             <img
               src={authedCover}
@@ -223,7 +250,12 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
                 aria-hidden="true"
               />
             )}
-            <h3 className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold leading-snug text-foreground transition-colors group-hover:text-primary">
+            <h3
+              className={cn(
+                "line-clamp-2 min-w-0 flex-1 font-semibold leading-snug text-foreground transition-colors group-hover:text-primary",
+                compact ? "text-[14px]" : "text-[15px]",
+              )}
+            >
               {title}
             </h3>
             <EntryFeedbackButtons
@@ -234,7 +266,7 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
 
           {hasMeta && (
             <div className="mt-1 flex min-w-0 items-center gap-1 text-xs text-muted-foreground sm:gap-1.5">
-              {feed && (
+              {feed && !compact && (
                 <span className="hidden size-4 shrink-0 items-center justify-center rounded bg-secondary text-muted-foreground sm:flex">
                   <FeedIcon className="size-2.5" />
                 </span>
@@ -276,6 +308,18 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
                   <Captions className="size-3.5" aria-hidden="true" />
                 </span>
               )}
+            </div>
+          )}
+
+          <EntryBriefLine entryId={entry.id} dimmed={entry.read} />
+          {/* 推荐视图混排：视图标签 + 推荐理由标签（画像行）；普通视图 reasons 为空、不渲染 */}
+          {(showContentTypeBadge ||
+            (entry.reasons && entry.reasons.length > 0)) && (
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              {showContentTypeBadge && (
+                <ContentTypeBadge type={feed?.type ?? "podcast"} />
+              )}
+              <EntryReasonChips reasons={entry.reasons} />
             </div>
           )}
 
@@ -350,7 +394,12 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
 
       {/* 右侧：加入队列 + 播放钮（同一行、中心对齐；时长在元信息行） */}
       {onPlay && (
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+        <div
+          className={cn(
+            "flex shrink-0 items-center",
+            compact ? "flex-col gap-0.5" : "gap-1.5 sm:gap-2",
+          )}
+        >
           {entry.enclosureUrl && (
             <Button
               isIconOnly
@@ -362,7 +411,8 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
                   : t("podcast.add_to_queue")
               }
               className={cn(
-                "size-9 rounded-full text-muted-foreground",
+                "rounded-full text-muted-foreground",
+                compact ? "size-8" : "size-9",
                 inQueue && "bg-primary/10 text-primary",
               )}
               onPress={handleQueueClick}
@@ -382,7 +432,7 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
             aria-label={
               isPlayingThis ? t("podcast.pause") : t("podcast.play_episode")
             }
-            className="size-10 rounded-full"
+            className={cn("rounded-full", compact ? "size-9" : "size-10")}
             onPress={() => {
               if (preview) return;
               onPlay(entry, feed ?? undefined);

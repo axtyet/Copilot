@@ -404,7 +404,7 @@ export default function Backups() {
             </span>
           </label>
           {encrypt && (
-            <div className="space-y-2 pl-6">
+            <div className="space-y-2 ps-6">
               {savedSet && (
                 <label className="flex cursor-pointer items-center gap-2 text-[12px]">
                   <Checkbox checked={useSaved} disabled={busy} onChange={(e) => setUseSaved(e.target.checked)} />
@@ -539,7 +539,7 @@ export default function Backups() {
                     className="rounded-xl border border-line px-3 py-2.5"
                   >
                     <summary className="cursor-pointer break-all text-[12px]">
-                      <span className="mr-2 text-muted">
+                      <span className="me-2 text-muted">
                         {kinds[change.kind] || change.kind}
                       </span>
                       <span>

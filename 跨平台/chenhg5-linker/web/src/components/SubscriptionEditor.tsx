@@ -121,9 +121,9 @@ export function SubscriptionEditor({ sub, onClose, onDone }: { sub: Subscription
             <span className="w-24 shrink-0">{t("subEdit.name")}</span>
             <input className="field flex-1" data-sub-name value={name} maxLength={64} onChange={(e) => setName(e.target.value)} />
           </label>
-          {nameProblem && <div className="ml-[108px] mt-1 text-[12px] text-bad">{nameProblem}</div>}
+          {nameProblem && <div className="ms-[108px] mt-1 text-[12px] text-bad">{nameProblem}</div>}
           {newName && !nameProblem && follows.length > 0 && (
-            <div className="ml-[108px] mt-1.5 text-[12px] text-muted" data-sub-follows>
+            <div className="ms-[108px] mt-1.5 text-[12px] text-muted" data-sub-follows>
               {t("subEdit.nameFollows")}
               <ul className="mt-1 space-y-0.5">
                 {follows.map((c, i) => (
@@ -152,7 +152,7 @@ export function SubscriptionEditor({ sub, onClose, onDone }: { sub: Subscription
             <span className="w-24 shrink-0">{t("subEdit.ua")}</span>
             <input className="field min-w-0 flex-1 font-mono" data-sub-ua placeholder={t("subEdit.uaHint")} value={ua} maxLength={256} spellCheck={false} onChange={(e) => setUA(e.target.value)} />
           </label>
-          <div className="ml-[108px] mt-1 text-[12px] text-muted">{t("subEdit.uaNote")}</div>
+          <div className="ms-[108px] mt-1 text-[12px] text-muted">{t("subEdit.uaNote")}</div>
         </div>
         <div>
           <label className="flex items-center gap-3">
@@ -162,9 +162,9 @@ export function SubscriptionEditor({ sub, onClose, onDone }: { sub: Subscription
               <option value="system_proxy">{t("subEdit.viaSystem")}</option>
             </select>
           </label>
-          <div className="ml-[108px] mt-1 text-[12px] text-muted">{t("subEdit.viaNote")}</div>
+          <div className="ms-[108px] mt-1 text-[12px] text-muted">{t("subEdit.viaNote")}</div>
           {via === "system_proxy" && sub.update_via === "system_proxy" && viaFell[sub.update_via_note ?? ""] && (
-            <div className="ml-[108px] mt-1 text-[12px] text-warn" role="status" data-sub-via-note>
+            <div className="ms-[108px] mt-1 text-[12px] text-warn" role="status" data-sub-via-note>
               {t(viaFell[sub.update_via_note ?? ""])}
             </div>
           )}
@@ -223,7 +223,7 @@ export function SubscriptionEditor({ sub, onClose, onDone }: { sub: Subscription
             <ul className="max-h-56 overflow-y-auto py-1 text-[12px]">
               {preview?.nodes.map((n, i) => (
                 <li key={i} className={`flex items-center gap-2 px-3 py-1 ${n.kept ? "" : "text-muted line-through decoration-muted/60"}`}>
-                  <span className="truncate">{n.name}</span>
+                  <span dir="auto" className="truncate">{n.name}</span>
                   {n.name !== n.original && <span className="truncate text-muted no-underline">← {n.original}</span>}
                 </li>
               ))}

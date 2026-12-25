@@ -8,7 +8,7 @@ import (
 )
 
 func TestDoubleClickText(t *testing.T) {
-	for _, l := range []i18n.Lang{i18n.En, i18n.Zh, i18n.ZhTW} {
+	for _, l := range []i18n.Lang{i18n.En, i18n.Zh, i18n.ZhTW, i18n.Ru, i18n.Fa} {
 		if s := doubleClickText(l); !strings.Contains(s, "Linker_<version>_windows_") || !strings.Contains(s, "/releases/latest") {
 			t.Errorf("%s: %q", l, s)
 		}

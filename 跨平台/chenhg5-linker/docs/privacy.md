@@ -42,7 +42,7 @@ When you ask Linker (desktop only) to check which services work through your lin
 
 When you ask Linker (Sites › Check, `linker route check`, or an agent through `check_routes`) where common sites go, it visits a fixed list of sites the way an app on this computer would, through Linker's own proxy port, so your rules, mode and chosen lines decide the path. Nothing runs on its own.
 
-- The sites: `www.baidu.com`, `www.bilibili.com`, `www.google.com`, `www.youtube.com`, `github.com`, `chatgpt.com` and `claude.ai`, or the ones you pick.
+- The sites: `www.google.com`, `www.youtube.com`, `github.com`, `chatgpt.com` and `claude.ai`, and those of the countries your rules send directly: `www.baidu.com` and `www.bilibili.com` (China, also when your rules name none of the three), `ya.ru` and `vk.com` (Russia), `www.digikala.com` and `www.aparat.com` (Iran). Or the ones you pick.
 - Each site gets at most 3 small requests: a secure (TLS) connection and one `HEAD /` request with a plain browser User-Agent, no cookies, accounts or history; the answer's body is not read. Each site sees the address of the line its traffic used (or yours, where it goes directly), as for any visit.
 - Linker asks no other service anything for this check: it does not look up where your own connection is. Whether a hint applies is decided from your rules alone.
 - The last result (per site: reached or not, the HTTP status, the time, the rule and line) is kept in memory only, until Linker stops.

@@ -18,7 +18,7 @@
  *    6 条并发，第 6 条一开设置页就卡 45 秒（§2.50 实测）；
  * 3. **有界在飞**：warm 是 fire-and-forget，并发池限不住后端压力 —— 一屏 50 条全发出去
  *    就是 50 个后台翻译任务同时跑（免费通道会直接被限流）。这里用**在飞上限**
- *    （并发档位 × 2）卡住；一条翻好被收回，**立刻**补下一条（不等固定节拍）；
+ *    （固定并发 5 × 2）卡住；一条翻好被收回，**立刻**补下一条（不等固定节拍）；
  * 4. **回收**：每 `POLL_INTERVAL_MS` 把在飞的批量读一次缓存，读到就写进
  *    `translation-store`（卡片立刻换成译文）；超时仍未出译文就放弃（下次进列表重来）。
  *
@@ -40,8 +40,8 @@ import type { Entry, Feed } from "@/types/api";
 
 /** 单批读上限：与后端 `aiTranslationBatchLimit`（200）对齐，列表一屏 50 够用 */
 const BATCH_SIZE = 50;
-/** 默认并发档位（沿用设置里的「预载并发」） */
-export const DEFAULT_LIST_TRANSLATE_CONCURRENCY = 3;
+/** 固定并发 5（原「预载并发数」设置项已移除，统一固定档） */
+export const DEFAULT_LIST_TRANSLATE_CONCURRENCY = 5;
 export const MAX_LIST_TRANSLATE_CONCURRENCY = 5;
 /** 每个并发档位允许几条同时在飞（warm 是 fire-and-forget，必须自己卡住后端压力） */
 const INFLIGHT_PER_WORKER = 2;
@@ -65,7 +65,7 @@ interface UseListTranslationsOptions {
   enabled: boolean;
   /** 换列表 / 换视图时变，用来把本轮在跑的一切撤掉 */
   resetKey: string;
-  /** 并发档位（沿用「预载并发」设置项，1~5） */
+  /** 并发档位（原「预载并发数」设置项已移除，默认固定 5，1~5） */
   concurrency?: number;
 }
 
@@ -172,7 +172,7 @@ function clampConcurrency(value: number | undefined): number {
   );
 }
 
-/** 在飞上限：并发档位 × 每档 2 条（3 档 ⇒ 6 条同时在后台翻） */
+/** 在飞上限：并发档位 × 每档 2 条（固定 5 档 ⇒ 10 条同时在后台翻） */
 export function listTranslationInflightLimit(concurrency?: number): number {
   return clampConcurrency(concurrency) * INFLIGHT_PER_WORKER;
 }

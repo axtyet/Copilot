@@ -75,7 +75,7 @@ export function LinesFromSwitch() {
                 key={o.id || "all"}
                 role="radio"
                 aria-checked={o.id === cur}
-                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-fg/[0.05] ${o.id === cur ? "font-medium" : ""}`}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-[13px] hover:bg-fg/[0.05] ${o.id === cur ? "font-medium" : ""}`}
                 onClick={() => {
                   p.close(true);
                   use(o.id);
@@ -83,7 +83,7 @@ export function LinesFromSwitch() {
                 data-source={o.id || "all"}
               >
                 <span className="flex w-4 shrink-0 justify-center text-accent">{o.id === cur && <Check size={14} />}</span>
-                <span className="min-w-0 flex-1 truncate">{o.label}</span>
+                <span dir="auto" className="min-w-0 flex-1 truncate">{o.label}</span>
                 <span className="shrink-0 text-[12px] tabular-nums text-muted">{o.lines}</span>
               </button>
             ))}

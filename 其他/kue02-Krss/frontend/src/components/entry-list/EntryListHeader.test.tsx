@@ -505,3 +505,10 @@ describe("EntryListHeader 推荐视图（v3 验收返工：回归普通未读切
     expect(onToggleUnreadOnly).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("EntryListHeader 通知卡片样式切换已移除", () => {
+  it("通知视图不再渲染新/旧样式切换按钮（只保留新样式）", () => {
+    render(<EntryListHeader {...baseProps} />);
+    expect(screen.queryByTestId("notification-style-toggle")).toBeNull();
+  });
+});

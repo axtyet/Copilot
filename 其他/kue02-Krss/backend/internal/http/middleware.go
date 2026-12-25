@@ -114,56 +114,63 @@ func JWTAuthMiddleware(authService service.AuthService, opts ...AuthOption) echo
 				return next(c)
 			}
 
-			var token string
+			path := c.Request().URL.Path
 
-			// Try Authorization header first
-			authHeader := c.Request().Header.Get("Authorization")
-			if authHeader != "" {
+			// Authorization: Bearer 头里的 token（有则优先作为第一候选）。
+			var headerToken string
+			if authHeader := c.Request().Header.Get("Authorization"); authHeader != "" {
 				parts := strings.SplitN(authHeader, " ", 2)
-				if len(parts) == 2 && strings.ToLower(parts[0]) == "bearer" {
-					token = parts[1]
+				if len(parts) == 2 && strings.ToLower(parts[0]) == "bearer" && parts[1] != "" {
+					headerToken = parts[1]
 				}
 			}
 
 			// 插件进程的数据通道：带 X-Krss-Plugin-Token 且路径是 /api/plugins/<id>/data/…
 			// token 换回的 id 必须与路径一致（一枚 token 只能碰自己那一行）。
-			if token == "" && options.plugintTokens != nil {
+			// 沿用原语义：只在没有 Authorization bearer token 时走插件分支。
+			if headerToken == "" && options.plugintTokens != nil {
 				if pluginToken := strings.TrimSpace(c.Request().Header.Get("X-Krss-Plugin-Token")); pluginToken != "" {
-					if pathID, ok := pluginDataPathID(c.Request().URL.Path); ok {
+					if pathID, ok := pluginDataPathID(path); ok {
 						if id, valid := options.plugintTokens(pluginToken); valid && id == pathID {
 							return next(c)
 						}
 						logger.Warn("plugin data token rejected",
 							"module", "http", "action", "request", "resource", "auth", "result", "failed",
-							"path", c.Request().URL.Path, "remote_ip", c.RealIP())
+							"path", path, "remote_ip", c.RealIP())
 						return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid plugin token"})
 					}
 				}
 			}
 
-			// Fallback to cookie (for image/resource requests)
-			if token == "" {
-				if cookie, err := c.Cookie(AuthCookieName); err == nil && cookie.Value != "" {
-					token = cookie.Value
+			// 媒体代理路径才认查询串 token（issue #13）：App 自定义 scheme 里 <video>/<audio>
+			// 带不了 Authorization 头、跨站也不带 cookie，只能把 token 拼在 src 上。范围严格
+			// 限定在只读的 /api/proxy/image/*，其它接口不认 query token；访问日志只记 path，不落查询串。
+			isMediaProxy := strings.HasPrefix(path, "/api/proxy/image/")
+
+			// 候选顺序：Authorization → cookie → （仅媒体路径）query token。
+			// 按顺序取第一个能通过校验的；任一来源有效即放行，且**不清 cookie**（cookie 失效
+			// 只是被其它来源替代，不该把浏览器里的登录态抹掉）；全部无效才 401 并清 cookie。
+			var candidates []string
+			if headerToken != "" {
+				candidates = append(candidates, headerToken)
+			}
+			if cookie, err := c.Cookie(AuthCookieName); err == nil && cookie.Value != "" {
+				candidates = append(candidates, cookie.Value)
+			}
+			if isMediaProxy {
+				if q := strings.TrimSpace(c.QueryParam("token")); q != "" {
+					candidates = append(candidates, q)
 				}
 			}
 
-			// 媒体代理路径的查询串 token（issue #13）：App 自定义 scheme 里 <audio> 带不了
-			// Authorization 头、跨站也不带 cookie，只能把 token 拼在 src 上。范围严格限定在
-			// 只读的 /api/proxy/image/*（音频与图片共用），其它接口不认 query token；
-			// 访问日志只记 path，不落查询串。
-			if token == "" && strings.HasPrefix(c.Request().URL.Path, "/api/proxy/image/") {
-				token = strings.TrimSpace(c.QueryParam("token"))
-			}
-
-			if token == "" {
+			if len(candidates) == 0 {
 				logger.Warn("auth missing",
 					"module", "http",
 					"action", "request",
 					"resource", "auth",
 					"result", "failed",
 					"method", c.Request().Method,
-					"path", c.Request().URL.Path,
+					"path", path,
 					"remote_ip", c.RealIP(),
 				)
 				return c.JSON(http.StatusUnauthorized, map[string]string{
@@ -171,9 +178,21 @@ func JWTAuthMiddleware(authService service.AuthService, opts ...AuthOption) echo
 				})
 			}
 
-			// Validate token
-			valid, err := authService.ValidateToken(token)
-			if err != nil || !valid {
+			valid := false
+			var lastErr error
+			for _, token := range candidates {
+				ok, err := authService.ValidateToken(token)
+				if err != nil {
+					lastErr = err
+					continue
+				}
+				if ok {
+					valid = true
+					break
+				}
+			}
+
+			if !valid {
 				clearAuthCookie(c)
 				logger.Warn("auth invalid",
 					"module", "http",
@@ -181,8 +200,9 @@ func JWTAuthMiddleware(authService service.AuthService, opts ...AuthOption) echo
 					"resource", "auth",
 					"result", "failed",
 					"method", c.Request().Method,
-					"path", c.Request().URL.Path,
+					"path", path,
 					"remote_ip", c.RealIP(),
+					"error", lastErr,
 				)
 				return c.JSON(http.StatusUnauthorized, map[string]string{
 					"error": "invalid token",

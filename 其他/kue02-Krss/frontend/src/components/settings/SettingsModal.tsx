@@ -12,8 +12,7 @@ import {
 import { GeneralSettings } from "./tabs/GeneralSettings";
 import { AppearanceSettings } from "./tabs/AppearanceSettings";
 import { DataControl } from "./tabs/DataControl";
-import { FeedsSettings } from "./tabs/FeedsSettings";
-import { FoldersSettings } from "./tabs/FoldersSettings";
+import { FeedsFoldersSettings } from "./tabs/FeedsFoldersSettings";
 import { AISettings } from "./tabs/AISettings";
 import { PluginsSettings } from "./tabs/PluginsSettings";
 import { AutomationSettings } from "./tabs/AutomationSettings";
@@ -37,11 +36,28 @@ export type SettingsTab =
   | "ai"
   | "plugins"
   | "data"
-  | "feeds"
-  | "folders"
+  | "feeds-folders"
   | "automation"
   | "advanced"
   | "about";
+
+/** 「订阅与文件夹」合并页的两个分段 */
+export type FeedsFoldersSegment = "feeds" | "folders";
+
+/**
+ * 深链入口：旧的 `feeds` / `folders` 标签已并入 `feeds-folders`。
+ * 调用方（含旧测试/旧入口）仍可传 `feeds` / `folders`，落到合并页并切到对应分段。
+ */
+export type SettingsTabDeepLink = SettingsTab | "feeds" | "folders";
+
+export function resolveSettingsTabDeepLink(tab: SettingsTabDeepLink): {
+  tab: SettingsTab;
+  segment?: FeedsFoldersSegment;
+} {
+  if (tab === "feeds") return { tab: "feeds-folders", segment: "feeds" };
+  if (tab === "folders") return { tab: "feeds-folders", segment: "folders" };
+  return { tab };
+}
 
 /**
  * 设置标签的显示顺序 —— 按「用得多少」排，不是按模块新旧：
@@ -51,8 +67,7 @@ export type SettingsTab =
  */
 export const SETTINGS_TAB_ORDER: SettingsTab[] = [
   "appearance",
-  "feeds",
-  "folders",
+  "feeds-folders",
   "general",
   "ai",
   "plugins",
@@ -71,8 +86,7 @@ export const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTab, string> = {
   ai: "settings.ai",
   plugins: "plugins.title",
   data: "settings.data",
-  feeds: "settings.subscriptions",
-  folders: "settings.folders",
+  "feeds-folders": "settings.subscriptions_and_folders",
   automation: "automation.title",
   advanced: "settings.advanced",
   about: "settings.about",
@@ -86,6 +100,8 @@ interface SettingsModalProps {
 export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const [feedsFoldersSegment, setFeedsFoldersSegment] =
+    useState<FeedsFoldersSegment>("feeds");
   const consumeInitialTab = useSettingsModalStore((state) => state.consumeInitialTab);
   const isMobile = useIsMobile();
   /**
@@ -217,7 +233,9 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
     }
     const requested = consumeInitialTab();
     if (requested !== null) {
-      setActiveTab(requested);
+      const resolved = resolveSettingsTabDeepLink(requested);
+      setActiveTab(resolved.tab);
+      if (resolved.segment) setFeedsFoldersSegment(resolved.segment);
     } else if (!wasOpenRef.current) {
       setActiveTab("general");
     }
@@ -240,10 +258,13 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
         return <AutomationSettings />;
       case "data":
         return <DataControl />;
-      case "feeds":
-        return <FeedsSettings />;
-      case "folders":
-        return <FoldersSettings />;
+      case "feeds-folders":
+        return (
+          <FeedsFoldersSettings
+            segment={feedsFoldersSegment}
+            onSegmentChange={setFeedsFoldersSegment}
+          />
+        );
       case "advanced":
         return <AdvancedSettings />;
       case "about":
@@ -269,10 +290,8 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
         return t("automation.title");
       case "data":
         return t("settings.data");
-      case "feeds":
-        return t("settings.subscriptions");
-      case "folders":
-        return t("settings.folders");
+      case "feeds-folders":
+        return t("settings.subscriptions_and_folders");
       case "advanced":
         return t("settings.advanced");
       case "about":
@@ -285,6 +304,11 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
   const tabs: { id: SettingsTab; label: string }[] = SETTINGS_TAB_ORDER.map(
     (id) => ({ id, label: t(SETTINGS_TAB_LABEL_KEYS[id]) }),
   );
+
+  // 外观 / 订阅与文件夹自带「固定子标签条 + 独立滚动正文」两段结构：
+  // 不再塞进全局滚动容器，否则子标签条只能 sticky 贴在滚动区里、滚动时会盖住首屏内容。
+  const usesSplitContentLayout =
+    activeTab === "appearance" || activeTab === "feeds-folders";
 
   // Mobile layout
   if (isMobile) {
@@ -340,7 +364,16 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
             </div>
 
             {/* Content */}
-            <div className="min-h-0 flex-1 overflow-auto px-4 py-4">
+            <div
+              data-testid="settings-content"
+              data-layout={usesSplitContentLayout ? "split" : "scroll"}
+              className={cn(
+                "min-h-0 flex-1",
+                usesSplitContentLayout
+                  ? "flex flex-col overflow-hidden"
+                  : "overflow-auto px-4 py-4",
+              )}
+            >
               {renderContent()}
             </div>
             {unsavedDialog}
@@ -409,7 +442,16 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
             </div>
 
             {/* Content */}
-            <div className="flex-1 overflow-auto px-6 py-4">
+            <div
+              data-testid="settings-content"
+              data-layout={usesSplitContentLayout ? "split" : "scroll"}
+              className={cn(
+                "min-h-0 flex-1",
+                usesSplitContentLayout
+                  ? "flex flex-col overflow-hidden"
+                  : "overflow-auto px-6 py-4",
+              )}
+            >
               {renderContent()}
             </div>
             {unsavedDialog}

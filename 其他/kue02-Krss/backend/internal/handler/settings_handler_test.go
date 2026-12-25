@@ -721,3 +721,51 @@ func TestSettingsHandler_UseProxyRoundTrip(t *testing.T) {
 		Return(&service.AISettings{Provider: "openai", BaseURL: "https://api.openai.com/v1", Model: "gpt-4"}, nil)
 	require.NoError(t, h.UpdateAISettings(cPut))
 }
+
+// 推荐视图两个新场景（画像生成 / 阅读判定）：GET 原样带出，PUT 透传给 service。
+func TestSettingsHandler_RecommendAIScenesRoundTrip(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockSettingsService(ctrl)
+	h := handler.NewSettingsHandlerHelper(mockService, nil)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/settings/ai", nil)
+	c, rec := newTestContext(e, req)
+	mockService.EXPECT().GetAISettings(gomock.Any()).Return(&service.AISettings{
+		Provider:              "compatible",
+		Model:                 "chat-model",
+		SceneRecommendProfile: "provider:chat#deepseek-chat",
+		SceneRecommendJudge:   "provider:ts",
+	}, nil)
+	require.NoError(t, h.GetAISettings(c))
+	var resp handler.AISettingsResponse
+	assertJSONResponse(t, rec, http.StatusOK, &resp)
+	require.Equal(t, "provider:chat#deepseek-chat", resp.SceneRecommendProfile)
+	require.Equal(t, "provider:ts", resp.SceneRecommendJudge)
+
+	reqBody := map[string]interface{}{
+		"provider":              "openai",
+		"baseUrl":               "https://api.openai.com/v1",
+		"model":                 "gpt-4",
+		"sceneRecommendProfile": "provider:chat#deepseek-chat",
+		"sceneRecommendJudge":   "provider:ts",
+		"useProxy":              true,
+	}
+	reqPut := newJSONRequest(http.MethodPut, "/settings/ai", reqBody)
+	cPut, recPut := newTestContext(e, reqPut)
+	mockService.EXPECT().
+		SetAISettings(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, settings *service.AISettings) error {
+			require.Equal(t, "provider:chat#deepseek-chat", settings.SceneRecommendProfile)
+			require.Equal(t, "provider:ts", settings.SceneRecommendJudge)
+			return nil
+		})
+	mockService.EXPECT().
+		GetAISettings(gomock.Any()).
+		Return(&service.AISettings{Provider: "openai"}, nil)
+	require.NoError(t, h.UpdateAISettings(cPut))
+	var updated handler.AISettingsResponse
+	assertJSONResponse(t, recPut, http.StatusOK, &updated)
+}

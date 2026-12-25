@@ -423,12 +423,15 @@ export default function Settings() {
           )}
           <Row find={words.lang} title={t("set.lang")} hint={t("set.lang.hint")}>
             <Segmented<LangPref>
+              compact
               value={pref}
               options={[
                 { value: "system", label: t("set.lang.system") },
                 { value: "zh", label: "简体中文" },
                 { value: "zh-TW", label: "繁體中文" },
                 { value: "en", label: "English" },
+                { value: "ru", label: "Русский" },
+                { value: "fa", label: "فارسی" },
               ]}
               onChange={setPref}
             />

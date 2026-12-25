@@ -33,9 +33,9 @@ import {
 } from "@/services/entry-prefetch-plan";
 import type { Entry, Feed } from "@/types/api";
 
-/** 默认并发：正文抓取是网络往返，摘要/翻译是模型往返，都不适合一屏几十条齐发 */
-export const DEFAULT_PREFETCH_CONCURRENCY = 2;
-/** 上限（设置项档到 5 就不再加了 —— 再高对模型通道没有意义） */
+/** 固定并发（2026-12-25 起设置项已移除，统一固定为 5）：正文抓取是网络往返，摘要/翻译是模型往返，都不适合一屏几十条齐发 */
+export const DEFAULT_PREFETCH_CONCURRENCY = 5;
+/** 上限（设置项已移除，固定档 5 即上限 —— 再高对模型通道没有意义） */
 export const MAX_PREFETCH_CONCURRENCY = 5;
 
 /** 视口预热距离：比 `useScrollMarkRead` 的判定带更远，让请求在用户点到之前就跑完 */

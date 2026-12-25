@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Krss 设置页精简 · 草图 A：删 / 并 / 收 筛选清单</title>
+<style>
+  :root{
+    --ink:#09090b;
+    --ink-2:#27272a;
+    --muted:#66666e;
+    --muted-2:#767169;
+    --line:#e8e5df;
+    --line-2:#f0eee9;
+    --paper:#ffffff;
+    --canvas:#f7f5f0;
+    --soft:#f3f1ec;
+    --soft-2:#faf9f6;
+    --accent:#cc3a1d;
+    --r:18px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--canvas);color:var(--ink);
+    font-family:"MiSans VF","MiSans","PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  }
+  .tnum{font-variant-numeric:tabular-nums}
+  .doc{
+    max-width:1120px;margin:32px auto 56px;background:var(--paper);
+    border:1px solid var(--line);border-radius:var(--r);
+    padding:52px 60px 46px;
+  }
+  .meta{
+    display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    font-size:12px;color:var(--muted);letter-spacing:.04em;text-transform:uppercase;
+  }
+  .meta .dot{width:4px;height:4px;border-radius:999px;background:var(--accent)}
+  .meta .spacer{flex:1}
+  h1{
+    font-size:30px;line-height:1.25;letter-spacing:-.02em;font-weight:650;
+    margin:16px 0 10px;
+  }
+  .lead{font-size:14.5px;line-height:1.75;color:var(--muted);margin:0;max-width:820px}
+  .lead b{color:var(--ink);font-weight:550}
+
+  .stats{
+    display:grid;grid-template-columns:repeat(4,1fr);gap:0;
+    border-top:1px solid var(--line);border-bottom:1px solid var(--line);
+    margin:30px 0 8px;
+  }
+  .stat{padding:18px 20px 17px;box-shadow:-1px 0 0 var(--line-2)}
+  .stat:first-child{box-shadow:none;padding-left:0}
+  .stat .num{font-size:32px;line-height:1.05;font-weight:650;letter-spacing:-.03em}
+  .stat .num small{font-size:13px;color:var(--muted-2);font-weight:450;letter-spacing:0;margin-left:5px}
+  .stat .lbl{font-size:12px;color:var(--muted);margin-top:7px;line-height:1.5}
+
+  section{padding-top:34px;margin-top:34px;border-top:1px solid var(--line)}
+  section.first{border-top:0;margin-top:0;padding-top:26px}
+  .sec-kicker{
+    display:flex;align-items:center;gap:10px;font-size:12px;color:var(--muted-2);
+    letter-spacing:.06em;text-transform:uppercase;font-variant-numeric:tabular-nums;margin-bottom:7px;
+  }
+  h2{font-size:20px;line-height:1.35;letter-spacing:-.01em;font-weight:620;margin:0 0 6px}
+  .sec-desc{font-size:13px;line-height:1.7;color:var(--muted);margin:0 0 16px;max-width:860px}
+  h3{font-size:14px;font-weight:600;margin:22px 0 9px;letter-spacing:-.005em}
+  h3 .count{font-size:12px;color:var(--muted-2);font-weight:450;margin-left:6px;font-variant-numeric:tabular-nums}
+
+  table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.55}
+  th{
+    text-align:left;font-size:12px;font-weight:500;color:var(--muted-2);
+    padding:8px 12px 8px 0;border-bottom:1px solid var(--line);
+    letter-spacing:.03em;white-space:nowrap;
+  }
+  td{padding:11px 12px 11px 0;border-bottom:1px solid var(--line-2);vertical-align:top;color:var(--ink-2)}
+  tr:last-child td{border-bottom:0}
+  td:first-child{color:var(--ink);font-weight:520}
+  td.dim{color:var(--muted)}
+  td.nowrap{white-space:nowrap}
+  .sub{display:block;font-size:12px;color:var(--muted);font-weight:400;margin-top:2px;line-height:1.5}
+
+  .tag{
+    display:inline-flex;align-items:center;height:21px;padding:0 7px;border-radius:6px;
+    font-size:12px;font-weight:500;letter-spacing:.02em;white-space:nowrap;
+  }
+  .tag.del{background:var(--ink);color:#fff}
+  .tag.merge{border:1px solid var(--ink);color:var(--ink)}
+  .tag.fold{border:1px dashed var(--muted-2);color:var(--muted)}
+  .tag.keep{background:var(--soft);color:var(--ink-2);border:1px solid var(--line)}
+  .tag.ok{background:var(--accent);color:#fff}
+  .tag.pending{border:1px dashed var(--muted-2);color:var(--muted)}
+  .strike{text-decoration:line-through;text-decoration-color:var(--accent);text-decoration-thickness:1.5px;color:var(--muted)}
+  .strike code{text-decoration:line-through;text-decoration-color:var(--accent)}
+  .resolved{display:block;margin-top:5px;padding:7px 10px;border-radius:8px;background:var(--soft-2);border:1px solid var(--line-2);font-size:12px;line-height:1.65;color:var(--muted);font-weight:400}
+  .resolved b{color:var(--ink-2);font-weight:550}
+
+  .decision{
+    margin:20px 0 4px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;
+    background:var(--soft-2);font-size:12.5px;line-height:1.7;color:var(--muted);
+  }
+  .decision .dh{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;color:var(--ink)}
+  .decision .dh b{font-weight:600;font-size:13px}
+  .decision ul{margin:0;padding:0;list-style:none;display:grid;grid-template-columns:1fr 1fr;gap:5px 20px}
+  .decision li{padding-left:14px;position:relative}
+  .decision li::before{content:"";position:absolute;left:0;top:8px;width:5px;height:5px;border-radius:999px;background:var(--accent)}
+  .decision .legend{display:flex;flex-wrap:wrap;gap:8px 14px;margin-top:10px;padding-top:9px;border-top:1px solid var(--line-2);font-size:12px}
+  .decision .legend .lg{display:inline-flex;align-items:center;gap:6px}
+  @media (max-width:900px){.decision ul{grid-template-columns:1fr}}
+
+  .note{
+    border-left:2px solid var(--ink);padding:2px 0 2px 14px;margin:16px 0 0;
+    font-size:12.5px;line-height:1.75;color:var(--muted);max-width:880px;
+  }
+  .note b{color:var(--ink-2);font-weight:550}
+  .note code, td code{
+    font-family:"SFMono-Regular",ui-monospace,Menlo,Consolas,monospace;
+    font-size:12px;background:var(--soft);border-radius:4px;padding:1px 5px;color:var(--ink-2);
+  }
+  .inline-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .chip{
+    display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;
+    border:1px solid var(--line);border-radius:8px;font-size:12px;color:var(--ink-2);background:var(--paper);
+  }
+  .chip.off{border-style:dashed;color:var(--muted)}
+  .chip b{font-weight:550}
+
+  .compare{
+    display:grid;grid-template-columns:1fr 1fr;gap:0;
+    border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-top:6px;
+  }
+  .compare > div{padding:16px 18px;border-left:1px solid var(--line)}
+  .compare > div:first-child{border-left:0}
+  .compare .k{font-size:12px;color:var(--muted-2);letter-spacing:.04em;margin-bottom:6px}
+  .compare .h{font-size:20px;font-weight:620;letter-spacing:-.02em;line-height:1.2}
+  .compare .h small{font-size:12px;color:var(--muted);font-weight:450;margin-left:4px;letter-spacing:0}
+  .compare ul{margin:0;padding:0;list-style:none;font-size:12.5px;line-height:1.9;color:var(--muted)}
+  .compare li b{color:var(--ink-2);font-weight:540}
+
+  .ask{margin-top:8px;padding:0;list-style:none;counter-reset:ask}
+  .ask li{
+    counter-increment:ask;position:relative;padding:10px 0 10px 34px;
+    border-bottom:1px solid var(--line-2);font-size:13.5px;line-height:1.65;color:var(--ink-2);
+  }
+  .ask li:last-child{border-bottom:0}
+  .ask li::before{
+    content:counter(ask);position:absolute;left:0;top:10px;width:22px;height:22px;
+    border:1px solid var(--line);border-radius:7px;display:flex;align-items:center;justify-content:center;
+    font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;
+  }
+  .ask li b{font-weight:550;color:var(--ink)}
+
+  footer{
+    margin-top:40px;padding-top:16px;border-top:1px solid var(--line);
+    display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;
+    font-size:12px;color:var(--muted-2);line-height:1.7;
+  }
+  @media (max-width:900px){
+    .doc{margin:0;border-radius:0;border:0;padding:28px 20px 30px}
+    .stats{grid-template-columns:1fr 1fr}
+    .stat:nth-child(3){box-shadow:none;padding-left:0;border-top:1px solid var(--line-2)}
+    .stat:nth-child(4){border-top:1px solid var(--line-2)}
+    .compare{grid-template-columns:1fr}
+    .compare > div + div{border-left:0;border-top:1px solid var(--line)}
+    table{font-size:12.5px}
+    .table-scroll{overflow-x:auto}
+  }
+</style>
+</head>
+<body>
+<main class="doc">
+  <div class="meta">
+    <span>Krss · 设置页精简</span>
+    <span class="dot"></span>
+    <span>草图 A · 筛选清单</span>
+    <span class="spacer"></span>
+    <span class="tnum">2026-12-25 · 第一 / 二批已拍板 · 子树实施</span>
+  </div>
+
+  <h1>先筛选：哪些删、哪些并、哪些收起来</h1>
+  <p class="lead">
+    目标只有一个：<b>让设置页更少、更短、更直白</b>。这一页只回答“留下什么、去掉什么、挪到哪里”，
+    不写最终视觉。筛选确认后，再看草图 B（最终样式）。所有「现在」的数字来自 main（<code>e58607d7</code>）
+    在 1440×900 下的实测滚动高度。
+  </p>
+
+  <div class="decision" id="decision">
+    <div class="dh"><span class="tag ok">k 已拍板</span><b>第一 / 二批 · 已实施（2026-12-25）</b><span>第一批基线 <code>c74d9faf</code> · 第二批基线 <code>de91e9b5</code> · 隔离子树</span></div>
+    <ul>
+      <li><span class="strike">通知视图只留新样式：删旧样式全套、顶栏 / 移动端切换入口、<code>notificationCardStyle</code>、通知「长贴自动展开」与「折叠行数」；<b>正文显示位置保留并并入新样式</b>（时间轴与卡片流都支持卡片内 / 悬停浮块两档）</span></li>
+      <li><span class="strike">「预载并发数」统一固定为 <b>5</b> 后删除设置项（默认值 / 回退值 / 预载与列表翻译并发全部统一为 5）</span></li>
+      <li><span class="strike">「减少动态效果」<b>保留开关</b>，上方加「将在下一版本中删除，如果你需要就提 Issue 来保留」+ Issue 链接</span></li>
+      <li><span class="strike">图二 4 个保留项：代码块行号 / 引文样式 / 第一栏订阅外观 / 实验性设置 ×5</span> <span class="tag keep">保留 · 已落位</span> 全部保留不删；第二批已归位（代码块行号 / 引文样式 / 第一栏订阅外观 → 外观 · 阅读；实验性设置 ×5 → 高级原位），详见下方「已拍板 · 保留并落位」块</li>
+      <li><span class="strike">合并「订阅」+「文件夹」为「订阅与文件夹」标签，顶部分段切换「订阅源 / 文件夹」；旧 <code>feeds</code> / <code>folders</code> 深链落到对应分段</span></li>
+      <li><span class="strike">合并「按来源覆盖」+「域名代理规则」为同一张「代理规则」卡（按来源覆盖入口 + 域名规则列表 + 添加规则）</span></li>
+      <li><span class="strike"><b>第二批</b> · 外观 5188px 单页 → 3 个子标签「主题 / 阅读 / 视图」，顶部全宽分段切换</span></li>
+      <li><span class="strike"><b>第二批</b> · 按视图设置：6 张堆叠卡 → 视图分段条 + 单面板 +「更多细节」折叠（默认收起）；通知「正文显示位置」放在常驻行，不埋进细节</span></li>
+      <li><span class="strike"><b>第二批</b> · 分类视图 / 文章工具栏 → 一行入口弹层编辑；移动端样式 → 阅读子标签内折叠卡（默认收起）</span></li>
+      <li><span class="strike"><b>第二批</b> · 图二 4 个保留项落位：代码块行号 / 引文样式 / 第一栏订阅外观 → 外观 · 阅读；实验性设置 ×5 → 高级原位（减少动态效果也留在阅读）</span></li>
+      <li><span class="tag pending">未做 · 待拍板</span> 通用 · 高级 / AI / 网络 / 高级 / 数据 收拢、数据控制 + 关于合并、侧栏 9 标签分组；圆角三合一、视图切换合并、清理缓存 5 → 1</li>
+    </ul>
+    <div class="legend">
+      <span class="lg"><span class="tag del">删除 · 已确认</span> 已拍板删除 / 已实施，原文画删除线</span>
+      <span class="lg"><span class="tag ok">已确认 / 已实施</span> 已拍板合并 / 调整 / 收拢并改完（含第二批），原文画删除线</span>
+      <span class="lg"><span class="tag keep">保留 · 已落位</span> 图二拍板保留的项单列一块，原文画删除线表示已归位（不删除）</span>
+      <span class="lg"><span class="tag keep">保留</span> 保留不动，不画线</span>
+      <span class="lg"><span class="tag pending">待拍板</span> 未拍板或后续批次，保持原样不画线</span>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat">
+      <div class="num tnum">11 → 10<small>标签页（本轮）</small></div>
+      <div class="lbl">已确认并实施：订阅 + 文件夹合并；数据控制 + 关于合并、侧栏分组标题待拍板</div>
+    </div>
+    <div class="stat">
+      <div class="num tnum">5188<small>px → 3 子标签</small></div>
+      <div class="lbl">第二批已实施：外观拆成「主题 / 阅读 / 视图」；按视图设置 6 卡 → 视图分段条 + 单面板 +「更多细节」折叠</div>
+    </div>
+    <div class="stat">
+      <div class="num tnum">4<small>项删除（已拍板）</small></div>
+      <div class="lbl">通知旧样式专属 3 项（顶栏切换入口 · 长贴自动展开 · 折叠行数）+ 预载并发数（改 5 后删）；图二 4 个保留项已落位（见保留块），其余删除项待拍板</div>
+    </div>
+    <div class="stat">
+      <div class="num tnum">6 → 2<small>组已确认合并</small></div>
+      <div class="lbl">已实施：订阅 + 文件夹、代理规则；收拢已实施外观三子标签、按视图单面板、分类视图 / 文章工具栏 / 移动端样式 3 处；其余合并与收拢待拍板</div>
+    </div>
+  </div>
+
+  <section class="first">
+    <h2>通知视图：只留新样式，连带删掉旧样式专属项</h2>
+    <p class="sec-desc">
+      新样式固定为「标题 + 一句话摘要 + 展开箭头」。旧样式（classic）的渲染分支、状态、文案、设置项一起清掉，
+      不做“隐藏入口”的假保留。
+    </p>
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th style="width:30%">位置 / 名称</th><th style="width:22%">现在是什么</th><th>处理</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="strike">通知视图 · 顶栏 / 移动端菜单「目前样式 ↔ 新样式」切换按钮</span><span class="sub strike">EntryListHeader · notificationCardStyle</span></td>
+          <td class="dim">手动切换两套卡片</td>
+          <td><span class="tag del">删除 · 已确认</span> 已实施：固定新样式；删除 <code>notificationCardStyle</code> 键、classic 分支、顶栏与移动端菜单入口及对应文案</td>
+        </tr>
+        <tr>
+          <td><span class="strike">外观 → 通知 → 正文显示位置</span><span class="sub strike">卡片内 / 悬停浮块</span></td>
+          <td class="dim">原仅旧样式生效</td>
+          <td><span class="tag ok">已改完 · 并入新样式</span> <code>notificationBodyOnHover</code> 不删；已解除新样式禁用，时间轴与卡片流都支持「卡片内 / 悬停浮块」两档，触屏沿用 inline 兜底；<b>第二批落位：外观 → 视图 → 按视图设置 → 通知面板常驻行</b>（不埋进「更多细节」）；新样式默认观感（标题 + 一句话摘要 + 展开箭头）不变</td>
+        </tr>
+        <tr>
+          <td><span class="strike">外观 → 通知 → 长贴自动展开</span></td>
+          <td class="dim">modern 下已被强制关闭</td>
+          <td><span class="tag del">删除 · 已确认</span> 已实施：删除通知专属 <code>expandLongByView.notification</code> 行与值，只保留社交视图的「长贴自动展开」</td>
+        </tr>
+        <tr>
+          <td><span class="strike">外观 → 通知 → 折叠行数</span><span class="sub strike">1 行 / 2 行 / 3 行 / 全文</span></td>
+          <td class="dim">modern 不走行数截断</td>
+          <td><span class="tag del">删除 · 已确认</span> 已实施：删除通知专属 <code>timelineCollapseByView.notification</code> 行与值（该键仅通知使用，整套清理）；新样式只有“标题折叠 ↔ 全文展开”一档</td>
+        </tr>
+        <tr>
+          <td><span class="strike">外观 → 通知 → 布局 / 单列卡片 / 已读判定</span></td>
+          <td class="dim">时间轴与卡片流都支持新样式</td>
+          <td><span class="tag ok">已实施 · 第二批收拢</span> 布局 / 单列卡片 / 正文显示位置 / 已读判定 → 通知面板常驻行；时间粒度、时间基准 → 「更多细节」折叠</td>
+        </tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="note">
+      已实施：删除两份重复渲染——<b>NotificationCards / NotificationTimeline 里所有 <code>modernStyle ? … : …</code> 旧分支与 classic 专用 props/state</b>，
+      以及 <code>entry-list</code> / 推荐卡片透传的 classic 专用属性、<code>TimelineCollapse</code> 模型与相关文案。
+      正文显示位置融合进新样式：悬停档保留「标题 + 一句话摘要」，不渲染展开箭头，悬浮浮块仍用 <code>NotificationBodyPreview</code>；触屏降级为卡片内展开。
+      新样式的「展开」交互（标题下方“展开”二字 + 下拉三角）保持不动。
+    </p>
+  </section>
+
+  <section>
+    <h2>删除：没用、低频、或纯调优的设置项</h2>
+    <p class="sec-desc">判定标准：① 新设计里已经不起作用；② 纯参数调优，默认值足够好；③ 极低频装饰项，改为固定默认值；④ 多一层开关只是把已稳定的布局藏起来。</p>
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th style="width:28%">设置项</th><th style="width:17%">现位置</th><th style="width:36%">为什么删</th><th>删后固定为</th></tr></thead>
+      <tbody>
+        <tr><td><span class="strike">预载并发数</span><span class="sub"><span class="tag del">删除 · 已确认</span> 改为 5 后删</span></td><td class="dim">外观 · 性能与动效</td><td>1/2/3/5 四档纯调优；默认 3 已适配多数网络</td><td class="dim">固定为 5 后删除设置项<span class="sub">已拍板（原草拟「固定 3，不再暴露」已弃用）：默认 / fallback / 预载 / 列表翻译统一 5</span></td></tr>
+        <tr><td><span class="strike">减少动态效果</span><span class="sub"><span class="tag ok">已改完 · 保留开关 + 下线提示</span></span></td><td class="dim">外观 · 性能与动效</td><td>系统 <code>prefers-reduced-motion</code> 已自动跟随（MotionConfig 的 user 档）；k 拍板先保留开关</td><td class="dim">保留开关；上方加提示「将在下一版本中删除，如果你需要就提 Issue 来保留」并附 <code>https://github.com/kue02/Krss/issues</code> 链接</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="note">
+      本轮实际只删除「预载并发数」（固定为 5）一项；「减少动态效果」保留并加下线提示（第二批后位于「外观 · 阅读」的性能与动效组），因此
+      <b>「性能与动效」组仍然存在，只少 1 行，并非整组消失</b>。图二 4 个保留项已从本表移出，单列在下方「已拍板 · 保留并落位」块中（均不删除）。其余草拟清理项（无 UI 死键）<b>尚未实施、待拍板</b>：
+      <code>entryPrefetch</code>、<code>inoreaderSplitterAutoOff / PromptShown</code>、<code>splitterAutoHide / splitterVisibleByView</code>、
+      <code>scrollReadDeferRemoval</code>、<code>ttsVoiceSource</code>，以及已迁移到「按视图已读判定」后残留的
+      <code>videoMarkReadOnFinish / podcastMarkReadOnFinish / scrollReadByView / scrollReadTimingByView</code>；
+      顺带修正过期文案 <code>hover_multi_scope</code>（还写着“文章视图 · 悬停大图”）与未使用的 <code>unread_style_dot</code>。
+    </p>
+  </section>
+
+  <section id="keep-placed">
+    <h2>已拍板 · 保留并落位（图二 4 项）</h2>
+    <p class="sec-desc">k 拍板这 4 组<b>全部保留不删</b>，并授权由实施方决定放哪儿。第二批按信息归属落位如下；原文画删除线仅表示「已处理 · 已归位」，不是删除。</p>
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th style="width:28%">保留项（图二）</th><th style="width:20%">处理</th><th>第二批落位</th></tr></thead>
+      <tbody>
+        <tr><td><span class="strike">代码块行号</span><span class="sub"><span class="tag keep">保留 · 已落位</span> 原：外观 · 卡片与列表</span></td><td class="dim">保留</td><td><b>外观 · 阅读</b> → 列表与卡片组原位保留（<code>showLineNumbers</code> 不动）</td></tr>
+        <tr><td><span class="strike">引文样式</span><span class="sub"><span class="tag keep">保留 · 已落位</span> 强调块 / 分割线 / 卡片</span></td><td class="dim">保留</td><td><b>外观 · 阅读</b> → 列表与卡片组原位保留（<code>quoteStyle</code> 不动）</td></tr>
+        <tr><td><span class="strike">第一栏订阅外观</span><span class="sub"><span class="tag keep">保留 · 已落位</span> 默认 / 名称 + @源站</span></td><td class="dim">保留</td><td><b>外观 · 阅读</b> → 列表与卡片组，与未读标记 / 内容区背景同组（<code>sidebarFeedAppearance</code> 不动）</td></tr>
+        <tr><td><span class="strike">实验性设置 ×5</span><span class="sub"><span class="tag keep">保留 · 已落位</span> 总开关 + 悬停正文 / 缩略图列表 / 悬停大图 / 照片墙</span></td><td class="dim">保留</td><td><b>高级标签原位不动</b>；实验开关门控语义原样保留（不放开、不改逻辑）</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="note">「减少动态效果」不在图二 4 项内，但第一批已拍板保留开关 + 下线提示；第二批后仍留在<b>外观 · 阅读</b>的「性能与动效」组原位。</p>
+  </section>
+
+  <section>
+    <h2>合并：把同类东西收进一张卡 / 一个入口</h2>
+    <p class="sec-desc">只合并“本来就在说同一件事”的项，不把无关开关硬塞一排。</p>
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th style="width:26%">合并前</th><th style="width:8%"></th><th>合并后</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>形状 · 组件圆角 / 表单圆角 / 订阅图标圆角<span class="sub"><span class="tag pending">待拍板</span> 3 个下拉 + 一段预览（本轮不做）</span></td>
+          <td><span class="tag merge">3 → 1</span></td>
+          <td><b>一个「圆角」预设</b>：默认（8px）/ 轻圆（12px）/ 大圆（16px）/ 全圆；表单 = 组件 × 1.5、订阅图标跟随组件。预览保留在卡内。</td>
+        </tr>
+        <tr>
+          <td>视图切换样式（经典 / 面板）+ 视图切换滑动方式（滑动 / 挤压 / 换行）<span class="sub"><span class="tag pending">待拍板</span> 本轮不做合并（第二批只把两行从阅读挪到视图，仍分两行）</span></td>
+          <td><span class="tag merge">2 → 1 卡</span></td>
+          <td>同一张<b>「视图切换」</b>卡；「滑动方式」只在「经典」时出现（面板形态用不到，直接把 3 个无效选项藏掉）。</td>
+        </tr>
+        <tr>
+          <td><span class="strike">「订阅」标签 + 「文件夹」标签</span><span class="sub"><span class="tag ok">已确认 · 本轮实施</span> 侧栏合为一个「订阅与文件夹」入口</span></td>
+          <td><span class="tag merge">2 → 1</span></td>
+          <td>一个<b>「订阅与文件夹」</b>标签，顶部按草图 B 做通栏胶囊分段「订阅源 / 文件夹」，标签带真实数量（如 <code>订阅源 76</code> / <code>文件夹 12</code>；加载中显示省略号，失败且无缓存时只显示名称）。<code>FeedsSettings</code> 与 <code>FoldersSettings</code> 原功能全部保留；旧 <code>feeds</code> / <code>folders</code> 深链落到合并页并切到对应分段。</td>
+        </tr>
+        <tr>
+          <td>「数据控制」标签 + 「关于」标签<span class="sub"><span class="tag pending">待拍板</span> 本轮不做</span></td>
+          <td><span class="tag merge">2 → 1</span></td>
+          <td>一个<b>「数据」</b>标签：导入导出 / 备份 / MCP / 清理缓存 / 关于与更新，统一在一页底部。</td>
+        </tr>
+        <tr>
+          <td>清理缓存：文章 / Readability / 图标 / AI / Anubis Cookie<span class="sub"><span class="tag pending">待拍板</span> 5 个独立按钮（本轮不做）</span></td>
+          <td><span class="tag merge">5 → 1</span></td>
+          <td><b>一个「清理缓存…」按钮</b>打开弹层，5 项复选 + 一次确认；两个保留期天数仍留在外层。</td>
+        </tr>
+        <tr>
+          <td><span class="strike">按来源覆盖 + 域名代理规则</span><span class="sub"><span class="tag ok">已确认 · 本轮实施</span> 收进同一张「代理规则」卡</span></td>
+          <td><span class="tag merge">2 → 1 组</span></td>
+          <td><b>「代理规则」</b>一组：按来源覆盖入口（管理覆盖…，<code>ProxyOverrideManager</code>）+ 域名规则列表 + 添加规则，统一在同一张卡里；原有弹窗、接口与交互全部保留。</td>
+        </tr>
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>收拢与排版：不删，但从“全铺开”变成“按需展开”</h2>
+    <p class="sec-desc">这一节是让设置页真正变短的主力：默认只显示最常用的 2–3 行，细分项收进「更多细节」或折叠卡；点开仍是全部能力。</p>
+
+    <h3><span class="strike">1 · 外观：5188px 的单页 → 3 个子标签</span> <span class="tag ok">已实施 · 第二批</span> <span class="count">主题 / 阅读 / 视图</span></h3>
+    <div class="inline-list">
+      <span class="chip"><span class="strike"><b>主题</b> 模式 · 浅/深配色 · 强调色 · 圆角 · 导入 VS Code 主题</span></span>
+      <span class="chip"><span class="strike"><b>阅读</b> 自托管字体 · 正文外观 · 界面字号 · 界面字体 · 未读标记 · 内容区背景 · 文章工具栏（入口）· 移动端（折叠）</span></span>
+      <span class="chip"><span class="strike"><b>视图</b> 视图切换 · 已读按钮 · 按视图设置 · 分类视图（入口）</span></span>
+    </div>
+    <p class="note">已实施（第二批，子树基线 <code>de91e9b5</code>）：三个子标签在顶部用全宽分段胶囊切换（沿用 ToneNote「简介 / 字幕」那种分段栏），默认落在「主题」；「阅读」保留代码块行号 / 引文样式 / 第一栏订阅外观 / 减少动态效果（见保留并落位块），移动端样式为默认收起的折叠卡；「阅读」的视图切换两行与全局已读按钮挪到「视图」；圆角三项未合并、视图切换两项未合并。验收修复：子标签条按草图 B 的 <code>subtabs-wrap</code>（固定头区）+ <code>s-body</code>（独立滚动正文）分离，不再 sticky 贴进滚动区，任意滚动位置都不遮挡首屏卡片。</p>
+
+    <h3><span class="strike">2 · 按视图设置：6 张堆叠卡 → 一条视图分段条 + 单面板</span> <span class="tag ok">已实施 · 第二批</span> <span class="count">常驻 30 行 → 每次 2–3 行</span></h3>
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th style="width:14%">视图</th><th style="width:34%">面板里常驻的行</th><th>收进「更多细节」的行（点开仍在）</th></tr></thead>
+      <tbody>
+        <tr><td><span class="strike">文章</span> <span class="tag ok">已实施</span></td><td><span class="strike">布局（传统三栏 / Inoreader 列表 / 缩略图列表 / 悬停正文）· 缺全文时自动抓取 · 已读判定</span></td><td class="dim"><span class="strike">正文推入方向 · 正文覆盖条目栏 · 列表图片 · 摘要行数 · 行高 · 正文栏外框 · 移动端完整标题 · 行内快捷按钮（共 8 项，随布局显示适用项）</span></td></tr>
+        <tr><td><span class="strike">图片</span> <span class="tag ok">已实施</span></td><td><span class="strike">布局（网格 / 悬停大图 / 照片墙）· 多图叠加 · 已读判定</span></td><td class="dim"><span class="strike">悬停大图行高 · 图片大小 · 多图切换（行上滚轮 / 浮块滚轮 / 横向滑动）</span></td></tr>
+        <tr><td><span class="strike">通知</span> <span class="tag ok">已实施</span></td><td><span class="strike">布局（时间轴 / 卡片流）· 单列卡片 · <b>正文显示位置（放常驻行，不埋进细节）</b> · 已读判定</span></td><td class="dim"><span class="strike">时间粒度 · 时间基准</span>；通知专属「长贴自动展开」「折叠行数」已删除</td></tr>
+        <tr><td><span class="strike">社交</span> <span class="tag ok">已实施</span></td><td><span class="strike">长贴自动展开 · 已读判定</span></td><td class="dim">—</td></tr>
+        <tr><td><span class="strike">视频</span> <span class="tag ok">已实施</span></td><td><span class="strike">布局（网格 / 横向列表）· 已读判定</span></td><td class="dim"><span class="strike">每行视频数</span></td></tr>
+        <tr><td><span class="strike">播客</span> <span class="tag ok">已实施</span></td><td><span class="strike">已读判定</span></td><td class="dim">—</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="note">已实施（第二批）：6 视图分段条 + 单面板，一次只显示当前视图（默认「文章」）；「更多细节」默认收起，切换视图自动收起，且只收当前布局下真实出现的细项（行数随布局变化）；通知的「正文显示位置」保留并放进通知面板常驻行。实验性布局入口仍由「高级 → 实验性设置」门控，门控语义未改。</p>
+
+    <h3>3 · 其他标签页收拢</h3>
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th style="width:18%">区域</th><th style="width:29%">现在</th><th>调整后</th><th style="width:100px">方式</th></tr></thead>
+      <tbody>
+        <tr><td><span class="strike">分类视图</span> <span class="tag ok">已实施</span></td><td class="dim"><span class="strike">外观页底部整块拖拽 chips</span></td><td><span class="strike">一行「N 个分类 · 拖拽排序 / 隐藏」（默认 8 个）→ 点开弹层编辑</span></td><td><span class="tag ok">已实施</span></td></tr>
+        <tr><td><span class="strike">文章工具栏</span> <span class="tag ok">已实施</span></td><td class="dim"><span class="strike">外观页底部 11 项 × 3 档的拖拽清单</span></td><td><span class="strike">一行「拖拽排序 · 11 项」→ 点开弹层编辑</span></td><td><span class="tag ok">已实施</span></td></tr>
+        <tr><td><span class="strike">移动端样式</span> <span class="tag ok">已实施</span></td><td class="dim"><span class="strike">外观页一整张卡（3 行）</span></td><td><span class="strike">阅读子标签内折叠卡，默认收起（桌面端不占视线）</span></td><td><span class="tag ok">已实施</span></td></tr>
+        <tr><td>通用 · 高级</td><td class="dim">导出目录 + 备用 UA 直接铺开</td><td>默认折叠为一行「高级：导出目录 / 备用 User-Agent」<span class="sub"><span class="tag pending">待拍板</span> 本轮不做，保持原样</span></td><td><span class="tag pending">待拍板</span> <span class="tag fold">收拢</span></td></tr>
+        <tr><td>AI</td><td class="dim">3060px 单页：提供商、行为、画像、分场景、朗读、打分预览全堆一起</td><td>子标签「模型 / 行为」；行为页保留 5 行核心，<b>高级 4 项、文本朗读、阅读画像、质量打分预览</b>折叠；分场景模型归「模型」<span class="sub"><span class="tag pending">待拍板</span> 本轮不做，保持原样</span></td><td><span class="tag pending">待拍板</span> <span class="tag fold">收拢</span></td></tr>
+        <tr><td>网络</td><td class="dim">1703px；智能代理记忆直接列出 77 个域名</td><td>一行「已记住 77 个域名 · 查看 / 清空」→ 弹层；代理配置沿用摘要折叠；代理规则合并成一组<b>（第一批已实施）</b><span class="sub"><span class="tag pending">待拍板</span> 记忆摘要 / 配置折叠本轮不做，保持原样</span></td><td><span class="tag pending">待拍板</span> <span class="tag fold">收拢</span></td></tr>
+        <tr><td>高级</td><td class="dim">自动刷新历史 20 条直接铺开 + 拉取 4 个字段</td><td>历史收成「最近一次 今天 15:19 · 新增 2 / 失败 9 · 查看」；拉取 4 项折叠；域名限速保留<span class="sub"><span class="tag pending">待拍板</span> 本轮不做，保持原样</span></td><td><span class="tag pending">待拍板</span> <span class="tag fold">收拢</span></td></tr>
+        <tr><td>数据</td><td class="dim">1992px；MCP 长表单直接铺开</td><td>MCP 收成摘要卡；导入 / 导出 / 备份 / 清理 / 关于各占一行或一小组<span class="sub"><span class="tag pending">待拍板</span> 本轮不做，保持原样</span></td><td><span class="tag pending">待拍板</span> <span class="tag fold">收拢</span></td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="note">
+      <span class="tag pending">待拍板</span> 侧栏 9 个标签按用途分组（本轮不做，保持原样；不画线）：组标题用 11px 灰字：<b>偏好</b>（外观 / 通用 / AI）· <b>内容</b>（订阅与文件夹 / 自动化 / 插件）· <b>系统</b>（网络 / 高级 / 数据）。
+    </p>
+  </section>
+
+  <section>
+    <h2>调整前后对比</h2>
+    <div class="compare">
+      <div>
+        <div class="k">现在 · 1440×900 实测</div>
+        <div class="h">11 个标签 · 最长一页 7 屏</div>
+        <ul>
+          <li>外观 <b>5188px</b>：54 项设置行，14 张/组堆叠卡，6 个视图卡片全展开</li>
+          <li>AI <b>3060px</b> · 数据控制 <b>1992px</b> · 网络 <b>1703px</b> · 高级 <b>1283px</b></li>
+          <li>通知：新旧两套并存，4 个切换/专属入口</li>
+          <li>清理缓存 5 个按钮 · 智能代理记忆 77 行 · 自动刷新历史 20 条<br>全部直接铺在页面上</li>
+        </ul>
+      </div>
+      <div>
+        <div class="k">调整后 · 已实施 + 后续待拍板</div>
+        <div class="h">已实施两批 · 其余子页约 1 屏待拍板</div>
+        <ul>
+          <li>外观 <b>3 个子标签</b>：主题 / 阅读 / 视图 — <b>已实施（第二批）</b>；按视图设置改分段条 + 单面板 +「更多细节」 — <b>已实施（第二批）</b></li>
+          <li>分类视图 / 文章工具栏 → 一行入口弹层；移动端样式 → 折叠卡 — <b>已实施（第二批）</b></li>
+          <li>通知<b>只新样式</b>：顶栏无切换，通知专属「长贴自动展开 / 折叠行数」0 行；<b>正文显示位置保留</b>并落到通知面板常驻行（两档）</li>
+          <li>图二保留项已落位：代码块行号 / 引文样式 / 第一栏订阅外观 → 外观 · 阅读；实验性设置 <b>×5 留高级原位</b></li>
+          <li>待拍板：AI 模型 / 行为拆分与折叠、网络记忆摘要 / 配置折叠、高级历史与拉取折叠、数据控制 + 关于合并、侧栏分组、通用 · 高级折叠、清理缓存 5 → 1、圆角三合一、视图切换合并</li>
+          <li>第一批已落地：标签 11 → 10（订阅 + 文件夹）；代理规则合并成 1 张卡；通知只留新样式 + 预载并发固定 5</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>k 已拍板 / 待拍板（4 件事）</h2>
+    <ol class="ask">
+      <li><b>删除力度</b> <span class="tag ok">部分已解决</span> <span class="tag pending">其余待拍板</span>：草拟删除清单共 13 行 + 1 个顶栏切换；第一批已拍板并实施 4 项（通知旧样式专属 3 项 + 预载并发数 1 项）；图二 4 个保留项在第二批落位，其余删除项是否执行？
+        <span class="resolved"><b>已拍板并实施：</b>通知顶栏 / 移动端切换入口与 <code>notificationCardStyle</code>、通知「长贴自动展开」、通知「折叠行数」删除；「预载并发数」改为 5 后删；「正文显示位置」保留并落到通知面板常驻行；「减少动态效果」保留 + 下线提示（仍在阅读）；<b>图二保留项已落位（不删）：</b>代码块行号 / 引文样式 / 第一栏订阅外观 → 外观 · 阅读；实验性设置 ×5 → 高级原位。<br><b>仍未拍板：</b>其余死键清理等待定项保持原样。</span>
+      </li>
+      <li><span class="strike"><b>外观拆子标签</b>：把 5188px 的长页拆成「主题 / 阅读 / 视图」三段</span> <span class="tag ok">已解决 · 第二批已实施</span>
+        <span class="resolved"><b>已拍板并实施：</b>外观拆为「主题 / 阅读 / 视图」三个子标签，顶部全宽分段切换，默认主题；阅读保留引用 / 行号 / 第一栏外观 / 减少动态效果，移动端样式折叠卡默认收起；视图切换两行 + 已读按钮 + 按视图设置 + 分类视图入口归到「视图」。</span>
+      </li>
+      <li><b>标签合并</b> <span class="tag ok">部分已解决</span> <span class="tag pending">其余待拍板</span>：订阅 + 文件夹 →「订阅与文件夹」；数据控制 + 关于 →「数据」；11 → 9 个标签，是否接受？
+        <span class="resolved"><b>已拍板并实施：</b>订阅 + 文件夹合并为「订阅与文件夹」（第一批，11 → 10 个标签）。<br><b>仍未拍板：</b>数据控制 + 关于合并为「数据」、侧栏分组标题、最终 11 → 9（第二批保持原样未做）。</span>
+      </li>
+      <li><span class="strike"><b>按视图设置换形态</b>：6 张卡全铺开改成「视图分段条 + 单面板 + 更多细节折叠」</span> <span class="tag ok">已解决 · 第二批已实施</span>
+        <span class="resolved"><b>已拍板并实施：</b>6 视图分段条 + 单面板 +「更多细节」折叠（默认收起、切换视图自动收起）；通知「正文显示位置」放常驻行；分类视图 / 文章工具栏收成入口弹层，移动端样式收成默认收起折叠卡。未做待拍板：通用 · 高级 / AI / 网络 / 高级 / 数据 收拢、侧栏 9 标签分组、圆角三合一、视图切换合并、清理缓存 5 → 1。</span>
+      </li>
+    </ol>
+  </section>
+
+  <footer>
+    <span>草图 A · 2026-12-25 更新：第一批（基线 c74d9faf）与第二批（基线 de91e9b5）已拍板项在隔离子树实施并标删除线 / 已实施；未拍板项保持原样等待决定。草图 B 为最终样式参考（ToneNote / Tone UI 风格）。</span>
+    <span class="tnum">原始高度基于 main e58607d7 · ego-browser 1440×900 实测 · 第一批基线 c74d9faf · 第二批基线 de91e9b5</span>
+  </footer>
+</main>
+</body>
+</html>

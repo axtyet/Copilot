@@ -142,6 +142,16 @@ export function UpdateChecker() {
     }
   }, [autoCheckUpdate, result, ignoredVersion, hideToast]);
 
+  // 软件内更新完成、切通道后不再有更新（或重新检查发现已是最新）时，
+  // 同样把还在屏幕上的「发现新版本」收起：timeout=0 不会自己消失，
+  // 留着会让用户以为更新没生效。
+  useEffect(() => {
+    if (result && !result.hasUpdate && toastKeyRef.current) {
+      hiddenByDialogRef.current = false;
+      hideToast();
+    }
+  }, [result, hideToast]);
+
   // 谁弹谁收：登出、切账号或整个布局卸载时，把队列里这条常驻提示清掉。
   // ToastProvider 卸载不会清队列（只摘监听），留着的话下一位登录者会看到
   // 上一位账号的提示原样复活。

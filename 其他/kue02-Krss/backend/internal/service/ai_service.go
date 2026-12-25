@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"krss/backend/internal/localsummary"
 	"krss/backend/internal/model"
 	"krss/backend/internal/repository"
@@ -121,11 +123,11 @@ type AIService interface {
 	// EntryAIQualityRepository 完成，因为这里拿不到 entryID。
 	JudgeQuality(ctx context.Context, title, content string) (*QualityScore, error)
 
-	// JudgeReadingDecision 对一篇文章做阅读判定（阅读判定层 v1 §1.3）：按「质量打分」场景解析
-	// TypeSafe 提供商；只计算、不落库。场景未就绪或画像为空时返回 (nil, nil)（fail open）。
-	// learned 为行为学到的偏好短句（推荐视图 v1 · P），作为补充信号传入。
+	// JudgeReadingDecision 对一篇文章做阅读判定（阅读判定层 v1 §1.3）：按「推荐 · 阅读判定」场景
+	// 解析 TypeSafe 提供商；场景未配置（空）或非 TypeSafe 时返回 (nil, nil)（fail open，不判定）。
+	// 只计算、不落库。learned 为行为学到的偏好短句（推荐视图 v1 · P），作为补充信号传入。
 	JudgeReadingDecision(ctx context.Context, title, content, learned string) (*ReadingDecisionScore, error)
-	// ReadingDecisionSceneReady 报告阅读判定场景是否就绪（TypeSafe 提供商可解析；画像非空由触发侧再判）。
+	// ReadingDecisionSceneReady 报告阅读判定场景是否就绪（「推荐 · 阅读判定」场景配了 TypeSafe 提供商；画像非空由触发侧再判）。
 	ReadingDecisionSceneReady(ctx context.Context) bool
 	// JudgeIntent 判定「这篇内容是否符合这段意图描述（含排除边界）」：场景 quality 配 TypeSafe 时
 	// 走 Jev noul 问题（≥0.6 命中），否则回退普通聊天模型 Complete + YES/NO 解析。失败/超时 = err，
@@ -134,6 +136,9 @@ type AIService interface {
 
 	// Complete 与 ModelName 让过滤规则侧复用同一套 AI 配置（AI 条件判定、自然语言建规则）。
 	Complete(ctx context.Context, systemPrompt, content string) (string, error)
+	// CompleteRecommendProfile 用「推荐 · 画像生成」场景的聊天模型做阅读画像归纳；
+	// 场景为空时跟随当前使用（与其它聊天场景一致）。
+	CompleteRecommendProfile(ctx context.Context, systemPrompt, content string) (string, error)
 	ModelName(ctx context.Context) string
 
 	// PodcastTranslationCapabilities 报告字幕翻译可用能力（fast 免费通道 / ai 模型）。
@@ -143,8 +148,9 @@ type AIService interface {
 
 	// GetTTSConfig 返回「语音合成代理」要用的配置。providerID 为空时用当前「使用中」
 	// 提供商的 baseURL/密钥；非空时用 ai.providers 中对应那条（云端 TTS 指定服务商）。
-	// TTS 模型与音色读 ai.tts_model / ai.tts_voice，缺省 tts-1 / alloy。
-	// 只解析配置、不发请求；endpoint 代理层拿到它自己打 {baseURL}/audio/speech。
+	// TTS 模型与音色读 ai.tts_model / ai.tts_voice；模型缺省按上游 host 区分：
+	// 官方端点走 Realtime 默认模型，其余兼容服务默认 tts-1；音色默认 alloy。
+	// 只解析配置、不发请求；endpoint 代理层拿到它自己打 {baseURL}/audio/speech 或 Realtime。
 	GetTTSConfig(ctx context.Context, providerID string) (TTSConfig, error)
 
 	// QualitySceneReady 报告「质量打分场景」当前是否解析得到可用提供商（TypeSafe 或普通模型）。
@@ -256,8 +262,43 @@ func (s *aiService) GetCachedSummary(ctx context.Context, entryID int64, isReada
 	return s.summaryRepo.Get(ctx, entryID, isReadability, language)
 }
 
+// summarySceneMode 返回摘要场景的特殊模式：""（跟随/指定模型）、"free"（免费翻译 + 本地规则）、
+// "local"（只用本地规则）。这两个模式都不调用 AI 模型，由 SummarizeLocal 统一兜底执行。
+func (s *aiService) summarySceneMode(ctx context.Context) string {
+	if s.settingsRepo == nil {
+		return ""
+	}
+	st, err := s.settingsRepo.Get(ctx, keyAISceneSummary)
+	if err != nil || st == nil {
+		return ""
+	}
+	switch strings.TrimSpace(st.Value) {
+	case "free", "local":
+		return strings.TrimSpace(st.Value)
+	default:
+		return ""
+	}
+}
+
+// sceneSettingValue 读取某个场景键的原始值（用于判断翻译场景是否显式选了 free）。
+func (s *aiService) sceneSettingValue(ctx context.Context, key string) string {
+	if s.settingsRepo == nil {
+		return ""
+	}
+	st, err := s.settingsRepo.Get(ctx, key)
+	if err != nil || st == nil {
+		return ""
+	}
+	return strings.TrimSpace(st.Value)
+}
+
 func (s *aiService) Summarize(ctx context.Context, entryID int64, content, title string, isReadability bool) (<-chan string, <-chan error, error) {
 	language := s.GetSummaryLanguage(ctx)
+	// 摘要场景选了「只用免费」或「只用本地规则」时不走模型调用；返回错误让 handler
+	// 按既有兜底路径调用 SummarizeLocal（它会按模式决定要不要先走免费翻译）。
+	if mode := s.summarySceneMode(ctx); mode != "" {
+		return nil, nil, fmt.Errorf("summary scene uses %s mode without AI model", mode)
+	}
 	// Get AI configuration（50 批 1.2：摘要场景可用单独的提供商配置）
 	cfg, err := s.getAIConfigForScene(ctx, SceneSummary)
 	if err != nil {
@@ -309,21 +350,266 @@ const (
 	LocalBriefModel      = "规则提炼"
 )
 
+// 摘要「只用免费」模式下的免费翻译预算：控制单次摘要的请求数、并发与总耗时，
+// 避免长文把免费通道占满（自动翻译也可能同时在用同一通道）。
+const (
+	summaryFreeTranslateChunkRunes  = 800
+	summaryFreeTranslateMaxRunes    = 4000
+	summaryFreeTranslateTimeout     = 15 * time.Second
+	summaryFreeTranslateConcurrency = 2
+	// freeTranslateGlobalConcurrency：摘要「只用免费」、正文翻译、列表批量翻译共享的进程级免费通道并发额度
+	// （与 ai 包每通道在飞上限 3 对齐），避免各路径各自限额在极端情况下叠加打满免费通道。
+	freeTranslateGlobalConcurrency = 3
+	// freeTranslateGateWaitTimeout：抢不到全局额度时最多等待这么久，超时快速失败。
+	// 不能无限等：WarmTranslation 的后台任务用 context.Background()，额度打满时若无限排队会挂死。
+	freeTranslateGateWaitTimeout = 5 * time.Second
+)
+
+// translateFreeTextChannelsWithChannel 抽成变量：生产走 ai 包的免费通道调度器，
+// service 层单测可替换成桩，验证成功/失败/分块拼接与不回落模型；读写由 freeTranslateStubMu 保护。
+var (
+	translateFreeTextChannelsWithChannel  = ai.TranslateFreeTextChannelsWithChannel
+	translateFreeTextsChannelsWithChannel = ai.TranslateFreeTextsChannelsWithChannel
+	freeTranslateStubMu                   sync.RWMutex
+	freeTranslateSlots                    = make(chan struct{}, freeTranslateGlobalConcurrency)
+)
+
+// reserveFreeTranslateSlot 抢占一个全局免费翻译并发槽：ctx 取消或等待超时都会放弃，
+// 保证后台预载（context.Background）也不会无限排队。
+func reserveFreeTranslateSlot(ctx context.Context) error {
+	// 先非阻塞抢一次，避免槽位与超时定时器同时就绪时 select 随机选到 timer.C 的伪 busy。
+	select {
+	case freeTranslateSlots <- struct{}{}:
+		return nil
+	default:
+	}
+	timer := time.NewTimer(freeTranslateGateWaitTimeout)
+	defer timer.Stop()
+	select {
+	case freeTranslateSlots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return fmt.Errorf("free translate concurrency busy (limit %d)", freeTranslateGlobalConcurrency)
+	}
+}
+
+// translateFreeTextGated 是 service 层所有免费翻译调用的统一入口：先抢占全局并发额度，
+// 再调用免费通道调度器；摘要、正文块、列表批量共用同一份额度，失败/取消时立刻释放。
+func translateFreeTextGated(ctx context.Context, client *http.Client, channels []string, text, targetLang string) (string, string, error) {
+	if err := reserveFreeTranslateSlot(ctx); err != nil {
+		return "", "", err
+	}
+	defer func() { <-freeTranslateSlots }()
+	freeTranslateStubMu.RLock()
+	fn := translateFreeTextChannelsWithChannel
+	freeTranslateStubMu.RUnlock()
+	return fn(ctx, client, channels, text, targetLang)
+}
+
+// translateFreeTextsGated 批量版入口：与单段翻译共用同一份全局并发额度与测试桩。
+func translateFreeTextsGated(ctx context.Context, client *http.Client, channels []string, texts []string, targetLang string) ([]string, string, error) {
+	if err := reserveFreeTranslateSlot(ctx); err != nil {
+		return nil, "", err
+	}
+	defer func() { <-freeTranslateSlots }()
+	freeTranslateStubMu.RLock()
+	fn := translateFreeTextsChannelsWithChannel
+	freeTranslateStubMu.RUnlock()
+	return fn(ctx, client, channels, texts, targetLang)
+}
+
+// translateSegmentsIndividuallyGated 是 ai.TranslateSegmentsIndividually 的网关版本：
+// 分隔符被翻译器改写时逐段重试，每段同样走全局并发额度。
+func translateSegmentsIndividuallyGated(ctx context.Context, client *http.Client, channels []string, blockHTML string, segments []string, targetLang string) (string, bool) {
+	if len(segments) == 0 {
+		return "", false
+	}
+	parts := make([]string, len(segments))
+	for i, seg := range segments {
+		text := strings.TrimSpace(seg)
+		if text == "" {
+			parts[i] = ""
+			continue
+		}
+		out, _, err := translateFreeTextGated(ctx, client, channels, text, targetLang)
+		if err != nil {
+			return "", false
+		}
+		parts[i] = strings.TrimSpace(out)
+	}
+	return ai.ApplySegmentedTranslation(blockHTML, parts)
+}
+
 func (s *aiService) SummarizeLocal(ctx context.Context, entryID int64, content, title string, isReadability bool) (string, error) {
+	language := s.GetSummaryLanguage(ctx)
 	plain := strings.TrimSpace(ai.HTMLToText(content))
-	summary := strings.TrimSpace(localsummary.Summarize(plain, title))
+	summaryTitle := title
+	// 摘要场景「只用免费」：先复用已缓存译文，否则用免费通道翻译再交给本地规则；
+	// 翻译不可用/失败时仍用原文走本地规则，绝不调用收费模型。
+	if s.summarySceneMode(ctx) == "free" {
+		translatedBody := false
+		if s.translationRepo != nil {
+			if cached, err := s.translationRepo.Get(ctx, entryID, isReadability, language); err == nil && cached != nil {
+				if translatedPlain := strings.TrimSpace(ai.HTMLToText(cached.Content)); translatedPlain != "" {
+					plain = translatedPlain
+					translatedBody = true
+				}
+			}
+		}
+		if s.listTranslationRepo != nil {
+			if listTr, err := s.listTranslationRepo.Get(ctx, entryID, language); err == nil && listTr != nil {
+				if translatedTitle := strings.TrimSpace(listTr.Title); translatedTitle != "" {
+					summaryTitle = translatedTitle
+				}
+			}
+		}
+		bodyToTranslate := ""
+		if !translatedBody {
+			bodyToTranslate = plain
+		}
+		newTitle, newBody, changed := s.translateSummaryFreeFields(ctx, entryID, summaryTitle, bodyToTranslate, language)
+		summaryTitle = newTitle
+		if changed {
+			plain = newBody
+		}
+	}
+	summary := strings.TrimSpace(localsummary.Summarize(plain, summaryTitle))
 	if summary == "" {
 		return "", fmt.Errorf("local summary: content is empty")
 	}
 	if err := s.SaveSummary(ctx, entryID, isReadability, summary); err != nil {
 		return "", err
 	}
-	language := s.GetSummaryLanguage(ctx)
 	if statusErr := s.summaryRepo.UpsertStatus(ctx, entryID, isReadability, language, "done", "", LocalSummaryProvider, LocalSummaryModel); statusErr != nil {
 		logger.Warn("local summary status write failed", "module", "service", "action", "summarize", "resource", "ai", "result", "failed", "entry_id", entryID, "error", statusErr)
 	}
 	logger.Info("local summary generated", "module", "service", "action", "summarize", "resource", "ai", "result", "ok", "entry_id", entryID, "length", len([]rune(summary)))
 	return summary, nil
+}
+
+// translateSummaryFreeFields 用免费翻译通道翻译摘要输入（标题 + 正文纯文本），不调用任何 AI 模型。
+// 已是目标语言/空文本会跳过；正文最多翻译前 summaryFreeTranslateMaxRunes 字；没有免费通道、
+// 超时或翻译失败时返回原文，让本地规则继续兜底。返回值 changed 只表示正文是否被替换为译文。
+func (s *aiService) translateSummaryFreeFields(ctx context.Context, entryID int64, title, body, targetLang string) (string, string, bool) {
+	newTitle := title
+	newBody := body
+	changed := false
+	channels := s.getFreeTranslateChannels(ctx)
+	if len(channels) == 0 {
+		return newTitle, newBody, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, summaryFreeTranslateTimeout)
+	defer cancel()
+	client := s.httpClientForTranslate(ctx, entryID)
+	if trimmedTitle := strings.TrimSpace(title); trimmedTitle != "" && !subtitleAlreadyInTargetLanguage(trimmedTitle, targetLang) {
+		if translated, err := translatePlainTextFree(ctx, client, channels, trimmedTitle, targetLang); err == nil && strings.TrimSpace(translated) != "" {
+			newTitle = strings.TrimSpace(translated)
+		} else if err != nil {
+			logger.Warn("free translate summary title failed, keeping original", "module", "service", "action", "summarize", "resource", "ai", "result", "degraded", "entry_id", entryID, "error", err)
+		}
+	}
+	bodyForTranslation, truncated := truncateFreeSummaryBody(strings.TrimSpace(body))
+	if bodyForTranslation != "" && !subtitleAlreadyInTargetLanguage(bodyForTranslation, targetLang) {
+		chunks := len(splitFreeTranslateChunks(bodyForTranslation, summaryFreeTranslateChunkRunes))
+		if translated, err := translatePlainTextFree(ctx, client, channels, bodyForTranslation, targetLang); err == nil && strings.TrimSpace(translated) != "" {
+			newBody = strings.TrimSpace(translated)
+			changed = true
+			logger.Info("free translated summary body", "module", "service", "action", "summarize", "resource", "ai", "result", "ok", "entry_id", entryID, "chunks", chunks, "runes", len([]rune(bodyForTranslation)), "truncated", truncated)
+		} else if err != nil {
+			logger.Warn("free translate summary body failed, falling back to original text", "module", "service", "action", "summarize", "resource", "ai", "result", "degraded", "entry_id", entryID, "chunks", chunks, "runes", len([]rune(bodyForTranslation)), "truncated", truncated, "error", err)
+		}
+	}
+	return newTitle, newBody, changed
+}
+
+// truncateFreeSummaryBody 把摘要正文限制在免费翻译预算内，避免长文发起几十次免费请求。
+func truncateFreeSummaryBody(text string) (string, bool) {
+	runes := []rune(text)
+	if len(runes) <= summaryFreeTranslateMaxRunes {
+		return text, false
+	}
+	return strings.TrimSpace(string(runes[:summaryFreeTranslateMaxRunes])), true
+}
+
+// translatePlainTextFree 把长纯文本切成免费通道能承受的块（Google 走 GET，URL 不能太长），
+// 最多 2 路并发按顺序拼回；任意一块失败或返回空译文都返回错误，由调用方决定是否退回原文。
+func translatePlainTextFree(ctx context.Context, client *http.Client, channels []string, text, targetLang string) (string, error) {
+	chunks := splitFreeTranslateChunks(text, summaryFreeTranslateChunkRunes)
+	if len(chunks) == 0 {
+		return "", nil
+	}
+	results := make([]string, len(chunks))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(summaryFreeTranslateConcurrency)
+	for i, chunk := range chunks {
+		i, chunk := i, chunk
+		g.Go(func() error {
+			translated, _, err := translateFreeTextGated(gctx, client, channels, chunk, targetLang)
+			if err != nil {
+				return err
+			}
+			translated = strings.TrimSpace(translated)
+			if translated == "" {
+				return fmt.Errorf("free translate returned empty text for chunk %d/%d", i+1, len(chunks))
+			}
+			results[i] = translated
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return "", err
+	}
+	return strings.Join(results, "\n"), nil
+}
+
+// splitFreeTranslateChunks 按段落优先切块，单段超长再按 rune 硬切，保证块大小 ≤ maxRunes。
+func splitFreeTranslateChunks(text string, maxRunes int) []string {
+	if maxRunes <= 0 {
+		maxRunes = 1600
+	}
+	normalized := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	paragraphs := strings.Split(normalized, "\n")
+	var chunks []string
+	current := make([]rune, 0, maxRunes)
+	flush := func() {
+		if len(current) > 0 {
+			chunks = append(chunks, strings.TrimSpace(string(current)))
+			current = current[:0]
+		}
+	}
+	for _, paragraph := range paragraphs {
+		runes := []rune(strings.TrimSpace(paragraph))
+		if len(runes) == 0 {
+			continue
+		}
+		if len(runes) > maxRunes {
+			flush()
+			for start := 0; start < len(runes); start += maxRunes {
+				end := start + maxRunes
+				if end > len(runes) {
+					end = len(runes)
+				}
+				chunk := strings.TrimSpace(string(runes[start:end]))
+				if chunk != "" {
+					chunks = append(chunks, chunk)
+				}
+			}
+			continue
+		}
+		if len(current)+1+len(runes) <= maxRunes {
+			if len(current) > 0 {
+				current = append(current, '\n')
+			}
+			current = append(current, runes...)
+			continue
+		}
+		flush()
+		current = append(current, runes...)
+	}
+	flush()
+	return chunks
 }
 
 func (s *aiService) buildSummarizeSystemPrompt(ctx context.Context, entryID int64, title string) string {
@@ -368,7 +654,9 @@ func (s *aiService) SaveSummary(ctx context.Context, entryID int64, isReadabilit
 func (s *aiService) FinishSummary(ctx context.Context, entryID int64, isReadability bool, errMsg string) error {
 	language := s.GetSummaryLanguage(ctx)
 	provider, modelName := "", ""
-	if cfg, err := s.getAIConfigForScene(ctx, SceneSummary); err == nil {
+	if s.summarySceneMode(ctx) != "" {
+		provider, modelName = LocalSummaryProvider, LocalSummaryModel
+	} else if cfg, err := s.getAIConfigForScene(ctx, SceneSummary); err == nil {
 		provider, modelName = providerDisplayName(cfg), cfg.Model
 	}
 	status := "done"
@@ -655,6 +943,7 @@ func (s *aiService) startEntryBrief(ctx context.Context, entryID int64, language
 		}()
 
 		bg := context.Background()
+		mode := s.summarySceneMode(bg)
 		// 先等翻译（如果正在翻）：有译文就用译文生成，摘要直接是目标语言；
 		// 没有翻译在跑就立刻按「全文 → 源内容」回退，不拖慢普通条目。
 		briefTitle, briefRaw := s.resolveEntryBriefSource(bg, entry, language)
@@ -669,51 +958,67 @@ func (s *aiService) startEntryBrief(ctx context.Context, entryID int64, language
 		runCtx, cancel := context.WithTimeout(bg, entryBriefTimeout)
 		defer cancel()
 
+		briefSource := briefRaw
+		// 摘要场景「只用免费」：一句话摘要也先走免费翻译再交给本地规则。
+		if mode == "free" {
+			newTitle, newPlain, changed := s.translateSummaryFreeFields(runCtx, entryID, briefTitle, briefPlain, language)
+			briefTitle = newTitle
+			if changed {
+				briefPlain = truncateBriefInput(newPlain, entryBriefMaxInputRunes)
+				briefSource = briefPlain
+			}
+		}
+
 		providerName, modelName := LocalSummaryProvider, LocalBriefModel
 		brief := ""
 
-		// 先尝试配置好的模型；任何一步失败都留给后面本地规则兜底。
-		cfg, cfgErr := s.getAIConfigForScene(runCtx, SceneSummary)
-		if cfgErr == nil {
-			provider, provErr := s.newAIProvider(runCtx, entryID, cfg)
-			if provErr != nil {
-				logger.Warn("entry brief provider create failed, fallback to local", "module", "service", "action", "brief", "resource", "ai", "result", "degraded", "entry_id", entryID, "error", provErr)
-			} else {
-				providerName, modelName = providerDisplayName(cfg), cfg.Model
-				if statusErr := s.entryBriefRepo.UpsertStatus(runCtx, entryID, language, "translating", "", providerName, modelName); statusErr != nil {
-					logger.Warn("entry brief status write failed", "module", "service", "action", "brief", "resource", "ai", "result", "failed", "entry_id", entryID, "status", "translating", "error", statusErr)
-				}
-				if rateErr := s.rateLimiter.Wait(runCtx); rateErr != nil {
-					logger.Warn("entry brief rate limit wait failed, fallback to local", "module", "service", "action", "brief", "resource", "ai", "result", "degraded", "entry_id", entryID, "error", rateErr)
+		if mode != "" {
+			// 「只用免费」/「只用本地规则」都不调用 AI 模型，直接走后面的本地规则。
+			logger.Info("entry brief scene uses local rules without AI model", "module", "service", "action", "brief", "resource", "ai", "result", "ok", "entry_id", entryID, "mode", mode)
+		} else {
+			// 先尝试配置好的模型；任何一步失败都留给后面本地规则兜底。
+			cfg, cfgErr := s.getAIConfigForScene(runCtx, SceneSummary)
+			if cfgErr == nil {
+				provider, provErr := s.newAIProvider(runCtx, entryID, cfg)
+				if provErr != nil {
+					logger.Warn("entry brief provider create failed, fallback to local", "module", "service", "action", "brief", "resource", "ai", "result", "degraded", "entry_id", entryID, "error", provErr)
 				} else {
-					prompt := ai.GetBriefPrompt(briefTitle, language)
-					input := ai.WrapInput(briefPlain)
-					raw, completeErr := provider.Complete(runCtx, prompt, input)
-					if completeErr == nil {
-						brief = cleanEntryBrief(raw, language)
+					providerName, modelName = providerDisplayName(cfg), cfg.Model
+					if statusErr := s.entryBriefRepo.UpsertStatus(runCtx, entryID, language, "translating", "", providerName, modelName); statusErr != nil {
+						logger.Warn("entry brief status write failed", "module", "service", "action", "brief", "resource", "ai", "result", "failed", "entry_id", entryID, "status", "translating", "error", statusErr)
 					}
-					if completeErr == nil && brief == "" {
-						// 空 / 提示词泄漏 / 超短：用更严格的提示重试一次
-						strictPrompt := prompt + "\n\nIMPORTANT: Your previous output was empty, invalid, or not one sentence. Output ONLY one plain-text sentence within the length limit. No quotes, no prefix, no line breaks."
-						retryRaw, retryErr := provider.Complete(runCtx, strictPrompt, input)
-						if retryErr != nil {
-							completeErr = retryErr
-						} else {
-							brief = cleanEntryBrief(retryRaw, language)
+					if rateErr := s.rateLimiter.Wait(runCtx); rateErr != nil {
+						logger.Warn("entry brief rate limit wait failed, fallback to local", "module", "service", "action", "brief", "resource", "ai", "result", "degraded", "entry_id", entryID, "error", rateErr)
+					} else {
+						prompt := ai.GetBriefPrompt(briefTitle, language)
+						input := ai.WrapInput(briefPlain)
+						raw, completeErr := provider.Complete(runCtx, prompt, input)
+						if completeErr == nil {
+							brief = cleanEntryBrief(raw, language)
+						}
+						if completeErr == nil && brief == "" {
+							// 空 / 提示词泄漏 / 超短：用更严格的提示重试一次
+							strictPrompt := prompt + "\n\nIMPORTANT: Your previous output was empty, invalid, or not one sentence. Output ONLY one plain-text sentence within the length limit. No quotes, no prefix, no line breaks."
+							retryRaw, retryErr := provider.Complete(runCtx, strictPrompt, input)
+							if retryErr != nil {
+								completeErr = retryErr
+							} else {
+								brief = cleanEntryBrief(retryRaw, language)
+							}
+						}
+						if completeErr != nil {
+							logger.Warn("entry brief model generation failed, fallback to local", "module", "service", "action", "brief", "resource", "ai", "result", "degraded", "entry_id", entryID, "error", completeErr)
+							brief = ""
 						}
 					}
-					if completeErr != nil {
-						logger.Warn("entry brief model generation failed, fallback to local", "module", "service", "action", "brief", "resource", "ai", "result", "degraded", "entry_id", entryID, "error", completeErr)
-						brief = ""
-					}
 				}
+			} else {
+				logger.Info("entry brief model not configured, using local rules", "module", "service", "action", "brief", "resource", "ai", "result", "ok", "entry_id", entryID)
 			}
-		} else {
-			logger.Info("entry brief model not configured, using local rules", "module", "service", "action", "brief", "resource", "ai", "result", "ok", "entry_id", entryID)
 		}
 
 		if brief == "" {
-			if local := strings.TrimSpace(localsummary.Brief(briefTitle, briefRaw, language)); local != "" {
+			if local := strings.TrimSpace(localsummary.Brief(briefTitle, briefSource, language)); local != "" {
 				brief = local
 				providerName, modelName = LocalSummaryProvider, LocalBriefModel
 			}
@@ -956,6 +1261,11 @@ const (
 	SceneAutomation AIScene = "automation"
 	// SceneQuality 文章质量打分（issue #12）：只能选普通模型提供商或 TypeSafe（typesafe）。
 	SceneQuality AIScene = "quality"
+	// SceneRecommendProfile 推荐 · 画像生成：从阅读记录归纳画像，只走聊天补全（禁 typesafe）。
+	SceneRecommendProfile AIScene = "recommend_profile"
+	// SceneRecommendJudge 推荐 · 阅读判定：按画像给条目判 want/skip，只接受 TypeSafe（jev）。
+	// 与「质量打分」彻底解耦，空 = 不判定（不跟随当前使用）。
+	SceneRecommendJudge AIScene = "recommend_judge"
 )
 
 // sceneSettingKey 场景 → settings KV 键。
@@ -969,6 +1279,10 @@ func sceneSettingKey(scene AIScene) string {
 		return "ai.scene_automation"
 	case SceneQuality:
 		return "ai.scene_quality"
+	case SceneRecommendProfile:
+		return "ai.scene_recommend_profile"
+	case SceneRecommendJudge:
+		return "ai.scene_recommend_judge"
 	default:
 		return ""
 	}
@@ -976,25 +1290,29 @@ func sceneSettingKey(scene AIScene) string {
 
 // getAIConfigForScene 按场景取 AI 配置：
 //   - 场景键为空（或解析不出）→ 平铺字段（当前使用的那份），与旧行为一致；
-//   - "free" → 免费翻译通道场景专用：返回空 Config，调用方按「免费通道可用」处理
+//   - "free" → 只用免费翻译通道（翻译场景）：返回空 Config，调用方按「免费通道可用」处理
 //     （实际走不走免费通道仍由 getFreeTranslateChannels 决定，这里只是不再要求配模型）；
+//     摘要场景的 free（免费翻译 + 本地规则）由摘要入口自行处理，不在这里出模型配置；
+//   - "local" → 摘要场景的只用本地规则，同样由摘要入口处理，这里返回错误避免被当成模型调用；
 //   - "provider:<id>" → 用已保存清单里那一份的 provider/base_url/model/api_key/request_options。
 //
 // 实现上只是把平铺字段换掉，`ai.request_options` 等读取逻辑保持一份。
 func (s *aiService) getAIConfigForScene(ctx context.Context, scene AIScene) (ai.Config, error) {
-	var cfg ai.Config
-
-	// Batch fetch all ai.* settings in a single query
 	settings, err := s.settingsRepo.GetByPrefix(ctx, "ai.")
 	if err != nil {
-		return cfg, fmt.Errorf("get AI settings: %w", err)
+		return ai.Config{}, fmt.Errorf("get AI settings: %w", err)
 	}
-
-	// Build a map for quick lookup
 	settingsMap := make(map[string]string, len(settings))
-	for _, s := range settings {
-		settingsMap[s.Key] = s.Value
+	for _, item := range settings {
+		settingsMap[item.Key] = item.Value
 	}
+	return getAIConfigForSceneFromMap(settingsMap, scene)
+}
+
+// getAIConfigForSceneFromMap 是 getAIConfigForScene 的纯解析部分：同一份 ai.* 设置映射可复用
+// （阅读判定一次读取后直接解析，避免重复查库）。
+func getAIConfigForSceneFromMap(settingsMap map[string]string, scene AIScene) (ai.Config, error) {
+	var cfg ai.Config
 
 	// P2-A：场景 provider:<id> 覆盖优先于扁平配置。指定了已保存的提供商时以它为准，
 	// 不再要求扁平 ai.api_key / ai.model 非空——质量打分常只配一张 typesafe 场景卡，
@@ -1034,6 +1352,26 @@ func (s *aiService) getAIConfigForScene(ctx context.Context, scene AIScene) (ai.
 				}
 				// 清单里没有这个 id（提供商被删）：按「跟随当前使用」处理，落到下方扁平逻辑
 			}
+		}
+	}
+
+	// 特殊模式必须在解析平铺字段之前拦截：free/local 不需要 API key / model，
+	// 如果先走平铺解析，没配模型时会被误报成「AI API key is not configured」。
+	if key := sceneSettingKey(scene); key != "" {
+		switch strings.TrimSpace(settingsMap[key]) {
+		case "free":
+			if scene == SceneTranslate {
+				return ai.Config{}, nil
+			}
+			if scene == SceneSummary {
+				return ai.Config{}, fmt.Errorf("summary scene is set to free translation + local rules")
+			}
+			return ai.Config{}, fmt.Errorf("free mode is not supported for scene %q", scene)
+		case "local":
+			if scene == SceneSummary {
+				return ai.Config{}, fmt.Errorf("summary scene is set to local rules only")
+			}
+			return ai.Config{}, fmt.Errorf("local rules mode is not supported for scene %q", scene)
 		}
 	}
 
@@ -1092,9 +1430,7 @@ func (s *aiService) getAIConfigForScene(ctx context.Context, scene AIScene) (ai.
 		return cfg, nil
 	}
 	override := settingsMap[key]
-	if override == "" || override == "free" {
-		// free：翻译场景走免费通道时调用方根本不会用这份配置；
-		// 摘要/自动化不该出现 free（保存侧已拦），真出现就按跟随处理。
+	if override == "" {
 		return cfg, nil
 	}
 	if after, ok := strings.CutPrefix(override, "provider:"); ok {
@@ -1566,6 +1902,20 @@ func (s *aiService) Complete(ctx context.Context, systemPrompt, content string) 
 	return provider.Complete(ctx, systemPrompt, content)
 }
 
+// CompleteRecommendProfile 用「推荐 · 画像生成」场景的聊天模型归纳阅读画像（推荐视图 · 自动画像）。
+// 该场景只能选普通聊天补全提供商（typesafe 会在保存侧被拦），场景为空时跟随当前使用。
+func (s *aiService) CompleteRecommendProfile(ctx context.Context, systemPrompt, content string) (string, error) {
+	cfg, err := s.getAIConfigForScene(ctx, SceneRecommendProfile)
+	if err != nil {
+		return "", err
+	}
+	provider, err := s.newAIProvider(ctx, 0, cfg)
+	if err != nil {
+		return "", err
+	}
+	return provider.Complete(ctx, systemPrompt, content)
+}
+
 // ModelName 当前场景配置的模型名（写进规则判定缓存，便于解释「这条是谁判的」）。
 func (s *aiService) ModelName(ctx context.Context) string {
 	cfg, err := s.getAIConfigForScene(ctx, SceneAutomation)
@@ -1576,8 +1926,9 @@ func (s *aiService) ModelName(ctx context.Context) string {
 }
 
 // GetTTSConfig 解析语音合成代理所需的配置。复用当前「使用中」提供商的 baseURL/密钥
-// （与摘要/翻译同源），TTS 的模型与音色单独读 ai.tts_model / ai.tts_voice，缺省
-// tts-1 / alloy。配置不全时返回错误，由 handler 映射为 501。
+// （与摘要/翻译同源），TTS 的模型与音色单独读 ai.tts_model / ai.tts_voice；模型缺省按
+// 上游 host 区分（官方端点 Realtime 模型，其余 tts-1），音色默认 alloy。配置不全时返回错误，
+// 由 handler 映射为 501。
 func (s *aiService) GetTTSConfig(ctx context.Context, providerID string) (TTSConfig, error) {
 	if strings.TrimSpace(providerID) != "" {
 		return s.ttsConfigForProvider(ctx, providerID)
@@ -1591,8 +1942,8 @@ func (s *aiService) GetTTSConfig(ctx context.Context, providerID string) (TTSCon
 	return TTSConfig{
 		BaseURL: cfg.BaseURL,
 		APIKey:  cfg.APIKey,
-		Model:   s.settingWithDefault(ctx, "ai.tts_model", "tts-1"),
-		Voice:   s.settingWithDefault(ctx, "ai.tts_voice", "alloy"),
+		Model:   s.settingWithDefault(ctx, "ai.tts_model", DefaultTTSModel(cfg.BaseURL)),
+		Voice:   s.settingWithDefault(ctx, "ai.tts_voice", DefaultTTSVoice),
 	}, nil
 }
 
@@ -1626,8 +1977,8 @@ func (s *aiService) ttsConfigForProvider(ctx context.Context, providerID string)
 		return TTSConfig{
 			BaseURL: item.BaseURL,
 			APIKey:  item.APIKey,
-			Model:   s.settingWithDefault(ctx, "ai.tts_model", "tts-1"),
-			Voice:   s.settingWithDefault(ctx, "ai.tts_voice", "alloy"),
+			Model:   s.settingWithDefault(ctx, "ai.tts_model", DefaultTTSModel(item.BaseURL)),
+			Voice:   s.settingWithDefault(ctx, "ai.tts_voice", DefaultTTSVoice),
 		}, nil
 	}
 	return TTSConfig{}, fmt.Errorf("TTS provider %q not found", providerID)
@@ -1922,8 +2273,22 @@ func (s *aiService) TranslateBlocks(ctx context.Context, entryID int64, content,
 
 	// Get language setting
 	language := s.GetSummaryLanguage(ctx)
-	// 翻译通道：空 = 用配置的模型；google/youdao = 免 key 通道（摘要仍走模型）
+	// 翻译通道：空 = 用配置的模型；google/youdao = 免 key 通道（场景选 free 时只用免 key 通道、不回退模型）
 	freeChannels := s.getFreeTranslateChannels(ctx)
+	translateFreeOnly := s.sceneSettingValue(ctx, keyAISceneTranslate) == "free"
+	// 「只用免费」：没有任何免费通道时明确报错，不能悄悄落回模型或空配置。
+	if translateFreeOnly && len(freeChannels) == 0 {
+		needsTranslate := false
+		for _, block := range blocks {
+			if block.NeedTranslate {
+				needsTranslate = true
+				break
+			}
+		}
+		if needsTranslate {
+			return nil, nil, nil, fmt.Errorf("translate scene is set to free channels only, but no free translate channel is enabled")
+		}
+	}
 
 	// Create channels
 	resultCh := make(chan TranslateBlockResult)
@@ -2007,7 +2372,7 @@ func (s *aiService) TranslateBlocks(ctx context.Context, entryID int64, content,
 						return
 					}
 
-					translatedText, usedChannel, freeErr := ai.TranslateFreeTextChannelsWithChannel(ctx, freeClient, freeChannels, payload, language)
+					translatedText, usedChannel, freeErr := translateFreeTextGated(ctx, freeClient, freeChannels, payload, language)
 					if freeErr == nil {
 						var html string
 						if segments != nil {
@@ -2021,7 +2386,7 @@ func (s *aiService) TranslateBlocks(ctx context.Context, entryID int64, content,
 								// 那会把 <br> 折行和多段结构压成一行，还会在页面留下字面 [[KRSS_SEP]]。
 								// 改为逐段单独翻译再按原树回填：不依赖分隔符，结构（含 <br>）保持原样。
 								logger.Warn("segmented free translate missing separators, retrying per segment", "module", "service", "action", "translate", "resource", "ai", "result", "degraded", "entry_id", entryID, "block", b.Index, "segments", len(segments))
-								if applied, ok := ai.TranslateSegmentsIndividually(ctx, freeClient, freeChannels, b.HTML, segments, language); ok {
+								if applied, ok := translateSegmentsIndividuallyGated(ctx, freeClient, freeChannels, b.HTML, segments, language); ok {
 									html = applied
 								}
 							}
@@ -2044,10 +2409,17 @@ func (s *aiService) TranslateBlocks(ctx context.Context, entryID int64, content,
 						}
 						return
 					}
-					// 免费通道失败：配了模型 + 开了「自动切回模型」才兜底；否则按真失败处理
+					// 免费通道失败：配了模型 + 开了「自动切回模型」才兜底；否则按真失败处理。
+					// 「只用免费」模式即使配了模型也绝不兜底，错误文案直接说明原因。
 					if !s.isModelFallbackEnabled(ctx) || cfg.Provider == "" || cfg.Model == "" {
+						var blockErr error
+						if translateFreeOnly {
+							blockErr = fmt.Errorf("translate block %d via %s: %w (只用免费模式不回退模型)", b.Index, strings.Join(freeChannels, "/"), freeErr)
+						} else {
+							blockErr = fmt.Errorf("translate block %d via %s: %w (且没有配置模型可以兜底)", b.Index, strings.Join(freeChannels, "/"), freeErr)
+						}
 						select {
-						case errCh <- fmt.Errorf("translate block %d via %s: %w (且没有配置模型可以兜底)", b.Index, strings.Join(freeChannels, "/"), freeErr):
+						case errCh <- blockErr:
 							hasError.Store(true)
 						default:
 						}
@@ -2241,6 +2613,11 @@ func (s *aiService) TranslateBatch(ctx context.Context, articles []BatchArticleI
 	//  分支，只配了免费通道（没配模型）时这里直接 500「AI model is not configured」，
 	//  于是正文能翻、标题一直是原文。见下面每个 goroutine 里的免费通道分支。）
 	freeChannels := s.getFreeTranslateChannels(ctx)
+	translateFreeOnly := s.sceneSettingValue(ctx, keyAISceneTranslate) == "free"
+	// 「只用免费」：没有任何免费通道时明确报错（列表标题/摘要也不能回退模型）。
+	if needsTranslation && translateFreeOnly && len(freeChannels) == 0 {
+		return nil, nil, fmt.Errorf("translate scene is set to free channels only, but no free translate channel is enabled")
+	}
 	freeClient := s.httpClientForTranslate(ctx, 0)
 
 	if needsTranslation {
@@ -2345,7 +2722,7 @@ func (s *aiService) TranslateBatch(ctx context.Context, articles []BatchArticleI
 						return "", nil
 					}
 					if len(freeChannels) > 0 {
-						translated, usedChannel, freeErr := ai.TranslateFreeTextChannelsWithChannel(ctx, freeClient, freeChannels, text, language)
+						translated, usedChannel, freeErr := translateFreeTextGated(ctx, freeClient, freeChannels, text, language)
 						if freeErr == nil {
 							// 通道会按顺序回退（google → youdao），必须用实际命中的通道，
 							// 不能用 freeChannels[0]，否则 Google 失败时会把有道误标成 Google。
@@ -2353,8 +2730,11 @@ func (s *aiService) TranslateBatch(ctx context.Context, articles []BatchArticleI
 							usedModel = ""
 							return strings.TrimSpace(translated), nil
 						}
-						// 免费通道失败：只有「配了模型 + 开了自动切回」才兜底
+						// 免费通道失败：只有「配了模型 + 开了自动切回」才兜底；只用免费模式不回退模型。
 						if !s.isModelFallbackEnabled(ctx) || cfg.Provider == "" || cfg.Model == "" {
+							if translateFreeOnly {
+								return "", fmt.Errorf("translate %s via %s: %w (只用免费模式不回退模型)", textType, strings.Join(freeChannels, "/"), freeErr)
+							}
 							return "", fmt.Errorf("translate %s via %s: %w (且没有配置模型可以兜底)", textType, strings.Join(freeChannels, "/"), freeErr)
 						}
 						logger.Warn("free batch translate failed, falling back to model", "module", "service", "action", "translate", "resource", "ai", "result", "failed", "entry_id", eID, "text_type", textType, "channels", strings.Join(freeChannels, "/"), "error", freeErr)

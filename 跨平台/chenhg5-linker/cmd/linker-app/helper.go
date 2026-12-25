@@ -125,7 +125,9 @@ func installHelperPassword() error {
 	prompt := i18n.Pick(appLang(),
 		"Linker needs your password once to install its helper for enhanced mode.",
 		"Linker 需要你的密码来安装增强模式的助手（只需一次）。",
-		"Linker 需要你的密碼來安裝增強模式的輔助程式（只需要一次）。")
+		"Linker 需要你的密碼來安裝增強模式的輔助程式（只需要一次）。",
+		"Linker один раз запросит ваш пароль, чтобы установить Linker Helper для расширенного режима.",
+		"Linker یک بار گذرواژهٔ شما را می‌خواهد تا Linker Helper را برای حالت تقویت‌شده نصب کند.")
 	script := fmt.Sprintf("do shell script %s with prompt %s with administrator privileges", appleString(cmd), appleString(prompt))
 	out, err := exec.Command("/usr/bin/osascript", "-e", script).CombinedOutput()
 	if err != nil {

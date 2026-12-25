@@ -86,3 +86,26 @@ func TestSiteCredential_DeletePrimaryMirrorsPluginToNextAccount(t *testing.T) {
 	require.Equal(t, []string{"SESSDATA=one"}, cred.GetCookies(ctx, "bilibili"))
 	require.Equal(t, first.ID, cred.GetCookieAccounts(ctx, "bilibili")[0].ID)
 }
+
+func TestSiteCredential_DeleteAccountInvokesFavoritesCleanup(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	settingsRepo := repository.NewSettingsRepository(db)
+	var cleaned []string
+	cred := service.NewSiteCredentialService(settingsRepo,
+		service.WithSiteCredentialAccountRemoved(func(_ context.Context, site, accountID string) error {
+			cleaned = append(cleaned, site+":"+accountID)
+			return nil
+		}),
+	)
+	first, err := cred.AddCookie(ctx, "bilibili", "主号", "SESSDATA=one")
+	require.NoError(t, err)
+	second, err := cred.AddCookie(ctx, "bilibili", "小号", "SESSDATA=two")
+	require.NoError(t, err)
+	require.NoError(t, cred.DeleteCookieAccount(ctx, "bilibili", second.ID))
+	require.Equal(t, []string{"bilibili:" + second.ID}, cleaned)
+
+	cleaned = nil
+	require.NoError(t, cred.DeleteCookie(ctx, "bilibili"))
+	require.Equal(t, []string{"bilibili:" + first.ID}, cleaned)
+}

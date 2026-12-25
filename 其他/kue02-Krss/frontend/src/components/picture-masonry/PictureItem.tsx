@@ -138,6 +138,9 @@ const STACK_LAYERS: Record<
   },
 };
 
+/** 推荐视图照片叠卡复用同一份叠层几何（见 PictureMasonry / PictureItem 的叠层说明）。 */
+export const PICTURE_STACK_LAYERS = STACK_LAYERS;
+
 export const PictureItem = memo(function PictureItem({
   entry,
   feed,

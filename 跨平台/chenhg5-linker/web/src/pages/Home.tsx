@@ -194,6 +194,9 @@ export default function Home() {
     { value: "global", label: t("home.mode.allShort"), body: t("home.mode.allBody") },
     { value: "direct", label: t("home.mode.pause"), body: t("home.mode.pauseBody") },
   ];
+  // Longer words (Russian) need a wider middle card and smaller type in a
+  // narrow window, to stay in one row.
+  const longModes = modes.reduce((n, m) => n + m.label.length, 0) > 20;
   const mode = modes.find((m) => m.value === (modeBusy ?? status.mode)) ?? modes[0];
 
   return (
@@ -244,7 +247,7 @@ export default function Home() {
                 {!on && startError && (
                   <span className="min-w-0 text-bad" title={startError.raw}>
                     {startError.text}
-                    {startError.hint && !freeListen && <span className="ml-1 text-muted">{startError.hint}</span>}
+                    {startError.hint && !freeListen && <span className="ms-1 text-muted">{startError.hint}</span>}
                   </span>
                 )}
                 {!on && issue?.reason === "port_in_use" && issue.holder_pid ? (
@@ -256,7 +259,7 @@ export default function Home() {
                   </span>
                 ) : null}
                 {!on && freeListen && (
-                  <button className="btn-ghost ml-1 h-7 shrink-0 px-2.5 text-[12px]" disabled={busy} onClick={useFreePort}>
+                  <button className="btn-ghost ms-1 h-7 shrink-0 px-2.5 text-[12px]" disabled={busy} onClick={useFreePort}>
                     {t("home.useFreePort", { port: freeListen.split(":").pop() ?? freeListen })}
                   </button>
                 )}
@@ -276,7 +279,7 @@ export default function Home() {
                 { icon: <ArrowUp size={12} />, label: t("ov.upload"), v: traffic?.up_bps, total: traffic?.up_total },
                 { icon: <ArrowDown size={12} />, label: t("ov.download"), v: traffic?.down_bps, total: traffic?.down_total },
               ].map((x) => (
-                <div key={x.label} className="text-right">
+                <div key={x.label} className="text-end">
                   <div className="flex items-center justify-end gap-1 text-[11px] text-muted">
                     {x.icon} {x.label}
                   </div>
@@ -301,9 +304,9 @@ export default function Home() {
         </section>
 
         {/* Location, mode, network check */}
-        <div className="grid shrink-0 grid-cols-3 gap-3.5">
+        <div className={`grid shrink-0 gap-3.5 ${longModes ? "grid-cols-3 max-[1060px]:grid-cols-[minmax(0,1.05fr)_minmax(0,1.35fr)_minmax(0,1fr)]" : "grid-cols-3"}`}>
           <div className="card flex flex-col p-4 transition-shadow has-[[data-line-card]:hover]:shadow-[0_0_0_1px_rgb(var(--accent2)/0.5)]">
-            <button onClick={() => goTo("locations")} className="flex flex-col text-left" data-line-card>
+            <button onClick={() => goTo("locations")} className="flex flex-col text-start" data-line-card>
             <div className="flex items-center justify-between text-[12px] text-muted">
               {t("home.location")}
               <span className="flex items-center text-accent2">
@@ -321,14 +324,16 @@ export default function Home() {
             {active && !direct && <ExitIP ip={node ? regions[node]?.ip : undefined} />}
           </div>
           <div className="card p-4">
-            <div className="text-[12px] text-muted">{t("home.how")}</div>
-            <div className="mt-2.5 flex max-w-full items-center gap-2 overflow-hidden" data-mode-control>
-              <Segmented compact value={mode.value} options={modes} onChange={setMode} disabled={!!modeBusy} />
-              {modeBusy && <Loader2 size={14} className="shrink-0 animate-spin text-muted" aria-label={t("home.modeChanging")} data-mode-busy />}
+            <div className="flex items-center justify-between gap-2 text-[12px] text-muted">
+              {t("home.how")}
+              {modeBusy && <Loader2 size={14} className="shrink-0 animate-spin" aria-label={t("home.modeChanging")} data-mode-busy />}
+            </div>
+            <div className={`mt-2.5 flex max-w-full items-center gap-2 overflow-hidden text-[13px] ${longModes ? "max-[1060px]:text-[11.5px] max-[930px]:text-[11px]" : ""}`} data-mode-control>
+              <Segmented compact oneRow value={mode.value} options={modes} onChange={setMode} disabled={!!modeBusy} />
             </div>
             <p className="mt-2 text-[11.5px] leading-snug text-muted">{mode.body}</p>
             {status.network_policy && (
-              <button className="mt-1 text-left text-[11.5px] leading-snug text-accent2 hover:underline" onClick={() => goTo("settings")}>
+              <button className="mt-1 text-start text-[11.5px] leading-snug text-accent2 hover:underline" onClick={() => goTo("settings")}>
                 {t("home.byNetwork", { name: status.network_policy })}
               </button>
             )}
@@ -337,7 +342,7 @@ export default function Home() {
                 <div className="min-w-0">
                   <div className="text-[12.5px] font-medium">{t("tun.title")}</div>
                   {needsManualHelper(status) ? (
-                    <button className="block max-w-full text-left text-[11px] leading-snug text-accent2 hover:underline" onClick={() => goTo("settings")}>
+                    <button className="block max-w-full text-start text-[11px] leading-snug text-accent2 hover:underline" onClick={() => goTo("settings")}>
                       {t("tun.manualShort")}
                     </button>
                   ) : (
@@ -404,9 +409,9 @@ function Fastest() {
           return (
             <div key={m} className={`flex h-[42px] w-full items-center gap-3 rounded-lg px-2 ${active ? "bg-soft/20" : ""}`}>
               <Flag code={p.code} size={18} />
-              <span className="min-w-0 flex-1 truncate text-[13px]">{status?.nicknames?.[m] || p.label}</span>
+              <span dir="auto" className="min-w-0 flex-1 truncate text-[13px]">{status?.nicknames?.[m] || p.label}</span>
               <span className="shrink-0 text-[11.5px] text-muted">{p.place}</span>
-              <span className="w-14 shrink-0 text-right font-mono text-[12px] tabular-nums">{delays[m]?.ms} ms</span>
+              <span className="w-14 shrink-0 text-end font-mono text-[12px] tabular-nums">{delays[m]?.ms} ms</span>
             </div>
           );
         })}
@@ -439,7 +444,7 @@ function OnlineApps() {
           return (
             <div key={a.path} className="flex h-[42px] items-center gap-3 px-2">
               <AppIcon app={a} size={24} />
-              <span className="min-w-0 flex-1 truncate text-[13px]">{a.name}</span>
+              <span dir="auto" className="min-w-0 flex-1 truncate text-[13px]">{a.name}</span>
               <span className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-muted">
                 {p ? <Flag code={p.code} size={14} /> : null}
                 {p ? p.place : a.via ? t("apps.viaDirect") : ""}
@@ -482,14 +487,14 @@ function Stats() {
     <section className="card shrink-0 p-4">
       <div className="grid grid-cols-4 gap-3">
         {tiles.map((x) => (
-          <button key={x.label} onClick={() => goTo(x.page)} className="flex items-baseline gap-2 rounded-lg bg-fg/[0.035] px-3.5 py-2.5 text-left transition-colors hover:bg-fg/[0.06]">
+          <button key={x.label} onClick={() => goTo(x.page)} className="flex items-baseline gap-2 rounded-lg bg-fg/[0.035] px-3.5 py-2.5 text-start transition-colors hover:bg-fg/[0.06]">
             <span className="font-mono text-[20px] font-semibold tabular-nums">{x.value}</span>
             <span className="truncate text-[12px] text-muted">{x.label}</span>
           </button>
         ))}
       </div>
       {plan?.usage && (
-        <button onClick={() => goTo("subscriptions")} className="mt-3 block w-full rounded-lg px-1 text-left transition-colors hover:bg-fg/[0.03]" title={plan.name}>
+        <button onClick={() => goTo("subscriptions")} className="mt-3 block w-full rounded-lg px-1 text-start transition-colors hover:bg-fg/[0.03]" title={plan.name}>
           <div className="text-[12px] text-muted">{t("plan.of", { name: plan.name })}</div>
           <PlanBar usage={plan.usage} compact />
         </button>
@@ -500,7 +505,7 @@ function Stats() {
             <button
               key={code}
               onClick={() => goTo("locations")}
-              className="flex items-center gap-1.5 rounded-full bg-fg/[0.04] py-1 pl-2 pr-2.5 text-[12px] transition-colors hover:bg-fg/[0.07]"
+              className="flex items-center gap-1.5 rounded-full bg-fg/[0.04] py-1 ps-2 pe-2.5 text-[12px] transition-colors hover:bg-fg/[0.07]"
             >
               <Flag code={code} size={14} />
               <span>{placeOf(code, lang, code).place}</span>
@@ -576,12 +581,12 @@ function NetCheck({ on, lineDown }: { on: boolean; lineDown?: boolean }) {
   };
   return (
     <section className="card flex flex-col p-4">
-      <div className="flex items-center justify-between text-[12px] text-muted">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 whitespace-nowrap text-[12px] text-muted">
         <span className="flex items-center gap-1.5">
-          <Stethoscope size={13} /> {t("net.title")}
+          <Stethoscope size={13} className="shrink-0" /> {t("net.title")}
         </span>
         <button className="flex items-center gap-1 text-accent2 hover:underline disabled:opacity-50" onClick={run} disabled={busy}>
-          <RefreshCw size={11} className={busy ? "animate-spin" : ""} /> {t("net.again")}
+          <RefreshCw size={11} className={`shrink-0 ${busy ? "animate-spin" : ""}`} /> {t("net.again")}
         </button>
       </div>
       <div className="mt-2.5 flex items-center gap-2 text-[14px] font-semibold">
@@ -642,23 +647,26 @@ function ExitIP({ ip }: { ip?: string }) {
   };
   const label = hidden ? t("home.exitIPShow") : t("home.exitIPHide");
   return (
-    <div className="mt-2.5 flex items-center gap-2 border-t border-line/70 pt-2 text-[11.5px]" data-exit-ip>
+    <div className="mt-2.5 flex flex-wrap items-center gap-x-2 border-t border-line/70 pt-2 text-[11.5px]" data-exit-ip>
       <span className="shrink-0 text-muted">{t("home.exitIP")}</span>
-      <span className={`min-w-0 flex-1 truncate ${ip ? "font-mono tabular-nums" : "text-muted"}`} data-exit-ip-value>
-        {ip ? (hidden ? maskIP(ip) : ip) : t("home.exitIPUnknown")}
+      {/* The address and its button go below the words together when space is short. */}
+      <span className="flex min-w-0 max-w-full flex-auto items-center gap-0.5">
+        <span className={`min-w-0 flex-auto truncate ${ip ? "font-mono tabular-nums" : "text-muted"}`} data-exit-ip-value>
+          {ip ? (hidden ? maskIP(ip) : ip) : t("home.exitIPUnknown")}
+        </span>
+        {ip && (
+          <button
+            className="-my-1 -me-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-fg/[0.06] hover:text-fg"
+            onClick={toggle}
+            title={label}
+            aria-label={label}
+            aria-pressed={hidden}
+            data-exit-ip-toggle
+          >
+            {hidden ? <EyeOff size={13} /> : <Eye size={13} />}
+          </button>
+        )}
       </span>
-      {ip && (
-        <button
-          className="-my-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-fg/[0.06] hover:text-fg"
-          onClick={toggle}
-          title={label}
-          aria-label={label}
-          aria-pressed={hidden}
-          data-exit-ip-toggle
-        >
-          {hidden ? <EyeOff size={13} /> : <Eye size={13} />}
-        </button>
-      )}
     </div>
   );
 }
@@ -738,7 +746,7 @@ function CaptureNotice() {
     }
   };
   return (
-    <div className="card flex shrink-0 items-center gap-4 border-l-[3px] border-warn px-5 py-3.5" role="status" data-capture-notice>
+    <div className="card flex shrink-0 items-center gap-4 border-s-[3px] border-warn px-5 py-3.5" role="status" data-capture-notice>
       <div className="min-w-0 flex-1">
         <p className="text-[13px] font-medium">{t("home.capture.title")}</p>
         <p className="mt-0.5 text-[12px] leading-relaxed text-muted">{t("home.capture.body", { addr: status.listen })}</p>

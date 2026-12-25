@@ -16,13 +16,15 @@ const (
 	En   Lang = "en"
 	Zh   Lang = "zh"    // Simplified Chinese
 	ZhTW Lang = "zh-TW" // Traditional Chinese, in Taiwan's words
+	Ru   Lang = "ru"    // Russian
+	Fa   Lang = "fa"    // Persian
 )
 
 // Detect picks a language from preferred language tags, most preferred
 // first: BCP 47 (zh-Hant-TW, en-US) or POSIX locales (zh_TW.UTF-8). The
-// first English or Chinese tag decides; Chinese for Taiwan, Hong Kong,
-// Macau or the Hant script is Traditional, other Chinese is Simplified.
-// Without either, English.
+// first tag in one of our languages decides; Chinese for Taiwan, Hong
+// Kong, Macau or the Hant script is Traditional, other Chinese is
+// Simplified. Without any, English.
 func Detect(tags []string) Lang {
 	for _, raw := range tags {
 		tag := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(raw), "_", "-"))
@@ -30,6 +32,12 @@ func Detect(tags []string) Lang {
 		tag, _, _ = strings.Cut(tag, "@")
 		if tag == "en" || strings.HasPrefix(tag, "en-") {
 			return En
+		}
+		if tag == "ru" || strings.HasPrefix(tag, "ru-") {
+			return Ru
+		}
+		if tag == "fa" || strings.HasPrefix(tag, "fa-") {
+			return Fa
 		}
 		if tag != "zh" && !strings.HasPrefix(tag, "zh-") {
 			continue
@@ -45,14 +53,18 @@ func Detect(tags []string) Lang {
 	return En
 }
 
-// Pick returns the text for l: Simplified Chinese, Traditional Chinese or
-// English.
-func Pick(l Lang, en, zh, zhTW string) string {
+// Pick returns the text for l: Simplified Chinese, Traditional Chinese,
+// Russian, Persian or English.
+func Pick(l Lang, en, zh, zhTW, ru, fa string) string {
 	switch l {
 	case Zh:
 		return zh
 	case ZhTW:
 		return zhTW
+	case Ru:
+		return ru
+	case Fa:
+		return fa
 	}
 	return en
 }

@@ -22,6 +22,7 @@ import { useEntry, useMarkAsRead, useMarkAsStarred } from "@/hooks/useEntries";
 import { useFeeds } from "@/hooks/useFeeds";
 import { useEntryMeta } from "@/hooks/useEntryMeta";
 import { useAISettings } from "@/hooks/useAISettings";
+import { useUISettingKey } from "@/hooks/useUISettings";
 import { useReadDecisionSetting } from "@/hooks/useReadDecisionSetting";
 import { marksReadOnOpen } from "@/lib/read-decision";
 import { useReadability } from "@/hooks/useReadability";
@@ -36,13 +37,15 @@ import { PluginPanel } from "@/plugins/PluginPanel";
 import { useBottomScrollBlank } from "@/components/entry-list/useBottomScrollBlank";
 import { PodcastPlayerPanel } from "./PodcastPlayerPanel";
 import { PodcastTranscriptPanel } from "./PodcastTranscriptPanel";
-import type { Feed } from "@/types/api";
+import type { Feed, ListViewType } from "@/types/api";
 
 interface PodcastDetailProps {
   entryId: string;
   onBack: () => void;
   isMobile?: boolean;
   onSelectFeedFromEntry?: (feedId: string) => void;
+  /** 已读判定解析视图（默认 podcast；推荐流打开时传 recommended） */
+  readDecisionView?: ListViewType;
 }
 
 /**
@@ -55,6 +58,7 @@ export function PodcastDetail({
   onBack,
   isMobile = false,
   onSelectFeedFromEntry,
+  readDecisionView,
 }: PodcastDetailProps) {
   const { t } = useTranslation();
   const { data: entry, isLoading } = useEntry(entryId);
@@ -65,6 +69,7 @@ export function PodcastDetail({
   );
   const { mutate: markAsRead } = useMarkAsRead();
   const { mutate: markAsStarred } = useMarkAsStarred();
+  const contentPanelBackground = useUISettingKey("contentPanelBackground") ?? true;
   const { publishedLong } = useEntryMeta(entry);
   const [iconError, setIconError] = useState(false);
   const [showOriginalSite, setShowOriginalSite] = useState(false);
@@ -74,7 +79,9 @@ export function PodcastDetail({
   // 播完由全局播放器 store 标已读；也支持点开才标已读 / 滚出顶部 / 看到即已读 / 手动标记已读。
   // 滚动两项在列表层判定，这里按「打开详情是否标已读」统一收口。
   const { getDecision } = useReadDecisionSetting();
-  const markReadOnOpen = marksReadOnOpen(getDecision("podcast"));
+  const markReadOnOpen = marksReadOnOpen(
+    getDecision(readDecisionView ?? "podcast"),
+  );
 
   // 与正文栏 / 视频详情一致的工具栏状态：阅读模式、AI 摘要、AI 翻译。
   const { data: aiSettings } = useAISettings();
@@ -223,7 +230,10 @@ export function PodcastDetail({
 
   return (
     <div
-      className="flex h-full min-h-0 flex-col bg-background"
+      className={cn(
+        "flex h-full min-h-0 flex-col",
+        contentPanelBackground ? "bg-card" : "bg-background",
+      )}
       data-testid="podcast-detail"
     >
       {entry ? (

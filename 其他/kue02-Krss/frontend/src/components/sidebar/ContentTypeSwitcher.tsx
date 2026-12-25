@@ -74,10 +74,10 @@ interface ContentTypeSwitcherProps {
  *
  * 2026-12-24：设置里可选「经典 / 面板」（viewSwitcherStyle，默认经典）。
  * 经典回退到原 Nextflux 分段胶囊；放不下时按「视图切换滑动方式」
- * （viewSwitcherOverflow）：
+ * （viewSwitcherOverflow，默认 wrap）：
+ * - wrap    = 自动换行多行，全部可见（默认）；
  * - scroll  = 单行横滑，>6 项走固定宽轨道 + 两侧非交互箭头提示；桌面端可按住鼠标左右拖；
- * - squeeze = 挤压（原经典样式）：不滑动、不换行，全部视图挤在同一行等宽排布；
- * - wrap    = 自动换行多行，全部可见。
+ * - squeeze = 挤压（原经典样式）：不滑动、不换行，全部视图挤在同一行等宽排布。
  * 面板是当前视图条 + 视图面板；移动端底栏不读这一项，始终横向滑动。
  */
 
@@ -131,7 +131,7 @@ export function ContentTypeSwitcher({
   const { t } = useTranslation();
   const viewSwitcherStyle = useUISettingKey("viewSwitcherStyle");
   const viewSwitcherOverflow =
-    useUISettingKey("viewSwitcherOverflow") ?? "squeeze";
+    useUISettingKey("viewSwitcherOverflow") ?? "wrap";
   const isClassic = viewSwitcherStyle !== "panel";
   const [open, setOpen] = useState(false);
   const boardTitleId = useId();
@@ -154,11 +154,14 @@ export function ContentTypeSwitcher({
   );
   const visibleCount = visibleItems.length;
   const favoriteLabel = t("favorites.title");
-  const recommendedActive = contentType === "recommended";
+  // 收藏是独立一级视图：选中收藏时即使路由仍保留上次的内容类型（可能是 recommended），
+  // 推荐也不能再算「当前」，否则推荐 + 收藏会同时高亮。
+  const recommendedActive = !favoritesActive && contentType === "recommended";
   const RecommendedIcon = recommendedMeta.icon;
-  const activeMeta = recommendedActive
-    ? recommendedMeta
-    : contentTypeMeta[contentType as ContentType];
+  const activeMeta =
+    !favoritesActive && recommendedActive
+      ? recommendedMeta
+      : (contentTypeMeta[contentType as ContentType] ?? contentTypeMeta.article);
   const ActiveTypeIcon = activeMeta.icon;
   const activeIcon = favoritesActive ? (
     <BookmarkIcon className="size-[1.125rem]" />
@@ -176,7 +179,7 @@ export function ContentTypeSwitcher({
   const contentActive = !pluginActive && !favoritesActive && !recommendedActive;
   const switchable = visibleCount > 1 || pluginActive;
   // 经典样式的分段胶囊：排布方式取「视图切换滑动方式」设置。
-  // squeeze（默认）= 挤压（单行等分、不滑动不换行）；wrap = 自动换行多行；
+  // wrap（默认）= 自动换行多行；squeeze = 挤压（单行等分、不滑动不换行）；
   // scroll = 单行横滑，>6 项走固定宽轨道 + 两侧箭头提示（桌面端可按住鼠标拖）。
   const classicWrap = viewSwitcherOverflow === "wrap";
   const classicSqueeze = viewSwitcherOverflow === "squeeze";
@@ -311,7 +314,7 @@ export function ContentTypeSwitcher({
         Icon: RecommendedIcon,
         label: t(recommendedMeta.labelKey),
         count: recommendedCount,
-        active: !pluginActive && recommendedActive,
+        active: !pluginActive && !favoritesActive && recommendedActive,
         onPick: () => handlePick("recommended"),
         testId: "view-switcher-classic-item",
         dataActive: undefined as boolean | undefined,

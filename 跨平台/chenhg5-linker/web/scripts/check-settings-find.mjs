@@ -15,6 +15,9 @@ want("TUN", true, "增强模式", words.tun);
 want("虚拟网卡", true, "Enhanced mode", words.tun);
 want("开机", true, "Launch at login", words.login);
 want("開機", true, "登入時啟動", words.login);
+want("тёмная", true, "Theme", words.theme);
+want("темная", true, "Theme", words.theme); // ё or е
+want("пуск", false, "Автозапуск"); // from the start of a word
 want("tun", false, "An opportunity, fortunately"); // from the start of a word
 want("dark mode", true, "Theme", words.theme); // every word, any order
 want("dark dns", false, "Theme", words.theme);

@@ -183,6 +183,7 @@ final class OverviewDashboardModel: ObservableObject {
         case updateRecoveryAttention
         case pendingMoveOutApps
         case pendingLedger
+        case apfsPassphraseRequired
         case sparsePassphraseRequired
         case sparseRepairNeeded
         case dirtySparseImage
@@ -204,6 +205,7 @@ final class OverviewDashboardModel: ObservableObject {
         case openUpdateRecoveryTask(String?)
         case openPendingRecoverySheet
         case cleanupPendingDataTransfers([UUID])
+        case unlockAPFSVolumes([ContainerMountRecord])
         case unlockSparseImage(ContainerMountRecord)
         case repairSparseImage(ContainerMountRecord)
         case expandSparseImage(SparseImageActionItem)
@@ -522,6 +524,7 @@ final class OverviewDashboardModel: ObservableObject {
     private let directorySizeMapProvider: @Sendable ([String]) async -> [String: Int64]
     private let openFileProbeRunner: any ShellCommandRunning
     private let hasStoredPassphrase: @Sendable (String) -> Bool
+    private let hasStoredAPFSPassphrase: @Sendable (String) -> Bool
     private let reconnectGraceDuration: TimeInterval
     private let initialReconnectProbeDuration: TimeInterval
     private let reconnectPostLockGraceDuration: TimeInterval
@@ -597,6 +600,12 @@ final class OverviewDashboardModel: ObservableObject {
                 return true
             }
             return (try? SparseBundleEncryptionService.shared.passphrase(forVolumeUUID: uuid, interactive: false))?.isEmpty == false
+        },
+        hasStoredAPFSPassphrase: @escaping @Sendable (String) -> Bool = { uuid in
+            guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else {
+                return true
+            }
+            return (try? APFSVolumeEncryption.reusablePassphrase(for: uuid))?.isEmpty == false
         },
         reconnectGraceDuration: TimeInterval = 15,
         initialReconnectProbeDuration: TimeInterval = 3,
@@ -688,6 +697,7 @@ final class OverviewDashboardModel: ObservableObject {
         }
         self.openFileProbeRunner = openFileProbeRunner
         self.hasStoredPassphrase = hasStoredPassphrase
+        self.hasStoredAPFSPassphrase = hasStoredAPFSPassphrase
         self.reconnectGraceDuration = reconnectGraceDuration
         self.initialReconnectProbeDuration = initialReconnectProbeDuration
         self.reconnectPostLockGraceDuration = reconnectPostLockGraceDuration
@@ -1969,9 +1979,17 @@ final class OverviewDashboardModel: ObservableObject {
         let interventionUUIDs = Set(computed.inspection.remountInterventions.keys.map { $0.uppercased() })
         let excludedReconnectIDs = Set(
             computed.inspection.mounts
-                .filter {
-                    $0.imageHealth == .maintenance
-                        || (!isMountPoint($0.mountPointURL) && interventionUUIDs.contains($0.volumeUUID.uppercased()))
+                .filter { record in
+                    if record.imageHealth == .maintenance { return true }
+                    guard !isMountPoint(record.mountPointURL) else { return false }
+                    if interventionUUIDs.contains(record.volumeUUID.uppercased()) { return true }
+                    if record.effectiveBackingEngine == .apfsSubvolume,
+                       record.isEncrypted == true,
+                       (try? store.isManuallyUnmounted(record)) != true,
+                       !hasStoredAPFSPassphrase(record.volumeUUID) {
+                        return true
+                    }
+                    return false
                 }
                 .map(\.id)
         )
@@ -2934,7 +2952,7 @@ final class OverviewDashboardModel: ObservableObject {
             mountedCount: mountedCount,
             totalCount: volumes.count,
             volumes: volumes,
-            currentMountingName: nextVolume.map { stripAppSuffix($0.appName) },
+            currentMountingName: nextVolume.map { localizedMountDisplayName(appName: $0.appName, mountPointPath: $0.mountPointPath) },
             currentMountingVolumeID: nextVolume?.id
         )
     }
@@ -3173,8 +3191,18 @@ final class OverviewDashboardModel: ObservableObject {
             for: BackingVolumeError.dirtyImageBlocked(volumeUUID: "", summary: "")
         )?.message
 
-        // Identify unmounted sparsebundles that specifically require an interactive unlock
-        // or confirmed filesystem repair so Overview surfaces direct actions without double-reporting.
+        // Identify unmounted encrypted APFS volumes and sparsebundles that specifically require
+        // an interactive unlock or confirmed filesystem repair so Overview surfaces direct actions
+        // without double-reporting.
+        let apfsPassphraseBlockedMounts = inspection.mounts.filter { record in
+            guard record.effectiveBackingEngine == .apfsSubvolume,
+                  record.isEncrypted == true,
+                  !isMountPoint(record.mountPointURL),
+                  (try? store.isManuallyUnmounted(record)) != true else { return false }
+            return !hasStoredAPFSPassphrase(record.volumeUUID)
+        }
+        let apfsPassphraseBlockedIDs = Set(apfsPassphraseBlockedMounts.map(\.id))
+
         let passphraseBlockedMounts = inspection.mounts.filter { record in
             guard record.effectiveBackingEngine == .sparseBundle,
                   record.isEncrypted == true,
@@ -3252,10 +3280,35 @@ final class OverviewDashboardModel: ObservableObject {
             }
         }
 
+        // 1a. Encrypted physical APFS volumes whose passphrase cannot be read non-interactively
+        // from this Mac's Keychain (e.g., after switching app builds/certificates or not yet saved).
+        if !apfsPassphraseBlockedMounts.isEmpty {
+            let uniqueApps = Array(
+                NSOrderedSet(array: apfsPassphraseBlockedMounts.map {
+                    Self.localizedMountDisplayName(appName: $0.appName, mountPointPath: $0.mountPointPath)
+                })
+                    .compactMap { $0 as? String }
+            )
+            let preview = uniqueApps.prefix(3).localizedListJoined
+            items.append(AttentionItem(
+                kind: .apfsPassphraseRequired,
+                iconName: "lock.shield",
+                title: "%d 个加密数据卷需要输入密码解锁".localizedFormat(apfsPassphraseBlockedMounts.count),
+                detail: String(
+                    format: "%@ · 未能从本机钥匙串自动解锁，输入一次密码后将重新记住并自动挂载".localized,
+                    preview
+                ),
+                actionTitle: canTouchVolume ? "输入密码解锁".localized : "等待连接外置盘".localized,
+                action: .unlockAPFSVolumes(apfsPassphraseBlockedMounts),
+                isActionEnabled: canTouchVolume,
+                isProminent: true
+            ))
+        }
+
         // 1b. Encrypted sparsebundles whose passphrase is not in this Mac's Keychain.
         if let firstLocked = passphraseBlockedMounts.first {
             let preview = passphraseBlockedMounts.prefix(3)
-                .map { Self.stripAppSuffix($0.appName) }
+                .map { Self.localizedMountDisplayName(appName: $0.appName, mountPointPath: $0.mountPointPath) }
                 .localizedListJoined
             items.append(AttentionItem(
                 kind: .sparsePassphraseRequired,
@@ -3398,6 +3451,7 @@ final class OverviewDashboardModel: ObservableObject {
         if canTouchVolume && reconnectProgress == nil {
             let unmounted = inspection.mounts.filter { record in
                 !dirtyIDs.contains(record.id)
+                    && !apfsPassphraseBlockedIDs.contains(record.id)
                     && !passphraseBlockedIDs.contains(record.id)
                     && !repairNeededIDs.contains(record.id)
                     && !(record.effectiveBackingEngine == .sparseBundle && record.imageHealth == .dirty)
@@ -3405,7 +3459,9 @@ final class OverviewDashboardModel: ObservableObject {
                     && !isMountPoint(record.mountPointURL)
             }
             if !unmounted.isEmpty {
-                let preview = unmounted.prefix(3).map { Self.stripAppSuffix($0.appName) }.localizedListJoined
+                let preview = unmounted.prefix(3)
+                    .map { Self.localizedMountDisplayName(appName: $0.appName, mountPointPath: $0.mountPointPath) }
+                    .localizedListJoined
                 items.append(AttentionItem(
                     kind: .unmountedVolumes,
                     iconName: "externaldrive.connected.to.line.below",
@@ -3423,7 +3479,7 @@ final class OverviewDashboardModel: ObservableObject {
         if canTouchVolume && reconnectProgress == nil && !misplacedOrphanVolumes.isEmpty {
             let conflicted = misplacedOrphanVolumes.filter { $0.blockReason == "not_empty" }
             let preview = misplacedOrphanVolumes.prefix(3)
-                .map { Self.stripAppSuffix($0.appName) }
+                .map { Self.localizedMountDisplayName(appName: $0.appName, mountPointPath: $0.targetMountPointPath ?? $0.mountPointPath) }
                 .localizedListJoined
             let title = "有 %d 个数据卷滞留在 /Volumes 未接回".localizedFormat(misplacedOrphanVolumes.count)
             let detail: String
@@ -3436,7 +3492,7 @@ final class OverviewDashboardModel: ObservableObject {
                 if conflicted.count == 1 {
                     detail = String(
                         format: "%@ · 原路径 %@ 已有本地文件，暂未自动覆盖".localized,
-                        Self.stripAppSuffix(first.appName),
+                        Self.localizedMountDisplayName(appName: first.appName, mountPointPath: first.targetMountPointPath ?? first.mountPointPath),
                         shortTarget
                     )
                 } else {
@@ -3561,6 +3617,37 @@ final class OverviewDashboardModel: ObservableObject {
 
     private nonisolated static func stripAppSuffix(_ raw: String) -> String {
         raw.hasSuffix(".app") ? String(raw.dropLast(4)) : raw
+    }
+
+    private nonisolated static let knownDotFolderNameByRelativePath: [String: String] = Dictionary(
+        uniqueKeysWithValues: DataDirScanner.knownDotFolders.map { ($0.relativePath, $0.name) }
+    )
+    private nonisolated static let knownDotFolderNames: Set<String> = Set(
+        DataDirScanner.knownDotFolders.map(\.name)
+    )
+
+    /// 内置工具目录挂载记录在账本中保存的是迁移当时的目录名；展示时按路径或内置目录键名实时本地化，
+    /// 让切换界面语言后总览摘要与明细行同步切换，同时保持普通应用名原样不变。
+    nonisolated static func localizedMountDisplayName(
+        appName: String,
+        mountPointPath: String? = nil,
+        homePath: String = NSHomeDirectory()
+    ) -> String {
+        if let mountPointPath {
+            let normalizedHome = homePath.hasSuffix("/") ? String(homePath.dropLast()) : homePath
+            let prefix = normalizedHome + "/"
+            if mountPointPath.hasPrefix(prefix) {
+                let relative = String(mountPointPath.dropFirst(prefix.count))
+                if let canonicalName = knownDotFolderNameByRelativePath[relative] {
+                    return canonicalName.localized
+                }
+            }
+        }
+        let stripped = stripAppSuffix(appName)
+        if knownDotFolderNames.contains(stripped) {
+            return stripped.localized
+        }
+        return stripped
     }
 
     // MARK: - Pure Snapshot Builder (off MainActor)
@@ -4040,10 +4127,11 @@ final class OverviewDashboardModel: ObservableObject {
         if totalPhysicalCount > 0 {
             let ledgerOnlineCount = physicalMounts.filter { isMountPoint($0.mountPointURL) }.count
             let onlineCount = ledgerOnlineCount + liveExtraAPFSVolumes.count
-            let cleanName: (String) -> String = { raw in
-                raw.hasSuffix(".app") ? String(raw.dropLast(4)) : raw
+            let combinedNames = physicalMounts.map {
+                Self.localizedMountDisplayName(appName: $0.appName, mountPointPath: $0.mountPointPath)
+            } + liveExtraAPFSVolumes.map {
+                Self.localizedMountDisplayName(appName: $0.appName, mountPointPath: $0.mountPointPath)
             }
-            let combinedNames = physicalMounts.map { cleanName($0.appName) } + liveExtraAPFSVolumes.map { cleanName($0.appName) }
             let appNames = Array(NSOrderedSet(array: combinedNames).compactMap { $0 as? String })
             let previewNames = appNames.prefix(4).localizedListJoined
             let detail: String
@@ -4056,9 +4144,10 @@ final class OverviewDashboardModel: ObservableObject {
             }
             let ledgerItems = physicalMounts.map { rec in
                 let mounted = isMountPoint(rec.mountPointURL)
+                let displayName = Self.localizedMountDisplayName(appName: rec.appName, mountPointPath: rec.mountPointPath)
                 return DetailItem(
                     id: rec.id,
-                    title: "\(cleanName(rec.appName)) · \(rec.mountPointURL.lastPathComponent)",
+                    title: "\(displayName) · \(rec.mountPointURL.lastPathComponent)",
                     subtitle: rec.mountPointPath.replacingOccurrences(of: NSHomeDirectory(), with: "~"),
                     status: mounted ? "在线".localized : "离线".localized,
                     sizeBytes: nil,
@@ -4073,9 +4162,10 @@ final class OverviewDashboardModel: ObservableObject {
                 )
             }
             let liveItems = liveExtraAPFSVolumes.map { live in
-                DetailItem(
+                let displayName = Self.localizedMountDisplayName(appName: live.appName, mountPointPath: live.mountPointPath)
+                return DetailItem(
                     id: "live-\(live.volumeUUID.uppercased())",
-                    title: "\(cleanName(live.appName)) · \(live.directoryName)",
+                    title: "\(displayName) · \(live.directoryName)",
                     subtitle: live.mountPointPath.replacingOccurrences(of: NSHomeDirectory(), with: "~"),
                     status: "在线".localized,
                     sizeBytes: nil,
@@ -4122,7 +4212,7 @@ final class OverviewDashboardModel: ObservableObject {
                 let mounted = isMountPoint(rec.mountPointURL)
                 return DetailItem(
                     id: rec.id,
-                    title: "\(Self.stripAppSuffix(rec.appName)) · \(rec.mountPointURL.lastPathComponent)",
+                    title: "\(Self.localizedMountDisplayName(appName: rec.appName, mountPointPath: rec.mountPointPath)) · \(rec.mountPointURL.lastPathComponent)",
                     subtitle: rec.mountPointPath.replacingOccurrences(of: NSHomeDirectory(), with: "~"),
                     status: mounted ? "在线".localized : "离线".localized,
                     sizeBytes: nil,
@@ -4297,7 +4387,7 @@ final class OverviewDashboardModel: ObservableObject {
                 }
                 return DetailItem(
                     id: rec.id,
-                    title: "\(Self.stripAppSuffix(rec.appName)) · \(rec.mountPointURL.lastPathComponent)",
+                    title: "\(Self.localizedMountDisplayName(appName: rec.appName, mountPointPath: rec.mountPointPath)) · \(rec.mountPointURL.lastPathComponent)",
                     subtitle: rec.mountPointPath.replacingOccurrences(of: NSHomeDirectory(), with: "~"),
                     status: status,
                     sizeBytes: rec.lastKnownLogicalUsedBytes,

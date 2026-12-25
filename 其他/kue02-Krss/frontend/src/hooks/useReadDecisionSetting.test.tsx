@@ -37,9 +37,10 @@ describe("useReadDecisionSetting（按视图已读判定）", () => {
     state.setUISetting.mockClear();
   });
 
-  it("默认档：滚动类点开才标已读，视频 / 播客播完自动标已读", () => {
+  it("默认档：滚动类（含推荐）点开才标已读，视频 / 播客播完自动标已读", () => {
     const { result } = renderHook(() => useReadDecisionSetting());
 
+    expect(result.current.getDecision("recommended")).toBe("clickOnly");
     expect(result.current.getDecision("article")).toBe("clickOnly");
     expect(result.current.getDecision("picture")).toBe("clickOnly");
     expect(result.current.getDecision("notification")).toBe("clickOnly");
@@ -47,9 +48,10 @@ describe("useReadDecisionSetting（按视图已读判定）", () => {
     expect(result.current.getDecision("video")).toBe("onFinish");
     expect(result.current.getDecision("podcast")).toBe("onFinish");
 
-    for (const view of ["article", "picture", "notification", "social", "video", "podcast"] as const) {
+    for (const view of ["recommended", "article", "picture", "notification", "social", "video", "podcast"] as const) {
       expect(result.current.resolveFor(view)).toBe(false);
     }
+    expect(result.current.marksReadOnOpenFor("recommended")).toBe(true);
     expect(result.current.marksReadOnOpenFor("article")).toBe(true);
     expect(result.current.marksReadOnOpenFor("video")).toBe(false);
     expect(result.current.marksReadOnOpenFor("podcast")).toBe(false);
@@ -155,10 +157,32 @@ describe("useReadDecisionSetting（按视图已读判定）", () => {
     });
   });
 
-  it("推荐视图永远不随滚动标已读；未知 contentType 按默认点开才标已读", () => {
+  it("推荐视图独立解析：显式可设滚动 / 手动，不跟随文章档；未知 contentType 按默认点开才标已读", () => {
+    state.ui = {
+      ...state.ui,
+      readDecisionByView: { recommended: "scrollPast", article: "manual" },
+    };
+    const view = renderHook(() => useReadDecisionSetting());
+    expect(view.result.current.getDecision("recommended")).toBe("scrollPast");
+    expect(view.result.current.resolveFor("recommended")).toBe(true);
+    expect(view.result.current.timingFor("recommended")).toBe("scrollPast");
+    expect(view.result.current.marksReadOnOpenFor("recommended")).toBe(true);
+    // 文章档显式 manual 不影响推荐视图
+    expect(view.result.current.marksReadOnOpenFor("article")).toBe(false);
+
+    state.ui = {
+      ...state.ui,
+      readDecisionByView: { recommended: "manual" },
+    };
+    const manualView = renderHook(() => useReadDecisionSetting());
+    expect(manualView.result.current.marksReadOnOpenFor("recommended")).toBe(false);
+    expect(manualView.result.current.resolveFor("recommended")).toBe(false);
+
     const { result } = renderHook(() => useReadDecisionSetting());
-    expect(result.current.resolveFor("recommended")).toBe(false);
-    expect(result.current.marksReadOnOpenFor("recommended")).toBe(true);
+    result.current.setDecision("recommended", "onVisible");
+    expect(state.setUISetting).toHaveBeenCalledWith("readDecisionByView", {
+      recommended: "onVisible",
+    });
     expect(result.current.marksReadOnOpenFor(undefined)).toBe(true);
   });
 });

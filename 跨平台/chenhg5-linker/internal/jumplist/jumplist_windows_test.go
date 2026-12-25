@@ -32,7 +32,7 @@ func TestSetClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = Clear(testAppID) })
-	for _, lang := range []i18n.Lang{i18n.En, i18n.Zh, i18n.ZhTW} {
+	for _, lang := range []i18n.Lang{i18n.En, i18n.Zh, i18n.ZhTW, i18n.Ru, i18n.Fa} {
 		err := Set(testAppID, exe, Tasks(lang, "Linker Test"))
 		skipUnavailable(t, err)
 		if err != nil {

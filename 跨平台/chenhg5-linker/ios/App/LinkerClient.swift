@@ -37,6 +37,8 @@ final class LinkerClient {
     private static func open() throws -> LinkerClient {
         var error: NSError?
         let dir = Shared.directory.path
+        // A new profile starts with this country's rules.
+        LinkerkitSetSystemRegion(Locale.current.region?.identifier ?? "", Locale.preferredLanguages.joined(separator: ","))
         #if targetEnvironment(simulator)
         let manager = LinkerkitNewInProcessManager(dir, Int32(Shared.simulatorProxyPort), &error)
         #else

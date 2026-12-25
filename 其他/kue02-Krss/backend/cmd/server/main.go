@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -29,6 +30,7 @@ import (
 	_ "krss/backend/internal/plugin/builtin/zhihucomments"   // 内置插件：知乎文章评论面板
 	"krss/backend/internal/repository"
 	"krss/backend/internal/scheduler"
+	"krss/backend/internal/selfupdate"
 	"krss/backend/internal/service"
 	"krss/backend/internal/service/ai"
 	"krss/backend/internal/service/anubis"
@@ -42,6 +44,12 @@ import (
 // @description This is a modern RSS reader API.
 // @BasePath /api
 func main() {
+	// 打包脚本 / 容器引导器自检 / 更新器包自检都用这条输出当「版本身份」的单一真相源。
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+		printVersion()
+		return
+	}
+
 	cfg := config.Load()
 
 	logger.Init(logger.ParseLevel(cfg.LogLevel))
@@ -53,7 +61,13 @@ func main() {
 
 	dbConn, err := db.Open(cfg.DBPath)
 	if err != nil {
-		logger.Error("open database", "error", err)
+		var tooNew *db.SchemaTooNewError
+		if errors.As(err, &tooNew) {
+			// 库被更新的版本迁移过（典型：从开发版切回旧稳定版）：拒绝启动，交给引导器回滚并恢复备份。
+			logger.Error("database schema is newer than this binary supports; restore the update backup and retry", "error", err)
+		} else {
+			logger.Error("open database", "error", err)
+		}
 		os.Exit(1)
 	}
 	defer dbConn.Close()
@@ -257,8 +271,17 @@ func main() {
 	pluginHandler := handler.NewPluginHandler(pluginService)
 	exportHandler := handler.NewExportHandler(service.NewExportService(settingsService))
 	backupHandler := handler.NewBackupHandler(service.NewBackupService(folderRepo, feedRepo, settingsRepo, pluginRepo, mcpServerRepo))
-	// 检查自身更新：GitHub 最新 Release 对比运行版本，服务层 10 分钟缓存；出网走统一 ClientFactory（继承代理）。
-	updateHandler := handler.NewUpdateHandler(service.NewUpdateService(clientFactory))
+	// 检查自身更新 + 容器内自更新（通道选择 / 下载校验解包备份切换）。
+	// 版本信息默认取 config.App*（ldflags 注入）；只有 entrypoint 注入 KRSS_UPDATE_MODE=managed 才允许自更新。
+	updateService := service.NewUpdateService(clientFactory,
+		service.WithUpdateSettingsRepo(settingsRepo),
+		service.WithUpdateDataDir(cfg.DataDir),
+		service.WithUpdateDB(dbConn),
+		service.WithUpdateDBPath(cfg.DBPath),
+		service.WithUpdateMode(cfg.UpdateMode),
+		service.WithUpdateBaseURL(cfg.UpdateBaseURL),
+	)
+	updateHandler := handler.NewUpdateHandler(updateService)
 	// 主题商店：VS Code Marketplace 主题搜索 + 导入（只取配色）。出网走统一 ClientFactory（继承代理，国内访问 marketplace 需要代理）。
 	themeMarketplaceService := service.NewThemeMarketplaceService(clientFactory)
 	themeMarketplaceHandler := handler.NewThemeMarketplaceHandler(themeMarketplaceService)
@@ -271,17 +294,28 @@ func main() {
 	podcastTranscriptHandler := handler.NewPodcastTranscriptHandler(transcriptService)
 
 	// 站点凭证（B站/知乎/X 共享 Cookie）+ 收藏视图：三个平台各自的「我的收藏」聚合到一处
+	var favoriteService service.FavoriteService
 	siteCredentialService := service.NewSiteCredentialService(settingsRepo,
 		service.WithSiteCredentialPluginHost(pluginHost),
 		service.WithSiteCredentialPluginWriter(pluginService),
 		service.WithSiteProfileResolver(service.NewHTTPSiteProfileResolver(clientFactory)),
+		service.WithSiteCredentialAccountRemoved(func(ctx context.Context, site, accountID string) error {
+			// 删除登录账号 / 退出全部登录时，连带清掉它在收藏视图里的范围与条目。
+			if favoriteService == nil {
+				return nil
+			}
+			_, err := favoriteService.DeleteAccountData(ctx, site, accountID)
+			return err
+		}),
 	)
 	siteCredentialHandler := handler.NewSiteCredentialHandler(siteCredentialService)
 	bilibiliPlayService.SetSiteCredential(siteCredentialService)
 	favoriteRepo := repository.NewFavoriteRepository(dbConn)
-	favoriteService := service.NewFavoriteService(favoriteRepo, settingsRepo, siteCredentialService, clientFactory).
+	favoriteService = service.NewFavoriteService(favoriteRepo, settingsRepo, siteCredentialService, clientFactory).
 		WithReadability(readabilityService).
-		WithAudioResolver(bilibiliPlayService)
+		WithAudioResolver(bilibiliPlayService).
+		// 首次同步后自动后台补齐各收藏夹全部页（限速、风控冷却后自动续跑、重启后按持久化游标续拉）。
+		WithAutoBackfill(backfillCtx)
 	favoriteHandler := handler.NewFavoriteHandler(favoriteService)
 
 	router := transport.NewRouter(folderHandler, feedHandler, entryHandler, opmlHandler, iconHandler, fontHandler, proxyHandler, settingsHandler, aiHandler, aiQualityHandler, aiDecisionHandler, authHandler, domainRateLimitHandler, filterHandler, proxySourceHandler, proxyRuleHandler, mcpHandler, mcpEndpointHandler, pluginHandler, exportHandler, backupHandler, updateHandler, themeMarketplaceHandler, podcastTranscriptHandler, siteCredentialHandler, favoriteHandler, authService, cfg.StaticDir, cfg.EnableSwagger)
@@ -315,6 +349,18 @@ func main() {
 		pluginWatchCancel()
 		pluginHost.Stop()
 		cancelBackfill()
+		if waiter, ok := favoriteService.(interface{ WaitAutoBackfill() }); ok {
+			favDone := make(chan struct{})
+			go func() {
+				waiter.WaitAutoBackfill()
+				close(favDone)
+			}()
+			select {
+			case <-favDone:
+			case <-ctx.Done():
+				logger.Warn("favorite auto backfill stop timeout")
+			}
+		}
 
 		// Wait for backfill task to exit within shutdown deadline.
 		backfillDone := make(chan struct{})
@@ -342,12 +388,59 @@ func main() {
 		}
 	}()
 
+	// 容器内自更新：引导器留下的 update-pending.env 要等「HTTP 监听成功」才算新版本启动成功。
+	if cfg.UpdateMode == "managed" {
+		go confirmSelfUpdateBoot(cfg.Addr, cfg.DataDir)
+	}
+
 	if err := router.Start(cfg.Addr); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("start server", "error", err)
 		os.Exit(1)
 	}
 
 	logger.Info("server stopped")
+}
+
+// confirmSelfUpdateBoot 轮询拨号本机监听端口，拨通即 HTTP 服务已起来：
+// 调用 selfupdate.MarkBootSuccess 删 pending、写 result=ok（状态回 idle）。
+// 若新版本起不来，进程退出、容器重启后由 entrypoint 按 ATTEMPT>=1 回滚并恢复 DB 备份。
+func confirmSelfUpdateBoot(addr, dataDir string) {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		logger.Warn("self-update boot confirm skipped: cannot parse listen address", "module", "server", "action", "self-update-confirm", "resource", "update", "result", "failed", "addr", addr, "error", err)
+		return
+	}
+	target := net.JoinHostPort("127.0.0.1", port)
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, dialErr := net.DialTimeout("tcp", target, 500*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			selfupdate.MarkBootSuccess(dataDir)
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	logger.Warn("self-update boot confirm timed out waiting for server to listen", "module", "server", "action", "self-update-confirm", "resource", "update", "result", "failed", "addr", target)
+}
+
+// printVersion 输出一行 JSON：version / commit / builtAt / channel / schemaVersion。
+// 打包脚本写 manifest.json、更新器解包后自检都以它为准；镜像里同一组字段写在种子目录的 meta.env。
+func printVersion() {
+	info := struct {
+		Version       string `json:"version"`
+		Commit        string `json:"commit"`
+		BuiltAt       string `json:"builtAt"`
+		Channel       string `json:"channel"`
+		SchemaVersion int    `json:"schemaVersion"`
+	}{
+		Version:       config.AppVersion,
+		Commit:        config.AppCommit,
+		BuiltAt:       config.AppBuildTime,
+		Channel:       config.AppChannel,
+		SchemaVersion: db.SchemaVersion,
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(info)
 }
 
 func startPprofServer(addr string) *http.Server {

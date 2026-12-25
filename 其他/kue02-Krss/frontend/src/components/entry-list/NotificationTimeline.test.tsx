@@ -105,7 +105,6 @@ function renderTimeline(
         selectedEntryId={null}
         onSelectEntry={onSelectEntry}
         granularity="hour"
-        collapse="2"
         autoTranslate={false}
         targetLanguage="zh-CN"
         {...options}
@@ -203,258 +202,6 @@ describe("NotificationTimeline · 主干形态（15-1）", () => {
   });
 });
 
-describe("NotificationTimeline · 折叠 / 展开（15-3）", () => {
-  it("默认折叠：正文挂着设置的行数（2 行）", () => {
-    const { container } = renderTimeline([entry("a", localIso(18, 14, 10))]);
-
-    const body = container.querySelector<HTMLElement>("[data-timeline-body]");
-    expect(body?.dataset.timelineBody).toBe("2");
-    expect(body?.style.webkitLineClamp).toBe("2");
-  });
-
-  it("折叠行数按档位走：1 行 / 3 行 / 全文（全文不折、也不出展开按钮）", () => {
-    const entries = [entry("a", localIso(18, 14, 10))];
-
-    const one = renderTimeline(entries, { collapse: "1" });
-    expect(
-      one.container.querySelector<HTMLElement>("[data-timeline-body]")?.style
-        .webkitLineClamp,
-    ).toBe("1");
-    one.unmount();
-
-    const three = renderTimeline(entries, { collapse: "3" });
-    expect(
-      three.container.querySelector<HTMLElement>("[data-timeline-body]")?.style
-        .webkitLineClamp,
-    ).toBe("3");
-    three.unmount();
-
-    const full = renderTimeline(entries, { collapse: "full" });
-    const fullBody = full.container.querySelector<HTMLElement>("[data-timeline-body]");
-    expect(fullBody?.dataset.timelineBody).toBe("full");
-    expect(fullBody?.style.webkitLineClamp).toBe("");
-    expect(full.container.querySelector("[data-timeline-expand]")).toBeNull();
-  });
-
-  it("就地展开：正文级完整渲染进固定高度容器（默认 380px、内部滚动），轴不动", () => {
-    // jsdom 不做布局（scrollHeight 恒为 0）→ 先把高度桩打上，让「被截断」这个前提成立；
-    // 桩必须在 render 之前生效，否则首轮 effect 量出来是不截断、按钮不出现。
-    const scrollHeightDescriptor = Object.getOwnPropertyDescriptor(
-      HTMLElement.prototype,
-      "scrollHeight",
-    );
-    const clientHeightDescriptor = Object.getOwnPropertyDescriptor(
-      HTMLElement.prototype,
-      "clientHeight",
-    );
-    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-      configurable: true,
-      get: () => 200,
-    });
-    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-      configurable: true,
-      get: () => 40,
-    });
-
-    try {
-      const { container } = renderTimeline([entry("a", localIso(18, 14, 10))]);
-      const body = container.querySelector<HTMLElement>("[data-timeline-body]");
-      const toggle = container.querySelector<HTMLButtonElement>("[data-timeline-expand]");
-      expect(toggle).not.toBeNull();
-      expect(body?.style.webkitLineClamp).toBe("2");
-      const rowBefore = body!.closest("[data-timeline-row]");
-
-      fireEvent.click(toggle!);
-
-      // 24-8：展开态不再是摘 clamp，而是正文级完整渲染的固定容器
-      const full = container.querySelector<HTMLElement>("[data-timeline-full='a']");
-      expect(full).not.toBeNull();
-      expect(full?.dataset.timelineFullHeight).toBe("380");
-      expect(full?.style.height).toBe("380px");
-      expect(full?.className).toContain("overflow-y-auto");
-      // 39-1：容器里挂的是**完整的正文页**（`EntryContent`，走 `lazy`）。
-      // `vi.mock` 拦不住动态 `import()`、且 `lazy` 在 jsdom 里要等 import 落地才渲染，
-      // 所以这里同步断言只能验「阅读器已挂上」（正文真的渲染出来由浏览器真机验）；
-      // `data-timeline-reader` 是本批加的标记，真机也用它取数。
-      expect(full?.dataset.timelineReader).toBe("a");
-      // 轴上的位置没变：还是同一行、同一行的节点还在
-      expect(full!.closest("[data-timeline-row]")).toBe(rowBefore);
-      expect(rowBefore?.querySelector("[data-timeline-dot]")).not.toBeNull();
-      // 右下角拖拽手柄在
-      expect(
-        container.querySelector("[data-timeline-resize='a']"),
-      ).not.toBeNull();
-      // 收起回到预览态
-      const collapse = full!
-        .closest("[data-timeline-row]")!
-        .querySelector<HTMLButtonElement>("[data-timeline-collapse]");
-      fireEvent.click(collapse!);
-      expect(
-        container.querySelector("[data-timeline-full='a']"),
-      ).toBeNull();
-      expect(
-        container.querySelector<HTMLElement>("[data-timeline-body]")?.style
-          .webkitLineClamp,
-      ).toBe("2");
-    } finally {
-      if (scrollHeightDescriptor) {
-        Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeightDescriptor);
-      }
-      if (clientHeightDescriptor) {
-        Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeightDescriptor);
-      }
-    }
-  });
-});
-
-describe("NotificationTimeline · 长贴自动展开（与社交视图同语义）", () => {
-  /**
-   * jsdom 不做布局（scrollHeight 恒为 0）→ 用桩控制「自然高度」，
-   * 卡片上报的正是这个值，父级拿它判长贴（> 300px）。
-   */
-  function stubNaturalHeight(height: number) {
-    const descriptor = Object.getOwnPropertyDescriptor(
-      HTMLElement.prototype,
-      "scrollHeight",
-    );
-    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-      configurable: true,
-      get: () => height,
-    });
-    return () => {
-      if (descriptor) {
-        Object.defineProperty(
-          HTMLElement.prototype,
-          "scrollHeight",
-          descriptor,
-        );
-      }
-    };
-  }
-
-  /** 很长的正文（自然高度一定超 300px，判据走高度桩、不走字数） */
-  function longEntry(): Entry {
-    return entry("long", localIso(18, 14, 10), {
-      content: `<p>${"很长的正文 ".repeat(200)}</p>`,
-    });
-  }
-
-  it("开关关时按档位钳制（长贴也不展开）", () => {
-    const restore = stubNaturalHeight(800);
-    try {
-      const { container } = renderTimeline([longEntry()], {
-        collapse: "2",
-        autoExpandLong: false,
-      });
-      const body = container.querySelector<HTMLElement>("[data-timeline-body]");
-      expect(body?.dataset.timelineBody).toBe("2");
-      expect(body?.style.webkitLineClamp).toBe("2");
-    } finally {
-      restore();
-    }
-  });
-
-  it("开关开 + 长贴直接是展开态（正文全文容器 + 收起按钮，无需点击）", () => {
-    const restore = stubNaturalHeight(800);
-    try {
-      const { container } = renderTimeline([longEntry()], {
-        collapse: "2",
-        autoExpandLong: true,
-      });
-      // 展开态分支：正文级全文容器（data-timeline-full），不是预览钳制体
-      expect(
-        container.querySelector("[data-timeline-full='long']"),
-      ).not.toBeNull();
-      expect(container.querySelector("[data-timeline-body]")).toBeNull();
-      // 展开态的收起按钮在（文案 timeline.collapse），不出「展开全文」按钮
-      expect(container.querySelector("[data-timeline-expand]")).toBeNull();
-      // 右下角拖拽手柄在（展开态容器专属）
-      expect(
-        container.querySelector("[data-timeline-resize='long']"),
-      ).not.toBeNull();
-    } finally {
-      restore();
-    }
-  });
-
-  it("自动展开后点收起能收起且不再弹开（显式收起记忆）", () => {
-    const restore = stubNaturalHeight(800);
-    const rerenderSelect = vi.fn();
-    const rerenderClient = new QueryClient({
-      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-    });
-    try {
-      const { container, rerender } = renderTimeline([longEntry()], {
-        collapse: "2",
-        autoExpandLong: true,
-      });
-      expect(
-        container.querySelector("[data-timeline-full='long']"),
-      ).not.toBeNull();
-      // 点展开态里的收起按钮
-      const collapse = container
-        .querySelector("[data-timeline-full='long']")!
-        .closest("[data-timeline-row]")!
-        .querySelector<HTMLButtonElement>("[data-timeline-collapse]")!;
-      fireEvent.click(collapse);
-      // 回到预览态：按档位钳制（自动展开的记忆只管「不再自动弹开」，
-      // 用户点「展开全文」仍可手动再展开）
-      expect(container.querySelector("[data-timeline-full='long']")).toBeNull();
-      const body = container.querySelector<HTMLElement>("[data-timeline-body]");
-      expect(body?.dataset.timelineBody).toBe("2");
-      // 同一高度值再报一遍（400ms 复测 / 重渲染）也不弹开
-      rerender(
-        <QueryClientProvider client={rerenderClient}>
-          <NotificationTimeline
-            entries={[longEntry()]}
-            feeds={new Map()}
-            selectedEntryId={null}
-            onSelectEntry={rerenderSelect}
-            granularity="hour"
-            collapse="2"
-            autoExpandLong
-            autoTranslate={false}
-            targetLanguage="zh-CN"
-          />
-        </QueryClientProvider>,
-      );
-      expect(container.querySelector("[data-timeline-full='long']")).toBeNull();
-    } finally {
-      restore();
-    }
-  });
-
-  it("开关开 + 短贴仍按档位钳制", () => {
-    const restore = stubNaturalHeight(40);
-    try {
-      const { container } = renderTimeline([longEntry()], {
-        collapse: "2",
-        autoExpandLong: true,
-      });
-      const body = container.querySelector<HTMLElement>("[data-timeline-body]");
-      expect(body?.dataset.timelineBody).toBe("2");
-      expect(body?.style.webkitLineClamp).toBe("2");
-    } finally {
-      restore();
-    }
-  });
-
-  it("高度没量出来前按短贴处理（不先展开再塌回）", () => {
-    const restore = stubNaturalHeight(0);
-    try {
-      const { container } = renderTimeline([longEntry()], {
-        collapse: "2",
-        autoExpandLong: true,
-      });
-      const body = container.querySelector<HTMLElement>("[data-timeline-body]");
-      expect(body?.dataset.timelineBody).toBe("2");
-      expect(body?.style.webkitLineClamp).toBe("2");
-    } finally {
-      restore();
-    }
-  });
-});
-
 describe("NotificationTimeline · 与列表的契约", () => {
   it("点卡片 = 选中该条目 + 顺手标已读（记 deferred，离列表才摘）", () => {
     const { container, onSelectEntry } = renderTimeline([entry("a", localIso(18, 14, 10))]);
@@ -464,22 +211,17 @@ describe("NotificationTimeline · 与列表的契约", () => {
     expect(deferredRemovalIds()).toContain("a");
   });
 
-  it("选中的条目在时间线内展开（桌面端没有第三栏了）+ 收起交回列表", () => {
+  it("新样式：选中不自动展开，点展开箭头展开、再点收起并把选中交回列表", () => {
     const onCloseEntry = vi.fn();
     const { container } = renderTimeline([entry("a", localIso(18, 14, 10))], {
       selectedEntryId: "a",
       onCloseEntry,
     });
-    // 不用点展开按钮，选中即展开
-    expect(
-      container.querySelector("[data-timeline-full='a']"),
-    ).not.toBeNull();
-    // 收起：回到预览态 + 把选中交回列表
-    const collapse = container
-      .querySelector("[data-timeline-full='a']")!
-      .closest("[data-timeline-row]")!
-      .querySelector<HTMLButtonElement>("[data-timeline-collapse]")!;
-    fireEvent.click(collapse);
+    expect(container.querySelector("[data-timeline-full='a']")).toBeNull();
+    fireEvent.click(container.querySelector("[data-notification-expand='a']")!);
+    expect(container.querySelector("[data-timeline-full='a']")).not.toBeNull();
+    fireEvent.click(container.querySelector("[data-notification-expand='a']")!);
+    expect(container.querySelector("[data-timeline-full='a']")).toBeNull();
     expect(onCloseEntry).toHaveBeenCalledTimes(1);
   });
 
@@ -506,7 +248,7 @@ describe("NotificationTimeline · 与列表的契约", () => {
 
     try {
       const { container } = renderTimeline([entry("a", localIso(18, 14, 10))]);
-      fireEvent.click(container.querySelector("[data-timeline-expand]")!);
+      fireEvent.click(container.querySelector("[data-notification-expand]")!);
       const card = container.querySelector<HTMLElement>(
         "[data-timeline-card][data-entry-id='a']",
       );
@@ -748,99 +490,16 @@ describe("NotificationTimeline · 时间基准两档（26-2 重做）", () => {
   });
 });
 
-describe("NotificationTimeline · 离屏卡片测量（第四十三批）", () => {
-  const scrollHeightDescriptor = Object.getOwnPropertyDescriptor(
-    HTMLElement.prototype,
-    "scrollHeight",
-  );
-  const originalIntersectionObserver = globalThis.IntersectionObserver;
-
-  afterEach(() => {
-    if (scrollHeightDescriptor) {
-      Object.defineProperty(
-        HTMLElement.prototype,
-        "scrollHeight",
-        scrollHeightDescriptor,
-      );
-    }
-    if (originalIntersectionObserver) {
-      globalThis.IntersectionObserver = originalIntersectionObserver;
-    } else {
-      delete (globalThis as unknown as { IntersectionObserver?: unknown })
-        .IntersectionObserver;
-    }
-  });
-
-  function stubTallScrollHeight() {
-    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-      configurable: true,
-      get: () => 400,
-    });
-  }
-
+describe("NotificationTimeline · 离屏卡片样式（第四十三批）", () => {
   it("卡片根节点带 content-visibility 与 140px 估算样式", () => {
     const { container } = renderTimeline([entry("n1", localIso(18, 9, 0))]);
     const card = container.querySelector<HTMLElement>("[data-timeline-card]")!;
     expect(card.className).toContain("[content-visibility:auto]");
     expect(card.className).toContain("[contain-intrinsic-size:auto_140px]");
   });
-
-  it("没有 IntersectionObserver 时立即测量上报（长贴自动展开）", async () => {
-    delete (globalThis as unknown as { IntersectionObserver?: unknown })
-      .IntersectionObserver;
-    stubTallScrollHeight();
-    const { container } = renderTimeline([entry("n1", localIso(18, 9, 0))], {
-      autoExpandLong: true,
-    });
-    // 400 > 300 + 8，报告后应被判定长贴并自动展开
-    await waitFor(() =>
-      expect(container.querySelector("[data-timeline-full]")).not.toBeNull(),
-    );
-  });
-
-  it("有 IntersectionObserver 时进入视口附近才上报，未进入不测量", async () => {
-    const callbacks: IntersectionObserverCallback[] = [];
-    class MockIntersectionObserver {
-      root = null;
-      rootMargin = "";
-      thresholds: number[] = [];
-      constructor(callback: IntersectionObserverCallback) {
-        callbacks.push(callback);
-      }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-      takeRecords() {
-        return [];
-      }
-    }
-    globalThis.IntersectionObserver =
-      MockIntersectionObserver as unknown as typeof IntersectionObserver;
-    stubTallScrollHeight();
-
-    const { container } = renderTimeline([entry("n1", localIso(18, 9, 0))], {
-      autoExpandLong: true,
-    });
-    // 未触发视口相交：不测量、不自动展开
-    expect(container.querySelector("[data-timeline-full]")).toBeNull();
-    expect(callbacks.length).toBeGreaterThan(0);
-
-    await act(async () => {
-      for (const callback of callbacks) {
-        callback(
-          [{ isIntersecting: true } as IntersectionObserverEntry],
-          {} as IntersectionObserver,
-        );
-      }
-    });
-
-    await waitFor(() =>
-      expect(container.querySelector("[data-timeline-full]")).not.toBeNull(),
-    );
-  });
 });
 
-describe("NotificationTimeline · 离屏卡片正文预览门控（第四十三批）", () => {
+describe("NotificationTimeline · 段内行窗口化（第四十三批）", () => {
   const originalIntersectionObserver = globalThis.IntersectionObserver;
 
   afterEach(() => {
@@ -850,65 +509,6 @@ describe("NotificationTimeline · 离屏卡片正文预览门控（第四十三�
       delete (globalThis as unknown as { IntersectionObserver?: unknown })
         .IntersectionObserver;
     }
-  });
-
-  it("有 IntersectionObserver 时，未进入视口的卡片不渲染正文预览（空串门控）；进入后补算", async () => {
-    const callbacks: IntersectionObserverCallback[] = [];
-    class MockIntersectionObserver {
-      root = null;
-      rootMargin = "";
-      thresholds: number[] = [];
-      constructor(callback: IntersectionObserverCallback) {
-        callbacks.push(callback);
-      }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-      takeRecords() {
-        return [];
-      }
-    }
-    globalThis.IntersectionObserver =
-      MockIntersectionObserver as unknown as typeof IntersectionObserver;
-
-    const { container } = renderTimeline([
-      entry("g1", localIso(18, 9, 0), {
-        content: "<p>离屏卡片正文不应该被解析</p>",
-      }),
-    ]);
-
-    const body = container.querySelector<HTMLElement>("[data-timeline-body]");
-    // 容器常驻（否则观察器观察不到），但预览文字在进入视口前为空
-    expect(body).not.toBeNull();
-    expect(body?.textContent ?? "").toBe("");
-
-    await act(async () => {
-      for (const callback of callbacks) {
-        callback(
-          [{ isIntersecting: true } as IntersectionObserverEntry],
-          {} as IntersectionObserver,
-        );
-      }
-    });
-
-    await waitFor(() =>
-      expect(
-        container.querySelector<HTMLElement>("[data-timeline-body]")?.textContent,
-      ).toContain("离屏卡片正文不应该被解析"),
-    );
-  });
-
-  it("jsdom 无 IntersectionObserver 时立即视为进入视口，正文预览照常渲染", () => {
-    delete (globalThis as unknown as { IntersectionObserver?: unknown })
-      .IntersectionObserver;
-
-    const { container } = renderTimeline([
-      entry("g2", localIso(18, 9, 0), { content: "<p>立即渲染的正文</p>" }),
-    ]);
-
-    expect(
-      container.querySelector<HTMLElement>("[data-timeline-body]")?.textContent,
-    ).toContain("立即渲染的正文");
   });
 
   it("段内行块只挂载视口附近：滚远的段变占位，滚回再挂载", async () => {
@@ -1045,5 +645,97 @@ describe("NotificationTimeline · 离屏卡片正文预览门控（第四十三�
           .IntersectionObserver;
     }
   });
+});
 
+describe("NotificationTimeline · 展开态外框", () => {
+  it("选中展开态外层无边框 / 背景 / 阴影", () => {
+    // 通知卡片固定为透明悬浮样式；外层展开态无边框由 NotificationCards.test.tsx 覆盖。
+    const id = "a";
+    const { container, unmount } = renderTimeline(
+      [entry(id, localIso(18, 14, 10))],
+      { selectedEntryId: id },
+    );
+    fireEvent.click(container.querySelector(`[data-notification-expand='${id}']`)!);
+    expect(
+      container.querySelector(`[data-timeline-full='${id}']`),
+    ).not.toBeNull();
+    const card = container.querySelector<HTMLElement>(
+      `[data-timeline-card][data-entry-id='${id}']`,
+    )!;
+    expect(card.className).toContain("border-transparent");
+    expect(card.className).toContain("bg-transparent");
+    expect(card.className).toContain("shadow-none");
+    expect(card.className).not.toContain("border-border/60");
+    expect(card.className).not.toContain("bg-card");
+    expect(card.className).not.toContain("shadow-nf");
+    unmount();
+  });
+});
+
+describe("NotificationTimeline · 通知新样式（只标题 + 透明三角箭头）", () => {
+  it("折叠态不渲染正文摘要，保留鼠标悬浮底色，只留整宽三角渐变 + 渐隐大箭头", () => {
+    const { container } = renderTimeline(
+      [entry("tl-modern", localIso(18, 14, 10))],
+    );
+    const card = container.querySelector<HTMLElement>(
+      '[data-notification-style="modern"]',
+    )!;
+    expect(card).not.toBeNull();
+    expect(card.className).toContain("hover:bg-item-hover");
+    expect(container.querySelector("[data-timeline-body]")).toBeNull();
+    const toggle = container.querySelector<HTMLButtonElement>(
+      "[data-notification-expand][data-notification-expand-variant='modern']",
+    );
+    expect(toggle).not.toBeNull();
+    expect(toggle!.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle!.getAttribute("aria-label")).toBe("timeline.expand_short");
+    expect(toggle!.textContent?.trim()).toBe("");
+    expect(toggle!.className).toContain("w-full");
+    expect(toggle!.className).toContain("justify-center");
+    expect(toggle!.className).not.toContain("shadow-");
+    expect(toggle!.className).not.toContain("bg-card");
+    const veil = toggle!.querySelector<HTMLElement>(
+      "[data-notification-expand-veil]",
+    );
+    expect(veil).not.toBeNull();
+    expect(veil!.style.clipPath).toContain("polygon");
+    expect(veil!.style.background).toContain("linear-gradient");
+    expect(veil!.style.background).toContain("var(--surface)");
+    const svg = toggle!.querySelector("svg");
+    expect(svg).toBeTruthy();
+    expect(svg!.getAttribute("class")).toContain("size-6");
+    expect(svg!.parentElement?.style.maskImage).toContain("linear-gradient");
+  });
+
+  it("点击展开：正文不设固定高度/不内部滚动、隐藏目录与拖高手柄，收起只留上箭头", async () => {
+    const { container } = renderTimeline(
+      [entry("tl-modern-open", localIso(18, 14, 10))],
+    );
+    const toggle = container.querySelector<HTMLButtonElement>(
+      "[data-notification-expand]",
+    )!;
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    const full = container.querySelector<HTMLElement>(
+      '[data-notification-modern-full="true"]',
+    );
+    expect(full).not.toBeNull();
+    expect(full!.getAttribute("style")).toBeNull();
+    expect(full!.getAttribute("data-timeline-full-height")).toBeNull();
+    expect(full!.className).not.toContain("overflow-y-auto");
+    expect(container.querySelector("[data-timeline-resize]")).toBeNull();
+    expect(container.querySelector("[data-toc-root]")).toBeNull();
+    const collapse = container.querySelector<HTMLButtonElement>(
+      "[data-notification-expand]",
+    )!;
+    expect(collapse.getAttribute("aria-expanded")).toBe("true");
+    expect(collapse.getAttribute("aria-label")).toBe("timeline.collapse");
+    expect(collapse.textContent?.trim()).toBe("");
+    expect(collapse.querySelector("[data-notification-expand-veil]")).toBeNull();
+    await act(async () => {
+      fireEvent.click(collapse);
+    });
+    expect(container.querySelector('[data-notification-modern-full="true"]')).toBeNull();
+  });
 });

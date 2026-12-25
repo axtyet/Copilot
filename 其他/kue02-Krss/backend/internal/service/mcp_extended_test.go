@@ -659,6 +659,9 @@ func (s *stubAIService) WarmTranslation(ctx context.Context, entryID int64, cont
 func (s *stubAIService) Complete(ctx context.Context, systemPrompt, content string) (string, error) {
 	return s.complete(ctx, systemPrompt, content)
 }
+func (s *stubAIService) CompleteRecommendProfile(ctx context.Context, systemPrompt, content string) (string, error) {
+	return s.complete(ctx, systemPrompt, content)
+}
 func (s *stubAIService) JudgeQuality(ctx context.Context, title, content string) (*service.QualityScore, error) {
 	return nil, nil
 }
@@ -670,7 +673,7 @@ func (s *stubAIService) JudgeReadingDecision(ctx context.Context, _, _, _ string
 	return nil, nil
 }
 func (s *stubAIService) ReadingDecisionSceneReady(ctx context.Context) bool { return false }
-func (s *stubAIService) ModelName(ctx context.Context) string       { return s.model }
+func (s *stubAIService) ModelName(ctx context.Context) string               { return s.model }
 func (s *stubAIService) PodcastTranslationCapabilities(ctx context.Context) (bool, bool, string) {
 	return true, false, ""
 }

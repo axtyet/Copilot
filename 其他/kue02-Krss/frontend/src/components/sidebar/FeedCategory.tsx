@@ -31,6 +31,7 @@ import { feedItemStyles, sidebarItemIconStyles } from "./styles";
 import { openFilterEditorForFolder } from "@/stores/filter-editor-store";
 import type { FilterRule } from "@/types/filters";
 import { contentTypeMeta } from "@/lib/content-type-meta";
+import { ContentTypeBadge } from "@/components/ui/content-type-badge";
 import type { ContentType, Folder } from "@/types/api";
 import { useSidebarDndOptional } from "./sidebar-dnd";
 
@@ -74,6 +75,8 @@ interface FeedCategoryProps {
   /** 拖拽用：这一行在页面上所处的容器文件夹 id（顶层为 undefined）与内容类型 */
   containerId?: string;
   contentType?: ContentType;
+  /** 推荐视图第一栏：行尾显示所属视图/类型标签 */
+  showTypeBadge?: boolean;
   /** 同内容类型的全部文件夹（用于「移动到文件夹」候选与后代排除） */
   folderOptions?: Folder[];
   onSelect?: () => void;
@@ -98,6 +101,7 @@ export function FeedCategory({
   depth = 0,
   containerId,
   contentType,
+  showTypeBadge = false,
   folderOptions,
   onSelect,
   onBulkOverrides,
@@ -213,9 +217,17 @@ export function FeedCategory({
               </span>
             </button>
             {/* 行内其余空白：点空白切换到该文件夹（选中），由外层 div 的 onClick 处理 */}
-            {unreadCount !== undefined && unreadCount > 0 && (
-              <span className="ml-auto shrink-0 text-[0.7rem] font-medium tabular-nums text-muted-foreground">
-                {unreadCount}
+            {(showTypeBadge ||
+              (unreadCount !== undefined && unreadCount > 0)) && (
+              <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                {showTypeBadge && contentType && (
+                  <ContentTypeBadge type={contentType} />
+                )}
+                {unreadCount !== undefined && unreadCount > 0 && (
+                  <span className="shrink-0 text-[0.7rem] font-medium tabular-nums text-muted-foreground">
+                    {unreadCount}
+                  </span>
+                )}
               </span>
             )}
           </div>

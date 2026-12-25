@@ -1,0 +1,32 @@
+# 通用临时文件与编辑器状态
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.history
+.svn/
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# Swift / Xcode 构建产物与依赖缓存
+.build/
+.buildlog/
+.swiftpm/
+/build/
+DerivedData/
+SourcePackages/
+*.xcarchive
+*.xcresult
+/*.ipa
+/*.dmg
+
+# 本地工具产物；编辑器设置仅限本地，不入库
+.vscode/
+/.cache/
+.clinerules/
+intent-opportunities.md
+.alma-snapshots
+AUDIT.md

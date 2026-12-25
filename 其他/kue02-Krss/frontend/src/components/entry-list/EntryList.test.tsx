@@ -34,7 +34,9 @@ const {
 }));
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string) => key,
+  }),
 }));
 
 vi.mock("@/hooks/useEntries", () => ({
@@ -1649,18 +1651,12 @@ describe("EntryList · 通知视图的时间线分支", () => {
   });
 
   afterEach(() => {
-    // 粒度/折叠/基准/合一栏是按视图的设置：用例改过就还原，别影响别的文件
+    // 粒度/基准/合一栏是按视图的设置：用例改过就还原，别影响别的文件
     setUISetting("timelineGranularityByView", {
       article: "hour",
       picture: "hour",
       notification: "hour",
       social: "hour",
-    });
-    setUISetting("timelineCollapseByView", {
-      article: "2",
-      picture: "2",
-      notification: "2",
-      social: "2",
     });
     setUISetting("timelineTimeBasisByView", {
       article: "published",
@@ -1707,11 +1703,11 @@ describe("EntryList · 通知视图的时间线分支", () => {
     expect(mockRenderedEntryListItem).toHaveBeenCalled();
   });
 
-  it("两个按视图设置透传给时间线：默认每小时 / 2 行，改了就跟", () => {
+  it("按视图设置透传给时间线：默认每小时，改了就跟（折叠行数已移除）", () => {
     const view = render(<EntryList {...defaultProps} contentType="notification" />);
     const timeline = () => screen.getByTestId("notification-timeline");
     expect(timeline().dataset.granularity).toBe("hour");
-    expect(timeline().dataset.collapse).toBe("2");
+    expect(timeline().dataset.collapse).toBeUndefined();
     // 时间基准默认发布时间（= 现状）
     expect(timeline().dataset.timeBasis).toBe("published");
     // 窄栏合一栏默认开
@@ -1724,12 +1720,6 @@ describe("EntryList · 通知视图的时间线分支", () => {
         notification: "day",
         social: "hour",
       });
-      setUISetting("timelineCollapseByView", {
-        article: "2",
-        picture: "2",
-        notification: "full",
-        social: "2",
-      });
       setUISetting("timelineSingleSideByView", {
         article: true,
         picture: true,
@@ -1739,7 +1729,6 @@ describe("EntryList · 通知视图的时间线分支", () => {
     });
 
     expect(timeline().dataset.granularity).toBe("day");
-    expect(timeline().dataset.collapse).toBe("full");
     expect(timeline().dataset.autoSingleSide).toBe("off");
     view.unmount();
   });
@@ -1825,7 +1814,34 @@ describe("EntryList 推荐视图回归普通未读两态（v3 验收返工）", 
     entryListScrollPositions.clear();
     useFilterViewStore.getState().setMutedOnly(false);
     vi.mocked(useAISettings).mockReturnValue({
-      data: { autoTranslate: false, summaryLanguage: "zh-CN" },
+      data: {
+        autoTranslate: false,
+        summaryLanguage: "zh-CN",
+        provider: "compatible",
+        apiKey: "sk-main-masked",
+        model: "deepseek-chat",
+        activeProviderId: "chat",
+        providers: [
+          {
+            id: "chat",
+            name: "DeepSeek",
+            provider: "compatible",
+            baseUrl: "",
+            model: "deepseek-chat",
+            apiKey: "sk-chat-masked",
+          },
+          {
+            id: "ts",
+            name: "TypeSafe",
+            provider: "typesafe",
+            baseUrl: "",
+            model: "jev-latest",
+            apiKey: "sk-ts-masked",
+          },
+        ],
+        sceneRecommendProfile: "provider:chat#deepseek-chat",
+        sceneRecommendJudge: "provider:ts",
+      },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
   });

@@ -3,6 +3,7 @@ package helper
 import (
 	"errors"
 	"github.com/chenhg5/linker/internal/core"
+	"github.com/chenhg5/linker/internal/node"
 	"math"
 	"strings"
 )
@@ -119,6 +120,15 @@ func helperConfigShape() *configShape {
 		"httpupgrade": configObject("type host path", map[string]*configShape{"headers": headers}),
 		"grpc":        configObject("type service_name", nil),
 	})
+	// XHTTP (core.TypeXHTTP): settings Xray reads as numbers, ranges,
+	// strings or booleans; the compiler passes on no others
+	// (node.XHTTPExtraKeys). Nothing here names a file or a program.
+	xhttpExtra := configObject(strings.Join(node.XHTTPExtraKeys, " "), map[string]*configShape{
+		"xmux": configObject(strings.Join(node.XHTTPXMUXKeys, " "), nil),
+	})
+	xhttpTransport := configVariants(map[string]*configShape{
+		"xhttp": configObject("type host path mode", map[string]*configShape{"headers": headers, "extra": xhttpExtra}),
+	})
 	outbound := func(fields string) *configShape {
 		return configObject("type tag server server_port detour domain_resolver inet4_bind_address inet6_bind_address "+fields, map[string]*configShape{"tls": tls, "transport": transport})
 	}
@@ -140,6 +150,8 @@ func helperConfigShape() *configShape {
 		"snell":     outbound("psk version obfs_mode obfs_host"),
 	}
 	outbounds["hysteria2"].fields["obfs"] = configObject("type password", nil)
+	outbounds[core.TypeXHTTP] = outbound("uuid")
+	outbounds[core.TypeXHTTP].fields["transport"] = xhttpTransport
 	for _, typ := range strings.Fields("selector urltest linker-fallback linker-load-balance linker-smart") {
 		outbounds[typ] = configObject("type tag outbounds default url interval idle_timeout tolerance timeout strategy interrupt_exist_connections", nil)
 	}
@@ -185,7 +197,15 @@ func helperConfigShape() *configShape {
 		"certificate": configObject("store certificate certificate_path", nil),
 		"dns":         configObject("final strategy independent_cache reverse_mapping cache_capacity disable_cache disable_expire", map[string]*configShape{"servers": configList(configVariants(dnsServers)), "rules": configList(rule)}),
 		"inbounds":    configList(inbound), "outbounds": configList(configVariants(outbounds)),
-		"endpoints":    configList(configVariants(map[string]*configShape{"wireguard": configObject("type tag address private_key mtu detour inet4_bind_address inet6_bind_address", map[string]*configShape{"peers": configList(configObject("address port public_key pre_shared_key allowed_ips reserved", nil))})})),
+		"endpoints": configList(configVariants(map[string]*configShape{
+			"wireguard": configObject("type tag address private_key mtu detour inet4_bind_address inet6_bind_address", map[string]*configShape{"peers": configList(configObject("address port public_key pre_shared_key allowed_ips reserved", nil))}),
+			// AmneziaWG: WireGuard's options (no reserved bytes) and its own.
+			core.TypeAmneziaWG: configObject("type tag address private_key mtu detour inet4_bind_address inet6_bind_address", map[string]*configShape{
+				"peers": configList(configObject("address port public_key pre_shared_key allowed_ips persistent_keepalive_interval", nil)),
+				"amnezia": configObject("jc jmin jmax s1 s2 s3 s4 h1 h2 h3 h4 i1 i2 i3 i4 i5 header_protection_key content_padding_addition "+
+					"rekey_after_time rekey_timeout reject_after_time keepalive_timeout max_handshake_attempts random_trailers disable_cookies", nil),
+			}),
+		})),
 		"route":        configObject("final auto_detect_interface find_process find_neighbor", map[string]*configShape{"default_domain_resolver": resolver, "rules": configList(rule), "rule_set": configList(ruleSets)}),
 		"experimental": configObject("", map[string]*configShape{"cache_file": configObject("enabled path store_fakeip", nil), "clash_api": configObject("external_controller secret external_ui external_ui_download_url external_ui_download_detour", nil)}),
 	})

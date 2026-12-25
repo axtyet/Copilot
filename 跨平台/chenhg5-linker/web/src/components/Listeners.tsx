@@ -99,7 +99,7 @@ export function Listeners() {
           <div key={l.name} className="flex items-center gap-3 border-t border-line/60 px-5 py-3" data-listener={l.name}>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
-                <span className="truncate font-medium">{l.name}</span>
+                <span dir="auto" className="truncate font-medium">{l.name}</span>
                 {!!l.users?.length && <Lock size={12} className="shrink-0 text-muted" aria-label={t("lis.hasUsers")} />}
               </div>
               <div className="truncate text-[12px] text-muted">
@@ -297,7 +297,7 @@ function ListenerForm({
         <span className="text-[12px] text-muted">{t("lis.limitUnit")}</span>
         {badLimit && <span className="text-[12px] text-bad">{t("lis.limitBad")}</span>}
       </div>
-      <p className="-mt-1 pl-[108px] text-[12px] text-muted">{t("lis.limitHint")}</p>
+      <p className="-mt-1 ps-[108px] text-[12px] text-muted">{t("lis.limitHint")}</p>
       {bare && (
         <div className="flex items-start gap-1.5 text-[12px] text-warn" data-listener-form-warning>
           <AlertTriangle size={13} className="mt-px shrink-0" />

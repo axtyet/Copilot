@@ -197,7 +197,7 @@ function Progress({ u }: { u?: UpdateInfo }) {
         />
       </span>
       {label && (
-        <span className="whitespace-nowrap text-right text-[12px] tabular-nums text-muted" data-progress>
+        <span className="whitespace-nowrap text-end text-[12px] tabular-nums text-muted" data-progress>
           {label}
         </span>
       )}
@@ -358,7 +358,7 @@ export function UpdateNotice() {
       role="status"
       data-update-notice
     >
-      <b className="flex items-center gap-1.5 pr-4 text-[12.5px] font-semibold text-fg">
+      <b className="flex items-center gap-1.5 pe-4 text-[12.5px] font-semibold text-fg">
         <ArrowUpCircle size={14} className="shrink-0 text-accent" />
         {phase === "downloaded" ? t("upd.ready", { v: u.latest }) : t("upd.out", { v: u.latest })}
       </b>
@@ -390,7 +390,7 @@ export function UpdateNotice() {
       )}
       {phase === "newer" && (
         <button
-          className="absolute right-1.5 top-1.5 rounded p-0.5 text-muted hover:bg-fg/5 hover:text-fg"
+          className="absolute end-1.5 top-1.5 rounded p-0.5 text-muted hover:bg-fg/5 hover:text-fg"
           aria-label={t("upd.dismiss")}
           title={t("upd.dismiss")}
           onClick={dismiss}
@@ -462,7 +462,7 @@ export function ReleaseNotesDialog() {
 // notesFor keeps the reader's language: release notes hold English, then
 // Chinese after a **中文** line, and may add Traditional Chinese after a
 // **繁體中文** line (without one, Traditional readers get the Chinese
-// part). The download list is left out.
+// part); everyone else reads the English. The download list is left out.
 export function notesFor(notes: string | undefined, lang: string): string {
   const parts: Record<string, string> = {};
   let key = "en";
@@ -492,11 +492,11 @@ function Markdown({ text }: { text: string }) {
       const items = list.items.map((it, i) => <li key={i}>{inline(it)}</li>);
       blocks.push(
         list.ordered ? (
-          <ol key={blocks.length} className="list-decimal space-y-1 pl-5">
+          <ol key={blocks.length} className="list-decimal space-y-1 ps-5">
             {items}
           </ol>
         ) : (
-          <ul key={blocks.length} className="list-disc space-y-1 pl-5">
+          <ul key={blocks.length} className="list-disc space-y-1 ps-5">
             {items}
           </ul>
         ),

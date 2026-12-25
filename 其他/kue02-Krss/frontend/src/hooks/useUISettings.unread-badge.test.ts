@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_UNREAD_BADGE,
+  defaultUISettings,
   getUISettings,
   setUISetting,
 } from "./useUISettings";
@@ -35,9 +36,17 @@ describe("unreadBadge 落盘（13-3）", () => {
     expect(raw.device?.desktop?.unreadBadge).toBeUndefined();
   });
 
-  it("默认值存在（老库没有这个键时用它兜底）", () => {
-    expect(DEFAULT_UNREAD_BADGE.content).toBe("dot");
-    expect(DEFAULT_UNREAD_BADGE.placement).toBe("top-left");
-    expect(DEFAULT_UNREAD_BADGE.size).toBe(8);
+  it("默认值：未读标记默认角标，参数与自定义面板图二一致（老库没有这个键时兜底）", () => {
+    expect(defaultUISettings.unreadStyle).toBe("badge");
+    expect(DEFAULT_UNREAD_BADGE).toEqual({
+      content: "dot",
+      placement: "top-left",
+      size: 8,
+      followAccent: true,
+      color: "accent",
+      customColor: null,
+      variant: "primary",
+      offset: 4,
+    });
   });
 });

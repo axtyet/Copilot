@@ -2,7 +2,8 @@
  * 云端朗读引擎（PART 3 · 云端 TTS）。
  *
  * 复用后端既有接口 `POST /api/tts`：请求 `{ text, voice?, model?, speed?, format? }`，
- * 返回音频字节（audio/mpeg）。与浏览器 Web Speech 引擎实现同一 `SpeechEngine` 接口，
+ * 返回音频字节（兼容服务为 audio/mpeg 等，OpenAI Realtime 路径为 audio/wav）；浏览器按嗅探播放。
+ * 与浏览器 Web Speech 引擎实现同一 `SpeechEngine` 接口，
  * 上层 Hook 无需关心具体是本地合成还是云端合成。
  */
 import { apiUrl } from "@/lib/server-url";
