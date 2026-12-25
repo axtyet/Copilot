@@ -57,6 +57,7 @@ NOTES = {
     "algerkong/AlgerMusicPlayer": ("跨平台", "第三方音乐播放器，含桌面歌词与远程控制"),
     "Moriafly/SaltPlayerSource": ("Android", "椒盐音乐：本地音乐播放器"),
     "MetaCubeX/ClashMetaForAndroid": ("Android", "ClashMeta 代理客户端"),
+    "iosrxwy/MacAssistant": ("macOS", "原生 SwiftUI 工具箱：macOS 系统维护与 Apple 二进制处理"),
     "1c7/chinese-independent-developer": ("其他", "中国独立开发者项目列表"),
     "bebound/AltGallery": ("iOS", "精选 AltStore 软件源：开源 iOS 应用汇聚"),
     "guoyue2010/lxmusic-": ("其他", "洛雪音乐音源合集"),
@@ -142,12 +143,13 @@ def purpose_from_readme(dest):
     return None
 
 def purpose_for(repo):
-    """Chinese README first, then curated NOTES, then English description."""
+    """Curated Chinese NOTES first (README excerpts can misfire), then
+    Chinese README excerpt, then English description."""
+    if repo["full_name"] in NOTES:
+        return NOTES[repo["full_name"]][1]
     from_readme = purpose_from_readme(dest_for(repo))
     if from_readme:
         return from_readme
-    if repo["full_name"] in NOTES:
-        return NOTES[repo["full_name"]][1]
     return repo.get("description") or "-"
 
 
