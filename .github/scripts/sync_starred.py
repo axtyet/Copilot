@@ -199,7 +199,9 @@ def sync(repo):
         if os.path.isdir(dest):
             shutil.rmtree(dest)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.copytree(clone, dest, ignore=shutil.ignore_patterns(".git"))
+        shutil.copytree(clone, dest, symlinks=True,
+                        ignore_dangling_symlinks=True,
+                        ignore=shutil.ignore_patterns(".git"))
     return "已备份"
 
 
@@ -252,7 +254,11 @@ def main():
         if full in EXCLUDE:
             excluded.append(repo)
         else:
-            status = sync(repo)
+            try:
+                status = sync(repo)
+            except Exception as e:  # one bad repo must not kill the run
+                status = f"同步失败（{type(e).__name__}）"
+                print("WARN", full, e)
             print(full, "->", dest_for(repo), status)
             backed.append((repo, status))
     for full, branch in EXTRA:
@@ -269,7 +275,11 @@ def main():
             backed.append((repo, f"同步失败（{e}）"))
             seen.add(full)
             continue
-        status = sync(repo)
+        try:
+            status = sync(repo)
+        except Exception as e:
+            status = f"同步失败（{type(e).__name__}）"
+            print("WARN", full, e)
         print(full, "->", dest_for(repo), status, "(extra)")
         backed.append((repo, status))
         seen.add(full)
