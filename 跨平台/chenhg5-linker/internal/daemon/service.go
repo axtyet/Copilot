@@ -304,6 +304,8 @@ type Service struct {
 	dockHook      func(hide bool)
 	helperSetup   api.HelperSetup
 	installUpdate func(path string) error
+	// rollingBack: one POST /v1/update/rollback at a time.
+	rollingBack sync.Mutex
 	// gatewayOn mirrors prof.GatewayOn() for readers that do not hold mu
 	// (usage sampling): LAN devices then arrive through the TUN inbound.
 	gatewayOn atomic.Bool

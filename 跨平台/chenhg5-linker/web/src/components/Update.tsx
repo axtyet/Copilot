@@ -1,10 +1,10 @@
-import { Fragment, useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowUpCircle, Check, Loader2, X } from "lucide-react";
-import { api, type UpdateInfo } from "../api";
+import { api, type UpdateInfo, type UpdateRollbackResult } from "../api";
 import { goTo } from "../state";
 import { updateFailure } from "../errors";
-import { useT } from "../i18n";
-import { Modal, useToast } from "./ui";
+import { dateLocale, useT } from "../i18n";
+import { Modal, Radio, useToast } from "./ui";
 
 // DISMISSED_KEY is where this browser kept the dismissed release before the
 // daemon did (update_dismissed): read once, handed to the daemon, removed.
@@ -331,6 +331,137 @@ export function UpdateRow() {
       </div>
       <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-2">{right}</div>
     </div>
+  );
+}
+
+// PreviousRow is the Settings row about the version the last update
+// replaced, kept on disk for going back: "Go back to vX", which asks what
+// to do with a profile changed since the update, and Remove.
+export function PreviousRow() {
+  const { t, lang } = useT();
+  const { info: u, step } = useUpdate();
+  const toast = useToast();
+  const [asking, setAsking] = useState<"back" | "remove">();
+  const prev = u?.previous;
+  if (!prev || step === "installing" || step === "relaunching") return null;
+  const until = new Date(prev.until).toLocaleDateString(dateLocale(lang));
+  const remove = async () => {
+    try {
+      await api.rollbackUpdate({ forget: true });
+      toast.ok(t("upd.prev.removed"));
+    } catch (e) {
+      toast.fail(e);
+    }
+    setAsking(undefined);
+    refresh();
+  };
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-line/60 px-5 py-3.5 last:border-0" data-previous-version={prev.version}>
+      <div className="flex min-w-0 items-baseline gap-2">
+        <span className="font-medium">{t("upd.prev.title")}</span>
+        <span className="font-mono text-[12px] text-muted">{prev.version}</span>
+        <span className="text-[12px] text-muted">{t("upd.prev.until", { date: until })}</span>
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-2">
+        <button className="btn-ghost" onClick={() => setAsking("remove")}>
+          {t("upd.prev.remove")}
+        </button>
+        {prev.can_rollback && (
+          <button className="btn-ghost" onClick={() => setAsking("back")} data-go-back>
+            {t("upd.prev.goBack", { v: prev.version })}
+          </button>
+        )}
+      </div>
+      {asking === "back" && <GoBackDialog version={prev.version} current={u?.current ?? ""} onClose={() => setAsking(undefined)} />}
+      {asking === "remove" && (
+        <Modal
+          title={t("upd.prev.removeTitle")}
+          onClose={() => setAsking(undefined)}
+          footer={
+            <>
+              <button className="btn-ghost" onClick={() => setAsking(undefined)}>
+                {t("upd.cancel")}
+              </button>
+              <button className="btn-primary" onClick={remove}>
+                {t("upd.prev.remove")}
+              </button>
+            </>
+          }
+        >
+          <p className="text-[13px]">{t("upd.prev.removeBody", { v: prev.version })}</p>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// GoBackDialog asks first what going back would do (a dry run), and for a
+// profile changed since the update, whether to keep it or restore it.
+function GoBackDialog({ version, current, onClose }: { version: string; current: string; onClose: () => void }) {
+  const { t } = useT();
+  const toast = useToast();
+  const [plan, setPlan] = useState<UpdateRollbackResult>();
+  const [choice, setChoice] = useState<"keep" | "restore">();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.rollbackUpdate({ dry_run: true }).then(setPlan, (e) => {
+      toast.fail(e);
+      onClose();
+      refresh();
+    });
+    // Once per opening.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const go = async () => {
+    setBusy(true);
+    try {
+      await api.rollbackUpdate(plan?.profile_changed ? { profile: choice } : {});
+      set({ step: "relaunching" });
+      onClose();
+    } catch (e) {
+      setBusy(false);
+      toast.fail(e);
+    }
+  };
+  const ready = !!plan && (!plan.profile_changed || !!choice);
+  return (
+    <Modal
+      title={t("upd.prev.confirmTitle", { v: version })}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn-ghost" onClick={onClose} disabled={busy}>
+            {t("upd.cancel")}
+          </button>
+          <button className="btn-primary" onClick={go} disabled={!ready || busy} data-go-back-confirm>
+            {busy && <Loader2 size={13} className="animate-spin" />}
+            {t("upd.prev.go")}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-3 text-[13px]" data-go-back-dialog>
+        <p>{t("upd.prev.body", { v: version, current })}</p>
+        {!plan ? (
+          <Loader2 size={14} className="animate-spin text-muted" />
+        ) : !plan.profile_changed ? (
+          <p className="text-muted">{t("upd.prev.unchanged")}</p>
+        ) : (
+          <>
+            <p>{t("upd.prev.changed", { v: version })}</p>
+            {(["keep", "restore"] as const).map((c) => (
+              <label key={c} className="flex items-start gap-2.5">
+                <Radio name="go-back-profile" className="mt-1" checked={choice === c} onChange={() => setChoice(c)} data-profile-choice={c} />
+                <span>
+                  <span className="font-medium">{t(c === "keep" ? "upd.prev.keep" : "upd.prev.restore")}</span>
+                  <span className="block text-[12px] text-muted">{c === "keep" ? t("upd.prev.keepHint", { v: version }) : t("upd.prev.restoreHint")}</span>
+                </span>
+              </label>
+            ))}
+          </>
+        )}
+      </div>
+    </Modal>
   );
 }
 

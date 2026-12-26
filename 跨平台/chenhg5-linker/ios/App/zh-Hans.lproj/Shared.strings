@@ -570,6 +570,9 @@
 "phone.cancel" = "取消";
 "phone.clipboardEmpty" = "剪贴板里没有文字。";
 "phone.filter" = "筛选";
+"phone.killSwitch" = "断网保护";
+"phone.killSwitch.error" = "无法更改断网保护：{err}";
+"phone.killSwitch.hint" = "Linker 开启时，任何流量都无法绕过它上网，即使连接中断也是如此：iOS 会让所有流量经过 Linker，并自动重新连接。局域网仍可访问。部分 Apple 服务（通知，以及走蜂窝网络的通话和短信）仍会绕过它。关闭 Linker 即解除。开启期间无法打开 Wi-Fi 登录页（酒店、机场）：先关闭此项再登录。";
 "phone.lineCount" = "线路";
 "phone.noCamera" = "没有可用的相机";
 "phone.ok" = "好";

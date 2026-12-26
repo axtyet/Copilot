@@ -1,0 +1,402 @@
+{
+ "note": "Results of the App resources workflow on GitHub's runners, one per kind of machine; see docs/benchmark.md. Add one with `app-resources compare --update --result results.json`.",
+ "machines": {
+  "darwin/amd64, Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz, 4 CPUs": {
+   "meta": {
+    "started": "2026-12-26T10:36:10Z",
+    "finished": "2026-12-26T11:55:12Z",
+    "os": "darwin/amd64",
+    "machine": "Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz, 4 CPUs",
+    "memory_is": "physical footprint, the Memory column of Activity Monitor",
+    "rounds": 3,
+    "rounds_done": 3,
+    "settings": {
+     "open": "1h0m0s",
+     "settle": "30s",
+     "traffic": "20 requests/s on new connections, a 10 Mbit/s download, 20 slow streams",
+     "window": "1m0s"
+    }
+   },
+   "clients": {
+    "linker": {
+     "version": "f2447b0",
+     "samples": {
+      "home_cpu_pct": [
+       30.575,
+       21.274,
+       14.177
+      ],
+      "home_mem_mb": [
+       88.504,
+       95.965,
+       103.996
+      ],
+      "home_rss_mb": [
+       196.313,
+       199.004,
+       201.541
+      ],
+      "home_web_mem_mb": [
+       49.504,
+       55.965,
+       63.996
+      ],
+      "light_cpu_pct": [
+       3.253,
+       2.325,
+       1.865
+      ],
+      "light_mem_mb": [
+       23,
+       23,
+       23
+      ],
+      "light_rss_mb": [
+       59.119,
+       59.461,
+       59.451
+      ],
+      "light_web_mem_mb": [
+       0,
+       0,
+       0
+      ],
+      "open_cpu_pct": [
+       91.533
+      ],
+      "open_growth_mb": [
+       452.027
+      ],
+      "open_mem_mb": [
+       676.859
+      ],
+      "open_rss_mb": [
+       2017.664
+      ],
+      "open_web_mem_mb": [
+       608.859
+      ],
+      "requests_cpu_pct": [
+       123.451,
+       84.518,
+       64.472
+      ],
+      "requests_mem_mb": [
+       252.52,
+       256.48,
+       249.816
+      ],
+      "requests_rss_mb": [
+       503.836,
+       484.625,
+       477.164
+      ],
+      "requests_web_mem_mb": [
+       203.52,
+       207.48,
+       202.316
+      ],
+      "silent_cpu_pct": [
+       29.238,
+       14.695,
+       11.853
+      ],
+      "silent_mem_mb": [
+       84.605,
+       85.543,
+       77.809
+      ],
+      "silent_rss_mb": [
+       175.879,
+       172.252,
+       166.004
+      ],
+      "silent_web_mem_mb": [
+       46.605,
+       47.543,
+       39.809
+      ]
+     }
+    }
+   }
+  },
+  "linux/amd64, AMD EPYC 9V45 96-Core Processor, 4 CPUs": {
+   "meta": {
+    "started": "2026-12-26T10:25:42Z",
+    "finished": "2026-12-26T11:48:18Z",
+    "os": "linux/amd64",
+    "machine": "AMD EPYC 9V45 96-Core Processor, 4 CPUs",
+    "memory_is": "PSS: resident memory, each shared page divided among the processes that share it",
+    "rounds": 3,
+    "rounds_done": 3,
+    "settings": {
+     "open": "1h0m0s",
+     "settle": "30s",
+     "traffic": "20 requests/s on new connections, a 10 Mbit/s download, 20 slow streams",
+     "window": "1m0s"
+    }
+   },
+   "clients": {
+    "linker": {
+     "version": "f2447b0",
+     "samples": {
+      "closed_cpu_pct": [
+       0.333,
+       0.4,
+       0.333
+      ],
+      "closed_mem_mb": [
+       824.789,
+       753.976,
+       781.926
+      ],
+      "closed_rss_mb": [
+       1009.285,
+       936.652,
+       964.242
+      ],
+      "closed_web_mem_mb": [
+       523.545,
+       510.329,
+       531.214
+      ],
+      "home_cpu_pct": [
+       148.692,
+       175.474,
+       192.755
+      ],
+      "home_mem_mb": [
+       654.704,
+       552.893,
+       554.608
+      ],
+      "home_rss_mb": [
+       841.875,
+       738.484,
+       739.539
+      ],
+      "home_web_mem_mb": [
+       363.432,
+       318.813,
+       317.123
+      ],
+      "light_cpu_pct": [
+       0.183,
+       0.2,
+       0.183
+      ],
+      "light_mem_mb": [
+       157.456,
+       137.385,
+       136.582
+      ],
+      "light_rss_mb": [
+       187.098,
+       166.664,
+       165.816
+      ],
+      "light_web_mem_mb": [
+       0,
+       0,
+       0
+      ],
+      "open_cpu_pct": [
+       26.815
+      ],
+      "open_growth_mb": [
+       25.094
+      ],
+      "open_mem_mb": [
+       862.578
+      ],
+      "open_rss_mb": [
+       1048.508
+      ],
+      "open_web_mem_mb": [
+       607.813
+      ],
+      "requests_cpu_pct": [
+       32.115,
+       31.798,
+       29.115
+      ],
+      "requests_mem_mb": [
+       869.27,
+       787.007,
+       802.121
+      ],
+      "requests_rss_mb": [
+       1057.441,
+       973.359,
+       988.051
+      ],
+      "requests_web_mem_mb": [
+       567.871,
+       538.515,
+       549.478
+      ],
+      "silent_cpu_pct": [
+       0.283,
+       0.3,
+       0.3
+      ],
+      "silent_mem_mb": [
+       309.933,
+       308.621,
+       308.997
+      ],
+      "silent_rss_mb": [
+       474.285,
+       473.66,
+       473.777
+      ],
+      "silent_web_mem_mb": [
+       169.492,
+       168.611,
+       167.866
+      ]
+     }
+    }
+   }
+  },
+  "windows/amd64, AMD EPYC 9V45 96-Core Processor, 4 CPUs": {
+   "meta": {
+    "started": "2026-12-26T10:33:04Z",
+    "finished": "2026-12-26T11:55:42Z",
+    "os": "windows/amd64",
+    "machine": "AMD EPYC 9V45 96-Core Processor, 4 CPUs",
+    "memory_is": "private working set, the Memory column of Task Manager",
+    "rounds": 3,
+    "rounds_done": 3,
+    "settings": {
+     "open": "1h0m0s",
+     "settle": "30s",
+     "traffic": "20 requests/s on new connections, a 10 Mbit/s download, 20 slow streams",
+     "window": "1m0s"
+    }
+   },
+   "clients": {
+    "linker": {
+     "version": "f2447b0",
+     "samples": {
+      "closed_cpu_pct": [
+       0.234,
+       0.052,
+       0.052
+      ],
+      "closed_mem_mb": [
+       132.633,
+       128.133,
+       170.676
+      ],
+      "closed_rss_mb": [
+       298.668,
+       285.926,
+       288.121
+      ],
+      "closed_web_mem_mb": [
+       105.684,
+       101.082,
+       142.426
+      ],
+      "home_cpu_pct": [
+       2.734,
+       2.057,
+       0.391
+      ],
+      "home_mem_mb": [
+       83.176,
+       82.578,
+       78.121
+      ],
+      "home_rss_mb": [
+       363.379,
+       347.121,
+       341.094
+      ],
+      "home_web_mem_mb": [
+       67.051,
+       66.676,
+       62.164
+      ],
+      "light_cpu_pct": [
+       0.026,
+       0.443,
+       0
+      ],
+      "light_mem_mb": [
+       14.699,
+       14.586,
+       14.57
+      ],
+      "light_rss_mb": [
+       53,
+       53.18,
+       53.145
+      ],
+      "light_web_mem_mb": [
+       0,
+       0,
+       0
+      ],
+      "open_cpu_pct": [
+       9.921
+      ],
+      "open_growth_mb": [
+       56.011
+      ],
+      "open_mem_mb": [
+       292.906
+      ],
+      "open_rss_mb": [
+       397.086
+      ],
+      "open_web_mem_mb": [
+       253.07
+      ],
+      "requests_cpu_pct": [
+       14.14,
+       9.635,
+       10.286
+      ],
+      "requests_mem_mb": [
+       207.93,
+       182.82,
+       178.238
+      ],
+      "requests_rss_mb": [
+       386.211,
+       350.969,
+       340.289
+      ],
+      "requests_web_mem_mb": [
+       178.422,
+       152.102,
+       149.652
+      ],
+      "silent_cpu_pct": [
+       0.208,
+       0.365,
+       0.339
+      ],
+      "silent_mem_mb": [
+       84.691,
+       84.629,
+       81.148
+      ],
+      "silent_rss_mb": [
+       351.133,
+       355.457,
+       349.855
+      ],
+      "silent_web_mem_mb": [
+       63.465,
+       67.582,
+       64.129
+      ]
+     }
+    }
+   }
+  }
+ }
+}

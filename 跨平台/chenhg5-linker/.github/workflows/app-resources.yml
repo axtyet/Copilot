@@ -1,0 +1,84 @@
+name: App resources
+
+# Memory and CPU of the whole desktop app, window open and closed, on
+# Linux (the AppImage), macOS and Windows (scripts/bench/app-resources,
+# docs/benchmark.md), weekly, checked against its baseline.json: the job
+# fails when a number is more than 20% worse. Changes to the benchmark
+# itself run it too, so a new baseline can be taken from that run.
+on:
+  schedule:
+    - cron: '17 4 * * 2' # Tuesdays
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'scripts/bench/app-resources/**'
+      - 'scripts/bench/app-resources.sh'
+      - '.github/workflows/app-resources.yml'
+
+concurrency:
+  group: app-resources-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-15-intel: see the note in ci.yml.
+        os: [ubuntu-24.04, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    env:
+      OUT: ${{ github.workspace }}/bench-results/app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Linux - GTK 4, WebKitGTK 6.0 and a virtual desktop
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev desktop-file-utils \
+            xvfb dbus openbox wmctrl python3-gi imagemagick
+      - name: Linux - build the AppImage and measure
+        if: runner.os == 'Linux'
+        run: |
+          make linux-app
+          tool=$(sh scripts/fetch-appimagetool.sh "$RUNNER_TEMP")
+          runtime=$(sh scripts/fetch-appimage-runtime.sh "$RUNNER_TEMP")
+          APPIMAGETOOL=$tool APPIMAGE_RUNTIME=$runtime sh scripts/linux-package.sh v0.0.0 amd64
+          PYTHON_GI=/usr/bin/python3 sh scripts/bench/app-resources.sh dist/Linker_*.AppImage bin/linux/linker --screenshots --out "$OUT"
+      - name: macOS - build Linker Preview and measure
+        if: runner.os == 'macOS'
+        run: |
+          make preview-app
+          app="bin/Linker Preview.app/Contents"
+          go build -o bin/app-resources ./scripts/bench/app-resources
+          caffeinate -dimsu bin/app-resources run --app "$app/MacOS/linker-app" --cli "$app/Resources/linker" --screenshots --out "$OUT"
+      - name: Windows - build Linker Preview and measure
+        if: runner.os == 'Windows'
+        run: |
+          make windows-app FLAVOR=preview
+          CROSS_TARGETS=windows/amd64 make cross
+          go build -o bin/app-resources.exe ./scripts/bench/app-resources
+          bin/app-resources.exe run --app bin/Linker-Preview.exe --cli bin/linker-windows-amd64.exe --screenshots --out "$OUT"
+      - name: Results
+        if: always()
+        run: cat "$OUT/results.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-resources-${{ matrix.os }}
+          path: bench-results/app
+      - name: Compare with the baseline
+        run: |
+          { echo; echo "### Against the baseline"; echo; } >> "$GITHUB_STEP_SUMMARY"
+          set -o pipefail
+          go run ./scripts/bench/app-resources compare --result "$OUT/results.json" | tee -a "$GITHUB_STEP_SUMMARY"

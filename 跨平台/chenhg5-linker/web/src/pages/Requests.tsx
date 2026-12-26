@@ -1,5 +1,5 @@
 import { changeText, connFailure } from "../errors";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ArrowRight, ChevronRight, Layers, Pause, Play, Radio, Sparkles, Split, X } from "lucide-react";
 import { collapseRequests, matchQuery, parseQuery } from "../requests";
 import { api, type Request } from "../api";
@@ -45,7 +45,7 @@ function LayerTag({ layer, t }: { layer?: string; t: T }) {
   const text = layerText(layer, t);
   if (!text) return null;
   return (
-    <span className="inline-flex min-w-0 max-w-[12rem] shrink-0 items-center rounded border border-line px-1 py-px text-[10px] font-medium leading-none text-muted" title={text} data-layer={layer}>
+    <span className="inline-flex min-w-0 max-w-[12rem] items-center rounded border border-line px-1 py-px text-[10px] font-medium leading-none text-muted" title={text} data-layer={layer}>
       <span className="truncate">{text}</span>
     </span>
   );
@@ -71,9 +71,10 @@ const STATES = ["all", "active", "closed", "failed"];
 const STATE_LABEL = { active: "req.active", closed: "req.closed", failed: "req.failed" } as const;
 const stateOf = (r: Request): "active" | "closed" | "failed" => (r.error ? "failed" : r.active ? "active" : "closed");
 const lineOf = (r: Request) => r.chain[r.chain.length - 1] ?? "";
-// Rows are drawn in blocks; blocks off screen are not laid out
-// (content-visibility), so a thousand requests scroll smoothly.
-const BLOCK = 50;
+// Every row is this high, so the list knows which rows are in view without
+// drawing the others.
+const ROW = 53;
+const SPARE = 10; // rows drawn above and below those in view, for scrolling
 
 export default function Requests() {
   const { status } = useApp();
@@ -136,6 +137,7 @@ export default function Requests() {
   const selected = all.find((r) => r.id === sel);
   // Clicking a row shows its details; its "Route…" button opens them at
   // "From now on, send this site via…".
+  const scroller = useRef<HTMLDivElement>(null);
   const pick = useRef((id: string, route: boolean) => {
     setRouteFirst(route);
     setSel((cur) => (cur === id && !route ? undefined : id));
@@ -226,7 +228,7 @@ export default function Requests() {
         )}
       </div>
       <div className="relative flex min-h-0 flex-1 gap-4 px-10 pb-10">
-        <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
+        <div ref={scroller} className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden [overflow-anchor:none]">
           {!data ? (
             <PageLoad error={error} onRetry={reload} />
           ) : view === "apps" && matched.length > 0 ? (
@@ -236,15 +238,7 @@ export default function Requests() {
               {all.length ? t("req.noMatchHint") : running ? t("req.emptyOn") : t("req.emptyOff")}
             </Empty>
           ) : (
-            <div className="card overflow-hidden" role="list">
-              {Array.from({ length: Math.ceil(rows.length / BLOCK) }, (_, b) => (
-                <div key={b} style={{ contentVisibility: "auto", containIntrinsicSize: `auto ${Math.min(BLOCK, rows.length - b * BLOCK) * 49}px` }}>
-                  {rows.slice(b * BLOCK, (b + 1) * BLOCK).map((r) => (
-                    <Row key={r.id} r={r} selected={r.id === sel} onPick={pick} />
-                  ))}
-                </div>
-              ))}
-            </div>
+            <RowList rows={rows} sel={sel} onPick={pick} scroller={scroller} />
           )}
         </div>
         {selected && (
@@ -263,18 +257,88 @@ export default function Requests() {
   );
 }
 
+// RowList draws only the rows in view, and a few around them. With requests
+// coming in, the 1000 rows all move down at every poll: drawing them all
+// kept a CPU busy and made the web view's memory grow for hours. Scrolled
+// down, or with the keyboard on a row, the rows being read stay where they are.
+function RowList({ rows, sel, onPick, scroller }: { rows: Request[]; sel?: string; onPick: (id: string, route: boolean) => void; scroller: RefObject<HTMLDivElement> }) {
+  const [from, setFrom] = useState(0);
+  const [fit, setFit] = useState(20); // rows the window has room for
+  const [shown, setShown] = useState(rows);
+  const seen = useRef<Request[]>([]); // the rows in view, top first
+  const now = useRef(rows);
+  now.current = rows;
+  const moved = useRef(0); // rows that came in above those being read
+  if (shown !== rows) {
+    // Being read: scrolled down, or a row has the keyboard's focus. Those
+    // rows must not leave the page while it is drawn anew, or the focus
+    // would be lost.
+    const el = scroller.current;
+    const focus = el?.querySelector<HTMLElement>("[data-request] :focus-visible")?.closest<HTMLElement>("[data-request]")?.dataset.request;
+    if (el && (el.scrollTop > 0 || focus)) {
+      const at = new Map(rows.map((r, i) => [r.id, i]));
+      // One that is gone, or folded into a newer one: go by the next.
+      const id = [focus, ...seen.current.map((r) => r.id)].find((x) => x !== undefined && at.has(x));
+      if (id !== undefined) {
+        const by = at.get(id)! - shown.findIndex((r) => r.id === id);
+        moved.current += by;
+        setFrom(Math.max(0, from + by));
+      }
+    }
+    setShown(rows);
+  }
+  const look = useCallback(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const top = Math.floor(el.scrollTop / ROW);
+    const n = Math.ceil(el.clientHeight / ROW) + 1;
+    seen.current = now.current.slice(top, top + n);
+    setFit(n);
+    setFrom(Math.max(0, top - (top % 5) - SPARE)); // in steps: not every pixel scrolled draws anew
+  }, [scroller]);
+  useLayoutEffect(() => {
+    if (scroller.current && moved.current) scroller.current.scrollTop += moved.current * ROW;
+    moved.current = 0;
+    look();
+  }, [rows, look, scroller]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    el.addEventListener("scroll", look, { passive: true });
+    const size = new ResizeObserver(look);
+    size.observe(el);
+    return () => {
+      el.removeEventListener("scroll", look);
+      size.disconnect();
+    };
+  }, [look, scroller]);
+  const start = Math.min(from, Math.max(0, rows.length - fit));
+  return (
+    <div className="card overflow-hidden" role="list">
+      <div style={{ height: rows.length * ROW, paddingTop: start * ROW }}>
+        {rows.slice(start, start + fit + 5 + 2 * SPARE).map((r, i) => (
+          <Row key={r.id} r={r} selected={r.id === sel} onPick={onPick} at={start + i + 1} of={rows.length} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // Row is redrawn only when its request changed (bytes, state) or the
 // selection did: the list is polled every 1.5 seconds.
 const Row = memo(
-  function Row({ r, selected, onPick }: { r: Request; selected: boolean; onPick: (id: string, route: boolean) => void }) {
+  function Row({ r, selected, onPick, at, of }: { r: Request; selected: boolean; onPick: (id: string, route: boolean) => void; at: number; of: number }) {
     const { t } = useT();
     const last = lineOf(r);
     return (
       <div
         role="listitem"
+        aria-posinset={at}
+        aria-setsize={of}
         aria-current={selected || undefined}
         data-request={r.id}
-        className={`group flex w-full items-center border-b border-line/60 last:border-0 ${selected ? "bg-accent/[0.08]" : "hover:bg-fg/[0.02]"}`}
+        style={{ height: ROW }}
+        className={`group flex w-full items-center overflow-hidden border-b border-line/60 last:border-0 ${selected ? "bg-accent/[0.08]" : "hover:bg-fg/[0.02]"}`}
       >
         <button onClick={() => onPick(r.id, false)} className="flex min-w-0 flex-1 items-center gap-3 py-2 ps-4 text-start">
           <AppBadge app={r.app} />
@@ -298,7 +362,9 @@ const Row = memo(
               <span dir="auto" className="truncate">{r.app || t("req.unknownApp")}</span>
               <span>·</span>
               <span
-                className={`shrink-0 rounded px-1 ${last === "DIRECT" ? "bg-fg/[0.07]" : last === "REJECT" ? "bg-bad/15 text-bad" : "bg-accent/15 text-accent-ink"}`}
+                title={last}
+                dir="auto"
+                className={`max-w-[45%] shrink-0 truncate rounded px-1 ${last === "DIRECT" ? "bg-fg/[0.07]" : last === "REJECT" ? "bg-bad/15 text-bad" : "bg-accent/15 text-accent-ink"}`}
               >
                 {last || "—"}
               </span>
@@ -328,6 +394,8 @@ const Row = memo(
   (a, b) =>
     a.selected === b.selected &&
     a.onPick === b.onPick &&
+    a.at === b.at &&
+    a.of === b.of &&
     a.r.id === b.r.id &&
     a.r.count === b.r.count &&
     a.r.active === b.r.active &&

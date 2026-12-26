@@ -30,8 +30,8 @@
     <string name="auto_start">Connect at startup</string>
     <string name="auto_start_hint">If Linker was connected, connect again after the phone restarts or Linker updates.</string>
     <string name="always_on_title">Always-on VPN</string>
-    <string name="always_on_body">Android keeps Linker connected: it starts with the phone and reconnects if it stops. Turn it on in the system\'s VPN settings, under Linker.</string>
-    <string name="always_on_on">Always-on VPN is on.</string>
+    <string name="always_on_body">Android keeps Linker connected: it starts with the phone and reconnects if it stops. Turn it on in the system\'s VPN settings, under Linker. There, “Block connections without VPN” is the kill switch: while Linker is disconnected, apps have no internet (the local network neither).</string>
+    <string name="always_on_on">Always-on VPN is on. For a kill switch, also turn on “Block connections without VPN”.</string>
     <string name="always_on_off">Always-on VPN is off.</string>
     <string name="always_on_lockdown">Always-on VPN is on and blocks connections without VPN: while Linker is disconnected, apps have no internet.</string>
     <string name="open_vpn_settings">Open VPN settings</string>

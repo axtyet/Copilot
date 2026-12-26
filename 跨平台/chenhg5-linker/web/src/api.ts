@@ -974,6 +974,27 @@ export interface UpdateInfo {
   download_error_code?: string;
   reminders?: boolean; // update_reminders: off, the new-version card stays away (older daemons: absent, on)
   dismissed?: string; // the release not to remind of (POST /v1/update/dismiss)
+  // The version the last update replaced, kept for going back (older daemons: absent).
+  previous?: UpdatePrevious;
+}
+
+export interface UpdatePrevious {
+  version: string;
+  at: string;
+  until: string;
+  can_rollback: boolean;
+}
+
+// POST /v1/update/rollback: what going back does (dry run) or did.
+export interface UpdateRollbackResult {
+  dry_run?: boolean;
+  version: string;
+  from: string;
+  backup?: string;
+  profile_changed: boolean;
+  changes?: BackupDifference[];
+  profile?: "unchanged" | "keep" | "restore";
+  forgotten?: boolean;
 }
 
 export interface AppInfo {
@@ -1429,6 +1450,8 @@ export const api = {
   downloadUpdate: () => call<UpdateInfo>("POST", "/v1/update/download", {}),
   cancelUpdate: () => call<UpdateInfo>("POST", "/v1/update/cancel", {}),
   dismissUpdate: (version: string) => call<UpdateInfo>("POST", "/v1/update/dismiss", { version }),
+  // Go back to the version the last update replaced (profile: keep or restore, when it changed since); forget removes the kept copy.
+  rollbackUpdate: (req: { profile?: "keep" | "restore"; forget?: boolean; dry_run?: boolean }) => call<UpdateRollbackResult>("POST", "/v1/update/rollback", req),
   systemProxy: (enabled: boolean) => call<Change>("POST", "/v1/system-proxy", { enabled }),
   groups: () => call<GroupState[]>("GET", "/v1/groups"),
   select: (group: string, member: string) => call<Change>("POST", "/v1/groups/select", { group, member }),

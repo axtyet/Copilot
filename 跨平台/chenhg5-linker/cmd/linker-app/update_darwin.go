@@ -3,18 +3,24 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/chenhg5/linker/internal/update"
 )
 
-// installUpdate replaces this app with the release DMG's and restarts.
-func installUpdate(dmg string) error {
+// installUpdate replaces this app with the release DMG's, or with a kept
+// Linker.app when going back a version, and restarts.
+func installUpdate(file string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
 	bundle := filepath.Clean(filepath.Join(filepath.Dir(exe), "..", ".."))
-	if err := update.InstallMac(dmg, bundle, os.Getpid(), "dev.linker.app", true); err != nil {
+	install := update.InstallMac
+	if strings.HasSuffix(file, ".app") {
+		install = update.InstallMacApp
+	}
+	if err := install(file, bundle, os.Getpid(), "dev.linker.app", true); err != nil {
 		return err
 	}
 	go quitForUpdate()

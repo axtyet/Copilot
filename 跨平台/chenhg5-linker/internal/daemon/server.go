@@ -401,6 +401,13 @@ func routes(s *Service) http.Handler {
 		return s.SetLinesFrom(req)
 	})
 	h("POST /v1/update/cancel", func(r *http.Request) (any, error) { return s.CancelUpdateDownload(r.Context()), nil })
+	h("POST /v1/update/rollback", func(r *http.Request) (any, error) {
+		var req api.UpdateRollback
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.RollbackUpdate(r.Context(), req)
+	})
 	h("POST /v1/update/dismiss", func(r *http.Request) (any, error) {
 		var req api.UpdateDismiss
 		if err := decode(r, &req); err != nil {

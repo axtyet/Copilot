@@ -1687,7 +1687,57 @@ type UpdateInfo struct {
 	// Dismissed is the release the person chose not to be reminded of
 	// (POST /v1/update/dismiss); the app's card stays away for it.
 	Dismissed string `json:"dismissed,omitempty"`
+	// Previous is the version the last update replaced, kept on disk for
+	// going back (POST /v1/update/rollback); absent when none is kept.
+	Previous *UpdatePrevious `json:"previous,omitempty"`
 }
+
+// UpdatePrevious is the Linker the last update replaced, kept for going
+// back without a download.
+type UpdatePrevious struct {
+	Version string `json:"version"`
+	// At is when the update replaced it; Until when the copy is removed.
+	At    time.Time `json:"at"`
+	Until time.Time `json:"until"`
+	// CanRollback: this Linker can install it itself (the desktop app).
+	CanRollback bool `json:"can_rollback"`
+}
+
+// UpdateRollback is POST /v1/update/rollback: go back to the version the
+// last update replaced. When the profile changed since that update,
+// Profile says what to do with it: "keep" (the older version may drop
+// settings it does not know) or "restore" (the backup saved just before
+// the update). Forget removes the kept copy instead.
+type UpdateRollback struct {
+	Profile string `json:"profile,omitempty"`
+	Forget  bool   `json:"forget,omitempty"`
+	DryRun  bool   `json:"dry_run,omitempty"`
+}
+
+// UpdateRollbackResult says what going back does (dry run) or did.
+type UpdateRollbackResult struct {
+	DryRun bool `json:"dry_run,omitempty"`
+	// Version is the version going back to, From this one.
+	Version string `json:"version"`
+	From    string `json:"from"`
+	// Backup is the profile backup saved just before the update.
+	Backup string `json:"backup,omitempty"`
+	// ProfileChanged: the profile changed since the update; Changes lists
+	// how (against Backup). Profile is what happens to it: "unchanged",
+	// "keep" or "restore" ("" in a dry run that needs the choice).
+	ProfileChanged bool                `json:"profile_changed"`
+	Changes        []backup.Difference `json:"changes,omitempty"`
+	Profile        string              `json:"profile,omitempty"`
+	// Forgotten: the kept copy was removed (Forget).
+	Forgotten bool `json:"forgotten,omitempty"`
+}
+
+// Profile choices when going back (UpdateRollback.Profile).
+const (
+	RollbackProfileKeep      = "keep"
+	RollbackProfileRestore   = "restore"
+	RollbackProfileUnchanged = "unchanged"
+)
 
 // UpdateDismiss is POST /v1/update/dismiss: do not remind of Version (a
 // later release reminds again); empty clears it.

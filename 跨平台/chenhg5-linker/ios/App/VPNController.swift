@@ -8,11 +8,21 @@ import NetworkExtension
 final class VPNController: NSObject, LinkerkitHostProtocol {
     func startVPN() throws {
         let manager = try loadOrCreate()
+        if KillSwitch.apply(to: manager) {
+            try save(manager)
+        }
         try manager.connection.startVPNTunnel()
     }
 
+    /// Turning Linker off lifts the kill switch: connect on demand goes off
+    /// first, or iOS would bring the tunnel straight back.
     func stopVPN() throws {
-        try load()?.connection.stopVPNTunnel()
+        guard let manager = try load() else { return }
+        if manager.isOnDemandEnabled {
+            manager.isOnDemandEnabled = false
+            try save(manager)
+        }
+        manager.connection.stopVPNTunnel()
     }
 
     /// The network for network policies and SUBNET rules; not known yet
@@ -77,5 +87,68 @@ final class VPNController: NSObject, LinkerkitHostProtocol {
         done.wait()
         if let failure { throw failure }
         return value!
+    }
+}
+
+/// The kill switch (Settings): while Linker is on, iOS sends everything
+/// through its tunnel (includeAllNetworks) and brings the tunnel back by
+/// itself when it drops (connect on demand), so apps get no internet around
+/// Linker. The local network stays reachable (excludeLocalNetworks). Some of
+/// Apple's own services (push notifications, cellular services such as
+/// calls and SMS) still go around it, as iOS decides. Turning Linker off
+/// lifts it.
+enum KillSwitch {
+    static let key = "killSwitch"
+
+    static var on: Bool { UserDefaults.standard.bool(forKey: key) }
+
+    /// Sets the VPN configuration for the setting; true when it changed
+    /// (the caller saves it).
+    static func apply(to manager: NETunnelProviderManager, on: Bool = KillSwitch.on) -> Bool {
+        guard let proto = manager.protocolConfiguration as? NETunnelProviderProtocol else { return false }
+        let rules = manager.onDemandRules ?? []
+        let ruled = rules.count == 1 && rules[0] is NEOnDemandRuleConnect
+        if proto.includeAllNetworks == on, proto.excludeLocalNetworks, manager.isOnDemandEnabled == on, ruled == on {
+            return false
+        }
+        proto.includeAllNetworks = on
+        proto.excludeLocalNetworks = true
+        manager.protocolConfiguration = proto
+        if on {
+            let connect = NEOnDemandRuleConnect()
+            connect.interfaceTypeMatch = .any
+            manager.onDemandRules = [connect]
+        } else {
+            manager.onDemandRules = nil
+        }
+        manager.isOnDemandEnabled = on
+        return true
+    }
+
+    /// Saves the setting. While Linker is connected it applies at once: the
+    /// configuration changes and the tunnel reconnects, since iOS reads
+    /// includeAllNetworks when a connection starts. Otherwise the next start
+    /// applies it (startVPN); connect on demand must not start Linker now.
+    static func set(_ on: Bool) async throws {
+        UserDefaults.standard.set(on, forKey: key)
+        let managers = try await NETunnelProviderManager.loadAllFromPreferences()
+        guard let manager = managers.first(where: {
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == Shared.tunnelBundleID
+        }) else { return }
+        let status = manager.connection.status
+        let up = status == .connected || status == .connecting || status == .reasserting
+        if !up {
+            if !on, apply(to: manager, on: false) {
+                try await manager.saveToPreferences()
+            }
+            return
+        }
+        guard apply(to: manager, on: on) else { return }
+        try await manager.saveToPreferences()
+        try await manager.loadFromPreferences()
+        manager.connection.stopVPNTunnel()
+        try? await Task.sleep(for: .seconds(1))
+        // With connect on demand iOS may already be reconnecting it.
+        try? manager.connection.startVPNTunnel()
     }
 }

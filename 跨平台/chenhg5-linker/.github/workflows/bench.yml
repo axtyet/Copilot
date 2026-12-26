@@ -12,6 +12,8 @@ on:
   pull_request:
     paths:
       - 'scripts/bench/**'
+      - '!scripts/bench/app-resources/**' # app-resources.yml
+      - '!scripts/bench/app-resources.sh'
       - '.github/workflows/bench.yml'
 
 concurrency:

@@ -25,8 +25,8 @@
     <string name="auto_start">开机自动连接</string>
     <string name="auto_start_hint">如果 Linker 之前已连接，手机重启或 Linker 更新后自动重新连接。</string>
     <string name="always_on_title">始终开启的 VPN</string>
-    <string name="always_on_body">Android 会让 Linker 保持连接：随手机启动，断开后自动重连。在系统的 VPN 设置里点 Linker 打开。</string>
-    <string name="always_on_on">始终开启的 VPN 已打开。</string>
+    <string name="always_on_body">Android 会让 Linker 保持连接：随手机启动，断开后自动重连。在系统的 VPN 设置里点 Linker 打开。其中的“屏蔽未使用 VPN 的连接”就是断网保护：Linker 断开时，App 无法上网（局域网也不行）。</string>
+    <string name="always_on_on">始终开启的 VPN 已打开。如需断网保护，再打开“屏蔽未使用 VPN 的连接”。</string>
     <string name="always_on_off">始终开启的 VPN 已关闭。</string>
     <string name="always_on_lockdown">始终开启的 VPN 已打开，并屏蔽未使用 VPN 的连接：Linker 断开时，App 无法上网。</string>
     <string name="open_vpn_settings">打开 VPN 设置</string>

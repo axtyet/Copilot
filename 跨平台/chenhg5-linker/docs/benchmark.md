@@ -1,5 +1,7 @@
 # Core benchmark
 
+What the desktop app itself costs, window included, is measured separately: [App resources](#app-resources).
+
 `make bench` measures Linker's proxy core against three others on one Linux machine:
 
 | Core | What runs | Version |
@@ -172,9 +174,9 @@ Machine: Intel(R) Xeon(R) Processor @ 2.10GHz, 4 CPUs, 16 GiB, Linux 6.18.44-fc-
 - The upstream server and the origin share one CPU, so at the top of the throughput tests the server may be what limits, the same for every core.
 - iperf3's UDP and TCP go through the driver's SOCKS forwarder, which costs the same in every column but takes CPU from the load side.
 - The large profile's rules are inline; profiles that keep their rules in rule sets or providers are not measured.
-- Only Linux and x86_64 (cores.json pins those builds). macOS, Windows and the phones are not measured here; for the desktop apps, `bench profile` gives the same profile to measure them by hand ([below](#desktop-apps-macos-windows)).
+- Only Linux and x86_64 (cores.json pins those builds). macOS, Windows and the phones are not measured here; for the desktop apps, `bench profile` gives the same profile to measure them by hand ([below](#comparing-desktop-apps-by-hand-macos-windows)).
 
-## Desktop apps (macOS, Windows)
+## Comparing desktop apps by hand (macOS, Windows)
 
 The measuring itself runs only on Linux. To compare the desktop apps by hand on a Mac or a Windows PC, give every app the same profile: `bench profile` writes the benchmark's Clash profile (the same nodes, groups and 30,001 rules, generated the same way) pointed at a real server, and runs on every platform.
 
@@ -221,3 +223,68 @@ go run ./scripts/bench compare --update --result results.json
 ```
 
 which stores it under its kind of machine (Linker's column and the direct reference, without the raw request times). Then commit `scripts/bench/baseline.json`.
+
+# App resources
+
+The core benchmark leaves out what people see in Activity Monitor or Task Manager: the desktop app with its window. `scripts/bench/app-resources` measures the memory and CPU of the whole app on Linux, macOS and Windows: every process it runs, that is the app itself (the daemon and the core run inside it) and its web view's processes.
+
+## Running it
+
+Linux (a virtual display with a window manager and a stand-in tray, a private D-Bus session and home):
+
+```bash
+make linux-app    # or an AppImage: pass its path instead
+sh scripts/bench/app-resources.sh bin/linux/linker-app bin/linux/linker --screenshots
+```
+
+macOS and Windows, in a normal desktop session. Use the preview build: it does not touch an installed Linker.
+
+```bash
+make preview-app
+go run ./scripts/bench/app-resources run --cli "bin/Linker Preview.app/Contents/Resources/linker" \
+  --app "bin/Linker Preview.app/Contents/MacOS/linker-app"
+```
+
+```powershell
+make windows-app FLAVOR=preview
+go build -tags "<TAGS from the Makefile>" -o bin/linker.exe ./cmd/linker
+go run ./scripts/bench/app-resources run --cli bin/linker.exe --app bin/Linker-Preview.exe
+```
+
+A run takes about 85 minutes: three rounds of 8 minutes and the long run of an hour. `--open 0` leaves the long run out; `--rounds`, `--window` (how long each state is measured, 60 s) and `--settle` (the wait before it, 30 s) change the rest. `--screenshots` saves the screen in every state, to check that the window showed what it should; on macOS that asks for the Screen Recording permission. Leave the machine alone while it runs. The app gets its own home folder and ports (19397, 19390); on macOS and Windows its window opens on your screen.
+
+The results folder (`--out`, default `bench-results/app-<UTC time>`) holds `results.json` (every round's value, and one sample a minute of the long run) and `results.md` (the table).
+
+## What is measured
+
+Each round starts the app afresh, twice:
+
+| State | What the app does |
+|---|---|
+| Window closed, lightweight mode | started as at login (`--hidden`) with "free the window when closed" on: no window, no web view |
+| Window closed, started silently at login | the same with the default settings: the window is built but not shown |
+| Window open on Home, idle | the window opened on Home, no traffic |
+| Window open on Requests, traffic flowing | the Requests page, which lists every connection as it happens |
+| The same, at the end of the long run | the last round only: the window stays there, traffic flowing, for an hour; the last five minutes |
+| Window closed again, idle | traffic stopped, then the window closed as with its close button. Not on macOS, where closing another app's window needs the Accessibility permission |
+
+- **Traffic**: 20 HTTP requests a second, each on a new connection, to 200 names in turn; one steady 10 Mbit/s download; 20 connections that stay open with 1 KB/s each. It goes through the app's proxy port to the profile's one node, a SOCKS5 server inside the benchmark that answers every request itself. SOCKS5 has no encryption: this measures the app around the core, and the core benchmark above measures the protocols. A run fails when the traffic did not arrive.
+- **Memory** is what each system itself counts as the app's own, all its processes added up, the median of a sample every 5 s: on Linux PSS (resident memory, a page shared by several processes divided among them), on macOS the physical footprint (Activity Monitor's Memory column), on Windows the private working set (Task Manager's Memory column). The RSS column (working set on Windows) counts a shared page once in every process, so it is higher; it is there to compare with what other tools print. Do not compare memory between systems.
+- **CPU** is the CPU time of all the processes over the minute, 100 for one CPU in use.
+- **Memory change in the long run** is the last five minutes minus the first five: about zero for an app that does not leak.
+
+## What the numbers do not say
+
+- The CI machines have no graphics card, and neither has the virtual display: everything on screen is drawn by the CPU. With a window open, CPU and memory are higher than on a real computer, most of all for anything that moves. The numbers show changes between versions, and whether something keeps repainting.
+- The profile is small (one node, ten rules). See the core benchmark for large ones.
+- The app may look for its own things on the internet (an update, the exit address) as it does for everyone.
+
+## Weekly check
+
+[.github/workflows/app-resources.yml](../.github/workflows/app-resources.yml) runs it every Tuesday on Linux (the AppImage), macOS and Windows, and on pull requests that change it. The job fails when memory or CPU in any state is more than 20% worse than in [scripts/bench/app-resources/baseline.json](../scripts/bench/app-resources/baseline.json) and also worse by more than a floor (15 MB; 2% of a CPU idle, 8% with traffic), when the long run grew by over 40 MB more than the baseline's, or when something did not work. A state fails only when even its best round is that much worse than the baseline's median: other jobs on the same host slow single rounds, a real change shows in all of them.
+
+As above, there is one baseline per kind of machine (system, CPU model and number of CPUs). On a kind without one, only memory is checked, against the highest baseline of the same system, as memory hardly depends on the CPU. To add or replace a baseline, download a run's `results.json` and commit what this writes:
+
+```bash
+go run ./scripts/bench/app-resources compare --update --result results.json
+```

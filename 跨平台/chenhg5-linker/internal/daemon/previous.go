@@ -22,9 +22,12 @@ type previousInfo struct {
 	To      string    `json:"to"`
 	Backup  string    `json:"backup,omitempty"`
 	At      time.Time `json:"at"`
-	// File is the kept app (Linker.app, the .exe or the AppImage) in the
-	// previous folder; set once the update is known to have happened.
-	File string `json:"file,omitempty"`
+	// File is the kept app (Linker.app.previous, the .exe or the
+	// AppImage) in the previous folder; set once the update is known to
+	// have happened. SHA256 is its checksum (a file; a macOS app's
+	// signature is checked instead), checked before going back.
+	File   string `json:"file,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // previous.json describes the copy kept; previous.pending.json is written
@@ -55,9 +58,13 @@ func writePrevious(path string, p previousInfo) error {
 // beforeUpdate runs just before an update installs: it saves a backup of
 // the profile (the person can go back to it with the version, if the newer
 // one changes it) and notes what the installer is about to keep.
-func (s *Service) beforeUpdate(to string) {
+func (s *Service) beforeUpdate(to string) { s.beforeInstall(to, "before updating to "+to) }
+
+// beforeInstall is beforeUpdate for installing version to, with the
+// backup's reason.
+func (s *Service) beforeInstall(to, reason string) {
 	s.mu.Lock()
-	b, err := s.saveBackupLocked("before updating to " + to)
+	b, err := s.saveBackupLocked(reason)
 	s.mu.Unlock()
 	p := previousInfo{Version: version.Version, To: to, At: s.now()}
 	if err == nil {
@@ -83,6 +90,7 @@ func (s *Service) settlePrevious() {
 		os.Remove(s.pendingPath())
 		if p.Version != version.Version { // the update happened
 			if p.File = onlyEntry(dir); p.File != "" {
+				p.SHA256, _ = update.FileSum(filepath.Join(dir, p.File))
 				writePrevious(s.previousPath(), p)
 			} else {
 				os.Remove(s.previousPath())

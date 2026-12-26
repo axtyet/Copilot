@@ -570,6 +570,9 @@
 "phone.cancel" = "取消";
 "phone.clipboardEmpty" = "剪貼簿裡沒有文字。";
 "phone.filter" = "篩選";
+"phone.killSwitch" = "斷網保護";
+"phone.killSwitch.error" = "無法變更斷網保護：{err}";
+"phone.killSwitch.hint" = "Linker 開啟時，任何流量都無法繞過它上網，即使連線中斷也是如此：iOS 會讓所有流量經過 Linker，並自動重新連線。區域網路仍可存取。部分 Apple 服務（通知，以及走行動網路的通話和簡訊）仍會繞過它。關閉 Linker 即解除。開啟期間無法開啟 Wi-Fi 登入頁（飯店、機場）：先關閉此項再登入。";
 "phone.lineCount" = "線路";
 "phone.noCamera" = "沒有可用的相機";
 "phone.ok" = "好";

@@ -5,6 +5,8 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage(OnboardingView.key) private var guide = ""
     @AppStorage(ThemeChoice.key) private var theme = ThemeChoice.system.rawValue
+    @AppStorage(KillSwitch.key) private var killSwitch = false
+    @State private var killSwitchError = ""
 
     var body: some View {
         NavigationStack {
@@ -46,6 +48,30 @@ struct SettingsView: View {
                     Text(Words.ui("onb.reopen"))
                 } footer: {
                     Text(Words.ui("onb.reopenHint"))
+                }
+                .panelRows()
+
+                // The kill switch (VPNController.swift, KillSwitch).
+                Section {
+                    Toggle(isOn: Binding(get: { killSwitch }, set: { on in
+                        killSwitch = on
+                        killSwitchError = ""
+                        Task {
+                            do {
+                                try await KillSwitch.set(on)
+                            } catch {
+                                killSwitchError = Words.ui("phone.killSwitch.error", ["err": error.localizedDescription])
+                            }
+                        }
+                    })) {
+                        SettingsLabel(Words.ui("phone.killSwitch"), icon: "lock.shield")
+                    }
+                } footer: {
+                    if killSwitchError.isEmpty {
+                        Text(Words.ui("phone.killSwitch.hint"))
+                    } else {
+                        Text(killSwitchError).foregroundStyle(Palette.warn)
+                    }
                 }
                 .panelRows()
 

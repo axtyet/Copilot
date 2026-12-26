@@ -2545,6 +2545,54 @@ func init() {
 			},
 		},
 		{
+			Noun: "update", Verb: "rollback", DryRun: true,
+			Summary: "go back to the version the last update replaced, kept on disk for 30 days (desktop app only; it quits and opens the older version)",
+			Flags: []FlagSpec{
+				{Name: "keep-profile", Kind: KindBool, Usage: "the profile changed since the update: keep it (the older version may drop settings it does not know)"},
+				{Name: "restore-profile", Kind: KindBool, Usage: "the profile changed since the update: restore the backup saved just before it"},
+				{Name: "forget", Kind: KindBool, Usage: "remove the kept copy instead of going back"},
+			},
+			Example: "linker update rollback --dry-run",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				req := api.UpdateRollback{Forget: e.Bool("forget"), DryRun: dry(e)}
+				switch {
+				case e.Bool("keep-profile") && e.Bool("restore-profile"):
+					return nil, &api.Error{Code: api.CodeBadRequest, Message: "both --keep-profile and --restore-profile given", Suggestion: "pass one of them"}
+				case e.Bool("keep-profile"):
+					req.Profile = api.RollbackProfileKeep
+				case e.Bool("restore-profile"):
+					req.Profile = api.RollbackProfileRestore
+				}
+				return do[api.UpdateRollbackResult](ctx, e, http.MethodPost, "/v1/update/rollback", req)
+			},
+			Human: func(w io.Writer, v any) {
+				r := v.(api.UpdateRollbackResult)
+				switch {
+				case r.Forgotten && r.DryRun:
+					fmt.Fprintf(w, "would remove the kept copy of Linker %s\n", r.Version)
+				case r.Forgotten:
+					fmt.Fprintf(w, "removed the kept copy of Linker %s\n", r.Version)
+				case r.DryRun:
+					fmt.Fprintf(w, "would go back from Linker %s to %s\n", r.From, r.Version)
+				default:
+					fmt.Fprintf(w, "going back from Linker %s to %s; Linker restarts\n", r.From, r.Version)
+				}
+				if r.Forgotten {
+					return
+				}
+				switch r.Profile {
+				case api.RollbackProfileUnchanged:
+					fmt.Fprintln(w, "the profile is unchanged since the update")
+				case api.RollbackProfileKeep:
+					fmt.Fprintf(w, "the profile is kept with its %d change(s) since the update\n", len(r.Changes))
+				case api.RollbackProfileRestore:
+					fmt.Fprintf(w, "the profile is restored from before the update (%d change(s) undone)\n", len(r.Changes))
+				default:
+					fmt.Fprintf(w, "the profile changed since the update (%d change(s)): pass --keep-profile or --restore-profile\n", len(r.Changes))
+				}
+			},
+		},
+		{
 			Noun: "update", Verb: "cancel",
 			Summary: "stop the update download under way (its partial file is removed)",
 			Run: func(ctx context.Context, e *Env) (any, error) {

@@ -11,7 +11,7 @@ import { setGuideState } from "../onboarding";
 import { useT, type LangPref } from "../i18n";
 import { PageHeader, PageLoad, Segmented, Switch, useKept, useToast } from "../components/ui";
 import { EnhancedState, EnhancedSwitch } from "../components/Enhanced";
-import { reloadUpdate, UpdateRow } from "../components/Update";
+import { PreviousRow, reloadUpdate, UpdateRow } from "../components/Update";
 import { DnsHosts, DnsLookup, DnsPolicyList } from "../components/DnsSettings";
 import { accents, chooseAccent, getAccent, getTheme, isAccent, setTheme, type Accent, type Theme } from "../theme";
 
@@ -409,6 +409,7 @@ export default function Settings() {
           <Findable line text={[t("set.updateReminders"), words.update]}>
             <UpdateRow />
           </Findable>
+          <PreviousRow />
           {s.update_reminders !== undefined && (
             <Row find={words.update} title={t("set.updateReminders")} hint={t("set.updateReminders.hint")}>
               <Switch

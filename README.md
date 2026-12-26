@@ -7,12 +7,12 @@
 
 | 应用 | 用途 | 语言 | Stars | 状态 |
 |---|---|---|---|---|
-| [81199000/DouDuo](https://github.com/81199000/DouDuo) | 原生 SwiftUI 的第三方抖音客户端，适配 iPhone Duo 折叠屏、iPad 与普通 iPhone。开源免费，非官方。 | Swift | 632 | 🟢 |
+| [81199000/DouDuo](https://github.com/81199000/DouDuo) | 原生 SwiftUI 的第三方抖音客户端，适配 iPhone Duo 折叠屏、iPad 与普通 iPhone。开源免费，非官方。 | Swift | 633 | 🟢 |
 | [Arispex/FlClash](https://github.com/Arispex/FlClash) | SwiftFlClash：FlClash 的非官方 iOS 客户端，原生 VPN 与标签栏，支持 iPhone Duo | Dart | 60 | 🟢 |
 | [AsrielXuwu/swift-c001apk](https://github.com/AsrielXuwu/swift-c001apk) | ✨ 「 iOS 端最好的酷安第三方客户端 」 ✨ | Swift | 141 | 🟢 |
 | [cloudmantou/mtsk-open-source](https://github.com/cloudmantou/mtsk-open-source) | 红笺墨语阅读器：EPUB/TXT/在线书源/漫画/听书 | Swift | 53 | 🟢 |
-| [huami1314/mloc](https://github.com/huami1314/mloc) | 模拟本机定位，供 App 开发与测试使用。仅用于你自己拥有并控制的设备。 | Swift | 317 | 🟢 |
-| [oilycn/Gnoix](https://github.com/oilycn/Gnoix) | iOS 宿主容器：端内自签、流媒体点播与直播、小说阅读 | Swift | 301 | 🟢 |
+| [huami1314/mloc](https://github.com/huami1314/mloc) | 模拟本机定位，供 App 开发与测试使用。仅用于你自己拥有并控制的设备。 | Swift | 318 | 🟢 |
+| [oilycn/Gnoix](https://github.com/oilycn/Gnoix) | iOS 宿主容器：端内自签、流媒体点播与直播、小说阅读 | Swift | 302 | 🟢 |
 | [RegramDev/Regram-ios](https://github.com/RegramDev/Regram-ios) | 基于 Telegram iOS 13.5 源码维护的开源第三方客户端 | Swift | 379 | 🟢 |
 | [Rone89/cilicili](https://github.com/Rone89/cilicili) | 本项目仅用于学习、研究和个人使用，不隶属于哔哩哔哩，也不包含任何账号凭据、签名证书或私有接口密钥。请遵守目标平台服务条款及当地法律法规。 | Swift | 350 | 🟢 |
 | [skinghaw/LX-FMusic](https://github.com/skinghaw/LX-FMusic) | 第三方音乐播放器，可导入 LX 音源脚本（仅发布安装包） | - | 11 | 🟢 |
@@ -21,8 +21,8 @@
 
 | 应用 | 用途 | 语言 | Stars | 状态 |
 |---|---|---|---|---|
-| [ccch1mneyyy/dsh-Go](https://github.com/ccch1mneyyy/dsh-Go) | 基于 DeepSeek Harness 的社区客户端，也支持接入其他编码 Agent，覆盖 Android · iOS · 鸿蒙 · Windows · macOS · Linux | Dart | 79830 | 🟢 |
-| [MetaCubeX/ClashMetaForAndroid](https://github.com/MetaCubeX/ClashMetaForAndroid) | ClashMeta 代理客户端 | Kotlin | 52339 | 🟡 |
+| [ccch1mneyyy/dsh-Go](https://github.com/ccch1mneyyy/dsh-Go) | 基于 DeepSeek Harness 的社区客户端，也支持接入其他编码 Agent，覆盖 Android · iOS · 鸿蒙 · Windows · macOS · Linux | Dart | 79884 | 🟢 |
+| [MetaCubeX/ClashMetaForAndroid](https://github.com/MetaCubeX/ClashMetaForAndroid) | ClashMeta 代理客户端 | Kotlin | 52344 | 🟡 |
 | [Moriafly/SaltPlayerSource](https://github.com/Moriafly/SaltPlayerSource) | 椒盐音乐：本地音乐播放器 | - | 7925 | 🟡 |
 
 ## macOS
@@ -40,7 +40,7 @@
 | 应用 | 用途 | 语言 | Stars | 状态 |
 |---|---|---|---|---|
 | [cwe88108/free-new-desk-public](https://github.com/cwe88108/free-new-desk-public) | 兼容 TVBox/影视仓接口的桌面影音播放器 | JavaScript | 158 | 🟢 |
-| [Koimsurai/Arke](https://github.com/Koimsurai/Arke) | Rust 编写的快速文件管理器 | Rust | 27846 | 🟢 |
+| [Koimsurai/Arke](https://github.com/Koimsurai/Arke) | Rust 编写的快速文件管理器 | Rust | 27885 | 🟢 |
 
 ## HarmonyOS
 
@@ -48,7 +48,7 @@
 |---|---|---|---|---|
 | [dev4harmony/PiliPlus](https://github.com/dev4harmony/PiliPlus) | 哔哩哔哩第三方客户端 PiliPlus（鸿蒙版） | Dart | 429 | 🟢 |
 | [ErBWs/Kazumi](https://github.com/ErBWs/Kazumi) | 番剧采集应用 Kazumi 的鸿蒙版发布仓库 | Dart | 345 | 🟢 |
-| [mgz0227/legado-Harmony](https://github.com/mgz0227/legado-Harmony) | 本仓库将用于分发Hap安装包，见release | TypeScript | 2290 | 🟢 |
+| [mgz0227/legado-Harmony](https://github.com/mgz0227/legado-Harmony) | 开源阅读鸿蒙版仓库 | TypeScript | 2289 | 🟡 |
 | [tljk/FlClash-ohos](https://github.com/tljk/FlClash-ohos) | 基于 ClashMeta 的代理客户端（鸿蒙版） | Dart | 453 | 🟢 |
 | [TomoeMami/HomenaPod](https://github.com/TomoeMami/HomenaPod) | 播客应用 AntennaPod 的鸿蒙移植版 | PowerShell | 14 | 🟢 |
 
@@ -59,31 +59,31 @@
 | [algerkong/AlgerMusicPlayer](https://github.com/algerkong/AlgerMusicPlayer) | 第三方音乐播放器，含桌面歌词与远程控制 | TypeScript | 18531 | 🟢 |
 | [chenhg5/linker](https://github.com/chenhg5/linker) | 面向用户与 Agent 的代理客户端。桌面 App · 命令行 · 本地 API · MCP | Go | 860 | 🟢 |
 | [Chevey339/kelivo](https://github.com/Chevey339/kelivo) | MaruCode 是一家偶尔做做慈善的小破站 API，自营号池，已运营半年有余。本站不搞充值营销套路，主要提供 Codex（GPT 6.2 Astra Sol 等）、Claude | Dart | 5204 | 🟢 |
-| [CKopoer/BiliSail](https://github.com/CKopoer/BiliSail) | 专注观看体验的跨平台 Bilibili 第三方客户端 | Dart | 1397 | 🟢 |
-| [crmne/spotifast](https://github.com/crmne/spotifast) | Rust 编写的轻量 Spotify 客户端，支持本地播放 | Rust | 12668 | 🟢 |
+| [CKopoer/BiliSail](https://github.com/CKopoer/BiliSail) | 专注观看体验的跨平台 Bilibili 第三方客户端 | Dart | 1399 | 🟢 |
+| [crmne/spotifast](https://github.com/crmne/spotifast) | Rust 编写的轻量 Spotify 客户端，支持本地播放 | Rust | 12681 | 🟢 |
 | [EEliberto/Pastel-macOS](https://github.com/EEliberto/Pastel-macOS) | Pastel 汇集 Timbrd、Agzy、Bilin 和 Apple 提供的版本记录。版本来源用于查找可用版本；IPA 始终由 Apple 提供。已知 App ID 与版本 ID | Go | 2092 | 🟢 |
 | [kda2495/IPA_Downloader](https://github.com/kda2495/IPA_Downloader) | 下载已购 App Store 应用 IPA 的脚本（含已下架应用） | PowerShell | 475 | 🟢 |
 | [MoeKoeMusic/MoeKoeMusic](https://github.com/MoeKoeMusic/MoeKoeMusic) | 酷狗第三方音乐客户端 | Vue | 7475 | 🟢 |
 | [NavoMessenger/Navo](https://github.com/NavoMessenger/Navo) | 非官方 Telegram 客户端（Android/Windows/macOS） | Python | 258 | 🟢 |
 | [pcccccc/AngelLive](https://github.com/pcccccc/AngelLive) | 聚合直播播放器（iOS/macOS/Apple TV） | Swift | 2037 | 🟢 |
-| [Predidit/Kazumi](https://github.com/Predidit/Kazumi) | 基于自定义规则的番剧采集应用，支持弹幕与超分辨率 | Dart | 47060 | 🟢 |
+| [Predidit/Kazumi](https://github.com/Predidit/Kazumi) | 基于自定义规则的番剧采集应用，支持弹幕与超分辨率 | Dart | 47061 | 🟢 |
 | [shawnxie94/infinitum](https://github.com/shawnxie94/infinitum) | 基于 RSS 的资讯聚合工作台 | TypeScript | 295 | 🟢 |
 | [sinspired/CloudflareBestIP](https://github.com/sinspired/CloudflareBestIP) | CloudflareBestIP 是一个使用 Go 编写的 Cloudflare IP 优选与代理检测工具，提供桌面 GUI、CLI，以及 Android 和 iOS 应用。 | Go | 208 | 🟢 |
 | [Sle2p/AniCh](https://github.com/Sle2p/AniCh) | 支持超分辨率的在线动漫弹幕应用 | Dart | 9666 | 🟢 |
-| [Wow-CaiCai/Coda](https://github.com/Wow-CaiCai/Coda) | 面向 Mac、iPhone 与 iPad 的原生 SwiftUI 音乐客户端。 | Swift | 2316 | 🟢 |
+| [Wow-CaiCai/Coda](https://github.com/Wow-CaiCai/Coda) | 面向 Mac、iPhone 与 iPad 的原生 SwiftUI 音乐客户端。 | Swift | 2317 | 🟢 |
 
 ## 其他
 
 | 应用 | 用途 | 语言 | Stars | 状态 |
 |---|---|---|---|---|
-| [81199000/GuoDuo](https://github.com/81199000/GuoDuo) | 原生 SwiftUI 的红果短剧客户端，适配 iPhone Duo 折叠屏、iPad 与普通 iPhone，还能和电视联动。开源免费，非官方。 | Swift | 268 | 🟢 |
+| [81199000/GuoDuo](https://github.com/81199000/GuoDuo) | 原生 SwiftUI 的红果短剧客户端，适配 iPhone Duo 折叠屏、iPad 与普通 iPhone，还能和电视联动。开源免费，非官方。 | Swift | 269 | 🟢 |
 | [Ainanya21/AinanPlayer](https://github.com/Ainanya21/AinanPlayer) | 支持 CatVod/CMS 协议的影视流媒体播放器 | - | 644 | 🟢 |
 | [coflyn/Mori](https://github.com/coflyn/Mori) | 媒体下载工具（App + 命令行） | TypeScript | 641 | 🟢 |
-| [concord-net/FlClash](https://github.com/concord-net/FlClash) | 基于 ClashMeta 的多平台代理客户端 | Dart | 73431 | 🟢 |
+| [concord-net/FlClash](https://github.com/concord-net/FlClash) | 基于 ClashMeta 的多平台代理客户端 | Dart | 73435 | 🟢 |
 | [kue02/Krss](https://github.com/kue02/Krss) | 自托管 RSS 阅读器，支持 AI 摘要与翻译 | TypeScript | 174 | 🟢 |
 | [LinkPass888/Kazumi-Swift](https://github.com/LinkPass888/Kazumi-Swift) | 基于自定义规则的番剧采集与在线观看客户端，带弹幕。 | Swift | 77 | 🟢 |
 | [mihomo-party-org/clash-party](https://github.com/mihomo-party-org/clash-party) | Mihomo 代理的图形客户端（Clash Party） | TypeScript | 27745 | 🟢 |
-| [soci-art/3uFPSync-iOS](https://github.com/soci-art/3uFPSync-iOS) | 安装 3uTools 下载的加密 IPA | Swift | 1021 | 🟢 |
+| [soci-art/3uFPSync-iOS](https://github.com/soci-art/3uFPSync-iOS) | 安装 3uTools 下载的加密 IPA | Swift | 1023 | 🟢 |
 
 ## 资源/列表类（只收录链接，不备份）
 
@@ -91,12 +91,12 @@
 |---|---|---|
 | [1c7/chinese-independent-developer](https://github.com/1c7/chinese-independent-developer) | 中国独立开发者项目列表 | 62986 |
 | [bebound/AltGallery](https://github.com/bebound/AltGallery) | 精选 AltStore 软件源：开源 iOS 应用汇聚 | 676 |
-| [guoyue2010/lxmusic-](https://github.com/guoyue2010/lxmusic-) | 洛雪音乐音源合集 | 7880 |
+| [guoyue2010/lxmusic-](https://github.com/guoyue2010/lxmusic-) | 洛雪音乐音源合集 | 7881 |
 | [lubin776/tvbox-api-backup](https://github.com/lubin776/tvbox-api-backup) | TVBox 接口与直播源自动备份 | 630 |
 | [Moli-X/Resources](https://github.com/Moli-X/Resources) | QuantumultX/Loon/Surge 配置与脚本 | 3475 |
 | [Script-Hub-Org/Script-Hub](https://github.com/Script-Hub-Org/Script-Hub) | 代理软件重写与规则集转换工具 | 3936 |
-| [zilong7728/Collect-IPTV](https://github.com/zilong7728/Collect-IPTV) | IPTV 节目源收集 | 2955 |
-| [Zitann/HarmonyOS-Haps](https://github.com/Zitann/HarmonyOS-Haps) | 鸿蒙 Next Hap 安装包合集 | 4347 |
+| [zilong7728/Collect-IPTV](https://github.com/zilong7728/Collect-IPTV) | IPTV 节目源收集 | 2956 |
+| [Zitann/HarmonyOS-Haps](https://github.com/Zitann/HarmonyOS-Haps) | 鸿蒙 Next Hap 安装包合集 | 4348 |
 
 ## 说明
 

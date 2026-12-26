@@ -69,7 +69,7 @@ func TestSettlePrevious(t *testing.T) {
 		keptCopy(t, s, "Linker.exe")
 		s.settlePrevious()
 		p, err := readPrevious(s.previousPath())
-		if err != nil || p.Version != "v0.0.1" || p.File != "Linker.exe" || p.Backup != "b1" {
+		if err != nil || p.Version != "v0.0.1" || p.File != "Linker.exe" || p.Backup != "b1" || len(p.SHA256) != 64 {
 			t.Fatalf("%+v, %v", p, err)
 		}
 		if _, err := os.Stat(s.pendingPath()); !os.IsNotExist(err) {

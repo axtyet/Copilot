@@ -54,7 +54,7 @@ func (s *Service) updatesDir() string { return filepath.Join(s.home, "updates") 
 // first when force is set or the last check is older than UpdateEvery.
 // With update reminders off (settings update_reminders) only force checks.
 func (s *Service) UpdateInfo(ctx context.Context, force bool) api.UpdateInfo {
-	info := api.UpdateInfo{Current: version.Version}
+	info := api.UpdateInfo{Current: version.Version, Previous: s.previousView()}
 	reminders, dismissed := s.updateReminders()
 	info.Reminders, info.Dismissed = reminders, dismissed
 	if s.noUpdates != "" {

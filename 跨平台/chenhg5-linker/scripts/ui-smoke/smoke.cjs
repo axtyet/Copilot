@@ -2077,6 +2077,92 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
+    await step(page, problems, shots, "Requests: with 1000 rows and 30 new ones at every poll only the rows in view are drawn; scrolled down the list stays put; the last row is in reach", async () => {
+      const own = await newPage(browser, base, "light", 1100, () => "requests busy");
+      try {
+        const pg = own.page;
+        let newest = 1000;
+        await pg.route("**/v1/requests?*", (route) => {
+          const rows = Array.from({ length: 1000 }, (_, i) => newest - i).map((n) => ({
+            id: `r${n}`, host: `h${n}.example`, chain: ["Proxy", "jp-1"], rule: "final", via: "proxy", upload: 100, download: 1000,
+            active: false, start: new Date(1.7e12 + n * 50).toISOString(), end: new Date(1.7e12 + n * 50 + 20).toISOString(),
+          }));
+          newest += 30;
+          return route.fulfill({ json: { requests: rows, total: rows.length } });
+        });
+        await pg.goto(`${base}/#requests`);
+        await pg.reload();
+        await pg.locator("main [data-request]").first().waitFor({ timeout: 10000 });
+        const drawn = () => pg.evaluate(() => document.querySelectorAll("main [data-request]").length);
+        const top = () => pg.evaluate(() => {
+          const list = document.querySelector("main [role=list]");
+          const box = list.parentElement.getBoundingClientRect();
+          const r = [...document.querySelectorAll("main [data-request]")].find((x) => x.getBoundingClientRect().bottom > box.top + 1);
+          return r && { id: r.dataset.request, y: Math.round(r.getBoundingClientRect().top - box.top), tall: r.offsetHeight };
+        });
+        // The rows a poll puts into the page (all of them move down).
+        const made = await pg.evaluate(async () => {
+          let n = 0;
+          const o = new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((x) => (n += x.dataset?.request ? 1 : 0))));
+          o.observe(document.querySelector("main [role=list]"), { childList: true, subtree: true });
+          await new Promise((r) => setTimeout(r, 6200));
+          o.disconnect();
+          return n;
+        });
+        console.log(`   rows drawn: ${await drawn()}, made in about 4 polls: ${made}`);
+        if ((await drawn()) > 80 || made > 4 * 45) throw new Error(`${await drawn()} rows drawn, ${made} made in 6 s`);
+        await pg.evaluate(() => (document.querySelector("main [role=list]").parentElement.scrollTop = 15010));
+        await sleep(200);
+        const before = await top();
+        const polled = newest;
+        await until(async () => newest >= polled + 60, "two more polls");
+        await sleep(300);
+        const after = await top();
+        if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error(`the list moved: ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
+        await pg.locator("main [data-testid=req-pause]").click();
+        await pg.evaluate(() => (document.querySelector("main [role=list]").parentElement.scrollTop = 1e9));
+        const oldest = `r${newest - 30 - 999}`;
+        await until(async () => pg.evaluate((id) => {
+          const r = document.querySelector(`main [data-request=${id}]`), box = document.querySelector("main [role=list]").parentElement.getBoundingClientRect();
+          return !!r && r.getBoundingClientRect().bottom <= box.bottom + 1 && r.getBoundingClientRect().top >= box.top;
+        }, oldest), `the last row ${oldest} in view`);
+        await pg.evaluate(() => (document.querySelector("main [role=list]").parentElement.scrollTop = 0));
+        await until(async () => (await top())?.y >= 0, "back at the top");
+        await pg.screenshot({ path: path.join(shots, "requests-busy.png") });
+        // The keyboard: Tab goes on past the rows first drawn, and a focused
+        // row stays put and focused while new requests come in.
+        await pg.locator("main [data-request] button").first().focus();
+        // Each key waits for the page to draw: keys a millisecond apart, which
+        // nobody types, run ahead of the rows and out of the list.
+        for (let i = 0; i < 120; i++) {
+          await pg.keyboard.press("Tab");
+          const inside = await pg.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(() => done(!!document.activeElement?.closest("[data-request]"))))));
+          if (!inside) throw new Error(`Tab ${i + 1} left the list`);
+        }
+        const focused = () => pg.evaluate(() => {
+          const r = document.activeElement?.closest("[data-request]");
+          if (!r) return undefined;
+          const box = document.querySelector("main [role=list]").parentElement.getBoundingClientRect(), at = r.getBoundingClientRect();
+          return { id: r.dataset.request, y: Math.round(at.top - box.top), seen: at.top >= box.top - 1 && at.bottom <= box.bottom + 1 };
+        });
+        const deep = await focused();
+        if (!deep?.seen || Number(deep.id.slice(1)) > newest - 30 - 50) throw new Error(`after 120 Tabs: ${JSON.stringify(deep)}`);
+        await pg.evaluate(() => (document.querySelector("main [role=list]").parentElement.scrollTop = 0));
+        await sleep(200);
+        await pg.locator("main [data-testid=req-pause]").focus();
+        await pg.locator("main [data-request] button").nth(2).focus();
+        await pg.keyboard.press("Tab");
+        const held = await focused();
+        await pg.evaluate(() => document.querySelector("main [data-testid=req-pause]").click()); // resume
+        const from = newest;
+        await until(async () => newest >= from + 90, "three more polls");
+        await sleep(300);
+        if (!held || JSON.stringify(held) !== JSON.stringify(await focused())) throw new Error(`the focused row moved: ${JSON.stringify(held)} to ${JSON.stringify(await focused())}`);
+      } finally {
+        await own.ctx.close();
+      }
+    });
+
     await step(page, problems, shots, "Backups: scheduled backups switch, interval, keep, back up now; listed as Scheduled", async () => {
       await go("backups");
       const card = page.locator("main [data-autobackup]");
@@ -3946,6 +4032,92 @@ async function interactions(browser, base, api, shots) {
         await page.evaluate(() => window.dispatchEvent(new CustomEvent("linker-go", { detail: "whats-new" })));
         await dlg.getByText("What's new in v9.0.0", { exact: true }).waitFor();
         await page.keyboard.press("Escape");
+        for (const width of [860, 1100]) {
+          await page.setViewportSize({ width, height: 800 });
+          await sleep(150);
+          const found = await overflow(page);
+          if (found.length) throw new Error(`${width}px: ${found.join("; ")}`);
+        }
+      } finally {
+        await page.unroute("**/v1/update**", upd);
+        await page.setViewportSize({ width: 1100, height: 800 });
+      }
+    });
+
+    await step(page, problems, shots, "Settings › Previous version: go back (asking about a changed profile) and remove", async () => {
+      // The update API is answered here: nothing is installed or removed.
+      const at = new Date(Date.now() - 86400000).toISOString();
+      const keptUntil = new Date(Date.now() + 29 * 86400000).toISOString();
+      const prev = { version: "v0.3.7", at, until: keptUntil, can_rollback: true };
+      let cur = { current: "v0.3.8", latest: "v0.3.8", newer: false };
+      let changed = false;
+      const bodies = [];
+      const upd = (r) => {
+        const what = new URL(r.request().url()).pathname;
+        if (what.endsWith("/rollback")) {
+          const body = JSON.parse(r.request().postData() || "{}");
+          bodies.push(body);
+          const res = { version: "v0.3.7", from: "v0.3.8", profile_changed: changed, dry_run: !!body.dry_run, forgotten: !!body.forget };
+          if (changed) res.changes = [{ kind: "mode", text: "mode" }];
+          res.profile = changed ? body.profile : "unchanged";
+          return r.fulfill({ json: res });
+        }
+        return r.fulfill({ json: cur });
+      };
+      await page.route("**/v1/update**", upd);
+      const row = page.locator("main [data-previous-version]");
+      const dlg = page.locator("[role=dialog][aria-modal=true]");
+      const open = async () => {
+        await page.goto(`${base}/#settings`);
+        await page.reload();
+        await page.locator("main [data-update]").waitFor();
+      };
+      try {
+        // None kept: no row.
+        await open();
+        await sleep(300);
+        if (await row.count()) throw new Error("a Previous version row with nothing kept");
+
+        // Kept, profile unchanged: one click after the dry run.
+        cur = { ...cur, previous: prev };
+        await open();
+        await row.waitFor();
+        if (!(await row.innerText()).includes("v0.3.7")) throw new Error(`row: ${await row.innerText()}`);
+        await row.getByRole("button", { name: "Go back to v0.3.7" }).click();
+        await dlg.getByText("Your profile hasn't changed since the update.").waitFor();
+        if (!bodies.at(-1)?.dry_run) throw new Error(`the dialog did not ask first: ${JSON.stringify(bodies)}`);
+        await row.locator("..").screenshot({ path: path.join(shots, "previous-version.png") }).catch(() => {});
+        await dlg.locator("[data-go-back-confirm]").click();
+        await until(async () => bodies.some((b) => !b.dry_run && !b.forget), "the rollback request");
+        const sent = bodies.find((b) => !b.dry_run && !b.forget);
+        if (sent.profile) throw new Error(`profile choice sent for an unchanged profile: ${JSON.stringify(sent)}`);
+        await until(async () => (await page.locator("main [data-update]").innerText()).includes("Reopening"), "Reopening after going back");
+        if (await row.count()) throw new Error("the Previous version row stays while Linker reopens");
+
+        // Kept, profile changed: Go back waits for a choice, then sends it.
+        changed = true;
+        bodies.length = 0;
+        await open();
+        await row.getByRole("button", { name: "Go back to v0.3.7" }).click();
+        await dlg.getByText("Your profile changed since the update. Which one should v0.3.7 use?").waitFor();
+        const confirm = dlg.locator("[data-go-back-confirm]");
+        if (await confirm.isEnabled()) throw new Error("Go back is enabled before a profile choice");
+        await dlg.locator("[data-profile-choice=restore]").check();
+        await confirm.click();
+        await until(async () => bodies.some((b) => !b.dry_run), "the rollback request");
+        if (bodies.find((b) => !b.dry_run).profile !== "restore") throw new Error(`sent ${JSON.stringify(bodies)}`);
+
+        // Remove asks first, then forgets the copy.
+        bodies.length = 0;
+        await open();
+        await row.getByRole("button", { name: "Remove" }).click();
+        await dlg.getByText("Remove the previous version?").waitFor();
+        cur = { ...cur, previous: undefined };
+        await dlg.getByRole("button", { name: "Remove" }).click();
+        await until(async () => bodies.some((b) => b.forget && !b.dry_run), "the forget request");
+        await row.waitFor({ state: "detached" });
+        cur = { ...cur, previous: prev };
+        await open();
         for (const width of [860, 1100]) {
           await page.setViewportSize({ width, height: 800 });
           await sleep(150);

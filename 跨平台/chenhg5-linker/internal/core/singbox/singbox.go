@@ -269,7 +269,28 @@ func (c *Core) Start(config []byte) error {
 		c.runLimits = lims
 		return nil
 	}
+	prev, prevLims := c.runConfig, c.runLimits
+	err = c.startLocked(rest, same, lims)
+	if err == nil || prev == nil || c.box != nil {
+		return err
+	}
+	// The new config failed after the running one was stopped (its
+	// listeners had to be released first). Start the one that ran, so a
+	// failed reload does not leave the system proxy, or a TUN, pointing
+	// at a core that is gone. The error still says what failed.
+	if rerr := c.startLocked(prev, prev, prevLims); rerr != nil {
+		return fmt.Errorf("%w; the previous config did not start again either: %v", err, rerr)
+	}
+	return fmt.Errorf("%w (the previous config runs again)", err)
+}
+
+// startLocked replaces the running box with one running rest (canonically
+// same) and the listeners' limits lims. When it fails, the box that ran
+// is still running only if the config could not be read; otherwise none
+// is. c.mu is held.
+func (c *Core) startLocked(rest, same []byte, lims map[string]core.Limit) error {
 	var (
+		err    error
 		ctx    context.Context
 		cancel context.CancelFunc
 		opts   option.Options
