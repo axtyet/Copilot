@@ -66,6 +66,14 @@ NOTES = {
     "Script-Hub-Org/Script-Hub": ("其他", "代理软件重写与规则集转换工具"),
     "zilong7728/Collect-IPTV": ("其他", "IPTV 节目源收集"),
     "Zitann/HarmonyOS-Haps": ("HarmonyOS", "鸿蒙 Next Hap 安装包合集"),
+    "crmne/spotifast": ("跨平台", "Rust 编写的轻量 Spotify 客户端，支持本地播放"),
+    "kda2495/IPA_Downloader": ("跨平台", "下载已购 App Store 应用 IPA 的脚本（含已下架应用）"),
+    "coflyn/Mori": ("其他", "媒体下载工具（App + 命令行）"),
+    "concord-net/FlClash": ("其他", "基于 ClashMeta 的多平台代理客户端"),
+    "oilycn/Gnoix": ("iOS", "iOS 宿主容器：端内自签、流媒体点播与直播、小说阅读"),
+    "kue02/Krss": ("其他", "自托管 RSS 阅读器，支持 AI 摘要与翻译"),
+    "soci-art/3uFPSync-iOS": ("其他", "安装 3uTools 下载的加密 IPA"),
+    "mihomo-party-org/clash-party": ("其他", "Mihomo 代理的图形客户端（Clash Party）"),
 }
 
 # legacy root dirs from the old layout -> frozen destination if the app
