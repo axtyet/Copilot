@@ -73,6 +73,14 @@ type tray struct {
 	front    string    // the last app in front other than this one
 }
 
+// liveTitle: the tray's title may change while Linker runs (the speed next
+// to the macOS menu bar icon). Not on Linux, where nothing shows it beside
+// the icon and Wails' SetLabel panics, ending the app, until its tray is on
+// D-Bus: a first draw that came before that did so on about every second
+// start with the core running, and without a session bus every start would.
+// There the title is Linker's name, set once before the tray runs.
+const liveTitle = runtime.GOOS != "linux"
+
 // routesEvery is how often the tray reads the apps and sites lists.
 const routesEvery = 5 * time.Second
 
@@ -86,6 +94,9 @@ func newTray(app *application.App, svc *daemon.Service, show func(page string)) 
 		// and open the window on a left click (the menu is on the right).
 		t.icon.SetIcon(appIcon)
 		t.icon.OnClick(func() { show("") })
+	}
+	if !liveTitle {
+		t.icon.SetLabel(appName()) // before the tray runs: only kept for its start
 	}
 	t.icon.SetMenu(t.menu)
 	t.refresh()
@@ -217,7 +228,7 @@ func (t *tray) paint(m traymenu.Model, step traymenu.DrawStep) {
 		t.menu.Clear()
 		t.items = t.items[:0]
 		t.add(t.menu, m.Items)
-		t.menu.Update()
+		t.publish()
 		cost := time.Since(start)
 		if cost > 500*time.Millisecond {
 			log.Printf("tray: rebuilding the menu (%d items) took %v", len(t.items), cost.Round(time.Millisecond))
@@ -229,7 +240,7 @@ func (t *tray) paint(m traymenu.Model, step traymenu.DrawStep) {
 	} else {
 		t.relabel(m.Labels())
 	}
-	if m.Title != t.title {
+	if liveTitle && m.Title != t.title {
 		if !t.steady && m.Title != "" {
 			t.steady = steadyTitle()
 		}
@@ -240,6 +251,19 @@ func (t *tray) paint(m traymenu.Model, step traymenu.DrawStep) {
 		t.icon.SetTooltip(m.Tooltip)
 		t.tip = m.Tooltip
 	}
+}
+
+// publish shows the rebuilt menu. Linux desktops read the tray's menu over
+// D-Bus, and Wails puts a menu there only when it is set on the tray: Update
+// redraws a GTK menu nobody sees. With Update alone the menu stayed as it was
+// when the tray started, which was empty when the first draw came after that,
+// and a right click did nothing (#506).
+func (t *tray) publish() {
+	if runtime.GOOS == "linux" {
+		t.icon.SetMenu(t.menu)
+		return
+	}
+	t.menu.Update()
 }
 
 // releaseSubmenus lets go of the items of submenus no longer drawn.

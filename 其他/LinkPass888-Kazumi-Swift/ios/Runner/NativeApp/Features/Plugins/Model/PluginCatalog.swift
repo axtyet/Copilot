@@ -1,14 +1,5 @@
-//
-//  PluginCatalog.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/modules/plugin/plugin_http_module.dart 与
-//  lib/request/apis/plugin_catalog_api.dart 的解析结果类型。
-//
-
 import Foundation
 
-/// 规则商店列表项。
 struct PluginHTTPItem: Hashable, Sendable, Identifiable {
     var name: String
     var version: String
@@ -42,7 +33,6 @@ struct PluginHTTPItem: Hashable, Sendable, Identifiable {
               let author = json["author"]?.stringValue else {
             throw CatalogError.invalidItem
         }
-        // antiCrawlerConfig 优先：它比旧字段 antiCrawlerEnabled 更可信。
         let antiCrawlerEnabled: Bool
         if let config = json["antiCrawlerConfig"]?.objectValue {
             antiCrawlerEnabled = config["enabled"]?.boolValue ?? false
@@ -61,9 +51,6 @@ struct PluginHTTPItem: Hashable, Sendable, Identifiable {
 }
 
 extension PluginHTTPItem {
-    /// 规则仓库里的更新时间。引导页的规则行和规则仓库那屏共用这一份写法，
-    /// 免得两处各写一套、以后改一处另一处跟着飘。
-    /// 用手机自己的日期格式（LP 6109），今年的不印年份（LP 6113）。
     var updatedDateText: String? {
         guard let updateDate else { return nil }
         let isThisYear = Calendar.current.component(.year, from: updateDate)
@@ -73,7 +60,6 @@ extension PluginHTTPItem {
 
     private var updateDate: Date? {
         guard lastUpdate > 0 else { return nil }
-        // 仓库里的 lastUpdate 是毫秒，按量级先换算成秒。
         var seconds = lastUpdate
         if seconds > 100_000_000_000 { seconds /= 1000 }
         return Date(timeIntervalSince1970: TimeInterval(seconds))
@@ -100,7 +86,6 @@ enum CatalogError: Error, LocalizedError, Sendable {
 }
 
 enum PluginCatalogParser {
-    /// 对应 PluginCatalogApi.parsePluginList：逐条容错，若一条都没解析成功则报错。
     static func parse(_ raw: String) throws -> PluginCatalogParseResult {
         let root = try JSONValue.decode(raw)
         guard let list = root.arrayValue else { throw CatalogError.rootMustBeArray }

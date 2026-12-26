@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import type { ListViewType } from "@/types/api";
+import type { ContentType, ListViewType } from "@/types/api";
 import {
   getUISettings,
   setUISetting,
@@ -11,6 +11,7 @@ import {
   marksReadOnOpen,
   readDecisionTiming,
   resolveReadDecision,
+  resolveReadDecisionForEntry,
   type ReadDecision,
   type ReadDecisionSettingsSnapshot,
 } from "@/lib/read-decision";
@@ -20,7 +21,8 @@ import {
  *
  * - 通用「滚动时自动标为已读」与「跟随通用」已移除；每个视图在 外观 → 按视图设置
  *   里单独选择：手动标记已读 / 点开才标已读 / 滚出顶部 / 看到即已读，视频与播客
- *   额外提供「播完自动标已读」。
+ *   额外提供「播完自动标已读」，推荐视图独有「跟随所属视图」（按条目所属
+ *   内容类型视图自己的已读判定解析）。
  * - 新数据写在 `readDecisionByView[view]`；没写过的按旧键迁移，升级前表现不变。
  * - 滚动类视图默认「点开才标已读」，视频与播客默认「播完自动标已读」。
  */
@@ -50,6 +52,44 @@ export function useReadDecisionSetting() {
   const getDecision = useCallback(
     (view: ListViewType): ReadDecision => resolveReadDecision(snapshot, view),
     [snapshot],
+  );
+
+  /**
+   * 解析某视图下某条条目的实际已读判定：推荐视图选「跟随所属视图」时，
+   * 按条目所属内容类型视图自己的设置解析；其余情况同 getDecision(view)。
+   */
+  const getDecisionForEntry = useCallback(
+    (view: ListViewType, entryView: ContentType): ReadDecision =>
+      resolveReadDecisionForEntry(snapshot, view, entryView),
+    [snapshot],
+  );
+
+  /** 该视图下某条条目是否开启滚动自动标已读（按条目解析后） */
+  const resolveForEntry = useCallback(
+    (view: ListViewType, entryView: ContentType): boolean =>
+      isScrollReadDecision(getDecisionForEntry(view, entryView)),
+    [getDecisionForEntry],
+  );
+
+  /** 该视图下某条条目的滚动判定时机；不参与滚动自动标已读时返回 null */
+  const scrollTimingForEntry = useCallback(
+    (
+      view: ListViewType,
+      entryView: ContentType,
+    ): ReturnType<typeof readDecisionTiming> | null => {
+      const decision = getDecisionForEntry(view, entryView);
+      return isScrollReadDecision(decision)
+        ? readDecisionTiming(decision)
+        : null;
+    },
+    [getDecisionForEntry],
+  );
+
+  /** 该视图下某条条目点开时是否自动标已读（按条目解析后） */
+  const marksReadOnOpenForEntry = useCallback(
+    (view: ListViewType, entryView: ContentType): boolean =>
+      marksReadOnOpen(getDecisionForEntry(view, entryView)),
+    [getDecisionForEntry],
   );
 
   /** 写一个视图的已读判定（只记显式改过的视图） */
@@ -89,9 +129,13 @@ export function useReadDecisionSetting() {
 
   return {
     getDecision,
+    getDecisionForEntry,
     setDecision,
     resolveFor,
+    resolveForEntry,
     timingFor,
+    scrollTimingForEntry,
     marksReadOnOpenFor,
+    marksReadOnOpenForEntry,
   };
 }

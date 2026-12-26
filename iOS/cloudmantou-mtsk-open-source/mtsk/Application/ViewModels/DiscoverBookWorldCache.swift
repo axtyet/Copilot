@@ -36,6 +36,11 @@ struct DiscoverBookWorldRequestKey: Hashable {
         ]
         .joined(separator: "|")
     }
+
+    /// 旧页镜像的存储键：与内存缓存同一组维度，另带页码。
+    var mirrorIdentity: String {
+        "\(listIdentity)|page=\(pageIndex)"
+    }
 }
 
 struct DiscoverBookWorldCache {

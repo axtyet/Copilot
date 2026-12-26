@@ -1,24 +1,7 @@
-//
-//  XPathRuleStrategy.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/services/plugin/xpath_rule_strategy.dart（HTML 解析改用 Fuzi/libxml2，
-//  对应原项目的 xpath_selector_html_parser）。
-//
-//  与 Dart 版本对齐的行为：
-//  * 搜索 URL 中的 `@keyword` 用 query 组件编码方式替换；POST 模式把 query 拆成表单体；
-//  * 章节请求不附带 Cookie（历史行为）；
-//  * 解析失败按节点粒度跳过并写入 diagnostics；只有 XPath 表达式本身出错才抛出；
-//  * 剧集名去除所有空白字符，空名回退为「第 N 集」。
-//
-
 import Foundation
 import Fuzi
 import os
 
-// 类型名一律写 `Fuzi.XMLElement`：macOS 侧 Foundation 也导出了同名的 `XMLElement`
-// （iOS 侧没有），两边一起 import 时裸写这个名字在 macOS 上会报
-// "ambiguous for type lookup in this context"，写全名两边都对。
 
 struct XPathRuleStrategy: Sendable {
     private static let queryComponentAllowed: CharacterSet = {
@@ -40,8 +23,6 @@ struct XPathRuleStrategy: Sendable {
         pattern: #"@([A-Za-z_][\w:.-]*)\s*\$=\s*('[^']*'|"[^"]*")"#
     )
 
-    /// 兼容上游 Flutter `xpath_selector` 的扩展属性谓词（`*=` / `^=` / `$=`），
-    /// 改写为 libxml2 原生支持的标准 XPath 1.0 表达式（如 `@class*='foo'` → `contains(@class, 'foo')`）。
     nonisolated static func normalizeXPath(_ expression: String) -> String {
         guard expression.contains("*=") || expression.contains("^=") || expression.contains("$=") else {
             return expression
@@ -71,8 +52,6 @@ struct XPathRuleStrategy: Sendable {
         return result
     }
 
-    /// 上游 `xpath_selector` 在节点上下文里把 `//x` 解释为当前节点的后代；
-    /// Fuzi/libxml2 则会从文档根开始。规则按上游语义编写，只在节点内求值时补成 `.//x`。
     nonisolated static func contextRelativeSelector(_ expression: String) -> String {
         let normalized = normalizeXPath(expression)
         return normalized.hasPrefix("//") ? "." + normalized : normalized
@@ -118,21 +97,15 @@ struct XPathRuleStrategy: Sendable {
                 kind: .invalidUrl
             )
         }
-        // XPath 章节请求历史上不带已存储的 Cookie，只有搜索请求附带。
         return PreparedRuleRequest(method: "GET", url: url)
     }
 
-    /// 直接调用策略时默认保留 `matchedFragments`（兼容单元测试），
-    /// 生产搜索经由 `RuleEngine.search` 显式传入 `includeFragments: false` 跳过 `rawXML` 序列化。
     func parseSearch(
         _ raw: String,
         config: RuleExecutionConfig,
         includeFragments: Bool = true
     ) throws -> RuleSearchParseResult {
         let html = try documentElement(raw)
-        // Fuzi 的节点用 unowned 指向所属文档：文档必须先于节点活着。
-        // 若文档只是 documentElement 里的局部变量，它会在函数返回时释放，
-        // 下面第一次 root.xpath(...) 就会撞上「read an unowned reference … already destroyed」。
         defer { withExtendedLifetime(html) {} }
         let root = html.root
         if detectsCaptchaChallenge(raw, config: config.antiCrawlerConfig, htmlElement: root) {
@@ -177,7 +150,6 @@ struct XPathRuleStrategy: Sendable {
 
     func parseChapters(_ raw: String, config: RuleExecutionConfig) throws -> RuleChapterParseResult {
         let html = try documentElement(raw)
-        // 同 parseSearch：文档必须由这里持有，不能随 documentElement 返回一起释放。
         defer { withExtendedLifetime(html) {} }
         let root = html.root
         var roads: [Road] = []
@@ -290,18 +262,11 @@ struct XPathRuleStrategy: Sendable {
         return compiled
     }
 
-    /// 解析出的文档与它的根节点。两者必须一起被持有。
     struct ParsedHTML {
         let document: HTMLDocument
         let root: Fuzi.XMLElement
     }
 
-    /// 解析 HTML，并**连同文档一起**返回。
-    ///
-    /// Fuzi 的节点内部用 unowned 指向所属文档，文档一释放，节点上任何一次
-    /// XPath 查询都会以「read an unowned reference but object was already
-    /// destroyed」硬崩——这不是能 catch 的错误，是运行时 fatalError。
-    /// 所以文档不能是这里的局部变量，必须由调用方持有到用完为止。
     private func documentElement(_ raw: String) throws -> ParsedHTML {
         do {
             let document = try HTMLDocument(data: Data(raw.utf8))
@@ -320,7 +285,6 @@ struct XPathRuleStrategy: Sendable {
         }
     }
 
-    /// 空表达式与非法表达式都视为规则错误；其他节点级异常由调用方吞掉并记入 diagnostics。
     private func runSelector<T>(_ field: XPathRuleField, expression: String, query: () throws -> T) throws -> T {
         if expression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw XPathRuleFormatError(
@@ -343,18 +307,14 @@ struct XPathRuleStrategy: Sendable {
         }
     }
 
-    /// 对应 Dart 的 `node is Element ? node.outerHtml : node.text`。
     private func fragment(_ node: Fuzi.XMLElement) -> String {
         node.rawXML
     }
 
-    /// 对应 Dart 的 `replaceAll(RegExp(r'\s+'), '')`：去掉所有空白字符
-    /// （含全角空格，避免 "第 1 集" 与 "第1集" 被视为不同剧集）。
     private func removeWhitespace(_ value: String) -> String {
         String(value.filter { !$0.isWhitespace && $0 != "\u{3000}" })
     }
 
-    /// 对应 Dart 的 Uri.encodeQueryComponent。
     private func encodeQueryComponent(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: Self.queryComponentAllowed) ?? value
     }

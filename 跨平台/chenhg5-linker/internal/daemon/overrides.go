@@ -357,6 +357,11 @@ func (s *Service) SetOverride(req api.OverrideSet) (api.OverrideSetResult, error
 		if err := dec.Decode(&in); err != nil {
 			return api.OverrideSetResult{}, errorf(api.CodeBadRequest, "give one override: name, scope, enabled, nodes, groups, rules", "override YAML: %v", err)
 		}
+		// The profile keeps keys it does not know; a person's override
+		// must not have any.
+		if keys := profile.UnknownKeys(in); len(keys) > 0 {
+			return api.OverrideSetResult{}, errorf(api.CodeBadRequest, "give one override: name, scope, enabled, nodes, groups, rules", "override YAML: unknown keys %s", strings.Join(keys, ", "))
+		}
 		var more any
 		if err := dec.Decode(&more); err != io.EOF {
 			return api.OverrideSetResult{}, errorf(api.CodeBadRequest, "give one override; remove the --- and what follows", "override YAML has more than one document")

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 
 import '../../core/presentation/television_scope.dart';
+import 'app_transitions.dart';
 import 'smooth_scroll_behavior.dart';
 
 /// Compact content filters share a text-only row, independent of page tabs.
@@ -94,6 +95,15 @@ class _ContentSectionTabsState<T extends Object>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final tv = TelevisionScope.active(context);
+    // Visibility and motion preferences only affect button paint. Listening
+    // here would also call _revealSelection on a retained row's reactivation.
+    return Builder(
+      builder: (context) =>
+          _buttons(theme, tv, AppTransitionScope.durationOf(context)),
+    );
+  }
+
+  Widget _buttons(ThemeData theme, bool tv, Duration duration) {
     final rowHeight = tv ? 52.0 : 44.0;
     if (!tv || !widget.entries.any((e) => e.$1 == _focused)) _focused = null;
     final colors = theme.colorScheme;
@@ -133,6 +143,7 @@ class _ContentSectionTabsState<T extends Object>
                     ),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ).copyWith(
+                    animationDuration: duration,
                     side: tv
                         ? WidgetStateProperty.resolveWith(
                             (states) => BorderSide(

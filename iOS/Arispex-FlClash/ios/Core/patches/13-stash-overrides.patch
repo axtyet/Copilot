@@ -1,0 +1,414 @@
+--- a/crates/config/src/mitm/module/mod.rs
++++ b/crates/config/src/mitm/module/mod.rs
+@@ -334,7 +334,8 @@
+ /// Reads `text` using its pre-split trimmed [lines].
+ pub fn read_module_lines(text: &str, lines: &[&str], input: &ModuleInput<'_>) -> ModuleDef {
+     match stash::document(text, lines) {
+-        Some(document) => stash::read(&document, text, input),
++        Some(Ok(document)) => stash::read(&document, text, input),
++        Some(Err(detail)) => stash::unread(detail),
+         None => surge::read_lines(lines, input),
+     }
+ }
+--- a/crates/config/src/mitm/module/stash/http.rs
++++ b/crates/config/src/mitm/module/stash/http.rs
+@@ -7,7 +7,7 @@
+ use serde_json::{Map, Value};
+ 
+ use super::{item_line, text_of};
+-use crate::mitm::module::loon::{Out, jq_path, unreadable};
++use crate::mitm::module::loon::{Out, independent, jq_path, unreadable};
+ use crate::mitm::module::resource::InlineFile;
+ use crate::mitm::module::rule::Refusal;
+ use crate::mitm::module::surge::Reader;
+@@ -17,8 +17,7 @@
+ use crate::mitm::{
+     BodyActionDef, BodyRewriteDef, HeadConditionsDef, HeaderEditDef, HeaderRewriteDef,
+     MapLocalBody, MapLocalDef, ScriptApp, ScriptBodyMode, ScriptDef, ScriptKind, ScriptOrigin,
+-    UrlAction, UrlRewriteDef,
+-    host_items,
++    UrlAction, UrlRewriteDef, host_items,
+ };
+ use crate::yaml::SourceLines;
+ 
+@@ -53,7 +52,7 @@
+                 "force-http-engine" => {
+                     reader.def.lists.force_http_hostname.push(ModuleLine {
+                         line: number,
+-                        def: host_items(text_of(item).trim()),
++                        def: host_items(&host_and_port(text_of(item).trim(), None)),
+                     });
+                     continue;
+                 }
+@@ -111,18 +110,23 @@
+     }
+ }
+ 
+-/// A host on 443 unless it names its port, and on every port with `:*`.
++/// `item` on every port with `:*` or `:`, and on `port` when it names none.
++fn host_and_port(item: &str, port: Option<u16>) -> String {
++    match (item.rsplit_once(':'), port) {
++        (Some((host, "*" | "")), _) => format!("{host}:0"),
++        (Some((_, named)), _) if named.parse::<u16>().is_ok() => item.to_string(),
++        (_, Some(port)) => format!("{item}:{port}"),
++        _ => item.to_string(),
++    }
++}
++
++/// A host on 443 unless it names its port; one left out is so whatever takes it in.
+ fn mitm(reader: &mut Reader<'_>, item: &str, number: u32) {
+-    let item = item.trim();
+-    let host = match item.rsplit_once(':') {
+-        Some((host, "*")) => format!("{host}:0"),
+-        Some((_, port)) if port.parse::<u16>().is_ok() => item.to_string(),
+-        _ => format!("{item}:443"),
+-    };
++    let host = host_and_port(item.trim(), Some(443));
+     reader.def.lists.hostname.push(ModuleLine {
+         line: number,
+         def: HostLine {
+-            insert: false,
++            insert: host.starts_with('-'),
+             items: host_items(&host),
+         },
+     });
+@@ -166,12 +170,12 @@
+ /// `pattern request-add|del|replace|replace-regex name [value | regex replacement]`, and the
+ /// same with `response-`.
+ fn header_rewrite(line: &str) -> Result<Option<Out>, Refusal> {
+-    let mut fields = line.trim().splitn(4, char::is_whitespace);
+-    let (Some(pattern), Some(action), Some(name)) = (fields.next(), fields.next(), fields.next())
+-    else {
++    let (pattern, rest) = word(line);
++    let (action, rest) = word(rest);
++    let (name, rest) = word(rest);
++    if name.is_empty() {
+         return Err(unreadable("expected pattern, action and header"));
+-    };
+-    let rest = fields.next().unwrap_or_default().trim();
++    }
+     let (response, edit) = phase(action)?;
+     let name = HeaderName::from_bytes(name.as_bytes())
+         .map_err(|_| unreadable(format!("invalid header name {}", quote(name))))?;
+@@ -199,6 +203,13 @@
+     }))))
+ }
+ 
++/// The first word of `text`, and what follows the spaces after it.
++fn word(text: &str) -> (&str, &str) {
++    let text = text.trim();
++    let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
++    (word, rest.trim_start())
++}
++
+ /// `request-…` or `response-…`: whether it is the response's, and the action.
+ fn phase(action: &str) -> Result<(bool, &str), Refusal> {
+     if let Some(edit) = action.strip_prefix("request-") {
+@@ -212,11 +223,11 @@
+ 
+ /// `pattern action expression`: `replace-regex` pairs, `jq`, or the JSON edits.
+ fn body_rewrite(line: &str) -> Result<Option<Out>, Refusal> {
+-    let mut fields = line.trim().splitn(3, char::is_whitespace);
+-    let (Some(pattern), Some(action)) = (fields.next(), fields.next()) else {
++    let (pattern, rest) = word(line);
++    let (action, rest) = word(rest);
++    if action.is_empty() {
+         return Err(unreadable("expected pattern and action"));
+-    };
+-    let rest = fields.next().unwrap_or_default().trim();
++    }
+     let (response, edit) = phase(action)?;
+     let args: Vec<&str> = rest.split_whitespace().collect();
+     let action = match edit {
+@@ -259,7 +270,7 @@
+         .map(|chunk| {
+             let path = jq_path(chunk.first().copied().unwrap_or_default())?;
+             let value = chunk.get(1).map(|value| literal(value));
+-            Ok(match (edit, value) {
++            Ok(independent(&match (edit, value) {
+                 ("json-add", Some(value)) => {
+                     format!("if {path} == null then {path} = {value} else . end")
+                 }
+@@ -267,7 +278,7 @@
+                     format!("if ({path} | {PRESENT}) then {path} = {value} else . end")
+                 }
+                 _ => format!("if ({path} | {PRESENT}) then del({path}) else . end"),
+-            })
++            }))
+         })
+         .collect::<Result<Vec<_>, Refusal>>()
+         .map(|edits| edits.join(" | "))
+@@ -370,13 +381,12 @@
+             .map(text_of)
+             .filter(|text| !text.is_empty())
+     };
+-    let (path, payload) = match (
+-        provider("url").or_else(|| provider("path")),
+-        provider("payload"),
+-    ) {
+-        (Some(path), _) => (path, None),
+-        (None, Some(payload)) => (String::new(), Some(payload)),
+-        (None, None) => return Err(unreadable(format!("no script provider {name}"))),
++    // A `path` beside either is where Stash keeps what it fetched or was given.
++    let (path, payload) = match (provider("url"), provider("payload"), provider("path")) {
++        (Some(url), ..) => (url, None),
++        (None, Some(payload), _) => (String::new(), Some(payload)),
++        (None, None, Some(path)) => (path, None),
++        _ => return Err(unreadable(format!("no script provider {name}"))),
+     };
+     let number = |key: &str| field(key).and_then(|text| text.trim().parse::<f64>().ok());
+     Ok((
+--- a/crates/config/src/mitm/module/stash/mod.rs
++++ b/crates/config/src/mitm/module/stash/mod.rs
+@@ -12,12 +12,14 @@
+ use super::network::{Refused, dns_server};
+ use super::rule::RuleReader;
+ use super::surge::Reader;
+-use super::{IgnoreReason, ModuleDef, ModuleFormat, ModuleInput, ModuleMeta, Unreadable};
++use super::{
++    IgnoreReason, IgnoredLine, ModuleDef, ModuleFormat, ModuleInput, ModuleMeta, Unreadable,
++};
+ use crate::mitm::module::{DomainEntry, InlineRule, ListEdit, ProviderKind, RuleSetSource};
+ use crate::yaml::{ParsedDocument, SourceLines, parse_override};
+ 
+ /// Keys at the top of an override that no Surge module or Quantumult X snippet read as YAML has.
+-const KEYS: [&str; 7] = [
++const KEYS: [&str; 11] = [
+     "http",
+     "script-providers",
+     "cron",
+@@ -25,6 +27,10 @@
+     "tiles",
+     "dns",
+     "hosts",
++    "event",
++    "rule-providers",
++    "mode",
++    "log-level",
+ ];
+ /// Keys shown as written, which Stash fills no argument into.
+ const SHOWN: [&str; 10] = [
+@@ -33,7 +39,7 @@
+ ];
+ 
+ /// The override `text` is, when it is one.
+-pub(super) fn document(text: &str, lines: &[&str]) -> Option<ParsedDocument> {
++pub(super) fn document(text: &str, lines: &[&str]) -> Option<Result<ParsedDocument, String>> {
+     let sectioned = lines
+         .iter()
+         .any(|line| line.starts_with('[') && line.ends_with(']'))
+@@ -41,10 +47,41 @@
+     if sectioned {
+         return None;
+     }
+-    let document = parse_override(text).ok()?;
++    let document = match parse_override(text) {
++        Ok(document) => document,
++        Err(err) => {
++            let keyed = text.lines().any(|line| {
++                line.split_once(':').is_some_and(|(key, rest)| {
++                    // `http://…` at the start of a snippet's line is no key.
++                    KEYS.contains(&key.trim_end())
++                        && !rest.starts_with(|c: char| !c.is_whitespace())
++                })
++            });
++            return keyed.then(|| Err(err.to_string()));
++        }
++    };
+     KEYS.iter()
+         .any(|key| document.root.contains_key(*key))
+-        .then_some(document)
++        .then_some(Ok(document))
++}
++
++/// The module of an override whose YAML cannot be read, which says why.
++pub(super) fn unread(detail: String) -> ModuleDef {
++    let line = detail
++        .split("line ")
++        .nth(1)
++        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
++        .and_then(|line| line.parse().ok())
++        .unwrap_or(1);
++    ModuleDef {
++        format: ModuleFormat::Stash,
++        ignored: vec![IgnoredLine {
++            line,
++            reason: IgnoreReason::Unreadable,
++            detail: Some(detail),
++        }],
++        ..ModuleDef::default()
++    }
+ }
+ 
+ pub(super) fn read(document: &ParsedDocument, text: &str, input: &ModuleInput<'_>) -> ModuleDef {
+@@ -266,11 +303,17 @@
+             .copied()
+             .unwrap_or(1);
+         let field = |key: &str| provider.get(key).map(text_of).unwrap_or_default();
++        let behavior = field("behavior");
++        let (behavior, text) = match behavior.strip_suffix("-text") {
++            Some(behavior) => (behavior, true),
++            None if behavior.is_empty() => ("classical", false),
++            None => (behavior.as_str(), false),
++        };
+         let kind = ProviderKind {
+-            behavior: field("behavior"),
++            behavior: behavior.to_string(),
+             format: Some(field("format"))
+                 .filter(|format| !format.is_empty())
+-                .unwrap_or_else(|| "yaml".to_string()),
++                .unwrap_or_else(|| if text { "text" } else { "yaml" }.to_string()),
+         };
+         let classical = kind.behavior == "classical";
+         let source = match field("type").as_str() {
+@@ -282,7 +325,10 @@
+             {
+                 Err(Unreadable(format!("format {}", kind.format)))
+             }
+-            "inline" => inline_provider(provider.get("payload"), line, &kind.behavior),
++            "inline" => inline_provider(reader, provider.get("payload"), line, &kind.behavior),
++            "" if field("url").is_empty() && provider.get("payload").is_some() => {
++                inline_provider(reader, provider.get("payload"), line, &kind.behavior)
++            }
+             "http" | "" if !field("url").is_empty() => Ok(RuleSetSource::Url {
+                 url: field("url"),
+                 interval: provider.get("interval").and_then(Value::as_u64),
+@@ -298,8 +344,9 @@
+ }
+ 
+ /// A classical payload's rules are read as a `[Ruleset]` section's; a domain or CIDR payload's
+-/// entries are taken as they are, each CIDR checked.
++/// entries are taken as they are, each CIDR checked. One that cannot be read is left out alone.
+ fn inline_provider(
++    reader: &mut Reader<'_>,
+     payload: Option<&Value>,
+     line: u32,
+     behavior: &str,
+@@ -307,25 +354,31 @@
+     let Some(Value::Array(items)) = payload else {
+         return Err("an inline provider needs a payload".into());
+     };
+-    let rules = items
+-        .iter()
+-        .map(|item| match behavior {
+-            "domain" => Ok(InlineRule {
++    let read = items.iter().map(|item| match behavior {
++        "domain" => Ok(InlineRule {
++            line,
++            rule: text_of(item),
++        }),
++        "ipcidr" => match text_of(item).parse::<ipnetwork::IpNetwork>() {
++            Ok(_) => Ok(InlineRule {
+                 line,
+                 rule: text_of(item),
+             }),
+-            "ipcidr" => match text_of(item).parse::<ipnetwork::IpNetwork>() {
+-                Ok(_) => Ok(InlineRule {
+-                    line,
+-                    rule: text_of(item),
+-                }),
+-                Err(_) => Err(Unreadable(format!("CIDR {}", text_of(item)))),
+-            },
+-            _ => RuleReader::inline_rule(&text_of(item))
+-                .map(|rule| InlineRule { line, rule })
+-                .map_err(|(_, detail)| Unreadable(detail.unwrap_or_else(|| text_of(item)))),
+-        })
+-        .collect::<Result<Vec<_>, Unreadable>>()?;
++            Err(_) => Err(Unreadable(format!("CIDR {}", text_of(item)))),
++        },
++        _ => RuleReader::inline_rule(&text_of(item))
++            .map(|rule| InlineRule { line, rule })
++            .map_err(|(_, detail)| Unreadable(detail.unwrap_or_else(|| text_of(item)))),
++    });
++    let mut rules = Vec::with_capacity(items.len());
++    for rule in read {
++        match rule {
++            Ok(rule) => rules.push(rule),
++            Err(Unreadable(detail)) => {
++                reader.ignore(line, IgnoreReason::RuleType, Some(detail));
++            }
++        }
++    }
+     Ok(RuleSetSource::Inline { rules })
+ }
+ 
+@@ -353,6 +406,22 @@
+     }
+ }
+ 
++/// `rule-set:<provider>` with the name the profile knows this module's provider by.
++fn set_named(reader: &mut Reader<'_>, domain: &str) -> String {
++    let Some(names) = domain.strip_prefix("rule-set:") else {
++        return domain.to_string();
++    };
++    let names = names.split(',').map(str::trim).map(|name| {
++        let rule = reader.rules.read(&format!("RULE-SET,{name},DIRECT"));
++        let stored = rule.ok().and_then(|read| {
++            let stored = read.rule.strip_prefix("RULE-SET,")?;
++            Some(stored.to_string())
++        });
++        stored.unwrap_or_else(|| name.to_string())
++    });
++    format!("rule-set:{}", names.collect::<Vec<_>>().join(","))
++}
++
+ /// The DNS lists an override sets, each going before the profile's, after it with
+ /// `#!append`, or in its place with `#!replace`.
+ #[derive(Default)]
+@@ -419,10 +488,14 @@
+             }
+         };
+         let servers = |items: &[String]| -> Result<Vec<String>, Unreadable> {
+-            items
++            let read: Vec<String> = items
+                 .iter()
+-                .map(|item| dns_server(item.trim()).ok_or_else(|| Unreadable(item.clone())))
+-                .collect()
++                .filter_map(|item| dns_server(item.trim()))
++                .collect();
++            match items.iter().find(|item| dns_server(item.trim()).is_none()) {
++                Some(bad) if read.is_empty() => Err(Unreadable(bad.clone())),
++                _ => Ok(read),
++            }
+         };
+         let read = match (key.as_str(), value) {
+             ("nameserver", _) => servers(&items).map(|list| out.nameserver = Some(edit(list))),
+@@ -430,7 +503,8 @@
+                 servers(&items).map(|list| out.default_nameserver = Some(edit(list)))
+             }
+             ("fake-ip-filter", _) => {
+-                out.fake_ip_filter = Some(edit(items));
++                let items = items.iter().map(|item| set_named(reader, item));
++                out.fake_ip_filter = Some(edit(items.collect()));
+                 Ok(())
+             }
+             ("nameserver-policy", Value::Object(policy)) => {
+@@ -441,7 +515,7 @@
+                     };
+                     let values = servers(&listed)?;
+                     out.policy.push(DomainEntry {
+-                        domain: domain.clone(),
++                        domain: set_named(reader, domain),
+                         values,
+                         line,
+                     });
+--- a/crates/config/src/yaml.rs
++++ b/crates/config/src/yaml.rs
+@@ -548,6 +548,8 @@
+         }
+         let defines = anchor != 0 || !inner.is_empty();
+         let root = self.frames.len() == 1;
++        // Overrides in use repeat a key; the last of them stands.
++        let lenient = self.mode == ParseMode::Override;
+         match self.frames.last_mut() {
+             None => {
+                 self.root = Some(value);
+@@ -610,7 +612,7 @@
+                     }
+                     if root && name == "rules" {
+                         set_rules(rules, RootRules::Value(map.len(), value), line)?;
+-                    } else if map.contains_key(&name) {
++                    } else if !lenient && map.contains_key(&name) {
+                         return Err(error_at("mapping key already defined", line));
+                     } else {
+                         map.insert(name, value);

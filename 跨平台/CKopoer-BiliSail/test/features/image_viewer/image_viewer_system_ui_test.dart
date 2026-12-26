@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:bilisail/app/theme.dart';
 import 'package:bilisail/core/presentation/android_system_ui.dart';
+import 'package:bilisail/core/presentation/mobile_playback_status_bar.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/features/image_viewer/application/image_viewer_controller.dart';
 import 'package:bilisail/features/image_viewer/domain/original_image.dart';
@@ -18,6 +19,52 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../support/input_test_app.dart';
 
 void main() {
+  testWidgets('iOS image preview uses its surface brightness over playback', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      top: 24,
+    );
+    addTearDown(tester.view.reset);
+    final repository = _PendingRepository();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          originalImageRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: InputTestApp(
+          theme: BiliTheme.light(),
+          home: MobilePlaybackStatusBar(
+            enabled: true,
+            compactDisplayOnly: false,
+            builder: (context) => Scaffold(
+              body: Center(
+                child: TextButton(
+                  onPressed: () => showImageViewer(context, [
+                    Uri.https('i0.hdslb.com', '/original.png'),
+                  ], 0),
+                  child: const Text('查看'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    Brightness? brightness() => tester.binding.renderViews.single.debugLayer!
+        .find<SystemUiOverlayStyle>(const Offset(400, 12))
+        ?.statusBarBrightness;
+    expect(brightness(), Brightness.dark);
+    await tester.tap(find.text('查看'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(brightness(), Brightness.light);
+    await tester.tap(findMaterialTooltip('关闭图片'));
+    await tester.pumpAndSettle();
+    expect(brightness(), Brightness.dark);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   for (final size in [const Size(390, 844), const Size(900, 600)]) {
     for (final dark in [false, true]) {
       testWidgets(

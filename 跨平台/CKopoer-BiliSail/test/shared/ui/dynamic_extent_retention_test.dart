@@ -6,6 +6,75 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'disclosure updates scroll geometry without rebuilding adjacent posts',
+    (tester) async {
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      final posts = List.generate(
+        200,
+        (i) => DynamicPost(
+          id: '$i',
+          authorName: 'Author',
+          text: List.filled(i == 0 ? 14 : 2, 'Card $i').join('\n'),
+        ),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: CustomScrollView(
+                controller: scroll,
+                slivers: [SliverDynamicPostList(posts: posts)],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final adjacent = find.text('Card 1\nCard 1', findRichText: true);
+      final before = scroll.position.maxScrollExtent;
+      final y = tester.getTopLeft(adjacent).dy;
+      var builds = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget case DynamicPostCard(:final post)
+            when post.id == '1') {
+          builds++;
+        }
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = null);
+      late double expanded;
+      for (final label in ['展开全文', '收起']) {
+        await tester.tap(find.text(label));
+        await tester.pump();
+        for (var i = 0; i < 12; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          final delta = tester.getTopLeft(adjacent).dy - y;
+          expect(scroll.position.maxScrollExtent, closeTo(before + delta, .01));
+        }
+        await tester.pumpAndSettle();
+        if (label == '展开全文') expanded = scroll.position.maxScrollExtent;
+        expect(
+          scroll.position.maxScrollExtent,
+          label == '收起' ? closeTo(before, .01) : greaterThan(before),
+        );
+      }
+      expect(builds, 0);
+      // A fast jump may recycle a post before its disclosure settles.
+      await tester.tap(find.text('展开全文'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 48));
+      scroll.jumpTo(6000);
+      await tester.pumpAndSettle();
+      expect(find.text('收起'), findsNothing);
+      expect(scroll.position.maxScrollExtent, closeTo(expanded, .01));
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(find.text('收起'), findsOneWidget);
+      expect(scroll.position.maxScrollExtent, closeTo(expanded, .01));
+    },
+  );
+
   testWidgets('wide resizing and long jumps reuse measured dynamic rows', (
     tester,
   ) async {

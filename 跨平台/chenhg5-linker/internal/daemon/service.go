@@ -275,8 +275,16 @@ type Service struct {
 	// lanBound are the LAN addresses the last build gave the password-
 	// protected proxy inbounds (lan_auth), to reload when they change.
 	lanBound []netip.Addr
-	logs     *logRing // the latest log lines (logs.go)
-	logState logState
+	// listPrefixes lists the on-link prefixes of this computer's
+	// networks (nil: the real interfaces, lanInterfacePrefixes); tests
+	// set their own.
+	listPrefixes func() []netip.Prefix
+	// lanSources are the on-link prefixes the last build let use the
+	// proxy ports allow_lan opens without a password, to reload when
+	// they change.
+	lanSources []netip.Prefix
+	logs       *logRing // the latest log lines (logs.go)
+	logState   logState
 	// fallbackNow is the member each fallback group used at the last look
 	// (WatchFallback), to log switches.
 	fallbackMu     sync.Mutex
@@ -430,6 +438,7 @@ type Service struct {
 	autoBackupTimes func() (delay, tick time.Duration)
 	alerts          alertWatch
 	hrec            helperRecovery // reconnecting after the Linker Helper restarted
+	cw              coreWatch      // the core watchdog (WatchCore)
 	// wantSel is the member each select group should start on, from the
 	// last build; reselect applies it after the core starts.
 	wantSel map[string]string
@@ -707,6 +716,7 @@ func New(cfg Config) (*Service, error) {
 	if s.abFW == nil && !s.mobile() && !s.server && appblock.Supported() {
 		s.abFW = appblock.System(appblock.FlavorOfficial)
 	}
+	s.settlePrevious()
 	return s, nil
 }
 
@@ -839,7 +849,8 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 	}
 	s.lanGW.plan = s.lanGatewayPlanFor(p)
 	s.lanBound = s.lanAuthAddrs(p)
-	res, err := compile.SingBox(r, compile.Options{Platform: platform, LANAddrs: s.lanBound, LANGateway: lanGatewayOptions(s.lanGW.plan), TUNName: s.appBlockTUNName(p), Network: s.buildNetwork(), Selected: sel, CacheFile: s.cachePath(), Controller: ctrl, Secret: s.secret, RuleSetFiles: files, TUNIPv4Only: !s.mobile() && (!systemHasIPv6() || s.tunNoIPv6), TUNDNS: tunDNSListen,
+	s.lanSources = s.lanSourcePrefixes(p)
+	res, err := compile.SingBox(r, compile.Options{Platform: platform, SelfUID: s.selfUID(), LANAddrs: s.lanBound, LANSources: s.lanSources, LANGateway: lanGatewayOptions(s.lanGW.plan), TUNName: s.appBlockTUNName(p), Network: s.buildNetwork(), Selected: sel, CacheFile: s.cachePath(), Controller: ctrl, Secret: s.secret, RuleSetFiles: files, TUNIPv4Only: !s.mobile() && (!systemHasIPv6() || s.tunNoIPv6), TUNDNS: tunDNSListen,
 		// LINKER_CORE_LOG (e.g. debug) raises the core's log level for
 		// troubleshooting; in enhanced mode the log is the helper's.
 		LogLevel: os.Getenv("LINKER_CORE_LOG"), DeviceMACFallback: deviceFallback,
@@ -860,7 +871,9 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 		// Nor one that does not know the system resolver's stand-in.
 		NoSystemDNS: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureSystemDNS),
 		// Nor XHTTP lines, from a Helper without them.
-		NoXHTTP: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureXHTTP)})
+		NoXHTTP: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureXHTTP),
+		// Nor AnyTLS lines that pin a certificate.
+		NoCertificatePin: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureCertificatePin)})
 	if err != nil {
 		return nil, nil, nil, errorf(api.CodeInvalid, "", "compile: %v", err)
 	}

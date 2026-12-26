@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entry, Feed } from "@/types/api";
+import { useVideoPlayerStore } from "@/stores/video-player-store";
 
 /**
  * #8 回归：视频详情页的「自动翻译 / 自动摘要」必须跟正文页同一口径
@@ -16,6 +17,19 @@ const translateCalls = vi.hoisted(
 const summaryCalls = vi.hoisted(
   () => [] as Array<{ autoSummary: boolean; targetLanguage: string }>,
 );
+
+/** 接住被打桩的 ArticleVideo 透传上来的播放器回调，供接线断言。 */
+const articleVideoCalls = vi.hoisted(() => ({
+  onPlay: undefined as undefined | (() => void),
+  onPause: undefined as undefined | (() => void),
+  onTimeUpdate: undefined as
+    | ((event: { currentTarget: HTMLVideoElement }) => void)
+    | undefined,
+  onEnded: undefined as undefined | (() => void),
+  onVolumeChange: undefined as
+    | ((event: { currentTarget: HTMLVideoElement }) => void)
+    | undefined,
+}));
 
 const markReadMock = vi.hoisted(() => ({
   mutate: vi.fn(),
@@ -46,6 +60,16 @@ vi.mock("@/hooks/useEntries", () => ({
   useEntry: () => ({ data: state.entry, isLoading: false }),
   useMarkAsRead: () => ({ mutate: markReadMock.mutate }),
   useMarkAsStarred: () => ({ mutate: vi.fn() }),
+  patchEntriesReadStatus: vi.fn(),
+}));
+
+vi.mock("@/components/entry-list/deferred-removal", () => ({
+  deferUnreadRemovals: vi.fn(),
+  patchDeferredEntry: vi.fn(),
+}));
+
+vi.mock("@/hooks/useEntryFeedback", () => ({
+  markReadCompleteOnce: vi.fn(),
 }));
 
 vi.mock("@/hooks/useFeeds", () => ({
@@ -104,6 +128,10 @@ vi.mock("@/hooks/useAITranslation", () => ({
   },
 }));
 
+vi.mock("@/api", () => ({
+  updateEntryReadStatus: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock("@/hooks/useUISettings", () => ({
   useUISettingKey: (key: string) => {
     if (key === "videoMarkReadOnFinish") return markReadMock.markReadOnFinish;
@@ -111,6 +139,10 @@ vi.mock("@/hooks/useUISettings", () => ({
     if (key === "iframeVideoHosts") return [];
     return undefined;
   },
+  getUISettings: () => ({
+    videoMarkReadOnFinish: markReadMock.markReadOnFinish,
+    readDecisionByView: markReadMock.readDecisionByView,
+  }),
 }));
 
 vi.mock("@/lib/use-authed-image", () => ({
@@ -131,9 +163,23 @@ vi.mock("@/components/ui/article-iframe", () => ({
 }));
 
 vi.mock("@/components/ui/article-video", () => ({
-  ArticleVideo: ({ onEnded }: { onEnded?: () => void }) => (
-    <button data-testid="article-video-ended" onClick={() => onEnded?.()} />
-  ),
+  ArticleVideo: (props: Record<string, unknown>) => {
+    articleVideoCalls.onPlay = props.onPlay as (() => void) | undefined;
+    articleVideoCalls.onPause = props.onPause as (() => void) | undefined;
+    articleVideoCalls.onTimeUpdate = props.onTimeUpdate as
+      | ((event: { currentTarget: HTMLVideoElement }) => void)
+      | undefined;
+    articleVideoCalls.onEnded = props.onEnded as (() => void) | undefined;
+    articleVideoCalls.onVolumeChange = props.onVolumeChange as
+      | ((event: { currentTarget: HTMLVideoElement }) => void)
+      | undefined;
+    return (
+      <button
+        data-testid="article-video-ended"
+        onClick={() => articleVideoCalls.onEnded?.()}
+      />
+    );
+  },
 }));
 
 vi.mock("@/components/video/BiliNativePlayer", () => ({
@@ -189,6 +235,12 @@ describe("VideoDetail 自动翻译 / 自动摘要接线", () => {
     markReadMock.mutate.mockClear();
     markReadMock.markReadOnFinish = true;
     markReadMock.readDecisionByView = undefined;
+    articleVideoCalls.onPlay = undefined;
+    articleVideoCalls.onPause = undefined;
+    articleVideoCalls.onTimeUpdate = undefined;
+    articleVideoCalls.onEnded = undefined;
+    articleVideoCalls.onVolumeChange = undefined;
+    useVideoPlayerStore.getState().close();
     state.entry = makeEntry();
     state.feeds = [feed];
     state.aiSettings = {
@@ -310,5 +362,81 @@ describe("VideoDetail 自动翻译 / 自动摘要接线", () => {
       read: true,
       skipInvalidate: true,
     });
+  });
+});
+
+describe("VideoDetail · 播放器 store 接线（小窗跟随）", () => {
+  it("挂载时 attachDetail 注册同条目会话，卸载时 detachDetail 清空", () => {
+    state.entry = makeEntry({ url: "https://example.com/a.mp4" });
+    const { unmount } = render(
+      <VideoDetail entryId="1" onBack={() => undefined} />,
+    );
+
+    let storeState = useVideoPlayerStore.getState();
+    expect(storeState.session?.entryId).toBe("1");
+    expect(storeState.detailOpen).toBe(true);
+
+    unmount();
+    storeState = useVideoPlayerStore.getState();
+    expect(storeState.session).toBeNull();
+    expect(storeState.detailOpen).toBe(false);
+  });
+
+  it("播放器 onPlay / onPause / onTimeUpdate 上报到 store", () => {
+    state.entry = makeEntry({ url: "https://example.com/a.mp4" });
+    render(<VideoDetail entryId="1" onBack={() => undefined} />);
+
+    expect(typeof articleVideoCalls.onPlay).toBe("function");
+    expect(typeof articleVideoCalls.onPause).toBe("function");
+    expect(typeof articleVideoCalls.onTimeUpdate).toBe("function");
+
+    articleVideoCalls.onPlay?.();
+    expect(useVideoPlayerStore.getState().playing).toBe(true);
+
+    articleVideoCalls.onPause?.();
+    expect(useVideoPlayerStore.getState().playing).toBe(false);
+
+    articleVideoCalls.onTimeUpdate?.({
+      currentTarget: { currentTime: 37, duration: 120 } as HTMLVideoElement,
+    });
+    const storeState = useVideoPlayerStore.getState();
+    expect(storeState.currentTime).toBeCloseTo(37);
+    expect(storeState.duration).toBeCloseTo(120);
+  });
+
+  it("onVolumeChange 把静音态 / 音量上报到 store", () => {
+    state.entry = makeEntry({ url: "https://example.com/a.mp4" });
+    render(<VideoDetail entryId="1" onBack={() => undefined} />);
+
+    articleVideoCalls.onVolumeChange?.({
+      currentTarget: { muted: true, volume: 0.3 } as HTMLVideoElement,
+    });
+    const storeState = useVideoPlayerStore.getState();
+    expect(storeState.muted).toBe(true);
+    expect(storeState.volume).toBeCloseTo(0.3);
+  });
+
+  it("详情内 ended 后重播并播放中，切走照常升起小窗（续播位置为重播位置）", () => {
+    state.entry = makeEntry({ url: "https://example.com/a.mp4" });
+    render(<VideoDetail entryId="1" onBack={() => undefined} />);
+
+    // 播完：详情内 ended 保留会话，仅标记不在播
+    articleVideoCalls.onEnded?.();
+    let storeState = useVideoPlayerStore.getState();
+    expect(storeState.session?.entryId).toBe("1");
+    expect(storeState.playing).toBe(false);
+
+    // 重播：接管手势 + 起播，进度回到接近 0
+    useVideoPlayerStore.getState().markManual();
+    articleVideoCalls.onPlay?.();
+    articleVideoCalls.onTimeUpdate?.({
+      currentTarget: { currentTime: 0.9, duration: 120 } as HTMLVideoElement,
+    });
+
+    // 切到别的视图
+    useVideoPlayerStore.getState().detachDetail();
+    storeState = useVideoPlayerStore.getState();
+    expect(storeState.floating).toBe(true);
+    expect(storeState.session?.resumeAt).toBeCloseTo(0.9, 1);
   });
 });

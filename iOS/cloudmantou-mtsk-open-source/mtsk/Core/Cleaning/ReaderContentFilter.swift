@@ -19,20 +19,61 @@ import Foundation
 struct ReaderFilterBookScope: Codable, Hashable, Sendable {
     let key: String
     let title: String
+    /// 旧版匹配文本（未做繁简归一）按同一本书算出的 key。只存在于运行期构造的范围，不编码进规则；
+    /// 用于让升级前按繁体书名保存的「本书范围」规则继续命中。
+    private var legacyKey: String? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case key
+        case title
+    }
 
     fileprivate init(key: String, title: String) {
         self.key = key
         self.title = title
+        self.legacyKey = nil
     }
 
     init?(sourceID: String, context: [String: String]) {
         title = (context["bookName"] ?? context["name"] ?? context["title"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let author = normalizedBookMatchText(context["author"])
         if !title.isEmpty, !author.isEmpty {
-            key = "book-" + ReaderContentFingerprint.make(for: [normalizedBookMatchText(title), author].joined(separator: "\u{1f}"))
+            let currentKey = "book-" + ReaderContentFingerprint.make(for: [normalizedBookMatchText(title), author].joined(separator: "\u{1f}"))
+            let legacyAuthor = Self.legacyMatchText(context["author"])
+            let previousKey = "book-" + ReaderContentFingerprint.make(for: [Self.legacyMatchText(title), legacyAuthor].joined(separator: "\u{1f}"))
+            key = currentKey
+            legacyKey = previousKey == currentKey ? nil : previousKey
         } else if let url = context["bookUrl"], !url.isEmpty {
             key = "url-" + ReaderContentFingerprint.make(for: [sourceID, normalizedChapterURLMatchText(url)].joined(separator: "\u{1f}"))
+            legacyKey = nil
         } else { return nil }
+    }
+
+    /// 规则的 bookScope 是否覆盖当前书籍范围（规则没有 bookScope 即全局规则）。
+    func matches(ruleScope: ReaderFilterBookScope?) -> Bool {
+        guard let ruleScope else { return true }
+        if ruleScope.key == key { return true }
+        if let legacyKey, ruleScope.key == legacyKey { return true }
+        return false
+    }
+
+    static func == (lhs: ReaderFilterBookScope, rhs: ReaderFilterBookScope) -> Bool {
+        lhs.key == rhs.key && lhs.title == rhs.title
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(key)
+        hasher.combine(title)
+    }
+
+    /// 旧版 `normalizedBookMatchText`：繁简归一之前的实现，只用于兼容旧 key。
+    private static func legacyMatchText(_ value: String?) -> String {
+        guard let value else { return "" }
+        return (value.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? value)
+            .lowercased()
+            .filter { character in
+                character.isLetter || character.isNumber
+            }
     }
 }
 
@@ -86,7 +127,7 @@ struct ReaderFilterConfig: Codable, Equatable, Sendable {
 
     func rulesVisible(from book: ReaderFilterBookScope?) -> [ReaderFilterRule] {
         guard let book else { return rules }
-        return rules.filter { $0.bookScope == nil || $0.bookScope?.key == book.key }
+        return rules.filter { book.matches(ruleScope: $0.bookScope) }
     }
 
     var isActive: Bool {
@@ -149,7 +190,7 @@ struct ReaderContentFilter: Sendable {
     func forBook(_ book: ReaderFilterBookScope?) -> Self {
         var result = self
         result.applicableRules = book.map { scope in
-            compiled.filter { $0.rule.bookScope == nil || $0.rule.bookScope?.key == scope.key }
+            compiled.filter { scope.matches(ruleScope: $0.rule.bookScope) }
         } ?? globalRules
         return result
     }

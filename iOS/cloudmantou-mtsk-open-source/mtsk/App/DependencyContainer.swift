@@ -92,6 +92,8 @@ final class DependencyContainer: ObservableObject {
             snapshotCache: EntitlementSnapshotCache(store: snapshotStore, environment: config.environment, logger: logger)
         )
     }()
+    /// 设置页和抽屉共用的开源贡献快照，仅在打开关于页时载入。
+    lazy var contributorStore = ContributorStore()
     /// 付费功能判断；Pro 入口隐藏时不加锁。
     lazy var premiumGate = PremiumGate(entitlements: entitlementStore)
     lazy var localBookLibrary = LocalBookLibrary()
@@ -109,7 +111,8 @@ final class DependencyContainer: ObservableObject {
                     fetchList: self.fetchChapterListUseCase,
                     fetchContent: self.fetchChapterContentUseCase
                 )
-            }
+            },
+            premiumGate: premiumGate
         )
         lanReadingServiceStorage = service
         return service

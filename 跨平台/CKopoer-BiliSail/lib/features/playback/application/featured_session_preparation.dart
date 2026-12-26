@@ -237,10 +237,11 @@ extension FeaturedSessionPreparation on PlaybackSession {
   }
 
   Object get _featuredProfile => (
-    _settings.preferredQuality,
+    playbackNetwork?.value,
+    _defaultQuality(null, _settings),
     _settings.preferredVideoCodec,
     _settings.preferredAudioQuality,
-    _settings.mediaCdn,
+    _settings.mediaCdnFor(playbackNetwork?.value),
     _settings.videoDecoding,
     _settings.androidVideoOutput,
     _settings.androidAudioOutput,
@@ -269,7 +270,7 @@ extension FeaturedSessionPreparation on PlaybackSession {
     for (final track in [visit.media.video, ?visit.media.audio]) {
       if (track.urls.isEmpty) return false;
       for (final uri in track.urls) {
-        final deadline = int.tryParse(uri.queryParameters['deadline'] ?? '');
+        final deadline = mediaCdnDeadline(uri);
         if (deadline != null && deadline <= limit) return false;
       }
     }
@@ -424,6 +425,7 @@ extension FeaturedSessionPreparation on PlaybackSession {
     final standby = featuredStandby;
     final resolve = resolveFeatured;
     if (selected == null ||
+        playbackNetwork?.value == PlaybackNetwork.offline ||
         standby == null ||
         resolve == null ||
         !_playbackAllowed ||
@@ -447,6 +449,7 @@ extension FeaturedSessionPreparation on PlaybackSession {
     final (id, cid) = neighbor;
     final scope = accountScope();
     final settings = _settings;
+    final defaultQuality = _defaultQuality(null, settings);
     final epoch = sessionEpoch();
     final generation = _generation;
     if (!_canStartFeaturedPreparation(engine.currentSnapshot)) {
@@ -491,7 +494,7 @@ extension FeaturedSessionPreparation on PlaybackSession {
             ? resolve(
                 id,
                 cid,
-                quality: restored?.quality ?? settings.preferredQuality,
+                quality: restored?.quality ?? defaultQuality,
                 preferredCodec: settings.preferredVideoCodec,
                 cancellation: cancel,
               )
@@ -530,6 +533,7 @@ extension FeaturedSessionPreparation on PlaybackSession {
       final candidates = vodRoutes(resolved, audioOnly: false);
       VodRoute? choose([VodRoute? exclude]) => selectVodRoute(
         candidates,
+        media: resolved,
         health: health,
         scope: scope,
         epoch: epoch,

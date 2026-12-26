@@ -22,6 +22,7 @@ import '../domain/user.dart';
 import '../core/platform/external_links.dart';
 import '../core/platform/bilibili_webview.dart';
 import '../core/platform/window_size_policy.dart';
+import '../core/platform/macos_application_window.dart';
 import '../features/profile/domain/profile_repository.dart';
 import '../features/messages/application/messages_controller.dart';
 import '../features/messages/presentation/messages_screen.dart';
@@ -59,6 +60,7 @@ import '../features/library/presentation/history_screen.dart';
 import '../features/search/application/search_controller.dart';
 import '../features/search/presentation/search_screen.dart';
 import '../features/settings/presentation/settings_screen.dart';
+import '../features/settings/presentation/quick_setup_screen.dart';
 import '../features/video/presentation/video_screen.dart';
 import '../features/video/presentation/featured_video_screen.dart';
 import '../features/feed/application/featured_feed_controller.dart';
@@ -99,6 +101,7 @@ GoRouter createBiliRouter({
   WidgetBuilder? windowControlsBuilder,
   DragRegionBuilder? dragRegionBuilder,
   WorkspaceWindowBuilder? playbackWindowBuilder,
+  ValueChanged<String>? onWindowTitleChanged,
   VoidCallback? onActivateBrowser,
   Future<void> Function()? onExitRequested,
   String initialLocation = '/',
@@ -126,6 +129,27 @@ GoRouter createBiliRouter({
       observers: [?inputObserver?.child()],
       builder: (context, state, child) => Consumer(
         builder: (context, ref, _) {
+          // Keep the router's target, but don't mount any feed or player until
+          // the startup preferences (including guest identity) are final.
+          if (ref.watch(pendingQuickSetupProvider) case final entry?) {
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                // System Back traverses this nested navigator even before
+                // the workspace is ready. Its routes are empty placeholders.
+                Offstage(child: ExcludeFocus(child: child)),
+                QuickSetupScreen(
+                  entry: entry,
+                  captionInset: MacOSMainCaption.of(context)?.topInset ?? 0,
+                  windowControls: windowControlsBuilder?.call(context),
+                  dragRegion: dragRegionBuilder?.call(
+                    context,
+                    const SizedBox.expand(),
+                  ),
+                ),
+              ],
+            );
+          }
           final settings =
               ref.watch(settingsControllerProvider).value ??
               const AppSettings.defaults();
@@ -151,6 +175,7 @@ GoRouter createBiliRouter({
             appIcon: settings.appIcon,
             navigationBarMode: settings.navigationBarMode,
             showFeaturedNavigation: settings.showFeaturedNavigation,
+            showSidebarInPlaybackTabs: settings.showSidebarInPlaybackTabs,
             predictiveBackEnabled: settings.predictiveBackEnabled,
             sidebarStyle: settings.sidebarStyle,
             wideTabAlignment: settings.wideTabAlignment,
@@ -176,6 +201,7 @@ GoRouter createBiliRouter({
             windowControlsBuilder: windowControlsBuilder,
             dragRegionBuilder: dragRegionBuilder,
             playbackWindowBuilder: playbackWindowBuilder,
+            onWindowTitleChanged: onWindowTitleChanged,
             onActivateBrowser: onActivateBrowser,
             onExitRequested: onExitRequested,
             pageScopeBuilder: (tab, child, openContentLink) =>
@@ -595,6 +621,8 @@ final class _WorkspacePage extends ConsumerWidget {
       }
 
       return FeaturedVideoScreen(
+        onTitleChanged: WorkspacePageNavigation.maybeOf(context)
+            ?.updateMediaTitle,
         onSearchTag: (tag) => _searchVideoTag(context, tag),
         onReturnToVideo: returnsToVideo ? restoreVideo : null,
         key: ValueKey((
@@ -1009,6 +1037,10 @@ final class _WorkspacePage extends ConsumerWidget {
                     },
                     playerBuilder: (context, task) => _workspacePlayer(
                       context,
+                      workspaceMediaTitle(
+                        task.item.video.title,
+                        task.item.part.title,
+                      ),
                       () =>
                           offlinePlayerBuilder?.call(context, task) ??
                           const StateView.empty(message: '离线播放服务未配置'),
@@ -1043,6 +1075,10 @@ final class _WorkspacePage extends ConsumerWidget {
                     playerBuilder: (context, season, episode) =>
                         _workspacePlayer(
                           context,
+                          workspaceMediaTitle(
+                            season.title,
+                            episode.displayTitle,
+                          ),
                           () =>
                               pgcPlayerBuilder?.call(
                                 context,
@@ -1095,6 +1131,7 @@ final class _WorkspacePage extends ConsumerWidget {
                     composerBuilder: liveComposerBuilder,
                     playerBuilder: (context, id, room) => _workspacePlayer(
                       context,
+                      room?.title ?? '',
                       () =>
                           livePlayerBuilder?.call(context, id, room) ??
                           const StateView.empty(message: '直播播放服务未配置'),
@@ -1178,6 +1215,10 @@ final class _WorkspacePage extends ConsumerWidget {
                           playerBuilder: (context, detail, part) =>
                               _workspacePlayer(
                                 context,
+                                workspaceMediaTitle(
+                                  detail.summary.title,
+                                  detail.parts.length > 1 ? part.title : null,
+                                ),
                                 () => playerBuilder(context, detail, part),
                               ),
                           actionsBuilder: actionsBuilder,
@@ -1318,13 +1359,20 @@ final class _WorkspacePage extends ConsumerWidget {
   }
 }
 
-Widget _workspacePlayer(BuildContext context, Widget Function() build) =>
-    WorkspaceMediaPermission.isAllowed(context)
-    ? build()
-    : const ColoredBox(
-        key: ValueKey('workspace-preview-player'),
-        color: Colors.black,
-      );
+Widget _workspacePlayer(
+  BuildContext context,
+  String title,
+  Widget Function() build,
+) {
+  if (!WorkspaceMediaPermission.isAllowed(context)) {
+    return const ColoredBox(
+      key: ValueKey('workspace-preview-player'),
+      color: Colors.black,
+    );
+  }
+  WorkspacePageNavigation.maybeOf(context)?.updateMediaTitle?.call(title);
+  return build();
+}
 
 /// Visibility updates only the input registration, not the page factory.
 class _PageCommandTarget extends StatelessWidget {

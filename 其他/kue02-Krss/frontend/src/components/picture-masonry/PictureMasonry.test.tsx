@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, cleanup, act, screen } from "@testing-library/react";
+import { fireEvent, render, cleanup, act, screen, waitFor } from "@testing-library/react";
 import type { Entry } from "@/types/api";
 import { setUISetting } from "@/hooks/useUISettings";
 
@@ -11,6 +11,7 @@ const {
   mockFetchNextPage,
   mockVisibleEntryCount,
   mockWindowScrollTo,
+  mockPictureRefresh,
 } = vi.hoisted(() => ({
   mockMarkManyAsRead: vi.fn(),
   mockRemoveFromUnreadList: vi.fn(),
@@ -18,6 +19,16 @@ const {
   mockFetchNextPage: vi.fn(),
   mockVisibleEntryCount: { value: Number.POSITIVE_INFINITY },
   mockWindowScrollTo: vi.fn(),
+  mockPictureRefresh: vi.fn(async () => {}),
+}));
+
+vi.mock("@/hooks/useViewRefresh", () => ({
+  useViewRefresh: () => ({
+    onRefresh: mockPictureRefresh,
+    isRefreshing: false,
+    refreshTotal: 0,
+    refreshCompleted: 0,
+  }),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -373,6 +384,14 @@ describe("PictureMasonry scroll mark read", () => {
     globalThis.MutationObserver = originalMutationObserver!;
     window.scrollTo = originalWindowScrollTo;
     vi.useRealTimers();
+  });
+
+  it("空列表时显示图片视图空态文案", () => {
+    mockEntries([]);
+
+    render(<PictureMasonry {...defaultProps} />);
+
+    expect(screen.getByText("entry_list.no_pictures")).toBeDefined();
   });
 
   it("挂载列表标题翻译钩子（poolKey=picture，resetKey=筛选键）", () => {
@@ -1240,5 +1259,53 @@ describe("PictureMasonry scroll mark read", () => {
       setUISetting("experimentalFeaturesEnabled", false);
       setUISetting("experimentalPictureHover", false);
     }
+  });
+});
+
+function firePictureTouch(
+  type: "touchstart" | "touchmove" | "touchend",
+  x: number,
+  y: number,
+): void {
+  const touches =
+    type === "touchend"
+      ? []
+      : ([{ clientX: x, clientY: y, identifier: 1 }] as unknown as Touch[]);
+  fireEvent(
+    document.body,
+    new TouchEvent(type, { bubbles: true, cancelable: true, touches }),
+  );
+}
+
+describe("PictureMasonry 移动端下拉刷新", () => {
+  beforeEach(() => {
+    mockPictureRefresh.mockClear();
+    mockEntries();
+  });
+
+  it("移动端下拉走 useViewRefresh.onRefresh，桌面与详情盖住（isActive=false）时不接管", async () => {
+    const { unmount } = render(
+      <PictureMasonry {...defaultProps} isMobile />,
+    );
+    expect(screen.getByTestId("pull-refresh-progress")).toBeTruthy();
+    firePictureTouch("touchstart", 100, 100);
+    firePictureTouch("touchmove", 100, 240);
+    firePictureTouch("touchend", 100, 240);
+    await waitFor(() => expect(mockPictureRefresh).toHaveBeenCalledTimes(1));
+    unmount();
+
+    mockPictureRefresh.mockClear();
+    // 桌面不启用移动端下拉
+    const desktop = render(<PictureMasonry {...defaultProps} />);
+    expect(screen.queryByTestId("pull-refresh-progress")).toBeNull();
+    desktop.unmount();
+
+    // 移动端详情打开（isActive=false）不接管
+    render(<PictureMasonry {...defaultProps} isMobile isActive={false} />);
+    expect(screen.queryByTestId("pull-refresh-progress")).toBeNull();
+    firePictureTouch("touchstart", 100, 100);
+    firePictureTouch("touchmove", 100, 240);
+    firePictureTouch("touchend", 100, 240);
+    expect(mockPictureRefresh).not.toHaveBeenCalled();
   });
 });

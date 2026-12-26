@@ -2,12 +2,7 @@ import "@videojs/react/video/skin.css";
 import { Video, VideoPlayer, VideoSkin } from "@videojs/react/video";
 import { I18nProvider } from "@videojs/react/i18n";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import type {
-  CSSProperties,
-  MouseEvent as ReactMouseEvent,
-  PointerEvent as ReactPointerEvent,
-  ReactEventHandler,
-} from "react";
+import type { CSSProperties, ReactEventHandler } from "react";
 import { useInViewNow } from "@/hooks/useInViewNow";
 import { VideoControlExtras } from "./video-control-extras";
 import type { VideoQualityOption } from "./video-control-extras";
@@ -30,12 +25,14 @@ const LazyDashVideo = lazy(() =>
  * `--accent`、圆角走 `--radius-lg`。`--media-*` 是 Video.js 皮肤自己的变量，
  * 见 `@videojs/react/video/skin.css`（`--media-video-border-radius` 默认 28px）。
  *
- * 悬停预览（2026-11 回归修复）：
- * - 鼠标悬停 → 静音就地播放；移开 → 回到预览前的位置（起始在封面就回封面，
- *   起始在中途就还原到那个时刻），只有「用户接管后正在有声播放」才保留。
- * - 预载分级：离屏 `none`、进视口 `metadata`、悬停才 `auto`。鼠标不动、不悬停时
- *   不会有任何视频持续下载——`preload` 语义靠可回退的 `useInViewNow`，不是
- *   「滚过一次就永远 auto」。
+ * 交互口径（2026-12-26 调整）：
+ * - 正文 / 详情内嵌播放器**不做鼠标悬停自动预览**，只保留显式点击播放；
+ *   悬停静音预览只保留在列表卡片缩略图（`VideoCard`）上，两边互不干扰。
+ *   悬停预览与手动点播/暂停的接管时序容易互相打架（移入自动起播会清手动标记、
+ *   暂停后重入又自动起播、预览中拖进度/音量回退状态错乱），详情里取消后状态机只剩
+ *   「暂停 / 播放」两态，手动点播走统一的 `onUserTakeover` 回调。
+ * - 预载分级：离屏 `none`、进视口 `metadata`。不会自动整包下载——`preload` 语义
+ *   靠可回退的 `useInViewNow`，不是「滚过一次就永远 auto」。
  */
 export interface ArticleVideoPlayerProps {
   /** 已经过代理（App 构建下还是带鉴权的 blob URL）的可播放地址 */
@@ -52,6 +49,12 @@ export interface ArticleVideoPlayerProps {
   onPlay?: ReactEventHandler<HTMLVideoElement>;
   onPause?: ReactEventHandler<HTMLVideoElement>;
   onEnded?: ReactEventHandler<HTMLVideoElement>;
+  /** 静音态 / 音量变化时上报（供小窗接管时继承） */
+  onVolumeChange?: ReactEventHandler<HTMLVideoElement>;
+  /** 用户在播放器内手动点播（点播放键 / Enter / Space）时回调；暂停态才算点播 */
+  onUserTakeover?: () => void;
+  /** 解析出可重载的媒体地址（currentSrc）后回填 */
+  onSourceResolved?: (src: string) => void;
   qualityOptions?: VideoQualityOption[];
   qualityValue?: number;
   onSelectQuality?: (qn: number) => void;
@@ -75,111 +78,6 @@ const skinStyle = {
 /** 离视口多远算「进入视口」开始预载 metadata。视频远大于图片，只给一小圈。 */
 const PRELOAD_ROOT_MARGIN = "200px";
 
-/**
- * 视为「还在封面」的容差。预览开始时 `currentTime` 在这以内，就算是从封面起的；
- * 移开时归零让皮肤 Poster 重新出现。超过它说明用户之前看到一半，移开时还原位置。
- */
-const COVER_EPSILON = 0.25;
-
-/**
- * 悬停多久才算「真的想在这条视频上停留」。
- *
- * 指针扫过（鼠标划过、快速移动）时 `pointerenter` 会瞬间触发；若立刻
- * `preload=auto` + `play()`，浏览器马上按 Range 拉流，而 `pointerleave` 后
- * 已发出的下载**不会取消**——扫过 10 条视频就是 10 段无效流量叠加。
- * 所以先等一小段：期间保持 `metadata`，超时才升级 `auto` 并起播。
- * 正常悬停（通常远大于 120ms）几乎感觉不到延迟，扫过则完全不拉流。
- */
-const HOVER_DELAY_MS = 120;
-
-/** `matchMedia` 在 jsdom / 极老浏览器里不存在，统一走 fallback，避免测试与老环境直接崩。 */
-function mediaMatches(query: string, fallback: boolean): boolean {
-  if (typeof window === "undefined") return fallback;
-  const matchMedia = window.matchMedia;
-  if (typeof matchMedia !== "function") return fallback;
-  return matchMedia.call(window, query).matches;
-}
-
-/** 只有真正带指针悬停的设备才做悬停预览（触摸屏 `pointerType === "touch"` 直接排除）。 */
-function canHoverPreview(): boolean {
-  return (
-    mediaMatches("(hover: hover) and (pointer: fine)", true) &&
-    !mediaMatches("(prefers-reduced-motion: reduce)", false)
-  );
-}
-
-function isHoverPointer(pointerType: string): boolean {
-  // 空字符串来自合成事件 / 老浏览器，按鼠标处理
-  return pointerType === "" || pointerType === "mouse";
-}
-
-/** 一次悬停预览的会话状态。`null` = 没在预览。 */
-interface PreviewSession {
-  /** 进入预览前的播放位置，用来在移开时还原（封面 → 0；中途 → 原位置） */
-  startTime: number;
-  /** 进入预览前的静音状态，移开时还原 */
-  wasMuted: boolean;
-  /** 用户在预览期间是否主动改变了播放状态 / 位置（暂停、拖动进度等） */
-  userTookOver: boolean;
-  /** 取消起播重试并摘掉事件监听 */
-  stop: () => void;
-}
-
-/**
- * 静音起播，返回取消函数。
- *
- * `play()` 的 rejection 必须当场吞掉：自动播放策略、还没缓冲够都会拒，
- * 拒了就在 `canplay` 时补一次，仍失败就静默放弃（不留 unhandled rejection、不卡 UI）。
- *
- * 同时挂 `pause` / `seeking` / `seeked` 监听：这些事件只会在**用户主动暂停或
- * 拖动进度**时出现，命中即标记 `userTookOver`。
- *
- * 「用户点播放」不靠 `play` 事件判定（我们自己那次静音起播也会触发它，用标志位区分会
- * 和事件时序赛跑）；改由外层容器监听点击落在播放键（`.media-play-button`）上，这是
- * 100% 的用户手势，不会误判。命中即接管并打开声音。
- */
-function startMutedPreview(
-  video: HTMLVideoElement,
-  session: PreviewSession,
-): () => void {
-  let cancelled = false;
-
-  const markUserAction = () => {
-    session.userTookOver = true;
-  };
-  video.addEventListener("pause", markUserAction);
-  video.addEventListener("seeking", markUserAction);
-  video.addEventListener("seeked", markUserAction);
-
-  const retry = () => {
-    if (cancelled) return;
-    const result = video.play();
-    if (result && typeof result.catch === "function") result.catch(() => {});
-  };
-
-  const play = () => {
-    if (cancelled) return;
-    const result = video.play();
-    if (result && typeof result.catch === "function") {
-      result.catch(() => {
-        // 已经有足够数据还失败，说明是被策略拒了，补播也没用
-        if (cancelled || video.readyState >= 3) return;
-        video.addEventListener("canplay", retry, { once: true });
-      });
-    }
-  };
-
-  play();
-
-  return () => {
-    cancelled = true;
-    video.removeEventListener("canplay", retry);
-    video.removeEventListener("pause", markUserAction);
-    video.removeEventListener("seeking", markUserAction);
-    video.removeEventListener("seeked", markUserAction);
-  };
-}
-
 export function ArticleVideoPlayer({
   src,
   qualityOptions,
@@ -198,12 +96,23 @@ export function ArticleVideoPlayer({
   onPlay,
   onPause,
   onEnded,
+  onVolumeChange,
+  onUserTakeover,
+  onSourceResolved,
   dash,
 }: ArticleVideoPlayerProps) {
   const { ref: containerRef, inView } = useInViewNow<HTMLDivElement>(
     PRELOAD_ROOT_MARGIN,
   );
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  // 元素挂载时机：plain <Video> 提交后 ref 即挂上；DASH 走 React.lazy Suspense，
+  // chunk 加载完才挂载。用回调 ref 把当前节点同步成 state，让续播 / 起播 effect
+  // 在节点首次挂上时重跑一次，闭合「effect 当次 videoRef 为空、之后不再重试」的缺口。
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
+  const setVideoRef = useCallback((node: HTMLVideoElement | null) => {
+    videoRef.current = node;
+    setVideoEl(node);
+  }, []);
 
   // 切清晰度后视频源会换，给播放器一个续播起点（只在有值时设置一次）。
   useEffect(() => {
@@ -217,7 +126,7 @@ export function ArticleVideoPlayer({
     if (video.readyState >= 1) seek();
     video.addEventListener("loadedmetadata", seek);
     return () => video.removeEventListener("loadedmetadata", seek);
-  }, [src, startTime]);
+  }, [src, startTime, videoEl]);
 
   // 换源后续播：浏览器会拦截无手势的非静音自动播放。
   // 先按原静音状态尝试起播；被拒就静音起播（保证不暂停），
@@ -306,68 +215,38 @@ export function ArticleVideoPlayer({
       video.removeEventListener("canplay", start);
       video.removeEventListener("loadeddata", start);
     };
-  }, [src, autoPlay, dashReady]);
+  }, [src, autoPlay, dashReady, videoEl]);
 
-  const sessionRef = useRef<PreviewSession | null>(null);
-  // 预览转有声的 pointerdown 已接管；紧随其后的 click 要拦掉 Video.js 的 toggle。
-  const suppressPlayClickRef = useRef(false);
-  const [hovering, setHovering] = useState(false);
+  // 最新回调镜像：document 级捕获监听用 [] 依赖闭包，读 ref 避免拿到旧 props。
+  const callbacksRef = useRef({ onUserTakeover, onSourceResolved });
+  useEffect(() => {
+    callbacksRef.current = { onUserTakeover, onSourceResolved };
+  });
 
-  // 预载分级：悬停 auto → 进视口 metadata → 离屏 none。鼠标不动就不会下载。
-  const preload = hovering ? "auto" : inView ? "metadata" : "none";
+  // 解析出 currentSrc 后回填给上层（小窗续播需要可重载的地址）。
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const report = () => {
+      const src = video.currentSrc;
+      if (src) callbacksRef.current.onSourceResolved?.(src);
+    };
+    video.addEventListener("loadedmetadata", report);
+    video.addEventListener("play", report);
+    return () => {
+      video.removeEventListener("loadedmetadata", report);
+      video.removeEventListener("play", report);
+    };
+  }, [src, videoEl]);
 
-  const handlePointerEnter = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!isHoverPointer(event.pointerType)) return;
-      if (sessionRef.current) return;
-      if (!canHoverPreview()) return;
+  // 预载分级：进视口 metadata → 离屏 none。悬停不再升 auto、也不自动起播。
+  const preload = inView ? "metadata" : "none";
 
-      const video = videoRef.current;
-      // 正在播放（可能是有声的、用户自己在看）时不插手。
-      // 暂停状态即使看到中途（currentTime > 0）也允许预览——不再把「看过一段」
-      // 当成永久不能预览的理由。
-      if (!video || !video.paused) return;
-
-      const session: PreviewSession = {
-        startTime: video.currentTime,
-        wasMuted: video.muted,
-        userTookOver: false,
-        stop: () => {},
-      };
-
-      // 延迟到「确认停留」才升级 auto + 起播：期间保持 metadata，扫过不拉流。
-      let delayTimer: ReturnType<typeof setTimeout> | null = null;
-      let cancelPreview: (() => void) | null = null;
-      session.stop = () => {
-        if (delayTimer !== null) {
-          clearTimeout(delayTimer);
-          delayTimer = null;
-        }
-        if (cancelPreview) {
-          cancelPreview();
-          cancelPreview = null;
-        }
-      };
-      sessionRef.current = session;
-
-      delayTimer = setTimeout(() => {
-        delayTimer = null;
-        // 这 120ms 内已经移开（或换了别的会话）就什么都不做
-        if (sessionRef.current !== session) return;
-        const target = videoRef.current;
-        if (!target) return;
-        // 先静音再 play：不静音的自动播放会被浏览器策略直接拒掉
-        target.muted = true;
-        setHovering(true);
-        cancelPreview = startMutedPreview(target, session);
-      }, HOVER_DELAY_MS);
-    },
-    [],
-  );
-
-  // 在 document 捕获阶段拦「预览中按下播放键」：Video.js 的播放键可能是原生监听，
-  // React 的捕获未必抢在它前面，所以这里用原生捕获并在 pointerdown 就完成接管；
-  // 紧接着的 click 也在此拦一次，避免 toggle 把刚接管的播放又暂停。
+  // 手动点播判定：只在「暂停态点播放键」时回调 `onUserTakeover`（标记手动点播，
+  // 供离开详情时决定是否升起小窗）。鼠标 / 触摸走 document 捕获的 `pointerdown`
+  // （Video.js 的 PlayButton 是原生 toggle，capture 阶段能先读到点击前的 paused）；
+  // 键盘激活走 Enter keydown / Space keyup（原生 button 不会产生 pointerdown）。
+  // 在播时按播放键是暂停，不记手动；拖进度 / 调音量 / 移入移出都不碰手动标记。
   useEffect(() => {
     const isPlayButton = (event: Event): boolean => {
       const path = event.composedPath ? event.composedPath() : [];
@@ -378,155 +257,32 @@ export function ArticleVideoPlayer({
           node.classList.contains("media-play-button"),
       );
     };
-    const onPointerDown = (event: PointerEvent) => {
-      // 任何新的按下都先清掉旧的拦截标记；只有下面确认是「预览静音播放中按播放键」才重新置位。
-      suppressPlayClickRef.current = false;
-      if (!isPlayButton(event)) return;
-      const session = sessionRef.current;
+    const markManualIfPaused = (event: Event): boolean => {
+      if (!isPlayButton(event)) return false;
       const video = videoRef.current;
-      if (!session || !video || video.paused || !video.muted) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      suppressPlayClickRef.current = true;
-      session.userTookOver = true;
-      session.wasMuted = false;
-      video.muted = false;
-      const result = video.play();
-      if (result && typeof result.catch === "function") result.catch(() => {});
+      if (!video?.paused) return false;
+      callbacksRef.current.onUserTakeover?.();
+      return true;
     };
-    const onClick = (event: MouseEvent) => {
-      if (!suppressPlayClickRef.current) return;
-      const onPlayButton = isPlayButton(event);
-      // 无论这次 click 落点如何都复位，避免 pointerdown 后没落到按钮导致标记残留。
-      suppressPlayClickRef.current = false;
-      if (!onPlayButton) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
+    const onPointerDown = (event: PointerEvent) => {
+      markManualIfPaused(event);
     };
-    // 指针取消（拖动离开、触摸打断）不会触发 click，主动复位。
-    const onPointerCancel = () => {
-      suppressPlayClickRef.current = false;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Enter") return;
+      markManualIfPaused(event);
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== " ") return;
+      markManualIfPaused(event);
     };
     document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("click", onClick, true);
-    document.addEventListener("pointercancel", onPointerCancel, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("keyup", onKeyUp, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("click", onClick, true);
-      document.removeEventListener("pointercancel", onPointerCancel, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("keyup", onKeyUp, true);
     };
-  }, []);
-
-  // 指针在预览（静音自动播放）状态下按下播放键：要在 Video.js 的 toggle 之前接管，
-  // 否则它先 pause、取消静音又被策略暂停，最终停在暂停态。
-  const handleSurfacePointerDownCapture = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      const target = event.target as Element | null;
-      if (!target || !target.closest(".media-play-button")) return;
-      const session = sessionRef.current;
-      const video = videoRef.current;
-      if (!session || !video || video.paused || !video.muted) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const native = event.nativeEvent as Event & {
-        stopImmediatePropagation?: () => void;
-      };
-      native.stopImmediatePropagation?.();
-      suppressPlayClickRef.current = true;
-      session.userTookOver = true;
-      session.wasMuted = false;
-      video.muted = false;
-      const result = video.play();
-      if (result && typeof result.catch === "function") result.catch(() => {});
-    },
-    [],
-  );
-
-  // 用户点了播放键（大播放键/控制条播放键）：这次是真·用户接管，别再被移开暂停。
-  // 用点击播放键判定而不是 `play` 事件，避免和自己那次静音自动起播的事件赛跑。
-  //
-  // 用 capture 而不是冒泡：Video.js 的 PlayButton 是 **toggle** —— 悬停预览时视频正在
-  // 静音播放，点一下它会先 `pause()`。capture 阶段能先读到「点击前是否在播」，据此判断
-  // 这是「把预览转成有声播放」还是「用户主动暂停」：
-  //   · 点击前在播且静音（预览中）→ 接管 + 开声音，并等 toggle 的 pause 之后再补一次 play，
-  //     保证点完继续有声播放、移开也不回封面；
-  //   · 点击前在播且有声音 → 用户在按暂停，什么都不做，别把它又拉起来。
-  const handleSurfaceClickCapture = useCallback(
-    (event: ReactMouseEvent<HTMLDivElement>) => {
-      const target = event.target as Element | null;
-      if (!target || !target.closest(".media-play-button")) return;
-      const session = sessionRef.current;
-      const video = videoRef.current;
-      if (!session || !video) return;
-      if (suppressPlayClickRef.current) {
-        // pointerdown 已完成预览转有声接管，这里只负责拦掉 PlayButton 的 toggle。
-        suppressPlayClickRef.current = false;
-        event.preventDefault();
-        event.stopPropagation();
-        const native = event.nativeEvent as Event & {
-          stopImmediatePropagation?: () => void;
-        };
-        native.stopImmediatePropagation?.();
-        return;
-      }
-      const wasPreviewPlaying = !video.paused && video.muted;
-      session.userTookOver = true;
-      if (wasPreviewPlaying) {
-        // 预览正在静音播放时点播放键：直接接管为有声播放。
-        // 必须拦掉 Video.js PlayButton 的 toggle，否则它先 pause、我们再补 play
-        // 的时序会被「取消静音即被策略暂停」打断，最终停在暂停态（用户报的 bug）。
-        event.preventDefault();
-        event.stopPropagation();
-        const native = event.nativeEvent as Event & {
-          stopImmediatePropagation?: () => void;
-        };
-        native.stopImmediatePropagation?.();
-        video.muted = false;
-        // 用户接管后别再按「预览前是否静音」还原，否则移开又被静音。
-        session.wasMuted = false;
-        const result = video.play();
-        if (result && typeof result.catch === "function") result.catch(() => {});
-        return;
-      }
-      if (video.muted) {
-        video.muted = false;
-        session.wasMuted = false;
-      }
-    },
-    [],
-  );
-
-  const handlePointerLeave = useCallback(() => {
-    const session = sessionRef.current;
-    if (!session) return;
-    sessionRef.current = null;
-    // 先摘监听再动 video：否则下面自己的 pause()/写 currentTime 会被记成用户操作
-    session.stop();
-    setHovering(false);
-
-    const video = videoRef.current;
-    if (!video) return;
-
-    // 用户主动点了播放（接管）后正在播放 → 鼠标移开也不暂停、不回封面。
-    // 只看 `userTookOver && 在播`，不再要求 `!muted`：点播放时我们已把声音打开，
-    // 但仍以「用户是否接管」为准，避免因静音态判断把用户的播放又暂停掉（用户报的 bug）。
-    if (session.userTookOver && !video.paused) return;
-
-    // 其余一律回到「预览前的位置」：起始在封面 → 归零让皮肤 Poster 重新出现；
-    // 起始在中途（用户之前看到一半）→ 还原到那一刻，不丢进度。
-    // 先写 currentTime 再 pause 是有意的：暂停事件会重新同步 playback.started，
-    // 此刻 currentTime 已归位，started 才能正确变回 false（封面才回来）。
-    // 不走 store.seek()：它先 await loadedmetadata，元数据没到会挂住。
-    const backToCover = session.startTime <= COVER_EPSILON;
-    try {
-      video.currentTime = backToCover ? 0 : session.startTime;
-    } catch {
-      // 极短的悬停里元数据可能还没到：写不进去就算了，下面的 pause 仍会同步状态
-    }
-    video.pause();
-    video.muted = session.wasMuted;
   }, []);
 
   return (
@@ -534,10 +290,6 @@ export function ArticleVideoPlayer({
       ref={containerRef}
       data-slot="article-video-player"
       className="w-full"
-      onPointerEnter={handlePointerEnter}
-      onPointerLeave={handlePointerLeave}
-      onPointerDownCapture={handleSurfacePointerDownCapture}
-      onClickCapture={handleSurfaceClickCapture}
     >
       <I18nProvider locale={locale}>
         {/* poster 同时给 Player（皮肤的 Poster 用）和 Video（原生海报兜底）：
@@ -548,7 +300,7 @@ export function ArticleVideoPlayer({
             {dash ? (
               <Suspense fallback={null}>
                 <LazyDashVideo
-                  ref={videoRef}
+                  ref={setVideoRef}
                   src={src}
                   poster={poster}
                   playsInline
@@ -557,11 +309,12 @@ export function ArticleVideoPlayer({
                   onPlay={onPlay}
                   onPause={onPause}
                   onEnded={onEnded}
+                  onVolumeChange={onVolumeChange}
                 />
               </Suspense>
             ) : (
               <Video
-                ref={videoRef}
+                ref={setVideoRef}
                 src={src}
                 poster={poster}
                 playsInline
@@ -570,6 +323,7 @@ export function ArticleVideoPlayer({
                 onPlay={onPlay}
                 onPause={onPause}
                 onEnded={onEnded}
+                onVolumeChange={onVolumeChange}
                 // 与 NextFlux 一致：不显示原生控件，用皮肤自带控制条
               />
             )}

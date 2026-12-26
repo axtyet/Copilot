@@ -1,14 +1,5 @@
-//
-//  Plugin.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/plugins/plugins.dart：字段集合、默认值、JSON 键名（含 muliSources 拼写）、
-//  api 字段为字符串（需要更高版本客户端时按整数比较）均与原实现保持一致。
-//
-
 import Foundation
 
-/// 规则名归一化：与原项目 pluginNameKey 一致，大小写不敏感。
 func pluginNameKey(_ name: String) -> String {
     name.lowercased()
 }
@@ -20,10 +11,8 @@ struct Plugin: Hashable, Sendable, Identifiable {
     var version: String
     var muliSources: Bool
 
-    /// 历史字段，仅为导入导出兼容而保留。
     var useWebview: Bool
 
-    /// 历史字段，仅为导入导出兼容而保留。
     var useNativePlayer: Bool
 
     var usePost: Bool
@@ -130,7 +119,6 @@ struct Plugin: Hashable, Sendable, Identifiable {
         )
     }
 
-    /// 新建规则时使用的模板（对应 Plugin.fromTemplate）。
     static func template(apiLevel: Int) -> Plugin {
         Plugin(api: String(apiLevel), name: "", version: "")
     }
@@ -159,7 +147,6 @@ struct Plugin: Hashable, Sendable, Identifiable {
             "searchMode": .string(searchMode.rawValue),
             "chapterMode": .string(chapterMode.rawValue)
         ]
-        // 持久化会重写整张规则表，因此已配置但当前未启用的 API 规则也要保留。
         if searchMode == .api || !searchApiConfig.request.url.isEmpty {
             object["searchApiConfig"] = searchApiConfig.toJSON()
         }
@@ -172,13 +159,6 @@ struct Plugin: Hashable, Sendable, Identifiable {
 
     var usesApiSearch: Bool { searchMode == .api }
 
-    /// 修掉被老版本写坏的 query 数字。
-    ///
-    /// 老版本解析规则时把 JSON 数字当成了布尔（`1` → `true`），而规则被导入后会
-    /// 整张重写落盘，于是本机存下来就是 `"page": true`——解析器修好也救不回来。
-    /// 这里只动**本来就是数字的键**（page、page_size、offset 这些），把它们按
-    /// 反推还原成 1 / 0；别的键（真的布尔开关）一律不碰。
-    /// 返回 true 表示有改动、需要重新落盘。
     @discardableResult
     mutating func repairMangledQueryNumbers() -> Bool {
         var changed = false
@@ -197,7 +177,6 @@ struct Plugin: Hashable, Sendable, Identifiable {
         var changed = false
         for (key, value) in query {
             guard numericQueryKeys.contains(key.lowercased()) else { continue }
-            // 只认布尔：字符串和数字原样留着。
             guard case .bool(let flag) = value else { continue }
             query[key] = .int(flag ? 1 : 0)
             changed = true
@@ -206,13 +185,11 @@ struct Plugin: Hashable, Sendable, Identifiable {
     }
 
 
-    /// 对应 `int.parse(api) > ApiEndpoints.apiLevel`；api 非数字时视为兼容。
     var requiresNewerClient: Bool {
         guard let level = Int(api.trimmingCharacters(in: .whitespaces)) else { return false }
         return level > KazumiAppInfo.ruleAPILevel
     }
 
-    /// 播放与下载最终媒体时使用的请求头。
     func buildHttpHeaders() -> [String: String] {
         var headers = ["user-agent": userAgent.isEmpty ? HTTPHeaders.randomUserAgent() : userAgent]
         if !referer.isEmpty { headers["referer"] = referer }

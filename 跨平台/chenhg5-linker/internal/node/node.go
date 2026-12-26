@@ -6,6 +6,7 @@
 package node
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -110,6 +111,8 @@ type Node struct {
 	// credentials too.
 	MissingCredentials bool     `yaml:"missing_credentials,omitempty" json:"missing_credentials,omitempty"`
 	MissingFields      []string `yaml:"missing_fields,omitempty" json:"missing_fields,omitempty"`
+	// (A profile keeps a node's keys this version does not know in
+	// profile.ProxyEntry: YAML ignores an inline map in an inlined struct.)
 }
 
 // CredentialFields names the credential fields n has set: the fields a
@@ -195,6 +198,9 @@ type Transport struct {
 	// (xPaddingBytes, noGRPCHeader, scMaxEachPostBytes, xmux, ...): the
 	// "extra" object of a share link.
 	Extra map[string]any `yaml:"extra,omitempty" json:"extra,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // XHTTPModes are the upload modes of the xhttp transport.
@@ -210,6 +216,9 @@ type WireGuard struct {
 	Peers []WireGuardPeer `yaml:"peers" json:"peers"`
 	// Amnezia makes the line AmneziaWG; without it, it is plain WireGuard.
 	Amnezia *Amnezia `yaml:"amnezia,omitempty" json:"amnezia,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // WireGuardPeer is one WireGuard peer.
@@ -221,6 +230,9 @@ type WireGuardPeer struct {
 	AllowedIPs   []string `yaml:"allowed_ips,omitempty" json:"allowed_ips,omitempty"` // default: everything
 	// Reserved are the three reserved header bytes some services (Cloudflare WARP) need.
 	Reserved []int `yaml:"reserved,omitempty" json:"reserved,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // ShadowTLS is the ShadowTLS layer of a shadowsocks node.
@@ -229,6 +241,9 @@ type ShadowTLS struct {
 	Password    string `yaml:"password" json:"password"`
 	SNI         string `yaml:"sni" json:"sni"` // the real site the handshake borrows
 	Fingerprint string `yaml:"fingerprint,omitempty" json:"fingerprint,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // ECH is TLS Encrypted Client Hello.
@@ -238,6 +253,9 @@ type ECH struct {
 	// in DNS (the HTTPS record of QueryServerName, default the SNI).
 	Config          string `yaml:"config,omitempty" json:"config,omitempty"`
 	QueryServerName string `yaml:"query_server_name,omitempty" json:"query_server_name,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // TLS settings, including REALITY.
@@ -247,17 +265,54 @@ type TLS struct {
 	Insecure    bool     `yaml:"insecure,omitempty" json:"insecure,omitempty"`
 	ALPN        []string `yaml:"alpn,omitempty" json:"alpn,omitempty"`
 	Fingerprint string   `yaml:"fingerprint,omitempty" json:"fingerprint,omitempty"` // uTLS: chrome, firefox, safari, ...
-	Reality     *Reality `yaml:"reality,omitempty" json:"reality,omitempty"`
-	ECH         *ECH     `yaml:"ech,omitempty" json:"ech,omitempty"`
+	// CertSHA256 pins the server's certificate: the SHA-256 of the
+	// certificate the server sends, in lowercase hex (Clash's
+	// "fingerprint"). A pinned line accepts that certificate whatever its
+	// issuer and names, and no other.
+	CertSHA256 string   `yaml:"certificate_sha256,omitempty" json:"certificate_sha256,omitempty"`
+	Reality    *Reality `yaml:"reality,omitempty" json:"reality,omitempty"`
+	ECH        *ECH     `yaml:"ech,omitempty" json:"ech,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
+}
+
+// CertSHA256Of returns a certificate's SHA-256 as Linker keeps it
+// (lowercase hex, no colons) from the forms tools print it in (openssl's
+// AB:CD:..., or plain hex in either case), and false when s is not one.
+func CertSHA256Of(s string) (string, bool) {
+	h := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(s), ":", ""))
+	if len(h) != 64 {
+		return "", false
+	}
+	if _, err := hex.DecodeString(h); err != nil {
+		return "", false
+	}
+	return h, true
 }
 
 // Reality holds VLESS REALITY parameters.
 type Reality struct {
 	PublicKey string `yaml:"public_key" json:"public_key"`
 	ShortID   string `yaml:"short_id,omitempty" json:"short_id,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // Validate reports the first problem that would stop the node from working.
+// TakesTLS says whether lines of type typ can run over TLS in the core.
+// Shadowsocks, Snell and SSH have their own encryption (mihomo ignores
+// tls: true on them); WireGuard is not TCP; the core's SOCKS client has
+// no TLS.
+func TakesTLS(typ string) bool {
+	switch typ {
+	case TypeVMess, TypeVLESS, TypeTrojan, TypeHysteria2, TypeHysteria, TypeTUIC, TypeAnyTLS, TypeHTTP:
+		return true
+	}
+	return false
+}
+
 func (n *Node) Validate() error {
 	if strings.TrimSpace(n.Name) == "" {
 		return errors.New("node has no name")
@@ -272,6 +327,11 @@ func (n *Node) Validate() error {
 	// credentials skips only those (it connects nowhere until they are
 	// given); everything else is checked as usual.
 	need := !n.MissingCredentials
+	if t := n.TLS; t != nil && t.CertSHA256 != "" {
+		if _, ok := CertSHA256Of(t.CertSHA256); !ok {
+			return fmt.Errorf("node %q: certificate_sha256 %q is not a SHA-256 in hex", n.Name, t.CertSHA256)
+		}
+	}
 	switch n.Type {
 	case TypeShadowsocks:
 		if n.Method == "" || (need && n.Password == "") {

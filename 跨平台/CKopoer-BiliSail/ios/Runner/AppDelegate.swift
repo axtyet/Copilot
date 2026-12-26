@@ -8,9 +8,10 @@ import UIKit
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private lazy var downloads = BackgroundDownloads()
   private var playerBattery: FlutterMethodChannel?
+  private var shareChannel: FlutterMethodChannel?
   private var downloadPhotos: DownloadPhotosHandler?
   private var deviceOrientation: DeviceOrientationHandler?
-  private var liveNetworkChannel: FlutterMethodChannel?
+  private var playbackNetworkChannel: FlutterEventChannel?
   private var appIconChannel: FlutterMethodChannel?
   private var systemMediaVolume: SystemMediaVolumeHandler?
   private var windowBrightness: WindowBrightnessHandler?
@@ -38,6 +39,31 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     downloads.attach(to: engineBridge.applicationRegistrar.messenger())
+    shareChannel = FlutterMethodChannel(name: "bilisail/share", binaryMessenger: engineBridge.applicationRegistrar.messenger())
+    shareChannel?.setMethodCallHandler { call, result in
+      guard call.method == "shareText" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      guard let args = call.arguments as? [String: Any],
+            let text = args["text"] as? String, !text.isEmpty,
+            let owner = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+              .filter({ $0.activationState == .foregroundActive })
+              .flatMap({ $0.windows }).first(where: { $0.isKeyWindow })?.rootViewController,
+            owner.presentedViewController == nil else {
+        result(false)
+        return
+      }
+      let sheet = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+      if let popover = sheet.popoverPresentationController {
+        let bounds = owner.view.bounds
+        popover.sourceView = owner.view
+        popover.sourceRect = CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
+        popover.permittedArrowDirections = []
+      }
+      owner.present(sheet, animated: true)
+      result(true)
+    }
     playerBattery = FlutterMethodChannel(name: "bilisail/player_battery", binaryMessenger: engineBridge.applicationRegistrar.messenger())
     playerBattery?.setMethodCallHandler { call, result in
       guard call.method == "read" else {
@@ -86,26 +112,43 @@ import UIKit
         }
       } else { result(FlutterMethodNotImplemented) }
     }
-    let network = FlutterMethodChannel(name: "dev.bilisail/live_network", binaryMessenger: engineBridge.applicationRegistrar.messenger())
-    network.setMethodCallHandler { call, result in
-      guard call.method == "preferOriginal" else { result(FlutterMethodNotImplemented); return }
-      let monitor = NWPathMonitor()
-      var completed = false
-      func finish(_ preferOriginal: Bool) {
-        guard !completed else { return }
-        completed = true
-        monitor.pathUpdateHandler = nil
-        monitor.cancel()
-        result(preferOriginal)
-      }
-      monitor.pathUpdateHandler = { path in finish(path.usesInterfaceType(.wifi)) }
-      monitor.start(queue: .main)
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1) { finish(true) }
-    }
-    liveNetworkChannel = network
+    let network = FlutterEventChannel(name: "dev.bilisail/playback_network", binaryMessenger: engineBridge.applicationRegistrar.messenger())
+    network.setStreamHandler(PlaybackNetworkHandler())
+    playbackNetworkChannel = network
     appIconChannel = channel
     deviceOrientation = DeviceOrientationHandler(messenger: engineBridge.applicationRegistrar.messenger())
   }
+}
+
+private final class PlaybackNetworkHandler: NSObject, FlutterStreamHandler {
+  private var monitor: NWPathMonitor?
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    monitor?.cancel()
+    let current = NWPathMonitor()
+    monitor = current
+    current.pathUpdateHandler = { [weak self, weak current] path in
+      guard let current = current, self?.monitor === current else { return }
+      if path.status != .satisfied { events("offline"); return }
+      let wifi = path.usesInterfaceType(.wifi)
+      let mobile = path.usesInterfaceType(.cellular)
+      if mobile && wifi { events("unknown") }
+      else if mobile { events("mobile") }
+      else if wifi { events(path.isExpensive ? "meteredWifi" : "wifi") }
+      else if path.usesInterfaceType(.wiredEthernet) { events("wired") }
+      else { events("unknown") }
+    }
+    current.start(queue: .main)
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    monitor?.cancel()
+    monitor = nil
+    return nil
+  }
+
+  deinit { monitor?.cancel() }
 }
 
 private final class WindowBrightnessHandler {

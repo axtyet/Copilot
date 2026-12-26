@@ -42,10 +42,29 @@ func InstallAppImage(newImage, image string, pid int, relaunch bool) error {
 		os.Remove(tmp)
 		return err
 	}
+	// The running image is kept for going back when the disk has room: a
+	// hard link where it can be (the same disk; the rename below leaves
+	// the link pointing at the old file), else a copy. It becomes the
+	// previous copy only once the new image is in place.
+	previous := PreviousDir(filepath.Dir(newImage))
+	hold := previous + ".hold" // the old image until the new one is in place
+	staged := ""
+	os.RemoveAll(hold)
+	if RoomToKeep(previous, fi.Size()) {
+		staged = filepath.Join(hold, filepath.Base(image))
+		if err := os.MkdirAll(hold, 0o700); err != nil || (os.Link(image, staged) != nil && copyTo(image, staged) != nil) {
+			staged = ""
+		}
+	}
 	if err := os.Rename(tmp, image); err != nil {
 		os.Remove(tmp)
+		os.RemoveAll(hold)
 		return err
 	}
+	if staged == "" || keepPrevious(staged, previous, filepath.Base(image)) != nil {
+		os.RemoveAll(previous)
+	}
+	os.RemoveAll(hold)
 	if !relaunch {
 		return nil
 	}

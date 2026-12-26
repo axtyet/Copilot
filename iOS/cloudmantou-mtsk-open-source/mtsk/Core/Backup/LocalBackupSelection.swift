@@ -129,6 +129,11 @@ enum LocalBackupSettingPartition {
         "mtsk.backup.noteOnlyAnnotationIDs.v1", annotationFieldPendingKey
     ]
 
+    /// 已下线的历史设置键：恢复旧版 `.mtskarchive` 备份时安全忽略，不触发未知键报错，也不写回本地。
+    static let retiredIgnoredKeys: Set<String> = [
+        "home.showReadingStatsTab"
+    ]
+
     static let annotationFieldPendingKey = "mtsk.backup.annotationFieldPending.v1"
     static let globalAppearanceKey = "reader.globalAppearance"
     static let legacyBookmarksKey = "reader.bookmarks"
@@ -197,6 +202,9 @@ enum LocalBackupSettingPartition {
                 raw = item
             }
 
+            if retiredIgnoredKeys.contains(raw.key) {
+                continue
+            }
             if excludedSensitiveOrTransientKeys.contains(raw.key) {
                 if rejectUnknownKeys {
                     throw ReaderError.storageFailure(String(localized: "备份包含不允许恢复的设置项：\(raw.key)"))
@@ -282,7 +290,10 @@ enum LocalBackupSettingPartition {
             dayThemeIndex: (day["themeIndex"] as? NSNumber)?.intValue ?? 12,
             dayCustomThemeID: day["customThemeID"] as? String,
             nightThemeIndex: (night["themeIndex"] as? NSNumber)?.intValue ?? 11,
-            nightCustomThemeID: night["customThemeID"] as? String
+            nightCustomThemeID: night["customThemeID"] as? String,
+            wallpaperIndex: (root["wallpaperIndex"] as? NSNumber)?.intValue,
+            wallpaperCustomID: root["wallpaperCustomID"] as? String,
+            wallpaperVersion: (root["wallpaperVersion"] as? NSNumber)?.intValue
         )
         let canonical = encodeJSONDictionary(day["layout"]) ?? encodeJSONDictionary(night["layout"])
         return (colors, canonical, canonical)
@@ -313,6 +324,19 @@ enum LocalBackupSettingPartition {
             day["customThemeID"] = colors.dayCustomThemeID.flatMap { $0.isEmpty ? nil : $0 }
             night["themeIndex"] = colors.nightThemeIndex
             night["customThemeID"] = colors.nightCustomThemeID.flatMap { $0.isEmpty ? nil : $0 }
+            if let wallpaperVersion = colors.wallpaperVersion {
+                root["wallpaperVersion"] = wallpaperVersion
+                if let wallpaperIndex = colors.wallpaperIndex {
+                    root["wallpaperIndex"] = wallpaperIndex
+                } else {
+                    root.removeValue(forKey: "wallpaperIndex")
+                }
+                if let customID = colors.wallpaperCustomID, !customID.isEmpty {
+                    root["wallpaperCustomID"] = customID
+                } else {
+                    root.removeValue(forKey: "wallpaperCustomID")
+                }
+            }
         }
         if let dayLayout = decodeJSONDictionary(dayLayoutJSON) {
             day["layout"] = dayLayout

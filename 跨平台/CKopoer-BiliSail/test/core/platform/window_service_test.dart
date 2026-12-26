@@ -14,6 +14,35 @@ import '../../support/window_service_fake.dart';
 void main() {
   final binding = _WindowExitTestBinding();
 
+  testWidgets('window titles target only their own controller or mobile task', (
+    tester,
+  ) async {
+    const channel = MethodChannel('bilisail/mobile_window');
+    final calls = <MethodCall>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final titles = <String>[];
+    var open = true;
+    final view = WindowService.forView(
+      viewId: 17,
+      setTitle: titles.add,
+      isAvailable: () => open,
+      activate: () async {},
+      setFullScreen: (_) async {},
+    );
+    await view.setTitle('视频 - BiliSail');
+    open = false;
+    await view.setTitle('stale');
+    await _MobileWindowService().setTitle('动态 - BiliSail');
+    expect(titles, ['视频 - BiliSail']);
+    expect(calls.single.method, 'setTitle');
+    expect(calls.single.arguments, '动态 - BiliSail');
+  });
+
   testWidgets('main direction resize preserves native window presentation', (
     tester,
   ) async {
@@ -998,15 +1027,20 @@ void main() {
     tester,
   ) async {
     final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = MethodChannel('bilisail/mobile_window');
     final calls = <MethodCall>[];
-    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    Future<Object?> record(MethodCall call) async {
       calls.add(call);
       return null;
-    });
-    addTearDown(
-      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
-    );
+    }
+
+    for (final target in [SystemChannels.platform, channel]) {
+      messenger.setMockMethodCallHandler(target, record);
+      addTearDown(() => messenger.setMockMethodCallHandler(target, null));
+    }
     final window = _MobileWindowService();
+    await window.initialize();
+    addTearDown(window.dispose);
     await window.updateDisplaySize(const Size(390, 844));
     calls.clear();
     await window.setFullScreen(
@@ -1017,16 +1051,65 @@ void main() {
 
     expect(calls.map((call) => call.method), [
       'SystemChrome.setEnabledSystemUIMode',
+      'setFullScreen',
       'SystemChrome.setPreferredOrientations',
       'SystemChrome.setEnabledSystemUIMode',
+      'setFullScreen',
       'SystemChrome.setPreferredOrientations',
     ]);
     expect(calls.map((call) => call.arguments), [
       'SystemUiMode.immersiveSticky',
+      true,
       ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight'],
       'SystemUiMode.edgeToEdge',
+      false,
       ['DeviceOrientation.portraitUp'],
     ]);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('iOS ignores stale and invalid status bar reports', (
+    tester,
+  ) async {
+    const channel = MethodChannel('bilisail/mobile_window');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (_) async => null,
+    );
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => throw MissingPluginException(),
+    );
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+    final window = _MobileWindowService();
+    await window.initialize();
+    addTearDown(window.dispose);
+    Future<void> report(Object value) => messenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(
+        MethodCall('statusBarHeightChanged', value),
+      ),
+      null,
+    );
+
+    await report(60);
+    expect(window.visibleStatusBarPixels?.value, 0);
+    // A missing native handler must still allow entry and exit via SystemChrome.
+    await window.setFullScreen(true);
+    await report(132.0);
+    await report(-1);
+    await report(double.nan);
+    await report('44');
+    expect(window.visibleStatusBarPixels?.value, 132);
+    await window.setFullScreen(false);
+    await report(132);
+    expect(window.visibleStatusBarPixels?.value, 0);
+    await window.setFullScreen(true);
+    expect(window.visibleStatusBarPixels?.value, 0);
+    await window.setFullScreen(false);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   for (final orientation in FullScreenOrientation.values) {

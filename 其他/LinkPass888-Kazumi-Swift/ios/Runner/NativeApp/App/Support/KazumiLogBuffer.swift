@@ -1,12 +1,3 @@
-//
-//  KazumiLogBuffer.swift
-//  Kazumi
-//
-//  os.Logger 的写入无法被 App 自身读回，而「运行日志」页需要可复制的文本，
-//  因此在关键路径（规则检索、选源、播放）额外写一份环形缓冲。
-//  使用 OSAllocatedUnfairLock 保护，Sendable 且不阻塞主线程。
-//
-
 import Foundation
 import os
 
@@ -38,7 +29,6 @@ final class KazumiLogBuffer: Sendable {
         let message: String
     }
 
-    /// 固定容量的环形桶：写满后原地覆盖最旧槽位，避免每次插入都 `removeFirst` 搬移整个数组。
     private struct RingBucket: Sendable {
         private var buffer: [Entry] = []
         private var nextWriteIndex: Int = 0
@@ -62,8 +52,7 @@ final class KazumiLogBuffer: Sendable {
         }
     }
 
-    /// 每个分类最多保留的条数，超出后丢弃最旧的记录。
-    private static let capacity = 200
+    private static let capacity = 1000
 
     private let storage = OSAllocatedUnfairLock(initialState: [Category: RingBucket]())
 
@@ -93,8 +82,6 @@ final class KazumiLogBuffer: Sendable {
     }
 }
 
-/// Pure text export of a chronological snapshot (or a category-filtered snapshot).
-/// Build one formatter per export, shared by all entries, without mutable global state.
 enum KazumiLogExport {
     static func text(from entries: [KazumiLogBuffer.Entry], timeZone: TimeZone = .current) -> String {
         let formatter = DateFormatter()
@@ -103,8 +90,6 @@ enum KazumiLogExport {
         formatter.timeZone = timeZone
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS Z"
 
-        // Keep snapshot order, including entries with equal timestamps. Prefix every
-        // physical line, including blank lines, so multiline messages remain traceable.
         return entries.flatMap { entry in
             let prefix = "[\(formatter.string(from: entry.timestamp))] "
             return entry.message
@@ -116,7 +101,6 @@ enum KazumiLogExport {
 }
 
 extension KazumiLogBuffer {
-    /// 记录规则检索结果（与 os.Logger 的输出并行写入缓冲）。
     static func plugin(_ message: String) {
         KazumiLog.plugin.info("\(message, privacy: .public)")
         shared.append(message, category: .plugin)

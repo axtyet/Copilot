@@ -1,5 +1,6 @@
 import '../../../domain/request_cancellation.dart';
 import '../../../domain/video.dart';
+import '../../../domain/media_cdn.dart';
 import '../../../domain/video_codec.dart';
 import '../../../domain/app_failure.dart';
 import '../../../domain/audio_normalization.dart';
@@ -18,7 +19,67 @@ final class PlaybackTrack {
     required this.codec,
     required this.bandwidth,
     this.embeddedAudioCodec,
+    this.addedRouteLabel,
+    this.directedRoutes = const {},
   });
+
+  factory PlaybackTrack.online({
+    required List<Uri> urls,
+    required MediaCdnPolicy preference,
+    required String codec,
+    required int bandwidth,
+  }) {
+    if (preference is DirectedTrafficCdn) {
+      final routes = preference.routes(urls);
+      return PlaybackTrack(
+        urls: List.unmodifiable(routes.keys),
+        codec: codec,
+        bandwidth: bandwidth,
+        directedRoutes: routes,
+      );
+    }
+    final ordered = preference.order(urls);
+    return PlaybackTrack(
+      urls: ordered,
+      codec: codec,
+      bandwidth: bandwidth,
+      addedRouteLabel: ordered.isEmpty || urls.contains(ordered.first)
+          ? null
+          : '手动镜像',
+    );
+  }
+
+  // A manual mirror can only prepend one address.
+  final String? addedRouteLabel;
+  final Map<Uri, DirectedRoute> directedRoutes;
+
+  bool isCompatible(Uri uri) => directedRoutes[uri]?.action.compatible == true;
+
+  bool fellBackToOrdinary(Uri? uri) =>
+      uri != null &&
+      directedRoutes.isNotEmpty &&
+      isCompatible(urls.first) &&
+      !isCompatible(uri);
+
+  String? routeLabel(Uri? selected) {
+    if (selected == null) return null;
+    final action = directedRoutes[selected]?.action;
+    if (action != null) {
+      return switch (action) {
+        DirectedAction.direct =>
+          isTfAddress(selected) ? '接口返回的 TF 线路' : '原始线路（规则允许直连）',
+        DirectedAction.proxy => 'B站 TF 代理',
+        DirectedAction.mirror => 'B站 TF 镜像',
+        DirectedAction.original => '普通线路（已回退）',
+        DirectedAction.unsupported => '普通线路（未匹配规则）',
+        DirectedAction.excluded => '普通线路（不适用）',
+      };
+    }
+    final origin = selected == urls.firstOrNull ? addedRouteLabel : null;
+    final label = isTfAddress(selected) ? 'TF 地址' : '未识别到 TF 标记';
+    return origin == null ? label : '$label（$origin）';
+  }
+
   final List<Uri> urls;
   final String codec;
   final String? embeddedAudioCodec;

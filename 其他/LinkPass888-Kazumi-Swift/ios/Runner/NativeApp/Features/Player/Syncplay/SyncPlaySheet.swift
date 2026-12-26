@@ -1,29 +1,15 @@
-//
-//  SyncPlaySheet.swift
-//  Kazumi
-//
-//  一起看（Syncplay）房间配置与成员面板。
-//  自动记住上次连接的服务器地址、房间名与昵称，并纳入设置备份。
-//
-
 import SwiftUI
 
 struct SyncPlaySheet: View {
     @Bindable var settings: SettingsStore
     @Binding var isPresented: Bool
     @Bindable var surface: PlayerSurfaceModel
-    /// 全屏抽屉的深色玻璃上：表单行改半透白，不要实底盖住
-    /// 玻璃（LP 2026-12-11）。居中面板为 false、行底色照旧系统。
     var onGlass = false
 
     private var rowBackground: Color {
-        // 非玻璃时取 groupedRow，与系统分组行同值（白／#1C1C1E）；
-        // 抽屉恒深色、半透（glassSurface），不要黑色实面。
         onGlass ? KazumiPalette.glassSurface : KazumiPalette.groupedRow(for: colorScheme)
     }
 
-    /// 分组标题/页脚直接压在玻璃上（抽屉恒深色）：用白色系
-    /// 次级色；居中面板照旧系统次级色。
     private var sectionCaptionColor: Color {
         onGlass ? KazumiPalette.glassSecondaryText : Color.secondary
     }
@@ -37,9 +23,6 @@ struct SyncPlaySheet: View {
     ]
 
     var body: some View {
-        // 不带 NavigationStack：面板挂播放页 overlay，内层导航
-        // 容器会与外层栈冲突把播放页 pop 掉（LP 2026-12-11）。
-        // 标题行自绘：抽屉居左、居中面板居中，关闭统一 X。
         VStack(spacing: 0) {
                 if onGlass {
                     PlayerDrawerHeader(
@@ -67,10 +50,6 @@ struct SyncPlaySheet: View {
         .playerPanelContentHeight(panelContentHeight)
     }
 
-    /// 居中面板期望高度（标题行 44 + 表单估算）：未连接
-    /// 表单三段约 500，已连接按成员数长，超过外壳上限
-    /// 表单内部滚动（LP 2026-12-11：竖屏弹窗太长）。
-    /// 估矮了也只是多滚一点，不截断；抽屉不读。
     private var panelContentHeight: CGFloat {
         if syncplay.isConnected {
             let membersHeight: CGFloat = syncplay.members.isEmpty

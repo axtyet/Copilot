@@ -84,13 +84,17 @@ struct ReaderBottomBar: View {
         var text: String? = nil
         let assetName: String
         let selectedAssetName: String
+        /// 没有经典位图资源的新候选功能改用 SF Symbol（经典与纸墨皮肤共用）。
+        var systemImage: String? = nil
         let isSelected: Bool
         var accessibilityID: String? = nil
         let action: () -> Void
 
-        /// 纸墨皮肤底栏图标的唯一解析入口：文字按钮保留文字，其余统一由资源名经 `InkReader.symbol(forAsset:)` 映射。
+        /// 纸墨皮肤底栏图标的唯一解析入口：文字按钮保留文字，有 SF Symbol 的直接使用，其余统一由资源名经 `InkReader.symbol(forAsset:)` 映射。
         var inkSymbol: String? {
-            text == nil ? InkReader.symbol(forAsset: assetName) : nil
+            if text != nil { return nil }
+            if let systemImage { return systemImage }
+            return InkReader.symbol(forAsset: assetName)
         }
     }
 
@@ -121,6 +125,7 @@ struct ReaderBottomBar: View {
                         title: item.title,
                         assetName: item.assetName,
                         selectedAssetName: item.selectedAssetName,
+                        systemImage: item.systemImage,
                         isSelected: item.isSelected,
                         action: item.action,
                         accessibilityID: item.accessibilityID

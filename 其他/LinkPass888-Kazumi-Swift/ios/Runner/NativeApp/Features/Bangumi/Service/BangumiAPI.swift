@@ -1,67 +1,33 @@
-//
-//  BangumiAPI.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/request/apis/bangumi_api.dart 与 lib/request/clients/bangumi_client.dart。
-//
-//  行为约定（与 Dart 版逐条对齐）：
-//  * UA 固定为 Bangumi 文档要求的 `Predidit/Kazumi/<版本> (Android) (...)`；
-//  * 超时沿用 NetworkConfig 默认值：连接 12s / 接收 12s；
-//  * 首页与搜索失败时不抛错，返回空结果（原实现 catch 后记日志）；
-//  * 访问加速按服务能力分三类（条目 / 时间表与榜单 / 搜索），各自选直连或镜像，
-//    路由分类见 `routedURL`；带令牌的请求与评论永远直连官方，令牌不进第三方。
-//
-
 import Foundation
 import os
 
-/// 与 lib/request/config/api_endpoints.dart 一致的端点表。
 enum BangumiEndpoints {
     static let apiDomain = "https://api.bgm.tv"
     static let apiNextDomain = "https://next.bgm.tv"
     static let mirrorDomain = "https://api.kazumi.fyi"
-    /// 社区镜像导航登记的两个 Bangumi API 公益节点（2026-12-16 实测）：
-    /// 只代理 v0（条目与无令牌搜索可用），p1 日历 / 趋势 / 详情 / 评论都没有。
     static let agmDomain = "https://api.agm.lat"
     static let chiiDomain = "https://api.chii.sarl"
 
-    /// 镜像可以接管的官方公开接口域（对应上游 `bangumiPublicApiHosts`）。
     static let publicHosts: Set<String> = ["api.bgm.tv", "next.bgm.tv"]
 
-    /// 番剧信息（next 版本带 info 与 metaTags）。
     static let infoByIDNext = "/p1/subjects/{0}"
-    /// 番剧信息（v0 版本支持 Bearer Token 读取受限条目）。
     static let infoByIDV0 = "/v0/subjects/{0}"
-    /// 条目搜索（支持 rank 排序与过滤器）。
     static let rankSearch = "/v0/search/subjects?limit={0}&offset={1}"
-    /// 每日放送。
     static let calendar = "/p1/calendar"
-    /// 番剧趋势。
     static let trendsNext = "/p1/trending/subjects"
-    /// Kazumi 镜像缓存榜单。
     static let mirrorPopularSubjects = "/kazumi/v1/popular/subjects"
-    /// Kazumi 镜像季度时间表。
     static let mirrorSeasonCalendar = "/kazumi/v1/calendar/season"
-    /// 剧集列表。
     static let episodes = "/v0/episodes"
-    /// 标记单集看到。
     static let setEpisode = "/v0/users/-/collections/-/episodes/{0}"
-    /// 关联条目（续集 / 前传 / 角色等）。
     static let relations = "/v0/subjects/{0}/subjects"
-    /// 角色列表。
     static let characters = "/v0/subjects/{0}/characters"
-    /// 制作人员（原作 / 导演 / 声优等）。
     static let staff = "/v0/subjects/{0}/persons"
-    /// 吐槽（评论），next 域。
     static let commentsNext = "/p1/subjects/{0}/comments?limit={1}&offset={2}"
 
-    /// 写收藏（追番状态 / 吐槽 / 评分）。与 Kazumi 2.4.6 一致：
-    /// 废弃 bgmapi 旧镜像域，统一直接走官方 apiDomain (api.bgm.tv)。
     @available(*, deprecated, message: "Use apiDomain instead")
     static let authMirrorDomain = "https://api.bgm.tv"
     static let setCollection = "/v0/users/-/collections/{0}"
 
-    /// 对应 ApiEndpoints.formatUrl。
     static func format(_ template: String, _ params: [CustomStringConvertible]) -> String {
         var url = template
         for (index, value) in params.enumerated() {
@@ -71,19 +37,12 @@ enum BangumiEndpoints {
     }
 }
 
-/// Bangumi 访问加速的一条线路：直连官方，或三个镜像之一。
-///
-/// 三个镜像的能力不一样，所以设置按服务分三类各选一条（见
-/// `BangumiAccelerationRoutes`）：api.kazumi.fyi 同时代理 api / next 公开接口并有
-/// 自有热门与季度缓存，但搜索与评论要上游 Kazumi AppId 签名、本应用没有内置凭据；
-/// api.agm.lat 与 api.chii.sarl 只代理 v0，搜索能用、p1 全没有。
 enum BangumiRoute: String, Sendable, CaseIterable, Hashable {
     case direct
     case kazumi
     case agm
     case chii
 
-    /// 镜像域名；直连没有固定域名，用请求原本的官方域，返回 nil。
     var mirrorHost: String? {
         switch self {
         case .direct: nil
@@ -93,7 +52,6 @@ enum BangumiRoute: String, Sendable, CaseIterable, Hashable {
         }
     }
 
-    /// 设置菜单里显示的短名：直连是词，镜像直接摆域名，用户对着导航能对上号。
     var shortTitle: String {
         switch self {
         case .direct: String(localized: "直连")
@@ -104,17 +62,11 @@ enum BangumiRoute: String, Sendable, CaseIterable, Hashable {
     }
 }
 
-/// 访问加速的三类服务。分类按「哪几个镜像能提供」切，不按页面切：
-/// 同一个详情页里 v0 分标签与 p1 补充信息就分属两类。
 enum BangumiServiceClass: Sendable, CaseIterable {
-    /// 三家都有的 v0 公开接口：条目详情、关联、角色、制作人员、剧集等。
     case subject
-    /// api.kazumi.fyi 独有：p1 日历、p1 趋势、p1 条目详情、热门与季度缓存。
     case timeline
-    /// api.agm.lat / api.chii.sarl 独有：搜索、收藏榜、综合排名的搜索 POST。
     case search
 
-    /// 这一类能选的线路。选了能力外的线路（旧备份写坏等）路由时按直连处理。
     var routes: [BangumiRoute] {
         switch self {
         case .subject: [.direct, .kazumi, .agm, .chii]
@@ -124,15 +76,11 @@ enum BangumiServiceClass: Sendable, CaseIterable {
     }
 }
 
-/// 三类服务各自选的线路，进程内一份，设置页写入、请求层读取。
 struct BangumiAccelerationRoutes: Sendable, Equatable {
     var subject: BangumiRoute
     var timeline: BangumiRoute
     var search: BangumiRoute
 
-    /// 旧版只有一个「番剧条目加速」开关：开着（或新装默认）时条目与时间表走
-    /// api.kazumi.fyi、搜索走 api.agm.lat——直连官方很多人用不了，公益节点慢
-    /// 也比搜不出来强；关着就三项全直连，尊重用户原来的选择。
     static func migrated(legacyMirrorEnabled: Bool) -> BangumiAccelerationRoutes {
         legacyMirrorEnabled
             ? BangumiAccelerationRoutes(subject: .kazumi, timeline: .kazumi, search: .agm)
@@ -147,13 +95,9 @@ struct BangumiAccelerationRoutes: Sendable, Equatable {
         }
     }
 
-    /// 热门与季度缓存接口只有 api.kazumi.fyi 有；时间表与榜单没选它时，
-    /// 调用方走官方回退（趋势 / 标签一页 / 搜索拼季度），不许偷偷用缓存接口。
     var usesKazumiCache: Bool { timeline == .kazumi }
 }
 
-/// 当前三类线路。设置还没读进来之前先按新装默认（镜像那套），
-/// SettingsStore 初始化完会把用户存的选择同步进来。
 enum BangumiAcceleration {
     private static let current = OSAllocatedUnfairLock(
         initialState: BangumiAccelerationRoutes.migrated(legacyMirrorEnabled: true)
@@ -169,20 +113,15 @@ enum BangumiAcceleration {
     }
 }
 
-/// 搜索结果页（对应 BangumiSearchPage）。
 struct BangumiSearchPage: Sendable {
     var items: [BangumiItem]
     var rawCount: Int
 }
 
-/// Bangumi 数据接口。对应 lib/request/apis/bangumi_api.dart。
-///
-/// 首页 / 搜索类接口沿袭原实现「失败返回空结果」的契约：
-/// 调用方只需要根据空列表展示错误态，不必再区分网络异常。
 enum BangumiAPI {
-    /// 与 NetworkConfig 默认值一致。
     private static let connectTimeout: TimeInterval = 12
     private static let receiveTimeout: TimeInterval = 12
+    private static let writeTimeout: TimeInterval = 30
 
     private static let sessionProvider = ProxyAwareURLSession {
         let config = URLSessionConfiguration.ephemeral
@@ -193,13 +132,20 @@ enum BangumiAPI {
         return config
     }
 
-    /// 代理变了就重建，见 `ProxyAwareURLSession`。
-    private static var session: URLSession { sessionProvider.session }
+    private static let writeSessionProvider = ProxyAwareURLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = writeTimeout
+        config.timeoutIntervalForResource = writeTimeout + connectTimeout
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        KazumiNetworkPolicy.applyProxy(to: config)
+        return config
+    }
 
-    /// 主动搜索解析到的受限条目。锁里只放 ID，不把模型扩成全局 `nsfw` 字段。
+    private static var session: URLSession { sessionProvider.session }
+    private static var writeSession: URLSession { writeSessionProvider.session }
+
     private static let nsfwSubjectIDs = OSAllocatedUnfairLock(initialState: Set<Int>())
     private static let searchIncludesNSFWBox = OSAllocatedUnfairLock(initialState: false)
-    /// `info(id:)` single-flight 去重表：同一条目并发请求复用同一个在途 Task。
     private static let inFlightInfo = OSAllocatedUnfairLock(
         initialState: [Int: Task<BangumiItem?, Never>]()
     )
@@ -220,7 +166,6 @@ enum BangumiAPI {
         nsfwSubjectIDs.withLock { $0.contains(id) }
     }
 
-    /// 普通条目保持匿名请求；已知受限条目，或匿名 404 时，再用 Token 重试。
     private static func getForSubject(
         _ url: String,
         subjectID: Int,
@@ -245,7 +190,6 @@ enum BangumiAPI {
         }
     }
 
-    /// `name_cn` 为空时，国创条目的原名本身可能就是中文；这种不能误删。
     static func hasChineseName(_ json: JSONValue) -> Bool {
         let snake = json["name_cn"].stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let camel = json["nameCN"].stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -274,8 +218,6 @@ enum BangumiAPI {
 
     // MARK: - 每日放送
 
-    /// 对应 getCalendar：返回 7 天的番剧，下标 0 为周一。
-    /// 成功后把原始 JSON 落盘（`TimelineCache`），冷启动时先用它铺。
     static func calendar() async -> [[BangumiItem]] {
         var result: [[BangumiItem]] = []
         do {
@@ -283,7 +225,6 @@ enum BangumiAPI {
             var rawDays: [JSONValue] = []
             for day in 1...7 {
                 let list = json["\(day)"].arrayValue ?? []
-                // 存原始条目（含 `subject` 那一层），读回来走同一套解析。
                 rawDays.append(.array(list))
                 result.append(list.compactMap { entry in
                     let subject = entry["subject"]
@@ -291,7 +232,6 @@ enum BangumiAPI {
                     return BangumiItem.fromJSON(subject)
                 })
             }
-            // 列表里已经拿到的条目记进缓存：点进详情页时先有内容可画。
             let flat = result.flatMap { $0 }
             await BangumiSubjectCache.shared.remember(flat)
             await TimelineCache.shared.storeCurrent(
@@ -307,8 +247,6 @@ enum BangumiAPI {
         return result
     }
 
-    /// 上周缓存的那份日历（不发请求）。冷启动先用它铺，网络回来再盖。
-    /// 返回 nil 表示没有可用缓存（从没成功拉过，或缓存是空的）。
     static func cachedCalendar() async -> [[BangumiItem]]? {
         let seasonStart = AnimeSeason.seasonRange(for: Date()).start
         guard let rawDays = await TimelineCache.shared.currentRawDays(seasonStart: seasonStart) else { return nil }
@@ -324,7 +262,6 @@ enum BangumiAPI {
 
     // MARK: - 推荐列表
 
-    /// 对应 getBangumiTrendsList：next.bgm.tv 的趋势榜，每页 24 条。
     static func trends(limit: Int = 24, offset: Int = 0, type: Int = 2) async -> [BangumiItem]? {
         do {
             let url = BangumiEndpoints.apiNextDomain + BangumiEndpoints.trendsNext
@@ -348,7 +285,6 @@ enum BangumiAPI {
         }
     }
 
-    /// 对应 getBangumiMirrorPopularSubjects：走 Kazumi 镜像缓存，支持标签。
     static func mirrorPopular(tag: String = "", limit: Int = 24, offset: Int = 0) async -> [BangumiItem]? {
         do {
             var components = URLComponents()
@@ -370,11 +306,6 @@ enum BangumiAPI {
         }
     }
 
-    /// 综合排名（原名「评分最高」）：官方搜索按 rank 升序的**固定区间**（不是随机名次）。
-    ///
-    /// 推荐页「综合排名」那行和它的列表页用这一个口子。原来的 `listByTag`
-    /// 按标签取的时候用的是随机名次（`Int.random(in: 1...8000)`），同一行两次
-    /// 打开内容不一样，Ato 定过这种不稳的源不能进首页。
     static func ranked(limit: Int = 10, offset: Int = 0) async -> [BangumiItem]? {
         let params = searchParams(
             keyword: "",
@@ -399,10 +330,6 @@ enum BangumiAPI {
         }
     }
 
-    /// 收藏榜：官方搜索按 heat 降序。
-    ///
-    /// next.bgm.tv 的 SubjectSearchSort 里 `heat` 的定义就是「收藏人数」，
-    /// 所以这是收藏总数榜——跟「本周热门」（趋势，正在涨的）不是一回事。
     static func collected(limit: Int = 10, offset: Int = 0) async -> [BangumiItem]? {
         let params = searchParams(keyword: "", sort: "heat")
         do {
@@ -422,7 +349,6 @@ enum BangumiAPI {
         }
     }
 
-    /// 对应 getBangumiList：按标签（或随机名次）从官方搜索接口取 100 条。
     static func listByTag(rank: Int = 2, tag: String = "") async -> [BangumiItem]? {
         let params = searchParams(
             keyword: "",
@@ -447,7 +373,6 @@ enum BangumiAPI {
 
     // MARK: - 搜索
 
-    /// 对应 buildBangumiSearchParams。
     static func searchParams(
         keyword: String,
         tags: [String] = [],
@@ -464,7 +389,6 @@ enum BangumiAPI {
             "tag": .array(tags.map { JSONValue.string($0) }),
             "rank": .array(rank.map { JSONValue.string($0) }),
         ]
-        // Bangumi v0：省略 nsfw 才是全年龄 + 受限条目；true 会变成只看受限条目。
         if !includeNSFW {
             filter["nsfw"] = .bool(false)
         }
@@ -488,7 +412,6 @@ enum BangumiAPI {
         ])
     }
 
-    /// 对应 bangumiSearch：只保留有中文名的条目，rawCount 用于判断是否还有下一页。
     static func search(
         keyword: String,
         tags: [String] = [],
@@ -523,7 +446,6 @@ enum BangumiAPI {
                 guard useAuth,
                       case let .badResponse(status, _, _) = error,
                       status == 401 || status == 403 else { throw error }
-                // Token 过期不能把普通搜索也拖死：退回匿名参数与匿名请求。
                 let anonymousParams = searchParams(
                     keyword: keyword,
                     tags: tags,
@@ -538,7 +460,6 @@ enum BangumiAPI {
             let raw = json["data"].arrayValue ?? []
             var items: [BangumiItem] = []
             for entry in raw {
-                // 不改 BangumiItem 的模型：直接用原始 JSON 判断真实的中文名和 NSFW 标记。
                 guard hasChineseName(entry) else { continue }
                 let item = BangumiItem.fromJSON(entry)
                 if entry["nsfw"].boolValue == true {
@@ -554,8 +475,6 @@ enum BangumiAPI {
         }
     }
 
-    /// 普通条目优先走匿名 next 接口；受限条目用 Token 走 v0。
-    /// 同一 `id` 的并发请求通过 `inFlightInfo` 合并为单次网络请求（single-flight）。
     static func info(id: Int) async -> BangumiItem? {
         let task: Task<BangumiItem?, Never> = inFlightInfo.withLock { map in
             if let existing = map[id] {
@@ -614,7 +533,6 @@ enum BangumiAPI {
                 KazumiLog.network.error("Resolve bangumi item returned no title for id \(id, privacy: .public)")
                 return nil
             }
-            // v0 详情缺少 next 的 info/metaTags，不把半份数据写进完整详情缓存。
             if !usedV0 {
                 await BangumiSubjectCache.shared.store(info: json, for: id)
             }
@@ -627,7 +545,6 @@ enum BangumiAPI {
 
     // MARK: - 详情页分标签
 
-    /// 对应 getBangumiRelationsByID：关联条目（续集 / 前传 / 角色…）。
     static func relations(subjectID: Int) async -> [BangumiRelationItem] {
         do {
             let url = BangumiEndpoints.format(
@@ -642,7 +559,6 @@ enum BangumiAPI {
         }
     }
 
-    /// 对应 getCharatersByBangumiID：角色列表。
     static func characters(subjectID: Int) async -> [BangumiCharacterItem] {
         do {
             let url = BangumiEndpoints.format(
@@ -657,7 +573,6 @@ enum BangumiAPI {
         }
     }
 
-    /// 对应 getBangumiStaffByID：制作人员。
     static func staff(subjectID: Int) async -> [BangumiStaffItem] {
         do {
             let url = BangumiEndpoints.format(
@@ -672,7 +587,6 @@ enum BangumiAPI {
         }
     }
 
-    /// 对应 getBangumiCommentsByID：吐槽列表（next 域，一次 20 条）。
     static func comments(subjectID: Int, limit: Int = 20, offset: Int = 0) async -> BangumiCommentPage {
         do {
             let url = BangumiEndpoints.format(
@@ -691,8 +605,6 @@ enum BangumiAPI {
         }
     }
 
-    /// 对应 `getBangumiEpisodeByID`：取某条番某话在 Bangumi 上的 episodeId。
-    /// 失败时返回 nil，调用方就退回整部番的吐槽。
     static func episodeID(subjectID: Int, episode: Int) async -> Int? {
         let url = BangumiEndpoints.apiDomain + BangumiEndpoints.episodes
         let query = [
@@ -714,13 +626,11 @@ enum BangumiAPI {
         }
     }
 
-    /// 对应 `getBangumiCommentsByEpisodeID`：单集评论（next 域，整集返回为数组）。
     static func episodeComments(episodeID: Int) async -> BangumiCommentPage {
         let url = BangumiEndpoints.apiNextDomain + "/p1/episodes/\(episodeID)/comments"
         do {
             let json = try await get(url)
             let list = json.arrayValue ?? json["data"].arrayValue ?? []
-            // next 域的单集评论目前直接返回数组，total 以 count 为准
             return BangumiCommentPage(
                 items: list.map(BangumiCommentItem.fromJSON),
                 total: json["total"].intValue ?? list.count
@@ -735,10 +645,6 @@ enum BangumiAPI {
 
     // MARK: - 写收藏 / 吐槽
 
-    /// 对应 addOrUpdateBangumiEvaluationBySubjectID：把「追番状态 + 吐槽 + 评分」
-    /// 写回 Bangumi（抛错版，供同步引擎与 UI 获取具体失败原因）。
-    ///
-    /// 与 Kazumi 2.4.6 一致：直接走官方 apiDomain (api.bgm.tv) 并带 Bearer 令牌。
     static func updateCollectionThrows(
         subjectID: Int,
         type: CollectType,
@@ -746,10 +652,10 @@ enum BangumiAPI {
         rate: Int? = nil
     ) async throws {
         guard let bangumiType = type.bangumiCollectionType else {
-            throw NetworkError.transport(String(localized: "Bangumi 不支持在 App 内取消追番，请到网站删除"))
+            throw BangumiWriteError.unsupportedCollectType
         }
         guard accessToken != nil else {
-            throw NetworkError.transport(String(localized: "未配置 Bangumi 访问令牌"))
+            throw BangumiWriteError.missingToken
         }
         var body: [String: JSONValue] = ["type": .int(bangumiType)]
         if let comment { body["comment"] = .string(comment) }
@@ -758,11 +664,10 @@ enum BangumiAPI {
             BangumiEndpoints.apiDomain + BangumiEndpoints.setCollection,
             [subjectID]
         )
-        _ = try await post(url, body: .object(body), requiresAuth: true)
+        _ = try await post(url, body: .object(body), requiresAuth: true, isWrite: true)
         KazumiLog.network.debug("Update bangumi collection: \(subjectID, privacy: .public)")
     }
 
-    /// 写回 Bangumi，失败时记日志并返回 false。
     static func updateCollection(
         subjectID: Int,
         type: CollectType,
@@ -787,7 +692,6 @@ enum BangumiAPI {
 
     // MARK: - 剧集
 
-    /// 对应 getBangumiEpisodesByID：每页 100 条，按 total 续抓。
     static func episodes(subjectID: Int) async -> [BangumiEpisode] {
         var episodes: [BangumiEpisode] = []
         var raw: [JSONValue] = []
@@ -827,14 +731,12 @@ enum BangumiAPI {
 
     // MARK: - 季度时间表
 
-    /// 对应 getCalendarBySearch：按季度日期区间抓取并放进 7 天的桶里。
     static func calendarBySearch(dateRange: [String], limit: Int, offset: Int) async -> [[BangumiItem]] {
         var items: [BangumiItem] = []
         var filter: [String: JSONValue] = [
             "type": .array([JSONValue.int(2)]),
             "tag": .array([JSONValue.string("日本")]),
             "rank": .array([JSONValue.string(">0"), JSONValue.string("<=99999")]),
-            // 只有用户主动搜索才放开；时间表保持匿名并排除 NSFW。
             "nsfw": .bool(false),
         ]
         if dateRange.count == 2 {
@@ -866,7 +768,6 @@ enum BangumiAPI {
         }
     }
 
-    /// 整季日历（官方搜索 4 页并发）：按页序合并为 7 天桶并写入 `TimelineCache.storeSeason`。
     static func seasonCalendarBySearch(start: String, end: String) async -> [[BangumiItem]] {
         let pageCount = 4
         let limit = 20
@@ -948,7 +849,6 @@ enum BangumiAPI {
         }
     }
 
-    /// 对应 getBangumiMirrorSeasonCalendar：镜像按 start / end 返回 7 天分组，并写入 `TimelineCache`。
     static func mirrorSeasonCalendar(start: String, end: String) async -> [[BangumiItem]] {
         do {
             var components = URLComponents()
@@ -983,17 +883,6 @@ enum BangumiAPI {
 
     // MARK: - 加速路由
 
-    /// 请求层统一改写地址：详情页各分标签与首页 / 时间表走同一套规则，
-    /// 设置里三类线路各管一段，分类在这里一处定死：
-    ///
-    /// * `requiresAuth`：带用户令牌的请求（收藏、单集进度、`/v0/me` 等）
-    ///   永远直连官方，令牌不交给任何第三方镜像；
-    /// * 评论三类 p1 接口：三个镜像都用不了（kazumi 要签名，agm / chii 没代理 p1），
-    ///   永远直连官方 next 域；
-    /// * 搜索 POST（无令牌）：走「搜索加速」选的线路；
-    /// * 其余 p1 公开接口（日历 / 趋势 / 条目详情）：走「时间表与榜单加速」；
-    /// * v0 公开接口：走「番剧条目加速」；
-    /// * 认不出的路径保持官方地址，不猜它属于哪一类。
     static func routedURL(
         _ url: URL,
         method: String,
@@ -1007,8 +896,6 @@ enum BangumiAPI {
               let service = serviceClass(method: method, path: url.path)
         else { return url }
         let route = routes.route(for: service)
-        // 存进来的值若不在这一类能选的范围里（旧备份写坏等），按直连处理，
-        // 不把请求发去一个根本提供不了这类服务的域名。
         guard service.routes.contains(route),
               let mirrorHost = route.mirrorHost,
               let source = URLComponents(url: url, resolvingAgainstBaseURL: false)
@@ -1016,14 +903,11 @@ enum BangumiAPI {
         var target = URLComponents()
         target.scheme = "https"
         target.host = mirrorHost
-        // `URL` 本身没有 `percentEncodedPath` / `percentEncodedQuery`；
-        // 从 `URLComponents` 取，才能把已编码的路径与查询原样搬过去。
         target.percentEncodedPath = source.percentEncodedPath
         target.percentEncodedQuery = source.percentEncodedQuery
         return target.url ?? url
     }
 
-    /// 一条请求属于哪一类服务；认不出返回 nil，调用方保持官方地址。
     static func serviceClass(method: String, path: String) -> BangumiServiceClass? {
         if method == "POST", path == "/v0/search/subjects" { return .search }
         if path.hasPrefix("/p1/") { return .timeline }
@@ -1031,7 +915,6 @@ enum BangumiAPI {
         return nil
     }
 
-    /// 评论三类（条目 / 单集 / 角色吐槽）：永远直连官方，不进任何一类菜单。
     static func isCommentPath(_ path: String) -> Bool {
         (path.hasPrefix("/p1/subjects/") && path.hasSuffix("/comments"))
             || (path.hasPrefix("/p1/episodes/") && path.hasSuffix("/comments"))
@@ -1040,14 +923,6 @@ enum BangumiAPI {
 
     // MARK: - 延迟探针
 
-    /// 设置菜单展开时测一条线路通不通、往返多少毫秒。
-    ///
-    /// 每一类拿一个代表接口真测（搜索类发 limit=1 的真搜索 POST），
-    /// 不拿根路径的 404 糊弄——测的得是用户选了之后真正会走的那条路。
-    /// 成功也不能只看 HTTP 状态码：api.chii.sarl 的不存在路径是 HTTP 200
-    /// 但响应体 `code: 404`，所以还要看响应体里有没有预期的数据字段。
-    /// 探针带与真实请求相同的 UA、走同一份带代理的 session，
-    /// 不然测出来的延迟和实际用的不是一条路。3 秒不上就算不通。
     static func measureLatency(
         service: BangumiServiceClass,
         route: BangumiRoute
@@ -1086,7 +961,6 @@ enum BangumiAPI {
         case .search:
             host = route.mirrorHost ?? "api.bgm.tv"
             path = "/v0/search/subjects?limit=1&offset=0"
-            // 与真实搜索同形状，只是只要一条：探针不该给公益节点添负担。
             body = searchParams(keyword: "", sort: "heat")
         }
         guard let url = URL(string: "https://\(host)\(path)") else { return nil }
@@ -1107,8 +981,6 @@ enum BangumiAPI {
 
     // MARK: - HTTP
 
-    /// 对应 BangumiClient.get。
-    /// `requiresAuth` 默认 `false`：公开接口不带令牌（见 `send` 里那段注释）。
     private static func get(
         _ url: String,
         query: [URLQueryItem] = [],
@@ -1117,22 +989,22 @@ enum BangumiAPI {
         try await send(url, method: "GET", query: query, body: nil, requiresAuth: requiresAuth)
     }
 
-    /// 对应 BangumiClient.post。
     private static func post(
         _ url: String,
         body: JSONValue,
-        requiresAuth: Bool = false
+        requiresAuth: Bool = false,
+        isWrite: Bool = false
     ) async throws -> JSONValue {
-        try await send(url, method: "POST", query: [], body: body, requiresAuth: requiresAuth)
+        try await send(url, method: "POST", query: [], body: body, requiresAuth: requiresAuth, isWrite: isWrite)
     }
 
-    /// 对应 BangumiClient.put（原版「单集进度」那条专用）。
     private static func put(
         _ url: String,
         body: JSONValue,
-        requiresAuth: Bool = false
+        requiresAuth: Bool = false,
+        isWrite: Bool = false
     ) async throws -> JSONValue {
-        try await send(url, method: "PUT", query: [], body: body, requiresAuth: requiresAuth)
+        try await send(url, method: "PUT", query: [], body: body, requiresAuth: requiresAuth, isWrite: isWrite)
     }
 
     private static func send(
@@ -1140,7 +1012,8 @@ enum BangumiAPI {
         method: String,
         query: [URLQueryItem],
         body: JSONValue?,
-        requiresAuth: Bool = false
+        requiresAuth: Bool = false,
+        isWrite: Bool = false
     ) async throws -> JSONValue {
         guard var components = URLComponents(string: url) else {
             throw NetworkError.transport(String(localized: "Bangumi 接口地址无效: \(String(describing: url))"))
@@ -1151,13 +1024,11 @@ enum BangumiAPI {
         guard let finalURL = components.url else {
             throw NetworkError.transport(String(localized: "Bangumi 接口地址无效: \(String(describing: url))"))
         }
-        // 加速线路在请求层统一生效：详情页各分标签与首页 / 时间表走同一套分类。
         let routedURL = routedURL(finalURL, method: method, requiresAuth: requiresAuth)
 
         var request = URLRequest(url: routedURL)
         request.httpMethod = method
-        request.timeoutInterval = receiveTimeout
-        // 头名与顺序对齐 http_headers.dart 的 bangumiHTTPHeader。
+        request.timeoutInterval = isWrite ? writeTimeout : receiveTimeout
         request.setValue(
             "Predidit/Kazumi/\(KazumiAppInfo.version) (Android) (https://github.com/Predidit/Kazumi)",
             forHTTPHeaderField: "user-agent"
@@ -1171,15 +1042,16 @@ enum BangumiAPI {
             request.httpBody = Data(body.serialized(pretty: false).utf8)
         }
 
-        // notice 级而不是 debug：debug 不落盘，出问题时抓不到；这一行只有方法、地址和「带没带令牌」，不含令牌本身。
         KazumiLog.network.notice("\(method, privacy: .public) \(routedURL.absoluteString, privacy: .public) auth=\(Self.authState, privacy: .public)")
 
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            let activeSession = isWrite ? writeSession : session
+            (data, response) = try await activeSession.data(for: request)
         } catch let error as URLError {
             if error.code == .cancelled { throw NetworkError.cancelled }
+            if error.code == .timedOut { throw NetworkError.timeout(error.localizedDescription) }
             throw NetworkError.transport(error.localizedDescription)
         } catch {
             throw NetworkError.transport(error.localizedDescription)
@@ -1192,13 +1064,6 @@ enum BangumiAPI {
         guard (200..<300).contains(http.statusCode) else {
             throw NetworkError.badResponse(status: http.statusCode, body: text, headers: [:])
         }
-        // 2xx 但响应体是空的，是成功，不是解析失败。
-        //
-        // 写接口就是这样回的：`POST /v0/users/-/collections/{id}` 返回 202 Accepted、
-        // 一个字节都没有（LP 3568 的抓包）。原版 main 那边 `post` 只把 `response.data`
-        // 递出去，空的就当没有，状态码过了就算成功；这里原先无条件解码，
-        // 空 body 抛错，于是 Bangumi 明明改好了，本机却回滚并报「同步失败」。
-        // 评分、吐槽、单集进度走的是同一个 `send`，一起靠这一处兜住。
         if data.isEmpty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return .null
         }
@@ -1209,7 +1074,6 @@ enum BangumiAPI {
         }
     }
 
-    /// Bangumi 访问令牌由设置页写入；为空时不带 Authorization。
     private static let accessTokenBox = OSAllocatedUnfairLock<String>(initialState: "")
 
     static var accessToken: String? {
@@ -1220,10 +1084,6 @@ enum BangumiAPI {
         set { accessTokenBox.withLock { $0 = newValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" } }
     }
 
-    /// 「检查令牌」的结果。
-    ///
-    /// 从 Bangumi 错误响应体里取服务端给的原因（`description`，退回 `title`）。
-    /// 403 时原因在账号不在令牌（邮箱未验证、封禁），透传给用户才知道该干什么。
     static func serverDescription(from body: String) -> String? {
         guard let data = body.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -1234,27 +1094,13 @@ enum BangumiAPI {
         return nil
     }
 
-    /// 这个类型的意义在于把「令牌到底有没有穿到请求层」变成用户看得见的一件事：
-    /// 用户自己粘的令牌，粘错了只会看到一片空白，分不清是令牌错、网络错还是 App 坏。
     enum TokenCheckResult: Sendable {
-        /// 连上了，附用户名（昵称优先，没有昵称时退回用户名）、Bangumi 的数字用户 ID，
-        /// 以及服务器给的原始用户名（同步引擎拼收藏列表地址要用它，见交接文档）。
-        ///
-        /// ID 只从这里来：它是在替令牌担保「你是谁」，所以不许本地方便行事存一个。
         case ok(name: String, id: String, username: String)
-        /// 没填令牌，本地就直接停了，没有发出请求。
         case missing
-        /// 服务器拒绝了这串令牌（401/403）。403 时附带服务端给的原因
-        /// （如邮箱未验证、账号封禁），没有就为 nil。
         case rejected(String?)
-        /// 请求根本没走通（断网、超时、DNS 等）。
         case unreachable(String)
     }
 
-    /// 拿当前令牌请求自己的用户信息（`/v0/me`）。
-    ///
-    /// 走的是和别的接口同一个 `send`，所以 `Authorization` 头的拼接方式与真实请求完全一致；
-    /// 能拿到用户名，就说明令牌确实穿过了请求层。
     static func checkToken() async -> TokenCheckResult {
         guard accessToken != nil else { return .missing }
         do {
@@ -1268,8 +1114,6 @@ enum BangumiAPI {
             let nickname = json["nickname"].stringValue
             let username = json["username"].stringValue
             let name = (nickname?.isEmpty == false ? nickname : username) ?? ""
-            // 6 位数字 ID：返回里没有它的时候给空串，由界面那行显示「无法确认」——
-            // 空着不留上一次的值，免得屏幕替一个坏令牌担保身份。
             let id = json["id"].intValue.map(String.init) ?? ""
             return .ok(
                 name: name.isEmpty ? String(localized: "（未返回用户名）") : name,
@@ -1288,14 +1132,8 @@ enum BangumiAPI {
 
     // MARK: - 追番同步（收藏列表 / 单集标记）
 
-    /// 用户在 Bangumi 上的一条收藏状态。
-    ///
-    /// 对应 lib/modules/bangumi/bangumi_collection.dart：只留同步引擎要用的字段。
-    /// 远端条目要落进本地收藏库，所以这里也把条目的展示信息一起带回来，
-    /// 否则「补全本地缺失状态」只能写一个没有名字的空壳。
     struct RemoteCollection: Sendable {
         var subjectID: Int
-        /// Bangumi 的收藏类型：1 想看 / 2 看过 / 3 在看 / 4 搁置 / 5 抛弃。
         var type: Int
         var updatedAt: Date
         var name: String
@@ -1312,8 +1150,6 @@ enum BangumiAPI {
             let subject = json["subject"]
             let id = subject["id"].intValue ?? json["subject_id"].intValue ?? 0
             guard id > 0 else { return nil }
-            // updated_at 是「最新优先」比较用的时间；缺了就跳过这一条，
-            // 不能拿当前时间去顶——那会让它凭空赢下每一次冲突（原版同样跳过）。
             guard let raw = json["updated_at"].stringValue,
                   let updatedAt = DateTimeHelper.parseISO(raw) else { return nil }
             self.subjectID = id
@@ -1331,12 +1167,6 @@ enum BangumiAPI {
         }
     }
 
-    /// 拉取某个用户的全部番剧收藏（`subject_type=2`，只看番剧）。
-    ///
-    /// 对应 getBangumiCollectibles：按 `total` 一页页续抓，进度用
-    /// 「正在拉取 Bangumi 收藏」报出去。原版并发 3 页、限速 200ms；
-    /// 这里改成顺序一页一页拉并保持 200ms 间隔 —— 收藏通常只有几百条，
-    /// 页数很少，少一层并发就少一处可以出错的地方。
     static func remoteCollections(
         username: String,
         limit: Int = 50,
@@ -1382,21 +1212,15 @@ enum BangumiAPI {
         return collected
     }
 
-    /// 标记单集的结果。对应 bangumi_progress_service.dart 的 MarkResult。
     enum MarkOutcome: Sendable {
         case ok
-        /// 番剧还没收藏（接口回 400）：要先收成「在看」再重试。
         case notCollected
-        /// 令牌无效（401），或账号被服务端拒绝（403，附带原因如邮箱未验证）。
         case unauthorized(String?)
-        /// 这一集在 Bangumi 上不存在（404），重试也没用。
         case rejected
+        case rejectedRequest(String)
         case failed(String)
     }
 
-    /// 把一集在 Bangumi 上标为「看过」（`type = 2`）。
-    ///
-    /// 供「自动标记看过」与手动单集标记使用：番剧本身还没收藏时接口会回 400。
     static func markEpisodeWatched(episodeID: Int) async -> MarkOutcome {
         guard accessToken != nil else { return .unauthorized(nil) }
         let url = BangumiEndpoints.format(
@@ -1404,8 +1228,7 @@ enum BangumiAPI {
             [episodeID]
         )
         do {
-            // **必须 PUT**：这条接口只认 PUT，POST 回 404（"This is default response…"）。
-            _ = try await put(url, body: .object(["type": .int(2)]), requiresAuth: true)
+            _ = try await put(url, body: .object(["type": .int(2)]), requiresAuth: true, isWrite: true)
             return .ok
         } catch let error as NetworkError {
             if case let .badResponse(status, body, _) = error {
@@ -1415,7 +1238,11 @@ enum BangumiAPI {
                 case 401: return .unauthorized(nil)
                 case 403: return .unauthorized(serverDescription(from: body))
                 case 404: return .rejected
-                default: return .failed("HTTP \(status)")
+                default:
+                    if (400..<500).contains(status), status != 408, status != 429 {
+                        return .rejectedRequest("HTTP \(status)")
+                    }
+                    return .failed("HTTP \(status)")
                 }
             }
             KazumiLog.network.error(
@@ -1430,24 +1257,22 @@ enum BangumiAPI {
         }
     }
 
-    /// 查询单集在 Bangumi 上的收藏状态：`type == 2` 表示已看过。
-    static func isEpisodeWatched(episodeID: Int) async -> Bool? {
-        guard accessToken != nil else { return nil }
-        let url = BangumiEndpoints.format(
-            BangumiEndpoints.apiDomain + BangumiEndpoints.setEpisode,
-            [episodeID]
-        )
-        do {
-            let json = try await get(url, requiresAuth: true)
-            return json["type"].intValue == 2
-        } catch {
-            return nil
-        }
-    }
-
-    /// 发出的请求究竟带没带令牌，只用于排查：只报是否带上与长度，绝不输出令牌本身。
     private static var authState: String {
         guard let token = accessToken, !token.isEmpty else { return "none" }
         return "bearer(\(token.count))"
+    }
+}
+
+enum BangumiWriteError: Error, LocalizedError, Sendable {
+    case unsupportedCollectType
+    case missingToken
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedCollectType:
+            return String(localized: "Bangumi 不支持在 App 内取消追番，请到网站删除")
+        case .missingToken:
+            return String(localized: "未配置 Bangumi 访问令牌")
+        }
     }
 }

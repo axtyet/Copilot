@@ -21,6 +21,7 @@ import { flattenUniqueEntries } from "@/lib/entry-pagination";
 import { cn } from "@/lib/utils";
 import { EntryListHeader } from "@/components/entry-list/EntryListHeader";
 import { MobileDocumentHeader } from "@/components/layout/MobileDocumentHeader";
+import { MobilePullToRefresh } from "@/components/mobile/MobilePullToRefresh";
 import { useEntryListScrollSurface } from "@/components/entry-list/scroll-surface";
 import { useScrollMarkRead } from "@/components/entry-list/useScrollMarkRead";
 import {
@@ -325,6 +326,14 @@ export function PodcastList({
           onSearchClick={onSearchClick}
         />
       </MobileDocumentHeader>
+
+      <MobilePullToRefresh
+        enabled={Boolean(usesDocumentScroll && isActive)}
+        isRefreshing={isRefreshing}
+        onRefresh={onRefresh}
+        progressTotal={isRefreshing ? refreshTotal : 0}
+        progressCompleted={refreshCompleted}
+      />
 
       <div
         ref={scrollContainerRef}

@@ -15,7 +15,11 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 /** Owns immersive bars and observes physical rotation independently of UI locks. */
-class MobileWindowHandler(private val activity: Activity, messenger: BinaryMessenger) : EventChannel.StreamHandler {
+class MobileWindowHandler(
+    private val activity: Activity,
+    messenger: BinaryMessenger,
+    setTaskTitle: (String) -> Unit,
+) : EventChannel.StreamHandler {
     private val events = EventChannel(messenger, "bilisail/device_orientation")
     private val commands = MethodChannel(messenger, "bilisail/mobile_window")
     private val handler = Handler(Looper.getMainLooper())
@@ -71,7 +75,10 @@ class MobileWindowHandler(private val activity: Activity, messenger: BinaryMesse
     init {
         events.setStreamHandler(this)
         commands.setMethodCallHandler { call, result ->
-            if (call.method != "setFullScreen") {
+            if (call.method == "setTitle" && call.arguments is String) {
+                setTaskTitle(call.arguments as String)
+                result.success(null)
+            } else if (call.method != "setFullScreen") {
                 result.notImplemented()
             } else if (call.arguments !is Boolean) {
                 result.error("invalid_argument", "Expected fullscreen flag", null)

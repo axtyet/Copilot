@@ -1,6 +1,8 @@
 import { lazy, Suspense, useMemo } from "react";
 import { useEntry } from "@/hooks/useEntries";
 import { useFeeds } from "@/hooks/useFeeds";
+import { useReadDecisionSetting } from "@/hooks/useReadDecisionSetting";
+import type { ListViewType } from "@/types/api";
 import { VideoDetail } from "@/components/video";
 import { PodcastDetail } from "@/components/podcast";
 import { recommendEntryKind } from "./RecommendEntryCard";
@@ -44,8 +46,9 @@ function RecommendedDetailFallback() {
 /**
  * 推荐视图点击条目后的详情：按被点条目所属订阅类型，复用该类型视图的详情样式——
  * 视频 → VideoDetail；播客 → PodcastDetail；文章 / 社媒 / 通知 / 图片 → EntryContent
- * （contentType 传条目自身类型决定页头与排版；已读判定通过 readDecisionView="recommended"
- *  按推荐视图自己的「已读判定」解析，不受条目所属类型视图的设置影响）。
+ * （contentType 传条目自身类型决定页头与排版；已读判定默认传 readDecisionView="recommended"
+ *  按推荐视图自己的「已读判定」解析；推荐视图选「跟随所属视图」时改传条目所属类型视图，
+ *  让详情按该类型视图自己的已读判定解析）。
  */
 export function RecommendedDetail({
   entryId,
@@ -60,6 +63,7 @@ export function RecommendedDetail({
 }: RecommendedDetailProps) {
   const { data: entry, isError } = useEntry(entryId);
   const { data: feeds = [] } = useFeeds();
+  const { getDecision } = useReadDecisionSetting();
   const feed = useMemo(
     () => (entry ? feeds.find((item) => item.id === entry.feedId) : undefined),
     [entry, feeds],
@@ -88,13 +92,17 @@ export function RecommendedDetail({
   }
 
   const kind = recommendEntryKind(feed);
+  // 推荐视图选「跟随所属视图」→ 详情按条目所属内容类型视图自己的已读判定解析；
+  // 其它档位仍按推荐视图自己的已读判定解析。
+  const detailReadDecisionView: ListViewType =
+    getDecision("recommended") === "followEntryView" ? kind : "recommended";
   if (kind === "video") {
     return (
       <VideoDetail
         entryId={entryId}
         onBack={onBack}
         isMobile={isMobile}
-        readDecisionView="recommended"
+        readDecisionView={detailReadDecisionView}
       />
     );
   }
@@ -105,7 +113,7 @@ export function RecommendedDetail({
         onBack={onBack}
         isMobile={isMobile}
         onSelectFeedFromEntry={onSelectFeedFromEntry}
-        readDecisionView="recommended"
+        readDecisionView={detailReadDecisionView}
       />
     );
   }
@@ -116,7 +124,7 @@ export function RecommendedDetail({
         key={kind}
         entryId={entryId}
         contentType={kind}
-        readDecisionView="recommended"
+        readDecisionView={detailReadDecisionView}
         isMobile={isMobile}
         onBack={onBack}
         tocSide={tocSide}

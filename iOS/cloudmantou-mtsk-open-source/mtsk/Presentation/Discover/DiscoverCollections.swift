@@ -666,6 +666,15 @@ struct DiscoverCollectionListPage: View {
             fullScreenBack: FullScreenBackAction(guardState: swipeBackGuard, fallback: { dismiss() })
         )
         .task { if items.isEmpty { await loadNextPage() } }
+        .onChangeCompat(of: viewModel.curatedReloadRevision) { _ in
+            // 旧页镜像后台校验发现新内容（或书源刷新）后，列表页从第一页重新加载。
+            guard !isLoading else { return }
+            items = []
+            page = 0
+            canLoadMore = true
+            failed = false
+            Task { await loadNextPage() }
+        }
     }
 
     /// 沉浸式悬浮顶栏：返回、标题、列表/封面切换，样式随当前主题的发现页组件族取色。

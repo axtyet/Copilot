@@ -1,33 +1,49 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 阅读器的「背景」面板：纸张 / 纯色 / 我的图片三栏，每格是一张 3:4 小纸样，
-/// 中间一个「文」字用这张纸配套的正文颜色写，选中的描一圈陶土色。
-/// 「我的图片」支持直接点「添加」导入（相册 / 文件 / XMS 主题）及长按缩略图导出或删除。
+/// 阅读器的「主题与背景」面板内容：纯色 / 纸张 / 我的图片三栏，每格是一张 3:4 小纸样，
+/// 中间一个「文」字用当前生效配色主题的正文颜色写，选中的描一圈陶土色。
+/// - 纯色页只列当前生效明暗的配色主题；选择后只改该模式的主题槽并清空壁纸。
+/// - 纸张 / 我的图片是独立壁纸：任何明暗都列出，预览按当前模式浓度叠图；选择只改壁纸。
+/// - 「我的图片」支持直接点「添加」导入（相册 / 文件）及长按缩略图删除。
 struct ReaderBackgroundGrid: View {
-    let selected: ReaderThemeOption
-    let papers: [ReaderThemeOption]
-    let plain: [ReaderThemeOption]
-    let imported: [ReaderThemeOption]
-    let onSelect: (ReaderThemeOption) -> Void
+    struct Item: Identifiable {
+        enum Kind {
+            case colorTheme(ReaderColorTheme)
+            case wallpaper(ReaderWallpaper)
+        }
+
+        let id: String
+        let storageIndex: Int
+        /// 用于绘制预览的组合外观（配色 + 当前模式适配后的壁纸浓度）。
+        let option: ReaderThemeOption
+        let title: String
+        let requiresPro: Bool
+        let kind: Kind
+        let importedTheme: ReaderImportedTheme?
+    }
+
+    let selectedColorThemeIndex: Int?
+    let selectedWallpaperIndex: Int?
+    let colorThemes: [Item]
+    let papers: [Item]
+    let imported: [Item]
+    let onSelectColorTheme: (ReaderColorTheme) -> Void
+    let onSelectWallpaper: (ReaderWallpaper) -> Void
     var scopeNotice: String? = nil
     var onError: ((String) -> Void)? = nil
 
     enum Tab: String, CaseIterable, Identifiable {
-        case paper = "纸张", plain = "纯色", mine = "我的图片"
+        case plain = "纯色", paper = "纸张", mine = "我的图片"
         var id: String { rawValue }
     }
 
     @ObservedObject private var library = ReaderAppearanceLibrary.shared
     @State private var tab: Tab?
     @State private var showsImportChoices = false
-    @State private var importTarget: ReaderAppearanceImportTarget = .image
     @State private var importingFile = false
     @State private var importingPhoto = false
     @State private var pickedPhoto: Result<Data, Error>?
-    @State private var exportDocument: ReaderThemeDocument?
-    @State private var exportName = "阅读主题"
-    @State private var exporting = false
     @State private var paywallFeature: PremiumFeature?
     @State private var importTask: Task<Void, Never>?
     @State private var busy = false
@@ -36,33 +52,23 @@ struct ReaderBackgroundGrid: View {
 
     private var currentTab: Tab {
         if let tab { return tab }
-        if imported.contains(where: { $0.id == selected.id }) { return .mine }
-        if plain.contains(where: { $0.id == selected.id }) { return .plain }
-        return .paper
+        if let index = selectedWallpaperIndex {
+            return index < 0 ? .mine : .paper
+        }
+        return .plain
     }
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 4)
 
     var body: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 0) {
-                ForEach(Tab.allCases) { item in
-                    let on = item == currentTab
-                    Button { tab = item } label: {
-                        Text(item.rawValue)
-                            .appChromeFont(size: 13, weight: on ? .medium : .regular)
-                            .foregroundStyle(ReadingChromeStyle.onChrome(on ? 1 : 0.55))
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(on ? ReadingChromeStyle.onChrome(0.1) : .clear))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(on ? .isSelected : [])
-                }
-            }
-            .padding(3)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(ReadingChromeStyle.onChrome(0.05)))
+        VStack(spacing: 12) {
+            AppSegmentedControl(
+                options: Tab.allCases.map { ($0, $0.rawValue) },
+                selection: Binding(get: { currentTab }, set: { tab = $0 }),
+                style: .readerChrome,
+                height: 34,
+                accessibilityIdentifier: "reader.backgroundGrid.tabs"
+            )
 
             if let scopeNotice, !scopeNotice.isEmpty {
                 Text(scopeNotice)
@@ -74,54 +80,34 @@ struct ReaderBackgroundGrid: View {
 
             ScrollView(showsIndicators: false) {
                 LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(options) { option in
-                        swatch(option)
+                    ForEach(options) { item in
+                        swatch(item)
                     }
                     if currentTab == .mine {
                         addTile
                     }
                 }
-                .padding(.vertical, 4)
-            }
-            .fileExporter(
-                isPresented: $exporting,
-                document: exportDocument,
-                contentType: .readerTheme,
-                defaultFilename: exportName
-            ) { result in
-                if case .failure(let error) = result {
-                    onError?(error.localizedDescription)
-                }
+                .padding(.vertical, 2)
             }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
         .disabled(busy)
         .accessibilityIdentifier("reader.backgroundGrid")
-        .confirmationDialog("添加自定义背景或主题", isPresented: $showsImportChoices, titleVisibility: .visible) {
+        .confirmationDialog("添加自定义背景", isPresented: $showsImportChoices, titleVisibility: .visible) {
             Button("从相册选择图片") { beginPhotoImport() }
-            Button("从文件选择图片") { beginFileImport(.image) }
-            Button("导入 XMS 主题") { beginFileImport(.theme) }
+            Button("从文件选择图片") { beginFileImport() }
             Button("取消", role: .cancel) {}
         }
-        .fileImporter(isPresented: $importingFile, allowedContentTypes: importTarget.contentTypes) { result in
-            let target = importTarget
+        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.image]) { result in
             receiveFile(result) { url in
-                switch target {
-                case .theme:
-                    let theme = try await library.importTheme(url)
-                    onSelect(theme.option)
-                case .image:
-                    let data = try await Task.detached { try ReaderAppearanceLibrary.readFile(url) }.value
-                    let title = url.deletingPathExtension().lastPathComponent
-                    let theme = try await library.addTheme(
-                        title: title.isEmpty ? String(localized: "导入的背景") : String(title.prefix(40)),
-                        imageData: data
-                    )
-                    onSelect(theme.option)
-                case .font:
-                    break
-                }
+                let data = try await Task.detached { try ReaderAppearanceLibrary.readFile(url) }.value
+                let title = url.deletingPathExtension().lastPathComponent
+                let theme = try await library.addTheme(
+                    title: title.isEmpty ? String(localized: "导入的背景") : String(title.prefix(40)),
+                    imageData: data
+                )
+                selectImportedTheme(theme)
             }
         }
         .sheet(isPresented: $importingPhoto, onDismiss: preparePickedPhoto) {
@@ -163,27 +149,43 @@ struct ReaderBackgroundGrid: View {
         .onDisappear { importTask?.cancel() }
     }
 
-    private var options: [ReaderThemeOption] {
+    private var options: [Item] {
         switch currentTab {
         case .paper: return papers
-        case .plain: return plain
+        case .plain: return colorThemes
         case .mine: return imported
         }
     }
 
+    private func isSelected(_ item: Item) -> Bool {
+        switch item.kind {
+        case .colorTheme(let theme):
+            return selectedWallpaperIndex == nil && selectedColorThemeIndex == theme.storageIndex
+        case .wallpaper(let wallpaper):
+            return selectedWallpaperIndex == wallpaper.storageIndex
+        }
+    }
+
+    private func select(_ item: Item) {
+        switch item.kind {
+        case .colorTheme(let theme): onSelectColorTheme(theme)
+        case .wallpaper(let wallpaper): onSelectWallpaper(wallpaper)
+        }
+    }
+
     @ViewBuilder
-    private func swatch(_ option: ReaderThemeOption) -> some View {
-        let on = option.id == selected.id
-        let customTheme = option.isCustom ? library.themes.first(where: { $0.storageIndex == option.storageIndex }) : nil
-        Button { onSelect(option) } label: {
+    private func swatch(_ item: Item) -> some View {
+        let on = isSelected(item)
+        let customTheme = item.importedTheme
+        Button { select(item) } label: {
             VStack(spacing: 6) {
                 ZStack {
-                    option.fallbackBackgroundColor
-                    ReaderThemeTextureView(theme: option, isThumbnail: true)
-                        .opacity(option.effectiveImageOpacity)
+                    item.option.fallbackBackgroundColor
+                    ReaderThemeTextureView(theme: item.option, isThumbnail: true)
+                        .opacity(item.option.effectiveImageOpacity)
                     Text("文")
                         .dengxiaChromeTitle(size: 20, bold: true)
-                        .foregroundStyle(option.textColor)
+                        .foregroundStyle(item.option.textColor)
                 }
                 .aspectRatio(3 / 4, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -191,7 +193,7 @@ struct ReaderBackgroundGrid: View {
                     .strokeBorder(Color.black.opacity(0.1), lineWidth: 0.5))
                 .padding(2.5)
                 .overlay(alignment: .topLeading) {
-                    ReaderWallpaperBadge(isRequired: option.requiresProWallpaper)
+                    ReaderWallpaperBadge(isRequired: item.requiresPro)
                 }
                 .overlay(RoundedRectangle(cornerRadius: 12.5, style: .continuous)
                     .strokeBorder(on ? ReaderSettingsStyle.accent : .clear, lineWidth: 2))
@@ -205,7 +207,7 @@ struct ReaderBackgroundGrid: View {
                             .offset(x: -6, y: 6)
                     }
                 }
-                Text(option.title)
+                Text(item.title)
                     .appChromeFont(size: 12, weight: on ? .semibold : .regular)
                     .foregroundStyle(ReadingChromeStyle.onChrome(on ? 1 : 0.66))
                     .lineLimit(1)
@@ -213,20 +215,11 @@ struct ReaderBackgroundGrid: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("reader.wallpaper.option.\(option.storageIndex)")
-        .accessibilityLabel("\(option.title)背景")
+        .accessibilityIdentifier("reader.wallpaper.option.\(item.storageIndex)")
+        .accessibilityLabel("\(item.title)背景")
         .accessibilityAddTraits(on ? .isSelected : [])
         .contextMenu {
             if let customTheme {
-                Button("导出 XMS 主题") {
-                    do {
-                        exportDocument = ReaderThemeDocument(data: try library.exportTheme(customTheme))
-                        exportName = customTheme.title
-                        exporting = true
-                    } catch {
-                        onError?(error.localizedDescription)
-                    }
-                }
                 Button("删除", role: .destructive) {
                     requestDeleteTheme(customTheme)
                 }
@@ -253,14 +246,26 @@ struct ReaderBackgroundGrid: View {
         .accessibilityLabel("添加背景图片")
     }
 
+    private func selectImportedTheme(_ theme: ReaderImportedTheme) {
+        switch library.customThemeTarget(for: theme) {
+        case .wallpaper(let wallpaper):
+            onSelectWallpaper(wallpaper)
+        case .colorTheme(let palette):
+            onSelectColorTheme(palette)
+        case .none:
+            break
+        }
+    }
+
     private func requestDeleteTheme(_ theme: ReaderImportedTheme) {
-        let report = library.themeReferences(for: theme, selectedIndex: selected.storageIndex)
+        let selectedIndex = selectedColorThemeIndex ?? selectedWallpaperIndex
+        let report = library.themeReferences(for: theme, selectedIndex: selectedIndex)
         if report.isReferenced {
             pendingDeleteTheme = theme
             pendingDeleteReport = report
         } else {
             do {
-                try library.deleteTheme(theme, selectedIndex: selected.storageIndex)
+                try library.deleteTheme(theme, selectedIndex: selectedIndex ?? 0)
             } catch {
                 onError?(error.localizedDescription)
             }
@@ -292,13 +297,10 @@ struct ReaderBackgroundGrid: View {
         }
     }
 
-    private func beginFileImport(_ target: ReaderAppearanceImportTarget) {
+    private func beginFileImport() {
         guard !importingFile, !importingPhoto else { return }
         performImportAction {
-            if target == .image {
-                try await library.requireWallpaperAccess()
-            }
-            importTarget = target
+            try await library.requireWallpaperAccess()
             importingFile = true
         }
     }
@@ -309,7 +311,7 @@ struct ReaderBackgroundGrid: View {
         performImportAction {
             let data = try result.get()
             let theme = try await library.addTheme(title: String(localized: "导入的背景"), imageData: data)
-            onSelect(theme.option)
+            selectImportedTheme(theme)
         }
     }
 

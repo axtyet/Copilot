@@ -5,6 +5,7 @@ import '../../../core/presentation/television_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
 import '../../../domain/app_failure.dart';
 import '../../../domain/user.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/network_avatar.dart';
 import '../../../shared/ui/page_tab_style.dart';
 import '../../../shared/ui/page_toolbar.dart';
@@ -16,6 +17,8 @@ import '../application/account_overview_controller.dart';
 import '../application/auth_controller.dart';
 import '../domain/account_overview.dart';
 import '../domain/auth_repository.dart';
+import 'app_client_label.dart';
+import 'sign_out_confirmation.dart';
 
 enum AccountContentTab {
   history,
@@ -74,7 +77,7 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
         auth: auth,
         overview: overview,
         onLogin: () => widget.onLogin(),
-        onLogout: () => ref.read(authControllerProvider.notifier).signOut(),
+        onLogout: () => confirmSignOut(context, ref),
         onRetry: () => ref.invalidate(accountOverviewProvider),
         onOpenProfile: id == null || widget.onNavigate == null
             ? null
@@ -105,36 +108,39 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
   Widget _tabStrip(BuildContext context, {required bool tv}) {
     final theme = Theme.of(context);
     final integrated = PageToolbarLeading.integratedOf(context);
-    final strip = ScrollConfiguration(
-      behavior: const SmoothScrollBehavior(horizontalMouseWheel: true),
-      child: SingleChildScrollView(
-        key: const ValueKey('account-tab-strip'),
-        scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.symmetric(horizontal: integrated ? 16 : 8),
-        child: PagingTabStrip<AccountContentTab>(
-          tabs: AccountContentTab.values,
-          focusNodeFor: tv ? ScrollHeaderLayout.tabFocus : null,
-          value: _selected,
-          onSelected: _select,
-          progress: _progress,
-          itemKey: (tab) => ValueKey('account-tab-${tab.name}'),
-          labelBuilder: (context, tab) => Text(tab.label),
-          spacing: integrated ? 1 : 0,
-          filledSelection: integrated,
-          fullWidthIndicator: !integrated,
-          unselectedColor: theme.colorScheme.onSurfaceVariant,
-          buttonStyle: integrated
-              ? PageTabStyle.integratedButtonStyle(context)
-              : TextButton.styleFrom(
-                  minimumSize: Size(0, tv ? 48 : 44),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
+    final strip = ContentTransition.arrival(
+      part: ArrivalPart.header,
+      child: ScrollConfiguration(
+        behavior: const SmoothScrollBehavior(horizontalMouseWheel: true),
+        child: SingleChildScrollView(
+          key: const ValueKey('account-tab-strip'),
+          scrollDirection: Axis.horizontal,
+          padding: EdgeInsets.symmetric(horizontal: integrated ? 16 : 8),
+          child: PagingTabStrip<AccountContentTab>(
+            tabs: AccountContentTab.values,
+            focusNodeFor: tv ? ScrollHeaderLayout.tabFocus : null,
+            value: _selected,
+            onSelected: _select,
+            progress: _progress,
+            itemKey: (tab) => ValueKey('account-tab-${tab.name}'),
+            labelBuilder: (context, tab) => Text(tab.label),
+            spacing: integrated ? 1 : 0,
+            filledSelection: integrated,
+            fullWidthIndicator: !integrated,
+            unselectedColor: theme.colorScheme.onSurfaceVariant,
+            buttonStyle: integrated
+                ? PageTabStyle.integratedButtonStyle(context)
+                : TextButton.styleFrom(
+                    minimumSize: Size(0, tv ? 48 : 44),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    textStyle: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
-                  textStyle: theme.textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
+          ),
         ),
       ),
     );
@@ -159,6 +165,7 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
     final theme = Theme.of(context);
     final tv = TelevisionScope.active(context);
     return SafeArea(
+      bottom: false,
       child: ScrollHeaderLayout(
         enabled: !tv && ScrollHeaderRegion.isEnabled(context),
         remoteTab: tv ? _selected : null,
@@ -439,14 +446,31 @@ class _AccountIdentity extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Tooltip(
-                      message: signedIn ? auth.userName ?? '我的账号' : '未登录',
-                      child: Text(
-                        signedIn ? auth.userName ?? '我的账号' : '未登录',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium,
-                      ),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Tooltip(
+                            message: signedIn ? auth.userName ?? '我的账号' : '未登录',
+                            child: Text(
+                              signedIn ? auth.userName ?? '我的账号' : '未登录',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleMedium,
+                            ),
+                          ),
+                        ),
+                        if (signedIn) ...[
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              auth.clientLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                     const SizedBox(height: 3),
                     if (signedIn) ...[

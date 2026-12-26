@@ -10,12 +10,11 @@ import {
   ToggleButton,
   ToggleButtonGroup,
 } from "@heroui/react";
-import { Copy, History, RefreshCw } from "lucide-react";
+import { ChevronRight, Copy, History, RefreshCw } from "lucide-react";
 import { refreshFeeds, type RefreshFeedResult } from "@/api";
 import { FeedAvatar } from "@/components/ui/feed-avatar";
 import { MarqueeText } from "@/components/ui/marquee-text";
 import { cn } from "@/lib/utils";
-import { SectionCard } from "@/components/settings/settings-primitives";
 import { copyToClipboard, showToast } from "@/stores/toast-store";
 import {
   clearAutoRefreshHistory,
@@ -58,6 +57,26 @@ function formatWhen(at: string): { today: boolean; day: string; time: string } {
   const date = new Date(at);
   if (Number.isNaN(date.getTime())) return { today: false, day: "", time: at };
   const time = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  const now = new Date();
+  const today =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  return {
+    today,
+    day: today ? "" : `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`,
+    time,
+  };
+}
+
+/**
+ * 折叠行摘要用的时间（到分钟即可，展开详情仍用上面的 `formatWhen` 秒级格式）：
+ * 今天只写时刻（配「今天」标签），别的日子补日期 `YYYY/M/D HH:mm`。
+ */
+function formatSummaryWhen(at: string): { today: boolean; day: string; time: string } {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return { today: false, day: "", time: at };
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
   const now = new Date();
   const today =
     date.getFullYear() === now.getFullYear() &&
@@ -151,6 +170,8 @@ export function AutoRefreshHistorySection() {
   );
   const [filter, setFilter] = useState<HistoryFilter>("all");
   const [clearOpen, setClearOpen] = useState(false);
+  /** 折叠行展开态：默认收起，展开后才挂载历史正文 / 筛选 / 清空按钮 */
+  const [open, setOpen] = useState(false);
   /** 正在重试哪一条（按 `at` 定位）—— 重试期间按钮禁用，避免连点 */
   const [retryingAt, setRetryingAt] = useState<string | null>(null);
 
@@ -173,6 +194,19 @@ export function AutoRefreshHistorySection() {
 
   /** 最新的那次（`records` 是「新的在前」，后端每轮结束 append 到头部） */
   const latestAt = records[0]?.at;
+
+  /** 折叠行摘要：最新一轮的时间 / 新增 / 失败；无记录时给空态文案 */
+  const latest = records[0];
+  const summaryWhen = latest ? formatSummaryWhen(latest.at) : null;
+  const summaryText = latest
+    ? t("settings.auto_refresh_history_summary", {
+        when: summaryWhen!.today
+          ? `${t("settings.auto_refresh_history_today")} ${summaryWhen!.time}`
+          : `${summaryWhen!.day} ${summaryWhen!.time}`,
+        new: latest.newCount,
+        failed: latest.failedCount,
+      })
+    : t("settings.auto_refresh_history_empty");
 
   /**
    * 直接重试这 N 个源。
@@ -205,39 +239,73 @@ export function AutoRefreshHistorySection() {
   };
 
   return (
-    <SectionCard
-      icon={<History className="size-4" />}
-      title={t("settings.auto_refresh_history")}
-      description={t("settings.auto_refresh_history_hint")}
-      action={
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-          {records.length > 0 && (
-            <ToggleButtonGroup
-              selectionMode="single"
-              disallowEmptySelection
-              size="sm"
-              selectedKeys={[filter]}
-              onSelectionChange={(keys) => {
-                const next = [...keys][0];
-                setFilter(next === "failed" ? "failed" : "all");
-              }}
-            >
-              <ToggleButton id="all">
-                {t("settings.auto_refresh_history_filter_all")}
-              </ToggleButton>
-              <ToggleButton id="failed">
-                {t("settings.auto_refresh_history_filter_failed")}
-              </ToggleButton>
-            </ToggleButtonGroup>
-          )}
-          {records.length > 0 && (
-            <Button size="sm" variant="ghost" onPress={() => setClearOpen(true)}>
-              {t("settings.auto_refresh_history_clear")}
-            </Button>
-          )}
-        </div>
-      }
+    <section
+      className="overflow-hidden rounded-2xl border border-border/60 bg-card/30 shadow-nf-sm"
+      data-testid="auto-refresh-history-collapsible"
     >
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls="auto-refresh-history-body"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-2 px-4 py-3.5 text-left transition-colors hover:bg-secondary/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <ChevronRight
+          className={cn(
+            "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
+            open && "rotate-90",
+          )}
+          aria-hidden="true"
+        />
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-[var(--radius)] bg-primary/10 text-primary">
+          <History className="size-4" />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="text-sm font-semibold text-foreground">
+            {t("settings.auto_refresh_history")}
+          </span>
+          <span className="break-words text-xs text-muted-foreground">
+            {summaryText}
+          </span>
+        </span>
+        <span className="shrink-0 rounded-md bg-secondary/60 px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
+          {t("settings.auto_refresh_history_count", { count: records.length })}
+        </span>
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {open ? t("actions.collapse") : t("settings.collapsible_view")}
+        </span>
+      </button>
+      {open && (
+        <div
+          id="auto-refresh-history-body"
+          className="border-t border-border/50 px-3 py-1.5"
+        >
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 pb-1.5">
+            {records.length > 0 && (
+              <ToggleButtonGroup
+                selectionMode="single"
+                disallowEmptySelection
+                size="sm"
+                selectedKeys={[filter]}
+                onSelectionChange={(keys) => {
+                  const next = [...keys][0];
+                  setFilter(next === "failed" ? "failed" : "all");
+                }}
+              >
+                <ToggleButton id="all">
+                  {t("settings.auto_refresh_history_filter_all")}
+                </ToggleButton>
+                <ToggleButton id="failed">
+                  {t("settings.auto_refresh_history_filter_failed")}
+                </ToggleButton>
+              </ToggleButtonGroup>
+            )}
+            {records.length > 0 && (
+              <Button size="sm" variant="ghost" onPress={() => setClearOpen(true)}>
+                {t("settings.auto_refresh_history_clear")}
+              </Button>
+            )}
+          </div>
 
       {records.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
@@ -545,6 +613,8 @@ export function AutoRefreshHistorySection() {
           </AlertDialog.Container>
         </AlertDialog.Backdrop>
       </AlertDialog>
-    </SectionCard>
+        </div>
+      )}
+    </section>
   );
 }

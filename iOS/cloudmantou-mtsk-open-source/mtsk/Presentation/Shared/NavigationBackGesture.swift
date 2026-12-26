@@ -324,6 +324,9 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
                 guard let self, let navigation,
                       (self.hasAppeared || self.isInAppearanceCycle),
                       self.keepsInvisibleBar,
+                      // 交互式侧滑返回期间 UIKit 逐帧动画导航栏 opacity；此时 KVO 抢占重置
+                      // alpha 与安全区会与系统转场争帧，造成返回图标与入口图标重复、抖动、闪烁。
+                      navigation.transitionCoordinator == nil,
                       self.visibleNavigationController === navigation,
                       Self.barOwners.object(forKey: navigation) === self else { return }
                 UIView.performWithoutAnimation {
@@ -424,8 +427,11 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
             guard hasAppeared, !hasTransferredInsetOwnership,
                   let navigation = visibleNavigationController else { return }
             // 统一精简系统返回按钮，去掉「返回」文字，避免 iOS 26/27 玻璃胶囊进页时宽度重算左移。
-            for vc in navigation.viewControllers where vc.navigationItem.backButtonDisplayMode != .minimal {
-                vc.navigationItem.backButtonDisplayMode = .minimal
+            // 转场期间不改导航栏项，避免书源管理返回时图标宽度重算导致重复抖动。
+            if navigation.transitionCoordinator == nil {
+                for vc in navigation.viewControllers where vc.navigationItem.backButtonDisplayMode != .minimal {
+                    vc.navigationItem.backButtonDisplayMode = .minimal
+                }
             }
             if let edge = navigation.interactivePopGestureRecognizer {
                 install(on: edge, isContentGesture: false)

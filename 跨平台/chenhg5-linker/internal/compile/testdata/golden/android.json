@@ -137,6 +137,13 @@
         "protocol": "dns"
       },
       {
+        "action": "reject",
+        "inbound": "tun-in",
+        "user_id": [
+          -1
+        ]
+      },
+      {
         "action": "route",
         "domain_suffix": "lan.example",
         "outbound": "DIRECT"

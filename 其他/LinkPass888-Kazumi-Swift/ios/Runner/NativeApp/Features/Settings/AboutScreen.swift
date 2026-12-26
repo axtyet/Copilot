@@ -1,11 +1,3 @@
-//
-//  AboutScreen.swift
-//  Kazumi
-//
-//  对应 lib/pages/about/about_page.dart + credits_page.dart：
-//  应用信息、检测更新、项目链接、致谢（数据来源与开源项目）。
-//
-
 import SwiftUI
 
 struct AboutScreen: View {
@@ -13,7 +5,6 @@ struct AboutScreen: View {
     @Environment(\.openURL) private var openURL
     @Environment(AppRouter.self) private var router
 
-    /// 检测更新状态（nil 表示还没点过）。
     @State private var updateState: UpdateState = .idle
 
     private enum UpdateState: Equatable {
@@ -69,7 +60,6 @@ struct AboutScreen: View {
                     Task { await checkForUpdate() }
                 }
 
-                // LP 2541：点这一行翻一页，直接读仓库里的 CHANGELOG.md，不再把人扔到浏览器。
                 actionRow(
                     title: "查看更新日志",
                     symbol: "list.bullet.rectangle",
@@ -131,18 +121,14 @@ struct AboutScreen: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 32)
-            // 跟设置二级页同一套外壳（Ato 7332/7334）：限宽 700 居中，行内缩 16，行宽 668。
             .frame(maxWidth: 700)
             .frame(maxWidth: .infinity)
         }
-        // 顶部滚动边缘：渐进模糊（.soft）。
-        // Colo 3532：二级页统一用分组页底（显式按 colorScheme 取色）。
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    /// 「检测更新 / 查看日志」这类动作行：图标 + 标题 + 右侧状态。
     private func actionRow(
         title: LocalizedStringKey,
         symbol: String,
@@ -151,8 +137,6 @@ struct AboutScreen: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            // 大字号下标题和右侧状态并排装不下，状态被截成「檢查…」「看每…」。
-            // 装不下就上下排（Colo 6540），状态保持完整。
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
                     symbolIcon(symbol)
@@ -180,7 +164,6 @@ struct AboutScreen: View {
             .padding(.vertical, 12)
             .contentShape(Rectangle())
             .background(
-                // Colo 3532：灰底页面上的卡片不再描边，只留一块 groupedRow 实面。
                 KazumiPalette.cardShape(cornerRadius: 14, scheme: colorScheme, bordered: false)
             )
         }
@@ -232,10 +215,6 @@ struct AboutScreen: View {
 
     // MARK: - 检测更新
 
-    /// 查 GitHub 最新 release，与本地版本比较。
-    ///
-    /// 与 Flutter 版一致：拿 tag 名做版本比较（去掉前缀 v），发现更新时把
-    /// 用户带到 release 页面。
     private func checkForUpdate() async {
         guard !updateState.isChecking else { return }
         updateState = .checking
@@ -267,7 +246,6 @@ struct AboutScreen: View {
     }
 
 
-    /// 进到 App 内那一页的链接行（跟 linkRow 同一套外观，右边是箭头而不是外链图标）。
     private func licensesRow(_ title: LocalizedStringKey) -> some View {
         HStack(spacing: 10) {
             Text(title)
@@ -311,7 +289,6 @@ struct AboutScreen: View {
 }
 
 private extension Bundle {
-    /// 从资产目录取应用图标（AppIcon 不是普通图片资源，退回主图标名）。
     var iconImage: UIImage? {
         guard let icons = infoDictionary?["CFBundleIcons"] as? [String: Any],
               let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],

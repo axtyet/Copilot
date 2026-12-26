@@ -305,6 +305,10 @@ func (c *Core) Start(config []byte) error {
 		owner = newOwnerLookup(log.NewNOPFactory().Logger(), b.Router().NeedFindProcess)
 	}
 	recordRefusals(b.Router().Rules(), ipv6OffRules(opts), closed, owner)
+	if c.platform != nil {
+		bindOwnerRules(b.Router().Rules(), opts, c.platform.UsePlatformConnectionOwnerFinder(), selfUID())
+	}
+	logLANRefusals(b.Router().Rules(), lanSourceRules(opts), c.lanRefusalLogf)
 	if c.platform == nil && opts.Route != nil {
 		bindDeviceIdentity(b.Router().Rules(), neighbor.Lookup)
 	}

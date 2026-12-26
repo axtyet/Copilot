@@ -94,6 +94,9 @@ type Matcher struct {
 	Gateway []netip.Addr   `yaml:"gateway,omitempty" json:"gateway,omitempty"` // gateway IPs (Surge's ROUTER)
 	CIDR    []netip.Prefix `yaml:"cidr,omitempty" json:"cidr,omitempty"`       // a local address is inside
 	Type    []string       `yaml:"type,omitempty" json:"type,omitempty"`       // wifi, ethernet, other
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // Empty reports whether m has no conditions.

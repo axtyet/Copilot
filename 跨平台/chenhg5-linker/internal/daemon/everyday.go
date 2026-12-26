@@ -129,6 +129,12 @@ func shortError(err error) string {
 	return msg
 }
 
+// maxApps bounds appTracker: a daemon that runs for weeks sees programs
+// whose path changes with each version (browser helpers, Homebrew
+// kegs, `go run` builds in a temp directory). Past it, the apps seen
+// longest ago are forgotten.
+const maxApps = 1000
+
 // appTracker remembers which apps used the network recently.
 type appTracker struct {
 	mu   sync.Mutex
@@ -158,6 +164,21 @@ func (a *appTracker) observe(conns []core.Connection, now time.Time) {
 		if c.Host != "" {
 			info.LastHost = c.Host
 		}
+	}
+	if len(a.apps) > maxApps {
+		a.forgetOldest(len(a.apps) - maxApps)
+	}
+}
+
+// forgetOldest drops the n apps seen longest ago. a.mu is held.
+func (a *appTracker) forgetOldest(n int) {
+	paths := make([]string, 0, len(a.apps))
+	for p := range a.apps {
+		paths = append(paths, p)
+	}
+	sort.Slice(paths, func(i, j int) bool { return a.apps[paths[i]].LastSeen.Before(a.apps[paths[j]].LastSeen) })
+	for _, p := range paths[:n] {
+		delete(a.apps, p)
 	}
 }
 

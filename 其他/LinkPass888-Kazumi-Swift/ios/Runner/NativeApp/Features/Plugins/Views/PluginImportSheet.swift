@@ -1,11 +1,3 @@
-//
-//  PluginImportSheet.swift
-//  Kazumi
-//
-//  粘贴导入：接受整表 JSON、单条 JSON 或 kazumi:// 规则链接，
-//  预览解析结果（成功 / 失败 / 覆盖）后再确认写入。
-//
-
 import SwiftUI
 
 struct PluginImportSheet: View {
@@ -14,7 +6,6 @@ struct PluginImportSheet: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var initialText: String = ""
-    /// 由调用方执行真正的写入（包含错误提示）。
     let onConfirm: (PluginImportSummary) async -> Void
 
     @State private var text = ""

@@ -1004,7 +1004,8 @@ type RequestApp struct {
 // or reject), state (active, closed or failed), q (search: every word must
 // appear in the host, address, app, rule or route; -word must not; "a
 // phrase" is one word), collapse (true folds repeats next to each other
-// into one row with Count) and limit (default 200, at most 1000). Total
+// into one row with Count) and limit (default 200; 1000, the highest, is
+// everything: all open connections and the last 1000 closed ones). Total
 // counts the rows before limit.
 type RequestList struct {
 	Requests []Request `json:"requests"`

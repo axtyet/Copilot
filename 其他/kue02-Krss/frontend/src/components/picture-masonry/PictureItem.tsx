@@ -271,7 +271,7 @@ export const PictureItem = memo(function PictureItem({
   );
 
   return (
-    <div className="group p-1 sm:p-1.5">
+    <div className="group p-1 sm:p-1.5" data-pull-row>
       <div
         className="group relative cursor-pointer"
         onClick={handleClick}

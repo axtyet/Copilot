@@ -305,15 +305,77 @@ final class ReaderSlideChapterLoadTests: XCTestCase {
         container.gotoNextPage(animated: false)
         wait(for: [nextRequested], timeout: 2)
 
-        container.setAdjacentPages([1: models(chapter: 1, count: 2)])
+        // 同一目录中间隔着卷头和导航项，只有索引 4 是可读邻章。
+        let nextPages = models(chapter: 4, count: 2)
+        container.chapterWindow = { center in
+            ReaderChapterWindow(center: center, previous: .boundary,
+                                next: .ready(index: 4, id: nextPages[0].chapterID))
+        }
+        container.setAdjacentPages([1: models(chapter: 1, count: 2), 4: nextPages])
+        XCTAssertFalse(container.hasPreparedAutomaticPage(nextChapterIndex: 1))
+        XCTAssertTrue(container.hasPreparedAutomaticPage(nextChapterIndex: 4))
         let advanced = expectation(description: "advanced into cached next chapter page 0")
         delegate.onReport = { chapter, page in
-            if chapter == 1, page == 0 { advanced.fulfill() }
+            if chapter == 4, page == 0 { advanced.fulfill() }
         }
         container.gotoNextPage(animated: false)
         wait(for: [advanced], timeout: 5)
-        XCTAssertEqual(container.currentChapterIndex, 1)
+        XCTAssertEqual(container.currentChapterIndex, 4)
         XCTAssertEqual(container.currentPageIndex, 0)
+    }
+
+    func testCachedNeighborRevokedOrReplacedDuringInteractiveTurn() throws {
+        for replace in [false, true] {
+            let container = MTSKReadPageContainer.create(turnPageType: 1)
+            let delegate = ChapterEdgeDelegate()
+            container.pageDelegate = delegate
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            self.window = window
+            window.rootViewController = container
+            window.makeKeyAndVisible()
+            container.view.layoutIfNeeded()
+            func page(_ index: Int, _ id: String) -> MTSKPageViewModel {
+                MTSKPageViewModel(chapterIndex: index, chapterTitle: id, chapterID: id,
+                    pageIndex: 0, totalPages: 1, attributedString: NSAttributedString(string: id))
+            }
+            var target: ReaderChapterWindow.Neighbor = .ready(index: 4, id: "A")
+            container.chapterWindow = { index in
+                ReaderChapterWindow(center: index, previous: index == 4 ? .ready(index: 0, id: "origin") : .boundary,
+                                    next: index == 0 ? target : .boundary)
+            }
+            let opened = expectation(description: "origin")
+            delegate.onReport = { _, _ in opened.fulfill() }
+            container.setChapterPages(models: [page(0, "origin")], chapterIndex: 0, initialPageIndex: 0)
+            wait(for: [opened], timeout: 3)
+            delegate.onReport = nil
+            container.setAdjacentPages([4: [page(4, "A")]])
+            let origin = try XCTUnwrap(container.currentVisiblePageVC)
+            let stale = try XCTUnwrap(container.pageViewController(container, viewControllerAfter: origin))
+            container.pageViewController(container, willTransitionTo: [stale])
+            target = replace ? .ready(index: 4, id: "B") : .boundary
+            container.setAdjacentPages(replace ? [4: [page(4, "B")]] : [:])
+            container.setViewControllers([stale], direction: .forward, animated: false)
+            let restored = expectation(description: "reject stale A")
+            delegate.onReport = { chapter, _ in
+                XCTAssertEqual(chapter, 0)
+                restored.fulfill()
+            }
+            container.pageViewController(container, didFinishAnimating: true,
+                                         previousViewControllers: [origin], transitionCompleted: true)
+            wait(for: [restored], timeout: 3)
+            delegate.onReport = nil
+            let visible = try XCTUnwrap(container.currentVisiblePageVC)
+            XCTAssertEqual(visible.pageModel?.chapterID, "origin")
+            let next = container.pageViewController(container, viewControllerAfter: visible)
+            if replace {
+                let replacement = try XCTUnwrap(next as? MTSKReadPageViewController)
+                XCTAssertEqual(replacement.pageModel?.chapterID, "B")
+                let back = container.pageViewController(container, viewControllerBefore: replacement)
+                XCTAssertEqual((back as? MTSKReadPageViewController)?.pageModel?.chapterID, "origin")
+            } else {
+                XCTAssertNil(next)
+            }
+        }
     }
 
     func testLightWipeLayoutDuringProgrammaticTurnPreservesProgrammaticState() {

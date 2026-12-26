@@ -4,9 +4,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/presentation/television_playback_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/workspace_link.dart';
 import '../../../shared/ui/content_section_tabs.dart';
 import '../../../shared/ui/playback_split_layout.dart';
+import '../../../shared/ui/sliver_bottom_inset.dart';
 import '../../../shared/ui/scroll_collapsing_header.dart';
 import '../../../shared/ui/video_card.dart' show durationLabel;
 import '../domain/download_models.dart';
@@ -38,7 +40,9 @@ class OfflineSummary extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(item.video.title, style: theme.textTheme.titleLarge),
+          ContentTransition.arrival(
+            child: Text(item.video.title, style: theme.textTheme.titleLarge),
+          ),
           if (part.isNotEmpty && part != item.video.title)
             Text(part, style: theme.textTheme.titleMedium),
           const SizedBox(height: 5),
@@ -75,15 +79,23 @@ class OfflineSummary extends StatelessWidget {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        description,
-                        maxLines: expanded ? null : 2,
-                        overflow: expanded ? null : TextOverflow.ellipsis,
-                        style: style,
+                      DisclosureText(
+                        enabled: clipped,
+                        expanded: expanded,
+                        length: description.length,
+                        child: Text(
+                          description,
+                          maxLines: expanded ? null : 2,
+                          overflow: expanded ? null : TextOverflow.ellipsis,
+                          style: style,
+                        ),
                       ),
                       if (clipped)
                         TextButton(
-                          onPressed: onToggle,
+                          onPressed: () {
+                            if (expanded) keepDisclosureVisible(context);
+                            onToggle();
+                          },
                           child: Text(expanded ? '收起简介' : '展开简介'),
                         ),
                     ],
@@ -349,10 +361,9 @@ class _OfflinePlaylistState extends State<OfflinePlaylist> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                trailing: Icon(
-                  _expandedGroup == work.id
-                      ? Icons.expand_less
-                      : Icons.expand_more,
+                trailing: DisclosureIcon(
+                  key: ValueKey(work.id),
+                  expanded: _expandedGroup == work.id,
                 ),
                 onTap: () => setState(
                   () => _expandedGroup = _expandedGroup == work.id
@@ -368,10 +379,9 @@ class _OfflinePlaylistState extends State<OfflinePlaylist> {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
-                trailing: Icon(
-                  _expandedVideos.contains(id)
-                      ? Icons.expand_less
-                      : Icons.expand_more,
+                trailing: DisclosureIcon(
+                  key: ValueKey(id),
+                  expanded: _expandedVideos.contains(id),
                 ),
                 onTap: () => setState(() {
                   if (!_expandedVideos.remove(id)) _expandedVideos.add(id);
@@ -446,6 +456,7 @@ class _OfflinePlaylistState extends State<OfflinePlaylist> {
             );
           },
         ),
+        const SliverBottomInset(),
       ],
     );
   }

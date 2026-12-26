@@ -53,18 +53,18 @@ function stubIntersectionObserver() {
   };
 }
 
-/** 拿到悬停预览的那层容器（`article-video-player.tsx` 里挂指针事件的 div）。 */
+/** 播放器外层容器（`article-video-player.tsx` 的根 div）。 */
 function getSurface(container: HTMLElement): Element {
   const surface = container.querySelector('[data-slot="article-video-player"]');
   expect(surface).not.toBeNull();
   return surface as Element;
 }
 
-/** 悬停延迟是 120ms：测试里等过这个窗口，稳定拿到「已确认停留」之后的状态。 */
-const HOVER_DELAY_WAIT = 220;
-async function waitHoverStart() {
+/** 等过旧的悬停延迟窗口（120ms），确认没有任何「悬停后自动起播」的残留行为。 */
+const HOVER_OBSERVE_WAIT = 220;
+async function waitOverHoverWindow() {
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, HOVER_DELAY_WAIT));
+    await new Promise((resolve) => setTimeout(resolve, HOVER_OBSERVE_WAIT));
   });
 }
 
@@ -111,6 +111,53 @@ describe("ArticleVideo · Video.js 播放器（NextFlux 同款）", () => {
   );
 
   it(
+    "fresh mount：startTime>0 + autoPlay 时挂载后自动起播并续播到指定位置",
+    async () => {
+      const play = vi
+        .spyOn(HTMLMediaElement.prototype, "play")
+        .mockResolvedValue(undefined);
+      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+
+      const { container } = render(
+        <ArticleVideo src="https://example.com/v.mp4" startTime={12} autoPlay />,
+      );
+      const video = await waitForVideo(container);
+
+      // 挂载后自动起播（fresh mount 下 ref 挂上后 effect 必须重跑一次）
+      await waitFor(() => expect(play).toHaveBeenCalled());
+
+      // 元数据到达后续播到 startTime
+      Object.defineProperty(video, "duration", { configurable: true, get: () => 120 });
+      act(() => {
+        video.dispatchEvent(new Event("loadedmetadata"));
+      });
+      expect(video.currentTime).toBeCloseTo(12, 1);
+    },
+    VIDEO_TEST_TIMEOUT,
+  );
+
+  it(
+    "fresh mount：无续播位置（startTime=0）且未要求自动起播时，挂载不自动播放",
+    async () => {
+      const play = vi
+        .spyOn(HTMLMediaElement.prototype, "play")
+        .mockResolvedValue(undefined);
+      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+
+      const { container } = render(
+        <ArticleVideo src="https://example.com/v.mp4" />,
+      );
+      await waitForVideo(container);
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      });
+      expect(play).not.toHaveBeenCalled();
+    },
+    VIDEO_TEST_TIMEOUT,
+  );
+
+  it(
     "有 poster 时 poster 也走代理并交给 video",
     async () => {
       const { container } = render(
@@ -128,10 +175,10 @@ describe("ArticleVideo · Video.js 播放器（NextFlux 同款）", () => {
   );
 
   it(
-    "无 poster 时 preload 分级：离屏 none → 进视口 metadata → 悬停才 auto",
+    "无 poster 时 preload 分级：离屏 none → 进视口 metadata；悬停不再升 auto、不自动播放",
     async () => {
       // jsdom 没有 IntersectionObserver 时 useInViewNow 首帧就是 true（降级语义），
-      // 所以这里装一个假的 IO，才能断言「离屏 none / 进视口 metadata / 悬停 auto」。
+      // 所以这里装一个假的 IO，才能断言「离屏 none / 进视口 metadata」。
       const io = stubIntersectionObserver();
       const play = vi
         .spyOn(HTMLMediaElement.prototype, "play")
@@ -147,7 +194,7 @@ describe("ArticleVideo · Video.js 播放器（NextFlux 同款）", () => {
       expect(video.hasAttribute("poster")).toBe(false);
       expect(video.hasAttribute("playsinline")).toBe(true);
 
-      // 进步进视口：只升到 metadata（拉几 KB 头，不整包下载）
+      // 进视口：只升到 metadata（拉几 KB 头，不整包下载）
       await act(async () => {
         io.trigger();
       });
@@ -155,12 +202,15 @@ describe("ArticleVideo · Video.js 播放器（NextFlux 同款）", () => {
         expect(video.getAttribute("preload")).toBe("metadata");
       });
 
-      // 悬停且停留满 120ms 才升 auto（扫过不升级）
+      // 鼠标悬停 + 移开：不升级 auto、不起播、不改静音
       fireEvent.pointerEnter(getSurface(container), { pointerType: "mouse" });
-      await waitHoverStart();
-      expect(play).toHaveBeenCalled();
+      await waitOverHoverWindow();
+      fireEvent.pointerLeave(getSurface(container), { pointerType: "mouse" });
+      await waitOverHoverWindow();
+      expect(play).not.toHaveBeenCalled();
+      expect(video.muted).toBe(false);
       await waitFor(() => {
-        expect(video.getAttribute("preload")).toBe("auto");
+        expect(video.getAttribute("preload")).toBe("metadata");
       });
     },
     VIDEO_TEST_TIMEOUT,
@@ -225,10 +275,9 @@ describe("ArticleVideo · Video.js 播放器（NextFlux 同款）", () => {
   );
 
   it(
-    "悬停静音就地播放、移开暂停并回到封面",
+    "鼠标悬停 / 移开 / 再移入：不自动起播、不静音、不改进度、不标记手动点播",
     async () => {
-      // jsdom 的 play()/pause() 是 notImplementedMethod（返回 undefined 且刷 console.error），
-      // 悬停预览要真被观察到就必须换掉。
+      const onUserTakeover = vi.fn();
       const play = vi
         .spyOn(HTMLMediaElement.prototype, "play")
         .mockResolvedValue(undefined);
@@ -240,339 +289,181 @@ describe("ArticleVideo · Video.js 播放器（NextFlux 同款）", () => {
         <ArticleVideo
           src="https://example.com/v.mp4"
           poster="https://example.com/p.jpg"
+          onUserTakeover={onUserTakeover}
         />,
       );
       const video = await waitForVideo(container);
-      expect(video.muted).toBe(false);
 
+      // 悬停：不静音预览、不起播
       fireEvent.pointerEnter(getSurface(container), { pointerType: "mouse" });
-      await waitHoverStart();
-
-      expect(play).toHaveBeenCalled();
-      // 先静音再 play：不静音的自动播放会被浏览器策略拒掉
-      expect(video.muted).toBe(true);
-
-      // 假装真的播了一点，验证移开会归零回封面
-      video.currentTime = 3;
-
-      fireEvent.pointerLeave(getSurface(container), { pointerType: "mouse" });
-
-      expect(pause).toHaveBeenCalled();
-      expect(video.currentTime).toBe(0);
-      // 恢复用户原本的静音状态（原本有声 → 移开后仍是有声，但不自动播）
+      await waitOverHoverWindow();
+      expect(play).not.toHaveBeenCalled();
+      expect(pause).not.toHaveBeenCalled();
       expect(video.muted).toBe(false);
-      // 回封面：皮肤 Poster 重新可见（data-visible 是 Video.js 皮肤的公开状态属性）
-      expect(
-        container.querySelector(".media-poster")?.hasAttribute("data-visible"),
-      ).toBe(true);
+      expect(video.currentTime).toBe(0);
+      expect(onUserTakeover).not.toHaveBeenCalled();
+
+      // 移开：不 pause、不还原进度
+      video.currentTime = 5;
+      fireEvent.pointerLeave(getSurface(container), { pointerType: "mouse" });
+      await waitOverHoverWindow();
+      expect(pause).not.toHaveBeenCalled();
+      expect(video.currentTime).toBe(5);
+
+      // 再移入：仍然不自动起播，用户保留的暂停态不被覆盖
+      fireEvent.pointerEnter(getSurface(container), { pointerType: "mouse" });
+      await waitOverHoverWindow();
+      expect(play).not.toHaveBeenCalled();
+      expect(video.muted).toBe(false);
+      expect(video.currentTime).toBe(5);
+      expect(onUserTakeover).not.toHaveBeenCalled();
     },
     VIDEO_TEST_TIMEOUT,
   );
 
   it(
-    "play() 被浏览器策略拒绝时静默降级，不留 unhandled rejection",
+    "暂停态点播放键（pointerdown）触发 onUserTakeover；在播态点播放键（暂停）不重复触发",
     async () => {
-      // 自动播放策略拒播时 play() 返回 rejected Promise：
-      // 既不能冒泡成 unhandledrejection，也不能卡住界面。
-      const play = vi
-        .spyOn(HTMLMediaElement.prototype, "play")
-        .mockRejectedValue(new DOMException("denied", "NotAllowedError"));
+      const onUserTakeover = vi.fn();
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
       vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-      const unhandled: unknown[] = [];
-      const onUnhandled = (event: PromiseRejectionEvent) => unhandled.push(event.reason);
-      window.addEventListener("unhandledrejection", onUnhandled);
-
-      try {
-        const { container } = render(
-          <ArticleVideo src="https://example.com/v.mp4" />,
-        );
-        const video = await waitForVideo(container);
-
-        fireEvent.pointerEnter(getSurface(container), { pointerType: "mouse" });
-        await waitHoverStart();
-        expect(play).toHaveBeenCalled();
-        // 拒绝后仍保持静音（补播时还是静音的），也不抛错
-        await waitFor(() => {
-          expect(video.muted).toBe(true);
-        });
-        await act(async () => {
-          await Promise.resolve();
-        });
-        expect(unhandled).toEqual([]);
-      } finally {
-        window.removeEventListener("unhandledrejection", onUnhandled);
-      }
-    },
-    VIDEO_TEST_TIMEOUT,
-  );
-
-  it(
-    "预览中点画面（视频被暂停）后移开：仍然回封面",
-    async () => {
-      // 旧版把「任意 pointerdown」当接管，导致点一下画面后移开就永远停在中途帧、
-      // 封面再也回不来。现在接管只在 video 真的收到 pause/seeking/seeked 时判定，
-      // 且「暂停」这种接管仍然安全回封面。
-      const play = vi
-        .spyOn(HTMLMediaElement.prototype, "play")
-        .mockResolvedValue(undefined);
-      const pause = vi
-        .spyOn(HTMLMediaElement.prototype, "pause")
-        .mockImplementation(() => {});
 
       const { container } = render(
         <ArticleVideo
           src="https://example.com/v.mp4"
-          poster="https://example.com/p.jpg"
+          onUserTakeover={onUserTakeover}
         />,
       );
       const video = await waitForVideo(container);
-      const surface = getSurface(container);
-
-      fireEvent.pointerEnter(surface, { pointerType: "mouse" });
-      await waitHoverStart();
-      expect(play).toHaveBeenCalled();
-      video.currentTime = 4;
-
-      // 用户点了画面 → 浏览器真的暂停了 video，触发原生 pause 事件
-      video.dispatchEvent(new Event("pause"));
-      pause.mockClear();
-
-      fireEvent.pointerLeave(surface, { pointerType: "mouse" });
-
-      // 归零 +暂停 + 封面回来
-      expect(pause).toHaveBeenCalled();
-      expect(video.currentTime).toBe(0);
-      expect(video.muted).toBe(false);
-      expect(
-        container.querySelector(".media-poster")?.hasAttribute("data-visible"),
-      ).toBe(true);
-    },
-    VIDEO_TEST_TIMEOUT,
-  );
-
-  it(
-    "接管后仍在有声播放时移开：保留播放、不动进度",
-    async () => {
-      const play = vi
-        .spyOn(HTMLMediaElement.prototype, "play")
-        .mockResolvedValue(undefined);
-      const pause = vi
-        .spyOn(HTMLMediaElement.prototype, "pause")
-        .mockImplementation(() => {});
-
-      const { container } = render(
-        <ArticleVideo src="https://example.com/v.mp4" />,
-      );
-      const video = await waitForVideo(container);
-      const surface = getSurface(container);
-
-      fireEvent.pointerEnter(surface, { pointerType: "mouse" });
-      await waitHoverStart();
-      expect(play).toHaveBeenCalled();
-
-      // 模拟「用户接管后正在有声播放」：jsdom 的 paused 恒为 true，这里把它覆写成
-      // false；再派发 seeking 让预览会话判定为用户接管；最后取消静音。
-      Object.defineProperty(video, "paused", {
-        configurable: true,
-        get: () => false,
-      });
-      video.dispatchEvent(new Event("seeking"));
-      video.muted = false;
-      video.currentTime = 6;
-      pause.mockClear();
-
-      fireEvent.pointerLeave(surface, { pointerType: "mouse" });
-
-      // 这是唯一保留播放的分支：不暂停、不归零
-      expect(pause).not.toHaveBeenCalled();
-      expect(video.currentTime).toBe(6);
-      expect(video.muted).toBe(false);
-    },
-    VIDEO_TEST_TIMEOUT,
-  );
-
-  it(
-    "悬停预览中用户点播放（仍静音）后移开：不暂停、且自动开声音",
-    async () => {
-      const play = vi
-        .spyOn(HTMLMediaElement.prototype, "play")
-        .mockResolvedValue(undefined);
-      const pause = vi
-        .spyOn(HTMLMediaElement.prototype, "pause")
-        .mockImplementation(() => {});
-
-      const { container } = render(
-        <ArticleVideo src="https://example.com/v.mp4" />,
-      );
-      const video = await waitForVideo(container);
-      const surface = getSurface(container);
-
-      fireEvent.pointerEnter(surface, { pointerType: "mouse" });
-      await waitHoverStart();
-      expect(play).toHaveBeenCalled();
-      expect(video.muted).toBe(true);
-
-      // 用户点播放：此刻 video 还是静音（预览时设的），这正是「点播放后移开又被暂停」场景。
-      // jsdom 的 paused 恒为 true，覆写成 false 模拟真的在播，再点真实的播放键。
-      Object.defineProperty(video, "paused", {
-        configurable: true,
-        get: () => false,
-      });
       const playBtn = container.querySelector(".media-play-button");
       expect(playBtn).not.toBeNull();
-      fireEvent.click(playBtn as Element);
-      expect(video.muted).toBe(false);
 
-      pause.mockClear();
-      fireEvent.pointerLeave(surface, { pointerType: "mouse" });
+      // jsdom 里 video.paused 恒为 true，正是「暂停态点播放」的场景
+      fireEvent.pointerDown(playBtn as Element, { pointerType: "mouse" });
+      expect(onUserTakeover).toHaveBeenCalledTimes(1);
 
-      // 用户已经接管播放 → 移开不再暂停、不回封面
-      expect(pause).not.toHaveBeenCalled();
-      expect(video.muted).toBe(false);
+      // 在播时按播放键是暂停，不算新的手动点播
+      Object.defineProperty(video, "paused", {
+        configurable: true,
+        get: () => false,
+      });
+      fireEvent.pointerDown(playBtn as Element, { pointerType: "mouse" });
+      expect(onUserTakeover).toHaveBeenCalledTimes(1);
+
+      // 手动暂停后回到暂停态，再次点播放键才算手动点播
+      Object.defineProperty(video, "paused", {
+        configurable: true,
+        get: () => true,
+      });
+      fireEvent.pointerDown(playBtn as Element, { pointerType: "touch" });
+      expect(onUserTakeover).toHaveBeenCalledTimes(2);
     },
     VIDEO_TEST_TIMEOUT,
   );
 
   it(
-    "prefers-reduced-motion: reduce 时不做悬停预览",
+    "键盘激活：Enter 在 keydown、Space 在 keyup 命中播放键时标记手动；其它键 / 在播时不触发",
     async () => {
-      // jsdom 没有 matchMedia，这里补一个只认 reduce 的替身。
-      vi.stubGlobal("matchMedia", (query: string) => ({
-        matches: query.includes("prefers-reduced-motion"),
-        media: query,
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }));
-      const play = vi
-        .spyOn(HTMLMediaElement.prototype, "play")
-        .mockResolvedValue(undefined);
+      const onUserTakeover = vi.fn();
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
       vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 
       const { container } = render(
-        <ArticleVideo src="https://example.com/v.mp4" />,
+        <ArticleVideo
+          src="https://example.com/v.mp4"
+          onUserTakeover={onUserTakeover}
+        />,
       );
       const video = await waitForVideo(container);
+      const playBtn = container.querySelector(".media-play-button");
+      expect(playBtn).not.toBeNull();
 
-      fireEvent.pointerEnter(getSurface(container), { pointerType: "mouse" });
-      await waitHoverStart();
+      // 先按一个无关方向键：不算点播
+      fireEvent.keyDown(playBtn as Element, { key: "ArrowRight" });
+      expect(onUserTakeover).not.toHaveBeenCalled();
 
-      expect(play).not.toHaveBeenCalled();
-      expect(video.muted).toBe(false);
+      // Enter：keydown 激活
+      fireEvent.keyDown(playBtn as Element, { key: "Enter" });
+      expect(onUserTakeover).toHaveBeenCalledTimes(1);
+
+      // Space：keyup 激活（keydown 不触发）
+      fireEvent.keyUp(playBtn as Element, { key: " " });
+      expect(onUserTakeover).toHaveBeenCalledTimes(2);
+
+      // 在播时按播放键是暂停，不记手动
+      Object.defineProperty(video, "paused", {
+        configurable: true,
+        get: () => false,
+      });
+      fireEvent.keyDown(playBtn as Element, { key: "Enter" });
+      fireEvent.keyUp(playBtn as Element, { key: " " });
+      expect(onUserTakeover).toHaveBeenCalledTimes(2);
     },
     VIDEO_TEST_TIMEOUT,
   );
 
   it(
-    "看过一段（暂停在 currentTime > 0）后再悬停：仍能预览，移开还原到原位置",
+    "loadedmetadata / play 后把 currentSrc 回填给 onSourceResolved",
     async () => {
-      // 旧版守卫 `currentTime > 0` 会让人「看过一次就永远不能预览」。
-      // 现在只有「正在播放」才不插手，暂停在中途也允许预览；
-      // 起始位置不在封面，所以移开时还原到那一刻而不是归零。
-      const play = vi
-        .spyOn(HTMLMediaElement.prototype, "play")
-        .mockResolvedValue(undefined);
-      const pause = vi
-        .spyOn(HTMLMediaElement.prototype, "pause")
-        .mockImplementation(() => {});
-
-      const { container } = render(
-        <ArticleVideo src="https://example.com/v.mp4" />,
-      );
-      const video = await waitForVideo(container);
-      video.currentTime = 5;
-
-      fireEvent.pointerEnter(getSurface(container), { pointerType: "mouse" });
-      await waitHoverStart();
-
-      expect(play).toHaveBeenCalled();
-      expect(video.muted).toBe(true);
-
-      fireEvent.pointerLeave(getSurface(container), { pointerType: "mouse" });
-
-      expect(pause).toHaveBeenCalled();
-      // 还原到预览前的位置（不是归零）
-      expect(video.currentTime).toBe(5);
-      expect(video.muted).toBe(false);
-    },
-    VIDEO_TEST_TIMEOUT,
-  );
-
-  it(
-    "触摸指针不触发悬停预览",
-    async () => {
-      const play = vi
-        .spyOn(HTMLMediaElement.prototype, "play")
-        .mockResolvedValue(undefined);
+      const onSourceResolved = vi.fn();
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
       vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 
       const { container } = render(
-        <ArticleVideo src="https://example.com/v.mp4" />,
+        <ArticleVideo
+          src="https://example.com/v.mp4"
+          onSourceResolved={onSourceResolved}
+        />,
       );
       const video = await waitForVideo(container);
 
-      fireEvent.pointerEnter(getSurface(container), { pointerType: "touch" });
-      await waitHoverStart();
+      Object.defineProperty(video, "currentSrc", {
+        configurable: true,
+        get: () => "http://localhost/api/proxy/image/abc",
+      });
+      act(() => {
+        video.dispatchEvent(new Event("loadedmetadata"));
+      });
 
-      expect(play).not.toHaveBeenCalled();
-      expect(video.muted).toBe(false);
+      expect(onSourceResolved).toHaveBeenCalledWith(
+        "http://localhost/api/proxy/image/abc",
+      );
     },
     VIDEO_TEST_TIMEOUT,
   );
 
   it(
-    "悬停不足 120ms 就移开：不拉流、不播放（防扫过偷跑流量）",
+    "volumechange 把当前静音态 / 音量透传给 onVolumeChange",
     async () => {
-      const play = vi
-        .spyOn(HTMLMediaElement.prototype, "play")
-        .mockResolvedValue(undefined);
+      const captured = { muted: false, volume: 1 };
+      const onVolumeChange = vi.fn(
+        (event: { currentTarget: HTMLVideoElement }) => {
+          // 必须在派发期内同步读取：派发结束后 React 会把 synthetic event 的
+          // currentTarget 置空，事后再读会是 null。
+          captured.muted = event.currentTarget.muted;
+          captured.volume = event.currentTarget.volume;
+        },
+      );
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
       vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 
       const { container } = render(
-        <ArticleVideo src="https://example.com/v.mp4" />,
+        <ArticleVideo
+          src="https://example.com/v.mp4"
+          onVolumeChange={onVolumeChange}
+        />,
       );
       const video = await waitForVideo(container);
-      const surface = getSurface(container);
 
-      fireEvent.pointerEnter(surface, { pointerType: "mouse" });
-      // 立刻移开（远小于 HOVER_DELAY_MS = 120ms）
-      fireEvent.pointerLeave(surface, { pointerType: "mouse" });
+      Object.defineProperty(video, "volume", { configurable: true, get: () => 0.6 });
+      Object.defineProperty(video, "muted", { configurable: true, get: () => true });
+      act(() => {
+        video.dispatchEvent(new Event("volumechange"));
+      });
 
-      // 等过延迟窗口，确认 timer 被清掉：没有 play，也没升 auto
-      await waitHoverStart();
-      expect(play).not.toHaveBeenCalled();
-      expect(video.getAttribute("preload")).toBe("metadata");
-      expect(video.muted).toBe(false);
-    },
-    VIDEO_TEST_TIMEOUT,
-  );
-
-  it(
-    "悬停停留满 120ms 才升级 auto 并起播",
-    async () => {
-      const play = vi
-        .spyOn(HTMLMediaElement.prototype, "play")
-        .mockResolvedValue(undefined);
-      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-
-      const { container } = render(
-        <ArticleVideo src="https://example.com/v.mp4" />,
-      );
-      const video = await waitForVideo(container);
-      const surface = getSurface(container);
-
-      fireEvent.pointerEnter(surface, { pointerType: "mouse" });
-      // 还没到延迟：没开始
-      expect(play).not.toHaveBeenCalled();
-      expect(video.getAttribute("preload")).toBe("metadata");
-
-      await waitHoverStart();
-      expect(play).toHaveBeenCalled();
-      expect(video.muted).toBe(true);
-      expect(video.getAttribute("preload")).toBe("auto");
+      expect(onVolumeChange).toHaveBeenCalledTimes(1);
+      expect(captured.muted).toBe(true);
+      expect(captured.volume).toBeCloseTo(0.6);
     },
     VIDEO_TEST_TIMEOUT,
   );

@@ -1,11 +1,3 @@
-//
-//  NetworkStep.swift
-//  Kazumi
-//
-//  引导第二屏：访问加速。初值就是当前设置，改一行写一行；不改直接「继续」也不动任何设置。
-//  这一屏不给「稍后再说」：主按钮本身就是跳过。
-//
-
 import SwiftUI
 
 struct NetworkStep: View {
@@ -32,7 +24,6 @@ struct NetworkStep: View {
                     .padding(.leading, 16)
 
                 VStack(spacing: 0) {
-                    // 与网络设置「访问加速」同五项、同顺序，改一行写一行。
                     BangumiSubjectAccelerationMenu()
 
                     Divider().padding(.leading, 16)
@@ -49,7 +40,6 @@ struct NetworkStep: View {
 
                     Divider().padding(.leading, 16)
 
-                    // 规则仓库镜像放本组最后（Colo 规格 2026-11-02），与设置里同顺序。
                     RulesMirrorMenu()
                 }
                 .background {

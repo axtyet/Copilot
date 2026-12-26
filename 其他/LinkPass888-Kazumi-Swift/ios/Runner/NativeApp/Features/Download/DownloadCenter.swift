@@ -1,22 +1,3 @@
-//
-//  DownloadCenter.swift
-//  Kazumi
-//
-//  下载的中枢：排队、解析、下载、落盘、记录。
-//
-//  并行形状跟原版 `download_manager.dart` 对齐：
-//    * 同时下载的**集数**由设置「同时下载集数」决定（1–5，默认 2）；
-//    * 一集内部的分片并发由「每集分片并发」决定（1–10，默认 3）。
-//  两个数都是设置项，改了当场生效，不用重启。
-//
-//  每集分两步：先在隐藏网页里嗅真实地址（`EpisodeMediaResolver`），再把地址交给
-//  `DownloadEngine` 落盘。嗅地址很重（一个 WebView 一个进程），由独立异步限流器
-//  限制同时最多 2 个并发解析，与集数并发解耦，防止低内存机型触发 Jetsam。
-//
-//  记录存 Application Support/downloads.json；文件落在下载目录
-//  `<番剧ID>-<规则名>/` 下，离线播放直接喂本地播放列表。
-//
-
 import Foundation
 import Observation
 import UIKit
@@ -32,8 +13,6 @@ private actor DownloadPersistenceActor {
     }
 }
 
-/// 独立的异步并发限流器：限制同时活跃的隐藏 `WKWebView` 解析数量（最多 2 个），
-/// 与 `downloadParallelEpisodes` 解耦，防止低内存机型因过多 WebContent 进程触发 Jetsam。
 @MainActor
 private final class ResolveConcurrencyLimiter {
     private struct Waiter {
@@ -99,7 +78,6 @@ private final class ResolveConcurrencyLimiter {
                 next.continuation.resume(throwing: DownloadError.cancelled)
                 continue
             }
-            // 名额直接交接给下一个等待者，`activeCount` 保持不变。
             next.continuation.resume()
             return
         }
@@ -117,8 +95,6 @@ private final class ResolveConcurrencyLimiter {
 @MainActor
 @Observable
 final class DownloadCenter {
-    /// 单集实时下载进度状态：独立于值类型 `records`，仅由对应行视图观察，
-    /// 避免单集高频进度刷新触发整页重绘。
     @MainActor
     @Observable
     final class EpisodeProgressState {
@@ -133,14 +109,10 @@ final class DownloadCenter {
         }
     }
 
-    /// 所有记录，最近下的在前面。
     private(set) var records: [DownloadRecord] = []
 
-    /// 正在跑的那几集（界面画「下载中」用）。
     private(set) var activeNumbers: [String: Set<Int>] = [:]
 
-    /// 最近一次失败的一句话，给界面弹一下（LP 5115：失败要说，不能只画个红点）。
-    /// 界面拿来当 toast 显示完就把 `notice` 清掉，所以它不会自己一直在。
     var failureNotice: String?
 
     @ObservationIgnored private var progressStates: [String: EpisodeProgressState] = [:]
@@ -153,20 +125,12 @@ final class DownloadCenter {
     private let plugins: PluginsController?
     private let settings: SettingsStore
 
-    /// 排队等待的集。
     private var queue: [QueueItem] = []
-    /// 正在跑的集数。不能拿 `workers.filter { !$0.isCancelled }` 数：
-    /// 正常跑完的 Task 它 `isCancelled` 也是 false，会把已结束的算成在跑，队列就卡住。
     private var activeEpisodeCount = 0
-    /// 每一集自己的取消标记。
     private var cancellationFlags: [String: CancellationFlag] = [:]
-    /// 用户按过取消、还没轮到的那几集。
     private var cancelledBeforeStart = Set<String>()
-    /// 后台任务保活标识：有活跃下载时向系统申请后台时间窗，配合后台 URLSession 保障 HLS 分片调度与落盘。
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
-    /// 下载进度节流落盘时间戳：防止只存内存导致强杀 App 后重启显示旧进度。
     private var lastProgressPersistUptime: TimeInterval = 0
-    /// 监听切出前台（如呼出多任务准备划掉 App），立即把最新下载进度刷入磁盘。
     @ObservationIgnored private var resignActiveObserver: NSObjectProtocol?
 
     private struct QueueItem: Equatable, Sendable, Identifiable {
@@ -202,23 +166,19 @@ final class DownloadCenter {
         records.first { $0.id == DownloadRecord.key(bangumiID: bangumiID, pluginName: pluginName, road: road) }
     }
 
-    /// 已下载完的集数（格子右上角那颗勾）。
     func downloadedNumbers(recordKey: String) -> Set<Int> {
         guard let record = records.first(where: { $0.id == recordKey }) else { return [] }
         return Set(record.episodes.filter(\.isPlayableOffline).map(\.number))
     }
 
-    /// 正在下的集数。
     func downloadingNumbers(recordKey: String) -> Set<Int> {
         activeNumbers[recordKey] ?? []
     }
 
-    /// 在排队、还没开始的集数（格子右上角那颗钟）。
     func queuedNumbers(recordKey: String) -> Set<Int> {
         Set(queue.filter { $0.recordKey == recordKey }.map(\.episodeNumber))
     }
 
-    /// 一次性按记录分组统计排队中的集号，避免在外层循环里重复扫描整个队列。
     private func queuedNumbersByRecord() -> [String: Set<Int>] {
         var result: [String: Set<Int>] = [:]
         for item in queue {
@@ -231,7 +191,6 @@ final class DownloadCenter {
         "\(recordKey)#\(number)"
     }
 
-    /// 取某一集独立的实时进度观察对象（供 `DownloadEpisodeRowView` 精准订阅）。
     func progressState(recordKey: String, episode: DownloadEpisode) -> EpisodeProgressState {
         let key = Self.episodeKey(recordKey: recordKey, number: episode.number)
         if let existing = progressStates[key] {
@@ -246,26 +205,21 @@ final class DownloadCenter {
         return state
     }
 
-    /// 一集的显示状态，界面按这个画格子。
     func liteStatus(recordKey: String, number: Int) -> DownloadLiteStatus {
         if let episode = episode(recordKey: recordKey, number: number) {
             if episode.isPlayableOffline { return .downloaded }
             if episode.status == .failed { return .failed }
-            // 记录说下完、文件却不在：当没下过，让格子回到初始样子、允许重下。
             if episode.status == .completed && episode.fileName == nil { return .normal }
-            // LP 5193：只要加进下载就给「在下载」那个符号，不管是在下、排队还是暂停。
             let key = Self.episodeKey(recordKey: recordKey, number: number)
             let liveProgress = progressStates[key]?.progress ?? episode.progress
             return .downloading(liveProgress)
         }
-        // 还在队列里没建记录的同理。
         if queuedNumbers(recordKey: recordKey).contains(number) { return .downloading(0) }
         return .normal
     }
 
     // MARK: - 加入 / 取消 / 删除
 
-    /// 加入下载。已经在队列或已下完的会跳过。
     func enqueue(
         bangumiID: Int,
         title: String,
@@ -287,8 +241,6 @@ final class DownloadCenter {
             createdAt: Date()
         )
 
-        // 条目身份（接口模式当 vod_id）：老记录里没有，这次入队能拿到就补上，
-        // 回放时才不用拿剧集地址去凑（LP 5508）。
         if !itemSource.isEmpty { record.itemSource = itemSource }
 
         var queued = queuedNumbers(recordKey: key)
@@ -296,11 +248,8 @@ final class DownloadCenter {
         for item in episodes {
             if let index = record.episodes.firstIndex(where: { $0.number == item.number }) {
                 let existing = record.episodes[index]
-                // 已下完、正在下、已经在排队的，不重复加；失败过的允许重来。
                 if existing.isPlayableOffline || existing.status.isActive { continue }
                 if queued.contains(item.number) { continue }
-                // 暂停/取消过的集重新入队时，要把「取消之后才轮到」的标记清掉：
-                // 不清的话 pump() 出队时会把它当已取消跳过，界面永远停在排队中。
                 cancelledBeforeStart.remove("\(key)#\(item.number)")
                 if existing.status != .paused {
                     record.episodes[index].progress = 0
@@ -332,7 +281,6 @@ final class DownloadCenter {
         pump()
     }
 
-    /// 是否存在可开始或恢复的下载任务（已暂停、失败、丢失文件或尚未激活的排队项）。
     var hasStartableEpisodes: Bool {
         let queuedByRecord = queuedNumbersByRecord()
         for record in records {
@@ -354,7 +302,6 @@ final class DownloadCenter {
         return false
     }
 
-    /// 是否存在正在进行或排队中的下载任务（供「全部暂停」判可用状态）。
     var hasActiveEpisodes: Bool {
         if !queue.isEmpty { return true }
         return records.contains { record in
@@ -362,7 +309,6 @@ final class DownloadCenter {
         }
     }
 
-    /// 全部开始：恢复并排队所有已暂停、失败或等待中的下载任务。
     func startAll() {
         var didChange = false
         let queuedByRecord = queuedNumbersByRecord()
@@ -405,7 +351,6 @@ final class DownloadCenter {
         pump()
     }
 
-    /// 全部暂停：清空等待队列并暂停所有正在解析或下载中的任务（不触发队列补位）。
     func pauseAll() {
         for item in queue {
             cancelledBeforeStart.insert(item.id)
@@ -436,7 +381,6 @@ final class DownloadCenter {
         }
     }
 
-    /// 取消。正在下的会停掉，排队的直接拿掉；已下完的不动。
     func cancel(recordKey: String, numbers: [Int]) {
         let targets = Set(numbers)
         for item in queue where item.recordKey == recordKey && targets.contains(item.episodeNumber) {
@@ -460,22 +404,18 @@ final class DownloadCenter {
         pump()
     }
 
-    /// 清掉某一部的失败痕迹（LP 5115：重新拉一遍剧集列表就该没了）。
-    /// 失败的那几集根本不存在可播的文件，直接从记录里描掉，格子回到「没下过」。
     func clearFailures(recordKey: String) {
         guard let index = records.firstIndex(where: { $0.id == recordKey }) else { return }
         let failedNumbers = Set(records[index].episodes.filter { $0.status == .failed }.map(\.number))
         guard !failedNumbers.isEmpty else { return }
         records[index].episodes.removeAll { $0.status == .failed }
         removeProgressStates(recordKey: recordKey, numbers: failedNumbers)
-        // 一集都没剩就别留个空壳。
         if records[index].episodes.isEmpty {
             records.remove(at: index)
         }
         persist()
     }
 
-    /// 删掉一份记录连同它的文件：先更新内存并持久化，再把文件删除丢到后台执行。
     func removeRecord(_ record: DownloadRecord) {
         cancel(recordKey: record.id, numbers: record.episodes.map(\.number))
         let foldersToRemove = recordFolders(for: record).filter {
@@ -493,15 +433,12 @@ final class DownloadCenter {
         }
     }
 
-    /// 删掉一批文件夹：是 nonisolated async，调用方 await 时在通用执行器上跑。
     nonisolated private static func removeFolders(_ folders: [URL]) async {
         for folder in folders {
             try? FileManager.default.removeItem(at: folder)
         }
     }
 
-    /// 删掉一批分集文件（分片 + 弹幕 JSON）：是 nonisolated async，调用方
-    /// await 时在通用执行器上跑。
     nonisolated private static func removeEpisodeFiles(
         _ deletionTasks: [(folders: [URL], fileName: String?, number: Int)]
     ) async {
@@ -519,7 +456,6 @@ final class DownloadCenter {
                     listings[folder.path] = items
                 }
                 if let file = task.fileName {
-                    // 分片一起删：本地播放列表指向它们，留下就是垃圾。
                     try? FileManager.default.removeItem(at: folder.appending(path: file))
                 }
                 let danmakuURL = folder.appending(path: "ep-\(task.number).danmaku.json")
@@ -529,12 +465,10 @@ final class DownloadCenter {
         }
     }
 
-    /// 删掉某一集。
     func removeEpisode(recordKey: String, number: Int) {
         removeEpisodes(recordKey: recordKey, numbers: [number])
     }
 
-    /// 清掉全部离线下载（设置页那颗红色按钮用）：记录和文件一起删。
     func removeAllRecords() {
         let keys = records.map(\.id)
         for key in keys {
@@ -549,7 +483,6 @@ final class DownloadCenter {
         persist()
     }
 
-    /// 离线下载总共占了多少字节（文件真的在盘上的才算），在后台线程枚举文件大小。
     func totalBytes() async -> Int64 {
         var seen = Set<String>()
         let uniqueFolders = records
@@ -558,7 +491,6 @@ final class DownloadCenter {
         return await Self.totalBytes(folders: uniqueFolders)
     }
 
-    /// 枚举一组文件夹里的文件大小：是 nonisolated async，调用方 await 时在通用执行器上跑。
     nonisolated private static func totalBytes(folders: [URL]) async -> Int64 {
         var total: Int64 = 0
         for folder in folders {
@@ -579,7 +511,6 @@ final class DownloadCenter {
         return total
     }
 
-    /// 一次删多集（多选删除用）：先更新内存并持久化，再把文件删除丢到后台执行。
     func removeEpisodes(recordKey: String, numbers: [Int]) {
         guard let record = records.first(where: { $0.id == recordKey }), !numbers.isEmpty else { return }
         let targetSet = Set(numbers)
@@ -594,10 +525,7 @@ final class DownloadCenter {
         }
         removeProgressStates(recordKey: recordKey, numbers: targetSet)
 
-        // 集全删光了就整条记录一起走（LP 5482）：不然下载管理里留一个空番剧名，
-        // 点进去什么都没有，删也删不掉。
         if let updated = records.first(where: { $0.id == recordKey }), updated.episodes.isEmpty {
-            // `removeRecord` 自己会停任务、删文件夹、落盘。
             removeRecord(updated)
         } else {
             persist()
@@ -610,7 +538,6 @@ final class DownloadCenter {
         }
     }
 
-    /// 离线播放用的本地地址。
     func localURL(recordKey: String, number: Int) -> URL? {
         guard let record = records.first(where: { $0.id == recordKey }),
               let episode = record.episodes.first(where: { $0.number == number }),
@@ -623,9 +550,6 @@ final class DownloadCenter {
         return nil
     }
 
-    /// 同上，但只按番剧 + 规则名找，不管线路（Colo 5174）。
-    /// 播放器从详情页、历史、下载管理页都可能进来，线路编号不一定对得上；
-    /// 对用户来说「这集我下过」就是能放。文件不在盘上就返回 nil，退回在线解析。
     func localURL(bangumiID: Int, pluginName: String, number: Int) -> URL? {
         for record in records where record.bangumiID == bangumiID && record.pluginName == pluginName {
             if let url = localURL(recordKey: record.id, number: number) { return url }
@@ -633,8 +557,6 @@ final class DownloadCenter {
         return nil
     }
 
-    /// 按番剧 + 规则名取「已下好、文件还在盘上」的集号，升序。
-    /// 在线列表抓不到时，播放器的选集就退回这一份（Colo v3 第 9 条）。
     func downloadedNumbers(bangumiID: Int, pluginName: String) -> [Int] {
         var numbers: Set<Int> = []
         for record in records where record.bangumiID == bangumiID && record.pluginName == pluginName {
@@ -645,7 +567,6 @@ final class DownloadCenter {
         return numbers.sorted()
     }
 
-    /// 这一集加进了下载但还没下完（Camo 5208）：播放时走在线解析，画面要说一句。
     func isEpisodeIncomplete(bangumiID: Int, pluginName: String, number: Int) -> Bool {
         for record in records where record.bangumiID == bangumiID && record.pluginName == pluginName {
             guard let episode = record.episodes.first(where: { $0.number == number }) else { continue }
@@ -656,7 +577,6 @@ final class DownloadCenter {
 
     // MARK: - 调度
 
-    /// 按设置里的「同时下载集数」把队列推起来。
     private func pump() {
         let limit = max(1, min(5, settings.downloadParallelEpisodes))
 
@@ -736,7 +656,6 @@ final class DownloadCenter {
                     episode.status = .failed
                     episode.errorMessage = error.localizedDescription
                 }
-                // 一律说一句「第 N 集下载失败：原因」，用户才知道发生了什么（LP 5115）。
                 let title = episode.title.isEmpty ? String(localized: "第 \(String(describing: item.episodeNumber)) 集") : episode.title
                 failureNotice = String(localized: "「\(String(describing: title))」下载失败：\(String(describing: error.localizedDescription))")
                 KazumiLogBuffer.network("下载失败：第 \(item.episodeNumber) 集 \(error.localizedDescription)")
@@ -755,7 +674,6 @@ final class DownloadCenter {
             throw DownloadError.pluginMissing(record.pluginName)
         }
 
-        // 第一步：嗅真实地址。之前嗅到过的直接用；受独立限流器约束最多同时 2 个 WebView 并发。
         var mediaURL = episode.mediaURL
         if mediaURL.isEmpty {
             update(item) { $0.status = .resolving }
@@ -768,7 +686,6 @@ final class DownloadCenter {
                 cancellation: cancellation
             )
             mediaURL = resolved.url
-            // 本地嗅探列表只给这次下载用；暂停恢复或失败重试时重新嗅探，不存临时路径。
             let isLocalPlaylist = (mediaURL.hasPrefix("/") && !mediaURL.hasPrefix("//"))
                 || URL(string: mediaURL)?.isFileURL == true
             update(item) { $0.mediaURL = isLocalPlaylist ? "" : mediaURL }
@@ -778,10 +695,8 @@ final class DownloadCenter {
 
         update(item) { $0.status = .downloading }
 
-        // 第二步：落盘。
         let folder = folderURL(for: record, episode: episode)
         let referer = plugin.referer.isEmpty ? plugin.baseUrl : plugin.referer
-        // 规则的会话跟着规则走：登录过就用登录那个 UA，媒体请求也带上它的 Cookie。
         let loginUA = PluginCookieStore.shared.userAgent(for: record.pluginName)
         let userAgent = (loginUA?.isEmpty == false ? loginUA! : plugin.userAgent)
         let pluginName = record.pluginName
@@ -805,8 +720,6 @@ final class DownloadCenter {
             }
         )
 
-        // HLS 的 `target` 只是那份指向本地分片的播放列表（几百字节到几 KB），
-        // 真正的体积在分片里。只算播放列表会显示成「11 KB」（LP 5112 看到的那样），统计移出主线程执行。
         let size = await Self.episodeBytes(folder: folder, prefix: epPrefix, target: target)
         syncProgressState(
             recordKey: item.recordKey,
@@ -827,12 +740,9 @@ final class DownloadCenter {
         persist()
         KazumiLogBuffer.network("下载完成：第 \(item.episodeNumber) 集 \(size / 1024 / 1024) MB")
 
-        // 离线下载弹幕：保存弹幕到同一集目录下，离线/飞行模式下可直接加载
         if record.bangumiID > 0 {
             let episodeNum = item.episodeNumber
             let bangumiID = record.bangumiID
-            // 主体是可挂起的网络调用，同步部分只是一次小文件编码 + 写盘：
-            // 结构化 Task 不会实质阻塞主线程，还能继承取消。
             Task(priority: .utility) {
                 let result = await DanmakuAPI.fetch(bangumiID: bangumiID, episode: episodeNum)
                 if case .success(let comments) = result, !comments.isEmpty {
@@ -862,9 +772,6 @@ final class DownloadCenter {
         )
     }
 
-    /// 一集真正占了多少地方：本地播放列表 + 它的全部分片。
-    /// 直链下载那就只有一份文件，跟播放列表同名规则也适用。
-    // 是 nonisolated async：调用方 await 时在通用执行器上跑。
     nonisolated private static func episodeBytes(folder: URL, prefix: String, target: URL) async -> Int64 {
         let targetSize = (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? Int64) ?? 0
         guard target.pathExtension == "m3u8" else { return targetSize }
@@ -882,13 +789,11 @@ final class DownloadCenter {
     // MARK: - 记录读写
 
     private func applyProgress(item: QueueItem, progress: DownloadProgress) {
-        // 已经跑完 / 被取消的那几集，晚到的进度回调不要覆盖状态。
         guard activeNumbers[item.recordKey]?.contains(item.episodeNumber) == true,
               let episode = episode(recordKey: item.recordKey, number: item.episodeNumber),
               episode.status == .downloading || episode.status == .resolving
         else { return }
 
-        // 只更新独立进度对象，不写回值类型 `records`，避免单集进度变化触发整页列表重绘。
         if let totalSegments = progress.totalSegments, totalSegments > 0,
            episode.totalSegments != totalSegments,
            let rIndex = records.firstIndex(where: { $0.id == item.recordKey }),
@@ -908,7 +813,6 @@ final class DownloadCenter {
             state.progress = min(1, progress.fraction)
         }
 
-        // 每 2 秒节流落盘一次进度，避免强杀 App 后重启回退到上次暂停/继续前的旧进度。
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastProgressPersistUptime >= 2.0 {
             lastProgressPersistUptime = now
@@ -949,7 +853,6 @@ final class DownloadCenter {
         }
     }
 
-    /// 持久化前将内存中的实时 `progressStates` 合并进快照副本，不回写 `self.records`。
     private func snapshotRecordsWithLiveProgress() -> [DownloadRecord] {
         guard !progressStates.isEmpty else { return records }
         return records.map { record in
@@ -1099,7 +1002,6 @@ final class DownloadCenter {
         }
     }
 
-    /// 删掉一集的所有分片（`ep-3-seg-00000.ts`、`ep-3.m3u8`、`ep-3-init.mp4` 之类）。
     nonisolated private static func removeSegments(in folder: URL, prefix: String, items: [URL]? = nil) {
         guard let items = items ?? (try? FileManager.default.contentsOfDirectory(
             at: folder,
@@ -1153,7 +1055,6 @@ final class DownloadCenter {
         guard let data = try? Data(contentsOf: Self.storeURL),
               let decoded = try? JSONDecoder().decode([DownloadRecord].self, from: data)
         else { return }
-        // 上次没跑完的：队列在内存里，重启就没了，一律退回暂停，但保留已下进度与已下字节。
         records = decoded.map { record in
             var mutable = record
             for index in mutable.episodes.indices where mutable.episodes[index].status.isActive {
@@ -1161,24 +1062,14 @@ final class DownloadCenter {
             }
             return mutable
         }
-        // 记录说下完、盘上却没有文件的：把文件名清掉，当这集没下过。
-        //
-        // 不清的话是一套自相矛盾的状态：下载管理页按 `isPlayableOffline` 算它已下完
-        // （勾还在、存储页数着它），点进去 `localURL` 查了文件返回 nil、退回在线解析，
-        // 想重下又被 `enqueue` 的同一个判据挡住——勾还在、放不了、也重下不了
-        // （Fuck 5263）。将磁盘文件校验移入后台线程执行，完成后再回主线程应用。
         let snapshot = records
         let directoryURL = directory.directoryURL
         Task(priority: .utility) { [weak self] in
             let result = await Self.scanMissingFiles(records: snapshot, directoryURL: directoryURL)
-            // 上面那个 await 之后执行回到主线程：applyMissingFileCheckResult
-            // 是 @MainActor 的同步方法，不需要再 await。
             self?.applyMissingFileCheckResult(result)
         }
     }
 
-    /// 在后台线程核对磁盘上的已下载文件，收集目录修正、自动恢复和缺失清理项。
-    // 是 nonisolated async：调用方 await 时在通用执行器上跑。
     nonisolated private static func scanMissingFiles(
         records: [DownloadRecord],
         directoryURL: URL
@@ -1245,7 +1136,6 @@ final class DownloadCenter {
                 guard episode.status == .completed else { continue }
                 let candidateFolders = folders(for: record, episode: episode, directoryURL: directoryURL)
 
-                // 1. 若带有文件名，先在候选文件夹中查找
                 if let fileName = episode.fileName {
                     if let folder = candidateFolders.first(where: {
                         FileManager.default.fileExists(atPath: $0.appending(path: fileName).path)
@@ -1261,8 +1151,6 @@ final class DownloadCenter {
                     }
                 }
 
-                // 2. 自动恢复（修复 3.0.8 升级后因绝对路径变动导致文件名被误清的问题）：
-                // 在候选文件夹内探查是否有符合该集前缀的已下完文件（.mp4 或 .m3u8）
                 let epPrefix = "ep-\(episode.number)"
                 var recoveredTarget: URL?
                 var recoveredFolder: URL?
@@ -1292,7 +1180,6 @@ final class DownloadCenter {
                     continue
                 }
 
-                // 3. 所有候选目录确实都找不到该集文件，才按未下载处理
                 guard episode.directoryPath?.isEmpty == false || episode.fileName != nil else { continue }
                 result.droppedEpisodes.append(.init(
                     recordID: record.id,
@@ -1303,7 +1190,6 @@ final class DownloadCenter {
         return result
     }
 
-    /// 将后台 `scanMissingFiles` 校验结果回主线程应用到 `records`。
     private func applyMissingFileCheckResult(_ result: MissingFileCheckResult) {
         var dropped = 0
         var adopted = false
@@ -1388,7 +1274,6 @@ final class DownloadCenter {
 
     private var saveTask: Task<Void, Never>?
 
-    /// 切出前台 / 进入多任务视图时立即派发后台串行刷盘，确保强杀 App 前最新下载进度已写入 `downloads.json`。
     private func flushPersistIfDownloading() {
         guard activeEpisodeCount > 0 || saveTask != nil else { return }
         saveTask?.cancel()
@@ -1402,7 +1287,6 @@ final class DownloadCenter {
         }
     }
 
-    /// 落盘。进度回调很密，攒一下再交由后台串行 `DownloadPersistenceActor` 编码写盘，不阻塞主线程。
     private func persist() {
         saveTask?.cancel()
         let snapshot = snapshotRecordsWithLiveProgress()
@@ -1416,7 +1300,6 @@ final class DownloadCenter {
     }
 }
 
-/// 格子上要画的状态。
 enum DownloadLiteStatus: Equatable, Sendable {
     case normal
     case queued
@@ -1424,7 +1307,6 @@ enum DownloadLiteStatus: Equatable, Sendable {
     case downloaded
     case failed
 
-    /// 「已经加进下载」——下载中、排队、暂停都算，只是进度不同。
     var isDownloading: Bool {
         if case .downloading = self { return true }
         return false

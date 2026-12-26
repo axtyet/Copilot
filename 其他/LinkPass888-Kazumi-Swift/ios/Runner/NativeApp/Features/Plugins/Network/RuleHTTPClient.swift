@@ -1,33 +1,15 @@
-//
-//  RuleHTTPClient.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/request/clients/plugin_site_client.dart 与 rule_engine.dart 中的
-//  _DefaultRuleRequestExecutor。
-//
-//  行为约定：
-//  * 默认头随机 UA / Accept-Language / Connection，规则头覆盖之；
-//  * 头名统一小写，避免规则里的 `User-Agent` 与我们发送的头重复冲突；
-//  * 附带 Cookie 时改用验证码流程里记录的 UA（clearance cookie 与 UA 绑定），
-//    同时补 referer: baseUrl/；
-//  * 非 2xx 抛 NetworkError.badResponse，保留响应体供反爬挑战页检测；
-//  * POST + json 用 JsonBodyEncoder 编码，避免 JSONValue 被再次转义成字符串。
-//
-
 import CoreFoundation
 import Foundation
 
 final class RuleHTTPClient: RuleRequestExecutor, @unchecked Sendable {
     static let shared = RuleHTTPClient()
 
-    /// 与 DioFactory 的 NetworkConfig 默认值一致。
     private static let connectTimeout: TimeInterval = 12
     private static let receiveTimeout: TimeInterval = 12
 
     private let sessionProvider: ProxyAwareURLSession
     private let cookies: PluginCookieStore
 
-    /// 代理变了就重建，见 `ProxyAwareURLSession`。
     private var session: URLSession { sessionProvider.session }
 
     init(cookies: PluginCookieStore = .shared, configuration: URLSessionConfiguration? = nil) {
@@ -58,7 +40,6 @@ final class RuleHTTPClient: RuleRequestExecutor, @unchecked Sendable {
             ? nil
             : cookies.userAgent(for: config.pluginName)
 
-        // 头名小写化，规则自带的 User-Agent 覆盖默认值而不是并列发送。
         var headers: [String: String] = [
             "user-agent": HTTPHeaders.randomUserAgent(),
             "accept-language": HTTPHeaders.randomAcceptLanguage(),
@@ -69,7 +50,6 @@ final class RuleHTTPClient: RuleRequestExecutor, @unchecked Sendable {
         for (key, value) in request.headers {
             headers[key.lowercased()] = value.stringValue ?? value.serialized(pretty: false)
         }
-        // clearance cookie 与签发时的 UA 绑定，用规则自带的 UA 会让站点再次下发挑战页。
         if let verifiedUserAgent, !verifiedUserAgent.isEmpty {
             headers["user-agent"] = verifiedUserAgent
         }
@@ -173,8 +153,6 @@ final class RuleHTTPClient: RuleRequestExecutor, @unchecked Sendable {
         return body
     }
 
-    /// 优先按响应声明的字符集解码（国内站点常有 GBK/GB18030），其次尝试 UTF-8，
-    /// 再扫描 HTML 头部 `<meta charset>` 并回退 GB18030。
     private static func decodeText(_ data: Data, response: URLResponse) -> String {
         if let name = response.textEncodingName,
            let encoding = stringEncoding(ianaName: name),

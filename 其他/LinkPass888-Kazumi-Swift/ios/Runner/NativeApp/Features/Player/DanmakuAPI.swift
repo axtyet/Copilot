@@ -1,51 +1,20 @@
-//
-//  DanmakuAPI.swift
-//  Kazumi
-//
-//  DanDanPlay 弹幕接口的原生实现，对应
-//  lib/request/apis/danmaku_api.dart + lib/request/clients/danmaku_client.dart：
-//
-//   1. `GET /api/v2/bangumi/bgmtv/{bgmId}` 把 Bangumi 的 subject id 换成
-//      DanDanPlay 的 animeId（对应 getDanDanBangumiIDByBgmBangumiID）；
-//   2. `GET /api/v2/comment/{animeId}{第几集补足四位}?withRelated=true&chConvert=1`
-//      取这一集的弹幕（对应 getDanDanmaku）。
-//
-//  内置接口需要 AppId / 签名：签名算法为
-//  base64(sha256(appId + timestamp + path + secret))，与原版
-//  lib/utils/crypto.dart 的 generateDandanSignature 完全一致。
-//  内置凭据取 Info.plist 的 DanDanAppId / DanDanAppSecret（构建时可通过
-//  DANDAN_APP_ID / DANDAN_APP_SECRET 注入）。自定义接口可额外提供请求头，
-//  同名请求头会覆盖内置请求头。
-//
-
 import CryptoKit
 import Foundation
 import os
 
-/// 一条弹幕。字段对应 DanDanPlay 的 `p`：`time,mode,color,uid`。
-///
-/// * mode 1：滚动（从右往左）
-/// * mode 4：底部固定
-/// * mode 5：顶部固定
 struct DanmakuComment: Identifiable, Hashable, Sendable, Codable {
     let id: Int
     let time: Double
     let mode: Int
     let colorValue: Int
     let text: String
-    /// 这条弹幕的来路，取 DanDanPlay `p` 的第 4 段（BiliBili／Gamer／DanDanPlay）。
-    /// 弹幕设置里三颗来源开关就是按它过滤的（main: _isDanmakuSourceEnabled）。
     let source: String
 }
 
-/// 一次取弹幕的结果，UI 据此决定提示文案。
 enum DanmakuFetchResult: Sendable {
     case success([DanmakuComment])
-    /// 这一集本来就没有弹幕。
     case empty
-    /// 没有可用数据（未配置凭据 / DanDanPlay 没有这部番的记录）。
     case unavailable(String)
-    /// 网络或接口失败。
     case failed(String)
 }
 
@@ -133,7 +102,6 @@ enum DanDanRequestHeaders {
     }
 }
 
-/// DanDanPlay 的配置：自定义 API 地址和请求头优先，其余回退到安装包内置值。
 enum DanDanCredentials {
     static let defaultBaseURL = "https://api.dandanplay.net"
 
@@ -172,13 +140,11 @@ enum DanDanCredentials {
     private static func value(forInfoKey infoKey: String) -> String {
         let bundleValue = (Bundle.main.object(forInfoDictionaryKey: infoKey) as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        // 没有注入时 Xcode 可能把 `$(...)` 原样留下，这种情况按空处理。
         guard !bundleValue.hasPrefix("$("), !bundleValue.hasPrefix("${") else { return "" }
         return bundleValue
     }
 }
 
-/// 与原版 generateDandanSignature 一致。
 enum DanDanSignature {
     static func make(appID: String, secret: String, path: String, timestamp: Int) -> String {
         let raw = appID + String(timestamp) + path + secret
@@ -215,12 +181,10 @@ enum DanmakuAPI {
         return configuration
     }
 
-    /// 代理变了就重建，见 `ProxyAwareURLSession`。
     private static var session: URLSession { sessionProvider.session }
 
     // MARK: - 对外
 
-    /// 取某一集的弹幕。任何失败都折叠成 `.failed` / `.unavailable`，不抛错。
     static func fetch(bangumiID: Int, episode: Int) async -> DanmakuFetchResult {
         guard DanDanCredentials.isConfigured else {
             return .unavailable(String(localized: "未配置 DanDanPlay 凭据，无法加载弹幕"))
@@ -239,6 +203,7 @@ enum DanmakuAPI {
             KazumiLog.danmaku.error(
                 "弹幕加载失败 \(error.localizedDescription, privacy: .public)"
             )
+            KazumiLogBuffer.player("弹幕加载失败：\(error.localizedDescription)")
             return .failed(error.localizedDescription)
         }
     }
@@ -246,8 +211,12 @@ enum DanmakuAPI {
     // MARK: - 接口
 
     private static let animeIDCache = OSAllocatedUnfairLock<[Int: Int]>(initialState: [:])
+    private static let episodesCache = OSAllocatedUnfairLock<[Int: [DanmakuEpisode]]>(initialState: [:])
 
-    /// 对应 getDanDanBangumiIDByBgmBangumiID。返回 0 表示没有映射。
+    static func cachedEpisodes(bangumiID: Int) -> [DanmakuEpisode]? {
+        episodesCache.withLock { $0[bangumiID] }
+    }
+
     static func danDanBangumiID(bgmID: Int) async throws -> Int {
         if let cached = animeIDCache.withLock({ $0[bgmID] }) {
             return cached
@@ -257,10 +226,13 @@ enum DanmakuAPI {
         let decoded = try JSONDecoder().decode(BangumiResponse.self, from: data)
         let id = decoded.bangumi.animeId
         animeIDCache.withLock { $0[bgmID] = id }
+        if let rawEpisodes = decoded.bangumi.episodes, !rawEpisodes.isEmpty {
+            let mapped = rawEpisodes.map { DanmakuEpisode(episodeID: $0.episodeId, episodeTitle: $0.episodeTitle) }
+            episodesCache.withLock { $0[bgmID] = mapped }
+        }
         return id
     }
 
-    /// 对应 getDanDanmaku：episodeId = animeId + 集数补足四位。
     static func comments(danDanBangumiID: Int, episode: Int) async throws -> [DanmakuComment] {
         let episodeID = "\(danDanBangumiID)\(String(format: "%04d", max(0, episode)))"
         return try await comments(episodeID: episodeID)
@@ -275,8 +247,6 @@ enum DanmakuAPI {
                 URLQueryItem(name: "chConvert", value: "1"),
             ]
         )
-        // 本函数是非隔离 async，在通用执行器上跑：6000 条 JSON 解码 + 循环 +
-        // 排序（主线程要 20~60ms）直接同步做，不占主线程。
         return try parseComments(data)
     }
 
@@ -384,6 +354,7 @@ enum DanmakuAPI {
     private struct BangumiResponse: Decodable {
         struct Item: Decodable {
             let animeId: Int
+            let episodes: [EpisodesResponse.Bangumi.Episode]?
         }
 
         let bangumi: Item
@@ -437,7 +408,6 @@ enum DanmakuAPI {
             guard parts.count >= 3, let time = Double(parts[0]), time >= 0 else { continue }
             let mode = Int(parts[1]) ?? 1
             let colorValue = Int(parts[2]) ?? 0xFFFFFF
-            // maxSplits: 3 —— 前三段切开，剩下的整段就是来源（含可能出现的逗号）。
             let source = parts.count > 3 ? String(parts[3]).trimmingCharacters(in: .whitespaces) : ""
             result.append(
                 DanmakuComment(

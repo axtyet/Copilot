@@ -1,13 +1,24 @@
 import 'package:flutter/rendering.dart' show SliverLayoutDimensions;
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/presentation/television_scope.dart';
 import 'widget_measurement.dart';
+
+/// Row geometry for a single list that may temporarily leave the tree.
+/// The owner clears it when the data scope or system fonts change offstage.
+class MeasuredRowHeights {
+  final _values = <Object, double>{};
+  Object? _layout;
+
+  void clear() => _values.clear();
+}
 
 /// Keeps scrollbar geometry independent of the currently visible row heights.
 /// Only numeric extents survive measurement; interactive rows remain lazy.
 class MeasuredListView extends StatefulWidget {
   const MeasuredListView({
     super.key,
+    this.heights,
     required ScrollController this.controller,
     required Key this.storageKey,
     required this.padding,
@@ -23,11 +34,13 @@ class MeasuredListView extends StatefulWidget {
     required this.identities,
     required this.itemBuilder,
     required this.layoutBuilder,
-  }) : controller = null,
+  }) : heights = null,
+       controller = null,
        storageKey = null,
        padding = EdgeInsets.zero,
        findChildIndexCallback = null;
 
+  final MeasuredRowHeights? heights;
   final ScrollController? controller;
   final Key? storageKey;
   final EdgeInsets padding;
@@ -41,9 +54,9 @@ class MeasuredListView extends StatefulWidget {
 }
 
 class _MeasuredListViewState extends State<MeasuredListView> {
-  final _heights = <Object, double>{};
+  late final _localHeights = MeasuredRowHeights();
+  MeasuredRowHeights get _heights => widget.heights ?? _localHeights;
   Object? _textLayout;
-  double? _width;
   Widget? _list;
 
   @override
@@ -67,8 +80,9 @@ class _MeasuredListViewState extends State<MeasuredListView> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final defaults = DefaultTextStyle.of(context);
-    final layout = (
+    _textLayout = (
       Theme.of(context),
+      TelevisionScope.active(context),
       MediaQuery.textScalerOf(context),
       MediaQuery.boldTextOf(context),
       Directionality.of(context),
@@ -81,11 +95,6 @@ class _MeasuredListViewState extends State<MeasuredListView> {
       defaults.textWidthBasis,
       defaults.textHeightBehavior,
     );
-    if (_textLayout != layout) {
-      _textLayout = layout;
-      _heights.clear();
-      _list = null;
-    }
   }
 
   @override
@@ -102,8 +111,9 @@ class _MeasuredListViewState extends State<MeasuredListView> {
         );
 
   Widget _buildList(BuildContext context, double width) {
-    if (_width != width) {
-      _width = width;
+    final layout = (width, _textLayout);
+    if (_heights._layout != layout) {
+      _heights._layout = layout;
       _heights.clear();
       _list = null;
     }
@@ -112,13 +122,14 @@ class _MeasuredListViewState extends State<MeasuredListView> {
     final cached = _list;
     if (cached != null) return cached;
     final identities = widget.identities.toSet();
-    _heights.removeWhere((identity, _) => !identities.contains(identity));
+    final heights = _heights._values;
+    heights.removeWhere((identity, _) => !identities.contains(identity));
     WidgetMeasurement? measurement;
     final extents = <double>[];
     try {
       for (final (index, identity) in widget.identities.indexed) {
         extents.add(
-          _heights.putIfAbsent(identity, () {
+          heights.putIfAbsent(identity, () {
             measurement ??= WidgetMeasurement(context, width);
             return measurement!.height(widget.layoutBuilder(context, index));
           }),

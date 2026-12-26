@@ -119,6 +119,9 @@ func parseLinkerModule(body []byte) (*Module, []ModuleSkip, error) {
 	if err := dec.Decode(&m); err != nil {
 		return nil, nil, fmt.Errorf("not a Linker module (YAML with name, rules, hosts, dns_policy) or a Surge .sgmodule: %w", err)
 	}
+	if keys := UnknownKeys(m); len(keys) > 0 {
+		return nil, nil, fmt.Errorf("not a Linker module (YAML with name, rules, hosts, dns_policy) or a Surge .sgmodule: unknown keys %s", strings.Join(keys, ", "))
+	}
 	var skips []ModuleSkip
 	rules := m.Rules
 	m.Rules = nil

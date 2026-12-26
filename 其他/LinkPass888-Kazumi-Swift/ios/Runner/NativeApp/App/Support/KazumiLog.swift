@@ -1,11 +1,3 @@
-//
-//  KazumiLog.swift
-//  Kazumi
-//
-//  统一日志出口（对照 services/logging/logger.dart）。
-//  Logger 为值类型、Sendable，可安全地在 main actor 之外使用。
-//
-
 import Foundation
 import os
 

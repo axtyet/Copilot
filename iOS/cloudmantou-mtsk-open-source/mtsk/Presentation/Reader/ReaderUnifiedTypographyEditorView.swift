@@ -168,7 +168,7 @@ struct ReaderUnifiedTypographyEditorView: View {
     }
 
     private var activeTheme: ReaderThemeOption {
-        appearance.theme(for: preferences.themeIndex)
+        appearance.readingTheme(for: preferences, systemScheme: nil)
     }
 
     private var deviceClass: ReaderLayoutPreset.DeviceClass {

@@ -1,5 +1,6 @@
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { Folder, Rss } from "lucide-react";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useFeeds } from "@/hooks/useFeeds";
 import { useFolders } from "@/hooks/useFolders";
@@ -9,16 +10,26 @@ import { FoldersSettings } from "./FoldersSettings";
 import type { FeedsFoldersSegment } from "../SettingsModal";
 
 /**
- * 分段标签：正常显示真实数量（`订阅源 76` / `文件夹 12`）；
+ * 分段标签：图标 + 名称 + 真实数量（`订阅源 76` / `文件夹 12`）；
  * 首次加载中显示省略号，加载失败且无缓存时只显示名称，绝不显示 undefined / NaN。
  */
 function formatSegmentLabel(
+  icon: ReactNode,
   label: string,
   items: unknown[] | undefined,
   isPending: boolean | undefined,
-): string {
-  if (Array.isArray(items)) return `${label} ${items.length}`;
-  return isPending ? `${label} …` : label;
+): ReactNode {
+  const text = Array.isArray(items)
+    ? `${label} ${items.length}`
+    : isPending
+      ? `${label} …`
+      : label;
+  return (
+    <span className="flex items-center gap-1.5">
+      {icon}
+      <span>{text}</span>
+    </span>
+  );
 }
 
 /**
@@ -60,6 +71,7 @@ export function FeedsFoldersSettings({
             {
               value: "feeds",
               label: formatSegmentLabel(
+                <Rss className="size-3.5" aria-hidden="true" />,
                 t("settings.subscriptions"),
                 feedsQuery.data,
                 feedsQuery.isPending,
@@ -68,6 +80,7 @@ export function FeedsFoldersSettings({
             {
               value: "folders",
               label: formatSegmentLabel(
+                <Folder className="size-3.5" aria-hidden="true" />,
                 t("settings.folders"),
                 foldersQuery.data,
                 foldersQuery.isPending,

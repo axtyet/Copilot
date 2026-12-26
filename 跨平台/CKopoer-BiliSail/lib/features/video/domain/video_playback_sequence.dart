@@ -25,6 +25,20 @@ VideoSequenceTarget? adjacentVideoSource(
     final next = queueSequence.adjacent(queue, video.summary.id, direction);
     return next == null ? null : (id: next.video.id, cid: null);
   }
+  return adjacentCollectionVideo(
+    video,
+    direction,
+    collection: collection,
+    reverseCollection: reverseCollection,
+  );
+}
+
+VideoSequenceTarget? adjacentCollectionVideo(
+  VideoDetail video,
+  int direction, {
+  VideoCollection? collection,
+  bool reverseCollection = false,
+}) {
   final entries = (collection ?? video.collection)?.entries;
   if (entries == null) return null;
   final current = entries.indexWhere((entry) => entry.id == video.summary.id);

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { queryClient } from "@/lib/queryClient";
 
 const apiMocks = vi.hoisted(() => ({
   updateEntryReadStatus: vi.fn().mockResolvedValue(undefined),
@@ -90,9 +91,15 @@ describe("播客播完自动标已读", () => {
     usePodcastPlayerStore.getState().init();
   });
 
-  it("默认开启：ended 时把当前集标为已读", () => {
+  it("默认开启：ended 时把当前集标为已读，并失效推荐计数缓存（issue #19）", () => {
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
     FakeAudio.instances[0]!.emit("ended");
     expect(apiMocks.updateEntryReadStatus).toHaveBeenCalledWith("ep-read", true);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["unreadCounts"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["entries", "count"],
+    });
+    invalidateSpy.mockRestore();
   });
 
   it("关闭设置：ended 时不标已读", () => {

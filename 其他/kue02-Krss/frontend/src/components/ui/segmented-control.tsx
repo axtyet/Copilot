@@ -11,6 +11,8 @@ interface SegmentedControlProps<T extends string> {
   disabledValues?: T[];
   /** 撑满容器宽度，各选项等分（设置页子标签 / 视图分段条） */
   fullWidth?: boolean;
+  /** 分段条的无障碍名（屏幕阅读器读 tablist 用） */
+  ariaLabel?: string;
 }
 
 export function SegmentedControl<T extends string>({
@@ -20,6 +22,7 @@ export function SegmentedControl<T extends string>({
   className,
   disabledValues,
   fullWidth = false,
+  ariaLabel,
 }: SegmentedControlProps<T>) {
   const id = React.useId();
   const buttonRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
@@ -66,6 +69,7 @@ export function SegmentedControl<T extends string>({
   return (
     <div
       role="tablist"
+      aria-label={ariaLabel}
       className={cn(
         // 容器与滑块的取值对齐 Nextflux 的 segment 令牌（亮色为白、暗色为其指定的蓝灰）
         "flex h-8 items-center rounded-full border border-border/60 bg-secondary/40 p-1",

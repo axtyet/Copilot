@@ -40,8 +40,10 @@ restore() {
 }
 trap restore EXIT INT TERM
 
-GOBIN="$work/bin" go install "golang.org/x/mobile/cmd/gomobile@$MOBILE_VERSION" "golang.org/x/mobile/cmd/gobind@$MOBILE_VERSION"
-go get "golang.org/x/mobile@$MOBILE_VERSION"
+GOBIN="$work/bin" sh scripts/go-retry.sh install "golang.org/x/mobile/cmd/gomobile@$MOBILE_VERSION" "golang.org/x/mobile/cmd/gobind@$MOBILE_VERSION"
+sh scripts/go-retry.sh get "golang.org/x/mobile@$MOBILE_VERSION"
+# gomobile runs `go mod tidy`, which downloads more modules: retried too.
+sh scripts/go-retry.sh shim "$work/bin"
 mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
 PATH="$work/bin:$PATH" gomobile bind \

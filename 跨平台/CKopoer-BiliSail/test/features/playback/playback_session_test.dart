@@ -5,6 +5,9 @@ import 'package:bilisail/domain/recommendation_playback_context.dart';
 import 'package:bili_danmaku/bili_danmaku.dart';
 
 import 'package:bilisail/domain/playback_rates.dart';
+import 'package:bilisail/domain/playback_network.dart';
+import 'package:bilisail/domain/media_cdn.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:bilisail/domain/audio_normalization.dart';
 import 'package:bilisail/core/input/input_stroke.dart';
 import 'package:bilisail/core/logging/playback_diagnostic_log.dart';
@@ -42,6 +45,264 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../support/video_card_fake_engine.dart';
 
 void main() {
+  group('network quality', () {
+    late ValueNotifier<PlaybackNetwork> network;
+    late _FakeRepository repository;
+    late _FakeContentRepository content;
+    late _FakeEngine engine;
+    late PlaybackSession session;
+    final owner = Object();
+
+    setUp(() {
+      network = ValueNotifier(PlaybackNetwork.wifi);
+      repository = _FakeRepository(autoResolve: true);
+      content = _FakeContentRepository();
+      engine = _FakeEngine();
+      session =
+          PlaybackSession(
+              engine: engine,
+              playbackNetwork: network,
+              repository: repository,
+              contentRepository: content,
+              progress: _FakeProgress(),
+              accountScope: () => 'guest',
+              featuredStandby: FeaturedPreparedEngine(
+                createEngine: () => _FakeEngine(),
+              ),
+              resolveFeatured: repository.resolve,
+            )
+            ..attach(owner)
+            ..configureSettings(
+              AppSettings(
+                preferredMobileQuality: 64,
+                preferredMobileLiveQuality: 0,
+              ),
+            );
+      addTearDown(network.dispose);
+      addTearDown(session.close);
+    });
+
+    test('handover leaves playback alone, reselects defaults and retains manual choices', () async {
+      await session.activate(owner, _detail('11'), _part('11'));
+      network.value = PlaybackNetwork.mobile;
+      expect(engine.sources, hasLength(1));
+      expect(session.mobileDowngrade, 64);
+      expect(session.requestedQuality, 80);
+      await session.retry();
+      expect(session.requestedQuality, 80);
+      await session.activate(owner, _detail('22'), _part('22'));
+      expect(session.requestedQuality, 64);
+      await session.changeQuality(80);
+      await session.activate(owner, _detail('22'), _part('23'));
+      expect(session.requestedQuality, 80);
+      await session.activate(owner, _detail('11'), _part('11'));
+      expect(session.requestedQuality, 64);
+      await session.activate(owner, _detail('22'), _part('22'));
+      expect(session.requestedQuality, 80);
+      network.value = PlaybackNetwork.wifi;
+      await session.activate(owner, _detail('33'), _part('33'));
+      expect(session.requestedQuality, 80);
+    });
+
+    test('default follows the new path if playurl is still pending', () async {
+      repository.autoResolve = false;
+      final pending = session.open(_detail('11'), _part('11'));
+      await _flush();
+      network.value = PlaybackNetwork.mobile;
+      repository.autoResolve = true;
+      repository.completeResolve('11');
+      await pending;
+      expect(repository.qualities, [80, 64]);
+      expect(engine.sources, hasLength(1));
+      expect(session.media?.quality, 64);
+    });
+
+    test(
+      'live auto remains zero, PGC follows network, local media is excluded',
+      () async {
+        await session.activate(
+          owner,
+          null,
+          null,
+          target: const LivePlaybackTarget('1'),
+        );
+        expect(content.qualities, [10000]);
+        network.value = PlaybackNetwork.mobile;
+        expect(session.mobileDowngrade, isNull);
+        await session.activate(
+          owner,
+          null,
+          null,
+          target: const LivePlaybackTarget('2'),
+        );
+        expect(content.qualities.last, 0);
+        expect(session.media?.quality, 400);
+        await session.activate(
+          owner,
+          null,
+          null,
+          target: const PgcPlaybackTarget('3'),
+        );
+        expect(content.qualities.last, 64);
+        network.value = PlaybackNetwork.unknown;
+        await session.open(null, null, target: const PgcPlaybackTarget('4'));
+        expect(content.qualities.last, 64);
+        network.value = PlaybackNetwork.wired;
+        await session.open(null, null, target: const PgcPlaybackTarget('5'));
+        expect(content.qualities.last, 80);
+        network.value = PlaybackNetwork.mobile;
+        await session.open(
+          null,
+          null,
+          target: const OfflinePlaybackTarget('6'),
+        );
+        expect(content.qualities.last, 80);
+        expect(session.networkInfo, isNull);
+      },
+    );
+
+    test('featured abandons the previous network standby without reopening foreground', () async {
+      final a = _detail('11'), b = _detail('22');
+      session.setFeaturedNeighbor(
+        owner,
+        (a.summary.id, '11'),
+        (b.summary.id, '22'),
+      );
+      await session.open(a, a.parts.single, desiredPlaying: true);
+      await _flush();
+      expect(repository.qualities, [80, 80]);
+      final old = repository.resolveCancellations['22'];
+      network.value = PlaybackNetwork.mobile;
+      await _flush();
+      expect(old?.isCancelled, isTrue);
+      expect(repository.qualities, [80, 80, 64]);
+      expect(engine.sources, hasLength(1));
+    });
+
+    test(
+      'changing mobile traffic policy only replaces the featured standby',
+      () async {
+        network.value = PlaybackNetwork.mobile;
+        final a = _detail('11'), b = _detail('22');
+        session.setFeaturedNeighbor(
+          owner,
+          (a.summary.id, '11'),
+          (b.summary.id, '22'),
+        );
+        await session.open(a, a.parts.single, desiredPlaying: true);
+        await _flush();
+        final old = repository.resolveCancellations['22'];
+        session.configureSettings(
+          AppSettings(
+            preferredMobileQuality: 64,
+            preferredMobileLiveQuality: 0,
+            directedTrafficEnabled: true,
+          ),
+        );
+        await _flush();
+        expect(old?.isCancelled, isTrue);
+        expect(repository.qualities, [64, 64, 64]);
+        expect(engine.sources, hasLength(1));
+      },
+    );
+
+    test(
+      'TF route reports the selected fallback and preserves expiry',
+      () async {
+        final expiry = DateTime.utc(2100);
+        final original = Uri.https(
+          'edge.mcdn.bilivideo.cn:4483',
+          '/v1/resource/file.m4s',
+          {'deadline': (expiry.millisecondsSinceEpoch ~/ 1000).toString()},
+        );
+        final track = PlaybackTrack.online(
+          urls: [original],
+          preference: AppSettings(directedTrafficEnabled: true)
+              .mediaCdnFor(PlaybackNetwork.mobile),
+          codec: 'avc1',
+          bandwidth: 1,
+        );
+        final route = (video: track.urls.first, audio: null);
+        expect(
+          vodRouteNeedsRefresh(
+            route,
+            expiry.subtract(const Duration(seconds: 60)),
+          ),
+          isTrue,
+        );
+        expect(
+          vodRouteNeedsRefresh(
+            route,
+            expiry.subtract(const Duration(seconds: 61)),
+          ),
+          isFalse,
+        );
+        final base = _media('11', 64, const Duration(minutes: 1));
+        repository.resolvedMedia = PlaybackMedia(
+          video: track,
+          audio: base.audio,
+          quality: 64,
+          qualities: [64],
+          duration: base.duration,
+          headers: base.headers,
+        );
+        network.value = PlaybackNetwork.mobile;
+        await session.open(_detail('11'), _part('11'));
+        expect(session.networkInfo?.video, 'B站 TF 代理');
+        expect(session.auxiliaryMessage, isNull);
+        engine.nextOpenFailure = PlayerFailureKind.networkRejected;
+        await session.open(_detail('22'), _part('22'));
+        expect(engine.openedUris.last, original);
+        expect(session.networkInfo?.video, '普通线路（已回退）');
+        expect(session.auxiliaryMessage, '已切回普通线路，可能消耗通用流量');
+      },
+    );
+
+    test(
+      'displays selected track markers, never just the candidate list',
+      () async {
+        final tf = Uri.https('upos-tf-all-hw.bilivideo.com', '/upgcxcode/file');
+        final original = Uri.https(
+          'upos-sz-mirrorcos.bilivideo.com',
+          '/upgcxcode/file',
+        );
+        final track = PlaybackTrack.online(
+          urls: [original],
+          preference: MediaCdnPreference.tfHw,
+          codec: 'avc1',
+          bandwidth: 1,
+        );
+        expect(track.urls, [tf, original]);
+        expect(track.routeLabel(track.urls.first), 'TF 地址（手动镜像）');
+        expect(track.routeLabel(original), '未识别到 TF 标记');
+        expect(
+          track.routeLabel(
+            Uri.https('upos-tf-all-hw.bilivideo.com.example', '/'),
+          ),
+          '未识别到 TF 标记',
+        );
+        final base = _media('11', 80, const Duration(minutes: 1));
+        repository.resolvedMedia = PlaybackMedia(
+          video: track,
+          audio: base.audio,
+          quality: 80,
+          qualities: [80],
+          duration: base.duration,
+          headers: base.headers,
+        );
+        await session.open(_detail('11'), _part('11'));
+        expect(session.networkInfo?.video, 'TF 地址（手动镜像）');
+        expect(session.networkInfo?.audio, '未识别到 TF 标记');
+        network.value = PlaybackNetwork.mobile;
+        expect(session.networkInfo?.path, PlaybackNetwork.mobile);
+        expect(engine.sources, hasLength(1));
+        engine.nextOpenFailure = PlayerFailureKind.networkOpen;
+        await session.open(_detail('22'), _part('22'));
+        expect(engine.openedUris.last, original);
+        expect(session.networkInfo?.video, '未识别到 TF 标记');
+      },
+    );
+  });
   testWidgets(
     'pinning the active live line during a scheduled retry keeps that line',
     (tester) async {
@@ -818,6 +1079,49 @@ void main() {
   );
 
   for (final enabled in [false, true]) {
+    test(
+      'returning to a finished featured clip starts at zero with autoplay=$enabled',
+      () async {
+        final engine = _FakeEngine();
+        final session = PlaybackSession(
+          engine: engine,
+          repository: _FakeRepository(autoResolve: true),
+          progress: _FakeProgress(),
+          accountScope: () => 'guest',
+          featuredStandby: FeaturedPreparedEngine(
+            createEngine: _FakeEngine.new,
+          ),
+        );
+        addTearDown(session.close);
+        session.configureSettings(AppSettings(featuredAutoPlay: enabled));
+        final screen = Object(), panel = Object();
+        session.attach(panel);
+        Future<void> select(String cid) async {
+          final video = _detail(cid);
+          session.setFeaturedNeighbor(screen, (video.summary.id, cid), null);
+          await session.activate(
+            panel,
+            video,
+            video.parts.single,
+            featured: true,
+          );
+        }
+
+        await select('11');
+        if (!enabled) await session.play();
+        engine.emit(
+          engine.currentSnapshot.copyWith(
+            phase: PlaybackPhase.ended,
+            position: const Duration(seconds: 20),
+            desiredPlaying: false,
+          ),
+        );
+        await select('22');
+        await select('11');
+        expect(session.snapshots.value.position, Duration.zero);
+        expect(session.snapshots.value.desiredPlaying, enabled);
+      },
+    );
     test(
       'featured autoplay=$enabled controls new clips and swipe previews',
       () async {
@@ -2500,6 +2804,45 @@ void main() {
         PlayerFailure(kind, 'read failed', engine.currentSnapshot.generation),
       );
     }
+
+    testWidgets(
+      'a rejected proxy retries the original once at the confirmed position',
+      (tester) async {
+        setupSession();
+        final original = Uri.https(
+          'upos-sz-mirrorali.bilivideo.com',
+          '/upgcxcode/track.m4s',
+        );
+        final base = _backupMedia();
+        repository.resolvedMedia = PlaybackMedia(
+          video: PlaybackTrack.online(
+            urls: [original],
+            preference: const DirectedTrafficCdn(),
+            codec: base.video.codec,
+            bandwidth: base.video.bandwidth,
+          ),
+          audio: base.audio,
+          quality: base.quality,
+          qualities: base.qualities,
+          duration: base.duration,
+          headers: base.headers,
+        );
+        await open();
+        expect(engine.openedUris.single.host, 'proxy-tf-all-ws.bilivideo.com');
+        advance(17);
+        fail(PlayerFailureKind.networkRejected);
+        await tester.pump(Duration.zero);
+        expect(engine.openedUris.last, original);
+        expect(
+          engine.openOptions.last.startPosition,
+          const Duration(seconds: 17),
+        );
+        fail(PlayerFailureKind.networkRejected);
+        await tester.pump(Duration.zero);
+        expect(engine.sources, hasLength(2));
+        expect(repository.qualities, hasLength(1));
+      },
+    );
 
     for (final otherHost in [true, false]) {
       testWidgets(

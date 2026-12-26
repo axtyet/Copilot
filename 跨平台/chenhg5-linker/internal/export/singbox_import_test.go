@@ -36,6 +36,8 @@ func roundTripNodes() []node.Node {
 		{Name: "TUIC", Type: node.TypeTUIC, Server: "tu.example.com", Port: 443, UUID: uuid, Password: "tuic-secret", Congestion: "bbr", UDPRelayMode: "native",
 			ZeroRTT: true, Heartbeat: "10s", TLS: &node.TLS{Enabled: true, ALPN: []string{"h3"}}},
 		{Name: "AnyTLS", Type: node.TypeAnyTLS, Server: "a.example.com", Port: 443, Password: "anytls-secret", IdleSessionCheckInterval: "30s", IdleSessionTimeout: "30s", MinIdleSession: 1, TLS: tls("")},
+		{Name: "AnyTLS pinned", Type: node.TypeAnyTLS, Server: "203.0.113.7", Port: 443, Password: "anytls-secret",
+			TLS: &node.TLS{Enabled: true, SNI: "addons.mozilla.org", Fingerprint: "chrome", CertSHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
 		{Name: "Snell", Type: node.TypeSnell, Server: "sn.example.com", Port: 443, Password: "snell-secret", Version: 4, Obfs: "tls", ObfsHost: "www.bing.com"},
 		{Name: "SSH", Type: node.TypeSSH, Server: "ssh.example.com", Port: 2222, Username: "root", PrivateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----",
 			PrivateKeyPassphrase: "pass-secret", HostKey: []string{"ssh-ed25519 AAAAC3"}, HostKeyAlgorithms: []string{"ssh-ed25519"}},

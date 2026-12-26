@@ -3,6 +3,40 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'notice fades within its lifetime and can be replaced during exit',
+    (tester) async {
+      await _pumpHost(tester);
+      double opacity() => tester
+          .widget<FadeTransition>(
+            find
+                .ancestor(
+                  of: find.text('操作成功'),
+                  matching: find.byType(FadeTransition),
+                )
+                .first,
+          )
+          .opacity
+          .value;
+      await tester.tap(find.text('显示提示'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(opacity(), inExclusiveRange(0, 1));
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(opacity(), 1);
+      await tester.pump(const Duration(milliseconds: 1290));
+      expect(opacity(), 1);
+      await tester.pump(const Duration(milliseconds: 45));
+      expect(opacity(), inExclusiveRange(0, 1));
+      await tester.tap(find.text('另一个提示'));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.text('操作成功'), findsNothing);
+      expect(find.text('视频链接已复制'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1380));
+      expect(find.text('视频链接已复制'), findsNothing);
+    },
+  );
+
   testWidgets('notice actions fit large text and expire or run once', (
     tester,
   ) async {

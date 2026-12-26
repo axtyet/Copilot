@@ -1,19 +1,11 @@
-//
-//  DanmakuSourceSheet.swift
-//  Kazumi
-//
-
 import SwiftUI
 import UIKit
 
 struct DanmakuSourceSheet: View {
     let initialKeyword: String
     let currentEpisode: Int
-    /// 全屏抽屉的深色玻璃上：标题行改抽屉式（标题居左、关闭
-    /// 居右），藏掉导航栏（LP 2026-12-11）。居中面板为 false。
     var onGlass = false
     let onSelectEpisode: (DanmakuEpisode, Int, [DanmakuEpisode]) async -> String?
-    /// 居中面板呈现后没有 sheet 的 dismiss，关闭走回调置空 activeSheet。
     let onClose: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -41,15 +33,7 @@ struct DanmakuSourceSheet: View {
     }
 
     var body: some View {
-        // 不带 NavigationStack（PlayerScreen 那边也不再包）：
-        // 面板挂播放页 overlay，内层导航容器会与外层栈冲突把
-        // 播放页 pop 掉（LP 2026-12-11）。标题行自绘：抽屉
-        // 居左、居中面板居中，关闭统一 X。
         VStack(spacing: 0) {
-            // 二级页（选完番剧进分集列表）标题行左侧给返回箭头
-            // 回一级检索结果（LP 2026-12-11 真机反馈：二级页
-            // 无法返回；原来内容行里那颗小 chevron 热区太小又
-            // 不在标题行，找不到也点不中）。一级仍只有标题 + X。
             if onGlass {
                 PlayerDrawerHeader(
                     title: selectedAnime == nil
@@ -90,7 +74,6 @@ struct DanmakuSourceSheet: View {
         .disabled(loading)
         .playerPanelContentHeight(panelContentHeight)
         .task {
-            // U5：弹窗打开时有预填词即自动发起检索，省去一次手动点「搜索」。
             guard !didAutoSearch else { return }
             didAutoSearch = true
             guard !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -98,17 +81,11 @@ struct DanmakuSourceSheet: View {
         }
     }
 
-    /// 居中面板期望高度（标题行 44 + 内容估算）：空检索只
-    /// 剩检索行、面板就短，出结果按行数长，超过外壳上限
-    /// 列表内部滚动（LP 2026-12-11：竖屏弹窗太长）。
-    /// 估矮了也只是多滚一点，不截断；抽屉不读。
     private var panelContentHeight: CGFloat {
         let errorHeight: CGFloat = errorMessage == nil ? 0 : 28
         if selectedAnime != nil {
-            // 番剧名行 52 + 分集行 44/集。
             return 44 + 52 + errorHeight + CGFloat(max(episodes.count, 1)) * 44 + 12
         }
-        // 检索行 76 + 结果行 56/条（标题 + 类型小字）。
         return 44 + 76 + errorHeight + CGFloat(animes.count) * 56
             + (animes.isEmpty ? 24 : 12)
     }
@@ -116,19 +93,12 @@ struct DanmakuSourceSheet: View {
     private var searchContent: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                // 输入框不用 .roundedBorder：深色玻璃上它是纯黑
-                // 实底（LP 2026-12-11 真机反馈）。与屏蔽编辑器
-                // 同款：玻璃上半透白、非玻璃 groupedRow 实面。
                 TextField("番剧名称", text: $keyword)
                     .submitLabel(.search)
                     .onSubmit { Task { await search() } }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .background { searchFieldBackground }
-                // 搜索按钮主题色填充，字色与其它页面一致走
-                // onAccent（深色档深主题色、浅色档白色，
-                // LP 2026-12-11）；
-                // 不用 .borderedProminent，它的字色不跟 onAccent。
                 Button {
                     Task { await search() }
                 } label: {
@@ -144,7 +114,6 @@ struct DanmakuSourceSheet: View {
                                 .fill(
                                     canSearch
                                         ? KazumiPalette.accent(for: colorScheme)
-                                        // 置灰态抽屉里半透白，不要深灰实面。
                                         : (onGlass ? Color.white.opacity(0.18) : Color.gray)
                                 )
                         )
@@ -180,8 +149,6 @@ struct DanmakuSourceSheet: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                // 玻璃上列表行不要系统实底（深色下整片黑，LP
-                // 2026-12-11 真机反馈）；非玻璃给回系统底不变。
                 .listRowBackground(rowBackground)
             }
             .listStyle(.plain)
@@ -193,9 +160,6 @@ struct DanmakuSourceSheet: View {
         !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// 检索输入框底：与屏蔽编辑器输入框同一套，不要
-    /// .roundedBorder 的纯黑实底。抽屉恒深色、半透白
-    /// （glassSurface）；居中面板照旧 groupedRow 实面。
     @ViewBuilder
     private var searchFieldBackground: some View {
         if onGlass {
@@ -206,14 +170,10 @@ struct DanmakuSourceSheet: View {
         }
     }
 
-    /// 列表行底：抽屉里透明透玻璃（恒深色）；非玻璃照旧
-    /// 系统底。
     private var rowBackground: Color {
         onGlass ? Color.clear : Color(UIColor.systemBackground)
     }
 
-    /// 二级页回一级：清掉选中番剧与分集，检索结果列表还在，
-    /// 不用重新搜。
     private func backToSearchResults() {
         selectedAnime = nil
         episodes = []
@@ -222,10 +182,7 @@ struct DanmakuSourceSheet: View {
 
     private func episodeContent(_ anime: DanmakuSearchAnime) -> some View {
         VStack(spacing: 0) {
-            // 返回在标题行左侧（见 body 的 onBack），这里只留
-            // 番剧名，不再重复一颗小 chevron。
             HStack(spacing: 10) {
-                // 番剧名直接压在玻璃上（抽屉恒深色）：用白色。
                 Text(anime.animeTitle)
                     .foregroundStyle(onGlass ? KazumiPalette.glassPrimaryText : Color.primary)
                     .lineLimit(1)

@@ -325,7 +325,7 @@ struct PluginModelTests {
     }
 
     /// 规则里的数字不能变布尔：JSONSerialization 给的是 NSNumber，
-    /// NSNumber 桥到 Bool 永远成功，`1` 曾经被发成 `page=true`（LP 3422 的抓包）。
+    /// NSNumber 桥到 Bool 永远成功，`1` 曾经被发成 `page=true`。
     @Test("数字与布尔分开解析，query 渲染不串") func numbersStayNumbers() throws {
         let raw = #"""
         {"api":"8","name":"数字","version":"1","searchMode":"api",

@@ -23,6 +23,9 @@ type Gateway struct {
 	// DNSListen is where Linker answers DNS for the LAN (default
 	// 127.0.0.1:1053); the router's DNS server (dnsmasq) forwards to it.
 	DNSListen string `yaml:"dns_listen,omitempty" json:"dns_listen,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // Gateway defaults.

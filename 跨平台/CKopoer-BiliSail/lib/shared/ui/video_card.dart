@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import '../../domain/responsive_layout_settings.dart';
 import '../../domain/user.dart';
 import '../../features/comments/domain/comment_time.dart';
+import 'app_transitions.dart';
 import 'bili_icons.dart';
 import 'app_cover_image.dart';
 import 'bili_badges.dart';
@@ -410,6 +411,9 @@ final class _VideoCardState extends State<VideoCard> {
               widget.feedback == null ? () => widget.onTap() : null,
             ),
             onLongPress: widget.feedback == null ? _showMenu : null,
+            highlightColor: !tv && AppTransitionScope.preferredOf(context)
+                ? scheme.primary.withValues(alpha: .09)
+                : null,
             hoverColor: Colors.transparent,
             hoverDuration: Duration.zero,
             onFocusChange: tv

@@ -48,6 +48,9 @@ type Amnezia struct {
 	MaxHandshakeAttempts   string `yaml:"max_handshake_attempts,omitempty" json:"max_handshake_attempts,omitempty"`
 	RandomTrailers         bool   `yaml:"random_trailers,omitempty" json:"random_trailers,omitempty"`
 	DisableCookies         bool   `yaml:"disable_cookies,omitempty" json:"disable_cookies,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // amneziaOnly15 are AmneziaWG 1.5's keys that 2.0 removed: amneziawg-go v3

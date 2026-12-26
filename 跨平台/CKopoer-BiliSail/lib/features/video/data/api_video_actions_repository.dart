@@ -1,12 +1,16 @@
 import 'package:bili_api/bili_api.dart';
 
 import '../../../core/network/api_requests.dart';
+import '../../../core/network/app_client_profile.dart';
 import '../../../domain/app_failure.dart';
 import '../../../domain/request_cancellation.dart';
+import '../../../domain/user.dart';
 import '../../auth/domain/app_session_credentials.dart';
 import '../domain/video_actions_repository.dart';
+import '../domain/video_share.dart';
 
-final class ApiVideoActionsRepository implements VideoActionsRepository {
+final class ApiVideoActionsRepository
+    implements VideoActionsRepository, VideoShareRepository {
   ApiVideoActionsRepository(
     this.client,
     this.requests, {
@@ -22,6 +26,57 @@ final class ApiVideoActionsRepository implements VideoActionsRepository {
   final DateTime Function() _clock;
   @override
   String get accountScope => _scope();
+  @override
+  int get sessionEpoch => requests.sessionEpoch;
+
+  @override
+  Future<void> publish(String aid, String text, RequestCancellation request) =>
+      _write((context) async {
+        await DynamicClient(client.api).shareVideo(aid, text, context: context);
+      }, request);
+
+  @override
+  Future<void> sendCard(
+    VideoShare video,
+    UserId receiver,
+    RequestCancellation request,
+  ) => _write((context) {
+    final summary = video.detail.summary;
+    final cover = Uri.tryParse(summary.coverUrl);
+    return MessageClient(client.api).shareDynamic(
+      accountScope.substring('user:'.length),
+      receiver.value,
+      id: video.detail.aid ?? '',
+      title: summary.title,
+      author: summary.author,
+      authorId: video.authorId ?? '',
+      source: 5,
+      thumbnail:
+          cover != null &&
+              cover.host.isNotEmpty &&
+              cover.userInfo.isEmpty &&
+              const {'', 'https', 'http'}.contains(cover.scheme)
+          ? cover.replace(scheme: 'https')
+          : null,
+      context: context,
+    );
+  }, request);
+
+  @override
+  Future<void> sendNote(
+    UserId receiver,
+    String text,
+    RequestCancellation request,
+  ) => _write(
+    (context) => MessageClient(client.api).sendText(
+      accountScope.substring('user:'.length),
+      receiver.value,
+      text,
+      context: context,
+    ),
+    request,
+  );
+
   @override
   Future<VideoInteraction> load(
     VideoActionTarget target,
@@ -90,6 +145,7 @@ final class ApiVideoActionsRepository implements VideoActionsRepository {
         submitApp: (ctx, app) => client.likeWithApp(
           t.aid,
           liked,
+          profile: app.clientKind.apiProfile,
           buvid: app.buvid,
           accessToken: app.accessToken,
           accountMid: app.mid,
@@ -110,6 +166,7 @@ final class ApiVideoActionsRepository implements VideoActionsRepository {
       t.aid,
       add,
       remove,
+      profile: app.clientKind.apiProfile,
       buvid: app.buvid,
       accessToken: app.accessToken,
       accountMid: app.mid,
@@ -130,6 +187,7 @@ final class ApiVideoActionsRepository implements VideoActionsRepository {
     submitApp: (ctx, app) => client.coinWithApp(
       t.aid,
       count,
+      profile: app.clientKind.apiProfile,
       buvid: app.buvid,
       accessToken: app.accessToken,
       accountMid: app.mid,
@@ -154,6 +212,7 @@ final class ApiVideoActionsRepository implements VideoActionsRepository {
     solveCaptcha: solveCaptcha,
     submitApp: (ctx, app) => client.tripleWithApp(
       t.aid,
+      profile: app.clientKind.apiProfile,
       buvid: app.buvid,
       accessToken: app.accessToken,
       accountMid: app.mid,

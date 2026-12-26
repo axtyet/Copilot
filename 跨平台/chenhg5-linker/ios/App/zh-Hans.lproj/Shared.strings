@@ -332,6 +332,7 @@
 "imp.why.amneziawg" = "{item} 是 AmneziaWG 线路，Linker 暂时无法连接。普通 WireGuard 和 VLESS 线路可以使用。";
 "imp.why.amneziawg_15" = "{item} 使用了 AmneziaWG 1.5 的设置（J1–J3、Itime），后续版本已不再支持。请索取 AmneziaWG 2.0 或更新版本的配置。";
 "imp.why.amneziawg_conf" = "这是 AmneziaWG 配置（{item}）。Linker 暂时无法连接 AmneziaWG；普通 WireGuard 和 VLESS 线路可以使用。";
+"imp.why.tls" = "{item} 是基于 TLS 的 SOCKS5 线路，Linker 无法连接。";
 "imp.why.xhttp" = "{item} 使用 XHTTP 传输，Linker 暂时无法连接。";
 "loc.add" = "添加";
 "loc.all" = "全部";
@@ -653,6 +654,7 @@
 "pol.switchDown" = "{from} 不可用";
 "pol.switchDownCheck" = "{from} 不可用：测速失败";
 "pol.switchDownFailures" = "{from} 不可用：连续 {n} 次连接失败";
+"pol.switchSpeedTest" = "{to} 在测速中最快";
 "pol.switchTested" = "{from} 尚未测试，{to} 测试正常";
 "pol.test" = "测速";
 "pol.title" = "策略组";

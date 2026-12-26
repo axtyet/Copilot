@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/content_section_tabs.dart';
 import '../domain/pgc_filter.dart';
 
@@ -53,10 +54,7 @@ final class _PgcFilterBarState extends State<PgcFilterBar> {
                 padding: const EdgeInsets.symmetric(horizontal: 10),
               ),
               iconAlignment: IconAlignment.end,
-              icon: Icon(
-                _expanded ? Icons.expand_less : Icons.expand_more,
-                size: 18,
-              ),
+              icon: DisclosureIcon(expanded: _expanded, size: 18),
               label: Text(count == 0 ? '筛选' : '筛选 $count'),
             ),
     );
@@ -124,27 +122,35 @@ final class _PgcFilterBarState extends State<PgcFilterBar> {
             ],
           ),
         ),
-        if (_expanded)
-          for (final group in filters)
-            Row(
-              key: ValueKey(group.field),
-              children: [
-                const SizedBox(width: 24),
-                SizedBox(
-                  width: labelSize * 2.5,
-                  child: Text(
-                    group.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: colors.onSurfaceVariant,
-                      fontSize: 13,
-                    ),
-                  ),
+        AppReveal(
+          child: !_expanded
+              ? null
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final group in filters)
+                      Row(
+                        key: ValueKey(group.field),
+                        children: [
+                          const SizedBox(width: 24),
+                          SizedBox(
+                            width: labelSize * 2.5,
+                            child: Text(
+                              group.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: colors.onSurfaceVariant,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                          Expanded(child: _tabs(group)),
+                        ],
+                      ),
+                  ],
                 ),
-                Expanded(child: _tabs(group)),
-              ],
-            ),
+        ),
       ],
     );
   }

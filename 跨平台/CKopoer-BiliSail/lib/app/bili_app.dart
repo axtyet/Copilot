@@ -14,6 +14,7 @@ import 'android_interface_host.dart';
 import '../shared/ui/app_dialog.dart';
 import '../shared/ui/full_text_tooltip.dart';
 import '../shared/ui/responsive_layout_scope.dart';
+import '../shared/ui/app_transitions.dart';
 import '../core/platform/desktop_window_chrome.dart';
 import '../core/platform/detached_playback_window.dart';
 import '../core/platform/window_service.dart';
@@ -129,21 +130,24 @@ class _BiliAppState extends ConsumerState<BiliApp> {
     final binding = WidgetsBinding.instance;
     binding.deferFirstFrame();
     unawaited(
-      ref
-          .read(settingsControllerProvider.future)
-          .then<void>(
-            (_) => binding.allowFirstFrame(),
-            onError: (Object _, StackTrace _) => binding.allowFirstFrame(),
-          ),
+      Future.wait<Object>([
+        ref.read(settingsControllerProvider.future),
+        ref.read(quickSetupStartupProvider.future),
+      ]).then<void>(
+        (_) => binding.allowFirstFrame(),
+        onError: (Object _, StackTrace _) => binding.allowFirstFrame(),
+      ),
     );
     _router = createBiliRouter(
       onExitRequested: widget.dependencies.close,
       onActivateBrowser: () => unawaited(widget.dependencies.window.activate()),
+      onWindowTitleChanged: widget.dependencies.window.setTitle,
       playbackWindowBuilder: DetachedPlaybackWindow.isSupported
           ? (
               context, {
               required child,
               required playback,
+              required playbackTitle,
               required keepPlaybackMounted,
               required activationToken,
               required onClose,
@@ -151,6 +155,7 @@ class _BiliAppState extends ConsumerState<BiliApp> {
               required onHome,
               required onError,
             }) => DesktopPlaybackWindow(
+              title: playbackTitle,
               keepPlaybackMounted: keepPlaybackMounted,
               controller: widget.dependencies.playbackWindow,
               waitForPlaybackRelease:
@@ -162,6 +167,7 @@ class _BiliAppState extends ConsumerState<BiliApp> {
               playback: playback == null
                   ? null
                   : WorkspacePlaybackWindow(
+                      title: playbackTitle,
                       theme: Theme.of(context),
                       wheelScrollAnimation: SmoothScrollScope.animationOf(
                         context,
@@ -526,8 +532,12 @@ class _BiliAppState extends ConsumerState<BiliApp> {
 
   @override
   Widget build(BuildContext context) {
+    final startup = ref.watch(quickSetupStartupProvider);
+    final setup = ref.watch(pendingQuickSetupProvider) != null;
     // Keep consent and source changes observed while a card opens another tab.
-    ref.listen(recommendationReporterProvider, (_, _) {});
+    if (!setup && !startup.isLoading) {
+      ref.listen(recommendationReporterProvider, (_, _) {});
+    }
     ref.listen(authControllerProvider, (previous, next) {
       // Session epoch may change while the visible MID and name stay the same.
       ref.invalidate(watchLaterQueueRegistryProvider);
@@ -553,7 +563,8 @@ class _BiliAppState extends ConsumerState<BiliApp> {
     final loaded = ref.watch(settingsControllerProvider);
     // Deferring the first frame alone still lets the router start authenticated
     // feed requests before saved guest preferences have been restored.
-    if (loaded.isLoading && !loaded.hasValue && !loaded.hasError) {
+    if (startup.isLoading ||
+        (loaded.isLoading && !loaded.hasValue && !loaded.hasError)) {
       return const SizedBox.shrink();
     }
     final settings =
@@ -578,7 +589,7 @@ class _BiliAppState extends ConsumerState<BiliApp> {
           device: widget.dependencies.androidDevice,
           diagnostics: widget.dependencies.coreLog,
           onEconomyChanged: widget.dependencies.downloads.setEconomyMode,
-          ready: loaded.hasValue,
+          ready: loaded.hasValue && !setup,
           settings: settings,
           navigatorKey: _router.routerDelegate.navigatorKey,
           isRoot: () =>
@@ -613,6 +624,9 @@ class _BiliAppState extends ConsumerState<BiliApp> {
                       child: WindowShortcutTarget(
                         window: widget.dependencies.window,
                         child: AppUpdateHost(
+                          enabled: !setup,
+                          activeDialog: () =>
+                              _input.routes.modal ? _input.routes.top : null,
                           navigatorKey: _router.routerDelegate.navigatorKey,
                           child: AppNoticeHost(
                             child: VideoCardInteractionScope(
@@ -667,7 +681,10 @@ class _BiliAppState extends ConsumerState<BiliApp> {
       automaticFactor: widget.automaticInterfaceScale,
       child: FullTextTooltipScope(
         enabled: settings.fullTextTooltips,
-        child: app,
+        child: AppTransitionScope(
+          enabled: settings.transitionAnimations,
+          child: app,
+        ),
       ),
     );
   }

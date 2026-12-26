@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'app_transitions.dart';
+
 /// Compact, keyboard-accessible list actions that stay outside the scroll area.
 final class ScrollFloatingActions extends StatelessWidget {
   const ScrollFloatingActions({
@@ -41,28 +43,39 @@ final class ScrollFloatingActions extends StatelessWidget {
           style: style,
           icon: const Icon(Icons.refresh_rounded, size: 22),
         ),
-        if (onToTop != null) ...[
-          const SizedBox(height: 8),
-          Tooltip(
-            message: '回到顶部',
-            child: TextButton(
-              onPressed: onToTop,
-              style: style,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.arrow_upward_rounded, size: 20),
-                  Text(
-                    '顶部',
-                    textScaler: MediaQuery.textScalerOf(context)
-                        .clamp(maxScaleFactor: 1.3),
-                    style: const TextStyle(fontSize: 10, height: 1.2),
-                  ),
-                ],
-              ),
-            ),
+        AppReveal(
+          duration: const Duration(milliseconds: 120),
+          reverseDuration: const Duration(milliseconds: 90),
+          builder: (progress, child) => SizeTransition(
+            sizeFactor: progress,
+            alignment: Alignment.bottomCenter,
+            child: FadeTransition(opacity: progress, child: child),
           ),
-        ],
+          child: onToTop == null
+              ? null
+              : Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Tooltip(
+                    message: '回到顶部',
+                    child: TextButton(
+                      onPressed: onToTop,
+                      style: style,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(Icons.arrow_upward_rounded, size: 20),
+                          Text(
+                            '顶部',
+                            textScaler: MediaQuery.textScalerOf(context)
+                                .clamp(maxScaleFactor: 1.3),
+                            style: const TextStyle(fontSize: 10, height: 1.2),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+        ),
       ],
     );
   }

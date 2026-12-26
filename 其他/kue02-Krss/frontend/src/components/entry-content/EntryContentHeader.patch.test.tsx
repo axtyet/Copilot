@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EntryContentHeader } from "./EntryContentHeader";
 import type { PluginContribution } from "@/plugins/types";
@@ -109,5 +109,23 @@ describe("阅读器工具栏的星标受控 patch（56-16）", () => {
 
     expect(screen.getByTitle("entry.add_to_starred")).toBeTruthy();
     expect(screen.queryByText("星标到稍后读")).toBeNull();
+  });
+});
+
+describe("正文栏三点菜单的自定义工具栏入口", () => {
+  it("更多菜单始终存在，自定义工具栏永远在最后，点击打开三行编辑器", async () => {
+    render(<EntryContentHeader {...baseProps} />);
+    const trigger = screen.getByTitle("entry.more_actions");
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(trigger);
+
+    const customize = await screen.findByTestId("entry-toolbar-customize-item");
+    const menuItems = screen.getAllByRole("menuitem");
+    expect(menuItems.at(-1)).toBe(customize);
+    expect(customize.textContent).toContain("appearance_reading.entry_toolbar_title");
+
+    fireEvent.click(customize);
+    expect(await screen.findByTestId("entry-toolbar-customizer")).toBeTruthy();
+    expect(screen.getByText("appearance_reading.entry_toolbar_title")).toBeTruthy();
   });
 });

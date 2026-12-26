@@ -540,7 +540,7 @@ void main() {
     session.sleepTimer.checkDeadline();
     await tester.pump();
     expect(completions, 0);
-    expect(session.continuousRelatedPlaybackEnabled, isFalse);
+    expect(session.canContinueVideo, isFalse);
     expect(
       session.prepareNextVideo(
         _detail.summary.id,

@@ -282,17 +282,31 @@ func TestUpdateService_Check_CachesWithinTTL(t *testing.T) {
 	require.Equal(t, int32(1), atomic.LoadInt32(hits), "cached result should hit GitHub only once")
 }
 
-func TestUpdateService_Check_ErrorIsNotCached(t *testing.T) {
+func TestUpdateService_Check_FailureIsCachedBriefly(t *testing.T) {
+	// 失败也挡 30s：网络失败/限流后反复点重试不能每次都真打 GitHub 匿名接口；
+	// 过期后必须重新尝试（网络恢复后要能恢复正常）。
 	srv, hits, _ := newGitHubStub(t, http.StatusInternalServerError, `{"message":"boom"}`)
-	svc := newUpdateService(t, srv, "1.4.0")
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	svc := service.NewUpdateService(
+		network.NewClientFactoryForTest(srv.Client()),
+		service.WithUpdateAPIBase(srv.URL),
+		service.WithUpdateCurrentVersion("1.4.0"),
+		service.WithUpdateNow(func() time.Time { return now }),
+	)
 
 	_, err := svc.Check(context.Background())
 	require.Error(t, err)
 	require.True(t, errors.Is(err, service.ErrUpdateCheckFailed))
+	require.Equal(t, int32(1), atomic.LoadInt32(hits))
 
 	_, err = svc.Check(context.Background())
 	require.Error(t, err)
-	require.Equal(t, int32(2), atomic.LoadInt32(hits), "failed checks must not be cached")
+	require.Equal(t, int32(1), atomic.LoadInt32(hits), "30s 内的重试应复用失败结果，不重复出网")
+
+	now = now.Add(31 * time.Second)
+	_, err = svc.Check(context.Background())
+	require.Error(t, err)
+	require.Equal(t, int32(2), atomic.LoadInt32(hits), "失败缓存过期后应重新尝试")
 }
 
 func TestUpdateService_Check_ConcurrentColdStartHitsGitHubOnce(t *testing.T) {
@@ -348,6 +362,46 @@ func TestUpdateService_Check_RateLimited(t *testing.T) {
 		// 仍然是 update check 失败的一种，兜底分支也能认
 		require.True(t, errors.Is(err, service.ErrUpdateCheckFailed))
 	}
+}
+
+func TestUpdateService_Check_RateLimitedResetTimeAndCached(t *testing.T) {
+	// 限流响应头里的重置时间要带到错误类型（handler 会回给前端显示）；
+	// 并且 30s 内重复检查不能继续打 GitHub（限流期间越重试越糟）。
+	reset := time.Now().UTC().Add(20 * time.Minute).Truncate(time.Second)
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.Header().Set("X-RateLimit-Reset", fmt.Sprintf("%d", reset.Unix()))
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	svc := newUpdateService(t, srv, "1.4.0")
+	for i := 0; i < 2; i++ {
+		_, err := svc.Check(context.Background())
+		require.Error(t, err)
+		require.True(t, errors.Is(err, service.ErrUpdateRateLimited))
+		var rateLimited *service.UpdateRateLimitedError
+		require.True(t, errors.As(err, &rateLimited))
+		require.Equal(t, reset, rateLimited.ResetAt.UTC())
+	}
+	require.Equal(t, int32(1), atomic.LoadInt32(&hits), "限流失败应被短缓存挡住重复出网")
+
+	// Retry-After 秒数（次级限流）也能解析
+	srvRetry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"message":"secondary rate limit"}`))
+	}))
+	t.Cleanup(srvRetry.Close)
+	svcRetry := newUpdateService(t, srvRetry, "1.4.0")
+	before := time.Now()
+	_, err := svcRetry.Check(context.Background())
+	require.Error(t, err)
+	var rateLimited *service.UpdateRateLimitedError
+	require.True(t, errors.As(err, &rateLimited))
+	require.WithinDuration(t, before.Add(120*time.Second), rateLimited.ResetAt, 5*time.Second)
 }
 
 func TestUpdateService_Check_ReleaseNotFound(t *testing.T) {

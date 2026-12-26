@@ -87,6 +87,18 @@ class ModelTest {
     }
 
     @Test
+    fun aFailedTestSaysWhyAsTheDesktopDoes() {
+        assertNull(delayFailure(null))
+        assertNull(delayFailure(Delay(64, null)))
+        assertEquals(DelayFailure(R.string.quality_timeout), delayFailure(Delay(null, "deadline exceeded", "delay.timeout")))
+        assertEquals(DelayFailure(R.string.quality_down, R.string.delay_tls), delayFailure(Delay(null, "tls: x509: ...", "delay.tls")))
+        assertEquals(DelayFailure(R.string.quality_down, R.string.delay_refused), delayFailure(Delay(null, "dial tcp: ...", "delay.refused")))
+        val url = "Head \"https://www.gstatic.com/generate_204\": "
+        assertEquals("unexpected status", delayFailure(Delay(null, url + "unexpected status", "delay.failed"))!!.raw)
+        assertEquals("unexpected status", delayFailure(Delay(null, "unexpected status"))!!.raw)
+    }
+
+    @Test
     fun speeds() {
         assertEquals("820 B/s", dev.linker.android.ui.rate(820))
         assertEquals("1.4 MB/s", dev.linker.android.ui.rate(1_400_000))

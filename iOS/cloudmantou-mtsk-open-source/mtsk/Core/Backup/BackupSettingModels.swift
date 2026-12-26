@@ -159,12 +159,22 @@ enum AppSettingRegistry {
         .init("r_statusBarVisibility", .int, owner: .currentLayout),
         .init("tr_useLongPress", .bool, owner: .currentLayout),
         .init("reader.selectionMenu.configuration.v1", .string, owner: .currentLayout),
+        .init("reader.toolsMenu.configuration.v1", .string, owner: .currentLayout),
+        .init("reader.bottomMenu.configuration.v1", .string, owner: .currentLayout),
 
         // 排版方案（layoutPresets）
         .init("reader.layout.presetLibrary.v1", .string, owner: .layoutPresets),
 
         // 阅读配色（readingColors）
         .init("reader.theme.index", .int, owner: .readingColors, rule: .intRange(-10_000...64)),
+        .init("reader.appearance.mode", .string, owner: .readingColors, rule: .allowedStrings(appearanceModes)),
+        .init("reader.appearance.dayTheme", .int, owner: .readingColors, rule: .intRange(-10_000...64)),
+        .init("reader.appearance.nightTheme", .int, owner: .readingColors, rule: .intRange(-10_000...64)),
+        .init("reader.appearance.dayThemeCustomID", .string, owner: .readingColors),
+        .init("reader.appearance.nightThemeCustomID", .string, owner: .readingColors),
+        .init("reader.wallpaper.index", .int, owner: .readingColors, rule: .intRange(-10_000...64)),
+        .init("reader.wallpaper.customID", .string, owner: .readingColors),
+        .init("reader.wallpaper.version", .int, owner: .readingColors, rule: .intRange(1...1)),
         .init("tr_autoDarkModel", .bool, owner: .readingColors),
         .init("reader.brightness.followsSystem", .bool, owner: .readingColors),
         .init("reader.brightness.manualValue", .double, owner: .readingColors, rule: .doubleRange(0.0...1.0)),
@@ -207,7 +217,6 @@ enum AppSettingRegistry {
         .init("bs_shelfCoverCustomization", .string, owner: .bookshelfAndHomeSettings),
         .init("bs_updateType", .string, owner: .bookshelfAndHomeSettings),
         .init("bs_showUpdateBadge", .bool, owner: .bookshelfAndHomeSettings),
-        .init("home.showReadingStatsTab", .bool, owner: .bookshelfAndHomeSettings),
         .init("bs_notifyOnUpdate", .bool, owner: .bookshelfAndHomeSettings),
         .init("bookshelf.display.mode", .string, owner: .bookshelfAndHomeSettings),
         .init("bookshelf.resumeCardMode", .string, owner: .bookshelfAndHomeSettings, rule: .allowedStrings(resumeCardModes)),
@@ -236,6 +245,7 @@ enum AppSettingRegistry {
         .init("search_filterSourceT", .string, owner: .searchSettings),
         .init("search_filterResultT", .string, owner: .searchSettings),
         .init("search.prioritizeUsedSources", .bool, .localSelective, owner: .searchSettings),
+        .init("search.autoVariantFallback", .bool, .localSelective, owner: .searchSettings),
 
         // 听书设置（speechSettings；鉴权模板仅存在于 fullBackup，严禁进入 localSelective）
         .init("tr_speakType", .int, owner: .speechSettings),

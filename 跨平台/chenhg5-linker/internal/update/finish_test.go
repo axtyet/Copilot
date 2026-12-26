@@ -48,7 +48,7 @@ func TestSwapExe(t *testing.T) {
 	os.WriteFile(src, []byte("new"), 0o600)
 	os.WriteFile(target, []byte("old"), 0o600)
 	os.WriteFile(target+".old", []byte("older"), 0o600)
-	if err := swapExe(src, target, 3, time.Millisecond); err != nil {
+	if err := swapExe(src, target, "", 3, time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(target); string(b) != "new" {
@@ -70,7 +70,7 @@ func TestSwapExeFailedCopyKeepsOld(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "Linker.exe")
 	os.WriteFile(target, []byte("old"), 0o600)
-	if err := swapExe(filepath.Join(dir, "missing.exe"), target, 3, time.Millisecond); err == nil {
+	if err := swapExe(filepath.Join(dir, "missing.exe"), target, "", 3, time.Millisecond); err == nil {
 		t.Fatal("no error")
 	}
 	if b, _ := os.ReadFile(target); string(b) != "old" {
@@ -91,7 +91,7 @@ func TestSwapExeRestoresOld(t *testing.T) {
 	os.WriteFile(target, []byte("old"), 0o600)
 	placeExe = func(string, string) error { return os.ErrPermission }
 	t.Cleanup(func() { placeExe = os.Rename })
-	if err := swapExe(src, target, 3, time.Millisecond); err == nil {
+	if err := swapExe(src, target, "", 3, time.Millisecond); err == nil {
 		t.Fatal("no error")
 	}
 	if b, _ := os.ReadFile(target); string(b) != "old" {

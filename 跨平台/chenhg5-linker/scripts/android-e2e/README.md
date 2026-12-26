@@ -25,6 +25,11 @@ files). It uses no internet: only loopback and reserved addresses.
   `http://203.0.113.5:18080/ok`. That address (TEST-NET-3) answers only
   through the node, so a reply proves the request went through Linker's
   tunnel and the node, and no reply means it went direct.
+- A UDP echo at `127.0.0.1:18053` (`udpecho.py`): through the node,
+  `203.0.113.5:18053` answers.
+- `netprobe/`, built for the emulator and pushed to `/data/local/tmp`, makes
+  single TCP, UDP and DNS exchanges as the shell or, with `run-as`, as
+  Linker's own app.
 
 Each case starts from fresh app data with its own `profile.yaml`.
 
@@ -35,7 +40,10 @@ Each case starts from fresh app data with its own `profile.yaml`.
    app and of the notification.
 3. After Disconnect the request goes direct again.
 4. Per-app VPN, `exclude: [com.android.shell]`: the shell goes around the VPN.
-5. Per-app VPN, `include: [com.android.shell]`: the shell goes through it.
+   A socket bound to the VPN interface by the shell (an app outside the VPN)
+   is refused. Linker's own unconnected UDP and DNS still go through.
+5. Per-app VPN, `include: [com.android.shell]`: the shell goes through it,
+   unconnected UDP and DNS included.
 6. `PROCESS-NAME,com.android.shell,Proxy`: the package rule matches the shell.
 7. The same rule for another package does not match.
 8. The node's log shows the connections.

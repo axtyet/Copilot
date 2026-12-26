@@ -114,8 +114,7 @@ extension CompatibleNavigationRoot where Sidebar == EmptyView {
 /// RootView 专用的栈根容器：与 `CompatibleNavigationRoot` 相同的降级结构，按
 /// `RootNavigationMechanism.current` 选择驱动方式——iOS 16.x（含 16.4–16.7）把根栈绑定到
 /// `RootNavigationCoordinator.path`（path 驱动），目的地用值注册（见 `rootRouteDestination`）；
-/// iOS 17+ 普通 `NavigationStack`（目的地由 `compatibleNavigationDestination` 的 isPresented
-/// 驱动）；iOS 15 回退 `NavigationView`。
+/// iOS 17+ 普通 `NavigationStack`（原生可选路由绑定），iOS 15 回退 `NavigationView`。
 /// 背景：iOS 16 上 isPresented 包装不可靠——16.0–16.3 在主题重建视图 / 嵌套 / 栈 stale
 /// 场景下会"绑定置位不 push"（表现为点搜索、设置没反应，大退 App 才能进）；16.4–16.7
 /// 在 `compatibleNavigationDestination(item:)` 里退回隐藏的 `NavigationLink(isActive:)`，
@@ -170,6 +169,7 @@ private enum QuickGroupMoveTarget: Equatable, Identifiable {
 enum HomeMode: String, CaseIterable, Identifiable {
     case bookshelf = "书架"
     case discover = "发现"
+    case recommend = "推荐"
     case stats = "统计"
     case settings = "设置"
 
@@ -180,6 +180,7 @@ enum HomeMode: String, CaseIterable, Identifiable {
         // Own keys: the header switch is narrow, so English uses a shorter word than the shelf title.
         case .bookshelf: String(localized: "home.mode.bookshelf", defaultValue: "书架")
         case .discover: String(localized: "home.mode.discover", defaultValue: "发现")
+        case .recommend: String(localized: "home.mode.recommend", defaultValue: "推荐")
         case .stats: String(localized: "home.mode.stats", defaultValue: "统计")
         case .settings: String(localized: "home.mode.settings", defaultValue: "设置")
         }
@@ -189,6 +190,7 @@ enum HomeMode: String, CaseIterable, Identifiable {
         switch self {
         case .bookshelf: return "bookshelf"
         case .discover: return "discover"
+        case .recommend: return "recommend"
         case .stats: return "stats"
         case .settings: return "settings"
         }
@@ -216,29 +218,19 @@ private struct RootHomeHeaderMetrics {
     var bookshelfBottomPadding: CGFloat { 0 }
     var bookshelfMinHeight: CGFloat { AppControlMetrics.homeBarHeight }
 
-    func modePickerWidth(count: Int) -> CGFloat {
+    var modePickerWidth: CGFloat {
         let reservedSideWidth = touchTarget * 2 + iconSpacing
         let available = normalizedWidth - bookshelfHorizontalPadding * 2 - reservedSideWidth * 2 - 4
-        let preferred = count > 2 ? Self.threeItemModePickerPreferredWidth : Self.twoItemModePickerPreferredWidth
-        return min(preferred, max(104, available))
+        return min(Self.twoItemModePickerPreferredWidth, max(104, available))
     }
 
-    /// 120pt fits two two-character Chinese titles; three items use tighter horizontal padding
-    /// so `书架 | 发现 | 统计` fits comfortably between the leading/trailing buttons.
+    /// 120pt fits two two-character Chinese titles (`书架 | 发现`).
     private static let twoItemModePickerPreferredWidth: CGFloat = {
         let font = UIFont.systemFont(ofSize: 15, weight: .semibold)
         let widest = [HomeMode.bookshelf, .discover]
             .map { ceil(($0.title as NSString).size(withAttributes: [.font: font]).width) }
             .max() ?? 0
         return max(120, (widest + 24) * 2)
-    }()
-
-    private static let threeItemModePickerPreferredWidth: CGFloat = {
-        let font = UIFont.systemFont(ofSize: 15, weight: .semibold)
-        let widest = [HomeMode.bookshelf, .discover, .stats]
-            .map { ceil(($0.title as NSString).size(withAttributes: [.font: font]).width) }
-            .max() ?? 0
-        return max(168, (widest + 20) * 3)
     }()
 }
 
@@ -283,6 +275,7 @@ struct RootView: View {
     @StateObject private var bookshelfViewModel: BookshelfViewModel
     @StateObject private var discoverViewModel: DiscoverViewModel
     @StateObject private var readingStatsViewModel: ReadingStatsViewModel
+    @StateObject private var recommendationViewModel: RecommendationFeedViewModel
     @StateObject private var homeMeViewModel: MeViewModel
     @StateObject private var sourceLibraryViewModel: SourceLibraryViewModel
     @StateObject private var searchViewModelHolder: RootSearchViewModelHolder
@@ -292,10 +285,9 @@ struct RootView: View {
     }
 
     @State private var homeMode: HomeMode = .bookshelf
-    /// 无悬浮栏模式下切入发现页时，底层继续保持进入前的非发现页（书架或统计），
-    /// 避免滑出过程中顶部按钮或内容跳变。
-    @State private var lastPeerHomeMode: HomeMode = .bookshelf
-    @AppStorage(ReadingStatsHomePreference.key) private var showHomeReadingStats = ReadingStatsHomePreference.defaultValue
+    /// 从侧滑抽屉进入推荐页时记录来源，供推荐页液态返回键退回；Dock 标签切换不设置。
+    @State private var enteredRecommendFromDrawer = false
+    @State private var homeModeBeforeRecommend: HomeMode = .bookshelf
 
     /// 悬浮导航栏（沉浸顶栏 + 底部悬浮导航栏）开关。
     @AppStorage(HomeDockSettings.modeKey) private var homeDockModeRaw = HomeDockSettings.defaultMode.rawValue
@@ -319,9 +311,7 @@ struct RootView: View {
         return 1 - min(max(drawerOffset / menuWidth, 0), 1)
     }
 
-    private var visibleHomeModes: [HomeMode] {
-        showHomeReadingStats ? [.bookshelf, .discover, .stats] : [.bookshelf, .discover]
-    }
+    private var visibleHomeModes: [HomeMode] { [.bookshelf, .discover] }
     /// 书架删除先确认：移出会连带删掉阅读进度、书签和自定义封面，没有撤销。
     @State private var pendingBookshelfDeletion: BookshelfItemViewData?
     /// 发现页各入口共用的详情面板；支持右滑和下拉收起，关闭后回到发现页当前浏览位置。
@@ -334,8 +324,19 @@ struct RootView: View {
     @State private var drawerDragStartOffset: CGFloat = 0
     @State private var drawerDragAnchorX: CGFloat = 0
     @State private var drawerMenuWidth: CGFloat = 320
-    @State private var isDrawerHorizontalDrag = false
+    private var isDrawerHorizontalDrag: Bool {
+        activeHorizontalSwipeMode == .drawer
+    }
+
+    private enum HomeHorizontalSwipeMode: Equatable {
+        case drawer
+        case legacyDiscoverDismiss
+        case dockStepBack(HomeMode)
+    }
+
     @State private var drawerAxisDecision: BookshelfDrawerPolicy.AxisDecision = .undecided
+    @State private var activeHorizontalSwipeMode: HomeHorizontalSwipeMode?
+    @State private var discoverDismissOffset: CGFloat = 0
     @StateObject private var navigationCoordinator = RootNavigationCoordinator<AppRoute>()
     @State private var routedReaderSourceSwitchItem: BookshelfItemViewData?
     @State private var historyLocalReader: HistoryLocalReaderPresentation?
@@ -380,6 +381,9 @@ struct RootView: View {
     @State private var showsDocumentImport = false
     @State private var showsWiFiTransfer = false
     @State private var showsLANReading = false
+    @State private var allowsLANReading = true
+    @State private var lanReadingPaywallFeature: PremiumFeature?
+    @State private var lanReadingAccessTask: Task<Void, Never>?
     @State private var externalSourceFiles = ExternalFileImportQueue()
     @State private var externalSourceImportTask: Task<Void, Never>?
     /// 合并同一轮多次发布触发的外部队列续接任务。
@@ -449,6 +453,7 @@ struct RootView: View {
     init(container: DependencyContainer) {
         self.container = container
         _localBookLibrary = StateObject(wrappedValue: container.localBookLibrary)
+        _allowsLANReading = State(initialValue: container.premiumGate.allows(.lanReading))
         _skinStore = ObservedObject(wrappedValue: container.skinStore)
         _checkJobs = ObservedObject(wrappedValue: container.sourceCheckCoordinator)
         _bookshelfViewModel = StateObject(wrappedValue: container.makeBookshelfViewModel())
@@ -464,6 +469,19 @@ struct RootView: View {
         )
         _readingStatsViewModel = StateObject(
             wrappedValue: ReadingStatsViewModel(repository: container.readingStatsRepository)
+        )
+        _recommendationViewModel = StateObject(
+            wrappedValue: RecommendationFeedViewModel(
+                searchBooksUseCase: container.searchBooksUseCase,
+                fetchBookDetailUseCase: container.fetchBookDetailUseCase,
+                fetchSearchHistoryUseCase: container.fetchSearchHistoryUseCase,
+                readingStatsRepository: container.readingStatsRepository,
+                logger: container.logger,
+                sourceRepository: container.sourceRepository,
+                fetchChapterListUseCase: container.fetchChapterListUseCase,
+                progressRepository: container.progressRepository,
+                localBookLibrary: container.localBookLibrary
+            )
         )
         _homeMeViewModel = StateObject(
             wrappedValue: Self.makeMeViewModel(container: container)
@@ -608,8 +626,8 @@ struct RootView: View {
 
                     homeRootPage(size: geo.size, menuWidth: menuWidth, insets: geo.safeAreaInsets)
 
-                    // 抽屉与遮罩挂在所有标签页之外的根层：发现/统计页侧滑也能直接拉出同一套
-                    // 书架抽屉，推挤、圆角、阴影与书架页完全共用一份状态和动画。
+                    // 抽屉与遮罩挂在根层：自定义底栏下无论哪一页位于最左端，右滑都能拉出同一套
+                    // 抽屉；其余页面左缘右滑则按当前可见导航顺序退回上一页。
                     if drawerOffset > 0.5 {
                         // 参考截图里露出的书架是原色（#FAFAFA），香色抽屉不压暗，只拦截点击用来收起（对标 CWMaskView）。
                         Color.clear
@@ -693,14 +711,22 @@ struct RootView: View {
                     Task { @MainActor in
                         await Task.yield()
                         guard !isDrawerGestureActive else { return }
+                        let mode = activeHorizontalSwipeMode
                         drawerAxisDecision = .undecided
                         drawerDragAnchorX = 0
-                        guard isDrawerHorizontalDrag else {
+                        activeHorizontalSwipeMode = nil
+                        switch mode {
+                        case .drawer:
+                            let deltaX = drawerOffset - drawerDragStartOffset
+                            settleDrawer(menuWidth: menuWidth, translation: deltaX, predicted: deltaX)
+                        case .legacyDiscoverDismiss:
                             BookshelfSwipeGate.isDrawerDragging = false
-                            return
+                            withAnimation(AppMotion.navigation(reduceMotion: reduceMotion)) {
+                                discoverDismissOffset = 0
+                            }
+                        case .dockStepBack, nil:
+                            BookshelfSwipeGate.isDrawerDragging = false
                         }
-                        let deltaX = drawerOffset - drawerDragStartOffset
-                        settleDrawer(menuWidth: menuWidth, translation: deltaX, predicted: deltaX)
                     }
                 }
             }
@@ -743,7 +769,7 @@ struct RootView: View {
                 case .announcement:
                     AnnouncementPage()
                 case .about:
-                    AboutPage(viewModel: makeMeViewModel())
+                    AboutPage()
                 case .shelfGroups:
                     let counts = shelfCounts
                     BookshelfGroupManagerView(
@@ -828,10 +854,27 @@ struct RootView: View {
     .background(externalBackupConfirmationHook)
     .background(externalLayoutPresetHooks)
     .background(discoverSourcePickerSheetHost)
-    .premiumPaywallSheet(feature: Binding(
-        get: { voicePackCoordinator.isPresentedInManager ? nil : voicePackCoordinator.paywallFeature },
-        set: { voicePackCoordinator.paywallFeature = $0 }
-    ))
+    .premiumPaywallSheet(
+        feature: Binding(
+            get: {
+                if let lanReadingPaywallFeature { return lanReadingPaywallFeature }
+                return voicePackCoordinator.isPresentedInManager ? nil : voicePackCoordinator.paywallFeature
+            },
+            set: { newValue in
+                if lanReadingPaywallFeature != nil {
+                    lanReadingPaywallFeature = newValue
+                } else {
+                    voicePackCoordinator.paywallFeature = newValue
+                }
+            }
+        ),
+        onUnlocked: { unlocked in
+            if unlocked == .lanReading {
+                showsLANReading = true
+            }
+        }
+    )
+    .onReceive(container.premiumGate.accessChanges(for: .lanReading)) { allowsLANReading = $0 }
     .onChangeCompat(of: voicePackCoordinator.toastMessage) { message in
         guard let message else { return }
         appState.showToast(message)
@@ -997,25 +1040,26 @@ struct RootView: View {
             }
         }
         .onChangeCompat(of: homeMode) { mode in
-            if mode == .bookshelf || mode == .stats {
-                lastPeerHomeMode = mode
+            if mode != .recommend {
+                enteredRecommendFromDrawer = false
             }
             if mode == .bookshelf {
                 discoverViewModel.cancelActiveLoads()
             } else {
                 isBookshelfEditing = false
+                if mode == .discover, discoverDismissOffset != 0 {
+                    withAnimation(AppMotion.navigation(reduceMotion: reduceMotion)) {
+                        discoverDismissOffset = 0
+                    }
+                }
+            }
+            if drawerOffset > 0.5 {
                 closeDrawer(animated: false)
             }
         }
         .onChangeCompat(of: homeDockModeRaw) { _ in
-            if !homeDockEnabled, homeMode == .settings {
+            if !homeDockEnabled, homeMode == .settings || homeMode == .stats {
                 homeMode = .bookshelf
-            }
-        }
-        .onChangeCompat(of: showHomeReadingStats) { enabled in
-            if !enabled {
-                if homeMode == .stats { homeMode = .bookshelf }
-                if lastPeerHomeMode == .stats { lastPeerHomeMode = .bookshelf }
             }
         }
         .onChangeCompat(of: drawerMenuConfigurationJSON) { _ in
@@ -1254,6 +1298,17 @@ struct RootView: View {
             case .discover:
                 discoverPageContent(bottomInset: bottomInset, topInset: topInset,
                                     scrollHeader: AnyView(dockHeaderContent(for: .discover)))
+            case .recommend:
+                RecommendedBooksPage(
+                    viewModel: recommendationViewModel,
+                    onSelectBook: { discoverDetailBook = $0 },
+                    onExit: recommendExitAction,
+                    bottomSafeAreaInset: insets.bottom,
+                    topContentInset: topInset
+                )
+                .pageLifecycleLog("RecommendedBooksPage") {
+                    "branch=nativeTab width=\(Int(screenSize.width)) topInset=\(Int(topInset))"
+                }
             case .stats:
                 statsPageContent(bottomInset: bottomInset, topInset: topInset,
                                  scrollHeader: AnyView(dockHeaderContent(for: .stats)))
@@ -1265,7 +1320,12 @@ struct RootView: View {
         .modifier(InkDrawerPushEffect(progress: drawerProgress))
         .offset(x: drawerOffset)
         .contentShape(Rectangle())
-        .modifier(drawerGesture(menuWidth: menuWidth))
+        .modifier(homeEdgeSwipeGesture(
+            page: tab,
+            screenWidth: screenSize.width,
+            menuWidth: menuWidth,
+            isStandaloneLegacy: false
+        ))
         // 必须在 InkDrawerPushEffect 的 clipShape 之外忽略底部安全区：
         // 否则页面父级仍按标签栏上方裁切，ScrollView 内容穿不到悬浮标签栏后面。
         .ignoresSafeArea(.container, edges: .bottom)
@@ -1283,44 +1343,46 @@ struct RootView: View {
             reduceMotion: reduceMotion
         )
         let isShowingDiscover = (page == .discover)
-        let peerPage: HomeMode = (page == .bookshelf || page == .stats) ? page : lastPeerHomeMode
+        let discoverDismissProgress: CGFloat = (slidesDiscover && isShowingDiscover && screenSize.width > 0)
+            ? min(max(discoverDismissOffset / screenSize.width, 0), 1)
+            : 0
 
         return ZStack(alignment: .topLeading) {
             Group {
-                if isStandaloneLegacy {
+                if page == .recommend {
+                    RecommendedBooksPage(
+                        viewModel: recommendationViewModel,
+                        onSelectBook: { discoverDetailBook = $0 },
+                        onExit: recommendExitAction,
+                        bottomSafeAreaInset: bottomInset,
+                        topContentInset: insets.top
+                    )
+                    .pageLifecycleLog("RecommendedBooksPage") {
+                        "branch=legacyStandalone width=\(Int(screenSize.width)) topInset=\(Int(insets.top))"
+                    }
+                } else if isStandaloneLegacy {
                     ZStack(alignment: .topLeading) {
-                        // 底层：书架 / 统计共用顶部段控栏；切入发现页时保持自身顶栏与书架状态并轻微左移视差。
+                        // 底层固定为书架（经典两段顶栏：书架 | 发现）；切入发现页时保持自身顶栏与书架状态并轻微左移视差。
                         VStack(spacing: 0) {
                             homeHeader(
-                                for: peerPage,
+                                for: .bookshelf,
                                 screenWidth: screenSize.width,
                                 isCoveredByDiscover: isShowingDiscover
                             )
 
-                            ZStack {
-                                bookshelfPageContent(
-                                    screenSize: screenSize,
-                                    topInset: 0,
-                                    bottomInset: bottomInset,
-                                    scrollHeader: nil
-                                )
-                                .opacity(peerPage == .bookshelf ? 1 : 0)
-                                .accessibilityHidden(peerPage != .bookshelf)
-                                .allowsHitTesting(
-                                    !isShowingDiscover && peerPage == .bookshelf
-                                        && drawerOffset < 0.5 && !isDrawerHorizontalDrag
-                                )
-
-                                if peerPage == .stats {
-                                    statsPageContent(bottomInset: bottomInset, topInset: 0, scrollHeader: nil)
-                                }
-                            }
+                            bookshelfPageContent(
+                                screenSize: screenSize,
+                                topInset: 0,
+                                bottomInset: bottomInset,
+                                scrollHeader: nil
+                            )
+                            .allowsHitTesting(!isShowingDiscover && drawerOffset < 0.5 && !isDrawerHorizontalDrag)
                         }
                         .frame(width: screenSize.width, height: pageHeight)
-                        .offset(x: slidesDiscover && isShowingDiscover ? -screenSize.width * 0.22 : 0)
+                        .offset(x: slidesDiscover && isShowingDiscover ? -screenSize.width * 0.22 * (1 - discoverDismissProgress) : 0)
                         .overlay {
                             if slidesDiscover && isShowingDiscover {
-                                Color.black.opacity(0.06)
+                                Color.black.opacity(0.06 * (1 - discoverDismissProgress))
                                     .allowsHitTesting(false)
                                     .transition(.opacity)
                             }
@@ -1334,6 +1396,7 @@ struct RootView: View {
                                 discoverLegacyHeader
                                 discoverPageContent(bottomInset: bottomInset, topInset: 0, scrollHeader: nil)
                             }
+                            .allowsHitTesting(activeHorizontalSwipeMode != .legacyDiscoverDismiss)
                             .frame(width: screenSize.width, height: pageHeight)
                             .background {
                                 if HomeHeaderAppearanceKind.active.usesPaperBackdrop {
@@ -1345,8 +1408,12 @@ struct RootView: View {
                                     InkPaper.pageCanvas.allowsHitTesting(false).accessibilityHidden(true)
                                 }
                             }
-                            .shadow(color: .black.opacity(slidesDiscover ? 0.14 : 0), radius: 16, x: -4, y: 0)
+                            .offset(x: slidesDiscover ? discoverDismissOffset : 0)
+                            .shadow(color: .black.opacity(slidesDiscover ? 0.14 * (1 - discoverDismissProgress) : 0), radius: 16, x: -4, y: 0)
                             .transition(slidesDiscover ? .move(edge: .trailing) : .identity)
+                            .onDisappear {
+                                discoverDismissOffset = 0
+                            }
                             .zIndex(1)
                         }
                     }
@@ -1368,6 +1435,17 @@ struct RootView: View {
                             bookshelfPageContent(screenSize: screenSize, topInset: 0, bottomInset: bottomInset, scrollHeader: nil)
                                 .allowsHitTesting(drawerOffset < 0.5 && !isDrawerHorizontalDrag)
                         case .discover: discoverPageContent(bottomInset: bottomInset, topInset: 0, scrollHeader: nil)
+                        case .recommend:
+                            RecommendedBooksPage(
+                                viewModel: recommendationViewModel,
+                                onSelectBook: { discoverDetailBook = $0 },
+                                onExit: recommendExitAction,
+                                bottomSafeAreaInset: bottomInset,
+                                topContentInset: 0
+                            )
+                            .pageLifecycleLog("RecommendedBooksPage") {
+                                "branch=legacyTab width=\(Int(screenSize.width)) topInset=0"
+                            }
                         case .stats: statsPageContent(bottomInset: bottomInset, topInset: 0, scrollHeader: nil)
                         case .settings: settingsPageContent(bottomInset: bottomInset, topInset: 0, showsDockHeader: false)
                         }
@@ -1381,7 +1459,12 @@ struct RootView: View {
         }
         .frame(width: screenSize.width, height: pageHeight, alignment: .topLeading)
         .contentShape(Rectangle())
-        .modifier(drawerGesture(menuWidth: menuWidth))
+        .modifier(homeEdgeSwipeGesture(
+            page: page,
+            screenWidth: screenSize.width,
+            menuWidth: menuWidth,
+            isStandaloneLegacy: isStandaloneLegacy
+        ))
         .ignoresSafeArea(.container, edges: isStandaloneLegacy ? .bottom : [])
     }
 
@@ -1476,8 +1559,7 @@ struct RootView: View {
     }
 
     private var visibleHomeDockItems: [HomeDockItemID] {
-        HomeDockConfiguration.decoded(from: dockConfigRaw)
-            .visibleItems(showsStats: showHomeReadingStats)
+        HomeDockConfiguration.decoded(from: dockConfigRaw).visibleItems
     }
 
     /// 书架/发现/统计共用的悬浮顶栏内容，不含背景（设置页直接在 `MeTabView` 内渲染具名 `HomeDockHeader`）。
@@ -1504,6 +1586,8 @@ struct RootView: View {
                 }
             case .stats:
                 HomeDockHeader(title: String(localized: "home.mode.stats", defaultValue: "统计"))
+            case .recommend:
+                HomeDockHeader(title: String(localized: "home.mode.recommend", defaultValue: "推荐"))
             case .settings:
                 EmptyView()
             }
@@ -1763,7 +1847,7 @@ struct RootView: View {
         isCoveredByDiscover: Bool,
         segmentAccessibilityIdentifier: ((HomeMode) -> String)? = nil
     ) -> some View {
-        let width = metrics.modePickerWidth(count: visibleHomeModes.count)
+        let width = metrics.modePickerWidth
         return Group {
             if isCoveredByDiscover {
                 HStack(spacing: 0) {
@@ -1832,8 +1916,35 @@ struct RootView: View {
         HomeImportActions(
             onImportDocument: { showsDocumentImport = true },
             onWiFiTransfer: { showsWiFiTransfer = true },
-            onLANReading: { showsLANReading = true }
+            onLANReading: { openLANReading() },
+            showsLANProBadge: !allowsLANReading
         )
+    }
+
+    private func openLANReading() {
+        lanReadingAccessTask?.cancel()
+        let gate = container.premiumGate
+        if gate.allows(.lanReading) {
+            showsLANReading = true
+            return
+        }
+        if gate.resolvedAccess(to: .lanReading) == false {
+            lanReadingPaywallFeature = .lanReading
+            return
+        }
+        lanReadingAccessTask = Task { @MainActor in
+            defer { lanReadingAccessTask = nil }
+            do {
+                try await gate.requireResolved(.lanReading)
+                showsLANReading = true
+            } catch is CancellationError {
+                return
+            } catch let required as PremiumRequiredError {
+                lanReadingPaywallFeature = required.feature
+            } catch {
+                appState.showToast(error.localizedDescription)
+            }
+        }
     }
 
     @ViewBuilder
@@ -1983,9 +2094,22 @@ struct RootView: View {
         return true
     }
 
+    /// 仅抽屉进入推荐页时返回来源页；Dock 标签进入时为 nil。
+    private var recommendExitAction: (() -> Void)? {
+        guard enteredRecommendFromDrawer, homeMode == .recommend else { return nil }
+        return {
+            enteredRecommendFromDrawer = false
+            homeMode = homeModeBeforeRecommend
+        }
+    }
+
     private func handleDrawerItem(_ item: DrawerMenuItem) {
         closeDrawer(animated: true)
         switch item {
+        case .recommend:
+            homeModeBeforeRecommend = homeMode
+            enteredRecommendFromDrawer = true
+            homeMode = .recommend
         case .readingHistory:
             navigationCoordinator.present(.readingHistory)
         case .cloudBackup:
@@ -2013,7 +2137,7 @@ struct RootView: View {
                 navigationCoordinator.present(.meSettings(initialDestination: nil))
             }
         case .lanReading:
-            showsLANReading = true
+            openLANReading()
         case .wifiTransfer:
             showsWiFiTransfer = true
         case .readingStats:
@@ -2725,53 +2849,177 @@ struct RootView: View {
         }
         drawerDragStartOffset = 0
         drawerDragAnchorX = 0
-        isDrawerHorizontalDrag = false
         drawerAxisDecision = .undecided
+        activeHorizontalSwipeMode = nil
         BookshelfSwipeGate.isDrawerDragging = false
     }
 
-    private func drawerGesture(menuWidth: CGFloat) -> BookshelfHorizontalDrag {
-        BookshelfHorizontalDrag(isActive: $isDrawerGestureActive, canBegin: { velocity in
-            guard !isBookshelfEditing else { return false }
-            return BookshelfDrawerPolicy.classifyDrawerDrag(
-                drawerOffset: drawerOffset, translation: velocity,
-                isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer) == .horizontal
-        }, onChanged: { value in
+    private func orderedHomePages(isStandaloneLegacy: Bool) -> [HomeMode] {
+        if isStandaloneLegacy {
+            return visibleHomeModes
+        }
+        return visibleHomeDockItems.compactMap(\.page)
+    }
+
+    private func resolveHorizontalSwipeMode(
+        page: HomeMode,
+        isStandaloneLegacy: Bool
+    ) -> HomeHorizontalSwipeMode? {
+        if drawerOffset >= 0.5 { return .drawer }
+        switch BookshelfDrawerPolicy.rightSwipeAction(
+            currentPage: page,
+            orderedPages: orderedHomePages(isStandaloneLegacy: isStandaloneLegacy)
+        ) {
+        case .openDrawer:
+            return .drawer
+        case .stepBack(let target):
+            if page == .discover, target == .bookshelf, isDiscoverBackGuarded(trigger: "edgeSwipe") {
+                return nil
+            }
+            if isStandaloneLegacy, page == .discover, target == .bookshelf {
+                return .legacyDiscoverDismiss
+            }
+            return .dockStepBack(target)
+        }
+    }
+
+    private func homeEdgeSwipeGesture(
+        page: HomeMode,
+        screenWidth: CGFloat,
+        menuWidth: CGFloat,
+        isStandaloneLegacy: Bool
+    ) -> BookshelfHorizontalDrag {
+        BookshelfHorizontalDrag(
+            isActive: $isDrawerGestureActive,
+            shouldReceiveTouch: { startLocation in
+                guard !isBookshelfEditing, page == homeMode else { return false }
+                return BookshelfDrawerPolicy.allowsHorizontalDragStart(
+                    drawerOffset: drawerOffset,
+                    startX: startLocation.x
+                )
+            },
+            canBegin: { startLocation, velocity in
+                guard !isBookshelfEditing, page == homeMode else { return false }
+                return BookshelfDrawerPolicy.classifyDrawerDrag(
+                    drawerOffset: drawerOffset,
+                    translation: velocity,
+                    isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer,
+                    startX: startLocation.x
+                ) == .horizontal
+            },
+            onChanged: { value in
                 if drawerAxisDecision == .undecided {
                     let decision = BookshelfDrawerPolicy.classifyDrawerDrag(
                         drawerOffset: drawerOffset,
                         translation: value.translation,
-                        isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer
+                        isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer,
+                        startX: value.startLocation.x
                     )
-                    drawerAxisDecision = decision
                     if decision == .horizontal {
-                        isDrawerHorizontalDrag = true
-                        drawerDragStartOffset = drawerOffset
+                        guard let mode = resolveHorizontalSwipeMode(
+                            page: page,
+                            isStandaloneLegacy: isStandaloneLegacy
+                        ) else {
+                            drawerAxisDecision = .vertical
+                            return
+                        }
+                        drawerAxisDecision = .horizontal
+                        activeHorizontalSwipeMode = mode
                         drawerDragAnchorX = value.translation.width
                         BookshelfSwipeGate.isDrawerDragging = true
+                        if mode == .drawer {
+                            drawerDragStartOffset = drawerOffset
+                        } else if mode == .legacyDiscoverDismiss {
+                            discoverDismissOffset = 0
+                        }
+                    } else {
+                        drawerAxisDecision = decision
                     }
                 }
 
-                guard drawerAxisDecision == .horizontal, isDrawerHorizontalDrag else { return }
+                guard drawerAxisDecision == .horizontal else { return }
                 let deltaX = value.translation.width - drawerDragAnchorX
-                let newOffset = drawerDragStartOffset + deltaX
-                drawerOffset = min(max(newOffset, 0), menuWidth)
-        }, onEnded: { value in
-                let wasHorizontal = drawerAxisDecision == .horizontal && isDrawerHorizontalDrag
+                switch activeHorizontalSwipeMode {
+                case .drawer:
+                    let newOffset = drawerDragStartOffset + deltaX
+                    drawerOffset = min(max(newOffset, 0), menuWidth)
+                case .legacyDiscoverDismiss:
+                    if DiscoverHeaderPolicy.usesOpaqueTrailingSlide(
+                        isStandaloneLegacy: true,
+                        reduceMotion: reduceMotion
+                    ) {
+                        discoverDismissOffset = min(max(deltaX, 0), screenWidth)
+                    }
+                case .dockStepBack, nil:
+                    break
+                }
+            },
+            onEnded: { value in
+                var mode = activeHorizontalSwipeMode
                 let anchorX = drawerDragAnchorX
+                let previousDecision = drawerAxisDecision
                 drawerAxisDecision = .undecided
                 drawerDragAnchorX = 0
-                guard wasHorizontal else {
-                    isDrawerHorizontalDrag = false
+                activeHorizontalSwipeMode = nil
+                if mode == nil,
+                   !value.isCancelled,
+                   previousDecision == .undecided,
+                   page == homeMode,
+                   !isBookshelfEditing,
+                   BookshelfDrawerPolicy.classifyDrawerDrag(
+                       drawerOffset: drawerOffset,
+                       translation: value.translation,
+                       isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer,
+                       startX: value.startLocation.x
+                   ) == .horizontal {
+                    mode = resolveHorizontalSwipeMode(
+                        page: page,
+                        isStandaloneLegacy: isStandaloneLegacy
+                    )
+                    if mode == .drawer {
+                        drawerDragStartOffset = drawerOffset
+                    }
+                }
+                guard let mode else {
                     BookshelfSwipeGate.isDrawerDragging = false
                     return
                 }
-                settleDrawer(
-                    menuWidth: menuWidth,
-                    translation: value.translation.width - anchorX,
-                    predicted: value.predictedEndTranslation.width - anchorX
-                )
-        })
+                switch mode {
+                case .drawer:
+                    let usedAnchor = previousDecision == .horizontal ? anchorX : 0
+                    settleDrawer(
+                        menuWidth: menuWidth,
+                        translation: value.translation.width - usedAnchor,
+                        predicted: value.predictedEndTranslation.width - usedAnchor
+                    )
+                case .legacyDiscoverDismiss:
+                    BookshelfSwipeGate.isDrawerDragging = false
+                    BookshelfSwipeGate.noteHorizontalDragEnded()
+                    if !value.isCancelled,
+                       BookshelfDrawerPolicy.shouldCommitStepBack(
+                           pageWidth: screenWidth,
+                           translation: value.translation.width,
+                           predicted: value.predictedEndTranslation.width
+                       ) {
+                        homeMode = .bookshelf
+                    } else {
+                        withAnimation(AppMotion.navigation(reduceMotion: reduceMotion)) {
+                            discoverDismissOffset = 0
+                        }
+                    }
+                case .dockStepBack(let target):
+                    BookshelfSwipeGate.isDrawerDragging = false
+                    BookshelfSwipeGate.noteHorizontalDragEnded()
+                    guard !value.isCancelled,
+                          BookshelfDrawerPolicy.shouldCommitStepBack(
+                              pageWidth: screenWidth,
+                              translation: value.translation.width,
+                              predicted: value.predictedEndTranslation.width
+                          ) else { return }
+                    homeMode = target
+                }
+            }
+        )
     }
 
     private func settleDrawer(menuWidth: CGFloat, translation: CGFloat, predicted: CGFloat) {
@@ -2779,7 +3027,7 @@ struct RootView: View {
                                                   translation: translation, predicted: predicted)
         drawerAxisDecision = .undecided
         drawerDragAnchorX = 0
-        isDrawerHorizontalDrag = false
+        activeHorizontalSwipeMode = nil
         BookshelfSwipeGate.isDrawerDragging = false
         BookshelfSwipeGate.noteHorizontalDragEnded()
         withAnimation(AppMotion.drawer(reduceMotion: reduceMotion)) { drawerOffset = target }
@@ -3418,12 +3666,6 @@ struct RootView: View {
         if replacingCurrent { historyLocalOpeningBookID = nil }
         else if historyLocalOpeningBookID != nil || historyLocalReader != nil { return }
         guard book.format == .epub else {
-            LastActualReadingStore.shared.record(
-                bookID: book.id,
-                sourceID: "",
-                mediaKind: "text",
-                isLocal: true
-            )
             historyLocalReader = HistoryLocalReaderPresentation(
                 book: book,
                 epubSpineLayout: .unknown,
@@ -3442,12 +3684,6 @@ struct RootView: View {
             }.value
             guard historyLocalOpeningBookID == bookID else { return }
             historyLocalOpeningBookID = nil
-            LastActualReadingStore.shared.record(
-                bookID: book.id,
-                sourceID: "",
-                mediaKind: isComic ? "comic" : "text",
-                isLocal: true
-            )
             historyLocalReader = HistoryLocalReaderPresentation(
                 book: book,
                 epubSpineLayout: layout,
@@ -3797,7 +4033,8 @@ private struct BookshelfVideoReaderView: View {
 extension View {
     /// 根栈路由目的地注册：由 `RootNavigationMechanism.current` 决定。iOS 16.x 用值注册
     /// （`navigationDestination(for:)`，与 `PathBoundNavigationRoot` 的 path 驱动配对）；
-    /// iOS 17+ / iOS 15 维持 `compatibleNavigationDestination(item:)` 的既有机制不变。
+    /// iOS 17+ 直接绑定路由，避免每次重算根视图时重新构造布尔绑定、反复求值目的地。
+    /// iOS 15 仍沿用隐藏的 NavigationLink。
     /// iOS 16 的 isPresented 包装在主题重建 / 栈 stale 时会"置位不 push"
     /// （点搜索、设置没反应，大退 App 才能进）；16.4–16.7 的兼容包装实际是隐藏的
     /// `NavigationLink(isActive:)`，与 NavigationStack 混用时代码驱动的 pop 会留下
@@ -3810,6 +4047,8 @@ extension View {
         if #available(iOS 16.0, *) {
             if RootNavigationMechanism.usesPathDrivenStack {
                 self.navigationDestination(for: AppRoute.self, destination: destination)
+            } else if #available(iOS 17.0, *) {
+                self.navigationDestination(item: route, destination: destination)
             } else {
                 self.compatibleNavigationDestination(item: route, destination: destination)
             }

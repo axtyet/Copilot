@@ -42,17 +42,31 @@ func (m *MockUpdateService) EXPECT() *MockUpdateServiceMockRecorder {
 }
 
 // Apply mocks base method.
-func (m *MockUpdateService) Apply(ctx context.Context) error {
+func (m *MockUpdateService) Apply(ctx context.Context, opts service.UpdateApplyOptions) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Apply", ctx)
+	ret := m.ctrl.Call(m, "Apply", ctx, opts)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // Apply indicates an expected call of Apply.
-func (mr *MockUpdateServiceMockRecorder) Apply(ctx any) *gomock.Call {
+func (mr *MockUpdateServiceMockRecorder) Apply(ctx, opts any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Apply", reflect.TypeOf((*MockUpdateService)(nil).Apply), ctx)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Apply", reflect.TypeOf((*MockUpdateService)(nil).Apply), ctx, opts)
+}
+
+// Cancel mocks base method.
+func (m *MockUpdateService) Cancel(ctx context.Context) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Cancel", ctx)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Cancel indicates an expected call of Cancel.
+func (mr *MockUpdateServiceMockRecorder) Cancel(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Cancel", reflect.TypeOf((*MockUpdateService)(nil).Cancel), ctx)
 }
 
 // Check mocks base method.
@@ -97,4 +111,42 @@ func (m *MockUpdateService) Status(ctx context.Context) (*service.UpdateStatus, 
 func (mr *MockUpdateServiceMockRecorder) Status(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Status", reflect.TypeOf((*MockUpdateService)(nil).Status), ctx)
+}
+
+// MockUpdateProxyProvider is a mock of UpdateProxyProvider interface.
+type MockUpdateProxyProvider struct {
+	ctrl     *gomock.Controller
+	recorder *MockUpdateProxyProviderMockRecorder
+	isgomock struct{}
+}
+
+// MockUpdateProxyProviderMockRecorder is the mock recorder for MockUpdateProxyProvider.
+type MockUpdateProxyProviderMockRecorder struct {
+	mock *MockUpdateProxyProvider
+}
+
+// NewMockUpdateProxyProvider creates a new mock instance.
+func NewMockUpdateProxyProvider(ctrl *gomock.Controller) *MockUpdateProxyProvider {
+	mock := &MockUpdateProxyProvider{ctrl: ctrl}
+	mock.recorder = &MockUpdateProxyProviderMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockUpdateProxyProvider) EXPECT() *MockUpdateProxyProviderMockRecorder {
+	return m.recorder
+}
+
+// GetProxyURL mocks base method.
+func (m *MockUpdateProxyProvider) GetProxyURL(ctx context.Context) string {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetProxyURL", ctx)
+	ret0, _ := ret[0].(string)
+	return ret0
+}
+
+// GetProxyURL indicates an expected call of GetProxyURL.
+func (mr *MockUpdateProxyProviderMockRecorder) GetProxyURL(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetProxyURL", reflect.TypeOf((*MockUpdateProxyProvider)(nil).GetProxyURL), ctx)
 }

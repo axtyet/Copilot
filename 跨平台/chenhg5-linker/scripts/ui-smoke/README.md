@@ -37,6 +37,10 @@ stand-in (`LINKER_UPDATE_API`). It does not touch your real profile.
   reload (the choice is kept in the browser), then shown again; the
   exit location is a stand-in, as the fixture's lines reach nothing.
   `home-exit-ip-shown.png` and `home-exit-ip-hidden.png` are always kept.
+- Home's Line card (two lines) and Fastest lines (one each) with long names
+  that differ only at the end: each loses its middle, keeps its end, fits at
+  1100 and 860 px, and has the whole name as its tooltip
+  (`home-long-names-*.png`).
 - Lines: the Automatic (fastest) row, offered and added, then chosen: no
   taller than a line's row and its outline not cut off at the top, in Chinese
   and English (`lines-auto-chosen-*.png`).

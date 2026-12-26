@@ -1,24 +1,7 @@
-//
-//  BangumiSync.swift
-//  Kazumi
-//
-//  「追番同步」的引擎：1:1 翻译 lib/services/sync/bangumi_sync_service.dart
-//  与 lib/modules/collect/collect_sync_merger.dart 的 planBangumi。
-//
-//  为什么必须真做一套引擎：这一页在 Flutter 版里有五个会改变行为的开关
-//  （自动同步、同步偏好、同步结果提示、自动标记看过、立即同步）。没有引擎，
-//  这些开关只能是「拨了没人读」的假开关 —— 产品上明令禁止。
-//
-//  与其它同步路径的关系：WebDAV 备份是「本机 ⇄ 备份文件」，这里是
-//  「本机 ⇄ Bangumi」，两套互不影响；这里的写入都走 LibraryStore，
-//  所以和收藏库、时间表看到的是同一份数据。
-//
-
 import Foundation
 import Observation
 import UIKit
 
-/// 状态冲突时听谁的。数值与 lib/modules/bangumi/sync_priority.dart 一致。
 enum BangumiSyncPriority: Int, CaseIterable, Identifiable, Sendable {
     case localFirst = 0
     case bangumiFirst = 1
@@ -26,7 +9,6 @@ enum BangumiSyncPriority: Int, CaseIterable, Identifiable, Sendable {
 
     var id: Int { rawValue }
 
-    /// 进度里用的短名，对应原版 `priority.label`。
     var label: String {
         switch self {
         case .localFirst: String(localized: "本地优先")
@@ -35,7 +17,6 @@ enum BangumiSyncPriority: Int, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// 「同步偏好」里单选项的标题，逐字照抄 bangumi_sync_page.dart。
     var optionTitle: String {
         switch self {
         case .localFirst: String(localized: "以本机为准")
@@ -57,27 +38,36 @@ enum BangumiSyncPriority: Int, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Bangumi 追番同步引擎。
-///
-/// 一个进程一份：设置页、详情页、播放器都要用它，而它持有「这次运行里验证过的
-/// 令牌」这件事本身，多份实例会让三处对「连没连上」各说各话。
+enum BangumiPushResult: Sendable {
+    case synced
+    case uncertain(String)
+    case failed(String, revertTo: CollectType?)
+    case superseded
+}
+
 @MainActor
 @Observable
 final class BangumiSyncEngine {
     private let settings: SettingsStore
     private let library: LibraryStore
 
-    /// 这次运行里被服务器认过的令牌。只有它和 username 都齐了才算「连上了」。
     private var verifiedToken: String?
     private(set) var username = ""
     private(set) var isConnecting = false
     private(set) var lastError: String?
 
-    /// 串行队列的替代：同步、推送、连接三种操作不能同时跑。
     @ObservationIgnored private var operations: Task<Void, Never>?
 
-    /// 后台保活：还有排队或进行中的操作时，别让 App 进后台就把它掐掉。
-    /// 计数按「已排队 + 正在跑」算，归零才结束任务，和下载那边的做法一致。
+    @ObservationIgnored private var pendingPushes: [Int: PendingPush] = [:]
+    @ObservationIgnored private var pushBaselines: [Int: CollectType] = [:]
+
+    private struct PendingPush {
+        let id: UUID
+        let task: Task<BangumiPushResult, Never>
+    }
+
+    private static let pushDebounceNanoseconds: UInt64 = 800_000_000
+
     @ObservationIgnored private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var pendingOperationCount = 0
 
@@ -140,23 +130,17 @@ final class BangumiSyncEngine {
     init(settings: SettingsStore, library: LibraryStore) {
         self.settings = settings
         self.library = library
-        // 启动时把存下来的用户名接回来（LP 5429）：它跟令牌一样属于账号的一部分，
-        // 不能在重启后退回「已保存」——那等于让用户以为登录没了。
         self.username = settings.bangumiUsername.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 这次运行里服务器认过这个令牌。还是「连没连上」的唯一判据，
-    /// 只是界面不再拿它决定要不要显示用户名（见 `hasSavedAccount`）。
     var initialized: Bool {
         verifiedToken != nil && !username.isEmpty
     }
 
-    /// 存着令牌、也存着用户名：算已经登录过的账号，界面照用户名显示（LP 5429）。
     var hasSavedAccount: Bool {
         configured && !username.isEmpty
     }
 
-    /// 配置里有没有令牌（没验证过也算配置过）。
     var configured: Bool {
         !settings.bangumiAccessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -167,7 +151,6 @@ final class BangumiSyncEngine {
 
     // MARK: - 连接
 
-    /// 「测试连接 / 重试连接」。
     func ping() async {
         await enqueue {
             await self.performPing()
@@ -184,15 +167,11 @@ final class BangumiSyncEngine {
             lastError = nil
         } catch {
             verifiedToken = nil
-            // 名字是账号的一部分，验证失败不清掉它：清了界面就退回「已保存」。
             username = settings.bangumiUsername.trimmingCharacters(in: .whitespacesAndNewlines)
             lastError = Self.describeError(error)
         }
     }
 
-    /// 验证并保存令牌。失败时抛错，让输入框把那句话显示在字段下面。
-    ///
-    /// 只在验证通过之后才写进设置：写一个没被认过的令牌，等于替一个坏凭据担保。
     func saveToken(_ value: String) async throws {
         try await enqueueThrowing {
             let token = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -217,7 +196,6 @@ final class BangumiSyncEngine {
         }
     }
 
-    /// 打开 / 关闭「自动同步追番」。打开时先验证一次，验证不过就不打开。
     func setEnabled(_ enabled: Bool) async {
         await enqueue {
             if enabled {
@@ -231,7 +209,6 @@ final class BangumiSyncEngine {
     private func validateToken(_ raw: String) async throws -> String {
         let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { throw BangumiSyncError.emptyToken }
-        // 验证要拿「待验证的那串」去问，而不是先写进设置：saveToken 的成功路径才写。
         let previous = BangumiAPI.accessToken
         BangumiAPI.accessToken = token
         defer { BangumiAPI.accessToken = previous }
@@ -250,8 +227,6 @@ final class BangumiSyncEngine {
 
     // MARK: - 立即同步
 
-    /// 全量同步：拉远端 → 比差异 → 按偏好双向写。进度用 (文案, 当前, 总数) 报出去。
-    /// `allowWhenAutoSyncDisabled` 为真时允许已绑定令牌的用户手动触发单次同步（U8）。
     func syncCollectibles(
         allowWhenAutoSyncDisabled: Bool = false,
         onProgress: @escaping @Sendable @MainActor (String, Int, Int) -> Void
@@ -276,7 +251,6 @@ final class BangumiSyncEngine {
 
         onProgress(String(localized: "开始同步 Bangumi 状态"), 0, 0)
         let remote = try await BangumiAPI.remoteCollections(username: username) { message, current, total in
-            // 拉取进度要回主线程再报：页面直接改 @State。
             Task { @MainActor in onProgress(message, current, total) }
         }
         let plan = Self.plan(
@@ -324,7 +298,6 @@ final class BangumiSyncEngine {
         onProgress(String(localized: "Bangumi 状态同步完成"), 1, 1)
     }
 
-    /// 以有界并发（默认 3）批量上传追番状态，避免顺序等待拖慢同步且不触发远端限流。
     private func uploadBatch(
         _ uploads: [Upload],
         stageTitle: String,
@@ -365,33 +338,75 @@ final class BangumiSyncEngine {
         }
     }
 
-    /// 改了一条追番状态之后把这一条推上去（对应 syncCollectibleWhenIdle）。
-    ///
-    /// 返回 false 表示没推成功，并在 lastError 中记录具体失败原因，调用方据此展示提示。
     @discardableResult
-    func pushCollectible(bangumiID: Int, type: CollectType) async -> Bool {
+    func pushCollectible(
+        bangumiID: Int,
+        type: CollectType,
+        revertingTo previousType: CollectType? = nil
+    ) async -> BangumiPushResult {
+        if pushBaselines[bangumiID] == nil, let previousType {
+            pushBaselines[bangumiID] = previousType
+        }
+        let requestID = UUID()
+        pendingPushes[bangumiID]?.task.cancel()
+        let task = Task { @MainActor [weak self] () -> BangumiPushResult in
+            do {
+                try await Task.sleep(nanoseconds: BangumiSyncEngine.pushDebounceNanoseconds)
+            } catch {
+                return .superseded
+            }
+            guard let self, !Task.isCancelled else { return .superseded }
+            return await self.performPushCollectible(
+                bangumiID: bangumiID,
+                type: type,
+                requestID: requestID
+            )
+        }
+        pendingPushes[bangumiID] = PendingPush(id: requestID, task: task)
+        let result = await task.value
+        guard pendingPushes[bangumiID]?.id == requestID else { return .superseded }
+        pendingPushes[bangumiID] = nil
+        let baseline = pushBaselines.removeValue(forKey: bangumiID)
+        if case let .failed(reason, _) = result {
+            return .failed(reason, revertTo: baseline)
+        }
+        return result
+    }
+
+    private func performPushCollectible(
+        bangumiID: Int,
+        type: CollectType,
+        requestID: UUID
+    ) async -> BangumiPushResult {
         await enqueue {
+            guard self.pendingPushes[bangumiID]?.id == requestID else { return .superseded }
             if !self.initialized { await self.performPing() }
             guard self.initialized else {
                 if self.lastError == nil {
                     self.lastError = String(localized: "未配置或未验证 Bangumi 账号")
                 }
-                return false
+                let reason = self.lastError ?? String(localized: "未配置或未验证 Bangumi 账号")
+                return .failed(reason, revertTo: nil)
             }
             do {
                 try await BangumiAPI.updateCollectionThrows(subjectID: bangumiID, type: type)
                 self.lastError = nil
-                return true
+                return .synced
             } catch {
-                self.lastError = Self.describeError(error)
-                return false
+                guard !Self.isUncertainWriteError(error) else {
+                    let hint = Self.uncertainWriteHint(error)
+                    self.lastError = nil
+                    return .uncertain(hint)
+                }
+                let reason = Self.describeError(error)
+                self.lastError = reason
+                return .failed(reason, revertTo: nil)
             }
         }
     }
 
     // MARK: - 合并
 
-    /// 一次同步要做的事。对应 BangumiCollectiblesMergePlan。
     struct Plan: Sendable {
         var localOnlyUploads: [Upload] = []
         var remoteOnlyPuts: [LocalPut] = []
@@ -413,10 +428,6 @@ final class BangumiSyncEngine {
         var changeAction: Int
     }
 
-    /// 对应 CollectSyncMerger.planBangumi。
-    ///
-    /// 只比较「收藏状态」：本机有远端没有 → 上传；远端有本机没有 → 落到本地；
-    /// 两边都有但状态不同 → 按偏好决定谁覆盖谁。
     static func plan(
         local: [LibraryEntry],
         remote: [BangumiAPI.RemoteCollection],
@@ -428,7 +439,6 @@ final class BangumiSyncEngine {
         }
         var remoteMap: [Int: BangumiAPI.RemoteCollection] = [:]
         for item in remote {
-            // Bangumi 的 0 = 未收藏，等于「远端没有」，不能当成一条冲突。
             guard let type = collectType(bangumiType: item.type), type != .none else { continue }
             remoteMap[item.subjectID] = item
         }
@@ -466,7 +476,6 @@ final class BangumiSyncEngine {
         return plan
     }
 
-    /// Bangumi 的收藏类型 → 本地收藏类型。对应 collect_type_mapper.dart。
     static func collectType(bangumiType: Int) -> CollectType? {
         switch bangumiType {
         case 0: CollectType.none
@@ -479,7 +488,6 @@ final class BangumiSyncEngine {
         }
     }
 
-    /// 远端条目落成本地条目，字段对齐 LibraryEntry 的数集。
     private static func entry(from item: BangumiAPI.RemoteCollection) -> LibraryEntry {
         LibraryEntry(
             id: item.subjectID,
@@ -493,15 +501,12 @@ final class BangumiSyncEngine {
             rank: item.rank,
             tags: item.tags,
             totalEpisodes: item.totalEpisodes,
-            // 集数进度只有 Bangumi 上要知道；这里不覆盖本机的观看进度。
             currentEpisode: 0,
             addedAt: item.updatedAt,
             updatedAt: item.updatedAt
         )
     }
 
-    /// 把远端的写法落到本机。已有条目只改状态与时间，不动名字 / 集数这些本地字段：
-    /// 本地那份可能带着用户自己的进度，整条覆盖会把它抹掉。
     private func apply(_ put: LocalPut) {
         if var existing = library.entry(for: put.entry.id) {
             existing.type = put.entry.type
@@ -538,7 +543,33 @@ final class BangumiSyncEngine {
 
     // MARK: - 错误文案
 
-    /// 逐条对着原版 describeError 的说法，用户在页面上看到的就是这些句子。
+    nonisolated static func isUncertainWriteError(_ error: Error) -> Bool {
+        if error is BangumiWriteError { return false }
+        guard let networkError = error as? NetworkError else { return true }
+        switch networkError {
+        case let .badResponse(status, _, _):
+            return status == 408 || !(400..<500).contains(status)
+        case .timeout, .transport, .decoding, .cancelled:
+            return true
+        }
+    }
+
+    nonisolated static func uncertainWriteHint(_ error: Error) -> String {
+        if let networkError = error as? NetworkError {
+            switch networkError {
+            case .timeout:
+                return String(localized: "推送超时，暂未确认结果")
+            case let .badResponse(status, _, _):
+                return String(localized: "Bangumi 服务异常（HTTP \(status)），暂未确认推送结果")
+            case .cancelled:
+                return String(localized: "推送已取消，暂未确认结果")
+            default:
+                break
+            }
+        }
+        return String(localized: "网络中断，暂未确认推送结果")
+    }
+
     nonisolated static func describeError(_ error: Error) -> String {
         switch error {
         case BangumiSyncError.emptyToken:
@@ -558,6 +589,8 @@ final class BangumiSyncEngine {
             return String(localized: "同步失败：条目 \(id) 上传到 Bangumi 失败")
         case let BangumiSyncError.failed(message):
             return message
+        case let error as BangumiWriteError:
+            return error.localizedDescription
         case let error as NetworkError:
             if case let .badResponse(status, body, _) = error {
                 switch status {
@@ -583,8 +616,6 @@ final class BangumiSyncEngine {
     }
 }
 
-/// 引擎自己产生的失败。把「哪一步失败」和「该显示哪句话」分开，
-/// 页面就不用去解析错误字符串。
 enum BangumiSyncError: LocalizedError {
     case emptyToken
     case incompleteUser

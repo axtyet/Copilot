@@ -1,21 +1,8 @@
-//
-//  ImageSearchScreen.swift
-//  Kazumi
-//
-//  1:1 复刻 lib/pages/search/image_search_page.dart（入口在搜索页顶栏的「以图搜番」按钮）：
-//  * 本地截图 / 图片链接两种来源；编辑草稿或切换来源不影响上一次提交结果。
-//  * 链接输入 500ms 防抖后展示预览；
-//  * 宽屏（>= 840pt，或横屏 >= 600pt 且字号未放大）左右分栏：左侧选图、右侧结果；
-//  * 点选结果把番名回传给搜索页，由搜索页直接检索。
-//
-
 import ImageIO
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 跨导航栈保留最近一次以图搜番的输入与识别结果：点选某条结果跳回搜索页后，
-/// 再次进入以图搜番（或返回）无需重新选图与二次识别（U7）。
 @MainActor
 final class ImageSearchSession {
     static let shared = ImageSearchSession()
@@ -37,7 +24,6 @@ final class ImageSearchSession {
 }
 
 struct ImageSearchScreen: View {
-    /// 搜索页拿到识别结果后的回调：把番名填进搜索框并立即搜索。
     var onPickKeyword: (String) -> Void
 
     @State private var controller: ImageSearchController
@@ -55,7 +41,6 @@ struct ImageSearchScreen: View {
     }
     @State private var isPicking = false
     @State private var isShowingHelp = false
-    /// 介绍里那颗句内链接点开后的地址（走应用内浏览器）。
     @State private var browserURL: BrowserLink?
     @State private var isShowingPicker = false
     @State private var photoSelection: PhotosPickerItem?
@@ -67,7 +52,6 @@ struct ImageSearchScreen: View {
 
     private var isBusy: Bool { controller.isSearching || isPicking }
     private var draftURL: URL? { useURL ? ImageSearchURL.httpURL(from: urlText) : nil }
-    // 草稿是否合法、预览是否成功，都在真正提交后反馈；输入时不改上次结果。
     private var canSubmit: Bool {
         !isBusy && (useURL ? !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : imageFile != nil)
     }
@@ -118,11 +102,9 @@ struct ImageSearchScreen: View {
         .onChange(of: photoSelection) { _, newValue in
             guard let newValue else { return }
             loadPhoto(newValue)
-            // 复位选择项：同一张图再次选中时也要能触发 onChange。
             photoSelection = nil
         }
         .onDisappear {
-            // U7：把当前图片来源与输入同步回会话缓存，点选结果返回搜索页后再进来仍保留全部识别结果。
             let session = ImageSearchSession.shared
             session.useURL = useURL
             session.urlText = urlText
@@ -132,7 +114,6 @@ struct ImageSearchScreen: View {
 
     // MARK: - 布局
 
-    /// 与原版一致：宽屏左右分栏；横屏且字号未放大时同样分栏。
     private func isSplitLayout(_ size: CGSize) -> Bool {
         if size.width >= KazumiLayout.mediumWidth { return true }
         return size.width >= KazumiLayout.compactWidth
@@ -197,7 +178,6 @@ struct ImageSearchScreen: View {
 
     // MARK: - 选图
 
-    /// 对应 _buildSource。
     private func sourceSection(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(headlineText(compact: compact))
@@ -244,7 +224,6 @@ struct ImageSearchScreen: View {
         return compact ? String(localized: "用截图找到番名") : String(localized: "这一幕，\n出自哪部番？")
     }
 
-    /// 对应 _ImageSourceSelector：本地截图 / 图片链接。
     private var sourceSwitcher: some View {
         HStack(spacing: 4) {
             ForEach([false, true], id: \.self) { isURLSource in
@@ -274,7 +253,6 @@ struct ImageSearchScreen: View {
         )
     }
 
-    /// 对应 _buildPreview：本地图片直接显示，链接图先加载预览。
     @ViewBuilder
     private var previewSection: some View {
         if useURL {
@@ -283,8 +261,6 @@ struct ImageSearchScreen: View {
                 height: previewHeight
             )
         } else if let imageFile {
-            // 整块图都能点：主按钮删掉之后，「更换截图」那枚小胶囊只是提示，
-            // 点它和点图是同一件事（Colo 1115）。读屏念「更换截图」。
             Button {
                 pickImage()
             } label: {
@@ -376,10 +352,6 @@ struct ImageSearchScreen: View {
         )
     }
 
-    /// 对应 _buildPrimaryAction。
-    ///
-    /// 本地截图模式下**没有图时这颗按钮根本不出现**：入口只剩预览区那张卡片
-    /// （LP 1112、Ato 1108）。链接模式只有在草稿为空或忙碌时不可提交。
     @ViewBuilder
     private var primaryAction: some View {
         if useURL || imageFile != nil {
@@ -413,7 +385,6 @@ struct ImageSearchScreen: View {
         }
     }
 
-    /// 对应 _ScreenshotTip：截图的小建议。
     private var screenshotTip: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "lightbulb")
@@ -437,7 +408,6 @@ struct ImageSearchScreen: View {
 
     // MARK: - 结果
 
-    /// 对应 _ImageSearchResults。
     @ViewBuilder
     private var resultsSection: some View {
         switch controller.outcome {
@@ -486,7 +456,6 @@ struct ImageSearchScreen: View {
                     .font(.headline)
                     .padding(.top, 28)
                     .padding(.bottom, 12)
-                // 行距 12（Colo 3102）：原来 4，几行挤在一起。
                 VStack(spacing: 12) {
                     ForEach(results.dropFirst()) { item in
                         OtherMatchRow(result: item) { pick(item) }
@@ -498,7 +467,6 @@ struct ImageSearchScreen: View {
 
     // MARK: - 弹窗
 
-    /// 第三段：站点名是主题色＋下划线的链接（Colo 3103），其余是普通正文。
     private var privacyNotice: AttributedString {
         var text = AttributedString(String(localized: "识别由 trace.moe 提供。开始识别后，所选图片或图片链接会发送至该服务。"))
         if let range = text.range(of: "trace.moe") {
@@ -509,19 +477,13 @@ struct ImageSearchScreen: View {
         return text
     }
 
-    /// 对应 _showHelp。
     private var helpSheet: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("使用动画正片截图，保留原始比例。尽量避开黑边、字幕遮挡、水印与拼接画面。")
                     Text("插画、漫画和经过大幅裁剪的图片通常无法匹配。相似度仅供参考，建议对照画面或预览片段确认。")
-                    // 站点名做成链接、主题色、点了跳过去（LP 3092 / Camo 3093）：
-                    // 地址就在这句话里，不再单独给一颗「访问 trace.moe」的按钮。
-                    // 「发送至该服务」是隐私告知，不能删。
                     Text(privacyNotice)
-                        // 句内的链接点了在 App 内打开，不跳出去（Colo 3098）。
-                        // 命中区就是那几个字，不撑到 44 高，免得把行距顶开。
                         .environment(\.openURL, OpenURLAction { url in
                             browserURL = BrowserLink(url: url)
                             return .handled
@@ -548,7 +510,6 @@ struct ImageSearchScreen: View {
 
     // MARK: - 行为
 
-    /// 从剪贴板读出一个 http(s) 图片链接。
     private func pasteLinkFromClipboard() {
         guard let value = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
               ImageSearchURL.httpURL(from: value) != nil
@@ -564,15 +525,12 @@ struct ImageSearchScreen: View {
         urlText = value
     }
 
-    /// 对应 _pickImage：点一下直接开相册，只有这一条来源（原版也只有相册；
-    /// LP 1112 要的是「点一下直接从相册选择」，所以中间那层菜单连同拍照、文件一起删）。
     private func pickImage() {
         guard !isBusy else { return }
         isURLFocused = false
         isShowingPicker = true
     }
 
-    /// 相册选择结果：后台用 ImageIO 解码并压缩为 JPEG 后上传，避免阻塞主线程。
     private func loadPhoto(_ item: PhotosPickerItem) {
         isPicking = true
         Task {
@@ -594,7 +552,6 @@ struct ImageSearchScreen: View {
         }
     }
 
-    /// 采用新图片：清空上一次的识别结果，回到本地截图模式，并自动发起识别（U7）。
     private func adopt(_ picked: PickedImage) {
         useURL = false
         controller.updatePreview(for: nil)
@@ -607,7 +564,6 @@ struct ImageSearchScreen: View {
         }
     }
 
-    /// 对应 _changeSource。
     private func changeSource(toURL: Bool) {
         guard !isBusy, useURL != toURL else { return }
         isURLFocused = false
@@ -630,7 +586,6 @@ struct ImageSearchScreen: View {
         }
     }
 
-    /// 对应 onSelect：把番名回传给搜索页。
     private func pick(_ result: TraceResultItem) {
         onPickKeyword(result.displayTitle)
         dismiss()
@@ -648,20 +603,16 @@ struct ImageSearchScreen: View {
     }
 }
 
-/// `.sheet(item:)` 要一个 Identifiable，URL 不是，包一层最省事。
 private struct BrowserLink: Identifiable {
     let id = UUID()
     let url: URL
 }
 
-/// 已选中的本地图片：保留缩放后的 UIImage 用于预览，并持有后台预压缩好的 JPEG 上传数据。
 struct PickedImage: @unchecked Sendable {
     let image: UIImage
     let fileName: String
     let jpegData: Data
 
-    /// 在后台用 ImageIO 解码长边 ≤ 1600px 的缩略图，并编码为质量 0.85 的 JPEG。
-    /// 是 async：调用方 await 时在通用执行器上跑，不占主线程。
     static func prepare(from rawData: Data, fileName: String) async -> PickedImage? {
         let decoded: UIImage? = {
             guard let source = CGImageSourceCreateWithData(rawData as CFData, nil) else {

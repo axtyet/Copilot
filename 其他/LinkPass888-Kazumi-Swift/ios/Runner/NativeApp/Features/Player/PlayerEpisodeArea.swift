@@ -1,17 +1,5 @@
-//
-//  PlayerEpisodeArea.swift
-//  Kazumi
-//
-//  从 PlayerScreen.swift 抽出：下方选集 / 评论区外壳与顶部操作栏。
-//  PlayerScreen 只传 controller、选集与评论状态、标题、追番状态和动作回调；
-//  评论加载、切集、落进度、换源面板与追番逻辑仍由 PlayerScreen 处理。
-//
-
 import SwiftUI
 
-/// 选集区：
-/// - 手机竖屏下栏顶部展示 `40pt`「标题＋换源/追番/下载」紧凑条；
-/// - 宽屏非全屏（Duo 展开 / iPad / 手机横屏 / 桌面窗口）顶部预留安全间距并就近放置「换源/换线、追番、缓存剧集」胶囊行，下方紧跟「选集 / 评论」分段栏与内容。
 struct PlayerEpisodeArea: View {
     var controller: PlayerController
     var episodes: PlayerEpisodePanelModel
@@ -37,9 +25,6 @@ struct PlayerEpisodeArea: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.colorScheme) private var colorScheme
 
-    /// 从评论区进下载多选时先记一笔：等 detailTab 切到选集、面板
-    /// 真正落进视图树（onChange 触发）后再置选择态，见
-    /// beginDownloadSelection。
     @State private var pendingDownloadSelection = false
 
     var body: some View {
@@ -63,8 +48,6 @@ struct PlayerEpisodeArea: View {
             .padding(.bottom, 8)
             .onChange(of: episodes.detailTab) { _, tab in
                 if tab == .comments {
-                    // 用户自己切回评论，待进的下载多选作废，别等下次
-                    // 切到选集时突然冒出来。
                     pendingDownloadSelection = false
                     onCommentsTabSelected()
                 } else if pendingDownloadSelection {
@@ -214,7 +197,6 @@ struct PlayerEpisodeArea: View {
         }
     }
 
-    /// 宽屏非全屏右栏顶部的就近操作栏：放置在「选集 / 评论」分段栏正上方，使切换线路/换源与缓存剧集紧贴选集网格且不挤占标题宽度。
     private func wideEpisodeActionBar() -> some View {
         let accent = KazumiPalette.accent(for: colorScheme)
 
@@ -234,8 +216,6 @@ struct PlayerEpisodeArea: View {
         .frame(height: 40)
     }
 
-    /// 选集区顶部 `40pt`「状态＋换源」紧凑条（§6 F3）：
-    /// 左侧展示当前番剧标题与集数定位，右侧放置「当前采集源/线路快切菜单胶囊」、「追番」与「下载」按钮。
     private func episodeAreaHeader() -> some View {
         let episodeNumber = max(1, controller.currentEpisode)
         let accent = KazumiPalette.accent(for: colorScheme)
@@ -259,7 +239,6 @@ struct PlayerEpisodeArea: View {
         .frame(height: 40)
     }
 
-    /// 1 次点击展开「线路切换 ＋ 采集规则源快切 ＋ 全部规则选源面板」菜单胶囊（§6 F3）。
     private func episodeSourceAndRoadMenu(
         titleFallback: String,
         accent: Color,
@@ -353,7 +332,6 @@ struct PlayerEpisodeArea: View {
         .accessibilityLabel(String(localized: "切换采集源或线路，当前 \(badgeTitle)"))
     }
 
-    /// 选集区顶部追番菜单按钮（胶囊高 `32pt`，触控高 `40pt ≥ 36pt`）。
     private func episodeCollectMenuButton(accent: Color) -> some View {
         Menu {
             ForEach(CollectType.enabledCases, id: \.rawValue) { type in
@@ -391,7 +369,6 @@ struct PlayerEpisodeArea: View {
         .accessibilityLabel(String(localized: "追番状态"))
     }
 
-    /// 选集区顶部下载切换按钮（胶囊高 `32pt`，触控高 `40pt ≥ 36pt`）。
     private func episodeDownloadHeaderButton(accent: Color) -> some View {
         let hasEpisodes = !controller.episodes.isEmpty
         return Group {
@@ -441,16 +418,6 @@ struct PlayerEpisodeArea: View {
         }
     }
 
-    /// 进下载多选：切 tab 与置选择态必须拆成两次视图更新。
-    /// 从选集 tab 点时面板已在视图树里，带动画置位只插入操作条，
-    /// 取消 / 全选 / 下载正常出现、格子能勾选；从评论区点时若同一
-    /// 次更新里既切 tab 插入选集面板、又带动画置选择态（同时菜单
-    /// 在消失、头部下载按钮换身份），真机上插入的面板没活过来：
-    /// 操作条三个按钮不出现，格子点按也不勾选不切集、毫无反应
-    /// （LP 2026-12-11）。先切 tab，等 detailTab 的 onChange 触发
-    /// ——那时面板已落进视图树——再置选择态，走回选集 tab 那条已
-    /// 验证的路径。不用 DispatchQueue.main.async 分拍：SwiftUI 可能
-    /// 把两次状态变更合并回同一次更新，等于没拆。
     private func beginDownloadSelection() {
         guard !controller.episodes.isEmpty else { return }
         guard episodes.detailTab != .episodes else {

@@ -54,3 +54,37 @@ func TestInstallAppImageNotAnAppImage(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+// TestInstallAppImageKeepsThePrevious: the replaced image is kept beside
+// the downloads, and not when the disk is short.
+func TestInstallAppImageKeepsThePrevious(t *testing.T) {
+	for _, room := range []bool{true, false} {
+		dir := t.TempDir()
+		img := filepath.Join(dir, "Linker.AppImage")
+		os.WriteFile(img, []byte("old"), 0o755)
+		updates := filepath.Join(dir, "home", "updates")
+		os.MkdirAll(PreviousDir(updates), 0o700)
+		os.WriteFile(filepath.Join(PreviousDir(updates), "Linker.AppImage"), []byte("older"), 0o700)
+		newImg := filepath.Join(updates, "Linker_v2_linux_amd64.AppImage")
+		os.WriteFile(newImg, []byte("new"), 0o644)
+		if !room {
+			withFree(t, 1, nil)
+		}
+		if err := InstallAppImage(newImg, img, 1, false); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(img); string(b) != "new" {
+			t.Fatalf("image: %q", b)
+		}
+		b, err := os.ReadFile(filepath.Join(PreviousDir(updates), "Linker.AppImage"))
+		if room && string(b) != "old" {
+			t.Errorf("kept %q (%v)", b, err)
+		}
+		if !room && !os.IsNotExist(err) {
+			t.Errorf("kept %q with no room", b)
+		}
+		if _, err := os.Stat(PreviousDir(updates) + ".hold"); !os.IsNotExist(err) {
+			t.Error("the holding folder is left")
+		}
+	}
+}

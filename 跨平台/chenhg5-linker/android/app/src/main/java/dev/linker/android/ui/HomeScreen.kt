@@ -289,7 +289,10 @@ private fun LineCard(status: Status?, delays: Map<String, Delay>, regions: Map<S
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(status.nicknames[exit] ?: p.label, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        // Two lines keep the card compact; a longer name loses its
+                        // middle, not the end that tells similar lines apart.
+                        MiddleCutText(status.nicknames[exit] ?: p.label, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 2)
+                        DelayCause(delays[exit])
                     }
                     // The bars carry the quality colour; the number stays neutral.
                     SignalBars(delays[exit])
@@ -393,7 +396,7 @@ private fun FastestCard(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Flag(p.flag.ifEmpty { "🌐" }, 18.sp)
-                        Text(status.nicknames[m] ?: p.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        MiddleCutText(status.nicknames[m] ?: p.label, MaterialTheme.typography.bodyMedium, c.fg, maxLines = 1, modifier = Modifier.weight(1f))
                         Text(p.place, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1)
                         Text(
                             stringResource(R.string.latency_ms, delays[m]?.ms.toString()),

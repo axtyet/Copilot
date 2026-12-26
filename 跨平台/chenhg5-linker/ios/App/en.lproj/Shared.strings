@@ -332,6 +332,7 @@
 "imp.why.amneziawg" = "{item} is an AmneziaWG line, which Linker can't connect with yet. Plain WireGuard and VLESS lines work.";
 "imp.why.amneziawg_15" = "{item} uses AmneziaWG 1.5 settings (J1–J3, Itime) that later versions dropped. Ask for an AmneziaWG 2.0 or newer configuration.";
 "imp.why.amneziawg_conf" = "This is an AmneziaWG configuration ({item}). Linker can't connect with AmneziaWG yet; plain WireGuard and VLESS lines work.";
+"imp.why.tls" = "{item} is a SOCKS5 line over TLS, which Linker can't connect with.";
 "imp.why.xhttp" = "{item} uses the XHTTP transport, which Linker can't connect with yet.";
 "loc.add" = "Add";
 "loc.all" = "All";
@@ -653,6 +654,7 @@
 "pol.switchDown" = "{from} was down";
 "pol.switchDownCheck" = "{from} was down: its health check failed";
 "pol.switchDownFailures" = "{from} was down: {n, plural, one {# connection} other {# connections in a row}} failed";
+"pol.switchSpeedTest" = "{to} was fastest in a speed test";
 "pol.switchTested" = "{from} was not tested yet; {to} tested good";
 "pol.test" = "Test speed";
 "pol.title" = "Policy groups";

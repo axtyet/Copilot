@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/chenhg5/linker/internal/api"
+	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/neighbor"
 	"github.com/chenhg5/linker/internal/profile"
@@ -103,6 +105,17 @@ func (s *Service) lanAddresses() ([]api.LANAddress, error) {
 	return lanInterfaceAddrs()
 }
 
+// virtualInterface: name is a tunnel, a container bridge or Apple's
+// peer-to-peer links, not a network other devices share.
+func virtualInterface(name string) bool {
+	for _, prefix := range []string{"utun", "tun", "tap", "awdl", "llw", "tailscale", "docker", "veth", "virbr"} {
+		if strings.HasPrefix(strings.ToLower(name), prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func lanInterfaceAddrs() ([]api.LANAddress, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
@@ -113,14 +126,7 @@ func lanInterfaceAddrs() ([]api.LANAddress, error) {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
 			continue
 		}
-		virtual := false
-		for _, prefix := range []string{"utun", "tun", "tap", "awdl", "llw", "tailscale", "docker", "veth", "virbr"} {
-			if strings.HasPrefix(strings.ToLower(iface.Name), prefix) {
-				virtual = true
-				break
-			}
-		}
-		if virtual {
+		if virtualInterface(iface.Name) {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -169,6 +175,91 @@ func (s *Service) lanAuthAddrs(p *profile.Profile) []netip.Addr {
 		}
 	}
 	return out
+}
+
+// lanSourcePrefixes are the on-link prefixes whose devices may use the
+// proxy ports p's allow_lan opens without a password
+// (compile.Options.LANSources): none with a LAN password, without
+// allow_lan, or on a phone. Callers hold s.mu.
+func (s *Service) lanSourcePrefixes(p *profile.Profile) []netip.Prefix {
+	if !p.AllowLAN || p.LANAuth != nil || s.mobile() {
+		return nil
+	}
+	if s.listPrefixes != nil {
+		return s.listPrefixes()
+	}
+	return lanInterfacePrefixes()
+}
+
+// lanSourcesChanged: this computer's networks are not the ones the
+// running config lets use the LAN ports. Callers hold s.mu.
+func (s *Service) lanSourcesChanged() bool {
+	if !s.core.Running() || !s.prof.AllowLAN || s.prof.LANAuth != nil {
+		return false
+	}
+	return !slices.Equal(s.lanSourcePrefixes(s.prof), s.lanSources)
+}
+
+// lanInterfacePrefixes are the on-link prefixes of this computer's
+// networks, as in lanInterfaceAddrs, masked, sorted and without
+// duplicates. Those the private ranges every network may use already hold
+// (compile.LocalSourceRanges) are left out, so that only a change of
+// public prefix (another network, a new IPv6 prefix from the provider)
+// reloads; so are prefixes too wide to be one network (shorter than /16
+// for IPv4 or /32 for IPv6).
+func lanInterfacePrefixes() []netip.Prefix {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var all []netip.Prefix
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 || virtualInterface(iface.Name) {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if p, err := netip.ParsePrefix(a.String()); err == nil {
+				all = append(all, p)
+			}
+		}
+	}
+	return onLinkPrefixes(all)
+}
+
+// onLinkPrefixes keeps the public, unicast, narrow enough prefixes of
+// addrs (interface addresses with their prefix length), masked, sorted
+// and unique.
+func onLinkPrefixes(addrs []netip.Prefix) []netip.Prefix {
+	var out []netip.Prefix
+	for _, p := range addrs {
+		ip := p.Addr().Unmap()
+		p = netip.PrefixFrom(ip, p.Bits()-(p.Addr().BitLen()-ip.BitLen()))
+		if !ip.IsGlobalUnicast() || ip.Zone() != "" || (ip.Is4() && p.Bits() < 16) || (ip.Is6() && p.Bits() < 32) {
+			continue
+		}
+		p = p.Masked()
+		local := false
+		for _, r := range compile.LocalSourceRanges {
+			if r.Bits() <= p.Bits() && r.Contains(p.Addr()) {
+				local = true
+				break
+			}
+		}
+		if !local {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(a, b netip.Prefix) int {
+		if c := a.Addr().Compare(b.Addr()); c != 0 {
+			return c
+		}
+		return a.Bits() - b.Bits()
+	})
+	return slices.Compact(out)
 }
 
 // lanAuthChanged: the running config's password-protected LAN inbounds
@@ -465,4 +556,13 @@ func (s *Service) RouteDevice(req api.DeviceRoute) (api.Change, error) {
 		sm = sum(api.SumDeviceRoute, "device %s route: %s (new connections; device rule placed first)", "ip", deviceKey(ip.String(), mac), "via", via)
 	}
 	return s.apply(p, req.DryRun, sm)
+}
+
+// selfUID is the Android app's uid for compile.Options.SelfUID (the
+// core runs in the app's process); 0 elsewhere.
+func (s *Service) selfUID() int {
+	if s.platform != PlatformAndroid {
+		return 0
+	}
+	return os.Getuid()
 }

@@ -1,17 +1,5 @@
-//
-//  ImageSearchModels.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/modules/search/image_search_module.dart：
-//  trace.moe 的响应结构（frameCount / error / result）与 anilist 元数据。
-//  解析规则与 Dart 版逐条对齐：
-//  * episode 可能是 num、List<num> 或 null，非数字一律视为空；
-//  * 数值字段既接受整数也接受浮点（JSON 里 1 与 1.0 都可能出现）。
-//
-
 import Foundation
 
-/// 对应 ImageSearchItem。
 struct ImageSearchItem: Sendable {
     let frameCount: Int?
     let error: String?
@@ -26,13 +14,10 @@ struct ImageSearchItem: Sendable {
     }
 }
 
-/// 对应 ResultItem：一帧匹配画面。
 struct TraceResultItem: Identifiable, Sendable {
-    /// 结果没有稳定 id（同一番剧可能命中多帧），用「文件名 + 时间点」拼一个。
     let id: String
     let anilist: AnilistInfo?
     let filename: String?
-    /// 对应 Dart 的 `dynamic episode`：单集号是数字，合集可能是多个数字。
     let episode: [Double]
     let from: Double?
     let at: Double?
@@ -72,7 +57,6 @@ struct TraceResultItem: Identifiable, Sendable {
         )
     }
 
-    /// 番剧标题：与原版一致，优先中文名，其次原名 / 罗马音 / 英文 / 文件名。
     var displayTitle: String {
         let title = anilist?.title
         for value in [title?.chinese, title?.native, title?.romaji, title?.english, filename] {
@@ -83,30 +67,25 @@ struct TraceResultItem: Identifiable, Sendable {
         return String(localized: "未知番剧")
     }
 
-    /// 集数文案：对应 _episode(episode)。
     var episodeText: String {
         guard !episode.isEmpty else { return String(localized: "集数未知") }
         let numbers = episode.map { value -> String in
             value.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(value)) : String(value)
         }
-        // 带序号的集数用「话」，与播放器、历史页一致（不带序号的指代才用「集」）。
         let numberList = numbers.joined(separator: " / ")
         return String(localized: "第 \(numberList) 集")
     }
 
-    /// 相似度文案：对应 _similarity(result)。
     var similarityText: String {
         guard let similarity, similarity.isFinite else { return "未知" }
         return String(format: "%.1f%%", min(max(similarity, 0), 1) * 100)
     }
 
-    /// 相似度偏低（原版阈值 0.87），需要提示用户对照画面。
     var isLowSimilarity: Bool {
         guard let similarity, similarity.isFinite else { return true }
         return similarity < 0.87
     }
 
-    /// 时间区间文案：对应 _timeRange(result)，无 from 时回退到 at。
     var timeRangeText: String {
         func time(_ value: Double) -> String {
             let seconds = Int(value.rounded(.down))
@@ -119,20 +98,17 @@ struct TraceResultItem: Identifiable, Sendable {
         return "\(time(start)) – \(time(end))"
     }
 
-    /// 「预览片段」按钮的目标地址。
     var previewURL: URL? {
         guard let video else { return nil }
         return ImageSearchURL.httpURL(from: video)
     }
 
-    /// 匹配画面缩略图。
     var frameURL: URL? {
         guard let image else { return nil }
         return ImageSearchURL.httpURL(from: image)
     }
 }
 
-/// 对应 Anilist，只保留界面展示所需字段。
 struct AnilistInfo: Sendable {
     let id: Int?
     let idMal: Int?
@@ -156,13 +132,11 @@ struct AnilistInfo: Sendable {
             seasonYear: json["seasonYear"].intValue,
             episodes: json["episodes"].intValue,
             coverImage: json["coverImage"].isNull ? nil : CoverImageInfo.fromJSON(json["coverImage"]),
-            // 响应里是下划线命名，与 Dart 的 `synonyms_chinese` 一致。
             synonymsChinese: json["synonyms_chinese"].arrayValue?.compactMap(\.stringValue)
         )
     }
 }
 
-/// 对应 AnilistTitle。
 struct AnilistTitleInfo: Sendable {
     let native: String?
     let romaji: String?
@@ -179,7 +153,6 @@ struct AnilistTitleInfo: Sendable {
     }
 }
 
-/// 对应 CoverImage。
 struct CoverImageInfo: Sendable {
     let color: String?
     let large: String?
@@ -197,7 +170,6 @@ struct CoverImageInfo: Sendable {
 }
 
 enum ImageSearchURL {
-    /// 对应 _parseHttpUrl：只接受 http / https 且必须有 host。
     static func httpURL(from value: String) -> URL? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed),

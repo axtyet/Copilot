@@ -1,14 +1,3 @@
-//
-//  WebViewContentRules.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/webview/video/impl/video_webview_apple_impl.dart 中的
-//  contentBlockers 列表（ContentBlockerTrigger → WKContentRuleList JSON）。
-//
-//  目的：视频嗅探只需要拿到媒体地址，图片与广告页只会拖慢加载并触发反爬，
-//  因此整站屏蔽图片、屏蔽 devtools-detector 脚本与常见广告跳转页。
-//
-
 import Foundation
 import WebKit
 
@@ -18,7 +7,6 @@ final class WebViewContentRules {
     private static var cachedList: WKContentRuleList?
     private static var compileTask: Task<WKContentRuleList?, Never>?
 
-    /// 规则 JSON：resource-type 与 load-type 语义与 ContentBlockers 等价；额外拦截字体减少嗅探开销。
     static let json = """
     [
       {
@@ -52,7 +40,6 @@ final class WebViewContentRules {
     ]
     """
 
-    /// 编译结果在进程内复用；编译失败时返回 nil（放行所有请求，不阻断嗅探）。
     static func ruleList() async -> WKContentRuleList? {
         if let cachedList { return cachedList }
         if let compileTask {

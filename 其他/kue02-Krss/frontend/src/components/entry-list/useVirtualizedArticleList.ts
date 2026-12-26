@@ -24,7 +24,6 @@ import type { ScrollSurface } from "./scroll-surface";
  *   虚拟化只消费还原后的 scrollTop，不接管。
  * - 滚动标已读 / 预载 / 翻译调度：它们按 `[data-entry-id]` 认行，行还是同一份
  *   `EntryListItem`（props 接口不变，只包虚拟容器），querySelector 全能命中。
- * - 多选 / 悬停浮层：虚拟容器不包 hover 档（`isArticleHover` 走原路径）。
  */
 export interface UseVirtualizedArticleListOptions {
   enabled: boolean;

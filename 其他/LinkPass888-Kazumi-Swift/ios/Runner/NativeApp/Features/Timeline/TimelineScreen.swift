@@ -1,18 +1,6 @@
-//
-//  TimelineScreen.swift
-//  Kazumi
-//
-//  1:1 复刻 lib/pages/timeline/timeline_page.dart：
-//  * 原生顶栏左边是「新番」和当前放送季度（点开切换季度），右边是「排序与筛选」菜单；
-//  * 下面是一排 7 天的选择器：今天显示「今天」，其余显示「周X」，各带当日数量；
-//  * 主体是所选那天的卡片列表（BangumiTimelineCard），
-//    带「HH:mm 更新」「第 N 话」两个胶囊和正在追的书签。
-//
-
 import SwiftUI
 
 struct TimelineScreen: View {
-    /// 卡片 → 详情页缩放转场所属的命名空间（由所在导航栈提供）。
     var zoomNamespace: Namespace.ID?
 
     @Environment(SettingsStore.self) private var settings
@@ -28,31 +16,23 @@ struct TimelineScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    /// 量到的页面尺寸（§6.0：列数与限宽都按容器算，不按整屏）。
     @State private var containerSize: CGSize = .zero
 
-    /// C 档：宽但矮（§六之二）。
     private var isShortTier: Bool {
         containerSize.width >= 700 && containerSize.height < 600
     }
 
-    /// 当前打开着详情的番剧 id（从导航栈里读）。
     @State private var detailItemID: Int?
-    /// 返回后要做淡入的卡片：改了放送星期、卡片换了那一天时用。
     @State private var flashItemID: Int?
-    /// 淡入的当前状态：false 是起始帧（透明、低 8 点），true 是落位。
     @State private var flashVisible = true
-    /// 这些卡片返回时不登记缩放转场源：卡片已经换了位置，硬套放大接不上。
     @State private var zoomSuppressedIDs: Set<Int> = []
 
     private static let weekdayTitles = [String(localized: "一"), String(localized: "二"), String(localized: "三"), String(localized: "四"), String(localized: "五"), String(localized: "六"), String(localized: "日")]
 
-    /// ISO 星期是 1...7（周一...周日），这里换成 0 基下标。
     private static var todayIndex: Int {
         max(0, min(6, DateTimeHelper.isoWeekday(Date()) - 1))
     }
 
-    /// 派生数据：追番状态表，供合并手动条目与筛选共用。
     private var collectTypes: [Int: CollectType] {
         library.entries.reduce(into: [Int: CollectType]()) { result, entry in
             result[entry.id] = entry.collectType
@@ -66,13 +46,11 @@ struct TimelineScreen: View {
         var trailing: CGFloat = 0
     }
 
-    /// 缓存追番状态集合与 7 天过滤结果，避免单帧重复过滤与逐卡重建 Set。
     @State private var watchingIDs: Set<Int> = []
     @State private var watchedIDs: Set<Int> = []
     @State private var droppedIDs: Set<Int> = []
     @State private var filteredCalendar: [[BangumiItem]] = []
     @State private var coverPrefetch: Task<Void, Never>?
-    /// 缓存窗口级水平安全区，仅在出现或几何尺寸变化时刷新。
     @State private var cachedWindowInsets = HorizontalInsets()
 
     private func rebuildLibraryIDs() {
@@ -103,14 +81,12 @@ struct TimelineScreen: View {
 
     var body: some View {
         content
-            // 量容器尺寸：宽档日列表的列数、C 档标题都按它算。
             .onGeometryChange(for: CGSize.self) { proxy in
                 proxy.size
             } action: { size in
                 guard size.width > 0 else { return }
                 containerSize = size
             }
-            // 星期条固定在系统顶栏下方，不跟随日列表滚动。
             .safeAreaInset(edge: .top, spacing: 0) {
                 weekdaySelector
                     .background(KazumiPalette.background(for: colorScheme), ignoresSafeAreaEdges: .top)
@@ -129,7 +105,6 @@ struct TimelineScreen: View {
         }
         .onAppear {
             controller.loadIfNeeded(collectTypes: collectTypes)
-            // 从详情返回时集数胶囊按缓存集数重算，与详情里显示的一致。
             controller.refreshEpisodeCounts()
         }
         .onDisappear {
@@ -144,21 +119,17 @@ struct TimelineScreen: View {
             }
         }
         .onChange(of: controller.bangumiCalendar, initial: true) { _, _ in
-            // 只消费控制器已接受的列表，不从某个旧 load/refresh 的完成回调触发。
             rebuildFilteredCalendar()
             prepareWeekdayMove()
             prefetchCovers()
-            // 列表到位后预热磁盘集数缓存，卡片集数优先用集数列表口径。
             controller.refreshEpisodeCounts()
         }
         .onChange(of: filterScrollKey) { _, _ in
             rebuildFilteredCalendar()
         }
-        // 详情页改完放送星期 / 点亮「在时间表展示」后，回到这里立刻重排。
         .onChange(of: BangumiTimelineStore.shared.revision) { _, _ in
             controller.refreshCustomEntries(collectTypes: collectTypes)
         }
-        // 详情页开合：记下是哪部番，返回时按需播淡入。
         .onChange(of: openedDetailID) { _, new in
             if let new {
                 detailItemID = new
@@ -171,32 +142,23 @@ struct TimelineScreen: View {
 
     // MARK: - 详情开合
 
-    /// 导航栈顶如果就是详情页，返回它打开的是哪部番；否则 nil。
     private var openedDetailID: Int? {
         if case .bangumiInfo(let bangumiID, _) = router.timelinePath.last { return bangumiID }
         return nil
     }
 
-    /// 详情页里改了放送星期、这部番换了列：把页面直接切到新那一天，
-    /// 并让它在返回时淡入。
-    ///
-    /// 不切页的话，返回时缩放转场要找的卡片在另一天那一页上，
-    /// 放大回缩接不上；切过去之后用户看到的是「它搬到了周三」。
     private func prepareWeekdayMove() {
         guard let detailItemID else { return }
         let newDay = filteredCalendar.firstIndex { day in
             day.contains { $0.id == detailItemID }
         }
         guard let newDay, newDay != selectedWeekday else { return }
-        // 卡片已经换位置：这一次返回不登记缩放转场源，交给下面的淡入。
         zoomSuppressedIDs.insert(detailItemID)
         flashItemID = detailItemID
         flashVisible = false
-        // 不带动画：详情还盖在上面，用户看不到这一下硬切。
         selectedWeekday = newDay
     }
 
-    /// 详情收起之后播淡入：透明度 0→1、位置从下 8 点回到原位，180 毫秒。
     private func startFlashIfNeeded() {
         guard let flashItemID else { return }
         withAnimation(.easeOut(duration: 0.18)) {
@@ -204,7 +166,6 @@ struct TimelineScreen: View {
         }
         Task {
             try? await Task.sleep(for: .milliseconds(400))
-            // 动画结束后恢复常态，卡片以后照旧走缩放转场。
             if self.flashItemID == flashItemID {
                 self.flashItemID = nil
                 self.zoomSuppressedIDs.remove(flashItemID)
@@ -236,25 +197,19 @@ struct TimelineScreen: View {
                 }
             }
         } label: {
-            // LP 3058 定了名字「新番」（Camo 3055 推的）：两字、切到哪季都成立。
-            // 标题不再写季度，季度就落在下面一行小字里——页面上得看得见自己在看哪一季。
-            // 字号字重回大标题那档（34 半粗），改为原位置原生弹出菜单选放送季度。
             let label = Group {
                 HStack(spacing: 4) {
                     Text("新番")
-                        // C 档大标题改 inline（§六之二）：34 半粗 → 20 半粗。
                         .font(isShortTier ? Font.title3.weight(.semibold) : Font.largeTitle.weight(.semibold))
                         .tracking(-0.4)
                         .foregroundStyle(Color.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
-                    // 尖角跟着标题一档走：34 配 17（Colo 3035 定的是 28 配 15）。
                     Image(systemName: "chevron.down")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(Color.secondary)
                 }
                 Text(controller.seasonLabel)
-                    // 13 号、次要色（Colo 3061）。
                     .font(.footnote)
                     .foregroundStyle(Color.secondary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -291,7 +246,6 @@ struct TimelineScreen: View {
         }
     }
 
-    /// 保留系统菜单的排序单选和筛选开关；主题色表示有筛选生效。
     private var optionsButton: some View {
         let filterCount = controller.activeFilterCount
         let hasFilters = filterCount > 0
@@ -319,7 +273,6 @@ struct TimelineScreen: View {
         )
     }
 
-    /// 排序只重排已显示的数据，不另排一个可能晚于下一次点击的任务。
     private var sortBinding: Binding<TimelineSort> {
         Binding(
             get: { controller.sort },
@@ -332,27 +285,19 @@ struct TimelineScreen: View {
 
     // MARK: - 星期选择器
 
-    // 外框是纯色胶囊，选中格垫一块 primary 8% 的实心滑块（LP 2519：液态玻璃那套切换效果删掉，
-    // 太花且不像原生，只留实心填充；滑块仍跟手/跟翻页走，只是不再液化和回凝）。
-    /// 轨道可见高。
     private static let weekdayTrackHeight: CGFloat = 44
-    /// 实心滑块相对轨道的内缩。
     private static let weekdayGlassInset: CGFloat = 3
 
     private var weekdaySelector: some View {
         Group {
             if settings.timelineShowCount {
-                // 开着计数：原来的玻璃滑块（每天带番剧数量）。
                 sliderWeekdaySelector
             } else {
-                // 关掉计数（LP 5039，默认）：换成规则编辑页顶部那种分段 tab，
-                // 名字只留「周一…周日/今天」，不再写数量。
                 segmentedWeekdaySelector
             }
         }
     }
 
-    /// 分段 tab（对应 `PluginEditorView` 顶部的 `Picker(...).pickerStyle(.segmented)`）。
     private var segmentedWeekdaySelector: some View {
         Picker("星期", selection: Binding(
             get: { selectedWeekday },
@@ -370,12 +315,9 @@ struct TimelineScreen: View {
     private var sliderWeekdaySelector: some View {
         GeometryReader { proxy in
             let cellWidth = max(proxy.size.width, 1) / 7
-            // 跟手：翻页滚动时玻璃直接按滚动偏移算，手指到哪它到哪；
-            // 只有在拖星期条时才用 weekdayDragX 覆盖。
             let pageFloat = pageViewportWidth > 1 ? pageOffsetX / max(pageViewportWidth, 1) : CGFloat(selectedWeekday)
             let trackingX = cellWidth * (pageFloat + 0.5)
             let restX = cellWidth * (CGFloat(selectedWeekday) + 0.5)
-            // 正在滚就跟滚动走，静止或首帧尚未对齐时回到选中格中心；拖条时以手指为准。
             let isPaging = hasAlignedInitialPage && abs(pageFloat - CGFloat(selectedWeekday)) > 0.01
             let baseX: CGFloat = isPaging ? trackingX : restX
             let centerX: CGFloat = {
@@ -384,8 +326,6 @@ struct TimelineScreen: View {
             }()
 
             ZStack(alignment: .topLeading) {
-                // 外框：纯色胶囊托住玻璃，黑 6%、半径 6、y 2 的浅阴影让它离开页面，
-                // 再加 1 点内描边，玻璃膨胀越出上下边时会被框沿折出一道亮弧。
                 Capsule(style: .continuous)
                     .fill(Color(.secondarySystemGroupedBackground))
                     .overlay(
@@ -400,8 +340,6 @@ struct TimelineScreen: View {
             }
             .frame(height: Self.weekdayTrackHeight)
             .contentShape(Capsule(style: .continuous))
-            // Colo 3460：七格之间的空隙也得能点，按 x 落在哪格就选哪格。
-            // 轻点走这条（空格子也接得住）；拖拽另走 weekdayDragGesture 跟手。
             .onTapGesture { location in
                 selectWeekday(weekdayIndex(at: location.x, cellWidth: cellWidth))
             }
@@ -410,12 +348,8 @@ struct TimelineScreen: View {
         .frame(height: Self.weekdayTrackHeight)
         .padding(.horizontal, 16)
         .padding(.top, 8)
-        // LP 2535 / Colo 2537：顶栏底色下沿贴着星期条下沿，不加空白底边；
-        // 原来那 12 点搬到列表顶上，滚动时跟着内容走掉。
     }
 
-    /// 选中格的实心滑块：浅色填充、字不变色（LP 2645 / Ato 2646 作废了主题色那版——
-    /// 底色太深，左右翻页时格子的字换色会闪一下）。
     private func weekdaySlider(centerX: CGFloat, cellWidth: CGFloat) -> some View {
         let inset = Self.weekdayGlassInset
         let width = max(cellWidth - inset * 2, 1)
@@ -462,7 +396,6 @@ struct TimelineScreen: View {
         isTodayColumn(day) ? String(localized: "今天") : String(localized: "周\(Self.weekdayTitles[day])")
     }
 
-    /// 读屏念全称：「星期三」「今天」。
     private func spokenDayTitle(_ day: Int) -> String {
         isTodayColumn(day) ? String(localized: "今天") : String(localized: "星期\(Self.weekdayTitles[day])")
     }
@@ -480,13 +413,11 @@ struct TimelineScreen: View {
 
     private func selectWeekday(_ day: Int) {
         guard day != selectedWeekday else { return }
-        // 点选星期：让页面滑过去慢一点，玻璃跟着滚动走，不再用固定时长硬切。
         withAnimation(.spring(response: 0.48, dampingFraction: 0.86)) {
             selectedWeekday = day
         }
     }
 
-    /// 一碰实心滑块就跟手；横移超过 4 点滑块跟着手指走，指到第几格就选第几格。
     private func weekdayDragGesture(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
@@ -507,7 +438,6 @@ struct TimelineScreen: View {
             }
             .onEnded { value in
                 let cellWidth = max(width, 1) / 7
-                // 夹进轨道内再判格：落在最后一格右边缘外也不能算成不存在的第 8 格。
                 let x = min(max(value.location.x, 0), max(width, 1) - 0.001)
                 let day = weekdayIndex(at: x, cellWidth: cellWidth)
                 withAnimation(.spring(response: 0.48, dampingFraction: 0.86)) {
@@ -526,8 +456,6 @@ struct TimelineScreen: View {
     @ViewBuilder
     private var content: some View {
         if controller.isLoading && controller.bangumiCalendar.allSatisfy({ $0.isEmpty }) {
-            // 没有缓存可铺时（第一次装、或缓存被清）才走这里。
-            // 不再是灰底一个转圈（LP 5051）：画几条卡片占位，让页面一出来就有形状。
             TimelineSkeletonList()
         } else if controller.isTimeOut {
             VStack(spacing: 10) {
@@ -544,12 +472,7 @@ struct TimelineScreen: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            // 一页一天：用横向分页 ScrollView，滚动偏移直接驱动星期条玻璃，
-            // 手指到哪玻璃到哪；松手弹到最近页，真换天那一刻才开始凝固计时。
             GeometryReader { pageProxy in
-                // 页宽 = 安全区内宽 + 左右安全区：横屏 750 + 62 + 62 = 874，正好一屏。
-                // 之前页宽取安全区内宽 750，视口却铺到屏幕边，右边 62 点就永远露着下一天，
-                // 翻页步长和页宽也不一致，每换一天攒 31 点。
                 let windowInsets = cachedWindowInsets
                 let leadingInset = max(pageProxy.safeAreaInsets.leading, windowInsets.leading)
                 let trailingInset = max(pageProxy.safeAreaInsets.trailing, windowInsets.trailing)
@@ -576,7 +499,6 @@ struct TimelineScreen: View {
                 .scrollTargetBehavior(.paging)
                 .scrollPosition(id: Binding<Int?>(get: { selectedWeekday }, set: { if let v = $0 { selectedWeekday = v } }))
                 .scrollIndicators(.hidden)
-                // 视口也铺到整屏宽：视口比页宽窄一点，下一天就会从右边露出来。
                 .frame(width: pageW)
                 .ignoresSafeArea(.container, edges: .horizontal)
                 .opacity(hasAlignedInitialPage ? 1 : 0)
@@ -618,8 +540,6 @@ struct TimelineScreen: View {
                 .onChange(of: pageW) { _, new in
                     let resolvedWidth = max(new, 1)
                     pageViewportWidth = resolvedWidth
-                    // 转屏会换页宽（402 → 874），旧偏移按旧页宽算，必须重新落到选中的那天，
-                    // 否则一转过屏就停在半页上。
                     var tx = Transaction()
                     tx.disablesAnimations = true
                     withTransaction(tx) {
@@ -629,22 +549,18 @@ struct TimelineScreen: View {
                 }
                 }
             }
-            // 轻触感反馈：滑切与点选星期都会触发；LP 清单「触感反馈」关掉后不再震。
             .sensoryFeedback(.selection, trigger: hapticTrigger)
         }
     }
 
-    /// 过滤条件与排序组合键：变化时让各日列表回顶，避免列表缩短后停在底部空白。
     private var filterScrollKey: String {
         "\(controller.notShowWatchedBangumis)-\(controller.notShowAbandonedBangumis)-\(controller.onlyShowWatchingBangumis)-\(controller.sort.rawValue)"
     }
 
-    /// 触感反馈关闭时传 nil：`.sensoryFeedback` 不比较到新值就不触发。
     private var hapticTrigger: Int? {
         settings.hapticFeedbackEnabled ? selectedWeekday : nil
     }
 
-    /// 读取窗口级水平安全区中未被当前 GeometryProxy 扣掉的部分（兼容 iPhone Duo 竖栏）。
     private static func windowHorizontalSafeArea(for proxy: GeometryProxy) -> HorizontalInsets {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
@@ -672,7 +588,6 @@ struct TimelineScreen: View {
         } else {
             ScrollViewReader { proxy in
             ScrollView {
-                // 宽档：日列表改成网格（§6.1），卡片不再被拉成 1342×160。
                 if contentWidth > 0 {
                     Group {
                         if contentWidth >= 700 {
@@ -692,26 +607,19 @@ struct TimelineScreen: View {
                 }
             }
             .scrollIndicators(.hidden)
-            // 顶部渐进模糊边（.soft）：只作用于顶部一条，不叠材质、不加底色。
             .scrollEdgeEffectStyle(.soft, for: .top)
             .refreshable {
                 await controller.loadSeason(collectTypes: collectTypes)
             }
-            // 卡片换了列之后，把它滚进可见范围，否则淡入发生在屏幕外等于没发生。
             .onChange(of: flashItemID) { _, new in
                 guard let new, items.contains(where: { $0.id == new }) else { return }
                 proxy.scrollTo(new, anchor: .center)
             }
-            // 过滤条件或排序变化时重建该日竖向 ScrollView，彻底清掉旧的底部偏移和 Lazy 布局缓存，
-            // 防止滑到底部后再大量过滤时 LazyVStack/LazyVGrid 卡死在可视区外导致全空。
             .id(filterScrollKey)
             }
         }
     }
 
-    /// 宽档日列表的列数：n = clamp(floor((容器宽 − 24 + 12) / 360), 1, 3)（§6.1）。
-    /// 门槛 430 → 360（Colo 6808）：430 是按竖屏卡宽定的，iPhone 横屏 750 会算出 1 列、
-    /// 一张 726 宽的卡，402 高的屏上只放得下两行；360 后 750 出 2 列，iPad 各档不变。
     private func wideDayColumns(for width: CGFloat) -> [GridItem] {
         let count = min(max(Int(floor((width - 24 + 12) / 360)), 1), 3)
         let spacing: CGFloat = 12
@@ -728,7 +636,6 @@ struct TimelineScreen: View {
                 isWatching: watchingIDs.contains(item.id),
                 updateText: controller.updateText(for: item),
                 currentEpisode: controller.currentEpisode(for: item),
-                // 宽档卡片高 176，给两行标题留地方（§6.1）。
                 cardMinHeight: isWide ? 176 : nil,
                 zoomNamespace: zoomSuppressedIDs.contains(item.id) ? nil : zoomNamespace
             )
@@ -737,7 +644,6 @@ struct TimelineScreen: View {
         }
     }
 
-    /// 这张卡片是否还在淡入的起始帧。
     private func isFlashing(_ id: Int) -> Bool {
         flashItemID == id && !flashVisible
     }
@@ -794,7 +700,6 @@ struct TimelineScreen: View {
         controller.selectSeason(date, collectTypes: collectTypes)
     }
 
-    /// 季初那一个月的 1 号（与原版 `DateTime(year, month)` 一致）。
     private static func seasonStart(year: Int, month: Int) -> Date {
         Calendar(identifier: .gregorian)
             .date(from: DateComponents(year: year, month: month, day: 1)) ?? Date()
@@ -805,14 +710,7 @@ struct TimelineScreen: View {
         return (0..<20).map { year - $0 }
     }
 
-    /// 列表出现前先预热封面，滚动时不再一张张从网络取。
-    ///
-    /// 档位按卡片封面的真实尺寸给（88 宽、0.65 比例 → 约 135 高 → 300 档），
-    /// 不是默认的 600 档。一天一百多张封面，按 600 档解完要 150MB 以上，
-    /// 超过内存缓存的 128MB 上限，NSCache 只能反复淘汰——「缓存过的封面
-    /// 一会儿又没了」就是这么来的（LP 3457）。
     private func prefetchCovers() {
-        // 当前这天排最前：预取是按顺序一张张取的，屏幕上先看到的就是这一天。
         let others = (0..<7).filter { $0 != selectedWeekday }
         let urls = ([selectedWeekday] + others).flatMap { day -> [String] in
             guard day < controller.bangumiCalendar.count else { return [] }

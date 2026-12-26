@@ -614,7 +614,11 @@ func webNow(addr string, want []string, open map[string]net.Listener, err error,
 // not exist yet (a LAN interface still coming up) is tried again; for an
 // interface, the page follows its addresses as they change.
 func serveWeb(ctx context.Context, s *Service, addr string) {
-	srv := &http.Server{Handler: WebHandler(s), ReadHeaderTimeout: 10 * time.Second}
+	handler := WebHandler(s)
+	// One server per address, so that an address that goes away takes its
+	// open connections with it: a browser kept on the old address by a
+	// keep-alive connection would otherwise go on being served there.
+	servers := map[string]*http.Server{}
 	open := map[string]net.Listener{}
 	said := map[string]string{} // the last error logged for an address
 	say := func(key, msg string) {
@@ -634,8 +638,10 @@ func serveWeb(ctx context.Context, s *Service, addr string) {
 		}
 		for a, ln := range open {
 			if (err == nil || errors.Is(err, errWebNoAddress) || errors.Is(err, errWebNoInterface)) && !slices.Contains(want, a) {
-				_ = ln.Close() // the address is gone (Serve returns)
+				_ = servers[a].Close() // the address is gone: its listener and connections (Serve returns)
+				_ = ln.Close()
 				delete(open, a)
+				delete(servers, a)
 				log.Printf("linkerd: web UI: no longer on http://%s (the address is gone)", a)
 			}
 		}
@@ -650,6 +656,8 @@ func serveWeb(ctx context.Context, s *Service, addr string) {
 			}
 			delete(said, a)
 			open[a] = ln
+			srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+			servers[a] = srv
 			log.Printf("linkerd: web UI on http://%s", ln.Addr())
 			go func() {
 				if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
@@ -682,7 +690,12 @@ func serveWeb(ctx context.Context, s *Service, addr string) {
 		case <-ctx.Done():
 			sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			_ = srv.Shutdown(sctx)
+			var wg sync.WaitGroup
+			for _, srv := range servers {
+				wg.Add(1)
+				go func() { defer wg.Done(); _ = srv.Shutdown(sctx) }()
+			}
+			wg.Wait()
 			return
 		case <-tick:
 		}

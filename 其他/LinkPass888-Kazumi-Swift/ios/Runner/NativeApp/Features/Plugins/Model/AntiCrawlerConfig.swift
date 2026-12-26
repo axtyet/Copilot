@@ -1,30 +1,17 @@
-//
-//  AntiCrawlerConfig.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/plugins/anti_crawler_config.dart。
-//
-
 import Foundation
 
-/// 反反爬虫验证类型。
 enum CaptchaType: Int, Sendable {
     case imageCaptcha = 1
     case autoClickButton = 2
     case customJavaScript = 3
 }
 
-/// 验证页检测方式。
 enum CaptchaDetectType: Int, Sendable {
     case xpath = 1
     case text = 2
     case regex = 3
 }
 
-/// 反反爬虫配置。
-///
-/// 仅当 XPath 搜索响应被判定为验证页时，才用 WebView 加载搜索页，
-/// 按 captchaType 完成验证并保存 Cookie，随后重试 XPath 搜索。
 struct AntiCrawlerConfig: Hashable, Sendable {
     var enabled: Bool
     var captchaType: CaptchaType

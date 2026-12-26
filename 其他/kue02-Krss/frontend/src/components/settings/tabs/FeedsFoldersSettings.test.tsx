@@ -61,12 +61,15 @@ describe("FeedsFoldersSettings 订阅与文件夹合并页", () => {
     const tablist = within(switchWrap).getByRole("tablist");
     // 全宽胶囊分段：撑满容器、两个标签等分
     expect(tablist.className).toContain("w-full");
-    expect(
-      within(switchWrap)
-        .getByRole("tab", { name: "订阅源 3" })
-        .getAttribute("data-state"),
-    ).toBe("active");
-    expect(within(switchWrap).getByRole("tab", { name: "文件夹 2" })).toBeTruthy();
+    const feedsTab = within(switchWrap).getByRole("tab", { name: "订阅源 3" });
+    const foldersTab = within(switchWrap).getByRole("tab", { name: "文件夹 2" });
+    expect(feedsTab.getAttribute("data-state")).toBe("active");
+    // 图标随标签移到顶部分段：订阅源 / 文件夹各带一个图标（svg 对辅助技术隐藏）
+    expect(feedsTab.querySelector("svg")).toBeTruthy();
+    expect(foldersTab.querySelector("svg")).toBeTruthy();
+    expect(feedsTab.querySelector("svg")?.getAttribute("aria-hidden")).toBe(
+      "true",
+    );
 
     // 子标签条与滚动正文分离，标题不压在正文里
     expect(switchWrap.className).not.toContain("sticky");

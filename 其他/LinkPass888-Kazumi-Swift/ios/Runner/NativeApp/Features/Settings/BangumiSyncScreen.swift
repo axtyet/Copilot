@@ -1,19 +1,3 @@
-//
-//  BangumiSyncScreen.swift
-//  Kazumi
-//
-//  设置 → 同步设置 → 追番同步（对应 lib/pages/settings/sync/bangumi_sync_page.dart）。
-//
-//  版面按 Colo 2026-10-25 的重排落，四段：
-//  Bangumi 账号 / 同步 / 同步结果 / 同步偏好。
-//  令牌默认折起来，折着也看得出「已保存」还是「已连接 · 用户名」；
-//  「保存并测试」和「获取授权码」留在折区外面 —— 后者是没有令牌的人唯一的入口。
-//  「冲突时以谁为准」由三行选项改成一行选择器，把高度让给一屏。
-//
-//  所有开关都由 BangumiSyncEngine 真实消费 —— 拨了会改变行为，不是摆着好看。
-//  与 WebDAV 那页的分工：那页管「本机 ⇄ 备份文件」，这页管「本机 ⇄ Bangumi」。
-//
-
 import SwiftUI
 
 struct BangumiSyncScreen: View {
@@ -21,7 +5,6 @@ struct BangumiSyncScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
 
-    /// 正在跑的那件事。同一时间只允许一件：验证和同步共用令牌，交叉跑会互相踩。
     private enum Action {
         case verify
         case connect
@@ -37,9 +20,7 @@ struct BangumiSyncScreen: View {
     @State private var message: String?
     @State private var failed = false
     @State private var progress: Double?
-    /// 同步失败要留在弹窗里说，不能跟着页面滚走。
     @State private var syncDialogFailure: String?
-    /// 顶部 banner（验证不过不自动收）。
     @State private var banner: KazumiBannerState?
 
     @AppStorage("bangumiLastSyncAt") private var lastSyncAt: Double = 0
@@ -93,21 +74,17 @@ struct BangumiSyncScreen: View {
         .navigationTitle("追番同步")
         .navigationBarTitleDisplayMode(.large)
         .scrollContentBackground(.hidden)
-        // Colo 3532：二级页统一用分组页底。
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .interactiveDismissDisabled(busy)
         .onAppear {
             if tokenText.isEmpty { tokenText = savedToken }
-            // 没存过令牌时才摊开：存过的折起来，眼睛不用再翻一遍那串字符。
             isTokenExpanded = savedToken.isEmpty
         }
-        // 失焦时校验（Colo 6391 §十）：HIG 说的就是这个时机，不在打字途中报红。
         .onChange(of: tokenFocused) { _, focused in
             if !focused, tokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 tokenError = String(localized: "请填写 Access Token")
             }
         }
-        // 错话是插进来的文字，焦点不会跟过去，得主动报一次（Colo 6391 §十）。
         .onChange(of: tokenError) { _, text in
             if let text { AccessibilityNotification.Announcement(text).post() }
         }
@@ -118,8 +95,6 @@ struct BangumiSyncScreen: View {
     private var accountSection: some View {
         Section {
             Group {
-                // 折叠钮自己是一行，展开的框和按钮是它下面的兄弟行——跟 WebDAV 一样，
-                // Form 才会在行与行之间画那根灰线（LP 5402 / 5407）。
                 Button {
                     isTokenExpanded.toggle()
                 } label: {
@@ -145,10 +120,7 @@ struct BangumiSyncScreen: View {
                 .accessibilityHint(isTokenExpanded ? "收起令牌" : "展开令牌")
 
                 if isTokenExpanded {
-                    // 框自己一行：这一行不加标签，上面那行已经是「Access Token」。
                     HStack(alignment: .top, spacing: 8) {
-                        // 框里那句照 main 的 labelText: 'Access Token' 带回来（LP「原来有就加回去」）：
-                        // 空着的时候框里看得见字，不是只剩右边一只眼睛。
                         VStack(alignment: .leading, spacing: 4) {
                             Group {
                                 if isTokenVisible {
@@ -160,15 +132,12 @@ struct BangumiSyncScreen: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                             .disabled(busy)
-                            // 空的时候框会被挤成 0 宽，眼睛就掉到下一行去了。
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .focused($tokenFocused)
                             .onChange(of: tokenText) {
                                 tokenError = nil
                             }
 
-                            // 字段级的错话只留「没填」；验证过没过是结果，走按钮那一行
-                            // （Ato 6398 四 / 三）。
                             if let tokenError {
                                 Text(tokenError)
                                     .foregroundStyle(.red)
@@ -187,8 +156,6 @@ struct BangumiSyncScreen: View {
                         .accessibilityLabel(isTokenVisible ? "隐藏访问令牌" : "显示访问令牌")
                     }
 
-                    // 按钮回原版：两颗同一行、一样大、满宽居中，行里什么都不放（Ato 6432）。
-                    // 进行中在按钮里转圈＋「正在测试…」（Ato 6398 二）。
                     HStack(spacing: 12) {
                         Button {
                             openTokenPage()
@@ -209,7 +176,6 @@ struct BangumiSyncScreen: View {
                             saveToken()
                         } label: {
                             HStack(spacing: 6) {
-                                // 圈一直占着位，只换透明——两种状态下按钮宽度一格不动。
                                 ProgressView()
                                     .controlSize(.small)
                                     .opacity(action == .verify ? 1 : 0)
@@ -224,21 +190,16 @@ struct BangumiSyncScreen: View {
                     .disabled(busy)
                 }
             }
-            // Colo 3532：Form 行底色显式取 groupedRow，不依赖系统动态色。
             .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
         } header: {
             Text("Bangumi 账号")
         } footer: {
-            // 字段错误在框下面、结果在按钮那一行（Ato 6398），
-            // 这行只留「还没连的时候怎么弄」。
             Text(accountHint)
                 .foregroundStyle(Color.secondary)
         }
     }
 
-    /// 折起来那一行右边写什么：连着就写用户名，存过就写「已保存」，没存过写「未填写」。
     private var tokenSummary: String {
-        // 用户名存下来就一直显示（LP 5429），只有真没登录过才说「已保存」。
         if engine.initialized || engine.hasSavedAccount { return engine.username }
         if configured { return String(localized: "已保存") }
         return String(localized: "未填写")
@@ -246,7 +207,6 @@ struct BangumiSyncScreen: View {
 
     private var accountHint: String {
         if engine.initialized { return String(localized: "已连接 · \(engine.username)") }
-        // 重启后还没验证过，但用户名存着：照账号显示，不说「尚未验证」（LP 5429）。
         if engine.hasSavedAccount { return String(localized: "已登录 · \(engine.username)") }
         if configured { return String(localized: "令牌已保存，尚未验证") }
         return String(localized: "使用 Access Token 授权，令牌只存在本机")
@@ -282,7 +242,6 @@ struct BangumiSyncScreen: View {
         }
     }
 
-    /// 输入框里改了却没验证的令牌不能拿来同步：那一串还没被服务器认过。
     private var needsVerify: Bool {
         savedToken != tokenText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -320,7 +279,6 @@ struct BangumiSyncScreen: View {
     private var lastSyncLine: String {
         guard lastSyncAt > 0 else { return String(localized: "还没同步过") }
         let date = Date(timeIntervalSince1970: lastSyncAt)
-        // 语言固定中文（Camo 4914：跟着手机语言走会漏出「6:00 PM」）。
         let time = KazumiTimeText.clock(date)
         if Calendar.current.isDateInToday(date) { return String(localized: "上次同步 今天 \(time)") }
         if Calendar.current.isDateInYesterday(date) { return String(localized: "上次同步 昨天 \(time)") }
@@ -380,7 +338,6 @@ struct BangumiSyncScreen: View {
             do {
                 try await engine.saveToken(trimmed)
                 tokenText = trimmed
-                // 成功也走顶部 banner，几秒自收（Ato 6432）。
                 withAnimation(.snappy) {
                     banner = KazumiBannerState(
                         title: String(localized: "已连接 · \(engine.username)"),
@@ -389,7 +346,6 @@ struct BangumiSyncScreen: View {
                     )
                 }
             } catch {
-                // 失败走顶部 banner：一行说结论，一行说怎么办。
                 let reason = BangumiSyncEngine.describeError(error)
                 withAnimation(.snappy) {
                     banner = KazumiBannerState(
@@ -425,7 +381,6 @@ struct BangumiSyncScreen: View {
         Task {
             defer { action = nil }
             await engine.setEnabled(enabled)
-            // 打开时验证不过就保持关着，并把原因说清楚；不假装已经打开。
             if enabled, let lastError = engine.lastError {
                 lastSyncError = lastError
                 failed = true
@@ -435,7 +390,6 @@ struct BangumiSyncScreen: View {
 
     private func startSync() {
         guard !busy else { return }
-        // 输入框里改了却没验证的令牌不能拿来同步：那一串还没被服务器认过。
         guard !needsVerify else {
             lastSyncError = String(localized: "账号信息已修改，请先保存并测试。")
             return
@@ -456,7 +410,6 @@ struct BangumiSyncScreen: View {
                 lastSyncError = ""
                 lastSyncSummary = summary
                 message = nil
-                // 成功：进度条拉满，停 0.5 秒再收（Colo 2026-10-28）。
                 progress = 1
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 progress = nil

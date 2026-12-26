@@ -1,0 +1,12 @@
+APP_BUNDLE_ID = com.follow.clash
+APP_TEAM =
+// Signing of one machine, never committed: APP_BUNDLE_ID and APP_TEAM.
+#include? "Local.xcconfig"
+
+DEVELOPMENT_TEAM = $(APP_TEAM)
+APP_GROUP = group.$(APP_BUNDLE_ID)
+CODE_SIGN_STYLE = Automatic
+// The Core is built for Apple silicon simulators only.
+EXCLUDED_ARCHS[sdk=iphonesimulator*] = i386 x86_64
+CONCORD_LIB_DIR = $(SRCROOT)/../build/concord/$(PLATFORM_NAME)
+CONCORD_LDFLAGS = -framework ConcordCore -lresolv

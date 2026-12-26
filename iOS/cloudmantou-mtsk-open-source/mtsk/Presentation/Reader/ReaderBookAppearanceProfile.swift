@@ -44,9 +44,16 @@ struct ReaderBookAppearanceProfile: Codable, Equatable, Sendable {
     var mode: Mode
     var day: Variant
     var night: Variant
+    /// 日夜共用的壁纸索引；nil 表示无壁纸（只显示配色主题底色）。
+    var wallpaperIndex: Int?
+    /// 自定义壁纸的 UUID，跨设备恢复时用于重新匹配本机索引。
+    var wallpaperCustomID: String?
+    /// 非 nil 表示该方案已使用「独立壁纸槽」；旧方案为 nil，解析时按旧变体索引推导。
+    var wallpaperVersion: Int?
 
     private enum CodingKeys: String, CodingKey {
         case enabled, mode, day, night, layout
+        case wallpaperIndex, wallpaperCustomID, wallpaperVersion
     }
 
     private struct RawVariant: Codable {
@@ -55,11 +62,22 @@ struct ReaderBookAppearanceProfile: Codable, Equatable, Sendable {
         var layout: ReaderLayoutPreferences?
     }
 
-    init(enabled: Bool, mode: Mode, day: Variant, night: Variant) {
+    init(
+        enabled: Bool,
+        mode: Mode,
+        day: Variant,
+        night: Variant,
+        wallpaperIndex: Int? = nil,
+        wallpaperCustomID: String? = nil,
+        wallpaperVersion: Int? = nil
+    ) {
         self.enabled = enabled
         self.mode = mode
         self.day = day
         self.night = night
+        self.wallpaperIndex = wallpaperIndex
+        self.wallpaperCustomID = wallpaperCustomID
+        self.wallpaperVersion = wallpaperVersion
     }
 
     /// 兼容旧包仅包含 `day.layout` 或仅包含 `night.layout`（优先使用 `day.layout`，再回退顶层或 `night.layout`）。
@@ -79,6 +97,9 @@ struct ReaderBookAppearanceProfile: Codable, Equatable, Sendable {
         }
         day = Variant(themeIndex: rawDay.themeIndex, customThemeID: rawDay.customThemeID, layout: rawDay.layout ?? fallbackLayout)
         night = Variant(themeIndex: rawNight.themeIndex, customThemeID: rawNight.customThemeID, layout: rawNight.layout ?? fallbackLayout)
+        wallpaperIndex = try container.decodeIfPresent(Int.self, forKey: .wallpaperIndex)
+        wallpaperCustomID = try container.decodeIfPresent(String.self, forKey: .wallpaperCustomID)
+        wallpaperVersion = try container.decodeIfPresent(Int.self, forKey: .wallpaperVersion)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -87,6 +108,9 @@ struct ReaderBookAppearanceProfile: Codable, Equatable, Sendable {
         try container.encode(mode, forKey: .mode)
         try container.encode(day, forKey: .day)
         try container.encode(night, forKey: .night)
+        try container.encodeIfPresent(wallpaperIndex, forKey: .wallpaperIndex)
+        try container.encodeIfPresent(wallpaperCustomID, forKey: .wallpaperCustomID)
+        try container.encodeIfPresent(wallpaperVersion, forKey: .wallpaperVersion)
     }
 
     subscript(isDark: Bool) -> Variant {
@@ -136,19 +160,41 @@ struct ReaderBookAppearanceDraft: Identifiable, Sendable {
 struct BackupGlobalAppearanceRestoreFallback: Equatable, Sendable {
     var dayFellBack: Bool = false
     var nightFellBack: Bool = false
+    var wallpaperFellBack: Bool = false
+    /// 默认作用域（未启用单书 / 全局方案时）的日 / 夜自定义配色主题与自定义壁纸回退标记。
+    var standardDayFellBack: Bool = false
+    var standardNightFellBack: Bool = false
+    var standardWallpaperFellBack: Bool = false
 
-    var hasFallback: Bool { dayFellBack || nightFellBack }
+    var hasFallback: Bool {
+        dayFellBack || nightFellBack || wallpaperFellBack
+            || standardDayFellBack || standardNightFellBack || standardWallpaperFellBack
+    }
 
     var noticeMessage: String? {
+        var parts: [String] = []
         switch (dayFellBack, nightFellBack) {
         case (true, true):
-            return String(localized: "全局白天和夜间自定义背景在本机未找到对应资源，已自动回退为默认预设")
+            parts.append(String(localized: "全局白天和夜间自定义背景在本机未找到对应资源，已自动回退为默认预设"))
         case (true, false):
-            return String(localized: "全局白天自定义背景在本机未找到对应资源，已自动回退为默认预设")
+            parts.append(String(localized: "全局白天自定义背景在本机未找到对应资源，已自动回退为默认预设"))
         case (false, true):
-            return String(localized: "全局夜间自定义背景在本机未找到对应资源，已自动回退为默认预设")
+            parts.append(String(localized: "全局夜间自定义背景在本机未找到对应资源，已自动回退为默认预设"))
         case (false, false):
-            return nil
+            break
         }
+        if wallpaperFellBack {
+            parts.append(String(localized: "全局自定义壁纸在本机未找到对应资源，已自动回退为无壁纸"))
+        }
+        if standardDayFellBack {
+            parts.append(String(localized: "默认日间自定义配色主题在本机未找到对应资源，已自动回退为默认预设"))
+        }
+        if standardNightFellBack {
+            parts.append(String(localized: "默认夜间自定义配色主题在本机未找到对应资源，已自动回退为默认预设"))
+        }
+        if standardWallpaperFellBack {
+            parts.append(String(localized: "默认自定义壁纸在本机未找到对应资源，已自动回退为无壁纸"))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "；")
     }
 }

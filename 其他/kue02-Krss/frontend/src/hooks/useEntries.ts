@@ -445,6 +445,12 @@ export function useMarkAsRead() {
     onSuccess: (_, { id, read, skipInvalidate }) => {
       // Always update unread counts immediately
       queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
+      // issue #19：推荐视图角标（useRecommendedCount）等「共 N 条」计数缓存走服务端未读候选口径，
+      // 标已读后必须失效 `["entries", "count"]`；只碰计数查询、不碰列表缓存，不影响下面的延迟摘除。
+      // 必须放在 skipInvalidate 早退之前 —— 点开条目 / 滚动标已读走的就是 skipInvalidate:true。
+      if (read) {
+        queryClient.invalidateQueries({ queryKey: ["entries", "count"] });
+      }
       // 47-1：手动标已读时**不要当场把条目从「只看未读」列表里摘掉**。
       // 留到离开这个列表（resetKey 变）时由 useScrollMarkRead 统一清理；
       // 期间任何一次重拉丢掉的条目由 mergeDeferredRemovals 按原位插回。
@@ -523,6 +529,10 @@ export function useMarkManyAsRead() {
 
     onSuccess: (_, { ids, read, skipInvalidate }) => {
       queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
+      // issue #19：批量标已读（滚动标已读等）同样要失效推荐计数等计数缓存，且必须在 skipInvalidate 早退之前。
+      if (read) {
+        queryClient.invalidateQueries({ queryKey: ["entries", "count"] });
+      }
       // 47-1 同理：「批量标已读」也不要当场把条目从「只看未读」摘掉 ——
       // 与单条标已读一致，留到离开列表时由 useScrollMarkRead 统一清理。
       if (read) {
@@ -645,8 +655,12 @@ export function useMarkAllAsRead() {
         pages: { entries: Entry[] }[];
       }>({ queryKey: ["entries"] });
       for (const [queryKey, data] of queries) {
+        // issue #19：`getQueriesData(["entries"])` 按前缀也会命中 `["entries", "count", ...]`
+        // 等没有 pages 的查询（推荐计数键第 2 段是字符串 "count"）；不跳过会在这里抛
+        // TypeError 中断整个 onSuccess，连 unreadCounts / 计数失效都执行不到。
+        if (!data || !Array.isArray(data.pages)) continue;
         const params = queryKey[1] as EntryListParams | undefined;
-        if (!data || !matchesMarkAllScope(markParams, params)) continue;
+        if (!matchesMarkAllScope(markParams, params)) continue;
         const unreadIds = new Set<string>();
         for (const page of data.pages) {
           for (const entry of page.entries) {
@@ -672,6 +686,8 @@ export function useMarkAllAsRead() {
       queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
       // 已读/星标都是视图条件里会用到的字段，命中数要跟着刷新
       queryClient.invalidateQueries({ queryKey: ["viewCounts"] });
+      // issue #19：批量「全部已读」同样会让推荐未读候选数变化，计数缓存一并失效。
+      queryClient.invalidateQueries({ queryKey: ["entries", "count"] });
     },
   });
 }

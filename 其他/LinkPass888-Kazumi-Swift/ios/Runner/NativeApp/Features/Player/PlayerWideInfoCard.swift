@@ -1,16 +1,5 @@
-//
-//  PlayerWideInfoCard.swift
-//  Kazumi
-//
-//  从 PlayerScreen.swift 抽出：宽屏非全屏左栏下方番剧信息卡。
-//  PlayerScreen 只传标题、番剧 ID、信息缓存与集数；库条目、设置和
-//  主题色仍从同一 SwiftUI 环境读取，布局与文案不变。
-//
-
 import SwiftUI
 
-/// 宽屏非全屏（Duo 展开 / iPad / 手机横屏 / 桌面窗口）左栏视频下方的番剧信息区：
-/// 专注承载完整标题、评分、集数/开播信息、标签与可滚动简介；换源/追番/缓存操作统一置于右栏选集顶部就近操作。
 struct PlayerWideInfoCard: View {
     var title: String
     var bangumiID: Int
@@ -122,8 +111,6 @@ struct PlayerWideInfoCard: View {
         .padding(.horizontal, 16)
         .padding(.top, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        // 仅向下延伸至底部安全区，禁止向左侧（.leading）安全区外溢浅色背景，
-        // 保证手机横屏非全屏时左侧灵动岛安全区从顶到底保持完整纯黑，不会上黑下白漏出半截灵动岛。
         .background(Color(.systemBackground), ignoresSafeAreaEdges: .bottom)
     }
 }

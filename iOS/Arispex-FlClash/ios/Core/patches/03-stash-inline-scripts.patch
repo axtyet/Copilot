@@ -1,0 +1,12 @@
+--- a/crates/config/src/mitm/module/stash/mod.rs
++++ b/crates/config/src/mitm/module/stash/mod.rs
+@@ -36,7 +36,8 @@
+ pub(super) fn document(text: &str, lines: &[&str]) -> Option<ParsedDocument> {
+     let sectioned = lines
+         .iter()
+-        .any(|line| line.starts_with('[') && line.ends_with(']'));
++        .any(|line| line.starts_with('[') && line.ends_with(']'))
++        && text.lines().any(|line| line.starts_with('['));
+     if sectioned {
+         return None;
+     }

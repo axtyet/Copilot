@@ -1,6 +1,7 @@
 package node
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -85,7 +86,7 @@ func TestParseSingBoxProviderConfig(t *testing.T) {
 	}
 	tw := byName["TW"]
 	if tw.Server != "tw.example.com" || tw.Port != 443 || !tw.UDPOverTCP || tw.ShadowTLS == nil ||
-		*tw.ShadowTLS != (ShadowTLS{Version: 3, Password: "stls-secret", SNI: "www.microsoft.com", Fingerprint: "safari"}) {
+		!reflect.DeepEqual(*tw.ShadowTLS, ShadowTLS{Version: 3, Password: "stls-secret", SNI: "www.microsoft.com", Fingerprint: "safari"}) {
 		t.Errorf("shadowsocks over shadowtls: %+v %+v", tw, tw.ShadowTLS)
 	}
 	warp := byName["WARP"]

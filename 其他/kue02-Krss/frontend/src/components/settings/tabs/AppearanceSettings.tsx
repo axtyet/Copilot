@@ -31,18 +31,19 @@ import {
   type UnreadStyle,
   type ViewSwitcherStyle,
   type ViewSwitcherOverflow,
-  type RadiusPreset,
   UI_SCALE_MIN,
   UI_SCALE_MAX,
   UI_SCALE_PRESETS,
   normalizeUiScale,
+  normalizeComponentRadius,
+  COMPONENT_RADIUS_MIN,
+  COMPONENT_RADIUS_MAX,
+  COMPONENT_RADIUS_DEFAULT,
 } from "@/hooks/useUISettings";
 import { useReadDecisionSetting } from "@/hooks/useReadDecisionSetting";
 import { READ_DECISION_OPTIONS, type ReadDecision } from "@/lib/read-decision";
 import { AccentColorPicker } from "@/components/settings/tabs/AccentColorPicker";
 import { UnreadBadgeCustomizer } from "@/components/settings/tabs/UnreadBadgeCustomizer";
-import { EntryToolbarSettings } from "@/components/settings/tabs/EntryToolbarSettings";
-import { normalizeEntryToolbar } from "@/lib/entry-toolbar";
 import { FontManagerDialog } from "@/components/settings/FontManagerDialog";
 import { FontPairSelector } from "@/components/settings/FontPairSelector";
 import { ReadingAppearancePreviewCard } from "@/components/settings/ReadingAppearancePreviewCard";
@@ -73,6 +74,7 @@ import {
   Label,
   NumberField,
   Skeleton,
+  Slider,
   Spinner,
 } from "@heroui/react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -95,7 +97,6 @@ import {
   Globe,
   LayoutGrid,
   Palette,
-  PanelTop,
   Search,
   Shapes,
   SlidersHorizontal,
@@ -641,6 +642,8 @@ function SettingRow({
   hint,
   hintMode = "auto",
   controlClassName,
+  rowClassName,
+  labelClassName,
 }: {
   label: string;
   children: ReactNode;
@@ -651,6 +654,10 @@ function SettingRow({
   hintMode?: "auto" | "inline" | "tooltip";
   /** 右侧控件包裹层附加类名（如窄屏时允许换行/收缩） */
   controlClassName?: string;
+  /** 设置行根节点附加类名（如多行控件时顶部对齐） */
+  rowClassName?: string;
+  /** 左侧标签包裹层附加类名（如与多行控件首行对齐） */
+  labelClassName?: string;
 }) {
   const showHintTooltip =
     !!hint &&
@@ -663,10 +670,11 @@ function SettingRow({
       className={cn(
         "flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-1 py-2.5",
         disabled && "opacity-60",
+        rowClassName,
       )}
       aria-disabled={disabled || undefined}
     >
-      <div className="text-sm text-foreground">
+      <div className={cn("text-sm text-foreground", labelClassName)}>
         {label}
         {showHintTooltip && (
           <InfoHint className="-ml-0.5 align-middle" text={hint!} />
@@ -688,6 +696,14 @@ function SettingRow({
   );
 }
 
+/** 形状 · 圆角基准滑杆刻度（0 / 8 默认 / 16 / 24px） */
+const COMPONENT_RADIUS_MARKS = [
+  COMPONENT_RADIUS_MIN,
+  COMPONENT_RADIUS_DEFAULT,
+  16,
+  COMPONENT_RADIUS_MAX,
+] as const;
+
 export function AppearanceSettings() {
   const { t } = useTranslation();
   const {
@@ -706,9 +722,7 @@ export function AppearanceSettings() {
   const [detailsOpenView, setDetailsOpenView] = useState<ListViewType | null>(
     null,
   );
-  // 分类视图 / 文章工具栏收拢成入口弹层；移动端样式折叠卡默认收起
-  const [categoryModalOpen, setCategoryModalOpen] = useState(false);
-  const [toolbarModalOpen, setToolbarModalOpen] = useState(false);
+  // 移动端样式折叠卡默认收起
   const [mobileStylesOpen, setMobileStylesOpen] = useState(false);
   // 待删除的导入主题 id（null = 未弹出确认框）；用受控 AlertDialog 代替 window.confirm。
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -742,20 +756,17 @@ export function AppearanceSettings() {
   const fetchReadableByView = useUISettingKey("fetchReadableByView");
   // 进视口预载恒开、并发固定 5（两项设置均已移除）
   const expandLongByView = useUISettingKey("expandLongByView");
-  const reduceMotion = useUISettingKey("reduceMotion");
   const mobileSidebarShowViews = useUISettingKey("mobileSidebarShowViews");
   const mobileEntryMenuPlacement = useUISettingKey("mobileEntryMenuPlacement");
   const mobileSwipeActionStyle = useUISettingKey("mobileSwipeActionStyle");
-  const showLineNumbers = useUISettingKey("showLineNumbers");
   const uiScale = useUISettingKey("uiScale");
   const uiFontFamily = (useUISettingKey("uiFontFamily") as string) ?? "";
   const uiFontFamilyCjk = useUISettingKey("uiFontFamilyCjk") as
     | string
     | undefined;
   const quoteStyle = useUISettingKey("quoteStyle");
-  const componentRadius = useUISettingKey("componentRadius");
-  const fieldRadius = useUISettingKey("fieldRadius");
-  const iconRadius = useUISettingKey("iconRadius");
+  const componentRadiusRaw = useUISettingKey("componentRadius");
+  const componentRadius = normalizeComponentRadius(componentRadiusRaw);
   const unreadStyle = useUISettingKey("unreadStyle");
   const sidebarFeedAppearance = useUISettingKey("sidebarFeedAppearance");
   const viewSwitcherStyle = useUISettingKey("viewSwitcherStyle");
@@ -776,13 +787,9 @@ export function AppearanceSettings() {
   const {
     setFetchReadableForView,
     setExpandLongForView,
-    setReduceMotion,
-    setShowLineNumbers,
     setUiScale,
     setQuoteStyle,
     setComponentRadius,
-    setFieldRadius,
-    setIconRadius,
     setUnreadStyle,
     setSidebarFeedAppearance,
     setTimelineGranularityForView,
@@ -810,8 +817,6 @@ export function AppearanceSettings() {
   const expVisibility = resolveExperimentalLayoutVisibility({
     experimentalFeaturesEnabled: useUISettingKey("experimentalFeaturesEnabled"),
     experimentalPictureHover: useUISettingKey("experimentalPictureHover"),
-    experimentalPictureWall: useUISettingKey("experimentalPictureWall"),
-    experimentalArticleHover: useUISettingKey("experimentalArticleHover"),
     experimentalArticleRows: useUISettingKey("experimentalArticleRows"),
   });
   const hoverRowHeight = useUISettingKey("hoverRowHeight");
@@ -840,12 +845,6 @@ export function AppearanceSettings() {
   /** 29-1：通知视图正文放哪儿（false = 卡片内现状 / true = 悬停浮块） */
   const notificationBodyOnHoverRaw = useUISettingKey("notificationBodyOnHover");
   const notificationBodyOnHover = notificationBodyOnHoverRaw ?? false;
-  /** 文章工具栏收拢成一行后，入口行要显示「拖拽排序 · N 项」 */
-  const entryToolbarStored = useUISettingKey("entryToolbar");
-  const entryToolbarCount = useMemo(
-    () => normalizeEntryToolbar(entryToolbarStored).length,
-    [entryToolbarStored],
-  );
 
   const themeOptions = useMemo(
     () => [
@@ -1049,33 +1048,6 @@ export function AppearanceSettings() {
     [t, RecommendedIcon],
   );
 
-  /**
-   * 18 批：圆角档位 —— **三个旋钮共用同一套刻度**，值照 HeroUI 官方刻度
-   * （`--radius`: .5rem ⇒ 直角 0 / XS 2 / SM 4 / 默认 8 / LG 10 / XL 12 / 全圆）。
-   * 只有「默认档」的文案各自不同：组件圆角默认 = 出厂 8px；表单圆角默认 = 跟随组件（×1.5）；
-   * 订阅图标默认 = 跟随组件（各处既有的 3/4px，12-18 用户要求与组件分开设）。
-   */
-  const radiusScale = [
-    { value: "none", label: t("appearance_shape.radius_none") },
-    { value: "xs", label: t("appearance_shape.radius_xs") },
-    { value: "sm", label: t("appearance_shape.radius_sm") },
-    { value: "lg", label: t("appearance_shape.radius_lg") },
-    { value: "xl", label: t("appearance_shape.radius_xl") },
-    { value: "full", label: t("appearance_shape.radius_full") },
-  ];
-  const componentRadiusOptions = [
-    { value: "default", label: t("appearance_shape.radius_default_component") },
-    ...radiusScale,
-  ];
-  const fieldRadiusOptions = [
-    { value: "default", label: t("appearance_shape.radius_default_field") },
-    ...radiusScale,
-  ];
-  const iconRadiusOptions = [
-    { value: "default", label: t("appearance_shape.radius_default_icon") },
-    ...radiusScale,
-  ];
-
   const subtabsBodyRef = useRef<HTMLDivElement>(null);
 
   return (
@@ -1176,45 +1148,59 @@ export function AppearanceSettings() {
           </SettingRow>
         </div>
       </SectionCard>
-      {/* 形状 —— 圆角（18 批：组件 / 表单 / 订阅图标 三个旋钮，档位照 HeroUI 官方刻度） */}
+      {/* 形状 —— 圆角（第五批 J 项三合一重做：0–24px 可拖拽滑杆，默认 8px 保持旧版默认观感） */}
       <SectionCard
         icon={<Shapes className="size-4" strokeWidth={1.75} />}
         title={t("appearance_shape.title")}
         description={t("appearance_shape.description")}
+        descriptionMode="inline"
       >
         <div className="divide-y divide-border/50">
-          <SettingRow label={t("appearance_shape.component_radius")}>
-            <Select
-              className="w-56 shrink-0"
-              ariaLabel={t("appearance_shape.component_radius")}
-              value={componentRadius}
-              onChange={(value) => setComponentRadius(value as RadiusPreset)}
-              options={componentRadiusOptions}
-            />
-          </SettingRow>
-          <SettingRow label={t("appearance_shape.field_radius")}>
-            <Select
-              className="w-56 shrink-0"
-              ariaLabel={t("appearance_shape.field_radius")}
-              value={fieldRadius}
-              onChange={(value) => setFieldRadius(value as RadiusPreset)}
-              options={fieldRadiusOptions}
-            />
-          </SettingRow>
-          <SettingRow label={t("appearance_shape.icon_radius")}>
-            <Select
-              className="w-56 shrink-0"
-              ariaLabel={t("appearance_shape.icon_radius")}
-              value={iconRadius}
-              onChange={(value) => setIconRadius(value as RadiusPreset)}
-              options={iconRadiusOptions}
-            />
+          <SettingRow
+            label={t("appearance_shape.radius")}
+            controlClassName="w-full sm:w-72"
+          >
+            <div className="flex w-full items-start gap-3">
+              <div className="min-w-0 flex-1">
+                <Slider
+                  className="w-full"
+                  minValue={COMPONENT_RADIUS_MIN}
+                  maxValue={COMPONENT_RADIUS_MAX}
+                  step={1}
+                  value={componentRadius}
+                  onChange={(value) =>
+                    setComponentRadius(
+                      Array.isArray(value) ? (value[0] ?? componentRadius) : value,
+                    )
+                  }
+                  aria-label={t("appearance_shape.radius")}
+                >
+                  {/* HeroUI v3 的 Slider 必须自己挂 Track/Fill/Thumb，只写 props 会渲染成空轨道 */}
+                  <Slider.Track>
+                    <Slider.Fill />
+                    <Slider.Thumb />
+                  </Slider.Track>
+                </Slider>
+                <div
+                  aria-hidden
+                  data-testid="appearance-radius-scale"
+                  className="mt-0.5 flex justify-between px-1 text-[10px] tabular-nums text-muted-foreground"
+                >
+                  {COMPONENT_RADIUS_MARKS.map((mark) => (
+                    <span key={mark}>{mark}</span>
+                  ))}
+                </div>
+              </div>
+              <span className="w-10 shrink-0 pt-0.5 text-right text-xs tabular-nums text-muted-foreground">
+                {componentRadius}px
+              </span>
+            </div>
           </SettingRow>
         </div>
 
         {/*
-          实时预览（照 HeroUI 主题页那套）：三个旋钮写的是 CSS 变量（--radius / --field-radius /
-          --ui-icon-radius），所以这里**不需要任何联动代码** —— 旋钮一改，下面这几个现成组件当场跟着变。
+          实时预览（照 HeroUI 主题页那套）：旋钮写的是 CSS 变量（--radius / --field-radius /
+          --ui-icon-radius），所以这里**不需要任何联动代码** —— 档位一切，下面这几个现成组件当场跟着变。
           预览是只读的（不可点、不进 Tab 序），点它不会改任何设置。
         */}
         <div className="relative mt-3 overflow-hidden rounded-2xl border border-border/60 bg-secondary/20 p-3">
@@ -1250,8 +1236,8 @@ export function AppearanceSettings() {
                 { value: "preview", label: t("appearance_shape.preview_select") },
               ]}
             />
-            {/* 卡片照 HeroUI 自己的规则：`min(32px, var(--radius-3xl))`（card.css 就是这条），
-                所以它跟着「组件圆角」走、并且在 XL 那档封顶在 32px */}
+            {/* 卡片照 HeroUI card.css 的原生规则 `min(32px, var(--radius-3xl))`：
+                基准 8px → 24px（旧版默认观感），12px 起随基准拉大但封顶 32px */}
             <div
               className="border border-border bg-card px-3 py-2 text-xs"
               style={{ borderRadius: "min(32px, var(--radius-3xl))" }}
@@ -1348,9 +1334,13 @@ export function AppearanceSettings() {
           <SettingRow
             label={t("appearance_reading.ui_font")}
             hint={t("appearance_reading.ui_font_hint")}
+            controlClassName="w-full min-w-0 max-w-full flex-wrap sm:w-auto sm:flex-1 sm:justify-end"
+            rowClassName="sm:items-start"
+            labelClassName="sm:flex sm:h-9 sm:items-center"
           >
-            <div className="flex w-full min-w-0 flex-col gap-1 sm:w-72">
+            <div className="flex w-full min-w-0 sm:w-auto">
               <FontPairSelector
+                variant="inline"
                 value={{
                   fontFamily: uiFontFamily,
                   fontFamilyCjk: uiFontFamilyCjk,
@@ -1439,104 +1429,9 @@ export function AppearanceSettings() {
               ]}
             />
           </SettingRow>
-          <SettingRow label={t("appearance_reading.code_line_numbers")}>
-            <SegmentedControl
-              className="shrink-0"
-              value={showLineNumbers ? "on" : "off"}
-              onValueChange={(value) => setShowLineNumbers(value === "on")}
-              options={[
-                { value: "off", label: t("appearance_view.off") },
-                { value: "on", label: t("appearance_view.on") },
-              ]}
-            />
-          </SettingRow>
-        </div>
-
-        <GroupLabel>{t("appearance_reading.group_performance")}</GroupLabel>
-        <div className="divide-y divide-border/50">
-          {/* 预载并发数已删除（固定为 5）；减少动态效果保留下线提示后再删 */}
-          <p className="px-1 py-2.5 text-xs leading-relaxed text-muted-foreground">
-            {t("appearance_reading.reduce_motion_deprecation")}
-            <a
-              href="https://github.com/kue02/Krss/issues"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-medium text-primary underline underline-offset-2 transition-colors hover:text-primary/80"
-            >
-              {t("appearance_reading.reduce_motion_deprecation_link")}
-            </a>
-            {t("appearance_reading.reduce_motion_deprecation_suffix")}
-          </p>
-          <SettingRow label={t("appearance_reading.reduce_motion")}>
-            <SegmentedControl
-              className="shrink-0"
-              value={reduceMotion ? "on" : "off"}
-              onValueChange={(value) => setReduceMotion(value === "on")}
-              options={[
-                { value: "off", label: t("appearance_view.off") },
-                { value: "on", label: t("appearance_view.on") },
-              ]}
-            />
-          </SettingRow>
         </div>
 
       </SectionCard>
-      {/* 文章工具栏（第二批收拢：一行入口 + 弹层编辑） */}
-      <SectionCard
-        icon={<PanelTop className="size-4" strokeWidth={1.75} />}
-        title={t("appearance_reading.entry_toolbar_title")}
-      >
-        <div className="divide-y divide-border/50">
-          <SettingRow
-            label={t("appearance_reading.entry_toolbar_summary", {
-              count: entryToolbarCount,
-            })}
-            hint={t("appearance_reading.entry_toolbar_row_hint")}
-          >
-            <Button
-              size="sm"
-              variant="tertiary"
-              onPress={() => setToolbarModalOpen(true)}
-              data-testid="appearance-toolbar-manage-button"
-            >
-              {t("appearance_reading.entry_toolbar_manage")}
-            </Button>
-          </SettingRow>
-        </div>
-      </SectionCard>
-      <Dialog open={toolbarModalOpen} onOpenChange={setToolbarModalOpen}>
-        <DialogContent
-          className="flex max-h-[85vh] w-[620px] max-w-[92vw] flex-col gap-0 overflow-hidden p-0 max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:max-h-[85dvh] max-sm:w-full max-sm:max-w-none max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-b-none"
-          onInteractOutside={(event) => event.preventDefault()}
-          onFocusOutside={(event) => event.preventDefault()}
-        >
-          <div className="flex shrink-0 items-start gap-3 border-b border-border/50 px-5 py-4">
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-              <PanelTop className="size-5" strokeWidth={1.75} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <DialogTitle className="text-base font-semibold">
-                {t("appearance_reading.entry_toolbar_title")}
-              </DialogTitle>
-              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                {t("appearance_reading.entry_toolbar_description")}
-              </p>
-            </div>
-          </div>
-          <div
-            className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
-            data-testid="appearance-toolbar-modal"
-          >
-            <EntryToolbarSettings />
-          </div>
-          <div className="flex shrink-0 justify-end border-t border-border/50 px-5 py-3">
-            <Button variant="ghost" onPress={() => setToolbarModalOpen(false)}>
-              {t("actions.close")}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-
       {/* 移动端样式（第二批收拢：阅读子标签内折叠卡，默认收起） */}
       <section
         className="overflow-hidden rounded-2xl border border-border/60 bg-card/30 shadow-nf-sm"
@@ -1651,7 +1546,7 @@ export function AppearanceSettings() {
 
       {subTab === "views" && (
         <>
-      {/* 视图切换（第二批：从「阅读」子标签挪到「视图」；样式与滑动方式仍分两行，不做合并） */}
+      {/* 视图切换：样式（经典/面板）与滑动方式在同一张卡；滑动方式仅经典样式渲染，面板时整行隐藏，切回经典沿用上次选择 */}
       <SectionCard
         icon={<LayoutGrid className="size-4" strokeWidth={1.75} />}
         title={t("appearance_view.view_switcher_title")}
@@ -1680,41 +1575,47 @@ export function AppearanceSettings() {
               ]}
             />
           </SettingRow>
-          <SettingRow
-            label={t("appearance_reading.view_switcher_overflow")}
-            hint={t("appearance_reading.view_switcher_overflow_hint")}
-          >
-            <SegmentedControl
-              className="shrink-0"
-              value={
-                viewSwitcherOverflow === "scroll"
-                  ? "scroll"
-                  : viewSwitcherOverflow === "squeeze"
-                    ? "squeeze"
-                    : "wrap"
-              }
-              onValueChange={(value) =>
-                setUISetting(
-                  "viewSwitcherOverflow",
-                  value as ViewSwitcherOverflow,
-                )
-              }
-              options={[
-                {
-                  value: "scroll",
-                  label: t("appearance_reading.view_switcher_overflow_scroll"),
-                },
-                {
-                  value: "squeeze",
-                  label: t("appearance_reading.view_switcher_overflow_squeeze"),
-                },
-                {
-                  value: "wrap",
-                  label: t("appearance_reading.view_switcher_overflow_wrap"),
-                },
-              ]}
-            />
-          </SettingRow>
+          {viewSwitcherStyle !== "panel" && (
+            <SettingRow
+              label={t("appearance_reading.view_switcher_overflow")}
+              hint={t("appearance_reading.view_switcher_overflow_hint")}
+            >
+              <SegmentedControl
+                className="shrink-0"
+                value={
+                  viewSwitcherOverflow === "scroll"
+                    ? "scroll"
+                    : viewSwitcherOverflow === "squeeze"
+                      ? "squeeze"
+                      : "wrap"
+                }
+                onValueChange={(value) =>
+                  setUISetting(
+                    "viewSwitcherOverflow",
+                    value as ViewSwitcherOverflow,
+                  )
+                }
+                options={[
+                  {
+                    value: "scroll",
+                    label: t(
+                      "appearance_reading.view_switcher_overflow_scroll",
+                    ),
+                  },
+                  {
+                    value: "squeeze",
+                    label: t(
+                      "appearance_reading.view_switcher_overflow_squeeze",
+                    ),
+                  },
+                  {
+                    value: "wrap",
+                    label: t("appearance_reading.view_switcher_overflow_wrap"),
+                  },
+                ]}
+              />
+            </SettingRow>
+          )}
         </div>
       </SectionCard>
 
@@ -1858,13 +1759,9 @@ export function AppearanceSettings() {
                   <SettingRow
                     label={t("appearance_view.article_layout")}
                     hint={
-                      articleLayout === "hover" && !expVisibility.articleHover
+                      articleLayout === "rows" && !expVisibility.articleRows
                         ? t("appearance_view.experimental_disabled_hint")
-                        : articleLayout === "rows" && !expVisibility.articleRows
-                          ? t("appearance_view.experimental_disabled_hint")
-                          : expVisibility.articleHover && articleLayout === "hover"
-                            ? t("appearance_view.article_layout_hover_hint")
-                            : undefined
+                        : undefined
                     }
                   >
                     <SegmentedControl
@@ -1882,20 +1779,12 @@ export function AppearanceSettings() {
                           value: "inoreader",
                           label: t("appearance_view.article_layout_inoreader"),
                         },
-                        // 实验布局批：缩略图列表 / 悬停正文入口仅在实验开关打开时出现；关闭即隐藏，不因当前正选中而泄漏
+                        // 实验布局批：缩略图列表入口仅在实验开关打开时出现；关闭即隐藏，不因当前正选中而泄漏
                         ...(expVisibility.articleRows
                           ? [
                               {
                                 value: "rows",
                                 label: t("appearance_view.article_layout_rows"),
-                              },
-                            ]
-                          : []),
-                        ...(expVisibility.articleHover
-                          ? [
-                              {
-                                value: "hover",
-                                label: t("appearance_view.article_layout_hover"),
                               },
                             ]
                           : []),
@@ -1923,10 +1812,8 @@ export function AppearanceSettings() {
                   <SettingRow
                     label={t("appearance_view.picture_layout")}
                     hint={
-                      (resolvedPictureLayout === "hover" &&
-                        !expVisibility.pictureHover) ||
-                      (resolvedPictureLayout === "wall" &&
-                        !expVisibility.pictureWall)
+                      resolvedPictureLayout === "hover" &&
+                      !expVisibility.pictureHover
                         ? t("appearance_view.experimental_disabled_hint")
                         : undefined
                     }
@@ -1935,27 +1822,19 @@ export function AppearanceSettings() {
                       className="shrink-0"
                       value={resolvedPictureLayout}
                       onValueChange={(value) =>
-                        setPictureLayout(value as "grid" | "hover" | "wall")
+                        setPictureLayout(value as "grid" | "hover")
                       }
                       options={[
                         {
                           value: "grid",
                           label: t("appearance_view.picture_layout_grid"),
                         },
-                        // 实验布局批：hover/wall 入口仅在实验开关打开时出现；关闭即隐藏，不因当前正选中而泄漏
+                        // 实验布局批：hover 入口仅在实验开关打开时出现；关闭即隐藏，不因当前正选中而泄漏
                         ...(expVisibility.pictureHover
                           ? [
                               {
                                 value: "hover",
                                 label: t("appearance_view.picture_layout_hover"),
-                              },
-                            ]
-                          : []),
-                        ...(expVisibility.pictureWall
-                          ? [
-                              {
-                                value: "wall",
-                                label: t("appearance_view.picture_layout_wall"),
                               },
                             ]
                           : []),
@@ -2025,7 +1904,9 @@ export function AppearanceSettings() {
                 hint={
                   activeView === "video" || activeView === "podcast"
                     ? t("appearance_view.read_decision_hint_media")
-                    : t("appearance_view.read_decision_hint")
+                    : activeView === "recommended"
+                      ? t("appearance_view.read_decision_hint_recommended")
+                      : t("appearance_view.read_decision_hint")
                 }
                 controlClassName="min-w-0 max-w-full"
               >
@@ -2484,181 +2365,134 @@ export function AppearanceSettings() {
         </div>
       </SectionCard>
 
-      {/* 分类视图（第二批收拢：一行入口 + 弹层编辑） */}
+      {/* 分类视图：不弹层，直接平铺在分类视图卡片下面，拖拽排序 / 隐藏 / 重新添加 */}
       <SectionCard
         icon={<ArrowUpDown className="size-4" strokeWidth={1.75} />}
         title={t("settings.appearance_categories")}
+        description={t("settings.appearance_categories_description")}
       >
-        <div className="divide-y divide-border/50">
-          <SettingRow
-            label={t("settings.appearance_categories_summary", {
-              count: orderedTypes.length,
-            })}
-            hint={t("settings.appearance_categories_description")}
-          >
-            <Button
-              size="sm"
-              variant="tertiary"
-              onPress={() => setCategoryModalOpen(true)}
-              data-testid="appearance-category-manage-button"
+        <div className="space-y-3 py-2" data-testid="appearance-category-panel">
+          {/* 可拖拽排序的 chips：单行横滑（不换行），避免 framer-motion `axis="x"`
+              跨行只按 x 比对导致的重排错位；chips `shrink-0` 不被压缩。 */}
+          <div className="relative">
+            <div
+              ref={categoryListRef}
+              data-testid="appearance-category-list"
+              className="flex gap-2 overflow-x-auto overscroll-x-contain px-1 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
-              {t("settings.appearance_categories_manage")}
-            </Button>
-          </SettingRow>
+              <Reorder.Group
+                axis="x"
+                values={orderedTypes}
+                onReorder={handleReorder}
+                className="flex gap-2"
+                aria-label={t("settings.appearance_categories")}
+              >
+                {orderedTypes.map((type) => {
+                  const meta = contentTypeMeta[type];
+                  const isOnlyOne = orderedTypes.length <= 1;
+                  return (
+                    <Reorder.Item
+                      key={type}
+                      value={type}
+                      data-type={type}
+                      drag="x"
+                      dragElastic={0}
+                      dragTransition={{ bounceStiffness: 600, bounceDamping: 50 }}
+                      transition={{ duration: 0.15 }}
+                      className={cn(
+                        "flex shrink-0 cursor-grab items-center gap-2 rounded-[var(--radius)] border border-border/70 bg-card px-2.5 py-1.5",
+                        "hover:border-border hover:bg-secondary/40",
+                        "active:cursor-grabbing active:shadow-nf-sm active:z-10",
+                      )}
+                      aria-roledescription={t("settings.appearance_drag")}
+                    >
+                      {/* Icon */}
+                      <span className="text-muted-foreground">{meta.icon}</span>
+                      {/* Label */}
+                      <span className="text-sm font-medium">{meta.label}</span>
+                      {/* Hide button */}
+                      {!isOnlyOne && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRemoveType(type);
+                          }}
+                          className={cn(
+                            "ml-0.5 flex size-5 items-center justify-center rounded-[var(--radius)]",
+                            "text-muted-foreground/50 transition-colors",
+                            "hover:bg-destructive/10 hover:text-destructive",
+                          )}
+                          title={t("settings.appearance_hide")}
+                        >
+                          <EyeOffIcon className="size-3.5" />
+                        </button>
+                      )}
+                    </Reorder.Item>
+                  );
+                })}
+              </Reorder.Group>
+            </div>
+            {categoryScroll.left ? (
+              <span
+                aria-hidden="true"
+                data-testid="appearance-category-arrow-left"
+                className="pointer-events-none absolute left-0.5 top-1/2 -translate-y-1/2 text-muted-foreground/70"
+              >
+                <ChevronLeft className="size-3.5" />
+              </span>
+            ) : null}
+            {categoryScroll.right ? (
+              <span
+                aria-hidden="true"
+                data-testid="appearance-category-arrow-right"
+                className="pointer-events-none absolute right-0.5 top-1/2 -translate-y-1/2 text-muted-foreground/70"
+              >
+                <ChevronRight className="size-3.5" />
+              </span>
+            ) : null}
+          </div>
+
+          {/* Hidden types */}
+          {disabledContentTypes.length > 0 && (
+            <div className="border-t border-border/50 pt-3">
+              <div className="mb-2 px-1 text-xs text-muted-foreground">
+                {t("settings.appearance_hidden")}
+              </div>
+              <div
+                data-testid="appearance-category-hidden"
+                className="flex flex-wrap gap-2 px-1"
+              >
+                {disabledContentTypes.map((type) => {
+                  const meta = contentTypeMeta[type];
+                  return (
+                    <button
+                      key={type}
+                      type="button"
+                      data-type={type}
+                      onClick={() => handleAddType(type)}
+                      className={cn(
+                        "flex items-center gap-2 rounded-[var(--radius)] border border-dashed border-border/60 px-2.5 py-1.5",
+                        "text-muted-foreground transition-colors",
+                        "hover:border-primary/50 hover:bg-primary/5 hover:text-foreground",
+                      )}
+                    >
+                      <span>{meta.icon}</span>
+                      <span className="text-sm font-medium">{meta.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {orderedTypes.length <= 1 && (
+            <div className="px-1 text-xs text-muted-foreground">
+              {t("settings.appearance_keep_one")}
+            </div>
+          )}
         </div>
       </SectionCard>
-      <Dialog open={categoryModalOpen} onOpenChange={setCategoryModalOpen}>
-        <DialogContent
-          className="flex max-h-[85vh] w-[560px] max-w-[92vw] flex-col gap-0 overflow-hidden p-0 max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:max-h-[85dvh] max-sm:w-full max-sm:max-w-none max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-b-none"
-          onInteractOutside={(event) => event.preventDefault()}
-          onFocusOutside={(event) => event.preventDefault()}
-        >
-          <div className="flex shrink-0 items-start gap-3 border-b border-border/50 px-5 py-4">
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-              <ArrowUpDown className="size-5" strokeWidth={1.75} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <DialogTitle className="text-base font-semibold">
-                {t("settings.appearance_categories")}
-              </DialogTitle>
-              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                {t("settings.appearance_categories_description")}
-              </p>
-            </div>
-          </div>
-          <div
-            className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
-            data-testid="appearance-category-modal"
-          >
-            <div className="space-y-3">
-              {/* 可拖拽排序的 chips：单行横滑（不换行），避免 framer-motion `axis="x"`
-                  跨行只按 x 比对导致的重排错位；chips `shrink-0` 不被压缩。 */}
-              <div className="relative">
-                <div
-                  ref={categoryListRef}
-                  data-testid="appearance-category-list"
-                  className="flex gap-2 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-                >
-                  <Reorder.Group
-                    axis="x"
-                    values={orderedTypes}
-                    onReorder={handleReorder}
-                    className="flex gap-2"
-                    aria-label={t("settings.appearance_categories")}
-                  >
-                  {orderedTypes.map((type) => {
-                    const meta = contentTypeMeta[type];
-                    const isOnlyOne = orderedTypes.length <= 1;
-                    return (
-                      <Reorder.Item
-                        key={type}
-                        value={type}
-                        data-type={type}
-                        drag="x"
-                        dragElastic={0}
-                        dragTransition={{ bounceStiffness: 600, bounceDamping: 50 }}
-                        transition={{ duration: 0.15 }}
-                        className={cn(
-                          "flex shrink-0 cursor-grab items-center gap-2 rounded-[var(--radius)] border border-border/60 bg-card/60 px-3 py-2 shadow-nf-sm",
-                          "hover:border-border hover:bg-card",
-                          "active:cursor-grabbing active:shadow-md active:z-10",
-                        )}
-                        aria-roledescription={t("settings.appearance_drag")}
-                      >
-                        {/* Icon */}
-                        <span className="text-muted-foreground">{meta.icon}</span>
-                        {/* Label */}
-                        <span className="text-sm font-medium">{meta.label}</span>
-                        {/* Hide button */}
-                        {!isOnlyOne && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleRemoveType(type);
-                            }}
-                            className={cn(
-                              "ml-1 flex size-5 items-center justify-center rounded-[var(--radius)]",
-                              "text-muted-foreground/50 transition-colors",
-                              "hover:bg-destructive/10 hover:text-destructive",
-                            )}
-                            title={t("settings.appearance_hide")}
-                          >
-                            <EyeOffIcon className="size-3.5" />
-                          </button>
-                        )}
-                      </Reorder.Item>
-                    );
-                  })}
-                </Reorder.Group>
-                </div>
-                {categoryScroll.left ? (
-                  <span
-                    aria-hidden="true"
-                    data-testid="appearance-category-arrow-left"
-                    className="pointer-events-none absolute left-0.5 top-1/2 -translate-y-1/2 text-muted-foreground/70"
-                  >
-                    <ChevronLeft className="size-3.5" />
-                  </span>
-                ) : null}
-                {categoryScroll.right ? (
-                  <span
-                    aria-hidden="true"
-                    data-testid="appearance-category-arrow-right"
-                    className="pointer-events-none absolute right-0.5 top-1/2 -translate-y-1/2 text-muted-foreground/70"
-                  >
-                    <ChevronRight className="size-3.5" />
-                  </span>
-                ) : null}
-              </div>
-
-              {/* Hidden types */}
-              {disabledContentTypes.length > 0 && (
-                <div>
-                  <div className="mb-2 text-xs text-muted-foreground">
-                    {t("settings.appearance_hidden")}
-                  </div>
-                  <div
-                    data-testid="appearance-category-hidden"
-                    className="flex flex-wrap gap-2"
-                  >
-                    {disabledContentTypes.map((type) => {
-                      const meta = contentTypeMeta[type];
-                      return (
-                        <button
-                          key={type}
-                          type="button"
-                          data-type={type}
-                          onClick={() => handleAddType(type)}
-                          className={cn(
-                            "flex items-center gap-2 rounded-[var(--radius)] border border-dashed border-border/50 px-3 py-2",
-                            "text-muted-foreground/60 transition-colors",
-                            "hover:border-primary/50 hover:bg-primary/5 hover:text-foreground",
-                          )}
-                        >
-                          <span>{meta.icon}</span>
-                          <span className="text-sm font-medium">{meta.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {orderedTypes.length <= 1 && (
-                <div className="text-xs text-muted-foreground">
-                  {t("settings.appearance_keep_one")}
-                </div>
-              )}
-            </div>
-          </div>
-          <div className="flex shrink-0 justify-end border-t border-border/50 px-5 py-3">
-            <Button variant="ghost" onPress={() => setCategoryModalOpen(false)}>
-              {t("actions.close")}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
 
         </>
       )}

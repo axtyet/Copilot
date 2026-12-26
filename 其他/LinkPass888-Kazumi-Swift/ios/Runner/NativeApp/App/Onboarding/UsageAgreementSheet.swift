@@ -1,10 +1,3 @@
-//
-//  UsageAgreementSheet.swift
-//  Kazumi
-//
-//  完整「使用约定」的 sheet。
-//
-
 import SwiftUI
 
 struct UsageAgreementSheet: View {

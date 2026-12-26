@@ -457,12 +457,11 @@ class _CastingPlayerViewState extends State<CastingPlayerView> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Material(
+    final content = Material(
       key: const ValueKey('casting-player-view'),
       color: theme.colorScheme.surfaceContainer,
       child: SafeArea(
         top: widget.fullScreen,
-        bottom: widget.fullScreen,
         left: widget.fullScreen,
         right: widget.fullScreen,
         child: ListenableBuilder(
@@ -494,6 +493,7 @@ class _CastingPlayerViewState extends State<CastingPlayerView> {
         ),
       ),
     );
+    return PlaybackInfoScope.withEdgeToggle(context, content);
   }
 }
 

@@ -1004,7 +1004,7 @@ type RunOptions struct {
 // Shutdown stops them and waits.
 func (s *Service) Background(ctx context.Context) {
 	loops := []func(context.Context){s.SampleTraffic, s.TrackRequests, s.WatchNetwork,
-		s.PickBySpeedLoop, s.UpdateLoop, s.WatchAlerts, s.WatchHelper, s.WatchGatewayPower, s.WatchSystemProxy, s.TempLoop, s.ModuleLoop, s.WatchFallback, s.WatchDeviceBindings, s.AutoBackupLoop, s.LoadWebDAVSecrets, s.WatchAppBlock}
+		s.PickBySpeedLoop, s.UpdateLoop, s.WatchAlerts, s.WatchHelper, s.WatchCore, s.WatchGatewayPower, s.WatchSystemProxy, s.TempLoop, s.ModuleLoop, s.WatchFallback, s.WatchDeviceBindings, s.AutoBackupLoop, s.LoadWebDAVSecrets, s.WatchAppBlock}
 	if !s.mobile() || s.platform == PlatformAndroid {
 		// The iPhone's VPN learns no process for a connection; Android's
 		// names the app (its package).

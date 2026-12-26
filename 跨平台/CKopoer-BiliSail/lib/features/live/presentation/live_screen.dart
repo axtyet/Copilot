@@ -6,10 +6,12 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/presentation/television_playback_scope.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/television_playback_layout.dart';
 import '../../../shared/ui/user_follow_button.dart';
 
 import 'package:material_ui/material_ui.dart';
+
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -486,7 +488,12 @@ class _LiveScreenState extends ConsumerState<LiveScreen>
                       onToggle: () => setState(
                         () => _infoVisibilityOverride = !_infoVisible,
                       ),
-                      player: player,
+                      player: MediaQuery.removePadding(
+                        context: context,
+                        removeBottom:
+                            showInfo && (!wide || bottomSummary != null),
+                        child: player,
+                      ),
                     ),
                   ),
                   if (bottomSummary != null)
@@ -547,7 +554,12 @@ class _LiveScreenState extends ConsumerState<LiveScreen>
                         height: infoHeight,
                         child: Offstage(
                           offstage: !showInfo && fraction == 0,
-                          child: Opacity(opacity: fraction, child: info),
+                          child: ContentTransition(
+                            identity: showInfo,
+                            animateChange: showInfo && wide,
+                            motion: ContentMotion.sidebar,
+                            child: Opacity(opacity: fraction, child: info),
+                          ),
                         ),
                       ),
                     ],
@@ -738,7 +750,12 @@ class _LiveScreenState extends ConsumerState<LiveScreen>
           if (compact || composer != null) ...[
             const Divider(height: 1),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              padding: EdgeInsets.fromLTRB(
+                10,
+                9,
+                10,
+                9 + MediaQuery.paddingOf(context).bottom,
+              ),
               child: Row(
                 children: [
                   if (compact) ...[

@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -120,6 +121,41 @@ func (f *ClientFactory) NewHTTPClient(ctx context.Context, timeout time.Duration
 	client.Transport = f.newTransport(proxyURL, ipStack)
 
 	return client
+}
+
+// NewHTTPClientWithForcedProxy 创建一个「强制走指定代理」的 http.Client：
+// 不经过域名规则 / 订阅代理 / 全局智能档（直连探测 + 域记忆），每一跳都固定走 proxyURL。
+// 用于「更新包使用代理下载」—— 智能档下 github.com 直连可达但很慢，需要显式强制走代理。
+// proxyURL 为空或格式非法时返回错误，绝不静默退化成直连。
+func (f *ClientFactory) NewHTTPClientWithForcedProxy(ctx context.Context, proxyURL string, timeout time.Duration) (*http.Client, error) {
+	forced := strings.TrimPrefix(strings.TrimSpace(proxyURL), smartMarker)
+	if forced == "" {
+		return nil, fmt.Errorf("forced proxy url is empty")
+	}
+	parsed, err := url.Parse(forced)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" {
+		return nil, fmt.Errorf("invalid forced proxy url: %q", proxyURL)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "socks", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("unsupported forced proxy scheme %q", parsed.Scheme)
+	}
+
+	// For testing: return the injected client（仅在校验通过后，非法代理 URL 仍然报错）
+	if f.testHTTPClient != nil {
+		return f.testHTTPClient, nil
+	}
+
+	client := &http.Client{Timeout: timeout}
+	if f.testTransport != nil {
+		client.Transport = f.testTransport
+		return client, nil
+	}
+
+	ipStack := f.getIPStack(ctx)
+	client.Transport = f.newPlainTransport(forced, ipStack)
+	return client, nil
 }
 
 // NewMediaHTTPClient 给媒体（视频/图片）下发用：长连接复用 + 只限「等首字节」。

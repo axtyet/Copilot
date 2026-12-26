@@ -43,9 +43,14 @@ struct VideoPlayerView: View {
                 isLandscapeContainer: landscape,
                 isPortraitFullscreen: isPortraitFullscreen
             )
+            // 顶部只避让窗口安全区（刘海/灵动岛/状态栏），不读页面安全区：
+            // 页面安全区在 iOS 26 带「保留但透明」的导航栏高度，补偿首帧未生效时偏大，
+            // 被 max 记忆锁住后顶部多空一段；GeometryReader 忽略安全区后页面上报还可能变 0。
+            // 窗口口径不受导航栏占位与旋转残留影响，阅读页已这么用。
+            let windowTop = ReaderViewportLayout.currentWindowSafeAreaInsets().top
             let topInset = VideoFullscreenPolicy.topSafeInset(
                 mode: mode,
-                reported: proxy.safeAreaInsets.top,
+                reported: windowTop,
                 rememberedPortrait: portraitTopSafeInset
             )
             // 一个布局里换尺寸，不分两个分支：播放画面（AVPlayerLayer 与画中画）旋转时不重建。
@@ -64,15 +69,20 @@ struct VideoPlayerView: View {
             // 只扣一次：内容高度扣掉顶部留白，padding 再补回，总高仍为容器高，底部边界不变。
             .frame(height: VideoFullscreenPolicy.contentHeight(containerHeight: proxy.size.height, topInset: topInset), alignment: .top)
             .padding(.top, topInset)
-            .ignoresSafeArea(.container, edges: .top)
             .onAppear {
                 if !landscape {
-                    portraitTopSafeInset = max(portraitTopSafeInset, proxy.safeAreaInsets.top)
+                    portraitTopSafeInset = VideoFullscreenPolicy.rememberedPortraitInset(
+                        current: portraitTopSafeInset,
+                        reported: windowTop
+                    )
                 }
             }
-            .onChange(of: proxy.safeAreaInsets.top) { inset in
+            .onChange(of: windowTop) { inset in
                 if !landscape {
-                    portraitTopSafeInset = max(portraitTopSafeInset, inset)
+                    portraitTopSafeInset = VideoFullscreenPolicy.rememberedPortraitInset(
+                        current: portraitTopSafeInset,
+                        reported: inset
+                    )
                 }
             }
             .onChange(of: landscape) { isLandscape in
@@ -89,6 +99,9 @@ struct VideoPlayerView: View {
                 revealControls()
             }
         }
+        // 忽略顶部安全区必须加在 GeometryReader 本身：加在内层时容器仍从安全区下方起排，
+        // padding 再加一次顶部留白，竖屏顶部会空出双倍高度的白边（#137 回归）。
+        .ignoresSafeArea(.container, edges: .top)
         .background(Color(uiColor: .systemBackground))
         .statusBarHidden(true)
         .navigationBarBackButtonHidden(true)
@@ -279,7 +292,7 @@ struct VideoPlayerView: View {
     private func topBar(mode: VideoPlayerLayoutMode) -> some View {
         let fullscreen = mode.isFullscreen
         let landscape = mode.isLandscape
-        return HStack(spacing: 14) {
+        return HStack(spacing: AppSpacing.xSmall) {
             Button {
                 if fullscreen {
                     toggleFullscreen(currentlyFullscreen: true, landscape: landscape)
@@ -287,7 +300,7 @@ struct VideoPlayerView: View {
                     requestExit()
                 }
             } label: {
-                Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold)).frame(width: 32, height: 32)
+                Image(systemName: "chevron.backward").font(.system(size: 18, weight: .semibold)).appControlTarget()
             }
             .accessibilityLabel(fullscreen ? "退出全屏" : "返回")
             VStack(alignment: .leading, spacing: 1) {
@@ -299,7 +312,8 @@ struct VideoPlayerView: View {
             Spacer(minLength: 8)
             if surface.isPictureInPictureSupported {
                 Button { surface.togglePictureInPicture() } label: {
-                    Image(systemName: surface.isPictureInPictureActive ? "pip.exit" : "pip.enter").font(.system(size: 17))
+                    Image(systemName: surface.isPictureInPictureActive ? "pip.exit" : "pip.enter")
+                        .font(.system(size: 17)).appControlTarget()
                 }
                 .disabled(!surface.isPictureInPicturePossible)
                 .opacity(surface.isPictureInPicturePossible ? 1 : 0.4)
@@ -316,7 +330,7 @@ struct VideoPlayerView: View {
                     Button { openWeb() } label: { Label("网页播放", systemImage: "safari") }
                 }
             } label: {
-                Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).frame(width: 30, height: 30)
+                Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).appControlTarget()
             }
             .accessibilityLabel("更多")
         }
@@ -368,6 +382,7 @@ struct VideoPlayerView: View {
                 .padding(.horizontal, 8)
                 .frame(height: 26)
                 .background(Capsule().strokeBorder(.white.opacity(0.6), lineWidth: 1))
+                .appControlTarget()
         }
         .accessibilityLabel("播放速度")
     }
@@ -396,18 +411,19 @@ struct VideoPlayerView: View {
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.75))
             if mode.showsBottomEpisodeButton, viewModel.hasMultipleEpisodes {
-                Button("选集") {
+                Button {
                     showsEpisodeDrawer = true
                     controlsVisible = false
+                } label: {
+                    Text("选集").appChromeFont(size: 14, weight: .semibold).appControlTarget()
                 }
-                .font(.system(size: 14, weight: .semibold))
             }
             Button {
                 toggleFullscreen(currentlyFullscreen: fullscreen, landscape: landscape)
             } label: {
                 Image(systemName: fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 30, height: 30)
+                    .appControlTarget()
             }
             .accessibilityLabel(fullscreen ? "退出全屏" : "全屏")
         }
@@ -490,6 +506,7 @@ struct VideoPlayerView: View {
                 .foregroundStyle(.white)
                 .frame(width: 40, height: 40)
                 .background(Circle().fill(.black.opacity(0.35)))
+                .appControlTarget()
         }
         .accessibilityLabel(isLocked ? "解锁屏幕" : "锁定屏幕")
     }
@@ -575,7 +592,7 @@ struct VideoPlayerView: View {
                                     .font(.system(size: 14, weight: current ? .semibold : .regular))
                                     .foregroundStyle(current ? Color.accentColor : .white)
                                     .padding(.horizontal, 14)
-                                    .frame(height: 40)
+                                    .frame(minHeight: AppControlMetrics.minimumTouchTarget)
                                     .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(current ? 0.14 : 0.06)))
                                 }
                                 .id(episode.id)
@@ -725,7 +742,7 @@ private struct VideoScrubber: View {
             )
             .animation(.easeOut(duration: 0.15), value: isDragging)
         }
-        .frame(height: 28)
+        .frame(height: AppControlMetrics.minimumTouchTarget)
         .accessibilityElement()
         .accessibilityLabel("播放进度")
         .accessibilityValue("\(VideoPlayerViewModel.timeText(current)) / \(VideoPlayerViewModel.timeText(duration))")
@@ -747,6 +764,7 @@ private struct VideoScrubber: View {
 // MARK: - 竖屏剧集面板
 
 private struct VideoEpisodePanel: View {
+    @ScaledMetric(relativeTo: .footnote) private var cellWidth: CGFloat = 76
     @ObservedObject var viewModel: VideoPlayerViewModel
 
     var body: some View {
@@ -771,14 +789,15 @@ private struct VideoEpisodePanel: View {
                             Text("共 \(viewModel.episodes.count) 集").font(.footnote).foregroundStyle(.secondary)
                             Spacer()
                         }
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 10)], spacing: 10) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: cellWidth), spacing: 10)], spacing: 10) {
                             ForEach(viewModel.episodes, id: \.id) { episode in
                                 episodeCell(episode)
                             }
                         }
                     }
                 }
-                .padding(16)
+                .padding(AppSpacing.standard)
+                .appReadableWidth(AppWideLayout.listWidth)
             }
             .onAppear { reader.scrollTo(viewModel.currentChapter.id, anchor: .center) }
             .onChange(of: viewModel.episodes.count) { _ in reader.scrollTo(viewModel.currentChapter.id, anchor: .center) }
@@ -792,12 +811,12 @@ private struct VideoEpisodePanel: View {
         } label: {
             HStack(spacing: 4) {
                 if current { Image(systemName: "waveform").font(.system(size: 10, weight: .bold)) }
-                Text(viewModel.episodeLabel(episode)).lineLimit(1).minimumScaleFactor(0.8)
+                Text(viewModel.episodeLabel(episode)).lineLimit(2).minimumScaleFactor(0.9)
             }
-            .font(.system(size: 13, weight: current ? .semibold : .regular))
+            .appFont(size: 13, weight: current ? .semibold : .regular)
             .foregroundStyle(current ? Color.accentColor : .primary)
             .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, minHeight: 40)
+            .frame(maxWidth: .infinity, minHeight: AppControlMetrics.minimumTouchTarget)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(current ? Color.accentColor.opacity(0.12) : Color(uiColor: .secondarySystemBackground))
@@ -846,6 +865,13 @@ enum VideoFullscreenPolicy {
     static func topSafeInset(mode: VideoPlayerLayoutMode, reported: CGFloat, rememberedPortrait: CGFloat) -> CGFloat {
         if mode.isLandscape { return 0 }
         return max(reported, rememberedPortrait)
+    }
+
+    /// 记住的竖屏顶部安全区：只认窗口上报的非 0 值。
+    /// 0 是旋转过渡 / 窗口尚未挂载的残留，保留旧值兜底；非 0 直接采用，
+    /// 让被隐形导航栏撑大的旧值能回落，也避免换到更小安全区的环境（分屏、外接屏）后沿用历史最大值。
+    static func rememberedPortraitInset(current: CGFloat, reported: CGFloat) -> CGFloat {
+        reported > 0 ? reported : current
     }
 
     /// 内容高度：容器高只扣一次顶部留白，与 padding 相加后总高等于容器高。

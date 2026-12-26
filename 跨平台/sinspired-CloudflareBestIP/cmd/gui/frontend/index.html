@@ -1,0 +1,1319 @@
+<!doctype html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f5f6f7" />
+  <title>Cloudflare Best IP</title>
+  <script>
+    // Set the runtime layout class before CSS is evaluated. The module entry
+    // point repeats this classification for application logic, but running it
+    // here prevents a desktop-sidebar flash on mobile WebViews.
+    (function () {
+      var ua = navigator.userAgent || "";
+      var ios = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1);
+      var android = /Android/i.test(ua);
+      var root = document.documentElement;
+      if (android || ios) root.classList.add("is-mobile");
+      if (ios) root.classList.add("is-ios");
+      if (!android && !ios) root.classList.add("is-desktop");
+    })();
+  </script>
+  <link rel="icon" type="image/png" href="/appicon.png" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+
+<body>
+  <div class="app-shell">
+    <div class="desktop-titlebar" role="toolbar" aria-label="窗口标题栏">
+      <div class="desktop-titlebar-brand">
+        <img src="/appicon.png" alt="" />
+        <span class="desktop-titlebar-name">Cloudflare Best IP</span>
+        <button class="app-version desktop-app-version" data-update-trigger type="button" disabled
+          aria-label="当前应用版本" title="当前应用版本">
+          <span data-app-version>dev</span>
+          <span class="app-update-dot" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div class="desktop-titlebar-drag-space" aria-hidden="true"></div>
+      <div class="window-controls" role="group" aria-label="窗口控制">
+        <button class="window-control window-minimise" type="button" data-window-action="minimise" aria-label="最小化" title="最小化">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10" /></svg>
+        </button>
+        <button class="window-control window-maximise" type="button" data-window-action="maximise" aria-label="最大化" title="最大化">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx=".8" /></svg>
+        </button>
+        <button class="window-control window-close" type="button" data-window-action="close" aria-label="关闭" title="关闭">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg>
+        </button>
+      </div>
+    </div>
+
+    <header class="topbar">
+      <div class="brand-header">
+        <a class="brand brand-link" href="https://github.com/sinspired/CloudflareBestIP" target="_blank"
+          rel="noopener noreferrer" aria-label="访问 Cloudflare Best IP GitHub 仓库">
+          <img class="brand-icon" src="/appicon.png" alt="" />
+          <span class="brand-copy">
+            <strong><span class="brand-name">Cloudflare Best IP</span></strong>
+            <small>网络检测工具</small>
+          </span>
+        </a>
+        <button class="app-version mobile-app-version" data-update-trigger type="button" disabled
+          aria-label="当前应用版本" title="当前应用版本">
+          <span data-app-version>dev</span>
+          <span class="app-update-dot" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div class="topbar-status">
+        <a class="github-link mobile-github-link" href="https://github.com/sinspired/CloudflareBestIP" target="_blank"
+          rel="noopener noreferrer" aria-label="GitHub 仓库" title="GitHub 仓库">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="currentColor"
+              d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.55.1.76-.24.76-.54v-2.08c-3.1.67-3.75-1.32-3.75-1.32-.5-1.28-1.23-1.62-1.23-1.62-1.01-.69.08-.68.08-.68 1.12.08 1.71 1.15 1.71 1.15.99 1.7 2.6 1.21 3.23.92.1-.72.39-1.21.7-1.49-2.47-.28-5.07-1.24-5.07-5.5 0-1.22.44-2.22 1.15-3-.12-.28-.5-1.42.11-2.96 0 0 .94-.3 3.05 1.15a10.6 10.6 0 0 1 5.55 0c2.11-1.45 3.05-1.15 3.05-1.15.61 1.54.23 2.68.11 2.96.72.78 1.15 1.78 1.15 3 0 4.27-2.6 5.21-5.08 5.49.4.35.75 1.02.75 2.06v3.07c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z" />
+          </svg>
+        </a>
+        <button class="theme-toggle mobile-theme-toggle" id="mobileThemeToggle" type="button" aria-label="切换主题"
+          title="切换主题">
+          <svg class="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+        </button>
+        <div class="accent-picker mobile-accent-picker">
+          <button class="accent-picker-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-label="外观、字体与配色" title="外观与配色">
+            <span class="accent-picker-current" aria-hidden="true"></span>
+          </button>
+          <div class="accent-picker-panel" role="group" aria-label="外观与主题" hidden>
+            <div class="accent-picker-heading">
+              <div><strong>外观与主题</strong></div>
+              <code class="accent-picker-value">#3A76A8</code>
+            </div>
+            <div class="appearance-section">
+              <div class="appearance-row-head"><span>外观模式</span></div>
+              <div class="theme-mode-segment" role="group" aria-label="外观模式">
+                <button type="button" class="theme-mode-chip" data-theme-option="system" aria-pressed="true">跟随系统</button>
+                <button type="button" class="theme-mode-chip" data-theme-option="light" aria-pressed="false">浅色</button>
+                <button type="button" class="theme-mode-chip" data-theme-option="dark" aria-pressed="false">深色</button>
+              </div>
+            </div>
+            <div class="appearance-section appearance-language-section">
+              <div class="appearance-row-head"><span>语言</span></div>
+              <div class="theme-mode-segment language-mode-segment" role="group" aria-label="语言">
+                <button type="button" class="theme-mode-chip" data-language-option="auto" aria-pressed="true">自动</button>
+                <button type="button" class="theme-mode-chip" data-language-option="zh-CN" data-i18n-skip="true" aria-pressed="false">简体中文</button>
+                <button type="button" class="theme-mode-chip" data-language-option="en" data-i18n-skip="true" aria-pressed="false">English</button>
+              </div>
+            </div>
+            <div class="appearance-section appearance-font-section">
+              <div class="appearance-row-head">
+                <span>字体大小</span>
+                <div class="font-scale-meta">
+                  <button type="button" class="font-scale-reset" hidden>重置</button>
+                  <code class="font-scale-readout">100%</code>
+                </div>
+              </div>
+              <div class="font-scale-slider-row">
+                <button type="button" class="font-scale-step" data-font-delta="-0.05" aria-label="减小字体" title="减小字体">A-</button>
+                <input class="font-scale-range" type="range" min="85" max="135" step="5" value="100" aria-label="字体大小缩放比例" />
+                <button type="button" class="font-scale-step" data-font-delta="0.05" aria-label="增大字体" title="增大字体">A+</button>
+              </div>
+              <div class="font-scale-presets" role="group" aria-label="常用字体大小">
+                <button type="button" class="font-scale-preset" data-font-scale="0.9">90%</button>
+                <button type="button" class="font-scale-preset" data-font-scale="1">100%</button>
+                <button type="button" class="font-scale-preset" data-font-scale="1.1">110%</button>
+                <button type="button" class="font-scale-preset" data-font-scale="1.2">120%</button>
+                <button type="button" class="font-scale-preset" data-font-scale="1.3">130%</button>
+              </div>
+            </div>
+            <div class="appearance-section appearance-window-size-section">
+              <label class="toggle appearance-window-size-toggle">
+                <b>记住窗口大小</b>
+                <input type="checkbox" data-remember-window-size aria-label="记住窗口大小" />
+                <span aria-hidden="true"></span>
+              </label>
+            </div>
+            <div class="accent-palette-caption">预设配色</div>
+            <div class="accent-swatch-grid" aria-label="预设配色">
+              <!-- Buttons are rendered from THEME_PRESETS in src/main.ts for both desktop and mobile. -->
+            </div>
+            <div class="accent-custom-control">
+              <span>自定义颜色</span>
+              <div class="accent-spectrum" role="slider" tabindex="0" aria-label="颜色饱和度和明度" aria-valuemin="0" aria-valuemax="100">
+                <span class="accent-spectrum-marker"></span>
+              </div>
+              <label class="accent-hue-control"><span>色相</span><input class="accent-hue" type="range" min="0" max="360" value="210" aria-label="色相" /></label>
+              <label class="accent-hex-control"><span>HEX</span><input class="accent-hex" type="text" value="#2563EB" maxlength="7" spellcheck="false" aria-label="手动输入 HEX 颜色值" /></label>
+            </div>
+          </div>
+        </div>
+        <div class="window-controls" role="group" aria-label="窗口控制">
+          <button class="window-control window-minimise" type="button" data-window-action="minimise" aria-label="最小化" title="最小化">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10" /></svg>
+          </button>
+          <button class="window-control window-maximise" type="button" data-window-action="maximise" aria-label="最大化" title="最大化">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx=".8" /></svg>
+          </button>
+          <button class="window-control window-close" type="button" data-window-action="close" aria-label="关闭" title="关闭">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <div class="workspace-shell">
+        <section class="task-mode-toolbar" id="taskModeToolbar" aria-label="全局检测模式">
+          <div class="task-mode-switch" role="group" aria-label="检测模式">
+            <button type="button" class="active" data-mode="cdn" data-label="CDN IP 测速" aria-keyshortcuts="Alt+1" aria-label="CDN IP 测速" title="切换到 CDN IP 测速"
+              aria-pressed="true" tabindex="0">
+              <svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.5 17.5a8.5 8.5 0 1 1 15 0" />
+                <path d="M12 13.5 16.2 9.3" />
+                <circle cx="12" cy="13.5" r="1.4" fill="currentColor" stroke="none" />
+                <path d="M6.5 17.5h11" />
+              </svg>
+              <span>CDN</span>
+            </button>
+            <button type="button" data-mode="proxyip" data-label="ProxyIP 检测" aria-keyshortcuts="Alt+2" aria-label="ProxyIP 检测" title="切换到 ProxyIP 检测"
+              aria-pressed="false" tabindex="-1">
+              <svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3 19 6v5c0 4.5-3 7.5-7 10-4-2.5-7-5.5-7-10V6z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+              <span>ProxyIP</span>
+            </button>
+            <button type="button" data-mode="mihomo" data-label="Mihomo 实测" aria-keyshortcuts="Alt+3" aria-label="Mihomo 实测" title="切换到 Mihomo 实测" aria-pressed="false" tabindex="-1">
+              <svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="5" cy="6" r="2" />
+                <circle cx="19" cy="6" r="2" />
+                <circle cx="12" cy="18" r="2" />
+                <path d="M7 6h10M7 7.5l3.7 8.7M17 7.5l-3.7 8.7" />
+              </svg>
+              <span>Mihomo</span>
+            </button>
+          </div>
+          <div class="rail-bottom">
+            <a class="github-link rail-github-link" href="https://github.com/sinspired/CloudflareBestIP" target="_blank"
+              rel="noopener noreferrer" aria-label="GitHub 仓库" title="GitHub 仓库">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="currentColor"
+                  d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.55.1.76-.24.76-.54v-2.08c-3.1.67-3.75-1.32-3.75-1.32-.5-1.28-1.23-1.62-1.23-1.62-1.01-.69.08-.68.08-.68 1.12.08 1.71 1.15 1.71 1.15.99 1.7 2.6 1.21 3.23.92.1-.72.39-1.21.7-1.49-2.47-.28-5.07-1.24-5.07-5.5 0-1.22.44-2.22 1.15-3-.12-.28-.5-1.42.11-2.96 0 0 .94-.3 3.05 1.15a10.6 10.6 0 0 1 5.55 0c2.11-1.45 3.05-1.15 3.05-1.15.61 1.54.23 2.68.11 2.96.72.78 1.15 1.78 1.15 3 0 4.27-2.6 5.21-5.08 5.49.4.35.75 1.02.75 2.06v3.07c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z" />
+              </svg>
+            </a>
+            <div class="accent-picker rail-accent-picker">
+              <button class="accent-picker-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-label="外观、字体与配色" title="外观与配色">
+                <span class="accent-picker-current" aria-hidden="true"></span>
+              </button>
+              <div class="accent-picker-panel" role="group" aria-label="外观与主题" hidden>
+                <div class="accent-picker-heading">
+                  <div><strong>外观与主题</strong></div>
+                  <code class="accent-picker-value">#FFD8BB</code>
+                </div>
+                <div class="appearance-section">
+                  <div class="appearance-row-head"><span>外观模式</span></div>
+                  <div class="theme-mode-segment" role="group" aria-label="外观模式">
+                    <button type="button" class="theme-mode-chip" data-theme-option="system" aria-pressed="true">跟随系统</button>
+                    <button type="button" class="theme-mode-chip" data-theme-option="light" aria-pressed="false">浅色</button>
+                    <button type="button" class="theme-mode-chip" data-theme-option="dark" aria-pressed="false">深色</button>
+                  </div>
+                </div>
+                <div class="appearance-section appearance-language-section">
+                  <div class="appearance-row-head"><span>语言</span></div>
+                  <div class="theme-mode-segment language-mode-segment" role="group" aria-label="语言">
+                    <button type="button" class="theme-mode-chip" data-language-option="auto" aria-pressed="true">自动</button>
+                    <button type="button" class="theme-mode-chip" data-language-option="zh-CN" data-i18n-skip="true" aria-pressed="false">简体中文</button>
+                    <button type="button" class="theme-mode-chip" data-language-option="en" data-i18n-skip="true" aria-pressed="false">English</button>
+                  </div>
+                </div>
+                <div class="appearance-section appearance-font-section">
+                  <div class="appearance-row-head">
+                    <span>字体大小</span>
+                    <div class="font-scale-meta">
+                      <button type="button" class="font-scale-reset" hidden>重置</button>
+                      <code class="font-scale-readout">100%</code>
+                    </div>
+                  </div>
+                  <div class="font-scale-slider-row">
+                    <button type="button" class="font-scale-step" data-font-delta="-0.05" aria-label="减小字体" title="减小字体">A-</button>
+                    <input class="font-scale-range" type="range" min="85" max="135" step="5" value="100" aria-label="字体大小缩放比例" />
+                    <button type="button" class="font-scale-step" data-font-delta="0.05" aria-label="增大字体" title="增大字体">A+</button>
+                  </div>
+                  <div class="font-scale-presets" role="group" aria-label="常用字体大小">
+                    <button type="button" class="font-scale-preset" data-font-scale="0.9">90%</button>
+                    <button type="button" class="font-scale-preset" data-font-scale="1">100%</button>
+                    <button type="button" class="font-scale-preset" data-font-scale="1.1">110%</button>
+                    <button type="button" class="font-scale-preset" data-font-scale="1.2">120%</button>
+                    <button type="button" class="font-scale-preset" data-font-scale="1.3">130%</button>
+                  </div>
+                </div>
+                <div class="appearance-section appearance-window-size-section">
+                  <label class="toggle appearance-window-size-toggle">
+                    <b>记住窗口大小</b>
+                    <input type="checkbox" data-remember-window-size aria-label="记住窗口大小" />
+                    <span aria-hidden="true"></span>
+                  </label>
+                </div>
+                <div class="accent-palette-caption">预设配色</div>
+                <div class="accent-swatch-grid" aria-label="预设配色">
+                  <!-- Buttons are rendered from THEME_PRESETS in src/main.ts for both desktop and mobile. -->
+                </div>
+                <div class="accent-custom-control">
+                  <span>自定义颜色</span>
+                  <div class="accent-spectrum" role="slider" tabindex="0" aria-label="颜色饱和度和明度" aria-valuemin="0" aria-valuemax="100">
+                    <span class="accent-spectrum-marker"></span>
+                  </div>
+                  <label class="accent-hue-control"><span>色相</span><input class="accent-hue" type="range" min="0" max="360" value="210" aria-label="色相" /></label>
+                  <label class="accent-hex-control"><span>HEX</span><input class="accent-hex" type="text" value="#2563EB" maxlength="7" spellcheck="false" aria-label="手动输入 HEX 颜色值" /></label>
+                </div>
+              </div>
+            </div>
+            <button class="theme-toggle rail-theme-toggle" id="themeToggle" type="button" aria-label="切换主题"
+              title="切换主题">
+              <svg class="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+            </button>
+          </div>
+        </section>
+
+        <div class="workspace-content">
+          <nav class="mobile-tabs" id="mobileTabs" role="tablist" aria-label="工作区视图">
+            <button type="button" id="mobileTabConfig" class="active" data-tab="config" role="tab"
+              aria-selected="true" aria-controls="configurationPanel" tabindex="0">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M7 4v6M4 17h16M15 14v6" /></svg>
+              <span>配置</span>
+            </button>
+            <button type="button" id="mobileTabResults" data-tab="results" role="tab"
+              aria-selected="false" aria-controls="resultsWorkspace" tabindex="-1">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" /><path d="M8 9h8M8 13h8M8 17h5" /></svg>
+              <span>检测结果</span>
+            </button>
+          </nav>
+
+          <div class="workspace-grid" id="workspaceGrid" data-mobile-tab="config">
+            <section class="panel configuration-panel" id="configurationPanel" role="tabpanel" tabindex="0"
+              aria-labelledby="mobileTabConfig" aria-hidden="false">
+              <section class="proxyip-config" id="proxyipConfig" hidden>
+                <div class="worker-only field-group worker-preset-field" id="workerAPIChoiceField">
+                  <label for="workerAPIChoice">API 服务</label>
+                  <div class="worker-api-choice-row">
+                    <select id="workerAPIChoice">
+                      <option value="wasmer">Wasmer · 内置 OTC API</option>
+                      <option value="otc-loc">OTC 分享 · llllllll.loc.cc</option>
+                      <option value="otc-xyz">OTC 分享 · proxyip.otc.xyz.ci</option>
+                      <option value="otc-kz">OTC 分享 · proxyip.otc.kz.ci</option>
+                      <option value="otc-pvf">OTC 分享 · proxyip.otc.pvf.cc</option>
+                      <option value="otc-cfproxy">OTC 检测 · cfproxy.xyz</option>
+                    </select>
+                    <button class="worker-api-info-trigger" id="workerAPISourceInfo" type="button" aria-label="接口来源信息" title="接口来源信息" aria-haspopup="dialog" aria-controls="workerAPISourceDialog">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+                    </button>
+                    <dialog class="worker-api-source-dialog" id="workerAPISourceDialog" aria-labelledby="workerAPISourceTitle">
+                      <div class="worker-api-source-dialog-panel">
+                        <div class="worker-api-source-dialog-header">
+                          <strong id="workerAPISourceTitle">接口来源信息</strong>
+                          <button class="worker-api-source-dialog-close" id="closeWorkerAPISourceDialog" type="button" aria-label="关闭">×</button>
+                        </div>
+                        <div class="worker-api-source-dialog-content">
+                          <section class="worker-api-source-group" aria-label="OTC 分享">
+                            <strong class="worker-api-source-group-title">OTC 分享</strong>
+                            <div class="worker-api-source-links">
+                              <a class="brand-link worker-api-source-link" href="https://llllllll.loc.cc" target="_blank" rel="noreferrer">llllllll.loc.cc</a>
+                              <a class="brand-link worker-api-source-link" href="https://proxyip.otc.xyz.ci/" target="_blank" rel="noreferrer">xyz.ci</a>
+                              <a class="brand-link worker-api-source-link" href="https://proxyip.otc.kz.ci/" target="_blank" rel="noreferrer">kz.ci</a>
+                              <a class="brand-link worker-api-source-link" href="https://proxyip.otc.pvf.cc/" target="_blank" rel="noreferrer">pvf.cc</a>
+                              <a class="brand-link worker-api-source-link" href="https://cfproxy.xyz/" target="_blank" rel="noreferrer">cfproxy.xyz</a>
+                              <a class="brand-link worker-api-source-link" href="https://t.me/otcfxq" target="_blank" rel="noreferrer">OTC 频道</a>
+                            </div>
+                          </section>
+                          <section class="worker-api-source-group" aria-label="兼容实现">
+                            <strong class="worker-api-source-group-title">兼容实现</strong>
+                            <div class="worker-api-source-links">
+                              <a class="brand-link worker-api-source-link" href="https://github.com/cmliu/CF-Workers-CheckProxyIP" target="_blank" rel="noreferrer">CMLiu</a>
+                              <a class="brand-link worker-api-source-link" href="https://github.com/ToiCF/CF-Workers-CheckProxyIP" target="_blank" rel="noreferrer">ToiCF</a>
+                            </div>
+                          </section>
+                        </div>
+                      </div>
+                    </dialog>
+                  </div>
+                </div>
+                <div class="worker-only field-group proxyip-endpoint-field" id="workerEndpointField">
+                  <label for="workerEndpoint">自定义 API <em>可选</em></label>
+                  <div class="worker-endpoint-input-row">
+                    <input id="workerEndpoint" type="text" inputmode="url" spellcheck="false" autocomplete="url" placeholder="https://api.example.com" />
+                    <button class="button button-secondary worker-copy-source-button" id="copyWorkerSource" type="button" aria-label="复制 Worker 源码" title="复制 Worker 源码">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg>
+                      <span id="copyWorkerSourceText">复制源码</span>
+                    </button>
+                  </div>
+                  <p class="field-hint worker-endpoint-hint">填写 Worker 根地址 · <a class="brand-link" href="https://github.com/sinspired/CloudflareBestIP/tree/main/deploy/proxyip-worker" target="_blank" rel="noreferrer">自建部署</a> · 自定义地址优先；留空使用所选服务。</p>
+                </div>
+                <details class="worker-only worker-advanced" id="workerAdvanced">
+                  <summary>高级设置 <span>访问令牌</span></summary>
+                  <div class="field-group"><label for="workerToken">访问令牌 <em>可选</em></label><input
+                      id="workerToken" type="password" autocomplete="off" placeholder="自建 Worker 启用鉴权时填写" /></div>
+                </details>
+                <div class="worker-only mihomo-options proxyip-route-options">
+                  <div class="mihomo-media-option">
+                    <label class="toggle"><input id="proxyIPPremiumRouteTraceEnabled" type="checkbox" /><span></span><b>检测精品线路</b></label>
+                  </div>
+                </div>
+                <div class="field-group proxyip-local-concurrency-setting proxyip-mode-only">
+                  <label for="proxyIPLocalConcurrency">ProxyIP 检测并发 <em>1–512</em></label>
+                  <input id="proxyIPLocalConcurrency" type="number" min="1" max="512" step="1" value="128" />
+                  <p class="field-hint">控制本地 Trace 和 IPv4/IPv6 探测的候选并发；默认 128，最高 512。第二阶段每个候选会并行发起两路连接。</p>
+                </div>
+                <section class="mihomo-settings" id="mihomoSettings" hidden>
+                  <div class="field-group"><div class="subscription-field-heading"><label class="subscription-field-title" for="subscriptionInput">Mihomo 订阅 / 节点配置</label><button class="subscription-view-toggle" id="subscriptionViewToggle" type="button" aria-label="切换到卡片模式" title="切换到卡片模式"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg></button></div><div class="subscription-input-stage" id="subscriptionInputStage"><textarea
+                      id="subscriptionInput" rows="6" wrap="soft" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off"
+                      placeholder="粘贴一个或多个订阅链接、VLESS / VMess / Trojan / SS / Hysteria2 节点，或 Mihomo YAML"></textarea></div>
+                    <div class="subscription-parse-actions"><span class="field-hint" id="subscriptionParseStatus">可输入代理节点或订阅链接；解析后可通过末尾的 + 继续添加。</span><div class="subscription-parse-buttons"><button class="button button-secondary" id="inspectSubscription" type="button">解析订阅</button></div></div>
+                    <div class="subscription-chips" id="subscriptionChips" aria-live="polite"></div>
+                    <p class="field-hint">支持代理节点和订阅链接混合输入。</p>
+                    <pre class="proxyip-output subscription-output" id="subscriptionOutput" hidden></pre>
+                  </div>
+                  <div class="subscription-editor" id="subscriptionNodeEditor" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="subscriptionNodeEditorTitle" hidden>
+                    <div class="subscription-editor-form">
+                      <div class="subscription-editor-heading"><div><strong id="subscriptionNodeEditorTitle">编辑代理节点</strong><span>直接修改节点原始数据；保存前会重新解析校验</span></div><button type="button" class="subscription-editor-close" data-subscription-editor-close aria-label="关闭">×</button></div>
+                      <div class="subscription-editor-toolbar"><div class="subscription-editor-tabs" role="group" aria-label="编辑数据格式"><button type="button" data-subscription-editor-format="yaml" class="active" aria-pressed="true">Mihomo YAML</button><button type="button" data-subscription-editor-format="uri" aria-pressed="false">原始 URI</button></div><button type="button" class="subscription-base64-toggle" id="subscriptionBase64Toggle" hidden>Base64 解码</button></div>
+                      <p class="subscription-editor-format-hint" id="subscriptionEditorFormatHint">编辑 Mihomo YAML 节点配置；保存前会重新解析并校验。</p>
+                      <div class="subscription-uri-editor" id="subscriptionURIEditor">
+                        <pre class="subscription-uri-highlight" id="subscriptionURIHighlight" aria-hidden="true"></pre>
+                        <textarea id="subscriptionNodeEditorInput" rows="18" wrap="soft" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off"></textarea>
+                      </div>
+                      <div class="subscription-editor-actions"><button type="button" class="button button-secondary" data-subscription-editor-close>取消</button><button type="button" class="button button-primary" id="saveSubscriptionNode">保存修改</button></div>
+                    </div>
+                  </div>
+                  <div class="field-group">
+                    <label>检测方式</label>
+                    <div class="mihomo-mode-options" role="radiogroup" aria-label="检测方式">
+                      <label class="is-active"><input id="mihomoModeOriginal" name="mihomoMode" type="radio" value="original" checked />
+                        <span><strong>原节点</strong></span></label>
+                      <label><input id="mihomoModeProxyIP" name="mihomoMode" type="radio" value="proxyip" />
+                        <span><strong>ProxyIP 注入</strong></span></label>
+                      <label><input id="mihomoModeServer" name="mihomoMode" type="radio" value="server" />
+                        <span><strong>Server 替换</strong></span></label>
+                    </div>
+                    <p class="field-hint mihomo-mode-description" id="mihomoModeDescription">直接检测订阅节点，不修改配置。</p>
+                    <p class="field-hint mihomo-replacement-notice" id="mihomoReplacementNotice" hidden>ProxyIP 仅限 EdgeTunnel 共享参数组或官方 CDN Server；Server 替换支持手动节点。</p>
+                  </div>
+                  <div class="mihomo-options">
+                    <div class="mihomo-media-option">
+                      <label class="toggle"><input id="mihomoPremiumRouteTraceEnabled" type="checkbox" /><span></span><b>检测精品线路</b></label>
+                    </div>
+                    <div class="mihomo-media-option">
+                      <label class="toggle"><input id="mihomoMediaCheck" type="checkbox" checked /><span></span><b>媒体平台解锁检测</b></label>
+                    </div>
+                  </div>
+                  <div class="mihomo-speed-option">
+                    <label class="toggle"><input id="mihomoSpeedTest" type="checkbox" aria-controls="mihomoSpeedSettings" aria-expanded="false" /><span></span><b id="mihomoSpeedTestLabel">Server 下载测速</b></label>
+                    <div class="mihomo-speed-settings" id="mihomoSpeedSettings" hidden>
+                      <div class="field-group">
+                        <select id="mihomoSpeedTestPreset" aria-label="测速源">
+                          <option value="random" selected>自动测速库</option>
+                          <option value="https://cachefly.cachefly.net/300mb.test">CacheFly</option>
+                          <option value="https://dl.google.com/chrome/install/ChromeStandaloneSetup64.exe">Google CDN</option>
+                          <option value="https://sgp.download.datapacket.com/1000mb.bin">DataPacket · SG</option>
+                          <option value="custom">自定义地址</option>
+                        </select>
+                      </div>
+                      <div class="field-group mihomo-speed-custom-field" id="mihomoSpeedCustomField" hidden>
+                        <input id="mihomoSpeedTestURL" type="url" aria-label="自定义测速地址" spellcheck="false" placeholder="https://example.com/test.bin" />
+                      </div>
+                    </div>
+                  </div>
+                  <div class="mihomo-tuning-card" id="mihomoTuningCard">
+                    <div class="mihomo-tuning-card-heading"><strong>检测参数</strong></div>
+                    <div class="field-grid two mihomo-concurrency-grid">
+                      <div class="field-group mihomo-concurrency-field">
+                        <label for="mihomoConcurrency">测活并发数 <em>1–1000</em></label>
+                        <input id="mihomoConcurrency" type="number" min="1" max="1000" step="1" value="100" />
+                      </div>
+                      <div class="field-group mihomo-speed-concurrency-field">
+                        <label for="mihomoSpeedConcurrency">测速并发数 <em>1–1000</em></label>
+                        <input id="mihomoSpeedConcurrency" type="number" min="1" max="1000" step="1" value="2" />
+                      </div>
+                    </div>
+                    <div class="field-grid two mihomo-timeout-grid">
+                      <div class="field-group">
+                        <label for="mihomoLivenessTimeoutMs">代理拨号超时 <em>ms · 1000–15000</em></label>
+                        <input id="mihomoLivenessTimeoutMs" type="number" min="1000" max="15000" step="500" value="6000" />
+                      </div>
+                      <div class="field-group mihomo-speed-limit-field">
+                        <label for="mihomoSpeedTimeoutMs">下载阶段超时 <em>ms · 1000–15000</em></label>
+                        <input id="mihomoSpeedTimeoutMs" type="number" min="1000" max="15000" step="1000" value="10000" />
+                      </div>
+                      <div class="field-group mihomo-speed-limit-field">
+                        <label for="mihomoSpeedMaxBytesMB">单节点下载上限 <em>MB · 1–100</em></label>
+                        <input id="mihomoSpeedMaxBytesMB" type="number" min="1" max="100" step="1" value="20" />
+                      </div>
+                    </div>
+                  </div>
+                </section>
+                <div class="field-group proxyip-library-field mihomo-candidate-only">
+                  <label class="proxyip-library-field-label" id="proxyipLibraryLabel" for="proxyipLibrarySelect">候选来源</label>
+                  <div class="proxyip-candidate-presets" id="proxyipCandidatePresets" role="group" aria-label="候选来源快捷预设">
+                    <button class="proxyip-candidate-preset active" id="useOptimizedProxyCandidates" type="button" aria-pressed="true">使用优选 IP（0）</button>
+                    <button class="proxyip-candidate-preset active" id="usePreviousProxyCandidates" type="button" aria-pressed="true" hidden>使用上次 ProxyIP 结果（0）</button>
+                  </div>
+                  <p class="field-hint proxyip-candidate-preset-hint" id="proxyipCandidatePresetHint">默认使用优选 IP；关闭快捷按钮后可选择其他来源。</p>
+                  <div class="source-library-browser proxyip-library-browser">
+                    <div class="source-category-filters" id="proxyipLibraryFilters" role="group" aria-label="ProxyIP 来源标签筛选"></div>
+                    <input id="proxyipLibrarySearch" type="search" aria-label="搜索候选来源" placeholder="搜索名称或线路标签…" autocomplete="off" />
+                    <div class="proxyip-custom-picker-anchor">
+                      <div class="proxyip-library-select-row" id="proxyipLibrarySelectRow">
+                        <div class="proxyip-native-select-wrap" id="proxyipNativeSelectWrap">
+                          <select id="proxyipLibrarySelect" aria-labelledby="proxyipLibraryLabel">
+                            <option value="__scan_current__">使用上次 CDN 扫描结果</option>
+                          </select>
+                        </div>
+                        <button class="source-picker-trigger proxyip-custom-picker-trigger" id="proxyipCustomPickerTrigger" type="button" aria-labelledby="proxyipLibraryLabel proxyipCustomPickerLabel" aria-expanded="false" aria-controls="proxyipCustomPickerPanel" hidden>
+                          <span id="proxyipCustomPickerLabel">选择自定义来源</span>
+                          <span class="source-picker-chevron" aria-hidden="true">▾</span>
+                        </button>
+                        <button class="button button-secondary source-add-icon-button" id="addProxyIPCustomSource" type="button" aria-label="添加自定义来源" title="添加自定义来源"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg></button>
+                      </div>
+                      <div id="proxyipCustomPickerPanel" class="source-picker-panel proxyip-custom-picker-panel" hidden>
+                        <div class="source-library-browser">
+                          <input id="proxyipCustomSearch" type="search" aria-label="搜索自定义来源" placeholder="搜索手动 IP、文件或链接…" autocomplete="off" />
+                          <div id="proxyipLibraryOptions" class="source-picker-options" role="group" aria-label="自定义候选来源" tabindex="-1"></div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <p class="field-hint" id="mihomoCandidateHint">自定义手动 IP、本地文件和链接均通过「添加自定义来源」管理。</p>
+                  <p class="field-hint" id="proxyipLibraryStatus">快捷来源开启时，下方分类不可选。</p>
+                  <p class="field-hint" id="proxyipStatus" aria-live="polite"></p>
+                </div>
+                <div class="field-group mihomo-proxyip-server-fallback-only" id="mihomoServerFallbackField" hidden>
+                  <label for="mihomoServerFallbackCandidates">Server 兜底候选 <em>可选 · 最多 12 个</em></label>
+                  <textarea id="mihomoServerFallbackCandidates" rows="3" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="每行一个地址，例如 104.16.184.241:443"></textarea>
+                  <p class="field-hint">这是最后一层 Server 回退地址池。先尝试订阅中相同身份组的其他 Server；这些入口均无法通过 Google 204 时，才测试这里的候选。留空时自动使用上次 CDN 优选结果中排名靠前的最多 12 个 IP。原 SNI、Host、Path、UUID 和传输方式保持不变。</p>
+                </div>
+              </section>
+
+              <form id="scanForm">
+                <div class="field-group source-group">
+                  <div class="source-heading-block">
+                    <div class="source-heading-line">
+                      <label class="source-title" for="libraryPickerTrigger">IP 地址库</label>
+                      <span class="source-count" id="libraryCount">· 正在加载来源</span>
+                    </div>
+                  </div>
+                  <div class="source-category-block">
+                    <div class="source-category-filters" id="libraryCategoryFilters" role="group" aria-label="网段盲扫、精品线路、三网优选、社区优选、自定义"></div>
+                  </div>
+                  <div class="source-selection-row">
+                    <div id="libraryPicker" class="source-picker">
+                      <button id="libraryPickerTrigger" class="source-picker-trigger" type="button" aria-expanded="false" aria-controls="libraryPickerPanel">
+                        <span id="libraryPickerLabel">选择来源</span>
+                        <span class="source-picker-chevron" aria-hidden="true">▾</span>
+                      </button>
+                      <div id="libraryPickerPanel" class="source-picker-panel" hidden>
+                        <div class="source-library-browser">
+                          <input id="librarySearch" type="search" aria-label="搜索来源名称、线路或运营商" placeholder="搜索名称或线路：CMIN2、CN2、DMIT、搬瓦工、OTC…" autocomplete="off" />
+                          <div id="libraryOptionList" class="source-picker-options" role="group" aria-label="IP 地址来源列表"></div>
+                        </div>
+                      </div>
+                      <!-- Internal state only; a hidden input cannot render a second native dropdown. -->
+                      <input id="librarySelectionValue" type="hidden" value="cidr-blind-scan-bundle" aria-hidden="true" />
+                    </div>
+                    <button class="button button-secondary source-local-file-button source-add-icon-button" id="chooseFile" type="button" aria-label="添加自定义来源" title="添加自定义来源"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg></button>
+                  </div>
+                  <p class="field-hint source-description" id="sourceDescription">官方网段盲扫仅扫描 Cloudflare 官方 IPv4 + IPv6；运营商网段可在下方逐项选择。</p>
+                  <input id="inputFile" name="inputFile" type="hidden" value="cidr-blind-scan-bundle" />
+                </div>
+
+                <section class="scan-parameters-card" aria-labelledby="scanParametersTitle">
+                  <div class="scan-parameters-card-heading">
+                    <div class="scan-parameters-heading-copy">
+                      <strong id="scanParametersTitle">检测参数</strong>
+                      <p id="scanPresetStatus" class="scan-preset-status" aria-live="polite">选中来源后推荐参数会自动匹配；手动设置始终优先</p>
+                    </div>
+                    <button id="applyRecommendedPreset" type="button" class="scan-preset-reset" disabled>推荐参数</button>
+                  </div>
+                  <div class="quick-settings">
+                    <div class="quick-settings-primary">
+                      <div class="field-group"><label for="maxThreads">延迟并发</label><input id="maxThreads" name="maxThreads" type="number" min="1" /></div>
+                      <div class="field-group"><label for="maxCandidates">候选 IP 上限</label><input id="maxCandidates" name="maxCandidates" type="number" min="0" step="1" placeholder="0 = 不限制" />
+                      <!-- <p class="field-hint">本次最多检测的 IP 数；0 表示不限总量。</p> -->
+                      </div>
+                      <div class="field-group"><label for="tcpAttempts">TCP 采样次数</label><input id="tcpAttempts" name="tcpAttempts" type="number" min="1" max="10" /></div>
+                      <div class="field-group"><label for="availableTargets">可用目标</label><input id="availableTargets" name="availableTargets" type="number" min="0" step="1" inputmode="numeric" placeholder="0 = 不限" /></div>
+                    </div>
+                    <div class="quick-settings-divider" role="separator" aria-hidden="true"></div>
+                    <div class="quick-settings-speed">
+                      <div class="field-group"><label for="speedTestThreads">测速并发</label><input id="speedTestThreads" name="speedTestThreads" type="number" min="1" /></div>
+                      <div class="field-group"><label for="speedLimit">最低速度 <small>MB/s</small></label><input id="speedLimit" name="speedLimit" type="number" min="0" step="any" /></div>
+                      <div class="field-group"><label for="requestNum">达标目标</label><input id="requestNum" name="requestNum" type="number" min="1" step="1" inputmode="numeric" /></div>
+                      
+                    </div>
+                    <div class="field-grid two scan-location-filters">
+                      <div class="field-group scan-country-filter">
+                        <label for="countries">保留国家 / 数据中心</label>
+                        <input id="countries" name="countries" type="text" placeholder="JP,US,NRT,HKG" />
+                        <p class="field-hint">保留匹配项</p>
+                      </div>
+                      <div class="field-group scan-country-filter">
+                        <label for="excludedCountries">排除国家 / 数据中心</label>
+                        <input id="excludedCountries" name="excludedCountries" type="text" placeholder="CN,HK,HKG" />
+                        <p class="field-hint">排除匹配项（优先）</p>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <div class="toggle-row cdn-scan-toggles">
+                  <label class="toggle"><input id="enableTLS" name="enableTLS" type="checkbox" /><span></span><b>TLS 检测</b></label>
+                  <label class="toggle"><input id="useIPv6" name="useIPv6" type="checkbox" /><span></span><b>启用 IPv6</b></label>
+                  <label class="toggle"><input id="downloadTestEnabled" name="downloadTestEnabled" type="checkbox" checked /><span></span><b>下载测速</b></label>
+                  <label class="toggle"><input id="downloadTestAll" name="downloadTestAll"
+                      type="checkbox" /><span></span><b>全部有效 IP 测速</b></label>
+                  <label class="toggle"><input id="premiumRouteTraceEnabled" name="premiumRouteTraceEnabled" type="checkbox" /><span></span><b>检测精品线路</b></label>
+                </div>
+
+                <details class="advanced-settings">
+                  <summary>高级参数 <span>端口、阈值、测速与 API</span></summary>
+                  <div class="advanced-settings-layout">
+                    <section class="advanced-settings-section advanced-settings-section-ports full">
+                      <div class="advanced-settings-section-heading"><strong>扫描端口</strong><span>按需选择默认端口</span></div>
+                      <div class="field-group" id="defaultPortsGroup">
+                        <p class="field-hint">仅作用于未指定端口的地址。</p>
+                        <div class="default-port-groups">
+                          <div class="default-port-group">
+                            <strong>HTTP</strong>
+                            <div class="toggle-row default-port-options">
+                              <label class="default-port-chip"><input type="checkbox" data-default-port="80" /><span>80</span></label>
+                              <label class="default-port-chip"><input type="checkbox" data-default-port="8080" /><span>8080</span></label>
+                              <label class="default-port-chip"><input type="checkbox" data-default-port="8880" /><span>8880</span></label>
+                              <label class="default-port-chip"><input type="checkbox" data-default-port="2052" /><span>2052</span></label>
+                              <label class="default-port-chip"><input type="checkbox" data-default-port="2082" /><span>2082</span></label>
+                              <label class="default-port-chip"><input type="checkbox" data-default-port="2086" /><span>2086</span></label>
+                              <label class="default-port-chip"><input type="checkbox" data-default-port="2095" /><span>2095</span></label>
+                            </div>
+                          </div>
+                          <div class="default-port-group">
+                            <strong>HTTPS</strong>
+                            <div class="toggle-row default-port-options">
+                              <label class="default-port-chip"><input type="checkbox" id="defaultPort443" checked data-default-port="443" /><span>443</span></label>
+                              <label class="default-port-chip"><input type="checkbox" data-default-port="8443" /><span>8443</span></label>
+                              <label class="default-port-chip"><input type="checkbox" data-default-port="2096" /><span>2096</span></label>
+                              <label class="default-port-chip"><input type="checkbox" data-default-port="2053" /><span>2053</span></label>
+                              <label class="default-port-chip"><input type="checkbox" data-default-port="2083" /><span>2083</span></label>
+                              <label class="default-port-chip"><input type="checkbox" data-default-port="2087" /><span>2087</span></label>
+                            </div>
+                          </div>
+                        </div>
+                        <p class="field-hint">HTTPS 端口启用 TLS 时才进行 TLS 探测。</p>
+                      </div>
+                      <div class="custom-https-ports-card">
+                        <div class="custom-https-ports-heading"><strong>自定义 HTTPS 端口</strong><span>按 TLS 探测</span></div>
+                        <div class="custom-https-port-entry">
+                          <input id="customHttpsPortsInput" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="例如 5000, 3001" aria-label="自定义 HTTPS 端口" />
+                          <button id="addCustomHTTPSPorts" type="button">添加</button>
+                        </div>
+                        <div class="custom-https-port-chips" id="customHTTPSPortChips" aria-label="已添加的自定义 HTTPS 端口"></div>
+                      </div>
+                      <div class="custom-https-ports-card custom-https-port-range-card">
+                        <div class="custom-https-ports-heading"><strong>自定义端口范围</strong><span>闭区间 · HTTPS/TLS 探测</span></div>
+                        <div class="custom-https-port-range-entry">
+                          <label><span>起始端口</span><input id="customHttpsPortStart" type="number" inputmode="numeric" min="1" max="65535" step="1" placeholder="例如 8000" /></label>
+                          <span class="custom-https-port-range-separator">至</span>
+                          <label><span>结束端口</span><input id="customHttpsPortEnd" type="number" inputmode="numeric" min="1" max="65535" step="1" placeholder="例如 8100" /></label>
+                        </div>
+                        <p class="field-hint custom-https-port-range-hint">范围包含起始和结束端口，端口须为 1–65535 且起始不大于结束。所有未指定端口的 IP 都会扫描此范围；IP 数量和端口范围越大，耗时越长。单次任务最多约 100 万个 IP:端口探测组合，超出时请缩小范围或降低候选 IP 数。</p>
+                      </div>
+                    </section>
+
+                    <section class="advanced-settings-section advanced-settings-section-limits full">
+                      <div class="advanced-settings-section-heading"><strong>检测阈值</strong><span>超过阈值将筛除</span></div>
+                      <div class="field-grid two advanced-threshold-grid">
+                        <div class="field-group"><label for="tcpLimit">TCP 延迟上限 <small>ms</small></label><input id="tcpLimit" name="tcpLimit" type="number" min="0" /></div>
+                        <div class="field-group"><label for="httpLimit">HTTP 延迟上限 <small>ms</small></label><input id="httpLimit" name="httpLimit" type="number" min="0" /></div>
+                        <div class="field-group"><label for="lossLimit">TCP 丢包率上限 <small>0–1</small></label><input id="lossLimit" name="lossLimit" type="number" min="0" max="1" step="0.05" /></div>
+                        <div class="field-group"><label for="cidrSamples">CIDR 每网段抽样数</label><input id="cidrSamples" name="cidrSamples" type="number" min="1" max="100000" /><p class="field-hint">仅在候选 IP 上限为 0 时生效。</p></div>
+                        <div class="field-group"><label for="speedTestRounds">测速轮数</label><input id="speedTestRounds" name="speedTestRounds" type="number" min="1" max="5" /></div>
+                        <div class="field-group"><label for="multipleNum">测速补偿系数</label><input id="multipleNum" name="multipleNum" type="number" min="0.01" step="0.1" /></div>
+                      </div>
+                    </section>
+
+                    <section class="advanced-settings-section advanced-settings-section-concurrency full">
+                      <div class="advanced-settings-section-heading"><strong>并发控制</strong><span>更高并发会增加网络负载</span></div>
+                      <div class="field-grid">
+                        <div class="field-group">
+                          <label for="premiumRouteConcurrency">线路检测并发</label>
+                          <input id="premiumRouteConcurrency" name="premiumRouteConcurrency" type="number" min="1" max="256" step="1" />
+                          <p class="field-hint">同时执行逐跳探测的 IP 数量；默认 64，最高 256。探测速率随并发提升，并封顶 800 包/秒；并发越高，对本机网络和路由器的压力越大。</p>
+                        </div>
+                        <div class="field-group">
+                          <label for="ipInfoConcurrency">运营商信息查询并发</label>
+                          <input id="ipInfoConcurrency" name="ipInfoConcurrency" type="number" min="1" max="64" step="1" />
+                          <p class="field-hint">控制 CDN、ProxyIP 和 Mihomo 的 IP 情报查询并发；ipapi.is Key 仍按每批最多 100 个 IP 批量请求。默认 12，最高 64。并发越高通常越快，但更容易触发第三方接口限流。</p>
+                        </div>
+                      </div>
+                    </section>
+
+                    <section class="advanced-settings-section advanced-settings-section-speed full">
+                      <div class="advanced-settings-section-heading"><strong>测速文件</strong><span>可使用自建 Worker</span></div>
+                      <div class="field-group"><label for="speedTestURL">测速文件地址</label><input id="speedTestURL" name="speedTestURL" type="text" />
+                        <p class="field-hint">不填协议时按端口选择 HTTP / HTTPS；测速连接固定到当前 IP:端口。</p>
+                      </div>
+                    </section>
+
+                    <section class="advanced-settings-section advanced-settings-section-api full">
+                      <div class="advanced-settings-section-heading"><strong>IP 信息 API</strong><span>补充地区、ASN 和网络类型</span></div>
+                      <div class="field-grid two api-key-grid">
+                        <div class="field-group"><label for="ipInfoAPIKey">ipapi.is Key <em>可选</em></label><input id="ipInfoAPIKey" name="ipInfoAPIKey" type="password" autocomplete="off" /></div>
+                        <div class="field-group"><label for="ipInfoAPIKeyProxyCheck">proxycheck.io Key <em>可选</em></label><input id="ipInfoAPIKeyProxyCheck" name="ipInfoAPIKeyProxyCheck" type="password" autocomplete="off" /></div>
+                        <div class="field-group"><label for="ipInfoAPIKeyIPLocate">iplocate.io Key <em>可选</em></label><input id="ipInfoAPIKeyIPLocate" name="ipInfoAPIKeyIPLocate" type="password" autocomplete="off" /></div>
+                        <div class="field-group"><label for="ipInfoAPIKeyIPData">ipdata.co Key <em>可选</em></label><input id="ipInfoAPIKeyIPData" name="ipInfoAPIKeyIPData" type="password" autocomplete="off" /></div>
+                      </div>
+                    </section>
+
+                    <section class="advanced-settings-section advanced-settings-section-routing full">
+                      <div class="advanced-settings-section-heading"><strong>连接参数</strong><span>可选覆盖</span></div>
+                      <div class="field-grid two sni-routing-grid">
+                        <div class="field-group"><label for="sniDomain">自有域名 SNI <em>可选</em></label><input id="sniDomain" name="sniDomain" type="text" spellcheck="false" placeholder="cdn.example.com" /></div>
+                        <div class="field-group"><label for="httpHost">HTTP Host <small>可选</small></label><input id="httpHost" name="httpHost" type="text" spellcheck="false" placeholder="留空与 SNI 相同" /></div>
+                        <div class="field-group full"><label for="probePath">传输路径 <small>可选</small></label><input id="probePath" name="probePath" type="text" spellcheck="false" placeholder="/ 或 EdgeTunnel path" /></div>
+                      </div>
+                    </section>
+                  </div>
+
+                </details>
+              </form>
+            </section>
+
+            <div class="activity-workspace" id="resultsWorkspace" role="tabpanel" tabindex="0"
+              aria-labelledby="mobileTabResults" aria-hidden="true">
+              <section class="metrics" aria-label="测速统计">
+                <article class="metric-card metric-tone-accent"><span id="metricTotalLabel">检测目标</span><strong
+                    id="metricTotal">—</strong><small id="metricTotalHint">IP × 端口</small></article>
+                <article class="metric-card metric-tone-success"><span id="metricAliveLabel">可用</span><strong
+                    id="metricAlive">—</strong><small id="metricAliveHint">通过连接检测</small></article>
+                <article class="metric-card metric-tone-success"><div class="metric-card-head"><span id="metricQualifiedLabel">达标</span><span class="metric-limit-pill" id="metricQualifiedLimit" hidden>达上限</span></div><strong
+                    id="metricQualified">—</strong><small id="metricQualifiedHint">达到速度阈值</small></article>
+                <article class="metric-card metric-tone-result"><span>本次耗时</span><strong id="metricTime">—</strong><small
+                    id="metricOutput">等待运行</small></article>
+              </section>
+              <section class="panel activity-panel" id="activityPanel">
+                <div class="panel-heading activity-panel-heading">
+                  <div class="activity-panel-title">
+                    <div class="activity-panel-title-row">
+                      <h2>检测结果</h2>
+                      <button class="result-help-button" id="openHelpCenter" type="button" aria-label="打开帮助中心" title="帮助中心" aria-haspopup="dialog" aria-expanded="false">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <circle cx="12" cy="12" r="9"></circle>
+                          <path d="M9.7 9a2.35 2.35 0 1 1 3.9 1.77c-.95.82-1.6 1.2-1.6 2.73"></path>
+                          <path d="M12 17.2h.01"></path>
+                        </svg>
+                      </button>
+                    </div>
+                    <small class="result-hint" id="resultHint">TXT 格式：IP:端口#名称；备注包含地区、机房、速度和延迟。</small>
+                  </div>
+                  <div class="activity-heading-status">
+                    <button class="result-history-trigger" id="resultHistoryButton" type="button" hidden aria-label="历史检测结果" title="历史检测结果" aria-haspopup="dialog" aria-expanded="false">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11a8.5 8.5 0 1 1 2.2 5.7"/><path d="M3.5 5.5v5.5H9"/><path d="M12 7v5l3.2 1.9"/></svg>
+                    </button>
+                    <span class="run-state" id="runState">待命</span>
+                  </div>
+                </div>
+                <div class="activity-columns">
+                  <section class="result-section" id="resultSection">
+                    <div class="result-heading">
+                      <div class="result-heading-copy" id="resultHeadingCopy" hidden>
+                        <span class="result-count-pill" id="resultCount" aria-live="polite">0 条结果</span>
+                      </div>
+                      <div class="result-tools" id="resultTools">
+                        <div class="result-toolbar-main" id="resultToolbarMain">
+                          <div class="result-toolbar-group result-toolbar-group-view">
+                            <button id="resultViewToggle" type="button" aria-label="切换结果视图" title="切换结果视图" aria-pressed="false">
+                              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.3"/></svg>
+                              <span>卡片</span>
+                            </button>
+                            <div class="result-view-switch" role="group" aria-label="结果视图">
+                              <button id="resultViewCards" type="button" aria-label="卡片视图" title="卡片视图" aria-pressed="false">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.3"/></svg>
+                                <span>卡片</span>
+                              </button>
+                              <button id="resultViewList" type="button" aria-label="列表视图" title="列表视图" aria-pressed="true">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h11M9 12h11M9 19h11"/><circle cx="4.5" cy="5" r=".8" fill="currentColor" stroke="none"/><circle cx="4.5" cy="12" r=".8" fill="currentColor" stroke="none"/><circle cx="4.5" cy="19" r=".8" fill="currentColor" stroke="none"/></svg>
+                                <span>列表</span>
+                              </button>
+                            </div>
+                            <details class="result-column-settings" id="resultColumnSettings">
+                              <summary aria-label="设置当前视图显示的信息" title="设置当前视图显示的信息"><svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="2" y1="14" x2="6" y2="14"></line><line x1="10" y1="8" x2="14" y2="8"></line><line x1="18" y1="16" x2="22" y2="16"></line></svg></summary>
+                              <div class="result-column-menu" id="resultColumnMenu" aria-label="选择显示的信息"></div>
+                            </details>
+                          </div>
+                          <div class="result-toolbar-group result-toolbar-group-filter">
+                            <div class="mobile-sort-tools" id="mobileSortTools" aria-label="检测结果排序">
+                              <select id="resultSortSelect" aria-label="排序字段">
+                                <option value="none">默认顺序</option>
+                                <option value="ip">IP 地址</option>
+                                <option value="location">地理位置</option>
+                                <option value="ispType">IP 类型</option>
+                                <option value="ispOrg">Company</option>
+                                <option value="ispAsn">ASN</option>
+                                <option value="tcpLatencyMs">TCP 延迟</option>
+                                <option value="latencyMs">HTTP 延迟</option>
+                                <option value="downloadSpeed">下载速度</option>
+                              </select>
+                            </div>
+                            <select id="resultFilter" aria-label="筛选检测结果" title="选择导出范围">
+                              <option value="all">可用</option>
+                              <option value="qualified">达标</option>
+                            </select>
+                            <details class="result-country-filter" id="resultCountryFilter">
+                              <summary id="resultCountryFilterTrigger" aria-label="按条件筛选" title="按条件筛选"><svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg><span class="country-filter-count" id="countryFilterCount" hidden></span></summary>
+                              <div class="result-country-menu" id="resultCountryMenu" aria-label="结果筛选条件"></div>
+                            </details>
+                          </div>
+                          <div class="result-toolbar-group result-toolbar-group-actions" id="resultToolbarActions">
+                            <button id="checkCdnProxyIPButton" type="button" hidden>验证未确认项</button>
+                            <details class="result-export-menu" id="resultExportMenu">
+                              <summary aria-label="复制与下载" title="复制与下载"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>导出</span><svg class="result-export-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary>
+                              <div class="result-export-menu-panel">
+                                <button id="copyResults" type="button" aria-label="复制 TXT" title="复制 TXT" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg><span>复制 TXT</span></button>
+                                <button id="copyMihomoURIs" type="button" title="复制为 vless://、vmess:// 等客户端分享链接" aria-label="复制 URI" disabled hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.07 0l2-2a5 5 0 0 0-7.07-7.07l-1.15 1.15"/><path d="M14 11a5 5 0 0 0-7.07 0l-2 2a5 5 0 0 0 7.07 7.07l1.15-1.15"/></svg><span>复制 URI</span></button>
+                                <button id="copyMihomoEndpoints" type="button" title="仅复制入口 IP:端口，不含节点协议参数" aria-label="复制入口 IP:端口" disabled hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg><span>复制入口</span></button>
+                                <button id="downloadTxt" type="button" aria-label="下载 TXT" title="下载 TXT" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></svg><span>TXT</span></button>
+                                <button id="downloadCsv" type="button" aria-label="下载 CSV" title="下载 CSV" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16M15 10v10"/></svg><span>CSV</span></button>
+                              </div>
+                            </details>
+                          </div>
+                          <div class="result-selection-row" id="resultSelectionRow" hidden>
+                            <span class="selection-tools" id="selectionTools" hidden>
+                              <span id="selectionCount">已选 0 项</span>
+                              <button id="selectAllResults" type="button">全选</button>
+                              <button id="copySelectedResults" type="button">复制选中 YAML</button>
+                              <button id="copySelectedURIs" type="button" hidden>复制选中 URI</button>
+                              <button id="clearResultSelection" type="button">取消</button>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="result-skeleton is-idle" id="resultSkeleton" role="status" aria-live="polite" aria-label="等待开始检测" hidden>
+                      <div class="result-skeleton-copy">
+                        <span class="result-skeleton-indicator" aria-hidden="true"></span>
+                        <div class="result-skeleton-message">
+                          <strong id="resultSkeletonTitle">等待开始检测</strong>
+                          <small id="resultSkeletonHint">配置完成后，点击底部的开始按钮，检测结果会显示在这里。</small>
+                          <div class="result-skeleton-preview" aria-hidden="true">
+                            <span class="skeleton-line skeleton-line-primary"></span>
+                            <span class="skeleton-line skeleton-line-secondary"></span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="result-cards" id="resultCards" aria-live="polite"></div>
+                    <div class="table-wrap">
+                      <table>
+                        <thead id="resultHead">
+                          <tr>
+                            <th>IP:端口</th>
+                            <th>地区 / 机房</th>
+                            <th>网络类型</th>
+                            <th>归属</th>
+                            <th>TCP</th>
+                            <th>HTTP</th>
+                            <th>速度</th>
+                            <th>状态</th>
+                          </tr>
+                        </thead>
+                        <tbody id="resultBody">
+                          <tr>
+                            <td colspan="8" class="table-empty">完成检测后显示结果</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div><!-- .workspace-content -->
+      </div><!-- .workspace-shell -->
+    </main>
+
+    <section class="help-page" id="helpPage" hidden aria-labelledby="helpPageTitle" aria-modal="true" role="dialog">
+      <div class="help-page-frame">
+        <header class="help-page-header">
+          <button class="help-back-button" id="helpPageBack" type="button" aria-label="返回检测界面">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14.5 5-7 7 7 7"></path><path d="M8 12h12"></path></svg>
+            <span>返回检测</span>
+          </button>
+          <div class="help-page-heading">
+            <span class="help-page-kicker">CLOUDFLARE BEST IP · HELP CENTER</span>
+            <h1 id="helpPageTitle">帮助中心</h1>
+            <p>永远年轻，永远勇敢小白</p>
+          </div>
+          <span class="help-page-version" data-app-version>dev</span>
+        </header>
+
+        <div class="help-page-layout">
+          <nav class="help-page-nav" role="tablist" aria-label="帮助中心栏目">
+            <button class="help-nav-item active" type="button" role="tab" data-help-tab="clinic" aria-selected="true" aria-controls="helpClinicPanel">
+              <span class="help-nav-icon help-nav-icon-clinic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 8.7c0 5.1-8.8 11-8.8 11s-8.8-5.9-8.8-11a4.7 4.7 0 0 1 8.8-2.2 4.7 4.7 0 0 1 8.8 2.2Z"></path><path d="M8.5 12h2l1.2-2.2 2.1 4.4 1.2-2.2h1.5"></path></svg></span>
+              <span class="help-nav-copy"><strong>心理诊所</strong><small>常见误区 · 理性看待网络标签</small></span>
+              <svg class="help-nav-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"></path></svg>
+            </button>
+            <button class="help-nav-item" type="button" role="tab" data-help-tab="project" aria-selected="false" aria-controls="helpProjectPanel">
+              <span class="help-nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 7.5h.01"></path></svg></span>
+              <span class="help-nav-copy"><strong>项目与结果说明</strong><small>测量原理 · 指标解读 · 数据边界</small></span>
+              <svg class="help-nav-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"></path></svg>
+            </button>
+            <div class="help-nav-note"><span class="help-nav-note-mark" aria-hidden="true"></span><span>工具负责客观测量，好不好用由你的日常体验决定。</span></div>
+          </nav>
+
+          <div class="help-page-content" id="helpPageContent" tabindex="-1">
+            <section class="help-content-panel" id="helpProjectPanel" role="tabpanel" data-help-panel="project" aria-labelledby="helpProjectTitle" hidden>
+              <div class="help-hero">
+                <div class="help-hero-copy">
+                  <span class="help-eyebrow">ABOUT THE PROJECT</span>
+                  <h2 id="helpProjectTitle">项目与检测结果</h2>
+                  <p>这是一个用于网络连通性与速度筛选的工具。了解每一项结果是如何测出来的，能帮你更准确地判断它是否符合当前的使用需求。</p>
+                </div>
+                <span class="help-hero-art help-hero-art-project" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none"><circle cx="60" cy="60" r="43" stroke="currentColor" stroke-width="1.5" opacity=".25"></circle><circle cx="60" cy="60" r="28" stroke="currentColor" stroke-width="1.5" opacity=".5"></circle><path d="M60 17v16m0 54v16M17 60h16m54 0h16M30 30l11 11m38 38 11 11M90 30 79 41M41 79 30 90" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".5"></path><circle cx="60" cy="60" r="6" fill="currentColor"></circle><path d="m60 60 20-20" stroke="currentColor" stroke-width="3" stroke-linecap="round"></path></svg></span>
+              </div>
+
+              <section class="help-topic-section" aria-labelledby="helpAboutHeading">
+                <div class="help-section-heading"><div><span class="help-section-kicker">01 / OVERVIEW</span><h3 id="helpAboutHeading">先了解这款工具</h3></div><p>它能测出什么，以及不代表什么</p></div>
+                <div class="help-card-grid help-card-grid-two">
+                  <article class="help-article-card">
+                    <div class="help-article-head"><span class="help-card-index">A1</span><div><h4>这款工具能做什么？</h4><p class="help-article-subtitle">筛选可用候选，不替体验下绝对结论</p></div></div>
+                    <p class="help-article-verdict"><strong>定位：</strong>按设定的条件测量连通性、时延与吞吐，帮你缩小候选范围，不对线路或服务商做绝对评分。</p>
+                    <ul class="help-article-list">
+                      <li><strong>CDN：</strong>从当前设备发起测量，检查连通性、延迟与可选的下载速度。</li>
+                      <li><strong>ProxyIP：</strong>借助所选远端接口，预筛可用于中转回退的候选地址。</li>
+                      <li><strong>Mihomo / EdgeTunnel：</strong>通过实际代理链路连接指定平台，确认可用状态。</li>
+                    </ul>
+                    <p class="help-article-note"><strong>记住：</strong>单次检测通过，代表当前配置在当下可连通；全天各时段是否稳定，仍以实际使用为准。</p>
+                  </article>
+                  <article class="help-article-card">
+                    <div class="help-article-head"><span class="help-card-index">A2</span><div><h4>分清三类数据的来源</h4><p class="help-article-subtitle">本机实测、远端探测与静态查库各有限度</p></div></div>
+                    <p class="help-article-verdict"><strong>边界：</strong>同一张结果表里的字段来源并不相同，阅读前先分清是谁在哪里测的。</p>
+                    <ul class="help-article-list">
+                      <li><strong>本机实测：</strong>CDN 延迟与下载速度直接反映你当前宽带到目标端的表现。</li>
+                      <li><strong>远端探测：</strong>ProxyIP 结果由远端 Worker / API 返回，探测点的网络环境与你本地未必一致。</li>
+                      <li><strong>数据库信息：</strong>ASN、地区和网络类型由外部库匹配得出，属于登记与估算信息。</li>
+                    </ul>
+                    <p class="help-article-note"><strong>记住：</strong>不同测量位置的结果不能直接画等号，远端显示可用，仍需放回本地链路中验证。</p>
+                  </article>
+                </div>
+              </section>
+
+              <section class="help-topic-section" aria-labelledby="helpCDNHeading">
+                <div class="help-section-heading"><div><span class="help-section-kicker">02 / RESULTS</span><h3 id="helpCDNHeading">指标与结果解读</h3></div><p>把不同维度的数字分开看</p></div>
+                <div class="help-card-grid">
+                  <article class="help-article-card">
+                    <div class="help-article-head"><span class="help-card-index">B1</span><div><h4>可用、达标与各项指标</h4><p class="help-article-subtitle">连得上、响应快、吞吐高属于不同维度</p></div></div>
+                    <p class="help-article-verdict"><strong>说明：</strong>“可用”指通过基础连通检查；“达标”指同时满足你设定的速度或时延阈值。</p>
+                    <ul class="help-article-list">
+                      <li><strong>TCP / HTTP：</strong>TCP 是建立连接耗时（非 ICMP Ping）；HTTP 是应用层请求往返耗时。</li>
+                      <li><strong>POP / 机房：</strong>实际应答本次请求的 Cloudflare 边缘节点代号。因 Anycast 路由由运营商策略决定，数据库显示的 IP 国家可能与 POP 所在城市不同。</li>
+                      <li><strong>下载速度：</strong>关闭下载测速时显示的“未测速”仅表示跳过该步骤，不代表速度为 0。</li>
+                    </ul>
+                    <p class="help-article-note"><strong>记住：</strong>够用即可。把筛选阈值调得过高往往只会大幅减少候选数量，体感未必同步提升。</p>
+                  </article>
+                  <article class="help-article-card">
+                    <div class="help-article-head"><span class="help-card-index">B2</span><div><h4>IP 归属与运营商信息</h4><p class="help-article-subtitle">不同数据库口径与更新频率存在差异</p></div></div>
+                    <p class="help-article-verdict"><strong>说明：</strong>ASN 是网络自治系统编号；地区、ISP 与网络类型均来自外部库记录，同一个 IP 在不同库显示不一致属于正常现象。</p>
+                    <ul class="help-article-list">
+                      <li>地址段常因运营商转租或重新分配而变动，外部数据库的更新通常存在一定滞后。</li>
+                      <li>未开启下载测速时，最多查询前 100 个低 TCP 延迟可用 IP；开启下载测速且达标满 20 个时查询全部达标 IP，不足 20 个则查询全部可用 IP。</li>
+                      <li>归属显示 Cloudflare ASN 与是否属于 Cloudflare 官方 CDN 网段，是两套独立的判断逻辑。</li>
+                    </ul>
+                    <p class="help-article-note"><strong>记住：</strong>这些信息只作网络归属参考，不能单独证明线路质量或平台风控表现。</p>
+                    <div class="help-article-sources">参考：<a href="https://support.maxmind.com/knowledge-base/articles/maxmind-ip-network-data" target="_blank" rel="noreferrer">MaxMind：IP 网络数据</a> · <a href="https://support.maxmind.com/knowledge-base/articles/maxmind-geolocation-accuracy" target="_blank" rel="noreferrer">GeoIP 准确性说明</a></div>
+                  </article>
+                  <article class="help-article-card help-article-resource">
+                    <div class="help-article-head"><span class="help-card-index">B3</span><div><h4>下载测速与目标端资源消耗</h4><p class="help-article-subtitle">测速数据由被测 IP 背后的服务器回传</p></div></div>
+                    <p class="help-article-verdict"><strong>说明：</strong>测速不是本地空算数字，程序会直连目标端拉取真实文件，消耗的是对方的出口带宽与流量额度。</p>
+                    <ul class="help-article-list">
+                      <li>IP 地址本身不会被“测坏”，但背后的边缘节点或共享服务器承受着实际的连接与带宽压力。</li>
+                      <li>默认测速请求约 200 MB 样本，单轮最多采样 10 秒，实际传输量取决于实时网速与结束时机。</li>
+                      <li>测速目标数、轮数越多且并发越高，短时出站流量越集中，共享节点可能会因此影响正常业务。</li>
+                    </ul>
+                    <p class="help-article-action"><strong>建议：</strong>先以 TCP / TLS / HTTP 做连通性初筛；确需测速时，挑选少量候选并以较低并发与轮数完成即可。</p>
+                  </article>
+                  <article class="help-article-card">
+                    <div class="help-article-head"><span class="help-card-index">B4</span><div><h4>ProxyIP 检测怎么看？</h4><p class="help-article-subtitle">中转候选、出口地址与本地速度是不同环节</p></div></div>
+                    <p class="help-article-verdict"><strong>说明：</strong>检测通过表示远端接口按其规则验证该候选可作回退中转，并不直接等同于你本机连接速度更快。</p>
+                    <ul class="help-article-list">
+                      <li>候选 IP 是中转入口，出口 IP 是服务端对外呈现的地址，两者的 ASN 归属各自独立。</li>
+                      <li>Cloudflare 官方 CDN 网段会被自动过滤，它们不属于需要寻找的 ProxyIP 目标。</li>
+                      <li>请求超时或中断会标为异常或未检测，不会直接混入无效结果中。</li>
+                    </ul>
+                    <p class="help-article-note"><strong>记住：</strong>远端初筛完成后，仍需写入自己的配置并在本地网络中实际试用。</p>
+                  </article>
+                  <article class="help-article-card">
+                    <div class="help-article-head"><span class="help-card-index">B5</span><div><h4>Mihomo / EdgeTunnel 实测</h4><p class="help-article-subtitle">真实代理链路检测，贴近日常访问路径</p></div></div>
+                    <p class="help-article-verdict"><strong>说明：</strong>结果反映当前设备经所选节点配置访问特定测试端点时的连通状态。</p>
+                    <ul class="help-article-list">
+                      <li><strong>原节点：</strong>直接按原始配置测试；<strong>ProxyIP 注入 / Server 替换：</strong>按对应方式调整入口后实测。</li>
+                      <li>平台检测通过仅代表测试端点当时可正常访问，不验证账号权限、订阅套餐或全部地区片库。</li>
+                    </ul>
+                    <p class="help-article-note"><strong>记住：</strong>单一服务未通过不代表整个节点完全不可用，多半只是该平台对当前出口有限制。</p>
+                    <div class="help-article-sources">参考：<a href="https://wiki.metacubex.one/config/rules/" target="_blank" rel="noreferrer">Mihomo：流量规则</a></div>
+                  </article>
+                  <article class="help-article-card">
+                    <div class="help-article-head"><span class="help-card-index">B6</span><div><h4>数据的时效性与局限</h4><p class="help-article-subtitle">网络路由和平台策略都在动态变化</p></div></div>
+                    <p class="help-article-verdict"><strong>说明：</strong>无论是数据库记录还是单次测速结果，都只反映测试当下的客观切片。</p>
+                    <ul class="help-article-list">
+                      <li>第三方查询接口可能因限流或维护短暂无响应，未取到字段不代表对应属性不存在。</li>
+                      <li>IP 地址会被回收或重分配，运营商拥堵情况与平台风控规则也会随时调整。</li>
+                    </ul>
+                    <p class="help-article-note"><strong>记住：</strong>把测量结果当作当下的参考依据即可，不必作为长期凭证或服务商优劣的绝对标尺。</p>
+                  </article>
+                </div>
+              </section>
+            </section>
+
+            <section class="help-content-panel active" id="helpClinicPanel" role="tabpanel" data-help-panel="clinic" aria-labelledby="helpClinicTitle">
+              <div class="help-hero help-hero-clinic">
+                <div class="help-hero-copy">
+                  <span class="help-eyebrow">FACTS &amp; PERSPECTIVE</span>
+                  <h2 id="helpClinicTitle">心理诊所</h2>
+                  <p>当我们理解不了复杂的逻辑，就会为简单而迷惑性的概念而焦虑</p>
+                </div>
+                <span class="help-hero-art help-hero-art-clinic" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none"><path d="M60 98S17 69 17 42c0-13 9-22 22-22 10 0 17 6 21 14 4-8 11-14 21-14 13 0 22 9 22 22 0 27-43 56-43 56Z" stroke="currentColor" stroke-width="2" opacity=".38"></path><path d="M28 60h17l8-16 15 34 8-18h16" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path></svg></span>
+              </div>
+
+              <!-- <div class="help-clinic-intro"><span class="help-clinic-intro-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18"></path></svg></span><p>绝大部分普通人的身份，那些让你无来由焦虑的所谓风险，根本看不上你</p></div> -->
+
+              <section class="help-topic-section" aria-labelledby="helpClinicTopicsHeading">
+                <div class="help-section-heading"><div><span class="help-section-kicker">01 / MYTHS &amp; FACTS</span><h3 id="helpClinicTopicsHeading">六个常见焦虑的事实对照</h3></div><p>客观了解边界，减少无谓内耗</p></div>
+                <div class="help-card-grid">
+                  <article class="help-article-card help-article-clinic help-article-myth-exposed">
+                    <div class="help-article-head"><span class="help-card-index">C1</span><div><h4>给我“家宽”！！！！</h4><p class="help-article-subtitle">第三方数据库的分类标签，不是平台的准入凭证</p></div></div>
+                    <p class="help-article-verdict"><strong>事实：</strong>Ping0、IPpure 等网站显示的“住宅 / 家宽”，是第三方根据 WHOIS 注册信息和路由特征推算出的分类。不同数据库经常给出不同结果，主流平台也不会凭某个查询站的标签决定是否放行。</p>
+                    <ul class="help-article-list">
+                      <li><strong>标签不等于独享：</strong>即使来源确实是家庭宽带，如果被多人同时作为出口使用，同样可能因为高并发或异常行为触发风控。</li>
+                      <li><strong>平台看综合信号：</strong>AI 与流媒体服务通常结合 ASN 归属、近期滥用记录、账号地区和会话环境来做判断，而非只认单一属性标签。</li>
+                      <li><strong>非家宽也能正常用：</strong>低滥用率的企业宽带、教育网或规范的商业线路，在正常使用下同样可以稳定访问大多数服务。</li>
+                    </ul>
+                    <p class="help-article-action"><strong>平常心看待：</strong>你常用的软件能正常打开、很少频繁弹窗验证，就已经是足够好用的线路。</p>
+                    <div class="help-article-sources">参考：<a href="https://support.maxmind.com/knowledge-base/articles/maxmind-geolocation-accuracy" target="_blank" rel="noreferrer">MaxMind：IP 地理数据准确性</a> · <a href="https://help.netflix.com/en/node/277" target="_blank" rel="noreferrer">Netflix：VPN / Proxy 提示</a></div>
+                  </article>
+
+                  <article class="help-article-card help-article-clinic help-article-myth-exposed">
+                    <div class="help-article-head"><span class="help-card-index">C2</span><div><h4>只有不使用 DNS，才能根除“DNS 泄露”</h4><p class="help-article-subtitle">分流规则下的正常解析，常被测速页误判</p></div></div>
+                    <p class="help-article-verdict"><strong>事实：</strong>DNS 检测网页会生成随机域名，再记录哪台 DNS 服务器发起了查询。在启用了分流规则的客户端中，国内域名走本地 DNS、海外域名走代理 DNS 是正常设计，看到本地运营商 DNS 往往是分流正常工作的表现。</p>
+                    <ul class="help-article-list">
+                      <li><strong>关于平台风控：</strong>网站主要依据你建立连接时的出口 IP 与会话状态做判断，通常无法直接读取你本地客户端向哪个递归 DNS 询问过地址。</li>
+                      <li><strong>关于行踪顾虑：</strong>公开检测页只是回显“本次测试请求由哪台解析器应答”，它是一种路径诊断工具，不能反推出第三方掌握了你的完整浏览记录。</li>
+                      <li><strong>关于内容隐私：</strong>如今绝大多数网站采用 HTTPS 加密传输。DNS 只负责把域名解析为 IP，无法看到你的账号密码、聊天内容或具体浏览页面。</li>
+                      <li><strong>根治方案：</strong>极端隐私需求，只有不使用 DNS，比如 Telegram。</li>
+                    </ul>
+                    <p class="help-article-action"><strong>如何判断：</strong>不要去四处检测自己是否泄露了 DNS，测多了真就泄露了。</p>
+                    <div class="help-article-sources">参考：<a href="https://wiki.metacubex.one/config/dns/" target="_blank" rel="noreferrer">Mihomo：DNS 规则与上游配置</a></div>
+                  </article>
+
+                  <article class="help-article-card help-article-clinic">
+                    <div class="help-article-head"><span class="help-card-index">C3</span><div><h4>真的有全网通用的“IP 纯净度分数”吗？</h4><p class="help-article-subtitle">不同风控库的观测视角不同，分数无法通用</p></div></div>
+                    <p class="help-article-verdict"><strong>事实：</strong>互联网上并不存在统一的“IP 及格线”。各家检测站给出的风险分、欺诈值或红绿灯，都是基于各自收集到的有限样本算出的估算值，彼此之间的判断经常不一致。</p>
+                    <ul class="help-article-list">
+                      <li><strong>用途各不相同：</strong>例如 Spamhaus PBL 名单只是标记“按网络策略不应直接对外发邮件”的终端宽带段；普通家用 IP 列入 PBL 完全正常，并不代表该 IP 存在恶意行为。</li>
+                      <li><strong>邻近段可能受牵连：</strong>动态分配的 IP 若曾被他人滥用，或同网段出现异常扫描，都可能在部分评分体系里短暂偏高。</li>
+                      <li><strong>高分未必代表绝对安全：</strong>有时某项评分极低，仅仅是因为该数据库尚未覆盖或观测到该网段的数据。</li>
+                    </ul>
+                    <p class="help-article-action"><strong>以实测为准：</strong>把风险分当作排查时的参考线索即可。如果某个网站标红，但你实际使用的 AI 或流媒体流畅可用，以实际软件体验为准。</p>
+                    <div class="help-article-sources">参考：<a href="https://www.spamhaus.org/faqs/policy-blocklist-pbl/" target="_blank" rel="noreferrer">Spamhaus：PBL 用途与限制</a></div>
+                  </article>
+
+                  <article class="help-article-card help-article-clinic help-article-resource">
+                    <div class="help-article-head"><span class="help-card-index">C4</span><div><h4>为什么下载测速需要保持克制？</h4><p class="help-article-subtitle">每一次测速，都是对方服务端真实的出站流量</p></div></div>
+                    <p class="help-article-verdict"><strong>事实：</strong>下载测速不是在本地估算数字，程序会向被测 IP 背后的服务器或边缘节点请求真实文件，消耗的是目标端实际的带宽和流量额度。</p>
+                    <ul class="help-article-list">
+                      <li>IP 地址本身不会因为测速而受损，但承载这些地址的公益节点、共享线路和出口带宽资源是有限的。</li>
+                      <li>同时测速的地址越多、轮数越多、并发越高，产生的瞬时负载就越集中，容易挤占同节点其他用户的正常连接。</li>
+                    </ul>
+                    <p class="help-article-action"><strong>适度使用：</strong>建议先利用延迟和连通性筛出少数候选，确实需要确认带宽时再低并发测少量轮次，拿到够用的节点后即可停止。</p>
+                  </article>
+
+                  <article class="help-article-card help-article-clinic">
+                    <div class="help-article-head"><span class="help-card-index">C5</span><div><h4>客户端与传输协议存在“鄙视链”吗？</h4><p class="help-article-subtitle">适合当前设备与网络，比追逐新名词更实际</p></div></div>
+                    <p class="help-article-verdict"><strong>事实：</strong>客户端、代理内核和各种传输协议本质上都是工程工具，分别针对不同的网络干扰场景与系统环境而设计，不存在脱离使用条件的“绝对第一”。</p>
+                    <ul class="help-article-list">
+                      <li><strong>体验核心在链路：</strong>多数时候，实际网速和稳定性主要取决于你的本地宽带、国际出口拥堵情况以及服务端负载，协议名称本身带来的差距往往有限。</li>
+                      <li><strong>功能按需开启：</strong>诸如 TUN 接管、复杂分流或高级 DNS 参数都是按需选用的功能，日常使用不需要为了“看起来专业”而全部开启。</li>
+                    </ul>
+                    <p class="help-article-action"><strong>省心原则：</strong>选择一个还在持续维护、界面清晰且自己能够顺利配置的工具稳定使用，比频繁跟着社区口碑切换软件更省心。</p>
+                    <div class="help-article-sources">参考：<a href="https://wiki.metacubex.one/config/rules/" target="_blank" rel="noreferrer">Mihomo：规则配置</a> · <a href="https://wiki.metacubex.one/config/proxy-groups/" target="_blank" rel="noreferrer">Mihomo：代理组</a></div>
+                  </article>
+
+                  <article class="help-article-card help-article-clinic">
+                    <div class="help-article-head"><span class="help-card-index">C6</span><div><h4>办公网与校园网也能正常访问服务</h4><p class="help-article-subtitle">遇到连接问题时，先把网络策略和 IP 属性分开看</p></div></div>
+                    <p class="help-article-verdict"><strong>事实：</strong>公司办公网和高校网络普遍使用企业或教育机构 ASN，并不属于“家庭住宅宽带”，但身处其中的用户一样可以正常使用各类 AI 工具与流媒体平台。</p>
+                    <ul class="help-article-list">
+                      <li><strong>内网限制多源自管理策略：</strong>在公司或学校无法连接特定服务，通常是因为单位网关或防火墙限制了相关域名、端口或 WebSocket 握手，并非因为 IP“不够高端”。</li>
+                      <li><strong>报错原因各异：</strong>偶发的地区提示或验证码，也经常与账号归属地、浏览器缓存或短时并发波动有关，不一定每次都是出口 IP 本身的问题。</li>
+                    </ul>
+                    <p class="help-article-action"><strong>对症排查：</strong>遇到访问异常时，先看清平台返回的具体提示（地区限制、账号状态还是网络超时），对照处理即可，不必把所有故障都归因于 IP 标签。</p>
+                    <div class="help-article-sources">参考：<a href="https://help.openai.com/zh-hans-cn/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps" target="_blank" rel="noreferrer">OpenAI：企业网络建议</a> · <a href="https://support.google.com/youtube/answer/6159254?hl=zh-Hans" target="_blank" rel="noreferrer">YouTube：访问问题</a> · <a href="https://help.netflix.com/en/node/277" target="_blank" rel="noreferrer">Netflix：VPN / Proxy</a></div>
+                  </article>
+                </div>
+              </section>
+
+              <div class="help-clinic-closing"><strong>写在最后</strong><p>检测工具和第三方标签，是为了帮你在繁杂的选项里避开明显不通的线路，而不是让你在各种指标的涨跌里反复怀疑。当你常用的网页能顺利打开、视频播放流畅、日常沟通和工作不被打扰时，就已经是很理想的状态了。测速适度，安心使用。</p></div>
+            </section>
+          </div>
+        </div>
+        <footer class="help-page-footer"><span>Cloudflare Best IP</span><span>让数据服务于体验，不让指标制造焦虑。</span></footer>
+      </div>
+    </section>
+
+    <div class="mobile-network-confirm-backdrop" id="mobileNetworkConfirmBackdrop" hidden>
+      <section class="mobile-network-confirm-dialog" id="mobileNetworkConfirmDialog" role="dialog" aria-modal="true" aria-labelledby="mobileNetworkConfirmTitle" aria-describedby="mobileNetworkConfirmMessage">
+        <div class="mobile-network-confirm-heading">
+          <span class="mobile-network-confirm-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.8 19a1.4 1.4 0 0 0 1.2 2.1h16a1.4 1.4 0 0 0 1.2-2.1L12 3Z"/><path d="M12 9v5m0 3h.01"/></svg>
+          </span>
+          <div class="mobile-network-confirm-heading-copy">
+            <span class="mobile-network-confirm-kicker" id="mobileNetworkConfirmKicker">网络提醒</span>
+            <h2 id="mobileNetworkConfirmTitle">网络环境提醒</h2>
+          </div>
+        </div>
+        <div class="mobile-network-confirm-message" id="mobileNetworkConfirmMessage"></div>
+        <div class="mobile-network-confirm-actions">
+          <button class="mobile-network-confirm-cancel" id="mobileNetworkConfirmCancel" type="button">取消</button>
+          <button class="mobile-network-confirm-continue" id="mobileNetworkConfirmContinue" type="button">继续检测</button>
+        </div>
+      </section>
+    </div>
+
+    <div class="mobile-update-backdrop" id="mobileUpdateBackdrop" hidden>
+      <section class="mobile-update-dialog" id="mobileUpdateDialog" role="dialog" aria-modal="true" aria-labelledby="mobileUpdateTitle">
+        <div class="mobile-update-heading">
+          <span class="mobile-update-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m-4-4 4 4 4-4M5 17v3h14v-3"></path></svg>
+          </span>
+          <div class="mobile-update-heading-copy">
+            <span class="mobile-update-kicker">CLOUDFLARE BEST IP · UPDATE</span>
+            <h2 id="mobileUpdateTitle">发现新版本</h2>
+            <div class="mobile-update-version-row">
+              <span id="mobileUpdateCurrentVersion" class="mobile-update-current-version">当前版本</span>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10h12m-4.5-4.5L15.5 10 11 14.5" /></svg>
+              <strong id="mobileUpdateVersion" class="mobile-update-version">v0.0.0</strong>
+            </div>
+          </div>
+        </div>
+        <div class="mobile-update-details-card">
+          <div class="mobile-update-meta" id="mobileUpdateMeta"></div>
+          <p class="mobile-update-hint" id="mobileUpdateHint" hidden></p>
+          <div class="mobile-update-progress" id="mobileUpdateProgress" hidden aria-live="polite">
+            <div class="mobile-update-progress-heading">
+              <strong id="mobileUpdateProgressLabel">正在准备更新</strong>
+              <span id="mobileUpdateProgressValue"></span>
+            </div>
+            <div class="mobile-update-progress-track"><span id="mobileUpdateProgressBar"></span></div>
+            <div class="mobile-update-progress-detail" id="mobileUpdateProgressDetail"></div>
+          </div>
+          <div class="mobile-update-notes-heading">
+            <span class="mobile-update-notes-label">更新内容</span>
+            <span class="mobile-update-notes-caption">RELEASE NOTES</span>
+          </div>
+          <div class="mobile-update-notes" id="mobileUpdateNotes">新版本已经发布。</div>
+        </div>
+        <div class="mobile-update-actions">
+          <button class="mobile-update-later" id="mobileUpdateLater" type="button">稍后</button>
+          <button class="mobile-update-cancel" id="mobileUpdateCancel" type="button" hidden>停止更新</button>
+          <button class="mobile-update-download" id="mobileUpdateDownload" type="button">浏览器下载</button>
+          <button class="mobile-update-install" id="mobileUpdateInstall" type="button" hidden>应用内更新</button>
+        </div>
+        <p class="mobile-update-footnote" id="mobileUpdateFootnote">关闭此窗口不会清除版本更新提示。</p>
+      </section>
+    </div>
+
+    <div class="mobile-update-backdrop" id="cdnLineFallbackBackdrop" hidden>
+      <section class="mobile-update-dialog cdn-line-fallback-dialog" role="dialog" aria-modal="true" aria-labelledby="cdnLineFallbackTitle" aria-describedby="cdnLineFallbackDescription">
+        <div class="mobile-update-heading">
+          <span class="mobile-update-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M7 4v6m10-6v6M5 13h14v7H5z"></path></svg>
+          </span>
+          <span class="mobile-update-kicker">SCAN SOURCE FALLBACK</span>
+          <h2 id="cdnLineFallbackTitle">当前线路暂无可用候选</h2>
+        </div>
+        <p class="cdn-line-fallback-description" id="cdnLineFallbackDescription">当前线路无可用候选。可改用对应 CIDR 网段扫描。</p>
+        <div class="mobile-update-notes">
+          CIDR 扫描可能较慢，可调整候选 IP 上限。
+        </div>
+        <div class="mobile-update-actions">
+          <button class="mobile-update-later" id="cdnLineFallbackCancel" type="button">取消</button>
+          <button class="mobile-update-download" id="cdnLineFallbackAccept" type="button">改用 CIDR 扫描</button>
+        </div>
+      </section>
+    </div>
+
+    <div class="result-history-backdrop" id="resultHistoryBackdrop" hidden>
+      <section class="result-history-dialog" id="resultHistoryDialog" role="dialog" aria-modal="true" aria-labelledby="resultHistoryTitle" aria-describedby="resultHistoryHint">
+        <header class="result-history-header">
+          <div class="result-history-heading-copy">
+            <strong id="resultHistoryTitle">历史检测结果</strong>
+            <small id="resultHistoryHint">当前检测页最近最多 5 次记录</small>
+          </div>
+          <button class="result-history-close" id="closeResultHistory" type="button" aria-label="关闭历史记录" title="关闭">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </header>
+        <div class="result-history-list" id="resultHistoryList" role="list"></div>
+        <footer class="result-history-footer">
+          <span class="result-history-storage-indicator" aria-hidden="true"></span>
+          <span id="resultHistoryStorageStatus" role="status" aria-live="polite">完整结果保存在本机；每种检测仅保留最近 5 次。</span>
+        </footer>
+      </section>
+    </div>
+
+    <div class="log-drawer-backdrop" id="logDrawerBackdrop" hidden aria-hidden="true">
+      <aside class="log-drawer" id="logDrawer" role="dialog" aria-modal="true" aria-labelledby="logDrawerTitle">
+        <div class="log-drawer-header">
+          <div class="log-drawer-title">
+            <strong id="logDrawerTitle">运行日志</strong>
+            <small id="logUnreadLabel">没有新日志</small>
+          </div>
+          <div class="log-drawer-header-actions">
+            <div class="log-actions">
+              <button id="copyLog" type="button" title="复制本次运行的完整日志">复制日志</button>
+              <button id="clearLog" type="button" title="清空日志">清空</button>
+            </div>
+            <button class="log-drawer-close" id="closeLogDrawer" type="button" aria-label="关闭日志" title="关闭日志">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg>
+            </button>
+          </div>
+        </div>
+        <section class="log-section" id="logSection">
+          <div class="log-box" id="logBox">
+            <div class="log-empty">运行信息将在这里显示</div>
+          </div>
+        </section>
+      </aside>
+    </div>
+    <div class="custom-source-dialog" id="customSourceDialog" hidden>
+      <div class="custom-source-dialog-backdrop" data-close-custom-source></div>
+      <section class="custom-source-dialog-panel" role="dialog" aria-modal="true" aria-labelledby="customSourceDialogTitle">
+        <div class="custom-source-dialog-heading">
+          <div>
+            <strong id="customSourceDialogTitle">添加自定义来源</strong>
+            <p>三个检测页共用此来源库。</p>
+          </div>
+          <button id="closeCustomSourceDialog" class="custom-source-dialog-close" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="custom-source-dialog-tabs" role="tablist" aria-label="自定义来源类型">
+          <button class="custom-source-dialog-tab active" type="button" role="tab" id="customSourceTabManual" data-custom-source-tab="manual" aria-selected="true" aria-controls="customSourcePanelManual">手动 IP</button>
+          <button class="custom-source-dialog-tab" type="button" role="tab" id="customSourceTabFile" data-custom-source-tab="file" aria-selected="false" aria-controls="customSourcePanelFile" tabindex="-1">本地文件</button>
+          <button class="custom-source-dialog-tab" type="button" role="tab" id="customSourceTabURL" data-custom-source-tab="url" aria-selected="false" aria-controls="customSourcePanelURL" tabindex="-1">HTTP(S) 链接</button>
+        </div>
+        <div class="custom-source-dialog-panels">
+          <section class="custom-source-dialog-pane" id="customSourcePanelManual" role="tabpanel" aria-labelledby="customSourceTabManual" data-custom-source-panel="manual">
+            <div class="custom-source-pane-heading">
+              <strong>添加 IP 候选</strong>
+              <span>支持 IP、IP:端口、IPv4/IPv6 CIDR 和 IPv4 通配符（x/*/+/?，按 0–255 展开）。</span>
+            </div>
+            <div class="manual-ip-list-picker" id="manualIPListPicker">
+              <div class="manual-ip-list-chips" id="manualIPListChips" role="group" aria-label="选择手动 IP 列表">
+                <button class="manual-ip-list-picker-action" id="addManualIPList" type="button" aria-label="新建列表" title="新建列表">+</button>
+                <button class="manual-ip-list-picker-action manual-ip-list-rename" id="renameManualIPList" type="button" aria-label="重命名所选列表" title="重命名" hidden>✎</button>
+              </div>
+              <div class="manual-ip-list-editor" id="manualIPListEditor" hidden>
+                <input id="manualIPListNameInput" type="text" maxlength="48" autocomplete="off" placeholder="列表名称" aria-label="列表名称" />
+                <button class="manual-ip-list-editor-save" id="saveManualIPListName" type="button">保存</button>
+                <button class="manual-ip-list-editor-cancel" id="cancelManualIPListName" type="button" aria-label="取消编辑列表名称">取消</button>
+              </div>
+            </div>
+            <div class="custom-source-editor-toolbar" role="toolbar" aria-label="手动 IP 文本操作">
+              <div class="custom-source-editor-tools">
+                <button class="custom-source-editor-tool" type="button" data-custom-source-editor-action="select-all" data-custom-source-editor-target="directIP">全选</button>
+                <button class="custom-source-editor-tool" type="button" data-custom-source-editor-action="copy" data-custom-source-editor-target="directIP">复制</button>
+                <button class="custom-source-editor-tool" type="button" data-custom-source-editor-action="paste" data-custom-source-editor-target="directIP">粘贴</button>
+              </div>
+              <button class="custom-source-editor-tool is-clear" type="button" data-custom-source-editor-action="clear" data-custom-source-editor-target="directIP">清空</button>
+            </div>
+            <textarea id="directIP" name="directIP" rows="6" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="1.1.1.1:443、192.0.2.0/24、123.x.22.11；每行一个"></textarea>
+            <div class="custom-source-pane-footer manual-ip-pane-footer">
+              <div class="manual-ip-count" id="manualIPCount" aria-live="polite" aria-atomic="true">预计 0 个 IP</div>
+              <button class="button button-primary" id="applyManualIPSelection" type="button">添加</button>
+            </div>
+          </section>
+          <section class="custom-source-dialog-pane" id="customSourcePanelFile" role="tabpanel" aria-labelledby="customSourceTabFile" data-custom-source-panel="file" hidden>
+            <div class="custom-source-pane-heading">
+              <strong>添加本地文件</strong>
+              <span>选择本机的 IP 地址列表文件。</span>
+            </div>
+            <div class="custom-source-file-drop" id="customSourceFileDrop" data-file-drop-target>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg>
+              <span>拖放 IP 文件到此处</span>
+              <small id="customSourceFileDropStatus">支持 TXT、CSV、ZIP、LIST、DAT 等格式</small>
+            </div>
+            <div class="custom-source-editor-toolbar" role="toolbar" aria-label="本地文件路径文本操作">
+              <div class="custom-source-editor-tools">
+                <button class="custom-source-editor-tool" type="button" data-custom-source-editor-action="select-all" data-custom-source-editor-target="customSourceFilePathInput">全选</button>
+                <button class="custom-source-editor-tool" type="button" data-custom-source-editor-action="copy" data-custom-source-editor-target="customSourceFilePathInput">复制</button>
+                <button class="custom-source-editor-tool" type="button" data-custom-source-editor-action="paste" data-custom-source-editor-target="customSourceFilePathInput">粘贴</button>
+              </div>
+              <button class="custom-source-editor-tool is-clear" type="button" data-custom-source-editor-action="clear" data-custom-source-editor-target="customSourceFilePathInput">清空</button>
+            </div>
+            <textarea id="customSourceFilePathInput" rows="2" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="也可粘贴本机文件路径，每行一个"></textarea>
+            <div class="custom-source-pane-footer">
+              <span class="custom-source-file-desktop-note">也可粘贴本机文件路径，每行一个。</span><span class="custom-source-file-mobile-note">支持常见 IP 地址列表文件格式。</span>
+              <button class="button button-primary" id="chooseCustomSourceFile" type="button">选择文件</button>
+              <button class="button" id="addCustomSourceFilePaths" type="button">添加</button>
+            </div>
+          </section>
+          <section class="custom-source-dialog-pane" id="customSourcePanelURL" role="tabpanel" aria-labelledby="customSourceTabURL" data-custom-source-panel="url" hidden>
+            <div class="custom-source-pane-heading">
+              <strong id="customSourceURLHeading">批量添加链接</strong>
+              <span id="customSourceURLHint">每行一个，也支持空格、逗号或分号分隔。</span>
+            </div>
+            <div class="custom-source-editor-toolbar" role="toolbar" aria-label="订阅链接文本操作">
+              <div class="custom-source-editor-tools">
+                <button class="custom-source-editor-tool" type="button" data-custom-source-editor-action="select-all" data-custom-source-editor-target="customSourceURLInput">全选</button>
+                <button class="custom-source-editor-tool" type="button" data-custom-source-editor-action="copy" data-custom-source-editor-target="customSourceURLInput">复制</button>
+                <button class="custom-source-editor-tool" type="button" data-custom-source-editor-action="paste" data-custom-source-editor-target="customSourceURLInput">粘贴</button>
+              </div>
+              <button class="custom-source-editor-tool is-clear" type="button" data-custom-source-editor-action="clear" data-custom-source-editor-target="customSourceURLInput">清空</button>
+            </div>
+            <textarea id="customSourceURLInput" rows="6" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="https://example.com/ips.txt&#10;https://example.org/list.csv&#10;example.net/ips.txt"></textarea>
+            <div class="custom-source-pane-footer">
+              <span>已填写的手动 IP 也会一并加入当前模式。</span>
+              <button class="button button-primary" id="addCustomSourceURL" type="button">添加</button>
+            </div>
+          </section>
+        </div>
+      </section>
+    </div>
+    <div class="toast-stack" id="toastStack" aria-live="polite" aria-relevant="additions"></div>
+
+    <footer class="action-dock" id="actionDock">
+      <div class="dock-status" role="status" aria-live="polite" aria-atomic="true"><span class="dock-indicator" id="dockIndicator"></span>
+        <div class="dock-status-copy"><strong id="dockState">准备就绪</strong><small id="dockDetail">选择地址库并配置参数</small>
+        </div>
+        <div class="dock-progress"><span id="dockProgress"></span></div><span class="dock-percent"
+          id="dockPercent">0%</span>
+      </div>
+      <div class="dock-actions">
+        <button class="button dock-log-button" id="openLogButton" type="button" aria-keyshortcuts="Alt+L" aria-expanded="false" aria-label="打开运行日志">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9" /></svg>
+          <span class="dock-log-label">日志</span><span id="logUnreadBadge" hidden>0</span>
+        </button>
+        <button class="button button-primary" id="startButton" type="button">
+          <svg class="button-play" viewBox="0 0 24 24" aria-hidden="true"><path class="button-play-glyph" d="M8 5.5v13l10-6.5z" /><circle class="button-loading-glyph" cx="12" cy="12" r="8" /></svg>
+          <span id="startButtonLabel" class="button-label">开始检测</span>
+          <span class="dock-percent mobile-dock-percent" id="mobileDockPercent" hidden>0%</span>
+        </button>
+        <button class="button button-stop" id="stopButton" type="button" disabled aria-busy="false" title="停止检测">
+          <svg class="button-stop-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" /></svg>
+          <span>停止</span>
+        </button>
+      </div>
+    </footer>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+
+</html>

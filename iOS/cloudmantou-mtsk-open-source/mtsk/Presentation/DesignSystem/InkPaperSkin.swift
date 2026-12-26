@@ -42,6 +42,8 @@ enum InkPaper {
     static var drawerBottom: Color { palette[.inkDrawerBottom] }
     /// 抽屉分组卡片。
     static var drawerCard: Color { palette[.inkDrawerCard] }
+    /// 抽屉卡片描边。
+    static var drawerStroke: Color { palette[.inkDrawerStroke] }
     static var drawerHairline: Color { palette[.inkDrawerHairline] }
     static var drawerText: Color { palette[.inkDrawerText] }
 
@@ -105,9 +107,11 @@ enum InkPaperRaw {
     static let accentSoft = InkPaper.dynamicUI(light: accentHex, lightAlpha: 0.11, dark: accentHex, darkAlpha: 0.2)
     static let danger = InkPaper.dynamicUI(light: dangerHex.light, dark: dangerHex.dark)
 
+    // 抽屉：恢复新版主题原来的深色效果（墨色渐变 + 6% 暖白卡片 + 暖白文字）。
     static let drawerTop = Color(red: 0.150, green: 0.137, blue: 0.125)
     static let drawerBottom = Color(red: 0.078, green: 0.071, blue: 0.067)
     static let drawerCard = Color.white.opacity(0.06)
+    static let drawerStroke = Color.white.opacity(0.05)
     static let drawerHairline = Color.white.opacity(0.07)
     static let drawerText = Color(red: 0.95, green: 0.93, blue: 0.90)
 }
@@ -475,6 +479,10 @@ struct InkDrawerPushEffect: ViewModifier {
                 .overlay(Color.black.opacity(0.12 * progress).allowsHitTesting(false))
                 .clipShape(RoundedRectangle(cornerRadius: 30 * progress, style: .continuous))
                 .shadow(color: .black.opacity(0.28 * progress), radius: 28, x: -6, y: 0)
+                // 页面左缘紧贴抽屉右缘：裁掉投到左侧（局部坐标 x < 0）的投影。否则这层黑影会垫在抽屉下面，
+                // 灯下 / 夜阑（以及液态玻璃形态的纸墨）抽屉会把它透出来，在接缝处显示成一条黑色线。
+                // 圆角缺口与底边外侧的浮起阴影都落在 x >= 0，保留。
+                .clipShape(DrawerLeadingEdgeShadowClip())
                 // 以左上角为锚点：左缘贴住抽屉边，顶缘原地不动，只有右缘和下缘向内收。
                 // 不能用 `.leading`（左中）：纵向以页面中线缩放，抽屉拉开途中整页会向下沉一段
                 // （灯下主题页面透明、山水底固定，下沉最明显）。
@@ -482,6 +490,14 @@ struct InkDrawerPushEffect: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// 抽屉推挤页面的投影裁切：保留局部坐标 `x >= 0`（页面左缘及其右侧）的全部区域，
+/// 只去掉向左投到抽屉一侧的阴影。上下各留出一倍页面高度的余量，不裁圆角与底边外侧的阴影。
+struct DrawerLeadingEdgeShadowClip: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX, y: rect.minY - rect.height, width: rect.width * 2, height: rect.height * 3))
     }
 }
 

@@ -1,10 +1,3 @@
-//
-//  ImageSearchController.swift
-//  Kazumi
-//
-//  预览只跟随当前草稿；识别状态只由提交或显式清除改变。
-//
-
 import Foundation
 import ImageIO
 import Observation
@@ -58,14 +51,12 @@ final class ImageSearchController {
         outcome = .idle
     }
 
-    /// 提交时发现输入不可用，也是一条完整的识别结果。
     func rejectInput(_ status: Status) {
         guard !isSearching else { return }
         generation += 1
         outcome = .status(status)
     }
 
-    /// 只更新草稿的预览，不清除、不作废已提交的识别结果。
     func updatePreview(for url: URL?) {
         guard url != previewURL else { return }
         previewTask?.cancel()
@@ -118,8 +109,6 @@ final class ImageSearchController {
             return
         }
 
-        // 正常命中或有明确错误时不查源站。需要辨别时，复用同一草稿尚在进行的读取；
-        // 提交前已完成的预览只提供 HTTP 验证器，不能拿旧图片替代这次请求的结果。
         guard current == generation, !Task.isCancelled else {
             finish(.idle, generation: current)
             return
@@ -135,7 +124,6 @@ final class ImageSearchController {
             check = await inspectLink(imageURL, previous)
             if current == generation, !Task.isCancelled, revision == previewRevision, imageURL == previewURL {
                 if case .unavailable = check {
-                    // 暂时连不上不影响已经显示的预览，也不拿它当作这次的证据。
                 } else {
                     setPreview(check)
                 }

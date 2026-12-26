@@ -1,7 +1,66 @@
+import 'package:bilisail/app/workspace_navigation.dart';
 import 'package:bilisail/app/workspace_tabs.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('task names reflect channels and keep private route parameters out', () {
+    for (final entry in {
+      '/': '首页',
+      '/?channel=dynamic': '动态',
+      '/?channel=watchLater': '稍后再看',
+      '/?channel=favorites': '我的收藏',
+      '/search?q=Flutter': '搜索：Flutter',
+      '/user/42': '个人空间',
+      '/messages?talker=123&name=private': '我的消息',
+      '/settings?returnTo=private': '设置',
+    }.entries) {
+      final tab = WorkspaceTabs()..acceptRoute(Uri.parse(entry.key));
+      expect(workspaceWindowTitle(tab.active), '${entry.value} - BiliSail');
+    }
+    expect(workspaceMediaTitle('视频', '视频'), '视频');
+    expect(workspaceMediaTitle('视频', '  '), '视频');
+  });
+
+  test(
+    'only current media may name a reused window, including same-path episodes',
+    () {
+      final tabs = WorkspaceTabs()..setSingleMode(true);
+      for (final path in [
+        '/video/A?cid=1',
+        '/video/A?cid=2',
+        '/pgc/season/1?ep=1',
+        '/pgc/season/1?ep=2',
+        '/course/season/1?ep=3',
+        '/live/42',
+        '/offline/local',
+        '/story/A',
+      ]) {
+        final old = tabs.active.location;
+        tabs.acceptRoute(Uri.parse(path));
+        final id = tabs.activeId;
+        final location = tabs.active.location;
+        expect(tabs.updateMediaTitle(id, 'stale', location: old), isFalse);
+        expect(workspaceWindowTitle(tabs.active), 'BiliSail');
+        expect(tabs.updateMediaTitle(id, '标题\n🎬', location: location), isTrue);
+        expect(workspaceWindowTitle(tabs.active), '标题 🎬 - BiliSail');
+        expect(
+          tabs.updateMediaTitle(id, '标题\n🎬', location: location),
+          isFalse,
+        );
+        tabs.acceptRoute(tabs.active.route);
+        expect(workspaceWindowTitle(tabs.active), '标题 🎬 - BiliSail');
+      }
+      final last = tabs.active;
+      tabs.clearMediaTitles();
+      expect(workspaceWindowTitle(tabs.active), 'BiliSail');
+      tabs.close(last.id);
+      expect(
+        tabs.updateMediaTitle(last.id, 'stale', location: last.location),
+        isFalse,
+      );
+    },
+  );
+
   for (final mode in ['single', 'dual', 'multiple']) {
     test('minimize and restore retain the exact media tab in $mode mode', () {
       final w = WorkspaceTabs()

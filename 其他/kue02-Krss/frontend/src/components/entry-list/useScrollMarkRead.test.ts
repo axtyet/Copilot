@@ -115,6 +115,7 @@ function renderScrollMarkRead(
       hasNextPage: true,
       resetKey: "k",
       timing: options.timing,
+      entryTiming: options.entryTiming,
       deferRemoval: options.deferRemoval,
       shouldSkipEntry: options.shouldSkipEntry,
     }),
@@ -158,6 +159,71 @@ describe("useScrollMarkRead 的已读判定时机", () => {
     expect(markManyAsRead).toHaveBeenCalledTimes(1);
     const [firstCall] = markManyAsRead.mock.calls;
     expect(firstCall?.[0]).toMatchObject({ ids: ["e1"], read: true });
+  });
+
+  it("脱离文档 / 零尺寸节点的回调不能当作滚出顶部（推荐视图社媒占位卡换节点）", async () => {
+    const container = document.createElement("div");
+    const { contentRoot, card, surface } = makeHarness(container);
+    renderScrollMarkRead({ contentRoot, surface });
+
+    const observer = FakeObserver.instances.at(-1) as FakeObserver;
+    // 首屏看到社媒占位卡（进入过视口）
+    observer.emit([{ target: card, isIntersecting: true, bottom: 200 }]);
+
+    // 占位节点进入 inView 后被 React 换成真实卡片：旧节点脱离文档，浏览器对旧节点
+    // 补发一次 isIntersecting=false、rect/rootBounds 全 0 的回调（不是滚出顶部）
+    card.remove();
+    const zeroRect = {
+      top: 0,
+      bottom: 0,
+      left: 0,
+      right: 0,
+      width: 0,
+      height: 0,
+    } as DOMRect;
+    observer.callback(
+      [
+        {
+          target: card,
+          isIntersecting: false,
+          boundingClientRect: zeroRect,
+          intersectionRatio: 0,
+          intersectionRect: zeroRect,
+          rootBounds: zeroRect,
+          time: 0,
+        } as unknown as IntersectionObserverEntry,
+      ],
+      observer as unknown as IntersectionObserver,
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(markManyAsRead).not.toHaveBeenCalled();
+
+    // 换成真实卡片后照常：看到不标，滚出顶部才标
+    // （1000ms 宽限计时到点会重建 observer，故这里取最新实例）
+    const latest = FakeObserver.instances.at(-1) as FakeObserver;
+    const nextCard = document.createElement("div");
+    nextCard.dataset.entryId = "e1";
+    nextCard.getBoundingClientRect = () =>
+      ({ top: 100, bottom: 200, height: 100, left: 0, right: 600, width: 600 }) as DOMRect;
+    contentRoot.appendChild(nextCard);
+    await act(async () => {
+      await new Promise<void>((res) => queueMicrotask(() => res()));
+    });
+    expect(latest.elements).toContain(nextCard);
+
+    latest.emit([{ target: nextCard, isIntersecting: true, bottom: 200 }]);
+    vi.advanceTimersByTime(3000);
+    expect(markManyAsRead).not.toHaveBeenCalled();
+
+    latest.emit([{ target: nextCard, isIntersecting: false, bottom: -20 }]);
+    vi.advanceTimersByTime(3000);
+    expect(markManyAsRead).toHaveBeenCalledTimes(1);
+    expect(markManyAsRead.mock.calls[0]?.[0]).toMatchObject({
+      ids: ["e1"],
+      read: true,
+    });
   });
 
   it("shouldSkipEntry 命中的条目滑过去也不标已读（R18 保护）", () => {
@@ -308,6 +374,63 @@ describe("useScrollMarkRead 的已读判定时机", () => {
     vi.advanceTimersByTime(3000);
 
     expect(markManyAsRead).not.toHaveBeenCalled();
+  });
+
+  it("entryTiming 按条目解析：看到即已读 / 滚出顶部 / 不参与可混在同一列表", () => {
+    const container = document.createElement("div");
+    const { contentRoot, card: card1, surface } = makeHarness(container);
+    const card2 = document.createElement("div");
+    card2.dataset.entryId = "e2";
+    card2.getBoundingClientRect = () =>
+      ({ top: 300, bottom: 400, height: 100, left: 0, right: 600, width: 600 }) as DOMRect;
+    const card3 = document.createElement("div");
+    card3.dataset.entryId = "e3";
+    card3.getBoundingClientRect = () =>
+      ({ top: 500, bottom: 600, height: 100, left: 0, right: 600, width: 600 }) as DOMRect;
+    contentRoot.append(card2, card3);
+
+    renderScrollMarkRead({
+      contentRoot,
+      surface,
+      entries: [makeEntry("e1"), makeEntry("e2"), makeEntry("e3")],
+      entryTiming: (entry) =>
+        entry.id === "e1"
+          ? "onVisible"
+          : entry.id === "e2"
+            ? "scrollPast"
+            : null,
+    });
+
+    const observer = FakeObserver.instances.at(-1) as FakeObserver;
+    // e3 不参与滚动自动标已读：不 observe
+    expect(observer.elements).toContain(card1);
+    expect(observer.elements).toContain(card2);
+    expect(observer.elements).not.toContain(card3);
+
+    // 两条都进入视口：只有 e1（看到即已读）在停留后标已读，e2（滚出顶部）不能标
+    observer.emit([
+      { target: card1, isIntersecting: true, bottom: 200 },
+      { target: card2, isIntersecting: true, bottom: 400 },
+    ]);
+    vi.advanceTimersByTime(3000);
+    expect(markManyAsRead).toHaveBeenCalledTimes(1);
+    expect(markManyAsRead.mock.calls[0]?.[0]).toMatchObject({
+      ids: ["e1"],
+      read: true,
+    });
+
+    // e2 滚出顶部后才标已读；e3 永不参与
+    observer.emit([{ target: card2, isIntersecting: false, bottom: -20 }]);
+    vi.advanceTimersByTime(3000);
+    expect(markManyAsRead).toHaveBeenCalledTimes(2);
+    expect(markManyAsRead.mock.calls[1]?.[0]).toMatchObject({
+      ids: ["e2"],
+      read: true,
+    });
+    const allIds = markManyAsRead.mock.calls.flatMap(
+      (call) => (call[0] as { ids: string[] }).ids,
+    );
+    expect(allIds).not.toContain("e3");
   });
 
   it("enabled=false 时不观察也不标记", () => {

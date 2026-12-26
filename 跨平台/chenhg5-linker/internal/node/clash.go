@@ -284,7 +284,14 @@ func FromClash(p ClashProxy) (*Node, error) {
 		return nil, fmt.Errorf("clash proxy %q: unsupported network %q", n.Name, network)
 	}
 
-	tlsOn := p.bool("tls") || n.Type == TypeTrojan || n.Type == TypeHysteria2 || n.Type == TypeHysteria || n.Type == TypeTUIC || n.Type == TypeAnyTLS
+	if p.bool("tls") && !TakesTLS(n.Type) {
+		if n.Type == TypeSOCKS {
+			return nil, unsupported(SkipTLS, "clash proxy %q: is a SOCKS5 line over TLS, which Linker can't connect with", n.Name)
+		}
+		// mihomo ignores tls on shadowsocks, snell and ssh lines (their
+		// own encryption); so does Linker. Shadowsocks' plugins keep theirs.
+	}
+	tlsOn := p.bool("tls") && TakesTLS(n.Type) || n.Type == TypeTrojan || n.Type == TypeHysteria2 || n.Type == TypeHysteria || n.Type == TypeTUIC || n.Type == TypeAnyTLS
 	if tlsOn {
 		n.TLS = &TLS{
 			Enabled:     true,
@@ -292,6 +299,11 @@ func FromClash(p ClashProxy) (*Node, error) {
 			Insecure:    p.bool("skip-cert-verify"),
 			ALPN:        p.strs("alpn"),
 			Fingerprint: p.str("client-fingerprint"),
+		}
+		// mihomo's fingerprint pins the server's certificate. A value that
+		// is not a SHA-256 is left out (mihomo refuses such a line).
+		if fp, ok := CertSHA256Of(p.str("fingerprint")); ok {
+			n.TLS.CertSHA256 = fp
 		}
 		if r := p.sub("reality-opts"); len(r) > 0 {
 			n.TLS.Reality = realityOf(r.str("public-key"), r.str("short-id"))

@@ -9,8 +9,8 @@ final class SliverCachedExtentList extends SliverList {
     this.cacheExtents = true,
   }) : offsets = null;
 
-  /// Offsets of all rows, including a trailing total. Replace the snapshot
-  /// when actual layout corrects a measurement. Rows still lay out naturally.
+  /// Offsets of all rows, including a trailing total. A row may correct its
+  /// trailing offsets during layout. Replace the table when rows change.
   const SliverCachedExtentList.measured({
     super.key,
     required super.delegate,
@@ -105,8 +105,7 @@ class _RenderCachedExtentList extends RenderSliverList {
               start < lastOffset + paintExtentOf(last))) {
         return;
       }
-      // A live row can change height between measurement and the next
-      // corrected snapshot. Leave those layouts and reorders to SliverList.
+      // Leave inconsistent measurements and reorders to SliverList.
       final begin = indexOf(first);
       final end = indexOf(last) + 1;
       if (childManager.estimatedChildCount != measured.length - 1 ||

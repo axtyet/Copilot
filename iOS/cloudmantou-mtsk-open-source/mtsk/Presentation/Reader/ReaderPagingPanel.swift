@@ -1,40 +1,16 @@
 import SwiftUI
 
 struct ReaderPagingPanel: View {
-    let progress: Double
-    let totalPages: Int
-    let currentPage: Int
     @Binding var turnPageType: Int
     @Binding var pageTurnAnimationEnabled: Bool
     @Binding var followsSystemReduceMotion: Bool
     var onBack: (() -> Void)? = nil
-    let onProgressChange: (Double) -> Void
-    let onPreviousChapter: () -> Void
-    let onNextChapter: () -> Void
-    let onShowTutorial: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             if let onBack {
                 ReaderDrawerHeader(title: "翻页方式", onBack: onBack)
             }
-
-            HStack(spacing: AppSpacing.compact) {
-                pagingStepButton("上一章", action: onPreviousChapter)
-
-                ReaderSettingsValueSlider(
-                    value: progress,
-                    onChange: onProgressChange,
-                    accessibilityLabelText: "阅读进度",
-                    accessibilityValueText: pageText
-                )
-                    .frame(height: 42)
-
-                pagingStepButton("下一章", action: onNextChapter)
-            }
-            .padding(.horizontal, AppSpacing.large)
-            .padding(.top, 14)
-            .padding(.bottom, AppSpacing.compact)
 
             ReaderSettingsDivider()
 
@@ -144,13 +120,6 @@ struct ReaderPagingPanel: View {
             }
             .padding(.horizontal, AppSpacing.large)
             .padding(.vertical, 10)
-
-            Text(pageText)
-                .appChromeFont(size: 13, weight: .regular)
-                .foregroundStyle(ReadingChromeStyle.onChrome(0.46))
-                .monospacedDigit()
-                .frame(maxWidth: .infinity)
-                .padding(.top, 10)
         }
         .frame(maxWidth: .infinity)
         .background(ReaderSettingsStyle.panelBackground)
@@ -159,21 +128,6 @@ struct ReaderPagingPanel: View {
                 .fill(ReadingChromeStyle.wellFill)
                 .frame(height: 1)
         }
-    }
-
-    private var pageText: String {
-        guard totalPages > 0 else { return "正在分页" }
-        return "第 \(min(currentPage + 1, totalPages)) / \(totalPages) 页"
-    }
-
-    private func pagingStepButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .appChromeFont(size: 16, weight: .regular)
-                .foregroundStyle(ReadingChromeStyle.iconTint)
-                .frame(width: 62, height: 42)
-        }
-        .buttonStyle(ReaderToolbarButtonStyle())
     }
 
     private func pagingModeButton(

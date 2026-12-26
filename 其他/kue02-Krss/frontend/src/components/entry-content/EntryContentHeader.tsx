@@ -13,6 +13,7 @@ import {
   Sparkles,
   Star,
   Share2,
+  SlidersHorizontal,
   Type,
   Volume2,
   X,
@@ -33,6 +34,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -55,6 +57,7 @@ import {
 } from "@/components/ui/tooltip";
 import { describeUsage } from "@/components/entry-list/machine-translated-badge";
 import { ShareMenu } from "@/components/entry-content/ShareMenu";
+import { CustomEntryToolbarDialog } from "@/components/entry-content/EntryToolbarCustomizer";
 import type { Entry } from "@/types/api";
 
 interface EntryContentHeaderProps {
@@ -222,6 +225,7 @@ export function EntryContentHeader({
   const starHidden = targetOps.isHidden("entry.star");
   const [moreOpen, setMoreOpen] = useState(false);
   const [readingSettingsOpen, setReadingSettingsOpen] = useState(false);
+  const [customToolbarOpen, setCustomToolbarOpen] = useState(false);
 
   // 正文工具栏自定义顺序 / 显隐（REQ1）：读取归一后的配置，按它渲染。
   // 必须在移动端 early-return 之前调用，保证 Hook 调用顺序恒定。
@@ -1080,6 +1084,7 @@ export function EntryContentHeader({
   ];
 
   return (
+    <>
     <div
       className={cn(
         sticky
@@ -1141,25 +1146,32 @@ export function EntryContentHeader({
             ) : null,
           )}
 
-          {/* REQ1：「更多」（三点）——收进这里的不常驻工具栏，但仍在一步可达；
-              永久隐藏（placement: "hidden"）的连这里也不进。为后续插件/新按钮扩容。 */}
-          {(moreMenuItems.length > 0) && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  title={t("entry.more_actions")}
-                  aria-label={t("entry.more_actions")}
-                  className="no-drag-region flex size-9 items-center justify-center rounded-full text-muted-foreground transition-colors duration-200 hover:bg-item-hover hover:text-foreground active:scale-95"
-                >
-                  <MoreHorizontal className="size-5" aria-hidden="true" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-44">
-                {moreMenuItems}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+          {/* 三点菜单：收进「收起（更多）」的按钮 + 永远在最底部的「自定义工具栏」入口。
+              即使更多菜单里没有其它按钮，三点也保留，作为自定义工具栏的固定入口。 */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                title={t("entry.more_actions")}
+                aria-label={t("entry.more_actions")}
+                className="no-drag-region flex size-9 items-center justify-center rounded-full text-muted-foreground transition-colors duration-200 hover:bg-item-hover hover:text-foreground active:scale-95"
+              >
+                <MoreHorizontal className="size-5" aria-hidden="true" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-44">
+              {moreMenuItems}
+              {moreMenuItems.length > 0 && <DropdownMenuSeparator />}
+              <DropdownMenuItem
+                className="gap-2"
+                data-testid="entry-toolbar-customize-item"
+                onSelect={() => setCustomToolbarOpen(true)}
+              >
+                <SlidersHorizontal className="size-4 shrink-0" aria-hidden="true" />
+                <span>{t("appearance_reading.entry_toolbar_title")}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
 
           {/* 56-15：阅读器工具栏的插件挂点（`entry.reader.toolbar`）。选中态就是
               正在读的这一条；`Entry.id` 本来就是字符串，不经过 `Number()`（56-12 口径）。 */}
@@ -1172,5 +1184,10 @@ export function EntryContentHeader({
         </div>
       </div>
     </div>
+    <CustomEntryToolbarDialog
+      open={customToolbarOpen}
+      onOpenChange={setCustomToolbarOpen}
+    />
+    </>
   );
 }

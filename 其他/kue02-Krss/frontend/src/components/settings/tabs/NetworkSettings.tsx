@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useSettingsDirty } from "@/stores/settings-dirty-store";
 import {
@@ -23,6 +23,7 @@ import { Button, Input } from "@heroui/react";
 import { ChevronRight, Globe, Network, Server, ShieldCheck } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
   GroupLabel,
   SectionCard,
@@ -54,11 +55,15 @@ export function NetworkSettings() {
   const [testMessage, setTestMessage] = useState("");
   // 按来源覆盖（14 批）：计数来自服务端一览，管理面板单独弹
   const [managerOpen, setManagerOpen] = useState(false);
-  /** 50 批 2.1：关掉代理后配置收成一行摘要，这里管「展开编辑」 */
+  /** 代理配置：收起/展开编辑（无论代理启用与否，默认都收成一行摘要） */
   const [configExpanded, setConfigExpanded] = useState(false);
-  /** 50 批 2.2：智能档的域记忆（列表 + 清空中状态） */
+  /** 智能档的域记忆（列表 + 清空中状态） */
   const [memory, setMemory] = useState<ProxyDomainMemoryItem[] | null>(null);
   const [clearingMemory, setClearingMemory] = useState(false);
+  /** 智能记忆完整列表弹层（不再直接铺在设置页上） */
+  const [memoryDialogOpen, setMemoryDialogOpen] = useState(false);
+  /** 弹层触发按钮：Radix 非 DialogTrigger 场景不自动归还焦点，这里手动还 */
+  const memoryTriggerRef = useRef<HTMLSpanElement | null>(null);
   const { data: proxySources } = useProxySources();
   const counts = {
     folders: proxySources?.counts.folders ?? 0,
@@ -121,6 +126,16 @@ export function NetworkSettings() {
     } catch {
       // Revert on error
       setSettings(settings);
+    }
+  };
+
+  const handleMemoryDialogOpenChange = (open: boolean) => {
+    setMemoryDialogOpen(open);
+    if (!open) {
+      // Radix 非 DialogTrigger 场景不自动归还焦点；等弹层卸载后手动还给触发按钮
+      setTimeout(() => {
+        memoryTriggerRef.current?.querySelector("button")?.focus();
+      }, 0);
     }
   };
 
@@ -212,16 +227,28 @@ export function NetworkSettings() {
 
   const canTest = settings.host && settings.port > 0;
 
-  /** 50 批 2.1：收起时那行摘要——「代理已关闭 · HTTP 127.0.0.1:7890」；没填完整就给引导文案 */
-  const configSummary = settings.enabled
-    ? null
-    : settings.host && settings.port > 0
-      ? t("settings.proxy_disabled_summary", {
-          type: settings.type.toUpperCase(),
-          host: settings.host,
-          port: settings.port,
-        })
-      : t("settings.proxy_disabled_empty");
+  /** 记忆摘要：加载中 / 空态 / 有结论三种文案；计数来自 memory */
+  const memorySummary =
+    memory === null
+      ? t("entry.loading")
+      : memory.length === 0
+        ? t("settings.proxy_memory_empty")
+        : t("settings.proxy_memory_summary", { count: memory.length });
+  const canClearMemory =
+    !clearingMemory && memory !== null && memory.length > 0;
+  // 加载中（null）禁用；空态可打开，弹层内展示空态文案
+  const canViewMemory = memory !== null;
+
+  /** 代理配置摘要：类型 · 主机:端口 · 已保存/未保存；没填完整给引导文案但仍可点开 */
+  const configAddress =
+    settings.host && settings.port > 0
+      ? `${settings.type.toUpperCase()} · ${settings.host}:${settings.port}`
+      : `${settings.type.toUpperCase()} · ${t("settings.proxy_config_summary_empty")}`;
+  const configSummary = `${configAddress} · ${
+    networkDirty
+      ? t("settings.proxy_config_summary_unsaved")
+      : t("settings.saved")
+  }`;
 
   return (
     <div className="space-y-5">
@@ -267,51 +294,43 @@ export function NetworkSettings() {
           </SettingRow>
 
           {settings.mode === "smart" && (
-            <SettingRow
-              label={t("settings.proxy_memory_title")}
-              hint={t("settings.proxy_memory_description")}
-            >
-              <Button
-                size="sm"
-                variant="outline"
-                onPress={handleClearMemory}
-                isDisabled={clearingMemory || !memory || memory.length === 0}
-              >
-                {t("settings.proxy_memory_clear")}
-              </Button>
-            </SettingRow>
+            <div className="px-1 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-[var(--radius)] border border-border px-3 py-2">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0">
+                    <div className="text-sm text-foreground">
+                      {t("settings.proxy_memory_title")}
+                    </div>
+                    <div className="whitespace-normal break-words text-xs leading-snug text-muted-foreground">
+                      {memorySummary}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onPress={handleClearMemory}
+                    isDisabled={!canClearMemory}
+                  >
+                    {t("settings.proxy_memory_clear")}
+                  </Button>
+                  <span ref={memoryTriggerRef} className="inline-flex">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onPress={() => setMemoryDialogOpen(true)}
+                      isDisabled={!canViewMemory}
+                    >
+                      {t("settings.proxy_memory_view")}
+                    </Button>
+                  </span>
+                </div>
+              </div>
+            </div>
           )}
         </div>
-
-        {settings.mode === "smart" && memory && memory.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 px-1 pb-2 pt-1">
-            {memory.map((item) => (
-              <span
-                key={item.host}
-                className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground"
-              >
-                {item.host}
-                <span
-                  className={cn(
-                    "ml-1.5",
-                    item.mode === "proxy"
-                      ? "text-primary"
-                      : "text-green-600 dark:text-green-400",
-                  )}
-                >
-                  {item.mode === "proxy"
-                    ? t("settings.proxy_memory_mode_proxy")
-                    : t("settings.proxy_memory_mode_direct")}
-                </span>
-              </span>
-            ))}
-          </div>
-        )}
-        {settings.mode === "smart" && memory && memory.length === 0 && (
-          <p className="px-1 pb-2 pt-1 text-xs text-muted-foreground">
-            {t("settings.proxy_memory_empty")}
-          </p>
-        )}
       </SectionCard>
 
       {/* 代理规则：按来源覆盖 + 域名级规则收进同一张卡（2026-12-25 设置页精简第一批） */}
@@ -361,37 +380,48 @@ export function NetworkSettings() {
         }
       />
 
-      {/* 代理配置：关掉代理后收成一行摘要，点开仍能编辑；测试按钮不再被禁用区困住 */}
+      {/* 代理配置：无论启用与否默认收成一行摘要，点开仍能编辑；收起不丢未保存编辑 */}
       <SectionCard
         icon={<Server className="size-4" />}
         title={t("settings.proxy_config_title")}
       >
-        {!settings.enabled && !configExpanded ? (
-          <div className="px-1 py-2.5">
-            <button
-              type="button"
-              onClick={() => setConfigExpanded(true)}
-              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius)] border border-border px-3 py-2 text-left transition-colors duration-200 hover:bg-item-hover"
-            >
+        <div className="px-1 py-2.5">
+          <button
+            type="button"
+            aria-expanded={configExpanded}
+            onClick={() => setConfigExpanded((v) => !v)}
+            className="group flex w-full items-center justify-between gap-2 rounded-[var(--radius)] border border-border px-3 py-2 text-left transition-colors duration-200 hover:bg-item-hover"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <ChevronRight
+                className={cn(
+                  "size-3.5 shrink-0 text-muted-foreground transition-transform duration-200",
+                  configExpanded && "rotate-90",
+                )}
+              />
               <span className="min-w-0 truncate text-sm text-muted-foreground">
                 {configSummary}
               </span>
-              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-            </button>
-          </div>
-        ) : (
+            </span>
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {configExpanded
+                ? t("settings.proxy_collapse")
+                : t("settings.proxy_config_edit")}
+            </span>
+          </button>
+        </div>
+
+        {configExpanded && (
           <>
-            {configExpanded && !settings.enabled && (
-              <div className="px-1 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setConfigExpanded(false)}
-                  className="text-xs text-muted-foreground transition-colors duration-200 hover:text-foreground"
-                >
-                  {t("settings.proxy_collapse")}
-                </button>
-              </div>
-            )}
+            <div className="flex justify-end px-1 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfigExpanded(false)}
+                className="text-xs text-muted-foreground transition-colors duration-200 hover:text-foreground"
+              >
+                {t("settings.proxy_collapse")}
+              </button>
+            </div>
 
             <div className="divide-y divide-border/50">
               <SettingRow label={t("settings.proxy_type")}>
@@ -509,6 +539,78 @@ export function NetworkSettings() {
           </>
         )}
       </SectionCard>
+
+      {/* 智能代理记忆完整列表弹层：骨架照 ProxyOverrideManager —— 固定高度 + flex 列 + 中间真滚动层 */}
+      <Dialog open={memoryDialogOpen} onOpenChange={handleMemoryDialogOpenChange}>
+        <DialogContent
+          onCloseAutoFocus={(event) => event.preventDefault()}
+          className="h-[70vh] max-h-[80vh] w-[560px] max-w-[92vw] gap-0 overflow-hidden p-0"
+        >
+          <div className="flex h-full min-h-0 flex-col bg-background">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-6 py-4">
+              <DialogTitle className="text-xl font-bold">
+                {t("settings.proxy_memory_title")}
+              </DialogTitle>
+              {memory !== null && memory.length > 0 && (
+                <span className="text-xs text-muted-foreground">
+                  {t("settings.proxy_memory_dialog_count", {
+                    count: memory.length,
+                  })}
+                </span>
+              )}
+            </div>
+
+            <div
+              className="min-h-0 flex-1 overflow-y-auto px-6 py-4"
+              data-slot="proxy-memory-scroll"
+            >
+              {memory === null && (
+                <div className="py-4 text-sm text-muted-foreground">
+                  {t("entry.loading")}
+                </div>
+              )}
+              {memory !== null && memory.length === 0 && (
+                <div className="py-4 text-sm text-muted-foreground">
+                  {t("settings.proxy_memory_empty")}
+                </div>
+              )}
+              {memory !== null &&
+                memory.map((item) => (
+                  <div
+                    key={item.host}
+                    className="flex items-center justify-between gap-3 border-b border-border/60 py-2.5 last:border-b-0"
+                  >
+                    <span className="min-w-0 truncate font-mono text-sm text-foreground">
+                      {item.host}
+                    </span>
+                    <span
+                      className={cn(
+                        "shrink-0 text-xs",
+                        item.mode === "proxy"
+                          ? "text-primary"
+                          : "text-green-600 dark:text-green-400",
+                      )}
+                    >
+                      {item.mode === "proxy"
+                        ? t("settings.proxy_memory_mode_proxy")
+                        : t("settings.proxy_memory_mode_direct")}
+                    </span>
+                  </div>
+                ))}
+            </div>
+
+            <div className="flex shrink-0 items-center justify-end border-t border-border px-6 py-3">
+              <Button
+                size="sm"
+                variant="ghost"
+                onPress={() => handleMemoryDialogOpenChange(false)}
+              >
+                {t("actions.close")}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* 覆盖管理面板（弹层，与效果图一致：列表 + 单条 ⚙ 展开） */}
       <ProxyOverrideManager open={managerOpen} onOpenChange={setManagerOpen} />

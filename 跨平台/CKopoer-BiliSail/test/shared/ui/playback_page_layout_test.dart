@@ -34,7 +34,7 @@ void main() {
                     dimensions: null,
                     collapsedHeight: 200,
                     contentKey: 'one',
-                    player: const SizedBox(),
+                    player: const SizedBox(key: ValueKey('fixed-player')),
                     toggleInfo: () {},
                     toggleTooltip: '信息',
                     info: _SidebarProbe(
@@ -68,7 +68,18 @@ void main() {
 
       update(() => showInfo = true);
       await tester.pump();
+      final player = find.byKey(const ValueKey('fixed-player'));
+      final playerElement = tester.element(player);
+      final finalPlayerArea = tester.getRect(player);
+      final info = find.byType(_SidebarProbe);
+      final startX = tester.getTopLeft(info).dx;
       await tester.pump(const Duration(milliseconds: 40));
+      expect(tester.getTopLeft(info).dx, lessThan(startX));
+      expect(tester.getRect(player), finalPlayerArea);
+      await tester.pump(const Duration(milliseconds: 130));
+      expect(startX - tester.getTopLeft(info).dx, closeTo(12, .01));
+      expect(tester.element(player), same(playerElement));
+      expect(tester.getRect(player), finalPlayerArea);
       expect(ticks, greaterThan(hiddenTicks));
       expect(tester.state(find.byType(_SidebarProbe)), same(probe));
       update(() {
@@ -277,6 +288,30 @@ void main() {
 
   double height(WidgetTester tester) =>
       tester.getSize(find.byKey(const ValueKey('player'))).height;
+
+  testWidgets('only a player reaching the bottom inherits the gesture inset', (
+    tester,
+  ) async {
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      bottom: 34,
+    );
+    addTearDown(tester.view.resetPadding);
+    addTearDown(tester.view.resetViewPadding);
+    await show(tester);
+    final player = tester.element(find.byKey(const ValueKey('player')));
+    expect(MediaQuery.paddingOf(player).bottom, 0);
+    expect(
+      MediaQuery.paddingOf(tester.element(find.byKey(const ValueKey('info'))))
+          .bottom,
+      34,
+    );
+    await show(tester, showInfo: false);
+    expect(tester.element(find.byKey(const ValueKey('player'))), same(player));
+    expect(height(tester), 800);
+    expect(MediaQuery.paddingOf(player).bottom, 34);
+    await show(tester);
+    expect(MediaQuery.paddingOf(player).bottom, 0);
+  });
 
   for (final (dimensions, expandedHeight) in [
     (const VideoDimensions(1080, 1920), 520.0),

@@ -2,6 +2,7 @@ import 'dart:ui' show SemanticsRole;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'app_transitions.dart';
 import 'page_toolbar.dart';
 import 'playback_navigation.dart';
 
@@ -48,9 +49,12 @@ class ContentDetailPage extends StatelessWidget {
                 child: Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        title,
-                        style: Theme.of(context).textTheme.titleMedium,
+                      child: ContentTransition.arrival(
+                        part: ArrivalPart.header,
+                        child: Text(
+                          title,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
                       ),
                     ),
                     ?action,

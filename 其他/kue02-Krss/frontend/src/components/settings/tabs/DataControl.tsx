@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertDialog, Button, Chip, Description, Dropdown, Input, Label } from "@heroui/react";
+import {
+  Alert,
+  AlertDialog,
+  Button,
+  Chip,
+  Input,
+  Popover,
+} from "@heroui/react";
 import {
   startImportOPML,
   watchImportStatus,
@@ -18,8 +25,30 @@ import {
   getCacheSettings,
   updateCacheSettings,
 } from "@/api";
-import type { ClearAICacheResponse, ClearCacheResponse, BackupImportResult, BackupSection } from "@/api";
-import { Archive, ChevronDown, Download, ListChecks, Trash2, Upload } from "lucide-react";
+import type { BackupImportResult, BackupSection } from "@/api";
+import {
+  AlertCircle,
+  ArrowUpDown,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Download,
+  FileText,
+  Image as ImageIcon,
+  KeyRound,
+  ListChecks,
+  Minus,
+  Puzzle,
+  Rss,
+  Server,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Upload,
+  type LucideIcon,
+} from "lucide-react";
 import {
   SectionCard,
   SettingRow,
@@ -56,6 +85,15 @@ const BACKUP_SECTION_ORDER: BackupSection[] = [
   "mcp",
 ];
 
+/** 备份内容弹层里每个分区的图标（与标题同行显示）。 */
+const BACKUP_SECTION_ICONS: Record<BackupSection, LucideIcon> = {
+  subscriptions: Rss,
+  settings: SlidersHorizontal,
+  credentials: KeyRound,
+  plugins: Puzzle,
+  mcp: Server,
+};
+
 interface BackupDocumentLike {
   format?: unknown;
   version?: unknown;
@@ -70,6 +108,31 @@ interface BackupDocumentLike {
 type PendingImport =
   | { kind: "backup"; name: string; file: File; sections: string[] }
   | { kind: "settings"; name: string; version: number; settings: Record<string, string> };
+
+/** 清理缓存弹层可勾选的五类缓存，顺序即弹窗展示与逐项执行顺序。 */
+type CacheKey = "entry" | "readability" | "icon" | "ai" | "anubis";
+
+interface CacheItemResult {
+  status: "success" | "error";
+  message: string;
+}
+
+const CACHE_ITEM_ORDER: CacheKey[] = [
+  "entry",
+  "readability",
+  "icon",
+  "ai",
+  "anubis",
+];
+
+/** 清理缓存弹层里每类缓存的图标（与标题同行显示）。 */
+const CACHE_ITEM_ICONS: Record<CacheKey, LucideIcon> = {
+  entry: FileText,
+  readability: BookOpen,
+  icon: ImageIcon,
+  ai: Sparkles,
+  anubis: ShieldCheck,
+};
 
 function isBackupDocument(value: unknown): value is BackupDocumentLike {
   if (typeof value !== "object" || value === null) return false;
@@ -102,37 +165,15 @@ export function DataControl() {
   const [importError, setImportError] = useState<string | null>(null);
   const [task, setTask] = useState<ImportTask | null>(null);
 
-  // AI cache
-  const [isClearingAI, setIsClearingAI] = useState(false);
-  const [clearAIResult, setClearAIResult] =
-    useState<ClearAICacheResponse | null>(null);
-  const [clearAIError, setClearAIError] = useState<string | null>(null);
-
-  // Anubis cookies
-  const [isClearingAnubis, setIsClearingAnubis] = useState(false);
-  const [clearAnubisResult, setClearAnubisResult] =
-    useState<ClearCacheResponse | null>(null);
-  const [clearAnubisError, setClearAnubisError] = useState<string | null>(null);
-
-  // Icon cache
-  const [isClearingIcon, setIsClearingIcon] = useState(false);
-  const [clearIconResult, setClearIconResult] =
-    useState<ClearCacheResponse | null>(null);
-  const [clearIconError, setClearIconError] = useState<string | null>(null);
-
-  // Readability cache
-  const [isClearingReadability, setIsClearingReadability] = useState(false);
-  const [clearReadabilityResult, setClearReadabilityResult] =
-    useState<ClearCacheResponse | null>(null);
-  const [clearReadabilityError, setClearReadabilityError] = useState<
-    string | null
-  >(null);
-
-  // Entry cache
-  const [isClearingEntry, setIsClearingEntry] = useState(false);
-  const [clearEntryResult, setClearEntryResult] =
-    useState<ClearCacheResponse | null>(null);
-  const [clearEntryError, setClearEntryError] = useState<string | null>(null);
+  // 清理缓存下拉：勾选的缓存类型 + 逐项执行结果。
+  const [cachePopoverOpen, setCachePopoverOpen] = useState(false);
+  const [selectedCacheKeys, setSelectedCacheKeys] = useState<ReadonlySet<CacheKey>>(
+    () => new Set<CacheKey>(),
+  );
+  const [isClearingCache, setIsClearingCache] = useState(false);
+  const [cacheItemResults, setCacheItemResults] = useState<
+    Partial<Record<CacheKey, CacheItemResult>>
+  >({});
 
   // 缓存保留设置：清理文章保留天数 / 已清理文章保留期
   // 用户要求：两项都是「改动即保存」，不再单独放保存按钮。
@@ -331,6 +372,7 @@ export function DataControl() {
     () => new Set<BackupSection>(["subscriptions", "settings", "plugins", "mcp"]),
   );
   const [isExportingBackup, setIsExportingBackup] = useState(false);
+  const [exportOptionsOpen, setExportOptionsOpen] = useState(false);
   const [exportConfirmOpen, setExportConfirmOpen] = useState(false);
   const [pendingImport, setPendingImport] = useState<PendingImport | null>(null);
   const [isImportingBackup, setIsImportingBackup] = useState(false);
@@ -356,17 +398,27 @@ export function DataControl() {
     } finally {
       setIsExportingBackup(false);
       setExportConfirmOpen(false);
+      setExportOptionsOpen(false);
     }
   };
 
-  const handleExportBackup = () => {
-    setBackupError(null);
+  const toggleSection = (section: BackupSection, next: boolean) => {
+    setSelectedSections((prev) => {
+      const nextSet = new Set(prev);
+      if (next) nextSet.add(section);
+      else nextSet.delete(section);
+      return nextSet;
+    });
+  };
+
+  // 分区选择弹层里点确认：没选内容先提示；勾了敏感凭证再走一次强确认。
+  const handleExportOptionsConfirm = () => {
     if (selectedSections.size === 0) {
       setBackupError(t("data_control.backup_select_at_least_one"));
       return;
     }
-    // 勾了敏感凭证：明文导出，先强确认
     if (includeCredentials) {
+      setExportOptionsOpen(false);
       setExportConfirmOpen(true);
       return;
     }
@@ -448,87 +500,88 @@ export function DataControl() {
     }
   };
 
-  const handleClearAICache = async () => {
-    setIsClearingAI(true);
-    setClearAIResult(null);
-    setClearAIError(null);
+  const handleCacheOpenChange = (open: boolean) => {
+    if (!open && isClearingCache) return;
+    if (open) {
+      setSelectedCacheKeys(new Set<CacheKey>());
+      setCacheItemResults({});
+    }
+    setCachePopoverOpen(open);
+  };
 
-    try {
-      const result = await clearAICache();
-      setClearAIResult(result);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Clear failed";
-      setClearAIError(message);
-    } finally {
-      setIsClearingAI(false);
+  const toggleCacheKey = (key: CacheKey, next: boolean) => {
+    setSelectedCacheKeys((prev) => {
+      const nextSet = new Set(prev);
+      if (next) nextSet.add(key);
+      else nextSet.delete(key);
+      return nextSet;
+    });
+  };
+
+  const allCacheSelected = selectedCacheKeys.size === CACHE_ITEM_ORDER.length;
+
+  const toggleAllCacheKeys = (next: boolean) => {
+    setSelectedCacheKeys(next ? new Set(CACHE_ITEM_ORDER) : new Set<CacheKey>());
+  };
+
+  /** 执行单项清理，返回用于展示的成功文案；失败原样抛出让上层记录错误。 */
+  const runCacheItem = async (key: CacheKey): Promise<string> => {
+    switch (key) {
+      case "entry": {
+        const result = await clearEntryCache();
+        queryClient.invalidateQueries({ queryKey: ["entries"] });
+        queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
+        return t("data_control.cleared_count", { count: result.deleted });
+      }
+      case "readability": {
+        const result = await clearReadabilityCache();
+        return t("data_control.cleared_count", { count: result.deleted });
+      }
+      case "icon": {
+        const result = await clearIconCache();
+        return t("data_control.cleared_count", { count: result.deleted });
+      }
+      case "ai": {
+        const result = await clearAICache();
+        return t("data_control.cleared_ai_items", {
+          summaries: result.summaries,
+          translations: result.translations + result.listTranslations,
+        });
+      }
+      case "anubis": {
+        const result = await clearAnubisCookies();
+        return t("data_control.cleared_count", { count: result.deleted });
+      }
     }
   };
 
-  const handleClearAnubisCookies = async () => {
-    setIsClearingAnubis(true);
-    setClearAnubisResult(null);
-    setClearAnubisError(null);
+  const handleClearCacheConfirm = async () => {
+    if (selectedCacheKeys.size === 0 || isClearingCache) return;
+    setIsClearingCache(true);
+    setCacheItemResults({});
 
-    try {
-      const result = await clearAnubisCookies();
-      setClearAnubisResult(result);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Clear failed";
-      setClearAnubisError(message);
-    } finally {
-      setIsClearingAnubis(false);
+    const picked = CACHE_ITEM_ORDER.filter((key) =>
+      selectedCacheKeys.has(key),
+    );
+    for (const key of picked) {
+      try {
+        const message = await runCacheItem(key);
+        setCacheItemResults((prev) => ({
+          ...prev,
+          [key]: { status: "success", message },
+        }));
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : t("data_control.clear_failed");
+        setCacheItemResults((prev) => ({
+          ...prev,
+          [key]: { status: "error", message },
+        }));
+      }
     }
-  };
-
-  const handleClearIconCache = async () => {
-    setIsClearingIcon(true);
-    setClearIconResult(null);
-    setClearIconError(null);
-
-    try {
-      const result = await clearIconCache();
-      setClearIconResult(result);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Clear failed";
-      setClearIconError(message);
-    } finally {
-      setIsClearingIcon(false);
-    }
-  };
-
-  const handleClearReadabilityCache = async () => {
-    setIsClearingReadability(true);
-    setClearReadabilityResult(null);
-    setClearReadabilityError(null);
-
-    try {
-      const result = await clearReadabilityCache();
-      setClearReadabilityResult(result);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Clear failed";
-      setClearReadabilityError(message);
-    } finally {
-      setIsClearingReadability(false);
-    }
-  };
-
-  const handleClearEntryCache = async () => {
-    setIsClearingEntry(true);
-    setClearEntryResult(null);
-    setClearEntryError(null);
-
-    try {
-      const result = await clearEntryCache();
-      setClearEntryResult(result);
-      // Invalidate entries query to refresh the list
-      queryClient.invalidateQueries({ queryKey: ["entries"] });
-      queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Clear failed";
-      setClearEntryError(message);
-    } finally {
-      setIsClearingEntry(false);
-    }
+    setIsClearingCache(false);
   };
 
   const patchCacheDraft = (patch: Partial<CacheSettings>) => {
@@ -536,15 +589,18 @@ export function DataControl() {
   };
 
   return (
-    <div className="space-y-5">
-      {/* 导入数据 */}
+    <div className="flex flex-col gap-5">
+      {/* 导入与导出 */}
       <SectionCard
-        icon={<Upload className="size-4" />}
-        title={t("data_control.import_data")}
-        description={t("data_control.import_description")}
+        icon={<ArrowUpDown className="size-4" strokeWidth={1.75} />}
+        title={t("data_control.import_export_group")}
+        description={t("data_control.import_export_group_desc")}
       >
         <div className="divide-y divide-border/50">
-          <SettingRow label={t("data_control.import_feeds")}>
+          <SettingRow
+            label={t("data_control.import_data")}
+            hint={t("data_control.import_description")}
+          >
             <input
               ref={fileInputRef}
               type="file"
@@ -571,13 +627,181 @@ export function DataControl() {
               )}
             </Button>
           </SettingRow>
+          <SettingRow
+            label={t("data_control.export_data")}
+            hint={t("data_control.export_description")}
+          >
+            <Button
+              size="sm"
+              variant="outline"
+              onPress={() => void handleExport()}
+            >
+              <Download className="size-3.5" />
+              {t("data_control.export")}
+            </Button>
+          </SettingRow>
+          {/* 备份与恢复：整行字段选择「备份内容」，同排右侧只留「导入」按钮；
+              点击「备份内容」展开下拉，勾选分区后在底部导出 */}
+          <div className="flex items-center gap-2 px-1 py-2.5">
+            <Popover.Root
+              isOpen={exportOptionsOpen}
+              onOpenChange={(open) => {
+                setExportOptionsOpen(open);
+                if (open) setBackupError(null);
+              }}
+            >
+              <Popover.Trigger
+                render={(triggerProps) => {
+                  const { className: triggerClassName, ...rest } = triggerProps;
+                  return (
+                    <button
+                      {...(rest as unknown as React.ButtonHTMLAttributes<HTMLButtonElement>)}
+                      type="button"
+                      className={`group flex h-auto min-w-0 flex-1 items-center justify-between gap-3 rounded-xl border border-border bg-background px-3.5 py-2 text-left outline-none transition-colors hover:bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary ${triggerClassName ?? ""}`}
+                    >
+                      <span className="flex min-w-0 items-center gap-3">
+                        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+                          <ListChecks className="size-4" />
+                        </span>
+                        <span className="flex min-w-0 flex-col">
+                          <span className="text-sm font-medium text-foreground">
+                            {t("data_control.backup_sections")}
+                          </span>
+                          <span className="truncate text-xs text-muted-foreground">
+                            {selectedSections.size === 0
+                              ? t("data_control.backup_select_at_least_one")
+                              : BACKUP_SECTION_ORDER.filter((section) =>
+                                  selectedSections.has(section),
+                                )
+                                  .map((section) =>
+                                    t(`data_control.backup_section_${section}`),
+                                  )
+                                  .join(" · ")}
+                          </span>
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2">
+                        <Chip
+                          size="sm"
+                          variant="tertiary"
+                          className="border border-border tabular-nums text-muted-foreground"
+                        >
+                          {selectedSections.size}
+                        </Chip>
+                        <ChevronDown
+                          className={`size-4 shrink-0 text-muted-foreground transition-transform duration-200 ${exportOptionsOpen ? "rotate-180" : ""}`}
+                        />
+                      </span>
+                    </button>
+                  );
+                }}
+              />
+              <Popover.Content
+              placement="bottom start"
+              className="w-[28rem] max-w-[calc(100vw-2rem)] p-0"
+            >
+              <div data-testid="backup-dropdown" className="flex flex-col">
+                <div className="border-b border-border/60 px-3.5 py-2.5">
+                  <div className="text-sm font-medium text-foreground">
+                    {t("data_control.backup_sections")}
+                  </div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">
+                    {t("data_control.backup_description")}
+                  </div>
+                </div>
+                <div className="max-h-[min(50vh,20rem)] overflow-y-auto p-1.5">
+                  <ul className="flex flex-col gap-0.5">
+                    {BACKUP_SECTION_ORDER.map((section) => {
+                      const Icon = BACKUP_SECTION_ICONS[section];
+                      const selected = selectedSections.has(section);
+                      const label = t(`data_control.backup_section_${section}`);
+                      return (
+                        <li key={section}>
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={selected}
+                            aria-label={label}
+                            onClick={() => toggleSection(section, !selected)}
+                            className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary"
+                          >
+                            <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+                              {selected && (
+                                <Check className="size-4" strokeWidth={2} />
+                              )}
+                            </span>
+                            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+                              <Icon className="size-4" />
+                            </span>
+                            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <span className="text-sm font-medium text-foreground">
+                                {label}
+                              </span>
+                              <span className="text-xs text-muted-foreground">
+                                {t(`data_control.backup_section_${section}_desc`)}
+                              </span>
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {includeCredentials && (
+                    <div className="mx-2 mt-1.5 text-xs text-warning">
+                      {t("data_control.backup_credentials_warning")}
+                    </div>
+                  )}
+                </div>
+                <div className="border-t border-border/60 p-2.5">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    className="w-full"
+                    isDisabled={selectedSections.size === 0 || isExportingBackup}
+                    onPress={handleExportOptionsConfirm}
+                  >
+                    {isExportingBackup ? (
+                      <>
+                        <span className="size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                        {t("data_control.export")}
+                      </>
+                    ) : (
+                      <>
+                        <Download className="size-3.5" />
+                        {t("data_control.export")}
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </div>
+              </Popover.Content>
+            </Popover.Root>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              isDisabled={isImportingBackup}
+              onPress={() => backupFileInputRef.current?.click()}
+            >
+              <Upload className="size-3.5" />
+              {t("data_control.backup_import")}
+            </Button>
+            <input
+              ref={backupFileInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={handlePickBackupFile}
+            />
+          </div>
         </div>
 
         {(isImporting ||
           (task && task.status === "cancelled") ||
           importResult ||
           importError) && (
-          <div className="space-y-2 px-1 pb-2 pt-1">
+          <div className="space-y-2 border-t border-border/50 px-1 py-2.5">
             {/* 导入进度 */}
             {isImporting && task && task.total > 0 && (
               <div className="space-y-2">
@@ -607,351 +831,125 @@ export function DataControl() {
 
             {/* 导入被停止 */}
             {task && task.status === "cancelled" && (
-              <div className="rounded-lg border border-yellow-200 bg-yellow-50 p-3 text-sm dark:border-yellow-900 dark:bg-yellow-950">
-                <div className="font-medium text-yellow-800 dark:text-yellow-200">
-                  {t("data_control.import_stopped")}
-                </div>
-                <div className="mt-1 text-yellow-700 dark:text-yellow-300">
-                  {t("data_control.imported_progress", {
-                    current: task.current,
-                    total: task.total,
-                  })}
-                </div>
-              </div>
+              <Alert status="warning" className="items-start">
+                <Alert.Indicator>
+                  <AlertCircle className="size-4" />
+                </Alert.Indicator>
+                <Alert.Content>
+                  <Alert.Title className="text-sm text-foreground">
+                    {t("data_control.import_stopped")}
+                  </Alert.Title>
+                  <Alert.Description className="text-xs">
+                    {t("data_control.imported_progress", {
+                      current: task.current,
+                      total: task.total,
+                    })}
+                  </Alert.Description>
+                </Alert.Content>
+              </Alert>
             )}
 
             {/* 导入结果 */}
             {importResult && (
-              <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm dark:border-green-900 dark:bg-green-950">
-                <div className="font-medium text-green-800 dark:text-green-200">
-                  {t("data_control.import_success")}
-                </div>
-                <ul className="mt-1 space-y-0.5 text-green-700 dark:text-green-300">
-                  <li>
-                    {t("data_control.folders_created", {
-                      count: importResult.foldersCreated,
-                    })}
-                  </li>
-                  <li>
-                    {t("data_control.feeds_created", {
-                      count: importResult.feedsCreated,
-                    })}
-                  </li>
-                  {(importResult.foldersSkipped > 0 ||
-                    importResult.feedsSkipped > 0) && (
-                    <li className="text-green-600 dark:text-green-400">
-                      {t("data_control.skipped_items", {
-                        foldersSkipped: importResult.foldersSkipped,
-                        feedsSkipped: importResult.feedsSkipped,
-                      })}
-                    </li>
-                  )}
-                </ul>
-              </div>
+              <Alert status="success" className="items-start">
+                <Alert.Indicator>
+                  <CheckCircle2 className="size-4" />
+                </Alert.Indicator>
+                <Alert.Content>
+                  <Alert.Title className="text-sm text-foreground">
+                    {t("data_control.import_success")}
+                  </Alert.Title>
+                  <Alert.Description className="text-xs">
+                    <ul className="space-y-0.5">
+                      <li>
+                        {t("data_control.folders_created", {
+                          count: importResult.foldersCreated,
+                        })}
+                      </li>
+                      <li>
+                        {t("data_control.feeds_created", {
+                          count: importResult.feedsCreated,
+                        })}
+                      </li>
+                      {(importResult.foldersSkipped > 0 ||
+                        importResult.feedsSkipped > 0) && (
+                        <li>
+                          {t("data_control.skipped_items", {
+                            foldersSkipped: importResult.foldersSkipped,
+                            feedsSkipped: importResult.feedsSkipped,
+                          })}
+                        </li>
+                      )}
+                    </ul>
+                  </Alert.Description>
+                </Alert.Content>
+              </Alert>
             )}
 
             {/* 导入失败 */}
             {importError && (
-              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm dark:border-red-900 dark:bg-red-950">
-                <div className="font-medium text-red-800 dark:text-red-200">
-                  {t("data_control.import_failed")}
-                </div>
-                <div className="mt-1 text-red-700 dark:text-red-300">
-                  {importError}
-                </div>
-              </div>
+              <Alert status="danger" className="items-start">
+                <Alert.Indicator>
+                  <AlertCircle className="size-4" />
+                </Alert.Indicator>
+                <Alert.Content>
+                  <Alert.Title className="text-sm text-foreground">
+                    {t("data_control.import_failed")}
+                  </Alert.Title>
+                  <Alert.Description className="break-words text-xs">
+                    {importError}
+                  </Alert.Description>
+                </Alert.Content>
+              </Alert>
+            )}
+          </div>
+        )}
+
+        {(backupImportResult !== null || backupError) && (
+          <div className="space-y-2 border-t border-border/50 px-1 py-2.5">
+            {backupImportResult !== null && (
+              <Alert status="success" className="items-start">
+                <Alert.Indicator>
+                  <CheckCircle2 className="size-4" />
+                </Alert.Indicator>
+                <Alert.Content>
+                  <Alert.Title className="text-sm text-foreground">
+                    {t("data_control.import_full_backup_success", {
+                      folders: backupImportResult.foldersCreated,
+                      feeds: backupImportResult.feedsCreated,
+                      settings: backupImportResult.settingsApplied,
+                    })}
+                  </Alert.Title>
+                </Alert.Content>
+              </Alert>
+            )}
+            {backupError && (
+              <Alert status="danger" className="items-start">
+                <Alert.Indicator>
+                  <AlertCircle className="size-4" />
+                </Alert.Indicator>
+                <Alert.Content>
+                  <Alert.Title className="text-sm text-foreground">
+                    {t("data_control.backup_import_failed")}
+                  </Alert.Title>
+                  <Alert.Description className="break-all text-xs">
+                    {backupError}
+                  </Alert.Description>
+                </Alert.Content>
+              </Alert>
             )}
           </div>
         )}
       </SectionCard>
 
-      {/* 导出数据 */}
-      <SectionCard
-        icon={<Download className="size-4" />}
-        title={t("data_control.export_data")}
-      >
-        <div className="divide-y divide-border/50">
-          <SettingRow
-            label={t("data_control.export_feeds")}
-            hint={t("data_control.export_description")}
-          >
-            <Button size="sm" variant="outline" onPress={() => void handleExport()}>
-              <Download className="size-3.5" />
-              {t("data_control.export")}
-            </Button>
-          </SettingRow>
-        </div>
-      </SectionCard>
-
-      {/* 备份与恢复：设置备份 + 全量备份合并，多选分区（含可选敏感凭证） */}
-      <SectionCard
-        icon={<Archive className="size-4" />}
-        title={t("data_control.backup_title")}
-        description={t("data_control.backup_description")}
-      >
-        <div className="space-y-3">
-          <div className="flex flex-col gap-1.5">
-            <Dropdown>
-              <Dropdown.Trigger className="group flex h-auto w-full items-center justify-between gap-3 rounded-xl border border-border bg-background px-3.5 py-2.5 text-left outline-none transition-colors hover:bg-secondary/50 data-[focus-visible]:ring-2 data-[focus-visible]:ring-primary">
-                <span className="flex min-w-0 items-center gap-3">
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
-                    <ListChecks className="size-4" />
-                  </span>
-                  <span className="flex min-w-0 flex-col">
-                    <span className="text-sm font-medium">
-                      {t("data_control.backup_sections")}
-                    </span>
-                    <span className="truncate text-xs text-muted-foreground">
-                      {selectedSections.size === 0
-                        ? t("data_control.backup_select_at_least_one")
-                        : BACKUP_SECTION_ORDER.filter((section) =>
-                            selectedSections.has(section),
-                          )
-                            .map((section) =>
-                              t(`data_control.backup_section_${section}`),
-                            )
-                            .join(" · ")}
-                    </span>
-                  </span>
-                </span>
-                <span className="flex shrink-0 items-center gap-2">
-                  <Chip
-                    size="sm"
-                    variant="tertiary"
-                    className="border border-border tabular-nums text-muted-foreground"
-                  >
-                    {selectedSections.size}
-                  </Chip>
-                  <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-aria-expanded:rotate-180" />
-                </span>
-              </Dropdown.Trigger>
-              <Dropdown.Popover>
-                <Dropdown.Menu
-                  selectionMode="multiple"
-                  selectedKeys={selectedSections}
-                  onSelectionChange={(keys) => {
-                    setSelectedSections(
-                      keys === "all"
-                        ? new Set<BackupSection>(BACKUP_SECTION_ORDER)
-                        : new Set<BackupSection>(
-                            Array.from(keys) as unknown as BackupSection[],
-                          ),
-                    );
-                  }}
-                >
-                  {BACKUP_SECTION_ORDER.map((section) => (
-                    <Dropdown.Item
-                      key={section}
-                      id={section}
-                      textValue={t(`data_control.backup_section_${section}`)}
-                    >
-                      <div className="flex flex-col">
-                        <Label>
-                          {t(`data_control.backup_section_${section}`)}
-                        </Label>
-                        <Description>
-                          {t(`data_control.backup_section_${section}_desc`)}
-                        </Description>
-                      </div>
-                      <Dropdown.ItemIndicator className="ms-auto" />
-                    </Dropdown.Item>
-                  ))}
-                </Dropdown.Menu>
-              </Dropdown.Popover>
-            </Dropdown>
-            {includeCredentials && (
-              <div className="text-xs text-warning">
-                {t("data_control.backup_credentials_warning")}
-              </div>
-            )}
-          </div>
-
-          <div className="divide-y divide-border/50">
-            <SettingRow
-              label={t("data_control.backup_export")}
-              hint={t("data_control.backup_export_desc")}
-            >
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                isDisabled={isExportingBackup || selectedSections.size === 0}
-                onPress={handleExportBackup}
-              >
-                <Download className="size-3.5" />
-                {t("data_control.export")}
-              </Button>
-            </SettingRow>
-
-            <SettingRow
-              label={t("data_control.backup_import")}
-              hint={t("data_control.backup_import_desc")}
-            >
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                isDisabled={isImportingBackup}
-                onPress={() => backupFileInputRef.current?.click()}
-              >
-                <Upload className="size-3.5" />
-                {t("data_control.backup_import")}
-              </Button>
-              <input
-                ref={backupFileInputRef}
-                type="file"
-                accept="application/json,.json"
-                className="hidden"
-                onChange={handlePickBackupFile}
-              />
-            </SettingRow>
-          </div>
-
-          {(backupImportResult !== null || backupError) && (
-            <div className="space-y-2">
-              {backupImportResult !== null && (
-                <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800 dark:border-green-900 dark:bg-green-950 dark:text-green-200">
-                  {t("data_control.import_full_backup_success", {
-                    folders: backupImportResult.foldersCreated,
-                    feeds: backupImportResult.feedsCreated,
-                    settings: backupImportResult.settingsApplied,
-                  })}
-                </div>
-              )}
-              {backupError && (
-                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm dark:border-red-900 dark:bg-red-950">
-                  <div className="font-medium text-red-800 dark:text-red-200">
-                    {t("data_control.backup_import_failed")}
-                  </div>
-                  <div className="mt-1 break-all text-red-700 dark:text-red-300">
-                    {backupError}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* 导出确认：勾了敏感凭证 → 明文导出，强提醒 */}
-        <AlertDialog>
-          <Button className="hidden" aria-hidden />
-          <AlertDialog.Backdrop
-            isOpen={exportConfirmOpen}
-            onOpenChange={(open) => !open && setExportConfirmOpen(false)}
-          >
-            <AlertDialog.Container>
-              <AlertDialog.Dialog className="max-w-lg">
-                <AlertDialog.Header>
-                  <AlertDialog.Heading>
-                    {t("data_control.backup_export_confirm_title")}
-                  </AlertDialog.Heading>
-                </AlertDialog.Header>
-                <AlertDialog.Body>
-                  <div className="text-sm text-muted-foreground">
-                    {t("data_control.backup_export_confirm_body")}
-                  </div>
-                </AlertDialog.Body>
-                <AlertDialog.Footer>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onPress={() => setExportConfirmOpen(false)}
-                  >
-                    {t("actions.cancel")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    isDisabled={isExportingBackup}
-                    onPress={() => void runExport()}
-                  >
-                    {t("data_control.backup_export_confirm")}
-                  </Button>
-                </AlertDialog.Footer>
-              </AlertDialog.Dialog>
-            </AlertDialog.Container>
-          </AlertDialog.Backdrop>
-        </AlertDialog>
-
-        {/* 导入预览：按文件实际包含的分区恢复 */}
-        <AlertDialog>
-          <Button className="hidden" aria-hidden />
-          <AlertDialog.Backdrop
-            isOpen={pendingImport !== null}
-            onOpenChange={(open) => !open && setPendingImport(null)}
-          >
-            <AlertDialog.Container>
-              <AlertDialog.Dialog className="max-w-lg">
-                <AlertDialog.Header>
-                  <AlertDialog.Heading>
-                    {t("data_control.backup_import_confirm_title")}
-                  </AlertDialog.Heading>
-                </AlertDialog.Header>
-                <AlertDialog.Body>
-                  <div className="text-sm text-muted-foreground">
-                    {t("data_control.backup_import_confirm_body")}
-                  </div>
-                  {pendingImport && (
-                    <div className="mt-3 space-y-1.5 rounded-lg border border-border/60 p-3 text-sm">
-                      <div className="break-all text-xs text-muted-foreground">
-                        {pendingImport.name}
-                      </div>
-                      {pendingImport.kind === "settings" ? (
-                        <div className="font-medium">
-                          {t("data_control.backup_section_settings")} ·{" "}
-                          {t("data_control.backup_settings_count", {
-                            count: Object.keys(pendingImport.settings).length,
-                          })}
-                        </div>
-                      ) : (
-                        <div className="flex flex-wrap gap-1.5">
-                          {pendingImport.sections.length === 0 && (
-                            <span className="text-muted-foreground">
-                              {t("data_control.backup_sections_empty")}
-                            </span>
-                          )}
-                          {pendingImport.sections.map((section) => (
-                            <span
-                              key={section}
-                              className="rounded-full bg-secondary px-2 py-0.5 text-xs"
-                            >
-                              {t(`data_control.backup_section_${section}`)}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </AlertDialog.Body>
-                <AlertDialog.Footer>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onPress={() => setPendingImport(null)}
-                  >
-                    {t("actions.cancel")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    isDisabled={isImportingBackup}
-                    onPress={() => void handleConfirmImportBackup()}
-                  >
-                    {t("data_control.backup_import_confirm")}
-                  </Button>
-                </AlertDialog.Footer>
-              </AlertDialog.Dialog>
-            </AlertDialog.Container>
-          </AlertDialog.Backdrop>
-        </AlertDialog>
-      </SectionCard>
-
-      {/* 出向：Krss 自己当 MCP 服务器（只读 tools + resources、长期 token） */}
+      {/* 出向：Krss 自己当 MCP 服务器（第五批折叠卡保持原样） */}
       <MCPOutboundSection />
 
       {/* 清理缓存 */}
       <SectionCard
-        icon={<Trash2 className="size-4" />}
+        icon={<Trash2 className="size-4" strokeWidth={1.75} />}
         title={t("data_control.clear_cache")}
+        description={t("data_control.clear_cache_desc")}
       >
         <div className="divide-y divide-border/50">
           <SettingRow
@@ -1020,161 +1018,314 @@ export function DataControl() {
               </span>
             </div>
           </SettingRow>
+          {/* 清理缓存：与「备份内容」同一套整行字段样式，点击展开下拉勾选五类缓存并在底部清理 */}
+          <Popover.Root
+            isOpen={cachePopoverOpen}
+            onOpenChange={handleCacheOpenChange}
+          >
+            <div className="px-1 py-2.5">
+              <Popover.Trigger
+                render={(triggerProps) => {
+                  const { className: triggerClassName, ...rest } = triggerProps;
+                  return (
+                    <button
+                      {...(rest as unknown as React.ButtonHTMLAttributes<HTMLButtonElement>)}
+                      type="button"
+                      className={`group flex h-auto w-full items-center justify-between gap-3 rounded-xl border border-border bg-background px-3.5 py-2 text-left outline-none transition-colors hover:bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary ${triggerClassName ?? ""}`}
+                    >
+                      <span className="flex min-w-0 items-center gap-3">
+                        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+                          <Trash2 className="size-4" />
+                        </span>
+                        <span className="flex min-w-0 flex-col">
+                          <span className="text-sm font-medium text-foreground">
+                            {t("data_control.cache_action_label")}
+                          </span>
+                          <span className="truncate text-xs text-muted-foreground">
+                            {t("data_control.cache_action_hint")}
+                          </span>
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2">
+                        <Chip
+                          size="sm"
+                          variant="tertiary"
+                          className="border border-border tabular-nums text-muted-foreground"
+                        >
+                          {CACHE_ITEM_ORDER.length}
+                        </Chip>
+                        <ChevronDown
+                          className={`size-4 shrink-0 text-muted-foreground transition-transform duration-200 ${cachePopoverOpen ? "rotate-180" : ""}`}
+                        />
+                      </span>
+                    </button>
+                  );
+                }}
+              />
+            </div>
+            <Popover.Content
+              placement="bottom start"
+              className="w-[30rem] max-w-[calc(100vw-2rem)] p-0"
+            >
+              <div data-testid="cache-dropdown" className="flex flex-col">
+                <div className="border-b border-border/60 px-3.5 py-2.5">
+                  <div className="text-sm font-medium text-foreground">
+                    {t("data_control.cache_dialog_title")}
+                  </div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">
+                    {t("data_control.cache_dialog_description")}
+                  </div>
+                </div>
+                <div className="max-h-[min(52vh,22rem)] space-y-2 overflow-y-auto px-3.5 py-2.5">
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={
+                      allCacheSelected
+                        ? true
+                        : selectedCacheKeys.size > 0
+                          ? "mixed"
+                          : false
+                    }
+                    aria-label={t("data_control.cache_select_all")}
+                    disabled={isClearingCache}
+                    onClick={() => toggleAllCacheKeys(!allCacheSelected)}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm text-foreground outline-none transition-colors hover:bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary disabled:pointer-events-none disabled:opacity-50"
+                  >
+                    <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+                      {allCacheSelected ? (
+                        <Check className="size-4" strokeWidth={2} />
+                      ) : selectedCacheKeys.size > 0 ? (
+                        <Minus className="size-4" strokeWidth={2} />
+                      ) : null}
+                    </span>
+                    {t("data_control.cache_select_all")}
+                  </button>
+                  <ul className="space-y-1">
+                    {CACHE_ITEM_ORDER.map((key) => {
+                      const Icon = CACHE_ITEM_ICONS[key];
+                      const selected = selectedCacheKeys.has(key);
+                      const label = t(`data_control.cache_item_${key}_title`);
+                      return (
+                        <li key={key}>
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={selected}
+                            aria-label={label}
+                            disabled={isClearingCache}
+                            onClick={() => toggleCacheKey(key, !selected)}
+                            className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary disabled:pointer-events-none disabled:opacity-50"
+                          >
+                            <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+                              {selected && (
+                                <Check className="size-4" strokeWidth={2} />
+                              )}
+                            </span>
+                            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+                              <Icon className="size-4" />
+                            </span>
+                            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <span className="text-sm font-medium text-foreground">
+                                {label}
+                              </span>
+                              <span className="text-xs text-muted-foreground">
+                                {t(`data_control.cache_item_${key}_desc`)}
+                              </span>
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {Object.keys(cacheItemResults).length > 0 && (
+                    <ul className="space-y-1.5">
+                      {CACHE_ITEM_ORDER.filter(
+                        (key) => cacheItemResults[key],
+                      ).map((key) => {
+                        const result = cacheItemResults[key];
+                        if (!result) return null;
+                        const isError = result.status === "error";
+                        return (
+                          <li
+                            key={key}
+                            className={
+                              "rounded-lg border p-2 text-xs dark:border-red-900 dark:bg-red-950 " +
+                              (isError
+                                ? "border-red-200 bg-red-50 text-red-700 dark:text-red-300"
+                                : "border-green-200 bg-green-50 text-green-700 dark:text-green-300")
+                            }
+                          >
+                            <span className="font-medium">
+                              {t(`data_control.cache_item_${key}_title`)}
+                            </span>
+                            <span className="ms-1">{result.message}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+                <div className="border-t border-border/60 p-2.5">
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    className="w-full"
+                    isDisabled={
+                      selectedCacheKeys.size === 0 || isClearingCache
+                    }
+                    onPress={() => void handleClearCacheConfirm()}
+                  >
+                    {isClearingCache ? (
+                      <>
+                        <span className="size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                        {t("data_control.clearing")}
+                      </>
+                    ) : (
+                      <>
+                        <Trash2 className="size-3.5" />
+                        {t("data_control.cache_confirm", {
+                          count: selectedCacheKeys.size,
+                        })}
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </div>
+            </Popover.Content>
+          </Popover.Root>
+        </div>
+        {cacheStatus && (
           <div
-            className="flex h-6 items-center justify-end px-1 text-xs"
+            className="flex items-center justify-end px-1 py-1.5 text-xs"
             aria-live="polite"
           >
-            {cacheStatus && (
-              <span
-                className={
-                  cacheStatus.kind === "error"
-                    ? "text-red-600 dark:text-red-400"
-                    : cacheStatus.kind === "saving"
-                      ? "text-muted-foreground"
-                      : "text-green-600 dark:text-green-400"
-                }
-              >
-                {cacheStatus.text}
-              </span>
-            )}
+            <span
+              className={
+                cacheStatus.kind === "error"
+                  ? "text-destructive"
+                  : cacheStatus.kind === "saving"
+                    ? "text-muted-foreground"
+                    : "text-success"
+              }
+            >
+              {cacheStatus.text}
+            </span>
           </div>
-          <ClearCacheItem
-            title={t("data_control.clear_entry_cache")}
-            description={t("data_control.clear_entry_cache_description")}
-            isClearing={isClearingEntry}
-            onClear={handleClearEntryCache}
-            result={
-              clearEntryResult &&
-              t("data_control.cleared_count", {
-                count: clearEntryResult.deleted,
-              })
-            }
-            error={clearEntryError}
-            t={t}
-          />
-          <ClearCacheItem
-            title={t("data_control.clear_readability_cache")}
-            description={t("data_control.clear_readability_cache_description")}
-            isClearing={isClearingReadability}
-            onClear={handleClearReadabilityCache}
-            result={
-              clearReadabilityResult &&
-              t("data_control.cleared_count", {
-                count: clearReadabilityResult.deleted,
-              })
-            }
-            error={clearReadabilityError}
-            t={t}
-          />
-          <ClearCacheItem
-            title={t("data_control.clear_icon_cache")}
-            description={t("data_control.clear_icon_cache_description")}
-            isClearing={isClearingIcon}
-            onClear={handleClearIconCache}
-            result={
-              clearIconResult &&
-              t("data_control.cleared_count", {
-                count: clearIconResult.deleted,
-              })
-            }
-            error={clearIconError}
-            t={t}
-          />
-          <ClearCacheItem
-            title={t("data_control.clear_ai_cache")}
-            description={t("data_control.clear_ai_cache_description")}
-            isClearing={isClearingAI}
-            onClear={handleClearAICache}
-            result={
-              clearAIResult &&
-              t("data_control.cleared_ai_items", {
-                summaries: clearAIResult.summaries,
-                translations:
-                  clearAIResult.translations + clearAIResult.listTranslations,
-              })
-            }
-            error={clearAIError}
-            t={t}
-          />
-          <ClearCacheItem
-            title={t("data_control.clear_anubis_cookies")}
-            description={t("data_control.clear_anubis_cookies_description")}
-            isClearing={isClearingAnubis}
-            onClear={handleClearAnubisCookies}
-            result={
-              clearAnubisResult &&
-              t("data_control.cleared_count", {
-                count: clearAnubisResult.deleted,
-              })
-            }
-            error={clearAnubisError}
-            t={t}
-          />
-        </div>
+        )}
       </SectionCard>
-    </div>
-  );
-}
 
-interface ClearCacheItemProps {
-  title: string;
-  description: string;
-  isClearing: boolean;
-  onClear: () => void;
-  result: string | null | false;
-  error: string | null;
-  t: (key: string) => string;
-}
-
-function ClearCacheItem({
-  title,
-  description,
-  isClearing,
-  onClear,
-  result,
-  error,
-  t,
-}: ClearCacheItemProps) {
-  return (
-    <div>
-      <SettingRow label={title} hint={description}>
-        <Button
-          type="button"
-          size="sm"
-          variant="danger"
-          isDisabled={isClearing}
-          onPress={onClear}
+      {/* 导出确认：勾了敏感凭证 → 明文导出，强提醒 */}
+      <AlertDialog>
+        <Button className="hidden" aria-hidden />
+        <AlertDialog.Backdrop
+          isOpen={exportConfirmOpen}
+          onOpenChange={(open) => !open && setExportConfirmOpen(false)}
         >
-          {isClearing ? (
-            <>
-              <span className="size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
-              {t("data_control.clearing")}
-            </>
-          ) : (
-            <>
-              <Trash2 className="size-3.5" />
-              {t("data_control.clear")}
-            </>
-          )}
-        </Button>
-      </SettingRow>
+          <AlertDialog.Container>
+            <AlertDialog.Dialog className="max-w-lg">
+              <AlertDialog.Header>
+                <AlertDialog.Heading>
+                  {t("data_control.backup_export_confirm_title")}
+                </AlertDialog.Heading>
+              </AlertDialog.Header>
+              <AlertDialog.Body>
+                <div className="text-sm text-muted-foreground">
+                  {t("data_control.backup_export_confirm_body")}
+                </div>
+              </AlertDialog.Body>
+              <AlertDialog.Footer>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => setExportConfirmOpen(false)}
+                >
+                  {t("actions.cancel")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  isDisabled={isExportingBackup}
+                  onPress={() => void runExport()}
+                >
+                  {t("data_control.backup_export_confirm")}
+                </Button>
+              </AlertDialog.Footer>
+            </AlertDialog.Dialog>
+          </AlertDialog.Container>
+        </AlertDialog.Backdrop>
+      </AlertDialog>
 
-      {(result || error) && (
-        <div className="space-y-1 px-1 pb-2">
-          {result && (
-            <div className="rounded-lg border border-green-200 bg-green-50 p-2 text-xs dark:border-green-900 dark:bg-green-950">
-              <span className="text-green-700 dark:text-green-300">
-                {result}
-              </span>
-            </div>
-          )}
-          {error && (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-2 text-xs dark:border-red-900 dark:bg-red-950">
-              <span className="text-red-700 dark:text-red-300">{error}</span>
-            </div>
-          )}
-        </div>
-      )}
+      {/* 导入预览：按文件实际包含的分区恢复 */}
+      <AlertDialog>
+        <Button className="hidden" aria-hidden />
+        <AlertDialog.Backdrop
+          isOpen={pendingImport !== null}
+          onOpenChange={(open) => !open && setPendingImport(null)}
+        >
+          <AlertDialog.Container>
+            <AlertDialog.Dialog className="max-w-lg">
+              <AlertDialog.Header>
+                <AlertDialog.Heading>
+                  {t("data_control.backup_import_confirm_title")}
+                </AlertDialog.Heading>
+              </AlertDialog.Header>
+              <AlertDialog.Body>
+                <div className="text-sm text-muted-foreground">
+                  {t("data_control.backup_import_confirm_body")}
+                </div>
+                {pendingImport && (
+                  <div className="mt-3 space-y-1.5 rounded-lg border border-border/60 p-3 text-sm">
+                    <div className="break-all text-xs text-muted-foreground">
+                      {pendingImport.name}
+                    </div>
+                    {pendingImport.kind === "settings" ? (
+                      <div className="font-medium">
+                        {t("data_control.backup_section_settings")} ·{" "}
+                        {t("data_control.backup_settings_count", {
+                          count: Object.keys(pendingImport.settings).length,
+                        })}
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {pendingImport.sections.length === 0 && (
+                          <span className="text-muted-foreground">
+                            {t("data_control.backup_sections_empty")}
+                          </span>
+                        )}
+                        {pendingImport.sections.map((section) => (
+                          <span
+                            key={section}
+                            className="rounded-full bg-secondary px-2 py-0.5 text-xs"
+                          >
+                            {t(`data_control.backup_section_${section}`)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </AlertDialog.Body>
+              <AlertDialog.Footer>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => setPendingImport(null)}
+                >
+                  {t("actions.cancel")}
+                </Button>
+                <Button
+                  size="sm"
+                  isDisabled={isImportingBackup}
+                  onPress={() => void handleConfirmImportBackup()}
+                >
+                  {t("data_control.backup_import_confirm")}
+                </Button>
+              </AlertDialog.Footer>
+            </AlertDialog.Dialog>
+          </AlertDialog.Container>
+        </AlertDialog.Backdrop>
+      </AlertDialog>
     </div>
   );
 }

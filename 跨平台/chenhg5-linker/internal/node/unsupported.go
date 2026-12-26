@@ -17,6 +17,7 @@ const (
 	SkipAmneziaWGConf = "amneziawg_conf" // no longer sent: an AmneziaWG .conf, before AmneziaWG support
 	SkipAmneziaKey    = "amnezia_key"    // an Amnezia app connection key, vpn://
 	SkipAmneziaWG15   = "amneziawg_15"   // AmneziaWG 1.5's J1-J3/Itime, which 2.0 dropped
+	SkipTLS           = "tls"            // a SOCKS5 line over TLS, which the core can't dial
 )
 
 // UnsupportedError is a line Linker understood but cannot connect with:

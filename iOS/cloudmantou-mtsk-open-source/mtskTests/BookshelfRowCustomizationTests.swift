@@ -74,6 +74,10 @@ final class BookshelfRowCustomizationTests: XCTestCase {
         let config = BookshelfRowCustomizationConfiguration()
         XCTAssertEqual(config.lines, ShelfLayoutPreset.daily.lines)
         XCTAssertEqual(config.lines.count, 3)
+        XCTAssertEqual(config.lines, [ShelfLine([.title]), ShelfLine([.author, .readingPosition]),
+                                      ShelfLine([.latestChapter])])
+        XCTAssertFalse(config.lines.flatMap(\.fields).contains(.percentage), "默认样式不含阅读进度")
+        XCTAssertTrue(config.unusedFields.contains(.percentage))
         XCTAssertEqual(config.separator, .dot)
         XCTAssertEqual(config.lineSpacing, 3)
         XCTAssertEqual(config.styles.count, ShelfCustomField.allCases.count)
@@ -106,29 +110,31 @@ final class BookshelfRowCustomizationTests: XCTestCase {
 
     func testDefaultLayoutFitsCoverAndKeepsFieldsInTheirLines() {
         let result = layout(BookshelfRowCustomizationConfiguration())
-        XCTAssertEqual(result.blocks.count, 5)
+        XCTAssertEqual(result.blocks.count, 4)
         XCTAssertEqual(result.infoWidth, canvasWidth)
         XCTAssertEqual(result.infoHeight, 84)
         XCTAssertEqual(result.rowHeight, 108)
         assertNoOverlap(result)
         let title = block(.title, in: result)!
-        let percentage = block(.percentage, in: result)!
-        XCTAssertEqual(title.frame.midY, percentage.frame.midY, accuracy: 0.01)
-        XCTAssertEqual(percentage.frame.maxX, canvasWidth, accuracy: 0.01)
-        XCTAssertLessThan(title.frame.maxX, percentage.frame.minX)
+        XCTAssertEqual(title.frame.minX, 0, accuracy: 0.01)
+        XCTAssertNil(block(.percentage, in: result), "默认日常预设不显示阅读进度")
         let author = block(.author, in: result)!
         let position = block(.readingPosition, in: result)!
         XCTAssertEqual(author.frame.midY, position.frame.midY, accuracy: 0.01)
         XCTAssertLessThan(author.frame.maxX, position.frame.minX)
         let latest = block(.latestChapter, in: result)!
         XCTAssertGreaterThan(latest.frame.minY, author.frame.maxY)
-        // 书名行和追更行都用两端对齐的百分比，圆点只出现在连续排列的字段之间。
+        // 只有作者与读到章节在同一行连续排列，圆点只出现在它们之间。
         XCTAssertEqual(result.separators.count, 1)
     }
 
     func testLongTitleShrinksWithoutMovingTrailingPercentageOrOtherLines() {
         var config = BookshelfRowCustomizationConfiguration()
         config.lineSpacing = 3
+        // 默认预设已不含阅读进度，这里显式把进度放进首行以验证靠右字段不随长书名移动。
+        config.lines = [ShelfLine([.title, .percentage], trailing: .percentage),
+                        ShelfLine([.author, .readingPosition]),
+                        ShelfLine([.latestChapter])]
         let short = layout(config)
         let result = layout(config, values: longValues)
         let title = block(.title, in: result)!
@@ -221,7 +227,7 @@ final class BookshelfRowCustomizationTests: XCTestCase {
         config.setStyle(ShelfFieldStyle(fontSize: 23, fontName: "STSong"), for: .author)
         config.hide(.latestChapter)
         XCTAssertTrue(config.unusedFields.contains(.latestChapter))
-        XCTAssertEqual(config.unusedFields.count, 4)
+        XCTAssertEqual(config.unusedFields.count, 5)
         XCTAssertEqual(config.style(for: .author).fontSize, 23)
 
         config.place(.percentage, in: 1)
@@ -335,8 +341,8 @@ final class BookshelfRowCustomizationTests: XCTestCase {
         let result = layout(config, values: longValues)
         XCTAssertGreaterThan(result.infoHeight, 84)
         XCTAssertEqual(result.rowHeight, result.infoHeight + 24)
-        // 书名、百分比；作者、未读章数；读到；最新章节。
-        XCTAssertEqual(result.blocks.count, 6)
+        // 书名；作者、未读章数；读到章节；最新章节。
+        XCTAssertEqual(result.blocks.count, 5)
         assertNoOverlap(result)
     }
 
@@ -880,7 +886,8 @@ final class BookshelfRowCustomizationTests: XCTestCase {
             var config = BookshelfRowCustomizationConfiguration()
             config.lines = preset.lines
             let result = layout(config, values: values)
-            XCTAssertEqual(Set(result.blocks.map(\.field)), [.title, .percentage, .readingPosition])
+            // 默认预设都不含阅读进度：本地 PDF 在三个预设下只显示书名与读到章节。
+            XCTAssertEqual(Set(result.blocks.map(\.field)), [.title, .readingPosition])
             heights.append(contentsOf: result.blocks.map(\.frame.height))
         }
         XCTAssertFalse(heights.isEmpty)
@@ -897,7 +904,7 @@ final class BookshelfRowCustomizationTests: XCTestCase {
         let result = layout(config)
         let fieldHeight = fakeMeasure(.title, sampleValues.title, config.style(for: .title)).height
         XCTAssertEqual(fieldHeight, 21)
-        XCTAssertEqual(result.blocks.count, 6)
+        XCTAssertEqual(result.blocks.count, 5)
         XCTAssertTrue(result.blocks.allSatisfy { abs($0.frame.height - fieldHeight) < 0.01 })
         XCTAssertEqual(result.infoHeight,
                        ShelfRowLayoutEngine.topContentInset + fieldHeight * 4 + 3 * 3, accuracy: 0.01)
@@ -1007,13 +1014,45 @@ final class BookshelfRowCustomizationTests: XCTestCase {
         let list = BookshelfRowCustomizationConfiguration()
         XCTAssertEqual(list.style(for: .title).fontSize, 17)
         XCTAssertEqual(list.style(for: .unreadCount).color, .accent)
-        // 预设顺序：作者 / 读到 / 进度 / 追更
+        // 预设顺序：作者 / 读到 / 进度 / 追更；默认（读到）不含阅读进度，「进度」预设为书名 / 阅读进度
         XCTAssertEqual(ShelfCoverLayoutPreset.allCases.map(\.title), ["作者", "读到", "进度", "追更"])
         XCTAssertEqual(ShelfCoverLayoutPreset.author.lines, [ShelfLine([.title]), ShelfLine([.author])])
+        XCTAssertEqual(ShelfCoverLayoutPreset.readTo.lines, [ShelfLine([.title]), ShelfLine([.readingPosition])])
         XCTAssertEqual(ShelfCoverLayoutPreset.progress.lines, [ShelfLine([.title]), ShelfLine([.percentage])])
         XCTAssertEqual(ShelfCoverLayoutPreset.updates.lines,
                        [ShelfLine([.title]), ShelfLine([.unreadCount]), ShelfLine([.latestChapter])])
+        XCTAssertFalse(config.lines.flatMap(\.fields).contains(.percentage), "书封默认预设不含阅读进度")
         XCTAssertEqual(ShelfLayoutLibrary(mode: .cover).current, config)
+    }
+
+    func testListPresetsExcludeReadingProgressByDefaultAndProgressCanBeAddedManually() {
+        for preset in ShelfLayoutPreset.allCases {
+            XCTAssertFalse(preset.lines.flatMap(\.fields).contains(.percentage),
+                           "列表预设「\(preset.title)」默认不含阅读进度")
+        }
+        // 列表与书封默认都可在逐行排版里自行加入阅读进度。
+        var config = BookshelfRowCustomizationConfiguration()
+        XCTAssertTrue(config.unusedFields.contains(.percentage))
+        config.place(.percentage, in: 0)
+        XCTAssertEqual(config.lines[0].fields, [.title, .percentage])
+        var cover = BookshelfRowCustomizationConfiguration(mode: .cover)
+        XCTAssertTrue(cover.unusedFields.contains(.percentage))
+        cover.place(.percentage, in: 1)
+        XCTAssertEqual(cover.lines[1].fields, [.readingPosition, .percentage])
+    }
+
+    func testBuiltInPresetListFollowsModeCatalog() {
+        XCTAssertEqual(ShelfCustomizationMode.list.builtInPresets.map(\.id),
+                       ["preset.compact", "preset.daily", "preset.updates"])
+        XCTAssertEqual(ShelfCustomizationMode.list.builtInPresets.map(\.title), ["精简", "日常", "追更"])
+        XCTAssertEqual(ShelfCustomizationMode.list.builtInPresets.map(\.lines),
+                       ShelfLayoutPreset.allCases.map(\.lines))
+
+        XCTAssertEqual(ShelfCustomizationMode.cover.builtInPresets.map(\.id),
+                       ["preset.author", "preset.readTo", "preset.progress", "preset.updates"])
+        XCTAssertEqual(ShelfCustomizationMode.cover.builtInPresets.map(\.title), ["作者", "读到", "进度", "追更"])
+        XCTAssertEqual(ShelfCustomizationMode.cover.builtInPresets.map(\.lines),
+                       ShelfCoverLayoutPreset.allCases.map(\.lines))
     }
 
     func testPercentagePrefixOnlyWhenEnabledAndNotFinished() {

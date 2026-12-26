@@ -1252,19 +1252,34 @@ html[data-quote-style="block"] .reading-prose blockquote {
 }
 
 /* ------------------------------------------------------------------
- * 18 批：圆角统一（组件 / 表单 / 订阅图标 三个旋钮）
+ * 形状 · 圆角基准（第五批 J 项三合一重做：0–24px 连续滑杆，默认 8px）
  *
- * 旋钮本身写的是 **HeroUI 自己的变量**（`--radius` / `--field-radius`，落在 <html> 上），
- * 所有读它们的组件一起变，不必逐个组件改。这里只留两条「组件内部取的不是 --radius」的收口：
+ * 设置写的是 <html> 内联的 `--radius = {v}px` 与 `--ui-icon-radius = {v}px`：
+ *   1) HeroUI `Button` 原生 `calc(var(--radius) * 3)`：v=8 → 24px（旧版默认观感），
+ *      v=12 → 36px … v=24 → 72px（胶囊）；不再用规则把按钮压成 `var(--radius)`。
+ *   2) HeroUI 表单 `--field-radius` 保留原生 `calc(var(--radius) * 1.5)`：
+ *      v=8 → 12px、v=12 → 18px、v=16 → 24px、v=24 → 36px（胶囊）。
+ *   3) 订阅图标跟随基准：`--ui-icon-radius = {v}px`，由下面的 data-icon-radius 规则
+ *      让 FeedAvatar / feed-icon 读取（默认 8px）。
  *
- * 1) HeroUI 的 `Button` 自己用的是 `calc(var(--radius) * 3)`（出厂 24px），
- *    不拉齐就会出现「组件圆角改了、按钮却没跟」。属性只在**非默认档**出现 ⇒ 默认状态一个字都不碰。
- * 2) 订阅图标（12-18 的独立档位，用户要求与组件分开设）。
- *
+ * 大容器派生圆角对所有 v 统一封顶 32px：HeroUI 的 `--radius-2xl/3xl` 与 Tailwind v4
+ * 的 `.rounded-2xl` / `.rounded-3xl` 随 `--radius` 倍乘；不封顶时 v=12–24 会把设置分区、
+ * 弹窗、预览容器（rounded-2xl/3xl + overflow-hidden）裁成巨型椭圆。
  * 未分层书写是故意的：HeroUI 的组件样式在 @layer components 里，未分层优先级更高。
  * ------------------------------------------------------------------ */
-html[data-component-radius] [data-slot="button"] {
-  border-radius: var(--radius);
+html[data-component-radius] {
+  --radius-2xl: min(32px, calc(var(--radius) * 2));
+  --radius-3xl: min(32px, calc(var(--radius) * 3));
+}
+
+/* Tailwind v4 把 rounded-2xl / rounded-3xl 直接编成 calc(var(--radius) * 2 / 3)，
+   不读 --radius-2xl / 3xl；这里显式封顶 32px（对所有 v 生效，无 full 专用分支）。 */
+html[data-component-radius] .rounded-2xl {
+  border-radius: min(32px, calc(var(--radius) * 2));
+}
+
+html[data-component-radius] .rounded-3xl {
+  border-radius: min(32px, calc(var(--radius) * 3));
 }
 
 html[data-icon-radius] [data-slot="feed-avatar"],

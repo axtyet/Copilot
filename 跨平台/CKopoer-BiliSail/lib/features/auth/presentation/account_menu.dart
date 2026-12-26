@@ -9,6 +9,8 @@ import '../../../domain/user.dart';
 import '../../../shared/ui/network_avatar.dart';
 import '../application/account_overview_controller.dart';
 import '../application/auth_controller.dart';
+import 'app_client_label.dart';
+import 'sign_out_confirmation.dart';
 
 class AccountMenu extends ConsumerWidget {
   const AccountMenu({
@@ -140,6 +142,10 @@ class AccountMenu extends ConsumerWidget {
                                 color: theme.colorScheme.primary,
                               ),
                             ),
+                            Text(
+                              auth.clientLabel,
+                              style: theme.textTheme.bodySmall,
+                            ),
                             if (auth.message case final message?)
                               Text(message, style: theme.textTheme.bodySmall),
                             if (data?.vipLabel case final label?
@@ -255,10 +261,7 @@ class AccountMenu extends ConsumerWidget {
                         ),
                         leading: const Icon(Icons.logout, size: 20),
                         title: const Text('退出登录'),
-                        onTap: () {
-                          if (!embedded) Navigator.pop(context);
-                          ref.read(authControllerProvider.notifier).signOut();
-                        },
+                        onTap: () => confirmSignOut(context, ref),
                       ),
                     const SizedBox(height: 12),
                   ],

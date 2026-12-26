@@ -213,6 +213,7 @@ export const VideoCard = memo(function VideoCard({
           data-entry-id={entry.id}
           data-long-press-root
           data-layout={layout}
+          data-pull-row
           className={cn(
             "group flex cursor-pointer overflow-hidden rounded-xl border transition-shadow",
             "border-transparent bg-transparent hover:bg-item-hover",

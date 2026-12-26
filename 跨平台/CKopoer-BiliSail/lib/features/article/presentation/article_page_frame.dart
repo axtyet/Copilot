@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/page_toolbar.dart';
 import '../../../shared/ui/playback_navigation.dart';
 
@@ -38,11 +39,14 @@ class ArticlePageFrame extends StatelessWidget {
                 ),
                 const SizedBox(width: 4),
                 Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
+                  child: ContentTransition.arrival(
+                    part: ArrivalPart.header,
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
                   ),
                 ),
                 ...actions,

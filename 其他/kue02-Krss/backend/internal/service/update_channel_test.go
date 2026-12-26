@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -216,7 +217,7 @@ func TestUpdateService_StaticSource_DevCheckApplyFlow(t *testing.T) {
 	require.NotContains(t, info.Releases[0].NotesHTML, "<script")
 
 	// 开始安装：202 返回后异步下载/校验/解包/备份/切换，最后触发重启
-	require.NoError(t, svc.Apply(context.Background()))
+	require.NoError(t, svc.Apply(context.Background(), service.UpdateApplyOptions{}))
 	select {
 	case <-restarted:
 	case <-time.After(15 * time.Second):
@@ -316,7 +317,7 @@ func TestUpdateService_Check_StaticStable_SchemaBlock(t *testing.T) {
 	require.Equal(t, "schema_too_new", info.BlockedReason)
 
 	// Apply 被拦下，且错误信息带原因码；不能启动安装
-	err = svc.Apply(context.Background())
+	err = svc.Apply(context.Background(), service.UpdateApplyOptions{})
 	require.Error(t, err)
 	require.True(t, errors.Is(err, service.ErrUpdateBlocked), "got %v", err)
 	require.Contains(t, err.Error(), "schema_too_new")
@@ -364,7 +365,7 @@ func TestUpdateService_Check_NoDowngrade(t *testing.T) {
 	require.Equal(t, "1.4.6", info.TargetVersion)
 	require.True(t, info.CurrentAheadOfChannel)
 
-	err = svc.Apply(context.Background())
+	err = svc.Apply(context.Background(), service.UpdateApplyOptions{})
 	require.Error(t, err)
 	require.True(t, errors.Is(err, service.ErrUpdateBlocked), "got %v", err)
 	require.Contains(t, err.Error(), "up_to_date")
@@ -412,7 +413,7 @@ func TestUpdateService_Check_StaticDev_OlderThanStableIsNotUpdate(t *testing.T) 
 	require.False(t, info.HasUpdate)
 	require.True(t, info.CurrentAheadOfChannel)
 
-	err = newSvc("2026-12-25T12:30:00Z").Apply(context.Background())
+	err = newSvc("2026-12-25T12:30:00Z").Apply(context.Background(), service.UpdateApplyOptions{})
 	require.Error(t, err)
 	require.True(t, errors.Is(err, service.ErrUpdateBlocked), "got %v", err)
 	require.Contains(t, err.Error(), "up_to_date")
@@ -506,8 +507,13 @@ func TestUpdateService_Check_GitHubDev(t *testing.T) {
 
 	var srv *httptest.Server
 	var releaseHits int32
+	var listHits int32
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/repos/kue02/Krss/releases":
+			// 列表里没有版本化开发版 prerelease → 回退旧版固定 tag develop。
+			atomic.AddInt32(&listHits, 1)
+			_, _ = w.Write([]byte("[]"))
 		case "/repos/kue02/Krss/releases/tags/develop":
 			atomic.AddInt32(&releaseHits, 1)
 			require.Equal(t, "application/vnd.github+json", r.Header.Get("Accept"))
@@ -554,12 +560,119 @@ func TestUpdateService_Check_GitHubDev(t *testing.T) {
 	require.Equal(t, "https://github.com/kue02/Krss/releases/tag/develop", info.ReleaseURL)
 	require.Len(t, info.Releases, 1)
 	require.Contains(t, info.Releases[0].NotesHTML, "dev build")
+	require.Equal(t, int32(1), atomic.LoadInt32(&listHits))
 	require.Equal(t, int32(1), atomic.LoadInt32(&releaseHits))
 
 	// 缓存生效：再查不重复请求 GitHub
 	_, err = svc.Check(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, int32(1), atomic.LoadInt32(&releaseHits))
+}
+
+func TestUpdateService_Check_GitHubDev_VersionedPrerelease(t *testing.T) {
+	latestVersion := "1.4.8-dev.46+def5678"
+	olderVersion := "1.4.8-dev.45+abc1234"
+	assetName := "krss-" + latestVersion + "-linux-" + runtime.GOARCH + ".tar.gz"
+	pkg := buildUpdateTarball(t, fakeUpdateBinary(latestVersion, "def5678", "2026-12-26T03:00:00Z", "dev", db.SchemaVersion))
+	manifest := staticManifest(t, staticManifestOpts{
+		channel: "dev", version: latestVersion, commit: "def5678",
+		builtAt: "2026-12-26T03:00:00Z", schema: db.SchemaVersion,
+		assetName: assetName, pkg: pkg,
+		notes: "### Fixed\n\n- **角标修复**：[#19](https://github.com/kue02/Krss/issues/19)\n",
+	})
+
+	var srv *httptest.Server
+	var listHits, legacyHits, assetManifestHits, browserAssetHits int32
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/kue02/Krss/releases":
+			atomic.AddInt32(&listHits, 1)
+			require.Equal(t, "50", r.URL.Query().Get("per_page"))
+			require.Equal(t, "application/vnd.github+json", r.Header.Get("Accept"))
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					// 列表按创建时间倒序；故意把较旧版本排前面，验证按版本号选最新。
+					"tag_name": "v" + olderVersion, "name": olderVersion, "prerelease": true,
+					"html_url":     "https://github.com/kue02/Krss/releases/tag/v" + olderVersion,
+					"published_at": "2026-12-26T02:00:00Z",
+					"assets":       []map[string]any{{"id": 99, "name": "manifest.json", "browser_download_url": srv.URL + "/assets/old-manifest.json"}},
+				},
+				{
+					"tag_name": "v" + latestVersion, "name": latestVersion, "prerelease": true,
+					"html_url":     "https://github.com/kue02/Krss/releases/tag/v" + latestVersion,
+					"published_at": "2026-12-26T03:00:00Z",
+					"assets": []map[string]any{
+						// browser_download_url 故意指向无法访问的 github.com：检查与下载都应改走
+						// api.github.com 资产接口（本测试里是 srv.URL/repos/.../releases/assets/<id>）。
+						{"id": 101, "name": "manifest.json", "browser_download_url": "https://github.com/kue02/Krss/releases/download/v" + latestVersion + "/manifest.json", "size": len(manifest)},
+						{"id": 102, "name": assetName, "browser_download_url": "https://github.com/kue02/Krss/releases/download/v" + latestVersion + "/" + assetName, "size": len(pkg)},
+					},
+				},
+				{
+					"tag_name": "develop", "name": "develop", "prerelease": true,
+					"html_url": "https://github.com/kue02/Krss/releases/tag/develop",
+					"assets":   []map[string]any{{"name": "manifest.json", "browser_download_url": srv.URL + "/assets/legacy-manifest.json"}},
+				},
+				{
+					"tag_name": "v1.4.7", "name": "v1.4.7", "prerelease": false,
+					"html_url": "https://github.com/kue02/Krss/releases/tag/v1.4.7",
+				},
+			})
+		case "/repos/kue02/Krss/releases/tags/develop":
+			atomic.AddInt32(&legacyHits, 1)
+			http.Error(w, "legacy develop should not be requested", http.StatusInternalServerError)
+		case "/repos/kue02/Krss/releases/assets/101":
+			atomic.AddInt32(&assetManifestHits, 1)
+			require.Equal(t, "application/octet-stream", r.Header.Get("Accept"))
+			_, _ = w.Write(manifest)
+		case "/assets/manifest.json":
+			atomic.AddInt32(&browserAssetHits, 1)
+			http.Error(w, "browser_download_url must not be used for manifest", http.StatusBadGateway)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	settings := newSettingsRepoStub()
+	require.NoError(t, settings.Set(context.Background(), "update.channel", "dev"))
+
+	svc := service.NewUpdateService(
+		network.NewClientFactoryForTest(srv.Client()),
+		service.WithUpdateAPIBase(srv.URL),
+		service.WithUpdateSettingsRepo(settings),
+		service.WithUpdateMode("managed"),
+		service.WithUpdateArch(runtime.GOARCH),
+		service.WithUpdateCurrentVersion("1.4.6"),
+		service.WithUpdateCurrentBuild("old0001", "2026-12-01T00:00:00Z", "stable"),
+	)
+
+	info, err := svc.Check(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "dev", info.Channel)
+	require.True(t, info.HasUpdate)
+	require.Equal(t, latestVersion, info.LatestVersion)
+	require.Equal(t, "def5678", info.LatestCommit)
+	require.Equal(t, latestVersion, info.ReleaseName)
+	require.Equal(t, "https://github.com/kue02/Krss/releases/tag/v"+latestVersion, info.ReleaseURL)
+	// 开发版说明来自 manifest.notes 的 Markdown，必须渲染成标题 / 列表 / 加粗，不能原样露出 Markdown 源码。
+	require.Contains(t, info.ReleaseNotesHTML, "<h3>Fixed</h3>")
+	require.Contains(t, info.ReleaseNotesHTML, "<li><strong>角标修复</strong>")
+	require.Contains(t, info.ReleaseNotesHTML, `<a href="https://github.com/kue02/Krss/issues/19">`)
+	require.NotContains(t, info.ReleaseNotesHTML, "### Fixed")
+	require.Equal(t, info.ReleaseNotesHTML, info.Releases[0].NotesHTML)
+	require.True(t, info.CanSelfUpdate)
+	require.Equal(t, int32(1), atomic.LoadInt32(&listHits))
+	require.Equal(t, int32(0), atomic.LoadInt32(&legacyHits))
+	require.Equal(t, int32(1), atomic.LoadInt32(&assetManifestHits))
+	require.Equal(t, int32(0), atomic.LoadInt32(&browserAssetHits), "manifest 应走 API 资产接口而不是 github.com 的 browser_download_url")
+	// 展示给界面的下载链接仍是浏览器可打开的 github.com 地址
+	require.True(t, strings.HasPrefix(info.Assets[0].URL, "https://github.com/kue02/Krss/releases/download/"))
+
+	// 缓存生效：再查不重复请求列表
+	_, err = svc.Check(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int32(1), atomic.LoadInt32(&listHits))
 }
 
 func TestUpdateService_Apply_Guards(t *testing.T) {
@@ -589,7 +702,7 @@ func TestUpdateService_Apply_Guards(t *testing.T) {
 		service.WithUpdateDB(conn),
 		service.WithUpdateCurrentVersion("1.4.6"),
 	)
-	err := unmanaged.Apply(context.Background())
+	err := unmanaged.Apply(context.Background(), service.UpdateApplyOptions{})
 	require.ErrorIs(t, err, service.ErrUpdateNotManaged)
 	require.Equal(t, int32(0), atomic.LoadInt32(hits))
 
@@ -614,9 +727,86 @@ func TestUpdateService_Apply_Guards(t *testing.T) {
 		service.WithUpdateCurrentVersion("1.4.6"),
 		service.WithUpdateCurrentBuild("old0001", "2026-12-01T00:00:00Z", "stable"),
 	)
-	err = upToDate.Apply(context.Background())
+	err = upToDate.Apply(context.Background(), service.UpdateApplyOptions{})
 	require.ErrorIs(t, err, service.ErrUpdateBlocked)
 	require.Contains(t, err.Error(), "up_to_date")
+}
+
+func TestUpdateService_GitHub_CheckAndApplyViaAPIAssets(t *testing.T) {
+	// GitHub 模式下检查与更新都不应碰 github.com：
+	// manifest 走 /repos/.../releases/assets/<id>，运行包下载也走同一 API 资产接口；
+	// 并且 Apply 复用刚检查成功的缓存，不再额外打一次 Release 列表（省匿名配额）。
+	dataDir := t.TempDir()
+	conn := openUpdateTestDB(t, dataDir)
+
+	version := "1.4.7"
+	assetName := "krss-1.4.7-linux-" + runtime.GOARCH + ".tar.gz"
+	pkg := buildUpdateTarball(t, fakeUpdateBinary(version, "new7777", "2026-12-25T10:00:00Z", "stable", db.SchemaVersion))
+	manifest := staticManifest(t, staticManifestOpts{
+		channel: "stable", version: version, commit: "new7777",
+		builtAt: "2026-12-25T10:00:00Z", schema: db.SchemaVersion,
+		assetName: assetName, pkg: pkg,
+	})
+
+	var listHits, manifestHits, assetHits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/kue02/Krss/releases":
+			atomic.AddInt32(&listHits, 1)
+			require.Equal(t, "50", r.URL.Query().Get("per_page"))
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"tag_name": "v" + version, "name": "v" + version, "prerelease": false, "draft": false,
+					"html_url":     "https://github.com/kue02/Krss/releases/tag/v" + version,
+					"published_at": "2026-12-25T10:00:00Z",
+					"body_html":    "<p>update</p>",
+					"assets": []map[string]any{
+						{"id": 201, "name": "manifest.json", "browser_download_url": "https://github.com/kue02/Krss/releases/download/v" + version + "/manifest.json", "size": len(manifest)},
+						{"id": 202, "name": assetName, "browser_download_url": "https://github.com/kue02/Krss/releases/download/v" + version + "/" + assetName, "size": len(pkg)},
+					},
+				},
+			})
+		case "/repos/kue02/Krss/releases/assets/201":
+			atomic.AddInt32(&manifestHits, 1)
+			require.Equal(t, "application/octet-stream", r.Header.Get("Accept"))
+			_, _ = w.Write(manifest)
+		case "/repos/kue02/Krss/releases/assets/202":
+			atomic.AddInt32(&assetHits, 1)
+			require.Equal(t, "application/octet-stream", r.Header.Get("Accept"))
+			_, _ = w.Write(pkg)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	svc := service.NewUpdateService(
+		network.NewClientFactoryForTest(srv.Client()),
+		service.WithUpdateAPIBase(srv.URL),
+		service.WithUpdateSettingsRepo(newSettingsRepoStub()),
+		service.WithUpdateDataDir(dataDir),
+		service.WithUpdateDB(conn),
+		service.WithUpdateDBPath(filepath.Join(dataDir, "krss.db")),
+		service.WithUpdateMode("managed"),
+		service.WithUpdateArch(runtime.GOARCH),
+		service.WithUpdateCurrentVersion("1.4.6"),
+		service.WithUpdateCurrentBuild("old7777", "2026-12-01T00:00:00Z", "stable"),
+		service.WithUpdateRestart(func() {}),
+	)
+
+	info, err := svc.Check(context.Background())
+	require.NoError(t, err)
+	require.True(t, info.HasUpdate)
+	require.True(t, info.CanSelfUpdate)
+	require.Equal(t, int32(1), atomic.LoadInt32(&listHits))
+	require.Equal(t, int32(1), atomic.LoadInt32(&manifestHits))
+
+	require.NoError(t, svc.Apply(context.Background(), service.UpdateApplyOptions{}))
+	require.Eventually(t, func() bool {
+		return selfupdate.ReadCurrentVersion(dataDir) == version
+	}, 10*time.Second, 20*time.Millisecond)
+	require.Equal(t, int32(1), atomic.LoadInt32(&listHits), "Apply 应复用检查缓存，不能再打一次 GitHub Release 列表")
+	require.Equal(t, int32(1), atomic.LoadInt32(&assetHits), "运行包应从 API 资产接口下载一次")
 }
 
 func TestUpdateService_SetChannel_InvalidAndCacheCleared(t *testing.T) {
@@ -675,4 +865,246 @@ func TestUpdateService_Status_EmptyIsIdle(t *testing.T) {
 	st, err := managed.Status(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, selfupdate.StateIdle, st.State)
+}
+
+type stubUpdateProxyProvider struct {
+	url string
+}
+
+func (p stubUpdateProxyProvider) GetProxyURL(ctx context.Context) string { return p.url }
+
+func TestUpdateService_Apply_UseProxy(t *testing.T) {
+	dataDir := t.TempDir()
+	conn := openUpdateTestDB(t, dataDir)
+
+	version := "1.4.7"
+	assetName := "krss-1.4.7-linux-" + runtime.GOARCH + ".tar.gz"
+	pkg := buildUpdateTarball(t, fakeUpdateBinary(version, "new1111", "2026-12-25T10:00:00Z", "stable", db.SchemaVersion))
+	manifest := staticManifest(t, staticManifestOpts{
+		channel: "stable", version: version, commit: "new1111",
+		builtAt: "2026-12-25T10:00:00Z", schema: db.SchemaVersion,
+		assetName: assetName, pkg: pkg,
+	})
+	var assetHits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/stable/manifest.json":
+			_, _ = w.Write(manifest)
+		case "/stable/" + assetName:
+			atomic.AddInt32(&assetHits, 1)
+			_, _ = w.Write(pkg)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	settings := newSettingsRepoStub()
+
+	newSvc := func(provider service.UpdateProxyProvider) service.UpdateService {
+		opts := []service.UpdateServiceOption{
+			service.WithUpdateBaseURL(srv.URL),
+			service.WithUpdateSettingsRepo(settings),
+			service.WithUpdateDataDir(dataDir),
+			service.WithUpdateDB(conn),
+			service.WithUpdateDBPath(filepath.Join(dataDir, "krss.db")),
+			service.WithUpdateMode("managed"),
+			service.WithUpdateArch(runtime.GOARCH),
+			service.WithUpdateCurrentVersion("1.4.6"),
+			service.WithUpdateCurrentBuild("old1111", "2026-12-01T00:00:00Z", "stable"),
+			service.WithUpdateRestart(func() {}),
+		}
+		if provider != nil {
+			opts = append(opts, service.WithUpdateProxyProvider(provider))
+		}
+		return service.NewUpdateService(network.NewClientFactoryForTest(srv.Client()), opts...)
+	}
+
+	// 未启用 / 未配置代理：明确返回 proxy_unavailable，不能开始下载
+	noProxy := newSvc(stubUpdateProxyProvider{})
+	st, err := noProxy.Status(context.Background())
+	require.NoError(t, err)
+	require.False(t, st.ProxyAvailable)
+	err = noProxy.Apply(context.Background(), service.UpdateApplyOptions{UseProxy: true})
+	require.ErrorIs(t, err, service.ErrUpdateBlocked)
+	require.Contains(t, err.Error(), "proxy_unavailable")
+	require.Equal(t, int32(0), atomic.LoadInt32(&assetHits), "代理不可用时不应开始下载")
+
+	// 有代理：允许使用代理下载并完成安装
+	withProxy := newSvc(stubUpdateProxyProvider{url: "http://127.0.0.1:10808"})
+	st, err = withProxy.Status(context.Background())
+	require.NoError(t, err)
+	require.True(t, st.ProxyAvailable)
+	require.NoError(t, withProxy.Apply(context.Background(), service.UpdateApplyOptions{UseProxy: true}))
+	require.Eventually(t, func() bool {
+		return selfupdate.ReadCurrentVersion(dataDir) == version
+	}, 10*time.Second, 20*time.Millisecond)
+	require.Greater(t, atomic.LoadInt32(&assetHits), int32(0))
+}
+
+func TestUpdateService_Cancel(t *testing.T) {
+	dataDir := t.TempDir()
+	conn := openUpdateTestDB(t, dataDir)
+
+	version := "1.4.7"
+	assetName := "krss-1.4.7-linux-" + runtime.GOARCH + ".tar.gz"
+	pkg := buildUpdateTarball(t, fakeUpdateBinary(version, "new2222", "2026-12-25T10:00:00Z", "stable", db.SchemaVersion))
+	manifest := staticManifest(t, staticManifestOpts{
+		channel: "stable", version: version, commit: "new2222",
+		builtAt: "2026-12-25T10:00:00Z", schema: db.SchemaVersion,
+		assetName: assetName, pkg: pkg,
+	})
+	started := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/stable/manifest.json":
+			_, _ = w.Write(manifest)
+		case "/stable/" + assetName:
+			w.Header().Set("Content-Length", strconv.Itoa(len(pkg)))
+			flusher, _ := w.(http.Flusher)
+			_, _ = w.Write(pkg[:16])
+			if flusher != nil {
+				flusher.Flush()
+			}
+			close(started)
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	svc := service.NewUpdateService(
+		network.NewClientFactoryForTest(srv.Client()),
+		service.WithUpdateBaseURL(srv.URL),
+		service.WithUpdateSettingsRepo(newSettingsRepoStub()),
+		service.WithUpdateDataDir(dataDir),
+		service.WithUpdateDB(conn),
+		service.WithUpdateDBPath(filepath.Join(dataDir, "krss.db")),
+		service.WithUpdateMode("managed"),
+		service.WithUpdateArch(runtime.GOARCH),
+		service.WithUpdateCurrentVersion("1.4.6"),
+		service.WithUpdateCurrentBuild("old2222", "2026-12-01T00:00:00Z", "stable"),
+		service.WithUpdateRestart(func() {}),
+	)
+	require.NoError(t, svc.Apply(context.Background(), service.UpdateApplyOptions{}))
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download did not start")
+	}
+	require.NoError(t, svc.Cancel(context.Background()))
+	require.Eventually(t, func() bool {
+		st, err := svc.Status(context.Background())
+		return err == nil && st.State == selfupdate.StateIdle && st.Progress == 0
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Empty(t, selfupdate.ReadCurrentVersion(dataDir), "取消后不能切换版本")
+
+	err := svc.Cancel(context.Background())
+	require.ErrorIs(t, err, service.ErrUpdateNotInProgress)
+
+	unmanaged := service.NewUpdateService(
+		network.NewClientFactoryForTest(srv.Client()),
+		service.WithUpdateDataDir(dataDir),
+		service.WithUpdateMode("local"),
+	)
+	err = unmanaged.Cancel(context.Background())
+	require.ErrorIs(t, err, service.ErrUpdateNotManaged)
+}
+
+func TestUpdateService_Apply_UseProxy_ForcesManifestFetch(t *testing.T) {
+	dataDir := t.TempDir()
+	conn := openUpdateTestDB(t, dataDir)
+
+	version := "1.4.7"
+	assetName := "krss-1.4.7-linux-" + runtime.GOARCH + ".tar.gz"
+	pkg := buildUpdateTarball(t, fakeUpdateBinary(version, "new3333", "2026-12-25T10:00:00Z", "stable", db.SchemaVersion))
+	manifest := staticManifest(t, staticManifestOpts{
+		channel: "stable", version: version, commit: "new3333",
+		builtAt: "2026-12-25T10:00:00Z", schema: db.SchemaVersion,
+		assetName: assetName, pkg: pkg,
+	})
+
+	var manifestHits, assetHits int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !r.URL.IsAbs() {
+			http.Error(w, "not a proxy request", http.StatusBadRequest)
+			return
+		}
+		switch r.URL.Path {
+		case "/stable/manifest.json":
+			atomic.AddInt32(&manifestHits, 1)
+			_, _ = w.Write(manifest)
+		case "/stable/" + assetName:
+			atomic.AddInt32(&assetHits, 1)
+			_, _ = w.Write(pkg)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(proxy.Close)
+
+	// 静态源域名故意用不可解析的假域名：强制代理时 manifest 与资产都应由代理直接应答。
+	svc := service.NewUpdateService(
+		network.NewClientFactory(nil, nil),
+		service.WithUpdateBaseURL("http://update-proxy.test"),
+		service.WithUpdateSettingsRepo(newSettingsRepoStub()),
+		service.WithUpdateDataDir(dataDir),
+		service.WithUpdateDB(conn),
+		service.WithUpdateDBPath(filepath.Join(dataDir, "krss.db")),
+		service.WithUpdateMode("managed"),
+		service.WithUpdateArch(runtime.GOARCH),
+		service.WithUpdateCurrentVersion("1.4.6"),
+		service.WithUpdateCurrentBuild("old3333", "2026-12-01T00:00:00Z", "stable"),
+		service.WithUpdateRestart(func() {}),
+		service.WithUpdateProxyProvider(stubUpdateProxyProvider{url: proxy.URL}),
+	)
+	require.NoError(t, svc.Apply(context.Background(), service.UpdateApplyOptions{UseProxy: true}))
+	require.Eventually(t, func() bool {
+		return selfupdate.ReadCurrentVersion(dataDir) == version
+	}, 10*time.Second, 20*time.Millisecond)
+	require.GreaterOrEqual(t, atomic.LoadInt32(&manifestHits), int32(1), "Apply 内部拉 manifest 必须走强制代理")
+	require.GreaterOrEqual(t, atomic.LoadInt32(&assetHits), int32(1), "资产下载必须走强制代理")
+}
+
+func TestUpdateService_Apply_UseProxy_InvalidProxyURL(t *testing.T) {
+	dataDir := t.TempDir()
+	conn := openUpdateTestDB(t, dataDir)
+
+	version := "1.4.7"
+	assetName := "krss-1.4.7-linux-" + runtime.GOARCH + ".tar.gz"
+	pkg := buildUpdateTarball(t, fakeUpdateBinary(version, "new4444", "2026-12-25T10:00:00Z", "stable", db.SchemaVersion))
+	manifest := staticManifest(t, staticManifestOpts{
+		channel: "stable", version: version, commit: "new4444",
+		builtAt: "2026-12-25T10:00:00Z", schema: db.SchemaVersion,
+		assetName: assetName, pkg: pkg,
+	})
+	var manifestHits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/stable/manifest.json" {
+			atomic.AddInt32(&manifestHits, 1)
+			_, _ = w.Write(manifest)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	svc := service.NewUpdateService(
+		network.NewClientFactoryForTest(srv.Client()),
+		service.WithUpdateBaseURL(srv.URL),
+		service.WithUpdateSettingsRepo(newSettingsRepoStub()),
+		service.WithUpdateDataDir(dataDir),
+		service.WithUpdateDB(conn),
+		service.WithUpdateDBPath(filepath.Join(dataDir, "krss.db")),
+		service.WithUpdateMode("managed"),
+		service.WithUpdateArch(runtime.GOARCH),
+		service.WithUpdateCurrentVersion("1.4.6"),
+		service.WithUpdateCurrentBuild("old4444", "2026-12-01T00:00:00Z", "stable"),
+		service.WithUpdateRestart(func() {}),
+		service.WithUpdateProxyProvider(stubUpdateProxyProvider{url: "://bad-proxy"}),
+	)
+	err := svc.Apply(context.Background(), service.UpdateApplyOptions{UseProxy: true})
+	require.ErrorIs(t, err, service.ErrUpdateCheckFailed)
+	require.Contains(t, err.Error(), "invalid forced proxy url")
+	require.Equal(t, int32(0), atomic.LoadInt32(&manifestHits), "非法代理地址不得静默直连拉 manifest")
 }

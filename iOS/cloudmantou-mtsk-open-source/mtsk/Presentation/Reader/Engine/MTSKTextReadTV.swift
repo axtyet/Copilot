@@ -12,17 +12,24 @@ import Foundation
 import UIKit
 
 public final class MTSKTextReadTV: UIView {
+    lazy var frameCache = MTSKReaderTextFrameCache()
     public var attributedString: NSAttributedString? {
         didSet {
             guard oldValue !== attributedString else { return }
             lastFrameString = nil
-            accessibilityLabel = attributedString?.string
             updateFrameRef()
             updateAnnotationRects()
             updateSelectionRects()
             updateSpeakingRects()
             setNeedsDisplay()
         }
+    }
+
+    private var explicitAccessibilityLabel: String?
+
+    public override var accessibilityLabel: String? {
+        get { explicitAccessibilityLabel ?? attributedString?.string }
+        set { explicitAccessibilityLabel = newValue }
     }
 
     public var selectedRange: NSRange? {
@@ -66,8 +73,60 @@ public final class MTSKTextReadTV: UIView {
     var onInlineAction: ((String) -> Void)?
     var inlineMediaViewFactory: ((ReaderInlineMediaAttachment, CGRect) -> UIView?)?
     var inlineMediaColor: UIColor = .secondaryLabel {
-        didSet { guard oldValue != inlineMediaColor else { return }; mediaButtons.compactMap { $0 as? ReaderInlineMediaButton }.forEach { $0.commentColor = inlineMediaColor } }
+        didSet {
+            guard oldValue != inlineMediaColor else { return }
+            mediaButtons.compactMap { $0 as? ReaderInlineMediaButton }.forEach { $0.commentColor = inlineMediaColor }
+            paragraphButtons.forEach { $0.tintColor = inlineMediaColor }
+        }
     }
+    private var paragraphLayer: ReaderParagraphLayer?
+    private var paragraphRange = NSRange()
+    private var paragraphButtons: [UIButton] = []
+
+    func setParagraphLayer(_ layer: ReaderParagraphLayer?, chapterID: String, sourceID: String, range: NSRange) {
+        let active = layer?.chapterID == chapterID && layer?.sourceID == sourceID ? layer : nil
+        guard active !== paragraphLayer || (active != nil && range != paragraphRange) else { return }
+        paragraphLayer = active
+        paragraphRange = range
+        layoutParagraphButtons()
+    }
+
+    private func layoutParagraphButtons() {
+        guard paragraphLayer != nil || !paragraphButtons.isEmpty else { return }
+        paragraphButtons.forEach { $0.removeFromSuperview() }
+        paragraphButtons.removeAll(keepingCapacity: true)
+        defer { updateAccessibilityElements() }
+        guard let layer = paragraphLayer, let frameRef, let attributedString else { return }
+        for mark in layer.visible(in: paragraphRange) {
+            let offset = mark.end - paragraphRange.location
+            guard offset > 0, offset <= attributedString.length else { continue }
+            let glyph = (attributedString.string as NSString).rangeOfComposedCharacterSequence(at: offset - 1)
+            guard let rect = MTSKCoreTextUtil.shared.rects(for: glyph, in: frameRef, viewHeight: bounds.height,
+                                                          layout: laidOutLines).last else { continue }
+            let button = UIButton(type: .system)
+            button.accessibilityIdentifier = "reader.paragraph.\(mark.index)"
+            button.accessibilityLabel = String(localized: "查看第 \(mark.index + 1) 段评论")
+            button.tintColor = inlineMediaColor
+            let size = min(17, max(12, rect.height * 0.68))
+            // 宽裕时紧跟末字，满行时借用页边距，不挤动已分页的文字。
+            let edge = min(bounds.maxX + 17, (superview?.bounds.maxX ?? frame.maxX) - frame.minX)
+            let center = CGPoint(x: min(edge - size / 2, rect.maxX + 4 + size / 2), y: rect.midY)
+            let symbol = UIImage.SymbolConfiguration(pointSize: size, weight: .medium)
+            button.setImage(UIImage(systemName: "ellipsis.bubble", withConfiguration: symbol), for: .normal)
+            button.frame = CGRect(x: center.x - 19, y: center.y - 15, width: 38, height: 30)
+            button.addAction(UIAction { [weak self, weak layer] _ in
+                guard let self, let layer, layer === self.paragraphLayer else { return }
+                layer.open(mark)
+            }, for: .touchUpInside)
+            addSubview(button)
+            paragraphButtons.append(button)
+        }
+    }
+
+    public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        super.point(inside: point, with: event) || paragraphButtons.contains { $0.frame.contains(point) }
+    }
+
     private var mediaButtons: [UIView] = []
     private var mediaViewsByKey: [String: UIView] = [:]
     private var lastMediaString: NSAttributedString?
@@ -128,6 +187,7 @@ public final class MTSKTextReadTV: UIView {
             mediaButtons.forEach { $0.removeFromSuperview() }; mediaButtons.removeAll()
             mediaViewsByKey.removeAll()
             lastMediaString = nil
+            layoutParagraphButtons()
             updateAccessibilityElements()
             return hadFrame
         }
@@ -138,11 +198,12 @@ public final class MTSKTextReadTV: UIView {
         let id = ReaderPerformance.begin("TextFrameBuild")
         defer { ReaderPerformance.end("TextFrameBuild", id: id) }
 
-        let resolved = MTSKReaderTextFrameCache.frame(for: attributedString, size: bounds.size)
+        let resolved = frameCache.frame(for: attributedString, size: bounds.size)
         self.frameRef = resolved.frame
         self.laidOutLines = resolved.laidOutLines
         self.drawsLinesIndividually = resolved.drawsLinesIndividually
-        updateInlineMedia(in: resolved.frame, attributedString: attributedString)
+        updateInlineMedia(in: resolved.frame, attributedString: attributedString, hasInlineMedia: resolved.hasInlineMedia)
+        layoutParagraphButtons()
         return true
     }
 
@@ -162,8 +223,59 @@ public final class MTSKTextReadTV: UIView {
         return lines.last.map { layout.offsets.sourceOffset(forLayout: CTLineGetStringRange($0).location) }
     }
 
-    func verticalPosition(forTextOffset offset: Int) -> CGFloat? {
-        guard frameRef != nil, let layout = laidOutLines else { return nil }
+    struct VerticalLineAnchor: Equatable {
+        let sourceOffset: Int
+        let lineTop: CGFloat
+        let lineHeight: CGFloat
+        let lineOffsetFraction: CGFloat
+    }
+
+    /// Returns the actual line intersecting the viewport top edge together with
+    /// the fraction of that line scrolled above `y` (`0...0.99`), guaranteeing
+    /// that `sourceOffset` and `lineOffsetFraction` belong to the exact same line.
+    func verticalLineAnchor(atVerticalPosition y: CGFloat) -> VerticalLineAnchor? {
+        guard frameRef != nil, let layout = laidOutLines, !layout.lines.isEmpty else { return nil }
+        let lines = layout.lines
+        let origins = layout.origins
+        for (index, line) in lines.enumerated() {
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+            let lineTop = bounds.height - origins[index].y - ascent
+            let lineBottom = bounds.height - origins[index].y + descent
+            guard lineBottom > y + 0.001 else { continue }
+            let lineHeight = max(0, lineBottom - lineTop)
+            let sourceOffset = layout.offsets.sourceOffset(forLayout: CTLineGetStringRange(line).location)
+            let fraction: CGFloat
+            if y >= lineTop, lineHeight > 0.5 {
+                fraction = min(max((y - lineTop) / lineHeight, 0), 0.99)
+            } else {
+                fraction = 0
+            }
+            return VerticalLineAnchor(
+                sourceOffset: sourceOffset,
+                lineTop: max(0, lineTop),
+                lineHeight: lineHeight,
+                lineOffsetFraction: fraction
+            )
+        }
+        guard let lastLine = lines.last else { return nil }
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        CTLineGetTypographicBounds(lastLine, &ascent, &descent, nil)
+        let lineTop = bounds.height - origins[lines.count - 1].y - ascent
+        let lineHeight = max(0, ascent + descent)
+        let sourceOffset = layout.offsets.sourceOffset(forLayout: CTLineGetStringRange(lastLine).location)
+        return VerticalLineAnchor(
+            sourceOffset: sourceOffset,
+            lineTop: max(0, lineTop),
+            lineHeight: lineHeight,
+            lineOffsetFraction: 0
+        )
+    }
+
+    func verticalLineMetrics(forTextOffset offset: Int) -> (lineTop: CGFloat, lineHeight: CGFloat)? {
+        guard frameRef != nil, let layout = laidOutLines, !layout.lines.isEmpty else { return nil }
         let layoutOffset = layout.offsets.layoutOffset(forSource: offset)
         let lines = layout.lines
         let origins = layout.origins
@@ -171,11 +283,33 @@ public final class MTSKTextReadTV: UIView {
             let range = CTLineGetStringRange(line)
             if layoutOffset >= range.location && layoutOffset < range.location + range.length {
                 var ascent: CGFloat = 0
-                CTLineGetTypographicBounds(line, &ascent, nil, nil)
-                return max(0, bounds.height - origins[index].y - ascent)
+                var descent: CGFloat = 0
+                CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+                return (max(0, bounds.height - origins[index].y - ascent), max(0, ascent + descent))
+            }
+        }
+        if let lastLine = lines.last {
+            let lastRange = CTLineGetStringRange(lastLine)
+            if layoutOffset >= lastRange.location + lastRange.length {
+                var ascent: CGFloat = 0
+                var descent: CGFloat = 0
+                CTLineGetTypographicBounds(lastLine, &ascent, &descent, nil)
+                return (max(0, bounds.height - origins[lines.count - 1].y - ascent), max(0, ascent + descent))
             }
         }
         return nil
+    }
+
+    func verticalPosition(forTextOffset offset: Int) -> CGFloat? {
+        verticalLineMetrics(forTextOffset: offset)?.lineTop
+    }
+
+    func verticalPosition(forTextOffset offset: Int, lineOffsetFraction: CGFloat?) -> CGFloat? {
+        guard let metrics = verticalLineMetrics(forTextOffset: offset) else { return nil }
+        guard let fraction = lineOffsetFraction, fraction.isFinite, fraction > 0, metrics.lineHeight > 0.5 else {
+            return metrics.lineTop
+        }
+        return metrics.lineTop + min(max(fraction, 0), 0.99) * metrics.lineHeight
     }
 
     func stopInlineMedia() {
@@ -184,7 +318,19 @@ public final class MTSKTextReadTV: UIView {
         }
     }
 
-    private func updateInlineMedia(in frame: CTFrame, attributedString: NSAttributedString) {
+    private func updateInlineMedia(in frame: CTFrame, attributedString: NSAttributedString, hasInlineMedia: Bool) {
+        if !hasInlineMedia {
+            if !mediaButtons.isEmpty {
+                stopInlineMedia()
+                mediaButtons.forEach { $0.removeFromSuperview() }
+                mediaButtons.removeAll()
+                mediaViewsByKey.removeAll()
+                updateAccessibilityElements()
+            }
+            lastMediaString = attributedString
+            lastMediaBounds = bounds
+            return
+        }
         guard lastMediaString !== attributedString || lastMediaBounds != bounds else { return }
         let sameDocument = lastMediaString === attributedString
         lastMediaString = attributedString
@@ -255,13 +401,17 @@ public final class MTSKTextReadTV: UIView {
 
     private func updateAccessibilityElements() {
         // A single accessible UIView hides its descendants from VoiceOver, including note and table buttons.
-        isAccessibilityElement = mediaButtons.isEmpty
-        guard !mediaButtons.isEmpty else { accessibilityElements = nil; return }
+        isAccessibilityElement = mediaButtons.isEmpty && paragraphButtons.isEmpty
+        // 带按钮时画布只作容器，正文只通过 accessibleText 暴露一次。
+        accessibilityTraits = isAccessibilityElement ? .staticText : []
+        guard !isAccessibilityElement else { accessibilityElements = nil; return }
         accessibleText.accessibilityTraits = .staticText
         accessibleText.accessibilityIdentifier = accessibilityIdentifier
         accessibleText.accessibilityLabel = accessibilityLabel
         accessibleText.accessibilityFrameInContainerSpace = bounds
-        accessibilityElements = [accessibleText] + mediaButtons
+        accessibleText.accessibilityValue = accessibilityValue
+        // 正文覆盖整页，优先命中段尾按钮，避免点击被正文元素拦截。
+        accessibilityElements = paragraphButtons + [accessibleText] + mediaButtons
     }
 
     private func updateSelectionRects() {

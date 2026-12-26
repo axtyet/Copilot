@@ -1,16 +1,7 @@
-//
-//  PlaybackLifecycleDiagnostics.swift
-//  Kazumi
-//
-//  Read-only lifecycle observations. Activation does not identify its trigger,
-//  and a scene connection does not establish that the process was restarted.
-//
-
 import UIKit
 
 @MainActor
 enum PlaybackLifecycleDiagnostics {
-    /// One identity per process; scene aliases remain stable across reconnects in this run.
     static let runID = String(UUID().uuidString.prefix(8)).lowercased()
     private static var sceneIDs: [String: String] = [:]
 
@@ -28,14 +19,18 @@ enum PlaybackLifecycleDiagnostics {
         if let scene {
             context = describe(scene)
         } else {
-            // Report all connected scenes rather than guessing which one owns a view.
             let scenes = UIApplication.shared.connectedScenes
                 .sorted { $0.session.persistentIdentifier < $1.session.persistentIdentifier }
                 .map { describe($0) }
             context = "connectedScenes=[\(scenes.joined(separator: "; "))]"
         }
         let suffix = details.isEmpty ? "" : " \(details)"
-        KazumiLogBuffer.player("[Lifecycle run=\(runID)] \(event) \(context)\(suffix)")
+        let line = "[Lifecycle run=\(runID)] \(event) \(context)\(suffix)"
+        if event.hasSuffix(".willResignActive") || event.hasSuffix(".didBecomeActive") {
+            KazumiLog.app.debug("\(line, privacy: .public)")
+        } else {
+            KazumiLogBuffer.player(line)
+        }
     }
 
     private static func describe(_ scene: UIScene) -> String {

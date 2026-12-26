@@ -187,7 +187,7 @@ void main() {
       final snapshot = jsonDecode(
         (await database.readSetting('preferences.v1'))!,
       ) as Map<String, Object?>;
-      expect(snapshot['schemaVersion'], 85);
+      expect(snapshot['schemaVersion'], 92);
       expect(snapshot['orientation'], 'landscape');
       await container
           .read(settingsControllerProvider.notifier)
@@ -255,6 +255,7 @@ void main() {
       final page = tester.state(find.byType(SettingsScreen));
       final container = ProviderScope.containerOf(tester.element(landscape));
       await tester.ensureVisible(landscape);
+      await tester.pumpAndSettle();
       await tester.tap(landscape);
       await tester.pumpAndSettle();
       expect(repository.value.orientation, AppOrientationPreference.landscape);
@@ -268,6 +269,7 @@ void main() {
       expect(tester.state(find.byType(SettingsScreen)), same(page));
       repository.failWrites = true;
       await tester.ensureVisible(portrait);
+      await tester.pumpAndSettle();
       await tester.tap(portrait);
       await tester.pumpAndSettle();
       expect(find.text('设置保存失败，请重试'), findsOneWidget);

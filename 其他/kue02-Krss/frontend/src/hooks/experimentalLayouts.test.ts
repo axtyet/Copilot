@@ -16,7 +16,7 @@ beforeEach(() => {
 });
 
 describe("实验布局批：articleLayout 归一与预设", () => {
-  it("articleLayoutPreset：rows → bottom + cover；list/hover → right + 不 cover", async () => {
+  it("articleLayoutPreset：rows → bottom + cover；list/inoreader → right/down + 不 cover", async () => {
     const mod = await freshModule();
     expect(mod.articleLayoutPreset("rows")).toEqual({
       articlePushDirection: "bottom",
@@ -26,13 +26,13 @@ describe("实验布局批：articleLayout 归一与预设", () => {
       articlePushDirection: "right",
       articleCoverList: false,
     });
-    expect(mod.articleLayoutPreset("hover")).toEqual({
-      articlePushDirection: "right",
+    expect(mod.articleLayoutPreset("inoreader")).toEqual({
+      articlePushDirection: "down",
       articleCoverList: false,
     });
   });
 
-  it("setArticleLayout 自动套预设：rows 切到从下+覆盖，list/hover 切到从右+不覆盖", async () => {
+  it("setArticleLayout 自动套预设：rows 切到从下+覆盖，list 切到从右+不覆盖", async () => {
     const mod = await freshModule();
     const { renderHook, act } = await import("@testing-library/react");
     const { result } = renderHook(() => mod.useUISettingActions());
@@ -50,10 +50,6 @@ describe("实验布局批：articleLayout 归一与预设", () => {
     expect(mod.getUISettings().articleLayout).toBe("list");
     expect(mod.getUISettings().articlePushDirection).toBe("right");
     expect(mod.getUISettings().articleCoverList).toBe(false);
-
-    act(() => result.current.setArticleLayout("hover"));
-    expect(mod.getUISettings().articlePushDirection).toBe("right");
-    expect(mod.getUISettings().articleCoverList).toBe(false);
   });
 });
 
@@ -61,17 +57,13 @@ describe("实验布局批：门控可见性 resolveExperimentalLayoutVisibility"
   const base = {
     experimentalFeaturesEnabled: false,
     experimentalPictureHover: true,
-    experimentalPictureWall: true,
-    experimentalArticleHover: true,
     experimentalArticleRows: true,
   };
 
-  it("总开关关闭时四项全隐藏（即便单项为 true）", async () => {
+  it("总开关关闭时两项全隐藏（即便单项为 true）", async () => {
     const mod = await freshModule();
     expect(mod.resolveExperimentalLayoutVisibility(base)).toEqual({
       pictureHover: false,
-      pictureWall: false,
-      articleHover: false,
       articleRows: false,
     });
   });
@@ -82,22 +74,18 @@ describe("实验布局批：门控可见性 resolveExperimentalLayoutVisibility"
       mod.resolveExperimentalLayoutVisibility({
         ...base,
         experimentalFeaturesEnabled: true,
-        experimentalPictureWall: false,
+        experimentalArticleRows: false,
       }),
     ).toEqual({
       pictureHover: true,
-      pictureWall: false,
-      articleHover: true,
-      articleRows: true,
+      articleRows: false,
     });
   });
 
-  it("默认设置：总开关与三个单开关全为 false（默认关闭）", async () => {
+  it("默认设置：总开关与两个单开关全为 false（默认关闭）", async () => {
     const mod = await freshModule();
     expect(mod.defaultUISettings.experimentalFeaturesEnabled).toBe(false);
     expect(mod.defaultUISettings.experimentalPictureHover).toBe(false);
-    expect(mod.defaultUISettings.experimentalPictureWall).toBe(false);
-    expect(mod.defaultUISettings.experimentalArticleHover).toBe(false);
     expect(mod.defaultUISettings.experimentalArticleRows).toBe(false);
     expect(mod.defaultUISettings.articlePushDirection).toBe("right");
     expect(mod.defaultUISettings.articleCoverList).toBe(false);

@@ -332,6 +332,7 @@
 "imp.why.amneziawg" = "{item} 是 AmneziaWG 線路，Linker 暫時無法連線。一般 WireGuard 與 VLESS 線路可以使用。";
 "imp.why.amneziawg_15" = "{item} 使用了 AmneziaWG 1.5 的設定（J1–J3、Itime），後續版本已不再支援。請索取 AmneziaWG 2.0 或更新版本的設定檔。";
 "imp.why.amneziawg_conf" = "這是 AmneziaWG 設定檔（{item}）。Linker 暫時無法連線 AmneziaWG；一般 WireGuard 與 VLESS 線路可以使用。";
+"imp.why.tls" = "{item} 是基於 TLS 的 SOCKS5 線路，Linker 無法連線。";
 "imp.why.xhttp" = "{item} 使用 XHTTP 傳輸，Linker 暫時無法連線。";
 "loc.add" = "新增";
 "loc.all" = "全部";
@@ -653,6 +654,7 @@
 "pol.switchDown" = "{from} 無法使用";
 "pol.switchDownCheck" = "{from} 無法使用：測速失敗";
 "pol.switchDownFailures" = "{from} 無法使用：連續 {n} 次連線失敗";
+"pol.switchSpeedTest" = "{to} 在測速中最快";
 "pol.switchTested" = "{from} 尚未測試，{to} 測試正常";
 "pol.test" = "測速";
 "pol.title" = "策略群組";

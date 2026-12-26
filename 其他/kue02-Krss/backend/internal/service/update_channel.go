@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,9 +10,15 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
+	goldmarkhtml "github.com/yuin/goldmark/renderer/html"
 
 	"krss/backend/internal/config"
 	"krss/backend/internal/selfupdate"
@@ -32,6 +39,8 @@ const (
 	blockedNoAsset         = "no_asset"
 	blockedSchemaTooNew    = "schema_too_new"
 	blockedChannelMismatch = "channel_mismatch"
+	// blockedProxyUnavailable 请求「使用代理下载」但全局代理未启用或未配置（原因码随 409 返回）。
+	blockedProxyUnavailable = "proxy_unavailable"
 
 	// 版本来源（UpdateInfo.VersionSource）。
 	versionSourceSeed  = "seed"
@@ -41,8 +50,13 @@ const (
 
 // updateCandidate 一次检查解析出的自更新所需材料（只在服务内部使用，不暴露给前端）。
 type updateCandidate struct {
-	manifest  *selfupdate.Manifest
-	assetURLs map[string]string // arch → 运行包下载地址
+	manifest *selfupdate.Manifest
+	// assetURLs arch → 浏览器下载地址（展示用，GitHub 模式下是 browser_download_url）。
+	assetURLs map[string]string
+	// downloadURLs arch → 安装器实际下载地址。GitHub 模式下优先用 api.github.com 的资产接口
+	// （会 302 到 release-assets.githubusercontent.com），不碰国内经常不可达的 github.com；
+	// 为空时回退 assetURLs（静态源 / 旧数据）。
+	downloadURLs map[string]string
 }
 
 // resolveChannel 读 settings 的 update.channel；未设置或非法值时回落到当前构建的通道。
@@ -82,6 +96,9 @@ func (s *updateService) clearCache() {
 	s.cached = nil
 	s.cachedAt = time.Time{}
 	s.cachedCandidate = nil
+	s.failedErr = nil
+	s.failedAt = time.Time{}
+	s.failedChannel = ""
 	s.mu.Unlock()
 }
 
@@ -100,6 +117,22 @@ func (s *updateService) candidateSnapshot() *updateCandidate {
 	return s.cachedCandidate
 }
 
+type forcedProxyContextKey struct{}
+
+// withForcedProxy 在 ctx 上携带「本次内部拉取强制走代理」的地址，仅用于 Apply(UseProxy=true) 的
+// manifest / Release 接口拉取；公开 Check 不携带该值，行为保持不变。
+func withForcedProxy(ctx context.Context, proxyURL string) context.Context {
+	if proxyURL == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, forcedProxyContextKey{}, proxyURL)
+}
+
+func forcedProxyFromContext(ctx context.Context) string {
+	v, _ := ctx.Value(forcedProxyContextKey{}).(string)
+	return v
+}
+
 // getURLBytes 请求一个 JSON/文本接口：统一处理状态码、响应上限与超时。
 // 状态码 403/429 → ErrUpdateRateLimited；404 → ErrUpdateReleaseNotFound；其它非 200 → ErrUpdateCheckFailed。
 func (s *updateService) getURLBytes(ctx context.Context, rawURL, accept string, maxBytes int64) ([]byte, error) {
@@ -111,7 +144,17 @@ func (s *updateService) getURLBytes(ctx context.Context, rawURL, accept string, 
 	req.Header.Set("User-Agent", config.KrssUserAgent)
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 
-	client := s.clientFactory.NewHTTPClient(ctx, updateCheckTimeout)
+	var client *http.Client
+	if forcedProxy := forcedProxyFromContext(ctx); forcedProxy != "" {
+		// Apply(UseProxy=true) 的内部拉取也强制走代理，避免智能档在拉 manifest 时走直连白等。
+		c, err := s.clientFactory.NewHTTPClientWithForcedProxy(ctx, forcedProxy, updateCheckTimeout)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrUpdateCheckFailed, err)
+		}
+		client = c
+	} else {
+		client = s.clientFactory.NewHTTPClient(ctx, updateCheckTimeout)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUpdateCheckFailed, err)
@@ -122,7 +165,11 @@ func (s *updateService) getURLBytes(ctx context.Context, rawURL, accept string, 
 	case http.StatusOK:
 	case http.StatusForbidden, http.StatusTooManyRequests:
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("%w: github status %d: %s", ErrUpdateRateLimited, resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, &UpdateRateLimitedError{
+			StatusCode: resp.StatusCode,
+			Body:       strings.TrimSpace(string(body)),
+			ResetAt:    rateLimitResetAt(resp.Header, s.now()),
+		}
 	case http.StatusNotFound:
 		return nil, fmt.Errorf("%w: %s", ErrUpdateReleaseNotFound, rawURL)
 	default:
@@ -142,6 +189,29 @@ func (s *updateService) getURLBytes(ctx context.Context, rawURL, accept string, 
 		return nil, fmt.Errorf("%w: response too large (>%d bytes)", ErrUpdateCheckFailed, maxBytes)
 	}
 	return raw, nil
+}
+
+// rateLimitResetAt 解析 GitHub 限流响应里的重置时间：
+// 次级限流通常给 Retry-After（秒数或 HTTP 日期），主配额给 X-RateLimit-Reset（Unix 秒）。
+// 都解析不出来或已经过去时返回零值（前端退回「稍后再试」文案）。
+func rateLimitResetAt(h http.Header, now time.Time) time.Time {
+	if raw := strings.TrimSpace(h.Get("Retry-After")); raw != "" {
+		if secs, err := strconv.Atoi(raw); err == nil {
+			if secs > 0 {
+				return now.Add(time.Duration(secs) * time.Second)
+			}
+		} else if t, err := http.ParseTime(raw); err == nil && t.After(now) {
+			return t
+		}
+	}
+	if raw := strings.TrimSpace(h.Get("X-RateLimit-Reset")); raw != "" {
+		if secs, err := strconv.ParseInt(raw, 10, 64); err == nil && secs > 0 {
+			if t := time.Unix(secs, 0); t.After(now) {
+				return t
+			}
+		}
+	}
+	return time.Time{}
 }
 
 // fetchGitHubStable 稳定通道：沿用现有 GitHub Release 列表逻辑，额外从最新一版的
@@ -231,26 +301,34 @@ func (s *updateService) fetchGitHubStable(ctx context.Context) (*UpdateInfo, *up
 	return info, cand, nil
 }
 
-// fetchGitHubDev 开发通道：读固定 tag develop 的 prerelease（被现有稳定版列表过滤掉的那类）。
+// devPrereleaseTagRE 版本化开发版 prerelease 的 tag 形态：v1.4.8-dev.45+56e15c1（v 前缀可有可无）。
+var devPrereleaseTagRE = regexp.MustCompile(`^v?\d+\.\d+\.\d+-dev\.\d+(\+[0-9A-Za-z.-]+)?$`)
+
+// fetchGitHubDev 开发通道：每个开发版是独立 prerelease（tag 为 v<版本>、标题为版号），
+// 从 releases 列表里按版本号挑最新的版本化 dev 预发布；列表里没有时回退到旧版固定 tag develop 的滚动 prerelease。
 func (s *updateService) fetchGitHubDev(ctx context.Context) (*UpdateInfo, *updateCandidate, error) {
-	endpoint := fmt.Sprintf("%s/repos/%s/releases/tags/develop", s.apiBase, s.repo)
-	raw, err := s.getURLBytes(ctx, endpoint, "application/vnd.github+json", updateMaxResponseBytes)
+	rel, err := s.latestDevPrerelease(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	var rel githubRelease
-	if err := json.Unmarshal(raw, &rel); err != nil {
-		return nil, nil, fmt.Errorf("%w: decode: %v", ErrUpdateCheckFailed, err)
+	if rel == nil {
+		rel, err = s.legacyDevelopRelease(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	cand, err := s.candidateFromGitHubRelease(ctx, rel, updateChannelDev)
+	cand, err := s.candidateFromGitHubRelease(ctx, *rel, updateChannelDev)
 	if err != nil {
 		return nil, nil, err
 	}
 	if cand == nil || cand.manifest == nil {
-		return nil, nil, fmt.Errorf("%w: develop release has no manifest.json", ErrUpdateCheckFailed)
+		return nil, nil, fmt.Errorf("%w: dev release has no manifest.json", ErrUpdateCheckFailed)
 	}
 	m := cand.manifest
 	name := strings.TrimSpace(rel.Name)
+	if name == "" {
+		name = strings.TrimSpace(rel.TagName)
+	}
 	if name == "" {
 		name = "develop"
 	}
@@ -279,6 +357,50 @@ func (s *updateService) fetchGitHubDev(ctx context.Context) (*UpdateInfo, *updat
 	}
 	s.decorateInfo(ctx, info, updateChannelDev, cand, m.Version)
 	return info, cand, nil
+}
+
+// latestDevPrerelease 从 GitHub releases 列表里找最新的版本化开发版 prerelease；
+// 列表里没有任何符合 tag 形态的开发版 prerelease 时返回 (nil, nil)。
+// 列表接口 404（老仓库/接口不可用）也按「没有」处理，交给调用方回退固定 tag develop。
+func (s *updateService) latestDevPrerelease(ctx context.Context) (*githubRelease, error) {
+	endpoint := fmt.Sprintf("%s/repos/%s/releases?per_page=%d", s.apiBase, s.repo, updateMaxReleases)
+	raw, err := s.getURLBytes(ctx, endpoint, "application/vnd.github+json", updateMaxResponseBytes)
+	if err != nil {
+		if errors.Is(err, ErrUpdateReleaseNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var rels []githubRelease
+	if err := json.Unmarshal(raw, &rels); err != nil {
+		return nil, fmt.Errorf("%w: decode: %v", ErrUpdateCheckFailed, err)
+	}
+	var best *githubRelease
+	for i := range rels {
+		rel := rels[i]
+		if rel.Draft || !rel.Prerelease || !devPrereleaseTagRE.MatchString(strings.TrimSpace(rel.TagName)) {
+			continue
+		}
+		if best == nil || selfupdate.CompareVersions(rel.TagName, best.TagName) > 0 {
+			cp := rel
+			best = &cp
+		}
+	}
+	return best, nil
+}
+
+// legacyDevelopRelease 读旧版固定 tag develop 的滚动 prerelease（兼容过渡期）。
+func (s *updateService) legacyDevelopRelease(ctx context.Context) (*githubRelease, error) {
+	endpoint := fmt.Sprintf("%s/repos/%s/releases/tags/develop", s.apiBase, s.repo)
+	raw, err := s.getURLBytes(ctx, endpoint, "application/vnd.github+json", updateMaxResponseBytes)
+	if err != nil {
+		return nil, err
+	}
+	var rel githubRelease
+	if err := json.Unmarshal(raw, &rel); err != nil {
+		return nil, fmt.Errorf("%w: decode: %v", ErrUpdateCheckFailed, err)
+	}
+	return &rel, nil
 }
 
 // fetchStatic 静态源模式：GET {base}/{channel}/manifest.json，资产在 {base}/{channel}/{name}。
@@ -340,6 +462,16 @@ func (s *updateService) fetchStatic(ctx context.Context, channel string) (*Updat
 	return info, cand, nil
 }
 
+// githubAssetDownloadURL 附件在 GitHub API 下的内容地址（Accept: application/octet-stream 时 302 到
+// release-assets.githubusercontent.com）。Release 列表里带 id 时优先走它：国内网络经常只有
+// api.github.com 可达，github.com 的 browser_download_url 会直接超时。没有 id 的旧数据回退原地址。
+func (s *updateService) githubAssetDownloadURL(a githubAsset) string {
+	if a.ID > 0 {
+		return fmt.Sprintf("%s/repos/%s/releases/assets/%d", s.apiBase, s.repo, a.ID)
+	}
+	return a.BrowserDownloadURL
+}
+
 // candidateFromGitHubRelease 从 Release 附件里找 manifest.json 并解析；
 // 找不到 manifest 附件返回 (nil, nil)（老 Release 兼容）；附件损坏/通道不符返回错误。
 func (s *updateService) candidateFromGitHubRelease(ctx context.Context, rel githubRelease, channel string) (*updateCandidate, error) {
@@ -353,10 +485,11 @@ func (s *updateService) candidateFromGitHubRelease(ctx context.Context, rel gith
 	if manifestAsset == nil {
 		return nil, nil
 	}
-	if err := selfupdate.ValidateDownloadURL(manifestAsset.BrowserDownloadURL, s.allowedHosts, s.allowHTTP); err != nil {
+	manifestURL := s.githubAssetDownloadURL(*manifestAsset)
+	if err := selfupdate.ValidateDownloadURL(manifestURL, s.allowedHosts, s.allowHTTP); err != nil {
 		return nil, fmt.Errorf("%w: manifest url: %v", ErrUpdateCheckFailed, err)
 	}
-	raw, err := s.getURLBytes(ctx, manifestAsset.BrowserDownloadURL, "application/octet-stream", updateManifestMaxBytes)
+	raw, err := s.getURLBytes(ctx, manifestURL, "application/octet-stream", updateManifestMaxBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -368,16 +501,22 @@ func (s *updateService) candidateFromGitHubRelease(ctx context.Context, rel gith
 		return nil, fmt.Errorf("%w: manifest channel %q does not match %q", ErrUpdateCheckFailed, m.Channel, channel)
 	}
 	urlByName := make(map[string]string, len(rel.Assets))
+	downloadURLByName := make(map[string]string, len(rel.Assets))
 	for _, a := range rel.Assets {
 		urlByName[a.Name] = a.BrowserDownloadURL
+		downloadURLByName[a.Name] = s.githubAssetDownloadURL(a)
 	}
 	assetURLs := make(map[string]string, len(m.Assets))
+	downloadURLs := make(map[string]string, len(m.Assets))
 	for _, a := range m.Assets {
 		if u, ok := urlByName[a.Name]; ok {
 			assetURLs[a.Arch] = u
 		}
+		if u, ok := downloadURLByName[a.Name]; ok {
+			downloadURLs[a.Arch] = u
+		}
 	}
-	return &updateCandidate{manifest: m, assetURLs: assetURLs}, nil
+	return &updateCandidate{manifest: m, assetURLs: assetURLs, downloadURLs: downloadURLs}, nil
 }
 
 // devHasUpdate 开发通道的更新判定：版本号必须比当前新，且 commit 不同、manifest 构建时间更晚。
@@ -485,8 +624,18 @@ func (s *updateService) lastResult() *UpdateResult {
 	}
 }
 
+// globalProxyURL 当前已启用的全局代理地址（空串 = 未启用或未配置）。
+// 设置服务返回的 GetProxyURL 本身就是裸地址（不含智能档前缀）；「使用代理下载」不读代理模式，
+// 直接固定走该地址，从而绕开智能档的直连探测与域记忆。
+func (s *updateService) globalProxyURL(ctx context.Context) string {
+	if s.proxyProvider == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.proxyProvider.GetProxyURL(ctx))
+}
+
 // Apply 开始安装当前通道的最新版本（不提供降级）。
-func (s *updateService) Apply(ctx context.Context) error {
+func (s *updateService) Apply(ctx context.Context, opts UpdateApplyOptions) error {
 	if s.updateMode != "managed" {
 		return ErrUpdateNotManaged
 	}
@@ -494,8 +643,21 @@ func (s *updateService) Apply(ctx context.Context) error {
 		return fmt.Errorf("%w: installer_not_configured", ErrUpdateBlocked)
 	}
 
-	// 应用前强制刷新：缓存里的旧结果可能已经不适用（例如刚切过通道 / 新构建刚发布）。
-	s.clearCache()
+	// UseProxy=true：先确认全局代理可用，再让 Apply 内部的 manifest / Release 接口拉取
+	// 与后续资产下载都强制走该代理（绕开智能档直连判定）。
+	proxyURL := ""
+	if opts.UseProxy {
+		proxyURL = s.globalProxyURL(ctx)
+		if proxyURL == "" {
+			// 未启用/未配置代理：明确返回原因码，前端据此提示「先到设置→网络启用全局代理」。
+			return fmt.Errorf("%w: %s", ErrUpdateBlocked, blockedProxyUnavailable)
+		}
+		ctx = withForcedProxy(ctx, proxyURL)
+	}
+
+	// 不无条件清缓存：用户刚检查成功才会点「立即更新」，这份结果 10 分钟 TTL 内完全可用，
+	// 再强制清一次会额外打一轮 GitHub 匿名接口（配额每小时只有 60 次，容易触发限流）。
+	// 切通道时 SetChannel 已经清过缓存；新版本发布后缓存也会按 TTL 自然过期。
 	info, err := s.Check(ctx)
 	if err != nil {
 		return err
@@ -523,20 +685,45 @@ func (s *updateService) Apply(ctx context.Context) error {
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrUpdateBlocked, blockedNoAsset)
 	}
-	assetURL := cand.assetURLs[s.arch]
+	assetURL := cand.downloadURLs[s.arch]
+	if assetURL == "" {
+		assetURL = cand.assetURLs[s.arch]
+	}
 	if assetURL == "" {
 		return fmt.Errorf("%w: %s", ErrUpdateBlocked, blockedNoAsset)
 	}
 	plan := selfupdate.InstallPlan{
-		Manifest: *cand.manifest,
-		Asset:    asset,
-		AssetURL: assetURL,
+		Manifest:      *cand.manifest,
+		Asset:         asset,
+		AssetURL:      assetURL,
+		ForceProxyURL: proxyURL,
 	}
 	if err := s.installer.Start(plan); err != nil {
 		if errors.Is(err, selfupdate.ErrInstallInProgress) {
 			return ErrUpdateInProgress
 		}
 		return fmt.Errorf("%w: %v", ErrUpdateBlocked, err)
+	}
+	return nil
+}
+
+// Cancel 取消正在进行的更新（仅 downloading 阶段有效；进入校验/解包/备份/切换/重启返回 ErrUpdateCancelTooLate）。
+func (s *updateService) Cancel(ctx context.Context) error {
+	if s.updateMode != "managed" {
+		return ErrUpdateNotManaged
+	}
+	if s.installer == nil {
+		return ErrUpdateNotInProgress
+	}
+	if err := s.installer.Cancel(); err != nil {
+		switch {
+		case errors.Is(err, selfupdate.ErrInstallNotRunning):
+			return ErrUpdateNotInProgress
+		case errors.Is(err, selfupdate.ErrCancelTooLate):
+			return ErrUpdateCancelTooLate
+		default:
+			return err
+		}
 	}
 	return nil
 }
@@ -554,6 +741,7 @@ func (s *updateService) Status(ctx context.Context) (*UpdateStatus, error) {
 		Error:           st.Error,
 		UpdatedAt:       st.UpdatedAt,
 		LastResult:      s.lastResult(),
+		ProxyAvailable:  s.globalProxyURL(ctx) != "",
 	}
 	if out.State == "" {
 		out.State = selfupdate.StateIdle
@@ -576,12 +764,22 @@ func manifestAssetsToUpdateAssets(m *selfupdate.Manifest, assetURLs map[string]s
 	return assets
 }
 
-// notesToHTML 把 manifest 里的纯文本更新说明转成可安全渲染的 HTML（转义 + 换行）。
+// notesToHTML 把 manifest 里的 Markdown 更新说明转成可安全渲染的 HTML。
+// 开发版 / 静态更新源没有 GitHub 渲染好的 body_html，需要后端自己把
+// `### Fixed`、`- **...**` 这类 Markdown 转成标题、列表与加粗，不能直接转义后原样显示源码。
 func notesToHTML(notes string) string {
 	notes = strings.TrimSpace(notes)
 	if notes == "" {
 		return ""
 	}
-	escaped := html.EscapeString(notes)
-	return "<p>" + strings.ReplaceAll(escaped, "\n", "<br>") + "</p>"
+	md := goldmark.New(
+		goldmark.WithExtensions(extension.GFM),
+		goldmark.WithRendererOptions(goldmarkhtml.WithHardWraps()),
+	)
+	var buf bytes.Buffer
+	if err := md.Convert([]byte(notes), &buf); err != nil {
+		escaped := html.EscapeString(notes)
+		return "<p>" + strings.ReplaceAll(escaped, "\n", "<br>") + "</p>"
+	}
+	return strings.TrimSpace(buf.String())
 }

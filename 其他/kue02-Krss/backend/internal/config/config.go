@@ -14,7 +14,7 @@ const (
 // 构建期通过 -ldflags -X 注入的版本信息（见 docker/Dockerfile 与 scripts/package-release.sh）。
 // 本地 go build 不传 -X 时保持这里的默认值。
 var (
-	AppVersion   = "1.4.7"
+	AppVersion   = "1.4.8"
 	AppCommit    = ""
 	AppBuildTime = ""
 	// AppChannel 是这份构建自身的来源通道：stable（tag 正式发布）或 dev（main 推送的滚动构建）。

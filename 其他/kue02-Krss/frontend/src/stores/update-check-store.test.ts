@@ -143,6 +143,22 @@ describe("update-check-store", () => {
     expect(useUpdateCheckStore.getState().errorKind).toBe("generic");
   });
 
+  it("429 带 resetAt 时记下重置时间，后续成功检查会清空", async () => {
+    const store = useUpdateCheckStore.getState();
+
+    mocks.checkForUpdate.mockRejectedValueOnce(
+      new ApiError("x", 429, "2026-12-26T11:30:00Z"),
+    );
+    await store.check({ force: true });
+    expect(useUpdateCheckStore.getState().rateLimitResetAt).toBe(
+      "2026-12-26T11:30:00Z",
+    );
+
+    mocks.checkForUpdate.mockResolvedValueOnce(result());
+    await store.check({ force: true });
+    expect(useUpdateCheckStore.getState().rateLimitResetAt).toBeNull();
+  });
+
   it("失败时保留上一次成功的结果（横幅不因一次失败就消失）", async () => {
     mocks.checkForUpdate.mockResolvedValueOnce(result());
     await useUpdateCheckStore.getState().check();

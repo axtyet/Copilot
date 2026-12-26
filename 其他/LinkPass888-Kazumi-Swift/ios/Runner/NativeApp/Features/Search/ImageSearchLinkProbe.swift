@@ -1,12 +1,6 @@
-//
-//  ImageSearchLinkProbe.swift
-//  Kazumi
-//
-
 import Foundation
 import ImageIO
 
-/// 链接预览和提交后的诊断共用同一路读取；不走封面缓存或图床地址改写。
 enum ImageSearchLinkProbe {
     enum Result: Sendable {
         case image(CGImage, validator: Validator?)
@@ -61,7 +55,6 @@ enum ImageSearchLinkProbe {
             let (bytes, response) = try await session.bytes(for: request)
             defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse else { return .unavailable }
-            // 只有源站确认未修改，才允许用上次的预览证明链接里仍有图片。
             if http.statusCode == 304, http.url == url, cachedValidator != nil, let previous {
                 return previous
             }
@@ -88,7 +81,6 @@ enum ImageSearchLinkProbe {
     }
 
     private static func validator(from response: HTTPURLResponse, for url: URL) -> Validator? {
-        // 不把重定向目标的 ETag 当成原地址的验证器。
         guard response.url == url,
               response.value(forHTTPHeaderField: "Cache-Control")?.lowercased().contains("no-store") != true
         else { return nil }
@@ -102,7 +94,6 @@ enum ImageSearchLinkProbe {
     }
 
     private static func looksLikeHTML(_ data: Data) -> Bool {
-        // 快速跳过明显的网页；不依赖服务器所报的 Content-Type 或文件名。
         let prefix = String(decoding: data, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
             .lowercased()
@@ -116,7 +107,6 @@ enum ImageSearchLinkProbe {
               let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
               let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0
         else { return .unreadable }
-        // 有些格式即使生成缩略图也要先解开大部分原图；不为诊断无限制分配位图。
         guard width <= 64_000_000 / height else { return .unavailable }
         guard let image = ImageSearchImageDecoder.thumbnail(from: source),
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete

@@ -48,6 +48,7 @@ export function ReadingAppearanceEditor({
   const { readingStyle, effectiveStyle, setProp, setProps, resetRole, hasRoleOverride, hasAnyOverride, resetAll } =
     useReadingStyleEditor();
 
+  const showLineNumbers = useUISettingKey("showLineNumbers") as boolean;
   const entryFontFamily = useUISettingKey("entryFontFamily") as string;
   const entryFontSize = useUISettingKey("entryFontSize") as number;
   const entryLineHeight = useUISettingKey("entryLineHeight") as number;
@@ -212,6 +213,7 @@ export function ReadingAppearanceEditor({
               legacy={legacy}
               interactive
               onSelectRole={setRole}
+              showLineNumbers={showLineNumbers}
             />
           </div>
           <p className="shrink-0 px-1 text-xs text-muted-foreground">

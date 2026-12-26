@@ -32,6 +32,7 @@ import { PageBoundary } from "./components/PageBoundary";
 import { LogoMark } from "./components/LogoMark";
 import { ReleaseNotesDialog, UpdateNotice } from "./components/Update";
 import { bytes, speed } from "./format";
+import { tellAppReady } from "./appready";
 import Home from "./pages/Home";
 import Locations from "./pages/Locations";
 import Apps from "./pages/Apps";
@@ -174,6 +175,7 @@ export default function App() {
     };
     window.addEventListener("linker-go", go);
     window.addEventListener("keydown", key);
+    tellAppReady(); // "linker-go" is heard from here on
     return () => {
       window.removeEventListener("linker-go", go);
       window.removeEventListener("keydown", key);

@@ -1,11 +1,3 @@
-//
-//  PluginListView.swift
-//  Kazumi
-//
-//  规则管理主界面（对应 lib/pages/plugin_editor/plugin_view_page.dart）。
-//  列表、排序、批量删除、导入导出、检查更新与规则商店入口。
-//
-
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -17,24 +9,18 @@ struct PluginListView: View {
 
     @State private var isShowingImportSheet = false
     @State private var isShowingShop = false
-    /// 新建规则：推入编辑器并带上模板。
     @State private var isShowingNewRule = false
     @State private var selectedRule: Plugin?
-    /// 正在登录站点的规则（LP 5427）。
     @State private var loginRule: Plugin?
     @State private var pendingDeletion: Plugin?
-    /// 批量删除的二次确认：确认前一条都不删，底下的计数也不跟着跳。
     @State private var pendingBatchDeletion = false
     @State private var isEditingSelection = false
     @State private var selection: Set<String> = []
     @State private var isUpdating = false
     @State private var updateSummary: String?
     @State private var errorMessage: String?
-    /// 搜索关键词：按规则名 / 站点地址 / 作者过滤。
-    /// 「全部／可更新」筛选，作用于已安装的规则列表。
     @State private var ruleFilter: RuleFilter = .all
 
-    /// 胶囊筛选后的列表：全部是装了的所有规则，可更新只留仓库里有新版本的。
     private var statusFilteredPlugins: [Plugin] {
         switch ruleFilter {
         case .all:
@@ -44,7 +30,6 @@ struct PluginListView: View {
         }
     }
 
-    /// 删除确认弹窗的标题：批量与单条共用，按当前待删状态取值。
     private var deletionDialogTitle: String {
         if pendingBatchDeletion {
             return String(localized: "删除选中的 \(selection.count) 条规则？")
@@ -67,7 +52,6 @@ struct PluginListView: View {
         )
     }
 
-    /// 删除确认弹窗锚在哪一行：单条就是那一行，批量是待删里最上面那条。
     private var deletionAnchorID: String? {
         if let pendingDeletion { return pendingDeletion.id }
         if pendingBatchDeletion {
@@ -94,7 +78,6 @@ struct PluginListView: View {
         pendingBatchDeletion = false
     }
 
-    /// 页面上列的规则（LP 2519：规则不多，不做搜索框，直接按状态筛选后的全量）。
     private var visiblePlugins: [Plugin] { statusFilteredPlugins }
 
     private var moveAction: ((IndexSet, Int) -> Void)? {
@@ -110,18 +93,12 @@ struct PluginListView: View {
 
     var body: some View {
         List {
-            // 操作组：规则仓库在上（真推一页，给箭头），添加规则在下（弹菜单，不给箭头）。
-            // 两行同一个 Section：只一条 0.5 分隔线，看成一件事的两种做法。
-            // 行高按 48 定在行本身——内容高度和 rowInsets 都试过，List 会自己撑到 52。
             Section {
                 Group {
                     Button {
                         isShowingShop = true
                     } label: {
                         HStack(spacing: 0) {
-                            // 这两行是页面里的动作入口，字跟图标都用正文色，不跟主题色走。
-                            // 必须写 Color.primary：光写 .primary 是「当前前景色的主档」，
-                            // 而 List 里 Button 的前景就是主题色，等于没改。
                             Label("规则仓库", systemImage: "shippingbox")
                                 .foregroundStyle(Color.primary)
                             Spacer(minLength: 8)
@@ -146,15 +123,10 @@ struct PluginListView: View {
                     .frame(minHeight: 48)
                     .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                 }
-                // Colo 3532：hero 底上的 List 行统一用 groupedRow 实面，不靠系统动态色。
                 .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
             }
 
-            // 添加规则下面一排三个胶囊：前两个筛列表，第三个是动作。
             Section {
-                // Colo 6547：三颗一起放不进辅助功能字号（110+151+192+间距=469 > 370），
-                // 把「更新全部」这颗动作挪到筛选下面单独占一整行，整宽描边；
-                // 筛选两颗留在原行、不折行。默认字号三颗照旧并排。
                 VStack(spacing: 8) {
                     HStack(spacing: 8) {
                         ForEach(RuleFilter.allCases) { filter in
@@ -170,7 +142,6 @@ struct PluginListView: View {
                     }
                 }
                 .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 4, trailing: 16))
-                // Colo 3532：原来清成透明让 hero 底透出来，现改为 groupedRow 白面（深色 #1C1C1E）。
                 .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
                 .listRowSeparator(.hidden)
             }
@@ -204,20 +175,15 @@ struct PluginListView: View {
                 }
             }
         }
-        // 胶囊行上下不空：默认的 section 间距（约 35）压到 12，三行读成一组。
         .listSectionSpacing(.custom(12))
-        // 行高 48：List 自己有个最小行高，把内容改成多少都压不下来，只能改那个下限。
         .environment(\.defaultMinListRowHeight, 48)
         .environment(\.editMode, editModeBinding)
         .scrollContentBackground(.hidden)
         .background(KazumiPalette.heroBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("规则管理")
         .navigationBarTitleDisplayMode(.large)
-        // Colo 7611：这一屏原来只有一层自绘实色，没有 .soft。撤掉实色要补上 .soft，
-        // 否则滚起来「規則倉庫」「新增規則」又从大标题底下透上来。
         .scrollEdgeEffectStyle(.soft, for: .top)
         .task {
-            // U4：进入规则管理页自动静默刷新目录，避免「更新全部」因未进过仓库而一直置灰。
             _ = try? await plugins.ensurePluginCatalog()
         }
         .toolbar { toolbarContent }
@@ -243,9 +209,6 @@ struct PluginListView: View {
                 await applyImport(summary)
             }
         }
-        // 规则导入不再用 .fileImporter：LP 5216 报的「备份能选文件、规则不行」
-        // 就是这两条路不一样——.fileImporter 在侧载包上点文件不响应，
-        // 只有直接呈现 UIDocumentPickerViewController 才点得动。
         .alert("提示", isPresented: Binding(
             get: { updateSummary != nil },
             set: { if !$0 { updateSummary = nil } }
@@ -262,16 +225,12 @@ struct PluginListView: View {
         } message: {
             Text(errorMessage ?? "")
         }
-        // 删除先问一句：两条删除路径（批量、单条左滑/菜单）共用一个弹窗，
-        // 弹窗锚到“待删里最上面那条规则”上（见 row(_:)），所以位置在那一行旁边，
-        // 而不是吸在屏幕顶部。问完之前列表、行高和下面那行计数都不动。
         .onAppear {
             if plugins.pluginList.isEmpty { plugins.load() }
         }
     }
     // MARK: - 行
 
-    /// 单行规则：点击进编辑，右侧溢出菜单（原版 KazumiMenuButton）。
     @ViewBuilder
     private func row(_ plugin: Plugin) -> some View {
         HStack(spacing: 8) {
@@ -297,10 +256,6 @@ struct PluginListView: View {
             }
         }
         .swipeActions(edge: .trailing) {
-            // 左滑只记录待删除规则，确认前不删行、不预播删除动画。
-            // 这里不能用 role: .destructive：那样一点按钮 iOS 就先播删除动画，
-            // 这一行被收掉、下面的规则整片往上跑，二次确认还没问就先动了。
-            // 只染红、不带走删除语义，点了只收左滑并把弹窗叫出来。
             Button {
                 pendingDeletion = plugin
             } label: {
@@ -308,8 +263,6 @@ struct PluginListView: View {
             }
             .tint(.red)
         }
-        // 弹窗只挂在待删里最上面那一行，位置就落在那一行旁边；批量也走这一个。
-        // 只挂一份：每一行都挂同一个 confirmationDialog 时弹窗会弹不出来（试过五条规则，三次全不弹）。
         .modifier(DeletionDialogAnchor(
             isAnchor: plugin.id == deletionAnchorID,
             title: deletionDialogTitle,
@@ -319,7 +272,6 @@ struct PluginListView: View {
         ))
     }
 
-    /// 行内溢出菜单，条目与原版 plugin_view_page 的 _menu 一一对应。
     private func rowMenu(_ plugin: Plugin) -> some View {
         Menu {
             Button {
@@ -327,7 +279,6 @@ struct PluginListView: View {
             } label: {
                 Label("编辑规则", systemImage: "square.and.pencil")
             }
-            // 原版 _menu 的第二项就是「测试规则」，跳独立的测试页。
             Button {
                 router.push(.pluginTest(ruleID: plugin.name))
             } label: {
@@ -345,9 +296,7 @@ struct PluginListView: View {
             } label: {
                 Label("分享规则", systemImage: "square.and.arrow.up")
             }
-            // 上移/下移去掉了（LP 5427）：规则顺序在列表里直接拖动就有，菜单里重复。
             Divider()
-            // 需要登录才能播的规则：在 App 里打开站点登录，Cookie 留给规则用（LP 5427）。
             if !plugin.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button {
                     loginRule = plugin
@@ -378,7 +327,6 @@ struct PluginListView: View {
         return String(localized: "共 \(String(describing: plugins.pluginList.count)) 条规则。")
     }
 
-    /// 单条规则检查更新。
     private func checkUpdate(_ plugin: Plugin) async {
         isUpdating = true
         defer { isUpdating = false }
@@ -397,7 +345,6 @@ struct PluginListView: View {
 
     // MARK: - 工具栏
 
-    /// 「添加规则」弹出的三项（唯一出处）。仓库已经在屏上那行了，同一件事不给两个入口。
     @ViewBuilder
     private var addRuleMenuItems: some View {
         Button {
@@ -422,7 +369,6 @@ struct PluginListView: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             if isEditingSelection {
-                // 编辑态三颗的顺序（LP 定）：最左全选、中间删除、最右完成。
                 let allSelected = selection.count == plugins.pluginList.count
                 Button {
                     if allSelected {
@@ -440,7 +386,6 @@ struct PluginListView: View {
             if isEditingSelection {
                 let count = selection.count
                 Button(count == 0 ? "删除" : String(localized: "删除 \(count)"), role: .destructive) {
-                    // 只挂上确认框，确认之前不去动列表。
                     pendingBatchDeletion = true
                 }
                 .disabled(selection.isEmpty)
@@ -452,7 +397,6 @@ struct PluginListView: View {
                         .foregroundStyle(Color.primary)
                 }
             } else {
-                // 菜单去掉：批量编辑单独一颗圆按钮；更新规则的动作在下面那排胶囊里。
                 Button {
                     isEditingSelection = true
                 } label: {
@@ -471,7 +415,6 @@ struct PluginListView: View {
 
     // MARK: - 胶囊
 
-    /// 「全部／可更新」两片筛选。
     private enum RuleFilter: String, CaseIterable, Identifiable {
         case all
         case updatable
@@ -499,8 +442,6 @@ struct PluginListView: View {
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
-    /// 「更新全部」没有可更新的规则时是灰的、点不动（LP 2026-10-24）。
-    /// fullWidth：辅助功能字号下单独占一整行、整宽描边（Colo 6547）。
     private var hasUpdatableRules: Bool { plugins.updatablePluginCount > 0 }
 
     private func updateAllCapsule(fullWidth: Bool) -> some View {
@@ -518,8 +459,6 @@ struct PluginListView: View {
                 .padding(.vertical, 7)
                 .foregroundStyle(isDisabled ? tint.opacity(0.55) : tint)
                 .background {
-                    // 描边画在同一个胶囊上：外面再套一圈会变成两圈。
-                    // 只有整宽那颗（辅助功能字号）描边，默认字号三颗并排时维持原样。
                     Capsule()
                         .fill(tint.opacity(isDisabled ? 0.06 : 0.12))
                         .overlay {
@@ -604,16 +543,11 @@ struct PluginListView: View {
         }
     }
 
-    /// 从文件面板选规则文件。走 DocumentPickerBridge（跟设置备份导入同一条路），
-    /// 不用 .fileImporter——侧载包上后者点文件不响应（LP 5216）。
     private func pickRuleFileFromDisk() {
-        // 规则是从外部文件来的，扩展名不可控：只认 JSON 与文本，
-        // 否则侧载环境里那一份会被直接筛掉、在面板里根本看不见。
         DocumentPickerBridge.open(types: [.json, .plainText, .data]) { result in
             switch result {
             case .success(let urls):
                 guard let url = urls.first else { return }
-                // 面板还在退场，这一刻读文件会读到一半被杀；等它退干净。
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                     handleFileImport(.success(url))
                 }
@@ -672,12 +606,9 @@ private struct PluginRowView: View {
                 HStack(spacing: 8) {
                     Text(plugin.name.isEmpty ? "未命名规则" : plugin.name)
                         .font(.headline)
-                        // Ato 6546：名字不许省略号。默认仍是一行，大字号下换行。
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     badge
                 }
-                // 版本号、搜索方式、验证三颗在最大字号下一排装不下，
-                // 版本号被挤成「.6」。辅助功能字号下改成竖排，每颗一行。
                 let metaLayout = dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                     : AnyLayout(HStackLayout(spacing: 12))
@@ -732,7 +663,6 @@ private struct PluginRowView: View {
     }
 }
 
-/// 把删除二次确认弹窗挂到锚点那一行上，位置就落在那一行旁边；其它行原样。
 private struct DeletionDialogAnchor: ViewModifier {
     let isAnchor: Bool
     let title: String

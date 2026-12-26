@@ -37,7 +37,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
         let configuration = HomeDockConfiguration.decoded(
             from: defaults.string(forKey: HomeDockConfiguration.dockConfigStorageKey)
         )
-        XCTAssertEqual(configuration.visibleItems(showsStats: true), [.shelf, .discover, .search])
+        XCTAssertEqual(configuration.visibleItems, [.shelf, .discover, .search])
         XCTAssertFalse(configuration.isEnabled(.stats))
         XCTAssertFalse(configuration.isEnabled(.importBooks))
         XCTAssertEqual(defaults.object(forKey: HomeDockSettings.showsTextKey) as? Bool, false)
@@ -59,7 +59,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
         XCTAssertEqual(HomeDockItemID.settings.category, .navigation)
         XCTAssertEqual(HomeDockItemID.settings.page, .settings)
         XCTAssertEqual(HomeDockItemID.settings.symbolName, "gearshape.fill")
-        XCTAssertEqual(standard.visibleItems(showsStats: true), [.shelf, .discover, .stats, .settings, .search])
+        XCTAssertEqual(standard.visibleItems, [.shelf, .discover, .stats, .settings, .search])
         // 已达 5 项上限时不可直接开启候选工具；关闭任一非固定项后可开启。
         var enabled = standard
         XCTAssertFalse(enabled.setEnabled(true, for: .importBooks))
@@ -94,11 +94,10 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
             fromLegacyOrder: "discover,stats,importBooks,shelf"
         )
         // 「添加书籍」是候选工具；未出现在旧顺序里的「设置」「搜索」保持关闭。
-        XCTAssertEqual(configuration.visibleItems(showsStats: true), [.discover, .stats, .shelf])
+        XCTAssertEqual(configuration.visibleItems, [.discover, .stats, .shelf])
         XCTAssertFalse(configuration.isEnabled(.importBooks))
         XCTAssertFalse(configuration.isEnabled(.settings))
         XCTAssertFalse(configuration.isEnabled(.search))
-        XCTAssertEqual(configuration.visibleItems(showsStats: false), [.discover, .shelf])
         XCTAssertEqual(configuration.entries.map(\.id), [.discover, .stats, .importBooks, .shelf, .settings, .search])
         XCTAssertTrue(HomeDockLegacyPreferences.showsText(fromLegacyDisplayMode: 0))
         XCTAssertFalse(HomeDockLegacyPreferences.showsText(fromLegacyDisplayMode: 1))
@@ -113,7 +112,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
         XCTAssertEqual(HomeDockItemID.settings.accessibilityID, "home.dock.settings")
         XCTAssertTrue(HomeDockItemID.settings.isDefaultEnabled)
         XCTAssertEqual(
-            HomeDockConfiguration.standard.visibleItems(showsStats: true),
+            HomeDockConfiguration.standard.visibleItems,
             [.shelf, .discover, .stats, .settings, .search]
         )
         XCTAssertFalse(HomeDockConfiguration.standard.isEnabled(.importBooks))
@@ -130,7 +129,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
         """
         let upgradedFive = HomeDockConfiguration.decoded(from: fiveItemLegacyWithoutSettingsJSON)
         XCTAssertEqual(
-            upgradedFive.visibleItems(showsStats: true),
+            upgradedFive.visibleItems,
             [.shelf, .discover, .stats, .importBooks, .search]
         )
         XCTAssertFalse(upgradedFive.isEnabled(.settings))
@@ -147,7 +146,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
         """
         let upgradedFour = HomeDockConfiguration.decoded(from: fourItemLegacyWithoutSettingsJSON)
         XCTAssertEqual(
-            upgradedFour.visibleItems(showsStats: true),
+            upgradedFour.visibleItems,
             [.shelf, .discover, .stats, .settings, .search]
         )
 
@@ -155,9 +154,10 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
         let partialThreeJSON = #"[{"id":"discover","isEnabled":true},{"id":"shelf","isEnabled":true},{"id":"importBooks","isEnabled":true}]"#
         let upgradedPartial = HomeDockConfiguration.decoded(from: partialThreeJSON)
         XCTAssertEqual(
-            upgradedPartial.visibleItems(showsStats: false),
-            [.discover, .shelf, .importBooks, .search]
+            upgradedPartial.visibleItems,
+            [.discover, .shelf, .importBooks, .stats, .search]
         )
+        XCTAssertFalse(upgradedPartial.isEnabled(.settings))
         XCTAssertTrue(upgradedPartial.isEnabled(.search))
 
         // 基线 37c6ac7 完整 6 项编码中显式 settings:false 时，纯解码必须保留显式 false（供配置导入与用户关闭场景使用）。
@@ -173,7 +173,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
         """
         let pureDecodedBaseline = HomeDockConfiguration.decoded(from: baselineSixItemDefaultJSON)
         XCTAssertEqual(
-            pureDecodedBaseline.visibleItems(showsStats: true),
+            pureDecodedBaseline.visibleItems,
             [.shelf, .discover, .stats, .search]
         )
         XCTAssertFalse(pureDecodedBaseline.isEnabled(.settings))
@@ -198,7 +198,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
             from: defaults.string(forKey: HomeDockConfiguration.dockConfigStorageKey)
         )
         XCTAssertEqual(migrated, .standard)
-        XCTAssertEqual(migrated.visibleItems(showsStats: true), [.shelf, .discover, .stats, .settings, .search])
+        XCTAssertEqual(migrated.visibleItems, [.shelf, .discover, .stats, .settings, .search])
         XCTAssertTrue(defaults.bool(forKey: HomeDockLegacyPreferences.settingsDefaultMigrationKey))
         // 幂等：再次启动不再重复写入。
         XCTAssertFalse(HomeDockLegacyPreferences.migrateIfNeeded(in: defaults))
@@ -214,7 +214,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
             from: defaults.string(forKey: HomeDockConfiguration.dockConfigStorageKey)
         )
         XCTAssertFalse(afterRelaunch.isEnabled(.settings))
-        XCTAssertEqual(afterRelaunch.visibleItems(showsStats: true), [.shelf, .discover, .stats, .search])
+        XCTAssertEqual(afterRelaunch.visibleItems, [.shelf, .discover, .stats, .search])
     }
 
     func testOneTimeMigrationPreservesBaselineSixItemCustomChoicesAndFreshOptOut() throws {
@@ -244,7 +244,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
             let result = HomeDockConfiguration.decoded(
                 from: isolated.string(forKey: HomeDockConfiguration.dockConfigStorageKey)
             )
-            XCTAssertEqual(result.visibleItems(showsStats: true), [.shelf, .discover, .stats, .importBooks, .search])
+            XCTAssertEqual(result.visibleItems, [.shelf, .discover, .stats, .importBooks, .search])
             XCTAssertFalse(result.isEnabled(.settings))
         }
 
@@ -297,7 +297,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
             let result = HomeDockConfiguration.decoded(
                 from: isolated.string(forKey: HomeDockConfiguration.dockConfigStorageKey)
             )
-            XCTAssertEqual(result.visibleItems(showsStats: true), expected)
+            XCTAssertEqual(result.visibleItems, expected)
             XCTAssertFalse(result.isEnabled(.settings))
         }
 
@@ -339,7 +339,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
                 from: isolated.string(forKey: HomeDockConfiguration.dockConfigStorageKey)
             )
             XCTAssertFalse(result.isEnabled(.settings))
-            XCTAssertEqual(result.visibleItems(showsStats: true), [.shelf, .discover, .stats, .search])
+            XCTAssertEqual(result.visibleItems, [.shelf, .discover, .stats, .search])
         }
     }
 
@@ -351,20 +351,21 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
             let date = try XCTUnwrap(calendar.date(from: DateComponents(
                 year: 2026, month: 12, day: 25, hour: hour, minute: minute
             )))
-            return HomeDockGreeting.subtitle(for: date, calendar: calendar)
+            return HomeShelfGreeting.subtitle(at: date, calendar: calendar)
         }
 
-        XCTAssertEqual(try greeting(hour: 5, minute: 0), String(localized: "早上好，接着读吧"))
-        XCTAssertEqual(try greeting(hour: 8, minute: 59), String(localized: "早上好，接着读吧"))
+        XCTAssertEqual(try greeting(hour: 5, minute: 0), String(localized: "早上好，读几页吧"))
+        XCTAssertEqual(try greeting(hour: 8, minute: 59), String(localized: "早上好，读几页吧"))
         XCTAssertEqual(try greeting(hour: 9, minute: 0), String(localized: "上午好，接着读吧"))
         XCTAssertEqual(try greeting(hour: 11, minute: 59), String(localized: "上午好，接着读吧"))
-        XCTAssertEqual(try greeting(hour: 12, minute: 0), String(localized: "中午好，接着读吧"))
-        XCTAssertEqual(try greeting(hour: 13, minute: 59), String(localized: "中午好，接着读吧"))
+        XCTAssertEqual(try greeting(hour: 12, minute: 0), String(localized: "中午好，午休前读几页吧"))
+        XCTAssertEqual(try greeting(hour: 13, minute: 59), String(localized: "中午好，午休前读几页吧"))
         XCTAssertEqual(try greeting(hour: 14, minute: 26), String(localized: "下午好，接着读吧"))
-        XCTAssertEqual(try greeting(hour: 17, minute: 59), String(localized: "下午好，接着读吧"))
+        XCTAssertEqual(try greeting(hour: 16, minute: 59), String(localized: "下午好，接着读吧"))
+        XCTAssertEqual(try greeting(hour: 17, minute: 30), String(localized: "傍晚好，暮色里读几页吧"))
         XCTAssertEqual(try greeting(hour: 18, minute: 0), String(localized: "晚上好，接着读吧"))
         XCTAssertEqual(try greeting(hour: 22, minute: 59), String(localized: "晚上好，接着读吧"))
-        XCTAssertEqual(try greeting(hour: 23, minute: 0), String(localized: "夜深了，接着读吧"))
-        XCTAssertEqual(try greeting(hour: 3, minute: 30), String(localized: "夜深了，接着读吧"))
+        XCTAssertEqual(try greeting(hour: 23, minute: 0), String(localized: "夜深了，读完这章就休息吧"))
+        XCTAssertEqual(try greeting(hour: 3, minute: 30), String(localized: "夜深了，读完这章就休息吧"))
     }
 }

@@ -4,7 +4,11 @@ import { useSettingsDirty } from "@/stores/settings-dirty-store";
 import { useQueryClient } from "@tanstack/react-query";
 import { updateGeneralSettings } from "@/api";
 import { cn } from "@/lib/utils";
-import { BookOpenText, Languages, ShieldAlert, Wrench } from "lucide-react";
+import {
+  ChevronRight,
+  SlidersHorizontal,
+  Wrench,
+} from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
@@ -31,6 +35,8 @@ export function GeneralSettings() {
   const [saveStatus, setSaveStatus] = useState<"idle" | "success" | "error">(
     "idle",
   );
+  /** 高级分区默认折叠：草稿留在本组件 state，收起再展开不丢 */
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   useEffect(() => {
     if (!generalSettings) return;
@@ -118,113 +124,143 @@ export function GeneralSettings() {
 
   return (
     <div className="space-y-5">
-      {/* 语言 */}
+      {/* 基础：语言 / 自动阅读模式 / R18 保护（草图 B：一张卡内三行，分隔线隔开） */}
       <SectionCard
-        icon={<Languages className="size-4" strokeWidth={1.75} />}
-        title={t("language.label")}
-        description={t("language.description")}
-        action={
-          <SegmentedControl
-            className="shrink-0"
-            value={(i18n.language as Language) || "zh"}
-            onValueChange={changeLanguage}
-            options={languageOptions}
-          />
-        }
+        icon={<SlidersHorizontal className="size-4" strokeWidth={1.75} />}
+        title={t("settings.basic")}
       >
-        {null}
-      </SectionCard>
+        <div className="divide-y divide-border/50">
+          <SettingRow
+            label={t("language.label")}
+            hint={t("language.description")}
+          >
+            <SegmentedControl
+              className="shrink-0"
+              value={(i18n.language as Language) || "zh"}
+              onValueChange={changeLanguage}
+              options={languageOptions}
+            />
+          </SettingRow>
 
-      {/* 自动开启阅读模式 */}
-      <SectionCard
-        icon={<BookOpenText className="size-4" strokeWidth={1.75} />}
-        title={t("settings.auto_readability")}
-        description={t("settings.auto_readability_description")}
-        action={
-          <Switch
-            className="shrink-0"
-            checked={autoReadability}
-            onCheckedChange={handleAutoReadabilityChange}
-            disabled={settingsDisabled}
-          />
-        }
-      >
-        {null}
-      </SectionCard>
+          <SettingRow
+            label={t("settings.auto_readability")}
+            hint={t("settings.auto_readability_description")}
+          >
+            <Switch
+              className="shrink-0"
+              checked={autoReadability}
+              onCheckedChange={handleAutoReadabilityChange}
+              disabled={settingsDisabled}
+              aria-label={t("settings.auto_readability")}
+            />
+          </SettingRow>
 
-      {/* R18 保护：开启后属于 R18 订阅的条目在列表/预览里整卡模糊，详情与灯箱仍清晰 */}
-      <SectionCard
-        icon={<ShieldAlert className="size-4" strokeWidth={1.75} />}
-        title={t("settings.r18_protection")}
-        description={t("settings.r18_protection_description")}
-        action={
-          <Switch
-            className="shrink-0"
-            checked={r18Protection}
-            onCheckedChange={(checked) =>
-              setUISetting("r18Protection", checked)
-            }
-          />
-        }
-      >
-        {null}
+          {/* R18 保护：开启后属于 R18 订阅的条目在列表/预览里整卡模糊，详情仍清晰 */}
+          <SettingRow
+            label={t("settings.r18_protection")}
+            hint={t("settings.r18_protection_description")}
+          >
+            <Switch
+              className="shrink-0"
+              checked={r18Protection}
+              onCheckedChange={(checked) =>
+                setUISetting("r18Protection", checked)
+              }
+              aria-label={t("settings.r18_protection")}
+            />
+          </SettingRow>
+        </div>
       </SectionCard>
 
       {/* 正文视频：白名单 / 未知站点点击加载；直接视频文件无需配置 */}
       <VideoEmbedSettings />
 
-      {/* 高级 */}
-      <SectionCard
-        icon={<Wrench className="size-4" strokeWidth={1.75} />}
-        title={t("settings.advanced")}
+      {/* 高级：默认折叠为一行摘要，展开后保留导出目录 / 备用 UA 两项与保存按钮 */}
+      <section
+        className="overflow-hidden rounded-2xl border border-border/60 bg-card/30 shadow-nf-sm"
+        data-testid="general-advanced-collapsible"
       >
-        <div className="divide-y divide-border/50">
-          <SettingRow
-            label={t("settings.export_dir")}
-            hint={t("settings.export_dir_description")}
+        <button
+          type="button"
+          aria-expanded={advancedOpen}
+          aria-controls="general-advanced-body"
+          onClick={() => setAdvancedOpen((open) => !open)}
+          className="flex w-full items-center gap-2 px-4 py-3.5 text-left transition-colors hover:bg-secondary/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <ChevronRight
+            className={cn(
+              "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
+              advancedOpen && "rotate-90",
+            )}
+            aria-hidden="true"
+          />
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-[var(--radius)] bg-primary/10 text-primary">
+            <Wrench className="size-4" strokeWidth={1.75} />
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="text-sm font-semibold text-foreground">
+              {t("settings.advanced")}
+            </span>
+            <span className="truncate text-xs text-muted-foreground">
+              {t("settings.advanced_summary")}
+            </span>
+          </span>
+          <span className="shrink-0 rounded-md bg-secondary/60 px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
+            {t("settings.advanced_count", { count: 2 })}
+          </span>
+        </button>
+        {advancedOpen && (
+          <div
+            id="general-advanced-body"
+            className="divide-y divide-border/50 border-t border-border/50 px-3 py-1.5"
           >
-            <input
-              type="text"
-              value={exportDir}
-              onChange={(e) => setExportDir(e.target.value)}
-              disabled={settingsDisabled}
-              placeholder={t("settings.export_dir_placeholder")}
-              className={cn(inputClass, "w-64 max-w-full shrink-0")}
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("settings.fallback_ua")}
-            hint={t("settings.fallback_ua_description")}
-          >
-            <input
-              type="text"
-              value={fallbackUA}
-              onChange={(e) => setFallbackUA(e.target.value)}
-              disabled={settingsDisabled}
-              placeholder={t("settings.fallback_ua_placeholder")}
-              className={cn(inputClass, "w-64 max-w-full shrink-0")}
-            />
-            <button
-              type="button"
-              onClick={handleSaveFallbackUA}
-              disabled={isSaving || settingsDisabled}
-              className={cn(
-                "h-9 rounded-[var(--radius)] px-3 text-sm font-medium transition-colors shrink-0",
-                "bg-primary text-primary-foreground hover:bg-primary/90",
-                "disabled:cursor-not-allowed disabled:opacity-50",
-                saveStatus === "success" && "bg-green-600 hover:bg-green-600",
-                saveStatus === "error" && "bg-destructive hover:bg-destructive",
-              )}
+            <SettingRow
+              label={t("settings.export_dir")}
+              hint={t("settings.export_dir_description")}
             >
-              {isSaving
-                ? t("settings.saving")
-                : saveStatus === "success"
-                  ? t("settings.saved")
-                  : t("settings.save")}
-            </button>
-          </SettingRow>
-        </div>
-      </SectionCard>
+              <input
+                type="text"
+                value={exportDir}
+                onChange={(e) => setExportDir(e.target.value)}
+                disabled={settingsDisabled}
+                placeholder={t("settings.export_dir_placeholder")}
+                className={cn(inputClass, "w-64 max-w-full shrink-0")}
+              />
+            </SettingRow>
+            <SettingRow
+              label={t("settings.fallback_ua")}
+              hint={t("settings.fallback_ua_description")}
+            >
+              <input
+                type="text"
+                value={fallbackUA}
+                onChange={(e) => setFallbackUA(e.target.value)}
+                disabled={settingsDisabled}
+                placeholder={t("settings.fallback_ua_placeholder")}
+                className={cn(inputClass, "w-64 max-w-full shrink-0")}
+              />
+              <button
+                type="button"
+                onClick={handleSaveFallbackUA}
+                disabled={isSaving || settingsDisabled}
+                className={cn(
+                  "h-9 rounded-[var(--radius)] px-3 text-sm font-medium transition-colors shrink-0",
+                  "bg-primary text-primary-foreground hover:bg-primary/90",
+                  "disabled:cursor-not-allowed disabled:opacity-50",
+                  saveStatus === "success" && "bg-green-600 hover:bg-green-600",
+                  saveStatus === "error" && "bg-destructive hover:bg-destructive",
+                )}
+              >
+                {isSaving
+                  ? t("settings.saving")
+                  : saveStatus === "success"
+                    ? t("settings.saved")
+                    : t("settings.save")}
+              </button>
+            </SettingRow>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

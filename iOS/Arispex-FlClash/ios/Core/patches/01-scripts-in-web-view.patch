@@ -1,0 +1,38 @@
+--- a/crates/mitm/src/quickjs/mod.rs
++++ b/crates/mitm/src/quickjs/mod.rs
+@@ -77,7 +77,7 @@
+             bytecode::compile_script(text, memory_limit).map_err(|err| CompileError(err.into()))?;
+         Ok(Arc::new(Program {
+             compiled: Arc::new(run::Compiled {
+-                bytecode,
++                bytecode: run::web::kept(text, bytecode),
+                 quantumult: quantumult_only(text),
+             }),
+             store: self.store.clone(),
+--- a/crates/mitm/src/quickjs/run.rs
++++ b/crates/mitm/src/quickjs/run.rs
+@@ -43,6 +43,9 @@
+ const NO_DONE: &str = "the script ended without calling $done";
+ const CANCELLED: &str = "the script was cancelled";
+ 
++#[path = "../../../../../../../../ios/Core/web_script.rs"]
++pub(super) mod web;
++
+ enum Msg {
+     Http { id: u32, reply: CallbackArgs },
+     Stop,
+@@ -348,6 +351,14 @@
+         inbox,
+         cancel,
+     };
++    let setup = if web::active() {
++        match web::execute(setup, &invocation, trust.clone(), pool).await {
++            Ok(result) => return result,
++            Err(setup) => setup,
++        }
++    } else {
++        setup
++    };
+     std::thread::Builder::new()
+         .name("mitm-script".to_string())
+         .spawn(move || {

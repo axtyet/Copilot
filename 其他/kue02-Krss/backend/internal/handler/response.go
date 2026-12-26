@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/labstack/echo/v4"
 
@@ -29,6 +30,8 @@ func idPtrToString(id *int64) *string {
 
 type errorResponse struct {
 	Error string `json:"error"`
+	// ResetAt GitHub 限流时配额重置时间（RFC3339 UTC，可能缺失）；前端据此显示「预计何时恢复」。
+	ResetAt string `json:"resetAt,omitempty"`
 }
 
 type importStartedResponse struct {
@@ -57,7 +60,12 @@ func writeServiceError(c echo.Context, err error) error {
 	// 限流与「仓库/Release 不存在」要排在它前面：它们也 wrap 了 ErrUpdateCheckFailed，
 	// 但给用户的排查方向完全不同（一个是等会儿再试，一个是仓库配错了）。
 	case errors.Is(err, service.ErrUpdateRateLimited):
-		return c.JSON(http.StatusTooManyRequests, errorResponse{Error: "update check rate limited"})
+		resp := errorResponse{Error: "update check rate limited"}
+		var rateLimited *service.UpdateRateLimitedError
+		if errors.As(err, &rateLimited) && !rateLimited.ResetAt.IsZero() {
+			resp.ResetAt = rateLimited.ResetAt.UTC().Format(time.RFC3339)
+		}
+		return c.JSON(http.StatusTooManyRequests, resp)
 	// 仓库或 Release 不存在 → 404：前端按状态码就能分清「等会儿再试」和「配置有问题」，
 	// 不必去匹配错误文案（文案一改，前端会静默退回通用提示且两边都不报错）。
 	case errors.Is(err, service.ErrUpdateReleaseNotFound):
@@ -68,6 +76,10 @@ func writeServiceError(c echo.Context, err error) error {
 		return c.JSON(http.StatusConflict, errorResponse{Error: "update not managed"})
 	case errors.Is(err, service.ErrUpdateInProgress):
 		return c.JSON(http.StatusConflict, errorResponse{Error: "update in progress"})
+	case errors.Is(err, service.ErrUpdateNotInProgress):
+		return c.JSON(http.StatusConflict, errorResponse{Error: "no update in progress"})
+	case errors.Is(err, service.ErrUpdateCancelTooLate):
+		return c.JSON(http.StatusConflict, errorResponse{Error: "update cancel too late"})
 	case errors.Is(err, service.ErrUpdateBlocked):
 		return c.JSON(http.StatusConflict, errorResponse{Error: err.Error()})
 	case errors.Is(err, service.ErrUpdateCheckFailed):

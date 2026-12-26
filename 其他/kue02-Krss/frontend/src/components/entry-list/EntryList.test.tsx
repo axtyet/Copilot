@@ -6,7 +6,7 @@ import {
   fireEvent,
   screen,
 } from "@testing-library/react";
-import type { Entry } from "@/types/api";
+import type { Entry, ListViewType } from "@/types/api";
 import { useFilterViewStore } from "@/stores/filter-view-store";
 import { resetDeferredRemovals } from "./deferred-removal";
 
@@ -1263,6 +1263,34 @@ describe("EntryList translation scheduling", () => {
     const desktopText = screen.getByText("entry_list.no_articles");
     expect(desktopText.parentElement!.className).not.toContain("min-h-[calc(var(--app-dvh)");
   });
+
+  const emptyStateCases: Array<[ListViewType, string]> = [
+    ["article", "entry_list.no_articles"],
+    ["picture", "entry_list.no_pictures"],
+    ["notification", "entry_list.no_notifications"],
+    ["social", "entry_list.no_social"],
+    ["video", "entry_list.no_videos"],
+    ["podcast", "entry_list.no_podcasts"],
+    ["recommended", "recommended.empty"],
+  ];
+
+  it.each(emptyStateCases)(
+    "空列表时按视图类型显示对应空态文案：%s",
+    (contentType, expectedMessageKey) => {
+      vi.mocked(useEntriesInfinite).mockReturnValue({
+        data: { pages: [{ entries: [], hasMore: false }] },
+        fetchNextPage: vi.fn(),
+        hasNextPage: false,
+        isFetchingNextPage: false,
+        isLoading: false,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+
+      render(<EntryList {...defaultProps} contentType={contentType} />);
+
+      expect(screen.getByText(expectedMessageKey)).toBeDefined();
+    },
+  );
 
   it("移动端（window 滚动）也能测出可视区，标「顶部到可视区最后一条」未读", async () => {
     // 移动端走 document 滚动：容器自身不滚、容器 top 随内容同幅上移，

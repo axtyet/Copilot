@@ -92,6 +92,11 @@
     <string name="quality_ok">网络一般</string>
     <string name="quality_slow">网络较慢</string>
     <string name="quality_down">连不上</string>
+    <string name="quality_timeout">超时</string>
+    <string name="delay_refused">拒绝连接</string>
+    <string name="delay_dns">域名解析失败</string>
+    <string name="delay_tls">TLS 握手失败</string>
+    <string name="delay_closed">服务器断开了连接</string>
     <string name="latency_ms">延迟 %1$s ms</string>
     <string name="all">全部</string>
     <string name="lines_subtitle">选择从哪里上网。一般离你越近越快。</string>
@@ -239,6 +244,11 @@
     <string name="pol_detail_ms">成功时平均 %1$s 毫秒。</string>
     <string name="pol_detail_no_ms">最近没有成功的结果，没有平均耗时。</string>
     <string name="pol_last_switch">%1$s：%2$s → %3$s</string>
+    <string name="pol_first_pick">%1$s：选用 %2$s</string>
+    <string name="pol_first_health">它最先通过健康检查</string>
+    <string name="pol_first_connect">启动时它最先连上</string>
+    <string name="pol_switch_tested">%1$s 尚未测试，%2$s 测试正常</string>
+    <string name="pol_switch_speed_test">%1$s 在测速中最快</string>
     <string name="pol_switch_better">%1$s 的分数明显高于 %2$s</string>
     <string name="pol_switch_down_check">%1$s 不可用：测速失败</string>
     <string name="pol_switch_down">%1$s 不可用</string>

@@ -21,7 +21,6 @@ import { useImageDimensionsStore } from "@/stores/image-dimensions-store";
 import { SelectableEntryRow } from "@/components/entry-list/SelectableEntryRow";
 import { PictureItem } from "./PictureItem";
 import { PictureHoverList } from "@/components/picture-hover/PictureHoverList";
-import { PictureWall } from "@/components/picture-wall/PictureWall";
 import { useAISettings } from "@/hooks/useAISettings";
 import { useReadDecisionSetting } from "@/hooks/useReadDecisionSetting";
 import { useListTitleTranslations } from "@/hooks/useListTitleTranslations";
@@ -40,6 +39,7 @@ import {
 import { getProxiedImageUrl } from "@/lib/image-proxy";
 import { EntryListHeader } from "@/components/entry-list/EntryListHeader";
 import { MobileDocumentHeader } from "@/components/layout/MobileDocumentHeader";
+import { MobilePullToRefresh } from "@/components/mobile/MobilePullToRefresh";
 import { useEntryListScrollSurface } from "@/components/entry-list/scroll-surface";
 import { useViewRefresh } from "@/hooks/useViewRefresh";
 import type { LightboxGalleryItem } from "@/stores/lightbox-store";
@@ -52,6 +52,8 @@ interface PictureMasonryProps {
   onToggleUnreadOnly: () => void;
   onMarkAllRead: () => void;
   isMobile?: boolean;
+  /** 移动端详情打开时关闭下拉刷新，避免详情里的手势误触发列表刷新 */
+  isActive?: boolean;
   onMenuClick?: () => void;
   isTablet?: boolean;
   onToggleSidebar?: () => void;
@@ -184,6 +186,7 @@ export function PictureMasonry({
   onToggleUnreadOnly,
   onMarkAllRead,
   isMobile,
+  isActive = true,
   onMenuClick,
   isTablet,
   onToggleSidebar,
@@ -229,47 +232,41 @@ export function PictureMasonry({
 
   // 图片视图排布：网格档一律按原图比例（原先的「正方格」样式已按用户要求删除）
   const pictureLayout = useUISettingKey("pictureLayout");
-  // 28-7：档位收敛为两档（grid / hover），31-1 又增「照片墙」
-  const resolvedLayout: "grid" | "hover" | "wall" =
+  // 档位收敛为两档（grid / hover）；旧 wall / masonry 等脏值由 resolvePictureLayout 归一为 grid
+  const resolvedLayout: "grid" | "hover" =
     resolvePictureLayout(pictureLayout);
   /** 多图叠加（默认开）：网格档下 开 = 多图条目叠成一摞；关 = 每条图片逐张铺开 */
   const pictureMultiStack = useUISettingKey("pictureMultiStack");
   /** 第三档：hover-img（复用 obsidianui 组件），走普通列表而不是瀑布流虚拟滚动 */
   const isHover = resolvedLayout === "hover";
-  /** 第四档（31-1）：照片墙（obsidianui art-gallery，three.js）——铺照片本身、不按条目分组 */
-  const isWall = resolvedLayout === "wall";
-  /** 28-6：顶栏那颗档位切换（用户要求图片视图也加一个，三档循环） */
+  /** 28-6：顶栏那颗档位切换（用户要求图片视图也加一个，两档循环） */
   const { setPictureLayout } = useUISettingActions();
   /** 28-7a：悬停大图档的尺寸预设（行高 / 浮块大小，用户要求可设置） */
   const hoverRowHeight = useUISettingKey("hoverRowHeight");
   const hoverImageSize = useUISettingKey("hoverImageSize");
   /**
    * 实验布局批：图片可切换档位（按实验可见性过滤）。
-   * 常规只有「网格」；hover/wall 是实验档，仅当实验入口可见（或当前正选中它）才出现在循环里。
+   * 常规只有「网格」；hover 是实验档，仅当实验入口可见（或当前正选中它）才出现在循环里。
    * 若只剩网格一档 → 顶栏不渲染切换按钮（EntryListHeader 据 order.length>1 判断）。
    * 注意：已选中的实验布局仍照常渲染（这里只影响「入口」与循环，不影响 resolvedLayout）。
    */
   const expVisibility = resolveExperimentalLayoutVisibility({
     experimentalFeaturesEnabled: useUISettingKey("experimentalFeaturesEnabled"),
     experimentalPictureHover: useUISettingKey("experimentalPictureHover"),
-    experimentalPictureWall: useUISettingKey("experimentalPictureWall"),
-    experimentalArticleHover: useUISettingKey("experimentalArticleHover"),
     experimentalArticleRows: useUISettingKey("experimentalArticleRows"),
   });
   // 实验布局批：图片可切换档位严格按实验可见性生成（关闭即隐藏，不因当前正选中而泄漏）。
-  // 常规只有「网格」；hover/wall 仅在对应实验开关打开时进入循环。
+  // 常规只有「网格」；hover 仅在对应实验开关打开时进入循环。
   // 已选中的实验布局仍照常渲染——入口隐藏不影响 resolvedLayout。
   const showPictureHover = expVisibility.pictureHover;
-  const showPictureWall = expVisibility.pictureWall;
-  const pictureLayoutOrder = useMemo<Array<"grid" | "hover" | "wall">>(() => {
-    const order: Array<"grid" | "hover" | "wall"> = ["grid"];
+  const pictureLayoutOrder = useMemo<Array<"grid" | "hover">>(() => {
+    const order: Array<"grid" | "hover"> = ["grid"];
     if (showPictureHover) order.push("hover");
-    if (showPictureWall) order.push("wall");
     return order;
-  }, [showPictureHover, showPictureWall]);
+  }, [showPictureHover]);
   const handleTogglePictureLayout = useCallback(() => {
-    // 28-7 / 31-1：在「可见档位」里循环（网格 → 悬停大图 → 照片墙 → 网格）。
-    // 实验布局批：hover/wall 未启用时循环里只有更少档；只剩一档则不切。
+    // 在「可见档位」里循环（网格 → 悬停大图 → 网格）。
+    // 实验布局批：hover 未启用时循环里只有一档；只剩一档则不切。
     const idx = Math.max(
       0,
       pictureLayoutOrder.findIndex((l) => l === resolvedLayout),
@@ -321,13 +318,13 @@ export function PictureMasonry({
 
   const entries = useMemo(() => flattenUniqueEntries(data?.pages), [data]);
 
-  /** 只对网格档（VirtuosoMasonry）生效：hover / 照片墙仍按「一条目一项」 */
+  /** 只对网格档（VirtuosoMasonry）生效：悬停大图档仍按「一条目一项」 */
   const stackMultiImage =
     resolvedLayout === "grid" && pictureMultiStack !== false;
 
   /**
    * 每个条目的两套原始图片地址（缩略图优先 / 原图优先）：只在网格档算，
-   * hover / 照片墙档由各自组件自己铺图，这里不白解析正文。
+   * 悬停大图档由对应组件自己铺图，这里不白解析正文。
    * - sources.thumbnailFirst：叠加卡封面用（保留缩略图，不放大格子里的小图流量）；
    * - sources.preferOriginal：逐张展开与灯箱画廊用（同图有原图变体时取原图）。
    * 按条目缓存：标已读等乐观更新换了条目对象、正文没变时直接复用上次解析结果。
@@ -398,7 +395,7 @@ export function PictureMasonry({
     const next: MasonryItem[] = [];
     for (const entry of entries) {
       const feed = feedsMap.get(entry.feedId);
-      // hover / 照片墙：保持一条目一项（各自内部自己铺全部图片）
+      // 悬停大图：保持一条目一项（由对应组件自己铺全部图片）
       if (resolvedLayout !== "grid") {
         next.push({
           entry,
@@ -466,7 +463,7 @@ export function PictureMasonry({
 
   /**
    * hover 档的 R18 保护：这一档直接把条目标题与正文原图铺出来（PictureHoverList
-   * 不做模糊），所以 R18 订阅若混进来会原样清晰露出。与 PictureWall 同一套处理：
+   * 不做模糊），所以 R18 订阅若混进来会原样清晰露出：
    * 把 R18 条目整条剔除，记下被隐藏数量用于视图顶部提示。
    */
   const r18Protection = useUISettingKey("r18Protection");
@@ -669,8 +666,7 @@ export function PictureMasonry({
 
   // 实验布局批：当前正用着已停用的实验布局 —— 保留渲染，但给一条「切回常规」逃生条
   const disabledExperimentNotice =
-    (resolvedLayout === "hover" && !expVisibility.pictureHover) ||
-    (resolvedLayout === "wall" && !expVisibility.pictureWall);
+    resolvedLayout === "hover" && !expVisibility.pictureHover;
 
   return (
     <div
@@ -707,6 +703,14 @@ export function PictureMasonry({
           onSearchClick={onSearchClick}
         />
       </MobileDocumentHeader>
+
+      <MobilePullToRefresh
+        enabled={Boolean(usesDocumentScroll && isActive)}
+        isRefreshing={isRefreshing}
+        onRefresh={onRefresh}
+        progressTotal={isRefreshing ? refreshTotal : 0}
+        progressCompleted={refreshCompleted}
+      />
 
       {disabledExperimentNotice && (
         <div className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
@@ -747,14 +751,6 @@ export function PictureMasonry({
           >
             <EmptyState />
           </div>
-        ) : isReady && isWall ? (
-          /* 31-1：照片墙铺满内容区（不做 p-4 内边距 —— 原件是整块 WebGL 画布） */
-          <PictureWall
-            items={items}
-            className={
-              usesDocumentScroll ? "h-[70vh] min-h-96 w-full" : "h-full w-full"
-            }
-          />
         ) : isReady && isHover ? (
           <div className={cn("p-4", !usesDocumentScroll && "h-full overflow-auto")}>
             {hiddenHoverCount > 0 && (
@@ -810,7 +806,7 @@ function EmptyState() {
   return (
     <div className="flex h-full w-full flex-1 flex-col items-center justify-center gap-2 text-muted-foreground opacity-60">
       <ImageOff className="size-16" strokeWidth={1.5} />
-      <p className="text-sm">{t("entry_list.no_articles")}</p>
+      <p className="text-sm">{t("entry_list.no_pictures")}</p>
     </div>
   );
 }

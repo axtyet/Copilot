@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+
 import 'package:path/path.dart' as p;
 
 import '../../../core/presentation/television_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
 import '../../../domain/app_failure.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/app_cover_image.dart';
 import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/page_tab_style.dart';
@@ -219,9 +221,10 @@ final class _DownloadsScreenState extends ConsumerState<_DownloadsContent> {
       context,
       active: WorkspaceActivity.isActive(context),
     );
-    final (initialized, failure) = ref.watch(
+    final (initialized, failure, ordinaryFallback) = ref.watch(
       downloadControllerProvider.select(
-        (state) => (state.initialized, state.failure),
+        (state) =>
+            (state.initialized, state.failure, state.hasOrdinaryFallback),
       ),
     );
     final structure = ref.watch(
@@ -303,38 +306,43 @@ final class _DownloadsScreenState extends ConsumerState<_DownloadsContent> {
                 icon: const Icon(Icons.settings_outlined),
               ),
             ];
-            final tabs = ScrollConfiguration(
-              behavior: const SmoothScrollBehavior(horizontalMouseWheel: true),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: PagingTabStrip<bool>(
-                  tabs: const [false, true],
-                  value: _completed,
-                  onSelected: (value) => setState(() => _completed = value),
-                  filledSelection: integrated,
-                  spacing: integrated ? 1 : 3,
-                  unselectedColor: integrated
-                      ? theme.colorScheme.onSurfaceVariant
-                      : null,
-                  buttonStyle: integrated
-                      ? PageTabStyle.integratedButtonStyle(context)
-                      : PageTabStyle.buttonStyle(context),
-                  labelBuilder: (context, completedTab) => Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      PageTabStyle.label(
-                        completedTab ? '已完成' : '队列',
-                        icon: completedTab
-                            ? Icons.download_done_rounded
-                            : Icons.downloading_rounded,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        '${completedTab ? structure.completed.length : structure.queued.length}',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ],
+            final tabs = ContentTransition.arrival(
+              part: ArrivalPart.header,
+              child: ScrollConfiguration(
+                behavior: const SmoothScrollBehavior(
+                  horizontalMouseWheel: true,
+                ),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: PagingTabStrip<bool>(
+                    tabs: const [false, true],
+                    value: _completed,
+                    onSelected: (value) => setState(() => _completed = value),
+                    filledSelection: integrated,
+                    spacing: integrated ? 1 : 3,
+                    unselectedColor: integrated
+                        ? theme.colorScheme.onSurfaceVariant
+                        : null,
+                    buttonStyle: integrated
+                        ? PageTabStyle.integratedButtonStyle(context)
+                        : PageTabStyle.buttonStyle(context),
+                    labelBuilder: (context, completedTab) => Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        PageTabStyle.label(
+                          completedTab ? '已完成' : '队列',
+                          icon: completedTab
+                              ? Icons.download_done_rounded
+                              : Icons.downloading_rounded,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          '${completedTab ? structure.completed.length : structure.queued.length}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -403,18 +411,25 @@ final class _DownloadsScreenState extends ConsumerState<_DownloadsContent> {
           },
         ),
         const Divider(height: 1),
-        if (_completed)
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: PagingTabStrip<DownloadCategory>(
-              tabs: DownloadCategory.values,
-              value: _category,
-              buttonStyle: PageTabStyle.buttonStyle(context, fontSize: 14),
-              onSelected: (category) => setState(() => _category = category),
-              labelBuilder: (_, category) => Text(category.label),
-            ),
-          ),
+        AppReveal(
+          child: !_completed
+              ? null
+              : SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: PagingTabStrip<DownloadCategory>(
+                    tabs: DownloadCategory.values,
+                    value: _category,
+                    buttonStyle: PageTabStyle.buttonStyle(
+                      context,
+                      fontSize: 14,
+                    ),
+                    onSelected: (category) =>
+                        setState(() => _category = category),
+                    labelBuilder: (_, category) => Text(category.label),
+                  ),
+                ),
+        ),
         Expanded(
           child: LayoutBuilder(
             builder: (context, constraints) {
@@ -520,6 +535,8 @@ final class _DownloadsScreenState extends ConsumerState<_DownloadsContent> {
                     return Column(
                       key: const ValueKey(2),
                       children: [
+                        if (!_completed && ordinaryFallback)
+                          const Text('部分下载已切回普通线路，可能消耗通用流量'),
                         if (!initialized)
                           const SizedBox(
                             height: 260,
@@ -780,25 +797,29 @@ final class _DownloadTaskCard extends StatelessWidget {
     final transferDetails = _DownloadTransferDetails(
       taskId: task.id,
       showSpeed: task.status == DownloadStatus.downloading,
-      badge: DecoratedBox(
-        decoration: BoxDecoration(
-          color: statusBackground,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(statusIcon, size: 14, color: statusColor),
-              const SizedBox(width: 5),
-              Text(
-                status,
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: statusColor,
+      badge: ContentTransition(
+        identity: task.status,
+        motion: ContentMotion.label,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: statusBackground,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(statusIcon, size: 14, color: statusColor),
+                const SizedBox(width: 5),
+                Text(
+                  status,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: statusColor,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

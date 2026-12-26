@@ -1,0 +1,330 @@
+--- a/crates/config/src/mitm/pattern.rs
++++ b/crates/config/src/mitm/pattern.rs
+@@ -165,13 +165,16 @@
+ /// A line's regex as fancy-regex takes it. ICU (Apple's NSRegularExpression) and ECMAScript
+ /// read `\cX` as the control character X & 0x1F, which fancy-regex rejects as an escape.
+ pub fn regex_source(pattern: &str) -> Cow<'_, str> {
+-    if !pattern.contains("\\c") {
++    const TOUCHED: [&str; 8] = ["\\c", "\\i", "\\w-", "\\d-", "\\s-", "\\W-", "\\D-", "\\S-"];
++    if !TOUCHED.iter().any(|part| pattern.contains(part)) {
+         return Cow::Borrowed(pattern);
+     }
++    let mut class = false;
+     let mut out = String::with_capacity(pattern.len());
+     let mut chars = pattern.chars().peekable();
+     while let Some(c) = chars.next() {
+         if c != '\\' {
++            class = c == '[' || class && c != ']';
+             out.push(c);
+             continue;
+         }
+@@ -182,9 +185,14 @@
+                 }
+                 None => out.push_str("\\c"),
+             },
++            Some('i') => out.push('i'),
+             Some(next) => {
+                 out.push('\\');
+                 out.push(next);
++                // No range starts at `\w`: the hyphen after it is one of the class.
++                if class && "wdsWDS".contains(next) && chars.next_if_eq(&'-').is_some() {
++                    out.push_str("\\-");
++                }
+             }
+             None => out.push('\\'),
+         }
+--- a/crates/config/src/mitm/script.rs
++++ b/crates/config/src/mitm/script.rs
+@@ -4,7 +4,7 @@
+ use super::heads::{HeadConditionsDef, REQUEST_HEAD, RESPONSE_HEAD};
+ use super::issue::LineError;
+ use super::pattern::check_pattern;
+-use super::text::{quote, split_fields};
++use super::text::quote;
+ 
+ pub const EVENT_NETWORK_CHANGED: &str = "network-changed";
+ pub const EVENT_ENGINE_STARTED: &str = "engine-started";
+@@ -209,7 +209,7 @@
+         }
+         ScriptKind::Generic | ScriptKind::Rule | ScriptKind::Dns => {}
+     }
+-    if let Some(text) = params.get("timeout") {
++    if let Some(text) = params.get("timeout").filter(|text| !text.is_empty()) {
+         let seconds = text
+             .parse::<f64>()
+             .ok()
+@@ -241,7 +241,7 @@
+         self.requires_body = script_bool(params, "requires-body")?;
+         self.body_mode = ScriptBodyMode::binary_if(script_bool(params, "binary-body-mode")?);
+         self.full_header = script_bool(params, "full-header-mode")?;
+-        if let Some(text) = params.get("max-size") {
++        if let Some(text) = params.get("max-size").filter(|text| !text.is_empty()) {
+             let size = text
+                 .parse::<i64>()
+                 .ok()
+@@ -288,29 +288,27 @@
+ 
+ /// Files the value after the type where Surge's form keeps it.
+ fn split_legacy_script(kind: &str, rest: &str) -> Result<(String, String, Params), LineError> {
+-    let fields = split_fields(rest)?;
+-    let mut value = String::new();
+-    let mut from = 0;
+-    if let Some(first) = fields.first() {
++    let rest = rest.trim();
++    // An argument fills a cron expression in unquoted, its fields apart.
++    let options = next_option(rest, 0).map_or(rest.len(), |option| option.at);
++    let end = if let Some(quoted) = rest.strip_prefix('"') {
++        quoted
++            .match_indices('"')
++            .find(|(at, _)| {
++                let after = quoted.get(at + 1..).and_then(|rest| rest.chars().next());
++                after.is_none_or(|c| c == ',' || c.is_whitespace())
++            })
++            .map_or(rest.len(), |(at, _)| at + 2)
++    } else if kind == "cron" {
++        options
++    } else {
++        let field = rest.find(char::is_whitespace).unwrap_or(rest.len());
+         let http = kind == "http-request" || kind == "http-response";
+-        if http || !first.text.contains('=') {
+-            value = first.text.clone();
+-            from = first.to;
+-            // An argument fills a cron expression in unquoted, its fields apart.
+-            if kind == "cron" {
+-                for field in fields
+-                    .iter()
+-                    .skip(1)
+-                    .take_while(|field| !field.text.contains('='))
+-                {
+-                    value.push(' ');
+-                    value.push_str(&field.text);
+-                    from = field.to;
+-                }
+-            }
+-        }
+-    }
+-    let mut params = script_params(rest.get(from..).unwrap_or_default())?;
++        if http { field } else { field.min(options) }
++    };
++    let (value, options) = rest.split_at_checked(end).unwrap_or((rest, ""));
++    let value = unquoted(value.trim().trim_end_matches(','));
++    let mut params = legacy_params(options);
+     let mut name = params.get("tag").cloned().unwrap_or_default();
+     let mut kind = kind.to_string();
+     match kind.as_str() {
+@@ -339,26 +337,128 @@
+     Ok((name, kind, params))
+ }
+ 
++const LEGACY_OPTIONS: [&str; 20] = [
++    "script-path",
++    "requires-body",
++    "binary-body-mode",
++    "timeout",
++    "tag",
++    "argument",
++    "enable",
++    "enabled",
++    "img-url",
++    "debug",
++    "max-size",
++    "script-update-interval",
++    "full-header-mode",
++    "wake-system",
++    "ability",
++    "engine",
++    "argument-json",
++    "event-name",
++    REQUEST_HEAD,
++    RESPONSE_HEAD,
++];
++
++struct LegacyOption {
++    key: &'static str,
++    at: usize,
++    value: usize,
++}
++
++/// The next `key =` at the start of a word, commas between options being left out at times.
++fn next_option(text: &str, from: usize) -> Option<LegacyOption> {
++    let bytes = text.as_bytes();
++    (from..bytes.len()).find_map(|at| {
++        let word = at == 0
++            || bytes
++                .get(at - 1)
++                .is_some_and(|b| matches!(b, b' ' | b'\t' | b','));
++        let rest = text.get(at..).filter(|_| word)?;
++        LEGACY_OPTIONS.into_iter().find_map(|key| {
++            let head = rest.get(..key.len())?;
++            let tail = rest.get(key.len()..)?;
++            let value = tail.trim_start().strip_prefix('=')?;
++            head.eq_ignore_ascii_case(key).then(|| LegacyOption {
++                key,
++                at,
++                value: text.len() - value.len(),
++            })
++        })
++    })
++}
++
++/// Loon's options, each value running to the next option: a tag may hold commas, and a quoted
++/// argument quotes of its own.
++fn legacy_params(text: &str) -> Params {
++    let mut params = Params::new();
++    let mut next = next_option(text, 0);
++    while let Some(LegacyOption { key, value, .. }) = next {
++        let rest = text.get(value..).unwrap_or_default();
++        let blank = rest.len() - rest.trim_start().len();
++        let quoted = rest.trim_start().strip_prefix('"').and_then(|inner| {
++            inner.match_indices('"').find_map(|(at, _)| {
++                let after = inner.get(at + 1..)?;
++                let free = after.trim_start_matches([' ', '\t', ',']);
++                (free.is_empty() || next_option(free, 0).is_some_and(|option| option.at == 0))
++                    .then_some(value + blank + at + 2)
++            })
++        });
++        next = next_option(text, quoted.unwrap_or(value));
++        let end = next.as_ref().map_or(text.len(), |option| option.at);
++        let mut value = text.get(value..end).unwrap_or_default().trim();
++        value = value.trim_end_matches(',').trim_end();
++        if !matches!(key, "tag" | "argument") && !value.starts_with('"') {
++            value = value.split([',', ' ', '\t']).next().unwrap_or_default();
++        }
++        params.insert(key.to_string(), unquoted(value));
++    }
++    params
++}
++
++fn unquoted(value: &str) -> String {
++    let inner = value
++        .strip_prefix('"')
++        .and_then(|value| value.strip_suffix('"'));
++    inner.map_or_else(|| value.to_string(), |inner| inner.replace("\\\"", "\""))
++}
++
+ /// Splits on the commas outside quotes, groups and character classes, so an
+ /// unquoted `{1,3}` or Loon's `argument=[{a},{b}]` stays one value.
+ fn script_params(text: &str) -> Result<Params, LineError> {
+     let mut params = Params::new();
++    let mut last = String::new();
+     let mut add = |item: &str| -> Result<(), LineError> {
+         let item = item.trim();
+         if item.is_empty() {
+             return Ok(());
+         }
+-        let (key, value) = item
+-            .split_once('=')
+-            .ok_or_else(|| LineError::syntax(format!("expected key=value, got {}", quote(item))))?;
++        let Some((key, value)) = item.split_once('=') else {
++            if item == EVENT_NETWORK_CHANGED {
++                params.insert("event-name".to_string(), item.to_string());
++                return Ok(());
++            }
++            // The rest of a value whose commas were left unquoted; else a flag, such as `debug`.
++            if matches!(last.as_str(), "cronexp" | "argument" | "tag")
++                && let Some(value) = params.get_mut(&last)
++            {
++                value.push(',');
++                value.push_str(item);
++            }
++            return Ok(());
++        };
+         let mut value = value.trim().to_string();
+         if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+             value = value
+                 .get(1..value.len() - 1)
+                 .unwrap_or_default()
+                 .replace("\\\"", "\"");
++        } else if value.matches('"').count() == 1 && value.starts_with('"') {
++            // A quote never closed.
++            value.remove(0);
+         }
+-        params.insert(key.trim().to_ascii_lowercase(), value);
++        last = key.trim().to_ascii_lowercase();
++        params.insert(last.clone(), value);
+         Ok(())
+     };
+     let bytes = text.as_bytes();
+@@ -389,9 +489,6 @@
+         }
+         i += 1;
+     }
+-    if quoted {
+-        return Err(LineError::syntax("unclosed quote"));
+-    }
+     add(text.get(from.min(text.len())..).unwrap_or_default())?;
+     Ok(params)
+ }
+--- a/crates/config/src/mitm/text.rs
++++ b/crates/config/src/mitm/text.rs
+@@ -63,8 +63,8 @@
+     pub to: usize,
+ }
+ 
+-/// Splits on spaces and keeps a double-quoted run, which may start inside a field as in
+-/// `data="{}"`, in one field without its quotes. Inside quotes only `\"` is unescaped, so a
++/// Splits on spaces and keeps a quoted run, which starts a field or its value as in
++/// `data="{}"`, in one field without its quotes; any other quote is text. Inside quotes only `\"` is unescaped, so a
+ /// regex keeps its backslashes. Modules written for Surge rely on two more readings: a value
+ /// after `=` runs to the quote before a space or the line's end, keeping the quotes of the
+ /// JSON inside it (`data="{"k":1}"`), and a field that starts with a quote not closed before
+@@ -80,6 +80,7 @@
+         }
+         let literal = bytes.get(i) == Some(&b'"') && !closes_before_space(bytes, i + 1);
+         let mut text = Vec::new();
++        let mut mark = b'"';
+         let mut quoted = false;
+         let mut value = false;
+         while let Some(&c) = bytes.get(i) {
+@@ -89,10 +90,15 @@
+                 continue;
+             }
+             let ends_value = || matches!(bytes.get(i + 1), None | Some(b' ' | b'\t'));
+-            if c == b'"' && !literal && !quoted {
++            let opens = matches!(c, b'"' | b'\'') && !literal && !quoted;
++            if opens
++                && (text.is_empty() || ends_key(&text))
++                && (c == b'"' || closes_a_field(bytes, i + 1, !text.is_empty()))
++            {
+                 quoted = true;
+-                value = text.last() == Some(&b'=');
+-            } else if c == b'"' && quoted && (!value || ends_value()) {
++                mark = c;
++                value = !text.is_empty();
++            } else if c == mark && quoted && (!value || ends_value()) {
+                 quoted = false;
+             } else if !quoted && (c == b' ' || c == b'\t') {
+                 break;
+@@ -112,6 +118,32 @@
+     Ok(fields)
+ }
+ 
++/// Whether `text` is all of a `key=`.
++fn ends_key(text: &[u8]) -> bool {
++    text.split_last().is_some_and(|(last, key)| {
++        *last == b'='
++            && !key.is_empty()
++            && key
++                .iter()
++                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(b))
++    })
++}
++
++/// Whether a single-quoted run starting at `from` ends its field: at its first quote, or for a
++/// value at any. An apostrophe with no partner is text.
++fn closes_a_field(bytes: &[u8], mut from: usize, value: bool) -> bool {
++    while let Some(&c) = bytes.get(from) {
++        if c == b'\'' {
++            let ends = matches!(bytes.get(from + 1), None | Some(b' ' | b'\t'));
++            if ends || !value {
++                return ends;
++            }
++        }
++        from += 1;
++    }
++    false
++}
++
+ /// Whether the quoted run starting at `from` ends at its first unescaped quote, with a space
+ /// or the line's end after it; a run with no quote left is unclosed, and reads as quoted so
+ /// that it fails.

@@ -1,4 +1,5 @@
 import '../../../shared/ui/workspace_link.dart';
+import '../../../shared/ui/app_transitions.dart';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -274,9 +275,11 @@ final class _ArticleContent extends StatelessWidget {
           if (hasAuthor) const SizedBox(height: 12),
           Semantics(
             header: true,
-            child: Text(
-              document.title,
-              style: PostCardSurface.titleStyleOf(context, inDetail: true),
+            child: ContentTransition.arrival(
+              child: Text(
+                document.title,
+                style: PostCardSurface.titleStyleOf(context, inDetail: true),
+              ),
             ),
           ),
         ],

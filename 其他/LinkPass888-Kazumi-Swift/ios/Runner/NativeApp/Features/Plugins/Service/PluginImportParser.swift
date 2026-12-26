@@ -1,13 +1,3 @@
-//
-//  PluginImportParser.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/services/plugin/plugin_import_parser.dart。
-//
-//  支持三种导入来源：JSON 对象 / JSON 数组、字符串数组（元素为 kazumi:// 链接）、
-//  以及混在任意文本里的 kazumi:// 链接。规则按名称去重（后者覆盖前者）。
-//
-
 import Foundation
 
 struct PluginImportParseResult: Sendable {
@@ -19,7 +9,6 @@ struct PluginImportParseResult: Sendable {
 }
 
 enum PluginImportParser {
-    /// 对应 `^[A-Za-z0-9+/_=%\-\s]+`：链接 payload 只截取这些字符。
     private static func payloadPrefix(_ raw: String) -> String? {
         var result = ""
         for char in raw {
@@ -28,7 +17,6 @@ enum PluginImportParser {
             guard allowed else { break }
             result.append(char)
         }
-        // Dart 的 trimRight 只去掉尾部空白，这里保持相同语义。
         while let last = result.last, last.isWhitespace {
             result.removeLast()
         }
@@ -47,7 +35,6 @@ enum PluginImportParser {
         do {
             decodedJSON = try JSONValue.decode(value)
         } catch {
-            // 非 JSON：下面按规则链接解析。
         }
 
         if let decodedJSON {
@@ -74,7 +61,6 @@ enum PluginImportParser {
             }
         }
 
-        // 与 Dart 的 LinkedHashMap 一致：保留首次出现的顺序，后出现的同规则覆盖内容。
         var order: [String] = []
         var unique: [String: Plugin] = [:]
         var duplicateCount = 0
@@ -99,7 +85,6 @@ enum PluginImportParser {
         guard let payload = payloadPrefix(rawPayload) else {
             throw PluginImportError.missingPayload
         }
-        // 聊天软件常在链接后接正文，从最长的候选开始尝试，逐步缩短。
         var candidates: [String] = [payload]
         for whitespaceIndex in payload.indices where payload[whitespaceIndex].isWhitespace {
             let candidate = String(payload[payload.startIndex..<whitespaceIndex])

@@ -1,0 +1,212 @@
+--- a/crates/common/src/intercept.rs
++++ b/crates/common/src/intercept.rs
+@@ -127,6 +127,7 @@
+     Declined {
+         stream: BoxStream,
+         head: bytes::Bytes,
++        protocol: Option<crate::meta::AppProtocol>,
+     },
+ }
+ 
+--- a/crates/common/src/meta.rs
++++ b/crates/common/src/meta.rs
+@@ -255,6 +255,13 @@
+     pub user_agent: Option<Box<str>>,
+ }
+ 
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AppProtocol {
++    Tls,
++    Http,
++    Other,
++}
++
+ /// Filled in as routing progresses, each item computed at most once.
+ #[derive(Clone, Debug, Default)]
+ pub struct RouteState {
+@@ -268,6 +275,7 @@
+     pub special_rules: Option<Arc<str>>,
+     pub rematch_name: Option<Arc<str>>,
+     pub http: Option<Arc<HttpFacts>>,
++    pub protocol: Option<AppProtocol>,
+     /// The verdicts of the rule scripts asked so far, by the program's index of each script.
+     pub scripts: Vec<(u32, bool)>,
+ }
+--- a/crates/config/src/mitm/module/rule.rs
++++ b/crates/config/src/mitm/module/rule.rs
+@@ -522,6 +522,8 @@
+             let network = match payload.trim().to_ascii_uppercase().as_str() {
+                 "TCP" => "TCP",
+                 "UDP" => "UDP",
++                "TLS" => "TLS",
++                "HTTP" => "HTTP",
+                 "QUIC" if nested => "UDP",
+                 _ => return Err((IgnoreReason::RuleType, Some(format!("PROTOCOL,{payload}")))),
+             };
+--- a/crates/config/src/rule.rs
++++ b/crates/config/src/rule.rs
+@@ -15,6 +15,8 @@
+ pub enum NetworkKind {
+     Tcp,
+     Udp,
++    Tls,
++    Http,
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -620,6 +622,8 @@
+         "NETWORK" => match payload.to_uppercase().as_str() {
+             "TCP" => Cond::Network(NetworkKind::Tcp),
+             "UDP" => Cond::Network(NetworkKind::Udp),
++            "TLS" => Cond::Network(NetworkKind::Tls),
++            "HTTP" => Cond::Network(NetworkKind::Http),
+             _ => {
+                 return Err(ConfigError::new("unsupported network type, only TCP/UDP"));
+             }
+--- a/crates/mitm/src/engine.rs
++++ b/crates/mitm/src/engine.rs
+@@ -9,6 +9,7 @@
+ use async_trait::async_trait;
+ use concord_common::intercept::{ConnInterceptor, InterceptFlow, Offer, UpstreamDialer};
+ use concord_common::mesh::Refused;
++use concord_common::meta::AppProtocol;
+ use concord_common::sync::lock;
+ use concord_common::{BoxStream, CoreEvent, EventSink, ScriptNotification};
+ use concord_config::mitm::ScriptKind;
+@@ -605,8 +606,15 @@
+ }
+ 
+ fn declined(peeker: Peeker) -> Offer {
++    let protocol = if peeker.buf.first() == Some(&RECORD_TYPE_HANDSHAKE) {
++        AppProtocol::Tls
++    } else if looks_like_http(&peeker.buf) {
++        AppProtocol::Http
++    } else {
++        AppProtocol::Other
++    };
+     let (stream, head) = peeker.into_parts();
+-    Offer::Declined { stream, head }
++    Offer::Declined { stream, head, protocol: Some(protocol) }
+ }
+ 
+ #[async_trait]
+@@ -615,7 +623,7 @@
+         let core = &self.core;
+         if !core.match_tcp(flow) {
+             let head = head.into();
+-            return Offer::Declined { stream, head };
++            return Offer::Declined { stream, head, protocol: None };
+         }
+         let lease = BodyLease::empty(core.shared.bodies.clone());
+         let mut peeker = Peeker::new(stream, head, lease);
+--- a/crates/mitm/src/facade.rs
++++ b/crates/mitm/src/facade.rs
+@@ -158,6 +158,7 @@
+             None => Offer::Declined {
+                 stream,
+                 head: head.into(),
++                protocol: None,
+             },
+         }
+     }
+--- a/crates/rules/src/compile.rs
++++ b/crates/rules/src/compile.rs
+@@ -3,6 +3,7 @@
+ use std::sync::Arc;
+ 
+ use concord_common::domain::lowercase;
++use concord_common::meta::AppProtocol;
+ use concord_common::{InboundKind, Network};
+ use concord_config::filter::{Matcher, compile_pattern};
+ use concord_config::mitm::{delegatable_within_nfa_limit, regex_source};
+@@ -500,6 +501,8 @@
+         Cond::ProcessPathWildcard(p) => process(cx, false, wildcard(p)),
+         Cond::Network(NetworkKind::Tcp) => Node::Network(Network::Tcp),
+         Cond::Network(NetworkKind::Udp) => Node::Network(Network::Udp),
++        Cond::Network(NetworkKind::Tls) => Node::Protocol(AppProtocol::Tls),
++        Cond::Network(NetworkKind::Http) => Node::Protocol(AppProtocol::Http),
+         Cond::Uid(ranges) => {
+             cx.demands.process = true;
+             Node::Uid(ranges.as_slice().into())
+--- a/crates/rules/src/eval.rs
++++ b/crates/rules/src/eval.rs
+@@ -6,6 +6,7 @@
+ 
+ use concord_common::addr::is_lan;
+ use concord_common::domain::lowercase;
++use concord_common::meta::AppProtocol;
+ use concord_common::{FlowMeta, InboundKind, Network, RouteState};
+ use concord_config::domain::wildcard_match;
+ use concord_config::filter::Matcher;
+@@ -96,6 +97,7 @@
+         mode: ProcessMode,
+     },
+     Network(Network),
++    Protocol(AppProtocol),
+     Uid(Box<[UidRange]>),
+     RuleSet {
+         handle: Arc<RuleSetHandle>,
+@@ -397,6 +399,12 @@
+                 }
+             }
+             Node::Network(network) => self.flow.network == *network,
++            Node::Protocol(protocol) => {
++                let request = self.state.http.as_ref().map(|_| AppProtocol::Http);
++                let spoken = request.or(self.state.protocol);
++                self.unknown = spoken.is_none();
++                spoken == Some(*protocol)
++            }
+             Node::Uid(ranges) => match self.process()?.2 {
+                 Some(uid) if uid != 0 => ranges.iter().any(|r| (r.start..=r.end).contains(&uid)),
+                 _ => false,
+--- a/crates/rules/src/payload.rs
++++ b/crates/rules/src/payload.rs
+@@ -80,6 +80,8 @@
+         Cond::SrcPort(r) | Cond::DstPort(r) | Cond::InPort(r) | Cond::Dscp(r) => r.text.clone(),
+         Cond::Network(NetworkKind::Tcp) => "tcp".to_string(),
+         Cond::Network(NetworkKind::Udp) => "udp".to_string(),
++        Cond::Network(NetworkKind::Tls) => "tls".to_string(),
++        Cond::Network(NetworkKind::Http) => "http".to_string(),
+         Cond::Uid(r) => uids(r),
+         Cond::InType(list) | Cond::InUser(list) | Cond::InName(list) | Cond::RematchName(list) => {
+             list.join("/")
+--- a/crates/tunnel/src/flow.rs
++++ b/crates/tunnel/src/flow.rs
+@@ -58,6 +58,7 @@
+     pub observed: Observed,
+     /// The request a MITM upstream is dialed for, which HTTP rules read.
+     pub http: Option<Arc<HttpFacts>>,
++    pub protocol: Option<concord_common::meta::AppProtocol>,
+     /// Every address the rules' lookup gave.
+     pub resolved: Vec<IpAddr>,
+     pub mesh_use: MeshUse,
+@@ -143,6 +144,7 @@
+             dscp,
+             observed: Observed::default(),
+             http: None,
++            protocol: None,
+             resolved: Vec::new(),
+             mesh_use: MeshUse::Allowed,
+             timing: ConnTiming::start(),
+@@ -208,6 +210,7 @@
+             special_rules: self.special_rules.clone(),
+             rematch_name: self.rematch_name.clone(),
+             http: self.http.clone(),
++            protocol: self.protocol,
+             scripts: Vec::new(),
+         }
+     }
+--- a/crates/tunnel/src/tcp.rs
++++ b/crates/tunnel/src/tcp.rs
+@@ -190,7 +190,10 @@
+                 session.await;
+                 return None;
+             }
+-            Offer::Declined { stream, head } => (stream, head),
++            Offer::Declined { stream, head, protocol } => {
++                flow.protocol = protocol;
++                (stream, head)
++            }
+         }
+     } else {
+         (stream, Bytes::from(head))

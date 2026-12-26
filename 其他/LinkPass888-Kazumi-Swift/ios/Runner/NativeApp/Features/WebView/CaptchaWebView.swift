@@ -1,24 +1,8 @@
-//
-//  CaptchaWebView.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/webview/captcha/impl/captcha_webview_inappwebview_impl.dart，
-//  用 WKWebView 的 WKUserScript + script message handler 复刻 InAppWebView 的
-//  addUserScripts / addJavaScriptHandler 行为。
-//
-//  桥接协议沿用上游脚本的通道名；本地 JavaScript 与 WKScriptMessageHandler 必须同步修改：
-//    JS → App：CaptchaImageBridge / CaptchaStatusBridge / CaptchaGoneBridge /
-//              ButtonClickedBridge / CaptchaLogBridge
-//    App → JS：脚本模板中调用 window.flutter_inappwebview.callHandler(...)，
-//              这里在 document start 注入一个同名 shim 转发到 WKWebView handler。
-//
-
 import Foundation
 import WebKit
 
 @MainActor
 final class CaptchaWebView: NSObject {
-    /// 与 Dart 端的控制器语义一一对应。
     private(set) var captchaWasFound = false
     private(set) var buttonWasClicked = false
 
@@ -35,14 +19,11 @@ final class CaptchaWebView: NSObject {
         "CaptchaLogBridge"
     ]
 
-    /// deinit（非隔离）要读它传给 `tearDown`，所以不能收成 @MainActor；
-    /// 真正的清理在 `tearDown` 里跳回主线程做，这里只是把引用递过去。
     nonisolated(unsafe) private var webView: WKWebView?
     private var currentCaptchaImageXpath = ""
     private var currentInputXpath = ""
     private var isDisposed = false
 
-    /// 随机 UA 与 Dart 端一致；clearance cookie 与 UA 绑定，故整个会话保持不变。
     private let userAgent = HTTPHeaders.randomUserAgent()
 
     func initialize() {
@@ -71,7 +52,6 @@ final class CaptchaWebView: NSObject {
         onInitialized?(true)
     }
 
-    /// 类型1：加载页面并监听验证码图片出现/消失。
     func loadPage(_ url: String, captchaXpath: String, inputXpath: String?) async {
         guard webView != nil else { return }
         currentCaptchaImageXpath = captchaXpath
@@ -83,7 +63,6 @@ final class CaptchaWebView: NSObject {
         await load(url)
     }
 
-    /// 类型2：加载页面并在检测到按钮后自动点击。
     func loadPageForButtonClick(_ url: String, buttonXpath: String) async {
         guard let webView else { return }
         currentCaptchaImageXpath = ""
@@ -97,7 +76,6 @@ final class CaptchaWebView: NSObject {
         await load(url)
     }
 
-    /// 类型3：加载页面并注入规则提供的验证脚本。
     func loadPageForCustomScript(_ url: String, script: String) async {
         guard let webView else { return }
         currentCaptchaImageXpath = ""
@@ -111,7 +89,6 @@ final class CaptchaWebView: NSObject {
         await load(url)
     }
 
-    /// 在页面内填写验证码并点击提交按钮（对应 submitCaptchaInteract）。
     func submitCaptcha(captchaCode: String, inputXpath: String, buttonXpath: String) async {
         guard let view = webView else { return }
         emit("[Captcha WebView] Filling input and clicking button")
@@ -148,7 +125,6 @@ final class CaptchaWebView: NSObject {
         _ = try? await view.evaluateJavaScript(source)
     }
 
-    /// 当前页面 Cookie（`key1=val1; key2=val2`）。
     func cookieString(pageUrl: String) async -> String {
         guard let webView, let url = URL(string: pageUrl) else { return "" }
         let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
@@ -159,7 +135,6 @@ final class CaptchaWebView: NSObject {
             .joined(separator: "; ")
     }
 
-    /// 页面仍在加载时返回空串，由调用方决定是否重试。
     func pageHtml() async -> String {
         guard let webView else { return "" }
         let source = "document.readyState === 'loading' ? '' : document.documentElement.outerHTML;"
@@ -231,7 +206,6 @@ final class CaptchaWebView: NSObject {
         webView.load(URLRequest(url: target))
     }
 
-    /// 与 Dart 端一致：每次加载前清空所有 Cookie，避免旧的 clearance 干扰。
     private func clearCookies() async {
         guard let webView else { return }
         let store = webView.configuration.websiteDataStore.httpCookieStore
@@ -260,7 +234,6 @@ final class CaptchaWebView: NSObject {
         onLog?(message)
     }
 
-    /// 与 Dart 的 `replaceAll('\\\\', '\\\\\\\\').replaceAll("'", "\\'")` 一致。
     static func escape(_ value: String) -> String {
         value
             .replacingOccurrences(of: "\\", with: "\\\\")
@@ -273,7 +246,6 @@ final class CaptchaWebView: NSObject {
         return host == domain || host.hasSuffix("." + domain)
     }
 
-    /// InAppWebView 的 callHandler shim：让 Dart 端脚本可以原样复用。
     private static let callHandlerShim = """
     window.flutter_inappwebview = window.flutter_inappwebview || {};
     window.flutter_inappwebview.callHandler = function(name, ...args) {
@@ -477,7 +449,6 @@ final class CaptchaWebView: NSObject {
 
     private static func customScript(_ script: String) -> String {
         let trimmed = script.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 空脚本直接走 fail 分支，与 Dart 端 `!${script.trim().isEmpty ? 'false' : 'true'}` 等价。
         let guardExpression = trimmed.isEmpty ? "false" : "true"
         return """
         (function() {
@@ -524,7 +495,6 @@ extension CaptchaWebView: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         emit("[Captcha WebView] Load stop: \(webView.url?.absoluteString ?? "")")
-        // 自动点击后发生整页跳转，说明验证已通过。
         if buttonWasClicked {
             buttonWasClicked = false
             onCaptchaDisappeared?()
@@ -554,7 +524,6 @@ extension CaptchaWebView: WKScriptMessageHandler {
             }
         case "CaptchaStatusBridge":
             emit("[Captcha WebView JS] Page captcha status: \(payload)")
-            // 整页跳转后验证码消失，说明验证通过（类型1）。
             if payload == "absent" && captchaWasFound {
                 captchaWasFound = false
                 onCaptchaDisappeared?()

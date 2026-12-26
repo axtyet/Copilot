@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { Plus, Trash2, Edit2, Check, X, Gauge, Shield, FlaskConical } from "lucide-react";
+import { Plus, Trash2, Edit2, Check, X, ChevronRight, Gauge, Shield, FlaskConical } from "lucide-react";
 import { Button, Input, Label, NumberField } from "@heroui/react";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -29,14 +29,10 @@ export function AdvancedSettings() {
   /* 实验布局批：实验性设置集（默认全关；只控制实验布局「入口」可见性） */
   const experimentalMaster = useUISettingKey("experimentalFeaturesEnabled");
   const experimentalPictureHover = useUISettingKey("experimentalPictureHover");
-  const experimentalPictureWall = useUISettingKey("experimentalPictureWall");
-  const experimentalArticleHover = useUISettingKey("experimentalArticleHover");
   const experimentalArticleRows = useUISettingKey("experimentalArticleRows");
   const {
     setExperimentalFeaturesEnabled,
     setExperimentalPictureHover,
-    setExperimentalPictureWall,
-    setExperimentalArticleHover,
     setExperimentalArticleRows,
   } = useUISettingActions();
   const [items, setItems] = useState<DomainRateLimit[]>([]);
@@ -46,6 +42,8 @@ export function AdvancedSettings() {
   // 都是「下一轮生效」：后端每轮刷新开始时读一次，改完不用重启。
   const [fetchDraft, setFetchDraft] = useState<FetchSettings | null>(null);
   const [fetchSaving, setFetchSaving] = useState(false);
+  /** 拉取参数折叠行展开态：默认收起；草稿 state 留在父组件，收起不丢未保存改动 */
+  const [fetchOpen, setFetchOpen] = useState(false);
   /**
    * 最新草稿的 ref。
    *
@@ -97,6 +95,16 @@ export function AdvancedSettings() {
       setFetchSaving(false);
     }
   }, [fetchDraft, t]);
+
+  /** 折叠行摘要：加载完成后用当前草稿真实值；未加载时给「加载中…」 */
+  const fetchSummaryText = fetchDraft
+    ? t("settings.fetch_summary", {
+        interval: fetchDraft.intervalMinutes,
+        concurrency: fetchDraft.concurrency,
+        perHost: fetchDraft.perHostConcurrency,
+        timeout: fetchDraft.timeoutSeconds,
+      })
+    : t("settings.fetch_summary_loading");
 
   // Add state
   const [newHost, setNewHost] = useState("");
@@ -239,68 +247,112 @@ export function AdvancedSettings() {
       {/* 自动刷新历史（用户 12-17；第十九批重做）：定时刷新结果不再弹框，来这里回看。 */}
       <AutoRefreshHistorySection />
 
-      {/* 拉取：频率与并发（用户 11-20） */}
-      {fetchDraft && (
-        <SectionCard
-          icon={<Gauge className="size-4" />}
-          title={t("settings.fetch_title")}
-          description={t("settings.fetch_description")}
+      {/* 拉取：频率与并发（用户 11-20；第五批 I 收拢为折叠行） */}
+      <section
+        className="overflow-hidden rounded-2xl border border-border/60 bg-card/30 shadow-nf-sm"
+        data-testid="fetch-collapsible"
+      >
+        <button
+          type="button"
+          aria-expanded={fetchOpen}
+          aria-controls="fetch-settings-body"
+          onClick={() => setFetchOpen((v) => !v)}
+          className="flex w-full items-center gap-2 px-4 py-3.5 text-left transition-colors hover:bg-secondary/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          <div className="divide-y divide-border/50">
-            {fetchRows.map((row) => (
-              <SettingRow key={row.key} label={row.label} hint={row.hint}>
-                <NumberField
-                  value={fetchDraft[row.key]}
-                  minValue={row.min}
-                  maxValue={row.max}
-                  onChange={(value) =>
-                    setFetchDraft((prev) => {
-                      if (!prev) return prev;
-                      const next = { ...prev, [row.key]: Number(value) || 0 };
-                      draftRef.current = next;
-                      return next;
-                    })
-                  }
-                  className="w-32"
-                >
-                  <Label className="sr-only">{row.label}</Label>
-                  <NumberField.Group>
-                    <NumberField.DecrementButton>-</NumberField.DecrementButton>
-                    <NumberField.Input />
-                    <NumberField.IncrementButton>+</NumberField.IncrementButton>
-                  </NumberField.Group>
-                </NumberField>
-              </SettingRow>
-            ))}
-          </div>
+          <ChevronRight
+            className={cn(
+              "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
+              fetchOpen && "rotate-90",
+            )}
+            aria-hidden="true"
+          />
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-[var(--radius)] bg-primary/10 text-primary">
+            <Gauge className="size-4" />
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="text-sm font-semibold text-foreground">
+              {t("settings.fetch_title")}
+            </span>
+            <span className="break-words text-xs text-muted-foreground">
+              {fetchSummaryText}
+            </span>
+          </span>
+          <span className="shrink-0 rounded-md bg-secondary/60 px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
+            {t("settings.fetch_count", { count: fetchRows.length })}
+          </span>
+          <span className="shrink-0 text-xs text-muted-foreground">
+            {fetchOpen ? t("actions.collapse") : t("settings.collapsible_view")}
+          </span>
+        </button>
+        {fetchOpen && (
+          <div
+            id="fetch-settings-body"
+            className="border-t border-border/50 px-3 py-1.5"
+          >
+            {fetchDraft ? (
+              <>
+                <div className="divide-y divide-border/50">
+                  {fetchRows.map((row) => (
+                    <SettingRow key={row.key} label={row.label} hint={row.hint}>
+                      <NumberField
+                        value={fetchDraft[row.key]}
+                        minValue={row.min}
+                        maxValue={row.max}
+                        onChange={(value) =>
+                          setFetchDraft((prev) => {
+                            if (!prev) return prev;
+                            const next = { ...prev, [row.key]: Number(value) || 0 };
+                            draftRef.current = next;
+                            return next;
+                          })
+                        }
+                        className="w-32"
+                      >
+                        <Label className="sr-only">{row.label}</Label>
+                        <NumberField.Group>
+                          <NumberField.DecrementButton>-</NumberField.DecrementButton>
+                          <NumberField.Input />
+                          <NumberField.IncrementButton>+</NumberField.IncrementButton>
+                        </NumberField.Group>
+                      </NumberField>
+                    </SettingRow>
+                  ))}
+                </div>
 
-          <div className="flex flex-wrap items-center gap-3 px-1 pb-2 pt-3">
-            <Button
-              size="sm"
-              variant="primary"
-              onPress={handleSaveFetch}
-              isDisabled={fetchSaving}
-            >
-              {t("actions.save")}
-            </Button>
-            <div className="text-xs text-muted-foreground">
-              {t("settings.fetch_scope_hint")}
-            </div>
-            {fetchStatus && (
-              <span
-                className={cn(
-                  "text-xs",
-                  fetchStatus.kind === "ok"
-                    ? "text-muted-foreground"
-                    : "text-destructive",
-                )}
-              >
-                {fetchStatus.text}
-              </span>
+                <div className="flex flex-wrap items-center gap-3 px-1 pb-2 pt-3">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onPress={handleSaveFetch}
+                    isDisabled={fetchSaving}
+                  >
+                    {t("actions.save")}
+                  </Button>
+                  <div className="text-xs text-muted-foreground">
+                    {t("settings.fetch_scope_hint")}
+                  </div>
+                  {fetchStatus && (
+                    <span
+                      className={cn(
+                        "text-xs",
+                        fetchStatus.kind === "ok"
+                          ? "text-muted-foreground"
+                          : "text-destructive",
+                      )}
+                    >
+                      {fetchStatus.text}
+                    </span>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="px-1 py-3 text-xs text-muted-foreground">
+                {t("settings.fetch_summary_loading")}
+              </div>
             )}
           </div>
-        </SectionCard>
-      )}
+        )}
+      </section>
 
       {/* Domain Rate Limits Section */}
       <SectionCard
@@ -434,7 +486,7 @@ export function AdvancedSettings() {
 
       {/* 实验性设置（实验布局批）：这些尚未定型、可能被移除或破坏性更新。
           开关只控制「实验布局入口」在选择器/顶栏的可见性 —— 关闭仅隐藏入口，
-          已选中的实验布局仍照常渲染。总开关关 = 下面四项全隐藏。 */}
+          已选中的实验布局仍照常渲染。总开关关 = 下面两项全隐藏。 */}
       <SectionCard
         icon={<FlaskConical className="size-5" />}
         title={t("settings.experimental_title")}
@@ -461,30 +513,6 @@ export function AdvancedSettings() {
               onCheckedChange={setExperimentalPictureHover}
               disabled={!experimentalMaster}
               aria-label={t("settings.experimental_picture_hover")}
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("settings.experimental_picture_wall")}
-            hint={t("settings.experimental_picture_wall_hint")}
-            disabled={!experimentalMaster}
-          >
-            <Switch
-              checked={experimentalPictureWall}
-              onCheckedChange={setExperimentalPictureWall}
-              disabled={!experimentalMaster}
-              aria-label={t("settings.experimental_picture_wall")}
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("settings.experimental_article_hover")}
-            hint={t("settings.experimental_article_hover_hint")}
-            disabled={!experimentalMaster}
-          >
-            <Switch
-              checked={experimentalArticleHover}
-              onCheckedChange={setExperimentalArticleHover}
-              disabled={!experimentalMaster}
-              aria-label={t("settings.experimental_article_hover")}
             />
           </SettingRow>
           <SettingRow

@@ -4,7 +4,6 @@ import SwiftUI
 struct SiteManagerHeader<MenuContent: View>: View {
     let totalCount: Int
     let enabledCount: Int
-    let onBack: () -> Void
     /// 「导入书源」浮层是否展开：锚定在导入按钮下方弹出，不再用居中的 confirmationDialog。
     @Binding var isImportPresented: Bool
     let onScanQRCode: () -> Void
@@ -18,8 +17,11 @@ struct SiteManagerHeader<MenuContent: View>: View {
             showsBottomDivider: false,
             background: InkPaper.groupedCanvas,
             leading: {
-                AppBackButton(title: "返回", action: onBack)
-                    .accessibilityIdentifier("source.manager.back.button")
+                // 原生导航栏返回键已由 NavigationBackGesture 保留；
+                // 不再自绘 AppBackButton，避免与系统返回图标重复、抖动。
+                Color.clear
+                    .frame(width: AppControlMetrics.minimumTouchTarget, height: AppControlMetrics.minimumTouchTarget)
+                    .allowsHitTesting(false)
             },
             center: {
                 VStack(spacing: 1) {

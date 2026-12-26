@@ -1,0 +1,898 @@
+--- a/crates/config/src/mitm/mod.rs
++++ b/crates/config/src/mitm/mod.rs
+@@ -34,6 +34,7 @@
+     parse_map_local, parse_url_rewrite,
+ };
+ pub use script::{
++    ScriptApp, ScriptOrigin,
+     EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED, ScriptBodyMode, ScriptDef,
+     ScriptKind, parse_script,
+ };
+--- a/crates/config/src/mitm/module/loon/script.rs
++++ b/crates/config/src/mitm/module/loon/script.rs
+@@ -8,7 +8,9 @@
+ use super::lexer::{Part, Token};
+ use super::{Cursor, Refusal, Scope, condition, unreadable};
+ use crate::mitm::script::EVENT_NETWORK_CHANGED;
+-use crate::mitm::{HeadConditionsDef, ScriptBodyMode, ScriptDef, ScriptKind};
++use crate::mitm::{
++    HeadConditionsDef, ScriptApp, ScriptBodyMode, ScriptDef, ScriptKind, ScriptOrigin,
++};
+ 
+ /// `None` when the line's arguments turn it off.
+ pub(super) fn read(
+@@ -112,6 +114,10 @@
+         event: String::new(),
+         timeout: None,
+         argument: None,
++        origin: ScriptOrigin {
++            app: ScriptApp::Loon,
++            source: String::new(),
++        },
+     }
+ }
+ 
+--- a/crates/config/src/mitm/module/qx.rs
++++ b/crates/config/src/mitm/module/qx.rs
+@@ -12,7 +12,8 @@
+ use crate::mitm::text::quote;
+ use crate::mitm::{
+     BodyActionDef, BodyRewriteDef, HeadConditionsDef, HeaderEditDef, HeaderRewriteDef,
+-    MapLocalBody, MapLocalDef, ScriptBodyMode, ScriptDef, ScriptKind, UrlAction, UrlRewriteDef,
++    MapLocalBody, MapLocalDef, ScriptApp, ScriptBodyMode, ScriptDef, ScriptKind, ScriptOrigin,
++    UrlAction, UrlRewriteDef,
+ };
+ 
+ /// The forms a line of Quantumult X takes.
+@@ -154,7 +155,13 @@
+         },
+     };
+     if let Some((_, script_kind, body)) = SCRIPTS.iter().find(|(name, ..)| *name == kind) {
+-        return rule.script(rest, *script_kind, *body);
++        let mut read = rule.script(rest, *script_kind, *body)?;
++        if let Out::Script(def) = &mut read
++            && kind.ends_with("echo-response")
++        {
++            def.origin.app = ScriptApp::QuantumultXEcho;
++        }
++        return Ok(read);
+     }
+     match kind.as_str() {
+         "reject" | "reject-200" | "reject-img" | "reject-dict" | "reject-array"
+@@ -308,6 +315,10 @@
+         event: String::new(),
+         timeout: None,
+         argument: None,
++        origin: ScriptOrigin {
++            app: ScriptApp::QuantumultX,
++            source: String::new(),
++        },
+     }
+ }
+ 
+--- a/crates/config/src/mitm/module/stash/http.rs
++++ b/crates/config/src/mitm/module/stash/http.rs
+@@ -16,7 +16,8 @@
+ use crate::mitm::text::quote;
+ use crate::mitm::{
+     BodyActionDef, BodyRewriteDef, HeadConditionsDef, HeaderEditDef, HeaderRewriteDef,
+-    MapLocalBody, MapLocalDef, ScriptBodyMode, ScriptDef, ScriptKind, UrlAction, UrlRewriteDef,
++    MapLocalBody, MapLocalDef, ScriptApp, ScriptBodyMode, ScriptDef, ScriptKind, ScriptOrigin,
++    UrlAction, UrlRewriteDef,
+     host_items,
+ };
+ use crate::yaml::SourceLines;
+@@ -399,6 +400,10 @@
+             event: String::new(),
+             timeout: number("timeout").filter(|seconds| seconds.is_finite() && *seconds > 0.0),
+             argument: field("argument").map(Value::String),
++            origin: ScriptOrigin {
++                app: ScriptApp::Stash,
++                source: String::new(),
++            },
+         },
+         payload,
+     ))
+--- a/crates/config/src/mitm/module/surge.rs
++++ b/crates/config/src/mitm/module/surge.rs
+@@ -23,7 +23,7 @@
+     EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED, split_script_line,
+ };
+ use crate::mitm::{
+-    BodyActionDef, MapLocalBody, MapLocalDef, Read, host_items, parse_body_rewrite,
++    BodyActionDef, MapLocalBody, MapLocalDef, Read, ScriptApp, host_items, parse_body_rewrite,
+     parse_header_rewrite, parse_map_local, parse_script, parse_url_rewrite, source_items,
+ };
+ 
+@@ -483,7 +483,7 @@
+             }
+             Out::Script(mut def) => {
+                 if let Some(file) = self.locate(&def.path, ResourceKind::Script, number) {
+-                    def.path = file;
++                    def.origin.source = std::mem::replace(&mut def.path, file);
+                     self.def.lists.script.push(at(number, Ok(def)));
+                 }
+             }
+@@ -575,7 +575,7 @@
+                 self.read_legacy_script(script, raw);
+             }
+             match self.locate(&script.path.clone(), ResourceKind::Script, number) {
+-                Some(file) => script.path = file,
++                Some(file) => script.origin.source = std::mem::replace(&mut script.path, file),
+                 None => return,
+             }
+         }
+@@ -585,6 +585,13 @@
+     /// Loon's legacy script: its URL regex ignores case (Script/script_v2), and its plugin
+     /// arguments may be handed on as an object.
+     fn read_legacy_script(&self, script: &mut crate::mitm::ScriptDef, raw: &str) {
++        // Surge once wrote its lines this way too, though never with a tag.
++        let tagged = raw
++            .split(',')
++            .any(|param| param.trim_start().starts_with("tag"));
++        if tagged || self.def.format == ModuleFormat::Loon {
++            script.origin.app = ScriptApp::Loon;
++        }
+         if let Some(pattern) = &mut script.pattern {
+             pattern.insert_str(0, "(?i)");
+         }
+--- a/crates/config/src/mitm/script.rs
++++ b/crates/config/src/mitm/script.rs
+@@ -78,6 +78,41 @@
+     }
+ }
+ 
++/// The app a line is written for, whose names and habits its script finds.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum ScriptApp {
++    #[default]
++    Surge,
++    Loon,
++    QuantumultX,
++    /// A Quantumult X line whose script's result is the answer.
++    QuantumultXEcho,
++    Stash,
++}
++
++impl ScriptApp {
++    pub fn name(self) -> &'static str {
++        match self {
++            ScriptApp::Surge => "surge",
++            ScriptApp::Loon => "loon",
++            ScriptApp::QuantumultX => "quantumult-x",
++            ScriptApp::QuantumultXEcho => "quantumult-x-echo",
++            ScriptApp::Stash => "stash",
++        }
++    }
++
++    pub fn is_quantumult(self) -> bool {
++        matches!(self, ScriptApp::QuantumultX | ScriptApp::QuantumultXEcho)
++    }
++}
++
++/// Where a script comes from: the app its line is written for, and its path as written there.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct ScriptOrigin {
++    pub app: ScriptApp,
++    pub source: String,
++}
++
+ /// A `script` line; the file at `path` in the resources directory and the cron expression
+ /// are read where the script runs.
+ #[derive(Clone, Debug, PartialEq)]
+@@ -98,6 +133,7 @@
+     /// Seconds as written, positive and finite; the caller caps them for the kind.
+     pub timeout: Option<f64>,
+     pub argument: Option<serde_json::Value>,
++    pub origin: ScriptOrigin,
+ }
+ 
+ type Params = HashMap<String, String>;
+@@ -147,6 +183,7 @@
+         event: String::new(),
+         timeout: None,
+         argument: None,
++        origin: ScriptOrigin::default(),
+     };
+     match kind {
+         ScriptKind::HttpRequest | ScriptKind::HttpResponse => {
+--- a/crates/mitm/src/engine.rs
++++ b/crates/mitm/src/engine.rs
+@@ -325,6 +325,7 @@
+             .map_err(|reason| ScriptError(reason.into()))?;
+         invocation.name.clone_from(&script.name);
+         invocation.path.clone_from(&script.path);
++        invocation.origin.clone_from(&script.origin);
+         invocation.kind = script.kind.name().to_string();
+         invocation.argument.clone_from(&script.argument);
+         invocation.body_mode = script.body_mode;
+--- a/crates/mitm/src/quickjs/bytecode.rs
++++ b/crates/mitm/src/quickjs/bytecode.rs
+@@ -74,12 +74,21 @@
+     match compile(source, memory_limit) {
+         Err(err) if err.0.contains(TOP_LEVEL_RETURN) => {
+             let body = format!("(function(){{{source}\n}})()");
+-            compile(&body, memory_limit)
++            compile(&body, memory_limit).or_else(|_| compile_awaiting(source, memory_limit))
++        }
++        Err(err) if source.contains("await") => {
++            compile_awaiting(source, memory_limit).map_err(|_| err)
+         }
+         done => done,
+     }
+ }
+ 
++/// A script that awaits at its top level, and may return there too.
++fn compile_awaiting(source: &str, memory_limit: usize) -> Result<Vec<u8>, Thrown> {
++    let body = format!("(async function(){{{source}\n}})()");
++    compile(&body, memory_limit)
++}
++
+ /// Runs bytecode from [compile] as a global script of `ctx`.
+ #[allow(
+     unsafe_code,
+--- a/crates/mitm/src/quickjs/fetch.rs
++++ b/crates/mitm/src/quickjs/fetch.rs
+@@ -43,6 +43,7 @@
+     pub redirect: bool,
+     pub binary: bool,
+     pub insecure: bool,
++    pub policy: Option<String>,
+ }
+ 
+ pub(crate) struct Fetched {
+@@ -102,7 +103,7 @@
+         let mut redirects = 0;
+         loop {
+             let fetched = self
+-                .once(&method, &url, &headers, body.as_deref(), request.insecure)
++                .once(&method, &url, &headers, body.as_deref(), &request)
+                 .await?;
+             let moved = is_redirect_status(fetched.status);
+             let location = fetched
+@@ -142,19 +143,23 @@
+         url: &Url,
+         headers: &[(String, Vec<String>)],
+         body: Option<&[u8]>,
+-        insecure: bool,
++        request: &Fetch,
+     ) -> Result<Fetched, String> {
+         let (tls, host, port) = endpoint(url).ok_or_else(|| unfit(url))?;
+         let stream = self
+             .dial
+-            .dial(host, port)
++            .dial(host, port, request.policy.as_deref())
+             .await
+             .map_err(|err| err.to_string())?;
+         if !tls {
+             return self.talk(stream, method, url, headers, body).await;
+         }
+-        let config = concord_tls::http_client_config(self.trust.clone(), insecure, &["http/1.1"])
+-            .map_err(|err| err.to_string())?;
++        let config = concord_tls::http_client_config(
++            self.trust.clone(),
++            request.insecure,
++            &["http/1.1"],
++        )
++        .map_err(|err| err.to_string())?;
+         let name = ServerName::try_from(host.to_string()).map_err(|err| err.to_string())?;
+         let secured = TlsConnector::from(config)
+             .connect(name, stream)
+--- a/crates/mitm/src/quickjs/mod.rs
++++ b/crates/mitm/src/quickjs/mod.rs
+@@ -30,12 +30,20 @@
+ const QUANTUMULT_APIS: [&str; 3] = ["$task.fetch", "$prefs.", "$notify("];
+ const SURGE_APIS: [&str; 3] = ["$httpClient", "$persistentStore", "$notification"];
+ 
+-/// Scripts written for both clients tell them apart by whether `$task` exists, and the Surge side is the one that works here.
++/// On a line of another app, a script of Quantumult X alone still finds its names.
+ fn quantumult_only(source: &str) -> bool {
+     let uses = |names: &[&str]| names.iter().any(|name| source.contains(name));
+     uses(&QUANTUMULT_APIS) && !uses(&SURGE_APIS)
+ }
+ 
++/// On a Quantumult X line, a script of the other apps alone still finds theirs.
++fn never_quantumult(source: &str) -> bool {
++    source.contains("$httpClient")
++        && !["$task", "$prefs", "$notify("]
++            .iter()
++            .any(|name| source.contains(name))
++}
++
+ pub struct QuickJs {
+     store: Arc<Store>,
+     trust: Arc<ArcSwap<TrustStore>>,
+@@ -79,6 +87,7 @@
+             compiled: Arc::new(run::Compiled {
+                 bytecode: run::web::kept(text, bytecode),
+                 quantumult: quantumult_only(text),
++                never_quantumult: never_quantumult(text),
+             }),
+             store: self.store.clone(),
+             trust: self.trust.clone(),
+--- a/crates/mitm/src/quickjs/prelude.js
++++ b/crates/mitm/src/quickjs/prelude.js
+@@ -6,6 +6,10 @@
+   const MS_TIMEOUTS = 300;
+   const isResponse = input.kind === 'http-response';
+   const hasRequest = input.request != null;
++  const loon = input.app === 'loon';
++  const stash = input.app === 'stash';
++  const echo = input.app === 'quantumult-x-echo';
++  const quantumult = echo || input.app === 'quantumult-x';
+ 
+   const toText = (value) => (value === undefined || value === null ? '' : String(value));
+   const isNil = (value) => value === undefined || value === null;
+@@ -86,7 +90,7 @@
+     return out;
+   };
+ 
+-  global.TextEncoder = class TextEncoder {
++  global.TextEncoder ??= class TextEncoder {
+     constructor() {
+       this.encoding = 'utf-8';
+     }
+@@ -95,7 +99,7 @@
+     }
+   };
+ 
+-  global.TextDecoder = class TextDecoder {
++  global.TextDecoder ??= class TextDecoder {
+     constructor(label, options) {
+       const name = label === undefined ? 'utf-8' : String(label).trim().toLowerCase();
+       if (name !== 'utf-8' && name !== 'utf8' && name !== 'unicode-1-1-utf-8') {
+@@ -164,7 +168,10 @@
+         const was = shown && shown[name];
+         values = was && was.length > 1 && was.join(', ') === text ? was.slice() : [text];
+       }
+-      if (values.length > 0) header.push([name, values]);
++      if (values.length === 0) continue;
++      const at = header.findIndex(([have]) => have === name);
++      if (at >= 0) header.splice(at, 1);
++      header.push([name, values]);
+     }
+     return header;
+   };
+@@ -253,13 +260,17 @@
+       if (text !== null) result.value = text;
+       return emit();
+     }
++    if (typeof value === 'string' && echo) value = { body: value };
+     if (typeof value === 'string') {
+       body = value;
+       return emit();
+     }
+-    if (!isObject(value)) return emit();
++    if (!isObject(value)) {
++      if (value === undefined && loon && !isResponse) result.abort = true;
++      return emit();
++    }
+     if (isResponse) {
+-      result.status = statusOf(value.status);
++      result.status = statusOf(value.status ?? value.statusCode);
+       result.header = headerField(value.headers, responseHeaders);
+       result.trailers = headerField(value.trailers, responseTrailers);
+     } else {
+@@ -268,9 +279,10 @@
+       if (!result.url && path) result.url = withPath(input.request.url, path);
+       result.header = headerField(value.headers, requestHeaders);
+       let answer = value.response;
+-      if (!isObject(answer) && statusOf(value.status) !== 0) answer = value;
++      const echoed = echo && !(isNil(value.body) && isNil(value.bodyBytes) && isNil(value.headers));
++      if (!isObject(answer) && (echoed || statusOf(value.status) !== 0)) answer = value;
+       if (isObject(answer)) {
+-        result.response = { status: statusOf(answer.status), header: headerField(answer.headers, null) };
++        result.response = { status: statusOf(answer.status ?? answer.statusCode), header: headerField(answer.headers, null) };
+         body = bodyField(answer);
+         return emit();
+       }
+@@ -293,10 +305,18 @@
+     const key = Number(id);
+     if (timers.delete(key)) native.cancel(key);
+   };
++  // Loon's fires once.
++  global.setInterval = (callback, delay, ...args) => {
++    const id = global.setTimeout(callback, delay, ...args);
++    if (!loon) timers.get(id).every = Math.max(Number(delay) || 0, 1);
++    return id;
++  };
++  global.clearInterval = global.clearTimeout;
+   global.__fire = (id) => {
+     const timer = timers.get(id);
+     if (!timer) return;
+-    timers.delete(id);
++    if (timer.every) native.timer(id, timer.every);
++    else timers.delete(id);
+     timer.callback(...timer.args);
+   };
+ 
+@@ -310,15 +330,21 @@
+   const logger = (level) => (...args) => {
+     native.log(level, args.map(format).join(' '));
+   };
++  const nothing = () => {};
+   global.console = { log: logger('info'), info: logger('info'), debug: logger('debug'), warn: logger('warn'), error: logger('error') };
++  Object.assign(global.console, { trace: logger('debug'), table: logger('info'), dir: logger('info'), group: logger('info') });
++  for (const name of ['groupCollapsed', 'groupEnd', 'time', 'timeLog', 'timeEnd', 'count', 'assert', 'clear']) global.console[name] = nothing;
+ 
+-  const storeKey = (value) => (isNil(value) ? input.name : String(value));
++  const storeKey = (value) => (isNil(value) ? (loon ? input.name : input.source) : String(value));
++  const stored = (value) => (isObject(value) ? (stringify(value) ?? String(value)) : String(value));
+   global.$persistentStore = {
+     read: (key) => {
+       const value = native.read(storeKey(key));
+       return value === undefined ? null : value;
+     },
+-    write: (value, key) => (isNil(value) ? native.remove(storeKey(key)) : native.write(storeKey(key), String(value))),
++    write: (value, key) => (isNil(value) ? native.remove(storeKey(key)) : native.write(storeKey(key), stored(value))),
++    // Loon's clears everything scripts have stored, whatever it is given; one key is all that is given up here.
++    remove: (key) => (isNil(key) ? false : native.remove(String(key))),
+   };
+ 
+   const openUrl = (options) => {
+@@ -333,6 +359,9 @@
+   };
+ 
+   global.$utils = {
++    geoip: () => null,
++    ipasn: () => null,
++    ipaso: () => null,
+     ungzip: (data) => {
+       const bytes = bytesOf(data);
+       if (!bytes) return null;
+@@ -341,6 +370,13 @@
+     },
+   };
+ 
++  const decoded = (name) => {
++    try {
++      return decodeURIComponent(name);
++    } catch (e) {
++      return name;
++    }
++  };
+   const requests = new Map();
+   let nextRequest = 0;
+   const httpMethod = (method) => (options, callback) => {
+@@ -373,11 +409,15 @@
+       if (options['auto-redirect'] !== undefined) request.redirect = !!options['auto-redirect'];
+       request.binary = !!options['binary-mode'];
+       request.insecure = !!options.insecure;
++      const named = (field) => request.headers.find(([name]) => name === field)?.[1][0];
++      const policy = options.policy ?? options.node ?? options.opts?.policy ?? named('X-Surge-Policy') ?? named('X-Stash-Selected-Proxy');
++      if (typeof policy === 'string') request.policy = decoded(policy);
++      request.full = !!options['full-header-mode'];
+     }
+     const id = ++nextRequest;
+     // Recorded only once sent, as the send may refuse; no answer arrives before this call returns.
+     native.http(id, JSON.stringify(request), data);
+-    requests.set(id, { callback: typeof callback === 'function' ? callback : null });
++    requests.set(id, { callback: typeof callback === 'function' ? callback : null, full: request.full });
+   };
+   global.$httpClient = {};
+   for (const method of ['get', 'post', 'put', 'delete', 'head', 'options', 'patch']) global.$httpClient[method] = httpMethod(method.toUpperCase());
+@@ -393,25 +433,61 @@
+     }
+     const header = {};
+     for (const [name, values] of result.headers) header[name] = values;
+-    const response = { status: result.status, statusCode: result.status, headers: headerObject(header) };
++    const response = { status: result.status, statusCode: result.status, headers: pending.full ? headerArray(header) : headerObject(header) };
+     pending.callback(null, response, body);
+   };
+ 
+-  global.$environment = {
+-    system: input.system,
+-    'surge-version': '5.10.0',
+-    'surge-build': '3000',
+-    language: 'en',
+-    'device-model': '',
+-  };
++  global.$environment = { system: input.system, language: 'en', 'device-model': '' };
++  if (loon) {
++    global.$loon = 'iPhone15,2 18.0 3.3.9(900)';
++    global.$environment = { params: {} };
++  } else if (stash) {
++    Object.assign(global.$environment, { 'stash-version': '3.3.0', 'stash-build': '400' });
++  } else if (quantumult) {
++    const variables = {};
++    for (const [, name, value] of input.source.replace(/^[^#]*/, '').matchAll(/([^#&=]+)=([^&]*)/g)) variables[name] = value;
++    Object.assign(global.$environment, { version: '1.5.5', build: '900', variables, sourcePath: input.source });
++  } else {
++    Object.assign(global.$environment, { 'surge-version': '5.10.0', 'surge-build': '3000' });
++  }
+   global.$script = {
+     name: input.name,
+-    type: input.kind,
+-    startTime: input.started,
++    type: stash ? input.kind.replace('http-', '') : input.kind,
++    startTime: loon || stash ? new Date(input.started * 1000) : input.started,
+     sessionID: input.session,
+     binaryBodyMode: input.binary,
+   };
+   global.$done = finish;
++  const later = (callback, value) => {
++    if (typeof callback === 'function') global.setTimeout(() => callback(value), 0);
++  };
++  const unsupported = { error: 'unsupported' };
++  if (loon) {
++    global.$config = {
++      getConfig: () => JSON.stringify({ running_model: 1, global_proxy: '', final: '', all_policy_groups: [], policy_select: {}, ssid: '' }),
++      getSelectedPolicy: () => null,
++      getSubPolicies: (name, callback) => later(callback, '[]'),
++      setSelectPolicy: () => false,
++      setRunningModel: () => false,
++    };
++  } else if (quantumult) {
++    global.$configuration = { sendMessage: () => Promise.reject(unsupported) };
++  } else {
++    global.$network = { wifi: { ssid: null, bssid: null }, v4: {}, v6: {}, dns: [], 'cellular-data': { carrier: null, radio: null } };
++    global.$httpAPI = (method, path, body, callback) => later(callback, unsupported);
++  }
++  if (!loon && !quantumult && !stash) {
++    const no = () => false;
++    global.$surge = {
++      selectGroupDetails: () => ({ decisions: {}, groups: {} }),
++      setSelectGroupPolicy: no,
++      retestGroup: (name, callback) => later(callback, unsupported),
++      setOutboundMode: no,
++      setHTTPCaptureEnabled: no,
++      setRewriteEnabled: no,
++      logbook: () => {},
++    };
++  }
+ 
+   // Text is encoded only for a script that reads `bodyBytes`, as the copy counts against its memory.
+   const showBody = (message) => {
+@@ -446,18 +522,20 @@
+       request.path = input.request.path;
+     }
+     if (messageBody !== undefined && !isResponse) showBody(request);
++    if (quantumult) request.sessionIndex = request.id;
+     global.$request = request;
+   }
+   if (isResponse && input.response) {
+     const response = { status: input.response.status, statusCode: input.response.status, headers: shownHeaders(responseHeaders) };
+     if (messageBody !== undefined) showBody(response);
+     if (responseTrailers !== undefined) response.trailers = shownHeaders(responseTrailers);
++    if (quantumult && hasRequest) response.sessionIndex = input.request.id;
+     global.$response = response;
+   }
+   if (input.cronexp) global.$cronexp = input.cronexp;
+   if (input.event) global.$event = { name: input.event };
+   if (input.trigger) global.$trigger = input.trigger;
+-  if (input.argument !== undefined && input.argument !== null) global.$argument = input.argument;
++  global.$argument = input.argument ?? undefined;
+   if (input.rule) global.$request = input.rule;
+   if (input.domain !== undefined) global.$domain = input.domain;
+ })(globalThis);
+--- a/crates/mitm/src/quickjs/quantumult.js
++++ b/crates/mitm/src/quickjs/quantumult.js
+@@ -1,6 +1,7 @@
+ (function (global) {
+   // Taken before the script runs, which may put a polyfill in the global's place.
+   const Decoder = TextDecoder;
++  const { $httpClient, $persistentStore, $notification } = global;
+   global.$task = {
+     fetch(request) {
+       return new Promise((resolve, reject) => {
+@@ -10,6 +11,7 @@
+         if (opts['skip-cert-verify']) options.insecure = true;
+         if (options.body === undefined && options.bodyBytes !== undefined) options.body = new Uint8Array(options.bodyBytes);
+         options['binary-mode'] = true;
++        options.timeout ??= 10000;
+         const send = $httpClient[String(options.method || 'GET').toLowerCase()];
+         if (!send) {
+           reject({ error: 'unsupported method ' + options.method });
+@@ -35,5 +37,7 @@
+     removeValueForKey: (key) => $persistentStore.write(null, key),
+     removeAllValues: () => false,
+   };
++  delete global.$httpClient;
++  delete global.$persistentStore;
+   global.$notify = (title, subtitle, message, options) => $notification.post(title, subtitle, message, options);
+ })(globalThis);
+--- a/crates/mitm/src/quickjs/run.rs
++++ b/crates/mitm/src/quickjs/run.rs
+@@ -9,8 +9,8 @@
+ 
+ use bytes::Bytes;
+ use concord_common::ScriptNotification;
+-use concord_config::mitm::ScriptBodyMode;
+ use concord_config::mitm::text::canonical_header;
++use concord_config::mitm::{ScriptApp, ScriptBodyMode};
+ use concord_tls::TrustStore;
+ use rand::Rng;
+ 
+@@ -77,6 +77,7 @@
+ 
+ struct Setup {
+     program: Arc<Compiled>,
++    quantumult: bool,
+     input: String,
+     body: Option<Body>,
+     store: Arc<Store>,
+@@ -214,6 +215,8 @@
+ #[derive(Serialize)]
+ struct InputPayload<'a> {
+     name: &'a str,
++    app: &'a str,
++    source: &'a str,
+     kind: &'a str,
+     binary: bool,
+     body_bytes: bool,
+@@ -237,7 +240,10 @@
+     response: Option<ResponsePayload<'a>>,
+ }
+ 
+-pub(super) fn build_input(invocation: &ScriptInvocation) -> Result<String, ScriptError> {
++pub(super) fn build_input(
++    invocation: &ScriptInvocation,
++    app: ScriptApp,
++) -> Result<String, ScriptError> {
+     let mut session = [0u8; 4];
+     rand::rng().fill_bytes(&mut session);
+     let started = SystemTime::now()
+@@ -274,6 +280,11 @@
+         });
+     let payload = InputPayload {
+         name: &invocation.name,
++        app: app.name(),
++        source: match invocation.origin.source.as_str() {
++            "" => &invocation.path,
++            source => source,
++        },
+         kind: &invocation.kind,
+         binary: invocation.body_mode == ScriptBodyMode::Binary,
+         body_bytes: invocation.body_mode == ScriptBodyMode::Quantumult,
+@@ -318,6 +329,20 @@
+ pub(super) struct Compiled {
+     pub(super) bytecode: Vec<u8>,
+     pub(super) quantumult: bool,
++    pub(super) never_quantumult: bool,
++}
++
++impl Compiled {
++    /// The app a script finds itself in, which its line says but for what the script asks for alone.
++    fn app(&self, line: ScriptApp) -> ScriptApp {
++        if self.quantumult && !line.is_quantumult() {
++            ScriptApp::QuantumultX
++        } else if self.never_quantumult && line.is_quantumult() {
++            ScriptApp::Surge
++        } else {
++            line
++        }
++    }
+ }
+ 
+ pub(super) async fn execute(
+@@ -337,9 +362,11 @@
+         flag: cancel.clone(),
+         wake: wake.clone(),
+     };
++    let app = program.app(invocation.origin.app);
+     let setup = Setup {
+         program,
+-        input: build_input(&invocation)?,
++        quantumult: app.is_quantumult(),
++        input: build_input(&invocation, app)?,
+         body: input_body(&invocation, pool)?,
+         store,
+         name: invocation.name.clone(),
+@@ -405,6 +432,8 @@
+     #[serde(default)]
+     binary: bool,
+     insecure: bool,
++    #[serde(default)]
++    policy: Option<String>,
+ }
+ 
+ /// The request a script's `$httpClient` call sent, as the prelude wrote it.
+@@ -424,6 +453,7 @@
+         redirect: request.redirect,
+         binary: request.binary,
+         insecure: request.insecure,
++        policy: request.policy.filter(|name| !name.is_empty()),
+     })
+ }
+ 
+@@ -614,7 +644,7 @@
+ 
+ fn run_thread(mut setup: Setup) -> Result<ScriptResult, ScriptError> {
+     let fail = |message: String| ScriptError(message);
+-    let prelude = super::bytecode::prelude(setup.program.quantumult).map_err(|e| fail(e.into()))?;
++    let prelude = super::bytecode::prelude(setup.quantumult).map_err(|e| fail(e.into()))?;
+ 
+     let runtime = Runtime::new().map_err(|err| fail(err.to_string()))?;
+     // `Program::run` keeps it within a script slot, which is a `usize`.
+--- a/crates/mitm/src/script.rs
++++ b/crates/mitm/src/script.rs
+@@ -10,7 +10,7 @@
+ use bytes::Bytes;
+ use concord_common::sync::lock;
+ use concord_common::{BoxStream, ScriptNotification, Tasks};
+-use concord_config::mitm::{IssueKind, LineError, ScriptBodyMode, ScriptDef};
++use concord_config::mitm::{IssueKind, LineError, ScriptBodyMode, ScriptDef, ScriptOrigin};
+ 
+ pub use concord_config::mitm::{
+     EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED, ScriptKind,
+@@ -70,7 +72,8 @@
+ 
+ #[async_trait]
+ pub trait ScriptDial: Send + Sync {
+-    async fn dial(&self, host: &str, port: u16) -> io::Result<BoxStream>;
++    /// `policy` names the outbound the script asks for; one the profile lacks is not heeded.
++    async fn dial(&self, host: &str, port: u16, policy: Option<&str>) -> io::Result<BoxStream>;
+ 
+     /// Where the script's own requests run; the run ends them with itself.
+     fn tasks(&self) -> Tasks;
+@@ -82,6 +85,7 @@
+ pub struct ScriptInvocation {
+     pub name: String,
+     pub path: String,
++    pub origin: ScriptOrigin,
+     pub kind: String,
+     pub argument: Option<serde_json::Value>,
+     pub body_mode: ScriptBodyMode,
+@@ -121,6 +125,7 @@
+         ScriptInvocation {
+             name: String::new(),
+             path: String::new(),
++            origin: ScriptOrigin::default(),
+             kind: String::new(),
+             argument: None,
+             body_mode: ScriptBodyMode::Text,
+@@ -310,6 +315,7 @@
+ pub struct Script {
+     pub name: String,
+     pub path: String,
++    pub origin: ScriptOrigin,
+     pub kind: ScriptKind,
+     pattern: Option<Pattern>,
+     pub(crate) conditions: HeadConditions,
+@@ -449,6 +462,7 @@
+         Ok(Script {
+             name: def.name.clone(),
+             path: def.path.clone(),
++            origin: def.origin.clone(),
+             kind: def.kind,
+             pattern: self.pattern,
+             conditions: self.conditions,
+--- a/crates/mitm/src/session.rs
++++ b/crates/mitm/src/session.rs
+@@ -30,6 +30,7 @@
+ use crate::capture::Cap;
+ use crate::engine::{ALPN_H2, ALPN_HTTP1, Core, HANDSHAKE_TIMEOUT};
+ use crate::script::ScriptDial;
++use crate::task::dial_for_script;
+ 
+ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+ const MAX_IDLE_PER_HOST: usize = 2;
+@@ -622,20 +623,9 @@
+ 
+ #[async_trait]
+ impl ScriptDial for SessionDial {
+-    async fn dial(&self, host: &str, port: u16) -> io::Result<BoxStream> {
++    async fn dial(&self, host: &str, port: u16, policy: Option<&str>) -> io::Result<BoxStream> {
+         let flow = self.session.upstream_flow(host, port);
+-        self.session
+-            .core
+-            .shared
+-            .dialer
+-            .dial(UpstreamRequest {
+-                flow,
+-                hold: false,
+-                http: None,
+-            })
+-            .await
+-            .map(|upstream| upstream.stream)
+-            .map_err(|failure| failure.error)
++        dial_for_script(&self.session.core, flow, policy).await
+     }
+ 
+     fn tasks(&self) -> Tasks {
+--- a/crates/mitm/src/session_script.rs
++++ b/crates/mitm/src/session_script.rs
+@@ -1,7 +1,7 @@
+ use std::sync::Arc;
+ 
+ use bytes::Bytes;
+-use concord_config::mitm::ScriptBodyMode;
++use concord_config::mitm::{ScriptApp, ScriptBodyMode};
+ use http::header::{CONTENT_ENCODING, HOST};
+ use http::{HeaderMap, HeaderValue, Method, StatusCode};
+ 
+@@ -512,7 +512,12 @@
+         );
+         return Err(ReplyError::Abort);
+     }
+-    if result.body.is_some() && !script.requires_body {
++    // Quantumult X's line for the head leaves the body alone. Surge alone says a body it did not ask for ends the
++    // response; the others take it for the new one.
++    if script.origin.app.is_quantumult() && !script.requires_body {
++        result.body = None;
++    }
++    if result.body.is_some() && !script.requires_body && script.origin.app == ScriptApp::Surge {
+         tracing::warn!(
+             "[MITM] script {} returned a body without requires-body; the response of {address} is aborted",
+             script.name
+--- a/crates/mitm/src/task.rs
++++ b/crates/mitm/src/task.rs
+@@ -6,8 +6,11 @@
+ 
+ use async_trait::async_trait;
+ use concord_common::intercept::{InterceptFlow, UpstreamRequest};
++use concord_common::meta::Special;
+ use concord_common::sync::lock;
+-use concord_common::{Address, BoxStream, ConnTiming, FlowMeta, InboundInfo, InboundKind, Network};
++use concord_common::{
++    Address, BoxStream, ConnTiming, CoreError, FlowMeta, InboundInfo, InboundKind, Network,
++};
+ pub use concord_proto::types::MitmScriptOutput as ScriptOutput;
+ use tokio_util::sync::CancellationToken;
+ 
+@@ -43,24 +46,53 @@
+     InterceptFlow::to_dst(meta, ConnTiming::start())
+ }
+ 
++/// Dials by the outbound a script names, or by the rules when the profile has none of that name.
++pub(crate) async fn dial_for_script(
++    core: &Core,
++    mut flow: InterceptFlow,
++    policy: Option<&str>,
++) -> io::Result<BoxStream> {
++    let dialer = &core.shared.dialer;
++    let request = |flow| UpstreamRequest {
++        flow,
++        hold: false,
++        http: None,
++    };
++    if let Some(name) = policy {
++        let ruled = flow.meta.inbound.special.replace(Arc::new(Special {
++            proxy: Some(Arc::from(name)),
++            rules: None,
++        }));
++        let named = request(flow.clone());
++        match dialer.dial(named).await {
++            Err(failure) if unknown_node(&failure.error) => flow.meta.inbound.special = ruled,
++            dialed => {
++                return dialed
++                    .map(|upstream| upstream.stream)
++                    .map_err(|failure| failure.error);
++            }
++        }
++    }
++    dialer
++        .dial(request(flow))
++        .await
++        .map(|upstream| upstream.stream)
++        .map_err(|failure| failure.error)
++}
++
++fn unknown_node(error: &io::Error) -> bool {
++    let core = error.get_ref().and_then(|inner| inner.downcast_ref());
++    matches!(core, Some(CoreError::UnknownNode(_)))
++}
++
+ pub(crate) struct TaskDial {
+     pub(crate) core: Arc<Core>,
+ }
+ 
+ #[async_trait]
+ impl ScriptDial for TaskDial {
+-    async fn dial(&self, host: &str, port: u16) -> io::Result<BoxStream> {
+-        self.core
+-            .shared
+-            .dialer
+-            .dial(UpstreamRequest {
+-                flow: task_flow(host, port),
+-                hold: false,
+-                http: None,
+-            })
+-            .await
+-            .map(|upstream| upstream.stream)
+-            .map_err(|failure| failure.error)
++    async fn dial(&self, host: &str, port: u16, policy: Option<&str>) -> io::Result<BoxStream> {
++        dial_for_script(&self.core, task_flow(host, port), policy).await
+     }
+ 
+     fn tasks(&self) -> concord_common::Tasks {

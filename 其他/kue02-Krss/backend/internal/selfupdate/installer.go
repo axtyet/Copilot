@@ -49,6 +49,12 @@ const (
 var (
 	// ErrInstallInProgress 已有安装在进行，拒绝并发操作。
 	ErrInstallInProgress = errors.New("update install already in progress")
+	// ErrInstallNotRunning 当前没有进行中的安装（取消请求来晚了/重复取消）。
+	ErrInstallNotRunning = errors.New("no update install in progress")
+	// ErrCancelTooLate 安装已不在下载阶段（校验/解包/备份/切换/重启），不再允许取消。
+	ErrCancelTooLate = errors.New("update install can no longer be cancelled")
+	// ErrInstallCancelled 安装被用户取消（内部信号：最终状态回到 idle，不记失败）。
+	ErrInstallCancelled = errors.New("update install cancelled")
 )
 
 // InstallerConfig 更新器依赖的环境（由 service 装配时传入）。
@@ -75,6 +81,9 @@ type InstallPlan struct {
 	Manifest Manifest
 	Asset    ManifestAsset
 	AssetURL string
+	// ForceProxyURL 非空时下载强制走这个代理，绕开域名规则与智能档（直连探测/域记忆）。
+	// 空串 = 沿用客户端工厂的默认代理策略。
+	ForceProxyURL string
 }
 
 // BinaryVersion 是 `krss-server --version` 的输出。
@@ -92,6 +101,9 @@ type Installer struct {
 
 	mu      sync.Mutex
 	running bool
+	// phase 当前安装阶段（与 update-state.env 的 STATE 同步）；Cancel 据它判断是否已来不及取消。
+	phase  string
+	cancel context.CancelFunc
 }
 
 // NewInstaller 创建更新器。
@@ -180,12 +192,16 @@ func (i *Installer) Start(plan InstallPlan) error {
 		return errors.New("database handle is not configured")
 	}
 
+	runCtx, cancel := context.WithCancel(context.Background())
 	i.mu.Lock()
 	if i.running {
 		i.mu.Unlock()
+		cancel()
 		return ErrInstallInProgress
 	}
 	i.running = true
+	i.phase = StateDownloading
+	i.cancel = cancel
 	i.mu.Unlock()
 
 	initial := UpdateStatus{
@@ -195,25 +211,71 @@ func (i *Installer) Start(plan InstallPlan) error {
 		TargetVersion: plan.Manifest.Version,
 	}
 	if err := i.writeStatus(initial); err != nil {
+		cancel()
 		i.mu.Lock()
 		i.running = false
+		i.phase = ""
+		i.cancel = nil
 		i.mu.Unlock()
 		return fmt.Errorf("write update state: %w", err)
 	}
 
 	go func() {
-		defer func() {
+		err := i.run(runCtx, plan)
+		if err != nil && (errors.Is(err, ErrInstallCancelled) || errors.Is(err, context.Canceled)) {
+			// 用户取消：锁内一次完成「清运行态 + 写 idle」，保证前端看到 idle 立刻重新 Apply 时
+			// 不会吃到 ErrInstallInProgress，也不会被旧 goroutine 的 defer 误清掉新运行态。
+			// 临时文件由 run 的 defer 清理。
+			cancel()
 			i.mu.Lock()
 			i.running = false
+			i.phase = ""
+			i.cancel = nil
+			_ = i.writeStatus(UpdateStatus{
+				State:         StateIdle,
+				TargetVersion: plan.Manifest.Version,
+			})
+			i.mu.Unlock()
+			logger.Info("self-update cancelled",
+				"module", "service", "action", "self-update", "resource", "update",
+				"result", "cancelled", "target", plan.Manifest.Version)
+			return
+		}
+		// 其它路径（成功/失败）：保持「状态写完后清理运行态」的顺序，由 defer 收尾。
+		defer func() {
+			cancel()
+			i.mu.Lock()
+			i.running = false
+			i.phase = ""
+			i.cancel = nil
 			i.mu.Unlock()
 		}()
-		if err := i.run(context.Background(), plan); err != nil {
+		if err != nil {
 			logger.Error("self-update failed",
 				"module", "service", "action", "self-update", "resource", "update",
 				"result", "failed", "target", plan.Manifest.Version, "error", err)
 			i.setFailed(plan.Manifest.Version, plan.Asset.Size, err)
 		}
 	}()
+	return nil
+}
+
+// Cancel 取消正在进行的安装：仅 downloading 阶段允许取消；
+// 进入校验 / 解包 / 备份 / 切换 / 重启任何后续阶段都返回 ErrCancelTooLate，
+// 避免取消留下未引用的版本目录或半截备份。
+// 这只是发出取消信号，最终状态由后台 goroutine 清理后写回 idle。
+func (i *Installer) Cancel() error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if !i.running {
+		return ErrInstallNotRunning
+	}
+	if i.phase != StateDownloading {
+		return ErrCancelTooLate
+	}
+	if i.cancel != nil {
+		i.cancel()
+	}
 	return nil
 }
 
@@ -231,14 +293,21 @@ func (i *Installer) run(ctx context.Context, plan InstallPlan) error {
 	archivePath := filepath.Join(versionsDir, tempDownloadPrefix+randomSuffix())
 	defer os.Remove(archivePath)
 	if err := i.download(ctx, plan, archivePath); err != nil {
+		if ctx.Err() != nil {
+			return ErrInstallCancelled
+		}
 		return fmt.Errorf("download: %w", err)
 	}
 
 	// 2) 校验阶段（哈希已在下载时核对完）
-	i.writePhase(plan, StateVerifying, 100, plan.Asset.Size)
+	if err := i.advancePhase(ctx, plan, StateVerifying, 100, plan.Asset.Size); err != nil {
+		return err
+	}
 
 	// 3) 解包到临时目录 + 自检
-	i.writePhase(plan, StateExtracting, 100, plan.Asset.Size)
+	if err := i.advancePhase(ctx, plan, StateExtracting, 100, plan.Asset.Size); err != nil {
+		return err
+	}
 	extractDir := filepath.Join(versionsDir, tempExtractPrefix+randomSuffix())
 	moved := false
 	defer func() {
@@ -250,7 +319,13 @@ func (i *Installer) run(ctx context.Context, plan InstallPlan) error {
 		return fmt.Errorf("create extract dir: %w", err)
 	}
 	if err := ExtractRuntimePackage(archivePath, extractDir); err != nil {
+		if ctx.Err() != nil {
+			return ErrInstallCancelled
+		}
 		return fmt.Errorf("extract: %w", err)
+	}
+	if ctx.Err() != nil {
+		return ErrInstallCancelled
 	}
 	// 解包后立即跑新二进制 --version 自检：核对版本/提交/schema（noexec 挂载卷也会在这里暴露）。
 	bv, err := CheckBinaryVersion(filepath.Join(extractDir, "krss-server"))
@@ -265,6 +340,9 @@ func (i *Installer) run(ctx context.Context, plan InstallPlan) error {
 	}
 	if bv.SchemaVersion != plan.Manifest.SchemaVersion {
 		return fmt.Errorf("self-check: binary schema %d != manifest %d", bv.SchemaVersion, plan.Manifest.SchemaVersion)
+	}
+	if ctx.Err() != nil {
+		return ErrInstallCancelled
 	}
 
 	// 落位成正式版本目录（同文件系统 rename 原子；若同版本目录已存在则先挪走再替换）。
@@ -282,33 +360,60 @@ func (i *Installer) run(ctx context.Context, plan InstallPlan) error {
 	moved = true
 
 	// 4) 备份数据库（VACUUM INTO 一致性快照；必须在切 current 之前完成）
-	i.writePhase(plan, StateBackingUp, 100, plan.Asset.Size)
+	if err := i.advancePhase(ctx, plan, StateBackingUp, 100, plan.Asset.Size); err != nil {
+		return err
+	}
 	backupPath, err := BackupDatabase(ctx, i.cfg.DB, BackupsDir(i.cfg.DataDir), i.cfg.CurrentVersion)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ErrInstallCancelled
+		}
 		return fmt.Errorf("backup database: %w", err)
 	}
 	i.pruneBackups(3)
 
-	// 5) 切换：.selfmanaged → update-pending.env → current 指针
-	i.writePhase(plan, StateSwitching, 100, plan.Asset.Size)
+	// 5) 切换：.selfmanaged → update-pending.env → current 指针。
+	// advancePhase 在锁内校验未取消并把 phase 置为 switching：这之后 Cancel 会返回 ErrCancelTooLate，
+	// 保证不会出现「已经开始改 current 却被取消」的半切换状态。
+	if err := i.advancePhase(ctx, plan, StateSwitching, 100, plan.Asset.Size); err != nil {
+		return err
+	}
 	if err := i.armSwitch(plan.Manifest.Version, backupPath); err != nil {
 		return fmt.Errorf("switch version: %w", err)
 	}
 	i.pruneVersions(plan.Manifest.Version, 3)
 
-	// 6) 重启（信号触发优雅关停，容器 restart 策略拉起 entrypoint）
-	i.writePhase(plan, StateRestarting, 100, plan.Asset.Size)
+	// 6) 重启（信号触发优雅关停，容器 restart 策略拉起 entrypoint）。
+	i.triggerRestart(ctx, plan)
+	return nil
+}
+
+// triggerRestart 写入 restarting 状态并触发重启。此时 current 已经切换成功，
+// 重启阶段状态文件写失败只记 warning、不得中止 Restart()，避免出现「版本已切却报更新失败」。
+func (i *Installer) triggerRestart(ctx context.Context, plan InstallPlan) {
+	if err := i.advancePhase(ctx, plan, StateRestarting, 100, plan.Asset.Size); err != nil {
+		logger.Warn("self-update: write restarting state failed, continuing restart",
+			"module", "service", "action", "self-update", "resource", "update",
+			"target", plan.Manifest.Version, "error", err)
+	}
 	time.Sleep(restartDelay)
 	i.cfg.Restart()
-	return nil
 }
 
 func (i *Installer) writeStatus(st UpdateStatus) error {
 	return WriteStatus(i.cfg.DataDir, st)
 }
 
-func (i *Installer) writePhase(plan InstallPlan, state string, progress int, downloaded int64) {
-	_ = i.writeStatus(UpdateStatus{
+// advancePhase 进入下一阶段：在锁内检查取消信号并同步 phase（与 Cancel 互斥），
+// 再写状态文件。已取消时返回 ErrInstallCancelled，调用方据此中止后续步骤。
+func (i *Installer) advancePhase(ctx context.Context, plan InstallPlan, state string, progress int, downloaded int64) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if ctx.Err() != nil {
+		return ErrInstallCancelled
+	}
+	i.phase = state
+	return i.writeStatus(UpdateStatus{
 		State:           state,
 		Progress:        progress,
 		DownloadedBytes: downloaded,
@@ -346,12 +451,28 @@ func (i *Installer) setFailed(target string, total int64, cause error) {
 	_ = WriteStatus(i.cfg.DataDir, st)
 }
 
-func (i *Installer) newDownloadClient(ctx context.Context) *http.Client {
+func (i *Installer) newDownloadClient(ctx context.Context, forcedProxyURL string) (*http.Client, error) {
 	var base *http.Client
-	if i.cfg.ClientFactory != nil {
-		// timeout=0：整体超时交给 ctx（30 分钟），避免大包在慢网被 10s 掐断。
-		base = i.cfg.ClientFactory.NewHTTPClient(ctx, 0)
-	} else {
+	switch {
+	case i.cfg.ClientFactory != nil:
+		if forcedProxyURL != "" {
+			// 「使用代理下载」：绕开域名规则与智能档，固定走用户配置的全局代理。
+			c, err := i.cfg.ClientFactory.NewHTTPClientWithForcedProxy(ctx, forcedProxyURL, 0)
+			if err != nil {
+				return nil, err
+			}
+			base = c
+		} else {
+			// timeout=0：整体超时交给 ctx（30 分钟），避免大包在慢网被 10s 掐断。
+			base = i.cfg.ClientFactory.NewHTTPClient(ctx, 0)
+		}
+	case forcedProxyURL != "":
+		c, err := network.NewClientFactory(nil, nil).NewHTTPClientWithForcedProxy(ctx, forcedProxyURL, 0)
+		if err != nil {
+			return nil, err
+		}
+		base = c
+	default:
 		base = &http.Client{}
 	}
 	// 复制一份再挂 CheckRedirect，避免改到工厂共享/测试注入的 client。
@@ -363,7 +484,7 @@ func (i *Installer) newDownloadClient(ctx context.Context) *http.Client {
 		// GitHub Release 资产会 302 到 objects.githubusercontent.com / release-assets.githubusercontent.com，逐跳校验。
 		return ValidateDownloadURL(req.URL.String(), i.cfg.AllowedHosts, i.cfg.AllowHTTP)
 	}
-	return &c
+	return &c, nil
 }
 
 func (i *Installer) download(ctx context.Context, plan InstallPlan, dest string) error {
@@ -375,8 +496,15 @@ func (i *Installer) download(ctx context.Context, plan InstallPlan, dest string)
 		return fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("User-Agent", config.KrssUserAgent)
+	// api.github.com 的 release asset 接口要 Accept: application/octet-stream 才返回二进制内容，
+	// 否则回的是附件元数据 JSON；其他下载源（github.com / 静态源）会忽略这个头。
+	req.Header.Set("Accept", "application/octet-stream")
 
-	resp, err := i.newDownloadClient(ctx).Do(req)
+	client, err := i.newDownloadClient(ctx, plan.ForceProxyURL)
+	if err != nil {
+		return fmt.Errorf("build download client: %w", err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("request asset: %w", err)
 	}

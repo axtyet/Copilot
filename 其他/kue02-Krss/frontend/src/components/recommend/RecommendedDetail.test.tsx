@@ -2,6 +2,15 @@ import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entry, Feed } from "@/types/api";
 
+const readDecisionState = vi.hoisted(() => ({ recommended: "clickOnly" }));
+
+vi.mock("@/hooks/useReadDecisionSetting", () => ({
+  useReadDecisionSetting: () => ({
+    getDecision: (view: string) =>
+      view === "recommended" ? readDecisionState.recommended : "clickOnly",
+  }),
+}));
+
 vi.mock("@/hooks/useEntries", () => ({
   useEntry: vi.fn(),
 }));
@@ -86,6 +95,7 @@ function setup(kind: Feed["type"]) {
 describe("RecommendedDetail —— 按条目所属订阅类型复用对应视图的详情", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    readDecisionState.recommended = "clickOnly";
   });
 
   it("视频条目走 VideoDetail", async () => {
@@ -119,5 +129,31 @@ describe("RecommendedDetail —— 按条目所属订阅类型复用对应视图
     const detail = await screen.findByTestId("entry-content-detail");
     expect(detail.getAttribute("data-content-type")).toBe("article");
     expect(detail.getAttribute("data-read-decision-view")).toBe("recommended");
+  });
+
+  it("推荐视图选「跟随所属视图」：详情按条目所属内容类型视图透传已读判定视图", async () => {
+    readDecisionState.recommended = "followEntryView";
+    for (const kind of [
+      "video",
+      "podcast",
+      "social",
+      "article",
+      "picture",
+      "notification",
+    ] as const) {
+      setup(kind);
+      const { unmount } = render(
+        <RecommendedDetail entryId="e1" onBack={() => undefined} />,
+      );
+      const detail = await screen.findByTestId(
+        kind === "video"
+          ? "video-detail"
+          : kind === "podcast"
+            ? "podcast-detail"
+            : "entry-content-detail",
+      );
+      expect(detail.getAttribute("data-read-decision-view")).toBe(kind);
+      unmount();
+    }
   });
 });

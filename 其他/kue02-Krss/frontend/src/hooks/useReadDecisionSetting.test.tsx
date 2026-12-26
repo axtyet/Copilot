@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { useReadDecisionSetting } from "./useReadDecisionSetting";
+import {
+  isValidReadDecision,
+  READ_DECISION_OPTIONS,
+  resolveEntryViewType,
+} from "@/lib/read-decision";
 
 /**
  * 2026-12-24：按视图「已读判定」口径测试：
@@ -184,5 +189,104 @@ describe("useReadDecisionSetting（按视图已读判定）", () => {
       recommended: "onVisible",
     });
     expect(result.current.marksReadOnOpenFor(undefined)).toBe(true);
+  });
+
+  it("推荐视图独有「跟随所属视图」档：其他视图选项不含它", () => {
+    expect(READ_DECISION_OPTIONS.recommended).toContain("followEntryView");
+    for (const view of [
+      "article",
+      "picture",
+      "notification",
+      "social",
+      "video",
+      "podcast",
+    ] as const) {
+      expect(READ_DECISION_OPTIONS[view]).not.toContain("followEntryView");
+      expect(isValidReadDecision(view, "followEntryView")).toBe(false);
+    }
+    expect(isValidReadDecision("recommended", "followEntryView")).toBe(true);
+    expect(resolveEntryViewType("video")).toBe("video");
+    expect(resolveEntryViewType(undefined)).toBe("article");
+    expect(resolveEntryViewType("unknown")).toBe("article");
+  });
+
+  it("推荐视图「跟随所属视图」：按条目所属内容类型视图自己的已读判定解析", () => {
+    state.ui = {
+      readDecisionByView: {
+        recommended: "followEntryView",
+        article: "manual",
+        picture: "onVisible",
+        social: "scrollPast",
+        video: "onFinish",
+        podcast: "clickOnly",
+        notification: "manual",
+      },
+    };
+    const { result } = renderHook(() => useReadDecisionSetting());
+
+    expect(result.current.getDecision("recommended")).toBe("followEntryView");
+    expect(result.current.getDecisionForEntry("recommended", "article")).toBe(
+      "manual",
+    );
+    expect(result.current.getDecisionForEntry("recommended", "picture")).toBe(
+      "onVisible",
+    );
+    expect(result.current.getDecisionForEntry("recommended", "social")).toBe(
+      "scrollPast",
+    );
+    expect(result.current.getDecisionForEntry("recommended", "video")).toBe(
+      "onFinish",
+    );
+    expect(result.current.getDecisionForEntry("recommended", "podcast")).toBe(
+      "clickOnly",
+    );
+    expect(
+      result.current.getDecisionForEntry("recommended", "notification"),
+    ).toBe("manual");
+
+    expect(result.current.marksReadOnOpenForEntry("recommended", "article")).toBe(
+      false,
+    );
+    expect(result.current.marksReadOnOpenForEntry("recommended", "picture")).toBe(
+      true,
+    );
+    expect(result.current.marksReadOnOpenForEntry("recommended", "video")).toBe(
+      false,
+    );
+    expect(result.current.marksReadOnOpenForEntry("recommended", "podcast")).toBe(
+      true,
+    );
+    expect(
+      result.current.scrollTimingForEntry("recommended", "article"),
+    ).toBeNull();
+    expect(
+      result.current.scrollTimingForEntry("recommended", "picture"),
+    ).toBe("onVisible");
+    expect(result.current.scrollTimingForEntry("recommended", "social")).toBe(
+      "scrollPast",
+    );
+    expect(result.current.scrollTimingForEntry("recommended", "video")).toBeNull();
+    expect(result.current.resolveForEntry("recommended", "social")).toBe(true);
+    expect(result.current.resolveForEntry("recommended", "article")).toBe(false);
+    // 非推荐视图仍按当前视图自身解析，不受推荐档位影响
+    expect(result.current.getDecisionForEntry("article", "video")).toBe("manual");
+    expect(result.current.resolveForEntry("article", "video")).toBe(false);
+  });
+
+  it("推荐视图未选「跟随所属视图」时，条目统一按推荐视图自己的已读判定解析", () => {
+    state.ui = {
+      readDecisionByView: { recommended: "manual", article: "onVisible" },
+    };
+    const { result } = renderHook(() => useReadDecisionSetting());
+
+    expect(result.current.getDecisionForEntry("recommended", "article")).toBe(
+      "manual",
+    );
+    expect(result.current.marksReadOnOpenForEntry("recommended", "article")).toBe(
+      false,
+    );
+    expect(
+      result.current.scrollTimingForEntry("recommended", "article"),
+    ).toBeNull();
   });
 });

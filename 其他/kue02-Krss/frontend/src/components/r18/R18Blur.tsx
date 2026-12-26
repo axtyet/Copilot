@@ -8,7 +8,7 @@ interface R18BlurProps {
   /** 追加在最外层包裹上的类名（用于承接原来的布局类） */
   className?: string;
   /**
-   * 让内层模糊层撑满高度（照片墙那种整块 canvas / 满高容器需要）。
+   * 让内层模糊层撑满高度（整块 canvas / 满高容器需要）。
    * 普通卡片不需要，保持 `false` 让内层高度由内容决定。
    */
   fill?: boolean;

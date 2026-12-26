@@ -33,7 +33,6 @@ enum DengxiaRaw {
     static let inkTertiary: (UInt32, UInt32) = (0x87867F, 0x75736C)
     static let accent: (UInt32, UInt32) = (0xD97757, 0xE0875F)
     static let danger: (UInt32, UInt32) = (0xB3382A, 0xE2705D)
-    static let drawer: (UInt32, UInt32) = (0xF1EFE8, 0x191816)
 
     static func ui(_ pair: (UInt32, UInt32), alpha: CGFloat = 1) -> UIColor {
         InkPaper.dynamicUI(light: pair.0, lightAlpha: alpha, dark: pair.1, darkAlpha: alpha)
@@ -51,9 +50,10 @@ extension AppSkinPalette {
             .inkAccent: .ui(r.ui(r.accent)), .inkAccentSoft: .ui(InkPaper.dynamicUI(
                 light: r.accent.0, lightAlpha: 0.10, dark: r.accent.1, darkAlpha: 0.18)),
             .inkDanger: .ui(r.ui(r.danger)),
-            .inkDrawerTop: .ui(r.ui(r.drawer)), .inkDrawerBottom: .ui(r.ui(r.drawer)),
-            .inkDrawerCard: .ui(r.ui(r.ink, alpha: 0.05)), .inkDrawerHairline: .ui(r.ui(r.ink, alpha: 0.08)),
-            .inkDrawerText: .ui(r.ui(r.ink)),
+            // 侧滑菜单（抽屉色板）与新版默认（纸墨）一致：墨色渐变底、6% 暖白卡片、5% 白描边、7% 白分隔线、暖白文字。
+            .inkDrawerTop: .color(InkPaperRaw.drawerTop), .inkDrawerBottom: .color(InkPaperRaw.drawerBottom),
+            .inkDrawerCard: .color(InkPaperRaw.drawerCard), .inkDrawerStroke: .color(InkPaperRaw.drawerStroke),
+            .inkDrawerHairline: .color(InkPaperRaw.drawerHairline), .inkDrawerText: .color(InkPaperRaw.drawerText),
             .inkChromeForeground: .ui(r.ui(r.ink)), .inkChromePaperBar: .ui(r.ui(r.canvas)),
             .inkChromeGlassTint: .ui(r.ui(r.surface, alpha: 0.94)), .inkChromeWell: .ui(r.ui(r.fill)),
             .inkChromeRim: .ui(r.ui(r.ink, alpha: 0.09)),

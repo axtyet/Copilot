@@ -153,6 +153,13 @@ struct DiscoverView: View {
                     .padding(.top, 10)
             }
 
+            if let mirrorNotice = viewModel.mirrorNotice, !mirrorNotice.isEmpty {
+                DiscoverSourceNotice(text: mirrorNotice)
+                    .padding(.horizontal, AppSpacing.standard)
+                    .padding(.top, 10)
+                    .onTapGesture { viewModel.clearMirrorNotice() }
+            }
+
             if viewModel.selectedSource == nil, !viewModel.isLoading, viewModel.items.isEmpty,
                viewModel.errorMessage == nil {
                 AppPageStateView(kind: .empty, title: String(localized: "未选择书源"), systemImage: "books.vertical",

@@ -80,11 +80,11 @@ fun LazyListScope.policyGroupItems(status: Status, onOpen: (String) -> Unit) {
                 IconBadge(R.drawable.lc_layers, tint = c.muted, size = 34.dp)
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(g.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Text(g.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false))
                         Tag(kindText(g), c.muted)
                     }
                     currentText(g)?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = c.muted)
                     }
                 }
                 Icon(painterResource(R.drawable.lc_chevron_right), contentDescription = null, tint = c.soft, modifier = Modifier.size(18.dp))
@@ -224,7 +224,8 @@ private fun Summary(g: Group, testing: Boolean, onTest: () -> Unit) {
             }
             g.lastSwitch?.let { sw ->
                 Text(
-                    stringResource(R.string.pol_last_switch, shortTime(sw.at), sw.from, sw.to) + " · " + switchText(sw),
+                    (if (sw.from.isEmpty()) stringResource(R.string.pol_first_pick, shortTime(sw.at), sw.to)
+                    else stringResource(R.string.pol_last_switch, shortTime(sw.at), sw.from, sw.to)) + " · " + switchText(sw),
                     style = MaterialTheme.typography.bodySmall,
                     color = c.muted,
                 )
@@ -249,14 +250,16 @@ private fun MemberRow(group: Group, member: String, current: Boolean, kind: Stri
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // The whole name, as on the Lines page (V2EX #346).
                     Text(
-                        member, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        member, style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false),
                     )
                     if (current) CurrentTag(stringResource(R.string.lines_current))
                     if (group.scores != null) ScoreBadge(sc)
                 }
                 Text(kind, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                DelayCause(delay)
                 scoreLine(sc)?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall.merge(Numeric), color = c.muted, maxLines = 1)
                 }
@@ -307,6 +310,10 @@ private fun downText(r: DownReason): String = when (r) {
 
 @Composable
 private fun switchText(sw: GroupSwitch): String = when (val w = switchWhy(sw)) {
+    SwitchWhy.SpeedTest -> stringResource(R.string.pol_switch_speed_test, sw.to)
+    SwitchWhy.FirstConnect -> stringResource(R.string.pol_first_connect)
+    SwitchWhy.FirstHealth -> stringResource(R.string.pol_first_health)
+    SwitchWhy.Tested -> stringResource(R.string.pol_switch_tested, sw.from, sw.to)
     SwitchWhy.Better -> stringResource(R.string.pol_switch_better, sw.to, sw.from)
     is SwitchWhy.DownFailures -> pluralStringResource(R.plurals.pol_switch_down_failures, w.n, w.n, sw.from)
     SwitchWhy.DownCheck -> stringResource(R.string.pol_switch_down_check, sw.from)

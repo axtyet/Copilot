@@ -1,31 +1,15 @@
-//
-//  CastSheet.swift
-//  Kazumi
-//
-//  投屏弹窗（design-cast.md 定稿版式）。
-//
-//  一颗 sheet 里两颗并列的方式选择卡（AirPlay / DLNA），选中态靠 2 pt 强调色描边
-//  ＋勾选符号区分；卡片下方是随选中方式切换的设备区；再往下两条常驻限制说明和完成键。
-//  搜索中／设备列表／投屏中／四类失败全在同一块设备区里换内容，不新增导航层级。
-//
-//  字位：本文件用 Camo 7719 的简中占位字（design-cast.md §3.3 的字位表），
-//  繁中本地化随 Localizable.xcstrings 走。
-//
-
 import SwiftUI
 import UIKit
 import AVKit
 
 // MARK: - 方式
 
-/// 投屏方式：AirPlay 走系统 AVRoutePickerView，DLNA 走 app 自己的 SSDP 发现。
 enum CastMethod: String, CaseIterable, Identifiable {
     case airPlay
     case dlna
 
     var id: String { rawValue }
 
-    /// 方式卡标题（字位 B1 / B2）。
     var title: String {
         switch self {
         case .airPlay: String(localized: "AirPlay")
@@ -33,10 +17,6 @@ enum CastMethod: String, CaseIterable, Identifiable {
         }
     }
 
-    /// 方式卡的一句用途（字位 S1 / S2）。
-    ///
-    /// AirPlay 卡不放 AirPlay 图标（HIG：不要在自定义按钮里用 AirPlay 图标／名字），
-    /// 所以符号用 `tv`；真正发起 AirPlay 的是设备区里那个系统控件。
     var summary: String {
         switch self {
         case .airPlay: String(localized: "转到 Apple TV 或支持隔空播放的电视")
@@ -44,9 +24,6 @@ enum CastMethod: String, CaseIterable, Identifiable {
         }
     }
 
-    /// 方式卡符号。两张卡都用「设备」语义的符号，不用 AirPlay 图标
-    /// （HIG：不要在自定义按钮里用 AirPlay 图标或名字）。
-    /// 两卡靠文字与边界辨识，不靠技术图标。
     var symbol: String {
         switch self {
         case .airPlay: "tv"
@@ -62,39 +39,28 @@ struct CastSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SettingsStore.self) private var settings
 
-    /// 这一集的媒体地址；nil 就是还没解析出来。
     let mediaURL: String?
-    /// 本机播放控制：投屏期间手机当遥控器，本机不再出声。
     let onPlay: () -> Void
     let onPause: () -> Void
     let onSeek: (Double) -> Void
     let position: Double
     let duration: Double
-    /// 全屏抽屉的深色玻璃上：不要页面实底，卡片改半透白
-    /// （LP 2026-12-11）。居中面板为 false。
     var onGlass = false
-    /// 居中面板呈现后没有 sheet 的 dismiss，关闭走回调置空 activeSheet。
     let onClose: () -> Void
 
     @State private var method: CastMethod = .airPlay
     @State private var browser = DLNABrowser()
     @State private var session = DLNACastSession()
     @State private var banner: KazumiBannerState?
-    /// 手动输入电视 IP：网段扫不到时给一条明路。
     @State private var manualIP = ""
 
     private var spacing: CGFloat { 16 }
 
-    /// 卡片底色：居中面板用 groupedRow 实面；抽屉恒深色、
-    /// 半透（glassSurface），不要黑色实面。
     private var cardFill: Color {
         onGlass ? KazumiPalette.glassSurface : KazumiPalette.groupedRow(for: colorScheme)
     }
 
     var body: some View {
-        // 不带 NavigationStack：面板挂播放页 overlay，内层导航
-        // 容器会与外层栈冲突把播放页 pop 掉（LP 2026-12-11）。
-        // 标题行自绘：抽屉居左、居中面板居中，关闭统一 X。
         VStack(spacing: 0) {
                 if onGlass {
                     PlayerDrawerHeader(
@@ -129,7 +95,6 @@ struct CastSheet: View {
                     KazumiPalette.groupedBackground(for: colorScheme)
                 }
             }
-            // Banner 放在导航栏下面，别盖住居中的标题和右上角关闭按钮。
             .overlay(alignment: .top) {
                 if let banner {
                     KazumiBanner(
@@ -147,7 +112,6 @@ struct CastSheet: View {
             if manualIP.isEmpty {
                 manualIP = settings.lastDLNAAddress
             }
-            // DLNA 一进来就开搜，切过去就有列表；AirPlay 不用搜。
             if method == .dlna { browser.start(preferredAddress: settings.lastDLNAAddress) }
         }
         .onDisappear {
@@ -162,11 +126,6 @@ struct CastSheet: View {
         }
     }
 
-    /// 居中面板期望高度（标题行 44 + 方式卡 120 + 设备区 +
-    /// 两条限制说明 + 间距边距）：AirPlay 设备区矮、面板就
-    /// 短，DLNA 按搜索/设备数长，超过外壳上限内部滚动
-    /// （LP 2026-12-11：竖屏弹窗太长）。估矮了也只是多滚
-    /// 一点，不截断；抽屉不读。
     private var panelContentHeight: CGFloat {
         let deviceHeight: CGFloat
         if session.isCasting {
@@ -186,7 +145,6 @@ struct CastSheet: View {
                 case .failed(_):
                     140
                 }
-                // 状态区 + 手填 IP 行 + 区内边距。
                 deviceHeight = stateHeight + 12 + 70 + 32
             }
         }
@@ -238,7 +196,6 @@ struct CastSheet: View {
                     .fill(isSelected ? accent.opacity(0.12) : .clear)
             }
             .overlay {
-                // 选中：2 pt 强调色；未选：0.5 pt 发丝描边。
                 RoundedRectangle(cornerRadius: KazumiPalette.cardCornerRadius, style: .continuous)
                     .strokeBorder(
                         isSelected ? accent : KazumiPalette.cardStroke(for: colorScheme),
@@ -290,7 +247,6 @@ struct CastSheet: View {
                     .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
             }
             Spacer(minLength: 0)
-            // 系统控件本身只是图标，外面这层实底＋描边是「这是一颗按钮」的形状线索。
             AirPlayRoutePicker(tint: KazumiPalette.accent(for: colorScheme))
                 .frame(width: 44, height: 44)
                 .frame(width: 56, height: 56)
@@ -310,8 +266,6 @@ struct CastSheet: View {
 
     // MARK: DLNA
 
-    /// 设备区始终带一条「手填 IP」：侧载拿不到组播权限，网段扫描有可能漏，
-    /// 得给用户一条明确的路。
     private var dlnaArea: some View {
         VStack(alignment: .leading, spacing: 12) {
             dlnaState
@@ -429,7 +383,6 @@ struct CastSheet: View {
         .frame(maxWidth: .infinity, minHeight: 140)
     }
 
-    /// 手填 IP 那一行：输入框 + 「连接」，命中就并进设备列表。
     private var manualIPRow: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("扫不到？直接输入电视 IP")
@@ -438,7 +391,6 @@ struct CastSheet: View {
             HStack(spacing: 8) {
                 TextField("192.168.31.88:8895", text: $manualIP)
                     .font(.footnote)
-                    // 端口要连冒号一起打出来，数字键盘上没有冒号。
                     .keyboardType(.numbersAndPunctuation)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -471,7 +423,6 @@ struct CastSheet: View {
                 .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
 
             HStack(spacing: 12) {
-                // 遥控器按的是电视那头：状态取投屏会话，不是本机 mpv。
                 remoteKey(session.isPlaying ? "pause.fill" : "play.fill", highlighted: true) {
                     if session.isPlaying {
                         session.pause()
@@ -484,12 +435,9 @@ struct CastSheet: View {
                 remoteKey("goforward.15") {
                     let target = min(position + 15, max(duration - 1, 0))
                     session.seek(to: target)
-                    // 本机的播放位置也跟着走：退出投屏时能接上（§3.7）。
                     onSeek(target)
                 }
                 remoteKey("speaker.wave.2") {
-                    // 电视的音量归电视自己；这里调手机的系统音量，投屏期间手机上
-                    // 听到的提示音跟着走。系统自己会弹那条音量浮条，不再画第二条。
                     PlayerVolumeControl.shared.set(PlayerVolumeControl.shared.current + 0.1)
                 }
                 remoteKey("xmark.circle.fill") {
@@ -548,7 +496,6 @@ struct CastSheet: View {
     }
 
     private func limitationRow(_ text: String) -> some View {
-        // 限制说明直接压在玻璃上（抽屉恒深色）：用白色系。
         let captionColor = onGlass
             ? KazumiPalette.glassSecondaryText
             : KazumiPalette.secondaryText(for: colorScheme)
@@ -604,11 +551,8 @@ struct CastSheet: View {
                 try await session.start(device: device, mediaURL: url)
                 settings.lastDLNAAddress = device.reconnectAddress
                 manualIP = device.reconnectAddress
-                // 电视开始播了，本机就别再出声（design-cast.md §3.7）。
                 onPause()
             } catch {
-                // 源需要 Referer／Cookie 这类头时电视取不到流：不许给「重试」，
-                // 只能说清是片源的问题。
                 banner = KazumiBannerState(
                     title: "这个片源投不出去",
                     detail: "换一个片源，或回到本机播放。",
@@ -621,7 +565,6 @@ struct CastSheet: View {
     private func stopCasting() {
         Task {
             await session.stop()
-            // 退出投屏回本机播放，位置接上（design-cast.md §3.7）。
             onPlay()
             banner = KazumiBannerState(title: "已回到本机播放", variant: .success)
         }
@@ -630,7 +573,6 @@ struct CastSheet: View {
 
 // MARK: - 系统隔空播放按钮
 
-/// 系统那粒隔空播放按钮。容器形状由外面的 `CastSheet` 给。
 struct AirPlayRoutePicker: UIViewRepresentable {
     var tint: Color
 

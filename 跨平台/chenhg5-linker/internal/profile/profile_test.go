@@ -2,6 +2,7 @@ package profile
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -236,7 +237,7 @@ rules:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.RuleSets) != 1 || p.RuleSets[0] != (RuleSet{Name: "openai", URL: "https://example.com/openai.yaml", Format: RuleSetList, Interval: "86400s"}) {
+	if len(p.RuleSets) != 1 || !reflect.DeepEqual(p.RuleSets[0], RuleSet{Name: "openai", URL: "https://example.com/openai.yaml", Format: RuleSetList, Interval: "86400s"}) {
 		t.Fatalf("rule sets %+v", p.RuleSets)
 	}
 	if len(p.Rules) != 2 || p.Rules[0] != "RULE-SET,openai,Proxy" {

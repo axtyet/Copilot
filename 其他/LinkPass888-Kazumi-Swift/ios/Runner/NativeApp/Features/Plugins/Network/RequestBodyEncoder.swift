@@ -1,12 +1,3 @@
-//
-//  RequestBodyEncoder.swift
-//  Kazumi
-//
-//  API 规则的请求体编码：
-//  * JSON：把 JSONValue 直接序列化为 JSON 文本（不会被二次转义成字符串）；
-//  * form：对应 Dio 的 FormData，数组展开为同名重复字段，对象值转成字符串。
-//
-
 import Foundation
 
 enum JsonBodyEncoder {
@@ -64,7 +55,6 @@ enum FormBodyEncoder {
         return "\(encodeComponent(name))=\(encoded)"
     }
 
-    /// 表单编码：空格应为 `+`（与 Dart Uri.encodeQueryComponent 一致）。
     private static func encodeComponent(_ value: String) -> String {
         let encoded = value.addingPercentEncoding(withAllowedCharacters: formComponentAllowed) ?? value
         return encoded.replacingOccurrences(of: "%20", with: "+")

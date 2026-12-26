@@ -259,6 +259,17 @@ enum BackupSettingsTransfer {
             userDefaults.set(true, forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey)
         }
 
+        // 默认作用域的配色主题槽 / 壁纸槽：自定义负索引按 UUID 重新匹配本机导入主题的索引，
+        // 找不到时回退默认值；避免把其他设备的负索引误用成本机另一款自定义主题。
+        let standardFallback = ReaderPreferencesStore.reconcileStandardAppearanceForRestore(
+            in: userDefaults,
+            using: resolvedAppearanceLibrary,
+            incomingKeys: incomingKeys
+        )
+        globalAppearanceFallback.standardDayFellBack = standardFallback.dayFellBack
+        globalAppearanceFallback.standardNightFellBack = standardFallback.nightFellBack
+        globalAppearanceFallback.standardWallpaperFellBack = standardFallback.wallpaperFellBack
+
         if let resolvedRestoreSafeArea {
             if hasGlobalAppearanceSetting {
                 if let result = ReaderPreferencesStore.decodeAppearanceProfileWithMigrationInfo(
@@ -270,7 +281,11 @@ enum BackupSettingsTransfer {
                         result.profile,
                         using: resolvedAppearanceLibrary
                     )
-                    globalAppearanceFallback = reconciled.fallback
+                    var reconciledFallback = reconciled.fallback
+                    reconciledFallback.standardDayFellBack = globalAppearanceFallback.standardDayFellBack
+                    reconciledFallback.standardNightFellBack = globalAppearanceFallback.standardNightFellBack
+                    reconciledFallback.standardWallpaperFellBack = globalAppearanceFallback.standardWallpaperFellBack
+                    globalAppearanceFallback = reconciledFallback
                     let shouldPersist = reconciled.profile != result.profile
                         || (result.didBackfillLegacyFields && !result.hasDeferredVerticalWidgetMigration)
                     if shouldPersist,

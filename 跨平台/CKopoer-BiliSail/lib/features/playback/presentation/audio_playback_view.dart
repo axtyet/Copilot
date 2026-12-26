@@ -56,7 +56,6 @@ class AudioPlaybackView extends StatelessWidget {
       color: scheme.surfaceContainer,
       child: SafeArea(
         top: fullScreen,
-        bottom: fullScreen,
         left: fullScreen,
         right: fullScreen,
         child: LayoutBuilder(
@@ -328,7 +327,9 @@ class AudioPlaybackView extends StatelessWidget {
       ),
     );
     final overlay = featuredOverlay;
-    if (overlay == null) return content;
+    if (overlay == null) {
+      return PlaybackInfoScope.withEdgeToggle(context, content);
+    }
     final toolbarHeight =
         _verticalPadding +
         _audioTimelineHeight +

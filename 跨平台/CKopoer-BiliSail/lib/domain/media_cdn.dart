@@ -1,4 +1,16 @@
-enum MediaCdnPreference {
+part 'directed_traffic.dart';
+
+/// A single resolution uses the same policy for video and all audio tracks.
+abstract interface class MediaCdnPolicy {
+  List<Uri> order(Iterable<Uri> urls);
+}
+
+extension MediaCdnProtection on MediaCdnPolicy {
+  MediaCdnPolicy forMedia({required bool isDrm}) =>
+      isDrm && this is DirectedTrafficCdn ? MediaCdnPreference.automatic : this;
+}
+
+enum MediaCdnPreference implements MediaCdnPolicy {
   automatic('自动（默认）'),
   regular('优先常规 CDN'),
   tencent('优先腾讯云'),
@@ -28,6 +40,9 @@ enum MediaCdnPreference {
   const MediaCdnPreference(this.label, [this.host]);
   final String label;
   final String? host;
+
+  @override
+  List<Uri> order(Iterable<Uri> urls) => orderMediaCdnUrls(urls, this);
 }
 
 List<Uri> orderMediaCdnUrls(Iterable<Uri> urls, MediaCdnPreference preference) {
@@ -40,6 +55,23 @@ List<Uri> orderMediaCdnUrls(Iterable<Uri> urls, MediaCdnPreference preference) {
   final source = provided.where(_canUseMirror).firstOrNull;
   final target = existing ?? source?.replace(host: host);
   return List.unmodifiable({?target, ...provided});
+}
+
+const _tfProxy = 'proxy-tf-all-ws.bilivideo.com';
+
+/// The proxy keeps the original signature deadline inside its URL parameter.
+int? mediaCdnDeadline(Uri uri) {
+  final deadline = int.tryParse(uri.queryParameters['deadline'] ?? '');
+  if (deadline != null ||
+      uri.scheme != 'https' ||
+      (uri.host != _tfProxy && uri.host != _tfProxyBackup)) {
+    return deadline;
+  }
+  final original = uri.queryParameters['url'];
+  if (original == null) return null;
+  return int.tryParse(
+    Uri.tryParse(original)?.queryParameters['deadline'] ?? '',
+  );
 }
 
 Uri? mediaCdnProbeUrl(Iterable<Uri> urls, MediaCdnPreference preference) {
@@ -58,6 +90,15 @@ bool _canUseMirror(Uri uri) =>
     ((uri.host.startsWith('upos-') && uri.host.endsWith('.bilivideo.com')) ||
         uri.host == MediaCdnPreference.akamai.host);
 
+bool _isRegularMirror(Uri uri) {
+  final host = uri.host;
+  // Some PCDN addresses also use an UPOS hostname.
+  return (host.startsWith('upos-') || host.startsWith('proxy-tf-')) &&
+      (host.endsWith('.bilivideo.com') || host.endsWith('.akamaized.net')) &&
+      host.split('-').elementAtOrNull(2)?.startsWith('302') != true &&
+      uri.queryParameters['os'] != 'mcdn';
+}
+
 List<Uri> _orderProvidedUrls(
   Iterable<Uri> urls,
   MediaCdnPreference preference,
@@ -71,15 +112,7 @@ List<Uri> _orderProvidedUrls(
     // the first open, keeping provider order and every original fallback.
     if (preference == MediaCdnPreference.automatic ||
         preference == MediaCdnPreference.regular) {
-      final regularHost =
-          (host.startsWith('upos-') || host.startsWith('proxy-tf-')) &&
-          (host.endsWith('.bilivideo.com') || host.endsWith('.akamaized.net'));
-      final node = host.split('-').elementAtOrNull(2);
-      // Some PCDN addresses also use an UPOS hostname. Their query/node marks
-      // must not rank them ahead of an ordinary returned mirror.
-      return regularHost &&
-          node?.startsWith('302') != true &&
-          uri.queryParameters['os'] != 'mcdn';
+      return _isRegularMirror(uri);
     }
     if (!host.endsWith('.bilivideo.com')) return false;
     return switch (preference) {

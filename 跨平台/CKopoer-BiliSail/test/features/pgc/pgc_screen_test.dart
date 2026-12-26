@@ -197,7 +197,7 @@ void main() {
             current,
             mode: PlaybackMode.continuous,
             continuousPlayback: true,
-            continuousRelatedPlayback: true,
+            videoContinuation: VideoContinuation(enabled: {}),
             isCurrent: () => true,
           ))?.request.episodeId;
 

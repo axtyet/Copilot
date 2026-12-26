@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/presentation/television_scope.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/paging_tab_strip.dart';
 import '../../../shared/ui/retained_tab_view.dart';
 import '../../../shared/ui/scroll_collapsing_header.dart';
@@ -128,10 +129,12 @@ class _ProfileHeaderState extends State<ProfileHeader> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             _ProfileText(
-              child: Text(
-                profile.name,
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w700,
+              child: ContentTransition.arrival(
+                child: Text(
+                  profile.name,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ),

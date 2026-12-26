@@ -235,6 +235,19 @@ enum SearchSchedulingPolicy {
     }
 }
 
+/// 搜索关键词的繁简异体字：简体输入给繁体候选，繁体输入给简体候选，无差异返回 nil。
+enum SearchKeywordVariant {
+    static func alternate(for keyword: String) -> String? {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let traditional = ChineseConverter.simplifiedToTraditional(trimmed)
+        if traditional != trimmed { return traditional }
+        let simplified = ChineseConverter.traditionalToSimplified(trimmed)
+        if simplified != trimmed { return simplified }
+        return nil
+    }
+}
+
 struct SearchBooksUseCase {
     private let environment: AppEnvironment
     private let sourceRepository: SourceRepositoryProtocol
@@ -313,28 +326,13 @@ struct SearchBooksUseCase {
             usesWebView: false
         )
         do {
-            let (items, report) = try await withSearchSourceTimeout(seconds: perSourceTimeout) {
-                let usesPrefilter = resultFilter.usesXBSKeywordPrefilter
-                // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission.withPermit 注释），
-                // 旧系统通过普通参数传递过滤策略，避免触发 TaskLocal 写操作。
-                if #available(iOS 17.0, *) {
-                    return try await XBSSearchKeywordFilter.$isEnabled.withValue(usesPrefilter) {
-                        try await runner.runSearch(
-                            source: storedSource.normalized,
-                            keyword: trimmed,
-                            page: max(page, 1),
-                            usesXBSKeywordPrefilter: usesPrefilter
-                        )
-                    }
-                } else {
-                    return try await runner.runSearch(
-                        source: storedSource.normalized,
-                        keyword: trimmed,
-                        page: max(page, 1),
-                        usesXBSKeywordPrefilter: usesPrefilter
-                    )
-                }
-            }
+            let (items, report) = try await runSearchWithVariantFallback(
+                source: storedSource.normalized,
+                keyword: trimmed,
+                page: max(page, 1),
+                resultFilter: resultFilter,
+                timeout: perSourceTimeout
+            )
             return (items, report)
         } catch is CancellationError {
             throw CancellationError()
@@ -500,28 +498,13 @@ struct SearchBooksUseCase {
                             )
                         }
                         try Task.checkCancellation()
-                        let success = try await withSearchSourceTimeout(seconds: timeout) {
-                            let usesPrefilter = resultFilter.usesXBSKeywordPrefilter
-                            // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission 注释），
-                            // 旧系统通过普通参数传递过滤策略，避免触发 TaskLocal 写操作。
-                            if #available(iOS 17.0, *) {
-                                return try await XBSSearchKeywordFilter.$isEnabled.withValue(usesPrefilter) {
-                                    try await runner.runSearch(
-                                        source: stored.normalized,
-                                        keyword: trimmed,
-                                        page: searchPage,
-                                        usesXBSKeywordPrefilter: usesPrefilter
-                                    )
-                                }
-                            } else {
-                                return try await runner.runSearch(
-                                    source: stored.normalized,
-                                    keyword: trimmed,
-                                    page: searchPage,
-                                    usesXBSKeywordPrefilter: usesPrefilter
-                                )
-                            }
-                        }
+                        let success = try await runSearchWithVariantFallback(
+                            source: stored.normalized,
+                            keyword: trimmed,
+                            page: searchPage,
+                            resultFilter: resultFilter,
+                            timeout: timeout
+                        )
                         try Task.checkCancellation()
                         return SearchExecutionResult(index: index, lane: laneIndex, items: success.0, report: success.1, timedOut: false)
                     } catch is CancellationError {
@@ -703,6 +686,141 @@ struct SearchBooksUseCase {
         )
     }
 
+    /// 简繁自动补搜开关（默认开启）：原词没有可用结果时，用另一字形再搜一次。
+    static let autoVariantFallbackDefaultsKey = "search.autoVariantFallback"
+
+    private var autoVariantFallbackEnabled: Bool {
+        userDefaults.object(forKey: Self.autoVariantFallbackDefaultsKey) as? Bool != false
+    }
+
+    /// 单次搜索请求：套上单源超时与 XBS 关键词预筛开关。
+    private func runSearchAttempt(
+        source: NormalizedBookSource,
+        keyword: String,
+        page: Int,
+        usesXBSKeywordPrefilter: Bool,
+        timeout: TimeInterval
+    ) async throws -> ([SearchBookItem], SourceRunReport) {
+        let runner = self.runner
+        return try await withSearchSourceTimeout(seconds: timeout) {
+            // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission 注释），
+            // 旧系统通过普通参数传递过滤策略，避免触发 TaskLocal 写操作。
+            if #available(iOS 17.0, *) {
+                return try await XBSSearchKeywordFilter.$isEnabled.withValue(usesXBSKeywordPrefilter) {
+                    try await runner.runSearch(
+                        source: source,
+                        keyword: keyword,
+                        page: page,
+                        usesXBSKeywordPrefilter: usesXBSKeywordPrefilter
+                    )
+                }
+            } else {
+                return try await runner.runSearch(
+                    source: source,
+                    keyword: keyword,
+                    page: page,
+                    usesXBSKeywordPrefilter: usesXBSKeywordPrefilter
+                )
+            }
+        }
+    }
+
+    /// 搜索请求 + 简繁异体字回退：原词没有可用结果（空列表、过滤后为空，或抛「列表为空」）时，
+    /// 用另一字形再搜一次；补搜仍为空或失败时保留原结果 / 原错误。
+    /// 超时、被拦、规则错误不补搜；每次请求各自计超时。
+    private func runSearchWithVariantFallback(
+        source: NormalizedBookSource,
+        keyword: String,
+        page: Int,
+        resultFilter: SearchResultFilterMode,
+        timeout: TimeInterval
+    ) async throws -> ([SearchBookItem], SourceRunReport) {
+        let usesPrefilter = resultFilter.usesXBSKeywordPrefilter
+        let variant = autoVariantFallbackEnabled ? SearchKeywordVariant.alternate(for: keyword) : nil
+        do {
+            let primary = try await runSearchAttempt(
+                source: source,
+                keyword: keyword,
+                page: page,
+                usesXBSKeywordPrefilter: usesPrefilter,
+                timeout: timeout
+            )
+            guard primary.1.success,
+                  !Self.hasUsableSearchResults(primary.0, keyword: keyword, resultFilter: resultFilter),
+                  let variant else {
+                return primary
+            }
+            if let fallback = try await runVariantFallback(
+                source: source,
+                variant: variant,
+                page: page,
+                resultFilter: resultFilter,
+                timeout: timeout
+            ) {
+                return fallback
+            }
+            return primary
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            guard SearchSchedulingPolicy.isNoResults(error), let variant else { throw error }
+            if let fallback = try await runVariantFallback(
+                source: source,
+                variant: variant,
+                page: page,
+                resultFilter: resultFilter,
+                timeout: timeout
+            ) {
+                return fallback
+            }
+            throw error
+        }
+    }
+
+    /// 用异体字补搜一次；仍没有可用结果或失败返回 nil（取消照常抛出）。
+    private func runVariantFallback(
+        source: NormalizedBookSource,
+        variant: String,
+        page: Int,
+        resultFilter: SearchResultFilterMode,
+        timeout: TimeInterval
+    ) async throws -> ([SearchBookItem], SourceRunReport)? {
+        do {
+            let result = try await runSearchAttempt(
+                source: source,
+                keyword: variant,
+                page: page,
+                usesXBSKeywordPrefilter: resultFilter.usesXBSKeywordPrefilter,
+                timeout: timeout
+            )
+            guard Self.hasUsableSearchResults(result.0, keyword: variant, resultFilter: resultFilter) else {
+                return nil
+            }
+            let marker = "简繁补搜(\(variant))"
+            let message = [result.1.message, marker].compactMap { $0 }.joined(separator: " · ")
+            if let appLogger {
+                await appLogger.log(
+                    "search variant fallback hit: source=\(source.alias) variant=\(variant) page=\(page) items=\(result.0.count)",
+                    category: .search
+                )
+            }
+            return (result.0, result.1.replacingMessage(message))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
+    }
+
+    /// 该源这次返回的条目里有没有能通过当前过滤方式的结果。
+    private static func hasUsableSearchResults(
+        _ items: [SearchBookItem],
+        keyword: String,
+        resultFilter: SearchResultFilterMode
+    ) -> Bool {
+        !applyPerSourceFilter(items, keyword: keyword, mode: resultFilter).isEmpty
+    }
+
     private func filterSources(_ sources: [SearchSourceCandidate], for scope: SearchScope) throws -> [SearchSourceCandidate] {
         switch scope {
         case .all:
@@ -771,7 +889,8 @@ struct SearchBooksUseCase {
     }
 
     fileprivate static func authorSearchKey(_ text: String?) -> String {
-        bookAuthorMatchText(text).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        bookAuthorMatchText(text)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
     }
 
     static func searchableAuthorQuery(_ rawAuthor: String?) -> String? {
@@ -790,10 +909,7 @@ struct SearchBooksUseCase {
     }
 
     static func normalizeForCompare(_ text: String) -> String {
-        text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            .replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
+        TextMatchNormalizer.canonical(text)
     }
 }
 

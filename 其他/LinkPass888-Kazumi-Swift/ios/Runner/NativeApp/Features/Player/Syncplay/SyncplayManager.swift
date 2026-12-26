@@ -1,11 +1,3 @@
-//
-//  SyncplayManager.swift
-//  Kazumi
-//
-//  主线程同播管理器，贯通 UI（SyncPlaySheet）、播放器（PlayerSurfaceModel）
-//  与后台协议客户端（SyncplayClient），避免回声震荡，提供平滑同播同步。
-//
-
 import Foundation
 import Observation
 
@@ -24,12 +16,10 @@ final class SyncplayManager {
     var errorMessage: String?
     var lastToast: String?
 
-    /// 标记当前是否正在将远端指令应用到本地播放器，防止将远端触发的暂停/跳转再次作为本地操作回传导致死循环震荡。
     private(set) var isApplyingRemoteUpdate: Bool = false
 
     private var client: SyncplayClient?
 
-    // 播放器联动回调
     var onRemotePlay: ((_ user: String, _ position: Double) -> Void)?
     var onRemotePause: ((_ user: String, _ position: Double) -> Void)?
     var onRemoteSeek: ((_ user: String, _ position: Double) -> Void)?
@@ -58,7 +48,6 @@ final class SyncplayManager {
         }
         let user = trimmedUser.isEmpty ? String(localized: "Kazumi 用户") : trimmedUser
 
-        // 解析 host 和 port
         let host: String
         let port: Int
         let raw = trimmedEndpoint
@@ -167,7 +156,6 @@ final class SyncplayManager {
             }
 
         case .playStateChanged(let update):
-            // 过滤自身操作的服务端回声，避免触发本地二次重复响应与震荡
             if let setBy = update.setBy, setBy == currentUser {
                 return
             }

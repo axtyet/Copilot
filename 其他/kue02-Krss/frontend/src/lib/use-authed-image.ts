@@ -151,7 +151,7 @@ export function useAuthedImageUrl(
   return resolved;
 }
 
-/** 批量版本：给照片墙/图集用，保持顺序与长度；未取回/失败时给空串占位。 */
+/** 批量版本：给需要批量解析认证图片地址的场景用，保持顺序与长度；未取回/失败时给空串占位。 */
 export function useAuthedImageUrls(srcs: string[]): string[] {
   const signature = srcs.join("\u0000");
   const [resolved, setResolved] = useState<string[]>(() =>

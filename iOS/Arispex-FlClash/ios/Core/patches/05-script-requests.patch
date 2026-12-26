@@ -1,0 +1,64 @@
+--- a/crates/mitm/src/quickjs/fetch.rs
++++ b/crates/mitm/src/quickjs/fetch.rs
+@@ -21,6 +21,19 @@
+ 
+ const MAX_REDIRECTS: usize = 20;
+ 
++/// Framing and coding are this client's own, whatever a script copied from the request it saw. The last three speak
++/// to the proxy app, not to the server.
++const OWN_FIELDS: [&str; 8] = [
++    "accept-encoding",
++    "content-length",
++    "transfer-encoding",
++    "connection",
++    "proxy-connection",
++    "x-surge-skip-scripting",
++    "x-surge-policy",
++    "x-stash-selected-proxy",
++];
++
+ pub(crate) struct Fetch {
+     pub method: String,
+     pub url: String,
+@@ -187,13 +200,14 @@
+         }
+         let mut request = Request::builder().method(method.clone()).uri(path);
+         let mut has_host = false;
+-        let mut has_encoding = false;
+         for (name, values) in headers {
+             let Ok(header) = HeaderName::from_bytes(name.as_bytes()) else {
+                 continue;
+             };
++            if OWN_FIELDS.contains(&header.as_str()) {
++                continue;
++            }
+             has_host |= header == HOST;
+-            has_encoding |= header == ACCEPT_ENCODING;
+             for value in values {
+                 if let Ok(value) = HeaderValue::from_str(value) {
+                     request = request.header(header.clone(), value);
+@@ -207,9 +221,7 @@
+             };
+             request = request.header(HOST, authority);
+         }
+-        if !has_encoding {
+-            request = request.header(ACCEPT_ENCODING, "gzip");
+-        }
++        request = request.header(ACCEPT_ENCODING, "gzip");
+         let data = Bytes::copy_from_slice(body.unwrap_or_default());
+         let request = request
+             .body(Full::new(data))
+@@ -221,8 +233,11 @@
+         let (parts, incoming) = response.into_parts();
+         let mut headers = parts.headers;
+         let mut encodings = headers.get_all(CONTENT_ENCODING).iter();
+-        let coding = match (!has_encoding, encodings.next(), encodings.next()) {
+-            (true, Some(value), None) if value.as_bytes().eq_ignore_ascii_case(b"gzip") => {
++        let bodyless = *method == Method::HEAD || matches!(parts.status.as_u16(), 204 | 304);
++        let coding = match (encodings.next(), encodings.next()) {
++            (Some(value), None)
++                if !bodyless && value.as_bytes().eq_ignore_ascii_case(b"gzip") =>
++            {
+                 Coding::Gzip
+             }
+             _ => Coding::Identity,

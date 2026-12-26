@@ -1,0 +1,41 @@
+--- a/crates/mitm/src/jq.jq
++++ b/crates/mitm/src/jq.jq
+@@ -1,3 +1,10 @@
++def delpaths($paths):
++  if any($paths[]; . == []) then null
++  else . as $in
++    | [$paths[] | . as $path | select($in | getpath($path[:-1]) != null)] | unique | reverse as $there
++    | $in | reduce $there[] as $path (.; getpath($path) |= empty) end;
++def del(f): delpaths([path(f)]);
++
+ def IN(s): any(s == .; .);
+ def IN(src; s): any(src == s; .);
+ 
+--- a/crates/mitm/src/jq.rs
++++ b/crates/mitm/src/jq.rs
+@@ -6,7 +6,7 @@
+ use jaq_core::compile;
+ use jaq_core::load::parse::Def;
+ use jaq_core::load::{Arena, File, Loader, lex, parse};
+-use jaq_core::{Compiler, Ctx, Native, Vars, data, native, unwrap_valr};
++use jaq_core::{Compiler, Ctx, Native, Vars, data, native};
+ use jaq_json::{Val, read};
+ 
+ use crate::body::{BoundedText, Charge};
+@@ -110,7 +110,7 @@
+             return JqOutcome::NotJson;
+         };
+         let ctx = Ctx::<data::JustLut<Val>>::new(&filter.lut, Vars::new([]));
+-        match filter.id.run((ctx, input)).map(unwrap_valr).next() {
++        match filter.id.run((ctx, input)).next() {
+             None => JqOutcome::Empty,
+             Some(Ok(value)) => {
+                 let Ok(mut out) = BoundedText::new(0, max_bytes, lease) else {
+@@ -125,6 +125,7 @@
+                 }
+                 JqOutcome::Rewritten(out.into_string())
+             }
++            // `halt` comes here too: `unwrap_valr` would end the process for it.
+             // Never stringify `jaq_core::Error<Val>`: it embeds arbitrary `Val`s whose Display can
+             // format an unbounded `BigInt` via `to_str_radix(10)`.
+             Some(Err(_)) => JqOutcome::Failed("filter evaluation failed"),

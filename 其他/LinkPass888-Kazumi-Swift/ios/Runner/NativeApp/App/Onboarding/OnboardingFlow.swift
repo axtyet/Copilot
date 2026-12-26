@@ -1,16 +1,6 @@
-//
-//  OnboardingFlow.swift
-//  Kazumi
-//
-//  首次引导四屏：欢迎 → 访问加速 → 添加番剧来源 → 完成。
-//  顺序与屏上文案照 Colo 的规格 v1.2 / Camo 的定稿，不再另写一套。
-//
-
 import SwiftUI
 
 struct OnboardingFlow: View {
-    /// 引导还开着没有。完成页写 `onboardingCompleted` 之后根视图不能立刻把这一屏抽走，
-    /// 所以由这里多按住一会儿，直到用户点「开始使用」。
     @Binding var isActive: Bool
 
     @State private var path: [Step] = []
@@ -42,7 +32,6 @@ struct OnboardingFlow: View {
     }
 }
 
-/// 引导页底部那颗主按钮。
 struct OnboardingPrimaryButton: View {
     let title: LocalizedStringKey
     var isEnabled: Bool = true
@@ -69,7 +58,6 @@ struct OnboardingPrimaryButton: View {
     }
 }
 
-/// 固定的底部动作区：内容滚动，按钮不动。
 struct OnboardingBottomBar<Content: View>: View {
     @ViewBuilder var content: Content
 
@@ -87,7 +75,6 @@ struct OnboardingBottomBar<Content: View>: View {
     }
 }
 
-/// 引导页的统一底板：iPhone 左右 16，iPad 最宽 620 居中。
 struct OnboardingPage<Content: View>: View {
     var centered: Bool = false
     @ViewBuilder var content: Content

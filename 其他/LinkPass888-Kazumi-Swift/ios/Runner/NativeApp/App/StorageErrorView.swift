@@ -1,10 +1,3 @@
-//
-//  StorageErrorView.swift
-//  Kazumi
-//
-//  存储初始化失败页（对照 lib/pages/error/storage_error_page.dart）。
-//
-
 import SwiftUI
 
 struct StorageErrorView: View {

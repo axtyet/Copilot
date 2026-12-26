@@ -1,0 +1,70 @@
+--- a/crates/mitm/src/config.rs
++++ b/crates/mitm/src/config.rs
+@@ -1,4 +1,4 @@
+-use std::collections::BTreeMap;
++use std::collections::{BTreeMap, HashMap};
+ use std::path::PathBuf;
+ use std::sync::Arc;
+ 
+@@ -537,11 +537,16 @@ impl PreparedCandidate {
+ 
+ #[cfg(test)]
+ pub fn check(raw: &RawConfig, env: &ParseEnv) -> Validation {
+-    check_def(&MitmDef::read(raw), env)
++    check_def(&MitmDef::read(raw), env, &HashMap::new())
+ }
+ 
+-pub(crate) fn check_def(def: &MitmDef, env: &ParseEnv) -> Validation {
+-    PreparedCandidate::prepare(def.clone(), env, &std::collections::HashMap::new()).validation
++/// `inline_files` are those a module carries in its own text, by name.
++pub(crate) fn check_def(
++    def: &MitmDef,
++    env: &ParseEnv,
++    inline_files: &HashMap<String, Vec<u8>>,
++) -> Validation {
++    PreparedCandidate::prepare(def.clone(), env, inline_files).validation
+ }
+ 
+ /// Upper-case hex pairs joined by colons.
+--- a/crates/mitm/src/facade.rs
++++ b/crates/mitm/src/facade.rs
+@@ -352,7 +352,7 @@ impl Mitm {
+     }
+ 
+     pub fn validate(&self, raw: &RawConfig) -> Validation {
+-        check_def(&MitmDef::read(raw), &self.parse_env())
++        check_def(&MitmDef::read(raw), &self.parse_env(), &HashMap::new())
+     }
+ 
+     pub fn read_module(
+--- a/crates/mitm/src/module_view.rs
++++ b/crates/mitm/src/module_view.rs
+@@ -1,7 +1,7 @@
+ //! How a module reads, for a host that shows it before and after it is added: the module's
+ //! own definitions, and each of its lines in force compiled as the engine compiles them.
+ 
+-use std::collections::BTreeMap;
++use std::collections::{BTreeMap, HashMap};
+ 
+ use concord_config::mitm::module::{
+     ArgumentDef, IgnoreReason, ModuleFormat, ModuleInput, ModuleMeta, ModuleOff, ModuleRule,
+@@ -56,8 +56,17 @@ pub(crate) fn view_module(
+     let def = read_module_lines(text, &lines, input);
+     let mut section = def.section_from_lines(&lines);
+     name_stored_files(&mut section, stored);
+-    let mut validation = check_def(&section, env);
+-    let force_http = check_def(&def.force_http_section_from_lines(&lines), env);
++    let inline_files: HashMap<_, _> = def
++        .inline_files
++        .iter()
++        .map(|item| (item.file.clone(), item.content.as_bytes().to_vec()))
++        .collect();
++    let mut validation = check_def(&section, env, &inline_files);
++    let force_http = check_def(
++        &def.force_http_section_from_lines(&lines),
++        env,
++        &inline_files,
++    );
+     if let Some(issues) = force_http.issues.into_values().next() {
+         validation.issues.insert(FORCE_HTTP.to_string(), issues);
+     }

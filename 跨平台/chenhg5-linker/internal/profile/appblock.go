@@ -14,6 +14,9 @@ import (
 type AppBlock struct {
 	Name string `yaml:"name" json:"name"` // the app as the Apps page names it
 	Path string `yaml:"path" json:"path"` // the executable that was marked
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // BlockedApp is the entry for path, if it is blocked.

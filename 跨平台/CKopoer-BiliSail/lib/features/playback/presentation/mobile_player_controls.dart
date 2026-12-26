@@ -44,9 +44,10 @@ class MobilePlayerLayout {
       remaining >= 112 &&
       _leftLimit >= navigationHeight + 64;
   bool get showCapture =>
-      (fullScreen
-          ? showLock
-          : !social && size.width >= 320 && remaining >= 192) &&
+      // The featured action rail occupies the right edge. Capture remains
+      // available from More until the viewer hides the rail.
+      !social &&
+      (fullScreen ? showLock : size.width >= 320 && remaining >= 192) &&
       _rightLimit >= navigationHeight + 64;
   double get _sideLimit => showCapture ? _rightLimit : _leftLimit;
 
@@ -66,6 +67,7 @@ class MobilePlayerControls extends ConsumerStatefulWidget {
     super.key,
     required this.layout,
     required this.insets,
+    this.systemStatusVisible = false,
     this.rateFeedback,
     required this.title,
     required this.viewers,
@@ -82,6 +84,7 @@ class MobilePlayerControls extends ConsumerStatefulWidget {
   });
   final MobilePlayerLayout layout;
   final EdgeInsets insets;
+  final bool systemStatusVisible;
   final Widget? rateFeedback;
   final String title;
   final String? viewers;
@@ -139,7 +142,11 @@ class _MobilePlayerControlsState extends ConsumerState<MobilePlayerControls> {
     final wantsTitle = !widget.editing && layout.showInfo && title.isNotEmpty;
     final titleMin = math.max(120.0, 8 * scaler.scale(16));
     final titleSize = wantsTitle ? measure(title, style) : Size.zero;
-    final wantsTime = !widget.editing && layout.fullScreen && layout.showInfo;
+    final wantsTime =
+        !widget.editing &&
+        !widget.systemStatusVisible &&
+        layout.fullScreen &&
+        layout.showInfo;
     final clockWidth = wantsTime
         ? measure('88:88', statusStyle).width.ceilToDouble() + 2
         : 0.0;

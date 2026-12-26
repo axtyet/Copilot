@@ -1,10 +1,3 @@
-//
-//  PlayerProgressViews.swift
-//  Kazumi
-//
-//  从 PlayerScreen.swift 抽出：播放页的进度条与时间标签（Observation 隔离的轻量视图）。
-//
-
 import SwiftUI
 
 // MARK: - 进度条与时间标签（Observation 隔离轻量视图）
@@ -41,12 +34,10 @@ struct PlayerScrubberView: View {
                             .fill(.white.opacity(0.3))
                             .frame(height: 4)
 
-                        // 缓存段：比轨道亮、比已播段暗，夹在两者之间；AniSkip 标记仍画在它上面。
                         Rectangle()
                             .fill(.white.opacity(0.55))
                             .frame(width: width * bufferedProgress, height: 4)
 
-                        // AniSkip 区间放在主进度条下方：未播到的区间可预判位置，已播过的部分由纯白主进度条完整覆盖，避免截断或遮挡。
                         if surface.duration > 0, !markerRanges.isEmpty {
                             ForEach(Array(markerRanges.enumerated()), id: \.offset) { _, range in
                                 let startRatio = min(max(range.start / total, 0), 1)
@@ -185,12 +176,6 @@ struct PlayerLandscapeProgressRowView: View {
                     .lineLimit(1)
                     .frame(minWidth: timeMinWidth, alignment: .trailing)
             }
-            // 两侧时间各向内 2pt（LP 2026-12-12）：原时间标签
-            // 刚好超出画面边缘一点点。整行左右各加 2pt 内边距，
-            // 中间进度轨随之同步收缩 4pt；拖动热区、时间气泡、
-            // AniSkip 标记都在 scrubber 的 GeometryReader 内按
-            // 新轨宽计算，自动对齐。紧凑栏时间标签不在边缘
-            // （右侧还有倍速/全屏钮），无此问题，不动。
             .padding(.horizontal, 2)
         } else {
             Color.clear

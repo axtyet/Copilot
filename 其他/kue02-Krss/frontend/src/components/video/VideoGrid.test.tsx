@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entry, Feed } from "@/types/api";
 
@@ -49,6 +49,7 @@ const state = vi.hoisted(() => ({
     autoTranslate: false,
     autoSummary: false,
   } as Record<string, unknown>,
+  onRefresh: vi.fn(async () => {}),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -80,7 +81,7 @@ vi.mock("@/hooks/useFolders", () => ({
 
 vi.mock("@/hooks/useViewRefresh", () => ({
   useViewRefresh: () => ({
-    onRefresh: vi.fn(),
+    onRefresh: state.onRefresh,
     isRefreshing: false,
     refreshTotal: 0,
     refreshCompleted: 0,
@@ -261,6 +262,7 @@ describe("VideoGrid 列表翻译接线", () => {
     hookCalls.length = 0;
     cardProps.length = 0;
     scrollHookCalls.length = 0;
+    state.onRefresh.mockClear();
     state.isLoading = false;
     videoSettings.columns = 4;
     videoSettings.layout = "grid";
@@ -439,5 +441,67 @@ describe("VideoGrid 列表翻译接线", () => {
       />,
     );
     expect(scrollHookCalls.at(-1)?.enabled).toBe(false);
+  });
+});
+
+function fireTouch(
+  type: "touchstart" | "touchmove" | "touchend",
+  x: number,
+  y: number,
+): void {
+  const touches =
+    type === "touchend"
+      ? []
+      : ([{ clientX: x, clientY: y, identifier: 1 }] as unknown as Touch[]);
+  fireEvent(
+    document.body,
+    new TouchEvent(type, { bubbles: true, cancelable: true, touches }),
+  );
+}
+
+describe("VideoGrid 移动端下拉刷新", () => {
+  beforeEach(() => {
+    state.entries = [makeEntry("a"), makeEntry("b")];
+    state.feeds = [feed];
+    state.onRefresh.mockClear();
+  });
+
+  it("移动端下拉走 useViewRefresh.onRefresh，详情盖住（isActive=false）时不接管", async () => {
+    const { unmount } = render(
+      <VideoGrid
+        selection={{ type: "all" }}
+        contentType="video"
+        unreadOnly={false}
+        onToggleUnreadOnly={() => undefined}
+        onMarkAllRead={() => undefined}
+        onSelectEntry={() => undefined}
+        isMobile
+      />,
+    );
+    expect(screen.getByTestId("pull-refresh-progress")).toBeTruthy();
+    fireTouch("touchstart", 100, 100);
+    fireTouch("touchmove", 100, 240);
+    fireTouch("touchend", 100, 240);
+    await waitFor(() => expect(state.onRefresh).toHaveBeenCalledTimes(1));
+    unmount();
+
+    state.onRefresh.mockClear();
+    render(
+      <VideoGrid
+        selection={{ type: "all" }}
+        contentType="video"
+        unreadOnly={false}
+        onToggleUnreadOnly={() => undefined}
+        onMarkAllRead={() => undefined}
+        onSelectEntry={() => undefined}
+        isMobile
+        isActive={false}
+      />,
+    );
+    expect(screen.queryByTestId("pull-refresh-progress")).toBeNull();
+    fireTouch("touchstart", 100, 100);
+    fireTouch("touchmove", 100, 240);
+    fireTouch("touchend", 100, 240);
+    expect(state.onRefresh).not.toHaveBeenCalled();
   });
 });

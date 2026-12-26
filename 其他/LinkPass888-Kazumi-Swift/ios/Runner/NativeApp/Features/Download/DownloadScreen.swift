@@ -1,22 +1,5 @@
-//
-//  DownloadScreen.swift
-//  Kazumi
-//
-//  「下载管理」：按番列出下载记录，每集的状态、进度、文件大小都在这里。
-//
-//  以前这页是去文件夹里数文件（老实现），下载记录根本没读，所以下完也看不见。
-//  现在直接读 DownloadCenter.records——记录是唯一的事实来源，文件由它指向。
-//
-//  结构（Colo 5174/5176 v2）：换成 List，因为左滑删除只有 List 行才有。
-//    * 已下载那行点整行就播（放本地文件），行尾留一颗播放键
-//    * 删除全在左滑里：滑一集删一集，滑番剧名删这一部全部
-//    * 长按一集进多选，底部出「删除所选 / 全选 / 取消」
-//  外观尽量保住：实面、圆角、不分隔线，跟分组页一个口径。
-//
-
 import SwiftUI
 
-/// 复用静态 `ByteCountFormatter`，避免下载列表高频刷新时在热路径反复初始化格式化器。
 @MainActor
 private enum DownloadByteFormatter {
     private static let formatter: ByteCountFormatter = {
@@ -37,10 +20,8 @@ struct DownloadScreen: View {
 
     private var downloads: DownloadCenter { environment.downloads }
 
-    /// 展开着的番（默认都展开；收起为了长列表好翻）。
     @State private var collapsed: Set<String> = []
     @State private var pendingDelete: DownloadRecord?
-    /// 多选态：选中的键是「记录 id#集号」。
     @State private var isSelecting = false
     @State private var selection: Set<String> = []
 
@@ -55,7 +36,6 @@ struct DownloadScreen: View {
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("下载管理")
         .navigationBarTitleDisplayMode(.inline)
-        // LP 5198：多选不再靠长按，右上角给一颗「编辑」。
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(isSelecting ? "完成" : "编辑") {
@@ -71,7 +51,6 @@ struct DownloadScreen: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isSelecting { selectionBar }
         }
-        // 只删记录也要问一句：连同文件一起删，捡不回来。
         .confirmationDialog(
             String(localized: "删除「\(pendingDelete?.title ?? "")」的全部下载？"),
             isPresented: Binding(
@@ -117,8 +96,6 @@ struct DownloadScreen: View {
                                     if isSelecting {
                                         toggleSelection(key)
                                     } else {
-                                        // 点任意一集都能进播放器（Colo v3）：本地有文件就放本地，
-                                        // 没有就走在线解析，不会点了没动静。
                                         play(record: record, episode: episode)
                                     }
                                 },
@@ -160,7 +137,6 @@ struct DownloadScreen: View {
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
         .scrollEdgeEffectStyle(.soft, for: .top)
-        // 多选时不要再让人点到左滑删除：误触会删文件。
         .environment(\.defaultMinListRowHeight, 44)
     }
 
@@ -174,7 +150,6 @@ struct DownloadScreen: View {
         }
     }
 
-    /// 顶部全局控制栏：保持分组页实面圆角卡片风格，提供「全部开始」与「全部暂停」。
     private var globalControlBar: some View {
         let canStart = canStartAll
         let canPause = downloads.hasActiveEpisodes
@@ -261,7 +236,6 @@ struct DownloadScreen: View {
             .font(.subheadline)
             .disabled(allSelectableNumbers().isEmpty)
 
-            // Colo 5190：危险动作要看出危险——红底白字实心，不是红字。
             Button {
                 deleteSelected()
             } label: {
@@ -272,7 +246,6 @@ struct DownloadScreen: View {
                     .padding(.vertical, 7)
                     .background(
                         Capsule(style: .continuous)
-                            // 没选中时灰底，别用浅红：白字在浅红上看不清。
                             .fill(selection.isEmpty ? Color(.tertiarySystemFill) : Color.red)
                     )
             }
@@ -293,7 +266,6 @@ struct DownloadScreen: View {
 
         return HStack(spacing: 10) {
             Button {
-                // LP 5482：编辑时点番剧名就该把这部番的集全选上，别只能一集一集点。
                 if isSelecting {
                     toggleSelection(for: record)
                     return
@@ -309,14 +281,12 @@ struct DownloadScreen: View {
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                             .foregroundStyle(.primary)
-                        // Colo 5174：卡片头写总占用空间。
                         Text(subtitle(record: record, done: done, total: total, running: running))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                     if isSelecting {
-                        // 编辑态：勾 / 半勾 / 空，一眼看出这部是整部选中还是只选了几集。
                         Image(systemName: recordSelectionSymbol(record))
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(
@@ -340,7 +310,6 @@ struct DownloadScreen: View {
                 } label: {
                     Label("删除", systemImage: "trash")
                 }
-                // LP 5189：删除用系统删的红，不要跟主题色。
                 .tint(.red)
             }
         }
@@ -361,13 +330,7 @@ struct DownloadScreen: View {
 
     // MARK: - 播放
 
-    /// 放本地那份文件（Colo 5174）。播放器里先看本地，有就跳过解析。
     private func play(record: DownloadRecord, episode: DownloadEpisode) {
-        // detailURL 要的是**条目身份**，不是这集的地址：接口模式的规则把它当 vod_id 发给站点，
-        // 站点只收数字 id（LP 5512 的规则：sourcePath = $.vod_id，vod_id = @source）。
-        // 这里原来塞的是 episode.pageURL（这一集的 m3u8），抓包里就成了
-        // `get_detail?vod_id=<m3u8 地址>` → code 1001「vod_id必须是数字」（LP 5508）。
-        // 老记录没存 itemSource，退回 pageURL 保持原样，至少不比以前更差。
         let identity = record.itemSource.isEmpty ? episode.pageURL : record.itemSource
         router.push(.player(
             bangumiID: record.bangumiID,
@@ -394,7 +357,6 @@ struct DownloadScreen: View {
         if selection.contains(key) { selection.remove(key) } else { selection.insert(key) }
     }
 
-    /// 能选的：记录里所有集（正在下载的也能删，removeEpisode 先取消再删）。
     private func allSelectableNumbers() -> Set<String> {
         var keys: Set<String> = []
         for record in downloads.records {
@@ -405,7 +367,6 @@ struct DownloadScreen: View {
         return keys
     }
 
-    /// 这部番的全部集键。
     private func selectionKeys(for record: DownloadRecord) -> Set<String> {
         Set(record.episodes.map { selectionKey(record: record, number: $0.number) })
     }
@@ -425,7 +386,6 @@ struct DownloadScreen: View {
         return "minus.circle.fill"
     }
 
-    /// 点番剧名：整部没选满就全选，已经选满就整部取消。
     private func toggleSelection(for record: DownloadRecord) {
         let keys = selectionKeys(for: record)
         withAnimation(.easeOut(duration: 0.15)) {
@@ -446,7 +406,6 @@ struct DownloadScreen: View {
         }
     }
 
-    /// 全选之后标签要变成「取消全选」，跟播放器格子那边一个口径。
     private func allSelectedForSelection() -> Bool {
         let all = allSelectableNumbers()
         return !all.isEmpty && selection.count >= all.count
@@ -468,7 +427,6 @@ struct DownloadScreen: View {
     }
 }
 
-/// 单集下载行：只订阅该集独立的 `EpisodeProgressState`，避免单集高频进度刷新触发整页 `DownloadScreen` 重绘。
 struct DownloadEpisodeRowView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -492,7 +450,6 @@ struct DownloadEpisodeRowView: View {
                 .onTapGesture(perform: onTap)
                 .onLongPressGesture(minimumDuration: 0.35, perform: onLongPress)
 
-            // 只给左侧内容绑播放/选择手势，行尾按钮有独立的点击区域。
             if !isSelecting {
                 trailingAction
             }
@@ -503,7 +460,6 @@ struct DownloadEpisodeRowView: View {
                 Button(role: .destructive, action: onDelete) {
                     Label("删除", systemImage: "trash")
                 }
-                // LP 5189：删除用系统删的红，不要跟主题色。
                 .tint(.red)
             }
         }
@@ -533,9 +489,6 @@ struct DownloadEpisodeRowView: View {
 
     @ViewBuilder
     private var statusIcon: some View {
-        // LP 5196：下载中、排队、暂停都是「加进下载但没下完」，统一用虚线下箭头；
-        // 下完的实心，失败一颗感叹号。行下方那行小字仍然写清具体状态。
-        // LP 5213：符号不用主题色，跟文字一个色。
         switch episode.status {
         case .downloading, .resolving, .paused, .pending:
             Image(systemName: "arrow.down.circle.dotted")
@@ -543,7 +496,6 @@ struct DownloadEpisodeRowView: View {
         case .completed where episode.fileName != nil:
             Image(systemName: "arrow.down.circle.fill")
                 .foregroundStyle(.primary)
-        // 记录说下完、文件却不在：跟其他没下完的一个符号，别让行里留一个放不了的实心勾。
         case .completed:
             Image(systemName: "arrow.down.circle.dotted")
                 .foregroundStyle(.primary)
@@ -587,16 +539,13 @@ struct DownloadEpisodeRowView: View {
                 ? String(localized: "已暂停 · \(String(describing: percent))%")
                 : String(localized: "已暂停")
         case .completed:
-            // 文件不在时大小是假的，写清楚能重下，别只写一个数。
             guard episode.fileName != nil else { return String(localized: "文件不在，可重新下载") }
             return DownloadByteFormatter.string(fromByteCount: episode.totalBytes)
         case .failed:
-            // 失败原因直接说，不再只画个红点。
             return episode.errorMessage ?? String(localized: "下载失败")
         }
     }
 
-    /// 行尾状态共用同一空间；下载完成时播放按钮接替圆环的点击位置。
     private var trailingAction: some View {
         downloadAction
             .font(.footnote.weight(.medium))
@@ -620,7 +569,6 @@ struct DownloadEpisodeRowView: View {
             }
             .accessibilityLabel("播放")
         case .completed:
-            // 文件不在了，仍然可以重下。
             Button(action: onRetryOrResume) { actionHitTarget { Text("重下") } }
         }
     }
@@ -638,7 +586,6 @@ struct DownloadEpisodeRowView: View {
         }
         .accessibilityLabel(isPaused ? Text("继续") : Text("暂停"))
         .accessibilityValue(Text(verbatim: statusText))
-        // 旧任务可能还在写断点；等它退出后才允许同一集重新入队。
         .disabled(isPausing)
         .opacity(isPausing ? 0.5 : 1)
     }
@@ -659,7 +606,6 @@ struct DownloadEpisodeRowView: View {
 
     private func actionHitTarget<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ZStack(alignment: .trailing) {
-            // 用同字号的实际标签测量，不写死宽度；留白也是按钮点击区。
             ZStack {
                 actionCapsule("继续", systemImage: "icloud.and.arrow.down")
                 actionCapsule("播放", systemImage: "play.fill")

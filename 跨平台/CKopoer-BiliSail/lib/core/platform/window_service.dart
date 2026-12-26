@@ -44,6 +44,7 @@ class WindowService {
   WindowService()
     : viewId = null,
       nativeWindowHandle = null,
+      _setViewTitle = null,
       _setViewFullScreen = null,
       _resizeView = null,
       _prepareViewToClose = null,
@@ -53,12 +54,14 @@ class WindowService {
   WindowService.forView({
     required this.viewId,
     this.nativeWindowHandle,
+    ValueChanged<String>? setTitle,
     required Future<void> Function(bool value) setFullScreen,
     Future<bool> Function(Size size)? resize,
     required Future<void> Function() activate,
     Future<void> Function()? prepareToClose,
     bool Function()? isAvailable,
-  }) : _setViewFullScreen = setFullScreen,
+  }) : _setViewTitle = setTitle,
+       _setViewFullScreen = setFullScreen,
        _resizeView = resize,
        _prepareViewToClose = prepareToClose,
        _activateView = activate,
@@ -104,6 +107,7 @@ class WindowService {
   bool _requestingExit = false;
   Future<void>? _preparingToClose;
   bool _closing = false;
+  bool get isClosing => _closing;
 
   final _maximized = ValueNotifier(false);
   ValueListenable<bool> get maximized => _maximized;
@@ -112,6 +116,7 @@ class WindowService {
   final alwaysOnTop = ValueNotifier(false);
   VoidCallback? onMiniPlayerRequested;
   VoidCallback? onMiniPlayerClose;
+  VoidCallback? onMiniPlayerShutdown;
   bool _beforeMiniPlayerTopmost = false;
   Future<void> Function(bool mini)? configureMiniPlayerConstraints;
   Future<void> _presentationCommands = Future.value();
@@ -442,11 +447,36 @@ class WindowService {
 
   final int? viewId;
   final int? nativeWindowHandle;
+  final ValueChanged<String>? _setViewTitle;
   final Future<void> Function(bool value)? _setViewFullScreen;
   final Future<bool> Function(Size size)? _resizeView;
   final Future<void> Function()? _prepareViewToClose;
   final Future<void> Function()? _activateView;
   final bool Function()? _isViewAvailable;
+
+  Future<void> setTitle(String title) async {
+    // SDK windows have their own controller. window_manager only addresses
+    // the implicit desktop window, which does not exist on macOS.
+    if (viewId != null) {
+      if (_isViewAvailable?.call() != false) _setViewTitle?.call(title);
+      return;
+    }
+    try {
+      if (!hasDesktopWindow) {
+        await _mobileWindowChannel
+            .invokeMethod<void>('setTitle', title)
+            .timeout(_geometryTimeout);
+      } else if (Platform.isWindows || Platform.isLinux) {
+        await windowManager.setTitle(title).timeout(_geometryTimeout);
+      }
+    } on MissingPluginException {
+      // A mobile activity can detach while the engine is still alive.
+    } on PlatformException {
+      // A task label is optional and must never block navigation.
+    } on TimeoutException {
+      // A later title supersedes this one.
+    }
+  }
 
   /// Keep IME composition attached only while a Flutter editor needs it.
   /// Otherwise Windows can consume punctuation before Flutter sees a key event.
@@ -485,6 +515,7 @@ class WindowService {
 
   final _fullScreen = ValueNotifier(false);
   ValueNotifier<bool>? _multiWindowMode;
+  ValueNotifier<double>? _visibleStatusBarPixels;
   bool? _browsePortrait;
   AppOrientationPreference _orientationPreference =
       AppOrientationPreference.automatic;
@@ -495,6 +526,11 @@ class WindowService {
   ValueListenable<bool> get fullScreenListenable => _fullScreen;
   ValueListenable<bool> get multiWindowMode =>
       _multiWindowMode ?? const AlwaysStoppedAnimation(false);
+
+  /// Actual iOS status bar height, independent of the view's safe area.
+  ValueListenable<double>? get visibleStatusBarPixels =>
+      _visibleStatusBarPixels;
+
   Size? _desktopWindowSize;
   Size? _desktopDisplaySize;
   (Size, Size, AppOrientationPreference)? _lastDesktopResize;
@@ -660,6 +696,18 @@ class WindowService {
             mode.value = call.arguments as bool;
           }
         });
+      } else if (defaultTargetPlatform == TargetPlatform.iOS) {
+        final height = _visibleStatusBarPixels ??= ValueNotifier(0.0);
+        _mobileWindowChannel.setMethodCallHandler((call) async {
+          if (call.method != 'statusBarHeightChanged' ||
+              !_mobileFullScreenRequested) {
+            return;
+          }
+          if (call.arguments case final num pixels
+              when pixels.isFinite && pixels >= 0) {
+            height.value = pixels.toDouble();
+          }
+        });
       }
       return;
     }
@@ -691,10 +739,12 @@ class WindowService {
   }
 
   Future<void> dispose() async {
-    if (_multiWindowMode case final mode?) {
+    if (_multiWindowMode != null || _visibleStatusBarPixels != null) {
       _mobileWindowChannel.setMethodCallHandler(null);
-      mode.dispose();
+      _multiWindowMode?.dispose();
       _multiWindowMode = null;
+      _visibleStatusBarPixels?.dispose();
+      _visibleStatusBarPixels = null;
     }
     if (_handlesMainWindowClose) {
       _applicationExitChannel.setMethodCallHandler(null);
@@ -734,6 +784,25 @@ class WindowService {
     await _prepareViewToClose?.call();
   }
 
+  Future<void> _setIosPlaybackFullScreen(bool value) async {
+    final height = _visibleStatusBarPixels;
+    if (height == null) return;
+    if (!value) height.value = 0;
+    // SystemChrome still controls the home indicator and provides the
+    // fallback when the native controller is unavailable.
+    try {
+      await _mobileWindowChannel
+          .invokeMethod<void>('setFullScreen', value)
+          .timeout(const Duration(seconds: 2));
+    } on MissingPluginException {
+      // Older runner.
+    } on PlatformException {
+      // The Flutter view may have detached.
+    } on TimeoutException {
+      // Don't block rotation or exit on a late native reply.
+    }
+  }
+
   Future<void> setFullScreen(
     bool value, {
     FullScreenOrientation? orientation,
@@ -764,7 +833,10 @@ class WindowService {
       await SystemChrome.setEnabledSystemUIMode(
         value ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
       );
-      if (ios) await _applyMobileOrientation();
+      if (ios) {
+        await _setIosPlaybackFullScreen(value);
+        await _applyMobileOrientation();
+      }
       if (Platform.isAndroid) {
         // With target SDK 36 Flutter's SystemUiMode stays edge-to-edge. Hide
         // system bars explicitly through WindowInsetsController instead.

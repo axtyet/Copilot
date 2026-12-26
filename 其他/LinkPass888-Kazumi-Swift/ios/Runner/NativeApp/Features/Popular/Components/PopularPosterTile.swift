@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 推荐页货架：保留原有详情路由及番剧 ID 缩放源。
 struct PopularPosterTile: View {
     let poster: PopularPoster
     let tileWidth: CGFloat

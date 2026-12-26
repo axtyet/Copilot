@@ -1,12 +1,92 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:ffi';
+import 'dart:isolate';
 
 import 'package:bili_player/src/native_load_observer.dart';
 import 'package:bili_player/src/native_readiness.dart';
 import 'package:bili_player/src/player_contract.dart';
+import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/generated/libmpv/bindings.dart' as mpv;
 
 void main() {
+  group('weak client event reader', () {
+    const seek = mpv.mpv_event_id.MPV_EVENT_SEEK;
+    const restart = mpv.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART;
+    late _EventQueue api;
+    late StreamIterator<Object?> messages;
+    late Future<void> worker;
+    late SendPort stop;
+
+    Future<Object?> receive() async {
+      expect(
+        await messages.moveNext().timeout(const Duration(seconds: 2)),
+        isTrue,
+      );
+      return messages.current;
+    }
+
+    setUp(() async {
+      api = _EventQueue()..pending.add(seek);
+      final target = ReceivePort();
+      messages = StreamIterator<Object?>(target);
+      worker = readNativeLoadEvents(api, api.handle, target.sendPort);
+      stop = await receive() as SendPort;
+      addTearDown(() async {
+        stop.send(null);
+        await worker.timeout(const Duration(seconds: 2));
+        await messages.cancel();
+        target.close();
+        calloc.free(api.event);
+      });
+      // The initial event predates callback registration.
+      expect(await receive(), seek);
+    });
+
+    test(
+      'one wakeup drains multiple batches in order without blocking',
+      () async {
+        final burst = [
+          for (var i = 0; i < 80; i++) ...[restart, seek],
+        ];
+        api.pending.addAll(burst);
+        api.wakeup!(nullptr);
+        for (final id in burst) {
+          expect(await receive(), id);
+        }
+        expect(api.timeouts, everyElement(0));
+        expect(api.pending, isEmpty);
+      },
+    );
+
+    test('idle reader stops without polling or another wakeup', () async {
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(api.timeouts, [0, 0]); // One event, then MPV_EVENT_NONE.
+      stop.send(null);
+      await worker.timeout(const Duration(seconds: 2));
+      expect(api.wakeup, isNull);
+      expect(api.timeouts, hasLength(2));
+    });
+
+    test('a wakeup queued during stop cannot read the closed client', () async {
+      stop.send(null);
+      api.wakeup!(nullptr);
+      await worker.timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(Duration.zero);
+      expect(api.wakeup, isNull);
+      expect(api.timeouts, hasLength(2));
+    });
+
+    test('shutdown unregisters the callback and ends the drain', () async {
+      api.pending.addAll([mpv.mpv_event_id.MPV_EVENT_SHUTDOWN, restart]);
+      api.wakeup!(nullptr);
+      await worker.timeout(const Duration(seconds: 2));
+      expect(api.wakeup, isNull);
+      expect(api.pending, [restart]);
+    });
+  });
+
   test('observer failures preserve explicit errors and never imply DV', () {
     final state = NativeLoadState()
       ..failPreparation(error: StateError('observer'));
@@ -323,4 +403,44 @@ void main() {
     expect(state.ended(entryId: 8, reason: 4, error: -13), false);
     expect(state.errorCode, isNull);
   });
+}
+
+final class _EventQueue implements mpv.MPV {
+  final event = calloc<mpv.mpv_event>();
+  Pointer<mpv.mpv_handle> get handle => event.cast();
+  final pending = Queue<int>();
+  final timeouts = <double>[];
+  void Function(Pointer<Void>)? wakeup;
+
+  @override
+  // Match the generated libmpv binding.
+  // ignore: non_constant_identifier_names
+  void mpv_set_wakeup_callback(
+    Pointer<mpv.mpv_handle> ctx,
+    Pointer<NativeFunction<Void Function(Pointer<Void>)>> callback,
+    Pointer<Void> data,
+  ) {
+    expect(ctx, handle);
+    wakeup = callback == nullptr
+        ? null
+        : callback.asFunction<void Function(Pointer<Void>)>();
+  }
+
+  @override
+  // ignore: non_constant_identifier_names
+  Pointer<mpv.mpv_event> mpv_wait_event(
+    Pointer<mpv.mpv_handle> ctx,
+    double timeout,
+  ) {
+    expect(ctx, handle);
+    timeouts.add(timeout);
+    event.ref.event_id = pending.isEmpty
+        ? mpv.mpv_event_id.MPV_EVENT_NONE
+        : pending.removeFirst();
+    return event;
+  }
+
+  @override
+  Never noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('${invocation.memberName}');
 }

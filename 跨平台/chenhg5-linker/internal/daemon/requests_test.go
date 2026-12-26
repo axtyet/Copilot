@@ -135,6 +135,25 @@ func TestRequestLogLimit(t *testing.T) {
 // A failed connection keeps the core's reason in the request list, as
 // error and error_code; state=failed lists only those; a code clients do
 // not know reads as conn.failed.
+// The Requests page asks for 1000. A download that began before the last
+// 1000 closed connections must still be there: it is open.
+func TestRequestsKeepLongOpen(t *testing.T) {
+	s, h := newHistService(t)
+	t0 := time.Unix(1000, 0)
+	h.open = []core.Connection{{ID: "long", Host: "download.example", Chain: []string{"DIRECT"}, Start: t0}}
+	for i := range requestLimit + 50 {
+		h.closed = append(h.closed, core.Connection{ID: fmt.Sprint("c", i), Host: "a.example", Chain: []string{"DIRECT"}, Start: t0.Add(time.Duration(i+1) * time.Second)})
+	}
+	l := reqs(t, s, "limit=1000")
+	if n := len(l.Requests); n != requestLimit+1 || l.Total != n || l.Requests[n-1].ID != "long" || !l.Requests[n-1].Active {
+		t.Errorf("%d of %d rows, last %+v", len(l.Requests), l.Total, l.Requests[len(l.Requests)-1])
+	}
+	// A smaller limit is still the newest rows.
+	if l := reqs(t, s, "limit=5"); len(l.Requests) != 5 || l.Total != requestLimit+1 || l.Requests[0].ID != fmt.Sprint("c", requestLimit+49) {
+		t.Errorf("limit 5: %d of %d, first %s", len(l.Requests), l.Total, l.Requests[0].ID)
+	}
+}
+
 func TestRequestsFailures(t *testing.T) {
 	s, h := newHistService(t)
 	t0 := time.Unix(1000, 0)

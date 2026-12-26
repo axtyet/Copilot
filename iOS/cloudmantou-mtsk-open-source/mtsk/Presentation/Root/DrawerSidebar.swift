@@ -11,6 +11,7 @@ import UIKit
 #endif
 
 enum DrawerMenuItem: Identifiable, Hashable {
+    case recommend
     case readingHistory
     case cloudBackup
     case siteManager
@@ -29,6 +30,7 @@ enum DrawerMenuItem: Identifiable, Hashable {
 
     var id: String {
         switch self {
+        case .recommend: return DrawerMenuEntryID.recommend
         case .readingHistory: return DrawerMenuEntryID.readingHistory
         case .cloudBackup: return DrawerMenuEntryID.cloudBackup
         case .siteManager: return DrawerMenuEntryID.siteManager
@@ -50,6 +52,7 @@ enum DrawerMenuItem: Identifiable, Hashable {
     /// 不带数量的基础标题；侧滑菜单编辑页与抽屉行共用这一份映射。
     var title: String {
         switch self {
+        case .recommend: return String(localized: "推荐")
         case .readingHistory: return String(localized: "阅读足迹")
         case .cloudBackup: return String(localized: "备份与同步")
         case .siteManager: return String(localized: "书源管理")
@@ -70,6 +73,7 @@ enum DrawerMenuItem: Identifiable, Hashable {
 
     var symbolName: String {
         switch self {
+        case .recommend: return "sparkles"
         case .readingHistory: return "clock.arrow.circlepath"
         case .cloudBackup: return "icloud"
         case .siteManager: return "globe"
@@ -90,6 +94,7 @@ enum DrawerMenuItem: Identifiable, Hashable {
 
     init?(menuEntryID: String, customGroups: [BookshelfCustomGroup]) {
         switch menuEntryID {
+        case DrawerMenuEntryID.recommend: self = .recommend
         case DrawerMenuEntryID.readingHistory: self = .readingHistory
         case DrawerMenuEntryID.cloudBackup: self = .cloudBackup
         case DrawerMenuEntryID.siteManager: self = .siteManager
@@ -114,6 +119,7 @@ enum DrawerMenuItem: Identifiable, Hashable {
 
 struct DrawerSidebar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var allowsLANReading = PremiumGate.current?.allows(.lanReading) ?? true
 
     let selectedShelf: BookshelfShelfSelection
     let defaultShelfCount: Int
@@ -145,12 +151,19 @@ struct DrawerSidebar: View {
     }
 
     var body: some View {
-        switch DrawerSidebarAppearanceKind.active {
-        case .classic: classicBody
-        case .ink: inkBody
-        case .dengxia: dengxiaBody
-        case .yelan: yelanBody
+        Group {
+            switch DrawerSidebarAppearanceKind.active {
+            case .classic: classicBody
+            case .ink: inkBody
+            case .dengxia: dengxiaBody
+            case .yelan: yelanBody
+            }
         }
+        .onReceive(PremiumGate.observedAccess(for: .lanReading)) { allowsLANReading = $0 }
+    }
+
+    func showsProBadge(for item: DrawerMenuItem) -> Bool {
+        item == .lanReading && !allowsLANReading
     }
 
     func selectItem(_ item: DrawerMenuItem) {
@@ -230,6 +243,9 @@ struct DrawerSidebar: View {
                         .foregroundStyle(Color.white.opacity(0.92))
                 }
                 Spacer(minLength: 0)
+                if showsProBadge(for: item) {
+                    PremiumFeatureBadge()
+                }
             }
             .padding(.horizontal, AppSpacing.large)
             .frame(maxWidth: .infinity, minHeight: XiangseStyle.drawerRowHeight, alignment: .leading)
@@ -312,6 +328,9 @@ struct DrawerSidebar: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
+                if showsProBadge(for: item) {
+                    PremiumFeatureBadge()
+                }
             }
             .padding(.horizontal, AppSpacing.small + 2)
             .frame(maxWidth: .infinity, minHeight: XiangseStyle.drawerRowHeight, alignment: .leading)

@@ -1,19 +1,6 @@
-//
-//  TimelineSkeletonList.swift
-//  Kazumi
-//
-//  时间表的占位列表（LP 5051）。
-//
-//  第一次装 / 缓存被清掉时，时间表拿不到任何东西可画。原来这里是一块灰底加一个
-//  居中转圈，整页空着。现在画几条与真卡片同尺寸的灰块：封面一块、三条文字块，
-//  卡片本身的圆角、内边距、高度都照 `BangumiTimelineCard` 那套常量来，
-//  等真数据到了直接换上去，位置不会跳。
-//
-
 import SwiftUI
 
 struct TimelineSkeletonList: View {
-    /// 与 `BangumiTimelineCard` 对齐的尺寸：内边距 12、圆角 28、最小高 160。
     private static let contentPadding: CGFloat = 12
     private static let cornerRadius: CGFloat = 28
     private static let minHeight: CGFloat = 160
@@ -21,7 +8,6 @@ struct TimelineSkeletonList: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// 灰块的呼吸：只有一条时间线，所有块一起明暗，避免各自乱闪。
     @State private var pulse = false
 
     var body: some View {
@@ -29,7 +15,6 @@ struct TimelineSkeletonList: View {
             VStack(spacing: 12) {
                 ForEach(0..<5, id: \.self) { index in
                     card
-                        // 往下越来越淡，像内容还在往上长。
                         .opacity(1 - Double(index) * 0.12)
                 }
             }
@@ -40,9 +25,6 @@ struct TimelineSkeletonList: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("时间表加载中")
         .task {
-            // 只做一次呼吸（0.9s 亮起、0.9s 暗回），不无限循环：无限动画在省电和
-            // 「减弱动态效果」下都得再处理；减弱动态效果开启时直接用静态骨架。
-            // 用 .task 而不用裸 Task：骨架消失（真数据到了）时自动取消，不留尾巴。
             guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 0.9)) { pulse = true }
             try? await Task.sleep(for: .seconds(0.9))

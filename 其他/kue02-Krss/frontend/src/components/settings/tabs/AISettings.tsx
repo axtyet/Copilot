@@ -1,23 +1,29 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { Reorder } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import {
-  ArrowDown,
-  ArrowUp,
-  BookOpen,
   Check,
   ChevronRight,
   Gauge,
+  GripVertical,
   Layers,
   Plus,
   Radar,
   SlidersHorizontal,
   Sparkles,
   Trash2,
-  Volume2,
   X,
 } from "lucide-react";
-import { AlertDialog, Button, Chip, Pagination, Spinner, Table } from "@heroui/react";
+import {
+  AlertDialog,
+  Button,
+  Chip,
+  Pagination,
+  Spinner,
+  Table,
+} from "@heroui/react";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useSettingsDirty } from "@/stores/settings-dirty-store";
 import {
   getAISettings,
@@ -48,9 +54,12 @@ import {
   InfoHint,
   SectionCard,
   SettingRow,
+  SettingsSubTabsLayout,
 } from "@/components/settings/settings-primitives";
 import { MCPServersSection } from "@/components/settings/tabs/MCPServersSection";
 import { SpeechSettings } from "@/components/settings/tabs/SpeechSettings";
+import { useUISettingKey } from "@/hooks/useUISettings";
+import { listVoices } from "@/lib/speech/browser-speech-engine";
 import type {
   AIProvider,
   AIProviderConfig,
@@ -75,6 +84,71 @@ const FREE_TRANSLATE_CHANNELS = [
 
 /** 自动保存的防抖间隔（行为区整块自动保存，拍板 ~800ms） */
 const AUTO_SAVE_DELAY_MS = 800;
+
+/** 折叠卡（草图 B `.expander`）：标题 + 当前状态摘要 + 右侧计数，整行可点，默认收起 */
+function SettingsCollapsible({
+  title,
+  summary,
+  count,
+  expanded,
+  onToggle,
+  bodyId,
+  testId,
+  children,
+}: {
+  title: string;
+  summary?: string;
+  count?: string;
+  expanded: boolean;
+  onToggle: () => void;
+  bodyId: string;
+  testId?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      className="overflow-hidden rounded-2xl border border-border/60 bg-card/30 shadow-nf-sm"
+      data-testid={testId}
+    >
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={bodyId}
+        onClick={onToggle}
+        className="flex w-full items-center gap-2 px-4 py-3.5 text-left transition-colors hover:bg-secondary/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <ChevronRight
+          className={cn(
+            "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
+            expanded && "rotate-90",
+          )}
+          aria-hidden="true"
+        />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="text-sm font-semibold text-foreground">{title}</span>
+          {summary && (
+            <span className="truncate text-xs text-muted-foreground">
+              {summary}
+            </span>
+          )}
+        </span>
+        {count && (
+          <span className="shrink-0 rounded-md bg-secondary/60 px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
+            {count}
+          </span>
+        )}
+      </button>
+      {expanded && (
+        <div
+          id={bodyId}
+          className="divide-y divide-border/50 border-t border-border/50 px-3 py-1.5"
+        >
+          {children}
+        </div>
+      )}
+    </section>
+  );
+}
 
 function formatRequestOptions(
   value: RequestOptions | null | undefined,
@@ -311,6 +385,19 @@ export function AISettings() {
   const [learnPending, setLearnPending] = useState(false);
   const [clearLearnedOpen, setClearLearnedOpen] = useState(false);
   const [clearPending, setClearPending] = useState(false);
+
+  // AI 设置子标签（模型 / 行为）：切换不卸载本组件，提供商草稿与未保存的行为改动都保留
+  const [aiSubTab, setAiSubTab] = useState<"models" | "behavior">("models");
+  const aiBodyRef = useRef<HTMLDivElement>(null);
+  // 行为页四个折叠卡，默认收起；展开/收起只切显隐，不卸载控件状态
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [speechOpen, setSpeechOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [qualityOpen, setQualityOpen] = useState(false);
+  // 朗读折叠卡摘要：当前引擎 / 语音 / 语速（语音留空 = 系统默认）
+  const ttsEngine = useUISettingKey("ttsEngine");
+  const ttsRate = useUISettingKey("ttsRate");
+  const ttsVoiceURI = useUISettingKey("ttsVoiceURI");
 
   const realProviders = providers.filter((item) => !item.placeholder);
   const activeProvider =
@@ -582,15 +669,6 @@ export function AISettings() {
   };
   const removeTranslateChannel = (channel: string) => {
     setTranslateChannels(translateChannels.filter((item) => item !== channel));
-  };
-  const moveTranslateChannel = (index: number, delta: number) => {
-    const target = index + delta;
-    const moved = translateChannels[index];
-    if (moved === undefined || target < 0 || target >= translateChannels.length)
-      return;
-    const next = translateChannels.filter((_, i) => i !== index);
-    next.splice(target, 0, moved);
-    setTranslateChannels(next);
   };
 
   // ---------- 提供商编辑 ----------
@@ -1005,7 +1083,18 @@ export function AISettings() {
       "ai_settings.profile_effective_judge_unset",
     );
   const scrollToSceneSection = () => {
-    sceneSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const scroll = () =>
+      sceneSectionRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    if (aiSubTab === "models") {
+      scroll();
+      return;
+    }
+    // 分场景模型在「模型」子标签里：先切过去，等挂载后再滚动定位
+    setAiSubTab("models");
+    window.setTimeout(scroll, 0);
   };
   const sceneValueOptions = (
     current?: string,
@@ -1053,6 +1142,25 @@ export function AISettings() {
         name: activeProvider?.name || activeProvider?.provider || "-",
         model: activeProvider?.model || "-",
       });
+
+  // 朗读折叠卡摘要：引擎 · 语音（留空 = 系统默认）· 语速
+  const ttsVoiceName =
+    listVoices().find((voice) => voice.voiceURI === ttsVoiceURI)?.name ||
+    t("settings.tts_voice_default");
+  const ttsSummary = [
+    t(ttsEngine === "cloud" ? "settings.tts_engine_cloud" : "settings.tts_engine_browser"),
+    ttsVoiceName,
+    `${ttsRate}×`,
+  ].join(" · ");
+  const profileSummary = profileLoading
+    ? t("ai_settings.profile_loading")
+    : profile?.learned
+      ? t("ai_settings.profile_summary_has")
+      : t("ai_settings.profile_summary_empty");
+  const qualitySummary =
+    qualityRows.length > 0
+      ? t("ai_settings.quality_preview_summary", { count: qualityRows.length })
+      : t("ai_settings.quality_preview_summary_empty");
 
   /** 提供商表单：新建与编辑共用同一套字段（所以新建时也能探测模型 —— 需求 2） */
   const renderProviderForm = (isNew: boolean) => {
@@ -1399,7 +1507,29 @@ export function AISettings() {
   };
 
   return (
-    <div className="space-y-5">
+    <SettingsSubTabsLayout
+      tabsTestId="ai-subtabs"
+      bodyTestId="ai-subtabs-body"
+      bodyClassName="space-y-4"
+      bodyRef={aiBodyRef}
+      tabs={
+        <SegmentedControl
+          fullWidth
+          value={aiSubTab}
+          onValueChange={(value) => {
+            setAiSubTab(value);
+            // 换子标签回到顶部，避免停在上一个子页的滚动位置。
+            if (aiBodyRef.current) aiBodyRef.current.scrollTop = 0;
+          }}
+          options={[
+            { value: "models", label: t("ai_settings.tab_models") },
+            { value: "behavior", label: t("ai_settings.tab_behavior") },
+          ]}
+        />
+      }
+    >
+      {aiSubTab === "models" ? (
+        <>
       {/* 提供商（连接）：一个提供商可挂多个模型 */}
       <SectionCard
         icon={<Sparkles className="size-4" />}
@@ -1497,399 +1627,6 @@ export function AISettings() {
           </div>
         )}
       </SectionCard>
-
-      {/* AI 行为（这一块自动保存） */}
-      <SectionCard
-        icon={<SlidersHorizontal className="size-4" />}
-        title={t("ai_settings.behavior_section")}
-        action={
-          <span
-            className={cn(
-              "text-xs",
-              autoSaveState === "error" && "text-destructive",
-              autoSaveState === "saved" && "text-green-600 dark:text-green-400",
-              autoSaveState === "idle" && "text-muted-foreground",
-            )}
-          >
-            {autoSaveState === "saving" && t("ai_settings.autosave_saving")}
-            {autoSaveState === "saved" && t("ai_settings.autosave_saved")}
-            {autoSaveState === "error" && t("ai_settings.autosave_failed")}
-          </span>
-        }
-      >
-        <div>
-          <GroupLabel>{t("ai_settings.behavior_group_content")}</GroupLabel>
-          <div className="divide-y divide-border/50">
-          <SettingRow
-            label={t("ai_settings.summary_language")}
-            hint={t("ai_settings.summary_language_hint")}
-          >
-            <Select
-              ariaLabel={t("ai_settings.summary_language")}
-              value={settings.summaryLanguage}
-              onChange={(value) => handleChange("summaryLanguage", value)}
-              options={SUMMARY_LANGUAGE_OPTIONS}
-              className="w-40 shrink-0"
-            />
-          </SettingRow>
-
-          {/* 翻译通道：免 key 通道按顺序轮询 */}
-          <div className="px-1 py-2.5">
-            <div className="min-w-0">
-              <span className="text-sm font-medium">
-                {t("ai_settings.translate_channel")}
-                <InfoHint
-                  className="-ml-0.5 align-middle"
-                  text={
-                    translateFreeOnly
-                      ? t("ai_settings.translate_channel_hint_free")
-                      : t("ai_settings.translate_channel_hint")
-                  }
-                />
-              </span>
-            </div>
-            <div className="mt-2 space-y-1.5">
-              {translateChannels.length === 0 ? (
-                <p className="rounded-[var(--radius)] border border-dashed border-border/60 px-3 py-2 text-xs text-muted-foreground">
-                  {translateFreeOnly
-                    ? t("ai_settings.translate_channels_empty_free")
-                    : t("ai_settings.translate_channels_empty")}
-                </p>
-              ) : (
-                translateChannels.map((channel, index) => (
-                  <div
-                    key={channel}
-                    className="flex items-center gap-2 rounded-[var(--radius)] border border-border/60 bg-card/40 px-2.5 py-1.5"
-                  >
-                    <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[11px] font-medium text-primary">
-                      {index + 1}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-sm">
-                      {channelLabel(channel)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => moveTranslateChannel(index, -1)}
-                      disabled={index === 0}
-                      title={t("ai_settings.translate_channel_up")}
-                      className="shrink-0 text-muted-foreground transition-colors duration-200 hover:text-foreground disabled:opacity-30 disabled:hover:text-muted-foreground"
-                    >
-                      <ArrowUp className="size-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => moveTranslateChannel(index, 1)}
-                      disabled={index === translateChannels.length - 1}
-                      title={t("ai_settings.translate_channel_down")}
-                      className="shrink-0 text-muted-foreground transition-colors duration-200 hover:text-foreground disabled:opacity-30 disabled:hover:text-muted-foreground"
-                    >
-                      <ArrowDown className="size-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => removeTranslateChannel(channel)}
-                      title={t("ai_settings.translate_channel_remove")}
-                      className="shrink-0 text-muted-foreground transition-colors duration-200 hover:text-destructive"
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  </div>
-                ))
-              )}
-              {availableTranslateChannels.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  {availableTranslateChannels.map((channel) => (
-                    <button
-                      key={channel}
-                      type="button"
-                      onClick={() => addTranslateChannel(channel)}
-                      className="flex items-center gap-1 rounded-[var(--radius)] border border-border px-2.5 py-1 text-xs text-foreground transition-colors duration-200 hover:bg-item-hover"
-                    >
-                      <Plus className="size-3.5" /> {channelLabel(channel)}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <SettingRow
-            label={t("ai_settings.auto_translate")}
-            hint={t("ai_settings.auto_translate_hint")}
-          >
-            <Switch
-              checked={settings.autoTranslate}
-              onCheckedChange={(checked) =>
-                handleChange("autoTranslate", checked)
-              }
-              className="shrink-0"
-            />
-          </SettingRow>
-
-          <SettingRow
-            label={t("ai_settings.auto_summary")}
-            hint={t("ai_settings.auto_summary_hint")}
-          >
-            <Switch
-              checked={settings.autoSummary}
-              onCheckedChange={(checked) =>
-                handleChange("autoSummary", checked)
-              }
-              className="shrink-0"
-            />
-          </SettingRow>
-
-          <SettingRow
-            label={t("ai_settings.entry_brief")}
-            hint={t("ai_settings.entry_brief_hint")}
-          >
-            <Switch
-              checked={settings.entryBriefEnabled !== false}
-              onCheckedChange={(checked) =>
-                handleChange("entryBriefEnabled", checked)
-              }
-              className="shrink-0"
-            />
-          </SettingRow>
-
-          </div>
-        </div>
-        <div className="border-t border-border/50">
-          <GroupLabel>{t("ai_settings.behavior_group_model")}</GroupLabel>
-          <div className="divide-y divide-border/50">
-          <SettingRow
-            label={t("ai_settings.fallback_to_model")}
-            hint={
-              translateFreeOnly
-                ? t("ai_settings.fallback_to_model_hint_free")
-                : t("ai_settings.fallback_to_model_hint")
-            }
-            disabled={translateFreeOnly}
-          >
-            <Switch
-              className="shrink-0"
-              checked={settings.fallbackToModel !== false}
-              disabled={translateFreeOnly}
-              onCheckedChange={(checked) =>
-                handleChange("fallbackToModel", checked)
-              }
-            />
-          </SettingRow>
-
-          <SettingRow
-            label={t("ai_settings.ai_use_proxy")}
-            hint={t("ai_settings.ai_use_proxy_hint")}
-          >
-            <Switch
-              className="shrink-0"
-              checked={settings.useProxy === true}
-              onCheckedChange={(checked) =>
-                handleChange("useProxy", checked)
-              }
-            />
-          </SettingRow>
-
-          </div>
-        </div>
-        <div className="border-t border-border/50">
-          <GroupLabel>{t("ai_settings.behavior_group_quality")}</GroupLabel>
-          <div className="divide-y divide-border/50">
-          <SettingRow
-            label={t("ai_settings.quality_rescore_on_full_text")}
-            hint={t("ai_settings.quality_rescore_on_full_text_hint")}
-          >
-            <Switch
-              checked={settings.qualityRescoreOnFullText !== false}
-              onCheckedChange={(checked) =>
-                handleChange("qualityRescoreOnFullText", checked)
-              }
-              className="shrink-0"
-            />
-          </SettingRow>
-
-          <SettingRow
-            label={t("ai_settings.rate_limit_label")}
-            hint={t("ai_settings.rate_limit_hint")}
-          >
-            <input
-              type="number"
-              value={settings.rateLimit}
-              onChange={(e) =>
-                handleChange("rateLimit", parseInt(e.target.value) || 10)
-              }
-              min={1}
-              max={100}
-              className={cn(inputClass, "w-20 shrink-0")}
-            />
-          </SettingRow>
-          </div>
-        </div>
-      </SectionCard>
-
-      {/* 自动阅读画像：只读展示（根据阅读记录自动生成）+ 重新生成 / 清空 */}
-      <SectionCard
-        icon={<BookOpen className="size-4" />}
-        title={t("ai_settings.profile_section")}
-        description={t("ai_settings.profile_hint")}
-      >
-        <div className="space-y-3 px-1 py-2.5">
-          {/* 画像生成 / 阅读判定各自实际生效的提供商 · 模型（与下方分场景模型的两个推荐场景一致） */}
-          <div
-            data-testid="reading-profile-scenes"
-            className="rounded-field border border-border/60 bg-secondary/20 px-3 py-2.5 text-xs leading-relaxed"
-          >
-            <div className="flex flex-wrap items-baseline gap-x-1.5">
-              <span className="text-muted-foreground">
-                {t("ai_settings.profile_effective_generate")}
-              </span>
-              <span
-                data-testid="reading-profile-generate-provider"
-                className="font-medium text-foreground"
-              >
-                {profileEffectiveText()}
-              </span>
-            </div>
-            <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5">
-              <span className="text-muted-foreground">
-                {t("ai_settings.profile_effective_judge")}
-              </span>
-              <span
-                data-testid="reading-profile-judge-provider"
-                className="font-medium text-foreground"
-              >
-                {judgeEffectiveText()}
-              </span>
-            </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
-              <span>{t("ai_settings.profile_effective_hint")}</span>
-              <button
-                type="button"
-                data-testid="reading-profile-go-scenes"
-                className="cursor-pointer text-primary underline-offset-2 hover:underline"
-                onClick={scrollToSceneSection}
-              >
-                {t("ai_settings.profile_effective_go_scenes")}
-              </button>
-            </div>
-          </div>
-          {profileLoading ? (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Spinner size="sm" />
-              {t("ai_settings.profile_loading")}
-            </div>
-          ) : (
-            <div>
-              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-                <label className="text-sm font-medium text-foreground">
-                  {t("ai_settings.profile_learned_label")}
-                </label>
-                {profile?.learnedAt && (
-                  <span className="text-xs text-muted-foreground">
-                    {t("ai_settings.profile_updated_at", {
-                      time: formatDateTime(profile.learnedAt),
-                    })}
-                  </span>
-                )}
-              </div>
-              {profile?.learned ? (
-                <div
-                  data-testid="reading-profile-learned"
-                  className="mt-2 whitespace-pre-wrap break-words rounded-field border border-border/60 bg-secondary/30 px-3 py-2.5 text-sm leading-relaxed text-foreground/90"
-                >
-                  {profile.learned}
-                </div>
-              ) : (
-                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                  {t("ai_settings.profile_learned_empty")}
-                </p>
-              )}
-              <p className="mt-2 text-xs text-muted-foreground">
-                {t("ai_settings.profile_empty_hint")}
-              </p>
-            </div>
-          )}
-          {profileError && (
-            <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {profileError}
-            </p>
-          )}
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="primary"
-              isDisabled={learnPending || profileLoading}
-              onPress={() => void handleRegenerateProfile()}
-            >
-              {learnPending ? (
-                <>
-                  <Spinner size="sm" />
-                  {t("ai_settings.profile_regenerating")}
-                </>
-              ) : (
-                t("ai_settings.profile_regenerate")
-              )}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              isDisabled={!profile?.learned || clearPending || profileLoading}
-              onPress={() => setClearLearnedOpen(true)}
-            >
-              {t("ai_settings.profile_clear_learned")}
-            </Button>
-          </div>
-        </div>
-      </SectionCard>
-
-      {/* 清空学习所得画像二次确认 */}
-      <AlertDialog>
-        <Button className="hidden" aria-hidden />
-        <AlertDialog.Backdrop
-          isOpen={clearLearnedOpen}
-          onOpenChange={(open) => {
-            if (!open) setClearLearnedOpen(false);
-          }}
-        >
-          <AlertDialog.Container>
-            <AlertDialog.Dialog className="max-w-lg">
-              <AlertDialog.Header>
-                <AlertDialog.Heading>
-                  {t("ai_settings.profile_clear_learned")}
-                </AlertDialog.Heading>
-              </AlertDialog.Header>
-              <AlertDialog.Body>
-                <div className="text-sm text-muted-foreground">
-                  {t("ai_settings.profile_clear_confirm")}
-                </div>
-              </AlertDialog.Body>
-              <AlertDialog.Footer>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onPress={() => setClearLearnedOpen(false)}
-                >
-                  {t("actions.cancel")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  isDisabled={clearPending}
-                  onPress={() => void handleClearLearned()}
-                >
-                  {clearPending ? (
-                    <>
-                      <Spinner size="sm" />
-                      {t("ai_settings.profile_clear_learned")}
-                    </>
-                  ) : (
-                    t("ai_settings.profile_clear_learned")
-                  )}
-                </Button>
-              </AlertDialog.Footer>
-            </AlertDialog.Dialog>
-          </AlertDialog.Container>
-        </AlertDialog.Backdrop>
-      </AlertDialog>
 
       {/* 分场景模型：翻译 / 摘要 / 自动化 / 质量打分 / 推荐画像生成 / 推荐阅读判定各可用不同提供商的某个模型 */}
       <div ref={sceneSectionRef} data-testid="scene-section">
@@ -2007,21 +1744,447 @@ export function AISettings() {
         </SectionCard>
       </div>
 
-      {/* 文本朗读：引擎 / 音色 / 语速；云端服务商与模型用上面的「朗读」场景 */}
+      {/* 消息 */}
+      {error && (
+        <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+      {successMessage && (
+        <div className="rounded-md bg-green-500/10 px-3 py-2 text-sm text-green-600 dark:bg-green-500/20 dark:text-green-400">
+          {successMessage}
+        </div>
+      )}
+
+      {/* MCP 服务：连接管理 + 「新建 MCP 订阅」向导入口 */}
+      <MCPServersSection />
+        </>
+      ) : (
+        <>
+      {/* AI 行为（这一块自动保存） */}
       <SectionCard
-        icon={<Volume2 className="size-4" strokeWidth={1.75} />}
-        title={t("settings.tts_title")}
-        description={t("settings.tts_description")}
-        descriptionMode="tooltip"
+        icon={<SlidersHorizontal className="size-4" />}
+        title={t("ai_settings.behavior_section")}
+        action={
+          <span
+            className={cn(
+              "text-xs",
+              autoSaveState === "error" && "text-destructive",
+              autoSaveState === "saved" && "text-green-600 dark:text-green-400",
+              autoSaveState === "idle" && "text-muted-foreground",
+            )}
+          >
+            {autoSaveState === "saving" && t("ai_settings.autosave_saving")}
+            {autoSaveState === "saved" && t("ai_settings.autosave_saved")}
+            {autoSaveState === "error" && t("ai_settings.autosave_failed")}
+          </span>
+        }
       >
-        <SpeechSettings />
+        <div>
+          <GroupLabel>{t("ai_settings.behavior_group_summary")}</GroupLabel>
+          <div className="divide-y divide-border/50">
+            <SettingRow
+              label={t("ai_settings.summary_language")}
+              hint={t("ai_settings.summary_language_hint")}
+            >
+              <Select
+                ariaLabel={t("ai_settings.summary_language")}
+                value={settings.summaryLanguage}
+                onChange={(value) => handleChange("summaryLanguage", value)}
+                options={SUMMARY_LANGUAGE_OPTIONS}
+                className="w-40 shrink-0"
+              />
+            </SettingRow>
+
+            <SettingRow
+              label={t("ai_settings.auto_summary")}
+              hint={t("ai_settings.auto_summary_hint")}
+            >
+              <Switch
+                checked={settings.autoSummary}
+                onCheckedChange={(checked) =>
+                  handleChange("autoSummary", checked)
+                }
+                className="shrink-0"
+              />
+            </SettingRow>
+
+            <SettingRow
+              label={t("ai_settings.entry_brief")}
+              hint={t("ai_settings.entry_brief_hint")}
+            >
+              <Switch
+                checked={settings.entryBriefEnabled !== false}
+                onCheckedChange={(checked) =>
+                  handleChange("entryBriefEnabled", checked)
+                }
+                className="shrink-0"
+              />
+            </SettingRow>
+          </div>
+        </div>
+
+        <div>
+          <GroupLabel>{t("ai_settings.behavior_group_translate")}</GroupLabel>
+          <div className="divide-y divide-border/50">
+            {/* 翻译通道：免 key 通道按顺序轮询 */}
+            <div className="px-1 py-2.5">
+              <div className="min-w-0">
+                <span className="text-sm font-medium">
+                  {t("ai_settings.translate_channel")}
+                  <InfoHint
+                    className="-ml-0.5 align-middle"
+                    text={
+                      translateFreeOnly
+                        ? t("ai_settings.translate_channel_hint_free")
+                        : t("ai_settings.translate_channel_hint")
+                    }
+                  />
+                </span>
+              </div>
+              <div className="mt-2 space-y-1.5">
+                {translateChannels.length === 0 ? (
+                  <p className="rounded-[var(--radius)] border border-dashed border-border/60 px-3 py-2 text-xs text-muted-foreground">
+                    {translateFreeOnly
+                      ? t("ai_settings.translate_channels_empty_free")
+                      : t("ai_settings.translate_channels_empty")}
+                  </p>
+                ) : (
+                  <Reorder.Group
+                    axis="y"
+                    values={translateChannels}
+                    onReorder={setTranslateChannels}
+                    className="list-none space-y-1.5 p-0"
+                  >
+                    {translateChannels.map((channel, index) => (
+                      <Reorder.Item
+                        key={channel}
+                        value={channel}
+                        drag="y"
+                        dragElastic={0}
+                        dragTransition={{ bounceStiffness: 600, bounceDamping: 50 }}
+                        transition={{ duration: 0.15 }}
+                        whileDrag={{ zIndex: 10 }}
+                        className="relative flex cursor-grab select-none items-center gap-2 rounded-[var(--radius)] border border-border/60 bg-card/40 px-2.5 py-1.5 active:cursor-grabbing"
+                      >
+                        <GripVertical
+                          className="size-4 shrink-0 text-muted-foreground/70"
+                          aria-hidden="true"
+                        />
+                        <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[11px] font-medium text-primary">
+                          {index + 1}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-sm">
+                          {channelLabel(channel)}
+                        </span>
+                        <button
+                          type="button"
+                          onPointerDown={(event) => event.stopPropagation()}
+                          onClick={() => removeTranslateChannel(channel)}
+                          title={t("ai_settings.translate_channel_remove")}
+                          className="shrink-0 cursor-pointer text-muted-foreground transition-colors duration-200 hover:text-destructive"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      </Reorder.Item>
+                    ))}
+                  </Reorder.Group>
+                )}
+                {availableTranslateChannels.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {availableTranslateChannels.map((channel) => (
+                      <button
+                        key={channel}
+                        type="button"
+                        onClick={() => addTranslateChannel(channel)}
+                        className="flex items-center gap-1 rounded-[var(--radius)] border border-border px-2.5 py-1 text-xs text-foreground transition-colors duration-200 hover:bg-item-hover"
+                      >
+                        <Plus className="size-3.5" /> {channelLabel(channel)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <SettingRow
+              label={t("ai_settings.auto_translate")}
+              hint={t("ai_settings.auto_translate_hint")}
+            >
+              <Switch
+                checked={settings.autoTranslate}
+                onCheckedChange={(checked) =>
+                  handleChange("autoTranslate", checked)
+                }
+                className="shrink-0"
+              />
+            </SettingRow>
+          </div>
+        </div>
       </SectionCard>
 
-      {/* 质量预览（issue #12）：给最近 5 条打分（避免一次真打 20 条），展示 quality 0-100 / 分类 / 是否推广 / 是否标题党 / 置信度 */}
-      <SectionCard
-        icon={<Gauge className="size-4" />}
+      {/* 高级选项：模型与网络 / 质量与调用限制，默认收起 */}
+      <SettingsCollapsible
+        title={t("ai_settings.behavior_advanced")}
+        summary={t("ai_settings.behavior_advanced_summary")}
+        count={t("ai_settings.item_count", { count: 4 })}
+        expanded={advancedOpen}
+        onToggle={() => setAdvancedOpen((open) => !open)}
+        bodyId="ai-advanced-body"
+        testId="ai-advanced-collapsible"
+      >
+        <SettingRow
+          label={t("ai_settings.fallback_to_model")}
+          hint={
+            translateFreeOnly
+              ? t("ai_settings.fallback_to_model_hint_free")
+              : t("ai_settings.fallback_to_model_hint")
+          }
+          disabled={translateFreeOnly}
+        >
+          <Switch
+            className="shrink-0"
+            checked={settings.fallbackToModel !== false}
+            disabled={translateFreeOnly}
+            onCheckedChange={(checked) =>
+              handleChange("fallbackToModel", checked)
+            }
+          />
+        </SettingRow>
+
+        <SettingRow
+          label={t("ai_settings.ai_use_proxy")}
+          hint={t("ai_settings.ai_use_proxy_hint")}
+        >
+          <Switch
+            className="shrink-0"
+            checked={settings.useProxy === true}
+            onCheckedChange={(checked) =>
+              handleChange("useProxy", checked)
+            }
+          />
+        </SettingRow>
+
+        <SettingRow
+          label={t("ai_settings.quality_rescore_on_full_text")}
+          hint={t("ai_settings.quality_rescore_on_full_text_hint")}
+        >
+          <Switch
+            checked={settings.qualityRescoreOnFullText !== false}
+            onCheckedChange={(checked) =>
+              handleChange("qualityRescoreOnFullText", checked)
+            }
+            className="shrink-0"
+          />
+        </SettingRow>
+
+        <SettingRow
+          label={t("ai_settings.rate_limit_label")}
+          hint={t("ai_settings.rate_limit_hint")}
+        >
+          <input
+            type="number"
+            value={settings.rateLimit}
+            onChange={(e) =>
+              handleChange("rateLimit", parseInt(e.target.value) || 10)
+            }
+            min={1}
+            max={100}
+            className={cn(inputClass, "w-20 shrink-0")}
+          />
+        </SettingRow>
+      </SettingsCollapsible>
+
+      {/* 文本朗读：引擎 / 语音 / 语速，默认收起 */}
+      <SettingsCollapsible
+        title={t("settings.tts_title")}
+        summary={ttsSummary}
+        count={t("ai_settings.item_count", { count: 3 })}
+        expanded={speechOpen}
+        onToggle={() => setSpeechOpen((open) => !open)}
+        bodyId="ai-speech-body"
+        testId="ai-speech-collapsible"
+      >
+        <SpeechSettings />
+      </SettingsCollapsible>
+
+      {/* 阅读画像：根据阅读记录自动生成 + 重新生成 / 清空，默认收起 */}
+      <SettingsCollapsible
+        title={t("ai_settings.profile_section")}
+        summary={profileSummary}
+        expanded={profileOpen}
+        onToggle={() => setProfileOpen((open) => !open)}
+        bodyId="ai-profile-body"
+        testId="ai-profile-collapsible"
+      >
+        <div className="space-y-3 px-1 py-2.5">
+          {/* 画像生成 / 阅读判定各自实际生效的提供商 · 模型（与下方分场景模型的两个推荐场景一致） */}
+          <div
+            data-testid="reading-profile-scenes"
+            className="rounded-field border border-border/60 bg-secondary/20 px-3 py-2.5 text-xs leading-relaxed"
+          >
+            <div className="flex flex-wrap items-baseline gap-x-1.5">
+              <span className="text-muted-foreground">
+                {t("ai_settings.profile_effective_generate")}
+              </span>
+              <span
+                data-testid="reading-profile-generate-provider"
+                className="font-medium text-foreground"
+              >
+                {profileEffectiveText()}
+              </span>
+            </div>
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5">
+              <span className="text-muted-foreground">
+                {t("ai_settings.profile_effective_judge")}
+              </span>
+              <span
+                data-testid="reading-profile-judge-provider"
+                className="font-medium text-foreground"
+              >
+                {judgeEffectiveText()}
+              </span>
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
+              <span>{t("ai_settings.profile_effective_hint")}</span>
+              <button
+                type="button"
+                data-testid="reading-profile-go-scenes"
+                className="cursor-pointer text-primary underline-offset-2 hover:underline"
+                onClick={scrollToSceneSection}
+              >
+                {t("ai_settings.profile_effective_go_scenes")}
+              </button>
+            </div>
+          </div>
+          {profileLoading ? (
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Spinner size="sm" />
+              {t("ai_settings.profile_loading")}
+            </div>
+          ) : (
+            <div>
+              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                <label className="text-sm font-medium text-foreground">
+                  {t("ai_settings.profile_learned_label")}
+                </label>
+                {profile?.learnedAt && (
+                  <span className="text-xs text-muted-foreground">
+                    {t("ai_settings.profile_updated_at", {
+                      time: formatDateTime(profile.learnedAt),
+                    })}
+                  </span>
+                )}
+              </div>
+              {profile?.learned ? (
+                <div
+                  data-testid="reading-profile-learned"
+                  className="mt-2 whitespace-pre-wrap break-words rounded-field border border-border/60 bg-secondary/30 px-3 py-2.5 text-sm leading-relaxed text-foreground/90"
+                >
+                  {profile.learned}
+                </div>
+              ) : (
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  {t("ai_settings.profile_learned_empty")}
+                </p>
+              )}
+              <p className="mt-2 text-xs text-muted-foreground">
+                {t("ai_settings.profile_empty_hint")}
+              </p>
+            </div>
+          )}
+          {profileError && (
+            <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              {profileError}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              isDisabled={learnPending || profileLoading}
+              onPress={() => void handleRegenerateProfile()}
+            >
+              {learnPending ? (
+                <>
+                  <Spinner size="sm" />
+                  {t("ai_settings.profile_regenerating")}
+                </>
+              ) : (
+                t("ai_settings.profile_regenerate")
+              )}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              isDisabled={!profile?.learned || clearPending || profileLoading}
+              onPress={() => setClearLearnedOpen(true)}
+            >
+              {t("ai_settings.profile_clear_learned")}
+            </Button>
+          </div>
+        </div>
+      </SettingsCollapsible>
+
+      {/* 清空学习所得画像二次确认 */}
+      <AlertDialog>
+        <Button className="hidden" aria-hidden />
+        <AlertDialog.Backdrop
+          isOpen={clearLearnedOpen}
+          onOpenChange={(open) => {
+            if (!open) setClearLearnedOpen(false);
+          }}
+        >
+          <AlertDialog.Container>
+            <AlertDialog.Dialog className="max-w-lg">
+              <AlertDialog.Header>
+                <AlertDialog.Heading>
+                  {t("ai_settings.profile_clear_learned")}
+                </AlertDialog.Heading>
+              </AlertDialog.Header>
+              <AlertDialog.Body>
+                <div className="text-sm text-muted-foreground">
+                  {t("ai_settings.profile_clear_confirm")}
+                </div>
+              </AlertDialog.Body>
+              <AlertDialog.Footer>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => setClearLearnedOpen(false)}
+                >
+                  {t("actions.cancel")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  isDisabled={clearPending}
+                  onPress={() => void handleClearLearned()}
+                >
+                  {clearPending ? (
+                    <>
+                      <Spinner size="sm" />
+                      {t("ai_settings.profile_clear_learned")}
+                    </>
+                  ) : (
+                    t("ai_settings.profile_clear_learned")
+                  )}
+                </Button>
+              </AlertDialog.Footer>
+            </AlertDialog.Dialog>
+          </AlertDialog.Container>
+        </AlertDialog.Backdrop>
+      </AlertDialog>
+
+      {/* 质量打分预览：给最近 5 条打分 + 历史记录，默认收起 */}
+      <SettingsCollapsible
         title={t("ai_settings.quality_preview_title")}
-        description={t("ai_settings.quality_preview_hint")}
+        summary={qualitySummary}
+        count={qualityRows.length > 0 ? String(qualityRows.length) : undefined}
+        expanded={qualityOpen}
+        onToggle={() => setQualityOpen((open) => !open)}
+        bodyId="ai-quality-body"
+        testId="ai-quality-collapsible"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
           <span className="text-xs text-muted-foreground">
@@ -2225,22 +2388,9 @@ export function AISettings() {
             )}
           </div>
         )}
-      </SectionCard>
-
-      {/* 消息 */}
-      {error && (
-        <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {error}
-        </div>
+      </SettingsCollapsible>
+        </>
       )}
-      {successMessage && (
-        <div className="rounded-md bg-green-500/10 px-3 py-2 text-sm text-green-600 dark:bg-green-500/20 dark:text-green-400">
-          {successMessage}
-        </div>
-      )}
-
-      {/* MCP 服务：连接管理 + 「新建 MCP 订阅」向导入口 */}
-      <MCPServersSection />
-    </div>
+    </SettingsSubTabsLayout>
   );
 }

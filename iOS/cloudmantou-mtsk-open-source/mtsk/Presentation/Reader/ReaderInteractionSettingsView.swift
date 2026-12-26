@@ -476,7 +476,7 @@ struct ReaderInteractionPanelView: View {
                     onOpenSelectionMenuEditor()
                 } label: {
                     HStack(spacing: 10) {
-                        Text("选字工具栏")
+                        Text("选字工具")
                             .appChromeFont(size: 15, weight: .regular)
                             .foregroundStyle(primaryText)
                         Spacer(minLength: 8)
@@ -531,7 +531,7 @@ struct ReaderInteractionPanelView: View {
                 .accessibilityIdentifier("reader.interaction.tutorial")
             }
 
-            Text("原版 EPUB 保留原书手势与排版，不提供自定义滑动与选字工具栏。")
+            Text("原版 EPUB 保留原书手势与排版，不提供自定义滑动与选字工具。")
                 .appChromeFont(size: 12.5)
                 .foregroundStyle(secondaryText)
         }
@@ -588,8 +588,7 @@ struct ReaderInteractionSettingsPage: View {
             .padding(.top, 14)
             .padding(.bottom, 28)
         }
-        .appReadableListWidth()
-        .inkScrollBackground()
+        .appSettingsSurface()
         .navigationTitle("阅读交互")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -626,7 +625,7 @@ struct ReaderInteractionSettingsPage: View {
                     )
                     .padding(16)
                 }
-                .inkScrollBackground()
+                .appSettingsSurface()
                 .navigationTitle("阅读手势说明")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

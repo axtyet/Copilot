@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   defaultEntryToolbar,
+  groupEntryToolbar,
+  moveEntryToolbarItem,
   normalizeEntryToolbar,
   type EntryToolbarItemId,
 } from "./entry-toolbar";
@@ -47,5 +49,51 @@ describe("normalizeEntryToolbar", () => {
     const out = normalizeEntryToolbar([{ id: "star", placement: "bogus" }]);
     expect(out).toHaveLength(11);
     expect(out[0]).toEqual({ id: "star", placement: "toolbar" });
+  });
+});
+
+describe("groupEntryToolbar / moveEntryToolbarItem", () => {
+  it("按工具栏 / 收起 / 隐藏分组且保持组内顺序", () => {
+    const grouped = groupEntryToolbar(defaultEntryToolbar());
+    expect(grouped.toolbar.map((item) => item.id)).toEqual([
+      "star",
+      "read",
+      "summary",
+      "quality",
+      "translate",
+      "originalsite",
+      "readable",
+      "openexternal",
+      "share",
+    ]);
+    expect(grouped.more.map((item) => item.id)).toEqual(["speak", "appearance"]);
+    expect(grouped.hidden).toEqual([]);
+  });
+
+  it("同行重排：把星标移到已读之后", () => {
+    const next = moveEntryToolbarItem(defaultEntryToolbar(), "star", "toolbar", 1);
+    expect(next.filter((item) => item.placement === "toolbar").map((item) => item.id).slice(0, 3)).toEqual([
+      "read",
+      "star",
+      "summary",
+    ]);
+  });
+
+  it("跨行移动：把星标拖进隐藏并落到该行末尾", () => {
+    const next = moveEntryToolbarItem(defaultEntryToolbar(), "star", "hidden", 0);
+    const star = next.find((item) => item.id === "star");
+    expect(star).toEqual({ id: "star", placement: "hidden" });
+    expect(next.filter((item) => item.placement === "toolbar").some((item) => item.id === "star")).toBe(false);
+  });
+
+  it("跨行插到目标行指定位置，不丢项不重复", () => {
+    const next = moveEntryToolbarItem(defaultEntryToolbar(), "star", "more", 0);
+    expect(next.filter((item) => item.placement === "more").map((item) => item.id)).toEqual([
+      "star",
+      "speak",
+      "appearance",
+    ]);
+    expect(next).toHaveLength(11);
+    expect(new Set(next.map((item) => item.id)).size).toBe(11);
   });
 });

@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:bilisail/core/network/api_requests.dart';
+import 'package:bilisail/domain/app_failure.dart';
 import 'package:bilisail/domain/playback_mode.dart';
+import 'package:bilisail/domain/video_continuation.dart';
 import 'package:bilisail/domain/recommendation_settings.dart';
 import 'package:bilisail/domain/user.dart';
 import 'package:bilisail/domain/video.dart';
@@ -58,11 +60,19 @@ Future<CastingEpisode?> _next(
   PlaybackMode mode = PlaybackMode.continuous,
   bool continuous = true,
   bool related = false,
+  VideoContinuation? preferences,
 }) => episodes.next(
   current,
   mode: mode,
   continuousPlayback: continuous,
-  continuousRelatedPlayback: related,
+  videoContinuation:
+      preferences ??
+      (continuous
+          ? const VideoContinuation.defaults().withSource(
+              VideoContinuationSource.related,
+              related,
+            )
+          : const VideoContinuation.relatedAtEnd()),
   isCurrent: () => true,
 );
 
@@ -70,6 +80,61 @@ void main() {
   final first = _video(_first, '第一个视频', [_part('11', 1), _part('12', 2)]);
   final second = _video(_second, '第二个视频', [_part('21', 1), _part('22', 2)]);
   final third = _video(_third, '第三个视频', [_part('31', 1)]);
+
+  testWidgets(
+    'custom cast priorities leave only the remote queue and stay detached',
+    (tester) async {
+      final ref = await _mount(
+        tester,
+        [first, second, third],
+        related: [second.summary],
+      );
+      final episodes = VideoCastingEpisodes().bind(
+        ref: ref,
+        seed: first,
+        isOwnerCurrent: () => true,
+        queue: WatchLaterQueue(
+          id: 'custom',
+          scope: 'guest',
+          sessionEpoch: 0,
+          favoriteTitle: '收藏',
+          items: [
+            for (final v in [first, second, third])
+              WatchLaterQueueItem(video: v.summary),
+          ],
+        ),
+      );
+      final start = _request(_first, '11');
+      final queueFirst = VideoContinuation(
+        order: [VideoContinuationSource.queue],
+        enabled: {VideoContinuationSource.queue, VideoContinuationSource.part},
+      );
+      expect(
+        (await _next(episodes, start, preferences: queueFirst))?.request.cid,
+        '21',
+      );
+      final preferences = VideoContinuation(
+        enabled: {VideoContinuationSource.related},
+      );
+      expect(await _next(episodes, start, preferences: preferences), isNull);
+      final outside = await _next(
+        episodes,
+        start,
+        preferences: preferences.copyWith(allowLeavingQueue: true),
+      );
+      final remote = outside!.request.copyWith(quality: 64);
+      expect(remote.leftPlaybackQueue, isTrue);
+      expect(remote.cid, '21');
+      expect(episodes.canPick(remote), isTrue);
+      final next = await _next(episodes, remote, preferences: queueFirst);
+      expect(next?.request.cid, '22');
+      expect(
+        await _next(episodes, next!.request, preferences: queueFirst),
+        isNull,
+      );
+      expect((await _next(episodes, start))?.request.cid, '12');
+    },
+  );
 
   testWidgets(
     'casting follows the remote part and retains a reversed collection',
@@ -267,6 +332,66 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a queue page error blocks fallback, disabling the queue skips paging',
+    (tester) async {
+      final queue = WatchLaterQueue(
+        id: 'paged',
+        scope: 'guest',
+        sessionEpoch: 0,
+        profileSource: const ProfileVideoQueueSource(
+          userId: UserId('5'),
+          name: '投稿',
+          order: 'pubdate',
+        ),
+        items: [WatchLaterQueueItem(video: first.summary)],
+        hasMore: true,
+      );
+      final controller = _RestartQueue(queue, first.summary);
+      final ref = await _mount(
+        tester,
+        [first, second],
+        related: [second.summary],
+        queueController: controller,
+      );
+      final subscription = ref.listenManual(
+        playbackQueueProvider(queue.id),
+        (_, _) {},
+      );
+      addTearDown(subscription.close);
+      final episodes = VideoCastingEpisodes().bind(
+        ref: ref,
+        seed: first,
+        queue: queue,
+        isOwnerCurrent: () => true,
+      );
+      final preferences = VideoContinuation(
+        enabled: {
+          VideoContinuationSource.queue,
+          VideoContinuationSource.related,
+        },
+        allowLeavingQueue: true,
+      );
+      final current = _request(_first, '12');
+      await expectLater(
+        _next(episodes, current, preferences: preferences),
+        throwsA(isA<AppFailure>()),
+      );
+      expect(controller.pages, 1);
+      final next = await _next(
+        episodes,
+        current,
+        preferences: preferences.withSource(
+          VideoContinuationSource.queue,
+          false,
+        ),
+      );
+      expect(next?.request.leftPlaybackQueue, isTrue);
+      expect(next?.request.bvid, _second.value);
+      expect(controller.pages, 1);
+    },
+  );
+
   testWidgets('cast queue offers a first-page retry after a loop wrap fails', (
     tester,
   ) async {
@@ -409,6 +534,17 @@ final class _RestartQueue extends PlaybackQueueController {
   final WatchLaterQueue queue;
   final VideoSummary first;
   final restarts = <(VideoId, bool)>[];
+  int pages = 0;
+
+  @override
+  Future<void> prepareAdjacent(
+    VideoId current,
+    int step, {
+    VideoQueueSequence sequence = VideoQueueSequence.sequential,
+  }) async {
+    pages++;
+    state = PlaybackQueueState(queue: queue, message: '请求失败');
+  }
 
   @override
   PlaybackQueueState build() =>

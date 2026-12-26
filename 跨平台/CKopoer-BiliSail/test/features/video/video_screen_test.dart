@@ -32,6 +32,7 @@ import 'package:bilisail/shared/ui/network_avatar.dart';
 import 'package:bilisail/shared/ui/user_follow_button.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/domain/playback_mode.dart';
+import 'package:bilisail/domain/video_continuation.dart';
 import 'package:bilisail/features/video/application/video_controller.dart';
 import 'package:bilisail/features/video/application/video_author_controller.dart';
 import 'package:bilisail/features/video/domain/video_author_repository.dart';
@@ -846,17 +847,19 @@ void main() {
     );
   }
 
-  for (final (width, complete, folderId) in [
+  for (final (width, complete, folderId, changeOrder) in [
+    (360.0, true, '42', true),
     for (final folderId in [null, '42', 'home:42'])
       for (final width in [360.0, 1200.0])
-        for (final complete in [false, true]) (width, complete, folderId),
+        for (final complete in [false, true])
+          (width, complete, folderId, false),
   ]) {
     testWidgets(
       '${folderId == null
           ? 'UP'
           : folderId == 'home:42'
           ? 'My favorite'
-          : 'favorite'} playlist loads the next page at EOF once and retains player at $width continuous=$complete',
+          : 'favorite'} playlist loads the next page at EOF once and retains player at $width continuous=$complete changeOrder=$changeOrder',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = Size(width, 800);
@@ -961,6 +964,7 @@ void main() {
         }
         await tester.pump();
         expect(repository.reads, 1);
+        if (changeOrder) session.playbackModeRevision++;
         repository.pending.complete(
           ProfilePage(
             items: [
@@ -982,10 +986,10 @@ void main() {
         );
         await tester.pump();
         await tester.pumpAndSettle();
-        expect(opened, complete ? [next] : isEmpty);
+        expect(opened, complete && !changeOrder ? [next] : isEmpty);
         expect(
           session.advances,
-          complete ? [(id: next, completed: true)] : isEmpty,
+          complete && !changeOrder ? [(id: next, completed: true)] : isEmpty,
         );
         final panel = tester.widget<WatchLaterQueuePanel>(
           find.byType(WatchLaterQueuePanel),
@@ -1666,7 +1670,7 @@ void main() {
           CastMediaRequest(bvid: current.value, cid: '2', quality: 80),
           mode: PlaybackMode.continuous,
           continuousPlayback: true,
-          continuousRelatedPlayback: false,
+          videoContinuation: const VideoContinuation.defaults(),
           isCurrent: () => true,
         );
         expect(next?.request.bvid, reversed ? related.id.value : null);
@@ -2709,6 +2713,43 @@ void main() {
     expect(created, 1);
     expect(tester.takeException(), isNull);
   });
+  testWidgets(
+    'related videos scroll behind the gesture area and clear it at the end',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+        bottom: 34,
+      );
+      addTearDown(tester.view.reset);
+      final operations = _RelatedCardOperations();
+      addTearDown(() => unawaited(operations.previews.close()));
+      await tester.pumpWidget(
+        _relatedCardApp(
+          operations,
+          extras: _ExtrasRepository(related: _manyRelated()),
+          onOpen: () {},
+        ),
+      );
+      await tester.pumpAndSettle();
+      final scroll = _introScrollable();
+      expect(tester.getRect(scroll).bottom, 844);
+      await tester.scrollUntilVisible(
+        find.text('推荐视频 39'),
+        500,
+        scrollable: scroll,
+      );
+      await tester.drag(scroll, const Offset(0, -200));
+      await tester.pumpAndSettle();
+      final last = find.byType(HorizontalVideoCard).last;
+      expect(tester.getRect(last).bottom, closeTo(844 - 34 - 12 - 10, .01));
+      expect(last.hitTestable(), findsOneWidget);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
   for (final size in [const Size(1100, 800), const Size(480, 800)]) {
     testWidgets('related videos build lazily and retain player at $size', (
       tester,
@@ -3684,7 +3725,11 @@ final class _ProfilePagingSession extends Fake
   @override
   PlaybackMode get playbackMode => PlaybackMode.continuous;
   @override
-  int get playbackModeRevision => 0;
+  VideoContinuation get videoContinuation => const VideoContinuation.defaults();
+  @override
+  bool get canContinueVideo => true;
+  @override
+  int playbackModeRevision = 0;
   @override
   final snapshots = ValueNotifier(
     const PlaybackSnapshot(phase: PlaybackPhase.ended, generation: 1),

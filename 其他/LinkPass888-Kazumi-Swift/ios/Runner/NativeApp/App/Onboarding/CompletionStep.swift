@@ -1,11 +1,3 @@
-//
-//  CompletionStep.swift
-//  Kazumi
-//
-//  引导最后一屏，与欢迎屏同排版：左对齐大标题、白底、底部主按钮。
-//  装了规则说「可以开始追番了」，没装说「进去后随时可以添加」。
-//
-
 import SwiftUI
 
 struct CompletionStep: View {
@@ -54,7 +46,6 @@ struct CompletionStep: View {
                 .background(KazumiPalette.background(for: colorScheme))
         }
         .onAppear {
-            // 完成页一出现就算引导走完：这一屏被杀掉，下次也直接进主界面。
             settings.onboardingCompleted = true
             guard !reduceMotion else {
                 iconScale = 1

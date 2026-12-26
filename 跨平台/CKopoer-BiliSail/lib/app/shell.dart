@@ -45,6 +45,7 @@ import '../shared/ui/bili_icons.dart';
 import '../shared/ui/bottom_navigation_scroll_region.dart';
 import '../shared/ui/shortcut_hint.dart';
 import '../shared/ui/app_notice.dart';
+import '../shared/ui/app_transitions.dart';
 import '../shared/ui/featured_navigation_scope.dart';
 import '../shared/ui/featured_selection_scope.dart';
 import '../shared/ui/playback_navigation.dart';
@@ -71,6 +72,7 @@ typedef WorkspaceWindowBuilder = Widget Function(
   BuildContext context, {
   required Widget child,
   required Widget? playback,
+  required String playbackTitle,
   required bool keepPlaybackMounted,
   required Object? activationToken,
   required VoidCallback onClose,
@@ -104,12 +106,14 @@ final class WorkspacePageNavigation extends InheritedWidget {
     required this.navigate,
     this.location,
     this.updateTitle,
+    this.updateMediaTitle,
     required super.child,
   });
 
   final ValueChanged<Uri> navigate;
   final Uri? location;
   final ValueChanged<String>? updateTitle;
+  final ValueChanged<String>? updateMediaTitle;
 
   static WorkspacePageNavigation? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<WorkspacePageNavigation>();
@@ -118,7 +122,8 @@ final class WorkspacePageNavigation extends InheritedWidget {
   bool updateShouldNotify(WorkspacePageNavigation oldWidget) =>
       navigate != oldWidget.navigate ||
       location != oldWidget.location ||
-      updateTitle != oldWidget.updateTitle;
+      updateTitle != oldWidget.updateTitle ||
+      updateMediaTitle != oldWidget.updateMediaTitle;
 }
 
 /// Builds shell navigation inside a page's own provider scope.
@@ -188,11 +193,13 @@ final class BiliAppShell extends StatefulWidget {
     this.sidebarExpandedWidth = 1600,
     this.navigationBarMode = NavigationBarMode.automatic,
     this.showFeaturedNavigation = true,
+    this.showSidebarInPlaybackTabs = false,
     this.sidebarCollapsed,
     this.defaultDynamicTab = DynamicPageTab.dynamic,
     this.onSidebarCollapsedChanged,
     this.accountIdentity,
     this.playbackWindowBuilder,
+    this.onWindowTitleChanged,
     this.onActivateBrowser,
     this.onExitRequested,
   });
@@ -210,11 +217,13 @@ final class BiliAppShell extends StatefulWidget {
   final int sidebarExpandedWidth;
   final NavigationBarMode navigationBarMode;
   final bool showFeaturedNavigation;
+  final bool showSidebarInPlaybackTabs;
   final bool? sidebarCollapsed;
   final DynamicPageTab defaultDynamicTab;
   final ValueChanged<bool>? onSidebarCollapsedChanged;
   final Object? accountIdentity;
   final WorkspaceWindowBuilder? playbackWindowBuilder;
+  final ValueChanged<String>? onWindowTitleChanged;
   final VoidCallback? onActivateBrowser;
   final Future<void> Function()? onExitRequested;
   final String location;
@@ -255,6 +264,19 @@ final class _BiliAppShellState extends State<BiliAppShell>
   );
 
   final _workspace = WorkspaceTabs();
+  PageArrival? _arrival;
+  String? _insertedTab;
+
+  // Only the tab strip mounted for this insertion may animate a new label.
+  // A strip rebuilt later (e.g. after a mode change) starts at rest.
+  void _markInserted(String id) {
+    if (!_multipleTabs || _mobile) return;
+    _insertedTab = id;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_insertedTab == id) _insertedTab = null;
+    });
+  }
+
   final _searchControllers = <String, TextEditingController>{};
   final _categoryScopes = <String, ValueNotifier<ProviderContainer?>>{};
   final _tabKeys = <(String, String, String), GlobalKey>{};
@@ -272,6 +294,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
   final _lastSections = <HomeChannel, String>{};
   SettingsCategory? _lastSettingsCategory;
   bool _windowFailed = false;
+  String? _mainWindowTitle;
   int _windowActivation = 0;
   bool _detachedPlaybackSelected = false;
   bool _exitConfirmationOpen = false;
@@ -483,6 +506,10 @@ final class _BiliAppShellState extends State<BiliAppShell>
         widget.accountIdentity != oldWidget.accountIdentity) {
       _tabClick = null;
     }
+    if (widget.navigationMode != oldWidget.navigationMode ||
+        widget.accountIdentity != oldWidget.accountIdentity) {
+      _arrival = null;
+    }
     if (widget.defaultDynamicTab != oldWidget.defaultDynamicTab) {
       _lastChannels.remove(WorkspaceSection.dynamic);
     }
@@ -495,6 +522,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
       _viewStorage.clear();
       _viewIds.clear();
       _workspace.clearPlaybackHistory();
+      _workspace.clearMediaTitles();
     }
     if (widget.navigationMode != oldWidget.navigationMode) {
       _windowFailed = false;
@@ -507,6 +535,8 @@ final class _BiliAppShellState extends State<BiliAppShell>
       _revealActiveTab();
     }
     if (widget.location != oldWidget.location) {
+      final previous = _displayTab;
+      final existing = _workspace.tabs;
       final uri = Uri.parse(widget.location);
       if (!_workspace.acceptRoute(
         uri,
@@ -521,6 +551,29 @@ final class _BiliAppShellState extends State<BiliAppShell>
           context.go(_workspace.active.route.toString());
         });
         return;
+      }
+      final next = _displayTab;
+      final inserted = !existing.any((tab) => tab.id == next.id);
+      if (inserted) _markInserted(next.id);
+      if (previous.id != next.id || previous.location != next.location) {
+        final primary =
+            next.isRoot &&
+            (!previous.isRoot ||
+                sectionForLocation(
+                      previous.location,
+                      compact: _compactChannels,
+                    ) !=
+                    sectionForLocation(
+                      next.location,
+                      compact: _compactChannels,
+                    ));
+        // In-page updates, paging and restoring an existing tab have their
+        // own presentation. Never transition the retained workspace itself.
+        _arrival = primary
+            ? PageArrival(ContentMotion.label)
+            : inserted && !next.isRoot
+            ? PageArrival(ContentMotion.heading)
+            : null;
       }
       _syncMiniPlayer();
       _prunePages();
@@ -660,7 +713,8 @@ final class _BiliAppShellState extends State<BiliAppShell>
     }
   }
 
-  void _commitWorkspace({String? route}) {
+  void _commitWorkspace({String? route, bool returning = false}) {
+    _arrival = returning ? PageArrival(ContentMotion.returning) : null;
     _syncMiniPlayer();
     _restoreSearch();
     context.go(route ?? _workspace.active.route.toString());
@@ -682,6 +736,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
       return;
     }
     setState(_workspace.addBrowseTab);
+    _markInserted(_workspace.activeId);
     _commitWorkspace();
   }
 
@@ -705,7 +760,10 @@ final class _BiliAppShellState extends State<BiliAppShell>
       _showCapacityNotice(playback);
       return;
     }
-    if (_workspace.addBackgroundTab(location)) setState(() {});
+    if (_workspace.addBackgroundTab(location)) {
+      _markInserted(_workspace.tabs.last.id);
+      setState(() {});
+    }
   }
 
   void _selectTab(String id) {
@@ -806,18 +864,29 @@ final class _BiliAppShellState extends State<BiliAppShell>
     if (tab.id == _workspace.activeId) _commitWorkspace();
   }
 
-  void _updatePageTitle(WorkspaceTab tab, String title) {
+  void _updatePageTitle(WorkspaceTab tab, String title, {bool media = false}) {
+    if ((media ? tab.mediaTitle : tab.playbackTitle) == title) return;
+    final account = widget.accountIdentity;
     // Metadata can already be available during a retained page's build.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          !_workspace.updatePlaybackTitle(
-            tab.id,
-            title,
-            location: tab.location,
-          )) {
-        return;
+      if (!mounted || account != widget.accountIdentity) return;
+      final update = media
+          ? _workspace.updateMediaTitle
+          : _workspace.updatePlaybackTitle;
+      if (update(tab.id, title, location: tab.location)) setState(() {});
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _syncWindowTitle() {
+    if (widget.onWindowTitleChanged == null) return;
+    final title = workspaceWindowTitle(_displayTab);
+    if (_mainWindowTitle == title) return;
+    _mainWindowTitle = title;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _mainWindowTitle == title) {
+        widget.onWindowTitleChanged?.call(title);
       }
-      setState(() {});
     });
   }
 
@@ -868,7 +937,9 @@ final class _BiliAppShellState extends State<BiliAppShell>
     }
     _prunePages();
     setState(() {});
-    _commitWorkspace();
+    _commitWorkspace(
+      returning: !closeSeparateTab && _gestureSource == null && !_multipleTabs,
+    );
     return true;
   }
 
@@ -1103,6 +1174,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
 
   @override
   Widget build(BuildContext context) {
+    _syncWindowTitle();
     final dispatcher = InputScope.of<Object>(context)?.dispatcher;
     if (dispatcher is ShortcutCoordinator) {
       dispatcher.configure(widget.shortcuts);
@@ -1205,6 +1277,9 @@ final class _BiliAppShellState extends State<BiliAppShell>
     return windowBuilder(
       context,
       child: frame,
+      playbackTitle: playback == null
+          ? 'BiliSail'
+          : workspaceWindowTitle(playback),
       keepPlaybackMounted:
           playback != null && _pageKeys[playback.id]?.currentContext != null,
       playback: playback == null
@@ -1236,7 +1311,14 @@ final class _BiliAppShellState extends State<BiliAppShell>
     BuildContext context,
     WorkspaceTab tab,
     Widget pages,
-  ) => WorkspaceFrameTab(
+  ) => PageArrivalScope(
+    arrival: tab.id == _displayTab.id && tab.location == _displayTab.location
+        ? _arrival
+        : null,
+    child: _frameContent(tab, pages),
+  );
+
+  Widget _frameContent(WorkspaceTab tab, Widget pages) => WorkspaceFrameTab(
     tab: tab,
     child: TelevisionWorkspace(
       tab: tab,
@@ -1278,10 +1360,11 @@ final class _BiliAppShellState extends State<BiliAppShell>
               final compact = _usesBottomNavigation(availableWidth);
               final tv = TelevisionWorkspace.of(context);
               final immersive = tv.immersive;
-              // Playback tabs use the tab strip for navigation and titles.
-              // Keep the user's sidebar preference for the browsing tabs.
+              final playbackTab = _multipleTabs && tab.isPlayback;
               final sidebarLayout =
-                  !compact && !immersive && !(_multipleTabs && tab.isPlayback);
+                  !compact &&
+                  !immersive &&
+                  (!playbackTab || widget.showSidebarInPlaybackTabs);
               // TV already reserves the configured overscan margin around the
               // workspace. Keep the browse header level with the rail logo.
               final tvBrowse =
@@ -1341,9 +1424,11 @@ final class _BiliAppShellState extends State<BiliAppShell>
                   _tabStrip(
                     context,
                     navigationTools: navigationTools,
+                    showTrailingSidebarToggle:
+                        playbackTab && sidebarLayout && integrated,
                     nativeCaption: nativeCaption,
                   ),
-                if (sidebarLayout && integrated)
+                if (sidebarLayout && integrated && !playbackTab)
                   _integratedHeader(
                     context,
                     tab,
@@ -1419,7 +1504,11 @@ final class _BiliAppShellState extends State<BiliAppShell>
                         left: !immersive,
                         right: !immersive,
                         top: !immersive,
-                        bottom: !immersive,
+                        // Frameless mobile pages paint through the gesture area.
+                        // The visible navigation bar or the page owns its inset.
+                        bottom:
+                            !immersive &&
+                            (!_mobile || _television || sidebarLayout),
                         child: Column(
                           children: [
                             if (!_television) ...header,
@@ -1717,42 +1806,38 @@ final class _BiliAppShellState extends State<BiliAppShell>
     final theme = Theme.of(context);
     // The label is part of the draggable caption, including over long titles.
     return IgnorePointer(
-      child: Row(
-        key: const ValueKey('workspace-page-heading'),
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            switch (tab) {
-              _ when tab.isFeatured || tab.isStory =>
-                Icons.video_collection_rounded,
-              _ when tab.isPlayback => Icons.play_circle_rounded,
-              _ => _tabIcon(tab),
-            },
-            color: theme.colorScheme.primary,
-            size: 18,
-          ),
-          const SizedBox(width: 7),
-          Flexible(
-            child: Text(
-              title ??
-                  switch (tab) {
-                    _ when tab.isProfile => '个人空间',
-                    _ when tab.isTopic => '话题',
-                    _ when tab.isArticle => '专栏',
-                    _ when tab.isArticleCollection => '文集',
-                    _ => tab.title,
-                  },
-              key: ValueKey(
-                tab.isFeatured || tab.isPlayback
-                    ? 'workspace-media-title'
-                    : 'workspace-page-title',
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleSmall,
+      child: ContentTransition.arrival(
+        part: ArrivalPart.header,
+        child: Row(
+          key: const ValueKey('workspace-page-heading'),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              switch (tab) {
+                _ when tab.isFeatured || tab.isStory =>
+                  Icons.video_collection_rounded,
+                _ when tab.isPlayback => Icons.play_circle_rounded,
+                _ => _tabIcon(tab),
+              },
+              color: theme.colorScheme.primary,
+              size: 18,
             ),
-          ),
-        ],
+            const SizedBox(width: 7),
+            Flexible(
+              child: Text(
+                title ?? workspacePageHeading(tab),
+                key: ValueKey(
+                  tab.isFeatured || tab.isPlayback
+                      ? 'workspace-media-title'
+                      : 'workspace-page-title',
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2024,6 +2109,8 @@ final class _BiliAppShellState extends State<BiliAppShell>
                         navigate: (location) =>
                             _updatePageLocation(view, location),
                         updateTitle: (title) => _updatePageTitle(view, title),
+                        updateMediaTitle: (title) =>
+                            _updatePageTitle(view, title, media: true),
                         child: TabPagingScope(
                           progress: _pagingFor(view),
                           child: PageBackScope(
@@ -2346,8 +2433,9 @@ final class _BiliAppShellState extends State<BiliAppShell>
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
       child: Tooltip(
         message: label,
-        child: Material(
-          color: selected ? colors.primaryContainer : Colors.transparent,
+        child: _SelectionSurface(
+          selected: selected,
+          color: colors.primaryContainer,
           borderRadius: BorderRadius.circular(12),
           child: InkWell(
             key: key,
@@ -2677,6 +2765,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
   Widget _tabStrip(
     BuildContext context, {
     Widget? navigationTools,
+    required bool showTrailingSidebarToggle,
     Size? nativeCaption,
   }) {
     final colors = Theme.of(context).colorScheme;
@@ -2728,6 +2817,8 @@ final class _BiliAppShellState extends State<BiliAppShell>
                     ],
                   ),
                 ),
+                // Keep the tabs in place when switching to a playback tab.
+                if (showTrailingSidebarToggle) _sidebarToggle(),
                 const SizedBox(width: 24),
                 if (widget.windowControlsBuilder case final builder?
                     when workspaceHeaderVisible)
@@ -2780,15 +2871,14 @@ final class _BiliAppShellState extends State<BiliAppShell>
 
   Widget _tab(BuildContext context, WorkspaceTab tab) {
     final selected = tab.id == _frameTab(context).id;
+    // Desktop has one persistent strip. Mobile keeps a separate strip per
+    // retained view, including both sides of a back gesture.
+    final owner = _viewKey(_mobile ? _frameTab(context) : tab);
     final canCloseWithMouse = !_singlePage && !_dualTabs && !tab.pinned;
     final colors = Theme.of(context).colorScheme;
     TapUpDetails? pointerTap;
     return Padding(
-      key: _tabKeys.putIfAbsent((
-        _frameTab(context).id,
-        _viewKey(_frameTab(context)).$2,
-        tab.id,
-      ), GlobalKey.new),
+      key: _tabKeys.putIfAbsent((owner.$1, owner.$2, tab.id), GlobalKey.new),
       padding: const EdgeInsets.only(left: 3, top: 4),
       child: GestureDetector(
         supportedDevices: const {PointerDeviceKind.mouse},
@@ -2798,8 +2888,9 @@ final class _BiliAppShellState extends State<BiliAppShell>
         onSecondaryTapUp: canCloseWithMouse && widget.closeTabOnRightClick
             ? (_) => _closeTab(tab.id)
             : null,
-        child: Material(
-          color: selected ? colors.surface : Colors.transparent,
+        child: _SelectionSurface(
+          selected: selected,
+          color: colors.surface,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
           child: InkWell(
             key: ValueKey('workspace-tab-${tab.id}'),
@@ -2824,13 +2915,18 @@ final class _BiliAppShellState extends State<BiliAppShell>
                     Icon(_tabIcon(tab), size: 15),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        _dualTabs && !tab.isPlayback
-                            ? '浏览 · ${tab.title}'
-                            : tab.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12),
+                      child: ContentTransition(
+                        identity: tab.id,
+                        motion: ContentMotion.label,
+                        animateOnMount: _insertedTab == tab.id,
+                        child: Text(
+                          _dualTabs && !tab.isPlayback
+                              ? '浏览 · ${tab.title}'
+                              : tab.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
                       ),
                     ),
                     if (widget.playbackManager case final manager?
@@ -2900,7 +2996,10 @@ final class _BiliAppShellState extends State<BiliAppShell>
     }
     if (!_compactChannels &&
         active.location.queryParameters['channel'] == 'live') {
-      return _liveSectionBar(context, integrated: integrated);
+      return ContentTransition.arrival(
+        part: ArrivalPart.header,
+        child: _liveSectionBar(context, integrated: integrated),
+      );
     }
     final selected = active.isBrowse
         ? HomeChannel.primaryValues
@@ -2920,7 +3019,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
     );
     final tabs = channelsForSection(section, compact: _compactChannels);
     final equalWidthTabs = compact && section == WorkspaceSection.dynamic;
-    return SizedBox(
+    final strip = SizedBox(
       height: PageTabStyle.barHeight,
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -2963,6 +3062,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
         },
       ),
     );
+    return ContentTransition.arrival(part: ArrivalPart.header, child: strip);
   }
 
   Widget _liveSectionBar(BuildContext context, {required bool integrated}) {
@@ -3159,6 +3259,44 @@ final class _BiliAppShellState extends State<BiliAppShell>
     padding: EdgeInsets.zero,
     icon: Icon(icon, size: 18),
   );
+}
+
+// Rounded Material surfaces apply color changes immediately. Tween only the
+// fill so the InkWell, focus and pointer targets stay in place.
+class _SelectionSurface extends StatelessWidget {
+  const _SelectionSurface({
+    required this.selected,
+    required this.color,
+    required this.borderRadius,
+    required this.child,
+  });
+
+  final bool selected;
+  final Color color;
+  final BorderRadius borderRadius;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = AppTransitionScope.durationOf(context);
+    final target = selected ? 1.0 : 0.0;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: target),
+      duration: duration,
+      curve: Curves.easeOutCubic,
+      builder: (_, progress, child) {
+        final value = duration == Duration.zero ? target : progress;
+        return Material(
+          color: value == 0
+              ? Colors.transparent
+              : color.withValues(alpha: color.a * value),
+          borderRadius: borderRadius,
+          child: child,
+        );
+      },
+      child: child,
+    );
+  }
 }
 
 class _TabSoundButton extends StatelessWidget {

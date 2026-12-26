@@ -1,19 +1,6 @@
-//
-//  PluginDraft.swift
-//  Kazumi
-//
-//  编辑器表单状态与"构建 Plugin"的校验逻辑，1:1 对应
-//  plugin_editor_page.dart 的 _buildEditedPlugin / _buildSearchApiConfig /
-//  _buildChapterApiConfig / _parseJsonMap / _parseBody。
-//
-//  两张表（搜索 / 选集）都同时保存 XPath 与 API 字段，保存时只校验当前模式，
-//  但两种模式的内容都会写回，避免切换模式丢失已填内容。
-//
-
 import Foundation
 
 struct PluginDraft {
-    // 基本信息
     var name = ""
     var version = ""
     var baseUrl = ""
@@ -28,7 +15,6 @@ struct PluginDraft {
     var userAgent = ""
     var referer = ""
 
-    // XPath 规则
     var searchList = ""
     var searchName = ""
     var searchResult = ""
@@ -38,7 +24,6 @@ struct PluginDraft {
     var searchMode: RuleMode = .xpath
     var chapterMode: RuleMode = .xpath
 
-    // API 搜索
     var searchMethod = "GET"
     var searchAPIURL = ""
     var searchHeaders = ""
@@ -50,7 +35,6 @@ struct PluginDraft {
     var searchSourcePath = "$.url"
     var searchSourceTemplate = ""
 
-    // API 选集
     var chapterMethod = "GET"
     var chapterURL = ""
     var chapterHeaders = ""
@@ -72,7 +56,6 @@ struct PluginDraft {
     var chapterPageURL = ""
     var chapterPageQuery = ""
 
-    // 反反爬虫
     var antiCrawlerEnabled = false
     var captchaType: CaptchaType = .imageCaptcha
     var captchaImage = ""
@@ -154,7 +137,6 @@ struct PluginDraft {
         captchaDetectValue = anti.captchaDetectValue
         captchaScript = anti.captchaScript
     }
-    /// 对应 _buildEditedPlugin：任一模式为 API 时，api 级别提升到当前客户端级别。
     func build(apiLevel: Int) throws -> Plugin {
         let usesAPI = searchMode == .api || chapterMode == .api
         return Plugin(
@@ -195,7 +177,6 @@ struct PluginDraft {
     }
 
     private func buildSearchConfig() throws -> ApiSearchConfig {
-        // 只有当前模式是 API 时才裁剪空白并做严格校验，避免误报干扰 XPath 规则。
         let shouldValidate = searchMode == .api
         func value(_ text: String) -> String {
             shouldValidate ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text
@@ -232,7 +213,6 @@ struct PluginDraft {
             variables[key] = value.stringValue ?? value.serialized(pretty: false)
         }
         let pageQuery = try parseJSONMap(chapterPageQuery, label: String(localized: "播放页查询参数"))
-        // ApiEpisodePageConfig 只提供 json: 构造器，这里按 toJSON() 的同构形态回填。
         let episodePage = pageURL.isEmpty
             ? nil
             : ApiEpisodePageConfig(json: .object([
@@ -272,7 +252,6 @@ struct PluginDraft {
         return config
     }
 
-    /// 对应 _parseJsonMap：空文本视为空对象，非对象报错。
     private func parseJSONMap(_ text: String, label: String) throws -> [String: JSONValue] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return [:] }
@@ -288,7 +267,6 @@ struct PluginDraft {
         return object
     }
 
-    /// 对应 _parseBody：none 时丢弃内容；空文本视为空对象；表单模式必须是对象。
     private func parseBody(_ text: String, bodyType: ApiBodyType, label: String) throws -> JSONValue? {
         guard bodyType != .none else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

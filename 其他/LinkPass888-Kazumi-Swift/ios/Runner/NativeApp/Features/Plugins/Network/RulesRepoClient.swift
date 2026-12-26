@@ -1,12 +1,3 @@
-//
-//  RulesRepoClient.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/request/clients/rules_repo_client.dart 与 dio_factory.dart 中的
-//  _RulesMirrorInterceptor：规则目录默认走 raw.githubusercontent.com，
-//  按「规则仓库加速」的选择改写前缀（上游 2.4.1 起从开关改成四选一）。
-//
-
 import Foundation
 import os
 
@@ -46,15 +37,11 @@ enum KazumiEndpoints {
         }
     }
 
-    /// 规则仓库镜像。gh-proxy 和 ghfast 是「前缀 + 完整原地址」，
-    /// GitCode 是「换掉域名后那段」。
     static let ghProxyMirror = "https://gh-proxy.org/"
     static let ghfastMirror = "https://ghfast.top/"
     static let gitcodeMirror = "https://raw.gitcode.com/gh_mirrors/ka/KazumiRules/raw/main/"
 }
 
-/// 规则仓库加速方式（对应上游 `enableGitProxy` 之后的四选一）。
-/// 顺序即菜单顺序：与其他加速菜单一致，直连放最上面。
 enum RulesMirror: String, Sendable, CaseIterable {
     case direct
     case ghProxy
@@ -70,7 +57,6 @@ enum RulesMirror: String, Sendable, CaseIterable {
         }
     }
 
-    /// 展开后跟在名字后面的说明（13 pt 灰字）。
     var note: String {
         switch self {
         case .ghProxy: String(localized: "默认镜像")
@@ -84,7 +70,6 @@ enum RulesMirror: String, Sendable, CaseIterable {
 final class RulesRepoClient: Sendable {
     static let shared = RulesRepoClient()
 
-    /// 由设置页写入；仅影响后续请求，与 interceptor 的即时读取行为一致。
     static let mirror = OSAllocatedUnfairLock(initialState: RulesMirror.ghProxy)
 
     static var currentMirror: RulesMirror {
@@ -99,7 +84,6 @@ final class RulesRepoClient: Sendable {
 
     private let sessionProvider: ProxyAwareURLSession
 
-    /// 代理变了就重建，见 `ProxyAwareURLSession`。
     private var session: URLSession { sessionProvider.session }
 
     init() {
@@ -113,7 +97,6 @@ final class RulesRepoClient: Sendable {
         }
     }
 
-    /// 对应 RulesRepoClient.instance.getText。
     func getText(_ url: String) async throws -> String {
         let finalURL = Self.mirrored(url)
         var request = URLRequest(url: URL(string: finalURL) ?? URL(string: url) ?? KazumiAppInfo.projectURL)
@@ -133,14 +116,10 @@ final class RulesRepoClient: Sendable {
         }
     }
 
-    /// 对应 _RulesMirrorInterceptor：按网络设置改写 GitHub 静态资源地址（镜像走镜像，直连走直连）。
     static func mirrored(_ url: String) -> String {
         mirrored(url, mirror: currentMirror)
     }
 
-    /// 按指定镜像改写；测速也走这里，保证测的就是实际会用的地址。
-    /// - `mirror == .direct`：严格走直连原地址；
-    /// - `mirror != .direct`：官方规则库按三路镜像改写，其余 GitHub raw / 仓库地址按所选镜像代理改写（GitCode 仅镜像规则库，其余 GitHub raw 走 gh-proxy 镜像）。
     static func mirrored(_ url: String, mirror: RulesMirror) -> String {
         guard mirror != .direct else { return url }
         if url.hasPrefix(KazumiEndpoints.officialPluginShop) {
@@ -162,8 +141,6 @@ final class RulesRepoClient: Sendable {
         return url
     }
 
-    /// `bangumi-mal` 数据文件地址解析：严格遵循网络设置——
-    /// 设为「直连」时只走直连（`linkpass888.github.io`），设为「镜像」时只走对应 GitHub 镜像。
     static func bangumiMalURLs(relativePath: String, mirror: RulesMirror = currentMirror) -> [URL] {
         let trimmed = relativePath.hasPrefix("/") ? String(relativePath.dropFirst()) : relativePath
         if mirror == .direct {
@@ -174,7 +151,6 @@ final class RulesRepoClient: Sendable {
         }
     }
 
-    /// 测这条镜像通不通、往返多少毫秒：只取规则列表文件的开头，3 秒不上就算不通。
     func measureLatency(for mirror: RulesMirror) async -> Int? {
         let urlString = Self.mirrored(KazumiEndpoints.officialPluginShop + "index.json", mirror: mirror)
         guard let url = URL(string: urlString) else { return nil }

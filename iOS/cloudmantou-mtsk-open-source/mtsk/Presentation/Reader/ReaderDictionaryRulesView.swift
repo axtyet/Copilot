@@ -79,6 +79,29 @@ struct ReaderDictionaryRulesView: View {
     }
 }
 
+/// 词典面板的半屏半透明卡片呈现，直接复用系统 `UISheetPresentationController`。
+///
+/// - 起始停在 `.medium` 半屏档位，可继续上拉到 `.large` 全屏；
+/// - 顶部显示系统拖动柄；卡片内列表滚到顶部后继续下拉收起、在顶部上推展开全屏，
+///   卡片内滑动手势由系统 sheet 与内部滚动视图协调，不另装手势；
+/// - iOS 26.1 起为半屏档位指定系统磨砂材质背景，透出身后的阅读正文；
+///   开启「降低透明度」或更低系统版本时沿用系统默认卡片背景。
+@MainActor
+private enum ReaderDictionaryCardStyle {
+    static func configure(_ viewController: UIViewController) {
+        viewController.modalPresentationStyle = .pageSheet
+        guard let sheet = viewController.sheetPresentationController else { return }
+        let half = UISheetPresentationController.Detent.medium()
+        if #available(iOS 26.1, *), !UIAccessibility.isReduceTransparencyEnabled {
+            half.backgroundEffect = UIBlurEffect(style: .systemThinMaterial)
+        }
+        sheet.detents = [half, .large()]
+        sheet.selectedDetentIdentifier = .medium
+        sheet.prefersGrabberVisible = true
+        sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+    }
+}
+
 @MainActor
 enum ReaderDictionaryPresenter {
     /// `contextText` 来自调用方（选区菜单所在的 UIKit 容器），已经用
@@ -87,16 +110,19 @@ enum ReaderDictionaryPresenter {
     static func present(term: String, contextText: String? = nil, from presenter: UIViewController) {
         let rules = ReaderDictionaryRuleStore.shared.rules.filter(\.enabled)
         let offersAI = contextText != nil && OnDeviceReadingAIService.isAvailable
+        let lookup: UIViewController
         if rules.isEmpty && !offersAI {
-            presenter.present(UIReferenceLibraryViewController(term: term), animated: true)
+            let dictionary = UIReferenceLibraryViewController(term: term)
+            // 系统词典 VC 自带透明底；显式清掉底色，半屏档位的材质背景才能透出来。
+            dictionary.view.backgroundColor = .clear
+            lookup = dictionary
         } else {
-            presenter.present(
-                UIHostingController(rootView: ReaderDictionaryLookupView(
-                    term: term, rules: rules, contextText: offersAI ? contextText : nil
-                )),
-                animated: true
-            )
+            lookup = UIHostingController(rootView: ReaderDictionaryLookupView(
+                term: term, rules: rules, contextText: offersAI ? contextText : nil
+            ))
         }
+        ReaderDictionaryCardStyle.configure(lookup)
+        presenter.present(lookup, animated: true)
     }
 }
 
@@ -152,14 +178,23 @@ private struct ReaderDictionaryLookupView: View {
                 } footer: {
                     Text("选中词典后会将所选内容发送给该站点；AI 解释仅使用本机已读取的上下文，完全在设备端运行。")
                 }
-                if isLoading { ProgressView() }
-                if let response { Text(response).textSelection(.enabled) }
+                .listRowBackground(Color.clear)
+                if isLoading {
+                    ProgressView().listRowBackground(Color.clear)
+                }
+                if let response {
+                    Text(response).textSelection(.enabled).listRowBackground(Color.clear)
+                }
             }
+            .dictionarySheetClearListBackground()
             .navigationTitle("词典")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
-        .sheet(isPresented: $showsNative) { NativeDictionary(term: term) }
+        .sheet(isPresented: $showsNative) {
+            NativeDictionary(term: term)
+                .readerDictionaryHalfSheet()
+        }
         .task(id: selected?.id) {
             guard let lookup = selected else { return }
             isLoading = true
@@ -184,8 +219,37 @@ private struct NativeDictionary: UIViewControllerRepresentable {
     let term: String
 
     func makeUIViewController(context: Context) -> UIReferenceLibraryViewController {
-        UIReferenceLibraryViewController(term: term)
+        let controller = UIReferenceLibraryViewController(term: term)
+        controller.view.backgroundColor = .clear
+        return controller
     }
 
     func updateUIViewController(_ controller: UIReferenceLibraryViewController, context: Context) {}
+}
+
+private extension View {
+    /// 隐藏 List 自带的滚动底色，让半屏卡片的半透明材质透出来（iOS 16+；更低系统沿用默认底色）。
+    @ViewBuilder
+    func dictionarySheetClearListBackground() -> some View {
+        if #available(iOS 16.0, *) {
+            scrollContentBackground(.hidden)
+        } else {
+            self
+        }
+    }
+
+    /// 卡片内「系统词典」弹层沿用主词典面板的半屏半透明卡片样式（iOS 16.4+ 可指定材质背景）。
+    @ViewBuilder
+    func readerDictionaryHalfSheet() -> some View {
+        if #available(iOS 16.4, *) {
+            presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(.thinMaterial)
+        } else if #available(iOS 16.0, *) {
+            presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        } else {
+            self
+        }
+    }
 }

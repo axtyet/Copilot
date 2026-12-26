@@ -1,11 +1,3 @@
-//
-//  SearchHistoryScreen.swift
-//  Kazumi
-//
-//  对应 lib/pages/search 中的搜索历史区：展示最近搜索词（保留 10 条），
-//  点击即可重新搜索，支持单条删除与全部清空。隐私模式下不记录历史。
-//
-
 import SwiftUI
 
 struct SearchHistoryScreen: View {
@@ -38,7 +30,6 @@ struct SearchHistoryScreen: View {
                     .padding(.top, 8)
                 }
                 .scrollIndicators(.hidden)
-                // 顶部滚动边缘：渐进模糊（.soft）。
                 .scrollEdgeEffectStyle(.soft, for: .top)
             }
         }
@@ -97,7 +88,6 @@ struct SearchHistoryScreen: View {
     }
 }
 
-/// 搜索历史存储（对应 search_history_repository：最多 10 条、去重、新的在最前）。
 enum SearchHistoryStore {
     private static let key = "kazumi.settings.searchHistory"
     private static let limit = 10

@@ -16,7 +16,7 @@ import (
 // 启动时与 SQLite 的 PRAGMA user_version 对比：user_version > SchemaVersion 说明
 // 数据库已经被更新的版本（例如开发版）迁移过，当前二进制读不懂，直接拒绝启动，
 // 避免旧代码把新结构写坏。回滚由容器引导器负责（恢复更新前的 DB 备份）。
-const SchemaVersion = 72
+const SchemaVersion = 73
 
 // SchemaTooNewError 数据库结构版本高于当前二进制支持的版本。
 type SchemaTooNewError struct {

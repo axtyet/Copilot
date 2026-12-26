@@ -1,18 +1,3 @@
-//
-//  RestrictedJSONPath.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/services/plugin/api_rule_strategy.dart 中的 RestrictedJsonPath。
-//
-//  只支持规则中实际用到的 JSONPath 子集：
-//    $            根
-//    .name        子属性（允许字母、数字、下划线、$、-）
-//    [0]          数组下标
-//    [*]          数组/对象通配
-//    ['key']      带引号的属性（单双引号，支持反斜杠转义）
-//  校验失败时抛 ApiRuleFormatError，文案与原实现保持一致。
-//
-
 import Foundation
 
 enum RestrictedJSONPath {
@@ -22,7 +7,6 @@ enum RestrictedJSONPath {
         case wildcard
     }
 
-    /// 等价于 Dart 的 `validate`。
     static func validate(_ expression: String) throws {
         _ = try parse(expression)
     }
@@ -134,7 +118,6 @@ enum RestrictedJSONPath {
                 for node in current {
                     switch segment {
                     case .key(let key):
-                        // 下标总是返回 JSONValue（缺失时为 .null），用 exists 判断键是否存在。
                         let value = node[key]
                         if value.exists { next.append(value) }
                     case .index(let position):
@@ -155,7 +138,6 @@ enum RestrictedJSONPath {
             return current
         }
 
-        /// 无中间数组短路读取首个匹配值；遇到通配符时深度优先返回首个命中节点。
         func readFirst(in document: JSONValue) -> JSONValue? {
             Self.firstMatch(in: document, segments: segments, index: 0)
         }
@@ -208,7 +190,6 @@ enum RestrictedJSONPath {
         CompiledPath(segments: try parse(expression))
     }
 
-    /// 等价于 json_path 包 `JsonPath(expression).readValues(document)`。
     static func read(_ document: JSONValue, expression: String) throws -> [JSONValue] {
         try compile(expression).read(in: document)
     }

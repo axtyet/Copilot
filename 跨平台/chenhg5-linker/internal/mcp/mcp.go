@@ -259,7 +259,7 @@ var tools = []tool{
 			"via": str("direct, proxy or reject"), "state": str("active, closed or failed"),
 			"q":        str("search host, address, app, rule and route: every word must match, -word excludes (e.g. \"github -chrome\"), \"a phrase\" is one word"),
 			"collapse": boolean("fold repeats next to each other (same target, app, line and outcome) into one row; count says how many"),
-			"limit":    map[string]any{"type": "integer", "description": "at most this many (default 200, up to 1000)"},
+			"limit":    map[string]any{"type": "integer", "description": "at most this many (default 200, 1000: all that are kept)"},
 		}), Annotations: readOnly, call: query("/v1/requests")},
 	{Name: "list_request_apps", Description: "Requests summed by app: open connections, live upload/download speed (bytes/s, smoothed over a few seconds) and the bytes of the kept history. Fastest first, or sort total. Use to see which app is using the bandwidth right now; then list_requests with app= for its connections.",
 		InputSchema: schema(map[string]any{

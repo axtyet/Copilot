@@ -178,6 +178,27 @@ fun parseDelays(o: JSONObject): Map<String, Delay> {
     }
 }
 
+/**
+ * A failed latency test for people, as the desktop words it
+ * (web/src/errors.ts delayFailure): "Timed out", or "Not reachable" with the
+ * cause. A failure Linker has no words for keeps the core's message in raw,
+ * which the desktop shows in a tooltip.
+ */
+data class DelayFailure(val label: Int, val cause: Int? = null, val raw: String? = null)
+
+fun delayFailure(d: Delay?): DelayFailure? {
+    val error = d?.error ?: return null
+    return when (d.code) {
+        "delay.timeout" -> DelayFailure(R.string.quality_timeout)
+        "delay.refused" -> DelayFailure(R.string.quality_down, R.string.delay_refused)
+        "delay.dns" -> DelayFailure(R.string.quality_down, R.string.delay_dns)
+        "delay.tls" -> DelayFailure(R.string.quality_down, R.string.delay_tls)
+        "delay.closed" -> DelayFailure(R.string.quality_down, R.string.delay_closed)
+        // Without the request it was: Head "https://…/generate_204": EOF.
+        else -> DelayFailure(R.string.quality_down, raw = error.replace(Regex("^[A-Z][a-z]+ \"[^\"]*\": "), ""))
+    }
+}
+
 /** Latency quality, with the desktop's thresholds (web/src/region.ts). */
 enum class Quality { Great, Ok, Slow, Down, Unknown }
 

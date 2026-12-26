@@ -1,13 +1,3 @@
-//
-//  CaptchaFlow.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/pages/info/source_captcha_flow.dart 的验证编排逻辑：
-//  * 图片验证码：用户输入 + 提交，提交后 8 秒内未通过视为失败；
-//  * 自动点击 / 自定义脚本：无需用户输入，等待服务回调；
-//  * 观察通过（onFinalizing）后取消超时，避免把已在收尾的验证判成失败。
-//
-
 import Foundation
 import Observation
 
@@ -67,7 +57,6 @@ final class CaptchaFlow {
         self.onFinished = onFinished
     }
 
-    /// 与 Dart 端 `searchURL.replaceAll('@keyword', Uri.encodeQueryComponent(keyword))` 一致。
     var searchURL: String {
         plugin.searchURL.replacingOccurrences(of: "@keyword", with: encodeQueryComponent(keyword))
     }
@@ -112,7 +101,6 @@ final class CaptchaFlow {
         if requiresUserInput { phase = .awaitingInput }
     }
 
-    /// 重新加载验证码图片（对应 onReload）。
     func reload() async {
         guard requiresUserInput else { return }
         phase = .awaitingInput
@@ -124,7 +112,6 @@ final class CaptchaFlow {
         )
     }
 
-    /// 提交用户输入的验证码；返回后仍未通过则启动 8 秒超时。
     func submit(_ code: String) async {
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -138,12 +125,10 @@ final class CaptchaFlow {
             onVerified: { [weak self] html in self?.handleVerified(html) },
             onFinalizing: { [weak self] in self?.beginFinalizing() }
         )
-        // 提交在 JS 点击后即返回，此时验证尚未完成。
         guard !isFinalizing else { return }
         startTimeout(seconds: 8)
     }
 
-    /// 用户取消：保存已拿到的 Cookie 后按取消语义收尾。
     func cancel() async {
         timeoutTask?.cancel()
         timeoutTask = nil
@@ -163,7 +148,6 @@ final class CaptchaFlow {
     // MARK: - Internals
 
     private func observeService() {
-        // CaptchaVerificationService 通过闭包交给外部，因此这里只镜像图片与阶段状态。
         let imageTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }

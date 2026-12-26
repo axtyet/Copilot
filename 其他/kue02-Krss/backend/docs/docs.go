@@ -2141,7 +2141,10 @@ const docTemplate = `{
         },
         "/api/update/apply": {
             "post": {
-                "description": "开始安装当前通道的最新版本（只允许比当前更新，不提供降级）：下载 → 校验 → 解包 → 自检 → 备份 → 切换 → 重启。异步执行，进度查 GET /api/update/status。\n非容器托管模式返回 409 update not managed；已有更新进行中返回 409；已是最新或目标更旧返回 409 up_to_date；被 schema/资产拦截返回 409 原因码。",
+                "description": "开始安装当前通道的最新版本（只允许比当前更新，不提供降级）：下载 → 校验 → 解包 → 自检 → 备份 → 切换 → 重启。异步执行，进度查 GET /api/update/status。\n请求体 useProxy=true 时强制通过设置里已启用的全局代理完成 manifest 拉取与更新包下载（绕开智能档直连判定）；未启用代理返回 409 update blocked: proxy_unavailable。\n非容器托管模式返回 409 update not managed；已有更新进行中返回 409；已是最新或目标更旧返回 409 up_to_date；被 schema/资产拦截返回 409 原因码。",
+                "consumes": [
+                    "application/json"
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -2149,6 +2152,57 @@ const docTemplate = `{
                     "update"
                 ],
                 "summary": "Apply an update",
+                "parameters": [
+                    {
+                        "description": "选项",
+                        "name": "request",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.UpdateApplyRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/update/cancel": {
+            "post": {
+                "description": "取消正在进行的更新（仅 downloading 下载阶段有效）；取消后状态回到 idle。\n没有进行中的更新返回 409 no update in progress；已进入校验/解包/备份/切换/重启阶段返回 409 update cancel too late。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "update"
+                ],
+                "summary": "Cancel an update",
                 "responses": {
                     "202": {
                         "description": "Accepted",
@@ -2161,12 +2215,6 @@ const docTemplate = `{
                     },
                     "409": {
                         "description": "Conflict",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.errorResponse"
-                        }
-                    },
-                    "502": {
-                        "description": "Bad Gateway",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.errorResponse"
                         }
@@ -2257,7 +2305,7 @@ const docTemplate = `{
         },
         "/api/update/status": {
             "get": {
-                "description": "返回更新器当前阶段（idle/downloading/verifying/extracting/backing_up/switching/restarting/failed）、进度、错误与上次更新结果（ok / rolled_back）。",
+                "description": "返回更新器当前阶段（idle/downloading/verifying/extracting/backing_up/switching/restarting/failed）、进度、错误、上次更新结果（ok / rolled_back）以及全局代理是否可用（proxyAvailable，供「使用代理下载」开关判断）。",
                 "produces": [
                     "application/json"
                 ],
@@ -6831,6 +6879,15 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "internal_handler.UpdateApplyRequest": {
+            "type": "object",
+            "properties": {
+                "useProxy": {
+                    "type": "boolean",
+                    "example": true
+                }
+            }
+        },
         "internal_handler.UpdateChannelRequest": {
             "type": "object",
             "properties": {
@@ -6940,7 +6997,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "sceneTranslate": {
-                    "description": "分场景模型覆盖（50 批 1.2）：空 = 跟随当前使用；provider:\u003cid\u003e / free（仅翻译）",
+                    "description": "分场景模型覆盖（50 批 1.2）：空 = 跟随当前使用；provider:\u003cid\u003e / free（翻译/摘要）/ local（仅摘要）",
                     "type": "string"
                 },
                 "summaryLanguage": {
@@ -7030,7 +7087,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "sceneTranslate": {
-                    "description": "分场景模型覆盖（50 批 1.2）：空 = 跟随当前使用；provider:\u003cid\u003e / free（仅翻译）",
+                    "description": "分场景模型覆盖（50 批 1.2）：空 = 跟随当前使用；provider:\u003cid\u003e / free（翻译/摘要）/ local（仅摘要）",
                     "type": "string"
                 },
                 "summaryLanguage": {
@@ -11938,6 +11995,10 @@ const docTemplate = `{
                 },
                 "progress": {
                     "type": "integer"
+                },
+                "proxyAvailable": {
+                    "description": "ProxyAvailable 全局代理当前是否已启用且配置完整（「使用代理下载」是否可用）。\n每次查状态都现读设置，不受检查更新缓存影响。",
+                    "type": "boolean"
                 },
                 "state": {
                     "type": "string"

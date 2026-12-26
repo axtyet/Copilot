@@ -1,11 +1,3 @@
-//
-//  CaptchaSheet.swift
-//  Kazumi
-//
-//  验证面板 UI（对应 source_captcha_flow.dart 里的 _CaptchaDialog /
-//  _AutomatedVerifyDialog / _VerificationCompleteDialog）。
-//
-
 import SwiftUI
 
 struct CaptchaSheet: View {

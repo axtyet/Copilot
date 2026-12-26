@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 500" role="img" aria-label="SwiftFlClash">
+<defs>
+<linearGradient id="bg" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#e8353b"/><stop offset=".55" stop-color="#ff6258"/><stop offset="1" stop-color="#ffae84"/></linearGradient>
+<linearGradient id="ac" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#f44847"/><stop offset="1" stop-color="#ffa980"/></linearGradient>
+<linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff7a63" stop-opacity=".45"/><stop offset="1" stop-color="#ff7a63" stop-opacity="0"/></linearGradient>
+<clipPath id="card"><rect width="1280" height="500" rx="36"/></clipPath>
+</defs>
+<style>.w{fill:#fff;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI","Helvetica Neue",Arial,sans-serif}.f{fill:#2a2a2d}.s{fill:#141416}.k{fill:#38383c}.l{fill:#55555b}.b{fill:#3a3a3e}.d{fill:#8e8e93}.on{fill:#ff6258}</style>
+<g clip-path="url(#card)">
+<rect width="1280" height="500" fill="url(#bg)"/>
+<g stroke="#fff" stroke-opacity=".07" stroke-width="150" stroke-linecap="round"><path d="M560 520 1010 260M820 640 1330 345"/></g>
+<g transform="translate(48.7 68.3) scale(0.1537) translate(512 512) scale(.94) rotate(-30) translate(-512 -512)" fill="none" stroke="#fff" stroke-width="136" stroke-linecap="round"><path d="M777 312H417A100 100 0 0 0 417 512H607A100 100 0 0 1 607 712H435"/><circle cx="247" cy="712" r="68" fill="#fff" stroke="none"/></g>
+<text class="w" x="80" y="308" font-size="76" font-weight="700" letter-spacing="-2">SwiftFlClash</text>
+<text class="w" x="84" y="358" font-size="28" font-weight="500" opacity=".92">FlClash, at home on iPhone.</text>
+<rect x="84" y="388" width="104" height="36" rx="18" fill="#fff" fill-opacity=".2"/><text class="w" x="136.0" y="412" font-size="17" font-weight="600" text-anchor="middle">iOS 16+</text>
+<rect x="200" y="388" width="122" height="36" rx="18" fill="#fff" fill-opacity=".2"/><text class="w" x="261.0" y="412" font-size="17" font-weight="600" text-anchor="middle">TestFlight</text>
+<rect x="334" y="388" width="106" height="36" rx="18" fill="#fff" fill-opacity=".2"/><text class="w" x="387.0" y="412" font-size="17" font-weight="600" text-anchor="middle">GPL-3.0</text>
+<g transform="translate(76 0)">
+<rect x="683" y="85" width="478" height="340" rx="35" fill="#000" fill-opacity=".28"/>
+<rect class="s" x="690.0" y="92.0" width="464.0" height="326.0" rx="28"/>
+<rect class="l" x="714.0" y="116.0" width="112.0" height="12.0" rx="6"/>
+<rect class="f" x="714.0" y="144.0" width="225.9" height="122.0" rx="14"/>
+<rect class="l" x="728.0" y="158.0" width="46.0" height="7.0" rx="3.5"/>
+<path d="M714.0 238.8C730.1 238.8 730.1 224.8 746.3 224.8C762.4 224.8 762.4 231.0 778.5 231.0C794.7 231.0 794.7 207.6 810.8 207.6C826.9 207.6 826.9 217.0 843.1 217.0C859.2 217.0 859.2 195.2 875.3 195.2C891.5 195.2 891.5 204.5 907.6 204.5C923.7 204.5 923.7 190.5 939.9 190.5V252.0Q939.9 266.0 925.9 266.0H728.0Q714.0 266.0 714.0 252.0Z" fill="url(#fade)"/><path d="M714.0 238.8C730.1 238.8 730.1 224.8 746.3 224.8C762.4 224.8 762.4 231.0 778.5 231.0C794.7 231.0 794.7 207.6 810.8 207.6C826.9 207.6 826.9 217.0 843.1 217.0C859.2 217.0 859.2 195.2 875.3 195.2C891.5 195.2 891.5 204.5 907.6 204.5C923.7 204.5 923.7 190.5 939.9 190.5" fill="none" stroke="url(#ac)" stroke-width="3.5"/>
+<rect x="951.9" y="144.0" width="136.1" height="122.0" rx="14" fill="url(#ac)"/>
+<path d="M1010.9 197.0a13 13 0 1 0 18 0M1019.9 190.0v12" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round"/>
+<rect class="f" x="714.0" y="278.0" width="181.0" height="34.0" rx="12"/>
+<circle class="on" cx="732.0" cy="295.0" r="5"/>
+<rect class="l" x="748.0" y="291.5" width="65.2" height="7.0" rx="3.5"/>
+<rect class="k" x="851.0" y="291.5" width="28.0" height="7.0" rx="3.5"/>
+<rect class="f" x="907.0" y="278.0" width="181.0" height="34.0" rx="12"/>
+<circle class="l" cx="925.0" cy="295.0" r="5"/>
+<rect class="l" x="941.0" y="291.5" width="65.2" height="7.0" rx="3.5"/>
+<rect class="k" x="1044.0" y="291.5" width="28.0" height="7.0" rx="3.5"/>
+<rect class="f" x="714.0" y="320.0" width="181.0" height="34.0" rx="12"/>
+<circle class="l" cx="732.0" cy="337.0" r="5"/>
+<rect class="l" x="748.0" y="333.5" width="65.2" height="7.0" rx="3.5"/>
+<rect class="k" x="851.0" y="333.5" width="28.0" height="7.0" rx="3.5"/>
+<rect class="f" x="907.0" y="320.0" width="181.0" height="34.0" rx="12"/>
+<circle class="l" cx="925.0" cy="337.0" r="5"/>
+<rect class="l" x="941.0" y="333.5" width="65.2" height="7.0" rx="3.5"/>
+<rect class="k" x="1044.0" y="333.5" width="28.0" height="7.0" rx="3.5"/>
+<rect class="f" x="714.0" y="362.0" width="181.0" height="34.0" rx="12"/>
+<circle class="l" cx="732.0" cy="379.0" r="5"/>
+<rect class="l" x="748.0" y="375.5" width="65.2" height="7.0" rx="3.5"/>
+<rect class="k" x="851.0" y="375.5" width="28.0" height="7.0" rx="3.5"/>
+<rect class="f" x="907.0" y="362.0" width="181.0" height="34.0" rx="12"/>
+<circle class="l" cx="925.0" cy="379.0" r="5"/>
+<rect class="l" x="941.0" y="375.5" width="65.2" height="7.0" rx="3.5"/>
+<rect class="k" x="1044.0" y="375.5" width="28.0" height="7.0" rx="3.5"/>
+<rect class="b" x="1104.0" y="160.0" width="34.0" height="190.0" rx="17"/>
+<circle class="on" cx="1121" cy="182.0" r="7"/>
+<circle class="d" cx="1121" cy="218.5" r="7"/>
+<circle class="d" cx="1121" cy="255.0" r="7"/>
+<circle class="d" cx="1121" cy="291.5" r="7"/>
+<circle class="d" cx="1121" cy="328.0" r="7"/>
+</g>
+<g transform="translate(-436 0)">
+<rect x="1041" y="143" width="190" height="336" rx="37" fill="#000" fill-opacity=".28"/>
+<rect class="s" x="1048.0" y="150.0" width="176.0" height="322.0" rx="30"/>
+<rect x="1110" y="162" width="52" height="14" rx="7" fill="#000"/>
+<rect class="l" x="1064.0" y="192.0" width="66.0" height="10.0" rx="5"/>
+<rect class="f" x="1062.0" y="214.0" width="148.0" height="84.0" rx="14"/>
+<rect class="l" x="1076.0" y="228.0" width="46.0" height="7.0" rx="3.5"/>
+<path d="M1062.0 279.2C1072.6 279.2 1072.6 272.0 1083.1 272.0C1093.7 272.0 1093.7 275.2 1104.3 275.2C1114.9 275.2 1114.9 263.2 1125.4 263.2C1136.0 263.2 1136.0 268.0 1146.6 268.0C1157.1 268.0 1157.1 256.8 1167.7 256.8C1178.3 256.8 1178.3 261.6 1188.9 261.6C1199.4 261.6 1199.4 254.4 1210.0 254.4V284.0Q1210.0 298.0 1196.0 298.0H1076.0Q1062.0 298.0 1062.0 284.0Z" fill="url(#fade)"/><path d="M1062.0 279.2C1072.6 279.2 1072.6 272.0 1083.1 272.0C1093.7 272.0 1093.7 275.2 1104.3 275.2C1114.9 275.2 1114.9 263.2 1125.4 263.2C1136.0 263.2 1136.0 268.0 1146.6 268.0C1157.1 268.0 1157.1 256.8 1167.7 256.8C1178.3 256.8 1178.3 261.6 1188.9 261.6C1199.4 261.6 1199.4 254.4 1210.0 254.4" fill="none" stroke="url(#ac)" stroke-width="3.5"/>
+<rect x="1062.0" y="308.0" width="148.0" height="50.0" rx="14" fill="url(#ac)"/>
+<path d="M1127.0 325.0a13 13 0 1 0 18 0M1136.0 318.0v12" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round"/>
+<rect class="f" x="1062.0" y="368.0" width="148.0" height="32.0" rx="12"/>
+<circle class="on" cx="1080.0" cy="384.0" r="5"/>
+<rect class="l" x="1096.0" y="380.5" width="53.3" height="7.0" rx="3.5"/>
+<rect class="k" x="1166.0" y="380.5" width="28.0" height="7.0" rx="3.5"/>
+<rect class="b" x="1062.0" y="414.0" width="148.0" height="40.0" rx="20"/>
+<circle class="on" cx="1082.0" cy="430" r="5.5"/>
+<rect class="on" x="1075.0" y="441.0" width="14.0" height="3.0" rx="1.5"/>
+<circle class="d" cx="1109.0" cy="430" r="5.5"/>
+<rect class="d" x="1102.0" y="441.0" width="14.0" height="3.0" rx="1.5"/>
+<circle class="d" cx="1136.0" cy="430" r="5.5"/>
+<rect class="d" x="1129.0" y="441.0" width="14.0" height="3.0" rx="1.5"/>
+<circle class="d" cx="1163.0" cy="430" r="5.5"/>
+<rect class="d" x="1156.0" y="441.0" width="14.0" height="3.0" rx="1.5"/>
+<circle class="d" cx="1190.0" cy="430" r="5.5"/>
+<rect class="d" x="1183.0" y="441.0" width="14.0" height="3.0" rx="1.5"/>
+</g>
+</g></svg>

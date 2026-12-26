@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/presentation/television_scope.dart';
 import '../../../domain/video.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/episode_list.dart';
 import '../../../shared/ui/full_text_tooltip.dart';
 import '../domain/download_models.dart';
@@ -127,7 +128,7 @@ class _DownloadCollectionListState extends State<DownloadCollectionList> {
                 _expanded.add(group.id);
               }
             }),
-            icon: Icon(expanded ? Icons.expand_less : Icons.expand_more),
+            icon: DisclosureIcon(expanded: expanded),
           ),
       ],
     );

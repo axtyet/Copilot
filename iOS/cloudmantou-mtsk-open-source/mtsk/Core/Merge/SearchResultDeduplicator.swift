@@ -39,24 +39,6 @@ struct SearchResultDeduplicator {
         let bookIdentity: String
     }
 
-    /// 基础去重（非搜索场景，按 weight/completeness 排序）
-    func deduplicate(_ items: [SearchBookItem]) -> [SearchBookItem] {
-        var bestByKey: [String: SearchBookItem] = [:]
-        for item in items {
-            let key = normalized(item.bookName) + "::" + normalized(item.author ?? "")
-            if let existing = bestByKey[key] {
-                if isPreferred(item, over: existing) {
-                    bestByKey[key] = item
-                }
-            } else {
-                bestByKey[key] = item
-            }
-        }
-        return bestByKey.values.sorted {
-            isPreferred($0, over: $1)
-        }
-    }
-
     /// 搜索结果去重（对标安卓 SearchModel.mergeItems 三梯队排序）
     ///
     /// 安卓逻辑（SearchModel.kt:116-181）：
@@ -74,7 +56,9 @@ struct SearchResultDeduplicator {
         keyword: String,
         mode: SearchResultFilterMode
     ) -> [SearchBookItem] {
-        let searchKey = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 关键字与书名/作者都先做繁简归一：繁体书名也能进入 exact / contains 梯队，
+        // 并与简体源的同名书合并来源数。
+        let searchKey = TextMatchNormalizer.canonical(keyword)
         let keepsContains = mode != .exactMatch
         let keepsOther = mode == .noFilter
 
@@ -92,11 +76,13 @@ struct SearchResultDeduplicator {
                 .replacingOccurrences(of: #"^\s*作\s*者\s*[:：]\s*"#, with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let merged = MergedBook(item: item, firstSeenIndex: index)
-            let key = name + "\u{1F}" + author
+            let canonicalName = TextMatchNormalizer.canonical(name)
+            let canonicalAuthor = TextMatchNormalizer.canonical(author)
+            let key = canonicalName + "\u{1F}" + canonicalAuthor
 
-            if name == searchKey || author == searchKey {
+            if canonicalName == searchKey || canonicalAuthor == searchKey {
                 insertOrMerge(merged, key: key, into: &exactTier, indices: &exactIndices)
-            } else if keepsContains && (name.contains(searchKey) || author.contains(searchKey)) {
+            } else if keepsContains && (canonicalName.contains(searchKey) || canonicalAuthor.contains(searchKey)) {
                 insertOrMerge(merged, key: key, into: &containsTier, indices: &containsIndices)
             } else if keepsOther {
                 // 安卓：precision=true 时丢弃 otherData；precision=false 时保留
@@ -136,47 +122,6 @@ struct SearchResultDeduplicator {
         }
         return lhs.firstSeenIndex < rhs.firstSeenIndex
     }
-
-    private func isPreferred(_ candidate: SearchBookItem, over existing: SearchBookItem) -> Bool {
-        if candidate.weight != existing.weight {
-            return candidate.weight > existing.weight
-        }
-        let candidateCompleteness = completeness(candidate)
-        let existingCompleteness = completeness(existing)
-        if candidateCompleteness != existingCompleteness {
-            return candidateCompleteness > existingCompleteness
-        }
-        let candidateName = normalized(candidate.bookName)
-        let existingName = normalized(existing.bookName)
-        if candidateName != existingName {
-            return candidateName < existingName
-        }
-        let candidateAuthor = normalized(candidate.author ?? "")
-        let existingAuthor = normalized(existing.author ?? "")
-        if candidateAuthor != existingAuthor {
-            return candidateAuthor < existingAuthor
-        }
-        if candidate.sourceID != existing.sourceID {
-            return candidate.sourceID < existing.sourceID
-        }
-        return candidate.detailUrl < existing.detailUrl
-    }
-
-    private func completeness(_ item: SearchBookItem) -> Int {
-        [item.author, item.cover, item.desc, item.category, item.status, item.lastChapterTitle]
-            .compactMap { $0 }
-            .filter { !$0.isEmpty }
-            .count
-    }
-
-    private func normalized(_ value: String) -> String {
-        value
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-            .replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
-            .replacingOccurrences(of: "[^\\p{L}\\p{N}]+", with: "", options: .regularExpression)
-            .lowercased()
-    }
-
 }
 
 /// 追踪同一本书被多少个书源返回（对标安卓 SearchBook.origins.size）

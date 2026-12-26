@@ -125,13 +125,16 @@ A WireGuard `.conf` file (as `wg-quick` and most WireGuard servers and apps writ
 Lines Linker recognises but cannot connect with yet are skipped with a reason the apps show in their own language (the `code` of each skipped entry):
 
 - `xhttp`: VMess or Trojan over the XHTTP (`splithttp`) transport. Linker runs XHTTP for VLESS only (below). Builds without the `with_xhttp` tag also skip VLESS over XHTTP.
+- `tls`: a SOCKS5 line over TLS (Clash `tls: true`, or a `socks5://` link with `security=tls`), which the core can't connect with.
 - `amneziawg_15`: an AmneziaWG line or `.conf` that uses 1.5's `J1`-`J3` or `Itime`, which AmneziaWG 2.0 dropped (empty or 0 is fine).
 - `amnezia_key`: an Amnezia app key (`vpn://`); share the connection from the Amnezia app as an AmneziaWG `.conf` instead.
 - `amneziawg`, `amneziawg_conf`: AmneziaWG lines and files, from Linker versions before AmneziaWG support.
 
 A skipped share link is named by its name (`#name`), else as `vless line to host:port`, never by the link itself: the rest of a link is a password or a UUID.
 
-TLS options apply to every type that uses TLS:
+TLS options apply to VMess, VLESS, Trojan, Hysteria, Hysteria 2, TUIC, AnyTLS and HTTP lines. Other types leave them out with a warning: Shadowsocks, Snell and SSH have their own encryption (an imported `tls: true` on them is ignored, as mihomo does), and a SOCKS5 line with TLS refuses connections rather than sending its traffic in the clear.
+
+TLS options apply to these types:
 
 ```yaml
 tls:
@@ -140,11 +143,14 @@ tls:
   insecure: false
   alpn: [h2, http/1.1]
   fingerprint: chrome        # uTLS: chrome firefox edge safari 360 qq ios android random randomized
+  certificate_sha256: 3f9c...  # pins the server's certificate (64 hex digits, colons allowed)
   reality: {public_key: ..., short_id: ...}
   ech: {enabled: true, config: <base64 ECHConfigList>}   # no config: looked up in DNS
 ```
 
-An unknown fingerprint is replaced by `chrome`, with a warning. Share links carry ECH as `ech=<base64>` (or `ech=1` for a DNS lookup); Clash as `ech-opts: {enable, config}`.
+An unknown fingerprint is replaced by `chrome`, with a warning.
+
+`certificate_sha256` pins the server's certificate: the line accepts the certificate whose SHA-256 this is (`openssl x509 -noout -fingerprint -sha256`), whatever its issuer and names, and no other. This lets a server with its own certificate use a cover `sni` such as `addons.mozilla.org`. In a Clash file it is mihomo's `fingerprint` (the uTLS fingerprint there is `client-fingerprint`); Clash export writes it back. Share links carry it as `pcs` (Xray; a comma-separated list, of which the first SHA-256 is kept) or `pinSHA256` (Hysteria 2), and Linker writes them. For now only AnyTLS lines check the pin: a pinned line of another type checks the certificate as usual (against `sni`), with a warning. In enhanced mode on macOS and Linux it needs an updated Linker Helper; until then the line checks the certificate as usual. Share links carry ECH as `ech=<base64>` (or `ech=1` for a DNS lookup); Clash as `ech-opts: {enable, config}`.
 
 **Port hopping** (Hysteria 2 and v1): `ports` lists extra ports or ranges and `hop_interval` how often to switch. Links may write them in the host part (`hysteria2://auth@host:443,20000-30000/?...`) or as `mport=20000-30000`; Clash as `ports: "20000-30000"` and `hop-interval: 30`.
 
@@ -427,6 +433,8 @@ Clash `load-balance` groups import as `load-balance` with their strategy (Clash'
 Clash names are accepted when importing (`REJECT-DROP`, `REJECT-TINYGIF` become `REJECT`). Unsupported Clash rule types such as `SCRIPT` are reported and dropped; `IP-ASN`, source ports, supported protocols and logical conditions are retained. `USER-AGENT` is reported with an explanation and alternatives. HTTP `rule-providers` are imported as `format: list` rule sets (`mrs` ones are reported and dropped).
 
 ## Listeners and sub-rules
+
+On a computer, Linker greets the core on `listen` every 30 seconds, as a SOCKS client would. A core can keep running yet stop taking connections, for example when it runs out of file descriptors or a listener hangs. If the core does not answer within 5 seconds three times in a row, Linker restarts it on the same profile, which ends open connections. It does this at most three times an hour. The event log (`linker event list`) records each restart, and records when Linker stops restarting. The phone apps have no proxy port, and their system restarts a VPN that stops.
 
 A listener is an extra local proxy port with routing of its own, next to `listen`. Its connections
 use a sub-rule table (`rules`), go to one policy (`policy`), or, with neither, follow the main rules:
@@ -850,6 +858,21 @@ credentials before going back to an older version.
 proxies:
   - {name: Tokyo, type: trojan, server: jp.example.com, port: 443, missing_credentials: true, missing_fields: [password]}
 ```
+
+### A profile from a newer Linker
+
+Linker keeps the keys it does not know when it saves the profile, at every
+level: top-level settings, DNS, nodes and their TLS, subscriptions, groups,
+rule sets, listeners, network policies and overrides. So a profile that a newer
+Linker wrote keeps that version's settings when an older one saves it, e.g.
+two computers sharing one profile, a backup restored into an older version,
+or going back a version. The older Linker doesn't use those settings, and
+something you edit there through the app (a node, a group) is saved without
+them. Linker versions before this change kept only unknown top-level keys.
+
+Input that must be exact still refuses a key Linker doesn't know: an override
+(`linker override set --file`, `POST /v1/overrides/set` with `yaml`) and a
+Linker module.
 
 ## Import Surge configurations
 

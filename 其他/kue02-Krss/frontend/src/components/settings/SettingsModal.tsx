@@ -11,14 +11,13 @@ import {
 } from "@/stores/settings-dirty-store";
 import { GeneralSettings } from "./tabs/GeneralSettings";
 import { AppearanceSettings } from "./tabs/AppearanceSettings";
-import { DataControl } from "./tabs/DataControl";
+import { AboutDataSettings } from "./tabs/AboutDataSettings";
 import { FeedsFoldersSettings } from "./tabs/FeedsFoldersSettings";
 import { AISettings } from "./tabs/AISettings";
 import { PluginsSettings } from "./tabs/PluginsSettings";
 import { AutomationSettings } from "./tabs/AutomationSettings";
 import { NetworkSettings } from "./tabs/NetworkSettings";
 import { AdvancedSettings } from "./tabs/AdvancedSettings";
-import { AboutSettings } from "./tabs/AboutSettings";
 import { cn } from "@/lib/utils";
 import { Select } from "@/components/ui/select";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -35,20 +34,25 @@ export type SettingsTab =
   | "appearance"
   | "ai"
   | "plugins"
-  | "data"
+  | "about-data"
   | "feeds-folders"
   | "automation"
-  | "advanced"
-  | "about";
+  | "advanced";
 
 /** 「订阅与文件夹」合并页的两个分段 */
 export type FeedsFoldersSegment = "feeds" | "folders";
 
 /**
- * 深链入口：旧的 `feeds` / `folders` 标签已并入 `feeds-folders`。
- * 调用方（含旧测试/旧入口）仍可传 `feeds` / `folders`，落到合并页并切到对应分段。
+ * 深链入口：旧的 `feeds` / `folders` 标签已并入 `feeds-folders`；
+ * 旧的 `data` / `about` 标签已并入 `about-data`。
+ * 调用方（含旧测试/旧入口）仍可传旧值，解析到对应的合并页。
  */
-export type SettingsTabDeepLink = SettingsTab | "feeds" | "folders";
+export type SettingsTabDeepLink =
+  | SettingsTab
+  | "feeds"
+  | "folders"
+  | "data"
+  | "about";
 
 export function resolveSettingsTabDeepLink(tab: SettingsTabDeepLink): {
   tab: SettingsTab;
@@ -56,27 +60,42 @@ export function resolveSettingsTabDeepLink(tab: SettingsTabDeepLink): {
 } {
   if (tab === "feeds") return { tab: "feeds-folders", segment: "feeds" };
   if (tab === "folders") return { tab: "feeds-folders", segment: "folders" };
+  if (tab === "data" || tab === "about") return { tab: "about-data" };
   return { tab };
 }
 
-/**
- * 设置标签的显示顺序 —— 按「用得多少」排，不是按模块新旧：
- *   外观（主题/字体/卡片，天天调）→ 订阅/文件夹（增删订阅）→ 通用（语言、阅读行为、RSSHub 实例）
- *   → AI（模型与自动摘要翻译）→ 自动化（过滤规则）→ 网络（代理）→ 高级（域名限流）→ 数据控制（导入导出/清缓存，低频且有破坏性）
- * 侧栏与移动端下拉共用这一份顺序。
- */
-export const SETTINGS_TAB_ORDER: SettingsTab[] = [
-  "appearance",
-  "feeds-folders",
-  "general",
-  "ai",
-  "plugins",
-  "automation",
-  "network",
-  "advanced",
-  "data",
-  "about",
+/** 侧栏分组：偏好 / 内容 / 系统，组内顺序即视觉顺序。 */
+export interface SettingsTabGroup {
+  id: "preferences" | "content" | "system";
+  labelKey: string;
+  tabs: SettingsTab[];
+}
+
+export const SETTINGS_TAB_GROUPS: SettingsTabGroup[] = [
+  {
+    id: "preferences",
+    labelKey: "settings.nav_group_preferences",
+    tabs: ["appearance", "general", "ai"],
+  },
+  {
+    id: "content",
+    labelKey: "settings.nav_group_content",
+    tabs: ["feeds-folders", "automation", "plugins"],
+  },
+  {
+    id: "system",
+    labelKey: "settings.nav_group_system",
+    tabs: ["network", "advanced", "about-data"],
+  },
 ];
+
+/**
+ * 设置标签的显示顺序 —— 由 `SETTINGS_TAB_GROUPS` 按组 flatten 得到，
+ * 侧栏与移动端下拉共用这一份顺序，避免两处漂移。
+ */
+export const SETTINGS_TAB_ORDER: SettingsTab[] = SETTINGS_TAB_GROUPS.flatMap(
+  (group) => group.tabs,
+);
 
 /** 每个标签对应的文案键（侧栏与下拉共用） */
 export const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTab, string> = {
@@ -85,11 +104,10 @@ export const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTab, string> = {
   appearance: "settings.appearance",
   ai: "settings.ai",
   plugins: "plugins.title",
-  data: "settings.data",
+  "about-data": "settings.about_data",
   "feeds-folders": "settings.subscriptions_and_folders",
   automation: "automation.title",
   advanced: "settings.advanced",
-  about: "settings.about",
 };
 
 interface SettingsModalProps {
@@ -120,10 +138,17 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
   /**
    * 同理还有 Esc：Radix 的 Escape 处理器只认自己的浮层栈，抽屉不在里面，
    * 于是按一次 Esc 会既关抽屉又关设置 —— 设置里打开的抽屉按 Esc 只该关抽屉。
+   *
+   * 设置页内的 HeroUI AlertDialog（如清理缓存弹层）同样 portal 到 body，
+   * 且 Radix 的 document capture 监听先于 React Aria 的弹层键盘处理触发；
+   * 检测到有 alertdialog 开着时也拦住设置窗，让 Esc 只由弹层自己消费。
    */
   const guardEscape = React.useCallback(
     (event: KeyboardEvent) => {
-      if (childOverlayOpen) event.preventDefault();
+      const hasAlertDialog =
+        typeof document !== "undefined" &&
+        document.querySelector('[role="alertdialog"]') !== null;
+      if (childOverlayOpen || hasAlertDialog) event.preventDefault();
     },
     [childOverlayOpen],
   );
@@ -256,8 +281,8 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
         return <PluginsSettings />;
       case "automation":
         return <AutomationSettings />;
-      case "data":
-        return <DataControl />;
+      case "about-data":
+        return <AboutDataSettings />;
       case "feeds-folders":
         return (
           <FeedsFoldersSettings
@@ -267,8 +292,6 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
         );
       case "advanced":
         return <AdvancedSettings />;
-      case "about":
-        return <AboutSettings />;
       default:
         return null;
     }
@@ -288,27 +311,33 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
         return t("plugins.title");
       case "automation":
         return t("automation.title");
-      case "data":
-        return t("settings.data");
+      case "about-data":
+        return t("settings.about_data");
       case "feeds-folders":
         return t("settings.subscriptions_and_folders");
       case "advanced":
         return t("settings.advanced");
-      case "about":
-        return t("settings.about");
       default:
         return t("settings.title");
     }
   };
 
-  const tabs: { id: SettingsTab; label: string }[] = SETTINGS_TAB_ORDER.map(
-    (id) => ({ id, label: t(SETTINGS_TAB_LABEL_KEYS[id]) }),
-  );
+  // 移动端下拉与桌面侧栏共用同一分组（SETTINGS_TAB_GROUPS），顺序一致。
+  const tabSections = SETTINGS_TAB_GROUPS.map((group) => ({
+    id: group.id,
+    label: t(group.labelKey),
+    options: group.tabs.map((id) => ({
+      value: id,
+      label: t(SETTINGS_TAB_LABEL_KEYS[id]),
+    })),
+  }));
 
-  // 外观 / 订阅与文件夹自带「固定子标签条 + 独立滚动正文」两段结构：
+  // 外观 / 订阅与文件夹 / AI 自带「固定子标签条 + 独立滚动正文」两段结构：
   // 不再塞进全局滚动容器，否则子标签条只能 sticky 贴在滚动区里、滚动时会盖住首屏内容。
   const usesSplitContentLayout =
-    activeTab === "appearance" || activeTab === "feeds-folders";
+    activeTab === "appearance" ||
+    activeTab === "feeds-folders" ||
+    activeTab === "ai";
 
   // Mobile layout
   if (isMobile) {
@@ -335,7 +364,7 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
                 ariaLabel={t("settings.title")}
                 value={activeTab}
                 onChange={(value) => tryLeave(() => setActiveTab(value as SettingsTab))}
-                options={tabs.map((tab) => ({ value: tab.id, label: tab.label }))}
+                sections={tabSections}
                 className="flex-1"
               />
               <button

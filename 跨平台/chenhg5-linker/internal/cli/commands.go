@@ -1589,7 +1589,7 @@ func init() {
 				{Name: "state", Kind: KindString, Usage: "active, closed or failed", Enum: []string{"active", "closed", "failed"}},
 				{Name: "q", Kind: KindString, Usage: "search host, address, app, rule and route: every word must match, -word must not, \"a phrase\" is one word"},
 				{Name: "collapse", Kind: KindBool, Usage: "fold repeats next to each other (same target, app, line and outcome) into one row with a count"},
-				{Name: "limit", Kind: KindInt, Default: "50", Usage: "at most this many (up to 1000)"},
+				{Name: "limit", Kind: KindInt, Default: "50", Usage: "at most this many (1000: all that are kept)"},
 			},
 			Example: "linker request list --q 'github -chrome' --collapse",
 			Run: func(ctx context.Context, e *Env) (any, error) {
@@ -2201,6 +2201,9 @@ func init() {
 					dec.KnownFields(true) // a misspelt key is an error, not an empty override
 					if err := dec.Decode(&o); err != nil {
 						return nil, &api.Error{Code: api.CodeBadRequest, Message: "override file: " + err.Error(), Suggestion: "give one override: name, scope, nodes, groups, rules"}
+					}
+					if keys := profile.UnknownKeys(o); len(keys) > 0 {
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "override file: unknown keys " + strings.Join(keys, ", "), Suggestion: "give one override: name, scope, nodes, groups, rules"}
 					}
 				}
 				if n := e.Str("name"); n != "" {

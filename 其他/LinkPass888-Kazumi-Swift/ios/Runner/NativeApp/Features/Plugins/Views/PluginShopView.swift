@@ -1,14 +1,5 @@
-//
-//  PluginShopView.swift
-//  Kazumi
-//
-//  规则仓库（对应 lib/pages/plugin_editor/plugin_shop_page.dart）：
-//  安装 / 更新 / 已安装三种状态，按仓库更新时间倒序，支持搜索与下拉刷新。
-//
-
 import SwiftUI
 
-/// 规则仓库顶部的三种目录筛选。
 enum PluginShopFilter: String, CaseIterable, Identifiable, Sendable {
     case all
     case installed
@@ -37,7 +28,6 @@ enum PluginShopFilter: String, CaseIterable, Identifiable, Sendable {
 }
 
 extension PluginHTTPItem {
-    /// 仓库搜索同时查规则名与作者；空白搜索词保持全部结果。
     func matchesCatalogSearch(_ rawQuery: String) -> Bool {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return true }
@@ -60,7 +50,6 @@ struct PluginShopView: View {
     @State private var isSearching = false
     @FocusState private var searchFocused: Bool
 
-    /// 仓库列表：按仓库里的更新时间倒序，新的在上；同一时间按名字排，免得每次进来顺序飘。
     private var sortedItems: [PluginHTTPItem] {
         plugins.pluginHTTPList.sorted { lhs, rhs in
             if lhs.lastUpdate != rhs.lastUpdate { return lhs.lastUpdate > rhs.lastUpdate }
@@ -68,14 +57,12 @@ struct PluginShopView: View {
         }
     }
 
-    /// 先按安装状态筛选，再在规则名和作者里搜索。
     private var filteredItems: [PluginHTTPItem] {
         sortedItems.filter { item in
             selectedFilter.includes(plugins.pluginStatus(item)) && item.matchesCatalogSearch(query)
         }
     }
 
-    /// 空状态随当前 tab 变化：搜索无结果、目录为空、未安装、无更新各说各的。
     private var emptyState: EmptyStateContent {
         if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return EmptyStateContent(
@@ -119,7 +106,6 @@ struct PluginShopView: View {
         let description: LocalizedStringKey
     }
 
-    /// 跟大标题同一档左边距：iPhone 16，iPad 20。
     private var pageMargin: CGFloat {
         horizontalSizeClass == .compact ? 16 : 20
     }
@@ -172,7 +158,6 @@ struct PluginShopView: View {
             }
             .contentMargins(.top, 0, for: .scrollContent)
             .listSectionSpacing(.custom(0))
-            // 顶部滚动边缘：列表顶部用渐进模糊（.soft）。
             .scrollEdgeEffectStyle(.soft, for: .top)
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
@@ -228,14 +213,11 @@ struct PluginShopView: View {
             Text(errorMessage ?? "")
         }
         .task { await refresh(force: false) }
-        // 搜索框是在 isSearching 切换后才进入布局，等它出现再申请焦点。
         .onChange(of: isSearching) { _, value in
             searchFocused = value
         }
     }
 
-    /// 大标题下面的控制条。宽度够时在分段筛选右侧放搜索；
-    /// 窄屏优先保留筛选，和追番页一样用 ViewThatFits 自动让位。
     @ViewBuilder
     private var controlBar: some View {
         if isSearching {
@@ -327,7 +309,6 @@ struct PluginShopView: View {
         .animation(.smooth(duration: 0.32), value: isSearching)
     }
 
-    /// U4：「可更新」筛选下直接一键更新全部已安装的可更新规则。
     private func updateAllUpdatable() async {
         guard !isUpdatingAll else { return }
         isUpdatingAll = true
@@ -385,8 +366,6 @@ struct PluginShopView: View {
     }
 }
 
-/// 规则条目元数据的「图标＋文字」原子组：组内 3 点，组间由外层统一留更大的间距。
-/// 不用系统 Label 的默认布局，避免版本号或日期视觉上贴到隔壁图标。
 struct RuleMetadataLabel: View {
     let text: String
     let systemImage: String
@@ -412,8 +391,6 @@ private struct PluginCatalogRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        // 辅助功能字号下，尾部那颗按钮跟标题抢宽度，把「已安装」挤成一字一行。
-        // 改成上下：文字在上，按钮整行在下。默认字号不变。
         let rowLayout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 12))
@@ -473,8 +450,6 @@ private struct PluginCatalogRow: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
                         .background(buttonTint.opacity(0.16), in: Capsule())
-                        // LP 2026-10-24：「安装 / 更新」的字不要主题色，跟正文一个颜色；
-                        // 只有「已安装」这个不可点的状态留灰。
                         .foregroundStyle(
                             status == .installed
                                 ? KazumiPalette.secondaryText(for: colorScheme)

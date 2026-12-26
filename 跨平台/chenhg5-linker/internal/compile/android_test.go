@@ -15,7 +15,8 @@ func TestMobilePlatforms(t *testing.T) {
 }
 
 // Without Android-only settings or process rules, Android compiles like
-// iOS except that it names the app behind each connection.
+// iOS except that it names the app behind each connection and refuses
+// what comes from apps outside its VPN (androidOwnerRules).
 func TestAndroidLikeIOSPlusFindProcess(t *testing.T) {
 	y := base + "rules:\n  - DOMAIN-SUFFIX,example.com,Proxy\n  - MATCH,Proxy\n"
 	ios := build(t, y, Options{Platform: PlatformIOS})
@@ -23,7 +24,18 @@ func TestAndroidLikeIOSPlusFindProcess(t *testing.T) {
 	if android["route"].(map[string]any)["find_process"] != true {
 		t.Fatal("Android: find_process off")
 	}
-	delete(android["route"].(map[string]any), "find_process")
+	route := android["route"].(map[string]any)
+	delete(route, "find_process")
+	var rules []any
+	for _, r := range route["rules"].([]any) {
+		if m := r.(map[string]any); m["user_id"] == nil {
+			rules = append(rules, r)
+		}
+	}
+	if len(rules) != len(route["rules"].([]any))-1 {
+		t.Fatalf("Android: not one owner rule in %v", route["rules"])
+	}
+	route["rules"] = rules
 	a, _ := json.Marshal(ios)
 	b, _ := json.Marshal(android)
 	if string(a) != string(b) {

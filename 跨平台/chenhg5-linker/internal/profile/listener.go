@@ -56,6 +56,9 @@ type Listener struct {
 	Policy string `yaml:"policy,omitempty" json:"policy,omitempty"`
 	// Limit caps the listener's speed; nil: no limit.
 	Limit *ListenerLimit `yaml:"limit,omitempty" json:"limit,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // ListenerLimit is a listener's speed limit in Mbit/s: Down toward its
@@ -66,6 +69,9 @@ type Listener struct {
 type ListenerLimit struct {
 	Down float64 `yaml:"down,omitempty" json:"down,omitempty"`
 	Up   float64 `yaml:"up,omitempty" json:"up,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // Limit bounds, in Mbit/s.
@@ -90,6 +96,9 @@ func (l *ListenerLimit) Bytes() (down, up int64) {
 type ListenerUser struct {
 	Username string `yaml:"username" json:"username"`
 	Password string `yaml:"password" json:"password"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // MaxLANUser and MaxLANPassword bound lan_auth's username and password.

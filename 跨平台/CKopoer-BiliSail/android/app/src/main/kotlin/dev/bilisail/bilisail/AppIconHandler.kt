@@ -12,6 +12,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class AppIconHandler(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "bilisail/app_icon")
+    private var taskTitle: String? = null
     // Keep class names in the production namespace; packageName also includes
     // .test for development builds, so ComponentName must use both separately.
     private val aliases = mapOf(
@@ -63,8 +64,19 @@ class AppIconHandler(private val activity: Activity, messenger: BinaryMessenger)
                 manager.setComponentEnabledSetting(component, state(name), PackageManager.DONT_KILL_APP)
             }
         }
+        updateTask(icon)
+    }
+
+    fun setTaskTitle(title: String) {
+        taskTitle = title
+        updateTask(currentIcon())
+    }
+
+    // Recents receives one description for both properties. A page change
+    // must keep the chosen icon, and an icon change must keep the page title.
+    private fun updateTask(icon: String) {
         val iconRes = if (icon == "bilibili") R.mipmap.ic_launcher_bilibili else R.mipmap.ic_launcher
-        val label = activity.applicationInfo.loadLabel(manager).toString()
+        val label = taskTitle ?: activity.applicationInfo.loadLabel(activity.packageManager).toString()
         activity.setTaskDescription(taskDescription(label, iconRes))
     }
 

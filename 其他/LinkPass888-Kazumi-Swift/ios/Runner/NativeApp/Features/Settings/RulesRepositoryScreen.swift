@@ -1,18 +1,3 @@
-//
-//  RulesRepositoryScreen.swift
-//  Kazumi
-//
-//  自定义规则仓库面板（design-repo.md 定稿）。
-//
-//  单页表单：一个 URL 输入框、一颗「添加」、两块分组列表（内置 / 自定义）、
-//  一套空态／预览中／失败／成功回执。自定义仓库可删，内置仓库不可删。
-//
-//  形状照相邻的「规则管理页」v4：白组 r12、无描边、48 行、26×26 强调色图标框、
-//  尾随 ⋯、空态一句话。不新增颜色、字体、资产、导航层级。
-//
-//  字逐字照抄 Camo 7719（design-repo.md §3），不改字、不造同义句。
-//
-
 import SwiftUI
 import UIKit
 
@@ -30,7 +15,6 @@ struct RulesRepositoryScreen: View {
     @State private var previewTask: Task<Void, Never>?
     @FocusState private var addressFocused: Bool
 
-    /// 预览卡四态（design-repo.md §4.3）。
     private enum PreviewState: Equatable {
         case empty
         case loading
@@ -46,7 +30,6 @@ struct RulesRepositoryScreen: View {
         trimmedAddress.lowercased().hasPrefix("https://")
     }
 
-    /// 「添加」禁用条件：地址为空、非 https、正在预览、预览失败。
     private var canAdd: Bool {
         guard !trimmedAddress.isEmpty, isHTTPS else { return false }
         if case .ready = preview { return true }
@@ -105,7 +88,6 @@ struct RulesRepositoryScreen: View {
             httpsError = nil
             preview = .empty
             previewTask?.cancel()
-            // 填完一条 https 地址就自动预览一次；打字途中不反复打网络。
             guard isHTTPS, trimmedAddress.count > 8 else { return }
             previewTask = Task {
                 try? await Task.sleep(for: .milliseconds(600))
@@ -117,7 +99,6 @@ struct RulesRepositoryScreen: View {
 
     // MARK: 宽度三档
 
-    /// 窄档页边 16；宽档 / iPad 页边 20，内容收窄到 720 居中。
     private var pageMargin: CGFloat {
         horizontalSizeClass == .compact ? 16 : 20
     }
@@ -148,7 +129,6 @@ struct RulesRepositoryScreen: View {
                             .fill(Color(uiColor: .quaternaryLabel).opacity(0.12))
                     }
                     .overlay {
-                        // 聚焦环是全屏唯一一道描边。
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(
                                 KazumiPalette.accent(for: colorScheme),
@@ -182,7 +162,6 @@ struct RulesRepositoryScreen: View {
     }
 
     private var previewCard: some View {
-        // 用本地化后的四态内容量同一个空间，窄屏和大字号也给换行留足高度。
         ZStack {
             previewContent(for: .empty)
             previewContent(for: .loading)
@@ -232,7 +211,6 @@ struct RulesRepositoryScreen: View {
                     Text("仓库可添加")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.primary)
-                    // 仓库自己的名称与规则数，来自仓库返回数据，不造固定句。
                     Text("\(name) · \(ruleCount) 条规则")
                         .font(.caption)
                         .foregroundStyle(secondary)
@@ -370,7 +348,6 @@ struct RulesRepositoryScreen: View {
                             .font(.caption)
                             .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
                             .lineLimit(1)
-                            // 长 URL 中间省略：保留域名与尾部文件名，不截掉协议头。
                             .truncationMode(.middle)
                     }
                     Spacer(minLength: 0)
@@ -475,7 +452,6 @@ struct RulesRepositoryScreen: View {
         repositories.add(
             RulesRepository(id: target, url: target, name: name, ruleCount: ruleCount)
         )
-        // 仓库列表变了，规则目录要按新地址重拉。
         Task {
             _ = try? await plugins.refreshPluginCatalog()
             banner = KazumiBannerState(title: "已添加自定义规则仓库", variant: .success)

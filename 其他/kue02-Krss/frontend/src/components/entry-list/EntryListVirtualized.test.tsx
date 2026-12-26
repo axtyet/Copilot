@@ -5,7 +5,7 @@
  * 1. 50 条时首屏挂载的卡数 <= 15（可视区 600px / 估计行高 148px ≈ 4 行 + overscan 8*2 上限）。
  * 2. 滚动到底能加载出后面的卡（range 跟着 scrollTop 走）。
  * 3. 虚拟化作用于标准文章列表 + 社交列表（桌面 / 移动端同一份 EntryListItem）；
- *    通知时间线（吸附分组 + sticky 日期头）与 hover 浮层档走原路径。
+ *    通知时间线（吸附分组 + sticky 日期头）走原路径。
  *
  * 手法：jsdom 里 offsetWidth/offsetHeight 全 0，虚拟库拿不到容器尺寸。
  * 这里给 viewport 打桩（offsetHeight/clientHeight/scrollTop 可写），让 range 真实算出来。
@@ -141,11 +141,6 @@ vi.mock("./NotificationTimeline", () => ({
 }));
 vi.mock("./NotificationCards", () => ({
   NotificationCards: () => <div data-testid="notification-timeline" />,
-}));
-
-// hover 档的浮块本体在这里只关心「有没有走到虚拟分支」，本体 mock 掉
-vi.mock("./NotificationBodyPreview", () => ({
-  NotificationBodyPreview: () => null,
 }));
 
 import { EntryList } from "./EntryList";
@@ -731,17 +726,5 @@ describe("EntryList · 标准文章列表虚拟化", () => {
     const rows = viewport.querySelectorAll("[data-swipe-row]");
     expect(rows.length).toBeGreaterThan(0);
     expect(rows[0]?.querySelector("[data-entry-id]")).not.toBeNull();
-  });
-
-  it("文章 hover 档不虚拟化（悬停浮层认行的委托不受影响）", () => {
-    setUISetting("articleLayout", "hover");
-    render(<EntryList {...defaultProps} />);
-
-    expect(
-      screen
-        .getByTestId("entry-list-viewport")
-        .querySelector('[data-virtual-list="true"]'),
-    ).toBeNull();
-    expect(rowIds()).toHaveLength(50);
   });
 });

@@ -45,7 +45,7 @@ enum HomeDockItemCategory: String, CaseIterable {
 }
 
 enum HomeDockItemID: String, Codable, CaseIterable, Identifiable {
-    case shelf, discover, stats, settings, importBooks, search
+    case shelf, discover, recommend, stats, settings, importBooks, search
 
     var id: String { rawValue }
 
@@ -53,6 +53,7 @@ enum HomeDockItemID: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .shelf: return String(localized: "书架")
         case .discover: return String(localized: "发现")
+        case .recommend: return String(localized: "推荐")
         case .stats: return String(localized: "统计")
         case .settings: return String(localized: "设置")
         case .importBooks: return String(localized: "添加书籍")
@@ -65,6 +66,7 @@ enum HomeDockItemID: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .shelf: return "book"
         case .discover: return "safari"
+        case .recommend: return "sparkles"
         case .stats: return "chart.bar.xaxis"
         case .settings: return "gearshape.fill"
         case .importBooks: return "plus"
@@ -76,6 +78,7 @@ enum HomeDockItemID: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .shelf: return .bookshelf
         case .discover: return .discover
+        case .recommend: return .recommend
         case .stats: return .stats
         case .settings: return .settings
         case .search, .importBooks: return nil
@@ -94,7 +97,6 @@ enum HomeDockItemID: String, Codable, CaseIterable, Identifiable {
 
     var isAlwaysShown: Bool { self == .shelf || self == .discover }
     var isPinnedLast: Bool { self == .search }
-    var requiresStatsEnabled: Bool { self == .stats }
     /// 工具候选：默认不占用导航栏位置，需要时在设置里开启。
     var category: HomeDockItemCategory {
         self == .importBooks ? .tools : .navigation
@@ -121,8 +123,8 @@ struct HomeDockConfiguration: Equatable {
     var visibleCount: Int { entries.filter(\.isEnabled).count }
     func isEnabled(_ id: HomeDockItemID) -> Bool { entries.first { $0.id == id }?.isEnabled ?? false }
 
-    func visibleItems(showsStats: Bool) -> [HomeDockItemID] {
-        entries.filter { $0.isEnabled && !($0.id.requiresStatsEnabled && !showsStats) }.map(\.id)
+    var visibleItems: [HomeDockItemID] {
+        entries.filter(\.isEnabled).map(\.id)
     }
 
     /// 固定项不可关闭；超过 `maxVisible` 时不可再开启。
@@ -148,6 +150,24 @@ struct HomeDockConfiguration: Equatable {
 
     func encodedJSONString() -> String? {
         (try? JSONEncoder().encode(entries)).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    /// 一次性迁移：给老用户把「推荐」加入可见标签（超过上限时让位「设置」）；之后可在悬浮栏设置里自由移除 / 添加。
+    static let recommendMigrationKey = "ui.homeDock.migration.recommendDefault.v1"
+
+    @discardableResult
+    static func migrateRecommendIfNeeded(in defaults: UserDefaults = .standard) -> Bool {
+        guard !defaults.bool(forKey: recommendMigrationKey) else { return false }
+        defer { defaults.set(true, forKey: recommendMigrationKey) }
+        guard let raw = defaults.string(forKey: dockConfigStorageKey) else { return false }
+        var config = decoded(from: raw)
+        guard !config.isEnabled(.recommend) else { return false }
+        if config.visibleCount >= Self.maxVisible {
+            _ = config.setEnabled(false, for: .settings)
+        }
+        guard config.setEnabled(true, for: .recommend) else { return false }
+        if let json = config.encodedJSONString() { defaults.set(json, forKey: dockConfigStorageKey) }
+        return true
     }
 
     static func decoded(from raw: String?) -> HomeDockConfiguration {
@@ -324,14 +344,14 @@ enum HomeDockLegacyPreferences {
             return nil
         }
         let decoded = HomeDockConfiguration(entries: rawEntries)
-        if decoded.visibleItems(showsStats: true) == legacyDefaultVisibleItems,
+        if decoded.visibleItems == legacyDefaultVisibleItems,
            !decoded.isEnabled(.importBooks),
            !decoded.isEnabled(.settings) {
             return .standard
         }
         let omittedSettings = !rawEntries.contains { $0.id == .settings }
         if omittedSettings,
-           decoded.visibleItems(showsStats: true) == HomeDockConfiguration.standard.visibleItems(showsStats: true),
+           decoded.visibleItems == HomeDockConfiguration.standard.visibleItems,
            !decoded.isEnabled(.importBooks),
            decoded != .standard {
             return .standard
@@ -550,17 +570,55 @@ private final class HomeDockTabBarFadeView: UIView {
 private let homeDockHeaderRowHeight: CGFloat = 38
 private let homeDockHeaderTitleSize: CGFloat = 32
 
-/// 按本地当前小时生成书架问候副标题，替代原先固定写死的「晚上好，接着读吧」。
-enum HomeDockGreeting {
-    static func subtitle(for date: Date = Date(), calendar: Calendar = .current) -> String {
-        let hour = calendar.component(.hour, from: date)
+/// 首页书架顶栏的时段问候。
+///
+/// 一天分七段，深夜跨零点。文案统一由共享层决定，四个内置主题和导入主题显示同一句问候。
+enum HomeShelfGreeting: CaseIterable, Equatable {
+    /// 23:00–04:59
+    case lateNight
+    /// 05:00–08:59
+    case morning
+    /// 09:00–11:59
+    case forenoon
+    /// 12:00–13:59
+    case noon
+    /// 14:00–16:59
+    case afternoon
+    /// 17:00–17:59
+    case dusk
+    /// 18:00–22:59
+    case evening
+
+    /// 按一天中的小时（0–23）取时段；深夜跨零点。
+    static func period(forHour hour: Int) -> HomeShelfGreeting {
         switch hour {
-        case 5..<9: return String(localized: "早上好，接着读吧")
-        case 9..<12: return String(localized: "上午好，接着读吧")
-        case 12..<14: return String(localized: "中午好，接着读吧")
-        case 14..<18: return String(localized: "下午好，接着读吧")
-        case 18..<23: return String(localized: "晚上好，接着读吧")
-        default: return String(localized: "夜深了，接着读吧")
+        case 5...8: return .morning
+        case 9...11: return .forenoon
+        case 12...13: return .noon
+        case 14...16: return .afternoon
+        case 17: return .dusk
+        case 18...22: return .evening
+        default: return .lateNight
+        }
+    }
+
+    static func period(at date: Date, calendar: Calendar = .autoupdatingCurrent) -> HomeShelfGreeting {
+        period(forHour: calendar.component(.hour, from: date))
+    }
+
+    static func subtitle(at date: Date = Date(), calendar: Calendar = .autoupdatingCurrent) -> String {
+        period(at: date, calendar: calendar).subtitle
+    }
+
+    var subtitle: String {
+        switch self {
+        case .lateNight: return String(localized: "夜深了，读完这章就休息吧")
+        case .morning: return String(localized: "早上好，读几页吧")
+        case .forenoon: return String(localized: "上午好，接着读吧")
+        case .noon: return String(localized: "中午好，午休前读几页吧")
+        case .afternoon: return String(localized: "下午好，接着读吧")
+        case .dusk: return String(localized: "傍晚好，暮色里读几页吧")
+        case .evening: return String(localized: "晚上好，接着读吧")
         }
     }
 }
@@ -593,16 +651,17 @@ struct HomeDockHeader<Trailing: View>: View {
             HStack(alignment: .center, spacing: 8) {
                 titleText
                     .foregroundStyle(InkPaper.primaryText)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 4)
-                trailing()
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.9)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: AppSpacing.xSmall)
+                trailing().layoutPriority(1)
             }
             .frame(minHeight: homeDockHeaderRowHeight)
 
             if showsDynamicGreeting {
                 TimelineView(.everyMinute) { context in
-                    subtitleText(HomeDockGreeting.subtitle(for: context.date))
+                    subtitleText(HomeShelfGreeting.subtitle(at: context.date))
                 }
             } else if let subtitle, !subtitle.isEmpty {
                 subtitleText(subtitle)

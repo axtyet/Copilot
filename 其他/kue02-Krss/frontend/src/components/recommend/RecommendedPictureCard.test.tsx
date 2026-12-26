@@ -1,6 +1,15 @@
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entry, Feed } from "@/types/api";
+
+const readDecisionState = vi.hoisted(() => ({ recommended: "clickOnly" }));
+
+vi.mock("@/hooks/useReadDecisionSetting", () => ({
+  useReadDecisionSetting: () => ({
+    getDecision: (view: string) =>
+      view === "recommended" ? readDecisionState.recommended : "clickOnly",
+  }),
+}));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "zh-CN" } }),
@@ -46,6 +55,7 @@ vi.mock("@/components/entry-list/EntryListItem", () => ({
 
 import { RecommendedPictureCard } from "./RecommendedPictureCard";
 import { useEntryBriefStore } from "@/stores/entry-brief-store";
+import { useLightboxStore } from "@/stores/lightbox-store";
 
 const entry = {
   id: "pic-1",
@@ -70,6 +80,7 @@ const feed = {
 
 describe("RecommendedPictureCard · 类型标签/画像行/一句话摘要", () => {
   beforeEach(() => {
+    readDecisionState.recommended = "clickOnly";
     useEntryBriefStore.setState({
       language: "zh-CN",
       featureEnabled: true,
@@ -114,5 +125,78 @@ describe("RecommendedPictureCard · 类型标签/画像行/一句话摘要", () 
     const selected = container.querySelector('[data-testid="recommend-picture-card"]')!;
     expect(selected.className).toContain("border-primary/40");
     expect(selected.className).not.toContain("border-transparent");
+  });
+
+  it("移动端图片与图下说明同样居中（不再左对齐），与桌面一致", () => {
+    const { container, rerender } = render(
+      <RecommendedPictureCard
+        entry={entry}
+        feed={feed}
+        isMobile
+        onSelect={() => undefined}
+      />,
+    );
+    const mobilePrint = container.querySelector(
+      '[data-testid="recommend-picture-print"]',
+    )!;
+    expect(mobilePrint.className).toContain("justify-center");
+    expect(mobilePrint.className).not.toContain("justify-start");
+    const mobileCaption = container.querySelector(
+      '[data-testid="recommend-picture-caption"]',
+    )!;
+    expect(mobileCaption.className).toContain("mx-auto");
+    expect(mobileCaption.className).not.toContain("mr-auto");
+
+    rerender(
+      <RecommendedPictureCard entry={entry} feed={feed} onSelect={() => undefined} />,
+    );
+    const desktopPrint = container.querySelector(
+      '[data-testid="recommend-picture-print"]',
+    )!;
+    expect(desktopPrint.className).toContain("justify-center");
+    expect(
+      container.querySelector('[data-testid="recommend-picture-caption"]')!.className,
+    ).toContain("mx-auto");
+  });
+
+  it("推荐视图选跟随所属视图：打开灯箱按图片视图的已读判定解析", () => {
+    const prevOpen = useLightboxStore.getState().open;
+    try {
+      readDecisionState.recommended = "followEntryView";
+      const followOpen = vi.fn();
+      useLightboxStore.setState({ open: followOpen });
+      const followRender = render(
+        <RecommendedPictureCard entry={entry} feed={feed} onSelect={() => undefined} />,
+      );
+      fireEvent.click(followRender.getByTestId("recommend-picture-print"));
+      expect(followOpen).toHaveBeenCalledWith(
+        entry,
+        feed,
+        expect.any(Array),
+        0,
+        undefined,
+        "picture",
+      );
+      followRender.unmount();
+
+      readDecisionState.recommended = "clickOnly";
+      const ownOpen = vi.fn();
+      useLightboxStore.setState({ open: ownOpen });
+      const ownRender = render(
+        <RecommendedPictureCard entry={entry} feed={feed} onSelect={() => undefined} />,
+      );
+      fireEvent.click(ownRender.getByTestId("recommend-picture-print"));
+      expect(ownOpen).toHaveBeenCalledWith(
+        entry,
+        feed,
+        expect.any(Array),
+        0,
+        undefined,
+        "recommended",
+      );
+      ownRender.unmount();
+    } finally {
+      useLightboxStore.setState({ open: prevOpen });
+    }
   });
 });

@@ -14,6 +14,9 @@ import (
 type RenameRule struct {
 	Pattern string `yaml:"pattern" json:"pattern"`
 	Replace string `yaml:"replace" json:"replace"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // SubscriptionNode is one node of a subscription as the profile sees it.

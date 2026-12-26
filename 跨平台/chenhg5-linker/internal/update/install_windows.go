@@ -113,8 +113,17 @@ func FinishWindows(args []string) error {
 			return errors.New("update: the old Linker did not quit")
 		}
 	}
+	// The Linker this replaces is kept for going back when the disk has
+	// room; otherwise the copy kept before is no longer the version before
+	// this one.
+	previous := PreviousDir(dir)
+	if !RoomToKeep(previous, PathSize(a.target)) {
+		log.Printf("update: not enough free disk space to keep the previous Linker")
+		os.RemoveAll(previous)
+		previous = ""
+	}
 	swapped := true
-	if err := swapExe(self, a.target, 50, 200*time.Millisecond); err != nil {
+	if err := swapExe(self, a.target, previous, 50, 200*time.Millisecond); err != nil {
 		log.Printf("update: %v", err)
 		swapped = false
 	} else {

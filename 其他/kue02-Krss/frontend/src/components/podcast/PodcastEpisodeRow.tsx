@@ -191,6 +191,7 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
       data-entry-id={entry.id}
       data-long-press-root
       data-testid="podcast-episode-row"
+      data-pull-row
       className={cn(
         "group flex cursor-pointer rounded-2xl border transition-shadow",
         "border-transparent bg-transparent",

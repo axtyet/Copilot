@@ -1,6 +1,5 @@
 import Foundation
 
-/// 只处理诊断文本，不改内核选项或请求；状态由事件泵串行持有。
 struct MPVDiagnostics {
     struct Event {
         var receipt: String?
@@ -21,7 +20,6 @@ struct MPVDiagnostics {
         self.perSourceLimit = max(0, perSourceLimit)
     }
 
-    /// 新文件重新采样；「确实收到事件」只需在事件泵生命周期内证明一次。
     mutating func resetPlayback() {
         nonErrorCount = 0
         sourceCounts.removeAll(keepingCapacity: true)
@@ -35,7 +33,6 @@ struct MPVDiagnostics {
         var event = Event()
         if !receivedFirstEvent {
             receivedFirstEvent = true
-            // 不把首条正文当证明：它可能恰好是被拒收的 HTTP 日志。
             event.receipt = String(localized: "内核日志已收到：[\(String(describing: safePrefix))] 级别=\(String(describing: safeLevel))")
         }
 
@@ -44,8 +41,6 @@ struct MPVDiagnostics {
         guard isError || level == "warn" || (source != nil && ["info", "v"].contains(level)) else {
             return event
         }
-        // 请求/响应转储整条丢弃，包括续行；不尝试保留某个看似无害的头。
-        // HTTP 子模块也可能把续行拆成单独事件，不能只按正文找头名。
         let modules = prefix.lowercased().split(separator: "/")
         guard !modules.contains("http"), !modules.contains("https") else { return event }
         let normalized = Self.normalized(text)
@@ -59,7 +54,6 @@ struct MPVDiagnostics {
             return event
         }
 
-        // 逐帧统计不采样；每类留配额，避免 GPU 初始化挤掉 vd 的解码信息。
         guard !Self.matches(Self.frameNoise, text), !seenLines.contains(line) else { return event }
         let family = source ?? "other"
         guard nonErrorCount < nonErrorLimit, sourceCounts[family, default: 0] < perSourceLimit else {
@@ -76,13 +70,11 @@ struct MPVDiagnostics {
         return event
     }
 
-    /// 所有 onLog 和错误摘要的最后一道边界。先脱敏再截断，输出始终单行。
     static func sanitize(_ text: String) -> String {
         sanitizeNormalized(normalized(text), skipHTTPDumpCheck: false)
     }
 
     private static func sanitizeNormalized(_ normalized: String, skipHTTPDumpCheck: Bool) -> String {
-        // 整段隐藏，防止折行头、JSON 请求体或转义换行里的凭据漏到下一行。
         if (!skipHTTPDumpCheck && matches(httpDump, normalized)) || matches(secrets, normalized) {
             return String(localized: "[敏感诊断已隐藏]")
         }
@@ -112,7 +104,6 @@ struct MPVDiagnostics {
     }
 
     private static func safePrefix(_ prefix: String) -> String {
-        // 不回显非法前缀、换行、URL 或任意长字符串。
         matches(prefixSyntax, prefix) ? prefix : "未知"
     }
 
@@ -122,8 +113,6 @@ struct MPVDiagnostics {
 
     private static let prefixSyntax = try! NSRegularExpression(pattern: #"\A[a-z0-9_/-]{1,80}\z"#)
     private static let urls = try! NSRegularExpression(
-        // 连路径也不保留：签名不一定只在 query；兼容代理 URL、转义和编码 URL。
-        // 撇号在 userinfo 和路径里都合法，不能当结束符，宁可多隐藏也不漏凭据。
         pattern: #"(?i)(?:(?:[a-z][a-z0-9+.-]*:)?//|[a-z][a-z0-9+.-]*:\\/\\/|https?%3a%2f%2f)[^\s<>"]+"#
     )
     private static let httpDump = try! NSRegularExpression(

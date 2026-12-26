@@ -280,6 +280,8 @@ func main() {
 		service.WithUpdateDBPath(cfg.DBPath),
 		service.WithUpdateMode(cfg.UpdateMode),
 		service.WithUpdateBaseURL(cfg.UpdateBaseURL),
+		// 「使用代理下载」与状态里的代理可用性都读「设置 → 网络」里已启用的全局代理。
+		service.WithUpdateProxyProvider(settingsService),
 	)
 	updateHandler := handler.NewUpdateHandler(updateService)
 	// 主题商店：VS Code Marketplace 主题搜索 + 导入（只取配色）。出网走统一 ClientFactory（继承代理，国内访问 marketplace 需要代理）。

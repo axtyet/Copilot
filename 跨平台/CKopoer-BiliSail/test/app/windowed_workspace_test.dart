@@ -20,6 +20,55 @@ import 'package:go_router/go_router.dart';
 import '../support/detached_window_fake.dart';
 
 void main() {
+  testWidgets('browser and detached titles follow their own visible pages', (
+    tester,
+  ) async {
+    final fixture = _WindowedWorkspace(tester);
+    addTearDown(fixture.dispose);
+    await tester.pumpWidget(fixture.app);
+    await tester.pumpAndSettle();
+    fixture.router.go('/video/A');
+    await tester.pumpAndSettle();
+    final window = fixture.windows.lastWindow!;
+    final first = WorkspacePageNavigation.maybeOf(
+      tester.element(_page('tab-1')),
+    )!.updateMediaTitle!;
+    first('视频 A');
+    await tester.pumpAndSettle();
+    await tester.pump(Duration.zero);
+    expect(fixture.titles, ['热门 - BiliSail']);
+    expect(window.title, '视频 A - BiliSail');
+    fixture.router.go('/history');
+    await tester.pumpAndSettle();
+    expect(fixture.titles.last, '观看历史 - BiliSail');
+    final activations = window.activationCount;
+    first('视频 A · 第二集');
+    await tester.pumpAndSettle();
+    await tester.pump(Duration.zero);
+    expect(window.title, '视频 A · 第二集 - BiliSail');
+    expect(window.activationCount, activations);
+    fixture.router.go('/video/B');
+    await tester.pumpAndSettle();
+    first('迟到的视频 A');
+    await tester.pumpAndSettle();
+    expect(window.title, 'BiliSail');
+    WorkspacePageNavigation.maybeOf(tester.element(_page('tab-1')))!
+        .updateMediaTitle!('视频 B');
+    await tester.pumpAndSettle();
+    await tester.pump(Duration.zero);
+    expect(window.title, '视频 B - BiliSail');
+    expect(fixture.titles, ['热门 - BiliSail', '观看历史 - BiliSail']);
+    expect(fixture.windows.creationCount, 1);
+    fixture.mode.value = WorkspaceNavigationMode.singlePage;
+    await tester.pumpAndSettle();
+    expect(fixture.titles.last, '视频 B - BiliSail');
+    fixture.router.go('/user/42');
+    await tester.pumpAndSettle();
+    expect(fixture.titles.last, '个人空间 - BiliSail');
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets(
     'macOS browser swipe closes browsing pages and retains playback',
     (tester) async {
@@ -607,6 +656,7 @@ class _WindowedWorkspace {
   final mode = ValueNotifier(WorkspaceNavigationMode.dualTabs);
   final disposedPages = <String>[];
   final errors = <Object>[];
+  final titles = <String>[];
   int browserActivations = 0;
 
   late final router = GoRouter(
@@ -618,6 +668,7 @@ class _WindowedWorkspace {
           builder: (context, navigationMode, _) => BiliAppShell(
             location: state.uri.toString(),
             navigationMode: navigationMode,
+            onWindowTitleChanged: titles.add,
             onActivateBrowser: () => browserActivations++,
             windowControlsBuilder: customCaption
                 ? (_) => const SizedBox(
@@ -641,6 +692,7 @@ class _WindowedWorkspace {
                     context, {
                     required child,
                     required playback,
+                    required playbackTitle,
                     required keepPlaybackMounted,
                     required activationToken,
                     required onClose,
@@ -648,6 +700,7 @@ class _WindowedWorkspace {
                     required onHome,
                     required onError,
                   }) => DesktopPlaybackWindow(
+                    title: playbackTitle,
                     keepPlaybackMounted: keepPlaybackMounted,
                     windowFactory: windows.call,
                     activationToken: activationToken,

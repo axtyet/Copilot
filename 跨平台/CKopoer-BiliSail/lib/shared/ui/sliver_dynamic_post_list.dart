@@ -99,11 +99,12 @@ class _RetainedDynamicPostList extends StatefulWidget {
 class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
   static const _maxRowWidth = 780.0;
   final _extents = <String, (DynamicPost, double)>{};
-  final _pendingSizes = <String, (DynamicPost, double)>{};
-  final _expansionState = DynamicPostExpansionState();
+  late final _expansionState = DynamicPostExpansionState(
+    onSettled: _disclosureSettled,
+  );
+  final _awaitingLayout = <String>{};
   double? _width;
   Widget? _sliver;
-  bool _sizeUpdateScheduled = false;
   Object? _textLayout;
 
   @override
@@ -116,7 +117,6 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
     if (!mounted) return;
     setState(() {
       _extents.clear();
-      _pendingSizes.clear();
       _sliver = null;
     });
   }
@@ -146,7 +146,6 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
     if (_textLayout != textLayout) {
       _textLayout = textLayout;
       _extents.clear();
-      _pendingSizes.clear();
       _sliver = null;
     }
   }
@@ -173,7 +172,6 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
     }
     _expansionState.retain(ids);
     _extents.removeWhere((id, _) => !ids.contains(id));
-    _pendingSizes.clear();
   }
 
   Widget _row(Widget card) => Padding(
@@ -187,25 +185,48 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
     ),
   );
 
-  void _recordSize(DynamicPost post, double height) {
+  // A recycled or kept-alive row can finish animating outside sliver layout.
+  // Only remeasure if the row didn't report its settled height this frame.
+  void _disclosureSettled(String id) {
+    _awaitingLayout.add(id);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_awaitingLayout.remove(id)) return;
+      final before = _extents.length;
+      _extents.removeWhere((_, row) {
+        final post = row.$1;
+        return post.id == id ||
+            post.original?.id == id ||
+            post.original?.original?.id == id;
+      });
+      if (_extents.length != before) setState(() => _sliver = null);
+    });
+  }
+
+  void _recordSize(
+    DynamicPost post,
+    int index,
+    Float64List offsets,
+    double height,
+  ) {
+    if (_awaitingLayout.isNotEmpty) {
+      _awaitingLayout.remove(post.id);
+      _awaitingLayout.remove(post.original?.id);
+      _awaitingLayout.remove(post.original?.original?.id);
+    }
     final previous = _extents[post.id];
     if (previous == null ||
         !identical(previous.$1, post) ||
         (previous.$2 - height).abs() < .01) {
       return;
     }
-    _pendingSizes[post.id] = (post, height);
-    if (_sizeUpdateScheduled) return;
-    _sizeUpdateScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _sizeUpdateScheduled = false;
-      if (!mounted || _pendingSizes.isEmpty) return;
-      setState(() {
-        _extents.addAll(_pendingSizes);
-        _pendingSizes.clear();
-        _sliver = null;
-      });
-    });
+    // The sliver is already laying out this row. Correct the offsets used for
+    // jumps and the scrollbar before it estimates the total, without replacing
+    // its delegate or rebuilding neighbouring cards on each animation tick.
+    final delta = height - previous.$2;
+    _extents[post.id] = (post, height);
+    for (var i = index + 1; i < offsets.length; i++) {
+      offsets[i] += delta;
+    }
   }
 
   @override
@@ -215,7 +236,6 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
       if (_width != width) {
         _width = width;
         _extents.clear();
-        _pendingSizes.clear();
         _sliver = null;
       }
       final cached = _sliver;
@@ -267,7 +287,7 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
             final post = widget.posts[index];
             final child = _ObserveHeight(
               key: ValueKey(post.id),
-              onHeight: (height) => _recordSize(post, height),
+              onHeight: (height) => _recordSize(post, index, offsets, height),
               child: _row(
                 InteractiveDynamicPostCard(
                   key: ValueKey(post.id),
@@ -290,7 +310,7 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
           childCount: widget.posts.length,
           findChildIndexCallback: (key) =>
               key is ValueKey<String> ? indices[key.value] : null,
-          extent: offsets.last,
+          offsets: offsets,
         ),
       );
       final posts = widget.posts;
@@ -318,10 +338,10 @@ class _KnownExtentDelegate extends SliverChildBuilderDelegate {
     super.builder, {
     required super.childCount,
     required super.findChildIndexCallback,
-    required this.extent,
+    required this.offsets,
   });
 
-  final double extent;
+  final Float64List offsets;
 
   @override
   double estimateMaxScrollOffset(
@@ -329,7 +349,7 @@ class _KnownExtentDelegate extends SliverChildBuilderDelegate {
     int lastIndex,
     double leadingScrollOffset,
     double trailingScrollOffset,
-  ) => extent;
+  ) => offsets.last;
 }
 
 class _ObserveHeight extends SingleChildRenderObjectWidget {

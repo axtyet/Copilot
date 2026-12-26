@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'app_transitions.dart';
+
 typedef AppNoticeAction = ({String label, VoidCallback onPressed});
 
 /// Shows one transient notice above the app's routes.
@@ -30,29 +32,58 @@ class AppNoticeHost extends StatefulWidget {
   State<AppNoticeHost> createState() => _AppNoticeHostState();
 }
 
-class _AppNoticeHostState extends State<AppNoticeHost> {
-  Timer? _dismissTimer;
+class _AppNoticeHostState extends State<AppNoticeHost>
+    with SingleTickerProviderStateMixin {
+  static const _exitDuration = Duration(milliseconds: 90);
+  late final _progress = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 120),
+    reverseDuration: _exitDuration,
+  );
+  late final _opacity = _progress.drive(CurveTween(curve: Curves.easeOutCubic));
+  Timer? _dismissTimer, _fadeTimer;
   ({String message, AppNoticeAction? action})? _notice;
+  bool _animate = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _animate = AppTransitionScope.enabledOf(context);
+    if (!_animate && _notice != null) {
+      _fadeTimer?.cancel();
+      _progress.value = 1;
+    }
+  }
 
   void show(String message, AppNoticeAction? action) {
     _dismissTimer?.cancel();
+    _fadeTimer?.cancel();
+    final lifetime = action == null
+        ? const Duration(milliseconds: 1500)
+        : const Duration(seconds: 4);
+    if (_animate) {
+      _progress.forward(from: _notice == null ? 0 : _progress.value);
+      // Fade within the existing lifetime. The timer still owns expiry.
+      _fadeTimer = Timer(lifetime - _exitDuration, _progress.reverse);
+    } else {
+      _progress.value = 1;
+    }
     setState(() => _notice = (message: message, action: action));
-    _dismissTimer = Timer(
-      action == null
-          ? const Duration(milliseconds: 1500)
-          : const Duration(seconds: 4),
-      _dismiss,
-    );
+    _dismissTimer = Timer(lifetime, _dismiss);
   }
 
   void _dismiss() {
     _dismissTimer?.cancel();
+    _fadeTimer?.cancel();
+    _progress.stop();
     setState(() => _notice = null);
   }
 
   @override
   void dispose() {
     _dismissTimer?.cancel();
+    _fadeTimer?.cancel();
+    _progress.dispose();
     super.dispose();
   }
 
@@ -76,9 +107,8 @@ class _AppNoticeHostState extends State<AppNoticeHost> {
                   minimum: const EdgeInsets.all(16),
                   child: Align(
                     alignment: const Alignment(0, .35),
-                    child: Semantics(
-                      liveRegion: true,
-                      child: Material(
+                    child: _transition(
+                      Material(
                         color: theme.colorScheme.inverseSurface.withValues(
                           alpha: .95,
                         ),
@@ -103,6 +133,22 @@ class _AppNoticeHostState extends State<AppNoticeHost> {
       ],
     );
   }
+
+  Widget _transition(Widget child) => Semantics(
+    liveRegion: true,
+    child: FadeTransition(
+      opacity: _opacity,
+      alwaysIncludeSemantics: true,
+      child: AnimatedBuilder(
+        animation: _opacity,
+        builder: (context, child) => Transform.translate(
+          offset: Offset(0, 4 * (1 - _opacity.value)),
+          child: child,
+        ),
+        child: child,
+      ),
+    ),
+  );
 
   Widget _content(ThemeData theme, String message, AppNoticeAction? action) {
     final text = Text(

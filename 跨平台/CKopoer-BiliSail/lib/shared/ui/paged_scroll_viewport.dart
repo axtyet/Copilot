@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/presentation/workspace_activity.dart';
+import '../../core/presentation/motion_preferences.dart';
 import '../../core/presentation/television_grid_focus.dart';
 import '../../core/presentation/television_scope.dart';
 import 'scroll_floating_actions.dart';
@@ -225,6 +226,10 @@ final class _PagedScrollViewportState extends State<PagedScrollViewport> {
 
   void _toTop() {
     if (!_scrollController.hasClients) return;
+    if (shouldReduceMotion(context)) {
+      _scrollController.jumpTo(_scrollController.position.minScrollExtent);
+      return;
+    }
     unawaited(
       _scrollController.animateTo(
         _scrollController.position.minScrollExtent,
@@ -258,12 +263,15 @@ final class _PagedScrollViewportState extends State<PagedScrollViewport> {
           Positioned(
             right: 20,
             bottom: 20,
-            child: ValueListenableBuilder(
-              valueListenable: _showTop,
-              builder: (context, showTop, _) => ScrollFloatingActions(
-                refreshTooltip: widget.refreshTooltip,
-                onRefresh: _refresh,
-                onToTop: showTop ? _toTop : null,
+            child: SafeArea(
+              top: false,
+              child: ValueListenableBuilder(
+                valueListenable: _showTop,
+                builder: (context, showTop, _) => ScrollFloatingActions(
+                  refreshTooltip: widget.refreshTooltip,
+                  onRefresh: _refresh,
+                  onToTop: showTop ? _toTop : null,
+                ),
               ),
             ),
           ),

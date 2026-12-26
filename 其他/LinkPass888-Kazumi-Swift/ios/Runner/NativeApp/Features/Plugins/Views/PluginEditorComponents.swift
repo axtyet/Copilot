@@ -1,14 +1,5 @@
-//
-//  PluginEditorComponents.swift
-//  Kazumi
-//
-//  编辑器里复用的小部件：玻璃卡片容器与统一风格的输入框。
-//
-
 import SwiftUI
 
-/// 一组相关字段的卡片。
-/// LP 2026-10-24：编辑器中间这块不要液态玻璃了，换成普通卡片底色 + 一圈细描边。
 struct EditorCard<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @ViewBuilder var content: Content
@@ -29,7 +20,6 @@ struct EditorCard<Content: View>: View {
     }
 }
 
-/// 带标题的文本输入。多行时用 TextEditor，单行时用 TextField。
 struct EditorTextField: View {
     let title: String
     @Binding var text: String

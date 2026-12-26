@@ -1,0 +1,27 @@
+--- a/crates/mitm/src/pattern.rs
++++ b/crates/mitm/src/pattern.rs
+@@ -1,7 +1,7 @@
+ use std::sync::OnceLock;
+ 
+-use concord_config::mitm::{IssueKind, LineError, parses, regex_source};
+-use fancy_regex::{Captures, Regex};
++use concord_config::mitm::{IssueKind, LineError, MULTILINE, parses, regex_source};
++use fancy_regex::{Captures, Regex, RegexBuilder};
+ 
+ use crate::body::{BoundedText, Charge};
+ 
+@@ -62,7 +62,13 @@ impl Pattern {
+     fn regex(&self) -> Option<&Regex> {
+         self.regex
+             .get_or_init(|| {
+-                Regex::new(&regex_source(&self.source))
++                let mut builder = RegexBuilder::new(&regex_source(&self.source));
++                // Most of what a used pattern keeps is its lazy DFA, which pays off on a body only.
++                if !self.source.starts_with(MULTILINE) {
++                    builder.delegate_dfa_size_limit(0);
++                }
++                builder
++                    .build()
+                     .inspect_err(|err| {
+                         tracing::warn!("[MITM] {} matches nothing: {err}", self.source);
+                     })

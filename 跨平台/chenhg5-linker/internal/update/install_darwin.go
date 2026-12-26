@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 )
@@ -16,7 +15,9 @@ import (
 // the app inside is signed, accepted by Gatekeeper (notarized) and has
 // bundleID, copies it next to the DMG, and starts a detached script that
 // waits for process pid to exit, swaps the bundle (the old one comes back
-// if the copy fails) and, with relaunch, opens it. The caller then quits.
+// if the copy fails), keeps the old one as the previous copy when the disk
+// has room (PreviousDir) and, with relaunch, opens the new one. The caller
+// then quits.
 func InstallMac(dmg, bundle string, pid int, bundleID string, relaunch bool) error {
 	if !strings.HasSuffix(bundle, ".app") {
 		return errors.New("not an app bundle: " + bundle)
@@ -45,20 +46,10 @@ func InstallMac(dmg, bundle string, pid int, bundleID string, relaunch bool) err
 	if out, err := exec.Command("/usr/bin/ditto", src, staged).CombinedOutput(); err != nil {
 		return fmt.Errorf("copy: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	open := ""
-	if relaunch {
-		open = `/usr/bin/open "$B"`
-	}
+	previous := PreviousDir(filepath.Dir(dmg))
+	keep := RoomToKeep(previous, PathSize(bundle))
 	script := filepath.Join(filepath.Dir(dmg), "install.sh")
-	body := `#!/bin/sh
-B=` + quote(bundle) + `
-S=` + quote(staged) + `
-while kill -0 ` + strconv.Itoa(pid) + ` 2>/dev/null; do sleep 0.3; done
-rm -rf "$B.old"
-mv "$B" "$B.old" || exit 1
-if /usr/bin/ditto "$S" "$B"; then rm -rf "$B.old" "$S"; echo installed > "$S.done"; else rm -rf "$B"; mv "$B.old" "$B"; echo failed > "$S.done"; fi
-` + open + `
-`
+	body := macInstallScript(bundle, staged, previous, keep, pid, relaunch)
 	os.Remove(staged + ".done")
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
 		return err
@@ -67,5 +58,3 @@ if /usr/bin/ditto "$S" "$B"; then rm -rf "$B.old" "$S"; echo installed > "$S.don
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // outlives the app
 	return cmd.Start()
 }
-
-func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

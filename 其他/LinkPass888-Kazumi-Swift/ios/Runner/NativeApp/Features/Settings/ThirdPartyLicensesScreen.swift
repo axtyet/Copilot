@@ -12,17 +12,12 @@
 
 import SwiftUI
 
-/// 一份许可文本：标题、所属目录、正文。
 struct LicenseDocument: Identifiable, Hashable {
     let id: String
-    /// 分组用的目录名（bangumi-data 等），空串表示根目录。
     let group: String
-    /// 文件名，界面上的标题。
     let title: String
-    /// 包里读出来的正文；读不到时为 nil（界面上说明文件缺失，不留空白）。
     let text: String?
 
-    /// 从 bundle 的 licenses 目录里读出全部许可文本。
     static func loadAll(bundle: Bundle = .main) -> [LicenseDocument] {
         guard let root = bundle.url(forResource: "licenses", withExtension: nil) else {
             return []
@@ -40,7 +35,6 @@ struct LicenseDocument: Identifiable, Hashable {
             guard isFile else { continue }
             let relative = url.path.replacingOccurrences(of: root.path, with: "")
             let parts = relative.split(separator: "/").map(String.init)
-            // 证书本身（.pem）不是许可文本，不上列表。
             guard url.pathExtension.lowercased() != "pem" else { continue }
             let group = parts.count > 1 ? parts[0] : ""
             let name = parts.last ?? url.lastPathComponent
@@ -55,7 +49,6 @@ struct LicenseDocument: Identifiable, Hashable {
                 )
             )
         }
-        // 先按目录、再按文件名排，顺序稳定，不随文件系统变化。
         return documents.sorted {
             ($0.group, $0.title) < ($1.group, $1.title)
         }
@@ -71,7 +64,6 @@ struct ThirdPartyLicensesScreen: View {
         self.documents = documents
     }
 
-    /// 按目录分组，目录名用界面上看得懂的说法。
     private var groups: [(title: String, documents: [LicenseDocument])] {
         let titled = Dictionary(grouping: documents, by: \.group)
         let names: [String: String] = [
@@ -114,12 +106,10 @@ struct ThirdPartyLicensesScreen: View {
                             }
                         }
                     }
-                    // Colo 3532：List 的行底色显式取 groupedRow，不依赖系统动态色。
                     .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
                 }
             }
         }
-        // Colo 3532：从系统白底改为与设置首页一致的分组页底。
         .scrollContentBackground(.hidden)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("第三方许可证")
@@ -127,7 +117,6 @@ struct ThirdPartyLicensesScreen: View {
     }
 }
 
-/// 单份许可的正文。
 struct LicenseTextScreen: View {
     let document: LicenseDocument
     @Environment(\.colorScheme) private var colorScheme
@@ -139,7 +128,6 @@ struct LicenseTextScreen: View {
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
-                // Colo 3532：正文自己也要一块 groupedRow 实面，不靠在系统白底上。
                 .background(KazumiPalette.groupedRow(for: colorScheme))
         }
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())

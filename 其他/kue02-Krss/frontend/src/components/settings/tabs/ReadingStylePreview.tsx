@@ -55,6 +55,7 @@ export function ReadingStylePreview({
   legacy,
   interactive = false,
   onSelectRole,
+  showLineNumbers = false,
 }: {
   /** 原始 readingStyle（存储值）。预览会先与旧扁平键合并，保证正文/加粗与线上一致。 */
   style: ReadingStyleSettings;
@@ -70,6 +71,8 @@ export function ReadingStylePreview({
   /** 可点击选角色（设置页「按角色精修」用）。 */
   interactive?: boolean;
   onSelectRole?: (role: ReadingRole) => void;
+  /** 代码块是否显示行号（与正文 pre[data-line-numbers] 的 CSS 计数器同一套）。 */
+  showLineNumbers?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const handleClick = (event: ReactMouseEvent) => {
@@ -130,8 +133,12 @@ export function ReadingStylePreview({
         <blockquote>
           <p>引用块示例：好的排版让长文阅读更轻松。</p>
         </blockquote>
-        <pre>
-          <code>{`function demo() {\n  return "code";\n}`}</code>
+        <pre data-line-numbers={showLineNumbers ? "true" : undefined}>
+          <code>
+            <span className="line">function demo() {"{"}</span>
+            <span className="line">{'  return "code";'}</span>
+            <span className="line">{"}"}</span>
+          </code>
         </pre>
         <table>
           <thead>

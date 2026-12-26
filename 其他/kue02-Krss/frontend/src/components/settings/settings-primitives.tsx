@@ -159,7 +159,7 @@ export function SectionCard({
   inlineAction = false,
   descriptionMode = "auto",
 }: {
-  icon: ReactNode;
+  icon?: ReactNode;
   title: string;
   description?: string;
   action?: ReactNode;
@@ -199,14 +199,16 @@ export function SectionCard({
             showDescInline && !inlineAction ? "items-start" : "items-center",
           )}
         >
-          <span
-            className={cn(
-              "flex size-8 shrink-0 items-center justify-center rounded-[var(--radius)] bg-primary/10 text-primary",
-              showDescInline && !inlineAction && "mt-0.5",
-            )}
-          >
-            {icon}
-          </span>
+          {icon != null && (
+            <span
+              className={cn(
+                "flex size-8 shrink-0 items-center justify-center rounded-[var(--radius)] bg-primary/10 text-primary",
+                showDescInline && !inlineAction && "mt-0.5",
+              )}
+            >
+              {icon}
+            </span>
+          )}
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-foreground">
               {title}
@@ -225,6 +227,50 @@ export function SectionCard({
       </div>
       {children != null && <div className="px-3 py-1.5">{children}</div>}
     </section>
+  );
+}
+
+/**
+ * 草图 B 的分组：小标题（无图标、无描边头部）+ 一张 `.sheet` 卡片。
+ * 与 {@link SectionCard} 的区别：后者是带图标/描述头部的独立卡片；
+ * 这里是「分组标题 + 紧凑行卡片」的轻量组合，多个分组纵向排列。
+ */
+export function SectionGroup({
+  title,
+  children,
+  className,
+}: {
+  title: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <section className={cn("space-y-2", className)}>
+      <h2 className="px-1 text-[13.5px] font-semibold tracking-[-.005em] text-foreground">
+        {title}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+/** 草图 B 的 `.sheet`：一张描边圆角卡片，内部按行分隔。 */
+export function Sheet({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card/30 shadow-nf-sm",
+        className,
+      )}
+    >
+      {children}
+    </div>
   );
 }
 

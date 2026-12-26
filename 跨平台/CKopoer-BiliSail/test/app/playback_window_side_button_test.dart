@@ -483,6 +483,7 @@ class _Harness {
                 context, {
                 required child,
                 required playback,
+                required playbackTitle,
                 required keepPlaybackMounted,
                 required activationToken,
                 required onClose,
@@ -490,6 +491,7 @@ class _Harness {
                 required onHome,
                 required onError,
               }) => DesktopPlaybackWindow(
+                title: playbackTitle,
                 keepPlaybackMounted: keepPlaybackMounted,
                 windowFactory: createWindow,
                 activationToken: activationToken,
@@ -498,6 +500,7 @@ class _Harness {
                 playback: playback == null
                     ? null
                     : WorkspacePlaybackWindow(
+                        title: playbackTitle,
                         theme: ThemeData(),
                         shortcuts: shortcuts,
                         onBack: onBack,

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/presentation/workspace_activity.dart';
+import 'app_transitions.dart';
 
 /// Positions titles and tabs within the space left by the toolbar actions.
 class ToolbarLayout extends SingleChildLayoutDelegate {
@@ -221,12 +222,15 @@ class PageToolbar extends StatelessWidget {
                   children: [
                     ?leading,
                     Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(height: 20 / 16),
+                      child: ContentTransition.arrival(
+                        part: ArrivalPart.header,
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(height: 20 / 16),
+                        ),
                       ),
                     ),
                     ...actions,

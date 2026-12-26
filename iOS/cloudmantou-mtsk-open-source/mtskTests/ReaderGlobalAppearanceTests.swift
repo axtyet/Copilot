@@ -37,7 +37,7 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         storeA.fontSize = 19
         storeA.lineSpacing = 9
         storeA.themeIndex = 3
-        storeA.autoDarkMode = false
+        storeA.setAutoDarkMode(false, systemIsDark: false)
         storeA.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-a", systemIsDark: false))
         XCTAssertEqual(storeA.appearanceSchemeSummary, "默认")
         XCTAssertEqual(storeA.activeEditingScopeLabel, "默认设置")
@@ -167,7 +167,7 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: "tr_autoDarkModel"))
 
         // 用户显式关闭后落盘 false，重新创建与再次同步都以用户选择为准。
-        freshStore.autoDarkMode = false
+        freshStore.setAutoDarkMode(false, systemIsDark: false)
         XCTAssertFalse(freshStore.autoDarkMode)
         XCTAssertEqual(defaults.object(forKey: "tr_autoDarkModel") as? Bool, false)
 
@@ -176,14 +176,14 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         reloaded.syncStandardPreferencesFromDefaults()
         XCTAssertFalse(reloaded.autoDarkMode)
 
-        reloaded.autoDarkMode = true
+        reloaded.setAutoDarkMode(true, systemIsDark: false)
         XCTAssertTrue(reloaded.autoDarkMode)
         XCTAssertEqual(defaults.object(forKey: "tr_autoDarkModel") as? Bool, true)
     }
 
     func testAutoDarkModeUnifiedControlDoesNotCrossOverwriteLayers() async throws {
         let store = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
-        store.autoDarkMode = true
+        store.setAutoDarkMode(true, systemIsDark: false)
         XCTAssertTrue(defaults.bool(forKey: "tr_autoDarkModel"))
 
         store.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-auto", systemIsDark: false))
@@ -200,7 +200,7 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertTrue(defaults.bool(forKey: "tr_autoDarkModel"))
 
         // Toggling autoDarkMode while global scheme is active flips global mode to .system.
-        store.autoDarkMode = true
+        store.setAutoDarkMode(true, systemIsDark: false)
         XCTAssertTrue(store.autoDarkMode)
         XCTAssertTrue(store.globalOrStandardAutoDarkMode)
 
@@ -220,7 +220,7 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertFalse(store.globalOrStandardAutoDarkMode)
 
         // Turning off autoDarkMode on per-book scheme only updates per-book mode.
-        store.autoDarkMode = false
+        store.setAutoDarkMode(false, systemIsDark: false)
         XCTAssertFalse(store.autoDarkMode)
         XCTAssertTrue(defaults.bool(forKey: "tr_autoDarkModel"))
 

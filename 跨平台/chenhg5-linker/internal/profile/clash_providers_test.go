@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ proxy-groups:
 	}
 	a, b := p.Subscriptions[0], p.Subscriptions[1]
 	if a.Name != "a" || a.Interval != "24h" || a.Filter != "(?:HK)|(?:JP)" || a.Exclude != "" ||
-		!slices.Equal(a.Rename, []RenameRule{{Pattern: `^\[(.+)\]`, Replace: "$1 "}, {Pattern: "$", Replace: " (A)"}}) {
+		!reflect.DeepEqual(a.Rename, []RenameRule{{Pattern: `^\[(.+)\]`, Replace: "$1 "}, {Pattern: "$", Replace: " (A)"}}) {
 		t.Fatalf("a: %+v", a)
 	}
 	if a.UserAgent != "clash.meta" {

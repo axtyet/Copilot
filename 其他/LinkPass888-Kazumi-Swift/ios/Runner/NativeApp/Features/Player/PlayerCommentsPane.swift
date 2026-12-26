@@ -1,15 +1,5 @@
-//
-//  PlayerCommentsPane.swift
-//  Kazumi
-//
-//  从 PlayerScreen.swift 抽出：播放页评论区视图。
-//  只读现有 PlayerCommentsModel，并通过回调把选集、排序与刷新交回
-//  PlayerScreen；评论加载与排序逻辑仍留在 PlayerScreen。
-//
-
 import SwiftUI
 
-/// 评论页：默认当集（无整部番），选集与排序菜单锁住自然宽度不截字，条数紧凑单行显示。
 struct PlayerCommentsPane: View {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -118,12 +108,8 @@ struct PlayerCommentsPane: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                // 用 ScrollView 不用 List：展开回复时要喊列表滚一滚（Colo 3366），
-                // List 不给滚。分隔线照原来 List 的留法，从左缩 16。
                 ScrollViewReader { proxy in
                     ScrollView {
-                        // 必须写 alignment: .leading：LazyVStack 默认居中，整条评论（连头像）
-                        // 会被摆到屏幕中间（LP 3389 / Colo 3390）。
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(model.comments) { comment in
                                 CommentRowView(
@@ -131,7 +117,6 @@ struct PlayerCommentsPane: View {
                                     score: comment.rate > 0 ? comment.rate : nil,
                                     onExpand: { proxy.scrollTo(comment.id, anchor: .center) }
                                 )
-                                // 行自己也要铺满：不然行宽只到内容那么宽，还是会被居中。
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
                                 .id(comment.id)
@@ -151,11 +136,9 @@ struct PlayerCommentsPane: View {
                 }
             }
         }
-        // 跟选集那块一样：铺满并靠左，头部那行才不会整体被摆到中间。
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 评论页左上那颗菜单的选项：每一集一条，当前这集由系统打勾。
     private func episodeSelection() -> SystemMenuButton.Selection {
         let total = episodeCount
         guard total > 0 else { return .init(options: []) }

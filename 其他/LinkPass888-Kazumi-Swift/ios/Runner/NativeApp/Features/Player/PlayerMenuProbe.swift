@@ -1,18 +1,6 @@
-//
-//  PlayerMenuProbe.swift
-//  Kazumi
-//
-//  「系统菜单这会儿开没开」——控制层的自动隐藏要知道这件事。
-//
-
 import SwiftUI
 import UIKit
 
-/// 系统菜单（SwiftUI `Menu`）这会儿是不是开着。
-///
-/// `Menu` 不把开合状态告诉代码，控制层的自动隐藏就不知道菜单还开着，
-/// 几秒一到连菜单一起收掉（LP 2026-10-25）。这颗 app 不上架，所以直接看
-/// 系统内部那一层在不在。
 @MainActor
 enum SystemMenuProbe {
     static var isPresented: Bool {

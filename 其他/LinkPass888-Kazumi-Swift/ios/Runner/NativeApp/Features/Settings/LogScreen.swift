@@ -1,12 +1,3 @@
-//
-//  LogScreen.swift
-//  Kazumi
-//
-//  对应 lib/pages/settings 中的日志入口：把 os.Logger 的子系统日志聚合展示，
-//  方便用户反馈问题时复制。这里改用运行期日志缓冲（KazumiLogBuffer），
-//  因为 os.Logger 的日志无法被 App 自身读回。
-//
-
 import SwiftUI
 
 struct LogScreen: View {

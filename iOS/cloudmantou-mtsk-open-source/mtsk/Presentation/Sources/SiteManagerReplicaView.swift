@@ -10,7 +10,6 @@ import UniformTypeIdentifiers
 import UIKit
 
 struct SiteManagerReplicaView: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var container: DependencyContainer
     @ObservedObject var viewModel: SourceLibraryViewModel
@@ -82,7 +81,6 @@ struct SiteManagerReplicaView: View {
                     totalCount: snapshot.displayedSiteCount,
                     // 与 totalCount 同一范围（当前搜索 / 启用筛选后的结果），不会出现「共 2 个 · 已启用 169」。
                     enabledCount: snapshot.filteredSources.reduce(0) { $0 + ($1.isEnabled ? 1 : 0) },
-                    onBack: { dismiss() },
                     isImportPresented: $isImportMenuPresented,
                     onScanQRCode: { dismissImportMenuThen { isQRScannerPresented = true } },
                     onClipboardImport: { dismissImportMenuThen { importFromClipboard() } },

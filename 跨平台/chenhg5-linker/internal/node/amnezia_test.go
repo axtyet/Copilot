@@ -2,6 +2,7 @@ package node
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func TestAmneziaWGConfImports(t *testing.T) {
 		if n.Type != TypeWireGuard || n.Name != "AmneziaWG wg.example.com:51820" || n.WireGuard.Amnezia == nil {
 			t.Fatalf("%s: %s %q", name, n.Type, n.Name)
 		}
-		if *n.WireGuard.Amnezia != c.want {
+		if !reflect.DeepEqual(*n.WireGuard.Amnezia, c.want) {
 			t.Errorf("%s: settings\n got %+v\nwant %+v", name, *n.WireGuard.Amnezia, c.want)
 		}
 		if n.WireGuard.PrivateKey != tWGKey || len(n.WireGuard.Peers) != 1 {
@@ -133,7 +134,7 @@ func TestAmneziaWGClashImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Amnezia{Jc: 3, Jmin: 10, Jmax: 50, S1: 15, S2: 18, S3: 20, S4: 10, H1: "1020-1040", H2: "2", H3: "3", H4: "4", I1: "<r 12>"}
-	if n.WireGuard.Amnezia == nil || *n.WireGuard.Amnezia != want {
+	if n.WireGuard.Amnezia == nil || !reflect.DeepEqual(*n.WireGuard.Amnezia, want) {
 		t.Fatalf("settings %+v", n.WireGuard.Amnezia)
 	}
 	// And back: Clash export keeps them, numbers as numbers.
@@ -149,7 +150,7 @@ func TestAmneziaWGClashImport(t *testing.T) {
 	var again ClashProxy
 	_ = yaml.Unmarshal(b, &again)
 	n2, err := FromClash(again)
-	if err != nil || *n2.WireGuard.Amnezia != want {
+	if err != nil || !reflect.DeepEqual(*n2.WireGuard.Amnezia, want) {
 		t.Errorf("round trip: %v %+v", err, n2)
 	}
 	// No share link: wireguard:// has no AmneziaWG fields.

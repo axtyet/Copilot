@@ -1,0 +1,202 @@
+# CLI binaries are built here; Wails packages are attached after all platform jobs succeed.
+version: 2
+project_name: CloudflareBestIP
+dist: bin/release
+builds:
+  - id: cloudflarebestip-cli
+    main: ./cmd/cli
+    binary: CloudflareBestIP-cli
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+      - -buildvcs=false
+    ldflags:
+      - -s -w
+    targets:
+      - windows_amd64
+      - windows_arm64
+      - linux_amd64
+      - linux_arm64
+      - darwin_amd64
+      - darwin_arm64
+# Compress CLI binaries for Windows and Linux only.
+# Windows ARM64 currently uses NRV; UPX does not support LZMA for PE/ARM64.
+upx:
+  - enabled: true
+    ids:
+      - cloudflarebestip-cli
+    goos:
+      - windows
+      - linux
+    goarch:
+      - amd64
+    compress: best
+    lzma: true
+  - enabled: true
+    ids:
+      - cloudflarebestip-cli
+    goos:
+      - windows
+    goarch:
+      - arm64
+    compress: best
+    lzma: false
+  - enabled: true
+    ids:
+      - cloudflarebestip-cli
+    goos:
+      - linux
+    goarch:
+      - arm64
+    compress: best
+    lzma: true
+archives:
+  - id: cli-binaries
+    ids:
+      - cloudflarebestip-cli
+    formats:
+      - binary
+    name_template: >-
+      CloudflareBestIP-cli_{{ .Os }}_{{ if eq .Arch "amd64" }}x86_64{{ else }}{{ .Arch }}{{ end }}
+checksum:
+  name_template: checksums-cli.txt
+changelog:
+  use: github
+  sort: asc
+  abbrev: -1
+  format: "{{ .Message }}"
+  filters:
+    exclude:
+      - '^(?i)test(:|\()'
+      - "merge conflict"
+      - "^(?i)merge (pull request|remote-tracking branch|branch)"
+      - "^(?i)go mod tidy$"
+      - "^更新文件"
+      - '^测试(:|\()'
+  groups:
+    - title: 新功能
+      regexp: '(?i)^(feat|feature|功能|新增|新特性)(\([^)]*\))?!?:[[:space:]]*.+$'
+      order: 100
+    - title: 问题修复
+      regexp: '(?i)^(fix|bugfix|bug|修复|错误)(\([^)]*\))?!?:[[:space:]]*.+$'
+      order: 200
+    - title: 性能优化
+      regexp: '(?i)^(perf|performance|优化|性能)(\([^)]*\))?!?:[[:space:]]*.+$'
+      order: 300
+    - title: 重构与维护
+      regexp: '(?i)^(refactor|重构|chore|维护)(\([^)]*\))?!?:[[:space:]]*.+$'
+      order: 400
+    - title: 配置与依赖
+      regexp: '(?i)^(config|配置|deps|依赖|dependency)(\([^)]*\))?!?:[[:space:]]*.+$'
+      order: 500
+    - title: 文档更新
+      regexp: '(?i)^(docs?|documentation|文档|说明|注释)(\([^)]*\))?!?:[[:space:]]*.+$'
+      order: 600
+    - title: 构建与 CI
+      regexp: '(?i)^(build|ci|构建|持续集成)(\([^)]*\))?!?:[[:space:]]*.+$'
+      order: 700
+    - title: 测试
+      regexp: '(?i)^(test|测试|单元测试|集成测试)(\([^)]*\))?!?:[[:space:]]*.+$'
+      order: 800
+    - title: 其他更新
+      order: 9999
+release:
+  name_template: "{{ .Tag }}"
+  prerelease: auto
+  mode: replace
+  preflight:
+    fail_on_error: true
+  header: |
+    CloudflareBestIP 是 Cloudflare IP 优选与网络测速工具。本次发布包含桌面 GUI、Android、iOS 和 CLI 构建包。
+
+
+  footer: |
+    ## iOS 安装说明
+
+    默认 IPA 不能直接安装。请使用自己的 Apple ID/证书进行侧载，或根据设备系统版本选择 TrollStore 等兼容方案。安装方式和注意事项见 [iOS 安装指南](https://github.com/sinspired/CloudflareBestIP/blob/main/docs/ios-signing.md)。
+
+    ## 快捷下载
+
+    ![GitHub Downloads](https://img.shields.io/github/downloads/sinspired/CloudflareBestIP/{{ .Tag }}/total?logo=github&label=当前版本下载次数&labelColor=black&color=green)
+
+    <div align="left">
+    <table>
+    <thead align="left">
+    <tr>
+    <th>OS</th>
+    <th>Download</th>
+    </tr>
+    </thead>
+    <tbody align="left">
+    <tr>
+    <td rowspan="2">Windows</td>
+    <td>
+    <a href="https://github.com/sinspired/CloudflareBestIP/releases/download/{{ .Tag }}/CloudflareBestIP-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2d7d9a.svg?logo=windows11"></a>
+    <br>
+    <a href="https://github.com/sinspired/CloudflareBestIP/releases/download/{{ .Tag }}/CloudflareBestIP-windows-amd64.exe"><img src="https://img.shields.io/badge/Portable-x64-2d7d9a.svg?logo=windows11"></a>
+    </td>
+    </tr>
+    <tr>
+    <td>
+    <a href="https://github.com/sinspired/CloudflareBestIP/releases/download/{{ .Tag }}/CloudflareBestIP-windows-arm64-setup.exe"><img src="https://img.shields.io/badge/Setup-ARM64-2d7d9a.svg?logo=windows11"></a>
+    <br>
+    <a href="https://github.com/sinspired/CloudflareBestIP/releases/download/{{ .Tag }}/CloudflareBestIP-windows-arm64.exe"><img src="https://img.shields.io/badge/Portable-ARM64-2d7d9a.svg?logo=windows11"></a>
+    </td>
+    </tr>
+    <tr>
+    <td rowspan="2">macOS</td>
+    <td>
+    <a href="https://github.com/sinspired/CloudflareBestIP/releases/download/{{ .Tag }}/CloudflareBestIP-macos-arm64.app.zip"><img src="https://img.shields.io/badge/App-Apple%20Silicon-000000.svg?logo=apple"></a>
+    </td>
+    </tr>
+    <tr>
+    <td>
+    <a href="https://github.com/sinspired/CloudflareBestIP/releases/download/{{ .Tag }}/CloudflareBestIP-macos-amd64.app.zip"><img src="https://img.shields.io/badge/App-Intel%20x64-00A9E0.svg?logo=apple"></a>
+    </td>
+    </tr>
+    <tr>
+    <td rowspan="2">Linux</td>
+    <td>
+    <a href="https://github.com/sinspired/CloudflareBestIP/releases/download/{{ .Tag }}/CloudflareBestIP-linux-amd64.tar.gz"><img src="https://img.shields.io/badge/TAR.GZ-x64-f84e29.svg?logo=linux"></a>
+    <br>
+    <a href="https://github.com/sinspired/CloudflareBestIP/releases/download/{{ .Tag }}/CloudflareBestIP-linux-amd64.deb"><img src="https://img.shields.io/badge/DEB-x64-FF9966.svg?logo=debian"></a>
+    </td>
+    </tr>
+    <tr>
+    <td>
+    <a href="https://github.com/sinspired/CloudflareBestIP/releases/download/{{ .Tag }}/CloudflareBestIP-linux-arm64.tar.gz"><img src="https://img.shields.io/badge/TAR.GZ-arm64-f84e29.svg?logo=linux"></a>
+    <br>
+    <a href="https://github.com/sinspired/CloudflareBestIP/releases/download/{{ .Tag }}/CloudflareBestIP-linux-arm64.deb"><img src="https://img.shields.io/badge/DEB-arm64-45bf55.svg?logo=debian"></a>
+    </td>
+    </tr>
+    <tr>
+    <td rowspan="2">Android</td>
+    <td>
+    <a href="https://github.com/sinspired/CloudflareBestIP/releases/download/{{ .Tag }}/CloudflareBestIP-android-arm64-v8a.apk"><img src="https://img.shields.io/badge/APK-ARMv8-168039.svg?logo=android"></a>
+    </td>
+    </tr>
+    <tr>
+    <td>
+    <a href="https://github.com/sinspired/CloudflareBestIP/releases/download/{{ .Tag }}/CloudflareBestIP-android-x86_64.apk"><img src="https://img.shields.io/badge/APK-x64-0071C5.svg?logo=android"></a>
+    </td>
+    </tr>
+    <tr>
+    <td>iOS</td>
+    <td>
+    <a href="https://github.com/sinspired/CloudflareBestIP/releases/download/{{ .Tag }}/CloudflareBestIP-ios-device-unsigned.ipa"><img src="https://img.shields.io/badge/IPA-Unsigned-555555.svg?logo=apple"></a>
+    </td>
+    </tr>
+    </tbody>
+    </table>
+    </div>
+
+    ## 完整更新记录
+
+    {{ if .PreviousTag }}
+    [查看 {{ .PreviousTag }} 到 {{ .Tag }} 的完整变更](https://github.com/sinspired/CloudflareBestIP/compare/{{ .PreviousTag }}...{{ .Tag }})
+    {{ else }}
+    首次发布。
+    {{ end }}
+  extra_files:
+    - glob: bin/release-assets/*

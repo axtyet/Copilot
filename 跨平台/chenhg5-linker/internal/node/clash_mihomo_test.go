@@ -59,3 +59,50 @@ proxies:
 		t.Errorf("ss got tls: %+v", got["ss"].TLS)
 	}
 }
+
+// mihomo's fingerprint pins the server's certificate (an AnyTLS subscription with a cover SNI): it
+// is kept in either form tools print it, and written back to Clash; a
+// value that is not a SHA-256 is left out, and client-fingerprint stays
+// the uTLS fingerprint.
+func TestClashCertificateFingerprint(t *testing.T) {
+	const pin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	colons := "01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF"
+	for _, tc := range []struct{ fingerprint, want string }{
+		{pin, pin},
+		{colons, pin},
+		{strings.ToUpper(pin), pin},
+		{"", ""},
+		{"chrome", ""},
+		{"0123", ""},
+	} {
+		n, err := FromClash(ClashProxy{"name": "A", "type": "anytls", "server": "a.example.com", "port": 443, "password": "pw",
+			"sni": "addons.mozilla.org", "client-fingerprint": "chrome", "fingerprint": tc.fingerprint})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n.TLS.CertSHA256 != tc.want || n.TLS.Fingerprint != "chrome" || n.TLS.SNI != "addons.mozilla.org" {
+			t.Fatalf("fingerprint %q: %+v", tc.fingerprint, *n.TLS)
+		}
+	}
+	n, _ := FromClash(ClashProxy{"name": "A", "type": "anytls", "server": "a.example.com", "port": 443, "password": "pw", "fingerprint": pin})
+	p, err := ToClash(*n)
+	if err != nil || p["fingerprint"] != pin {
+		t.Fatalf("export: %v %v", p, err)
+	}
+	// Share links carry it as Xray's pcs (Hysteria 2: pinSHA256), and
+	// read it back.
+	link, warns, err := ShareURI(*n)
+	if err != nil || len(warns) != 0 || !strings.Contains(link, "pcs="+pin) {
+		t.Fatalf("share link %q: %v %v", link, warns, err)
+	}
+	for _, l := range []string{link, "hysteria2://pw@h.example.com:443?pinSHA256=" + colons + "#H", "anytls://pw@a.example.com:443?pcs=zz," + pin + "#A"} {
+		back, err := ParseURI(l)
+		if err != nil || back.TLS.CertSHA256 != pin {
+			t.Fatalf("%s: %+v %v", l, back, err)
+		}
+	}
+	n.TLS.CertSHA256 = "zz"
+	if err := n.Validate(); err == nil {
+		t.Fatal("a pin that is not hex validates")
+	}
+}

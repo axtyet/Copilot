@@ -1,15 +1,5 @@
-//
-//  ApiRuleConfig.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/plugins/api_rule_config.dart。
-//  字段默认值、normalize 规则、以及"非默认配置也要随规则持久化"的条件序列化
-//  均与原实现一致，保证规则文件可双向兼容。
-//
-
 import Foundation
 
-/// 规则模式（xpath / api）。
 enum RuleMode: String, Sendable {
     case xpath
     case api
@@ -42,7 +32,6 @@ enum ApiChapterFormat: String, Sendable {
     }
 }
 
-/// API 请求模板。
 struct ApiRequestConfig: Hashable, Sendable {
     var method: String = "GET"
     var url: String = ""
@@ -96,14 +85,12 @@ struct ApiRequestConfig: Hashable, Sendable {
         return object
     }
 }
-/// 搜索结果映射（JSONPath）。
 struct ApiSearchConfig: Hashable, Sendable {
     var request: ApiRequestConfig
     var listPath: String
     var namePath: String
     var sourcePath: String
 
-    /// 详情页地址模板，用 `@source` 替换；为空时保留原值。
     var sourceTemplate: String
 
     init(
@@ -143,7 +130,6 @@ struct ApiSearchConfig: Hashable, Sendable {
     }
 }
 
-/// 最终播放页地址模板（配合响应变量与集数下标）。
 struct ApiEpisodePageConfig: Hashable, Sendable {
     var url: String = ""
     var query: [String: JSONValue] = [:]
@@ -159,29 +145,24 @@ struct ApiEpisodePageConfig: Hashable, Sendable {
     }
 }
 
-/// 剧集列表映射。
 struct ApiChapterConfig: Hashable, Sendable {
     var request: ApiRequestConfig
     var format: ApiChapterFormat
 
-    // nested 形态
     var roadsPath: String
     var roadNamePath: String
     var episodesPath: String
     var episodeNamePath: String
     var episodeUrlPath: String
 
-    // delimited 形态
     var roadNamesPath: String
     var roadEpisodesPath: String
     var roadSeparator: String
     var episodeSeparator: String
     var fieldSeparator: String
 
-    /// 章节响应上的具名 JSONPath 捕获，作为模板变量暴露给 episodePage。
     var variables: [String: String]
 
-    /// 用模板构造播放页地址，替代响应中的 URL。
     var episodePage: ApiEpisodePageConfig?
 
     init(
@@ -243,8 +224,6 @@ struct ApiChapterConfig: Hashable, Sendable {
         )
     }
 
-    /// nested 侧是否有任一字段偏离默认值。持久化会重写整张规则表，
-    /// 因此未被选中的一侧只要自定义过就必须保留。
     var hasNestedConfig: Bool {
         roadsPath != "$.data.roads[*]" ||
             roadNamePath != "$.name" ||

@@ -34,7 +34,8 @@ enum AppSkinColorRole: Int, CaseIterable, Sendable {
     case inkText, inkTextSecondary, inkTextTertiary
     case inkHairline, inkOutline
     case inkAccent, inkAccentSoft, inkDanger
-    case inkDrawerTop, inkDrawerBottom, inkDrawerCard, inkDrawerHairline, inkDrawerText
+    // 抽屉色板：墨色渐变上下色、分组卡片、卡片描边、行分隔线与文字。
+    case inkDrawerTop, inkDrawerBottom, inkDrawerCard, inkDrawerStroke, inkDrawerHairline, inkDrawerText
     case inkChromeForeground, inkChromePaperBar, inkChromeGlassTint, inkChromeWell, inkChromeRim
 
     // MARK: 跨皮肤页面色
@@ -177,6 +178,7 @@ extension AppSkinPalette {
         case .inkDrawerTop: return .color(InkPaperRaw.drawerTop)
         case .inkDrawerBottom: return .color(InkPaperRaw.drawerBottom)
         case .inkDrawerCard: return .color(InkPaperRaw.drawerCard)
+        case .inkDrawerStroke: return .color(InkPaperRaw.drawerStroke)
         case .inkDrawerHairline: return .color(InkPaperRaw.drawerHairline)
         case .inkDrawerText: return .color(InkPaperRaw.drawerText)
         case .inkChromeForeground: return .ui(InkChromeRaw.foreground)
@@ -233,7 +235,7 @@ extension AppSkinPalette {
 
         case .inkCanvas, .inkSurface, .inkFill, .inkText, .inkTextSecondary, .inkTextTertiary,
              .inkHairline, .inkOutline, .inkAccent, .inkAccentSoft, .inkDanger,
-             .inkDrawerTop, .inkDrawerBottom, .inkDrawerCard, .inkDrawerHairline, .inkDrawerText,
+             .inkDrawerTop, .inkDrawerBottom, .inkDrawerCard, .inkDrawerStroke, .inkDrawerHairline, .inkDrawerText,
              .inkChromeForeground, .inkChromePaperBar, .inkChromeGlassTint, .inkChromeWell, .inkChromeRim:
             preconditionFailure("handled by inkRaw")
         }
@@ -280,7 +282,7 @@ extension AppSkinPalette {
 
         case .inkCanvas, .inkSurface, .inkFill, .inkText, .inkTextSecondary, .inkTextTertiary,
              .inkHairline, .inkOutline, .inkAccent, .inkAccentSoft, .inkDanger,
-             .inkDrawerTop, .inkDrawerBottom, .inkDrawerCard, .inkDrawerHairline, .inkDrawerText,
+             .inkDrawerTop, .inkDrawerBottom, .inkDrawerCard, .inkDrawerStroke, .inkDrawerHairline, .inkDrawerText,
              .inkChromeForeground, .inkChromePaperBar, .inkChromeGlassTint, .inkChromeWell, .inkChromeRim:
             preconditionFailure("handled by inkRaw")
         }

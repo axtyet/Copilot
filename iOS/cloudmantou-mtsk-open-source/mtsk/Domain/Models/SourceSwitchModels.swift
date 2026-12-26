@@ -434,13 +434,10 @@ func bookAuthorMatchText(_ value: String?) -> String {
     return normalizedBookMatchText(stripped)
 }
 
+/// 书名/作者匹配文本：繁转简、全角转半角后只留字母数字。
+/// 换源、目录与章节定位、封面匹配、阅读过滤范围共用；与搜索侧共用 `TextMatchNormalizer.matchKey`。
 func normalizedBookMatchText(_ value: String?) -> String {
-    guard let value else { return "" }
-    return (value.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? value)
-        .lowercased()
-        .filter { character in
-            character.isLetter || character.isNumber
-        }
+    TextMatchNormalizer.matchKey(value)
 }
 
 extension BookDetailModel {

@@ -1,24 +1,6 @@
-//
-//  RelatedAnimeChain.swift
-//  Kazumi
-//
-//  1:1 移植 lib/modules/bangumi/bangumi_relation.dart 的
-//  selectRelatedAnime / resolveRelatedAnimeChain。
-//
-//  原版详情页的「关联」不是把接口返回的关系原样铺开：
-//    1. 先只保留 type == 2（动画）、去掉自己、按 id 去重；
-//    2. 再沿着「前传 / 续集」逐层往上/往下走，最多 12 层、最多 20 次请求，
-//       把整条主线都串起来；
-//    3. 每个条目显示的关系名不是接口给的原文，而是**遍历出来的方向**
-//       —— 所以「动画 / 书籍」这类原始标签会被换成「前传 / 续集」。
-//
-//  结果顺序：前传（由远及近）→ 续集（由近及远）→ 其余动画关联。
-//
-
 import Foundation
 
 enum RelatedAnimeChain {
-    /// 与 Dart 的 bangumiPrequelRelation / bangumiSequelRelation 一致。
     static let prequel = String(localized: "前传")
     static let sequel = String(localized: "续集")
     static let mainlineRelations: Set<String> = [prequel, sequel]
@@ -28,7 +10,6 @@ enum RelatedAnimeChain {
         let direction: String
     }
 
-    /// 只保留动画、去掉自己、按 id 去重（对应 selectRelatedAnime）。
     static func selectRelatedAnime(
         _ relations: [BangumiRelationItem],
         currentSubjectID: Int
@@ -45,7 +26,6 @@ enum RelatedAnimeChain {
         return result
     }
 
-    /// 串出整条前传 / 续集主线（对应 resolveRelatedAnimeChain）。
     static func resolve(
         currentSubjectID: Int,
         maxDepth: Int = 12,

@@ -36,6 +36,7 @@ import {
 } from "@/components/entry-list/scroll-key";
 import { PictureMasonry, Lightbox } from "@/components/picture-masonry";
 import { VideoGrid, VideoDetail } from "@/components/video";
+import { MiniVideoPlayer } from "@/components/video/MiniVideoPlayer";
 import { PodcastList, PodcastDetail, MiniPodcastPlayer } from "@/components/podcast";
 import { RecommendedDetail } from "@/components/recommend/RecommendedDetail";
 import { MobileTabBar } from "@/components/mobile/MobileTabBar";
@@ -104,8 +105,6 @@ import {
   applyAccentColorToDocument,
   applyQuoteStyleToDocument,
   applyComponentRadiusToDocument,
-  applyFieldRadiusToDocument,
-  applyIconRadiusToDocument,
   applyReduceMotionToDocument,
   applyUiScaleToDocument,
   applyUiFontToDocument,
@@ -559,10 +558,8 @@ function AuthenticatedApp() {
     applyQuoteStyleToDocument(quoteStyle);
   }, [quoteStyle]);
 
-  // 18 批：圆角（设置 → 外观 → 形状）—— 组件 / 表单 / 订阅图标 三个旋钮
+  // 形状 · 圆角（设置 → 外观 → 形状）：单一旋钮，组件 / 表单 / 订阅图标一起落
   const componentRadius = useUISettingKey("componentRadius");
-  const fieldRadius = useUISettingKey("fieldRadius");
-  const iconRadius = useUISettingKey("iconRadius");
 
   // 主题色（设置 → 外观 → 主题 → 主题色）：null = 跟随主题
   const accentColor = useUISettingKey("accentColor");
@@ -601,18 +598,11 @@ function AuthenticatedApp() {
     [],
   );
 
-  // 18 批：圆角（组件 / 表单 / 订阅图标 三个旋钮），落 <html> 上的 CSS 变量；默认档把变量摘掉
+  // 形状 · 圆角基准（0–24px，默认 8）：写 --radius / --ui-icon-radius + data 属性；
+  // 表单保留 HeroUI 原生 ×1.5，按钮保留原生 ×3（默认 8px → 24px 旧版默认观感）
   useEffect(() => {
     applyComponentRadiusToDocument(componentRadius);
   }, [componentRadius]);
-
-  useEffect(() => {
-    applyFieldRadiusToDocument(fieldRadius);
-  }, [fieldRadius]);
-
-  useEffect(() => {
-    applyIconRadiusToDocument(iconRadius);
-  }, [iconRadius]);
 
   /**
    * 12-7：即时型设置项（开关 / 数量 / 下拉）改一下就落库，这里给一句「已保存」。
@@ -695,15 +685,9 @@ function AuthenticatedApp() {
     locked: usesMobileDocumentScroll && mobileView === "detail",
   });
 
-  // 28-3：文章视图的「悬停大图」档 —— 未选中条目时整块收起第三栏（用户：
-  // 「默认是不显示第三栏的，我们点击条目之后，第三栏才像 Nextflux 一样推进来」）。
-  // 只作用于 article + hover，其它视图/档位不受影响。
-  const articleLayout = useUISettingKey("articleLayout");
-  const isArticleHoverLayout =
-    contentType === "article" && articleLayout === "hover";
-  /* 实验布局批：正文覆盖第二栏（articleCoverList）+ rows 列表布局。
-     覆盖模式下未选中时第三栏不占位（条目栏吃满，仿 Inoreader 列表模式），
-     选中后正文浮层从方向侧盖住条目栏。 */
+  // 实验布局批：正文覆盖第二栏（articleCoverList）+ rows 列表布局。
+  // 覆盖模式下未选中时第三栏不占位（条目栏吃满，仿 Inoreader 列表模式），
+  // 选中后正文浮层从方向侧盖住条目栏。
   const articleCoverList = useUISettingKey("articleCoverList");
   const isArticleCoverLayout = contentType === "article" && articleCoverList;
   /**
@@ -1110,6 +1094,7 @@ function AuthenticatedApp() {
               onSelectFavorite={(id) => selectFavorite(id)}
               onOpenSources={handleOpenFavoriteSources}
               isMobile
+              isActive={mobileView !== "detail"}
               onMenuClick={openSidebar}
             />
           </section>
@@ -1158,6 +1143,7 @@ function AuthenticatedApp() {
             onToggleUnreadOnly={toggleUnreadOnly}
             onMarkAllRead={handleMarkAllRead}
             isMobile
+            isActive={mobileView !== "detail"}
             onMenuClick={openSidebar}
             onSelectFeedFromEntry={handleJumpToFeed}
             feedJumpBackHref={jumpBackHref}
@@ -1814,9 +1800,7 @@ function AuthenticatedApp() {
         list={desktopEntryList}
         content={entryContent}
         showSidebar={showSidebar}
-        hideContent={
-          (isArticleHoverLayout || isArticleCoverLayout) && !selectedEntryId
-        }
+        hideContent={isArticleCoverLayout && !selectedEntryId}
         coverList={isArticleCoverLayout}
         /* 「向下」合列：没有第三栏，正文由列表自己接在末尾（共用一条滚动条） */
         inlineContent={isArticleInlineLayout}
@@ -1892,6 +1876,7 @@ function AppContent() {
       <>
         <AuthenticatedApp />
         <MiniPodcastPlayer />
+        <MiniVideoPlayer />
         <UpdateChecker />
         <UpdateDetailsDialog />
       </>

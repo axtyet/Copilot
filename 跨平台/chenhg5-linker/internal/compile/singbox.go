@@ -78,6 +78,9 @@ const TypeSmart = core.TypeSmart
 // TypeAmneziaWG is a WireGuard line with AmneziaWG settings.
 const TypeAmneziaWG = core.TypeAmneziaWG
 
+// TypeAnyTLS is an AnyTLS line that pins its server's certificate.
+const TypeAnyTLS = core.TypeAnyTLS
+
 // TypeTailscaleDNS queries an external Tailscale client's Quad100 resolver
 // through a verified interface. Only Linker's embedded core implements it.
 const TypeTailscaleDNS = core.TypeTailscaleDNS
@@ -180,6 +183,17 @@ type Options struct {
 	// wildcard socket cannot ask only other devices for a password, and
 	// a wildcard and a loopback socket on one port collide on Linux).
 	LANAddrs []netip.Addr
+	// SelfUID is the Android app's own uid (the core runs in its
+	// process): with per-app VPN in include mode, Linker's own traffic
+	// still goes through its VPN. 0 elsewhere.
+	SelfUID int
+	// LANSources are the on-link prefixes of this computer's networks
+	// (an Ethernet's or Wi-Fi's IPv4 subnet and IPv6 /64s), for a
+	// profile with allow_lan and no LAN password: devices there may use
+	// the proxy ports besides the private ranges every network has
+	// (LocalSourceRanges). The daemon recomputes them when the network
+	// changes.
+	LANSources []netip.Prefix
 	// Network is the same physical-network snapshot used by network policies.
 	Network *netinfo.Snapshot
 	// Selected maps select-group name to the member the user picked.
@@ -236,6 +250,10 @@ type Options struct {
 	// warning), for a core that does not run them (a Linker Helper built
 	// without them, or too old to know them).
 	NoXHTTP bool
+	// NoCertificatePin compiles AnyTLS lines that pin their server's
+	// certificate as plain AnyTLS lines (with a warning), for a core that
+	// does not know TypeAnyTLS (an older Linker Helper).
+	NoCertificatePin bool
 	// Self are the paths of Linker's own executable (the app or the
 	// daemon, the CLI is the same file). With IPv6 off in enhanced mode
 	// its own connections are not refused: IPv6 off is for the apps, and
@@ -344,6 +362,9 @@ type compiler struct {
 	// lanTags are the password-protected LAN inbounds of each proxy
 	// port's inbound (lanInbounds), by that inbound's tag.
 	lanTags map[string][]string
+	// lanOpen are the proxy inbounds allow_lan opens without a password:
+	// they take connections from local networks only (lanSourceRule).
+	lanOpen []string
 	// ruleSets are the route rule sets that route and DNS rules use.
 	ruleSets []any
 	haveSet  map[string]bool
@@ -473,6 +494,12 @@ func (c *compiler) run() (*Result, error) {
 			}
 			if c.opt.Platform == PlatformAndroid {
 				unbatchedWireGuard(nc.Endpoint)
+			}
+			if c.opt.NoCertificatePin && len(nc.Outbounds) > 0 && nc.Outbounds[0]["type"] == TypeAnyTLS {
+				o := nc.Outbounds[0]
+				o["type"] = "anytls"
+				delete(o, "certificate_sha256")
+				c.warn("node %q: the Linker Helper does not check certificate fingerprints (update it); until then the line checks the server's certificate as usual, and may not connect", n.Name)
 			}
 		}
 		for _, w := range nc.Warnings {
@@ -741,6 +768,12 @@ func (c *compiler) inbounds() ([]any, error) {
 		}
 		ins = append(ins, obj{"type": x.typ, "tag": x.tag, "listen": h, "listen_port": p})
 		lan = append(lan, c.lanInbounds(x.typ, x.tag, p)...)
+		if c.r.AllowLAN && !lanAuth {
+			c.lanOpen = append(c.lanOpen, x.tag)
+		}
+	}
+	if c.r.AllowLAN && !lanAuth {
+		c.lanOpen = append([]string{TagMixedIn}, c.lanOpen...)
 	}
 	ins = append(ins, lan...)
 	if lanAuth && c.r.LANAuth.Password == "" {
@@ -863,6 +896,73 @@ func LANInboundTag(base string, i int) string { return fmt.Sprintf("%s-lan-%d", 
 // lan_auth, or while its password is missing (a restored public backup):
 // then devices on the network cannot connect, rather than connect without
 // a password.
+// LocalSourceRanges are the sources every network may use the proxy ports
+// from when allow_lan opens them without a password, besides the on-link
+// prefixes of this computer's own networks (Options.LANSources):
+// loopback, the private IPv4 ranges, IPv4 link-local, carrier-grade NAT
+// (100.64.0.0/10, also Tailscale's), IPv6 unique-local (Tailscale's among
+// them) and link-local.
+var LocalSourceRanges = []netip.Prefix{
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+}
+
+// lanSourceRule refuses connections to the proxy ports allow_lan opens
+// without a password from anywhere but a local network: on a computer
+// with a public address (an IPv6 one, as most have now) and no inbound
+// firewall, a port listening on every address is otherwise reachable
+// from far beyond the LAN. nil when there is no such port.
+func (c *compiler) lanSourceRule() obj {
+	if len(c.lanOpen) == 0 {
+		return nil
+	}
+	var cidrs []string
+	seen := map[netip.Prefix]bool{}
+	add := func(p netip.Prefix) {
+		ps := []netip.Prefix{p}
+		if p.Addr().Is4() {
+			// An IPv4 device reaching a dual-stack socket ("::") may
+			// show as an IPv4-mapped IPv6 address.
+			ps = append(ps, netip.PrefixFrom(netip.AddrFrom16(p.Addr().As16()), p.Bits()+96))
+		}
+		for _, p := range ps {
+			if !seen[p] {
+				seen[p] = true
+				cidrs = append(cidrs, p.String())
+			}
+		}
+	}
+	for _, p := range LocalSourceRanges {
+		add(p)
+	}
+	for _, p := range c.opt.LANSources {
+		if p.IsValid() && !coveredBy(p, LocalSourceRanges) {
+			add(p.Masked())
+		}
+	}
+	return obj{"type": "logical", "mode": "and", "rules": []any{
+		obj{"inbound": append([]string(nil), c.lanOpen...)},
+		obj{"source_ip_cidr": cidrs, "invert": true},
+	}, "action": "reject"}
+}
+
+// coveredBy: p lies inside one of ranges.
+func coveredBy(p netip.Prefix, ranges []netip.Prefix) bool {
+	for _, r := range ranges {
+		if r.Bits() <= p.Bits() && r.Contains(p.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *compiler) lanInbounds(typ, base string, port int) []any {
 	a := c.r.LANAuth
 	if !c.r.AllowLAN || a == nil || a.Password == "" {
@@ -979,6 +1079,42 @@ func policyAction(policy string) obj {
 // VPN's included routes and the excluded addresses its excluded routes.
 // There is no strict_route (the system does the routing) and no local
 // proxy port.
+// OwnerOutsideUser is a marker for the core: a rule with only it as
+// user_id matches a connection on the TUN whose app is unknown or belongs
+// to another Android user (a work profile, Private Space), which the core
+// works out itself (core/singbox). No app has this uid.
+const OwnerOutsideUser = -1
+
+// androidOwnerRules make the TUN take only the apps the per-app setting
+// puts in the VPN. Every connection's app is known (find_process: the
+// VpnService asks the system), so the core checks it: an app left out
+// (exclude), or not listed (include; Linker itself always goes through),
+// and an app of another Android user or that the system cannot name, is
+// refused. DNS is answered before this (hijack-dns), so name lookups are
+// unaffected.
+func (c *compiler) androidOwnerRules() []any {
+	if !c.android() {
+		return nil
+	}
+	var rules []any
+	if a := c.r.Android; a != nil && len(a.Apps) > 0 {
+		apps := append([]string(nil), a.Apps...)
+		switch a.PerApp {
+		case profile.PerAppExclude:
+			rules = append(rules, obj{"inbound": TagTUNIn, "package_name": apps, "action": "reject"})
+		case profile.PerAppInclude:
+			if c.opt.SelfUID > 0 {
+				rules = append(rules, obj{"type": "logical", "mode": "and", "rules": []any{
+					obj{"inbound": TagTUNIn},
+					obj{"package_name": apps, "invert": true},
+					obj{"user_id": []int{c.opt.SelfUID}, "invert": true},
+				}, "action": "reject"})
+			}
+		}
+	}
+	return append(rules, obj{"inbound": TagTUNIn, "user_id": []int{OwnerOutsideUser}, "action": "reject"})
+}
+
 func (c *compiler) mobileInbounds() []any {
 	addrs := []string{TUNIPv4Address + "/30", TUNIPv6Address + "/126"}
 	if c.opt.TUNIPv4Only {
@@ -1019,6 +1155,11 @@ func (c *compiler) mobileInbounds() []any {
 func (c *compiler) route() (obj, error) {
 	r := c.r
 	var rules []any
+	if rule := c.lanSourceRule(); rule != nil {
+		// First of all: a port open to the network without a password
+		// takes connections from local networks only.
+		rules = append(rules, rule)
+	}
 	if c.ipv6Off() {
 		// IPv6 off: refuse connections to public IPv6 first, before
 		// sniffing. Enhanced mode checks each new connection with the
@@ -1044,6 +1185,7 @@ func (c *compiler) route() (obj, error) {
 	if (r.TUN && c.opt.TUNDNS != "") || r.GatewayOn() {
 		rules = append(rules, obj{"inbound": TagDNSIn, "action": "hijack-dns"})
 	}
+	rules = append(rules, c.androidOwnerRules()...)
 	rules = append(rules, c.lanGatewayRules()...)
 	if r.GatewayOn() && len(r.Gateway.ExcludeMAC) > 0 {
 		// Devices left alone connect directly, whatever the rules say.
@@ -1715,11 +1857,31 @@ func NodeConfig(n node.Node) (*NodeObjects, error) {
 		res.Endpoint = wireGuardEndpoint(n)
 		return res, nil
 	}
+	if t := n.TLS; t != nil && t.Enabled && !node.TakesTLS(n.Type) {
+		if n.Type == node.TypeSOCKS {
+			// Without TLS its credentials and traffic would go in the clear:
+			// it refuses connections, and the rest of the profile works.
+			res.Outbounds = append(res.Outbounds, obj{"type": "block", "tag": n.Name})
+			res.Warnings = append(res.Warnings, "is a SOCKS5 line over TLS, which Linker can't connect with; it refuses connections")
+			return res, nil
+		}
+		res.Warnings = append(res.Warnings, fmt.Sprintf("%s lines don't run over TLS; its tls settings are left out", n.Type))
+	}
 	o, err := Outbound(n)
 	if err != nil {
 		return nil, err
 	}
 	res.Outbounds = append(res.Outbounds, o)
+	if t := n.TLS; t != nil && t.Enabled && t.CertSHA256 != "" {
+		if n.Type == node.TypeAnyTLS && t.Reality == nil {
+			// sing-box 1.14 has no certificate pin: Linker's AnyTLS outbound
+			// checks it (core/singbox/anytls.go).
+			o["type"] = TypeAnyTLS
+			o["certificate_sha256"] = []string{t.CertSHA256}
+		} else {
+			res.Warnings = append(res.Warnings, "its certificate fingerprint is checked on AnyTLS lines only for now; this line checks the server's certificate as usual")
+		}
+	}
 	if st := n.ShadowTLS; st != nil {
 		// ShadowTLS carries the shadowsocks stream: the ss outbound dials
 		// through it, and it connects to the server.
@@ -2076,7 +2238,10 @@ func Outbound(n node.Node) (obj, error) {
 	default:
 		return nil, fmt.Errorf("node %q: unsupported type %q", n.Name, n.Type)
 	}
-	if n.TLS != nil && n.TLS.Enabled {
+	// Only types whose outbound takes tls get it: sing-box refuses an
+	// unknown field, and one such line would stop the whole profile.
+	// NodeConfig deals with the others.
+	if n.TLS != nil && n.TLS.Enabled && node.TakesTLS(n.Type) {
 		o["tls"] = tlsOptions(n)
 	}
 	if n.Transport != nil {

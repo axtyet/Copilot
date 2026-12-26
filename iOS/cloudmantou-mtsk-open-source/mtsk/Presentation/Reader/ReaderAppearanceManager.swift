@@ -93,7 +93,9 @@ enum ReaderAppearanceManagerMode: String, Identifiable {
 
 struct ReaderAppearanceManager: View {
     @Binding var fontName: String
-    @Binding var themeIndex: Int
+    let preferences: ReaderPreferencesStore
+    /// 当前生效明暗：导入纯色主题时只落到对应模式的主题槽。
+    let isDark: Bool
     var mode: ReaderAppearanceManagerMode = .fonts
     @ObservedObject private var library = ReaderAppearanceLibrary.shared
     @Environment(\.dismiss) private var dismiss
@@ -266,7 +268,7 @@ struct ReaderAppearanceManager: View {
                 fontName = font.postScriptName
             case .theme:
                 let theme = try await library.importTheme(url)
-                themeIndex = theme.storageIndex
+                try await applyImportedTheme(theme)
             case .image:
                 let data = try await Task.detached { try ReaderAppearanceLibrary.readFile(url) }.value
                 try await importBackground(data, title: url.deletingPathExtension().lastPathComponent)
@@ -323,7 +325,23 @@ struct ReaderAppearanceManager: View {
             title: name.isEmpty ? String(localized: "导入的背景") : String(name.prefix(40)),
             imageData: data
         )
-        themeIndex = theme.storageIndex
+        try await applyImportedTheme(theme)
+    }
+
+    /// 把自定义主题落到正确的槽位（分类与落槽逻辑统一由外观库维护）。
+    private func applyImportedTheme(_ theme: ReaderImportedTheme) async throws {
+        _ = try await library.applyImportedTheme(theme, for: preferences, isDark: isDark)
+    }
+
+    private var activePaletteIndex: Int {
+        let selection = preferences.activeAppearanceSelection
+        return isDark ? selection.nightThemeIndex : selection.dayThemeIndex
+    }
+
+    private func isThemeSelected(_ storageIndex: Int) -> Bool {
+        let selection = preferences.activeAppearanceSelection
+        if selection.hasExplicitWallpaper, selection.wallpaperIndex == storageIndex { return true }
+        return activePaletteIndex == storageIndex
     }
 
     private func appearanceActionLabel(_ title: String, systemImage: String) -> some View {
@@ -455,17 +473,17 @@ struct ReaderAppearanceManager: View {
             }
             Section {
                 if library.themes.isEmpty {
-                    Text("还没有自定义背景或 XMS 主题，可从上方导入。内置纸张与纯色可在阅读器「背景」或全局「默认背景」中选择。")
+                    Text("还没有自定义背景或 XMS 主题，可从上方导入。内置纸张与纯色可在「主题与背景」中选择。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 4)
                 } else {
                     ForEach(library.themes) { theme in
                         let option = theme.option
+                        let selected = isThemeSelected(theme.storageIndex)
                         Button {
                             performAppearanceAction {
-                                try await library.requireThemeSelection(option)
-                                themeIndex = option.storageIndex
+                                try await applyImportedTheme(theme)
                             }
                         } label: {
                             HStack {
@@ -475,12 +493,12 @@ struct ReaderAppearanceManager: View {
                                 Text(option.title)
                                 Spacer()
                                 ReaderWallpaperBadge(isRequired: option.requiresProWallpaper)
-                                if themeIndex == option.storageIndex { Image(systemName: "checkmark").foregroundStyle(XiangseStyle.accent) }
+                                if selected { Image(systemName: "checkmark").foregroundStyle(XiangseStyle.accent) }
                             }
                         }
                         .buttonStyle(.borderless)
                         .accessibilityIdentifier("reader.appearance.theme.\(option.storageIndex)")
-                        .accessibilityValue(themeIndex == option.storageIndex ? "已选择" : "未选择")
+                        .accessibilityValue(selected ? "已选择" : "未选择")
                         .swipeActions {
                             Button("删除", role: .destructive) {
                                 requestDeleteTheme(theme)
@@ -513,13 +531,13 @@ struct ReaderAppearanceManager: View {
     }
 
     private func requestDeleteTheme(_ theme: ReaderImportedTheme) {
-        let report = library.themeReferences(for: theme, selectedIndex: themeIndex)
+        let report = library.themeReferences(for: theme, selectedIndex: activePaletteIndex)
         if report.isReferenced {
             pendingDeleteTheme = theme
             pendingDeleteReport = report
         } else {
             do {
-                try library.deleteTheme(theme, selectedIndex: themeIndex)
+                try library.deleteTheme(theme, selectedIndex: activePaletteIndex)
             } catch {
                 message = error.localizedDescription
             }
@@ -530,14 +548,8 @@ struct ReaderAppearanceManager: View {
         guard let themeToDelete = pendingDeleteTheme else { return }
         pendingDeleteTheme = nil
         pendingDeleteReport = nil
-        let fallbackIndex = themeToDelete.option.isDark
-            ? ReaderAppearanceLibrary.defaultNightFallbackThemeIndex
-            : ReaderAppearanceLibrary.defaultDayFallbackThemeIndex
         do {
             try library.deleteThemeClearingReferences(themeToDelete)
-            if themeIndex == themeToDelete.storageIndex {
-                themeIndex = fallbackIndex
-            }
         } catch {
             message = error.localizedDescription
         }

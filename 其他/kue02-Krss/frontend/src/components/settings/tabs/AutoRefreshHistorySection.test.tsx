@@ -81,6 +81,19 @@ function seed(records: unknown[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
 }
 
+/** 折叠行按钮（整行可点） */
+function historyTrigger(): HTMLElement {
+  const btn = document.querySelector<HTMLButtonElement>(
+    '[aria-controls="auto-refresh-history-body"]',
+  );
+  if (!btn) throw new Error("没有历史折叠行按钮");
+  return btn;
+}
+
+function openHistory() {
+  fireEvent.click(historyTrigger());
+}
+
 function triggers(): HTMLElement[] {
   return [
     ...document.querySelectorAll<HTMLElement>('[data-slot="disclosure-trigger"]'),
@@ -95,9 +108,62 @@ beforeEach(() => {
   seed([FAILED_RECORD, OK_RECORD]);
 });
 
-describe("AutoRefreshHistorySection（第十九批重做）", () => {
+describe("AutoRefreshHistorySection（第五批 I 折叠收拢）", () => {
+  it("默认收起：历史正文 / 筛选 / 清空不在 DOM，摘要显示最新一轮与条数", () => {
+    renderSection();
+
+    const btn = historyTrigger();
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
+    expect(btn.getAttribute("aria-controls")).toBe("auto-refresh-history-body");
+    expect(document.getElementById("auto-refresh-history-body")).toBeNull();
+    // 历史行、筛选、清空按钮都没挂载
+    expect(triggers()).toHaveLength(0);
+    expect(
+      screen.queryByText("settings.auto_refresh_history_filter_failed"),
+    ).toBeNull();
+    expect(screen.queryByText("settings.auto_refresh_history_clear")).toBeNull();
+
+    // 摘要：最新一轮（records[0]）的时间 / 新增 / 失败
+    expect(document.body.textContent).toContain(
+      "settings.auto_refresh_history_summary|",
+    );
+    const summary = document.body.textContent ?? "";
+    expect(summary).toContain("settings.auto_refresh_history_today");
+    expect(summary).toContain('"new":0');
+    expect(summary).toContain('"failed":3');
+    // 条数 chip = records.length
+    expect(summary).toContain('settings.auto_refresh_history_count|{"count":2}');
+    // 收起态按钮文案是「查看」
+    expect(screen.getByText("settings.collapsible_view")).toBeTruthy();
+  });
+
+  it("展开后按钮文案变「收起」，历史正文全部挂载", () => {
+    renderSection();
+    openHistory();
+
+    const btn = historyTrigger();
+    expect(btn.getAttribute("aria-expanded")).toBe("true");
+    expect(document.getElementById("auto-refresh-history-body")).toBeTruthy();
+    expect(screen.getByText("actions.collapse")).toBeTruthy();
+    expect(triggers()).toHaveLength(2);
+  });
+
+  it("无记录：摘要为空态文案，条数 chip 为 0", () => {
+    seed([]);
+    renderSection();
+
+    expect(document.body.textContent).toContain(
+      "settings.auto_refresh_history_empty",
+    );
+    expect(document.body.textContent).toContain(
+      'settings.auto_refresh_history_count|{"count":0}',
+    );
+    expect(triggers()).toHaveLength(0);
+  });
+
   it("19-1 行拆列：时间 / 三个数字 / 状态 / 展开箭头各占一列，数字等宽", async () => {
     renderSection();
+    openHistory();
     await waitFor(() => expect(triggers()).toHaveLength(2));
 
     for (const trigger of triggers()) {
@@ -147,6 +213,7 @@ describe("AutoRefreshHistorySection（第十九批重做）", () => {
 
   it("19-2 失败行带红条 + 红数字；全成功那行给「全部成功」灰标作对照", async () => {
     renderSection();
+    openHistory();
     await waitFor(() => expect(triggers()).toHaveLength(2));
 
     const [failedRow, okRow] = triggers();
@@ -166,6 +233,7 @@ describe("AutoRefreshHistorySection（第十九批重做）", () => {
 
   it("19-4 顶部筛选：全部 / 只看失败", async () => {
     renderSection();
+    openHistory();
     await waitFor(() => expect(triggers()).toHaveLength(2));
 
     fireEvent.click(
@@ -182,6 +250,7 @@ describe("AutoRefreshHistorySection（第十九批重做）", () => {
 
   it("19-3 展开后失败置顶、按原因分组、可复制、可直接重试这 N 个源", async () => {
     renderSection();
+    openHistory();
     await waitFor(() => expect(triggers()).toHaveLength(2));
 
     const first = triggers()[0];
@@ -235,6 +304,7 @@ describe("AutoRefreshHistorySection（第十九批重做）", () => {
 
   it("19-5 列表固定最大高度、内部滚动（用 HeroUI ScrollShadow 当滚动容器）", async () => {
     renderSection();
+    openHistory();
     await waitFor(() => expect(triggers()).toHaveLength(2));
 
     const scroller = document.querySelector('[data-slot="scroll-shadow"]');
@@ -244,8 +314,9 @@ describe("AutoRefreshHistorySection（第十九批重做）", () => {
     expect(scroller?.querySelectorAll('[data-slot="disclosure"]')).toHaveLength(2);
   });
 
-  it("19-6 清空走 HeroUI AlertDialog 二次确认，确认后才真清", async () => {
+  it("19-6 清空走 HeroUI AlertDialog 二次确认，确认后摘要更新为空态 + 0 条", async () => {
     renderSection();
+    openHistory();
     await waitFor(() => expect(triggers()).toHaveLength(2));
 
     // 打开确认框：这一步不删数据
@@ -271,8 +342,13 @@ describe("AutoRefreshHistorySection（第十九批重做）", () => {
     await waitFor(() => expect(localStorage.getItem(STORAGE_KEY)).toBeNull());
     await waitFor(() =>
       expect(
-        screen.getByText("settings.auto_refresh_history_empty"),
-      ).toBeTruthy(),
+        screen.getAllByText("settings.auto_refresh_history_empty").length,
+      ).toBeGreaterThan(0),
+    );
+
+    // 清空后折叠行摘要同步更新：空态文案 + 0 条
+    expect(document.body.textContent).toContain(
+      'settings.auto_refresh_history_count|{"count":0}',
     );
   });
 });

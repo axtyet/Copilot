@@ -176,59 +176,39 @@ struct ReaderThemeOption: Identifiable, Equatable {
             storageIndex: 12,
             shouldTileImage: false
         ),
-        // 13–19 是灯下的纸张（13–15 沿用原来的存储索引，选过它们的用户直接看到新纸）。
-        // 纸纹都是整页大图（等比例铺满），字色、页眉色和纸配套，不会出现看不清的组合。
-        paper("theme_dengxia_paper", "宣纸", index: 13, image: "ReaderPaperXuan",
-              text: (42, 38, 34), sub: (150, 144, 133), base: (246, 240, 228)),
-        paper("theme_clear_landscape", "远山", index: 14, image: "ReaderPaperYuanshan",
-              text: (42, 38, 34), sub: (150, 144, 133), base: (246, 240, 228)),
-        paper("theme_dengxia_night", "灯下", index: 15, image: "ReaderPaperDengxia",
-              text: (217, 201, 174), sub: (138, 117, 88), base: (36, 28, 21), dark: true),
-        paper("theme_dengxia_bamboo", "竹纸", index: 16, image: "ReaderPaperZhu",
-              text: (58, 48, 36), sub: (150, 134, 106), base: (238, 226, 196)),
-        paper("theme_dengxia_celadon", "青瓷", index: 17, image: "ReaderPaperQingci",
-              text: (44, 58, 49), sub: (122, 140, 128), base: (226, 234, 224)),
-        paper("theme_dengxia_letter", "红笺", index: 18, image: "ReaderPaperHongjian",
-              text: (59, 37, 32), sub: (160, 110, 98), base: (247, 232, 222)),
-        paper("theme_dengxia_ink", "夜墨", index: 19, image: "ReaderPaperYemo",
-              text: (189, 184, 172), sub: (111, 107, 99), base: (30, 29, 27), dark: true),
+        // 13–19、23、25 原是灯下与夜阑的整页纸张（宣纸、远山、灯下、竹纸、青瓷、红笺、夜墨、灯影、墨夜），已下线；
+        // 索引不复用，选过它们的旧用户由 `option(forStorageIndex:)` 回退到保留的纸张。
         ReaderThemeOption(id: "theme_blackhole_day", title: "暖纸", textColor: paperColor(0x30271F),
             subTextColor: paperColor(0x796653), fallbackBackgroundColor: paperColor(0xF6EDE1),
             isDark: false, storageIndex: warmPaperIndex, shouldTileImage: false),
         ReaderThemeOption(id: "theme_blackhole_night", title: "深夜", textColor: paperColor(0xE4DACE),
             subTextColor: paperColor(0xA4988A), fallbackBackgroundColor: paperColor(0x181819),
             isDark: true, storageIndex: deepNightIndex, shouldTileImage: false),
-        // 22–25 是夜阑的水墨山水纸：整页大图，上半页留白（纸色），下半页露出山脊、云雾和松影。
+        // 22、24 是夜阑保留的两张水墨山水纸：整页大图，上半页留白（纸色），下半页露出山脊、云雾和松影。
+        // 纸纹都是整页大图（等比例铺满），字色、页眉色和纸配套，不会出现看不清的组合。
         paper(yelanPaperID, "素纸", index: yelanPaperIndex, image: "ReaderPaperYelanDay",
               text: (43, 38, 34), sub: (139, 129, 118), base: (252, 241, 225)),
-        paper("theme_yelan_lamp", "灯影", index: yelanLampIndex, image: "ReaderPaperYelanLamp",
-              text: (53, 41, 30), sub: (147, 123, 99), base: (245, 195, 140)),
         paper(yelanNightID, "深宵", index: yelanNightIndex, image: "ReaderPaperYelanNight",
-              text: (226, 219, 208), sub: (140, 131, 120), base: (6, 8, 10), dark: true),
-        paper("theme_yelan_ink", "墨夜", index: yelanInkIndex, image: "ReaderPaperYelanInk",
-              text: (220, 218, 212), sub: (133, 130, 124), base: (7, 31, 54), dark: true)
+              text: (226, 219, 208), sub: (140, 131, 120), base: (6, 8, 10), dark: true)
     ]
 
-    /// 灯下主题下的日 / 夜阅读主题。
-    static let dengxiaPaperID = "theme_dengxia_paper"
+    /// 原黑洞主题留下的纯色背景（暖纸 / 深夜），索引保持不变。
     static let warmPaperIndex = 20
     static let deepNightIndex = 21
-    static let dengxiaNightID = "theme_dengxia_night"
-    /// 灯下的全部纸张，按阅读器背景面板里的顺序。
-    static let dengxiaPaperIDs = [
-        dengxiaPaperID, "theme_dengxia_bamboo", "theme_dengxia_celadon", "theme_clear_landscape",
-        "theme_dengxia_letter", "theme_dengxia_ink", dengxiaNightID
-    ]
-
-    /// 夜阑主题下的日 / 夜阅读主题。
+    /// 夜阑主题下保留的日 / 夜阅读主题。
     static let yelanPaperID = "theme_yelan_paper"
     static let yelanNightID = "theme_yelan_night"
     static let yelanPaperIndex = 22
-    static let yelanLampIndex = 23
     static let yelanNightIndex = 24
-    static let yelanInkIndex = 25
-    /// 夜阑的全部纸张，按阅读器背景面板里的顺序。
-    static let yelanPaperIDs = [yelanPaperID, "theme_yelan_lamp", yelanNightID, "theme_yelan_ink"]
+    /// 夜阑保留的两张纸，按阅读器背景面板里的顺序。
+    static let yelanPaperIDs = [yelanPaperID, yelanNightID]
+    /// 已下线纸张的旧存储索引：日间（宣纸、远山、竹纸、青瓷、红笺、灯影）与夜间（灯下、夜墨、墨夜）。
+    static let retiredDayPaperIndexes: Set<Int> = [13, 14, 16, 17, 18, 23]
+    static let retiredNightPaperIndexes: Set<Int> = [15, 19, 25]
+    /// 旧索引是否属于已下线的夜间纸张（灯下、夜墨、墨夜）；它们回退到深宵，仍可作为夜间纸张恢复。
+    static func isRetiredNightPaperIndex(_ index: Int) -> Bool { retiredNightPaperIndexes.contains(index) }
+    /// 旧索引是否属于已下线的日间纸张（宣纸、远山、竹纸、青瓷、红笺、灯影）；它们回退到素纸。
+    static func isRetiredDayPaperIndex(_ index: Int) -> Bool { retiredDayPaperIndexes.contains(index) }
 
     // 保留旧背景的持久化 ID 和索引，独立于界面主题。
     private static func paperColor(_ hex: UInt32) -> Color {
@@ -248,16 +228,31 @@ struct ReaderThemeOption: Identifiable, Equatable {
     }
 
     static func option(forStorageIndex index: Int) -> ReaderThemeOption {
-        presets.first(where: { $0.storageIndex == index }) ?? presets[0]
+        if let preset = presets.first(where: { $0.storageIndex == index }) { return preset }
+        // 已下线的旧纸张按明暗回退到保留的整页纸张，旧用户升级后仍是同类纸张而不是跳到白色。
+        if retiredDayPaperIndexes.contains(index), let paper = presets.first(where: { $0.id == yelanPaperID }) {
+            return paper
+        }
+        if retiredNightPaperIndexes.contains(index), let paper = presets.first(where: { $0.id == yelanNightID }) {
+            return paper
+        }
+        return presets[0]
     }
+
+    /// 这四张内置图是带透明边距和描边的 100×100 圆角色块图标，不是整页纸纹：
+    /// 整页使用会把边框放大成色带，所以页面只画纯底色；选择器预览只取图标内部色块铺满预览格。
+    static let framedSwatchAssetNames: Set<String> = [
+        "theme_yangpizhi", "theme_shushi", "theme_huyanlv", "theme_yanhui"
+    ]
+
+    /// 内置资源是圆角色块图标（羊皮纸 / 舒适 / 护眼绿 / 烟灰）的纯色主题。
+    var isFramedSwatch: Bool { !isCustom && Self.framedSwatchAssetNames.contains(customBundledImageName ?? id) }
 
     /// These bundled assets are framed thumbnail swatches with transparent margins, not page textures.
     /// Scaling one to fill the page blows its border up into bands, so the page uses the solid color instead.
     /// `theme_yejian` / `theme_bg6` ship a 1-bit placeholder pattern; tiled across the page it shows as visible
     /// blocks, so the dark themes also draw their solid fallback color instead of the texture.
-    static let swatchOnlyAssetNames: Set<String> = [
-        "theme_yangpizhi", "theme_shushi", "theme_huyanlv", "theme_yanhui", "theme_yejian", "theme_bg6"
-    ]
+    static let swatchOnlyAssetNames: Set<String> = framedSwatchAssetNames.union(["theme_yejian", "theme_bg6"])
 
     var selectedAssetName: String? {
         switch id {

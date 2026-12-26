@@ -59,19 +59,32 @@ export function useSelection(): UseSelectionReturn {
     [location, search, rememberedUnreadOnly],
   );
 
+  /**
+   * 收藏 / 星标是不参与未读筛选的视图：它们路由里被写死的 `unread=false` 只服务自身。
+   * 从这两类视图切回普通视图（全部 / 订阅 / 文件夹）时，未读档位要回到用户记住的
+   * 那一档（UI 设置 `unreadOnly`，默认只看未读），不能把收藏视图的 false 带过去，
+   * 否则普通视图会被地址栏里的 `unread=false` 卡成「显示全部」。
+   */
+  const leavingUnreadFreeView =
+    routeState.selection.type === "favorites" ||
+    routeState.selection.type === "starred";
+  const unreadForNormalView = leavingUnreadFreeView
+    ? rememberedUnreadOnly
+    : routeState.unreadOnly;
+
   const selectAll = useCallback(
     (contentType?: ListViewType, options?: NavigateOptions) => {
       navigate(
         buildPath(
           { type: "all" },
           null,
-          routeState.unreadOnly,
+          unreadForNormalView,
           contentType ?? routeState.contentType,
         ),
         options,
       );
     },
-    [navigate, routeState.unreadOnly, routeState.contentType],
+    [navigate, unreadForNormalView, routeState.contentType],
   );
 
   const selectFeed = useCallback(
@@ -80,7 +93,7 @@ export function useSelection(): UseSelectionReturn {
         buildPath(
           { type: "feed", feedId },
           null,
-          routeState.unreadOnly,
+          unreadForNormalView,
           // 24-3：默认跟当前 ?type=；搜索跳订阅时调用方传目标订阅实际的类型，
           // 否则目标订阅不在当前类型下就是一片空。
           contentType ?? routeState.contentType,
@@ -88,7 +101,7 @@ export function useSelection(): UseSelectionReturn {
         options,
       );
     },
-    [navigate, routeState.unreadOnly, routeState.contentType],
+    [navigate, unreadForNormalView, routeState.contentType],
   );
 
   const selectFolder = useCallback(
@@ -101,7 +114,7 @@ export function useSelection(): UseSelectionReturn {
         buildPath(
           { type: "folder", folderId },
           null,
-          routeState.unreadOnly,
+          unreadForNormalView,
           // 文件夹自带内容类型：切换内容类型的动画期间侧栏仍短暂渲染旧类型的文件夹树，
           // 若沿用 routeState.contentType（已是新类型）就会用「旧类型文件夹 id + 新类型」拼路径，
           // 后端按 feeds.type=新类型 过滤该文件夹子树得 0 条 ⇒ 空列表（用户报「标着十几条却没有任何条目」）。
@@ -111,7 +124,7 @@ export function useSelection(): UseSelectionReturn {
         options,
       );
     },
-    [navigate, routeState.unreadOnly, routeState.contentType],
+    [navigate, unreadForNormalView, routeState.contentType],
   );
 
   const selectStarred = useCallback(

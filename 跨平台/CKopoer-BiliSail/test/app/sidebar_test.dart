@@ -9,6 +9,7 @@ import 'package:bilisail/features/settings/application/settings_controller.dart'
 import 'package:bilisail/features/settings/domain/app_settings.dart';
 import 'package:bilisail/features/settings/domain/settings_repository.dart';
 import 'package:bilisail/shared/ui/app_notice.dart';
+import 'package:bilisail/shared/ui/app_transitions.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,6 +19,103 @@ final _region = find.byKey(const ValueKey('workspace-sidebar-region'));
 final _toggle = find.byKey(const ValueKey('workspace-sidebar-toggle'));
 
 void main() {
+  for (final enabled in [true, false]) {
+    Future<void> showDesktop(
+      WidgetTester tester,
+      String location,
+    ) => tester.pumpWidget(
+      AppTransitionScope(
+        enabled: enabled,
+        child: MaterialApp(
+          theme: BiliTheme.light().copyWith(platform: TargetPlatform.windows),
+          home: BiliAppShell(
+            location: location,
+            navigationMode: WorkspaceNavigationMode.multipleTabs,
+            child: const Align(
+              alignment: Alignment.topLeft,
+              child: ContentTransition.arrival(child: Text('summary probe')),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    testWidgets(
+      'existing tab and sidebar selection animate together, motion $enabled',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1366, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        Future<void> show(String route) => showDesktop(tester, route);
+        double alpha(String key) => tester
+            .widget<PhysicalShape>(
+              find
+                  .ancestor(
+                    of: find.byKey(ValueKey(key)),
+                    matching: find.byType(PhysicalShape),
+                  )
+                  .first,
+            )
+            .color
+            .a;
+        List<double> selection() => [
+          alpha('workspace-tab-home'),
+          alpha('workspace-nav-home'),
+        ];
+        await show('/');
+        await tester.pumpAndSettle();
+        await show('/user/42');
+        await tester.pumpAndSettle();
+        // User space is a temporary tab over the home section. Settings
+        // selects the pinned tab but leaves the home section.
+        expect(selection(), [0, 1]);
+        await show('/settings');
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(
+          selection(),
+          enabled ? everyElement(inExclusiveRange(0, 1)) : equals([1, 0]),
+        );
+        await tester.pumpAndSettle();
+        expect(selection(), [1, 0]);
+      },
+    );
+
+    testWidgets(
+      'desktop tab arrival keeps the close target fixed, motion $enabled',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1366, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        Future<void> show(String route) => showDesktop(tester, route);
+        final label = find.text('summary probe');
+        final close = find.byKey(const ValueKey('close-workspace-tab-tab-1'));
+        final tab = find.byKey(const ValueKey('workspace-tab-tab-1'));
+        double opacity() => tester
+            .widget<Opacity>(
+              find.descendant(of: tab, matching: find.byType(Opacity)).first,
+            )
+            .opacity;
+        await show('/');
+        await tester.pumpAndSettle();
+        await show('/user/42');
+        final bounds = tester.getRect(close);
+        final y = tester.getTopLeft(label).dy;
+        expect(opacity(), enabled ? lessThan(1) : equals(1));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(tester.getRect(close), bounds);
+        await tester.pumpAndSettle();
+        expect(opacity(), 1);
+        expect(y - tester.getTopLeft(label).dy, enabled ? 4 : 0);
+        expect(tester.getRect(close), bounds);
+        await show('/');
+        await tester.pumpAndSettle();
+        await show('/user/42?tab=tab-1');
+        expect(opacity(), 1);
+        final restored = tester.getRect(label);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(label), restored);
+        expect(tester.getRect(close), bounds);
+      },
+    );
+  }
   testWidgets('sidebar expansion stays at 1600 and honors fixed styles', (
     tester,
   ) async {

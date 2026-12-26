@@ -1,0 +1,133 @@
+name: 问题反馈 / Bug report
+description: SwiftFlClash 出错、闪退或不能正常代理 / SwiftFlClash fails, crashes or does not proxy as it should
+title: "[BUG] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里只处理 **SwiftFlClash（iOS 版）**的问题。/ This repository handles **SwiftFlClash, the iOS app**, only.
+
+        - FlClash 的 Android、Windows、macOS、Linux 版的问题，请到[上游](https://github.com/concord-net/FlClash/issues)反馈。/ Problems of FlClash on the other platforms go [upstream](https://github.com/concord-net/FlClash/issues).
+        - 使用方法、订阅和节点的问题，请到 [Telegram 群](https://t.me/SwiftFlClashCommunity)交流。/ Usage, subscription and node questions go to the [Telegram group](https://t.me/SwiftFlClashCommunity).
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / Version
+      description: 工具 → 关于，图标下方的版本号；不要写“最新版”。/ Tools → About, the version under the icon; not "latest".
+      placeholder: v0.9.7
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: 安装方式 / Installed from
+      options:
+        - TestFlight
+        - 自签 IPA / IPA signed by myself or someone else
+        - 自行编译 / Built from source
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 机型 / Device
+      placeholder: iPhone 18 Pro
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 系统版本 / iOS version
+      description: 设置 → 通用 → 关于本机。/ Settings → General → About.
+      placeholder: iOS 27.2
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 问题出在哪 / Area
+      options:
+        - 安装、启动或闪退 / Install, launch or crash
+        - VPN 开不了、关不掉或自己断开 / VPN will not turn on or off, or drops by itself
+        - 连接：打不开网站、测速失败、速度慢 / Connections, delay tests, speed
+        - 切换 Wi-Fi 和蜂窝网络，或锁屏之后 / After switching networks or locking the screen
+        - 标签栏、布局或显示 / Tab bar, layout or display
+        - 订阅或配置的导入、更新 / Importing or updating a profile
+        - 规则、分流或 DNS / Rules, routing or DNS
+        - 耗电、发热或内存 / Battery, heat or memory
+        - 其他 / Other
+    validations:
+      required: true
+  - type: dropdown
+    id: upstream
+    attributes:
+      label: 官方 FlClash 的 Android 或桌面版有同样的问题吗 / Does the official FlClash on Android or desktop do the same
+      description: 如果有，请直接到上游反馈，修复后会同步过来。/ If it does, report it upstream; the fix is then synced here.
+      options:
+        - 没有，只在 iOS 上出现 / No, only on iOS
+        - 没条件测试 / I cannot test it
+    validations:
+      required: true
+  - type: dropdown
+    id: reproducible
+    attributes:
+      label: 能否稳定复现 / Reproducible
+      options:
+        - 每次都会 / Every time
+        - 有时会 / Sometimes
+        - 只出现过一次 / Only once
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: >-
+        从打开 SwiftFlClash 开始，按顺序写每一步。布局问题请写明横屏还是竖屏，iPhone Duo 另写合上还是展开。/
+        Each step in order, from opening SwiftFlClash. For a layout problem, say how the phone was held and, on iPhone Duo,
+        whether it was open or closed.
+      placeholder: |
+        1. 导入订阅 / Import a subscription
+        2. 在仪表盘点启动 / Start it in the Dashboard
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果和期望结果 / What happened, and what you expected
+      description: 有报错就写报错原文。/ Quote any error message word for word.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: 日志 / Log
+      description: |
+        可选，但 VPN 和连接问题没有日志通常查不出原因。/ Optional, but a VPN or connection problem can rarely be traced without it.
+
+        1. 工具 → 常规 → 日志与诊断：打开“日志捕获”，“日志等级”选 debug。/ Tools → General → Logs and diagnostics: turn on "Logcat" and set "Log level" to debug.
+        2. 复现一次问题。/ Reproduce the problem once.
+        3. 打开“工具”页的“日志”，点右上角“导出日志”，把问题前后的部分粘贴在这里。/ Open "Logs" in "Tools", press "Export logs" at the top right, and paste the part around the problem here.
+
+        粘贴前删掉节点域名和 IP。/ Remove node domains and IP addresses first.
+      render: text
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 截图或录屏 / Screenshots or recording
+      description: 可选，界面问题最好附上。请遮住订阅链接和节点信息。/ Optional; helps with interface problems. Hide subscription links and node details.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认 / Checks
+      options:
+        - label: 我已更新到最新版，问题仍然存在。/ I updated to the latest version and the problem is still there.
+          required: true
+        - label: 我搜索过已有 issue（包括已关闭的），没有相同的。/ I searched the existing issues, open and closed, and found no duplicate.
+          required: true
+        - label: 我已删掉订阅链接、服务器地址、密码和 UUID。/ I removed subscription URLs, server addresses, passwords and UUIDs.
+          required: true
+        - label: 换别的节点，或在别的客户端用同一节点对比过，不是节点本身的问题。/ I compared with another node, or the same node in another client, and it is not a problem of the node.
+          required: true

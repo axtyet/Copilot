@@ -1,12 +1,3 @@
-//
-//  PluginValidityTracker.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/services/plugin/plugin_validity_tracker.dart。
-//  只追踪搜索有效性：本次启动后是否成功返回过搜索结果，
-//  用于在规则列表里提示失效规则。
-//
-
 import Foundation
 
 final class PluginValidityTracker: @unchecked Sendable {

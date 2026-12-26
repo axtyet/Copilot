@@ -1,0 +1,88 @@
+# 项目和插件的二进制文件
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.ini
+
+*_temp*.*
+*_tmp*.*
+*cache/
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool, specifically when used with LiteIDE
+*.out
+*.log
+*.csv
+*.rar
+*.txt
+*.zip
+*.bat
+locations*.json
+!internal/engine/data/locations.json
+!internal/data/cloudflare_cdn_ipv4.txt
+!internal/data/cloudflare_cdn_ipv6.txt
+
+
+# Dependency directories (remove the comment below to include it)
+vendor/
+pkd/
+
+# Go workspace file
+go.work
+
+# 编辑器文件夹
+.idea/
+.vscode/
+*/.vscode/
+*/.idea/
+temp/
+test/
+ipLAB/
+# ipscanner/
+FofaCSV/
+FofaCSVOutput/
+dist/
+# Wails
+.task/
+.wails/
+
+# Frontend
+**/node_modules/
+**/frontend/dist/
+!cmd/gui/frontend/dist/
+cmd/gui/frontend/dist/*
+!cmd/gui/frontend/dist/.gitkeep
+
+# Build output
+bin/
+# Generated platform build files
+build/windows/info.version.json
+build/windows/wails.version.manifest
+build/android/.gradle/
+build/android/app/build/
+build/android/app/src/main/jniLibs/**/*.so
+build/android/overlay.json
+build/android/gen/
+build/ios/xcode/
+build/android/build/reports/problems/problems-report.html
+build/android/build/reports/problems/problems-report.html
+build/android/build/reports/problems/problems-report.html
+
+# Downloaded upstream Worker deployment artifact
+deploy/proxyip-worker/_worker.js
+deploy/proxyip-worker/_worker.upstream.js
+
+# Android release signing material
+*.jks
+*.keystore
+*.p12
+*.pfx
+.android-signing/
+
+# Runtime downloads, caches, scan results and exports
+/data/
+*.syso

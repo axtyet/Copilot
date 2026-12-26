@@ -17,6 +17,7 @@ vi.mock("@/hooks/useUISettings", async () => {
     entryFontWeight: 400,
     entryFontColor: "",
     entryBoldFontColor: "",
+    showLineNumbers: true,
   });
   // 有状态的小 store：setUISetting 之后要真的能重渲染，否则「全部恢复默认」的可用态无法断言。
   let store: Record<string, unknown> = initial();
@@ -47,6 +48,13 @@ vi.mock("@/hooks/useUISettings", async () => {
       store = { ...store, [key]: value };
       listeners.forEach((fn) => fn());
     },
+    useUISettingActions: () => ({
+      setShowLineNumbers: (value: boolean) => {
+        setUISetting("showLineNumbers", value);
+        store = { ...store, showLineNumbers: value };
+        listeners.forEach((fn) => fn());
+      },
+    }),
   };
 });
 
@@ -197,6 +205,30 @@ describe("ReadingAppearanceEditor", () => {
       .map((button) => button.textContent ?? "")
       .filter((label) => label.startsWith("appearance_reading.role_") && label !== "appearance_reading.role_reset");
     expect(rendered).toHaveLength(13);
+  });
+
+  it("代码块行号收进「代码」角色面板，切到其他角色不显示", () => {
+    render(<ReadingAppearanceEditor showSample />);
+    expect(screen.queryByText("appearance_reading.code_line_numbers")).toBeNull();
+
+    fireEvent.click(screen.getByText("appearance_reading.role_code"));
+    const label = screen.getByText("appearance_reading.code_line_numbers");
+    expect(label).toBeTruthy();
+    const row = label.closest("div.flex") as HTMLElement;
+    expect(
+      within(row).getByTestId("seg-on").parentElement?.getAttribute("data-value"),
+    ).toBe("on");
+    // 左侧样例预览的代码块同步显示行号标记（CSS 计数器按 data-line-numbers 画行号）
+    const previewPre = document.querySelector(
+      '.reading-role-preview pre',
+    ) as HTMLElement;
+    expect(previewPre.getAttribute("data-line-numbers")).toBe("true");
+    fireEvent.click(within(row).getByTestId("seg-off"));
+    expect(setUISetting).toHaveBeenCalledWith("showLineNumbers", false);
+    expect(previewPre.getAttribute("data-line-numbers")).toBeNull();
+
+    fireEvent.click(screen.getByText("appearance_reading.role_quote"));
+    expect(screen.queryByText("appearance_reading.code_line_numbers")).toBeNull();
   });
 
   it("没有任何覆盖时不显示任何恢复默认按钮", () => {

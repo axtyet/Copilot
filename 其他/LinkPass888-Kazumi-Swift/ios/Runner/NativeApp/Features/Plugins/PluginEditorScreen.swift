@@ -1,11 +1,3 @@
-//
-//  PluginEditorScreen.swift
-//  Kazumi
-//
-//  规则编辑路由入口（对应 lib/pages/plugin_editor/editor route）。
-//  路由只带规则名，真正的编辑表单由 PluginEditorView 承载。
-//
-
 import SwiftUI
 
 struct PluginEditorScreen: View {

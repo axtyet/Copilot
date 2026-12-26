@@ -163,5 +163,32 @@ start --hidden
 within 20 visible && ok "launch silently off: opened at login, the window shows" || bad "launch silently off: no window"
 quit
 
+# With the core running, the tray has a speed to show from its first draw,
+# which can come before the tray itself is up: that ended the app on about
+# every second start.
+start --hidden
+"$CLI" --home "$LINKER_HOME" --json core start > /dev/null || bad "the core does not start"
+quit
+started=0 menus=0
+menu() { "$PY" "$HERE/menu.py" 2> /dev/null; }
+menu_says() { menu | grep -q "$1"; }
+for c in 1 2 3 4 5 6 7 8 9 10; do
+	start --hidden
+	sleep 1
+	running && started=$((started+1))
+	within 5 menu_says 'Quit Linker' && menus=$((menus+1))
+	quit
+done
+[ "$started" = 10 ] && ok "started 10 times with the core running: it stays up every time" || { bad "started 10 times with the core running: up only $started times"; tail -5 "$LINKER_HOME/app.log"; }
+
+# What a right click on the tray icon shows (#506): the menu was often empty,
+# and never changed after the start.
+[ "$menus" = 10 ] && ok "started 10 times: the tray menu has its items every time" || bad "started 10 times: the tray menu had items only $menus times"
+start --hidden
+within 5 menu_says '^Linker is on' && ok "tray menu: says Linker is on" || { bad "tray menu: does not say Linker is on"; menu | head -3; }
+"$CLI" --home "$LINKER_HOME" --json core stop > /dev/null
+within 8 menu_says '^Linker is off' && ok "tray menu: follows when Linker is turned off" || { bad "tray menu: still as before after Linker was turned off"; menu | head -3; }
+quit
+
 echo "RESULT pass=$pass fail=$fail"
 [ "$fail" = 0 ] && [ "$pass" -gt 0 ]

@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -178,6 +179,9 @@ func sbName(o sbObj) string {
 // fromSingBox turns one proxy outbound into a node.
 func fromSingBox(o sbObj, byTag map[string]sbObj, carried map[string]bool) (*Node, error) {
 	typ := o.str("type")
+	if typ == "linker-anytls" { // Linker's AnyTLS with a pinned certificate, as it exports it
+		typ = TypeAnyTLS
+	}
 	n := &Node{Name: sbName(o), Type: typ, Server: o.str("server"), Port: o.int("server_port")}
 	switch typ {
 	case TypeShadowsocks:
@@ -311,6 +315,21 @@ func singBoxTLS(o sbObj, n *Node) (*TLS, error) {
 	}
 	if r := t.obj("reality"); r.bool("enabled") {
 		tls.Reality = &Reality{PublicKey: r.str("public_key"), ShortID: r.str("short_id")}
+	}
+	// A pinned certificate: Linker's AnyTLS writes it in hex next to tls;
+	// sing-box 1.15 has tls.certificate_sha256, in base64.
+	pins := o.strs("certificate_sha256")
+	for _, s := range t.strs("certificate_sha256") {
+		if b, err := base64.StdEncoding.DecodeString(s); err == nil {
+			pins = append(pins, hex.EncodeToString(b))
+		}
+	}
+	if len(pins) > 0 {
+		pin, ok := CertSHA256Of(pins[0])
+		if !ok {
+			return nil, fmt.Errorf("certificate_sha256 %q is not a SHA-256", pins[0])
+		}
+		tls.CertSHA256 = pin
 	}
 	if e := t.obj("ech"); e.bool("enabled") {
 		if e.str("config_path") != "" {

@@ -1,32 +1,10 @@
-//
-//  BangumiAirTimeService.swift
-//  Kazumi
-//
-//  放送时刻（「每周六 20:00」里的 20:00）。
-//
-//  对应原版 lib/services/bangumi_update_times.dart 的一部分：原版从
-//  bangumi-mal 的季度 JSON（https://github.com/LinkPass888/bangumi-mal，CC BY 4.0）
-//  取每部番的开播时刻与播出周期，再换算成本地时间。季度文件地址形如
-//  `data/seasons/{年}/{季首月}.json`，季首月只可能是 1 / 4 / 7 / 10，
-//  items 以 bangumi id 为键，含 `begin`（ISO UTC）与 `broadcast`（`R/<ISO>/P7D`）。
-//
-//  这里只做详情页需要的那一件事：算出「几点播」，格式化成 HH:mm。
-//  取不到就返回 nil，详情页那一行只显示星期，不显示时刻。
-//
-
 import Foundation
 import Observation
 
-/// 某部番的放送时刻表（对应 Dart 的 BangumiUpdateEntry 子集）。
 struct BangumiAirSchedule: Hashable, Sendable {
-    /// 首播时刻（本地时区，含具体钟点）。
     var first: Date
-    /// 播出周期（秒），即 `R/<ISO>/P7D` 里的 7 天。
     var period: TimeInterval
 
-    /// 已经播出到第几集（1-based）；尚未开播返回 nil。
-    ///
-    /// 与 Dart 的 `currentEpisode` 同一套算式：`((now - first) ~/ period) + 1`。
     func currentEpisode(now: Date = Date()) -> Int? {
         guard period > 0 else { return nil }
         let elapsed = now.timeIntervalSince(first)
@@ -41,32 +19,22 @@ struct BangumiAirSchedule: Hashable, Sendable {
 final class BangumiAirTimeService {
     static let shared = BangumiAirTimeService()
 
-    /// bangumi id -> "20:00"
     private(set) var times: [Int: String] = [:]
-    /// bangumi id -> 首播时刻 + 周期（时间表卡片的「第 N 话」用它推算）。
     private(set) var schedules: [Int: BangumiAirSchedule] = [:]
-    /// bangumi id -> MAL id，AniList 查询要用（它的接口只认 MAL id）。
     private(set) var malIDs: [Int: Int] = [:]
     private(set) var isLoading = false
 
-    /// 已经成功加载过的季度（"2025-10"）。
     private var loadedSeasons = Set<String>()
     private var inFlight: [String: Task<Void, Never>] = [:]
 
-    /// 季度数据 7 天更新一次，与原版 _maxAge 一致。
     private static let maxAge: TimeInterval = 7 * 24 * 60 * 60
-    /// 缓存文件保留一年：目录原来只写不删，季度一多就会无限长下去。
     private static let cacheMaxAge: TimeInterval = 365 * 24 * 60 * 60
 
     private let directory: URL
     private let sessionProvider: ProxyAwareURLSession
-    /// 代理变了就重建，见 `ProxyAwareURLSession`。
     private var session: URLSession { sessionProvider.session }
 
     private init() {
-        // 和 main 一样落在 Application Support：Caches 会被系统在存储紧张时整目录
-        // 清掉，清掉之后每次冷启动都要重新拉季度数据，卡片上的「HH:mm 更新」
-        // 就会慢一拍才出现。
         let support = FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
@@ -85,13 +53,6 @@ final class BangumiAirTimeService {
 
     // MARK: - 查询
 
-    /// 下一次更新的时刻（epoch 毫秒），没有数据返回 nil。
-    ///
-    /// 与 main 的 `nextUpdateEpoch` 同一条链路：AniList 实测优先，
-    /// 取不到再用 bangumi-mal 的季度表推算。
-    /// - AniList 缓存新鲜（还没到那一集）：airingAt 就是下一次；
-    /// - 已过期（那一集已经播了）：airingAt 加一个周期才是下一次；
-    /// - 完播的番 AniList 没有下一集，交给季度表。
     func nextUpdateEpoch(for subjectID: Int, now: Date = Date()) -> Int? {
         if let airing = AniListClient.shared.staleCached(subjectID, now: now), !airing.finished {
             if airing.isFresh(at: now) { return airing.airingAt }
@@ -102,7 +63,6 @@ final class BangumiAirTimeService {
         return nextUpdateEpochFromSeason(subjectID: subjectID, now: now)
     }
 
-    /// 只用季度表推算下一次更新：首播时刻加若干个周期。
     private func nextUpdateEpochFromSeason(subjectID: Int, now: Date) -> Int? {
         guard let schedule = schedules[subjectID], schedule.period > 0 else { return nil }
         let elapsed = now.timeIntervalSince(schedule.first)
@@ -112,16 +72,11 @@ final class BangumiAirTimeService {
         return Int((schedule.first.timeIntervalSince1970 + periods * period) * 1000)
     }
 
-    /// 某部番的播出时刻（本地时间 "HH:mm"），没有数据返回 nil。
     func airTime(for subjectID: Int) -> String? {
         guard let epoch = nextUpdateEpoch(for: subjectID) else { return nil }
         return Self.timeText(Date(timeIntervalSince1970: Double(epoch) / 1000))
     }
 
-    /// 已经播出到第几集（1-based），没有数据返回 nil。
-    ///
-    /// 与 main 的 `currentEpisode` 一致：AniList 新鲜时「下一集」还没播，
-    /// 已播到 episode − 1；缓存过期说明那一集已经播了，已播到 episode 本身。
     func currentEpisode(for subjectID: Int, now: Date = Date()) -> Int? {
         if let airing = AniListClient.shared.staleCached(subjectID, now: now), !airing.finished {
             return airing.isFresh(at: now) ? airing.currentEpisode : airing.episode
@@ -129,22 +84,16 @@ final class BangumiAirTimeService {
         return schedules[subjectID]?.currentEpisode(now: now)
     }
 
-    /// 批量补齐 AniList 的播出时刻。
-    ///
-    /// 只发「需要重查」的番，按 25 部一批合并请求（见 AniListClient）。
-    /// 失败不影响调用方：读的时候自动退回季度表。
     func ensureAniListLoaded(_ subjectIDs: [Int]) async {
         let known = malIDs
         guard !known.isEmpty else { return }
         await AniListClient.shared.ensureLoaded(subjectIDs, malIDs: known)
     }
 
-    /// 某部番的首播时刻与周期（更新提醒按它推算下一集），没有数据返回 nil。
     func schedule(for subjectID: Int) -> BangumiAirSchedule? {
         schedules[subjectID]
     }
 
-    /// 加载这部番所属季度（以及当前季度，兼顾跨季番）的时刻表。
     func ensureLoaded(subjectID: Int, airDate: String) async {
         guard times[subjectID] == nil else { return }
 
@@ -155,7 +104,6 @@ final class BangumiAirTimeService {
         }
     }
 
-    /// 批量加载一组追番条目所属季度（以及当前季度）的时刻表，按季度去重并发拉取。
     func ensureLoaded(entries: [LibraryEntry]) async {
         var needed = Set<String>()
         for entry in entries where times[entry.id] == nil {
@@ -176,11 +124,6 @@ final class BangumiAirTimeService {
         }
     }
 
-    /// 加载某个日期所属季度（以及当前季度）的时刻表。
-    ///
-    /// 时间表页整季展示时会一次性需要几十部番的时刻，逐部调用
-    /// `ensureLoaded(subjectID:airDate:)` 会重复建任务；这里按季度去重，
-    /// 一个季度只发一次请求。
     func ensureLoaded(forSeasonOf date: Date) async {
         let target = Self.season(of: date)
         let current = Self.currentSeason()
@@ -198,7 +141,6 @@ final class BangumiAirTimeService {
         }
     }
 
-    /// 缓存诊断：缓存目录、文件数、占用字节。设置页「存储与日志」显示它。
     func cacheDiagnostics() -> (directory: String, fileCount: Int, bytes: Int) {
         let manager = FileManager.default
         let files = (try? manager.contentsOfDirectory(
@@ -220,7 +162,6 @@ final class BangumiAirTimeService {
         var id: String { String(format: "%04d-%02d", year, month) }
     }
 
-    /// Date -> 所在季度。
     private static func season(of date: Date) -> Season {
         let components = Calendar(identifier: .gregorian)
             .dateComponents([.year, .month], from: date)
@@ -229,7 +170,6 @@ final class BangumiAirTimeService {
         return Season(year: year, month: ((month - 1) / 3) * 3 + 1)
     }
 
-    /// "yyyy-MM-dd" -> 所在季度；解析不出来返回 nil。
     private static func season(of airDate: String) -> Season? {
         let parts = airDate.split(separator: "-")
         guard parts.count >= 2,
@@ -269,10 +209,6 @@ final class BangumiAirTimeService {
         var freshParsed: ParsedSeason?
     }
 
-    /// 清掉一年前的季度文件（按修改时间）。
-    ///
-    /// 只动 `.json`，刚写的那一份永远跳过；删不掉就跳过——
-    /// 清理失败不该影响本次放送时刻的使用。
     private nonisolated static func pruneOldCaches(
         in directory: URL,
         keeping current: URL,
@@ -313,7 +249,6 @@ final class BangumiAirTimeService {
         var applied = false
         defer {
             isLoading = false
-            // 只有真拿到数据才算加载过；否则下次还要再试，不然一次失败就永远没时刻。
             if applied { loadedSeasons.insert(id) }
         }
 
@@ -328,7 +263,6 @@ final class BangumiAirTimeService {
         let cacheMaxAge = Self.cacheMaxAge
         let cacheDirectory = directory
 
-        // 1. 后台读盘并判鲜：7 天内直接在后台解析完成再回到主线程合入。
         let diskOutcome = await Self.readDiskCache(fileURL: fileURL, maxAge: maxAge)
 
         if diskOutcome.isFresh, let parsed = diskOutcome.freshParsed {
@@ -337,7 +271,6 @@ final class BangumiAirTimeService {
             return
         }
 
-        // 2. 远端（严格按网络设置：镜像走镜像，直连走直连）
         for remote in Self.remoteURLs(for: season) {
             do {
                 let (data, response) = try await session.data(from: remote)
@@ -356,7 +289,6 @@ final class BangumiAirTimeService {
                         }
                         return
                     }
-                    // 分支路径 404 时继续尝试同镜像下的备选分支名；其他状态直接结束远端尝试。
                     if http.statusCode != 404 { break }
                 }
             } catch {
@@ -364,8 +296,6 @@ final class BangumiAirTimeService {
             }
         }
 
-        // 3. 拉不到（离线 / 非 2xx）就用过期缓存，main 也是这个顺序：
-        //    过期的数据总比空表好，卡片至少还有「HH:mm 更新」。
         if let staleData = diskOutcome.staleData {
             let parsed = await Self.parseSeasonPayload(staleData)
             apply(parsed)
@@ -396,8 +326,6 @@ final class BangumiAirTimeService {
         hhmmFormatter.string(from: date)
     }
 
-    /// 后台读盘并判鲜：7 天内直接在后台解析完成再回到主线程合入。
-    /// 是 nonisolated async：调用方 await 时在通用执行器上跑。
     nonisolated private static func readDiskCache(fileURL: URL, maxAge: TimeInterval) async -> DiskReadOutcome {
         guard let data = try? Data(contentsOf: fileURL) else {
             return DiskReadOutcome(isFresh: false, staleData: nil, freshParsed: nil)
@@ -414,8 +342,6 @@ final class BangumiAirTimeService {
         return DiskReadOutcome(isFresh: false, staleData: data, freshParsed: nil)
     }
 
-    /// 远端拉到后把缓存写回盘上并清理旧缓存：是 nonisolated async，调用方
-    /// await 时在通用执行器上跑。
     nonisolated private static func writeDiskCache(
         data: Data,
         fileURL: URL,
@@ -427,8 +353,6 @@ final class BangumiAirTimeService {
         Self.pruneOldCaches(in: cacheDirectory, keeping: fileURL, maxAge: cacheMaxAge)
     }
 
-    /// 单趟解析季度 JSON（非主线程安全），同时提取「bangumi id -> 时刻 / 首播+周期 / mal_id」。
-    /// 是 nonisolated async：调用方 await 时在通用执行器上跑。
     private nonisolated static func parseSeasonPayload(_ data: Data) async -> ParsedSeason {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = root["items"] as? [String: Any]
@@ -458,8 +382,6 @@ final class BangumiAirTimeService {
             }
             let beginText = entry["begin"] as? String ?? ""
             let broadcast = entry["broadcast"] as? String ?? ""
-            // 与原版 deriveBangumiMalEntry 一致：begin 只有日期（或年月）时
-            // 拿不出可信的播出时刻，不显示。
             guard beginText.count > 10,
                   let period = parseBroadcastPeriod(broadcast),
                   let begin = parseInstant(beginText, formatters: formatters)
@@ -470,9 +392,6 @@ final class BangumiAirTimeService {
         return ParsedSeason(times: times, schedules: schedules, malIDs: malIDs)
     }
 
-    /// `R/<ISO>/P7D` 里的周期；解析不出来（或为 0）返回 nil。
-    ///
-    /// 这里只用来判断「这条记录有没有可靠时刻」，与时刻本身无关。
     private nonisolated static func parseBroadcastPeriod(_ value: String) -> TimeInterval? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("R/") else { return nil }
@@ -500,7 +419,6 @@ final class BangumiAirTimeService {
         return seconds > 0 ? seconds : nil
     }
 
-    /// 解析带时刻的 ISO 时间戳（`Z` 或 `+00:00`，可带小数秒）。
     private nonisolated static func parseInstant(_ text: String, formatters: [ISO8601DateFormatter]) -> Date? {
         for formatter in formatters {
             if let date = formatter.date(from: text) { return date }

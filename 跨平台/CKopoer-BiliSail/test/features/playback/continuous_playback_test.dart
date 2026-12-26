@@ -101,6 +101,166 @@ final _season = PgcSeason(
 );
 
 void main() {
+  const part = VideoContinuationSource.part;
+  const queue = VideoContinuationSource.queue;
+  const collection = VideoContinuationSource.collection;
+  const related = VideoContinuationSource.related;
+  const c = VideoId('BV1234567892');
+  for (final (name, sources, inQueue, leave, expected, expectedCid) in [
+    ('parts and queue', [part, queue], true, false, _a, '102'),
+    ('queue first', [queue, part], true, false, c, '104'),
+    (
+      'locked queue skips collection',
+      [collection, queue],
+      true,
+      false,
+      c,
+      '104',
+    ),
+    (
+      'locked queue, no queue advance',
+      [related, collection],
+      true,
+      false,
+      _a,
+      '101',
+    ),
+    ('leave for collection', [collection, queue, part], true, true, _b, '103'),
+    ('leave for related', [related, queue], true, true, c, '104'),
+    ('only parts without a queue', [part, queue], false, false, _a, '102'),
+    ('all disabled', <VideoContinuationSource>[], false, false, _a, '101'),
+    ('collection before parts', [collection, part], false, false, _b, '103'),
+    ('recommendation before parts', [related, part], false, false, c, '104'),
+    ('empty recommendation', [related, part], false, false, _a, '102'),
+  ]) {
+    testWidgets('continuous video sources: $name', (tester) async {
+      final engine = _Engine();
+      final session = _session(engine);
+      addTearDown(session.close);
+      final a = _video(_a, _parts);
+      final b = _video(_b, [_third]);
+      final other = _video(c, const [
+        VideoPart(
+          cid: '104',
+          page: 1,
+          title: 'C',
+          duration: Duration(seconds: 20),
+        ),
+      ]);
+      final original = WatchLaterQueue(
+        id: 'priority',
+        scope: 'guest',
+        sessionEpoch: 0,
+        favoriteTitle: '收藏夹',
+        items: [
+          WatchLaterQueueItem(video: a.summary),
+          WatchLaterQueueItem(video: other.summary),
+        ],
+      );
+      var playlist = inQueue ? original : null;
+      var id = _a;
+      String? cid;
+      var changes = 0;
+      final settings = AppSettings(
+        playbackMode: PlaybackMode.continuous,
+        videoContinuation: VideoContinuation(
+          order: sources,
+          enabled: sources.toSet(),
+          allowLeavingQueue: leave,
+        ),
+        danmakuEnabled: false,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            playbackSessionProvider.overrideWithValue(session),
+            authControllerProvider.overrideWith(_Auth.new),
+            for (final video in [a, b, other]) ...[
+              videoDetailProvider(video.summary.id).overrideWith((_) => video),
+              videoTagsProvider(video.summary.id).overrideWith((_) => const []),
+              relatedVideosProvider(video.summary.id).overrideWith(
+                (_) => [
+                  a.summary,
+                  if (name != 'empty recommendation') other.summary,
+                ],
+              ),
+            ],
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (_, update) {
+                  void open(
+                    VideoId next,
+                    String? nextCid, {
+                    bool exit = false,
+                  }) => update(() {
+                    changes++;
+                    id = next;
+                    cid = nextCid;
+                    if (exit) playlist = null;
+                  });
+                  return VideoScreen(
+                    id: id,
+                    initialCid: cid,
+                    queue: playlist,
+                    onOpenQueueVideo: (next, cid) => open(next, cid),
+                    onAdvanceVideo: (next, cid) => open(next, cid, exit: true),
+                    onPartChanged: (part) => open(id, part.cid),
+                    playerBuilder: (_, detail, part) => PlaybackPanel(
+                      detail: detail,
+                      part: part,
+                      settings: settings,
+                      window: _Window(),
+                      onToggleComments: () {},
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await _frames(tester);
+      final owner = tester.state(find.byType(PlaybackPanel));
+      engine.end();
+      engine.end();
+      await _frames(tester);
+      expect(session.detail?.summary.id, expected);
+      expect(session.part?.cid, expectedCid);
+      expect(playlist != null, inQueue && !leave);
+      expect(tester.state(find.byType(PlaybackPanel)), same(owner));
+      if (expectedCid == '101') {
+        expect(changes, 0);
+        expect(session.snapshots.value.phase, PlaybackPhase.ended);
+        tester
+            .widget<PlaybackPageCommands>(find.byType(PlaybackPageCommands))
+            .nextPart();
+        await _frames(tester);
+        expect(session.part?.cid, '102');
+      } else {
+        expect(changes, 1);
+        expect(engine.options?.startPosition, Duration.zero);
+        expect(session.snapshots.value.phase, PlaybackPhase.playing);
+      }
+      if (sources.firstOrNull == part) {
+        engine.end();
+        await _frames(tester);
+        expect(session.detail?.summary.id, inQueue ? c : _a);
+        if (!inQueue) {
+          expect(session.snapshots.value.phase, PlaybackPhase.ended);
+          tester
+              .widget<PlaybackPageCommands>(find.byType(PlaybackPageCommands))
+              .nextPart();
+          await _frames(tester);
+          expect(session.detail?.summary.id, _b);
+        }
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _frames(tester);
+    });
+  }
+
   for (final source in ['queue', 'collection', 'parts', 'single']) {
     testWidgets(
       'episode picker uses the active $source and selects the exact CID',
@@ -607,7 +767,7 @@ void main() {
               find.byType(PlaybackPageCommands),
             );
             expect(standaloneCommands.hasNext, isFalse);
-            expect(standaloneCommands.onRelatedCompleted, isNotNull);
+            expect(standaloneCommands.onCompleted, isNotNull);
             // Fullscreen can retain the original callbacks across a rebuild.
             commands.nextPart();
             await _frames(tester);
@@ -1852,6 +2012,7 @@ void main() {
     'account',
     'dispose',
     'error',
+    'priority_restore',
   ]) {
     testWidgets('pending related completion stops on $cancel', (tester) async {
       var epoch = 0;
@@ -1907,6 +2068,15 @@ void main() {
           settings.value = settings.value.copyWith(
             continuousRelatedPlayback: false,
           );
+        case 'priority_restore':
+          final original = settings.value;
+          settings.value = original.copyWith(
+            videoContinuation: const VideoContinuation.defaults().copyWith(
+              order: VideoContinuationSource.values.reversed,
+            ),
+          );
+          await _frames(tester);
+          settings.value = original;
         case 'account':
           epoch++;
         case 'dispose':

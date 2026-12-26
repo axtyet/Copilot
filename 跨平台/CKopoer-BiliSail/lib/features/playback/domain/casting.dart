@@ -11,13 +11,15 @@ final class CastMediaRequest {
     this.position = Duration.zero,
     this.speed = 1,
     this.danmakuEnabled = true,
+    this.leftPlaybackQueue = false,
   }) : roomId = null;
 
   const CastMediaRequest.live({
     required this.roomId,
     required this.quality,
     this.danmakuEnabled = true,
-  }) : aid = null,
+  }) : leftPlaybackQueue = false,
+       aid = null,
        bvid = null,
        cid = null,
        episodeId = null,
@@ -31,6 +33,9 @@ final class CastMediaRequest {
   final Duration position;
   final double speed;
   final bool danmakuEnabled;
+
+  /// Local navigation state. The sender's page can keep its original queue.
+  final bool leftPlaybackQueue;
   bool get isLive => roomId != null;
 
   CastMediaRequest copyWith({
@@ -54,6 +59,7 @@ final class CastMediaRequest {
       seasonId: seasonId,
       position: position ?? this.position,
       speed: speed,
+      leftPlaybackQueue: leftPlaybackQueue,
       danmakuEnabled: danmakuEnabled ?? this.danmakuEnabled,
     );
   }

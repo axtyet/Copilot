@@ -2,7 +2,7 @@
 
 ## 子树并行修改与集成（必须遵守）
 
-- 流程与强制规则见 `docs/subtree-parallel-workflow.md`（**通用文档，唯一出处**，本文件不重复其条文）。
+- 流程与强制规则见 `docs/subtree-parallel-workflow.md`
 - 除非用户明确要求「直接在主树做」，否则一律按该文档执行。
 
 ## 一、必须遵守（违反即验收不合格）

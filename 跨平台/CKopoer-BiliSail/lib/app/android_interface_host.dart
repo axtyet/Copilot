@@ -12,6 +12,7 @@ import '../core/presentation/television_scope.dart';
 import '../features/settings/domain/app_settings.dart';
 import '../shared/ui/app_dialog.dart';
 import '../shared/ui/app_notice.dart';
+import '../shared/ui/app_transitions.dart';
 import '../shared/ui/app_network_image.dart';
 
 enum AndroidLayout { standard, television, ask }
@@ -323,6 +324,8 @@ class _AndroidInterfaceHostState extends State<AndroidInterfaceHost>
             : const <ShortcutActivator, Intent>{},
         child: TelevisionFocusOutline(
           enabled: showModeShortcut || _choosing,
+          animate:
+              television && !economy && AppTransitionScope.preferredOf(context),
           child: widget.child,
         ),
       ),

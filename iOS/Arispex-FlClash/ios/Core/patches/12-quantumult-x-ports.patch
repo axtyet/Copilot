@@ -1,0 +1,95 @@
+--- a/crates/config/src/mitm/module/qx.rs
++++ b/crates/config/src/mitm/module/qx.rs
+@@ -4,16 +4,16 @@
+ use http::header::CONTENT_TYPE;
+ use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+ 
+-use super::IgnoreReason;
+ use super::loon::{Out, unreadable};
+ use super::rule::Refusal;
+ use super::source::unquote;
++use super::{HostLine, IgnoreReason, ModuleLine, ModuleLists};
+ use crate::mitm::script::EVENT_NETWORK_CHANGED;
+ use crate::mitm::text::quote;
+ use crate::mitm::{
+     BodyActionDef, BodyRewriteDef, HeadConditionsDef, HeaderEditDef, HeaderRewriteDef,
+     MapLocalBody, MapLocalDef, ScriptApp, ScriptBodyMode, ScriptDef, ScriptKind, ScriptOrigin,
+-    UrlAction, UrlRewriteDef,
++    UrlAction, UrlRewriteDef, host_items, speaks_of,
+ };
+ 
+ /// The forms a line of Quantumult X takes.
+@@ -120,6 +120,73 @@
+     Ok(rule)
+ }
+ 
++/// Quantumult X takes a listed host on every port and plain HTTP with no listing, where
++/// Concord's entries mean 443 and 80: each other port a pattern names is added to its hosts.
++pub(super) fn add_ports(lists: &mut ModuleLists) {
++    let (mut hosts, mut plain) = (Vec::new(), Vec::new());
++    let mut add = |pattern: &str, line: u32| {
++        let Some((host, port)) = authority(pattern) else {
++            return;
++        };
++        let listed = lists
++            .hostname
++            .iter()
++            .flat_map(|host| &host.def.items.items)
++            .filter(|entry| entry.bare && !entry.exclude && speaks_of(pattern, &entry.pattern));
++        for entry in listed {
++            hosts.push((line, format!("{}:{port}", entry.pattern)));
++        }
++        if let Some(host) = host.filter(|_| !pattern.trim_start_matches('^').starts_with("https:"))
++        {
++            plain.push((line, format!("{host}:{port}")));
++        }
++    };
++    let mut each = |line: u32, read: Option<&String>| {
++        if let Some(pattern) = read {
++            add(pattern, line);
++        }
++    };
++    let urls = lists.url_rewrite.iter();
++    urls.for_each(|rule| each(rule.line, rule.def.as_ref().ok().map(|def| &def.pattern)));
++    let headers = lists.header_rewrite.iter();
++    headers.for_each(|rule| each(rule.line, rule.def.as_ref().ok().map(|def| &def.pattern)));
++    let bodies = lists.body_rewrite.iter();
++    bodies.for_each(|rule| each(rule.line, rule.def.as_ref().ok().map(|def| &def.pattern)));
++    let mocks = lists.map_local.iter();
++    mocks.for_each(|rule| each(rule.line, rule.def.as_ref().ok().map(|def| &def.pattern)));
++    let scripts = lists.script.iter();
++    scripts.for_each(|rule| {
++        let def = rule.def.as_ref().ok();
++        each(rule.line, def.and_then(|def| def.pattern.as_ref()));
++    });
++    for (line, host) in hosts {
++        let items = host_items(&host);
++        let def = HostLine {
++            insert: false,
++            items,
++        };
++        lists.hostname.push(ModuleLine { line, def });
++    }
++    for (line, host) in plain {
++        let def = host_items(&host);
++        lists.force_http_hostname.push(ModuleLine { line, def });
++    }
++}
++
++/// The port a pattern names, not one a connection has anyway, and its host when spelled out.
++fn authority(pattern: &str) -> Option<(Option<String>, u16)> {
++    let plain = pattern.replace('\\', "");
++    let (_, rest) = plain.split_once("://")?;
++    let (host, port) = rest.split('/').next()?.split_once(':')?;
++    let port = port.trim_end_matches(['?', ')']).parse().ok()?;
++    let host = host.trim_end_matches(['?', '(']);
++    let spelled = host
++        .chars()
++        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
++    let host = Some(host.to_string()).filter(|host| spelled && !host.is_empty());
++    (!matches!(port, 0 | 80 | 443)).then_some((host, port))
++}
++
+ /// `pattern url type ...`, or `pattern head url-and-header type ...` whose head is matched
+ /// against the request's.
+ pub(super) fn rewrite(line: &str) -> Result<Out, Refusal> {

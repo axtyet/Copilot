@@ -8,6 +8,9 @@ import {
 } from "@/components/entry-list/deferred-removal";
 
 const markAsReadMutate = vi.hoisted(() => vi.fn());
+const uiState = vi.hoisted(() => ({
+  readDecisionByView: undefined as Record<string, string> | undefined,
+}));
 
 vi.mock("@/hooks/useEntries", () => ({
   useMarkAsRead: () => ({ mutate: markAsReadMutate }),
@@ -46,6 +49,7 @@ vi.mock("@/hooks/useMobileLongPress", () => ({
 vi.mock("@/hooks/useUISettings", () => ({
   useUISettingKey: (key: string) => {
     if (key === "unreadStyle") return "badge";
+    if (key === "readDecisionByView") return uiState.readDecisionByView;
     if (key === "unreadBadge") {
       return {
         content: "dot",
@@ -287,6 +291,7 @@ function expectNeutralExpanded(card: HTMLElement) {
 describe("RecommendedNotificationCard —— 复用原生通知卡片 embedded 原地展开", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    uiState.readDecisionByView = undefined;
     resetDeferredRemovals();
   });
 
@@ -476,6 +481,35 @@ describe("RecommendedNotificationCard —— 复用原生通知卡片 embedded �
     } finally {
       restore();
     }
+  });
+
+  it("推荐视图选跟随所属视图：内嵌通知按通知视图自己的已读判定标已读", () => {
+    const restore = stubClippedBody();
+    try {
+      uiState.readDecisionByView = {
+        recommended: "followEntryView",
+        notification: "clickOnly",
+      };
+      renderCard();
+      fireEvent.click(document.querySelector("[data-entry-id='n1']")!);
+      expect(markAsReadMutate).toHaveBeenCalledWith({
+        id: "n1",
+        read: true,
+        skipInvalidate: true,
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it("推荐视图选跟随所属视图：通知视图设为手动时点开不自动标已读", () => {
+    uiState.readDecisionByView = {
+      recommended: "followEntryView",
+      notification: "manual",
+    };
+    renderCard();
+    fireEvent.click(document.querySelector("[data-entry-id='n1']")!);
+    expect(markAsReadMutate).not.toHaveBeenCalled();
   });
 });
 

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/presentation/motion_preferences.dart';
 import '../../../domain/user.dart';
 import '../../../domain/video.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/bili_icons.dart';
 import '../../../shared/ui/playback_disclosure.dart';
 import '../../../shared/ui/playback_selection_area.dart';
@@ -55,12 +56,15 @@ final class VideoIntroduction extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final compactAuthor = below && video.staff.isEmpty;
-    final author = VideoAuthorHeader(
-      video: video,
-      compact: compactAuthor,
-      sidebar: sidebar,
-      onLogin: onLogin,
-      onOpenUser: onOpenUser,
+    final author = ContentTransition.arrival(
+      part: ArrivalPart.author,
+      child: VideoAuthorHeader(
+        video: video,
+        compact: compactAuthor,
+        sidebar: sidebar,
+        onLogin: onLogin,
+        onOpenUser: onOpenUser,
+      ),
     );
     final actionBar = below && actions != null
         ? Align(
@@ -83,12 +87,16 @@ final class VideoIntroduction extends StatelessWidget {
             children: [
               Expanded(
                 child: PlaybackSelectionArea(
-                  child: Text(
-                    video.summary.title,
-                    maxLines: below && !expanded ? 2 : null,
-                    overflow: below && !expanded ? TextOverflow.ellipsis : null,
-                    style: Theme.of(context).textTheme.titleMedium
-                        ?.copyWith(height: 22 / 16),
+                  child: ContentTransition.arrival(
+                    child: Text(
+                      video.summary.title,
+                      maxLines: below && !expanded ? 2 : null,
+                      overflow: below && !expanded
+                          ? TextOverflow.ellipsis
+                          : null,
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(height: 22 / 16),
+                    ),
                   ),
                 ),
               ),

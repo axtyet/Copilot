@@ -24,6 +24,9 @@ type Android struct {
 	PerApp string `yaml:"per_app,omitempty" json:"per_app,omitempty"`
 	// Apps are Android package names, e.g. org.telegram.messenger.
 	Apps []string `yaml:"apps,omitempty" json:"apps,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // packageName is an Android application ID: two or more dot-separated

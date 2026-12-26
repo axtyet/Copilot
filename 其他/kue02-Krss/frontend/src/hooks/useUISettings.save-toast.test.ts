@@ -51,7 +51,7 @@ describe("28-8 「已保存」提示分级", () => {
     mod.setUISetting("uiScale", 1.1);
     // 切档位 / 切样式类
     mod.setUISetting("pictureLayout", "hover");
-    mod.setUISetting("articleLayout", "hover");
+    mod.setUISetting("articleLayout", "rows");
     mod.setUISetting("pictureMultiStack", false);
     mod.setUISetting("hoverRowHeight", "comfortable");
     mod.setUISetting("hoverImageSize", "large");

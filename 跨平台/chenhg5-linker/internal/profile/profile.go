@@ -190,12 +190,19 @@ type DNS struct {
 	Hosts map[string]HostValue `yaml:"hosts,omitempty" json:"hosts,omitempty"`
 	// Policy sends some names to their own DNS server, in order.
 	Policy []DNSPolicy `yaml:"policy,omitempty" json:"policy,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // ProxyEntry is either a share link (uri) or explicit node fields.
 type ProxyEntry struct {
 	URI       string `yaml:"uri,omitempty" json:"uri,omitempty"`
 	node.Node `yaml:",inline"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them. (It is here, not in
+	// node.Node: YAML ignores an inline map in an inlined struct.)
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // uriEntry is how a share-link entry is written: the link, and the name
@@ -204,16 +211,20 @@ type ProxyEntry struct {
 type uriEntry struct {
 	URI  string `yaml:"uri" json:"uri"`
 	Name string `yaml:"name,omitempty" json:"name,omitempty"`
+	// Unknown: keys a newer Linker wrote beside the link.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
-// MarshalYAML writes a share-link entry as its link (and name) only.
+// MarshalYAML writes a share-link entry as its link (and name) only, and
+// the keys this version does not know.
 func (e ProxyEntry) MarshalYAML() (any, error) {
 	if e.URI != "" {
-		return uriEntry{URI: e.URI, Name: e.Name}, nil
+		return uriEntry{URI: e.URI, Name: e.Name, Unknown: e.Unknown}, nil
 	}
 	return struct {
 		node.Node `yaml:",inline"`
-	}{e.Node}, nil
+		Unknown   map[string]any `yaml:",inline"`
+	}{e.Node, e.Unknown}, nil
 }
 
 // MarshalJSON likewise.
@@ -264,6 +275,9 @@ type Subscription struct {
 	// UpdateViaSystemProxy (through the operating system's proxy setting
 	// when it is not Linker itself; otherwise as UpdateViaAuto).
 	UpdateVia string `yaml:"update_via,omitempty" json:"update_via,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // A subscription's UpdateVia.
@@ -313,6 +327,9 @@ type RuleSet struct {
 	Format string `yaml:"format,omitempty" json:"format,omitempty"`
 	// Interval between updates, e.g. 24h (the default).
 	Interval string `yaml:"interval,omitempty" json:"interval,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // RuleSetList is the RuleSet format Linker downloads and converts.
@@ -351,6 +368,9 @@ type Group struct {
 	// Timeout (ms) bounds one health check of a fallback or smart group
 	// (default 5000).
 	Timeout int `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // UsesFakeIP reports whether enhanced mode answers DNS with fake IPs.

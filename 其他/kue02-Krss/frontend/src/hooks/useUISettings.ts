@@ -46,14 +46,12 @@ export type ViewTimelineTimeBasis = Record<ContentType, TimelineTimeBasis>;
 export type QuoteStyle = "block" | "divider" | "card";
 /**
  * 文章视图第二栏的排布（reader-transition 批新增；实验布局批增 rows）：
- *   list  = 传统三栏（原「卡片列表」，默认，行为零变化）
- *   rows  = 列表：第二栏渲染为紧凑行列表（缩略图 + 标题 + 元信息，无悬停浮层大图），
- *           默认从底部推入正文并覆盖第二栏（仿 Inoreader 列表模式）
- *   hover = 与图片视图第三档同形态：列表行 + 鼠标跟随大图预览
- *           （复用 picture-hover/PictureHoverList + obsidianui hover-img 原件），
- *           差别只在点击：用 Nextflux 式推进转场把正文推进第三栏。
+ *   list      = 传统三栏（原「卡片列表」，默认，行为零变化）
+ *   inoreader = 列表（图片悬停大图去掉悬停，静态行）
+ *   rows      = 缩略图列表：第二栏渲染为紧凑行列表（缩略图 + 标题 + 元信息，无悬停浮层大图），
+ *               默认从底部推入正文并覆盖第二栏（仿 Inoreader 列表模式，实验）
  */
-export type ArticleLayout = "list" | "inoreader" | "rows" | "hover";
+export type ArticleLayout = "list" | "inoreader" | "rows";
 
 /**
  * 通知视图的排布档：
@@ -63,7 +61,7 @@ export type ArticleLayout = "list" | "inoreader" | "rows" | "hover";
 export type NotificationLayout = "timeline" | "cards";
 
 /**
- * 文章视图正文面板的推入方向（对所有文章布局生效，含 hover）：
+ * 文章视图正文面板的推入方向（对所有文章布局生效）：
  *   right  = 从右往左推入（默认，= 原 Nextflux 式 x:'100vw'→0）
  *   bottom = 从下往上推入（translateY 100%→0，列表行模式默认）
  */
@@ -88,37 +86,54 @@ export type HoverMultiImageConfig = {
  * 三种都同时作用于所有视图 —— 用户原话：「需要做成可切换的全局统一样式」。
  */
 /**
- * 18 批（圆角统一）：档位照 HeroUI 官方刻度，基准是 `--radius` 的 `.5rem`(8px) ——
- * 直角 0 · XS 2px(×.25) · SM 4px(×.5) · 默认 8px(×1) · LG 10px(×1.25) · XL 12px(×1.5) · 全圆。
- * `default` = **一个变量都不写**（把 `--radius` / `--field-radius` 摘掉）⇒ 回到 HeroUI 出厂值，行为零变化。
+ * 形状 · 圆角基准（第五批 J 项三合一重做：一个 0–24px 连续滑杆，默认 8px）。
+ * 持久化只存数值 px；HeroUI 原生比例保留：
+ *   Button = calc(var(--radius) * 3)（8px → 24px，旧版默认观感；12 → 36；24 → 72 胶囊）
+ *   表单 `--field-radius` = calc(var(--radius) * 1.5)（8 → 12；12 → 18；16 → 24；24 → 36）
+ *   订阅图标 `--ui-icon-radius` 跟随基准（= v px；默认 8px）
+ *   大容器派生圆角（`--radius-2xl/3xl`、`.rounded-2xl/3xl`）在 index.css 统一封顶 32px。
  */
-export type RadiusPreset =
-  | "default"
-  | "none"
-  | "xs"
-  | "sm"
-  | "lg"
-  | "xl"
-  | "full";
+export const COMPONENT_RADIUS_MIN = 0;
+export const COMPONENT_RADIUS_MAX = 24;
+export const COMPONENT_RADIUS_DEFAULT = 8;
 
-/** 档位 → CSS 值；`default` 返回 null（表示「跟随组件库」，要把变量摘掉） */
-export function radiusPresetToCss(preset: RadiusPreset): string | null {
-  switch (preset) {
-    case "none":
-      return "0px";
-    case "xs":
-      return "2px";
-    case "sm":
-      return "4px";
-    case "lg":
-      return "10px";
-    case "xl":
-      return "12px";
-    case "full":
-      return "9999px";
-    default:
-      return null;
+/** 旧预设 / 旧键字符串 → 对应数值 px；不在表内的旧值 / 脏值回落默认 8。 */
+const LEGACY_COMPONENT_RADIUS_MAP = new Map<string, number>([
+  ["default", 8],
+  ["soft", 12],
+  ["xl", 12],
+  ["large", 16],
+  ["full", 24],
+  ["none", 0],
+  ["xs", 2],
+  ["sm", 4],
+  ["lg", 10],
+]);
+
+/**
+ * 归一圆角基准为 0–24 的整数 px：
+ *   数字 → 四舍五入后钳制到 0–24；NaN / Infinity → 默认 8；
+ *   旧预设字符串：default→8、soft / xl→12、large→16、full→24、none→0、xs→2、sm→4、lg→10；
+ *   数字字符串按数字处理；其余未知脏值 → 默认 8。
+ */
+export function normalizeComponentRadius(raw: unknown): number {
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw)) return COMPONENT_RADIUS_DEFAULT;
+    return Math.min(
+      COMPONENT_RADIUS_MAX,
+      Math.max(COMPONENT_RADIUS_MIN, Math.round(raw)),
+    );
   }
+  if (typeof raw === "string") {
+    const key = raw.trim().toLowerCase();
+    const legacy = LEGACY_COMPONENT_RADIUS_MAP.get(key);
+    if (legacy !== undefined) return legacy;
+    if (key !== "") {
+      const parsed = Number(key);
+      if (Number.isFinite(parsed)) return normalizeComponentRadius(parsed);
+    }
+  }
+  return COMPONENT_RADIUS_DEFAULT;
 }
 
 /**
@@ -216,14 +231,12 @@ interface UISettings {
    */
   r18Protection: boolean;
   /**
-   * 图片视图的排布（28-7 收敛为两档；31-1 增「照片墙」一档）：
+   * 图片视图的排布：
    *  - grid = 网格（按原图比例排；原先的「正方格」样式已按用户要求删除）
-   *  - hover = 悬停大图
-   *  - wall = 照片墙（obsidianui art-gallery 原件：three.js 透镜网格，可拖拽平移；
-   *    铺的是照片本身、不按条目分组，见 components/picture-wall/）
-   * 历史遗留值 "masonry" 仍可能出现（老数据），读取时按 `resolvePictureLayout()` 归一为 grid。
+   *  - hover = 悬停大图（实验）
+   * 历史遗留值（老数据里的 "wall" / "masonry" 等）读取时按 `resolvePictureLayout()` 归一为 grid。
    */
-  pictureLayout: "grid" | "hover" | "wall" | "masonry";
+  pictureLayout: "grid" | "hover";
   /**
    * 图片视图「多图叠加」（默认开）：
    *  - true：多条图片的条目在瀑布流里叠成一摞（照片叠层 + 张数角标），
@@ -286,12 +299,12 @@ interface UISettings {
   /**
    * 文章视图第二栏的排布：
    *  list = 传统三栏（默认）；inoreader = 列表（图片悬停大图去掉悬停，静态行）；
-   *  rows = 缩略图列表（实验）；hover = 悬停正文（实验）。
-   * reader-transition 批新增（用户 2026-09-25）；实验布局批增 rows/hover；m00883 批增 inoreader。
+   *  rows = 缩略图列表（实验）。
+   * reader-transition 批新增（用户 2026-09-25）；实验布局批增 rows；m00883 批增 inoreader。
    */
   articleLayout: ArticleLayout;
   /**
-   * 文章视图正文面板的推入方向（对所有文章布局生效，含 hover）。
+   * 文章视图正文面板的推入方向（对所有文章布局生效）。
    * 预设随 articleLayout 切换自动套（setArticleLayout 内统一处理，之后可手改）。
    */
   articlePushDirection: ArticlePushDirection;
@@ -302,17 +315,13 @@ interface UISettings {
   articleCoverList: boolean;
   /**
    * 实验性/不稳定设置（默认全关）：
-   *  - experimentalFeaturesEnabled 总开关：关闭 = 下列四项实验布局入口全部隐藏
+   *  - experimentalFeaturesEnabled 总开关：关闭 = 下列两项实验布局入口全部隐藏
    *  - experimentalPictureHover  图片视图 · 悬停大图布局入口
-   *  - experimentalPictureWall   图片视图 · 照片墙布局入口
-   *  - experimentalArticleHover  文章视图 · 悬停正文布局入口
    *  - experimentalArticleRows   文章视图 · 缩略图列表入口
    * 语义：只控制这些实验布局在「选择器 / 顶栏」里的可见性，不影响已选中布局的渲染。
    */
   experimentalFeaturesEnabled: boolean;
   experimentalPictureHover: boolean;
-  experimentalPictureWall: boolean;
-  experimentalArticleHover: boolean;
   experimentalArticleRows: boolean;
   /** 列表卡片的缩略图档位（对齐 Nextflux 的卡片图尺寸） */
   cardImageSize: CardImageSize;
@@ -401,17 +410,11 @@ interface UISettings {
    */
   quoteStyle: QuoteStyle;
   /**
-   * 18 批：组件圆角 —— 直接写 HeroUI 自己的 `--radius`（按钮 / 卡片 / 浮层都读它）。
-   * default = 把变量摘掉，回出厂 `.5rem`。
+   * 形状 · 圆角基准（唯一持久化键，数值 px，0–24，默认 8）：
+   * 落 `--radius = {v}px`（HeroUI 原生按钮 ×3、表单 `--field-radius` ×1.5）与 `--ui-icon-radius = {v}px`；
+   * 订阅图标跟随基准；大容器派生圆角在 index.css 统一封顶 32px。
    */
-  componentRadius: RadiusPreset;
-  /**
-   * 18 批：表单圆角 —— 写 HeroUI 的 `--field-radius`（输入框 / 下拉 / 搜索框读它）。
-   * default = 跟随组件（HeroUI 出厂的 `calc(var(--radius) * 1.5)`），也就是什么都不写。
-   */
-  fieldRadius: RadiusPreset;
-  /** 12-18：订阅图标圆角（用户要求与组件分开设置）；default = 跟随组件（各处既有的 3/4px） */
-  iconRadius: RadiusPreset;
+  componentRadius: number;
   /** 已读/未读的标记样式（全局统一，见 UnreadStyle） */
   unreadStyle: UnreadStyle;
   /** 13-3：未读角标的外观配置（选「角标」档时生效） */
@@ -526,21 +529,19 @@ const STORAGE_SPEC = LS_KEYS.uiSettings;
  */
 /**
  * 28-7：把历史遗留的 pictureLayout 归一。
- * 老数据里 "masonry" 表示「按原图比例那一档」，合并后它 = 网格档（按原图比例）。
+ * 老数据里的 "masonry" 表示「按原图比例那一档」，合并后它 = 网格档；
+ * 已下线的 "wall"（照片墙）以及其它认不得的值一律回落 grid。
  */
-export function resolvePictureLayout(layout: string): "grid" | "hover" | "wall" {
+export function resolvePictureLayout(layout: string): "grid" | "hover" {
   if (layout === "hover") return "hover";
-  if (layout === "wall") return "wall";
   return "grid";
 }
-
 
 /**
  * 实验布局批：某一档文章布局的「自动预设」——切换布局时由 setArticleLayout 统一套用。
  *   list      → right + cover=false
  *   inoreader → down  + cover=false（整列一条滚动流，正文接在列表末尾）
  *   rows      → bottom + cover=true
- *   hover     → right + cover=false
  */
 export function articleLayoutPreset(layout: ArticleLayout): {
   articlePushDirection: ArticlePushDirection;
@@ -558,12 +559,10 @@ export function articleLayoutPreset(layout: ArticleLayout): {
 /**
  * 实验布局批：当前哪些实验布局入口应当可见。
  * 只看「入口可见性」——关闭不等于让已选中的实验布局失效（那个照常渲染）。
- * 总开关关 = 三项全不可见。
+ * 总开关关 = 两项全不可见。
  */
 export interface ExperimentalLayoutVisibility {
   pictureHover: boolean;
-  pictureWall: boolean;
-  articleHover: boolean;
   articleRows: boolean;
 }
 
@@ -572,16 +571,12 @@ export function resolveExperimentalLayoutVisibility(
     UISettings,
     | "experimentalFeaturesEnabled"
     | "experimentalPictureHover"
-    | "experimentalPictureWall"
-    | "experimentalArticleHover"
     | "experimentalArticleRows"
   >,
 ): ExperimentalLayoutVisibility {
   const master = settings.experimentalFeaturesEnabled === true;
   return {
     pictureHover: master && settings.experimentalPictureHover === true,
-    pictureWall: master && settings.experimentalPictureWall === true,
-    articleHover: master && settings.experimentalArticleHover === true,
     articleRows: master && settings.experimentalArticleRows === true,
   };
 }
@@ -629,11 +624,9 @@ const SILENT_SAVE_UI_KEYS = new Set<string>([
   "entryFontColor",
   "entryBoldFontColor",
   "entryFontWeight",
-  // 实验布局批：实验开关与三个入口开关，勾选后子项禁用态/入口立即变化，不必再弹「已保存」
+  // 实验布局批：实验开关与两个入口开关，勾选后子项禁用态/入口立即变化，不必再弹「已保存」
   "experimentalFeaturesEnabled",
   "experimentalPictureHover",
-  "experimentalPictureWall",
-  "experimentalArticleHover",
   "experimentalArticleRows",
   // 图片视图「多图叠加」：开关一按瀑布流当场在「叠成一摞 / 逐张铺开」之间切换，不必弹「已保存」
   "pictureMultiStack",
@@ -706,16 +699,6 @@ function emptyPackage(): UISettingsPackageShape {
 
 /** 认得的档位集合（用来丢弃老档位，如 18 批去掉的 `md` 6px） */
 const SWIPE_ACTION_STYLES = new Set<string>(["flat", "circle"]);
-
-const RADIUS_PRESETS = new Set<string>([
-  "default",
-  "none",
-  "xs",
-  "sm",
-  "lg",
-  "xl",
-  "full",
-]);
 
 /** 正文栏外框的合法档位（老数据里的 default 会在下方迁成 subtle）。 */
 const ARTICLE_PANE_FRAMES = new Set<string>(["subtle", "none", "full"]);
@@ -852,6 +835,18 @@ export function sanitizeBag(input: unknown): Record<string, unknown> {
       if (value === "timeline" || value === "cards") out[key] = value;
       continue;
     }
+    // 图片排布：只认 grid / hover；已下线的 wall、历史 masonry 等脏值丢弃回落 grid。
+    if (key === "pictureLayout") {
+      if (value === "grid" || value === "hover") out[key] = value;
+      continue;
+    }
+    // 文章排布：只认 list / inoreader / rows；已下线的 hover 等脏值丢弃回落 list。
+    if (key === "articleLayout") {
+      if (value === "list" || value === "inoreader" || value === "rows") {
+        out[key] = value;
+      }
+      continue;
+    }
     if (fallback !== undefined && fallback !== null) {
       if (typeof value !== typeof fallback) continue;
       if (isPlainObject(fallback) && isPlainObject(value)) {
@@ -869,19 +864,27 @@ export function sanitizeBag(input: unknown): Record<string, unknown> {
     }
   }
 
-  // 18 批改键名：`buttonRadius` → `componentRadius`（语义从「只改 HeroUI 的按钮」升级成「组件圆角」）。
-  // 老值原样搬过来、不丢用户设置；只在这里认一次老键，之后统一用新键。
-  if (out.componentRadius === undefined && typeof input.buttonRadius === "string") {
-    out.componentRadius = input.buttonRadius;
+  // 18 批改键名：`buttonRadius` → `componentRadius`。第五批重做为单一数值基准（0–24px，默认 8）。
+  // 老值迁移：旧预设字符串（default→8、soft/xl→12、large→16、full→24、none→0、xs→2、sm→4、lg→10）
+  // 与数字字符串 / 越界数字统一归一到 0–24；未知脏值回落 8。
+  // 旧的 `fieldRadius` / `iconRadius` 两个独立键已废弃，安全丢弃、不报错。
+  const primaryRadius =
+    input.componentRadius !== undefined &&
+    input.componentRadius !== null &&
+    input.componentRadius !== ""
+      ? input.componentRadius
+      : input.buttonRadius;
+  if (
+    primaryRadius !== undefined &&
+    primaryRadius !== null &&
+    primaryRadius !== ""
+  ) {
+    out.componentRadius = normalizeComponentRadius(primaryRadius);
+  } else {
+    delete out.componentRadius;
   }
-
-  // 18 批换刻度后（去掉 md 6px）不认得的档位直接丢掉 ⇒ 回落默认档，
-  // 免得下拉显示成「一个都不选中」那种说不清的状态。
-  for (const key of ["componentRadius", "fieldRadius", "iconRadius"]) {
-    if (typeof out[key] === "string" && !RADIUS_PRESETS.has(out[key] as string)) {
-      delete out[key];
-    }
-  }
+  delete out.fieldRadius;
+  delete out.iconRadius;
 
   // 枚举型设置认不得的值直接丢掉，回落默认档，避免设置页「一个都不选中」。
   if (
@@ -1038,8 +1041,6 @@ export const defaultUISettings: UISettings = {
   articleCoverList: false,
   experimentalFeaturesEnabled: false,
   experimentalPictureHover: false,
-  experimentalPictureWall: false,
-  experimentalArticleHover: false,
   experimentalArticleRows: false,
   cardImageSize: "small",
   cardPreviewLines: 2,
@@ -1090,9 +1091,7 @@ export const defaultUISettings: UISettings = {
   quoteStyle: "card",
   unreadStyle: "badge",
   unreadBadge: DEFAULT_UNREAD_BADGE,
-  componentRadius: "default",
-  fieldRadius: "default",
-  iconRadius: "default",
+  componentRadius: COMPONENT_RADIUS_DEFAULT,
   sidebarFeedAppearance: "name_and_site",
   accentColor: "#000000",
   showLineNumbers: false,
@@ -1388,7 +1387,7 @@ export function useUISettingActions() {
   }, []);
 
   const setPictureLayout = useCallback(
-    (layout: "grid" | "hover" | "wall") => {
+    (layout: "grid" | "hover") => {
       setUISetting("pictureLayout", layout);
     },
     [],
@@ -1502,7 +1501,7 @@ export function useUISettingActions() {
     setUISetting("articleCoverList", cover);
   }, []);
 
-  /** 实验性设置总开关（关 = 四项实验布局入口全隐藏） */
+  /** 实验性设置总开关（关 = 两项实验布局入口全隐藏） */
   const setExperimentalFeaturesEnabled = useCallback((enabled: boolean) => {
     setUISetting("experimentalFeaturesEnabled", enabled);
   }, []);
@@ -1510,16 +1509,6 @@ export function useUISettingActions() {
   /** 实验布局入口：图片 · 悬停大图 */
   const setExperimentalPictureHover = useCallback((enabled: boolean) => {
     setUISetting("experimentalPictureHover", enabled);
-  }, []);
-
-  /** 实验布局入口：图片 · 照片墙 */
-  const setExperimentalPictureWall = useCallback((enabled: boolean) => {
-    setUISetting("experimentalPictureWall", enabled);
-  }, []);
-
-  /** 实验布局入口：文章 · 悬停正文 */
-  const setExperimentalArticleHover = useCallback((enabled: boolean) => {
-    setUISetting("experimentalArticleHover", enabled);
   }, []);
 
   /** 实验布局入口：文章 · 缩略图列表 */
@@ -1611,16 +1600,8 @@ export function useUISettingActions() {
     setUISetting("entryToolbar", config);
   }, []);
 
-  const setComponentRadius = useCallback((preset: RadiusPreset) => {
-    setUISetting("componentRadius", preset);
-  }, []);
-
-  const setFieldRadius = useCallback((preset: RadiusPreset) => {
-    setUISetting("fieldRadius", preset);
-  }, []);
-
-  const setIconRadius = useCallback((preset: RadiusPreset) => {
-    setUISetting("iconRadius", preset);
+  const setComponentRadius = useCallback((radius: number) => {
+    setUISetting("componentRadius", normalizeComponentRadius(radius));
   }, []);
 
   const setQuoteStyle = useCallback(
@@ -1747,8 +1728,6 @@ export function useUISettingActions() {
     setArticleCoverList,
     setExperimentalFeaturesEnabled,
     setExperimentalPictureHover,
-    setExperimentalPictureWall,
-    setExperimentalArticleHover,
     setExperimentalArticleRows,
     setCardPreviewLines,
     setEntryFontFamily,
@@ -1766,8 +1745,6 @@ export function useUISettingActions() {
     setUiScale,
     setQuoteStyle,
     setComponentRadius,
-    setFieldRadius,
-    setIconRadius,
     setUnreadBadge,
     setEntryToolbar,
     setUnreadStyle,
@@ -1883,57 +1860,25 @@ export function applyQuoteStyleToDocument(style: QuoteStyle): void {
 }
 
 /**
- * 18 批：圆角落到 `<html>` 上 —— **写组件库自己的变量**，不是按 slot 覆盖。
- *
- * HeroUI 的圆角是两套变量：`--radius`（组件基座：按钮 / 卡片 / 浮层都读它）与
- * `--field-radius`（表单控件单独一套，出厂 `calc(var(--radius) * 1.5)`）。
- * 写在 `<html>` 上内联，所有读它们的组件一起变；**默认档把变量摘掉** ⇒ 回出厂值、行为零变化。
- *
- * `data-component-radius` 只是给 `index.css` 的一个开关：非默认时把 HeroUI `Button` 也拉到
- * `var(--radius)`（它自己本来是 `calc(var(--radius) * 3)`，不拉就会出现「组件圆角改了、按钮没跟」）。
+ * 形状 · 圆角基准：把数值 0–24px 落到 `<html>`：
+ *   1) `--radius = {v}px`（HeroUI 原生 Button 用 `calc(var(--radius) * 3)`；表单 `--field-radius`
+ *      由 HeroUI :root 的 `calc(var(--radius) * 1.5)` 计算 —— 不写内联，保留原生比例）；
+ *   2) `--ui-icon-radius = {v}px`（订阅图标跟随基准）+ `data-icon-radius`，让 index.css 的
+ *      FeedAvatar / feed-icon 收口生效（默认 8px）；
+ *   3) `data-component-radius` 供 index.css 把所有 v 的大容器派生圆角统一封顶 32px；
+ *   4) 清掉旧版可能残留的 `--field-radius` 内联与 `data-field-radius`，避免盖住原生 1.5×。
  */
-export function applyComponentRadiusToDocument(preset: RadiusPreset): void {
+export function applyComponentRadiusToDocument(radius: number): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  const css = radiusPresetToCss(preset);
-  if (!css) {
-    root.removeAttribute("data-component-radius");
-    root.style.removeProperty("--radius");
-    return;
-  }
-  root.setAttribute("data-component-radius", preset);
-  root.style.setProperty("--radius", css);
-}
-
-/**
- * 18 批：表单圆角 → `--field-radius`（输入框 / 下拉 / 搜索框读它）；默认档摘掉 ⇒ 跟随组件的 ×1.5。
- * `data-field-radius` 与组件圆角那个一样，只是留个可读的落点标记，CSS 不依赖它。
- */
-export function applyFieldRadiusToDocument(preset: RadiusPreset): void {
-  if (typeof document === "undefined") return;
-  const root = document.documentElement;
-  const css = radiusPresetToCss(preset);
-  if (!css) {
-    root.removeAttribute("data-field-radius");
-    root.style.removeProperty("--field-radius");
-    return;
-  }
-  root.setAttribute("data-field-radius", preset);
-  root.style.setProperty("--field-radius", css);
-}
-
-/** 12-18：订阅图标圆角 → `--ui-icon-radius`（消费方是 sidebar/styles.ts 等处）；默认档摘掉 ⇒ 各处既有的 3/4px */
-export function applyIconRadiusToDocument(preset: RadiusPreset): void {
-  if (typeof document === "undefined") return;
-  const root = document.documentElement;
-  const css = radiusPresetToCss(preset);
-  if (!css) {
-    root.removeAttribute("data-icon-radius");
-    root.style.removeProperty("--ui-icon-radius");
-    return;
-  }
-  root.setAttribute("data-icon-radius", preset);
-  root.style.setProperty("--ui-icon-radius", css);
+  const value = normalizeComponentRadius(radius);
+  root.style.setProperty("--radius", `${value}px`);
+  root.style.setProperty("--ui-icon-radius", `${value}px`);
+  // 表单圆角交给 HeroUI 原生 `--field-radius: calc(var(--radius) * 1.5)`，不写死内联。
+  root.style.removeProperty("--field-radius");
+  root.removeAttribute("data-field-radius");
+  root.setAttribute("data-component-radius", String(value));
+  root.setAttribute("data-icon-radius", String(value));
 }
 
 /** 把「减少动态效果」开关落到 <html data-reduce-motion> 上，供 CSS 统一处理 */

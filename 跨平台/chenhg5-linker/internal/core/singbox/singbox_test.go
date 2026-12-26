@@ -237,7 +237,7 @@ overrides:
 	rich = strings.Replace(rich, "proxies:\n", "proxies:\n"+protocolProxies(t), 1)
 	rich = strings.Replace(rich, "  - {name: Proxy, type: select, proxies: [Auto, SS, VLESS, DIRECT, REJECT]}",
 		"  - {name: Proxy, type: select, proxies: [Auto, SS, VLESS, DIRECT, REJECT]}\n"+
-			"  - {name: More, type: select, proxies: [SS2022, SS-STLS, VLESS-WS, VMESS-H2, TROJAN-GRPC, HY2-HOP, HY1, TUIC5, ANYTLS, WG, WG-MULTI, AWG2, AWG3, SSH, SNELL4, SNELL5, SNELL6, ECH-DNS, ECH-CFG]}", 1)
+			"  - {name: More, type: select, proxies: [SS2022, SS-STLS, VLESS-WS, VMESS-H2, TROJAN-GRPC, HY2-HOP, HY1, TUIC5, ANYTLS, ANYTLS-PIN, WG, WG-MULTI, AWG2, AWG3, SSH, SNELL4, SNELL5, SNELL6, ECH-DNS, ECH-CFG]}", 1)
 	rich = strings.Replace(rich, "  - MATCH,Proxy", "  - DOMAIN,wg.example,WG\n  - MATCH,Proxy", 1)
 	// A downloaded, converted list is loaded from disk; one not yet
 	// downloaded ("later") stands in as an empty inline rule set.
@@ -412,7 +412,7 @@ tun: true
 		y := strings.Replace(rich, "mode: rule", "mode: rule\nandroid: {per_app: "+perApp+", apps: [org.telegram.messenger, com.android.chrome]}", 1)
 		y = strings.Replace(y, "\nrules:\n", "\nrules:\n  - PROCESS-NAME,org.telegram.messenger,Proxy\n", 1)
 		y = strings.Replace(y, `direct: ["223.5.5.5"]`, `direct: [system]`, 1)
-		ab := compileProfile(t, y, compile.Options{Platform: compile.PlatformAndroid, Network: network, CacheFile: filepath.Join(t.TempDir(), "cache.db"),
+		ab := compileProfile(t, y, compile.Options{Platform: compile.PlatformAndroid, SelfUID: 10123, Network: network, CacheFile: filepath.Join(t.TempDir(), "cache.db"),
 			RuleSetFiles: map[string]compile.LocalRuleSet{"openai": {Path: listPath, Format: list.Format}, profile.ASNRuleSetName("13335"): {Path: asnPath, Format: "source"}}})
 		// The plain WireGuard lines run on the AmneziaWG endpoint, every
 		// setting off (compile.unbatchedWireGuard).
@@ -421,6 +421,15 @@ tun: true
 		}
 		if err := c.Check(ab); err != nil {
 			t.Fatalf("Android %s profile: %v\n%s", perApp, err, ab)
+		}
+		// The app checks of each connection on the TUN (bindOwnerRules).
+		opts, err := parse(c.baseContext(), ab)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker, include := ownerRules(opts)
+		if wantInclude := map[string]int{"include": 1, "exclude": 0}[perApp]; len(marker) != 1 || len(include) != wantInclude {
+			t.Fatalf("Android %s profile: owner rules %v and %v", perApp, marker, include)
 		}
 	}
 	// A router's LAN capture (profile gateway). sing-box accepts
@@ -432,6 +441,19 @@ tun: true
 		if err := c.Check(compileProfile(t, gw, compile.Options{})); err != nil {
 			t.Fatalf("gateway: %v", err)
 		}
+	}
+	// LAN sharing without a password: the ports refuse sources outside
+	// the local networks (the private ranges and this computer's own
+	// prefixes), first of all, with IPv6 off as well.
+	open := strings.Replace(rich, "mode: rule", "mode: rule\nallow_lan: true\nipv6: false", 1)
+	lo := compileProfile(t, open, compile.Options{Network: network, LANSources: []netip.Prefix{netip.MustParsePrefix("2001:db8:1::/64"), netip.MustParsePrefix("203.0.113.0/24")},
+		RuleSetFiles: map[string]compile.LocalRuleSet{profile.ASNRuleSetName("13335"): {Path: asnPath, Format: "source"}}})
+	if err := c.Check(lo); err != nil {
+		t.Fatalf("LAN sharing: %v\n%s", err, lo)
+	}
+	checkHelper(lo)
+	if opts, err := parse(c.baseContext(), lo); err != nil || len(lanSourceRules(opts)) != 1 {
+		t.Fatalf("LAN sharing: the source rule is not found (%v)", err)
 	}
 	// A LAN password (#426): the proxy ports on loopback without one, on
 	// each LAN address with it; IN-PORT and IN-TYPE take those inbounds

@@ -1,12 +1,12 @@
 /**
  * 视频卡「混合悬停预览」的公共口径。
  *
- * 与正文播放器（article-video-player.tsx）保持同一套设备判定：
+ * 只用于列表卡片缩略图（VideoCard）；详情 / 正文内嵌播放器（article-video-player.tsx）
+ * 已取消悬停自动预览，只保留显式点击播放。
  * 只有「hover: hover + pointer: fine」且没有开启「减少动态效果」的设备才做悬停预览。
- * 这几个符号在 article-video-player 里是模块私有的，这里按其口径复刻一份给视频网格用。
  */
 
-/** 悬停后延迟起播的毫秒数（与正文播放器一致）。 */
+/** 悬停后延迟起播的毫秒数（防鼠标扫过偷跑流量）。 */
 export const HOVER_DELAY_MS = 120;
 
 function mediaMatches(query: string, fallback: boolean): boolean {
@@ -16,7 +16,7 @@ function mediaMatches(query: string, fallback: boolean): boolean {
   return window.matchMedia(query).matches;
 }
 
-/** 设备是否适合做悬停预览（复用 article-video-player 的 canHoverPreview 同口径）。 */
+/** 设备是否适合做悬停预览（列表卡片缩略图专用）。 */
 export function canHoverPreview(): boolean {
   const hoverFine = mediaMatches("(hover: hover) and (pointer: fine)", false);
   const reduceMotion = mediaMatches("(prefers-reduced-motion: reduce)", false);

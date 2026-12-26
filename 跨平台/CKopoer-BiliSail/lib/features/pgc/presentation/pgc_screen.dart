@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/content_link.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/content_link_scope.dart';
 
 import '../../../core/input/input_stroke.dart';
@@ -33,6 +34,7 @@ import '../../../shared/ui/workspace_link.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/playback_page_layout.dart';
 import '../../../shared/ui/playback_sidebar_toggle.dart';
+import '../../../shared/ui/sliver_bottom_inset.dart';
 import '../../../shared/ui/scroll_collapsing_header.dart';
 import '../../../shared/ui/playback_info_tabs.dart';
 import '../../../shared/ui/playback_selection_area.dart';
@@ -429,6 +431,7 @@ final class _PgcScreenState extends ConsumerState<PgcScreen> {
                                   const SliverToBoxAdapter(
                                     child: SizedBox(height: 24),
                                   ),
+                                  const SliverBottomInset(),
                                 ],
                               ),
                             },
@@ -671,11 +674,13 @@ final class _PgcScreenState extends ConsumerState<PgcScreen> {
             children: [
               Expanded(
                 child: PlaybackSelectionArea(
-                  child: Text(
-                    season.title,
-                    style: text.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w500,
-                      height: 32 / 16,
+                  child: ContentTransition.arrival(
+                    child: Text(
+                      season.title,
+                      style: text.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w500,
+                        height: 32 / 16,
+                      ),
                     ),
                   ),
                 ),
@@ -870,7 +875,7 @@ final class _PgcScreenState extends ConsumerState<PgcScreen> {
             current, {
             required mode,
             required continuousPlayback,
-            required continuousRelatedPlayback,
+            required videoContinuation,
             required isCurrent,
           }) async {
             final loop = mode == PlaybackMode.listLoop;

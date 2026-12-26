@@ -1,0 +1,365 @@
+--- a/crates/config/src/mitm/modules.rs
++++ b/crates/config/src/mitm/modules.rs
+@@ -17,7 +17,7 @@ use super::module::{
+ use super::{BodyActionDef, MapLocalBody, MitmDef, MitmLine, Read, ScriptKind};
+ use crate::hosts::HostsConfig;
+ use crate::raw::RawConfig;
+-use crate::rule::{EXTENDED_MATCHING, REQUIRES_RESOLVE, RuleLines};
++use crate::rule::{EXTENDED_MATCHING, REQUIRES_RESOLVE, RuleLines, has_site};
+ use crate::{LoadReport, Map};
+ 
+ /// The MITM engine's directory under the home directory, and its resources directory: the
+@@ -195,12 +195,17 @@ impl AppliedModule {
+ pub(crate) struct Modules {
+     pub list: Vec<AppliedModule>,
+     policy: BTreeMap<String, String>,
++    pub sites: Option<HashSet<String>>,
+ }
+ 
+ /// Reads the modules the raw `mitm` section names and writes their DNS and hosts entries and
+ /// rule sets into `raw`; `texts` holds by name what the engine read from each `path`, or why
+ /// it could not.
+-pub(crate) fn read(raw: &mut RawConfig, texts: &ModuleTexts) -> Modules {
++pub(crate) fn read(
++    raw: &mut RawConfig,
++    texts: &ModuleTexts,
++    sites: Option<HashSet<String>>,
++) -> Modules {
+     let settings: Settings =
+         serde_json::from_value(Value::Object(raw.mitm.clone())).unwrap_or_default();
+     let environment = Environment::current(settings.module_language);
+@@ -245,9 +250,10 @@ pub(crate) fn read(raw: &mut RawConfig, texts: &ModuleTexts) -> Modules {
+             }
+         })
+         .collect();
+-    let modules = Modules {
++    let mut modules = Modules {
+         list,
+         policy: settings.module_policy,
++        sites,
+     };
+     modules.edit_raw(raw);
+     modules
+@@ -258,7 +264,78 @@ impl Modules {
+         self.list.iter().filter(|module| module.in_force())
+     }
+ 
+-    fn edit_raw(&self, raw: &mut RawConfig) {
++    /// Leaves out what a module gives the profile that the load would refuse, as it refuses the
++    /// whole profile, and notes each on its module.
++    fn keep_readable(&mut self, raw: &RawConfig) {
++        let sets: HashSet<String> = rule_sets(self.in_force())
++            .into_iter()
++            .map(|set| set.name)
++            .chain(raw.rule_providers.keys().cloned())
++            .collect();
++        let sites = self.sites.as_ref();
++        for module in self.list.iter_mut().filter(|module| module.in_force()) {
++            let network = &mut module.def.network;
++            let at = network.lines.first().copied().unwrap_or(1);
++            let mut refused = Vec::new();
++            let mut keep = |line: u32, problem: Option<String>| {
++                let kept = problem.is_none();
++                refused.extend(problem.map(|detail| RefusedRule { line, detail }));
++                kept
++            };
++            let lists = [
++                (&mut network.nameserver, false),
++                (&mut network.default_nameserver, true),
++            ];
++            for (edit, pure) in lists {
++                if let Some(edit) = edit {
++                    edit.before
++                        .retain(|server| keep(at, bad_server(server, pure)));
++                    edit.after
++                        .retain(|server| keep(at, bad_server(server, pure)));
++                    edit.replace &= !edit.before.is_empty();
++                }
++            }
++            if let Some(edit) = &mut network.fake_ip_filter {
++                edit.before
++                    .retain(|item| keep(at, bad_domain(item, &sets, sites)));
++                edit.after
++                    .retain(|item| keep(at, bad_domain(item, &sets, sites)));
++            }
++            network.nameserver_policy.retain(|entry| {
++                let server = entry.values.iter().find_map(|item| bad_server(item, false));
++                keep(
++                    entry.line,
++                    bad_domain(&entry.domain, &sets, sites).or(server),
++                )
++            });
++            let mut hosts = raw.hosts.clone();
++            let mut all = hosts.clone();
++            for entry in &network.hosts {
++                all.insert(entry.domain.clone(), json!(entry.values));
++            }
++            let read = crate::hosts::parse_hosts(&all, &mut LoadReport::default());
++            network.hosts.retain(|entry| {
++                let problem = match crate::domain::check(&entry.domain) {
++                    Ok(()) if read.is_ok() => None,
++                    Ok(()) => {
++                        let mut tried = hosts.clone();
++                        tried.insert(entry.domain.clone(), json!(entry.values));
++                        let read = crate::hosts::parse_hosts(&tried, &mut LoadReport::default());
++                        if read.is_ok() {
++                            hosts = tried;
++                        }
++                        read.err().map(|err| err.to_string())
++                    }
++                    Err(fault) => Some(format!("{}: {fault}", entry.domain)),
++                };
++                keep(entry.line, problem)
++            });
++            module.refused_rules.extend(refused);
++        }
++    }
++
++    fn edit_raw(&mut self, raw: &mut RawConfig) {
++        self.keep_readable(raw);
+         let network = merged_network(self.in_force());
+         for (key, edit) in [
+             ("nameserver", &network.nameserver),
+@@ -387,6 +464,37 @@ pub fn script_names(own: &MitmDef, modules: &[AppliedModule], kind: ScriptKind)
+         .collect()
+ }
+ 
++fn bad_server(server: &str, pure: bool) -> Option<String> {
++    match crate::dns::parse_upstream(server) {
++        Ok(read) if pure && !read.is_pure_ip() && server != "system://" => {
++            Some(format!("{server} is not an IP address"))
++        }
++        Ok(_) => None,
++        Err(err) => Some(err.to_string()),
++    }
++}
++
++/// A domain, or a list of them, of `rule-set:` names or of `geosite:` codes.
++fn bad_domain(
++    text: &str,
++    sets: &HashSet<String>,
++    sites: Option<&HashSet<String>>,
++) -> Option<String> {
++    if let Some(names) = text.strip_prefix("rule-set:") {
++        let unknown = names.split(',').find(|name| !sets.contains(name.trim()))?;
++        return Some(format!("rule-set {unknown} not found"));
++    }
++    if let Some(codes) = text.to_lowercase().strip_prefix("geosite:") {
++        let sites = sites?;
++        let unknown = codes.split(',').find(|code| !has_site(sites, code))?;
++        return Some(format!("geosite {unknown} not found"));
++    }
++    text.split(',').find_map(|domain| {
++        let fault = crate::domain::check(domain.trim()).err()?;
++        Some(format!("{domain}: {fault}"))
++    })
++}
++
+ /// Puts `next` after what `merged` edits so far.
+ fn edit_after(merged: &mut Option<ListEdit>, next: &Option<ListEdit>) {
+     if let Some(next) = next {
+--- a/crates/config/src/profile.rs
++++ b/crates/config/src/profile.rs
+@@ -41,6 +41,8 @@ pub struct LoadOptions {
+     pub age_secret_key: Option<String>,
+     /// By name, each module the `mitm` section names by `path`, or why it could not be read.
+     pub modules: crate::mitm::modules::ModuleTexts,
++    /// The categories of `GeoSite.dat`; without them a module's are not checked.
++    pub sites: Option<HashSet<String>>,
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -522,7 +524,7 @@ fn note_ignored_sections(raw: &RawConfig, report: &mut LoadReport) {
+ 
+ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
+     let mut report = std::mem::take(&mut raw.report);
+-    let mut modules = crate::mitm::modules::read(&mut raw, &options.modules);
++    let mut modules = crate::mitm::modules::read(&mut raw, &options.modules, options.sites.clone());
+     let shapes = raw.take_shapes()?;
+     let (general, general_notes) = shapes.general;
+     let (dns, dns_notes) = shapes.dns.build(general.ipv6)?;
+@@ -642,6 +644,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
+         capabilities: &options.capabilities,
+         rule_scripts: &rule_scripts,
+         refuse_unknown_scripts: false,
++        sites: None,
+     };
+     let (rules, sub_rules) =
+         checked_rules(rules, &raw.lines.rules, &mut modules, &ctx, &mut report)?;
+--- a/crates/config/src/profile/rules.rs
++++ b/crates/config/src/profile/rules.rs
+@@ -28,8 +28,10 @@ pub(super) fn checked_rules(
+     report: &mut LoadReport,
+ ) -> Result<(RuleLines, IndexMap<String, Vec<RuleDef>>)> {
+     each_checked_rule(rules.iter(), source_lines, Scope::Top, ctx, report, drop)?;
++    let sites = modules.sites.take();
+     let module_ctx = RuleContext {
+         refuse_unknown_scripts: true,
++        sites: sites.as_ref(),
+         ..*ctx
+     };
+     let rules = modules.ahead(rules, |line| {
+@@ -76,6 +78,7 @@ pub(super) struct RuleContext<'a> {
+     pub(super) rule_scripts: &'a HashSet<String>,
+     /// A rule naming no declared script is refused, not kept with a warning.
+     pub(super) refuse_unknown_scripts: bool,
++    pub(super) sites: Option<&'a HashSet<String>>,
+ }
+ 
+ /// `DOMAIN` and `DOMAIN-SUFFIX` compare literally, and no host has a `*` or `+` in it.
+@@ -170,6 +173,9 @@ fn each_checked_rule<'a>(
+         if let Some(m) = sets.into_iter().find(|n| !ctx.rule_providers.contains(n)) {
+             return Err(fail(&format!("rule set [{m}] not found")));
+         }
++        if let Some(code) = ctx.sites.and_then(|sites| rule.cond.unknown_site(sites)) {
++            return Err(fail(&format!("geosite [{code}] not found")));
++        }
+         let mut scripts = Vec::new();
+         rule.cond.scripts(&mut scripts);
+         if let Some(m) = scripts.into_iter().find(|n| !ctx.rule_scripts.contains(*n)) {
+--- a/crates/config/src/rule.rs
++++ b/crates/config/src/rule.rs
+@@ -1,4 +1,5 @@
+ use std::borrow::Cow;
++use std::collections::HashSet;
+ use std::fmt;
+ 
+ mod composition;
+@@ -158,6 +159,20 @@ impl Cond {
+         }
+     }
+ 
++    /// The first category it names that is not among `sites`.
++    pub(crate) fn unknown_site(&self, sites: &HashSet<String>) -> Option<&str> {
++        let mut unknown = None;
++        self.walk(&mut |cond| {
++            if let Cond::GeoSite(code) = cond
++                && unknown.is_none()
++                && !has_site(sites, code)
++            {
++                unknown = Some(code.as_str());
++            }
++        });
++        unknown
++    }
++
+     pub fn rule_sets<'a>(&'a self, out: &mut Vec<&'a str>) {
+         self.walk(&mut |cond| {
+             if let Cond::RuleSet(name) = cond {
+@@ -273,6 +288,13 @@ impl<const N: usize> PartialEq<[&str; N]> for RuleLines {
+     }
+ }
+ 
++/// Whether `sites` has the category of `code`, which may be negated and name attributes.
++pub(crate) fn has_site(sites: &HashSet<String>, code: &str) -> bool {
++    let code = code.strip_prefix('!').unwrap_or(code);
++    let list = code.split('@').next().unwrap_or_default();
++    sites.contains(&list.trim().to_lowercase())
++}
++
+ pub const T0_RULE_TYPES: &[&str] = &[
+     "DOMAIN",
+     "DOMAIN-SUFFIX",
+--- a/crates/engine/src/apply/profile.rs
++++ b/crates/engine/src/apply/profile.rs
+@@ -3,6 +3,7 @@ use std::sync::Arc;
+ use concord_config::mitm::modules::{ModuleTexts, Unreadable};
+ use concord_config::{ConfigError, LoadOptions, Profile, RawConfig};
+ use concord_platform::{HomeDir, ReplaceError};
++use concord_rules::geo::GeoStore;
+ 
+ use sha2::Digest as _;
+ 
+@@ -211,7 +212,13 @@ fn load_profile(
+     context: &LoadContext,
+     modules: ModuleTexts,
+ ) -> Result<Profile, ConfigError> {
++    let named = |text: &str| text.to_ascii_lowercase().contains("geosite");
++    let sites = (modules.values().flatten().any(|text| named(text))
++        || serde_json::to_string(&raw.mitm).is_ok_and(|section| named(&section)))
++    .then(|| GeoStore::new(context.home.as_ref()?.root()).site_codes())
++    .flatten();
+     let options = LoadOptions {
++        sites,
+         capabilities: capabilities(),
+         platform: context.platform,
+         age_secret_key: None,
+--- a/crates/rules/src/geo/dat.rs
++++ b/crates/rules/src/geo/dat.rs
+@@ -1,5 +1,6 @@
+ //! `GeoSite.dat`: a v2ray protobuf list, read one category at a time.
+ 
++use std::collections::HashSet;
+ use std::io::{self, BufReader, Read, Seek, SeekFrom};
+ 
+ use aho_corasick::AhoCorasick;
+@@ -111,7 +112,29 @@ pub(crate) fn validate_site_reader<R: Read + Seek>(
+     Ok(())
+ }
+ 
++/// The name of every category, in lower case.
++pub(crate) fn codes<R: Read + Seek>(reader: R, limit: u64) -> Result<HashSet<String>, DatError> {
++    let mut codes = HashSet::new();
++    let end = find_entry(reader, limit, |name| {
++        codes.insert(name.to_string());
++        false
++    });
++    match end {
++        Ok(_) | Err(DatError::CodeNotFound) => Ok(codes),
++        Err(err) => Err(err),
++    }
++}
++
+ fn read_entry<R: Read + Seek>(reader: R, code: &str, limit: u64) -> Result<GeoSiteEntry, DatError> {
++    let wanted_code = code.to_lowercase();
++    find_entry(reader, limit, |name| name == wanted_code)
++}
++
++fn find_entry<R: Read + Seek>(
++    reader: R,
++    limit: u64,
++    mut wanted: impl FnMut(&str) -> bool,
++) -> Result<GeoSiteEntry, DatError> {
+     let mut reader = BufReader::with_capacity(READ_BUFFER, reader);
+     let start = reader.stream_position().map_err(DatError::Read)?;
+     let end = reader.seek(SeekFrom::End(0)).map_err(DatError::Read)?;
+@@ -125,7 +148,6 @@ fn read_entry<R: Read + Seek>(reader: R, code: &str, limit: u64) -> Result<GeoSi
+     reader
+         .seek(SeekFrom::Start(start))
+         .map_err(DatError::Read)?;
+-    let wanted_code = code.to_lowercase();
+     // Counted here: `stream_position` is a seek system call for every category passed over.
+     let mut position = start;
+     loop {
+@@ -159,7 +181,7 @@ fn read_entry<R: Read + Seek>(reader: R, code: &str, limit: u64) -> Result<GeoSi
+         let rest = length.checked_sub(prefix).ok_or(DatError::Invalid)?;
+         let mut name = vec![0u8; check_slice_len(code_len, limit)?];
+         reader.read_exact(&mut name).map_err(DatError::ShortRead)?;
+-        if String::from_utf8_lossy(&name).to_lowercase() == wanted_code {
++        if wanted(&String::from_utf8_lossy(&name).to_lowercase()) {
+             reader
+                 .seek(SeekFrom::Start(entry_pos))
+                 .map_err(DatError::Read)?;
+--- a/crates/rules/src/geo/mod.rs
++++ b/crates/rules/src/geo/mod.rs
+@@ -5,7 +5,7 @@ pub(crate) mod dat;
+ mod mmdb;
+ mod regexes;
+ 
+-use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
+ use std::fmt;
+ use std::io::{Read, Seek};
+ use std::net::IpAddr;
+@@ -459,6 +459,11 @@ impl GeoStore {
+             .map_err(|err| decode_error(&path, &format!("failed to open file: {err}")))
+     }
+ 
++    /// The categories `GeoSite.dat` has, when there is one that reads.
++    pub fn site_codes(&self) -> Option<HashSet<String>> {
++        dat::codes(self.open_sites().ok()?, DEFAULT_GEO_LIMIT).ok()
++    }
++
+     fn load_site(&self, spec: &str) -> Result<SiteMatcher, GeoError> {
+         let path = self.path(GeoFile::GeoSite);
+         let name = path

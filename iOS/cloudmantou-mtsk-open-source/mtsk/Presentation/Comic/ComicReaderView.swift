@@ -10,7 +10,7 @@
 //  - 翻页方式（滚动／普通／日漫 × 有无间隔）的「翻页」底栏入口
 //  - 右下角进度浮标：章节标题 + 页进度（+ 全书百分比）
 //  - 漫画阅读设置：侧滑返回方式、进度信息、滚动模式
-//  - 「更多」：加入书架、缓存本章供离线阅读、重试失败项、取消当前下载、常亮 / 隐藏小横条
+//  - 「更多」：加入书架、缓存本章供离线阅读、重试失败项、取消当前下载
 //  缓存入口收容在「更多」面板；换源由调用方经 onRequestSourceSwitch 接入。
 //
 
@@ -41,6 +41,7 @@ import UIKit
     @State private var panelContentDirection = ReaderPanelNavigation<ComicPanel>.Direction.replace
     /// 与在线 / 本地阅读器共用同一份阅读偏好（常亮、隐藏小横条等底部沉浸开关）。
     @StateObject private var readerPreferences = ReaderPreferencesStore()
+    @AppStorage(ReaderTimedKeepScreenOn.storageKey) private var keepScreenOnMinutes = 0
     @State private var isAddingToBookshelf = false
     @State private var bookshelfSaveError: String?
     @State private var bookshelfToast: String?
@@ -186,7 +187,7 @@ import UIKit
             backgroundColor: ReadingChromeStyle.background
         )
         .readerPersistentOverlaysHidden(readerPreferences.autoHideHomeIndicator && !isChromeVisible)
-        .readerKeepScreenOn(readerPreferences.keepScreenOn)
+        .readerKeepScreenOn(readerPreferences.keepScreenOn, minutes: keepScreenOnMinutes)
         // 先收成容器：不然外层标识会盖掉子视图自己的（进度浮标被改名成 comic.session.*）。
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(
@@ -470,7 +471,6 @@ import UIKit
             if onAddToBookshelf != nil, !isInBookshelf { rows += 1 }
             if onRequestRetryFailed != nil { rows += 1 }
             if onRequestCancelDownload != nil { rows += 1 }
-            rows += 1 // 底部「常亮 / 隐藏小横条」快捷开关行
             return CGFloat(rows) * 46 + 16
         }
     }
@@ -553,9 +553,6 @@ import UIKit
                     onRequestCancelDownload()
                 }
             }
-            // 与在线 / 本地阅读器「更多」面板共用同一行底部快捷开关（漫画无阅读主题，不显示自动深色）。
-            ReaderSettingsDivider()
-            ReaderMoreQuickToggleRow(preferences: readerPreferences, showsAutoDarkMode: false)
         }
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity)

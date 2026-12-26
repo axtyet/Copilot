@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entry, Feed } from "@/types/api";
 
@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
     | "onVisible"
     | "onFinish"
     | undefined,
+  onRefresh: vi.fn(async () => {}),
 }));
 
 const scrollHookCalls = vi.hoisted(
@@ -65,7 +66,7 @@ vi.mock("@/hooks/usePodcastProgress", () => ({
 
 vi.mock("@/hooks/useViewRefresh", () => ({
   useViewRefresh: () => ({
-    onRefresh: vi.fn(),
+    onRefresh: state.onRefresh,
     isRefreshing: false,
     refreshTotal: 0,
     refreshCompleted: 0,
@@ -202,6 +203,7 @@ function renderList(
 describe("PodcastList 按视图已读判定接线", () => {
   beforeEach(() => {
     scrollHookCalls.length = 0;
+    state.onRefresh.mockClear();
     state.readDecision = undefined;
     state.entries = [makeEntry("ep1"), makeEntry("ep2")];
     state.feeds = [feed];
@@ -245,5 +247,66 @@ describe("PodcastList 按视图已读判定接线", () => {
     state.readDecision = "onVisible";
     renderList({ isActive: false });
     expect(scrollHookCalls.at(-1)?.enabled).toBe(false);
+  });
+});
+function fireTouch(
+  type: "touchstart" | "touchmove" | "touchend",
+  x: number,
+  y: number,
+): void {
+  const touches =
+    type === "touchend"
+      ? []
+      : ([{ clientX: x, clientY: y, identifier: 1 }] as unknown as Touch[]);
+  fireEvent(
+    document.body,
+    new TouchEvent(type, { bubbles: true, cancelable: true, touches }),
+  );
+}
+
+describe("PodcastList 移动端下拉刷新", () => {
+  beforeEach(() => {
+    state.entries = [makeEntry("ep1"), makeEntry("ep2")];
+    state.feeds = [feed];
+    state.onRefresh.mockClear();
+  });
+
+  it("移动端下拉走 useViewRefresh.onRefresh，详情盖住（isActive=false）时不接管", async () => {
+    const { unmount } = render(
+      <PodcastList
+        selection={{ type: "all" }}
+        contentType="podcast"
+        unreadOnly={false}
+        onToggleUnreadOnly={() => undefined}
+        onMarkAllRead={() => undefined}
+        onSelectEntry={() => undefined}
+        isMobile
+      />,
+    );
+    expect(screen.getByTestId("pull-refresh-progress")).toBeTruthy();
+    fireTouch("touchstart", 100, 100);
+    fireTouch("touchmove", 100, 240);
+    fireTouch("touchend", 100, 240);
+    await waitFor(() => expect(state.onRefresh).toHaveBeenCalledTimes(1));
+    unmount();
+
+    state.onRefresh.mockClear();
+    render(
+      <PodcastList
+        selection={{ type: "all" }}
+        contentType="podcast"
+        unreadOnly={false}
+        onToggleUnreadOnly={() => undefined}
+        onMarkAllRead={() => undefined}
+        onSelectEntry={() => undefined}
+        isMobile
+        isActive={false}
+      />,
+    );
+    expect(screen.queryByTestId("pull-refresh-progress")).toBeNull();
+    fireTouch("touchstart", 100, 100);
+    fireTouch("touchmove", 100, 240);
+    fireTouch("touchend", 100, 240);
+    expect(state.onRefresh).not.toHaveBeenCalled();
   });
 });

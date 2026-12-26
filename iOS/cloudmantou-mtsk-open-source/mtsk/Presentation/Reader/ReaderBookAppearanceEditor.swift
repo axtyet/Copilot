@@ -16,9 +16,12 @@ struct ReaderBookAppearanceEditor: View {
     init(draft: ReaderBookAppearanceDraft, preferences: ReaderPreferencesStore, appearance: ReaderAppearanceLibrary) {
         self.preferences = preferences
         self.appearance = appearance
-        _draft = State(initialValue: draft)
+        var normalized = draft
+        normalized.globalProfile = appearance.migratedProfileForStorage(draft.globalProfile)
+        normalized.bookProfile = appearance.migratedProfileForStorage(draft.bookProfile)
+        _draft = State(initialValue: normalized)
         _scopeTab = State(initialValue: draft.initialTab)
-        let activeProfile = draft.initialTab == .book ? draft.bookProfile : draft.globalProfile
+        let activeProfile = draft.initialTab == .book ? normalized.bookProfile : normalized.globalProfile
         _previewIsDark = State(initialValue: activeProfile.mode.isDark(systemIsDark: draft.systemIsDark))
     }
 
@@ -82,14 +85,14 @@ struct ReaderBookAppearanceEditor: View {
                         }
                     } footer: {
                         if scopeTab == .global {
-                            Text("白天与夜间分别配置背景，字体与排版日夜统一，对全部书籍生效；关闭时恢复默认阅读设置。")
+                            Text("白天与夜间分别配置配色主题并共用一张壁纸，字体与排版日夜统一，对全部书籍生效；关闭时恢复默认阅读设置。")
                         } else {
-                            Text("开启后仅影响当前书籍，日夜分别配置背景且共用同一套排版；关闭则恢复全局方案或默认设置。")
+                            Text("开启后仅影响当前书籍，日夜分别配置配色主题并共用一张壁纸，且日夜共用同一套排版；关闭则恢复全局方案或默认设置。")
                         }
                     }
 
                     if activeProfile.enabled {
-                        Section("昼夜背景") {
+                        Section("昼夜配色与壁纸") {
                             Picker("编辑模式", selection: $previewIsDark) {
                                 Text("白天").tag(false)
                                 Text("夜间").tag(true)
@@ -116,6 +119,7 @@ struct ReaderBookAppearanceEditor: View {
                         }
                     }
                 }
+                .appSettingsSurface()
                 .disabled(saveTask != nil)
                 .onChangeCompat(of: scopeTab) { newTab in
                     let profile = newTab == .book ? draft.bookProfile : draft.globalProfile
@@ -136,8 +140,18 @@ struct ReaderBookAppearanceEditor: View {
 
     private var unifiedLayout: ReaderLayoutPreferences { activeProfile.unifiedLayout }
 
+    private static let noWallpaperTag = -9_999
+
     private var previewTheme: ReaderThemeOption {
-        appearance.bookAppearanceTheme(for: variant.themeIndex, isDark: previewIsDark)
+        let paletteIndex = appearance.normalizedThemeIndex(variant.themeIndex, isDark: previewIsDark)
+        let wallpaper = activeProfile.wallpaperIndex.flatMap { index in
+            appearance.wallpapers.first(where: { $0.storageIndex == index })
+        }
+        return appearance.previewAppearance(
+            paletteIndex: paletteIndex,
+            wallpaper: wallpaper,
+            isDark: previewIsDark
+        ).option
     }
 
     private var preview: some View {
@@ -160,19 +174,46 @@ struct ReaderBookAppearanceEditor: View {
     }
 
     private var backgroundPicker: some View {
-        let themeOptions = appearance.themeOptions.filter { $0.isDark == previewIsDark }
-        let themeSelection = Binding(
-            get: { previewTheme.storageIndex },
+        let paletteOptions = appearance.colorThemes(for: previewIsDark)
+        let paletteSelection = Binding(
+            get: { appearance.normalizedThemeIndex(variant.themeIndex, isDark: previewIsDark) },
             set: { newIndex in
                 activeProfileBinding.wrappedValue[previewIsDark].themeIndex = newIndex
                 activeProfileBinding.wrappedValue[previewIsDark].customThemeID = appearance.customThemeID(for: newIndex)
+                activeProfileBinding.wrappedValue.wallpaperVersion = 1
+                ReaderQuickThemeHistory.recordUse(ofStorageIndex: newIndex)
             }
         )
-        return Picker("背景", selection: themeSelection) {
-            ForEach(themeOptions) { theme in Text(theme.title).tag(theme.storageIndex) }
+        let wallpaperOptions = appearance.wallpapers
+        let wallpaperSelection = Binding<Int>(
+            get: { activeProfile.wallpaperIndex ?? Self.noWallpaperTag },
+            set: { newValue in
+                var profile = activeProfileBinding.wrappedValue
+                if newValue == Self.noWallpaperTag {
+                    profile.wallpaperIndex = nil
+                    profile.wallpaperCustomID = nil
+                } else {
+                    let wallpaper = wallpaperOptions.first(where: { $0.storageIndex == newValue })
+                    profile.wallpaperIndex = newValue
+                    profile.wallpaperCustomID = wallpaper?.customThemeID
+                }
+                profile.wallpaperVersion = 1
+                activeProfileBinding.wrappedValue = profile
+            }
+        )
+        return Group {
+            Picker("配色主题", selection: paletteSelection) {
+                ForEach(paletteOptions) { theme in Text(theme.title).tag(theme.storageIndex) }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("reader.bookAppearance.background")
+            Picker("壁纸（日夜共用）", selection: wallpaperSelection) {
+                Text("无壁纸").tag(Self.noWallpaperTag)
+                ForEach(wallpaperOptions) { wallpaper in Text(wallpaper.title).tag(wallpaper.storageIndex) }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("reader.bookAppearance.wallpaper")
         }
-        .pickerStyle(.menu)
-        .accessibilityIdentifier("reader.bookAppearance.background")
     }
 
     private var typographyControls: some View {

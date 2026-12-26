@@ -602,7 +602,8 @@ function GroupCard({
   const switchWhy = () => {
     const sw = g.last_switch;
     if (!sw) return "";
-    if (!sw.from) return /first to connect/.test(sw.reason) ? t("pol.firstConnect") : t("pol.firstHealth");
+    if (!sw.from) return / was fastest in a speed test/.test(sw.reason) ? t("pol.switchSpeedTest", { to: sw.to }) : /first to connect/.test(sw.reason) ? t("pol.firstConnect") : t("pol.firstHealth");
+    if (/ was fastest in a speed test/.test(sw.reason)) return t("pol.switchSpeedTest", { to: sw.to });
     if (/is not tested yet/.test(sw.reason)) return t("pol.switchTested", { from: sw.from, to: sw.to });
     if (!sw.failover) return t("pol.switchBetter", { from: sw.from, to: sw.to });
     const fails = /is down \((\d+) connection failures in a row\)/.exec(sw.reason);

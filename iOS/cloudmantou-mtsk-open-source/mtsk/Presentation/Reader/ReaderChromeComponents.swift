@@ -24,6 +24,8 @@ struct ReaderBottomToolbarButton: View {
     let title: String
     let assetName: String
     let selectedAssetName: String
+    /// 没有经典位图资源的新候选功能改用 SF Symbol 渲染。
+    var systemImage: String? = nil
     let isSelected: Bool
     let accent: Color
     let animation: Animation
@@ -34,10 +36,17 @@ struct ReaderBottomToolbarButton: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 2) {
-                Image(isSelected ? selectedAssetName : assetName)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 30, height: 30)
+                Group {
+                    if let systemImage {
+                        Image(systemName: systemImage)
+                            .font(.system(size: 21, weight: .regular))
+                    } else {
+                        Image(isSelected ? selectedAssetName : assetName)
+                            .resizable()
+                            .scaledToFit()
+                    }
+                }
+                .frame(width: 30, height: 30)
                 Text(title)
                     .appChromeFont(size: 11.5)
             }
@@ -65,6 +74,7 @@ struct ReaderBottomToolbar: View {
         let title: String
         let assetName: String
         let selectedAssetName: String
+        var systemImage: String? = nil
         let isSelected: Bool
         let action: () -> Void
         /// 可选测试标识（文字阅读器不传）。
@@ -82,6 +92,7 @@ struct ReaderBottomToolbar: View {
                     title: item.title,
                     assetName: item.assetName,
                     selectedAssetName: item.selectedAssetName,
+                    systemImage: item.systemImage,
                     isSelected: item.isSelected,
                     accent: accent,
                     animation: animation,

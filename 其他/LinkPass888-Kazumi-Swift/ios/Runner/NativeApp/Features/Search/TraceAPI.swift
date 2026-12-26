@@ -1,10 +1,3 @@
-//
-//  TraceAPI.swift
-//  Kazumi
-//
-//  POST /search?anilistInfo=2：本地截图发送 JPEG，链接通过 url 查询参数发送。
-//
-
 import Foundation
 
 private struct TraceResponseError: Decodable {
@@ -50,7 +43,6 @@ enum TraceAPI {
             query.append(URLQueryItem(name: "url", value: imageURL.absoluteString))
         }
         components.queryItems = query
-        // trace.moe 的查询解析器会把裸 + 当作空格，签名链接必须原样传到服务端。
         components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else { throw SearchFailure.service }
 
@@ -66,9 +58,7 @@ enum TraceAPI {
         let data: Data
         let status: Int
         do {
-            // 直接拿整份响应体：不再逐字节拼装 AsyncBytes（每字节一次 await 的额外开销）。
             let (body, response) = try await sessionProvider.session.data(for: request)
-            // 正常搜索最多十条结果；连错误响应也不无上限地读入内存。
             let limit = 2 * 1024 * 1024
             guard let http = response as? HTTPURLResponse, response.expectedContentLength <= Int64(limit) else {
                 throw SearchFailure.service
@@ -81,14 +71,12 @@ enum TraceAPI {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // URLSession 的错误描述可能含完整请求地址（包括用户链接）。
             throw SearchFailure.service
         }
         return try decodeResponse(data, status: status, isLink: isLink)
     }
 
     static func decodeResponse(_ data: Data, status: Int, isLink: Bool) throws -> [TraceResultItem] {
-        // trace.moe 会在非 2xx 的 JSON 里返回 error，部分错误还会回显用户链接。
         let responseError = try? JSONDecoder().decode(TraceResponseError.self, from: data)
         let message = responseError?.error?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         if isLink {
@@ -107,7 +95,6 @@ enum TraceAPI {
             throw SearchFailure.rateLimited
         }
         if isLink {
-            // 处理失败没有区分网页、坏图和服务端解码失败；网关也可能只返回一个 400。
             if message == "failed to process image" || message == "failed to process file"
                 || [400, 415, 422].contains(status) {
                 throw SearchFailure.ambiguousImage
@@ -120,7 +107,6 @@ enum TraceAPI {
         }
         let item = ImageSearchItem.fromJSON(json)
         if let results = item.result { return results }
-        // 少数响应省略 result；只在可辨认的搜索响应里按空结果处理。
         if json["result"].isNull, item.frameCount != nil || responseError?.error != nil { return [] }
         throw SearchFailure.service
     }

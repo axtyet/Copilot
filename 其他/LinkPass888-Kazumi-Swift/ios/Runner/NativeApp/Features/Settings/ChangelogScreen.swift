@@ -1,12 +1,3 @@
-//
-//  ChangelogScreen.swift
-//  Kazumi
-//
-//  关于页「查看更新日志」翻进来的这一页（LP 2541）：
-//  直接读仓库里的 CHANGELOG.md 并排版出来，不再把人扔到浏览器。
-//  仓库文件在 main 分支上，取 raw 地址；拉不到时给一句提示和「在浏览器打开」的出口。
-//
-
 import SwiftUI
 
 struct ChangelogScreen: View {
@@ -94,7 +85,6 @@ struct ChangelogScreen: View {
                     }
                     ForEach(group.bullets) { bullet in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            // 圆点是排版用的，不读给读屏。
                             Circle()
                                 .fill(KazumiPalette.secondaryText(for: colorScheme).opacity(0.55))
                                 .frame(width: 4, height: 4)
@@ -112,7 +102,6 @@ struct ChangelogScreen: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            // Colo 3532：分组页底上的卡片用 groupedRow 实面，不描边。
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(KazumiPalette.groupedRow(for: colorScheme))
         )
@@ -138,7 +127,6 @@ struct ChangelogScreen: View {
 
 struct ChangelogSection: Identifiable, Equatable {
     var id: String { version ?? title ?? UUID().uuidString }
-    /// `##` 那一行的版本号；文件开头还没到 `##` 时没有。
     var version: String?
     var title: String?
     var date: String?
@@ -156,9 +144,7 @@ struct ChangelogBullet: Identifiable, Equatable {
     var text: String
 }
 
-/// 拉仓库根目录的 CHANGELOG.md（raw，不走 API，没有限流和 token）。
 enum ChangelogLoader {
-    /// main 分支上的 raw 地址；换仓库只改这一处。
     static let url = URL(
         string: "https://raw.githubusercontent.com/LinkPass888/Kazumi-Swift/main/CHANGELOG.md"
     )!
@@ -166,7 +152,6 @@ enum ChangelogLoader {
     static func fetch() async throws -> String {
         let resolvedURL = URL(string: RulesRepoClient.mirrored(url.absoluteString)) ?? url
         var request = URLRequest(url: resolvedURL)
-        // 更新日志会变，别让中间的缓存一直给旧版本。
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 20
         request.setValue("text/plain", forHTTPHeaderField: "Accept")
@@ -195,8 +180,6 @@ enum ChangelogLoader {
     }
 }
 
-/// 够用的 Markdown 解析：只认文件里实际出现的 `#`、`##`、`###` 和 `- ` 项目符号。
-/// 行内链接与粗体交给 AttributedString 自己处理，别自己写正则。
 enum ChangelogParser {
     static func parse(_ text: String) -> [ChangelogSection] {
         var sections: [ChangelogSection] = []
@@ -228,14 +211,12 @@ enum ChangelogParser {
                 let heading = String(line.dropFirst(3))
                 current = parseVersionHeading(heading)
             } else if line.hasPrefix("# ") {
-                // 文件大标题：作为第一段的小标题，不当版本。
                 flushSection()
                 current = ChangelogSection(version: nil, title: String(line.dropFirst(2)), date: nil)
             } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
                 let body = String(line.dropFirst(2))
                 currentGroup.bullets.append(ChangelogBullet(text: body))
             } else {
-                // 段落（例如版本说明里的一整句）：当作一条没有圆点的正文。
                 currentGroup.bullets.append(ChangelogBullet(text: line))
             }
         }
@@ -243,7 +224,6 @@ enum ChangelogParser {
         return sections
     }
 
-    /// `2.4.8 (2026-10-20)` → 版本 2.4.8、日期 2026-10-20。
     private static func parseVersionHeading(_ heading: String) -> ChangelogSection {
         var version = heading
         var date: String?

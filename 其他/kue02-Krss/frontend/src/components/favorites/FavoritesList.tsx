@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@heroui/react";
-import { Clock3, LoaderCircle, Play, Settings2, X } from "lucide-react";
+import { Clock3, LoaderCircle, Play, Settings2, TriangleAlert, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   useFavorites,
@@ -10,6 +10,7 @@ import {
   useSyncFavorites,
 } from "@/hooks/useFavorites";
 import { showToast } from "@/stores/toast-store";
+import { MobilePullToRefresh } from "@/components/mobile/MobilePullToRefresh";
 import { BookmarkIcon, MenuIcon, RefreshIcon, SearchIcon } from "@/components/ui/icons";
 import { useFavoriteFilterStore } from "@/stores/favorite-filter-store";
 import type {
@@ -41,6 +42,8 @@ interface FavoritesListProps {
   onSelectFavorite: (id: string) => void;
   onOpenSources: () => void;
   isMobile?: boolean;
+  /** 移动端详情打开时关闭下拉刷新，避免详情里的手势误触发列表刷新 */
+  isActive?: boolean;
   onMenuClick?: () => void;
   isTablet?: boolean;
   onToggleSidebar?: () => void;
@@ -58,6 +61,7 @@ export function FavoritesList({
   onSelectFavorite,
   onOpenSources,
   isMobile,
+  isActive = true,
   onMenuClick,
   isTablet,
   onToggleSidebar,
@@ -214,6 +218,28 @@ export function FavoritesList({
     (s) => s.configured,
   ).length;
   const isSyncing = syncMutation.isPending;
+  const [pullRefreshing, setPullRefreshing] = useState(false);
+
+  // 下拉刷新：已配置收藏来源就走同一套「同步收藏」（结果 toast / 列表失效由 useSyncFavorites 负责），
+  // 还没登录任何来源则只重拉当前列表。等 refetch 结束再收起进度条，避免数据未到就闪回。
+  const handlePullRefresh = useCallback(async () => {
+    setPullRefreshing(true);
+    try {
+      if (configuredCount === 0) {
+        await refetch();
+        return;
+      }
+      try {
+        await syncMutation.mutateAsync(undefined);
+      } catch {
+        showToast(t("favorites.sync_failed"));
+        return;
+      }
+      await refetch();
+    } finally {
+      setPullRefreshing(false);
+    }
+  }, [configuredCount, refetch, syncMutation, t]);
 
   // 滚到底自动加载下一页
   useEffect(() => {
@@ -404,6 +430,13 @@ export function FavoritesList({
         </div>
       </header>
 
+      <MobilePullToRefresh
+        enabled={Boolean(isMobile && isActive)}
+        isRefreshing={pullRefreshing || isSyncing}
+        onRefresh={handlePullRefresh}
+        topOffset="calc(6.25rem + env(safe-area-inset-top))"
+      />
+
       <div
         className={cn(
           "min-h-0 flex-1",
@@ -590,6 +623,13 @@ export function FavoritesList({
                     </Button>
                   )}
                 </div>
+                <div
+                  className="mt-1 flex max-w-xs items-start justify-center gap-1.5 text-xs leading-relaxed text-amber-600 dark:text-amber-300"
+                  data-testid="favorites-early-stage-hint"
+                >
+                  <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+                  <span>{t("favorites.early_stage_hint")}</span>
+                </div>
               </>
             )}
           </div>
@@ -744,6 +784,7 @@ function FavoriteCard({
     <button
       type="button"
       data-testid="favorite-card"
+      data-pull-row
       data-source={item.source}
       data-kind={kind}
       onClick={onSelect}

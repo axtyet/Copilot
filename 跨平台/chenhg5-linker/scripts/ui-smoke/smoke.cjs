@@ -270,6 +270,7 @@ rules:
 
   englishCounts();
   const browser = await chromium.launch({ args: ["--no-proxy-server"] });
+  tolerateGoneRequests(browser);
   const started = Date.now();
   try {
     if (WEB) {
@@ -405,6 +406,36 @@ function watch(page, where) {
     if (r.status() >= 500) problems.push(`HTTP ${r.status()}: ${r.request().method()} ${new URL(r.url()).pathname}`);
   });
   return problems;
+}
+
+// tolerateGoneRequests: a stub that first asks the daemon (route.fetch) may
+// still wait for it when its page reloads, closes or drops the stub. Its
+// request is gone then, and answering it throws outside every step, which
+// would end the whole run. Any other error in a stub still does.
+const GONE = /Route is already handled|Request context disposed|response has been disposed|has been closed/;
+function tolerateGoneRequests(browser) {
+  const newContext = browser.newContext.bind(browser);
+  browser.newContext = async (options) => {
+    const ctx = await newContext(options);
+    ctx.on("page", (page) => {
+      const wrapped = new WeakMap(); // stub -> what is registered for it
+      const route = page.route.bind(page);
+      const unroute = page.unroute.bind(page);
+      page.route = (url, stub, opts) => {
+        const run = async (...args) => {
+          try {
+            await stub(...args);
+          } catch (e) {
+            if (!GONE.test(String(e?.message))) throw e;
+          }
+        };
+        wrapped.set(stub, run);
+        return route(url, run, opts);
+      };
+      page.unroute = (url, stub) => unroute(url, stub && (wrapped.get(stub) ?? stub));
+    });
+    return ctx;
+  };
 }
 
 async function newPage(browser, base, theme, width, where) {
@@ -1570,6 +1601,61 @@ async function interactions(browser, base, api, shots) {
       } finally {
         await page.unroute("**/v1/regions", regions);
         await page.evaluate(() => localStorage.removeItem("linker.hideExitIP")).catch(() => {});
+      }
+    });
+
+    await step(page, problems, shots, "Home: a long name in the Line card and in Fastest lines loses its middle, not its end", async () => {
+      // The fixture's lines reach nothing: made-up lines with delays, whose
+      // names share a long start and differ only at the end.
+      const names = [1, 2, 3, 4, 5].map((i) => `Japan Tokyo Premium IEPL Dedicated Line Netflix Disney ChatGPT Unlock Low Latency 0${i} x${i}.0`);
+      const all = [...names, "Singapore 01"];
+      const st = await api("GET", "/v1/status");
+      const main = { name: "Proxy", type: "select", members: all, selected: all[0], now: all[0] };
+      const status = async (route) => route.fulfill({ json: { ...st, nicknames: {}, groups: [main, ...st.groups.filter((g) => g.name !== "Proxy")] } });
+      const at = new Date().toISOString();
+      const delays = async (route) => route.fulfill({ json: { delays: Object.fromEntries(all.map((n, i) => [n, { ms: 46 + 13 * i, at }])) } });
+      const size = page.viewportSize();
+      const was = await page.evaluate(() => document.documentElement.getAttribute("data-theme"));
+      await page.route("**/v1/status", status);
+      await page.route("**/v1/delays?*", delays);
+      try {
+        await go("home");
+        const card = page.locator("main section", { hasText: "Fastest" }).last();
+        await until(async () => (await card.innerText()).includes("46 ms"), "the made-up delays on Home");
+        // Tall enough for every row, then narrower: the cut follows.
+        for (const width of [1100, 860]) {
+          await page.setViewportSize({ width, height: 1000 });
+          for (const theme of THEMES) {
+            await page.evaluate((v) => document.documentElement.setAttribute("data-theme", v), theme);
+            await sleep(200);
+            await page.screenshot({ path: path.join(shots, `home-long-names-${theme}-${width}.png`) });
+          }
+          const inUse = await page.locator("[data-line-card] [data-cut]").evaluate((el) => {
+            const seen = el.querySelector("[aria-hidden]");
+            return { text: seen.textContent, title: el.title, lines: new Set(Array.from(seen.getClientRects(), (r) => Math.round(r.top))).size, over: seen.getBoundingClientRect().width - el.getBoundingClientRect().width };
+          });
+          if (inUse.lines !== 2 || inUse.over > 0.5 || !inUse.text.startsWith("Japan Tokyo") || !inUse.text.includes("…") || !inUse.text.endsWith("01 x1.0") || inUse.title !== all[0]) throw new Error(`the Line card at ${width}: ${JSON.stringify(inUse)}`);
+          const rows = await card.locator("[data-cut]").evaluateAll((els) =>
+            els.map((el) => {
+              const seen = el.querySelector("[aria-hidden]");
+              return { text: seen.textContent, title: el.title, over: seen.getBoundingClientRect().width - el.getBoundingClientRect().width };
+            }),
+          );
+          if (rows.length < 3) throw new Error(`${rows.length} rows at ${width}`);
+          for (const [i, r] of rows.entries()) {
+            const name = all[i];
+            const cut = i < names.length || r.text !== name;
+            if (i >= names.length && width === 1100 && cut) throw new Error(`"${name}" is cut though it has room: "${r.text}"`);
+            if (r.over > 0.5) throw new Error(`"${r.text}" is ${r.over}px too wide at ${width}`);
+            if (cut && (!r.text.startsWith(name.slice(0, 3)) || !r.text.includes("…") || !r.text.endsWith(name.slice(-3)))) throw new Error(`"${name}" shows as "${r.text}" at ${width}`);
+            if (r.title !== (cut ? name : "")) throw new Error(`the tooltip of "${name}" is "${r.title}"`);
+          }
+        }
+      } finally {
+        await page.unroute("**/v1/status", status);
+        await page.unroute("**/v1/delays?*", delays);
+        await page.evaluate((v) => (v ? document.documentElement.setAttribute("data-theme", v) : document.documentElement.removeAttribute("data-theme")), was);
+        await page.setViewportSize(size);
       }
     });
 
@@ -3205,9 +3291,11 @@ async function interactions(browser, base, api, shots) {
         await go("locations");
         const added = page.locator('main [data-line="Smoke added"] [data-override-mark]');
         await added.waitFor();
-        if ((await added.innerText()).trim() !== "Added by override Smoke marks") throw new Error(`added tag: ${await added.innerText()}`);
+        // textContent: a section off screen is not rendered
+        // (content-visibility) and has no innerText.
+        if ((await added.textContent()).trim() !== "Added by override Smoke marks") throw new Error(`added tag: ${await added.textContent()}`);
         const changed = page.locator('main [data-line*="Mark HK 1"] [data-override-mark]');
-        if ((await changed.innerText()).trim() !== "Changed by override Smoke marks") throw new Error(`changed tag: ${await changed.innerText()}`);
+        if ((await changed.textContent()).trim() !== "Changed by override Smoke marks") throw new Error(`changed tag: ${await changed.textContent()}`);
         if ((await changed.getAttribute("title")) !== "Override Smoke marks changes: via") throw new Error(`changed title: ${await changed.getAttribute("title")}`);
         if (await page.locator('main [data-line*="Mark JP 1"] [data-override-mark]').count()) throw new Error("a line no override touched is tagged");
         const before = (await api("GET", "/v1/groups")).find?.((g) => g.name === "Proxy")?.selected;
@@ -3357,6 +3445,47 @@ async function interactions(browser, base, api, shots) {
         if ((await api("GET", "/v1/overrides")).overrides.some((o) => o.name === longOvr)) await api("POST", "/v1/overrides/remove", { name: longOvr });
         if ((await api("GET", "/v1/subscriptions")).some((x) => x.name === longSub)) await api("POST", "/v1/subscriptions/remove", { names: [longSub] });
         srv.close();
+      }
+    });
+
+    await step(page, problems, shots, "Home, connected: the dot pulses a few times, then nothing on the page keeps moving", async () => {
+      const own = await newPage(browser, base, "light", 1100, () => "home at rest");
+      try {
+        const moving = () => own.page.evaluate(() => document.getAnimations().map((a) => a.animationName || "transition"));
+        await own.page.locator(".on-ring").waitFor({ state: "attached", timeout: 10000 });
+        if (!(await moving()).includes("on-ring")) throw new Error("the dot does not pulse when Home opens");
+        await sleep(4000);
+        const left = await moving();
+        if (left.length) throw new Error(`still moving: ${left.join(", ")}`);
+      } finally {
+        await own.ctx.close();
+      }
+    });
+
+    // The desktop app (Wails) holds back what it sends to the window until
+    // the page says it listens: without that, the tray menu, notifications
+    // and linker:// links raise an open window but never change its page.
+    await step(page, problems, shots, "Desktop app: the page says it listens, once, and then opens the page it is asked for", async () => {
+      for (const kind of ["webkit", "webview2"]) {
+        const ctx = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+        try {
+          await ctx.addInitScript((k) => {
+            window.told = [];
+            const postMessage = (m) => {
+              window.told.push(m);
+              window.dispatchEvent(new CustomEvent("linker-go", { detail: "rules" })); // what the app was holding back
+            };
+            if (k === "webkit") window.webkit = { messageHandlers: { external: { postMessage } } };
+            else (window.chrome ??= {}).webview = { postMessage };
+          }, kind);
+          const pg = await ctx.newPage();
+          await pg.goto(`${base}/#home`);
+          await pg.waitForFunction(() => location.hash === "#rules", null, { timeout: 10000 });
+          const told = await pg.evaluate(() => window.told);
+          if (told.join() !== "wails:runtime:ready") throw new Error(`${kind}: told the app ${JSON.stringify(told)}`);
+        } finally {
+          await ctx.close();
+        }
       }
     });
 

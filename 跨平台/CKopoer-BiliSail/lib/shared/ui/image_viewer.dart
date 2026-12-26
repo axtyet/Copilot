@@ -63,7 +63,16 @@ Future<void> showImageViewer(
   return navigator.push<void>(
     DialogRoute<void>(
       context: context,
-      builder: (_) => ImageViewer(request: request),
+      builder: (context) {
+        final viewer = ImageViewer(request: request);
+        final theme = Theme.of(context);
+        if (theme.platform != TargetPlatform.iOS) return viewer;
+        // A fullscreen preview covers the underlying player's black status area.
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: SystemUiOverlayStyle(statusBarBrightness: theme.brightness),
+          child: viewer,
+        );
+      },
       // The viewer paints its background edge to edge and protects controls
       // with its own safe area. A route-level inset would expose the barrier.
       useSafeArea: false,

@@ -10,6 +10,18 @@ import UIKit
 
 @main
 struct mtskApp: App {
+    /// 可执行文件写入时间：用于区分同版本号（1.1.7 build 41）的不同本地构建。
+    private static let buildTimeStamp: String = {
+        guard let path = Bundle.main.executablePath,
+              let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date else {
+            return "unknown"
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: date)
+    }()
+
     @StateObject private var container: DependencyContainer
 
     @MainActor
@@ -70,6 +82,8 @@ struct mtskApp: App {
         ReaderPopGestureMode.migrateComicPopGestureIfNeeded()
         DiscoverDisplayModePreference.migrateLegacyIfNeeded()
         HomeDockLegacyPreferences.migrateIfNeeded()
+        DrawerMenuConfiguration.migrateDefaultToolsIfNeeded()
+        HomeDockConfiguration.migrateRecommendIfNeeded()
         if !isUITesting, processInfo.environment["XCTestConfigurationFilePath"] == nil {
             AppInstallDefaults.applyIfNeeded(
                 defaults: .standard,
@@ -97,6 +111,8 @@ struct mtskApp: App {
         container.logger.logRuntime(
             "launch state: os=\(ProcessInfo.processInfo.operatingSystemVersionString)"
             + " homeDockMode=\(UserDefaults.standard.integer(forKey: HomeDockSettings.modeKey))"
+            + " homeDockEnabled=\(HomeDockSettings.isEnabled(mode: HomeDockSettings.mode(fromRaw: UserDefaults.standard.integer(forKey: HomeDockSettings.modeKey))))"
+            + " buildTime=\(Self.buildTimeStamp)"
             + " homeDockSupported=\(HomeDockSettings.systemSupportsNewUI)"
             + " skin=\(UserDefaults.standard.string(forKey: "app.skin") ?? "default")",
             category: "launch",
@@ -124,7 +140,11 @@ struct mtskApp: App {
             let premiumGate = container.premiumGate
             container.skinStore.premiumGate = premiumGate
             PremiumGate.current = premiumGate
-            PremiumDowngradeActions.register(on: premiumGate, skinStore: container.skinStore)
+            PremiumDowngradeActions.register(
+                on: premiumGate,
+                skinStore: container.skinStore,
+                onStopLANReading: { [weak container] in container?.stopLANReadingIfNeeded() }
+            )
             premiumGate.start()
             container.entitlementStore.start()
         }

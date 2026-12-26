@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/presentation/workspace_activity.dart';
+import 'app_transitions.dart';
 
 final class StateView extends StatelessWidget {
   const StateView.loading({super.key, this.message = '正在加载…'})
@@ -31,7 +34,7 @@ final class StateView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final muted = Theme.of(context).colorScheme.onSurfaceVariant;
-    return Center(
+    final content = Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
         child: ConstrainedBox(
@@ -40,14 +43,9 @@ final class StateView extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (isLoading)
-                TickerMode(
-                  // Gate the visual animation only: wrapping a retained page
-                  // also pauses Riverpod consumers and their account updates.
-                  enabled: WorkspaceActivity.isVisible(context),
-                  child: const SizedBox.square(
-                    dimension: 24,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
+                const SizedBox.square(
+                  dimension: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2),
                 )
               else
                 Icon(icon, size: 36, color: muted),
@@ -67,5 +65,46 @@ final class StateView extends StatelessWidget {
         ),
       ),
     );
+    return isLoading ? _LoadingHint(child: content) : content;
+  }
+}
+
+/// Reserve the final geometry but skip painting short-lived placeholders.
+/// Only this leaf can be muted, never the page's Riverpod subscriptions.
+class _LoadingHint extends StatefulWidget {
+  const _LoadingHint({required this.child});
+  final Widget child;
+
+  @override
+  State<_LoadingHint> createState() => _LoadingHintState();
+}
+
+class _LoadingHintState extends State<_LoadingHint> {
+  Timer? _delay;
+  bool _ready = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!AppTransitionScope.enabledOf(context)) {
+      _delay?.cancel();
+      _ready = true;
+    } else if (!_ready) {
+      _delay ??= Timer(const Duration(milliseconds: 120), () {
+        setState(() => _ready = true);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => TickerMode(
+    enabled: _ready && WorkspaceActivity.isVisible(context),
+    child: Opacity(opacity: _ready ? 1 : 0, child: widget.child),
+  );
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    super.dispose();
   }
 }

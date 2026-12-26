@@ -1279,6 +1279,13 @@ func runMigrations(db *sql.DB) error {
 		return err
 	}
 
+	// Migration 73: 回填老条目正文首图缩略图 —— 老版本只认 item.Image / enclosure / media 标签，
+	// 图片只在正文 HTML 里的订阅（如维基百科每日图片）thumbnail_url 一直为 NULL，图片视图筛选为空。
+	// 与入库同口径从正文首图回填；已有缩略图不覆盖。幂等。
+	if err := backfillEntryThumbnailsFromHTML(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -2493,6 +2500,43 @@ func backfillFavoriteCovers(db *sql.DB) error {
 	for _, item := range pending {
 		if _, err := db.Exec(`UPDATE favorites SET cover_url = ? WHERE id = ? AND TRIM(cover_url) = ''`, item.cover, item.id); err != nil {
 			return fmt.Errorf("backfill favorite %d cover: %w", item.id, err)
+		}
+	}
+	return nil
+}
+
+// backfillEntryThumbnailsFromHTML 扫描缩略图为空、正文含 <img> 的条目，按与入库同口径
+// （正文首图 + //→https:、http://→https://、HTML 实体解码、相对路径按条目链接解析）回填
+// thumbnail_url。已有缩略图不覆盖；UPDATE 语句再带一次空值守卫，重复执行幂等。
+func backfillEntryThumbnailsFromHTML(db *sql.DB) error {
+	rows, err := db.Query(`SELECT id, url, content FROM entries WHERE (thumbnail_url IS NULL OR TRIM(thumbnail_url) = '') AND content LIKE '%<img%'`)
+	if err != nil {
+		return fmt.Errorf("query entries for thumbnail backfill: %w", err)
+	}
+	type pendingThumb struct {
+		id    int64
+		thumb string
+	}
+	var pending []pendingThumb
+	for rows.Next() {
+		var id int64
+		var entryURL, content sql.NullString
+		if err := rows.Scan(&id, &entryURL, &content); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan entry for thumbnail backfill: %w", err)
+		}
+		if img := urlutil.ExtractFirstImageHTML(content.String, entryURL.String); img != "" {
+			pending = append(pending, pendingThumb{id: id, thumb: img})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, item := range pending {
+		if _, err := db.Exec(`UPDATE entries SET thumbnail_url = ? WHERE id = ? AND (thumbnail_url IS NULL OR TRIM(thumbnail_url) = '')`, item.thumb, item.id); err != nil {
+			return fmt.Errorf("backfill entry %d thumbnail: %w", item.id, err)
 		}
 	}
 	return nil

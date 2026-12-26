@@ -250,6 +250,7 @@ struct ShelfLine: Codable, Equatable, Sendable {
     }
 }
 
+/// 内置列表预设。所有预设默认都不含「阅读进度」字段（2026-12-25 确认），需要时可在逐行排版里从「添加一行」自行加入。
 enum ShelfLayoutPreset: String, CaseIterable, Identifiable, Sendable {
     case compact, daily, updates
 
@@ -264,21 +265,21 @@ enum ShelfLayoutPreset: String, CaseIterable, Identifiable, Sendable {
     }
 
     var lines: [ShelfLine] {
-        let headline = ShelfLine([.title, .percentage], trailing: .percentage)
         switch self {
         case .compact:
             return [ShelfLine([.title]),
-                    ShelfLine([.readingPosition, .percentage], trailing: .percentage)]
+                    ShelfLine([.readingPosition])]
         case .daily:
-            return [headline, ShelfLine([.author, .readingPosition]), ShelfLine([.latestChapter])]
+            return [ShelfLine([.title]), ShelfLine([.author, .readingPosition]), ShelfLine([.latestChapter])]
         case .updates:
-            return [headline, ShelfLine([.author, .unreadCount], trailing: .unreadCount),
+            return [ShelfLine([.title]), ShelfLine([.author, .unreadCount], trailing: .unreadCount),
                     ShelfLine([.readingPosition]), ShelfLine([.latestChapter])]
         }
     }
 }
 
 /// 书封模式内置预设（顺序即样式条顺序）：作者 / 读到 / 进度 / 追更。每行单字段，适配窄卡片。
+/// 书封默认（读到）不含阅读进度；「进度」预设显式采用「书名 / 阅读进度」（2026-12-25 确认保留）。
 enum ShelfCoverLayoutPreset: String, CaseIterable, Identifiable, Sendable {
     case author, readTo, progress, updates
 
@@ -299,6 +300,42 @@ enum ShelfCoverLayoutPreset: String, CaseIterable, Identifiable, Sendable {
         case .readTo: return [ShelfLine([.title]), ShelfLine([.readingPosition])]
         case .progress: return [ShelfLine([.title]), ShelfLine([.percentage])]
         case .updates: return [ShelfLine([.title]), ShelfLine([.unreadCount]), ShelfLine([.latestChapter])]
+        }
+    }
+}
+
+/// 列表 / 书封两套内置预设枚举的共同形状，供 `ShelfCustomizationMode.builtInPresets` 统一收集到样式条。
+protocol ShelfBuiltInPresetCatalog: CaseIterable {
+    var rawValue: String { get }
+    var title: String { get }
+    var lines: [ShelfLine] { get }
+}
+
+extension ShelfBuiltInPresetCatalog {
+    /// 枚举声明的顺序即样式条顺序。
+    static var builtInPresets: [ShelfBuiltInPreset] {
+        allCases.map { ShelfBuiltInPreset(rawValue: $0.rawValue, title: $0.title, lines: $0.lines) }
+    }
+}
+
+extension ShelfLayoutPreset: ShelfBuiltInPresetCatalog {}
+extension ShelfCoverLayoutPreset: ShelfBuiltInPresetCatalog {}
+
+/// 样式条上的一个内置预设。`id` 沿用样式条的选中标识 `preset.<rawValue>`。
+struct ShelfBuiltInPreset: Identifiable, Equatable, Sendable {
+    let rawValue: String
+    let title: String
+    let lines: [ShelfLine]
+
+    var id: String { "preset.\(rawValue)" }
+}
+
+extension ShelfCustomizationMode {
+    /// 当前模式的内置预设清单（顺序即样式条顺序）；样式条展示、套用预设和选中回显统一从这里取。
+    var builtInPresets: [ShelfBuiltInPreset] {
+        switch self {
+        case .list: return ShelfLayoutPreset.builtInPresets
+        case .cover: return ShelfCoverLayoutPreset.builtInPresets
         }
     }
 }

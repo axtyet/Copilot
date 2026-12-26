@@ -1,16 +1,3 @@
-//
-//  VideoSourceWebView.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/webview/video/{video_webview_controller,impl/video_webview_apple_impl}.dart。
-//
-//  用隐藏的 WKWebView 加载播放页，通过注入脚本嗅探真实媒体地址：
-//   * 旧版解析器（useLegacyParser）：收集 iframe src，命中中转页时用
-//     MediaUtility.decodeVideoSource 还原 m3u8/mp4；
-//   * 新版解析器：拦截 fetch / XHR 响应体（#EXTM3U）、观察 video/source 标签；
-//   * 加载结束 4 秒仍无结果时重试一次（与原实现的重试计数一致）。
-//
-
 import Foundation
 import WebKit
 
@@ -18,7 +5,6 @@ struct VideoParserEvent: Sendable {
     var url: String
     var offset: Int
     var format: VideoSourceFormat
-    /// 这一次 `load()` 的代号：换集 / 重试后旧页面迟到的回调靠它丢掉。
     var loadID: Int
 
     init(url: String, offset: Int = 0, format: VideoSourceFormat = .auto, loadID: Int = 0) {
@@ -43,17 +29,7 @@ final class VideoSourceWebView: NSObject {
     var onLog: ((String) -> Void)?
     var onVideoLoading: ((Bool) -> Void)?
     var onVideoURLParser: ((VideoParserEvent) -> Void)?
-    /// 新一次加载的代号，**在导航之前**就发出去（LP 2026-11-08）。
-    ///
-    /// `load(url:)` 是 async：调用方要等它返回才拿得到 `loadID`。可它内部要先
-    /// 卸旧页、写 Cookie 才 `webView.load`，这段等待里旧页面迟到的回调照样会进
-    /// `notifyVideoSourceResolved`，并被贴上**新的**代号——调用方那时手上还是 -1，
-    /// 事件就被当成「不是这一次的」丢掉，界面留在「正在解析播放地址」。
-    /// 现在代号一生成就通知调用方，先对上号再看事件。
     var onLoadStarted: ((Int) -> Void)?
-    /// 网页真的加载完了一次（`didFinish`，含它自己那次重试）。
-    /// 下载解析靠它判断「完了却没有地址」——`load(url:)` 那个 await 在请求
-    /// 刚发出时就返回了，拿它当「加载完」会让解析秒退（无地址就直接判失败）。
     var onPageLoaded: (() -> Void)?
 
     private var webView: WKWebView?
@@ -65,19 +41,12 @@ final class VideoSourceWebView: NSObject {
     private var isVideoSourceLoaded = false
     private var useLegacyParser = false
     private var isLoading = false
-    /// 每次 `load()` 自增：解析事件带上它，页面换掉之后旧事件就失效。
     private var loadGeneration = 0
 
     private let userAgent = HTTPHeaders.randomUserAgent()
 
-    /// 规则登录留下的 Cookie 与 UA（LP 5447）：
-    /// 播放页要登录才给真地址，这个 WebView 原来是一次性会话、自己的随机 UA，
-    /// 登录态永远到不了这儿，页面停在登录墙，解析就一直「正在解析播放地址」。
     private var sessionCookies: [HTTPCookie] = []
     private var sessionUserAgent: String?
-    /// 这条规则登录过就用 App 那个持久仓库：登录态不只在 Cookie 里，
-    /// 播放页常常把 token 放在 localStorage / IndexedDB，一次性仓库是空的，
-    /// 光塞 Cookie 页面还是当没登录（LP 5476 仍然卡在解析）。
     private var usesPersistentStore = false
 
     func initialize() async {
@@ -96,7 +65,6 @@ final class VideoSourceWebView: NSObject {
         installBaseScripts(on: controller)
         configuration.userContentController = controller
 
-        // 与原实现一致：图片与广告 document 直接阻断。
         if let rules = await WebViewContentRules.ruleList() {
             configuration.userContentController.add(rules)
         }
@@ -110,15 +78,12 @@ final class VideoSourceWebView: NSObject {
         emit("WebView: created")
     }
 
-    /// 把某条规则的登录态交给解析用的 WebView：Cookie 按目标地址的域和路径筛，
-    /// UA 用登录时那个（站点把 Cookie 绑 UA 时才对得上）。
     func configureSession(pluginName: String, url: String) {
         let store = PluginCookieStore.shared
         let wantsPersistent = store.hasCookies(pluginName: pluginName)
             || store.userAgent(for: pluginName) != nil
         if wantsPersistent != usesPersistentStore {
             usesPersistentStore = wantsPersistent
-            // 仓库种类变了就得重建：配置定好之后改不了。
             if webView != nil { dispose() }
         }
         sessionCookies = store.cookies(pluginName: pluginName, url: url).compactMap { cookie in
@@ -138,14 +103,11 @@ final class VideoSourceWebView: NSObject {
     func load(url: String, useLegacyParser: Bool, offset: Int = 0) async -> Int {
         loadGeneration &+= 1
         let generation = loadGeneration
-        // 代号在 await initialize() 之前先递增并通知调用方，防止首次初始化挂起期间
-        // 快速切集时旧调用醒来覆盖新集数的页面加载与 activeParseLoadID。
         onLoadStarted?(generation)
         await initialize()
         guard loadGeneration == generation, let webView else { return generation }
         retryTask?.cancel()
         retryTask = nil
-        // 复用已有 WebView 时直接中断旧导航，省去多余的 about:blank 往返。
         if webView.url != nil {
             webView.stopLoading()
         }
@@ -164,15 +126,10 @@ final class VideoSourceWebView: NSObject {
             emit("Invalid URL: \(url)")
             return generation
         }
-        // 登录态要在导航之前就位：Cookie 先落进这个会话，UA 跟登录时一致。
-        // 没有登录态的规则要显式回到原来那个随机 UA：不然换一条不用登录的规则，
-        // 会继承上一条登录规则的 UA。
         webView.customUserAgent = sessionUserAgent ?? userAgent
         if !sessionCookies.isEmpty {
             let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
             let cookies = sessionCookies
-            // 并发注入：WKHTTPCookieStore 内部自己串行化写入，N 条 Cookie 不必逐条
-            // 等一轮 IPC 往返，整体只等最慢的一条。
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 let group = DispatchGroup()
                 for cookie in cookies {
@@ -189,11 +146,6 @@ final class VideoSourceWebView: NSObject {
         return generation
     }
 
-    /// 解析失败 / 离开这一集时把页面里的媒体停掉。
-    ///
-    /// 只跳 `about:blank` 不够：旧页面在导航完成前还要跑一会儿，视频照旧在解码，
-    /// 「卡在解析、声音还在放」就是这么来的（LP 2026-11-08 第 1 条）。
-    /// 解析途中**不**调这个：不少规则要靠页面自己把 m3u8 请求发出去才嗅得到地址。
     func pauseMediaPlayback() {
         guard let webView else { return }
         if #available(iOS 15.0, *) {
@@ -210,11 +162,6 @@ final class VideoSourceWebView: NSObject {
         webView.load(URLRequest(url: blank))
     }
 
-    /// 起播后把页面里的媒体全停掉，再把 WebView 拆了（LP 4938 Step 2）。
-    ///
-    /// 只跳一次 `about:blank` 不够：WKWebView 只要还活着，WebContent 子进程就还在，
-    /// 它可以继续认领系统的 NowPlaying / 音频路由。所以停媒体、关演示、跳空白页、
-    /// 拆视图一起做。
     func releaseMedia() {
         guard let webView else { return }
         if #available(iOS 15.0, *) {
@@ -258,7 +205,6 @@ final class VideoSourceWebView: NSObject {
             injectionTime: .atDocumentEnd,
             forMainFrameOnly: false
         ))
-        // 解析页只用来嗅探地址，**不许出声**（LP 2026-11-08 第 1 条）。
         controller.addUserScript(WKUserScript(
             source: VideoSourceWebView.muteMediaScript,
             injectionTime: .atDocumentStart,
@@ -305,7 +251,6 @@ final class VideoSourceWebView: NSObject {
         return message
     }
 
-    /// 旧版解析器：iframe src 可能是中转页，需要还原出真正的媒体地址。
     private func handleLegacyMessage(_ message: String) {
         emit("Callback received: \(message)")
         emit("If there is audio but no video, please report it to the rule developer.")
@@ -331,7 +276,6 @@ final class VideoSourceWebView: NSObject {
         onVideoURLParser?(VideoParserEvent(url: decoded, offset: offset, loadID: loadGeneration))
     }
 
-    /// 新版解析器：接受绝对或相对地址，且尚未解析过。
     private func handleModernMessage(_ url: String, method: String? = nil, body: String? = nil) {
         emit("Callback received: \(url)")
         guard !url.isEmpty, !isVideoSourceLoaded else { return }
@@ -355,7 +299,6 @@ final class VideoSourceWebView: NSObject {
 
         do {
             let file = try HLSPlaylist.writeSniffedFile(body, baseURL: baseURL)
-            // 本地绝对路径直接抛出去；只有网页提供的 /path 才按网页地址补全。
             notifyVideoSourceResolved(file.path, format: .hls)
         } catch {
             emit("写入临时播放列表失败：\(error.localizedDescription)")
@@ -377,7 +320,6 @@ final class VideoSourceWebView: NSObject {
 
     // MARK: - JS 资源
 
-    /// 兼容上游的 callHandler。只有新版媒体桥用结构化消息；日志和旧版 iframe 桥仍收字符串。
     private static let callHandlerShim = """
     window.flutter_inappwebview = window.flutter_inappwebview || {};
     window.flutter_inappwebview.callHandler = function(name, ...args) {
@@ -393,9 +335,6 @@ final class VideoSourceWebView: NSObject {
     };
     """
 
-    /// 解析页静音：把 `HTMLMediaElement` 的 `muted` 钉成 true，顺带把音量压到 0
-    /// （有些播放器走 WebAudio，`muted` 管不到，音量归零能盖住 `<audio>` 那条）。
-    /// 只拦 setter、保留 getter——站点读 `video.muted` 仍得到 true，不会以为出了异常。
     private static let muteMediaScript = """
     (function () {
       try {
@@ -425,7 +364,6 @@ final class VideoSourceWebView: NSObject {
       document.addEventListener('play', function (e) { quiet(e.target); }, true);
       document.addEventListener('playing', function (e) { quiet(e.target); }, true);
       document.addEventListener('DOMContentLoaded', quietAll, true);
-      // 页面自己会反复解静音，隔一秒再压一次；解析页只有一个主框架，开销可忽略。
       setInterval(quietAll, 1000);
     })();
     """
@@ -475,7 +413,6 @@ final class VideoSourceWebView: NSObject {
         const clone = window.Response.prototype.clone;
         window.Response.prototype.clone = function () {
             const copy = clone.call(this);
-            // 网页可能先克隆再读正文，克隆的响应也要带上原请求的方法。
             const method = fetchMethods.get(this);
             if (method) fetchMethods.set(copy, method);
             return copy;
@@ -497,7 +434,6 @@ final class VideoSourceWebView: NSObject {
         const xhrRequests = new WeakMap();
         const open = window.XMLHttpRequest.prototype.open;
         window.XMLHttpRequest.prototype.open = function (...args) {
-            // XHR 可以复用：只监听一次，避免把这次的正文配给上次 open 的方法和地址。
             if (!xhrRequests.has(this)) {
                 this.addEventListener('load', () => {
                     try {
@@ -505,7 +441,6 @@ final class VideoSourceWebView: NSObject {
                         const content = this.responseText;
                         if (typeof content === 'string' && content.slice(0, 64).trimStart().startsWith('#EXTM3U')) {
                             const { method, url } = xhrRequests.get(this);
-                            // 重定向后要按响应的地址补全 URI；GET 仍交回原来的请求地址。
                             const source = String(method).toUpperCase() !== 'GET' && this.responseURL ? this.responseURL : url;
                             window.flutter_inappwebview.callHandler('LogBridge', 'M3U8 source found: ' + source);
                             window.flutter_inappwebview.callHandler('VideoBridgeDebug', source, method, content);
@@ -560,8 +495,6 @@ final class VideoSourceWebView: NSObject {
     if (!_found) {
       _observer = new MutationObserver((mutations) => {
         if (_found) return;
-        // 这里原来每收到一批 DOM 变更就往 LogBridge 打一行「Scanning for video elements...」。
-        // 那种页面一秒能改几十上百次，等于把主线程按满；而这行日志对排查没帮助，删掉。
         for (const mutation of mutations) {
           if (_found) return;
           if (mutation.type === 'attributes' && mutation.target.nodeName === 'VIDEO') {
@@ -605,7 +538,6 @@ extension VideoSourceWebView: WKNavigationDelegate {
         emit("loading completed: \(webView.url?.absoluteString ?? "")")
         onPageLoaded?()
         guard isLoading, !isVideoSourceLoaded else { return }
-        // 与原实现一致：加载完成仍无结果时重试一次，避免 iframe 延迟注入。
         guard retryCount < 1 else { return }
         retryCount += 1
         let message = "No video source found, retrying (\(retryCount))"
@@ -614,7 +546,6 @@ extension VideoSourceWebView: WKNavigationDelegate {
         retryTask?.cancel()
         retryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(4))
-            // 不捕获参数里的 WKWebView（非 Sendable），统一走自身的 webView 引用。
             guard !Task.isCancelled,
                   let self,
                   self.loadGeneration == generation,
@@ -645,7 +576,6 @@ extension VideoSourceWebView: WKNavigationDelegate {
         KazumiLogBuffer.network("\(label)\(location)：\(error.localizedDescription)")
     }
 
-    /// 剥离 query、fragment 与账号凭据后的页面主路径，仅用于日志排查。
     private static func sanitizedLogURL(_ url: URL?) -> String? {
         guard let url else { return nil }
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
@@ -666,7 +596,6 @@ extension VideoSourceWebView: WKScriptMessageHandler {
         let payload = message.body as? String ?? ""
         switch message.name {
         case Self.logBridge:
-            // about:blank 的日志是卸载页面产生的噪声。
             guard !payload.contains("about:blank"), !payload.isEmpty else { return }
             emit(payload)
         case Self.legacyBridge:
@@ -683,7 +612,6 @@ extension VideoSourceWebView: WKScriptMessageHandler {
     }
 }
 
-/// 弱引用转发桥：避免 `WKUserContentController.add(_:name:)` 强持有 WebView 控制器形成泄漏环。
 final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     weak var target: WKScriptMessageHandler?
 

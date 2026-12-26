@@ -1,11 +1,3 @@
-//
-//  PictureInPictureController.swift
-//  Kazumi
-//
-//  mpv sample-buffer PiP. This object is the sole owner of the frame feed and
-//  the complete PiP/background lifecycle.
-//
-
 import AVFoundation
 import AVKit
 import CoreMedia
@@ -60,15 +52,47 @@ final class PictureInPictureController: NSObject {
     private var deliveredSettlement: Settlement?
     private var pipBackgroundTask: UIBackgroundTaskIdentifier = .invalid
 
-    /// PlayerScreen receives one policy event stream instead of coordinating
-    /// separate start/fail/stop callbacks.
     var onSettlement: ((Settlement) -> Void)?
     var onActiveChanged: ((Bool) -> Void)?
+    var onManualStartUnavailable: (() -> Void)?
 
     private(set) var isActive = false
+    private var manualStartTask: Task<Void, Never>?
 
     private var contentIsPrimaryAndPlaying = false
     private var automaticStartAllowed = false
+
+    func toggleManualPictureInPicture(engine: MPVEngine?, surface: PlayerSurfaceModel) -> Bool {
+        if isActive || pipController?.isPictureInPictureActive == true {
+            manualStartTask?.cancel()
+            manualStartTask = nil
+            cancelStartWork()
+            phase = .restoring(cycle)
+            stopController(reason: "手动关闭")
+            return true
+        }
+        guard !hasOngoingPictureInPicture, manualStartTask == nil else { return true }
+        prepare(engine: engine, surface: surface)
+        guard let engine, engine.handle != nil, pipController != nil else { return false }
+        beginCycle(source: "manual")
+        let currentCycle = cycle
+        phase = .starting(currentCycle)
+        contentIsPrimaryAndPlaying = surface.isPlaying
+        setCaptureCadence(1.0 / 30.0, reason: "手动启动")
+        copier?.driveSynchronizer(engine: engine)
+        manualStartTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let ready = await self.waitForPossible(cycle: currentCycle, timeout: 1.5, automatic: false)
+            self.manualStartTask = nil
+            guard !Task.isCancelled, self.isCurrentStartingCycle(currentCycle) else { return }
+            if ready {
+                self.startOnce(cycle: currentCycle, reason: "手动按钮启动", manual: true, warmup: 0)
+            } else if !self.isActive {
+                self.finishManualFailure(reason: "等待可开启窗口超时")
+            }
+        }
+        return true
+    }
 
     func setAutomaticStartAllowed(_ allowed: Bool) {
         automaticStartAllowed = allowed
@@ -80,13 +104,10 @@ final class PictureInPictureController: NSObject {
         }
     }
 
-    /// A real pause updates playback state even during AVKit's transition.
     func setPlaying(_ playing: Bool) {
         contentIsPrimaryAndPlaying = playing
         switch phase {
         case .starting, .restoring:
-            // Do not synchronously interrupt transition frames. The existing
-            // capture/playback delegates still observe the actual pause.
             break
         default:
             copier?.driveSynchronizer(engine: engine)
@@ -106,8 +127,6 @@ final class PictureInPictureController: NSObject {
         let background = (engine?.playerScene ?? playerScene)?.activationState == .background
         var result = "source未就绪"
         log("prepare attempted background=\(background) engineReady=\(engine?.handle != nil)")
-        // 时基重锚挂到 surface 上：拖动、续播、快进、PiP 跳过和断流重连都从这里过，
-        // copier 不必再依赖「媒体时间大跳」才能猜到时间轴已经换了。
         surface.onPlaybackDiscontinuity = { [weak self] time, paused in
             self?.copier?.prepareForSeek(to: time, paused: paused)
         }
@@ -115,8 +134,6 @@ final class PictureInPictureController: NSObject {
             log("prepare result=\(result) background=\(background) sourceReady=\(pipController?.contentSource != nil && copier != nil && hostView.window != nil) copyReady=\(copier != nil) cadence=\(captureCadence.map { String(format: "%.6f", $0) } ?? "off")")
         }
         if hasOngoingPictureInPicture {
-            // 活动小窗期间换集：surface/engine 必须跟上，否则代理回调仍按
-            // 上一集的时长作答，copier 也还绑在已停止的旧引擎上（小窗冻结）。
             self.surface = surface
             contentIsPrimaryAndPlaying = surface.isPlaying
             let engineChanged = copier.map { $0.engine !== engine } ?? false
@@ -133,7 +150,6 @@ final class PictureInPictureController: NSObject {
                 copier?.retarget(engine: engine)
                 engine.setPictureInPictureFrameFeedActive(true)
                 engine.requestRender()
-                // 换集后时长/进度都变了，让系统重读一遍，避免小窗进度条停在上一集。
                 pipController?.invalidatePlaybackState()
                 result = "活动小窗换引擎改绑"
             } else {
@@ -152,11 +168,6 @@ final class PictureInPictureController: NSObject {
 
         let engineChanged = copier.map { $0.engine !== engine } ?? false
         if let copier, engineChanged {
-            // AVSampleBufferRenderSynchronizer 不允许把同一个 renderer 再加到
-            // 另一个同步器上。换集时驱动器复用同一个 hostView/displayLayer，
-            // 因此这里只能把现有 copier 改绑到新引擎，绝不能 teardown 后重建：
-            // 重建会在 init 里对同一个 renderer 再 addRenderer，直接抛
-            // NSInvalidArgumentException 崩溃（真机 3.0.2 自动连播复现）。
             copier.retarget(engine: engine)
         }
         let alreadyPrepared = copier != nil && captureTimer != nil
@@ -168,8 +179,6 @@ final class PictureInPictureController: NSObject {
         }
         copier?.shouldSuspendCapture = { [weak self] in
             guard let surface = self?.surface else { return false }
-            // 用户暂停、内核暂停或断流时，小窗保留最后一帧即可；继续发
-            // screenshot-raw 只会读回同一张全分辨率画面，白白耗电发热。
             return !surface.wantsPlaying || surface.corePaused || surface.isStalled
         }
         setCaptureCadence(0.5, reason: "内联低频")
@@ -181,7 +190,6 @@ final class PictureInPictureController: NSObject {
         result = alreadyPrepared ? (engineChanged ? "inline换引擎复用" : "inline幂等复用") : "内容源已建立"
     }
 
-    /// Forwarded exactly once for a real scene background transition.
     func handleBackground(engine: MPVEngine?, surface: PlayerSurfaceModel) {
         guard (engine?.playerScene ?? playerScene)?.activationState == .background else {
             log("忽略非播放器 s1 后台通知")
@@ -232,8 +240,6 @@ final class PictureInPictureController: NSObject {
         startOnce(cycle: currentCycle, reason: "后台自动启动", manual: false, warmup: 0.15)
     }
 
-    /// Only s1 activation owns ordinary foreground closing. A system restore
-    /// retains its cycle and high-rate feed until didStop, not completion(true).
     func handleForeground() {
         if let scene = engine?.playerScene ?? surface?.engine?.playerScene { playerScene = scene }
         guard playerScene?.activationState == .foregroundActive else {
@@ -286,6 +292,8 @@ final class PictureInPictureController: NSObject {
     }
 
     func teardown() {
+        manualStartTask?.cancel()
+        manualStartTask = nil
         setAutomaticStart(false, reason: "拆除")
         cancelStartWork()
         foregroundTask?.cancel()
@@ -311,8 +319,6 @@ final class PictureInPictureController: NSObject {
         copier?.teardown()
         copier = nil
         hostView.removeFromSuperview()
-        // renderer 无法安全从旧 synchronizer 上摘下来；换一块新宿主视图，
-        // 下次 prepare 拿到的是全新的 displayLayer/renderer，避免重复 addRenderer。
         hostView = PiPHostView()
         isActive = false
         phase = .inline
@@ -322,6 +328,9 @@ final class PictureInPictureController: NSObject {
         surface = nil
         engine = nil
         onActiveChanged?(false)
+        onActiveChanged = nil
+        onSettlement = nil
+        onManualStartUnavailable = nil
         onActiveChanged = nil
         onSettlement = nil
         log("AFTER 状态收口：拆除（周期标志已清空，不带进下一轮）")
@@ -340,8 +349,32 @@ final class PictureInPictureController: NSObject {
 
     // MARK: - One start driver
 
-    /// Automatic: 150ms system-first, then bounded possible checks.
-    /// `manual` 那条分支是早先顶栏手动画中画按钮用的，按钮已删；参数留着不动状态机。
+    private func waitForPossible(cycle currentCycle: Int, timeout: Double, automatic: Bool) async -> Bool {
+        let waitBegan = CACurrentMediaTime()
+        if automatic { automaticWaitHostTime = waitBegan }
+        while !Task.isCancelled {
+            guard isCurrentStartingCycle(currentCycle), let controller = pipController else { return false }
+            if automatic {
+                guard !systemTransitionStarted, explicitStartCount == 0 else { return false }
+                guard automaticStartAllowed, contentIsPrimaryAndPlaying,
+                      playerScene?.activationState == .background else {
+                    finishStartFailure(reason: "自动启动资格失效", cycle: currentCycle)
+                    return false
+                }
+                if controller.isPictureInPictureActive || isActive {
+                    settle(.active, cycle: currentCycle)
+                    return false
+                }
+            }
+            if controller.isPictureInPicturePossible && (automatic || copier?.lastEnqueuedFrameAge != nil) {
+                return true
+            }
+            if CACurrentMediaTime() - waitBegan >= timeout { return false }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return false
+    }
+
     private func startOnce(cycle currentCycle: Int, reason: String, manual: Bool, warmup: Double) {
         guard contentIsPrimaryAndPlaying else {
             finishStartFailure(reason: "内容未在播放", cycle: currentCycle)
@@ -353,45 +386,18 @@ final class PictureInPictureController: NSObject {
             beginStart(controller: controller, cycle: currentCycle, reason: reason, manual: true)
             return
         }
-        let waitBegan = CACurrentMediaTime()
-        automaticWaitHostTime = waitBegan
-        let firstPossible = pipController?.isPictureInPicturePossible == true
-        log("自动 possible 首值=\(firstPossible)，系统先行150ms，总资格等待窗口3s")
         startTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(Int(warmup * 1000)))
-            var previousPossible = firstPossible
-            while !Task.isCancelled {
-                guard let self, self.isCurrentStartingCycle(currentCycle),
-                      let controller = self.pipController else { return }
-                guard !self.systemTransitionStarted, self.explicitStartCount == 0 else { return }
-                let possible = controller.isPictureInPicturePossible
-                let elapsed = CACurrentMediaTime() - waitBegan
-                if possible != previousPossible {
-                    self.log("自动 possible 变化=\(possible) 等待=\(String(format: "%.3f", elapsed))s")
-                    previousPossible = possible
-                }
-                guard self.automaticStartAllowed, self.contentIsPrimaryAndPlaying,
-                      self.playerScene?.activationState == .background else {
-                    self.log("自动 possible 终值=\(possible) 等待=\(String(format: "%.3f", elapsed))s 资格失效；显式start=0")
-                    self.finishStartFailure(reason: "自动启动资格失效", cycle: currentCycle)
-                    return
-                }
-                if controller.isPictureInPictureActive || self.isActive {
-                    self.settle(.active, cycle: currentCycle)
-                    return
-                }
-                if elapsed >= 3 {
-                    self.log("自动 possible 终值=\(possible) 等待=\(String(format: "%.3f", elapsed))s；显式start=0，不重试")
-                    self.finishStartFailure(reason: "possible 有界等待结束", cycle: currentCycle)
-                    return
-                }
-                if possible {
-                    self.log("自动 possible 终值=true 等待=\(String(format: "%.3f", elapsed))s，退出等待并发唯一请求")
-                    self.startTask = nil
-                    self.beginStart(controller: controller, cycle: currentCycle, reason: reason, manual: false)
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(100))
+            if warmup > 0 {
+                try? await Task.sleep(for: .milliseconds(Int(warmup * 1000)))
+            }
+            guard let self, !Task.isCancelled else { return }
+            let ready = await self.waitForPossible(cycle: currentCycle, timeout: 3.0, automatic: true)
+            guard !Task.isCancelled, self.isCurrentStartingCycle(currentCycle) else { return }
+            if ready, let controller = self.pipController {
+                self.startTask = nil
+                self.beginStart(controller: controller, cycle: currentCycle, reason: reason, manual: false)
+            } else {
+                self.finishStartFailure(reason: "possible 有界等待结束", cycle: currentCycle)
             }
         }
     }
@@ -450,8 +456,6 @@ final class PictureInPictureController: NSObject {
     private func cancelUnsentAutomaticStart(reason: String) {
         guard case .starting = phase, startSource != "manual",
               !systemTransitionStarted, explicitStartCount == 0 else { return }
-        // The next bounded check consumes lost eligibility; do not cancel the
-        // response watchdog or synchronously cut the transition's frame feed.
         log("尚未发自动请求作废（\(reason)）；下次100ms有界检查收口")
     }
 
@@ -475,6 +479,7 @@ final class PictureInPictureController: NSObject {
     private func finishManualFailure(reason: String) {
         log("AFTER 手动按钮：启动失败（\(reason)），回到内联，播放不受影响")
         settle(.foreground, cycle: cycle)
+        onManualStartUnavailable?()
     }
 
     private var frameAgeText: String {
@@ -518,15 +523,12 @@ final class PictureInPictureController: NSObject {
 
     private func settle(_ settlement: Settlement, cycle targetCycle: Int) {
         guard targetCycle == cycle else { return }
-        // active is the start acknowledgement, not the terminal close event.
-        // Permit one active -> foreground/background-stop event in this cycle.
         if let deliveredSettlement {
             guard deliveredSettlement == .active,
                   settlement == .foreground || settlement == .stoppedInBackground else { return }
         }
         if case .backgroundFallback = settlement,
            pipController?.isPictureInPictureActive == true {
-            // A late failure/timeout is not allowed to tear down an active PiP.
             log("收口前确认小窗已 active，按成功处理")
             settle(.active, cycle: targetCycle)
             return
@@ -616,9 +618,6 @@ final class PictureInPictureController: NSObject {
             setAutomaticStart(false, reason: reason)
             return
         }
-        // Preserve prebuilt inline eligibility while s1 is leaving foreground;
-        // background prepare must not open a new gate or close an existing one
-        // before the 150ms system-first window has run.
         guard phase == .inline, playerScene?.activationState == .foregroundActive else { return }
         let ready = !pendingControllerStop && restoreCompletion == nil
             && pipController?.isPictureInPictureActive != true
@@ -722,14 +721,9 @@ final class PictureInPictureController: NSObject {
             restoringFromSystem = false
             phase = .active(targetCycle)
             isActive = true
-            // Keep the same cycle/active acknowledgement and feed. No stop or
-            // window destruction is requested when restoring the UI fails.
             log("恢复失败沿用本周期 active，小窗不强杀")
         }
         completion(restored)
-        // didStop may have arrived while s1 activation was still pending. The
-        // completion is now consumed; finish the same cycle rather than leaving
-        // the former restoring didStop early-return suspended forever.
         if cycle == targetCycle, !isActive, pipController?.isPictureInPictureActive != true,
            phase == .restoring(targetCycle) {
             settle(playerScene?.activationState == .foregroundActive ? .foreground : .stoppedInBackground, cycle: targetCycle)
@@ -741,7 +735,6 @@ final class PictureInPictureController: NSObject {
     private func setCaptureCadence(_ interval: Double, reason: String) {
         copier?.beginCapture()
         let highFrequency = interval < 0.1
-        // 高帧率节拍与 timer 用同一个数值，避免 0.0333… 与 33_333_333ns 两处各算一遍。
         let effectiveInterval = highFrequency ? 1.0 / 30.0 : interval
         copier?.captureInterval = effectiveInterval
         engine?.setPictureInPictureFrameFeedActive(highFrequency)
@@ -753,13 +746,9 @@ final class PictureInPictureController: NSObject {
             log("喂帧节拍切换：\(highFrequency ? "约30Hz" : "低频\(String(format: "%.1f", effectiveInterval))s") timer=\(timerNanos)ns（\(reason)）")
         }
         if let timer = captureTimer {
-            // 低频时别再让 33ms timer 空跑 30 次/秒，只为了在 0.5s 后取一帧。
-            // 节拍没变时也不要反复 suspend/reschedule。
             if cadenceChanged {
                 timer.suspend()
                 timer.schedule(
-                    // 低频首拍立刻取一帧：小窗刚停下时画面还停在上一帧，
-                    // 等满 0.5 秒才补会看起来像卡了一下。
                     deadline: .now() + (highFrequency ? .nanoseconds(timerNanos) : .seconds(0)),
                     repeating: .nanoseconds(timerNanos),
                     leeway: leeway
@@ -809,11 +798,7 @@ final class PictureInPictureController: NSObject {
     }
 
     private func log(_ message: String) {
-        let scene = playerScene?.session.persistentIdentifier ?? "none"
-        let state = playerScene.map { String(describing: $0.activationState) } ?? "none"
-        let elapsed = cycleHostTime > 0 ? CACurrentMediaTime() - cycleHostTime : 0
-        let receiptElapsed = startResponseHostTime > 0 ? String(format: "%.3f", CACurrentMediaTime() - startResponseHostTime) : "none"
-        KazumiLogBuffer.player("画中画: cycle=\(cycle) scene=\(scene)/\(state) phase=\(phase) startSource=\(startSource) startCalls=\(explicitStartCount) autoAllowed=\(automaticStartAllowed) playing=\(contentIsPrimaryAndPlaying)/\(surface?.isPlaying == true) gateReadback=\(pipController?.canStartPictureInPictureAutomaticallyFromInline == true) elapsed=\(String(format: "%.3f", elapsed))s receiptElapsed=\(receiptElapsed)s \(message)")
+        KazumiLogBuffer.player("画中画: \(message)")
     }
 }
 
@@ -838,9 +823,6 @@ extension PictureInPictureController: @preconcurrency AVPictureInPictureControll
         if phase == .inline, automaticStartAllowed, contentIsPrimaryAndPlaying,
            pipController?.contentSource != nil, copier != nil, playerScene != nil, !pendingControllerStop,
            pictureInPictureController.canStartPictureInPictureAutomaticallyFromInline {
-            // A foreground settlement may have rearmed real inline eligibility.
-            // The actual gate/source readback authorizes the next system cycle;
-            // didStart/fail/didStop alone never reopen a completed cycle.
             beginCycle(source: "system")
             phase = .starting(cycle)
             log("willStart 先于后台通知，系统认领本周期")
@@ -851,7 +833,6 @@ extension PictureInPictureController: @preconcurrency AVPictureInPictureControll
         }
         systemTransitionStarted = true
         if explicitStartCount == 0 { startSource = "system" }
-        // Cancel only unsent warmup/possible checks, never the receipt watchdog.
         startTask?.cancel()
         startTask = nil
         setAutomaticStart(false, reason: "willStart 系统已过渡")
@@ -896,11 +877,9 @@ extension PictureInPictureController: @preconcurrency AVPictureInPictureControll
             return
         }
         setAutomaticStart(false, reason: "启动失败")
-        if startSource == "manual" && !systemTransitionStarted {
+        if startSource == "manual" {
             finishStartFailure(reason: error.localizedDescription, cycle: cycle)
         } else {
-            // A willStart or explicit request may still acquire active after a
-            // stale failure. Keep its existing deadline, without sending again.
             log("fail 保留本周期有界观察，不取消 watchdog、不重试")
         }
     }
@@ -970,8 +949,6 @@ extension PictureInPictureController: @preconcurrency AVPictureInPictureControll
             completionHandler(false)
             return
         }
-        // A system restore can take over the ordinary foreground 100ms
-        // close before it has sent stop. Never increment the active cycle.
         foregroundTask?.cancel()
         foregroundTask = nil
         cancelStartWork()
@@ -1078,8 +1055,6 @@ private final class PiPFrameCopier {
 
     var onLog: ((String) -> Void)?
     var onVideoAspectChanged: ((CGFloat) -> Void)?
-    /// 内核断流时别继续发 screenshot-raw：卡住的命令会叠在 mpv 队列里，
-    /// 拖进度和原地重连都要等它超时。
     var shouldSuspendCapture: (@MainActor () -> Bool)?
     var captureInterval = 0.5 {
         willSet {
@@ -1096,7 +1071,6 @@ private final class PiPFrameCopier {
     private var formatPixelFormat: OSType = 0
     private var lastPTS = Double.nan
     private var lastEnqueuedHostTime: CFTimeInterval?
-    /// 上一次真正入队时内核的媒体时间；time-pos 没前进就别再读回同一帧。
     private var lastCapturedMediaTime = Double.nan
     private var lastCaptureHostTime: CFTimeInterval = 0
     private var captureTask: Task<Void, Never>?
@@ -1109,11 +1083,8 @@ private final class PiPFrameCopier {
     private var captureGeneration = 0
     private var captureInFlight = false
     private var captureSuspended = false
-    /// seek 是异步下发的：命令还在队列里时取到的帧属于旧位置，别塞进刚重置的时基。
     private var pendingSeekTarget: Double?
     private var pendingSeekHostTime: CFTimeInterval = 0
-    /// 断流要持续这么久才冻结取帧：HLS 分片切换那一瞬间 core-idle 会闪一下，
-    /// 立刻暂停会在每次换片时白停一拍、还让时基来回重锚。
     private var suspendCandidateSince: CFTimeInterval = 0
     private static let suspendDebounce: CFTimeInterval = 0.75
     private var captureWindowHostTime: CFTimeInterval = 0
@@ -1123,8 +1094,6 @@ private final class PiPFrameCopier {
         self.engine = engine
         renderer = displayLayer.sampleBufferRenderer
         synchronizer.addRenderer(renderer)
-        // Set after self is initialized: retain the migration line once, with
-        // the controller's standard 画中画 log prefix.
         KazumiLogBuffer.player("画中画: 喂帧 API 迁移：displayLayer flush/enqueue/controlTimebase → sampleBufferRenderer + renderSynchronizer")
     }
 
@@ -1132,9 +1101,6 @@ private final class PiPFrameCopier {
         lastEnqueuedHostTime.map { CACurrentMediaTime() - $0 }
     }
 
-    /// 换集时复用同一个 renderer/同步器，只把取帧来源改到新引擎。
-    /// 不能重建 copier：displayLayer 的 sampleBufferRenderer 已经在当前
-    /// synchronizer 上，重复 addRenderer 会抛异常。
     func retarget(engine: MPVEngine) {
         guard self.engine !== engine else { return }
         captureGeneration += 1
@@ -1191,7 +1157,6 @@ private final class PiPFrameCopier {
         captureWindowHostTime = CACurrentMediaTime()
         captureCounts.removeAll(keepingCapacity: true)
         lastCaptureHostTime = 0
-        // 新窗口从头计时：旧窗口的「已入队」标记会让第一帧被去重逻辑挡掉。
         lastCapturedMediaTime = .nan
         captureSuspended = false
         suspendCandidateSince = 0
@@ -1211,8 +1176,6 @@ private final class PiPFrameCopier {
         captureSuspended = false
         suspendCandidateSince = 0
         pendingSeekTarget = nil
-        // 一次取帧窗口结束就回到干净时基：旧 PTS / host time 若留着，下一次
-        // beginCapture 会把新窗口的第一帧当成「没有新画面」丢掉，或按旧锚点跳时。
         renderer.flush()
         lastPTS = .nan
         lastEnqueuedHostTime = nil
@@ -1227,7 +1190,6 @@ private final class PiPFrameCopier {
         lastEnqueuedHostTime = nil
         lastCaptureHostTime = 0
         captureSuspended = false
-        // 异步 seek 落地前取到的还是旧位置的帧，按目标时间挡一小段。
         pendingSeekTarget = seconds
         pendingSeekHostTime = CACurrentMediaTime()
         syncTime(to: seconds, paused: paused)
@@ -1246,8 +1208,6 @@ private final class PiPFrameCopier {
         suspendCandidateSince = 0
         pendingSeekTarget = nil
         renderer.flush()
-        // The synchronizer owns this renderer for the copier's lifetime. Do not
-        // detach on iOS 26: removeRenderer requires an asynchronous completion.
         formatDescription = nil
         formatWidth = 0
         formatHeight = 0
@@ -1263,7 +1223,6 @@ private final class PiPFrameCopier {
         if shouldSuspendCapture?() == true {
             let stallCheckAt = CACurrentMediaTime()
             if suspendCandidateSince == 0 { suspendCandidateSince = stallCheckAt }
-            // 分片切换的瞬时 idle 不算断流：要求持续一段时间再冻结时基。
             if !captureSuspended,
                stallCheckAt - suspendCandidateSince >= Self.suspendDebounce {
                 captureSuspended = true
@@ -1281,7 +1240,6 @@ private final class PiPFrameCopier {
         let wasSuspended = captureSuspended
         captureSuspended = false
         if wasSuspended {
-            // 断流期间时间轴可能已经跳了（原地重连从别处续播），旧 PTS 不能再当锚点。
             lastPTS = .nan
             lastCapturedMediaTime = .nan
             lastCaptureHostTime = 0
@@ -1293,9 +1251,6 @@ private final class PiPFrameCopier {
         let now = CACurrentMediaTime()
         captureCounts["tick", default: 0] += 1
         defer { reportCaptureWindow(reason: "5s window") }
-        // 已经有一帧入队、且内核 time-pos 还没走到下一帧：跳过 screenshot-raw。
-        // 显示层会保留上一帧；暂停、core-idle 或 60fps 源在 30Hz 节拍中间
-        // 的重复读回是纯 CPU/内存带宽开销，也是画中画发热的主要来源之一。
         let timing = engine.pictureInPictureTiming()
         if lastEnqueuedHostTime != nil,
            timing.time.isFinite,
@@ -1367,12 +1322,8 @@ private final class PiPFrameCopier {
     private func enqueue(_ captured: PiPCapturedFrame, pixelBuffer: CVPixelBuffer?) {
         guard let engine else { return }
         let frame = captured.frame
-        // 媒体时间固定用「命令下发前」那一拍：回执后再读 time-pos 会把相邻两拍
-        // 读成同一个值，去重逻辑于是隔拍丢帧，30Hz 实际掉到约 15Hz。
         let time = captured.mediaTime
         let paused = captured.paused
-        // seek 还没被 mpv 执行完：这一帧属于旧位置。目标时间附近就放行，
-        // 超过 1.5 秒仍未落点也放行，避免源站一直不响应时小窗永远不更新。
         if let target = pendingSeekTarget {
             if abs(time - target) <= 3 || CACurrentMediaTime() - pendingSeekHostTime > 1.5 {
                 pendingSeekTarget = nil
@@ -1387,9 +1338,6 @@ private final class PiPFrameCopier {
             logFeedEvent("断帧：mpv 暂停，保持时基")
             return
         }
-        // 任何来源的 seek / 换集都会让媒体时间大跳：主界面拖动、续播、跳过片头
-        // 都不会经过 PiP 自己的 skipByInterval，所以时基必须在这里统一认出来。
-        // 正常 30Hz 一拍只走 0.033 秒，2 秒阈值既能抓住拖动又不会被断帧误触。
         if time.isFinite, lastPTS.isFinite, abs(time - lastPTS) > 2.0 {
             renderer.flush()
             lastPTS = .nan
@@ -1418,8 +1366,6 @@ private final class PiPFrameCopier {
             logFeedEvent("断帧：转缓冲失败，保持时基", frame: frame)
             return
         }
-        // 同一条播放内核里分辨率或像素格式变了：旧 formatDescription 不能再用，
-        // 否则每帧 CMSampleBufferCreateReadyWithImageBuffer 都会失败，小窗永久冻住。
         let pixelWidth = CVPixelBufferGetWidth(pixelBuffer)
         let pixelHeight = CVPixelBufferGetHeight(pixelBuffer)
         let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
@@ -1471,7 +1417,6 @@ private final class PiPFrameCopier {
 
     private func syncTime(to seconds: Double, paused: Bool) {
         guard seconds.isFinite else { return }
-        // Pausing freezes at the actual media position, never at zero.
         if paused { logSynchronizerObservation("mpv 内核暂停，保持当前时基") }
         synchronizer.setRate(
             paused ? 0 : 1,
@@ -1522,8 +1467,6 @@ private final class PiPFrameCopier {
                 .map { "\($0)=\(captureCounts[$0, default: 0])" }.joined(separator: " ")
             let drops = ["skip-paused", "hung-release", "no-frame", "pixel-failure", "sample-failure", "renderer-failed", "renderer-not-ready", "flush-time-jump"]
                 .map { "\($0)=\(captureCounts[$0, default: 0])" }.joined(separator: " ")
-            // Keep each payload below the diagnostics' 600-character limit,
-            // including the shared lifecycle prefix. Both lines share window.
             onLog?("capture window=\(window) part=1 \(reason) duration=\(String(format: "%.3f", elapsed))s interval=\(String(format: "%.6f", captureInterval)) timer=\(timerNanos)ns \(feed)")
             onLog?("capture window=\(window) part=2 \(drops)；request=取帧API/enqueue=入队，非呈现FPS；submit/reply/timeout由Engine统计")
         }

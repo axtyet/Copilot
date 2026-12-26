@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/base64"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -28,7 +29,7 @@ func TestVLESSRealityLinks(t *testing.T) {
 			continue
 		}
 		if n.Name != "bwh" || n.UUID != id || n.Server != "1.2.3.4" || n.Port != 443 || n.Flow != "xtls-rprx-vision" || n.Transport != nil ||
-			n.TLS == nil || n.TLS.SNI != "a.example.com" || n.TLS.Fingerprint != "chrome" || n.TLS.Reality == nil || *n.TLS.Reality != (Reality{PublicKey: pbk, ShortID: "ab12"}) {
+			n.TLS == nil || n.TLS.SNI != "a.example.com" || n.TLS.Fingerprint != "chrome" || n.TLS.Reality == nil || !reflect.DeepEqual(*n.TLS.Reality, Reality{PublicKey: pbk, ShortID: "ab12"}) {
 			t.Errorf("%s: %+v tls %+v", name, n, n.TLS)
 		}
 	}

@@ -14629,6 +14629,16 @@
         }
       }
     },
+    "电池电量": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "電池電量"
+          }
+        }
+      }
+    },
     "电视自己取流，本机的 UA、Referer、Cookie 带不过去；要这些头的片源会投不上。": {
       "localizations": {
         "zh-Hant": {
@@ -15475,6 +15485,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "評論、開啟 NSFW 後的搜尋、受限條目與收藏同步始終直連官方，不經過鏡像。"
+          }
+        }
+      }
+    },
+    "画中画": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "子母畫面"
+          }
+        }
+      }
+    },
+    "退出画中画": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出子母畫面"
+          }
+        }
+      }
+    },
+    "这台设备不支持画中画": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這台裝置不支援子母畫面"
+          }
+        }
+      }
+    },
+    "画中画暂时无法开启": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "子母畫面暫時無法開啟"
           }
         }
       }

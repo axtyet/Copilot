@@ -7,3 +7,23 @@ bool shouldReduceMotion(BuildContext context) {
   final reduceMotion = MediaQuery.reduceMotionOf(context);
   return disableAnimations || reduceMotion;
 }
+
+/// An interactive back gesture already moves this subtree. Local transitions
+/// should settle immediately and skip the return action on gesture commit.
+class BackGestureScope extends InheritedWidget {
+  const BackGestureScope({
+    super.key,
+    required this.active,
+    required super.child,
+  });
+
+  final bool active;
+
+  static bool activeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<BackGestureScope>()?.active ??
+      false;
+
+  @override
+  bool updateShouldNotify(BackGestureScope oldWidget) =>
+      active != oldWidget.active;
+}

@@ -1,9 +1,51 @@
 import Foundation
 
+typealias FlutterResult = (Any?) -> Void
+struct FlutterMethodCall { let method: String; let arguments: Any? }
+let FlutterMethodNotImplemented = "not-implemented"
+final class FlutterBinaryMessenger {
+  var invoke: ((FlutterMethodCall, @escaping FlutterResult) -> Void)!
+  var heights: [Double] = []
+}
+struct FlutterMethodChannel {
+  let name: String
+  let binaryMessenger: FlutterBinaryMessenger
+  func setMethodCallHandler(_ handler: @escaping (FlutterMethodCall, @escaping FlutterResult) -> Void) {
+    precondition(name == "bilisail/mobile_window")
+    binaryMessenger.invoke = handler
+  }
+  func invokeMethod(_ name: String, arguments: Any?) {
+    guard name == "statusBarHeightChanged", let height = arguments as? Double else {
+      preconditionFailure("Unexpected status bar report")
+    }
+    binaryMessenger.heights.append(height)
+  }
+}
+final class DispatchQueue {
+  static let main = DispatchQueue()
+  var tasks: [() -> Void] = []
+  func async(_ work: @escaping () -> Void) { tasks.append(work) }
+  func drain() {
+    // One deferred measurement and at most one retry.
+    for _ in 0..<2 where !tasks.isEmpty { tasks.removeFirst()() }
+    precondition(tasks.isEmpty)
+  }
+}
 class UIScene {}
+class UIStatusBarManager {
+  var isStatusBarHidden = true
+  var statusBarFrame = CGRect(x: 0, y: 0, width: 812, height: 44)
+}
+class UIScreen { let scale: CGFloat = 3 }
+class UIWindowScene: UIScene {
+  let screen = UIScreen()
+  var statusBarManager: UIStatusBarManager?
+}
 class UIWindow {
   var rootViewController: FlutterViewController?
+  var windowScene: UIWindowScene?
 }
+class UIView { var window: UIWindow? }
 class FlutterSceneDelegate {
   var window: UIWindow?
   var active = false
@@ -17,9 +59,16 @@ class UIViewControllerTransitionCoordinator {
   }
 }
 class FlutterViewController {
-  var prefersStatusBarHidden = false
+  let binaryMessenger = FlutterBinaryMessenger()
+  var viewIfLoaded: UIView?
+  var flutterHidden = false
+  var prefersStatusBarHidden: Bool { flutterHidden }
   var updates: [Bool] = []
   var transitions = 0
+  func viewDidLoad() {}
+  func viewDidAppear(_ animated: Bool) {}
+  func viewDidLayoutSubviews() {}
+  func viewSafeAreaInsetsDidChange() {}
   func setNeedsStatusBarAppearanceUpdate() { updates.append(prefersStatusBarHidden) }
   func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
     transitions += 1
@@ -30,20 +79,73 @@ class FlutterViewController {
 
 let delegate = SceneDelegate()
 let controller = BiliSailViewController()
+let scene = UIWindowScene()
+let bar = UIStatusBarManager()
+scene.statusBarManager = bar
 delegate.window = UIWindow()
 delegate.window?.rootViewController = controller
-controller.prefersStatusBarHidden = true
+delegate.window?.windowScene = scene
+controller.viewIfLoaded = UIView()
+controller.viewIfLoaded?.window = delegate.window
+controller.viewDidLoad()
+let messenger = controller.binaryMessenger
+func fullScreen(_ enabled: Bool) {
+  var replies = 0
+  messenger.invoke(FlutterMethodCall(method: "setFullScreen", arguments: enabled)) { result in
+    precondition(result == nil)
+    replies += 1
+  }
+  precondition(replies == 1)
+}
+
+// Browsing defers to Flutter. A presentation can reset Flutter's preference
+// without ending playback, including on an already landscape phone.
+controller.flutterHidden = true
+precondition(controller.prefersStatusBarHidden)
+controller.flutterHidden = false
+precondition(!controller.prefersStatusBarHidden)
+fullScreen(true)
+DispatchQueue.main.drain()
+precondition(controller.updates == [true] && messenger.heights.isEmpty)
 let rotation = UIViewControllerTransitionCoordinator()
 controller.viewWillTransition(to: CGSize(width: 844, height: 390), with: rotation)
 precondition(controller.transitions == 1)
+bar.isStatusBarHidden = false
 rotation.completion?(TransitionContext())
-precondition(controller.updates == [true])
-delegate.sceneDidBecomeActive(UIScene())
-precondition(delegate.active && controller.updates == [true, true])
+controller.viewDidLayoutSubviews()
+controller.viewDidLayoutSubviews()
+DispatchQueue.main.drain()
+precondition(controller.updates == [true, true, true])
+precondition(messenger.heights == [132])
+controller.viewDidLayoutSubviews()
+DispatchQueue.main.drain()
+precondition(controller.updates.count == 3 && messenger.heights == [132])
 
-// An exit may overtake the previous rotation's completion.
+bar.isStatusBarHidden = true
+delegate.sceneDidBecomeActive(scene)
+DispatchQueue.main.drain()
+precondition(delegate.active && controller.updates.last == true)
+precondition(messenger.heights == [132, 0])
+bar.isStatusBarHidden = false
+controller.viewDidAppear(true)
+DispatchQueue.main.drain()
+precondition(messenger.heights == [132, 0, 132])
+
+// Exit can overtake a pending measurement and the rotation's completion.
 let late = UIViewControllerTransitionCoordinator()
 controller.viewWillTransition(to: CGSize(width: 390, height: 844), with: late)
-controller.prefersStatusBarHidden = false
+bar.statusBarFrame.size.height = 20
+controller.viewDidLayoutSubviews()
+fullScreen(false)
 late.completion?(TransitionContext())
-precondition(controller.updates == [true, true, false])
+DispatchQueue.main.drain()
+precondition(controller.updates.suffix(2) == [false, false])
+precondition(messenger.heights == [132, 0, 132])
+bar.statusBarFrame.size.height = 44
+fullScreen(true)
+DispatchQueue.main.drain()
+precondition(messenger.heights == [132, 0, 132, 132])
+bar.isStatusBarHidden = true
+controller.viewSafeAreaInsetsDidChange()
+DispatchQueue.main.drain()
+precondition(messenger.heights.last == 0)

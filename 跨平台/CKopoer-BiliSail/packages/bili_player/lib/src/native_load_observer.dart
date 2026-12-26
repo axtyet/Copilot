@@ -287,9 +287,6 @@ Future<void> _readNativeEvents(_ReaderArgs args) async {
     throw StateError('Could not attach to the mpv event queue.');
   }
   final client = _WeakClient(library, api, handle);
-  final control = ReceivePort();
-  var active = true;
-  control.listen((_) => active = false);
   try {
     const properties = [
       'video-out-params/colormatrix',
@@ -312,54 +309,94 @@ Future<void> _readNativeEvents(_ReaderArgs args) async {
         calloc.free(key);
       }
     }
-    target.send(control.sendPort);
-    // Events wake the native wait immediately. Its upper bound only lets the
-    // worker service cancellation when the player is completely idle.
-    while (active) {
-      final event = api.mpv_wait_event(handle, 0.1).ref;
-      switch (event.event_id) {
-        case mpv.mpv_event_id.MPV_EVENT_SHUTDOWN:
-          return;
-        case mpv.mpv_event_id.MPV_EVENT_START_FILE:
-          if (event.data != nullptr) {
-            target.send((
-              event.event_id,
-              event.data.cast<mpv.mpv_event_start_file>().ref.playlist_entry_id,
-            ));
-          }
-        case mpv.mpv_event_id.MPV_EVENT_END_FILE:
-          if (event.data != nullptr) {
-            final end = event.data.cast<mpv.mpv_event_end_file>().ref;
-            target.send((
-              event.event_id,
-              end.playlist_entry_id,
-              end.reason,
-              end.error,
-            ));
-          }
-        case mpv.mpv_event_id.MPV_EVENT_SEEK:
-        case mpv.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART:
-          target.send(event.event_id);
-        case mpv.mpv_event_id.MPV_EVENT_PROPERTY_CHANGE:
-          final property = event.data.cast<mpv.mpv_event_property>().ref;
-          final value =
-              property.format == mpv.mpv_format.MPV_FORMAT_STRING &&
-                  property.data != nullptr
-              ? property.data.cast<Pointer<Utf8>>().value.toDartString()
-              : null;
-          switch (event.reply_userdata) {
-            case 1:
-              target.send((NativeOutputProperty.colorMatrix, value));
-            case 2:
-              target.send((NativeOutputProperty.driver, value));
-            case 3:
-              target.send(value == 'yes');
-          }
+    await readNativeLoadEvents(api, handle, target);
+  } finally {
+    client.close();
+  }
+}
+
+/// The caller owns the weak client. Never install this on the SDK's handle.
+Future<void> readNativeLoadEvents(
+  mpv.MPV api,
+  Pointer<mpv.mpv_handle> handle,
+  SendPort target,
+) async {
+  final control = ReceivePort();
+  final port = control.sendPort;
+  // A blocking FFI wait holds a Dart mutator slot even on a worker isolate.
+  // Only post a signal here. A late notification cannot touch the client.
+  var queued = false;
+  void queueRead() {
+    if (queued) return;
+    queued = true;
+    port.send(true);
+  }
+
+  final callback = NativeCallable<Void Function(Pointer<Void>)>.listener(
+    (Pointer<Void> _) => queueRead(),
+  );
+  try {
+    api.mpv_set_wakeup_callback(handle, callback.nativeFunction, nullptr);
+    target.send(port);
+    queueRead(); // Include events queued before registration.
+    await for (final signal in control) {
+      if (signal == null) return; // Stop, even when mpv is idle.
+      queued = false;
+      // One callback can cover many events. Bound each turn so a busy queue
+      // cannot starve the stop message, then continue without another wakeup.
+      var remaining = 64;
+      while (remaining > 0) {
+        final event = api.mpv_wait_event(handle, 0).ref;
+        if (event.event_id == mpv.mpv_event_id.MPV_EVENT_NONE) break;
+        if (event.event_id == mpv.mpv_event_id.MPV_EVENT_SHUTDOWN) return;
+        _sendLoadEvent(event, target);
+        remaining--;
       }
-      await Future<void>.delayed(Duration.zero);
+      if (remaining == 0) queueRead();
     }
   } finally {
+    api.mpv_set_wakeup_callback(handle, nullptr, nullptr);
+    callback.close();
     control.close();
-    client.close();
+  }
+}
+
+void _sendLoadEvent(mpv.mpv_event event, SendPort target) {
+  switch (event.event_id) {
+    case mpv.mpv_event_id.MPV_EVENT_START_FILE:
+      if (event.data != nullptr) {
+        target.send((
+          event.event_id,
+          event.data.cast<mpv.mpv_event_start_file>().ref.playlist_entry_id,
+        ));
+      }
+    case mpv.mpv_event_id.MPV_EVENT_END_FILE:
+      if (event.data != nullptr) {
+        final end = event.data.cast<mpv.mpv_event_end_file>().ref;
+        target.send((
+          event.event_id,
+          end.playlist_entry_id,
+          end.reason,
+          end.error,
+        ));
+      }
+    case mpv.mpv_event_id.MPV_EVENT_SEEK:
+    case mpv.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART:
+      target.send(event.event_id);
+    case mpv.mpv_event_id.MPV_EVENT_PROPERTY_CHANGE:
+      final property = event.data.cast<mpv.mpv_event_property>().ref;
+      final value =
+          property.format == mpv.mpv_format.MPV_FORMAT_STRING &&
+              property.data != nullptr
+          ? property.data.cast<Pointer<Utf8>>().value.toDartString()
+          : null;
+      switch (event.reply_userdata) {
+        case 1:
+          target.send((NativeOutputProperty.colorMatrix, value));
+        case 2:
+          target.send((NativeOutputProperty.driver, value));
+        case 3:
+          target.send(value == 'yes');
+      }
   }
 }

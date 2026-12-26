@@ -47,14 +47,26 @@ HTTP_PID=$!
 # A stand-in model service for the AI assistant (OpenAI-compatible).
 python3 "$HERE/fakemodel.py" 18081 > "$T/fakemodel.log" 2>&1 &
 MODEL_PID=$!
+TLS_PID= # started where it is needed
 # Built outside $T, which CI uploads.
 SS_BIN="$(mktemp -d)/ssserver"
 (cd "$ROOT" && go build -tags "$TAGS" -o "$SS_BIN" ./scripts/android-e2e/ssserver) || { echo "build ssserver"; exit 2; }
 "$SS_BIN" "$HERE/ss-server.json" > "$T/ss.log" 2>&1 &
 SS_PID=$!
+# A UDP echo on 18053: through the node, 203.0.113.5:18053 answers.
+python3 "$HERE/udpecho.py" 18053 > "$T/udpecho.log" 2>&1 &
+ECHO_PID=$!
+# netprobe, for the emulator's CPU, makes single connections on it.
+case "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" in
+arm64*) PROBE_ARCH=arm64 ;;
+*) PROBE_ARCH=amd64 ;;
+esac
+PROBE_BIN="$(mktemp -d)/netprobe"
+(cd "$ROOT" && GOOS=linux GOARCH=$PROBE_ARCH CGO_ENABLED=0 go build -o "$PROBE_BIN" ./scripts/android-e2e/netprobe) || { echo "build netprobe"; exit 2; }
+adb push "$PROBE_BIN" /data/local/tmp/netprobe > /dev/null && adb shell chmod 755 /data/local/tmp/netprobe
 # On any exit (a time limit included): stop the servers, keep the logs.
 cleanup() {
-	kill $HTTP_PID $SS_PID $MODEL_PID 2> /dev/null
+	kill $HTTP_PID $SS_PID $ECHO_PID $MODEL_PID $TLS_PID 2> /dev/null
 	adb logcat -d -v time 2> /dev/null | grep -iE "linker|GoLog|AndroidRuntime|Vpn" > "$T/logcat.txt"
 	adb exec-out screencap -p > "$T/screens/last.png" 2> /dev/null
 }
@@ -98,6 +110,21 @@ fetch() {
 # its own VPN, whatever the per-app list says.
 fetch_app() {
 	adb shell "run-as $PKG sh -c \"(printf 'GET /ok HTTP/1.0\\r\\nHost: 203.0.113.5\\r\\n\\r\\n'; sleep 4) | nc -w 6 203.0.113.5 18080\"" 2> /dev/null | tr -d '\r' | grep -x linker-ok
+}
+
+# probe ARGS / probe_app ARGS: netprobe (scripts/android-e2e/netprobe) as
+# the shell, or as Linker's own app (from its files, where run-as may run
+# it); prints what it printed.
+probe() {
+	adb shell "/data/local/tmp/netprobe $*" 2> /dev/null | tr -d '\r'
+}
+probe_app() {
+	adb shell "run-as $PKG sh -c 'mkdir -p files && cp /data/local/tmp/netprobe files/netprobe && chmod 700 files/netprobe && ./files/netprobe $*'" 2> /dev/null | tr -d '\r'
+}
+
+# tun_name: the VPN's interface (tun0).
+tun_name() {
+	adb shell ip -o link 2> /dev/null | grep -oE ': tun[0-9]+[:@]' | head -n 1 | tr -d ' :@'
 }
 
 # vpn_uids NAME: which apps (uids) the system routes into the VPN, for the log.
@@ -668,12 +695,31 @@ start_with "$T/p3.yaml" && ok "connect (exclude com.android.shell)" || bad "conn
 vpn_uids exclude
 [ -z "$(fetch)" ] && ok "per-app exclude: the shell goes around the VPN" || bad "per-app exclude ignored"
 [ -n "$(fetch_app)" ] && ok "per-app exclude: other apps still go through the VPN" || bad "per-app exclude: other apps lost the VPN"
+# A socket bound to the VPN interface by an app outside the VPN is refused.
+tun=$(tun_name)
+if [ -z "$tun" ]; then
+	bad "per-app exclude: no tun interface to bind to"
+else
+	r=$(adb shell "/data/local/tmp/netprobe tcp -iface $tun 203.0.113.5:18080" 2>&1 | tr -d '\r' | tail -n 1)
+	case "$r" in
+	linker-ok) bad "per-app exclude: a socket bound to $tun by an app outside the VPN went through" ;;
+	"bind-refused: operation not permitted") ok "per-app exclude: the system refused to bind a socket to $tun (nothing for Linker to refuse)" ;;
+	bind-refused*) bad "per-app exclude: binding to $tun failed ($r)" ;;
+	*) ok "per-app exclude: a socket bound to $tun by an app outside the VPN is refused (${r#netprobe: })" ;;
+	esac
+fi
+# Linker's own unconnected UDP (sendto, as DNS and QUIC code does) and DNS
+# still go through: the app check must not refuse them.
+[ "$(probe_app udp 203.0.113.5:18053)" = linker-udp ] && ok "per-app exclude: Linker's unconnected UDP goes through" || bad "per-app exclude: Linker's unconnected UDP was refused"
+[ "$(probe_app dns 192.0.2.53:53)" = dns-ok ] && ok "per-app exclude: Linker's DNS is answered" || bad "per-app exclude: Linker's DNS got no answer"
 
 # 4. Per-app VPN, include: only the shell uses the VPN.
 profile "  - IP-CIDR,203.0.113.0/24,Proxy" "android: {per_app: include, apps: [com.android.shell]}" > "$T/p4.yaml"
 start_with "$T/p4.yaml" && ok "connect (include com.android.shell)" || bad "connect (include)"
 vpn_uids include
 [ -n "$(fetch)" ] && ok "per-app include: the shell goes through the VPN and the node" || bad "per-app include"
+[ "$(probe udp 203.0.113.5:18053)" = linker-udp ] && ok "per-app include: a listed app's unconnected UDP goes through" || bad "per-app include: a listed app's unconnected UDP was refused"
+[ "$(probe dns 192.0.2.53:53)" = dns-ok ] && ok "per-app include: a listed app's DNS is answered" || bad "per-app include: a listed app's DNS got no answer"
 # Linker itself is always in its VPN (its TCP stack answers through it),
 # so the other side is the system's list: the shell and Linker, not all apps.
 uids=$(tail -n 1 "$T/vpn.txt")
@@ -882,6 +928,59 @@ if start_with "$T/p9.yaml"; then
 else
 	bad "connect (long line names)"
 fi
+adb shell wm density reset
+
+# Lines that fail the speed test, each in its own way, on a narrow phone:
+# a certificate nobody signed, nothing listening on port 9, a name that never
+# resolves, nothing answering at a TEST-NET address, and a web server in
+# a line's place (a failure Linker has no words of its own for).
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=example.com -keyout "$T/tls.key" -out "$T/tls.crt" 2> /dev/null
+python3 "$HERE/badtls.py" 18443 "$T/tls.crt" "$T/tls.key" > /dev/null 2>&1 &
+TLS_PID=$!
+cat > "$T/p10.yaml" <<YAML
+mode: rule
+listen: 127.0.0.1:7890
+proxies:
+  - {name: "🇯🇵 Tokyo 01", type: trojan, server: 10.0.2.2, port: 18443, password: android-test, tls: {enabled: true, sni: example.com}}
+  - {name: "🇭🇰 Hong Kong 02", type: shadowsocks, server: 10.0.2.2, port: 9, method: aes-128-gcm, password: android-test}
+  - {name: "🇸🇬 Singapore 03", type: shadowsocks, server: line.invalid, port: 8388, method: aes-128-gcm, password: android-test}
+  - {name: "🇺🇸 Los Angeles 04", type: shadowsocks, server: 203.0.113.44, port: 8388, method: aes-128-gcm, password: android-test}
+  - {name: "🇩🇪 Frankfurt 05", type: trojan, server: 10.0.2.2, port: 18080, password: android-test}
+groups:
+  - {name: Proxy, type: select, proxies: ["🇯🇵 Tokyo 01", "🇭🇰 Hong Kong 02", "🇸🇬 Singapore 03", "🇺🇸 Los Angeles 04", "🇩🇪 Frankfurt 05", DIRECT]}
+  - {name: Backup, type: select, proxies: ["🇯🇵 Tokyo 01", "🇭🇰 Hong Kong 02", "🇸🇬 Singapore 03", "🇺🇸 Los Angeles 04", "🇩🇪 Frankfurt 05"]}
+rules:
+  - MATCH,DIRECT
+YAML
+# app_lang TAG: Linker's own language ("" follows the system).
+app_lang() { adb shell "cmd locale set-app-locales $PKG --user current --locales '$1'" > /dev/null 2>&1; sleep 3; }
+adb shell wm density 480
+if start_with "$T/p10.yaml" && python3 "$HERE/ui.py" tap Lines && wait_has "Test speed"; then
+	python3 "$HERE/ui.py" tap "Test speed" && sleep 12
+	shot 20-failed-lines-en
+	python3 "$HERE/ui.py" has "TLS handshake failed" && ok "Lines: a failed test says why (TLS)" || bad "Lines: a failed test does not say why (TLS)"
+	python3 "$HERE/ui.py" has "Connection refused" && ok "Lines: a failed test says why (refused)" || bad "Lines: a failed test does not say why (refused)"
+	night yes; shot 20-failed-lines-en-dark; night no
+	if python3 "$HERE/ui.py" tap Filters && sleep 1 && python3 "$HERE/ui.py" tap Cards && sleep 2; then
+		shot 20-failed-cards-en
+		python3 "$HERE/ui.py" tap Filters && sleep 1 && python3 "$HERE/ui.py" tap List && sleep 1
+	fi
+	python3 "$HERE/ui.py" tap Home && sleep 2
+	shot 20-failed-home-en
+	night yes; shot 20-failed-home-en-dark; night no
+	app_lang zh-CN
+	shot 20-failed-home-zh
+	night yes; shot 20-failed-home-zh-dark; night no
+	python3 "$HERE/ui.py" tap 线路 && sleep 2
+	shot 20-failed-lines-zh
+	night yes; shot 20-failed-lines-zh-dark; night no
+	app_lang ""
+	for _ in 1 2 3; do adb shell input swipe 540 1900 540 400 300; sleep 1; done
+	python3 "$HERE/ui.py" tap Backup && sleep 3 && shot 20-failed-group-en
+else
+	bad "connect (lines that fail the speed test)"
+fi
+kill $TLS_PID 2> /dev/null
 adb shell wm density reset
 
 # Per-app VPN picker (V2EX #307): apps with a launcher entry by default; a

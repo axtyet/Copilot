@@ -1,8 +1,10 @@
 import '../../support/material_tooltip_finder.dart';
 
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:bilisail/domain/app_failure.dart';
+import 'package:bilisail/domain/user.dart';
 import 'package:bilisail/core/presentation/workspace_activity.dart';
 import 'package:bilisail/core/presentation/page_back_scope.dart';
 import 'package:bilisail/features/auth/application/account_overview_controller.dart';
@@ -75,6 +77,55 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  for (final width in [390.0, 1000.0]) {
+    testWidgets(
+      'recall requires confirmation for a recent outgoing bubble $width',
+      (tester) async {
+        tester.view.physicalSize = Size(width, 850);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        repo.messages = [
+          privateMessage,
+          PrivateMessage(
+            id: '2',
+            sequence: '2',
+            messageKey: '12345',
+            senderId: const UserId('1'),
+            type: 1,
+            text: '我的新消息',
+            time: DateTime.now(),
+          ),
+        ];
+        await mount(tester);
+        await tester.tap(find.text('测试会话'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.undo_rounded));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+        expect(repo.recalls, isEmpty);
+        if (width < 600) {
+          await tester.longPress(find.text('我的新消息'));
+        } else {
+          await tester.tap(
+            find.text('我的新消息'),
+            buttons: 2,
+            kind: PointerDeviceKind.mouse,
+          );
+        }
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('撤回'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('撤回'));
+        await tester.pumpAndSettle();
+        expect(repo.recalls, ['12345']);
+        expect(find.text('我的新消息'), findsNothing);
+        expect(find.text('消息已撤回'), findsOneWidget);
+        expect(find.byIcon(Icons.undo_rounded), findsNothing);
+      },
+    );
+  }
   for (final width in [390.0, 800.0, 1280.0]) {
     testWidgets('message sections ignore horizontal swipes at $width', (
       tester,
@@ -364,8 +415,25 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       await mount(tester);
+      final other = find.text('另一会话');
+      final otherRect = tester.getRect(other);
       await tester.tap(find.text('测试会话'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      final settings = find.byTooltip('聊天设置');
+      final entering = tester.getTopLeft(settings);
+      if (width >= 720) {
+        expect(tester.getRect(other), otherRect);
+      } else {
+        expect(other, findsNothing);
+      }
       await tester.pumpAndSettle();
+      final rest = tester.getTopLeft(settings);
+      if (width >= 720) {
+        expect(entering.dy, greaterThan(rest.dy));
+      } else {
+        expect(entering.dx, greaterThan(rest.dx));
+      }
       await tester.enterText(find.byType(TextField), '返回后保留的草稿');
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();

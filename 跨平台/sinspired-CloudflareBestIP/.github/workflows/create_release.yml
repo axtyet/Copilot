@@ -1,0 +1,633 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows desktop (amd64 + arm64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: pnpm/setup@v3
+        with:
+          version: 12
+          runtime: node@22
+          working-directory: cmd/gui/frontend
+          cache: true
+          install: false
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          choco install nsis --yes --no-progress
+          $nsis = "${env:ProgramFiles(x86)}\NSIS"
+          if (Test-Path "$nsis\makensis.exe") {
+            Add-Content -Path $env:GITHUB_PATH -Value $nsis
+          } else {
+            throw "makensis.exe was not found under $nsis"
+          }
+
+      - name: Install UPX
+        shell: pwsh
+        env:
+          UPX_VERSION: 5.3.1
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "upx-$env:UPX_VERSION-win64.zip"
+          $destination = Join-Path $env:RUNNER_TEMP 'upx'
+          $url = "https://github.com/upx/upx/releases/download/v$env:UPX_VERSION/upx-$env:UPX_VERSION-win64.zip"
+
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          Expand-Archive -Path $archive -DestinationPath $destination -Force
+
+          $upx = Get-ChildItem -Path $destination -Filter upx.exe -Recurse |
+            Select-Object -First 1
+          if (-not $upx) {
+            throw 'upx.exe was not found in the UPX archive.'
+          }
+
+          Add-Content -Path $env:GITHUB_PATH -Value $upx.DirectoryName
+          & $upx.FullName --version
+          if ($LASTEXITCODE -ne 0) {
+            throw 'UPX could not be executed.'
+          }
+
+      - name: Install Wails CLI
+        shell: pwsh
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+
+      - name: Build Windows installers and portable binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $architectures = @('amd64', 'arm64')
+          $releaseDir = 'bin/release-assets'
+          New-Item -ItemType Directory -Force $releaseDir | Out-Null
+
+          foreach ($arch in $architectures) {
+            Write-Host "===== Building Windows $arch ====="
+
+            # The Taskfile uses GOOS=windows and GOARCH=$arch with CGO disabled,
+            # so one x64 runner can produce both PE architectures.
+            wails3 task windows:package "GUI_VERSION=$env:GITHUB_REF_NAME" "ARCH=$arch" "INSTALL_SCOPE=user"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Windows $arch packaging failed with exit code $LASTEXITCODE."
+            }
+
+            $installer = Get-ChildItem bin -File -Filter "*-$arch-installer.exe" |
+              Select-Object -First 1
+            if (-not $installer -or $installer.Length -eq 0) {
+              throw "Windows $arch installer was not generated in bin/."
+            }
+            Copy-Item $installer.FullName "$releaseDir/CloudflareBestIP-windows-$arch-setup.exe" -Force
+
+            # Build a distinct portable binary. The NSIS installer above must
+            # never package the portable-mode executable.
+            wails3 task windows:build "GUI_VERSION=$env:GITHUB_REF_NAME" "ARCH=$arch" "EXTRA_TAGS=portable"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Windows $arch portable build failed with exit code $LASTEXITCODE."
+            }
+
+            $portable = 'bin/cloudflarebestip.exe'
+            if (-not (Test-Path $portable) -or (Get-Item $portable).Length -eq 0) {
+              throw "Windows $arch portable GUI executable was not generated in bin/."
+            }
+
+            $upxArgs = @('--best')
+            if ($arch -eq 'arm64') {
+              $upxArgs += '--no-lzma'
+            }
+            & upx @upxArgs $portable
+            if ($LASTEXITCODE -ne 0) {
+              throw "UPX compression failed for Windows $arch portable binary."
+            }
+
+            & upx -t $portable
+            if ($LASTEXITCODE -ne 0) {
+              throw "UPX verification failed for Windows $arch portable binary."
+            }
+
+            Copy-Item $portable "$releaseDir/CloudflareBestIP-windows-$arch.exe" -Force
+          }
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: bin/release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: ${{ matrix.arch == 'arm64' && 'macOS ARM64 + iOS IPA' || 'macOS Intel' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-26-intel
+            arch: amd64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: pnpm/setup@v3
+        with:
+          version: 12
+          runtime: node@22
+          working-directory: cmd/gui/frontend
+          cache: true
+          install: false
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+
+      - name: Build macOS application bundle
+        run: |
+          wails3 task darwin:package "GUI_VERSION=${GITHUB_REF_NAME}" "ARCH=${{ matrix.arch }}"
+          mkdir -p bin/release-assets
+          test -d bin/cloudflarebestip.app
+          test -x bin/cloudflarebestip.app/Contents/MacOS/CloudflareBestIP
+          ditto -c -k --sequesterRsrc --keepParent bin/cloudflarebestip.app "bin/release-assets/CloudflareBestIP-macos-${{ matrix.arch }}.app.zip"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: bin/release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Install Wails CLI for iOS
+        if: matrix.arch == 'arm64'
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+
+      - name: Check iOS signing configuration
+        if: matrix.arch == 'arm64'
+        id: ios-signing
+        env:
+          IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_CODESIGN_IDENTITY: ${{ secrets.IOS_CODESIGN_IDENTITY }}
+        shell: bash
+        run: |
+          configured=0
+          for value in "$IOS_CERTIFICATE_P12_BASE64" "$IOS_CERTIFICATE_PASSWORD" "$IOS_PROVISIONING_PROFILE_BASE64" "$IOS_CODESIGN_IDENTITY"; do
+            if [ -n "$value" ]; then configured=$((configured + 1)); fi
+          done
+          if [ "$configured" -ne 0 ] && [ "$configured" -ne 4 ]; then
+            echo 'iOS signing is partially configured. Set all four IOS_* secrets or leave all four empty.' >&2
+            exit 1
+          fi
+          if [ "$configured" -eq 4 ]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Import Apple distribution certificate and provisioning profile
+        if: matrix.arch == 'arm64' && steps.ios-signing.outputs.available == 'true'
+        shell: bash
+        env:
+          IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/build-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "$IOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/distribution.p12"
+          echo "$IOS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$RUNNER_TEMP/distribution.p12" -P "$IOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+          /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' "$RUNNER_TEMP/profile.plist" > "$RUNNER_TEMP/distribution.entitlements.plist"
+          /usr/libexec/PlistBuddy -c 'Set :get-task-allow false' "$RUNNER_TEMP/distribution.entitlements.plist"
+
+      - name: Build signed device IPA
+        if: matrix.arch == 'arm64' && steps.ios-signing.outputs.available == 'true'
+        shell: bash
+        env:
+          IOS_CODESIGN_IDENTITY: ${{ secrets.IOS_CODESIGN_IDENTITY }}
+        run: |
+          wails3 task ios:package:ipa \
+            IOS_PLATFORM=device \
+            "GUI_VERSION=${GITHUB_REF_NAME}" \
+            "CODESIGN_IDENTITY=${IOS_CODESIGN_IDENTITY}" \
+            "PROVISIONING_PROFILE=$RUNNER_TEMP/profile.mobileprovision" \
+            "ENTITLEMENTS_FILE=$RUNNER_TEMP/distribution.entitlements.plist"
+          mkdir -p bin/release-assets
+          cp bin/cloudflarebestip.ipa bin/release-assets/CloudflareBestIP-ios-device.ipa
+
+      - name: Build device-target ad-hoc IPA (Apple signing secrets unavailable)
+        if: matrix.arch == 'arm64' && steps.ios-signing.outputs.available != 'true'
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/empty-entitlements.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict/></plist>
+          PLIST
+          wails3 task ios:package IOS_PLATFORM=device CODESIGN_IDENTITY=- \
+            "GUI_VERSION=${GITHUB_REF_NAME}" \
+            "ENTITLEMENTS_FILE=$RUNNER_TEMP/empty-entitlements.plist"
+          mkdir -p bin/release-assets/Payload
+          cp -R bin/cloudflarebestip.app bin/release-assets/Payload/
+          (cd bin/release-assets && zip -qry CloudflareBestIP-ios-device-unsigned.ipa Payload)
+          rm -rf bin/release-assets/Payload
+          cat > bin/release-assets/IOS-SIGNING-REQUIRED.txt <<'TXT'
+          This device IPA cannot be installed directly. The project does not
+          provide an Apple signing identity or provisioning profile.
+
+          Install it with a sideloading tool using your own Apple ID/certificate,
+          or use a compatible method such as TrollStore. For Ad Hoc signing,
+          the provisioning profile must include the target device UDID.
+
+          Bundle ID: com.sinspired.cloudflarebestip
+          iOS version fields are populated from the Git tag during packaging.
+          See docs/ios-signing.md for installation options.
+          TXT
+
+      - name: Verify iOS IPA version metadata
+        if: matrix.arch == 'arm64'
+        shell: bash
+        run: |
+          expected_version="$(go run ./build/tools/verinfo ios-version "$GITHUB_REF_NAME")"
+          ipa="$(find bin/release-assets -maxdepth 1 -type f -name '*.ipa' -print -quit)"
+          test -n "$ipa" || { echo 'iOS IPA was not generated.' >&2; exit 1; }
+
+          extracted="$RUNNER_TEMP/ios-ipa-version-check"
+          mkdir -p "$extracted"
+          unzip -q "$ipa" -d "$extracted"
+          plist="$(find "$extracted/Payload" -maxdepth 2 -name Info.plist -print -quit)"
+          test -n "$plist" || { echo 'Info.plist was not found inside the IPA.' >&2; exit 1; }
+
+          short_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
+          bundle_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
+          if [ "$short_version" != "$expected_version" ] || [ "$bundle_version" != "$expected_version" ]; then
+            echo "iOS version mismatch: expected $expected_version, got short=$short_version bundle=$bundle_version" >&2
+            exit 1
+          fi
+          echo "Verified iOS IPA version: $short_version ($bundle_version)"
+
+      - name: Upload iOS artifact
+        if: matrix.arch == 'arm64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-ios
+          path: |
+            bin/release-assets/*.ipa
+            bin/release-assets/IOS-SIGNING-REQUIRED.txt
+          if-no-files-found: error
+          retention-days: 7
+
+
+  linux:
+    name: Linux desktop (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Wails Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libayatana-appindicator3-dev
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+
+      - name: Set up Java for Android
+        if: matrix.arch == 'amd64'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        if: matrix.arch == 'amd64'
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+          accept-android-sdk-licenses: 'true'
+          log-accepted-android-sdk-licenses: 'false'
+
+      - name: Install Android SDK and NDK packages
+        if: matrix.arch == 'amd64'
+        shell: bash
+        run: |
+          sdkmanager --install \
+            'platforms;android-36' \
+            'build-tools;36.0.0' \
+            'ndk;26.3.11579264'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
+
+      - uses: pnpm/setup@v3
+        with:
+          version: 12
+          runtime: node@22
+          working-directory: cmd/gui/frontend
+          cache: true
+          install: false
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+
+      - name: Install UPX
+        shell: bash
+        env:
+          UPX_VERSION: 5.3.1
+          UPX_ARCH: ${{ matrix.arch }}
+        run: |
+          archive="upx-${UPX_VERSION}-${UPX_ARCH}_linux.tar.xz"
+          url="https://github.com/upx/upx/releases/download/v${UPX_VERSION}/${archive}"
+
+          curl -fsSL "$url" -o "$RUNNER_TEMP/$archive"
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+
+          upx_dir="$RUNNER_TEMP/upx-${UPX_VERSION}-${UPX_ARCH}_linux"
+          test -x "$upx_dir/upx"
+          echo "$upx_dir" >> "$GITHUB_PATH"
+          "$upx_dir/upx" --version
+
+      - name: Build Linux application and DEB
+        shell: bash
+        run: |
+          wails3 task linux:create:deb "GUI_VERSION=${GITHUB_REF_NAME}" "ARCH=${{ matrix.arch }}"
+
+          mkdir -p bin/release-assets
+          test -s bin/cloudflarebestip
+
+          upx --best bin/cloudflarebestip
+          upx -t bin/cloudflarebestip
+
+          tar -czf "bin/release-assets/CloudflareBestIP-linux-${{ matrix.arch }}.tar.gz" \
+            -C bin cloudflarebestip
+
+          debs=(bin/*.deb)
+          if [ "${#debs[@]}" -ne 1 ] || [ ! -s "${debs[0]}" ]; then
+            echo "Expected exactly one DEB package in bin/." >&2
+            exit 1
+          fi
+          cp "${debs[0]}" "bin/release-assets/CloudflareBestIP-linux-${{ matrix.arch }}.deb"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: bin/release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Configure Android release signing
+        if: matrix.arch == 'amd64'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is required. Configure all four Android signing secrets before creating a release."
+              exit 1
+            fi
+          done
+
+          keystore="$RUNNER_TEMP/cloudflarebestip-release.p12"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          test -s "$keystore" || { echo 'Decoded Android keystore is empty.' >&2; exit 1; }
+          chmod 600 "$keystore"
+          keytool -list -storetype PKCS12 -keystore "$keystore" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null
+          echo "ANDROID_KEYSTORE_FILE=$keystore" >> "$GITHUB_ENV"
+
+      - name: Build and verify signed ABI-specific APKs and universal AAB
+        if: matrix.arch == 'amd64'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p bin/release-assets
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+
+          # Build one ABI per APK. Remove the previous Wails shared library first,
+          # otherwise Gradle may package both ABIs into the next APK.
+          rm -f \
+            build/android/app/src/main/jniLibs/arm64-v8a/libwails.so \
+            build/android/app/src/main/jniLibs/x86_64/libwails.so
+          rm -rf build/android/app/build
+          wails3 task android:package "GUI_VERSION=${GITHUB_REF_NAME}" ARCH=arm64
+          test -s bin/cloudflarebestip.apk
+          "$apksigner" verify --verbose --print-certs bin/cloudflarebestip.apk
+          apk_libs=$(unzip -Z1 bin/cloudflarebestip.apk | grep -E '^lib/(arm64-v8a|x86_64)/libwails\.so$' || true)
+          if [ "$apk_libs" != 'lib/arm64-v8a/libwails.so' ]; then
+            echo "Unexpected native libraries in ARM64 APK: ${apk_libs:-none}" >&2
+            exit 1
+          fi
+          cp bin/cloudflarebestip.apk bin/release-assets/CloudflareBestIP-android-arm64-v8a.apk
+
+          rm -f \
+            build/android/app/src/main/jniLibs/arm64-v8a/libwails.so \
+            build/android/app/src/main/jniLibs/x86_64/libwails.so
+          rm -rf build/android/app/build
+          wails3 task android:package "GUI_VERSION=${GITHUB_REF_NAME}" ARCH=amd64
+          test -s bin/cloudflarebestip.apk
+          "$apksigner" verify --verbose --print-certs bin/cloudflarebestip.apk
+          apk_libs=$(unzip -Z1 bin/cloudflarebestip.apk | grep -E '^lib/(arm64-v8a|x86_64)/libwails\.so$' || true)
+          if [ "$apk_libs" != 'lib/x86_64/libwails.so' ]; then
+            echo "Unexpected native libraries in x86_64 APK: ${apk_libs:-none}" >&2
+            exit 1
+          fi
+          cp bin/cloudflarebestip.apk bin/release-assets/CloudflareBestIP-android-x86_64.apk
+
+          # The Play Store bundle intentionally contains both ABIs.
+          rm -f \
+            build/android/app/src/main/jniLibs/arm64-v8a/libwails.so \
+            build/android/app/src/main/jniLibs/x86_64/libwails.so
+          rm -rf build/android/app/build
+          wails3 task android:bundle:fat "GUI_VERSION=${GITHUB_REF_NAME}"
+          test -s bin/cloudflarebestip.aab
+          jarsigner -verify bin/cloudflarebestip.aab >/dev/null
+          aab_libs=$(unzip -Z1 bin/cloudflarebestip.aab | grep -E '^base/lib/(arm64-v8a|x86_64)/libwails\.so$' | sort || true)
+          expected_aab_libs=$(printf '%s\n' 'base/lib/arm64-v8a/libwails.so' 'base/lib/x86_64/libwails.so' | sort)
+          if [ "$aab_libs" != "$expected_aab_libs" ]; then
+            echo "Unexpected native libraries in universal AAB: ${aab_libs:-none}" >&2
+            exit 1
+          fi
+          cp bin/cloudflarebestip.aab bin/release-assets/CloudflareBestIP-android-universal.aab
+
+      - name: Upload Android artifact
+        if: matrix.arch == 'amd64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-android
+          path: |
+            bin/release-assets/CloudflareBestIP-android-*.apk
+            bin/release-assets/CloudflareBestIP-android-*.aab
+          if-no-files-found: error
+          retention-days: 7
+
+
+  release:
+    name: Publish complete GUI and CLI release
+    runs-on: ubuntu-latest
+    needs: [windows, macos, linux]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download platform packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: bin/release-assets
+          merge-multiple: true
+
+      - name: Install UPX
+        shell: bash
+        env:
+          UPX_VERSION: 5.3.1
+        run: |
+          archive="upx-${UPX_VERSION}-amd64_linux.tar.xz"
+          url="https://github.com/upx/upx/releases/download/v${UPX_VERSION}/${archive}"
+
+          curl -fsSL "$url" -o "$RUNNER_TEMP/$archive"
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+
+          upx_dir="$RUNNER_TEMP/upx-${UPX_VERSION}-amd64_linux"
+          test -x "$upx_dir/upx"
+          echo "$upx_dir" >> "$GITHUB_PATH"
+          "$upx_dir/upx" --version
+
+      - name: Validate packages and generate checksums
+        shell: bash
+        run: |
+          mkdir -p bin/release-assets
+          cat > bin/release-assets/README-linux.txt <<'TXT'
+          CloudflareBestIP Linux GUI runtime requirements:
+          GTK 4 and WebKitGTK 6.0 runtime libraries must be installed.
+          The DEB package declares these runtime dependencies for Debian/Ubuntu.
+          TXT
+
+          required_files=(
+            CloudflareBestIP-windows-amd64-setup.exe
+            CloudflareBestIP-windows-amd64.exe
+            CloudflareBestIP-windows-arm64-setup.exe
+            CloudflareBestIP-windows-arm64.exe
+            CloudflareBestIP-macos-amd64.app.zip
+            CloudflareBestIP-macos-arm64.app.zip
+            CloudflareBestIP-linux-amd64.tar.gz
+            CloudflareBestIP-linux-amd64.deb
+            CloudflareBestIP-linux-arm64.tar.gz
+            CloudflareBestIP-linux-arm64.deb
+            CloudflareBestIP-android-arm64-v8a.apk
+            CloudflareBestIP-android-x86_64.apk
+            CloudflareBestIP-android-universal.aab
+          )
+
+          for file in "${required_files[@]}"; do
+            if [ ! -s "bin/release-assets/$file" ]; then
+              echo "Missing release package: $file" >&2
+              exit 1
+            fi
+          done
+
+          ios_packages=(bin/release-assets/*.ipa)
+          if [ ! -s "${ios_packages[0]}" ]; then
+            echo 'Missing iOS IPA package.' >&2
+            exit 1
+          fi
+
+          (
+            cd bin/release-assets
+            for file in *; do
+              [ -f "$file" ] || continue
+              [ "$file" = 'checksums-platform.txt' ] && continue
+              sha256sum "$file"
+            done | LC_ALL=C sort -k2 > checksums-platform.txt
+          )
+
+          test -s bin/release-assets/checksums-platform.txt
+          updater_assets=(
+            CloudflareBestIP-windows-amd64.exe
+            CloudflareBestIP-windows-arm64.exe
+            CloudflareBestIP-macos-amd64.app.zip
+            CloudflareBestIP-macos-arm64.app.zip
+            CloudflareBestIP-linux-amd64.tar.gz
+            CloudflareBestIP-linux-arm64.tar.gz
+          )
+          for file in "${updater_assets[@]}"; do
+            if ! grep -Eq "^[a-fA-F0-9]{64}  ${file}$" bin/release-assets/checksums-platform.txt; then
+              echo "Missing updater checksum entry: $file" >&2
+              exit 1
+            fi
+          done
+
+      - name: Validate GoReleaser config
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: v2.20.3
+          args: check
+
+      - name: Build CLI and publish all release packages
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: v2.20.3
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

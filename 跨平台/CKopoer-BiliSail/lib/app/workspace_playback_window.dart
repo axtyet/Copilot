@@ -23,6 +23,7 @@ class WorkspacePlaybackWindow extends StatefulWidget {
   const WorkspacePlaybackWindow({
     super.key,
     required this.child,
+    this.title = '哔帆 · 播放',
     required this.shortcuts,
     required this.onBack,
     required this.onClose,
@@ -39,6 +40,7 @@ class WorkspacePlaybackWindow extends StatefulWidget {
   });
 
   final Widget child;
+  final String title;
   final ShortcutSettings shortcuts;
   final VoidCallback onBack;
   final VoidCallback onClose;
@@ -215,7 +217,7 @@ class _WorkspacePlaybackWindowState extends State<WorkspacePlaybackWindow> {
     final window = WindowServiceScope.maybeOf(context);
     final orientation = WindowOrientationHost.orientationOf(context);
     return MaterialApp(
-      title: '哔帆 · 播放',
+      title: widget.title,
       theme: widget.theme,
       debugShowCheckedModeBanner: false,
       locale: const Locale('zh', 'CN'),
@@ -273,6 +275,7 @@ class _WorkspacePlaybackWindowState extends State<WorkspacePlaybackWindow> {
             children: [
               if (window != null && window.hasCustomPlaybackTitleBar)
                 PlaybackWindowChrome(
+                  title: widget.title,
                   window: window,
                   onBack: _nativeBack,
                   onHome: _nativeHome,

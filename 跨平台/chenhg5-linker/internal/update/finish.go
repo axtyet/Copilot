@@ -77,8 +77,9 @@ func parseFinish(args []string) (finishArgs, error) {
 // target first, so a failed copy leaves target as it was; then target
 // moves to target.old (retried for a while: Windows can hold a quitting
 // program's image a moment longer), the copy takes its place, and .old is
-// removed. Should the last step fail, target.old is put back.
-func swapExe(src, target string, tries int, pause time.Duration) error {
+// removed, or, with previous set, kept there as the previous copy
+// (keepPrevious). Should the last step fail, target.old is put back.
+func swapExe(src, target, previous string, tries int, pause time.Duration) error {
 	tmp := target + ".new"
 	if err := copyTo(src, tmp); err != nil {
 		os.Remove(tmp)
@@ -107,7 +108,9 @@ func swapExe(src, target string, tries int, pause time.Duration) error {
 		os.Remove(tmp)
 		return fmt.Errorf("put the update in place: %w", err)
 	}
-	os.Remove(old)
+	if previous == "" || keepPrevious(old, previous, filepath.Base(target)) != nil {
+		os.Remove(old)
+	}
 	return nil
 }
 

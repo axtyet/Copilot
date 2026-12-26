@@ -95,7 +95,7 @@ Every number is given as the median of the rounds, with the lowest and highest r
 
 ### Soak
 
-`make bench SOAK=24h` runs one core (the first in `CLIENTS`, default Linker) with the large profile under steady traffic: 20 HTTP requests a second (each on a new connection) and a 20 Mbit/s iperf3 download, taking the link down for 10 seconds every 15 minutes. It records crashes (the core is started again and the soak goes on), failed requests outside the link's down time and the 20 seconds after, failed iperf3 runs, and RSS every minute, with its slope (least squares, MB per hour) after the first hour. Results: `soak.json` and `soak.md`. It is not run in CI.
+`make bench SOAK=24h` runs one core (the first in `CLIENTS`, default Linker) with the large profile under steady traffic: 20 HTTP requests a second (each on a new connection) and a 20 Mbit/s iperf3 download, taking the link down for 10 seconds every 15 minutes. It records crashes (the core is started again and the soak goes on), failed requests outside the link's down time and the 20 seconds after, failed iperf3 runs, RSS every minute, open files (sockets included) and OS threads every minute (from `/proc`), and Linker's goroutines (`linker diag export`; other cores don't report theirs), with the slope of each after the first hour (least squares, per hour). A count that keeps climbing under steady traffic is a leak even when memory hides it. Results: `soak.json` and `soak.md`. It is not run in CI.
 
 ## Results (December 2026)
 

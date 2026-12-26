@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../../core/presentation/workspace_activity.dart';
+import '../../core/presentation/motion_preferences.dart';
 
 enum InteractionGlyph {
   like,
@@ -57,7 +58,7 @@ class _InteractionIconState extends State<InteractionIcon>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _animate =
-        !MediaQuery.disableAnimationsOf(context) &&
+        !shouldReduceMotion(context) &&
         WorkspaceActivity.isActive(context) &&
         TickerMode.valuesOf(context).enabled;
     if (!_animate) _controller?.reset();

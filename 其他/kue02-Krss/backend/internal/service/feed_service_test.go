@@ -552,6 +552,87 @@ func TestFeedService_HelperFunctions(t *testing.T) {
 	require.Nil(t, service.OptionalString("  "))
 }
 
+// TestExtractThumbnail_HTMLFallback 正文首图兜底：协议相对 + HTML 实体解码、http 升级、
+// 懒加载属性、相对路径解析，以及非法地址与优先级保持。
+func TestExtractThumbnail_HTMLFallback(t *testing.T) {
+	// 1. 协议相对 URL + &amp; 实体：补全 https: 并解码实体
+	item := &gofeed.Item{
+		Link:    "https://example.com/wiki/2026-12-26",
+		Content: `<p><img src="//pic.example.org/commons/thumb/x.jpg/960px-x.jpg?utm_source=example&amp;utm_campaign=parser" alt="图"></p>`,
+	}
+	first := service.ExtractThumbnail(item)
+	require.NotNil(t, first)
+	require.Equal(t, "https://pic.example.org/commons/thumb/x.jpg/960px-x.jpg?utm_source=example&utm_campaign=parser", *first)
+
+	// 2. 正文无图：返回 nil
+	noImage := &gofeed.Item{Content: `<p>纯文字段落，没有图片</p>`}
+	require.Nil(t, service.ExtractThumbnail(noImage))
+
+	// 3. http:// 统一升级为 https://；Description 兜底（Content 为空）
+	descItem := &gofeed.Item{Description: `<img src="http://example.com/a.jpg">`}
+	got := service.ExtractThumbnail(descItem)
+	require.NotNil(t, got)
+	require.Equal(t, "https://example.com/a.jpg", *got)
+
+	// 4. 相对路径按条目链接解析；条目链接为空时相对路径跳过
+	relItem := &gofeed.Item{
+		Link:    "https://example.com/blog/post",
+		Content: `<img src="/files/cover.png">`,
+	}
+	got = service.ExtractThumbnail(relItem)
+	require.NotNil(t, got)
+	require.Equal(t, "https://example.com/files/cover.png", *got)
+
+	relNoLink := &gofeed.Item{Content: `<img src="/files/cover.png">`}
+	require.Nil(t, service.ExtractThumbnail(relNoLink))
+
+	// 5. data: URI 被忽略
+	dataItem := &gofeed.Item{Content: `<img src="data:image/png;base64,AAAA">`}
+	require.Nil(t, service.ExtractThumbnail(dataItem))
+
+	// 6. src 为空时兜底到 data-lazy-src
+	lazyItem := &gofeed.Item{Content: `<img src="" data-lazy-src="https://cdn.example.com/b.webp">`}
+	got = service.ExtractThumbnail(lazyItem)
+	require.NotNil(t, got)
+	require.Equal(t, "https://cdn.example.com/b.webp", *got)
+
+	// 7. 原有优先级不被破坏：item.Image > 正文首图
+	imageItem := &gofeed.Item{
+		Image:   &gofeed.Image{URL: "https://example.com/image-field.png"},
+		Content: `<img src="https://example.com/body.jpg">`,
+	}
+	got = service.ExtractThumbnail(imageItem)
+	require.NotNil(t, got)
+	require.Equal(t, "https://example.com/image-field.png", *got)
+
+	// enclosure > 正文首图
+	encItem := &gofeed.Item{
+		Enclosures: []*gofeed.Enclosure{{URL: "https://example.com/enc.jpg", Type: "image/jpeg"}},
+		Content:    `<img src="https://example.com/body.jpg">`,
+	}
+	got = service.ExtractThumbnail(encItem)
+	require.NotNil(t, got)
+	require.Equal(t, "https://example.com/enc.jpg", *got)
+
+	// media:thumbnail > 正文首图
+	mediaItem := &gofeed.Item{
+		Extensions: ext.Extensions{
+			"media": {
+				"thumbnail": []ext.Extension{{Attrs: map[string]string{"url": "https://example.com/thumb.png"}}},
+			},
+		},
+		Content: `<img src="https://example.com/body.jpg">`,
+	}
+	got = service.ExtractThumbnail(mediaItem)
+	require.NotNil(t, got)
+	require.Equal(t, "https://example.com/thumb.png", *got)
+
+	// 8. itemToEntry 落库口径一致：Content 优先，Description 兜底
+	entry := service.ItemToEntry(1, item, false)
+	require.NotNil(t, entry.ThumbnailURL)
+	require.Equal(t, *first, *entry.ThumbnailURL)
+}
+
 func TestComputeEntryHash_PrioritizesGUID(t *testing.T) {
 	item := &gofeed.Item{
 		GUID: " stable-guid ",

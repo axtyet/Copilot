@@ -135,7 +135,7 @@ struct PlayerSurfaceStateTests {
         ))
         #expect(model.downloadSpeed > 0)
         // 等缓存 / 网卡住：内核 idle，但网还在下——这才是用户最想看速度的时刻，
-        // 不能因为 idle 就把那行字抹掉（LP 2026-11-08 第 2 条）。
+        // 不能因为 idle 就把那行字抹掉。
         model.handle(snapshot: makeSnapshot(
             time: 10.1,
             isIdle: true,

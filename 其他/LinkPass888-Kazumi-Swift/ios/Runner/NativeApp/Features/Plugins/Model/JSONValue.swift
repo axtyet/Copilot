@@ -1,12 +1,3 @@
-//
-//  JSONValue.swift
-//  Kazumi
-//
-//  规则文件中的 body / query / headers 可以是任意 JSON 结构，Codable 的固定结构
-//  无法覆盖，因此用一个轻量 JSON 树承载，并提供与 Dart jsonDecode/jsonEncode
-//  等价的解析与序列化。
-//
-
 import Foundation
 
 indirect enum JSONValue: Hashable, Sendable {
@@ -43,12 +34,6 @@ extension JSONValue {
         }
     }
 
-    /// 数字要分清是布尔还是整数。
-    ///
-    /// 这里不能用 `case let bool as Bool`：JSONSerialization 交回来的是 NSNumber，
-    /// 而 NSNumber 桥到 Bool 永远成功、`NSNumber(1)` 也会变成 `true`。
-    /// 踩过一次：规则里 `"page": 1` 发出去成了 `page=true`，服务端直接报
-    /// `strconv.ParseInt: parsing "true": invalid syntax`，搜不出东西（LP 3422 抓包）。
     private init(number: NSNumber) {
         if CFGetTypeID(number) == CFBooleanGetTypeID() {
             self = .bool(number.boolValue)
@@ -62,25 +47,19 @@ extension JSONValue {
         }
     }
 
-    /// 按「键值对数组」构造对象字面量（后写的键覆盖先写的键）。
-    /// 注意：不能与 case `.object([String: JSONValue])` 同名，否则调用点会触发
-    /// `ambiguous use of 'object'`，因此单独命名为 `dictionary`。
     static func dictionary(_ pairs: [(String, JSONValue)]) -> JSONValue {
         .object(Dictionary(pairs, uniquingKeysWith: { _, latest in latest }))
     }
 
-    /// 与 Dart `value == null` 对齐。
     var isNull: Bool {
         if case .null = self { return true }
         return false
     }
 
-    /// 与 Dart `value.toString()` 对齐（null 视为空串），用于模板与查询参数。
     var toStringValue: String {
         stringValue ?? ""
     }
 
-    /// 与 Dart `value.toString()` 对齐：数字不带无意义的尾零，null 为空串由调用方决定。
     var stringValue: String? {
         switch self {
         case .null: nil
@@ -132,13 +111,11 @@ extension JSONValue {
         return value
     }
 
-    /// 数组下标：越界返回 `.null`。
     subscript(index: Int) -> JSONValue {
         guard case .array(let array) = self, array.indices.contains(index) else { return .null }
         return array[index]
     }
 
-    /// 与 Dart 的 `value as double?` 对齐；整型与数字字符串同样可以取到。
     var doubleValue: Double? {
         switch self {
         case .int(let value): Double(value)
@@ -149,13 +126,11 @@ extension JSONValue {
         }
     }
 
-    /// 与 Dart 的 `json.containsKey(key)` 语义对齐。
     var exists: Bool {
         if case .null = self { return false }
         return true
     }
 
-    /// 把 JSON 树转换为对象字典（非对象返回空字典）。
     var dictionaryValue: [String: JSONValue] {
         objectValue ?? [:]
     }
@@ -187,7 +162,6 @@ extension JSONValue {
         return text
     }
 
-    /// 转回 Foundation 对象，供 JSONSerialization / URLSession 使用。
     var foundationObject: Any {
         switch self {
         case .null: NSNull()

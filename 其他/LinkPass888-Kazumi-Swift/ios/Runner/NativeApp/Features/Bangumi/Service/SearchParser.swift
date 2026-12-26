@@ -1,15 +1,5 @@
-//
-//  SearchParser.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/utils/search_parser.dart：搜索框支持
-//  `id:` `tag:` `sort:` `season:` `date:` `rank:` `score:` `weekday:` 前缀语法，
-//  解析成 SearchFilterState 后再拼回字符串回填搜索框。
-//
-
 import Foundation
 
-/// 日期区间（对应 SearchDateRange）。
 struct SearchDateRange: Hashable, Sendable {
     var start: String
     var end: String
@@ -17,25 +7,21 @@ struct SearchDateRange: Hashable, Sendable {
     var isValid: Bool { !start.isEmpty && !end.isEmpty }
 }
 
-/// 名次区间（对应 SearchIntRange）。
 struct SearchIntRange: Hashable, Sendable {
     var min: Int?
     var max: Int?
 
     var isValid: Bool { min != nil || max != nil }
 
-    /// 对应 toToken：'min..max'，未填的一侧留空。
     func toToken() -> String {
         "\(min.map(String.init) ?? "")..\(max.map(String.init) ?? "")"
     }
 
-    /// 人话写法：1–5000（整数，中间是短横线 U+2013）。
     var displayText: String {
         "\(min ?? 1)–\(max ?? 10000)"
     }
 }
 
-/// 评分区间（对应 SearchDoubleRange）。
 struct SearchDoubleRange: Hashable, Sendable {
     var min: Double?
     var max: Double?
@@ -46,15 +32,12 @@ struct SearchDoubleRange: Hashable, Sendable {
         "\(Self.format(min))..\(Self.format(max))"
     }
 
-    /// 人话写法：7.0–10.0（一位小数，中间是短横线 U+2013）。
-    /// 面板和条件摘要共用这一处，别写第二份（Camo 3036）。
     var displayText: String {
         let low = String(format: "%.1f", min ?? 0)
         let high = String(format: "%.1f", max ?? 10)
         return "\(low)–\(high)"
     }
 
-    /// 保留一位小数并去掉末尾的 .0，与 Dart 的 _formatDouble 一致。
     static func format(_ value: Double?) -> String {
         guard let value else { return "" }
         let fixed = String(format: "%.1f", value)
@@ -62,7 +45,6 @@ struct SearchDoubleRange: Hashable, Sendable {
     }
 }
 
-/// 搜索条件（对应 SearchFilterState）。
 struct SearchFilterState: Hashable, Sendable {
     var id: String = ""
     var keyword: String = ""
@@ -86,7 +68,6 @@ struct SearchFilterState: Hashable, Sendable {
             || !weekdays.isEmpty
     }
 
-    /// season 优先于 dateRange：选了季度就按季度换算日期区间。
     var effectiveDateRange: SearchDateRange? {
         if let dateRange { return dateRange }
         if season.isEmpty { return nil }
@@ -94,7 +75,6 @@ struct SearchFilterState: Hashable, Sendable {
     }
 }
 
-/// 搜索语法解析器（对应 SearchParser）。
 struct SearchParser {
     let query: String
 
@@ -173,7 +153,6 @@ struct SearchParser {
         return Array(Set(values)).sorted()
     }
 
-    /// 去掉所有已知前缀 token，剩下的就是关键词。
     func parseKeywords() -> String {
         guard let tokenRegex = Self.tokenRegex else {
             return query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -199,7 +178,6 @@ struct SearchParser {
 
     // MARK: - 反向拼装
 
-    /// 对应 fromFilterState：把筛选条件拼回搜索框文本。
     static func fromFilterState(_ state: SearchFilterState) -> String {
         if !state.id.isEmpty { return "id:\(state.id)" }
 
@@ -242,7 +220,6 @@ struct SearchParser {
         return calendar
     }()
 
-    /// 对应 seasonToDateRange：2024Q1 -> 2023-12-01 .. 2024-03-01。
     static func seasonToDateRange(_ season: String) -> SearchDateRange? {
         guard let regex = seasonExactRegex,
               let match = regex.firstMatch(in: season, options: [], range: NSRange(season.startIndex..., in: season)),
@@ -253,8 +230,6 @@ struct SearchParser {
 
         let calendar = beijingCalendar
         let startMonth = (quarter - 1) * 3 + 1
-        // Dart 的 DateTime(year, startMonth - 1, 1) 使用 0 基月份，
-        // 因此区间起点落在季度首月的前一个月（放送日通常早于季度起点）。
         let start = calendar.date(from: DateComponents(year: year, month: startMonth - 1, day: 1))
         let end = calendar.date(from: DateComponents(year: year, month: startMonth + 2, day: 1))
         guard let start, let end else { return nil }
@@ -268,7 +243,6 @@ struct SearchParser {
         options: [.caseInsensitive]
     )
 
-    /// 返回第一处匹配的全部捕获组（空串表示该组未参与匹配）。
     private static func firstMatch(_ regex: NSRegularExpression?, _ text: String) -> [String] {
         guard let regex,
               let match = regex.firstMatch(in: text, options: [], range: NSRange(text.startIndex..., in: text)),
@@ -296,7 +270,6 @@ struct SearchParser {
 // MARK: - 给人看的说法
 
 extension SearchFilterState {
-    /// 排序名，对应 search_widgets.dart 的 _searchSortLabels。
     static func sortLabel(_ sort: String) -> String {
         switch sort {
         case "rank": return String(localized: "排名")
@@ -306,7 +279,6 @@ extension SearchFilterState {
         }
     }
 
-    /// 条件摘要，对应 _filterSummary：题材 · 季度/日期 · 评分 · 排名 · 星期。
     var summary: String {
         var parts: [String] = []
         parts.append(contentsOf: tags)
@@ -316,7 +288,6 @@ extension SearchFilterState {
             parts.append(String(localized: "\(String(describing: dateRange.start)) 至 \(String(describing: dateRange.end))"))
         }
         if let scoreRange, scoreRange.isValid {
-            // LP 3040：先照 main——摘要就用 toToken，屏上是「评分 7..10」。
             parts.append(String(localized: "评分 \(String(describing: scoreRange.toToken()))"))
         }
         if let rankRange, rankRange.isValid {
@@ -329,7 +300,6 @@ extension SearchFilterState {
         return parts.joined(separator: " · ")
     }
 
-    /// 搜索语法翻成人话，对应 _readableQuery：搜索框里、历史记录里都只给人看这个。
     var readableQuery: String {
         var parts: [String] = []
         if !keyword.isEmpty { parts.append(keyword) }

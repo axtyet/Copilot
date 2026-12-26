@@ -148,14 +148,25 @@ struct LocalComicReaderView: View {
     /// 目录 / 进度条跳转目标页；滚动视图内用 ScrollViewReader 消费后清空。
     @State private var programmaticJumpPage: Int?
     @State private var readingPosition = LocalComicReadingPosition()
+    @State private var actualReadingGate = ActualReadingSessionGate()
+    @State private var awaitsInitialTargetConfirmation: Bool
+    @State private var displayedPageIDs: Set<Int> = []
     @State private var readingSession = ReadingSessionCoordinator(mediaType: .comic)
+
+    init(book: LocalBook, library: LocalBookLibrary, initialChapter: Int? = nil) {
+        self.book = book
+        self.library = library
+        self.initialChapter = initialChapter
+        _awaitsInitialTargetConfirmation = State(initialValue: initialChapter != nil)
+    }
     @State private var isReaderVisible = false
     @State private var viewportSafeAreaInsets = EdgeInsets()
     @StateObject private var readerPreferences = ReaderPreferencesStore()
+    @AppStorage(ReaderTimedKeepScreenOn.storageKey) private var keepScreenOnMinutes = 0
     @State private var panelState = ReaderPanelTransitionState<LocalComicPanel>()
     @State private var panelNavigation = ReaderPanelNavigation<LocalComicPanel>()
 
-    /// 本地漫画底部面板：章节目录、阅读设置（常亮 / 隐藏小横条）。
+    /// 本地漫画底部面板：章节目录、阅读设置（常亮）。
     private enum LocalComicPanel: String, Identifiable, Equatable {
         case catalog
         case settings
@@ -218,9 +229,11 @@ struct LocalComicReaderView: View {
         .modifier(ReaderSafeAreaObserver(insets: $viewportSafeAreaInsets, hasMeasured: .constant(true)))
         .readerSystemStatusBar(menuVisible: chromeVisible || activePanel != nil, backgroundColor: .black)
         .readerPersistentOverlaysHidden(readerPreferences.autoHideHomeIndicator && !chromeVisible && activePanel == nil)
-        .readerKeepScreenOn(readerPreferences.keepScreenOn)
+        .readerKeepScreenOn(readerPreferences.keepScreenOn, minutes: keepScreenOnMinutes)
         .onAppear {
             isReaderVisible = true
+            actualReadingGate.reset(active: true)
+            LocalReaderPresentationState.shared.begin()
             syncReadingSession()
         }
         .onChangeCompat(of: scenePhase) { newPhase in
@@ -230,6 +243,9 @@ struct LocalComicReaderView: View {
             readingSession.pause()
         }
         .onChangeCompat(of: book.id) { _ in
+            actualReadingGate.reset(active: true)
+            awaitsInitialTargetConfirmation = false
+            displayedPageIDs.removeAll()
             syncReadingSession()
         }
         .task {
@@ -246,8 +262,10 @@ struct LocalComicReaderView: View {
         }
         .onDisappear {
             isReaderVisible = false
+            let updateSource = actualReadingGate.invalidateCapturingProgressSaveSource()
+            LocalReaderPresentationState.shared.end()
             readingSession.end()
-            save()
+            save(readingUpdateSource: updateSource)
         }
     }
 
@@ -270,7 +288,10 @@ struct LocalComicReaderView: View {
                     ScrollView {
                         LazyVStack(spacing: 0) {
                             ForEach(pages) { page in
-                                LocalComicPageView(url: page.url, aspectRatio: page.aspectRatio)
+                                LocalComicPageView(url: page.url, aspectRatio: page.aspectRatio) {
+                                    displayedPageIDs.insert(page.id)
+                                    confirmActualComicReadingIfCurrentDisplayed()
+                                }
                                     .id(page.id)
                                     .background(GeometryReader { geometry in
                                         Color.clear.preference(key: LocalComicPageFrames.self,
@@ -281,6 +302,7 @@ struct LocalComicReaderView: View {
                         .background(LocalComicOffsetRestorer(adjustment: restoreAdjustment) {
                             pendingRestorePage = nil
                             restoreAdjustment = nil
+                            confirmActualComicReadingIfCurrentDisplayed()
                         })
                     }
                     .coordinateSpace(name: "localComicViewport")
@@ -291,7 +313,16 @@ struct LocalComicReaderView: View {
                         updateVisiblePosition(frames, viewportHeight: viewport.size.height)
                     }
                     .onChangeCompat(of: restored) { ready in
-                        if ready { updateVisiblePosition(readingPosition.frames, viewportHeight: readingPosition.viewportHeight) }
+                        if ready {
+                            updateVisiblePosition(readingPosition.frames, viewportHeight: readingPosition.viewportHeight)
+                            confirmActualComicReadingIfCurrentDisplayed()
+                        }
+                    }
+                    .onChangeCompat(of: pendingRestorePage) { _ in
+                        confirmActualComicReadingIfCurrentDisplayed()
+                    }
+                    .onChangeCompat(of: currentPage) { _ in
+                        confirmActualComicReadingIfCurrentDisplayed()
                     }
                     .onChangeCompat(of: programmaticJumpPage) { target in
                         guard let target, pages.indices.contains(target) else { return }
@@ -538,7 +569,11 @@ struct LocalComicReaderView: View {
             catalogPanelContent
         case .settings:
             VStack(spacing: 0) {
-                ReaderMoreQuickToggleRow(preferences: readerPreferences, showsAutoDarkMode: false)
+                ReaderToolbarTextButton(title: "常亮", isSelected: readerPreferences.keepScreenOn) {
+                    readerPreferences.keepScreenOn.toggle()
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
             }
             .frame(maxWidth: .infinity)
             .background(ReaderSettingsStyle.panelBackground)
@@ -626,8 +661,9 @@ struct LocalComicReaderView: View {
 
     private func finish() {
         isReaderVisible = false
+        let updateSource = actualReadingGate.invalidateCapturingProgressSaveSource()
         readingSession.end()
-        save()
+        save(readingUpdateSource: updateSource)
         // 从书架翻书进来的先合上封面再收起。
         if bookCloseAction?() == true { return }
         dismiss()
@@ -651,12 +687,45 @@ struct LocalComicReaderView: View {
         )
     }
 
-    private func save() {
-        guard !pages.isEmpty, restored, pendingRestorePage == nil else { return }
+    private func confirmActualComicReadingIfCurrentDisplayed() {
+        guard isReaderVisible,
+              restored,
+              pendingRestorePage == nil,
+              displayedPageIDs.contains(currentPage) else {
+            return
+        }
+        awaitsInitialTargetConfirmation = false
+        guard let confirmedAt = actualReadingGate.confirmActualReading(eventTime: Date()) else {
+            return
+        }
+        LastActualReadingStore.shared.record(
+            bookID: book.id,
+            sourceID: "",
+            mediaKind: "comic",
+            isLocal: true,
+            lastReadAt: confirmedAt,
+            source: .actualReading
+        )
+    }
+
+    private func save(readingUpdateSource: LastActualReadingUpdateSource? = nil) {
+        guard !pages.isEmpty, restored, pendingRestorePage == nil, !awaitsInitialTargetConfirmation else { return }
         let (chapter, progression) = LocalComicPages.savedPosition(in: pages, page: currentPage)
         let id = book.id
         let offset = readingPosition.fraction
-        Task { await library.saveProgress(id: id, chapter: chapter, progression: progression, comicPageOffset: offset, refreshShelf: true) }
+        let eventTime = Date()
+        let updateSource = readingUpdateSource ?? actualReadingGate.progressSaveUpdateSource
+        Task {
+            await library.saveProgress(
+                id: id,
+                chapter: chapter,
+                progression: progression,
+                comicPageOffset: offset,
+                refreshShelf: true,
+                eventTime: eventTime,
+                readingUpdateSource: updateSource
+            )
+        }
     }
 }
 
@@ -664,6 +733,7 @@ struct LocalComicReaderView: View {
 private struct LocalComicPageView: View {
     let url: URL
     let aspectRatio: CGFloat
+    let onImageDisplayed: () -> Void
     @State private var image: UIImage?
 
     var body: some View {
@@ -681,6 +751,9 @@ private struct LocalComicPageView: View {
             let decoded = await Task.detached(priority: .userInitiated) { Self.decode(url) }.value
             guard !Task.isCancelled else { return }
             image = decoded
+            if decoded != nil {
+                onImageDisplayed()
+            }
         }
         .accessibilityLabel("漫画页")
     }

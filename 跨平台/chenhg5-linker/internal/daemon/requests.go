@@ -313,7 +313,9 @@ func (s *Service) Requests(v url.Values) (api.RequestList, error) {
 		out = collapseRequests(out)
 	}
 	list := api.RequestList{Total: len(out), Requests: out}
-	if len(out) > f.limit {
+	// The highest limit asks for the whole history. Cut by start time, it
+	// would lose the connections open the longest first.
+	if len(out) > f.limit && f.limit < requestLimit {
 		list.Requests = out[:f.limit]
 	}
 	if list.Requests == nil {

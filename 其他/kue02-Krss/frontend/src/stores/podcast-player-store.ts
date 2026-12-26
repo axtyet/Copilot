@@ -238,6 +238,8 @@ function markFinishedTrackRead(entryId: string | null): void {
   deferUnreadRemovals(queryClient, new Set([entryId]));
   patchDeferredEntry(entryId, { read: true });
   void queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
+  // issue #19：播完标已读走直连接口，推荐计数等计数缓存必须一并失效。
+  void queryClient.invalidateQueries({ queryKey: ["entries", "count"] });
   void updateEntryReadStatus(entryId, true).catch(() => {
     // 标已读失败不打断播放
   });

@@ -1,15 +1,6 @@
-//
-//  UsageAgreement.swift
-//  Kazumi
-//
-//  使用约定：正文直接读打包进来的 assets/statements/statements.txt，
-//  不在引导里另存一份，App 其它引用同一份文本的页面也就跟着一致。
-//
-
 import Foundation
 
 enum UsageAgreement {
-    /// 当前这版约定的版本号，欢迎页点「继续」时记下。
     static let version = 1
 
     enum LoadState: Equatable {

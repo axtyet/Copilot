@@ -29,6 +29,8 @@ export const LS_KEYS = {
   ignoredUpdateVersion: { key: "krss-ignored-update-version" },
   /** 检查更新：是否自动检查（设备级，不进服务端同步） */
   autoCheckUpdate: { key: "krss-auto-check-update" },
+  /** 更新下载：是否强制使用全局代理（设备级偏好，不进服务端同步） */
+  downloadUpdateViaProxy: { key: "krss-download-update-via-proxy" },
   /** 从 VS Code 商店导入的主题（token 只存本地，不随设置同步） */
   importedThemes: { key: "krss-imported-themes" },
 } as const satisfies Record<string, StorageKeySpec>;

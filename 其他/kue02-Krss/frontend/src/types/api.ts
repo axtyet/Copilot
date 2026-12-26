@@ -339,6 +339,8 @@ export interface MarkAllReadParams {
 
 export interface ApiErrorResponse {
   error: string;
+  /** GitHub 限流时的配额重置时间（RFC3339 UTC）；其他错误不返回 */
+  resetAt?: string;
 }
 
 export interface ImportResult {

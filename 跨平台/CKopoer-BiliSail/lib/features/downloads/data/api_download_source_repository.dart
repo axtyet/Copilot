@@ -25,7 +25,7 @@ final class ApiDownloadSourceRepository implements DownloadSourceRepository {
   final BiliApiClient api;
   final ApiRequests requests;
   final String Function() _accountScope;
-  final Future<MediaCdnPreference> Function()? cdnPreference;
+  final Future<MediaCdnPolicy> Function()? cdnPreference;
 
   static const _headers = <String, String>{
     'Referer': 'https://www.bilibili.com/',
@@ -199,10 +199,16 @@ final class ApiDownloadSourceRepository implements DownloadSourceRepository {
       throw const AppFailure(AppFailureKind.playback, '当前没有可下载的音频轨道');
     }
     final preference =
-        await cdnPreference?.call() ?? MediaCdnPreference.automatic;
+        (await cdnPreference?.call() ?? MediaCdnPreference.automatic).forMedia(
+          isDrm: info.isDrm,
+        );
     _check(cancellation, scope, epoch);
     DownloadTrackSource track(ApiMediaTrack media, DownloadTrackKind kind) {
-      final urls = orderMediaCdnUrls(_downloadUrls(media), preference);
+      final originals = _downloadUrls(media);
+      final routes = preference is DirectedTrafficCdn
+          ? preference.routes(originals)
+          : null;
+      final urls = routes?.keys.toList() ?? preference.order(originals);
       // The final media filename survives CDN host and signature renewal.
       final file = media.url.pathSegments.last;
       return DownloadTrackSource(
@@ -215,6 +221,8 @@ final class ApiDownloadSourceRepository implements DownloadSourceRepository {
             .toString(),
         kind: kind,
         urls: urls,
+        directedUrlCount:
+            routes?.values.takeWhile((r) => r.action.compatible).length ?? 0,
         codec: media.codecs,
         bandwidth: media.bandwidth,
         audioQuality: kind == DownloadTrackKind.audio

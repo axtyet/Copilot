@@ -212,6 +212,7 @@ struct BookshelfGroupNameEditor: View {
                     }
                 }
             }
+            .appSettingsSurface()
             .disabled(isSaving)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

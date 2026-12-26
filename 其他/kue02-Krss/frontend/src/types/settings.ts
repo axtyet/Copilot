@@ -324,6 +324,8 @@ export interface UpdateStatus {
   error: string;
   updatedAt: string;
   lastResult?: UpdateResult | null;
+  /** 全局代理当前是否已启用且配置完整（「使用代理下载」是否可用） */
+  proxyAvailable?: boolean;
 }
 
 /** 一个比当前版本新的 Release（GET /api/update/check 的 releases 元素） */

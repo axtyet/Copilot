@@ -1,12 +1,3 @@
-//
-//  ThemeColorSheet.swift
-//  Kazumi
-//
-//  设置页「配色方案」。卡片圆三块只画实际在用的颜色：上深色外观强调色、
-//  左下胶囊淡底、右下浅色外观强调色；选中时中间叠一枚勾选圆。
-//  原版左下是 tertiary 色调，界面里没用，2026-12-16 起换掉。
-//
-
 import SwiftUI
 
 struct ThemeColorSheet: View {
@@ -37,7 +28,6 @@ struct ThemeColorSheet: View {
                 }
                 .padding(20)
             }
-            // Colo 3532：sheet 的滚动区也用分组页底，与设置二级页一致。
             .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
             .navigationTitle("配色方案")
             .navigationBarTitleDisplayMode(.inline)
@@ -52,7 +42,6 @@ struct ThemeColorSheet: View {
     }
 }
 
-/// 配色卡片：一张卡片底 + 中间三块实际颜色拼成的圆，选中时叠勾选圆。
 private struct KazumiPaletteCard: View {
     let color: KazumiThemeColor
     let selected: Bool
@@ -61,8 +50,6 @@ private struct KazumiPaletteCard: View {
 
     var body: some View {
         ZStack {
-            // 卡片底。
-            // Colo 3532：灰底上的卡片只留 groupedRow 实面，不描边。
             KazumiPalette.cardShape(
                 cornerRadius: KazumiPalette.cardCornerRadius,
                 scheme: colorScheme,
@@ -70,8 +57,6 @@ private struct KazumiPaletteCard: View {
             )
             .frame(width: 62, height: 62)
 
-            // 三块都是实际在用的：上深色外观强调色（浅的那颗）、
-            // 左下胶囊用的强调色淡底、右下浅色外观强调色（深的那颗）。
             VStack(spacing: 0) {
                 KazumiThemeColor.swiftUIColor(color.darkPrimary)
                     .frame(height: 21)
@@ -99,7 +84,6 @@ private struct KazumiPaletteCard: View {
     }
 }
 
-/// 设置行里的小色块。
 struct KazumiThemeColorSwatch: View {
     let color: KazumiThemeColor
     var size: CGFloat = 16

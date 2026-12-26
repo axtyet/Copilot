@@ -1,0 +1,482 @@
+--- a/crates/config/src/mitm/hosts.rs
++++ b/crates/config/src/mitm/hosts.rs
+@@ -63,6 +63,10 @@
+         None => (false, item),
+     };
+     if item.starts_with('<') {
++        let (item, port) = match item.split_once(">:") {
++            Some((name, port)) => (format!("{name}>"), Some(parse_port(port)?)),
++            None => (item.to_string(), None),
++        };
+         let token = HOST_TOKENS
+             .into_iter()
+             .find(|token| item.eq_ignore_ascii_case(token))
+@@ -70,8 +74,8 @@
+         return Ok(HostEntryDef {
+             pattern: token.to_string(),
+             exclude,
+-            bare: true,
+-            port: 0,
++            bare: port.is_none(),
++            port: port.unwrap_or(0),
+         });
+     }
+     let (host, port) = split_host_pattern(item)?;
+@@ -121,6 +125,22 @@
+     c.is_ascii_alphanumeric() || "-._*?:".contains(c)
+ }
+ 
++/// Whether the regex `pattern` seems to speak of `host`: it holds the longest of the host's names,
++/// the last of them aside.
++pub fn speaks_of(pattern: &str, host: &str) -> bool {
++    let name = if host.parse::<std::net::IpAddr>().is_ok() {
++        host
++    } else {
++        let names = host.rsplit_once('.').map_or(host, |(names, _)| names);
++        names
++            .split(['.', '*', '?'])
++            .max_by_key(|name| name.len())
++            .unwrap_or_default()
++    };
++    let plain = pattern.replace('\\', "").to_ascii_lowercase();
++    !name.is_empty() && plain.contains(&name.to_ascii_lowercase())
++}
++
+ /// An item of Surge's `client-source-address`; with `exclude` its clients are left out
+ /// whatever else names them.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+--- a/crates/config/src/mitm/mod.rs
++++ b/crates/config/src/mitm/mod.rs
+@@ -20,7 +20,7 @@
+ pub use heads::{HeadConditionsDef, REQUEST_HEAD, RESPONSE_HEAD};
+ pub use hosts::{
+     HostEntryDef, IP_ADDRESS, IPV4_ADDRESS, IPV6_ADDRESS, RejectedItem, SIMPLE_HOSTNAME,
+-    SourceEntryDef, parse_host_line, parse_source_line,
++    SourceEntryDef, parse_host_line, parse_source_line, speaks_of,
+ };
+ pub use issue::{IssueKind, LineError};
+ pub use pattern::{
+@@ -34,9 +34,8 @@
+     parse_map_local, parse_url_rewrite,
+ };
+ pub use script::{
+-    ScriptApp, ScriptOrigin,
+-    EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED, ScriptBodyMode, ScriptDef,
+-    ScriptKind, parse_script,
++    EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED, ScriptApp, ScriptBodyMode,
++    ScriptDef, ScriptKind, ScriptOrigin, parse_script,
+ };
+ 
+ use crate::Map;
+@@ -180,6 +179,8 @@
+     pub limits: MitmLimits,
+     pub hostname: Vec<MitmLine<Items<HostEntryDef>>>,
+     pub hostname_disabled: Vec<MitmLine<Items<HostEntryDef>>>,
++    /// The modules' `force-http-engine-hosts`, whose plain HTTP is read.
++    pub force_http_hostname: Vec<MitmLine<Items<HostEntryDef>>>,
+     pub skip_server_cert_verify_hostname: Vec<MitmLine<Items<HostEntryDef>>>,
+     pub client_source_address: Vec<MitmLine<Items<SourceEntryDef>>>,
+     pub url_rewrite: Vec<MitmLine<Read<UrlRewriteDef>>>,
+@@ -305,6 +306,7 @@
+             limits: section.limits,
+             hostname: each_line(&section.hostname, host_items),
+             hostname_disabled: each_line(&section.hostname_disabled, host_items),
++            force_http_hostname: Vec::new(),
+             skip_server_cert_verify_hostname: each_line(
+                 &section.skip_server_cert_verify_hostname,
+                 host_items,
+@@ -335,6 +337,7 @@
+             limits,
+             hostname,
+             hostname_disabled,
++            force_http_hostname,
+             skip_server_cert_verify_hostname,
+             client_source_address,
+             url_rewrite,
+@@ -354,6 +357,7 @@
+             && *limits == other.limits
+             && same_reads(hostname, &other.hostname)
+             && same_reads(hostname_disabled, &other.hostname_disabled)
++            && same_reads(force_http_hostname, &other.force_http_hostname)
+             && same_reads(
+                 skip_server_cert_verify_hostname,
+                 &other.skip_server_cert_verify_hostname,
+--- a/crates/config/src/mitm/modules.rs
++++ b/crates/config/src/mitm/modules.rs
+@@ -533,6 +533,9 @@
+             }
+         }
+         section.hostname_disabled.extend(lines.hostname_disabled);
++        let mut forced = module.def.force_http_section(&module.text);
++        forced.mark_origin(&module.origin());
++        section.force_http_hostname.extend(forced.hostname);
+         section.h2 |= lines.h2;
+         section
+             .skip_server_cert_verify_hostname
+--- a/crates/mitm/src/config.rs
++++ b/crates/mitm/src/config.rs
+@@ -30,6 +30,8 @@
+     pub decrypt_tls: bool,
+     pub ca_fingerprint: String,
+     pub hosts: HostList,
++    /// Where plain HTTP is read beside port 80.
++    pub(crate) http_hosts: HostList,
+     pub skip_server_cert_verify: bool,
+     pub skip_verify_hosts: HostList,
+     pub(crate) sources: SourceList,
+@@ -185,6 +187,7 @@
+             decrypt_tls: def.decrypt_tls.unwrap_or(true),
+             ca_fingerprint: normalize_fingerprint(&def.ca_fingerprint),
+             hosts: HostList::default(),
++            http_hosts: HostList::default(),
+             skip_server_cert_verify: def.skip_server_cert_verify,
+             skip_verify_hosts: HostList::default(),
+             sources: SourceList::default(),
+@@ -223,6 +226,10 @@
+                 .iter()
+                 .flat_map(|line| &line.read.items),
+         );
++        for line in &def.force_http_hostname {
++            self.http_hosts.extend_entries(&line.read.items);
++        }
++        self.http_hosts.index();
+         each(
+             "skip-server-cert-verify-hostname",
+             &def.skip_server_cert_verify_hostname,
+--- a/crates/mitm/src/engine.rs
++++ b/crates/mitm/src/engine.rs
+@@ -161,6 +161,12 @@
+     )
+ }
+ 
++/// Whether the server's certificate or handshake failed, which its client is left to judge.
++fn untrusted(err: &io::Error) -> bool {
++    err.get_ref()
++        .is_some_and(|inner| inner.is::<rustls::Error>())
++}
++
+ impl Core {
+     pub fn client_protocols(&self) -> &'static [&'static str] {
+         if self.config.h2 {
+@@ -225,6 +231,15 @@
+                 (domain, _) => !hosts.excludes(domain, port),
+             };
+         }
++        let http_hosts = &self.config.http_hosts;
++        if port != HTTPS_PORT
++            && self.config.plain_http
++            && http_hosts.includes_port(port)
++            && !hosts.excludes(domain, port)
++            && (domain.is_empty() || http_hosts.matches(domain, port))
++        {
++            return true;
++        }
+         if port == HTTPS_PORT && !self.has_authority() {
+             return false;
+         }
+@@ -452,7 +467,7 @@
+             return declined(peeker);
+         }
+         if hello.alpn == Alpn::Unserved {
+-            tracing::debug!("[MITM] {server_name} offers no protocol served here, relayed as is");
++            tracing::info!("[MITM] {server_name} offers no protocol served here, relayed as is");
+             return declined(peeker);
+         }
+         let Some(slot) = core.enter_session() else {
+@@ -465,7 +480,14 @@
+             flow.clone(),
+         );
+         if let Err(err) = session.connect().await {
+-            return unconnected(&flow, &server_name, peeker, &err);
++            // Each request then tries again, unless a rule answers it: a host may exist in a module alone.
++            let answered = !Refused::is(&err)
++                && !untrusted(&err)
++                && core.config.rules.answer_for(&server_name);
++            if !answered {
++                return unconnected(&flow, &server_name, peeker, &err);
++            }
++            tracing::debug!("[MITM] {server_name} is decrypted for its rules alone: {err}");
+         }
+         // Taken only now, so trust withdrawn while the hello and the upstream were awaited holds.
+         let Some(authorized) = core.authority() else {
+--- a/crates/mitm/src/exchange.rs
++++ b/crates/mitm/src/exchange.rs
+@@ -8,7 +8,8 @@
+ use concord_common::intercept::{Reject, Route, RuleLabel, UpstreamRequest};
+ use concord_config::builtin::Reject as RejectPolicy;
+ use http::header::{
+-    CONTENT_LENGTH, CONTENT_TYPE, HOST, LOCATION, TRAILER, TRANSFER_ENCODING, UPGRADE, USER_AGENT,
++    CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, LOCATION, TRAILER, TRANSFER_ENCODING, UPGRADE,
++    USER_AGENT,
+ };
+ use http::{Extensions, HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Version};
+ use http_body_util::BodyExt;
+@@ -164,6 +165,21 @@
+         .unwrap_or_default()
+ }
+ 
++/// HTTP/2 clients send a cookie a field, which HTTP/1 and scripts know as one (RFC 9113 §8.2.3).
++fn join_cookies(headers: &mut HeaderMap) {
++    if headers.get_all(COOKIE).iter().nth(1).is_none() {
++        return;
++    }
++    let fields: Vec<&[u8]> = headers
++        .get_all(COOKIE)
++        .iter()
++        .map(HeaderValue::as_bytes)
++        .collect();
++    if let Ok(joined) = HeaderValue::from_bytes(&fields.join(&b"; "[..])) {
++        headers.insert(COOKIE, joined);
++    }
++}
++
+ /// A local answer whose body may be a file, sent as it is read.
+ async fn answer_local(
+     cap: &Cap,
+@@ -559,7 +575,8 @@
+         if request.method() == Method::CONNECT {
+             return Ok(bare(StatusCode::METHOD_NOT_ALLOWED));
+         }
+-        let upgrading = !text(request.headers(), UPGRADE).is_empty();
++        // An offer of HTTP/2 in clear text is never taken up here.
++        let upgrading = !matches!(text(request.headers(), UPGRADE), "" | "h2c");
+         let client_upgrade = upgrading.then(|| hyper::upgrade::on(&mut request));
+         let (mut parts, incoming) = request.into_parts();
+         let in_host = request_host(&parts);
+@@ -585,6 +602,7 @@
+             .boxed_unsync();
+         }
+         parts.headers.remove(HOST);
++        join_cookies(&mut parts.headers);
+         let mut target = Target {
+             method: parts.method.clone(),
+             url,
+@@ -601,7 +619,7 @@
+             method: parts.method.clone(),
+             streamed: is_streamed_request(&parts.headers),
+             headers: std::mem::take(&mut parts.headers),
+-            host: Some(in_host),
++            host: Some(in_host).filter(|host| !host.is_empty()),
+             url: target.url.clone(),
+             body: self.exchange_body(body, length),
+         };
+--- a/crates/mitm/src/hostlist.rs
++++ b/crates/mitm/src/hostlist.rs
+@@ -463,6 +463,11 @@
+         self.compiled().includes_any
+     }
+ 
++    /// Whether any entry covers hosts on `port`.
++    pub(crate) fn includes_port(&self, port: u16) -> bool {
++        self.compiled().can_include_port(port, false)
++    }
++
+     fn find(&self, host: &str, port: u16, sniffed: bool) -> bool {
+         let idx = self.compiled();
+         if !idx.can_include_port(port, sniffed) {
+--- a/crates/mitm/src/rules.rs
++++ b/crates/mitm/src/rules.rs
+@@ -5,6 +5,7 @@
+ use bytes::Bytes;
+ 
+ use concord_config::mitm::text::{decode_base64, quote};
++use concord_config::mitm::speaks_of;
+ use concord_config::mitm::{
+     BodyActionDef, BodyRewriteDef, HeaderEditDef, HeaderRewriteDef, LineError, MapLocalBody,
+     MapLocalDef, UrlRewriteDef,
+@@ -425,6 +426,19 @@
+ pub(crate) use index::{RequestScan, ResponsePlan};
+ 
+ impl Rules {
++    /// Whether a rule that may answer without the server speaks of `host`.
++    pub(crate) fn answer_for(&self, host: &str) -> bool {
++        let urls = self.url_rewrites.iter().map(|rule| &rule.pattern);
++        let mocks = self.map_locals.iter().map(|rule| &rule.pattern);
++        let scripts = self.scripts.iter();
++        let scripts = scripts
++            .filter(|script| script.kind == ScriptKind::HttpRequest)
++            .filter_map(|script| script.pattern());
++        urls.chain(mocks)
++            .chain(scripts)
++            .any(|pattern| speaks_of(pattern.source(), host))
++    }
++
+     pub(crate) fn acts_on_requests(&self) -> bool {
+         !self.url_rewrites.is_empty()
+             || !self.header_rewrites.is_empty()
+--- a/crates/mitm/src/session.rs
++++ b/crates/mitm/src/session.rs
+@@ -135,6 +135,10 @@
+     }
+ }
+ 
++/// Servers and apps talk to each other past what hyper takes by itself: 100 fields, and 16 KiB of them in HTTP/2.
++const MAX_HEADERS: usize = 512;
++const MAX_H2_HEAD: u32 = 256 << 10;
++
+ /// Serves the decrypted requests of one client connection.
+ pub(crate) struct Session {
+     pub core: Arc<Core>,
+@@ -483,6 +487,7 @@
+     {
+         let sender = if h2 {
+             let (sender, conn) = client2::Builder::new(self.tasks.clone())
++                .max_header_list_size(MAX_H2_HEAD)
+                 .handshake(TokioIo::new(io))
+                 .await
+                 .map_err(io::Error::other)?;
+@@ -493,6 +498,10 @@
+         } else {
+             let (sender, conn) = client1::Builder::new()
+                 .title_case_headers(true)
++                .ignore_invalid_headers_in_responses(true)
++                .allow_spaces_after_header_name_in_responses(true)
++                .allow_obsolete_multiline_headers_in_responses(true)
++                .max_headers(MAX_HEADERS)
+                 .handshake(TokioIo::new(io))
+                 .await
+                 .map_err(io::Error::other)?;
+@@ -545,6 +554,7 @@
+         if h2 {
+             let conn = server2::Builder::new(self.tasks.clone())
+                 .timer(TokioTimer::new())
++                .max_header_list_size(MAX_H2_HEAD)
+                 .serve_connection(TokioIo::new(io), service);
+             tokio::pin!(conn);
+             drive(conn, |conn| conn.graceful_shutdown(), idle, replaced).await;
+@@ -554,6 +564,8 @@
+                 // request; `idle_watch` bounds both, as for h2, since a partial head is no activity.
+                 .header_read_timeout(None)
+                 .title_case_headers(true)
++                .ignore_invalid_headers(true)
++                .max_headers(MAX_HEADERS)
+                 .serve_connection(TokioIo::new(io), service)
+                 .with_upgrades();
+             tokio::pin!(conn);
+--- a/crates/mitm/src/session_script.rs
++++ b/crates/mitm/src/session_script.rs
+@@ -59,6 +59,11 @@
+     }
+ }
+ 
++/// Quantumult X's rewrites of a body leave an empty one alone.
++fn leaves_empty(script: &Script, read: &ScriptBody) -> bool {
++    read.data.is_empty() && script.origin.app == ScriptApp::QuantumultX
++}
++
+ fn non_empty(data: &Bytes) -> Option<Bytes> {
+     (!data.is_empty()).then(|| data.clone())
+ }
+@@ -125,10 +130,14 @@
+         target: &mut Target,
+         script: &Arc<Script>,
+     ) {
+-        if target.http1 || self.core.check_script_pressure(script.kind).is_err() {
++        let address = out.url.raw.clone();
++        if target.http1 {
++            return;
++        }
++        if let Err(reason) = self.core.check_script_pressure(script.kind) {
++            tracing::info!("[MITM] script {} skips {address}: {reason}", script.name);
+             return;
+         }
+-        let address = out.url.raw.clone();
+         let wants_body = script.requires_body && !out.streamed;
+         let read = if wants_body {
+             self.buffer_for_script(script, &address, &mut out.headers, &mut out.body)
+@@ -148,6 +157,12 @@
+         let mut encoded = None;
+         if wants_body {
+             let Some(read) = read else { return };
++            if leaves_empty(script, &read) {
++                if let Some(encoded) = read.encoded {
++                    encoded.restore(&mut out.headers, &mut out.body);
++                }
++                return;
++            }
+             request.body = non_empty(&read.data);
+             buffered = Some(read.trailers);
+             encoded = read.encoded;
+@@ -206,15 +221,22 @@
+         target: &mut Target,
+         script: &Arc<Script>,
+     ) -> Result<(), ReplyError> {
+-        if self.core.check_script_pressure(script.kind).is_err() {
++        let address = &sent.url.raw;
++        if let Err(reason) = self.core.check_script_pressure(script.kind) {
++            tracing::info!("[MITM] script {} skips {address}: {reason}", script.name);
+             return Ok(());
+         }
+-        let address = &sent.url.raw;
+         let data_seen = if script.requires_body {
+             let read = self.buffer_for_script(script, address, &mut head.headers, body);
+             let Some(read) = read.await else {
+                 return Ok(());
+             };
++            if leaves_empty(script, &read) {
++                if let Some(encoded) = read.encoded {
++                    encoded.restore(&mut head.headers, body);
++                }
++                return Ok(());
++            }
+             Some(read)
+         } else {
+             None
+@@ -395,6 +417,9 @@
+             .and_then(|value| value.to_str().ok().map(str::to_string))
+             .filter(|host| !host.is_empty());
+         let length = frame_script_head(&mut header, replacement.as_ref().unwrap_or(&out.body));
++        if length == Some(0) && matches!(out.method, Method::GET | Method::HEAD) {
++            header.remove(http::header::CONTENT_LENGTH);
++        }
+         if invalid_framing || ambiguous_framing(&given, &out.headers, length) {
+             target.abort = true;
+             tracing::warn!(
+@@ -558,7 +583,8 @@
+     }
+     if let Some(list) = &result.header {
+         // A body known to be empty was read without taking anything the head describes.
+-        let unread = (data_seen.is_none() || body.is_spent()).then_some(&head.headers);
++        let kept = data_seen.is_none() && !(carries && result.body.is_some());
++        let unread = (kept || body.is_spent()).then_some(&head.headers);
+         head.headers = script_head(from_list(list), unread);
+         changed = true;
+     }
+@@ -569,9 +595,9 @@
+             body.set_stream(empty(), None);
+             changed = true;
+         }
+-    } else if let Some(read) = data_seen
+-        && (result.body.is_some() || result.trailers.is_some())
+-    {
++    } else if result.body.is_some() || (data_seen.is_some() && result.trailers.is_some()) {
++        // One that did not ask for the body replaces it unread.
++        let read = data_seen.unwrap_or_default();
+         let data = result.body.map(Bytes::from).unwrap_or(read.data);
+         let trailers = match &result.trailers {
+             Some(list) => Some(from_list(list)).filter(|map| !map.is_empty()),
+--- a/crates/mitm/src/target.rs
++++ b/crates/mitm/src/target.rs
+@@ -57,8 +57,21 @@
+     pub fn from_request(https: bool, authority: &str, path_and_query: &str) -> Option<TargetUrl> {
+         let scheme = if https { "https" } else { "http" };
+         let (host, explicit) = split_authority(authority)?;
++        // Rules are written for the host in lower case and without the port its scheme implies.
++        let shown = match explicit {
++            Some(port) if port == default_port(https) => authority
++                .rsplit_once(':')
++                .map_or(authority, |(host, _)| host),
++            _ => authority,
++        };
++        let mut raw = String::with_capacity(scheme.len() + 3 + shown.len() + path_and_query.len());
++        raw.push_str(scheme);
++        raw.push_str("://");
++        raw.push_str(shown);
++        raw.make_ascii_lowercase();
++        raw.push_str(path_and_query);
+         Some(TargetUrl {
+-            raw: format!("{scheme}://{authority}{path_and_query}"),
++            raw,
+             https,
+             host,
+             port: explicit.unwrap_or(default_port(https)),

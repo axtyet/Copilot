@@ -8,21 +8,24 @@ import type { ScrollMarkReadTiming } from "@/components/entry-list/useScrollMark
  * - scrollPast  滚出顶部后标已读（所有视图可选）
  * - onVisible   看到即已读 / 进入视口就标已读（所有视图可选）
  * - onFinish    播完自动标已读（仅视频 / 播客，二者默认档）
+ * - followEntryView 跟随所属视图（仅推荐视图）：按条目所属内容类型视图自己的已读判定解析
  */
 export type ReadDecision =
   | "manual"
   | "clickOnly"
   | "scrollPast"
   | "onVisible"
-  | "onFinish";
+  | "onFinish"
+  | "followEntryView";
 
 export const READ_DECISION_OPTIONS: Record<
   ListViewType,
   readonly ReadDecision[]
 > = {
-  // 推荐视图是混排流：只提供列表层四档（手动 / 点开 / 滚出顶部 / 看到即已读），
-  // 不提供「播完自动标已读」（视频 / 播客的播完判定仍由条目自身类型处理）。
-  recommended: ["manual", "clickOnly", "scrollPast", "onVisible"],
+  // 推荐视图是混排流：除列表层四档（手动 / 点开 / 滚出顶部 / 看到即已读）外，
+  // 独有「跟随所属视图」——每条按所属内容类型视图自己的已读判定解析；
+  // 不提供「播完自动标已读」（视频 / 播客在跟随所属视图后会按各自的设置处理）。
+  recommended: ["manual", "clickOnly", "scrollPast", "onVisible", "followEntryView"],
   article: ["manual", "clickOnly", "scrollPast", "onVisible"],
   picture: ["manual", "clickOnly", "scrollPast", "onVisible"],
   notification: ["manual", "clickOnly", "scrollPast", "onVisible"],
@@ -99,6 +102,38 @@ export function resolveReadDecision(
     return legacyTiming === "onVisible" ? "onVisible" : "scrollPast";
   }
   return DEFAULT_READ_DECISIONS[view];
+}
+
+/** 条目所属内容类型（视图 key）：未知 / 缺省按文章处理 */
+export function resolveEntryViewType(feedType?: string | null): ContentType {
+  switch (feedType) {
+    case "article":
+    case "picture":
+    case "notification":
+    case "social":
+    case "video":
+    case "podcast":
+      return feedType;
+    default:
+      return "article";
+  }
+}
+
+/**
+ * 解析某视图下某条条目的实际已读判定：
+ * - 推荐视图选了「跟随所属视图」时，按条目所属内容类型视图自己的已读判定解析；
+ * - 其余情况直接按当前视图的已读判定解析。
+ */
+export function resolveReadDecisionForEntry(
+  settings: ReadDecisionSettingsSnapshot,
+  view: ListViewType,
+  entryView: ContentType,
+): ReadDecision {
+  const decision = resolveReadDecision(settings, view);
+  if (decision === "followEntryView") {
+    return resolveReadDecision(settings, entryView);
+  }
+  return decision;
 }
 
 /** 点开条目（正文 / 详情 / 灯箱 / 时间线展开）时是否自动标已读 */

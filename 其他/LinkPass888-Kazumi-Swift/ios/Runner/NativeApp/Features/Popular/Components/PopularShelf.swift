@@ -3,12 +3,9 @@ import SwiftUI
 struct PopularShelf: View {
     let row: PopularRow
     let tileWidth: CGFloat
-    /// 安全区内的货架宽度；标题与「更多」只排到这里，不进竖栏。
     var viewportWidth: CGFloat? = nil
-    /// 横向滚动区向右延伸穿过竖栏的量；封面穿过竖栏下方属正常行为，不在竖栏前截断。
     var trailingBleed: CGFloat = 0
     var zoomNamespace: Namespace.ID?
-    /// 同一命名空间内，重复条目只在第一处货架登记缩放源。
     var suppressedZoomIDs: Set<Int> = []
     var onMore: (PopularListSource) -> Void
 
@@ -33,9 +30,6 @@ struct PopularShelf: View {
             }
             .scrollIndicators(.hidden)
             .scrollTargetBehavior(.viewAligned)
-            // 滚动视口向右延伸穿过竖栏，只在延伸后的右缘（原始宽度边缘）裁剪；
-            // 外层布局宽仍是安全区宽，溢出绘制不改变货架在纵向堆栈中的占位，
-            // 标题与轮播位置不受影响。无 viewportWidth 时按提议宽排布、不溢出。
             .frame(width: viewportWidth.map { $0 + trailingBleed }, alignment: .leading)
             .clipped()
             .frame(width: viewportWidth, alignment: .leading)

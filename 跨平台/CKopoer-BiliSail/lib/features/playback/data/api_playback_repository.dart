@@ -34,7 +34,7 @@ class ApiPlaybackRepository
   });
   final BiliApiClient api;
   final ApiRequests requests;
-  final Future<MediaCdnPreference> Function()? cdnPreference;
+  final Future<MediaCdnPolicy> Function()? cdnPreference;
   final Future<AudioQualityPreference> Function()? audioQualityPreference;
   final Future<({int width, int height})> Function(Uri)? imageDimensions;
   late final featuredPlayInfo = FeaturedPlayInfoCache(
@@ -340,11 +340,9 @@ class ApiPlaybackRepository
     if (progressive != null) {
       return PlaybackMedia(
         kind: PlaybackMediaKind.progressive,
-        video: PlaybackTrack(
-          urls: orderMediaCdnUrls([
-            progressive.url,
-            ...progressive.backupUrls,
-          ], cdn),
+        video: PlaybackTrack.online(
+          urls: [progressive.url, ...progressive.backupUrls],
+          preference: cdn.forMedia(isDrm: info.isDrm),
           codec: progressive.codecs,
           bandwidth: progressive.bandwidth,
         ),
@@ -397,6 +395,7 @@ class ApiPlaybackRepository
           ]),
           dashAudio: info.dashAudio,
           isIntentionallySilent: info.isIntentionallySilent,
+          isDrm: info.isDrm || supplement.isDrm,
           acceptQuality: info.acceptQuality,
           loudness: info.loudness,
           voices: info.voices,

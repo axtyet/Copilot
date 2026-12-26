@@ -33,7 +33,10 @@ const (
 	TypeFallback    = "linker-fallback"
 	TypeSmart       = "linker-smart"
 	// TypeAmneziaWG is Linker's AmneziaWG endpoint (core/singbox/amneziawg.go).
-	TypeAmneziaWG    = "linker-amneziawg"
+	TypeAmneziaWG = "linker-amneziawg"
+	// TypeAnyTLS is Linker's AnyTLS outbound for lines that pin the
+	// server's certificate (core/singbox/anytls.go).
+	TypeAnyTLS       = "linker-anytls"
 	TypeTailscaleDNS = "linker-tailscale-dns"
 	// TypeDNSFallback asks its first server, and its other servers when the
 	// first does not answer in time (core/singbox dnsfallback.go).
@@ -87,8 +90,12 @@ const FeatureSystemDNS = "system_dns"
 // FeatureXHTTP: the Helper runs TypeXHTTP lines (built with with_xhttp).
 const FeatureXHTTP = "xhttp"
 
+// FeatureCertificatePin: the Helper runs TypeAnyTLS lines, which pin the
+// server's certificate.
+const FeatureCertificatePin = "certificate_sha256"
+
 // HelperFeatures are the features of this build's Helper.
-var HelperFeatures = append([]string{FeatureLimits, FeatureDeviceMAC, FeatureUnboundDial, FeatureSystemDNS}, xhttpFeature...)
+var HelperFeatures = append([]string{FeatureLimits, FeatureDeviceMAC, FeatureUnboundDial, FeatureSystemDNS, FeatureCertificatePin}, xhttpFeature...)
 
 // Limit is a listener's speed limit in bytes per second, each direction
 // shared by all its connections (TCP and UDP); 0 is none. Down is toward

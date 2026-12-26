@@ -4,7 +4,7 @@ import Testing
 
 /// 按钮进出全屏钉住目标尺寸单次重建的判断逻辑：点下去立刻按
 /// 目标 drawable 重建一次，相同尺寸去重，首帧未到不建。
-/// 跟随尺寸多次重建已回滚（LP 2026-12-11 真机验证退出先偏位
+/// 跟随尺寸多次重建已回滚（2026-12-11 真机验证退出先偏位
 /// 再回正、还闪「正在跳转」）。
 struct FullscreenTransitionRebuildTests {
     @Test func rebuildsWhenSizeChangedAndHasVideo() {

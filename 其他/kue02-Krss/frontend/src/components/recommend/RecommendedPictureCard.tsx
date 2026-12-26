@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useReadDecisionSetting } from "@/hooks/useReadDecisionSetting";
 import { Layers, Play, ZoomIn } from "lucide-react";
 import { Chip } from "@heroui/react";
 import { cn } from "@/lib/utils";
@@ -81,6 +82,11 @@ export const RecommendedPictureCard = memo(function RecommendedPictureCard({
   onLongPress,
 }: RecommendedPictureCardProps) {
   const { t } = useTranslation();
+  const { getDecision } = useReadDecisionSetting();
+  // 推荐视图选「跟随所属视图」→ 灯箱按图片视图自己的已读判定解析；
+  // 其它档位仍按推荐视图自己的已读判定解析。
+  const lightboxReadDecisionView =
+    getDecision("recommended") === "followEntryView" ? "picture" : "recommended";
   const openLightbox = useLightboxStore((state) => state.open);
   const setDimension = useImageDimensionsStore((state) => state.setDimension);
   const markFailed = useImageDimensionsStore((state) => state.markFailed);
@@ -157,8 +163,23 @@ export const RecommendedPictureCard = memo(function RecommendedPictureCard({
   const openPicture = useCallback(() => {
     if (longPress.consumeClick()) return;
     if (entryImages.length === 0) return;
-    openLightbox(entry, feed, entryImages, 0, pictureGallery, "recommended");
-  }, [entry, feed, entryImages, longPress, openLightbox, pictureGallery]);
+    openLightbox(
+      entry,
+      feed,
+      entryImages,
+      0,
+      pictureGallery,
+      lightboxReadDecisionView,
+    );
+  }, [
+    entry,
+    feed,
+    entryImages,
+    longPress,
+    openLightbox,
+    pictureGallery,
+    lightboxReadDecisionView,
+  ]);
 
   const handleOpenLightbox = useCallback(
     (event: React.MouseEvent) => {
@@ -176,7 +197,7 @@ export const RecommendedPictureCard = memo(function RecommendedPictureCard({
   const publishedAt = entry.publishedAt
     ? formatRelativeTime(entry.publishedAt, t)
     : null;
-  // 桌面相纸宽 ≤360；移动端按草图收窄到 ≤240，卡片内左对齐。
+  // 桌面相纸宽 ≤360；移动端收窄到 ≤240。两端都居中（移动端此前左对齐，与桌面不一致）。
   const printWidth = isMobile
     ? Math.min(240, MAX_PRINT_HEIGHT * ratio)
     : Math.min(MAX_PRINT_WIDTH, MAX_PRINT_HEIGHT * ratio);
@@ -212,10 +233,7 @@ export const RecommendedPictureCard = memo(function RecommendedPictureCard({
           tabIndex={0}
           aria-label={entry.title ?? t("entry.untitled")}
           data-testid="recommend-picture-print"
-          className={cn(
-            "flex cursor-zoom-in pt-1 outline-none focus-visible:ring-2 focus-visible:ring-primary/40 rounded-xl",
-            isMobile ? "justify-start" : "justify-center",
-          )}
+          className="flex cursor-zoom-in justify-center rounded-xl pt-1 outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           onClick={handleOpenLightbox}
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " ") {
@@ -315,7 +333,8 @@ export const RecommendedPictureCard = memo(function RecommendedPictureCard({
 
         {/* 图下说明：标题 + 来源 · 时间 + 推荐理由 + 反馈按钮 */}
         <div
-          className={cn("mt-3", isMobile ? "mr-auto" : "mx-auto")}
+          data-testid="recommend-picture-caption"
+          className="mx-auto mt-3"
           style={{ width: `min(100%, ${captionWidth}px)` }}
         >
           {displayTitle && (

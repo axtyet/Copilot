@@ -706,8 +706,13 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
       /**
        * 离屏轻量占位：不渲染标题 / 正文 / 图片，也不触发任何正文解析。
        *
-       * 保留根节点的 class、`data-*` 与 `inViewRef`，让 IntersectionObserver 能继续
-       * 观察这张卡；进入视口（inView=true 后保持 true）再换成下面的真实内容。
+       * 保留 `data-*`，让滚动已读的 IntersectionObserver 能继续观察这张卡；
+       * 进入视口（inView=true 后保持 true）再换成下面的真实内容。
+       * 注意：真实内容外层是 `ContextMenu`，切换时 React 会卸载占位节点并挂一个
+       * 新节点（两者不是同一个 DOM）。`useScrollMarkRead` 已忽略脱离文档旧节点的
+       * 零尺寸回调（否则会被误判成「滚出顶部」直接标已读），MutationObserver
+       * 会给新挂上的真实卡片补 observe。
+       *
        * 没有 IntersectionObserver 时 `useInView` 首帧即 true，直接走真实内容 ——
        * 不会出现空白列表。
        */

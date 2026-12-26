@@ -71,6 +71,9 @@ type DNSPolicy struct {
 	// Server is a DNS address as in dns.direct (udp, tcp, tls, https, quic,
 	// h3, or "system"), or "direct" / "remote" for those resolvers.
 	Server string `yaml:"server" json:"server"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // DNS policy match kinds.

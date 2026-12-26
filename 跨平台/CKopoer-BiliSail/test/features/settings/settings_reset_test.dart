@@ -162,6 +162,7 @@ void main() {
           wheelScrollDurationMultiplier: 3,
           autoPlay: false,
           featuredAutoPlay: false,
+          featuredAutoAdvance: true,
           androidAudioOutput: defaultAndroidAudioOutput.copyWith(
             driver: AndroidAudioDriver.audiotrack,
             mode: AndroidAudioPerformanceMode.powerSaving,
@@ -174,6 +175,7 @@ void main() {
           autoCollapsePlaybackSidebar: true,
           videoCardHoverPlayback: !defaults.videoCardHoverPlayback,
           fullTextTooltips: !defaults.fullTextTooltips,
+          transitionAnimations: false,
           quickFavorite: !defaults.quickFavorite,
           continuousPlayback: true,
           continuousRelatedPlayback: true,
@@ -245,6 +247,7 @@ void main() {
         expect(settings.rememberPlaybackRate, isTrue);
         expect(settings.featuredOverlayBackgroundOpacity, 54);
         expect(settings.featuredAutoPlay, isTrue);
+        expect(settings.featuredAutoAdvance, isFalse);
         expect(settings.defaultDynamicTab, DynamicPageTab.dynamic);
         expect(settings.wideTabAlignment, WideTabAlignment.left);
         expect(settings.responsiveLayout.playbackSidebarWidth, 380);
@@ -283,6 +286,7 @@ void main() {
           settings.fullTextTooltips,
           fullTextTooltipsForPlatform(platform),
         );
+        expect(settings.transitionAnimations, isTrue);
         expect(
           settings.videoCardHoverPlayback,
           defaults.videoCardHoverPlayback,

@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 import { request } from "@/api";
 import { ArticleVideo } from "@/components/ui/article-video";
 import { cn } from "@/lib/utils";
+import { resolveMpdBaseUrls } from "@/lib/mpd-base-url";
+import { useVideoPlayerStore } from "@/stores/video-player-store";
 
 interface BilibiliQualityOption {
   qn: number;
@@ -31,6 +33,21 @@ interface BiliNativePlayerProps {
   onToggleWide?: () => void;
   /** 视频真正播放结束（播放器 ended）时通知宿主，用于「播完自动标已读」。 */
   onEnded?: () => void;
+  /** 起播位置（秒）：从小窗交回详情合并时续播。 */
+  startTime?: number;
+  /** 挂载后是否自动继续播放（合并回详情时为 true）。 */
+  autoPlay?: boolean;
+  onTimeUpdate?: (event: SyntheticEvent<HTMLVideoElement>) => void;
+  onPlay?: () => void;
+  onPause?: () => void;
+  /** 静音态 / 音量变化时上报 */
+  onVolumeChange?: (event: SyntheticEvent<HTMLVideoElement>) => void;
+  /** 用户在播放器内手动点播（点播放键 / Enter / Space）时回调 */
+  onUserTakeover?: () => void;
+  /** DASH 加载成功后回填原始 MPD 文本（小窗据此重建 blob URL） */
+  onDashResolved?: (mpd: string) => void;
+  /** 解析出可重载的媒体地址后回填 */
+  onSourceResolved?: (src: string) => void;
 }
 
 // 「未配置 Cookie」提示：本次会话内每个视频只在**第一次起播**时闪一次。
@@ -74,19 +91,30 @@ export function BiliNativePlayer({
   wide,
   onToggleWide,
   onEnded,
+  startTime,
+  autoPlay: autoPlayProp,
+  onTimeUpdate,
+  onPlay,
+  onPause,
+  onVolumeChange,
+  onUserTakeover,
+  onDashResolved,
+  onSourceResolved,
 }: BiliNativePlayerProps) {
   const { t } = useTranslation();
   const currentTimeRef = useRef(0);
   const playingRef = useRef(false);
-  const [autoPlay, setAutoPlay] = useState(false);
+  const firstLoadRef = useRef(true);
+  const [autoPlay, setAutoPlay] = useState(Boolean(autoPlayProp));
   const [data, setData] = useState<BilibiliPlayResponse | null>(null);
   const [qn, setQn] = useState(112);
-  const [startAt, setStartAt] = useState(0);
+  const [startAt, setStartAt] = useState(startTime ?? 0);
   const [dashSrc, setDashSrc] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const dashUrlRef = useRef<string | undefined>(undefined);
 
-  // 把后端合成的 MPD 文本转成 blob URL 交给 dash-video；BaseURL 补上当前 origin 使其绝对化。
+  // 把后端合成的 MPD 文本转成 blob URL 交给 dash-video；仅相对 BaseURL 补 origin，
+  // 已是绝对地址的保持原样。
   const applyDashMpd = useCallback((mpd?: string) => {
     if (dashUrlRef.current) {
       URL.revokeObjectURL(dashUrlRef.current);
@@ -96,7 +124,7 @@ export function BiliNativePlayer({
       setDashSrc(undefined);
       return;
     }
-    const xml = mpd.replaceAll("<BaseURL>", `<BaseURL>${window.location.origin}`);
+    const xml = resolveMpdBaseUrls(mpd, window.location.origin);
     const url = URL.createObjectURL(new Blob([xml], { type: "application/dash+xml" }));
     dashUrlRef.current = url;
     setDashSrc(url);
@@ -125,10 +153,12 @@ export function BiliNativePlayer({
       if (keepPosition) {
         setStartAt(currentTimeRef.current);
         setAutoPlay(playingRef.current);
-      } else {
+      } else if (!firstLoadRef.current) {
         setStartAt(0);
         setAutoPlay(false);
       }
+      // 首次挂载保留传入的 startTime / autoPlay（从小窗合并回详情时续播）。
+      firstLoadRef.current = false;
       setStatus("loading");
       const body = JSON.stringify({
         url: entryUrl,
@@ -164,6 +194,8 @@ export function BiliNativePlayer({
               });
               setQn(dash.quality || nextQn);
               setStatus("ready");
+              onDashResolved?.(dash.mpd);
+              useVideoPlayerStore.getState().reportKind("bili-dash");
               return;
             }
           } catch {
@@ -174,11 +206,12 @@ export function BiliNativePlayer({
         setData(prog);
         setQn(prog.quality || nextQn);
         setStatus("ready");
+        useVideoPlayerStore.getState().reportKind("bili-progressive");
       } catch {
         setStatus("error");
       }
     },
-    [entryUrl, feedId, applyDashMpd],
+    [entryUrl, feedId, applyDashMpd, onDashResolved],
   );
 
   useEffect(() => {
@@ -196,6 +229,7 @@ export function BiliNativePlayer({
   const handleTimeUpdate = (event: SyntheticEvent<HTMLVideoElement>) => {
     const time = event.currentTarget.currentTime;
     currentTimeRef.current = time;
+    onTimeUpdate?.(event);
 
     // 首次起播（currentTime 越过 0 且视频确实在播放）且没用到 Cookie 时才闪一次。
     // 加 !paused：拖动进度条到 >0 但暂停时也会触发 timeupdate，不该算「首次起播」。
@@ -240,10 +274,15 @@ export function BiliNativePlayer({
           onEnded={onEnded}
           onPlay={() => {
             playingRef.current = true;
+            onPlay?.();
           }}
           onPause={() => {
             playingRef.current = false;
+            onPause?.();
           }}
+          onVolumeChange={onVolumeChange}
+          onUserTakeover={onUserTakeover}
+          onSourceResolved={onSourceResolved}
           showSource={false}
           qualityOptions={data.options}
           qualityValue={qn}

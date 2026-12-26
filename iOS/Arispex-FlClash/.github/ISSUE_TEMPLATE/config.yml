@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用交流 / Questions and discussion
+    url: https://t.me/SwiftFlClashCommunity
+    about: 用法、订阅和节点的问题，在 Telegram 群里交流 / Usage, subscription and node questions go to the Telegram group
+  - name: 其他平台或通用问题 / Other platforms and general problems
+    url: https://github.com/concord-net/FlClash/issues
+    about: 在官方 FlClash 的 Android 或桌面版上也会出现的问题，请到上游反馈 / Report what also happens in the official FlClash on Android or desktop upstream
+  - name: 安全问题 / Security
+    url: https://github.com/concord-net/FlClash/security/advisories/new
+    about: 向上游私下报告 FlClash 本身的漏洞，不要在公开 issue 里写细节 / Report a vulnerability of FlClash itself to upstream privately; keep its details out of public issues

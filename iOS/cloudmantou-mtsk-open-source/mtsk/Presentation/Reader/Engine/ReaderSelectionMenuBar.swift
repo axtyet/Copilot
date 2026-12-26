@@ -237,6 +237,11 @@ public final class ReaderSelectionMenuBar: UIView {
     private let actionsRow = UIStackView()
     private let styleScrollView = SelectionMenuScrollView()
     private let styleRow = UIStackView()
+    /// 工具栏拖动隔离手势：落在工具栏内的拖动先由它认领，外层翻页 / 卷页 / 边界拖动 / 返回手势
+    /// 都要等它失败后才能识别，避免在工具栏上滑动（包括横向滚动按钮行）时误触发翻页。
+    private let pageTurnShieldGesture = UIPanGestureRecognizer()
+    /// 已挂上失败依赖的祖先滚动容器 pan（如 UIPageViewController 内部翻页 ScrollView）。
+    private var shieldedAncestorPans: [UIPanGestureRecognizer] = []
 
     /// 供单元测试核验当前渲染按钮标识与滚动能力。
     public var renderedActionIdentifiers: [String] {
@@ -304,6 +309,11 @@ public final class ReaderSelectionMenuBar: UIView {
         styleRow.alignment = .center
         styleRow.distribution = .fill
         styleScrollView.addSubview(styleRow)
+
+        pageTurnShieldGesture.delegate = self
+        // 拖动被隔离手势认领后取消按钮的触摸追踪，避免拖完松手误点按钮；轻点不受影响。
+        pageTurnShieldGesture.cancelsTouchesInView = true
+        addGestureRecognizer(pageTurnShieldGesture)
     }
 
     private func configureScrollView(_ scrollView: UIScrollView) {
@@ -343,6 +353,7 @@ public final class ReaderSelectionMenuBar: UIView {
             removeFromSuperview()
             containerView.addSubview(self)
         }
+        shieldAncestorScrollViews()
         isHidden = false
         actionsScrollView.setContentOffset(.zero, animated: false)
         styleScrollView.setContentOffset(.zero, animated: false)
@@ -352,6 +363,22 @@ public final class ReaderSelectionMenuBar: UIView {
     public func dismiss() {
         isHidden = true
         removeFromSuperview()
+    }
+
+    /// 让工具栏所在视图链上的滚动容器（分页阅读时是 UIPageViewController 内部的翻页 ScrollView）
+    /// 拖动前等待隔离手势失败：手指落在工具栏内时，翻页滚动永远拿不到这次拖动。
+    private func shieldAncestorScrollViews() {
+        var ancestor = superview
+        while let current = ancestor {
+            if let scrollView = current as? UIScrollView {
+                let pan = scrollView.panGestureRecognizer
+                if !shieldedAncestorPans.contains(where: { $0 === pan }) {
+                    pan.require(toFail: pageTurnShieldGesture)
+                    shieldedAncestorPans.append(pan)
+                }
+            }
+            ancestor = current.superview
+        }
     }
 
     private func relayout(
@@ -585,5 +612,29 @@ public final class ReaderSelectionMenuBar: UIView {
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return button
+    }
+}
+
+extension ReaderSelectionMenuBar: UIGestureRecognizerDelegate {
+    /// 隔离手势只和工具栏内部的横向滚动同时识别，工具栏自己的滑动不受影响。
+    public func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard gestureRecognizer === pageTurnShieldGesture else { return false }
+        return otherGestureRecognizer.view?.isDescendant(of: self) ?? false
+    }
+
+    /// 工具栏之外的拖动类手势（翻页 ScrollView、仿真卷页、边界翻页、四向自定义滑动、系统边缘返回）
+    /// 都必须先等隔离手势失败；落在工具栏内的滑动由隔离手势认领，不再触发翻页。
+    public func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard gestureRecognizer === pageTurnShieldGesture,
+              otherGestureRecognizer !== gestureRecognizer,
+              otherGestureRecognizer is UIPanGestureRecognizer else { return false }
+        guard let otherView = otherGestureRecognizer.view else { return true }
+        return !otherView.isDescendant(of: self)
     }
 }

@@ -258,10 +258,14 @@ struct HomeView: View {
                             .font(.lkHeadline)
                             .foregroundStyle(Palette.fg)
                             .lineLimit(1)
+                        // Two lines keep the card compact; a longer name loses
+                        // its middle, not the end that tells similar lines apart.
                         Text(lineSubtitle)
                             .font(.lkCaption)
                             .foregroundStyle(Palette.muted)
-                            .lineLimit(1)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: Space.s)
                     if let node, !direct {
@@ -481,6 +485,7 @@ struct HomeView: View {
                 .font(.lkBody)
                 .foregroundStyle(Palette.fg)
                 .lineLimit(1)
+                .truncationMode(.middle)
             Spacer(minLength: Space.s)
             Text(p.place)
                 .font(.lkCaption)

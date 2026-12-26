@@ -10,7 +10,7 @@
  * 工具栏与「更多」各自保持这个相对顺序）。
  *
  * 读：`EntryContentHeader` 用 `normalizeEntryToolbar` 把存储值归一后再按顺序渲染。
- * 写：`components/settings/tabs/EntryToolbarSettings` 用它生成新值再 `setUISetting`。
+ * 写：`components/entry-content/EntryToolbarCustomizer` 用它生成新值再 `setUISetting`。
  */
 
 /** 可自定义的工具栏项（与现有渲染顺序默认一致）。 */
@@ -146,4 +146,59 @@ export function normalizeEntryToolbar(value: unknown): EntryToolbarItem[] {
   }
 
   return result;
+}
+
+
+/** 按去向分组，保持每组内部的配置顺序（渲染三行自定义面板用）。 */
+export function groupEntryToolbar(
+  items: EntryToolbarItem[],
+): Record<EntryToolbarPlacement, EntryToolbarItem[]> {
+  const groups: Record<EntryToolbarPlacement, EntryToolbarItem[]> = {
+    toolbar: [],
+    more: [],
+    hidden: [],
+  };
+  for (const item of items) {
+    groups[item.placement].push(item);
+  }
+  return groups;
+}
+
+/**
+ * 把某一项移动到目标去向的第 `targetIndex` 个位置（索引是**移除该项后**该去向内的插入位）。
+ * 同去向内即拖拽排序；跨去向即改 placement 并插入到目标行；目标位置为空则落到该行末尾。
+ * 每次返回 normalizeEntryToolbar 归一后的完整数组，不会丢项或重复。
+ */
+export function moveEntryToolbarItem(
+  items: EntryToolbarItem[],
+  id: EntryToolbarItemId,
+  placement: EntryToolbarPlacement,
+  targetIndex: number,
+): EntryToolbarItem[] {
+  const normalized = normalizeEntryToolbar(items);
+  const moving = normalized.find((item) => item.id === id);
+  if (!moving) return normalized;
+  const without = normalized.filter((item) => item.id !== id);
+  const targetItems = without.filter((item) => item.placement === placement);
+  const index = Math.max(0, Math.min(Math.trunc(targetIndex), targetItems.length));
+  const moved: EntryToolbarItem = { ...moving, placement };
+  const anchor = targetItems[index];
+  if (anchor) {
+    const at = without.indexOf(anchor);
+    return normalizeEntryToolbar([
+      ...without.slice(0, at),
+      moved,
+      ...without.slice(at),
+    ]);
+  }
+  const last = targetItems[targetItems.length - 1];
+  if (last) {
+    const at = without.indexOf(last) + 1;
+    return normalizeEntryToolbar([
+      ...without.slice(0, at),
+      moved,
+      ...without.slice(at),
+    ]);
+  }
+  return normalizeEntryToolbar([...without, moved]);
 }

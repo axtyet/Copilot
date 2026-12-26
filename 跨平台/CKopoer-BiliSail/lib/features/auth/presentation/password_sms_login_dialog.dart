@@ -1,16 +1,19 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/platform/passport_captcha.dart';
 import '../../../core/presentation/television_scope.dart';
 import '../../../domain/app_failure.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/television_text_field.dart';
 import '../application/auth_controller.dart';
 import '../domain/auth_repository.dart';
 import '../domain/password_sms_auth_repository.dart';
+import 'app_client_label.dart';
 
 typedef LoginCaptchaPresenter = Future<LoginCaptchaProof?> Function(
   BuildContext context,
@@ -307,7 +310,11 @@ class _PasswordSmsLoginDialogState extends ConsumerState<PasswordSmsLoginDialog>
                 children: [
                   const SizedBox(width: 20),
                   Expanded(
-                    child: Text(_maskedPhone == null ? '登录哔哩哔哩' : '验证绑定手机号'),
+                    child: ContentTransition(
+                      identity: _maskedPhone != null,
+                      motion: ContentMotion.label,
+                      child: Text(_maskedPhone == null ? '登录哔哩哔哩' : '验证绑定手机号'),
+                    ),
                   ),
                   IconButton(
                     focusNode: _close,
@@ -328,6 +335,12 @@ class _PasswordSmsLoginDialogState extends ConsumerState<PasswordSmsLoginDialog>
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        Text(
+                          'App 登录身份 · ${widget.attempt.clientKind.label}',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 12),
                         if (_maskedPhone == null) ...[
                           SegmentedButton<bool>(
                             segments: const [

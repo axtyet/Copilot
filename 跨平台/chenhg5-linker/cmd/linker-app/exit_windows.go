@@ -13,6 +13,7 @@ import (
 // #213), so a quit or an update could crash or hang. Linker's own cleanup
 // runs before (OnShutdown): end the process without that teardown.
 func exitApp(code int) {
+	appGuard.Disarm()
 	if logOut != nil {
 		logOut.Sync()
 	}

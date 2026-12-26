@@ -1647,9 +1647,11 @@ fn whats_new_versions_open_from_the_keyboard(cx: &mut TestAppContext) {
     });
     let t = tree(cx);
     let title = format!(" · {}", t!("whats_new.title"));
+    // One from before 0.15, whose notes are a single list: later ones are by area.
     let folded = nodes(&t)
         .find(|n| {
             role(n) == "Button"
+                && label(n).starts_with("0.14.2")
                 && label(n).contains(&title)
                 && n["aria"]["expanded"] == Value::Bool(false)
         })

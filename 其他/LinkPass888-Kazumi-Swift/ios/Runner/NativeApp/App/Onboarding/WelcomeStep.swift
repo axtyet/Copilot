@@ -1,11 +1,3 @@
-//
-//  WelcomeStep.swift
-//  Kazumi
-//
-//  引导第一屏：照苹果自家欢迎屏排版——左对齐大标题、图标功能行、
-//  底部同意文案加继续按钮，白底不用分组灰底和卡片。
-//
-
 import SwiftUI
 
 struct WelcomeStep: View {
@@ -87,7 +79,6 @@ struct WelcomeStep: View {
         }
     }
 
-    /// 同意文案：整行可点，只有「使用约定」四个字用强调色。
     private var agreementLine: some View {
         Button {
             isShowingAgreement = true

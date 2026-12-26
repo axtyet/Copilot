@@ -42,6 +42,10 @@ void main() {
     'mobile and desktop offer QR and password or SMS without website login',
     (tester) async {
       await showMethods(tester);
+      final selector = tester.widget<SegmentedButton<AppClientKind>>(
+        find.byType(SegmentedButton<AppClientKind>),
+      );
+      expect(selector.selected, {AppClientKind.androidPhone});
       expect(find.text('获取登录二维码'), findsOneWidget);
       expect(find.text('密码 / 短信登录'), findsOneWidget);
       expect(find.text('官网登录'), findsNothing);
@@ -54,6 +58,30 @@ void main() {
       TargetPlatform.linux,
     }),
   );
+
+  testWidgets('HD stays selected across password, SMS and returning to login', (
+    tester,
+  ) async {
+    await showMethods(tester);
+    await tester.tap(find.text('Android 平板'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('密码 / 短信登录'));
+    await tester.pumpAndSettle();
+    expect(find.text('App 登录身份 · Android 平板'), findsOneWidget);
+    await tester.tap(find.text('短信登录'));
+    await tester.pumpAndSettle();
+    expect(find.text('App 登录身份 · Android 平板'), findsOneWidget);
+    await tester.tap(findMaterialTooltip('关闭密码短信登录'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<SegmentedButton<AppClientKind>>(
+            find.byType(SegmentedButton<AppClientKind>),
+          )
+          .selected,
+      {AppClientKind.androidHd},
+    );
+  });
 
   Future<void> open(
     WidgetTester tester, {
@@ -110,7 +138,24 @@ void main() {
     'SMS waits for explicit send and permits reading messages in background',
     (tester) async {
       await open(tester);
+      await tester.enterText(
+        find.widgetWithText(TextField, '密码'),
+        'fixture-password',
+      );
       await tester.tap(find.text('短信登录'));
+      await tester.pump();
+      final title = find.ancestor(
+        of: find.text('登录哔哩哔哩'),
+        matching: find.byType(Opacity),
+      );
+      expect(tester.widget<Opacity>(title.first).opacity, 1);
+      expect(
+        find.widgetWithText(TextField, '密码', skipOffstage: false),
+        findsNothing,
+      );
+      expect(find.text('fixture-password', skipOffstage: false), findsNothing);
+      expect(find.widgetWithText(TextField, '手机号'), findsOneWidget);
+      expect(repository.smsSends, 0);
       await tester.pumpAndSettle();
       await tester.enterText(
         find.widgetWithText(TextField, '手机号'),
@@ -305,7 +350,9 @@ class _Auth implements PasswordSmsAuthRepository {
   @override
   Stream<AuthState> get changes => const Stream.empty();
   @override
-  PasswordSmsLoginAttempt? beginPasswordSmsLogin() => PasswordSmsLoginAttempt();
+  PasswordSmsLoginAttempt? beginPasswordSmsLogin({
+    AppClientKind clientKind = AppClientKind.androidPhone,
+  }) => PasswordSmsLoginAttempt(clientKind: clientKind);
   @override
   Future<PasswordSmsLoginStep> loginWithPassword(
     PasswordSmsLoginAttempt attempt,
@@ -402,7 +449,9 @@ class _Auth implements PasswordSmsAuthRepository {
   @override
   Future<void> restore() async {}
   @override
-  Future<void> signIn() async {}
+  Future<void> signIn({
+    AppClientKind clientKind = AppClientKind.androidPhone,
+  }) async {}
   @override
   Future<void> signOut() async {}
 }

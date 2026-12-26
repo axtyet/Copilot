@@ -330,6 +330,7 @@ Widget _mountPlayback(
   BuildContext context, {
   required Widget child,
   required Widget? playback,
+  required String playbackTitle,
   required bool keepPlaybackMounted,
   required Object? activationToken,
   required VoidCallback onClose,

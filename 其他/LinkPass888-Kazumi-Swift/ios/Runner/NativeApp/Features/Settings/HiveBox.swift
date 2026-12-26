@@ -1,45 +1,11 @@
-//
-//  HiveBox.swift
-//  Kazumi
-//
-//  原版（Flutter）留在云盘上的 `collectibles.tmp` / `collectchanges.tmp` 是
-//  Hive 的箱体文件，二进制，没有现成的解。这里只实现够用的一小层：
-//  把箱子读成「键 → 值」，值按类型编号解成限定的几种。
-//
-//  格式是按 LP 云盘上那份真实文件（1,190,084 字节、718 条收藏）逐字节验出来的，
-//  不是照文档猜的。帧格式结论就在下面这段，要点：
-//
-//  ```
-//  帧：  [u32 LE 帧总长 L，含这 4 字节][body，L-4 字节]
-//  body：[u8 帧类型，恒 0][u32 LE 键][值...][4 字节校验，跳过]
-//  ```
-//
-//  值的前一字节是类型编号：
-//   0   null
-//   1   double（8 字节）      2   double（8 字节，评分用它）
-//   4   String：u32 长度 + UTF-8
-//   6   纯数字表：u32 个数 + 每个 8 字节 double（不带各自类型编号）
-//   9   纯字符串表：u32 个数 + 每项 u32 长度 + UTF-8
-//   10  普通列表：u32 个数 + 每项（类型编号 + 值）
-//   11  映射：u32 对数 + 每对（类型编号 + 键，类型编号 + 值）
-//   18  DateTime：8 字节 double 毫秒数 + 1 字节标志
-//   ≥32 自定义对象：类型编号 = 适配器 typeId + 32，
-//        内容为 u8 字段数 + 每字段（u8 字段号，类型编号 + 值）
-//  ```
-//
-//  718 帧全部解通、每帧尾部正好 4 字节校验——这条是解对了的判据。
-//
-
 import Foundation
 
 enum HiveBox {
-    /// 解出来的值。只需要这几种：原版的收藏、变更队列用到的都在里面。
     indirect enum Value {
         case null
         case number(Double)
         case string(String)
         case list([Value])
-        /// 映射保留插入顺序，键也是解出来的值（原版写的是字符串键）。
         case map([(key: Value, value: Value)])
         case object(type: Int, fields: [Int: Value])
 
@@ -71,7 +37,6 @@ enum HiveBox {
             return nil
         }
 
-        /// 映射里按字符串键取值。
         func mapValue(_ key: String) -> Value? {
             guard case .map(let pairs) = self else { return nil }
             for pair in pairs where pair.key.stringValue == key { return pair.value }
@@ -84,7 +49,6 @@ enum HiveBox {
         var value: Value
     }
 
-    /// 遇到没见过的类型编号 / 文件被截断：这一条读不出来，交给上层当「没有」。
     struct DecodeError: Error, CustomStringConvertible {
         var description: String
     }
@@ -96,7 +60,6 @@ enum HiveBox {
             while reader.remaining >= 4 {
                 let frameStart = reader.offset
                 let length = Int(try reader.u32())
-                // 帧长含这 4 字节；小于 4 或越过文件末尾就是坏文件，停在这里。
                 guard length >= 4, reader.offset + length - 4 <= reader.raw.count else {
                     throw DecodeError(description: String(localized: "帧长越界（偏移 \(String(describing: frameStart))，帧长 \(String(describing: length))）"))
                 }
@@ -105,7 +68,6 @@ enum HiveBox {
                 let key = Int(try reader.u32())
                 let value = try reader.value()
                 entries.append(Entry(key: key, value: value))
-                // 帧尾 4 字节校验（原版不校验，我们也不校验，只是跳过）。
                 reader.offset = frameEnd
             }
             return entries

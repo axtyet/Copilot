@@ -1,22 +1,6 @@
-//
-//  ApiRuleStrategy.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/services/plugin/api_rule_strategy.dart。
-//
-//  关键约定（与原实现一致，改变会破坏已存在的规则）：
-//  * `@var` 的精确占位（整个字符串就是 `@var`）替换为原始值（可能是数字/布尔），
-//    其余位置替换为字符串并在 URL 场景做百分号编码；
-//  * `@source` 在搜索模板中是纯字符串替换，因此 `/GV@source` 这类写法可用；
-//  * 剧集页模板提供 episodeUrl / roadIndex / roadNumber / episodeIndex / episodeNumber；
-//  * 空 URL 的剧集被跳过并写入 diagnostics，而 ApiRuleFormatError 直接冒泡。
-//
-
 import Foundation
 
 struct ApiRuleStrategy: Sendable {
-    /// 对应 Dart 的 `^@([A-Za-z_][A-Za-z0-9_]*)$`（用 NSRegularExpression 避免
-    /// 正则字面量在 Swift 6 下的静态初始化约束）。
     private static let exactVariablePattern = try! NSRegularExpression(pattern: "^@([A-Za-z_][A-Za-z0-9_]*)$")
 
     private static let componentAllowed: CharacterSet = {
@@ -58,7 +42,6 @@ struct ApiRuleStrategy: Sendable {
         )
     }
 
-    /// 校验搜索规则的 JSONPath；插件编辑器保存前也复用它。
     func validateSearchConfig(_ config: ApiSearchConfig) throws {
         try RestrictedJSONPath.validate(config.listPath)
         try RestrictedJSONPath.validate(config.namePath)
@@ -92,7 +75,6 @@ struct ApiRuleStrategy: Sendable {
                 diagnostics.append(String(localized: "搜索节点 \(String(describing: index)) 缺少名称或来源，已跳过"))
                 continue
             }
-            // 纯字符串替换，`@source` 可以紧跟字母（例如 `/GV@source`）。
             let src = template.isEmpty
                 ? source
                 : template.replacingOccurrences(of: "@source", with: encodeComponent(source))
@@ -283,8 +265,6 @@ struct ApiRuleStrategy: Sendable {
         guard !templateURL.isEmpty else {
             throw ApiRuleFormatError(message: String(localized: "播放页地址模板不能为空"))
         }
-        // 模板语言没有算术能力，故同时提供 0 基与 1 基下标；
-        // episodeUrl 承载 episodeUrlPath 抽出的原值且没有替代品。
         var variables = rootVariables
         variables["episodeUrl"] = .string(rawURL)
         variables["roadIndex"] = .int(roadIndex)
@@ -310,7 +290,6 @@ struct ApiRuleStrategy: Sendable {
         return EpisodeURL.normalize(base: preparedBase, raw: components.string ?? path)
     }
 
-    /// 校验章节规则；插件编辑器保存前也复用它。
     func validateChapterConfig(_ config: ApiChapterConfig) throws {
         for path in config.variables.values {
             try RestrictedJSONPath.validate(path)
@@ -374,8 +353,6 @@ struct ApiRuleStrategy: Sendable {
         }
     }
 
-    /// 对应 Dart `(?<![A-Za-z0-9_])@([A-Za-z_][A-Za-z0-9_]*)`：
-    /// 逐个字符扫描，遇到 `@` 时检查前一个字符，避免 `a@b` 这类标识符被误替换。
     private func renderTemplate(
         _ template: String,
         variables: [String: JSONValue],
@@ -418,7 +395,6 @@ struct ApiRuleStrategy: Sendable {
         char.isASCII && (char.isLetter || char == "_")
     }
 
-    /// 整个字符串恰好是一个 `@name` 占位时返回变量名。
     private static func exactVariableName(in text: String) -> String? {
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         guard let match = exactVariablePattern.firstMatch(in: text, options: [], range: range),
@@ -438,7 +414,6 @@ struct ApiRuleStrategy: Sendable {
         return !(components.scheme ?? "").isEmpty && !(components.host ?? "").isEmpty
     }
 
-    /// 对应 Dart 的 Uri.encodeComponent。
     private func encodeComponent(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: Self.componentAllowed) ?? value
     }

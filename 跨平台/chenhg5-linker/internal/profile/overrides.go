@@ -26,6 +26,9 @@ type Override struct {
 	Nodes   *OverrideNodes  `yaml:"nodes,omitempty" json:"nodes,omitempty"`
 	Groups  *OverrideGroups `yaml:"groups,omitempty" json:"groups,omitempty"`
 	Rules   *OverrideRules  `yaml:"rules,omitempty" json:"rules,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // OverrideNodes changes the nodes in scope: Remove (regular expressions on
@@ -37,6 +40,9 @@ type OverrideNodes struct {
 	// Via chains the nodes Add adds (by name) through another node or
 	// group, as the profile's via does; patches never see added nodes.
 	Via map[string]string `yaml:"via,omitempty" json:"via,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // NodePatch sets non-secret fields of the nodes whose names match Match,
@@ -50,6 +56,9 @@ type NodePatch struct {
 	// from an import or a subscription update, do not get them. Linker
 	// sets it when the patch is saved; nil sends them to every match.
 	Servers ServerList `yaml:"servers,omitempty" json:"servers,omitzero"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // ServerList is a list of servers where nil (all) and empty (none) differ:
@@ -69,6 +78,9 @@ type OverrideGroups struct {
 	Append  []Group              `yaml:"append,omitempty" json:"append,omitempty"`
 	Delete  []string             `yaml:"delete,omitempty" json:"delete,omitempty"`
 	Members map[string]MemberOps `yaml:"members,omitempty" json:"members,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // MemberOps changes one group's members.
@@ -76,6 +88,9 @@ type MemberOps struct {
 	Prepend []string `yaml:"prepend,omitempty" json:"prepend,omitempty"`
 	Append  []string `yaml:"append,omitempty" json:"append,omitempty"`
 	Delete  []string `yaml:"delete,omitempty" json:"delete,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // OverrideRules changes rules: Prepend goes after the device rules and
@@ -85,6 +100,9 @@ type OverrideRules struct {
 	Prepend []string `yaml:"prepend,omitempty" json:"prepend,omitempty"`
 	Append  []string `yaml:"append,omitempty" json:"append,omitempty"`
 	Delete  []string `yaml:"delete,omitempty" json:"delete,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // Scopes.

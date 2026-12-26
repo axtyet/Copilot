@@ -1,20 +1,5 @@
-//
-//  KazumiBanner.swift
-//  Kazumi
-//
-//  顶部胶囊 banner：测试结果和「开关被拦下来」这类瞬时确认都走它，几秒自收、
-//  右上角有叉能提前关。三页共用同一份。
-//
-//  形状照 LP 6404 那篇，Colo 6406 §十二 定稿、Ato 6432 改回自收：
-//  底用 `.regularMaterial` + 0.5 点 separator 描边把边勾出来（LP 6394
-//  「连个背景都没有」就是材料给的），再看不清才退不透明底色。
-//  三种变体：success（绿、checkmark）、failure（红、感叹号＋怎么办）、
-//  info（「开关被拦」这类瞬时确认）。
-//
-
 import SwiftUI
 
-/// 页面里驱动 banner 的那份状态：一条标题、一句可空的说明、变体、怎么收。
 struct KazumiBannerState {
     var id: UUID = UUID()
     var title: String
@@ -74,8 +59,6 @@ struct KazumiBanner: View {
                 .symbolEffect(.bounce, value: appeared)
 
             VStack(alignment: .leading, spacing: 2) {
-                // 标题和说明按目录查一次：固定的那几句能翻成繁体，
-                // 网络错误原文这类动态文本查不到就原样显示。
                 Text(LocalizedStringKey(title))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
@@ -102,7 +85,6 @@ struct KazumiBanner: View {
                     .background(.quaternary, in: Circle())
             }
             .buttonStyle(.plain)
-            // 只放大热区到 44×44，图标与圆底视觉样式不变。
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
             .accessibilityLabel("关闭")
@@ -121,7 +103,6 @@ struct KazumiBanner: View {
         .sensoryFeedback(feedback, trigger: appeared)
         .task(id: token) {
             appeared = true
-            // 浮层不是控件，读屏不会自己念（Colo 6401 §十二）。
             let announcement = detail.map { "\(title)，\($0)" } ?? title
             AccessibilityNotification.Announcement(announcement).post()
             guard mode == .automatic else { return }
@@ -129,7 +110,6 @@ struct KazumiBanner: View {
                 try await Task.sleep(for: .seconds(3.5))
                 withAnimation(.snappy) { onDismiss() }
             } catch {
-                // Banner 内容切换或手动关闭时由 SwiftUI 自动取消，不再误关新 Banner。
             }
         }
     }

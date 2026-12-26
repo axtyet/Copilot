@@ -1,33 +1,10 @@
-//
-//  SettingsDetailScreens.swift
-//  Kazumi
-//
-//  设置首页下挂的二级设置页。每一张对应主分支里同名的一个分类：
-//    * 播放设置   —— lib/pages/settings/player_settings.dart
-//    * 弹幕设置   —— lib/pages/settings/danmaku/danmaku_settings.dart
-//    * 下载设置   —— lib/pages/settings/download_settings.dart
-//    * 通知设置   —— lib/pages/settings/notification_settings.dart
-//    * 外观设置   —— lib/pages/settings/theme_settings_page.dart
-//    * 界面设置   —— lib/pages/settings/interface_settings.dart
-//    * 网络设置   —— lib/pages/settings/proxy/proxy_settings_page.dart
-//    * 更新设置   —— lib/pages/settings/update_settings.dart
-//
-
 import SwiftUI
 import UIKit
 import UserNotifications
 
-/// 二级设置页的统一外壳（对应原版 SettingsDetailScaffold + SettingsList）。
 private struct KazumiSettingsDetailStyle: ViewModifier {
-    /// 收 LocalizedStringKey：`navigationTitle` 只有拿到 key 才会查目录
-    /// （Ato 6442 第一步）。
     let title: LocalizedStringKey
-    /// 全屏抽屉的深色玻璃上（弹幕设置精简版）：不要页面实底，
-    /// 玻璃透出来（LP 2026-12-11）。设置页与居中面板为 false。
     var onGlass = false
-    /// 在播放页弹窗里（overlay 呈现，无内层 NavigationStack）：
-    /// 不挂 navigationTitle 与页面实底，免得标题传播到外层
-    /// 导航栈（LP 2026-12-11 点菜单项退播放页）。
     var inPlayerPanel = false
 
     @Environment(\.colorScheme) private var colorScheme
@@ -43,18 +20,11 @@ private struct KazumiSettingsDetailStyle: ViewModifier {
         } else {
         content
             .scrollEdgeEffectStyle(.soft, for: .top)
-            // 二级页内容限宽 700 居中（§6.4），跟设置首页同一套数（Ato 7028）：
-            // maxWidth 只封顶不撑宽，窄屏自然满宽，所以不必等探针量到宽。
             .frame(maxWidth: 700)
             .frame(maxWidth: .infinity)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.large)
             .scrollContentBackground(.hidden)
-            // LP 3524：二级页也要跟首页一个底色。原来铺的是 `background(for:)`
-            // （浅色白、深色 #121212），条目本身也是白的，浅色下整页糊成一片白。
-            // 这里换成分组页底 #F2F2F7／深色 #121212（OLED 开时纯黑）；
-            // 条目色原本不另外给——Form 的分组行本来就是白／#1C1C1E，跟规格同值。
-            // Colo 3532：改为各 Section 显式给 groupedRow，不再依赖系统动态行色。
             .background {
                 if !onGlass {
                     KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea()
@@ -84,12 +54,10 @@ struct PlayerSettingsScreen: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(\.colorScheme) private var colorScheme
     @State private var isConfirmingRestore = false
-    /// 恢复默认后顶上那句提示；两秒后自己收起来。
     @State private var showRestoredToast = false
 
     var body: some View {
         Form {
-            // 硬件解码、超分辨率与低内存模式放在同一组。
             Section {
                 Group {
                     Toggle("硬件解码", isOn: hardwareDecodeBinding)
@@ -99,14 +67,11 @@ struct PlayerSettingsScreen: View {
                         }
                     }
                     .disabled(!settings.hardwareDecodeEnabled || settings.backgroundAutoPiP)
-                    // 跟播放器里「更多 → 超分辨率」是同一个值，两处改哪边都算。
                     Picker("超分辨率", selection: superResolutionBinding) {
                         ForEach(SuperResolutionMode.allCases) { mode in
                             Text(mode.title).tag(mode)
                         }
                     }
-                    // 原版 Flutter 的「低内存模式」三档（LP 5547）。开着就把解复用缓存的前向从
-                    // 192 MiB 降到 16 MiB、后向从 64 MiB 降到 4 MiB，省内存和流量，代价是慢速源更容易缓冲。
                     Picker("低内存模式", selection: lowMemoryModeBinding) {
                         ForEach(LowMemoryMode.allCases) { mode in
                             Text(mode.label).tag(mode)
@@ -119,12 +84,8 @@ struct PlayerSettingsScreen: View {
             } footer: {
                 Text("解码设置重新打开播放器后生效。直通为零拷贝；非直通会多一次内存拷贝。开启「后台自动画中画」时固定使用非直通模式。")
             }
-            // `Section("标题") { } footer: { }` 这个重载不存在，带页脚就得改成 header 写法。
             Section {
                 Group {
-                    // 顺序照 main 的「播放行为」一段（Ato 2026-10-24：这三颗提到第一批）。
-                    // LP 2026-10-29：这一项改名说清楚它只是「继续出声」，画面不会跟着走；
-                    // 下面两颗就是切后台/回前台的两条路。
                     Toggle("切后台继续播放音频", isOn: backgroundPlaybackBinding)
                     Toggle("后台自动画中画", isOn: backgroundAutoPiPBinding)
                     Toggle("回到前台自动播放", isOn: resumeOnForegroundBinding)
@@ -132,26 +93,20 @@ struct PlayerSettingsScreen: View {
                     Toggle("自动跳转到上次播放位置", isOn: playResumeBinding)
                     Toggle("隐身模式", isOn: privateModeBinding)
                 }
-                // Colo 3532：灰底页面的行底色显式取 groupedRow，不跟系统动态色走。
                 .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
             } header: {
                 Text("播放行为")
             } footer: {
-                // LP 3530：隐身模式那句加回来，但挂在组的页脚——「隐身模式」四个字
-                // 本身讲不出它管的是观看记录，写上名字才知道说的是哪一行。
                 Text("开启隐身模式后不保留观看记录")
             }
             Section("播放参数") {
                 Group {
                     Picker("默认倍速", selection: playSpeedBinding) {
-                        // 与原版播放器菜单同一份档位，避免两处再次走偏。
                         ForEach(PlaybackSpeed.all, id: \.self) { speed in
                             Text(PlaybackSpeed.label(speed)).tag(speed)
                         }
                     }
                     row {
-                        // LP 2026-10-25：一次加 1 秒，上限 90 秒（默认 80）。
-                        // 跳过时长跟符号无关（那颗长按还能自己填秒数），保持一次加 1 秒。
                         Stepper(value: buttonSkipTimeBinding, in: 5...90, step: 1) {
                             LabeledContent("跳过时长", value: String(localized: "\(String(describing: settings.buttonSkipTime)) 秒"))
                         }
@@ -163,7 +118,6 @@ struct PlayerSettingsScreen: View {
                             Text(controlBarHideLabel)
                                 .foregroundStyle(.secondary)
                         }
-                        // 原版滑杆范围 1–10 秒、0.5 秒一档（divisions 18），默认 4 秒。
                         Slider(value: controlBarHideBinding, in: 1...10, step: 0.5)
                     }
                     row {
@@ -179,8 +133,6 @@ struct PlayerSettingsScreen: View {
             Section {
                 Group {
                     row {
-                        // 双击两侧快进/快退的秒数；选「关闭」只关手势，
-                        // 秒数档位保留，重新选秒数即恢复（LP 2026-12-12）。
                         Picker("双击快进/快退时长", selection: doubleTapSkipTimeBinding) {
                             Text("关闭").tag(0)
                             ForEach(Self.doubleTapSkipOptions, id: \.self) { seconds in
@@ -208,11 +160,8 @@ struct PlayerSettingsScreen: View {
             } footer: {
                 Text("关闭双击快进/快退后，画面两侧双击改为播放或暂停。")
             }
-            // `Section("标题") { } footer: { }` 这个重载不存在，带页脚就得改成 header 写法。
             Section {
                 Group {
-                    // 键名与默认值跟 main 的 `SettingsKeys.aniSkipLookup` 一致
-                    // （默认开），两边的设置备份因此能互认。
                     Toggle(
                         "AniSkip 片头片尾",
                         isOn: Binding(
@@ -241,8 +190,6 @@ struct PlayerSettingsScreen: View {
             }
             Section {
                 Group {
-                    // 不带 role: .destructive——恢复默认本来就不删用户数据，
-                    // 染成红色会读成「要丢东西」（main 那颗也是普通按钮）。
                     Button {
                         isConfirmingRestore = true
                     } label: {
@@ -251,8 +198,6 @@ struct PlayerSettingsScreen: View {
                 }
                 .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
             }
-            // 页脚那句「将相关设置恢复为默认值」删了（Camo 3510）：点下去弹的确认框里就是这句，
-            // 行里再说一遍是重复。
         }
         .kazumiSettingsDetail("播放设置")
         .confirmationDialog(
@@ -285,11 +230,7 @@ struct PlayerSettingsScreen: View {
         }
     }
 
-    /// 一行只放控件本身，不带说明小字。
-    /// LP 3507：内页的小字基本都能删——看大字就知道意思，省下来的一行还给列表。
-    /// 名字不够明确的，Colo 定的办法是改名，不是留着第二行灰字。
     private func row<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        // 留这层 VStack：像「控制栏消失时间」那样的行是标题＋滑杆两截，得竖着叠。
         VStack(alignment: .leading, spacing: 4) {
             content()
         }
@@ -368,11 +309,8 @@ struct PlayerSettingsScreen: View {
         )
     }
 
-    /// 双击快进/快退的秒数档位：只给系统符号自带数字的那七档
-    /// （`goforward.15` 这种），按钮上的数字不用自己画（LP 2026-10-28）。
     private static let doubleTapSkipOptions = SettingsStore.skipSecondTiers
 
-    /// 0 是菜单里的「关闭」档：只关手势开关，秒数原样保留。
     private var doubleTapSkipTimeBinding: Binding<Int> {
         Binding(
             get: {
@@ -391,8 +329,6 @@ struct PlayerSettingsScreen: View {
         )
     }
 
-    /// 长按画面时的临时倍速，松手回到原来的倍速。
-    /// 0 是菜单里的「关闭」档：只关手势开关，倍速原样保留。
     private var longPressSpeedBinding: Binding<Double> {
         Binding(
             get: { settings.longPressSpeedGestureEnabled ? settings.longPressSpeed : 0 },
@@ -414,7 +350,6 @@ struct PlayerSettingsScreen: View {
         )
     }
 
-    /// 设置页用秒展示，存储沿用原版的毫秒（`playerControllerLayerDisappearTime`）。
     private var controlBarHideBinding: Binding<Double> {
         Binding(
             get: { Double(settings.playerControllerLayerDisappearTime) / 1000 },
@@ -453,21 +388,11 @@ private struct DanmakuRequestHeaderRow: Identifiable {
 }
 
 struct DanmakuSettingsScreen: View {
-    /// 精简版（全屏抽屉）：只保留关键词屏蔽、弹幕显示与弹幕样式；
-    /// 弹幕来源、自定义 API、恢复默认设置只在完整版出现。底层功能
-    /// 与设置存储不动，非全屏与设置页仍是完整版。
     var isSlim = false
-    /// 在播放页弹窗里（overlay 呈现）：不带 NavigationStack，
-    /// 关键词屏蔽直接嵌在第一页就地展开，不另起子页
-    /// （LP 2026-12-11）。
     var inPlayerPanel = false
-    /// 行底色：全屏抽屉恒深色、半透（glassSurface），不要
-    /// 黑色实面；完整版照旧 groupedRow。
     private var rowBackground: Color {
         isSlim ? KazumiPalette.glassSurface : KazumiPalette.groupedRow(for: colorScheme)
     }
-    /// 分组标题/页脚直接压在玻璃上（抽屉精简版恒深色）：用
-    /// 白色系次级色；完整版/居中面板照旧系统次级色。
     private var sectionCaptionColor: Color {
         isSlim ? KazumiPalette.glassSecondaryText : Color.secondary
     }
@@ -475,7 +400,6 @@ struct DanmakuSettingsScreen: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.colorScheme) private var colorScheme
     @State private var isConfirmingRestore = false
-    /// 恢复默认后顶上那句提示；两秒后自己收起来。
     @State private var showRestoredToast = false
     @State private var isDanmakuAPIConfigExpanded = false
     @State private var danmakuAPIURLText = ""
@@ -492,11 +416,7 @@ struct DanmakuSettingsScreen: View {
 
     private var settingsForm: some View {
         Form {
-            // 全屏抽屉精简版（isSlim）只留关键词屏蔽与外观自定义，
-            // 弹幕来源/自定义 API/恢复默认不进全屏面板（LP 2026-12-11）。
             if !isSlim {
-            // 三路来源都只是内容筛选开关。DanDanPlay 返回的每条弹幕自带来路标记，
-            // 这三颗就是按标记筛——关掉的那一路不画。接口凭据在页面底部单独配置。
             Section("弹幕来源") {
                 Group {
                     Toggle(isOn: biliBiliSourceBinding) {
@@ -515,9 +435,6 @@ struct DanmakuSettingsScreen: View {
             Section {
                 Group {
                     if inPlayerPanel {
-                        // 弹窗里关键词屏蔽直接放第一页就地展开，
-                        // 不再另起一页（LP 2026-12-11）；与设置页
-                        // 整页共用 DanmakuShieldEditor 一份实现。
                         DanmakuShieldEditor(onGlass: isSlim)
                     } else {
                         NavigationLink {
@@ -614,7 +531,6 @@ struct DanmakuSettingsScreen: View {
             if !isSlim {
             Section {
                 Group {
-                    // LP 7041：API 地址常驻，右侧一颗回退符号把自定义 API 清回安装包内置。
                     HStack(alignment: .center, spacing: 8) {
                         Text("API 地址")
                             .frame(width: 80, alignment: .leading)
@@ -629,8 +545,6 @@ struct DanmakuSettingsScreen: View {
                             }
                             .padding(.trailing, settings.hasCustomDanmakuAPI ? 52 : 0)
                     }
-                    // LP 7076 / Colo 7077：回退箭头用 overlay 叠在行尾，不撑高整行——
-                    // 行高与相邻行一致，箭头 17pt 视觉、44×44 热区，在行内垂直居中。
                     .overlay(alignment: .trailing) {
                         if settings.hasCustomDanmakuAPI {
                             Button {
@@ -647,16 +561,9 @@ struct DanmakuSettingsScreen: View {
                         }
                     }
 
-                    // LP 7037：只有请求头这一段折叠，API 地址不折叠。
                     danmakuAPIConfigRow
 
                     if isDanmakuAPIConfigExpanded {
-                        // LP 7113：换系统原生上下拖动。ForEach 必须是 List 的直接子级
-                        // （每行一个 List row），onMove/editActions 才生效——之前套在 VStack
-                        // 里整个是一行，原生 reorder 不工作；自制手势会闪，弃用。
-                        // LP 7134/Colo 7135：分隔线不再自画（Divider 在 Form 行内被压成不可见，
-                        // 自画线疑似闪烁源），删掉，用 List 原生行分隔线，颜色/粗细/位置全按系统默认，
-                        // 原规格「左端对齐52」作废。
                         ForEach($danmakuAPIRequestHeaderRows) { $row in
                             VStack(spacing: 0) {
                                 HStack(spacing: 8) {
@@ -695,16 +602,11 @@ struct DanmakuSettingsScreen: View {
                                     }
                                     .frame(height: 40)
                                 }
-                                // Colo 7094：行高 44→40；删除热区仍 44（上下各溢 2 点）。
                                 .frame(height: 40)
                             }
                             .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
                             .listRowBackground(rowBackground)
                         }
-                        // LP 7113：系统原生上下拖动。这个 SDK 的 ForEach 上没有 .editActions
-                        // （绑定版/非绑定版都报 no member，两轮构建证实），常驻 editMode 方案
-                        // 被 LP 7150 划掉（根本不许有编辑模式）。先用 onMove 实测不进编辑模式
-                        // 能否按住直接拖，不行再换别的能编过的路子。
                         .onMove { from, to in
                             danmakuAPIRequestHeaderRows.move(fromOffsets: from, toOffset: to)
                         }
@@ -731,7 +633,6 @@ struct DanmakuSettingsScreen: View {
                         }
                     }
 
-                    // 保存并测试常驻：API 地址不折叠，保存就不该藏在折叠里。
                     Button {
                         saveAndTestDanmakuAPIConfig()
                     } label: {
@@ -765,8 +666,6 @@ struct DanmakuSettingsScreen: View {
                 .listRowBackground(rowBackground)
             }
             }
-            // 页脚那句「将相关设置恢复为默认值」删了（Camo 3510）：点下去弹的确认框里就是这句，
-            // 行里再说一遍是重复。
         }
         .kazumiSettingsDetail("弹幕设置", onGlass: isSlim, inPlayerPanel: inPlayerPanel)
         .onAppear { if !isSlim { prefillDanmakuAPIConfig() } }
@@ -785,7 +684,6 @@ struct DanmakuSettingsScreen: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            // 逐字照 main（danmaku_settings.dart:82）：让用户知道屏蔽词不会被清。
             Text("弹幕来源、显示和样式设置将恢复为默认值，关键词屏蔽列表不会被清空。")
         }
         .overlay(alignment: .top) {
@@ -831,7 +729,6 @@ struct DanmakuSettingsScreen: View {
                 Text("自定义请求头")
                     .foregroundStyle(Color.primary)
                 Spacer(minLength: 8)
-                // Camo 7080：请求头条数走整数格式键（%lld 项），屏上文字与读屏值解析同一份译文。
                 Text(danmakuAPIRequestHeaderCountText)
                     .foregroundStyle(Color.secondary)
                     .lineLimit(1)
@@ -848,7 +745,6 @@ struct DanmakuSettingsScreen: View {
         .accessibilityHint(isDanmakuAPIConfigExpanded ? String(localized: "收起配置") : String(localized: "展开配置"))
     }
 
-    /// 请求头行数：整数插值 → 目录键「%lld 项」，繁中「%lld 項」。
     private var danmakuAPIRequestHeaderCountText: String {
         String(localized: "\(danmakuAPIRequestHeaderRows.count) 项")
     }
@@ -945,7 +841,6 @@ struct DanmakuSettingsScreen: View {
         }
     }
 
-    /// 「标题 + 当前值 + 滑杆」一行。
     private func sliderRow(
         title: LocalizedStringKey,
         value: String,
@@ -1028,9 +923,6 @@ struct DownloadSettingsScreen: View {
                     Button {
                         chooseDirectory()
                     } label: {
-                        // 大字号下「下载位置」和路径并排装不下，路径被截成
-                        // 「我的 iPhone >…」——路径截了等于没写（Camo 5304）。
-                        // 装不下就上下排（Colo 6540）。
                         ViewThatFits(in: .horizontal) {
                             HStack {
                                 Text("下载位置")
@@ -1039,7 +931,6 @@ struct DownloadSettingsScreen: View {
                                 Text(downloadDirectory.displayName)
                                     .foregroundStyle(.secondary)
                                     .multilineTextAlignment(.trailing)
-                                    // 路径折两行、右对齐；不用中间省略号——路径截了中间等于没写（Camo 5304）。
                                     .lineLimit(2)
                             }
                             VStack(alignment: .leading, spacing: 4) {
@@ -1064,19 +955,12 @@ struct DownloadSettingsScreen: View {
                 if let message {
                     Text(message)
                 } else if downloadDirectory.customUnavailable {
-                    // 以前这里是静默回退：右边写着选的文件夹名，实际却写去默认位置。
                     Text("这个文件夹现在打不开，下载仍存在文件 App 内。把 App 完全关掉重开一次，或重新选一次文件夹。")
                 } else {
-                    // 第一句留给侧载装的用户：那种安装方式下选择器可能整个不响应，
-                    // 别让他以为是自己点错了（LP 5301）。
-                    // 第二句照 main（download_settings.dart:148）：换目录的人最容易以为
-                    // 旧文件会跟着搬过去，这句不能省。
                     Text("侧载安装可能无法正常更改，这是已知问题。换位置只对之后下载的剧集生效，之前的不会跟着搬。")
                 }
             }
 
-            // 并发两项（LP 5163）：键一直在 SettingsStore 里、默认就是 2 和 3，
-            // 缺的是这一页的控件。改完当场生效：下载中心和引擎每次都现读。
             Section {
                 Group {
                     row {
@@ -1102,7 +986,6 @@ struct DownloadSettingsScreen: View {
 
     private func chooseDirectory() {
         downloadDirectory.choose { result in
-            // 面板退场这一拍再改状态，免得提示压在还在退的页面上。
             switch result {
             case .success:
                 message = nil
@@ -1114,14 +997,12 @@ struct DownloadSettingsScreen: View {
         }
     }
 
-    /// 与播放设置页同一层 VStack：Stepper 里的标题与数值一行，不需要额外拆分。
     private func row<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             content()
         }
     }
 
-    /// 1–5 集，默认 2（原版 downloadParallelEpisodes）。
     private var parallelEpisodesBinding: Binding<Int> {
         Binding(
             get: { settings.downloadParallelEpisodes },
@@ -1129,7 +1010,6 @@ struct DownloadSettingsScreen: View {
         )
     }
 
-    /// 1–10 个分片，默认 3（原版 downloadParallelSegments）。
     private var parallelSegmentsBinding: Binding<Int> {
         Binding(
             get: { settings.downloadParallelSegments },
@@ -1144,10 +1024,8 @@ struct NotificationSettingsScreen: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.colorScheme) private var colorScheme
-    /// 系统通知权限（进页面时查一次，申请/跳设置回来再查）。
     @State private var permission: UNAuthorizationStatus = .notDetermined
     @State private var isBusy = false
-    /// 「查看排程」面板展示状态。
     @State private var isShowingSchedule = false
 
     var body: some View {
@@ -1174,7 +1052,6 @@ struct NotificationSettingsScreen: View {
                 Text(permissionCaption)
             }
 
-            // 一行一个菜单（LP 2532）：左边写「提醒范围」，右边的值点开选，跟深色模式那行一致。
             Section {
                 Group {
                     Picker("提醒范围", selection: scopeBinding) {
@@ -1227,9 +1104,6 @@ struct NotificationSettingsScreen: View {
     private var scopeBinding: Binding<Bool> {
         Binding(
             get: { settings.updateNotificationEnabled },
-            // 打开「我在追的动画」时顺手把通知权限要下来（LP 2530）：没问过就弹系统弹窗，
-            // 之前拒过的只能引导去系统设置。没拿到权限就不打开这个范围，
-            // 免得留下一个开着却永远不响的开关。
             set: { newValue in
                 if newValue {
                     Task { await enableScope() }
@@ -1251,7 +1125,6 @@ struct NotificationSettingsScreen: View {
             settings.updateNotificationEnabled = true
             await environment.refreshUpdateNotifications()
         case .asked:
-            // 弹窗里没允许：范围保持关闭。
             settings.updateNotificationEnabled = false
         case .needsSettings:
             settings.updateNotificationEnabled = false
@@ -1292,7 +1165,6 @@ struct NotificationSettingsScreen: View {
         permission = await UpdateNotificationScheduler.shared.authorizationStatus()
     }
 
-    /// 点「通知权限」：没问过就申请；拒绝过的只能跳系统设置。
     private func handlePermissionTap() async {
         guard !isBusy else { return }
         isBusy = true
@@ -1301,7 +1173,6 @@ struct NotificationSettingsScreen: View {
         await refreshPermission()
         switch outcome {
         case .granted:
-            // 拿到权限了就把提醒排上（之前没权限时排不进去）。
             await environment.refreshUpdateNotifications()
         case .asked:
             break
@@ -1313,7 +1184,6 @@ struct NotificationSettingsScreen: View {
     }
 }
 
-/// 「通知排程」弹窗：列出已排定的提醒，按时间先后；若刚追番或排程尚未落地，先等待/补排再展示。
 private struct UpdateScheduleSheet: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(SettingsStore.self) private var settings
@@ -1377,7 +1247,6 @@ private struct UpdateScheduleSheet: View {
     }
 
     private static func format(_ date: Date) -> String {
-        // 星期和日期一起交给系统（Ato 6122），顺序由系统定；时刻写死 24 小时。
         let day = date.formatted(Date.FormatStyle(date: .complete, time: .omitted))
         return "\(day) \(KazumiTimeText.clock(date))"
     }
@@ -1390,7 +1259,6 @@ struct ThemeSettingsScreen: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.colorScheme) private var colorScheme
 
-    /// 与原版 interface_settings.dart 的 defaultPageMap 一致。
     private static let startupPages: [(value: String, title: String)] = [
         ("/tab/popular/", "推荐"),
         ("/tab/timeline/", "时间表"),
@@ -1403,7 +1271,6 @@ struct ThemeSettingsScreen: View {
             Section("主题") {
                 Group {
                     row {
-                        // LP 3513／Colo 3514：叫「应用主题」更准——这一行本来就是跟随系统／浅色／深色三档。
                         Picker("应用主题", selection: themeBinding) {
                             ForEach(KazumiThemeMode.allCases) { mode in
                                 Text(mode.title).tag(mode)
@@ -1415,7 +1282,6 @@ struct ThemeSettingsScreen: View {
                             router.isShowingThemeColorSheet = true
                         } label: {
                             HStack {
-                                // LP 3513：配色改名「强调色」。
                                 Label("强调色", systemImage: "paintpalette")
                                 Spacer()
                                 Text(settings.themeColor.title)
@@ -1428,7 +1294,6 @@ struct ThemeSettingsScreen: View {
                 }
                 .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
             }
-            // Camo 2599：段已经叫「启动」，行里不再说一遍启动。
             Section("启动") {
                 Group {
                     Picker("打开时进入", selection: startupBinding) {
@@ -1439,10 +1304,8 @@ struct ThemeSettingsScreen: View {
                 }
                 .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
             }
-            // Colo 2595：显示效果一段装「屏幕上多显示点什么」的那几项。
             Section("显示效果") {
                 Group {
-                    // 「OLED优化」中间没有空格，照 main 的写法。
                     Toggle("OLED优化", isOn: oledBinding)
                     Toggle("触感反馈", isOn: hapticBinding)
                     Toggle("上滑时缩小底部标签栏", isOn: tabBarBinding)
@@ -1454,9 +1317,6 @@ struct ThemeSettingsScreen: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    // LP 3517：这一行挪到本组最后，说明也改准——
-                    // 原来写「概览和番剧列表」，可我们的列表根本不显示评分，认这个开关的是时间表。
-                    // 这是整页唯一留着说明小字的一行：名字讲不出它管哪些地方。
                     Toggle(isOn: showRatingBinding) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("显示评分")
@@ -1465,8 +1325,6 @@ struct ThemeSettingsScreen: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    // LP 5039：时间表星期条上的番剧计数。默认关。
-                    // 关掉时星期条换成规则编辑页顶部那种分段 tab（见 `TimelineScreen`）。
                     Toggle(isOn: timelineShowCountBinding) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("时间表番剧计数")
@@ -1529,9 +1387,7 @@ struct ThemeSettingsScreen: View {
         )
     }
 
-    /// 一行只放控件本身，不带说明小字（LP 3507）。
     private func row<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        // 留这层 VStack：像「控制栏消失时间」那样的行是标题＋滑杆两截，得竖着叠。
         VStack(alignment: .leading, spacing: 4) {
             content()
         }
@@ -1545,26 +1401,16 @@ struct ThemeSettingsScreen: View {
 struct NetworkSettingsScreen: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(\.colorScheme) private var colorScheme
-    /// 开关被拦下来时顶上那句提示（`.automatic` 3.5 秒收），
-    /// 测试失败走同一条 banner 的 `.manual`（Ato 6406 §十二）。
     @State private var banner: KazumiBannerState?
-    /// 代理配置那一块展开没有。LP 5354：跟 Bangumi 同步里 Access Token 一样
-    /// 折在原地，默认折着。
     @State private var isProxyConfigExpanded = false
-    /// 两个输入框用本地状态，点「保存并测试」才落盘——中途退出不该改设置
-    /// （main 也是点按钮才存）。
     @State private var proxyAddressText = ""
     @State private var proxyTestText = ""
-    /// 地址那框的错话（格式不对、没填），落在框下面挂着，不自己收（Ato 6398 四）。
     @State private var proxyAddressError: String?
-    /// 上次测试的结果，走顶部提示条（Ato 6432 §十一），不落按钮那一行。
     @FocusState private var proxyAddressFocused: Bool
     @State private var isProxyTesting = false
 
     var body: some View {
         Form {
-            // 访问加速五项同款展开菜单：Bangumi 按服务能力分三类
-            // （条目 / 时间表与榜单 / 搜索），图片与规则仓库照旧排在后面。
             Section {
                 Group {
                     BangumiSubjectAccelerationMenu(asListRows: true)
@@ -1577,15 +1423,10 @@ struct NetworkSettingsScreen: View {
             } header: {
                 Text("访问加速")
             } footer: {
-                // 评论与带令牌请求不在上面任何一项里，写明免得用户以为选了镜像就全走镜像。
                 Text("评论、开启 NSFW 后的搜索、受限条目与收藏同步始终直连官方，不经过镜像。")
                     .foregroundStyle(.secondary)
             }
 
-            // 代理这一段照 main（LP 5342）：开关一行，地址一整串。
-            // 不单开一页（LP 5354）。折叠照 WebDAV 那个 credentialsRow：
-            // 折叠行只装按钮，展开的字段是同一组的兄弟行——拿 VStack 把
-            // 「按钮 + 展开内容」包在一起，在 Form 里就是同一个行，又高又窄又抖（Colo 5365）。
             Section {
                 Group {
                     Toggle("启用代理", isOn: proxyEnabledBinding)
@@ -1593,14 +1434,10 @@ struct NetworkSettingsScreen: View {
                     proxyConfigRow
 
                     if isProxyConfigExpanded {
-                        // LP 5372 / 5384：左边标题，值靠左。
                         HStack(alignment: .top, spacing: 8) {
                             Text("代理地址")
                                 .frame(width: 72, alignment: .leading)
 
-                            // `http://` 就摆在框里（LP 5355），靠左。
-                            // 错话落在框下面（Ato 6390）：框占满宽度、不被挤；错话挂着
-                            // 不自己收（Colo 6389），改了地址或再按按钮才清。
                             VStack(alignment: .leading, spacing: 4) {
                                 TextField("请填入代理地址", text: $proxyAddressText)
                                     .multilineTextAlignment(.leading)
@@ -1631,13 +1468,10 @@ struct NetworkSettingsScreen: View {
                                 .autocorrectionDisabled()
                         }
 
-                        // 按钮回原版：满宽居中，行里什么都不放（Ato 6432 §十一）。
-                        // 进行中在按钮里转圈＋「正在测试…」＋禁用（Ato 6398 二）。
                         Button {
                             saveAndTestProxy()
                         } label: {
                             HStack(spacing: 6) {
-                                // 圈一直占着位，只换透明——三种状态下按钮宽度一格不动。
                                 ProgressView()
                                     .controlSize(.small)
                                     .opacity(isProxyTesting ? 1 : 0)
@@ -1655,23 +1489,18 @@ struct NetworkSettingsScreen: View {
             } header: {
                 Text("代理")
             } footer: {
-                // LP 5083：把「到底用上没有」直接写出来，不然用户只能猜。
                 if let proxyState {
                     Text(proxyState)
                         .foregroundStyle(.secondary)
                 }
             }
-            // 折起来、摊开只换高度，别给高度加隐式动画——那一行位置没动，
-            // 抖是动画抖的（WebDAV 那段同款）。
             .animation(nil, value: isProxyConfigExpanded)
         }
         .kazumiSettingsDetail("网络设置")
         .onAppear { prefillProxyFields() }
-        // 失焦时校验（Colo 6391 §十）：HIG 说的就是这个时机，不在打字途中报红。
         .onChange(of: proxyAddressFocused) { _, focused in
             if !focused { proxyAddressError = proxyAddressProblem }
         }
-        // 错话是插进来的文字，焦点不会跟过去，得主动报一次（Colo 6391 §十）。
         .onChange(of: proxyAddressError) { _, text in
             if let text { AccessibilityNotification.Announcement(text).post() }
         }
@@ -1690,7 +1519,6 @@ struct NetworkSettingsScreen: View {
         .animation(.snappy, value: banner != nil)
     }
 
-    /// 开关：还没测通过的代理不让打开（照 main 的 `_setProxyEnabled`）。
     private var proxyEnabledBinding: Binding<Bool> {
         Binding(
             get: { settings.proxyEnabled },
@@ -1704,15 +1532,12 @@ struct NetworkSettingsScreen: View {
         )
     }
 
-    /// 开关被拦下来那种瞬时确认：走同一条 banner 的 `.automatic`，3.5 秒自收。
-    /// 收法、播报、叉都由 KazumiBanner 自己管（Ato 6406 §十二）。
     private func flash(_ text: String) {
         withAnimation(.snappy) {
             banner = KazumiBannerState(title: text, variant: .info, mode: .automatic)
         }
     }
 
-    /// 开关旁边那一句：现在到底走不走。开关关着时不显示（LP 6367）。
     private var proxyState: LocalizedStringKey? {
         guard settings.proxyEnabled else {
             return nil
@@ -1726,8 +1551,6 @@ struct NetworkSettingsScreen: View {
         return "播放内核和 App 内请求都走 \(url)"
     }
 
-    /// 折叠行本身：左边「代理配置」，右边当前地址，一颗会转的箭头。
-    /// 这个 VStack 里只装按钮——展开的字段是外面的兄弟行（照 WebDAV 的 credentialsRow）。
     private var proxyConfigRow: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -1737,19 +1560,16 @@ struct NetworkSettingsScreen: View {
                     Text("代理配置")
                         .foregroundStyle(Color.primary)
                     Spacer(minLength: 8)
-                    // 展开时也显示摘要（LP「展开时也显示」）。
                     Text(proxyConfigSummary)
                         .foregroundStyle(Color.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        // 大字号或窄屏时让摘要先拿到要的宽度，别第一个被截。
                         .layoutPriority(1)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.secondary)
                         .rotationEffect(.degrees(isProxyConfigExpanded ? 180 : 0))
                 }
-                // 44 要留着：Form 一行本来就 44，这是给整行做的点击区（Colo 5365）。
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1759,17 +1579,12 @@ struct NetworkSettingsScreen: View {
         }
     }
 
-    /// 折着时右边那一句：存过就写 `host:port`，没存过写「未填写」（LP 5395）。
-    /// 不带 `http://`——这个代理只支持 http，scheme 是常数（Colo 5368）。
     private var proxyConfigSummary: String {
         settings.proxyUrl.isEmpty
             ? String(localized: "未填写")
             : (ProxyURL.hostPort(settings.proxyUrl) ?? settings.proxyUrl)
     }
 
-    /// 输入框默认值（LP 5355 / 5358）：代理地址先摆上 `http://`，测试地址先摆上
-    /// Google 那个。存过的就用存过的。只在空的时候填，不覆盖用户正在改的内容
-    /// ——这个页每次进来都会 onAppear，不挡一下会把改了一半的输光换掉。
     private func prefillProxyFields() {
         if proxyAddressText.isEmpty {
             proxyAddressText = settings.proxyUrl.isEmpty
@@ -1783,11 +1598,8 @@ struct NetworkSettingsScreen: View {
         }
     }
 
-    /// 地址那框的错话：没填、或格式不对。失焦和按按钮都算这一份（Colo 6391 §十）。
     private var proxyAddressProblem: String? {
         let typed = proxyAddressText.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 框里默认摆着 `http://`（LP 5355），只留着这个壳时不该报「格式错误」
-        // ——那会让人以为自己填错了，实际是还没填。
         var bare = typed
         for prefix in ["http://", "https://"] where bare.lowercased().hasPrefix(prefix) {
             bare.removeFirst(prefix.count)
@@ -1798,8 +1610,6 @@ struct NetworkSettingsScreen: View {
         return ProxyURL.formatted(typed) == nil ? "格式错误，请使用 http://host:port 格式" : nil
     }
 
-    /// 照 main 的 `saveAndTest`：校验 → 存地址与测试地址 → 清「已配置」→
-    /// 开开关 → 真发一次请求；通了才把「已配置」置回去，不通就把开关关回去。
     private func saveAndTestProxy() {
         let typed = proxyAddressText.trimmingCharacters(in: .whitespacesAndNewlines)
         proxyAddressError = proxyAddressProblem
@@ -1808,13 +1618,10 @@ struct NetworkSettingsScreen: View {
         let target = proxyTestText.trimmingCharacters(in: .whitespacesAndNewlines)
         let testURL = target.isEmpty ? "https://www.google.com" : target
 
-        // 进行中那一行只有按钮（Ato 6398 二）：结果走顶部提示条，测出来才弹。
         isProxyTesting = true
         Task { @MainActor in
             let ok = await ProxyURL.test(proxy: url, target: testURL)
             isProxyTesting = false
-            // Ato 6376：进行中只出现在按钮上，设置值等测出结果再落，
-            // 测试期间下面那行小字保持不变。
             settings.proxyUrl = url
             settings.proxyTestUrl = testURL
             settings.proxyEnabled = true

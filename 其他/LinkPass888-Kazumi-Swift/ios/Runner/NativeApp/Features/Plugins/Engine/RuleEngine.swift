@@ -1,12 +1,3 @@
-//
-//  RuleEngine.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/services/plugin/rule_engine.dart：搜索 / 章节查询的统一入口，
-//  负责选择 XPath 或 API 策略、把底层错误包装成 RuleError，并在失败响应其实是
-//  反爬验证页时切换到验证码流程。
-//
-
 import Foundation
 
 struct RuleEngine: Sendable {
@@ -21,7 +12,6 @@ struct RuleEngine: Sendable {
         xpathStrategy: XPathRuleStrategy = XPathRuleStrategy(),
         logFailures: Bool = true
     ) {
-        // 协议本身没有 default 实现，缺省时显式退回共享的 HTTP 客户端。
         self.requestExecutor = requestExecutor ?? RuleHTTPClient.shared
         self.apiStrategy = apiStrategy
         self.xpathStrategy = xpathStrategy
@@ -90,13 +80,9 @@ struct RuleEngine: Sendable {
         }
     }
 
-    /// 解析验证码 WebView 抓到的 HTML 作为搜索结果，省掉验证后的一轮网络请求。
-    /// 在后台任务中执行 Fuzi HTML 解析，避免阻塞主线程；
-    /// 不适用（API / POST 规则）或无法解析时返回 nil，调用方回退到重新搜索。
     func tryParseHarvestedSearch(_ config: RuleExecutionConfig, raw: String) async -> PluginSearchResponse? {
         if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
         if config.searchMode == .api || config.usePost { return nil }
-        // 本函数已是非隔离 async，在通用执行器上跑：Fuzi 解析直接同步做。
         do {
             let parsed = try self.xpathStrategy.parseSearch(raw, config: config, includeFragments: false)
             if parsed.items.isEmpty { return nil }
@@ -145,7 +131,6 @@ struct RuleEngine: Sendable {
                 )
                 : try xpathStrategy.parseChapters(raw, config: config)
             if parsed.roads.isEmpty {
-                // 上屏只说「没能加载」，这里把接口到底回了什么留下痕迹，方便查。
                 if logFailures {
                     KazumiLog.plugin.warning(
                         "Plugin: \(config.pluginName, privacy: .public) chapter parsed to 0 roads, raw \(raw.count, privacy: .public) bytes, source \(source, privacy: .public)"
@@ -192,12 +177,6 @@ struct RuleEngine: Sendable {
         return networkError.isCancellation
     }
 
-    /// Dio 在 2xx 之外直接抛错，受保护站点常用 403/429/503 返回验证页，
-    /// 因此复用配置好的验证码检测器检查响应体，命中则交给验证码流程。
-    ///
-    /// 注意：`searchFailed` 的 `cause` 在 Swift 侧是 `String?`（由 `describe(_:)` 生成），
-    /// 不像 Dart 那样保留原始异常对象，所以这里只能对文本做检测；
-    /// 文本为空说明没有可判定内容，直接放弃。
     private func isCaptchaChallengeResponse(_ error: RuleError, body: String?, config: RuleExecutionConfig) -> Bool {
         guard config.searchMode == .xpath, config.antiCrawlerConfig.enabled else { return false }
         guard case .searchFailed = error, let body else { return false }
@@ -205,7 +184,6 @@ struct RuleEngine: Sendable {
         return xpathStrategy.detectsCaptchaChallenge(body, config: config.antiCrawlerConfig)
     }
 
-    /// 即使规则整体成功，也把被跳过的节点写入日志，便于排查结果缺失。
     private func logDiagnostics(_ config: RuleExecutionConfig, _ phase: String, _ diagnostics: [String]) {
         guard logFailures, !diagnostics.isEmpty else { return }
         let preview = diagnostics.prefix(3).joined(separator: "; ")

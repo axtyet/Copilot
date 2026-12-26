@@ -21,6 +21,9 @@ type NetworkPolicy struct {
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
 	// Select picks a member of select groups, by group name.
 	Select map[string]string `yaml:"select,omitempty" json:"select,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
 }
 
 // validatePolicies checks network policies against the resolved groups.

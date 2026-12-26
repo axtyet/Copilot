@@ -46,6 +46,17 @@ control API or its local authenticated browser proxy. Disabling sharing
 restores the profile's `listen` host. If that host is already a wildcard
 or LAN address, adjust it to loopback in Settings to restrict access.
 
+Without a password, LAN sharing only accepts connections from local
+networks: loopback, the private IPv4 ranges (10/8, 172.16/12, 192.168/16),
+IPv4 link-local, 100.64.0.0/10 (carrier-grade NAT and Tailscale), IPv6
+unique-local (fc00::/7) and link-local addresses, and the subnets of this
+computer's own networks, IPv4 and IPv6 (so a phone on the same Wi-Fi that
+connects from its global IPv6 address is let in). Linker reads those
+subnets when the core starts and reloads when they change (another
+network, a new IPv6 prefix). Other connections to the shared ports are
+refused, and the log says so at most once a minute. With a LAN password
+the ports take any source that gives it, as before.
+
 ### A password for devices on the network
 
 Settings → **Allow devices on your network** → **Require a password** (or

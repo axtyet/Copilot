@@ -1,17 +1,7 @@
-//
-//  SystemMenuButton.swift
-//  Kazumi
-//
-//  播放状态每 250ms 会刷新 SwiftUI 视图。菜单交给 UIButton / UIMenu 持有，
-//  避免 SwiftUI Menu 留在屏幕上的旧副本点了不执行。
-//
-
 import SwiftUI
 import UIKit
 
 struct SystemMenuButton: UIViewRepresentable {
-    /// 菜单数据模型和 macOS 共用一份（`SelectionMenuModel.swift`）。
-    /// 这里只留一个旧名字，播放器里那些 `SystemMenuButton.Selection(...)` 一行都不用改。
     typealias Selection = SelectionMenuModel
 
     struct Item {
@@ -38,9 +28,7 @@ struct SystemMenuButton: UIViewRepresentable {
     var menuTint: Color = .primary
     var symbolSize: CGFloat = 18
     var symbolWeight: Font.Weight = .medium
-    /// 实心块状 / 圆形轮廓的符号在 UIKit 侧没法用 scaleEffect，按 0.9pt 轻微缩一档。
     var symbolOptical: PlayerIconOptical = .standard
-    /// 复杂多笔触符号（`wand.and.stars` / `speedometer`）启用 `.hierarchical` 防星点与刻度粘连。
     var hierarchicalSymbol: Bool = false
     var hitSize: CGFloat = 40
     var minimumHeight: CGFloat = 0
@@ -165,8 +153,6 @@ struct SystemMenuButton: UIViewRepresentable {
                     configuration.contentInsets = customContentInsets
                 } else {
                     configuration.contentInsets = capsule
-                        // 胶囊上下各 7：原来上下 0 只有字高那么薄（约 18，LP 7364）；
-                        // 先改 6 量出 30，比右边下载胶囊的 32 还差 2，再补到 7 对齐（LP 量高度）。
                         ? NSDirectionalEdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12)
                         : .zero
                 }
@@ -240,8 +226,6 @@ struct SystemMenuButton: UIViewRepresentable {
     private static func menuImage(_ item: Item) -> UIImage? {
         if let image = item.symbolImage { return image }
         guard !item.symbol.isEmpty else { return nil }
-        // 菜单里的图标统一 18pt Medium：同一张菜单里不再按 .fill 再缩，
-        // 否则心形/星星会比旁边的线性符号小一档。
         return UIImage(
             systemName: item.symbol,
             withConfiguration: UIImage.SymbolConfiguration(
@@ -322,10 +306,6 @@ struct SystemMenuButton: UIViewRepresentable {
     }
 }
 
-/// 竖屏选集 / 评论页用的原生 SwiftUI 菜单。
-///
-/// 播放器控制层仍走上面的 UIKit 菜单，避免播放中视图刷新导致菜单动作失效；
-/// 这两个页面不属于控制层，恢复 SwiftUI `Menu` 后更贴近系统交互。
 struct SwiftSelectionMenuButton: View {
     var selection: SystemMenuButton.Selection
     var title: String

@@ -54,6 +54,15 @@ function isSwitchDisabled(label: string): boolean {
   return el.disabled === true || el.getAttribute("data-disabled") !== null;
 }
 
+/** 摘要行按钮：默认收起，先点开展开原有完整表单再操作控件 */
+async function expandSection(): Promise<HTMLElement> {
+  const head = await screen.findByRole("button", {
+    name: /data_control\.mcp_outbound_summary|data_control\.mcp_loading|data_control\.mcp_outbound_summary_error/,
+  });
+  fireEvent.click(head);
+  return head;
+}
+
 afterEach(cleanup);
 
 beforeEach(() => {
@@ -66,8 +75,104 @@ beforeEach(() => {
 });
 
 describe("出向：Krss 作为 MCP 服务器（设置 → 数据控制）", () => {
+  it("默认收起：摘要显示状态，原有控件不在 DOM", async () => {
+    render(<MCPOutboundSection />);
+
+    const head = await screen.findByRole("button", {
+      name: /data_control\.mcp_outbound_summary_disabled/,
+    });
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    expect(head.getAttribute("aria-controls")).toBe("mcp-outbound-body");
+
+    // 表单控件未展开：端点、开关、地址输入都不在 DOM
+    expect(screen.queryByText("/mcp")).toBeNull();
+    expect(screen.queryByLabelText("data_control.mcp_enable")).toBeNull();
+    expect(screen.queryByLabelText("data_control.mcp_base_url")).toBeNull();
+  });
+
+  it("aria-expanded 随展开/收起切换", async () => {
+    render(<MCPOutboundSection />);
+    const head = await expandSection();
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(document.getElementById("mcp-outbound-body")).not.toBeNull();
+
+    fireEvent.click(head);
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByLabelText("data_control.mcp_enable")).toBeNull();
+  });
+
+  it("已开启 / 已关闭摘要分别带工具与资源计数", async () => {
+    mocks.getMCPOutbound.mockResolvedValue(status({ enabled: true, toolCount: 4, resourceCount: 3 }));
+    render(<MCPOutboundSection />);
+    expect(
+      await screen.findByText(
+        "data_control.mcp_outbound_summary_enabled(tools=4,resources=3)",
+      ),
+    ).toBeTruthy();
+
+    cleanup();
+    mocks.getMCPOutbound.mockResolvedValue(status({ enabled: false, toolCount: 2, resourceCount: 7 }));
+    render(<MCPOutboundSection />);
+    expect(
+      await screen.findByText(
+        "data_control.mcp_outbound_summary_disabled(tools=2,resources=7)",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("加载中：摘要显示加载中，展开后仍是加载态", async () => {
+    mocks.getMCPOutbound.mockReturnValue(new Promise(() => {}));
+    render(<MCPOutboundSection />);
+
+    expect(await screen.findByText("data_control.mcp_loading")).toBeTruthy();
+
+    const head = await expandSection();
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    // 摘要行 + 展开后的加载行各一份
+    expect(
+      screen.getAllByText("data_control.mcp_loading").length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("加载失败：摘要提示失败，仍可点开看到错误原文", async () => {
+    mocks.getMCPOutbound.mockRejectedValue(new Error("boom-outbound"));
+    render(<MCPOutboundSection />);
+
+    expect(
+      await screen.findByText("data_control.mcp_outbound_summary_error"),
+    ).toBeTruthy();
+
+    const head = await expandSection();
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(await screen.findByText("boom-outbound")).toBeTruthy();
+  });
+
+  it("收起再展开保留地址草稿", async () => {
+    render(<MCPOutboundSection />);
+    const head = await expandSection();
+
+    const input = (await screen.findByLabelText(
+      "data_control.mcp_base_url",
+    )) as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { value: "http://192.0.2.1:8082/" },
+    });
+
+    // 收起：输入框离开 DOM
+    fireEvent.click(head);
+    expect(screen.queryByLabelText("data_control.mcp_base_url")).toBeNull();
+
+    // 再展开：草稿仍在，没被收起吞掉
+    fireEvent.click(head);
+    const reopened = screen.getByLabelText(
+      "data_control.mcp_base_url",
+    ) as HTMLInputElement;
+    expect(reopened.value).toBe("http://192.0.2.1:8082/");
+  });
+
   it("端点与协议版本只读展示，未生成 token 时给「生成长期 token」", async () => {
     render(<MCPOutboundSection />);
+    await expandSection();
 
     expect(await screen.findByText("2025-06-18")).toBeTruthy();
     expect(screen.getByText("/mcp")).toBeTruthy();
@@ -90,6 +195,7 @@ describe("出向：Krss 作为 MCP 服务器（设置 → 数据控制）", () =
     });
 
     render(<MCPOutboundSection />);
+    await expandSection();
     await screen.findByText("data_control.mcp_token_generate");
 
     fireEvent.click(screen.getByText("data_control.mcp_token_generate"));
@@ -123,6 +229,7 @@ describe("出向：Krss 作为 MCP 服务器（设置 → 数据控制）", () =
     );
 
     render(<MCPOutboundSection />);
+    await expandSection();
     await screen.findByText("/mcp");
 
     expect(
@@ -133,6 +240,7 @@ describe("出向：Krss 作为 MCP 服务器（设置 → 数据控制）", () =
 
   it("开关即时落库：启用时把当前 writeEnabled 一起发出去", async () => {
     render(<MCPOutboundSection />);
+    await expandSection();
     await screen.findByText("/mcp");
 
     fireEvent.click(screen.getByLabelText("data_control.mcp_enable"));
@@ -148,6 +256,7 @@ describe("出向：Krss 作为 MCP 服务器（设置 → 数据控制）", () =
 
   it("未启用出向服务时「允许写操作」是禁用的（先启用再谈写）", async () => {
     render(<MCPOutboundSection />);
+    await expandSection();
     await screen.findByText("/mcp");
 
     expect(isSwitchDisabled("data_control.mcp_allow_write")).toBe(true);
@@ -160,6 +269,7 @@ describe("出向：Krss 作为 MCP 服务器（设置 → 数据控制）", () =
 
   it("客户端配置示例：没 Token 时占位符；有真 Token 直接填好（复制即用）", async () => {
     render(<MCPOutboundSection />);
+    await expandSection();
     await screen.findByText("/mcp");
 
     // 还没 Token：示例里是占位符
@@ -182,6 +292,7 @@ describe("出向：Krss 作为 MCP 服务器（设置 → 数据控制）", () =
   it("对外访问地址：填了保存进库，示例用它拼地址", async () => {
     mocks.getMCPOutbound.mockResolvedValue(status());
     render(<MCPOutboundSection />);
+    await expandSection();
     await screen.findByText("/mcp");
 
     const input = screen.getByLabelText(
@@ -206,6 +317,7 @@ describe("出向：Krss 作为 MCP 服务器（设置 → 数据控制）", () =
       status({ baseUrl: "http://192.0.2.1:8082" }),
     );
     render(<MCPOutboundSection />);
+    await expandSection();
     await screen.findByText("/mcp");
 
     expect(document.body.textContent).toContain("http://192.0.2.1:8082/mcp");

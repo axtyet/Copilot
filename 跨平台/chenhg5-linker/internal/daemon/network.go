@@ -258,7 +258,7 @@ func (s *Service) onNetworkLocked(n netinfo.Snapshot) {
 	old := s.netOv
 	ov := overlayFor(s.prof, n, true, old)
 	subnet := usesSubnet(s.prof)
-	gateway := s.lanGatewayChanged() || s.lanAuthChanged()
+	gateway := s.lanGatewayChanged() || s.lanAuthChanged() || s.lanSourcesChanged()
 	device := s.runDeviceFallback != nil && s.runDeviceNetwork != s.deviceNetworkKey()
 	if ov.policy == old.policy && ov.def == old.def && !subnet && !gateway && !device {
 		return

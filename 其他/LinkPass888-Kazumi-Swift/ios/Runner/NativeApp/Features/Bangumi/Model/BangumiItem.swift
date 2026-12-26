@@ -1,15 +1,5 @@
-//
-//  BangumiItem.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/modules/bangumi/bangumi_item.dart 的 BangumiItem 与 fromJson。
-//  字段顺序、默认值、别名解析（infobox 的「别名」）、票数分布、放送日期回退
-//  规则全部与 Dart 实现逐行对应，避免上层 UI 拿到与原版不同的数据。
-//
-
 import Foundation
 
-/// 标签（lib/modules/bangumi/bangumi_tag.dart）。
 struct BangumiTag: Hashable, Sendable {
     var name: String
     var count: Int
@@ -27,7 +17,6 @@ struct BangumiTag: Hashable, Sendable {
     }
 }
 
-/// 用户收藏状态（lib/modules/bangumi/bangumi_interest.dart 的 UI 子集）。
 struct BangumiInterest: Hashable, Sendable {
     var type: Int
     var comment: String?
@@ -41,14 +30,12 @@ struct BangumiInterest: Hashable, Sendable {
         )
     }
 
-    /// 对应 Dart 的 hasReviewContent。
     var hasReviewContent: Bool {
         let hasComment = !(comment ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return hasComment || (rate ?? 0) > 0
     }
 }
 
-/// 番剧条目。对应 lib/modules/bangumi/bangumi_item.dart。
 struct BangumiItem: Identifiable, Hashable, Sendable {
     var id: Int
     var type: Int
@@ -57,8 +44,6 @@ struct BangumiItem: Identifiable, Hashable, Sendable {
     var summary: String
     var airDate: String
 
-    /// 放送开始日期，按手机自己的日期格式印（LP 6109）。
-    /// 解析不了就原样回显，不编个日期出来。
     var airDateText: String {
         guard let date = DateTimeHelper.parseISO(airDate) else { return airDate }
         return SystemDateText.date(date, includeYear: true)
@@ -72,10 +57,7 @@ struct BangumiItem: Identifiable, Hashable, Sendable {
     var votes: Int
     var votesCount: [Int]
     var info: String
-    /// 总话数（接口的 `eps`）。推荐页焦点区的元信息要用「28 话」这一项，
-    /// 拿不到就是 0，元信息里直接省掉，不显示「0 话」。
     var eps: Int
-    /// 时间表接口附带的元标签，与用户标签分开统计，不参与持久化。
     var metaTags: [String]
     var interest: BangumiInterest?
 
@@ -119,16 +101,11 @@ struct BangumiItem: Identifiable, Hashable, Sendable {
         self.interest = interest
     }
 
-    /// UI 统一使用的标题：优先中文名，缺失时退回原名。
     var displayName: String {
         let translated = nameCn.trimmingCharacters(in: .whitespacesAndNewlines)
         return translated.isEmpty ? name.trimmingCharacters(in: .whitespacesAndNewlines) : translated
     }
 
-    /// 对应 images['large'] ?? ''。
-    ///
-    /// 依次退到 common / medium / small / grid：Bangumi 有些条目只给了小图，
-    /// 直接取 large 会得到空地址，卡片就永久停在占位图上。
     var largeImage: String {
         for key in ["large", "common", "medium", "small", "grid"] {
             if let value = images[key], !value.isEmpty { return value }
@@ -136,7 +113,6 @@ struct BangumiItem: Identifiable, Hashable, Sendable {
         return ""
     }
 
-    /// 对应 bangumi_timeline_card.dart 的 _supportingText：优先 metaTags，其次用户标签。
     var supportingText: String {
         let source = metaTags.isEmpty ? tags.map(\.name) : metaTags
         var seen = Set<String>()
@@ -152,7 +128,6 @@ struct BangumiItem: Identifiable, Hashable, Sendable {
 
     // MARK: - 解析
 
-    /// 对应 BangumiItem.fromJson。
     static func fromJSON(_ json: JSONValue) -> BangumiItem {
         let airDate = resolveAirDate(json)
         let rawNameCn = json["name_cn"].stringValue ?? ""
@@ -184,13 +159,11 @@ struct BangumiItem: Identifiable, Hashable, Sendable {
         )
     }
 
-    /// rating.score 保留一位小数，与 Dart 的 toStringAsFixed(1) 一致。
     private static func resolveScore(_ json: JSONValue) -> Double {
         let raw = json["rating"]["score"].doubleValue ?? 0
         return (raw * 10).rounded() / 10
     }
 
-    /// 对应 resolveAirDateString：顶层 date 优先，其次 airtime.date。
     private static func resolveAirDate(_ json: JSONValue) -> String {
         func nonEmpty(_ value: JSONValue) -> String? {
             guard value.exists else { return nil }
@@ -203,7 +176,6 @@ struct BangumiItem: Identifiable, Hashable, Sendable {
         return ""
     }
 
-    /// 对应 images 字段：缺失时用顶层 image 兜底。
     private static func resolveImages(_ json: JSONValue) -> [String: String] {
         if let object = json["images"].objectValue {
             var result: [String: String] = [:]
@@ -221,8 +193,6 @@ struct BangumiItem: Identifiable, Hashable, Sendable {
         ]
     }
 
-    /// 对应 parseBangumiAliases：infobox 中 key 为「别名」的条目，
-    /// 兼容 values（api.bgm.tv）与 value（next.bgm.tv）两种写法。
     private static func parseAliases(_ json: JSONValue) -> [String] {
         guard let infobox = json["infobox"].arrayValue else { return [] }
         for item in infobox where item["key"].stringValue == String(localized: "别名") {
@@ -247,7 +217,6 @@ struct BangumiItem: Identifiable, Hashable, Sendable {
         return []
     }
 
-    /// 对应 parseBangumiVoteCount：rating.count 可能是对象（1...10 为键）或数组。
     private static func parseVoteCount(_ json: JSONValue) -> [Int] {
         let count = json["rating"]["count"]
         guard count.exists else { return [] }
@@ -260,7 +229,6 @@ struct BangumiItem: Identifiable, Hashable, Sendable {
         return []
     }
 
-    /// 对应 metaTags：去空白、去重并保持出现顺序。
     private static func parseMetaTags(_ json: JSONValue) -> [String] {
         guard let list = json["metaTags"].arrayValue else { return [] }
         var seen = Set<String>()
@@ -273,16 +241,12 @@ struct BangumiItem: Identifiable, Hashable, Sendable {
     }
 }
 
-/// 对应 lib/utils/date_time.dart 中与放送日期相关的工具函数。
 enum DateTimeHelper {
-    /// 把 yyyy-MM-dd 换算成 ISO 星期（1 = 周一 ... 7 = 周日），
-    /// 解析失败时退回 1，与 Dart 实现一致。
     static func dateStringToWeekday(_ value: String) -> Int {
         guard let date = parseISO(value) else { return 1 }
         return isoWeekday(date)
     }
 
-    /// 宽松解析：优先 yyyy-MM-dd，其次完整 ISO8601 时间戳。
     static func parseISO(_ value: String) -> Date? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -297,7 +261,6 @@ enum DateTimeHelper {
         var calendar = Calendar(identifier: .gregorian)
         calendar.firstWeekday = 2
         calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600) ?? .current
-        // Calendar 的 weekday：1 = 周日 ... 7 = 周六，转换为 ISO 的 1 = 周一 ... 7 = 周日。
         let weekday = calendar.component(.weekday, from: date)
         return ((weekday + 5) % 7) + 1
     }
@@ -310,9 +273,6 @@ enum DateTimeHelper {
         return formatter
     }()
 
-    // ISO8601DateFormatter 不是 Sendable，作为 static 常量会被 Swift 6 视为共享可变状态；
-    // 这两处只在解析时读一次配置后使用，因此用 nonisolated(unsafe) 明确其线程安全前提：
-    // 一旦创建完成就不再修改 formatOptions，ISO8601DateFormatter 的 date(from:) 是线程安全的。
     nonisolated(unsafe) private static let isoFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

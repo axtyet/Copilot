@@ -13,6 +13,7 @@ import { ElevateBanner, EnhancedSwitch, HelperRecoveryNotice, HelperStaleBanner,
 import { Spark } from "../components/Spark";
 import { Flag } from "../components/Flag";
 import { AddSubscriptionDialog, ImportDialog } from "../components/dialogs";
+import { MiddleCut } from "../components/MiddleCut";
 import { MigrationDialog } from "../components/MigrationDialog";
 import { Onboarding } from "../components/Onboarding";
 import { setGuideState, showGuide } from "../onboarding";
@@ -213,7 +214,7 @@ export default function Home() {
             <div className="min-w-0 flex-1">
               <h1 className="flex items-center gap-3 text-[22px] font-semibold tracking-tight">
                 <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden>
-                  {active && <span className="absolute inset-0 animate-ping rounded-full bg-good/40" />}
+                  {active && <span className="on-ring absolute inset-0 rounded-full bg-good/40" />}
                   <span className={`relative h-2.5 w-2.5 rounded-full ${active ? "bg-good" : paused ? "bg-warn" : "bg-fg/25"}`} />
                 </span>
                 {paused ? t("home.paused") : on ? t("home.connected") : t("home.notConnected")}
@@ -315,9 +316,9 @@ export default function Home() {
             </div>
             <div className="mt-2.5 flex items-center gap-3">
               <Flag code={place?.code} size={30} />
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="truncate text-[15px] font-semibold">{direct ? t("home.noLine") : isAuto ? t("home.auto") : place?.place ?? "—"}</div>
-                <div className="truncate text-[11.5px] text-muted">{direct ? t("home.noLineHint") : (node && status.nicknames?.[node]) || place?.label}</div>
+                <MiddleCut lines={2} text={(direct ? t("home.noLineHint") : (node && status.nicknames?.[node]) || place?.label) ?? ""} className="block text-[11.5px] leading-snug text-muted" />
               </div>
             </div>
           </button>
@@ -409,7 +410,7 @@ function Fastest() {
           return (
             <div key={m} className={`flex h-[42px] w-full items-center gap-3 rounded-lg px-2 ${active ? "bg-soft/20" : ""}`}>
               <Flag code={p.code} size={18} />
-              <span dir="auto" className="min-w-0 flex-1 truncate text-[13px]">{status?.nicknames?.[m] || p.label}</span>
+              <MiddleCut text={status?.nicknames?.[m] || p.label} className="min-w-0 flex-1 text-[13px]" />
               <span className="shrink-0 text-[11.5px] text-muted">{p.place}</span>
               <span className="w-14 shrink-0 text-end font-mono text-[12px] tabular-nums">{delays[m]?.ms} ms</span>
             </div>

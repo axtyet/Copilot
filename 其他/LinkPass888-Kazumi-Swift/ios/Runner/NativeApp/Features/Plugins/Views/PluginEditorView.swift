@@ -1,16 +1,3 @@
-//
-//  PluginEditorView.swift
-//  Kazumi
-//
-//  规则编辑器（对应 lib/pages/plugin_editor/plugin_editor_page.dart）。
-//
-//  分三段编辑（基本信息 / 搜索规则 / 选集规则）+ 一项高级设置：
-//  * XPath 与 API 两种模式各自的字段；
-//  * 保存前按原实现校验：API 模式下 URL 必填、请求可渲染、JSONPath 合法、
-//    表单模式请求体必须是 JSON 对象；
-//  * 使用 API 模式时会把规则 api 级别提升为当前客户端的级别。
-//
-
 import SwiftUI
 
 struct PluginEditorView: View {
@@ -99,11 +86,9 @@ struct PluginEditorView: View {
             }
             .padding(.vertical, 20)
             .padding(.horizontal, 16)
-            // 跟设置二级页同一套外壳（Ato 7332/7334）：限宽 700 居中，行内缩 16，行宽 668。
             .frame(maxWidth: 700)
             .frame(maxWidth: .infinity)
         }
-        // 顶部滚动边缘：渐进模糊（.soft），不另外加材质或底色。
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.heroBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle(original.name.isEmpty ? "新建规则" : original.name)
@@ -130,8 +115,6 @@ struct PluginEditorView: View {
                     .disabled(original.name.isEmpty)
                     if !original.name.isEmpty {
                         Divider()
-                        // 原版编辑器底部的「测试规则」：先保存再跳测试页，
-                        // 否则测的是改动前那份规则。
                         Button {
                             Task { await saveAndTest() }
                         } label: {
@@ -329,10 +312,6 @@ struct PluginEditorView: View {
         }
     }
 
-    /// 保存当前改动，然后跳到规则测试页。
-    ///
-    /// 原版在编辑器里点「测试规则」也是先落到已保存的规则上（测试页按名字取规则），
-    /// 这里同理：先保存再推入，测试的就是刚改完的这份。
     private func saveAndTest() async {
         do {
             let plugin = try draft.build(apiLevel: KazumiAppInfo.ruleAPILevel)

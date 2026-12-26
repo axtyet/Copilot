@@ -149,6 +149,7 @@ func helperConfigShape() *configShape {
 		"ssh":       outbound("user password private_key private_key_path private_key_passphrase host_key host_key_algorithms"),
 		"snell":     outbound("psk version obfs_mode obfs_host"),
 	}
+	outbounds[core.TypeAnyTLS] = outbound("password idle_session_check_interval idle_session_timeout min_idle_session certificate_sha256")
 	outbounds["hysteria2"].fields["obfs"] = configObject("type password", nil)
 	outbounds[core.TypeXHTTP] = outbound("uuid")
 	outbounds[core.TypeXHTTP].fields["transport"] = xhttpTransport

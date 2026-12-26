@@ -1,20 +1,5 @@
-//
-//  SearchFilterSheet.swift
-//  Kazumi
-//
-//  对应 lib/pages/search/search_filter_sheet.dart 的「按条件查找」面板。
-//  规格按 main 逐条复刻（Colo 3029 / kazumi-search-filter-panel-spec.md）：
-//  标题「筛选番剧」＋右上关闭 → 编号定位行（仅按编号搜索时）→ 排序方式下拉
-//  → 四组可折叠分组（题材标签 / 放送时间 / 评分与排名 / 收藏状态），组间一条
-//  1pt 分隔线 → 底部「重置」＋固定 130 宽的「查看结果」。
-//
-//  面板里不出现任何搜索语法：条件串只在内部拼，用户看到的是人话摘要。
-//
-
 import SwiftUI
 
-/// 面板关掉时带回来的东西：条件本身，加上两颗「隐藏」开关。
-/// 对应 main 的 _SearchFilterResult——那两个开关不在条件串里，是搜索页自己的设置。
 struct SearchFilterResult {
     var state: SearchFilterState
     var notShowWatched: Bool
@@ -30,7 +15,6 @@ struct SearchFilterSheet: View {
     @State private var customTag = ""
     @State private var isShowingDatePicker = false
 
-    // 四组各自独立折叠；初值跟着当前条件走（有内容就展开），之后由用户点组头改。
     @State private var tagsExpanded: Bool
     @State private var timeExpanded: Bool
     @State private var scoreExpanded: Bool
@@ -40,13 +24,11 @@ struct SearchFilterSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isTagFieldFocused: Bool
 
-    /// 与 main 的 defaultAnimeTags 一致，逐字照抄，一个都不加。
     private static let tags: [String] = [
         "日常", "原创", "校园", "搞笑", "奇幻", "百合", "恋爱", "悬疑",
         "热血", "后宫", "机战", "轻改", "偶像", "治愈", "异世界",
     ]
 
-    /// 排序项与 main 的 _searchSortLabels 一致。
     private static let sorts: [String] = ["heat", "rank", "score", "match"]
 
     private static let weekdayTitles = ["一", "二", "三", "四", "五", "六", "日"]
@@ -105,8 +87,6 @@ struct SearchFilterSheet: View {
                     .padding(.bottom, 16)
                 }
                 .scrollIndicators(.hidden)
-                // Colo 6527：操作栅用 safeAreaInset 占位，不跟滚动区并排也不叠上去。
-                // 这样滚动区自己知道底部被占了多少，最大字号下最后一行能滚上来、也滚得动。
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     bottomBar
                 }
@@ -115,7 +95,6 @@ struct SearchFilterSheet: View {
             .navigationTitle("筛选番剧")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // 分工（Colo 3031）：关闭＝不带条件就走，「查看结果」＝带着条件走。
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") {
                         dismiss()
@@ -126,7 +105,6 @@ struct SearchFilterSheet: View {
         .presentationDetents([.large])
         .sheet(isPresented: $isShowingDatePicker) {
             DateRangePickerSheet(initial: state.dateRange) { range in
-                // 选了自定义日期就不再叠加季度（对应 main）。
                 state.season = ""
                 state.dateRange = range
                 timeExpanded = true
@@ -136,7 +114,6 @@ struct SearchFilterSheet: View {
 
     // MARK: - 顶部
 
-    /// 按编号搜索时的提示行：编号会顶掉其他条件，先告诉用户怎么退出这种状态。
     private var idNoticeRow: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
@@ -155,7 +132,6 @@ struct SearchFilterSheet: View {
         .padding(.vertical, 10)
     }
 
-    /// 排序方式：label 在左、当前值在下拉里（对应 DropdownButtonFormField）。
     private var sortField: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("排序方式")
@@ -211,7 +187,6 @@ struct SearchFilterSheet: View {
         ) {
             VStack(alignment: .leading, spacing: 0) {
                 KazumiFlowLayout(spacing: 8, rowSpacing: 4) {
-                    // main 的固定标签 + 用户自己加的，去重后按出现顺序排。
                     ForEach(Array(tagChoices.enumerated()), id: \.offset) { _, tag in
                         chip(tag, selected: state.tags.contains(tag)) {
                             toggleTag(tag)
@@ -271,7 +246,6 @@ struct SearchFilterSheet: View {
                     }
                     ForEach(seasonOptions, id: \.value) { option in
                         Button {
-                            // 选了季度就清掉自定义日期，避免两个条件同时生效。
                             state.season = option.value
                             state.dateRange = nil
                         } label: {
@@ -487,7 +461,6 @@ struct SearchFilterSheet: View {
 
     // MARK: - 状态推导
 
-    /// 固定标签在前，用户自己加过的（含条件里带进来的）在后。
     private var tagChoices: [String] {
         var result = Self.tags
         for tag in state.tags where !result.contains(tag) {
@@ -505,7 +478,6 @@ struct SearchFilterSheet: View {
         tagsExpanded = true
     }
 
-    /// 加自定义标签：去空格、空的不加、重复的不加，加完清空并收起键盘。
     private func addCustomTag() {
         let tag = customTag.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !tag.isEmpty, !state.tags.contains(tag) else {
@@ -556,11 +528,8 @@ struct SearchFilterSheet: View {
         return parts.isEmpty ? String(localized: "显示全部") : parts.joined(separator: " · ")
     }
 
-    /// 评分那一行的写法：7.0–10.0。格式化在 SearchFilterState 那边一份，
-    /// 条件摘要用的是同一处（Camo 3036）。
     private func scoreText(_ range: SearchDoubleRange) -> String { range.displayText }
 
-    /// 排名那一行的写法：1–5000。
     private func rankText(_ range: SearchIntRange) -> String { range.displayText }
 
     private var scoreToggleBinding: Binding<Bool> {
@@ -583,7 +552,6 @@ struct SearchFilterSheet: View {
         )
     }
 
-    /// 重置：条件全清、两颗隐藏开关也关掉（对应 main 的 _reset）。
     private func reset() {
         state = SearchFilterState(keyword: state.keyword)
         notShowWatched = false
@@ -597,7 +565,6 @@ struct SearchFilterSheet: View {
 
     private static let gregorianCalendar = Calendar(identifier: .gregorian)
 
-    /// 近 20 年、当前季度之后的都不出现；键是 2026Q1，显示是「2026 冬季」。
     private var seasonOptions: [(value: String, label: String)] {
         let calendar = Self.gregorianCalendar
         let now = Date()
@@ -613,7 +580,6 @@ struct SearchFilterSheet: View {
                 components.month = month
                 components.day = 1
                 guard let start = calendar.date(from: components) else { continue }
-                // 当前季度还没到的不要。
                 if now >= start {
                     result.append(("\(value)Q\(quarter)", "\(value) \(seasonNames[quarter - 1])"))
                 }
@@ -625,8 +591,6 @@ struct SearchFilterSheet: View {
 
 // MARK: - 可折叠分组
 
-/// 一组：组头（标题＋条件摘要，点它折叠／展开）＋内容。
-/// 对应 main 的 _SearchFilterGroup；组头不画边框，组间那条线由外面画。
 private struct FilterGroup<Content: View>: View {
     let title: LocalizedStringKey
     let summary: String
@@ -674,7 +638,6 @@ private struct FilterGroup<Content: View>: View {
 
 // MARK: - 双端滑动区间
 
-/// 两个可拖的端点，对应 main 的 RangeSlider（评分 0–10 步长 0.5、排名 1–10000 步长 100）。
 private struct DoubleRangeSlider: View {
     var low: Double
     var high: Double
@@ -760,7 +723,6 @@ private struct DoubleRangeSlider: View {
         return min(max(snapped, bounds.lowerBound), bounds.upperBound)
     }
 
-    /// 起手点离哪个端点近就拖哪个，两个端点重叠时也能分开。
     private func nearestKnob(at x: CGFloat, lowX: CGFloat, highX: CGFloat) -> Knob {
         abs(x - (lowX + knobSize / 2)) <= abs(x - (highX + knobSize / 2)) ? .low : .high
     }
@@ -768,7 +730,6 @@ private struct DoubleRangeSlider: View {
 
 // MARK: - 自定义日期
 
-/// 自定义日期区间：起止各一个日期选择器。
 private struct DateRangePickerSheet: View {
     var initial: SearchDateRange?
     var onApply: (SearchDateRange) -> Void

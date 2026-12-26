@@ -99,6 +99,34 @@ final class DiscoverViewModel: ObservableObject {
     private var authSheetBaseline: SourceRoundTripBaseline?
     private var failedLoginFormTransitionsBySource: [String: [SourceFailedLoginFormTransition]] = [:]
     private var pendingAuthChangedAliases: Set<String> = []
+    /// 香色源发现页的旧页镜像与后台新旧比对（见 `DiscoverPageMirrorCoordinator`）。
+    private let mirrorStore: DiscoverPageMirrorStore
+    private let mirrorExpiry: TimeInterval
+    /// 镜像编排：读写快照、后台校验去重 / 取消 / 差异计算；界面状态（提示、是否仍停在旧页）仍留在本类型。
+    private lazy var mirrorCoordinator: DiscoverPageMirrorCoordinator = {
+        let useCase = fetchSourceBookWorldUseCase
+        return DiscoverPageMirrorCoordinator(
+            store: mirrorStore,
+            expiry: mirrorExpiry,
+            freshOutputProvider: { request in
+                try await useCase.execute(
+                    sourceAlias: request.source.alias,
+                    category: request.entry.actionKey,
+                    filterKey: request.entry.filterKey,
+                    filterValue: request.entry.filterValue,
+                    extraFilters: request.entry.additionalFilters,
+                    preferredGroup: request.entry.group,
+                    actionOverride: request.actionOverride,
+                    pageIndex: request.requestKey.pageIndex,
+                    allowAutoFallback: false
+                )
+            }
+        )
+    }()
+    /// 当前列表来自尚未校验的旧页镜像；离开再回到发现页时据此重新拉起后台校验。
+    private var mirrorBackedLoadKey: DiscoverLoadKey?
+    /// 旧页镜像相关的轻提示（后台更新失败、有新内容待刷新等）。
+    @Published private(set) var mirrorNotice: String?
 
     private struct SourceRuntimeSettingsSnapshot: Equatable {
         let alias: String
@@ -140,12 +168,16 @@ final class DiscoverViewModel: ObservableObject {
         cookieManager: CookieManager = .shared,
         exploreInfoStore: ExploreInfoStore = .shared,
         fetchSourceForSync: (@Sendable (String) async throws -> StoredSource?)? = nil,
-        fetchBookDetailUseCase: FetchBookDetailUseCase? = nil
+        fetchBookDetailUseCase: FetchBookDetailUseCase? = nil,
+        mirrorStore: DiscoverPageMirrorStore = .shared,
+        mirrorExpiry: TimeInterval = 24 * 60 * 60
     ) {
         self.sourceRepository = sourceRepository
         self.fetchSourceBookWorldUseCase = fetchSourceBookWorldUseCase
         self.discoverEntryResolver = discoverEntryResolver
         self.fetchBookDetailUseCase = fetchBookDetailUseCase
+        self.mirrorStore = mirrorStore
+        self.mirrorExpiry = mirrorExpiry
         self.userDefaults = userDefaults
         self.appLogger = appLogger
         self.onInvalidateResponseCache = onInvalidateResponseCache
@@ -189,6 +221,7 @@ final class DiscoverViewModel: ObservableObject {
                 isLoadingMore = false
             }
         }
+        resumeMirrorRevalidationIfNeeded()
     }
 
     func activateAndLoadIfNeeded() async {
@@ -546,6 +579,8 @@ final class DiscoverViewModel: ObservableObject {
                 bookListIdentity = "discover.empty"
                 loadingEntryKey = nil
                 loadedEntryKey = nil
+                mirrorBackedLoadKey = nil
+                mirrorNotice = nil
                 errorMessage = String(localized: "还没有可用发现书源，请先导入带 exploreUrl 且启用发现的书源。")
                 return
             }
@@ -568,6 +603,7 @@ final class DiscoverViewModel: ObservableObject {
         activeBookWorldTask = nil
         loadingEntryKey = nil
         activeRequestKey = nil
+        cancelMirrorRevalidations()
         deferredCancellationTask?.cancel()
         deferredCancellationTask = Task { @MainActor [weak self] in
             // RootView.onChange and DiscoverView.onDisappear can run while
@@ -726,13 +762,17 @@ final class DiscoverViewModel: ObservableObject {
             }
         }
 
-        if authChanged || (
+        cancelMirrorRevalidations()
+        mirrorBackedLoadKey = nil
+        mirrorNotice = nil
+        let sourceDefinitionChanged = authChanged || (
             selectedSource?.alias == source.alias && (
                 selectedSource?.rawJSON != source.rawJSON
                     || selectedSource?.source != source.source
                     || selectedSource?.normalized != source.normalized
             )
-        ) {
+        )
+        if sourceDefinitionChanged {
             bookWorldCache.removeAll()
             hiddenEmptyEntryTimesBySource[source.alias] = nil
             persistHiddenEmptyEntryTimes()
@@ -775,6 +815,11 @@ final class DiscoverViewModel: ObservableObject {
             }
         }
         structuralFailureCountsBySource[source.alias] = 0
+        if sourceDefinitionChanged {
+            // 规则或登录态变了：旧页镜像同步作废，即使新加载失败也不能拿旧规则的页面兜底。
+            await mirrorCoordinator.removeAll(sourceAlias: source.alias)
+            guard !Task.isCancelled, activeLoadToken == switchToken else { return }
+        }
         let preferredMode = restorePreferredMode() ?? .category
         persistPreferredSourceAlias(source.alias)
         await applySource(source, preferredGroup: preferredMode.filterGroup, preferredLabel: restorePreferredEntryLabel(for: source.alias))
@@ -929,7 +974,13 @@ final class DiscoverViewModel: ObservableObject {
         loadedEntryKey = nil
         activeRequestKey = nil
         bookWorldCache.removeAll()
+        cancelMirrorRevalidations()
+        mirrorBackedLoadKey = nil
+        mirrorNotice = nil
         onInvalidateResponseCache?(source)
+        // 手动刷新按“重新加载”处理：旧页镜像作废，刷新失败时不拿旧镜像兜底。
+        await mirrorCoordinator.removeAll(sourceAlias: source.alias)
+        guard activeLoadToken == token else { return }
         isLoading = true
         errorMessage = nil
         defer {
@@ -980,13 +1031,21 @@ final class DiscoverViewModel: ObservableObject {
             await loadIfNeeded()
             return
         }
-        activeLoadToken = UUID()
+        let token = UUID()
+        activeLoadToken = token
         activeBookWorldTask?.cancel()
         activeBookWorldTask = nil
         loadingEntryKey = nil
         loadedEntryKey = nil
         activeRequestKey = nil
         bookWorldCache.removeAll()
+        cancelMirrorRevalidations()
+        mirrorBackedLoadKey = nil
+        mirrorNotice = nil
+        if let source = selectedSource {
+            await mirrorCoordinator.removeAll(sourceAlias: source.alias)
+            guard activeLoadToken == token else { return }
+        }
         await loadEntry(entry, allowAutoFallback: true, autoAdvanceFromEmpty: false)
     }
 
@@ -1008,6 +1067,8 @@ final class DiscoverViewModel: ObservableObject {
             return
         }
         cancelDeferredCancellationReset()
+        mirrorBackedLoadKey = nil
+        mirrorNotice = nil
 
         let token = UUID()
         activeLoadToken = token
@@ -1086,6 +1147,26 @@ final class DiscoverViewModel: ObservableObject {
             return
         }
 
+        // 香色源超过 24 小时（或本机刚重启、内存缓存还没命中）时先看旧页镜像：
+        // 镜像过期就原样上屏，同时后台拉新结果比对；没过期则走普通加载。
+        if let mirror = await loadMirror(for: requestKey, source: source) {
+            guard !Task.isCancelled, activeLoadToken == token,
+                  selectedSource?.alias == sourceAlias, activeRequestKey == requestKey else {
+                return
+            }
+            if mirrorCoordinator.isExpired(mirror) {
+                applyMirror(mirror, loadKey: loadKey)
+                scheduleMirrorRevalidation(
+                    for: requestKey,
+                    entry: entry,
+                    source: source,
+                    loadKey: loadKey,
+                    loadToken: token
+                )
+                return
+            }
+        }
+
         clearItems()
         resetPagination()
         latestLoadHint = nil
@@ -1113,6 +1194,7 @@ final class DiscoverViewModel: ObservableObject {
             // 结果对这个 requestKey 仍然有效。先入缓存，切回来直接命中，不再重发请求并重解析；
             // 缓存若在请求期间被作废（规则变化、重试）则不写。界面应用仍走下面的 token 守卫。
             bookWorldCache.store(output, for: requestKey, ifGeneration: cacheGeneration)
+            await recordMirrorAfterFreshOutput(output, for: requestKey, source: source)
             try Task.checkCancellation()
             guard activeLoadToken == token,
                   selectedSource?.alias == sourceAlias,
@@ -1148,6 +1230,16 @@ final class DiscoverViewModel: ObservableObject {
                   selectedSource?.alias == sourceAlias,
                   activeRequestKey == requestKey
             else {
+                return
+            }
+            // 请求失败时若还有该书源的旧页镜像，先保留旧列表并轻提示，不把页面清成错误页。
+            if let mirror = await loadMirror(for: requestKey, source: source) {
+                guard !Task.isCancelled, activeLoadToken == token,
+                      selectedSource?.alias == sourceAlias, activeRequestKey == requestKey else {
+                    return
+                }
+                applyMirror(mirror, loadKey: loadKey)
+                mirrorNotice = String(localized: "当前显示的是缓存内容，更新失败，下拉可刷新。")
                 return
             }
             clearItems()
@@ -1304,18 +1396,36 @@ final class DiscoverViewModel: ObservableObject {
         if let cached = bookWorldCache.output(for: requestKey) {
             output = cached
         } else {
+            // 同 loadEntry：超过 24 小时的香色源入口先给旧页镜像，后台校验有变化再重载。
+            if let mirror = await loadMirror(for: requestKey, source: source),
+               mirrorCoordinator.isExpired(mirror) {
+                guard !Task.isCancelled, selectedSource?.alias == source.alias else { throw CancellationError() }
+                scheduleMirrorRevalidation(for: requestKey, entry: entry, source: source, loadKey: nil, loadToken: nil)
+                return DiscoverEntryPage(items: mirror.items, canLoadMore: mirror.canLoadMore)
+            }
             let cacheGeneration = bookWorldCache.generation
-            output = try await executeCoalescedBookWorld(
-                requestKey: requestKey,
-                sourceAlias: source.alias,
-                entry: entry,
-                actionOverride: entryActionOverrides[entry.id],
-                pageIndex: pageIndex,
-                allowAutoFallback: false,
-                priority: priority,
-                cacheGeneration: cacheGeneration
-            )
+            do {
+                output = try await executeCoalescedBookWorld(
+                    requestKey: requestKey,
+                    sourceAlias: source.alias,
+                    entry: entry,
+                    actionOverride: entryActionOverrides[entry.id],
+                    pageIndex: pageIndex,
+                    allowAutoFallback: false,
+                    priority: priority,
+                    cacheGeneration: cacheGeneration
+                )
+            } catch {
+                if error is CancellationError { throw error }
+                guard !Task.isCancelled else { throw CancellationError() }
+                if let mirror = await loadMirror(for: requestKey, source: source) {
+                    guard !Task.isCancelled, selectedSource?.alias == source.alias else { throw CancellationError() }
+                    return DiscoverEntryPage(items: mirror.items, canLoadMore: mirror.canLoadMore)
+                }
+                throw error
+            }
             bookWorldCache.store(output, for: requestKey, ifGeneration: cacheGeneration)
+            await recordMirrorAfterFreshOutput(output, for: requestKey, source: source)
         }
         try Task.checkCancellation()
         return DiscoverEntryPage(items: output.items, canLoadMore: canLoadMore(after: output))
@@ -1374,6 +1484,195 @@ final class DiscoverViewModel: ObservableObject {
         } catch {
             return nil
         }
+    }
+
+    // MARK: - 发现页旧页镜像（香色源）
+
+    func clearMirrorNotice() {
+        mirrorNotice = nil
+    }
+
+    /// 镜像匹配用的两组指纹：规则（rawJSON）与登录态 / 源变量 / 发现设置。
+    /// 仅因与镜像存储共用而放开读取，测试据此构造过期镜像。
+    func mirrorFingerprints(for source: StoredSource) -> (rule: String, auth: String) {
+        let settings = runtimeSettingsSnapshot(for: source)
+        let authParts = [
+            settings.sourceVariableDigest.base64EncodedString(),
+            settings.authLoginInfoDigest.base64EncodedString(),
+            settings.fallbackLoginInfoDigest.base64EncodedString(),
+            settings.loginHeaderDigest.base64EncodedString(),
+            settings.exploreInfoDigest.base64EncodedString(),
+            settings.xbsScriptSharingGrant ?? "",
+            settings.xbsReadingPreferencesGrant ?? "",
+            settings.xbsCopyCacheSignature ?? ""
+        ].joined(separator: "|")
+        return (Self.sha256Hex(source.rawJSON), Self.sha256Hex(authParts))
+    }
+
+    private static func sha256Hex(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 读旧页镜像；只镜像第一页，且只对香色源生效。
+    private func loadMirror(
+        for requestKey: DiscoverBookWorldRequestKey,
+        source: StoredSource
+    ) async -> DiscoverPageMirror? {
+        guard DiscoverPageMirrorCoordinator.supports(source), requestKey.pageIndex == 1 else { return nil }
+        return await mirrorCoordinator.mirror(
+            for: requestKey,
+            source: source,
+            fingerprints: mirrorFingerprints(for: source)
+        )
+    }
+
+    /// 正常请求成功后记下/更新镜像。
+    private func recordMirrorAfterFreshOutput(
+        _ output: FetchSourceBookWorldOutput,
+        for requestKey: DiscoverBookWorldRequestKey,
+        source: StoredSource
+    ) async {
+        guard DiscoverPageMirrorCoordinator.supports(source), requestKey.pageIndex == 1 else { return }
+        await mirrorCoordinator.recordFreshOutput(
+            output,
+            for: requestKey,
+            source: source,
+            fingerprints: mirrorFingerprints(for: source)
+        )
+    }
+
+    /// 把旧页镜像按“已缓存的首屏”上屏；后台校验成功前都算未校验状态，回到页面时会继续校验。
+    private func applyMirror(_ mirror: DiscoverPageMirror, loadKey: DiscoverLoadKey) {
+        replaceItems(with: mirror.items)
+        currentPage = 1
+        canLoadMore = mirror.canLoadMore
+        sourceResolution = mirror.sourceResolution
+        fallbackTrace = mirror.fallbackTrace
+        loadedEntryKey = loadKey
+        mirrorBackedLoadKey = loadKey
+        latestLoadHint = nil
+        errorMessage = nil
+    }
+
+    private func scheduleMirrorRevalidation(
+        for requestKey: DiscoverBookWorldRequestKey,
+        entry: DiscoverFilterEntry,
+        source: StoredSource,
+        loadKey: DiscoverLoadKey?,
+        loadToken: UUID?
+    ) {
+        guard DiscoverPageMirrorCoordinator.supports(source), requestKey.pageIndex == 1 else { return }
+        let request = DiscoverPageMirrorCoordinator.RevalidationRequest(
+            requestKey: requestKey,
+            entry: entry,
+            source: source,
+            actionOverride: entryActionOverrides[entry.id],
+            fingerprints: mirrorFingerprints(for: source)
+        )
+        let cacheGeneration = bookWorldCache.generation
+        mirrorCoordinator.scheduleRevalidation(
+            request: request,
+            isStillActive: { [weak self] in self?.selectedSource?.alias == source.alias },
+            onRevalidated: { [weak self] output, diff in
+                self?.applyMirrorRevalidation(
+                    output,
+                    diff: diff,
+                    requestKey: requestKey,
+                    entry: entry,
+                    loadKey: loadKey,
+                    loadToken: loadToken,
+                    cacheGeneration: cacheGeneration
+                )
+            },
+            onFailed: { [weak self] in
+                self?.handleMirrorRevalidationFailure(source: source, loadKey: loadKey, loadToken: loadToken)
+            }
+        )
+    }
+
+    /// 后台校验拿到可用的新结果（镜像已刷新）后：写入内存缓存，按差异与当前停留位置决定是否替换界面。
+    private func applyMirrorRevalidation(
+        _ output: FetchSourceBookWorldOutput,
+        diff: DiscoverPageDiff,
+        requestKey: DiscoverBookWorldRequestKey,
+        entry: DiscoverFilterEntry,
+        loadKey: DiscoverLoadKey?,
+        loadToken: UUID?,
+        cacheGeneration: Int
+    ) {
+        bookWorldCache.store(output, for: requestKey, ifGeneration: cacheGeneration)
+        if !diff.isEmpty {
+            // 精选 / 分类卡 / 榜单：重载 key 变化后各行重取，直接命中刚写入的新结果。
+            curatedReloadRevision &+= 1
+        }
+        if let loadKey, let loadToken {
+            guard activeLoadToken == loadToken,
+                  selectedEntry?.id == entry.id,
+                  loadedEntryKey == loadKey else {
+                return
+            }
+            if mirrorBackedLoadKey == loadKey {
+                mirrorBackedLoadKey = nil
+            }
+            guard !diff.isEmpty else { return }
+            if currentPage == 1, !isLoadingMore {
+                applyFirstPageOutput(output, entry: entry, loadKey: loadKey, wasCached: false, startedAt: nil)
+                mirrorNotice = nil
+            } else {
+                mirrorNotice = String(localized: "发现页有新内容，下拉刷新查看。")
+            }
+        } else {
+            guard !diff.isEmpty else { return }
+            // 校验由精选行发起、但经典列表也停在同一入口时，一并换上，避免列表还停在旧页。
+            let listKey = DiscoverLoadKey(sourceAlias: requestKey.sourceAlias, entry: entry)
+            if loadedEntryKey == listKey, mirrorBackedLoadKey == listKey,
+               activeRequestKey == requestKey, currentPage == 1, !isLoadingMore {
+                applyFirstPageOutput(output, entry: entry, loadKey: listKey, wasCached: false, startedAt: nil)
+                mirrorNotice = nil
+            }
+        }
+    }
+
+    private func handleMirrorRevalidationFailure(
+        source: StoredSource,
+        loadKey: DiscoverLoadKey?,
+        loadToken: UUID?
+    ) {
+        guard let loadKey, let loadToken,
+              activeLoadToken == loadToken,
+              selectedSource?.alias == source.alias,
+              loadedEntryKey == loadKey,
+              mirrorBackedLoadKey == loadKey else {
+            return
+        }
+        mirrorNotice = String(localized: "当前显示的是缓存内容，更新失败，下拉可刷新。")
+    }
+
+    private func cancelMirrorRevalidations() {
+        mirrorCoordinator.cancelAll()
+    }
+
+    /// 回到发现页时，若当前列表还是未校验的旧页镜像，继续后台校验（离开页面时该任务被取消过）。
+    private func resumeMirrorRevalidationIfNeeded() {
+        guard let loadKey = mirrorBackedLoadKey,
+              loadKey == loadedEntryKey,
+              let source = selectedSource,
+              source.alias == loadKey.sourceAlias,
+              DiscoverPageMirrorCoordinator.supports(source),
+              let entry = selectedEntry,
+              entry.id == loadKey.entryID,
+              entry.additionalFilters == loadKey.filters else {
+            return
+        }
+        let requestKey = DiscoverBookWorldRequestKey(sourceAlias: source.alias, entry: entry, pageIndex: 1)
+        guard !mirrorCoordinator.hasRevalidation(for: requestKey) else { return }
+        scheduleMirrorRevalidation(
+            for: requestKey,
+            entry: entry,
+            source: source,
+            loadKey: loadKey,
+            loadToken: activeLoadToken
+        )
     }
 
     @discardableResult
@@ -1729,10 +2028,7 @@ final class DiscoverViewModel: ObservableObject {
     }
 
     private func canLoadMore(after output: FetchSourceBookWorldOutput) -> Bool {
-        LegadoListPaginationPolicy.canContinue(
-            rawItemCount: output.items.count,
-            blocksAutomaticPagination: output.bookWorldParseDiagnostics?.blocksAutomaticPagination == true
-        )
+        DiscoverPageMirrorCoordinator.canLoadMore(after: output)
     }
 
     private func clearItems() {

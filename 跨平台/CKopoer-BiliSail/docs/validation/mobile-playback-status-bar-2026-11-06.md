@@ -56,3 +56,15 @@
 - 截图中系统时间、信号和电量覆盖了播放器自己的顶部信息。原流程先请求旋转，再切换系统栏。[Flutter 3.50.2](https://github.com/flutter/flutter/blob/7ba05ddf9b7af365a5d690bd7c42718d74a17a75/engine/src/flutter/shell/platform/darwin/ios/framework/Source/FlutterViewController.mm#L1905-L1914) 仅在隐藏偏好改变时通知 UIKit 刷新，重复请求沉浸模式可能不会触发刷新。
 - 参考 [PiliPlus 的全屏切换顺序](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/72422c23d816e7d0b227f43f8917b04a1e2c2dd2/lib/plugin/pl_player/controller.dart#L1514-L1532) 和 [Android 的前台恢复处理](../../android/app/src/main/kotlin/dev/bilisail/bilisail/MobileWindowHandler.kt)，[窗口服务](../../lib/core/platform/window_service.dart)在 iOS 上先隐藏或恢复系统栏，再请求对应方向。[iOS 根控制器](../../ios/Runner/SceneDelegate.swift)在旋转结束和场景重新激活时让 UIKit 重新读取 Flutter 的当前偏好。回调不保存进入全屏时的值，快速退出后也能恢复普通状态栏。视频、弹幕和控件安全区保持原布局。
 - [窗口服务测试](../../test/core/platform/window_service_test.dart)检查系统栏和方向的命令顺序。[原生侧回归](../../tool/test_ios_fullscreen.py)检查 storyboard 入口并用 Swift 替身模拟旋转、回到前台和延迟完成。真机仍需确认手动及转屏进入全屏、从控制中心返回时顶部只显示播放器信息，退出后系统状态栏恢复。
+
+### 系统栏仍然可见时的处理
+
+- 截图中播放控件已经收起，系统时间、信号和电量仍在。原实现没有核对系统栏是否隐藏，控件展开时也只按安全区定位。组件测试模拟顶部安全区为零且系统栏仍占 44 点，修复前播放器仍绘制自己的时钟。截图无法确定设备上系统栏滞留的具体诱因。
+- [iOS 根控制器](../../ios/Runner/SceneDelegate.swift)通过窗口通道接收全屏状态，播放全屏期间明确请求隐藏状态栏，退出后交回 Flutter。旋转、返回前台或原生页面关闭后重新应用当前偏好。布局和安全区变化后读取当前场景的 [UIStatusBarManager](https://developer.apple.com/documentation/uikit/uistatusbarmanager)，可见高度发生变化时通知播放器，发现系统栏出现时再请求一次隐藏。
+- [全屏状态栏适配](../../lib/core/presentation/mobile_playback_status_bar.dart)按界面缩放换算系统栏高度，与顶部安全区取较大值。系统栏可见时[播放器顶栏](../../lib/features/playback/presentation/playback_panel.dart)省略时钟和电量，隐藏后恢复。视频和弹幕保持原位置。[组件测试](../../test/features/playback/playback_panel_test.dart)覆盖两种高度分别变化和画面复用。Swift 替身覆盖快速退出、延迟回调及系统栏持续可见，未在 iOS 真机验证系统合成。
+
+### iOS 不同显示状态复查
+
+- 听视频和播放失败时使用单独的顶栏。模拟系统栏高 44 点、顶部安全区为零，两个返回键顶边原先分别在第 4 点和第 6 点。[全屏路由的状态栏适配](../../lib/core/presentation/mobile_playback_status_bar.dart)现在统一补足顶部安全区，供普通控件和 `SafeArea` 使用。状态栏隐藏时不保留额外间距。
+- iPad 浅色主题全屏播放视频时使用浅色图标。普通播放和浏览页继续跟随主题。[图片预览](../../lib/shared/ui/image_viewer.dart)覆盖黑色播放页时按预览背景设置图标明暗，关闭后恢复播放页样式。
+- [工作区测试](../../test/core/presentation/mobile_playback_status_bar_test.dart)检查视频、影视、课程、Story、直播、离线、精选底栏和返回浏览页。[播放器测试](../../test/features/playback/playback_panel_test.dart)覆盖锁定后失去及恢复焦点、全屏退出、应用内小窗与还原、听视频和失败重试入口。[图片预览测试](../../test/features/image_viewer/image_viewer_system_ui_test.dart)检查打开和关闭时的状态栏样式。iOS [未启用 DLNA 投屏](../../lib/core/platform/casting_support.dart)。系统画中画、控制中心和旋转过程的实际显示仍需真机验收。

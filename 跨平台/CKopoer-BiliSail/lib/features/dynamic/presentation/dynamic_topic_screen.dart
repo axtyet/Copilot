@@ -5,6 +5,7 @@ import '../../../core/presentation/workspace_activity.dart';
 import '../../../domain/app_failure.dart';
 import '../../../domain/user.dart';
 import '../../../domain/video.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/network_avatar.dart';
 import '../../../shared/ui/page_toolbar.dart';
 import '../../../shared/ui/playback_navigation.dart';
@@ -17,6 +18,7 @@ import '../../auth/application/auth_controller.dart';
 import '../domain/dynamic_composer_repository.dart';
 import '../../../shared/ui/paged_scroll_viewport.dart';
 import '../../../shared/ui/sliver_dynamic_post_list.dart';
+import '../../../shared/ui/sliver_bottom_inset.dart';
 import '../../../shared/ui/state_view.dart';
 import '../../../shared/ui/video_card.dart';
 import '../application/dynamic_topic_controller.dart';
@@ -196,10 +198,11 @@ class DynamicTopicScreen extends ConsumerWidget {
                                 creator,
                                 const SizedBox(height: 10),
                               ],
-                              Text(
-                                detail?.name ?? '话题',
-                                style: theme.textTheme.headlineSmall?.copyWith(
-                                  fontWeight: FontWeight.bold,
+                              ContentTransition.arrival(
+                                child: Text(
+                                  detail?.name ?? '话题',
+                                  style: theme.textTheme.headlineSmall
+                                      ?.copyWith(fontWeight: FontWeight.bold),
                                 ),
                               ),
                               if (detail != null) ...[
@@ -339,6 +342,7 @@ class DynamicTopicScreen extends ConsumerWidget {
                         ),
                       ),
                     ),
+                  const SliverBottomInset(),
                 ],
               ),
             ),

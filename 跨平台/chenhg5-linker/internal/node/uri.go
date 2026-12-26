@@ -432,6 +432,12 @@ func parseStdURI(raw, typ string) (*Node, error) {
 
 	// TLS.
 	security := q.Get("security")
+	if (security == "tls" || security == "reality") && !TakesTLS(typ) {
+		if typ == TypeSOCKS {
+			return nil, unsupported(SkipTLS, "socks link is over TLS, which Linker can't connect with")
+		}
+		security = "" // ssh, wireguard: not over TLS
+	}
 	tlsOn := security == "tls" || security == "reality" ||
 		typ == TypeHysteria2 || typ == TypeHysteria || typ == TypeTUIC || typ == TypeAnyTLS ||
 		(typ == TypeTrojan && security != "none") ||
@@ -445,6 +451,14 @@ func parseStdURI(raw, typ string) (*Node, error) {
 		}
 		if a := q.Get("alpn"); a != "" {
 			t.ALPN = strings.Split(a, ",")
+		}
+		// A pinned certificate: Hysteria 2's pinSHA256, Xray's pcs (a
+		// comma-separated list; the first SHA-256 is kept).
+		for _, s := range strings.Split(firstNonEmpty(q.Get("pinSHA256"), q.Get("pcs")), ",") {
+			if pin, ok := CertSHA256Of(s); ok {
+				t.CertSHA256 = pin
+				break
+			}
 		}
 		if e := q.Get("ech"); e != "" {
 			t.ECH = &ECH{Enabled: true}

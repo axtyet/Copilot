@@ -30,6 +30,63 @@ final class ThemeIndependenceTests: XCTestCase {
         XCTAssertFalse(ReaderThemeOption.option(forStorageIndex: 20).isDark)
     }
 
+    func testRetiredPapersFallBackToRemainingDayAndNightPapers() {
+        XCTAssertEqual(ReaderThemeOption.yelanPaperIDs,
+                       [ReaderThemeOption.yelanPaperID, ReaderThemeOption.yelanNightID])
+        XCTAssertEqual(ReaderThemeOption.option(forStorageIndex: 22).id, ReaderThemeOption.yelanPaperID)
+        XCTAssertEqual(ReaderThemeOption.option(forStorageIndex: 24).id, ReaderThemeOption.yelanNightID)
+        for index in [13, 14, 16, 17, 18, 23] {
+            let option = ReaderThemeOption.option(forStorageIndex: index)
+            XCTAssertEqual(option.id, ReaderThemeOption.yelanPaperID, "\(index)")
+            XCTAssertFalse(option.isDark, "\(index)")
+        }
+        for index in [15, 19, 25] {
+            let option = ReaderThemeOption.option(forStorageIndex: index)
+            XCTAssertEqual(option.id, ReaderThemeOption.yelanNightID, "\(index)")
+            XCTAssertTrue(option.isDark, "\(index)")
+        }
+        XCTAssertEqual(ReaderThemeOption.option(forStorageIndex: 999).id, ReaderThemeOption.presets[0].id)
+        let retired = [
+            "theme_dengxia_paper", "theme_clear_landscape", "theme_dengxia_night", "theme_dengxia_bamboo",
+            "theme_dengxia_celadon", "theme_dengxia_letter", "theme_dengxia_ink", "theme_yelan_lamp", "theme_yelan_ink"
+        ]
+        XCTAssertTrue(ReaderThemeOption.presets.allSatisfy { !retired.contains($0.id) })
+        XCTAssertEqual(Set(ReaderThemeOption.presets.map(\.storageIndex)).count, ReaderThemeOption.presets.count)
+
+        let library = ReaderAppearanceLibrary.shared
+        let retiredNight = library.legacyClassification(of: 15)
+        XCTAssertTrue(retiredNight.isDark)
+        XCTAssertNil(retiredNight.paletteIndex)
+        XCTAssertEqual(retiredNight.wallpaperIndex, ReaderThemeOption.yelanNightIndex)
+        let retiredDay = library.legacyClassification(of: 13)
+        XCTAssertFalse(retiredDay.isDark)
+        XCTAssertNil(retiredDay.paletteIndex)
+        XCTAssertEqual(retiredDay.wallpaperIndex, ReaderThemeOption.yelanPaperIndex)
+        XCTAssertEqual(library.legacyClassification(of: 24).wallpaperIndex, ReaderThemeOption.yelanNightIndex)
+        XCTAssertEqual(library.legacyClassification(of: 21).paletteIndex, 21)
+        XCTAssertEqual(library.legacyClassification(of: 21).wallpaperIndex, nil)
+    }
+
+    #if canImport(UIKit)
+    func testFramedSwatchThumbnailsUseInteriorOnly() throws {
+        let library = ReaderAppearanceLibrary.shared
+        // 羊皮纸(3)、舒适(9)、护眼绿(1)、烟灰(10)：100×100 圆角色块图标只取 72×72 的内部色块铺满预览格。
+        for index in [3, 9, 1, 10] {
+            let option = ReaderThemeOption.option(forStorageIndex: index)
+            XCTAssertTrue(option.isFramedSwatch, option.title)
+            let image = try XCTUnwrap(library.thumbnailImage(for: option), option.title)
+            XCTAssertEqual(image.cgImage?.width, 72, option.title)
+            XCTAssertEqual(image.cgImage?.height, 72, option.title)
+        }
+        // 夜间仍是 1-bit 占位纹，整张 120×120 用作缩略图，不做裁剪。
+        let nightOption = ReaderThemeOption.option(forStorageIndex: 11)
+        XCTAssertFalse(nightOption.isFramedSwatch)
+        let night = try XCTUnwrap(library.thumbnailImage(for: nightOption))
+        XCTAssertEqual(night.cgImage?.width, 120)
+        XCTAssertEqual(night.cgImage?.height, 120)
+    }
+    #endif
+
     func testSkinSwitchLeavesDayNightAndCustomPaperAlone() throws {
         let suite = "ThemeIndependence.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -103,9 +160,9 @@ final class ThemeIndependenceTests: XCTestCase {
             defaults.removePersistentDomain(forName: suite)
         }
         let preferences = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
-        preferences.autoDarkMode = false
+        preferences.setAutoDarkMode(false, systemIsDark: false)
         preferences.themeIndex = 20
-        preferences.preferredNightThemeIndex = 21
+        XCTAssertTrue(preferences.applyColorThemeSelection(index: 21, isDark: true, customID: nil, clearsWallpaper: false))
         let library = ReaderAppearanceLibrary.shared
         for theme in AppTheme.builtins {
             AppTheme.current = theme

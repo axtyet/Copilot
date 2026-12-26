@@ -7,14 +7,15 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/network/api_requests.dart';
 import '../../../domain/app_failure.dart';
 import '../../../domain/playback_mode.dart';
+import '../../../domain/video_continuation.dart';
 import '../../../domain/video.dart';
 import '../../../shared/ui/playback_page_commands.dart';
 import '../../../shared/ui/state_view.dart';
 import '../../feed/application/watch_later_removal_controller.dart';
 import '../../playback/domain/casting.dart';
+import '../application/continuous_video_playback.dart';
 import '../application/playback_queue_controller.dart';
 import '../application/video_controller.dart';
-import '../application/video_extras_controller.dart';
 import '../domain/video_playback_sequence.dart';
 import '../domain/video_queue_order.dart';
 import '../domain/watch_later_queue.dart';
@@ -138,6 +139,7 @@ final class _VideoCastingSequence {
         _queue(
           ref,
           id,
+          current,
         )?.items.where((item) => item.video.id == id).firstOrNull?.video.title;
     return title == null
         ? null
@@ -168,8 +170,8 @@ final class _VideoCastingSequence {
   bool _canPick(CastMediaRequest current) {
     final id = _videoId(current);
     if (id == null || !isActive()) return false;
-    final queue = _queue(ref, id);
-    if (originalQueue != null) {
+    final queue = _queue(ref, id, current);
+    if (originalQueue != null && !current.leftPlaybackQueue) {
       final currentParts =
           _cached(id)?.parts.length ??
           queue?.items
@@ -196,9 +198,11 @@ final class _VideoCastingSequence {
 
   WatchLaterQueue? _queue(
     WidgetRef reader,
-    VideoId current, {
+    VideoId current,
+    CastMediaRequest request, {
     bool watch = false,
   }) {
+    if (request.leftPlaybackQueue) return null;
     final original = originalQueue;
     if (original == null || original.sessionEpoch != cache._epoch) return null;
     final provider = playbackQueueProvider(original.id);
@@ -241,8 +245,9 @@ final class _VideoCastingSequence {
     WidgetRef reader,
     CastMediaRequest current,
     VideoSequenceTarget target,
-    bool Function() active,
-  ) async {
+    bool Function() active, {
+    bool leaveQueue = false,
+  }) async {
     if (!active()) return null;
     final detail = await _detail(reader, target.id);
     if (!active()) return null;
@@ -261,6 +266,7 @@ final class _VideoCastingSequence {
         quality: current.quality,
         speed: current.speed,
         danmakuEnabled: current.danmakuEnabled,
+        leftPlaybackQueue: leaveQueue || current.leftPlaybackQueue,
       ),
       title: _partTitle(detail.summary.title, detail.parts, part.cid),
     );
@@ -270,7 +276,7 @@ final class _VideoCastingSequence {
     CastMediaRequest current, {
     required PlaybackMode mode,
     required bool continuousPlayback,
-    required bool continuousRelatedPlayback,
+    required VideoContinuation videoContinuation,
     required bool Function() isCurrent,
   }) async {
     final id = _videoId(current);
@@ -280,10 +286,9 @@ final class _VideoCastingSequence {
     if (id == null ||
         cid == null ||
         !active() ||
-        (!loop && mode != PlaybackMode.continuous) ||
         (!loop &&
-            !continuousPlayback &&
-            (!continuousRelatedPlayback || originalQueue != null))) {
+            (mode != PlaybackMode.continuous ||
+                videoContinuation.enabled.isEmpty))) {
       return null;
     }
     try {
@@ -294,12 +299,34 @@ final class _VideoCastingSequence {
         return null;
       }
       cache._remember(video);
-      var queue = _queue(ref, id);
-      if (originalQueue != null && queue == null) return null;
+      final inQueue = originalQueue != null && !current.leftPlaybackQueue;
+      var queue = _queue(ref, id, current);
+      if (inQueue && queue == null) return null;
       final collection = _collection(video);
       final reverseCollection =
           reversedPlaybackCollectionId != null &&
           reversedPlaybackCollectionId == collection?.id;
+      if (!loop) {
+        final result = await nextContinuousVideo(
+          ref,
+          video,
+          cid,
+          preferences: videoContinuation,
+          isCurrent: active,
+          readQueue: inQueue ? () => _queue(ref, id, current) : null,
+          queueSequence: queueSequence,
+          collection: collection,
+          reverseCollection: reverseCollection,
+        );
+        if (result == null || !active()) return null;
+        return await _resolve(
+          ref,
+          current,
+          result.target,
+          active,
+          leaveQueue: result.leaveQueue,
+        );
+      }
       VideoSequenceTarget? adjacent() => adjacentVideoSource(
         video,
         cid,
@@ -322,12 +349,11 @@ final class _VideoCastingSequence {
             .prepareAdjacent(id, 1, sequence: queueSequence);
         if (!active()) return null;
         _checkPageResult(queue.id, direction);
-        queue = _queue(ref, id);
+        queue = _queue(ref, id, current);
         if (queue == null) return null;
         target = adjacent();
       }
-      if (target != null && !loop && !continuousPlayback) return null;
-      if (target == null && loop) {
+      if (target == null) {
         if (queue != null && queue.hasPageInDirection(direction)) return null;
         if (queue != null && queue.hasPageInDirection(-direction)) {
           final provider = playbackQueueProvider(queue.id);
@@ -336,7 +362,7 @@ final class _VideoCastingSequence {
               .prepareFirst(id, reversed: direction < 0);
           if (!active()) return null;
           _checkPageResult(queue.id, direction);
-          queue = _queue(ref, id);
+          queue = _queue(ref, id, current);
           if (queue == null) return null;
         }
         target = firstVideoSource(
@@ -346,29 +372,6 @@ final class _VideoCastingSequence {
           queueSequence: queueSequence,
           reverseCollection: reverseCollection,
         );
-      }
-      if (target == null &&
-          !loop &&
-          originalQueue == null &&
-          continuousRelatedPlayback) {
-        final provider = filteredRelatedVideosProvider(id);
-        final subscription = ref.listenManual(provider, (_, _) {});
-        try {
-          final videos = await ref
-              .read(provider.future)
-              .timeout(
-                const Duration(seconds: 25),
-                onTimeout: () => throw const AppFailure(
-                  AppFailureKind.timeout,
-                  '相关视频加载超时，已停止连续播放',
-                ),
-              );
-          if (!active()) return null;
-          final related = videos.where((item) => item.id != id).firstOrNull;
-          if (related != null) target = (id: related.id, cid: null);
-        } finally {
-          subscription.close();
-        }
       }
       return target == null
           ? null
@@ -454,7 +457,7 @@ final class _CastingVideoPickerState
     }
     var video = sequence._cached(id);
     final cid = widget.current.cid;
-    final queue = sequence._queue(ref, id, watch: true);
+    final queue = sequence._queue(ref, id, widget.current, watch: true);
     if (video == null && (queue == null || queue.indexOf(id) >= 0)) {
       final provider = videoDetailProvider(id);
       final detail = ref.watch(provider);
@@ -517,7 +520,7 @@ final class _CastingVideoPickerState
     if (video == null ||
         selected == null ||
         video.isInteractive ||
-        sequence.originalQueue != null) {
+        (sequence.originalQueue != null && !widget.current.leftPlaybackQueue)) {
       return const StateView.empty(message: '没有可供投屏的选集');
     }
     final collection = sequence._collection(video);

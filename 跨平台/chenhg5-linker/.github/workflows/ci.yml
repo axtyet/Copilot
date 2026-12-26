@@ -4,6 +4,15 @@ on:
   push:
     branches: [main]
   pull_request:
+    # A pull request that only changes docs runs nothing: each run takes
+    # macOS machines, which are few and shared by every pull request.
+    # SKILL.md is built into linker and tested, so it still counts. Pushes
+    # to main still run everything.
+    paths:
+      - "**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "internal/skill/SKILL.md"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -50,6 +59,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        shell: bash
+        run: sh scripts/go-retry.sh modules
       - name: Desktop proxy tools (Linux system proxy tests use the real gsettings and kwriteconfig)
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends gsettings-desktop-schemas kde-cli-tools
@@ -72,6 +84,9 @@ jobs:
       - name: codesign retry wrapper (scripts/codesign.sh, with a fake codesign)
         if: runner.os != 'Windows'
         run: sh scripts/codesign-test.sh
+      - name: go retry wrapper (scripts/go-retry.sh, with a fake go)
+        if: runner.os != 'Windows'
+        run: sh scripts/go-retry-test.sh
       - name: Vet
         shell: bash
         run: make vet
@@ -99,6 +114,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        shell: bash
+        run: sh scripts/go-retry.sh modules
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -144,6 +162,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        shell: bash
+        run: sh scripts/go-retry.sh modules
       - run: make cross VERSION=v1.2.3
       - name: Verify Windows CLI and app resources (amd64, arm64)
         run: |
@@ -178,6 +199,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        shell: bash
+        run: sh scripts/go-retry.sh modules
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -256,6 +280,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        shell: bash
+        run: sh scripts/go-retry.sh modules
       - uses: actions/download-artifact@v4
         with:
           name: Linker-android-debug
@@ -300,6 +327,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        shell: bash
+        run: sh scripts/go-retry.sh modules
       - name: Enhanced mode end to end
         run: make tun-e2e TUN_E2E_DIR="$RUNNER_TEMP/tun-e2e"
       - name: Make logs readable
@@ -328,6 +358,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        shell: bash
+        run: sh scripts/go-retry.sh modules
       - name: Build packages (arm64, armv7, amd64)
         run: make openwrt OPENWRT_APK=required
       - name: Test packages
@@ -352,6 +385,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        shell: bash
+        run: sh scripts/go-retry.sh modules
       - name: Router mode and desktop gateway mode end to end
         run: make gateway-e2e GATEWAY_E2E_DIR="$RUNNER_TEMP/gateway-e2e"
       - name: Make logs readable
@@ -378,6 +414,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        shell: bash
+        run: sh scripts/go-retry.sh modules
       - name: Linux server end to end
         run: make server-e2e SERVER_E2E_DIR="$RUNNER_TEMP/server-e2e"
       - name: Make logs readable
@@ -400,6 +439,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        shell: bash
+        run: sh scripts/go-retry.sh modules
       - name: Build Linker.app
         run: make app
       - name: Build and mount the LZMA DMG
@@ -432,6 +474,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        shell: bash
+        run: sh scripts/go-retry.sh modules
       - name: Shared texts match the desktop's
         run: node ios/scripts/strings-from-i18n.mjs --check
       - name: Install XcodeGen
@@ -465,6 +510,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        shell: bash
+        run: sh scripts/go-retry.sh modules
       - name: GTK 4, WebKitGTK 6.0 and a virtual display
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus x11-apps imagemagick desktop-file-utils rpm
       - name: Build

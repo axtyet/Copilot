@@ -92,6 +92,11 @@
     <string name="quality_ok">Connection is OK</string>
     <string name="quality_slow">Connection is slow</string>
     <string name="quality_down">Not reachable</string>
+    <string name="quality_timeout">Timed out</string>
+    <string name="delay_refused">Connection refused</string>
+    <string name="delay_dns">Could not find the server (DNS)</string>
+    <string name="delay_tls">TLS handshake failed</string>
+    <string name="delay_closed">The server closed the connection</string>
     <string name="latency_ms">%1$s ms</string>
     <string name="all">All</string>
     <string name="lines_subtitle">Pick where your traffic goes out. Closer usually means faster.</string>
@@ -239,6 +244,11 @@
     <string name="pol_detail_ms">Average time (ms) when it worked: %1$s.</string>
     <string name="pol_detail_no_ms">Nothing has worked recently, so there is no average time.</string>
     <string name="pol_last_switch">%1$s: %2$s → %3$s</string>
+    <string name="pol_first_pick">%1$s: chose %2$s</string>
+    <string name="pol_first_health">it answered the health check first</string>
+    <string name="pol_first_connect">it was first to connect at start</string>
+    <string name="pol_switch_tested">%1$s was not tested yet; %2$s tested good</string>
+    <string name="pol_switch_speed_test">%1$s was fastest in a speed test</string>
     <string name="pol_switch_better">%1$s scored clearly better than %2$s</string>
     <string name="pol_switch_down_check">%1$s was down: its health check failed</string>
     <string name="pol_switch_down">%1$s was down</string>

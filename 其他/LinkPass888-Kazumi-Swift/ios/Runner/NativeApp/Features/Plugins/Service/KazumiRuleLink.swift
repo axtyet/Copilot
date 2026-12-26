@@ -1,14 +1,3 @@
-//
-//  KazumiRuleLink.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/utils/encoding.dart 的 kazumi:// 规则链接编解码。
-//
-//  链接形如 `kazumi://<base64(utf8(json))>`，可能被聊天软件换行包裹或被 URI
-//  handler 百分号编码，因此解码时先 percent-decode、去空白，再兼容 URL-safe
-//  Base64 与缺失的 padding。
-//
-
 import Foundation
 
 struct KazumiRuleLinkSegment: Sendable {
@@ -33,7 +22,6 @@ enum KazumiRuleLinkError: Error, LocalizedError, Sendable {
 }
 
 enum KazumiRuleLink {
-    /// 与 Dart 的 `RegExp(r'kazumi:(?://)?', caseSensitive: false)` 一致。
     private static let schemePattern = try! NSRegularExpression(
         pattern: "kazumi:(?://)?",
         options: [.caseInsensitive]
@@ -43,7 +31,6 @@ enum KazumiRuleLink {
         "kazumi://" + Data(json.utf8).base64EncodedString()
     }
 
-    /// 找出输入中所有规则链接片段（payload 到下一个链接或字符串末尾）。
     static func segments(in input: String) -> [KazumiRuleLinkSegment] {
         let range = NSRange(input.startIndex..<input.endIndex, in: input)
         let matches = schemePattern.matches(in: input, options: [], range: range)
@@ -66,10 +53,6 @@ enum KazumiRuleLink {
         return segments
     }
 
-    /// 解码 `kazumi://...` 形式的链接为 JSON 文本。
-    ///
-    /// 为了兼容聊天软件把 `+` 转成空格、或把链接换行包裹的情况，先做
-    /// percent-decode，再在一次扫描中去掉空白并把空格还原为 `+`。
     static func decode(_ link: String) throws -> String {
         let input = link.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let match = schemePattern.firstMatch(
@@ -106,7 +89,6 @@ enum KazumiRuleLink {
         return json
     }
 
-    /// 对应 Dart 的 `base64.normalize`：补齐 padding，非法长度直接判失败。
     private static func normalizeBase64(_ value: String) -> String? {
         var normalized = value
         if normalized.count % 4 != 0 {

@@ -8,17 +8,26 @@ class TelevisionFocusOutline extends StatefulWidget {
   const TelevisionFocusOutline({
     super.key,
     required this.enabled,
+    this.animate = false,
     required this.child,
   });
   final bool enabled;
+  final bool animate;
   final Widget child;
 
   @override
   State<TelevisionFocusOutline> createState() => _OutlineState();
 }
 
-class _OutlineState extends State<TelevisionFocusOutline> {
+class _OutlineState extends State<TelevisionFocusOutline>
+    with SingleTickerProviderStateMixin {
   final _repaint = ValueNotifier(0);
+  late final _tint = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 90),
+    value: 1,
+  );
+  Duration? _lastFocus;
   final _canvas = GlobalKey();
   RenderBox? _target;
   Rect? _painted;
@@ -63,6 +72,11 @@ class _OutlineState extends State<TelevisionFocusOutline> {
   @override
   void didUpdateWidget(TelevisionFocusOutline oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate && !widget.animate ||
+        oldWidget.enabled && !widget.enabled) {
+      _lastFocus = null;
+      _tint.value = 1;
+    }
     if (oldWidget.enabled == widget.enabled) return;
     if (widget.enabled) {
       FocusManager.instance.addListener(_changed);
@@ -77,12 +91,13 @@ class _OutlineState extends State<TelevisionFocusOutline> {
 
   void _changed() {
     _target = null;
+    if (widget.animate && !_tint.isCompleted) _tint.value = 1;
     _repaint.value++;
     final focus = FocusManager.instance.primaryFocus;
     if (focus == null || focus is FocusScopeNode || !focus.canRequestFocus) {
       return;
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((now) {
       final target = focus.context;
       if (!mounted ||
           !widget.enabled ||
@@ -95,6 +110,15 @@ class _OutlineState extends State<TelevisionFocusOutline> {
       final object = target.findRenderObject();
       if (object is RenderBox && object.attached && object.hasSize) {
         _target = object;
+        if (widget.animate) {
+          final previous = _lastFocus;
+          _lastFocus = now;
+          // A held D-pad key must not leave a trail of moving focus fills.
+          if (previous == null ||
+              now - previous > const Duration(milliseconds: 150)) {
+            _tint.forward(from: 0);
+          }
+        }
         if (!_tracking) _track(Duration.zero);
         if (target.findAncestorWidgetOfExactType<TelevisionGridCell>() !=
             null) {
@@ -141,12 +165,14 @@ class _OutlineState extends State<TelevisionFocusOutline> {
   void dispose() {
     FocusManager.instance.removeListener(_changed);
     _repaint.dispose();
+    _tint.dispose();
     super.dispose();
   }
 }
 
 class _FocusPainter extends CustomPainter {
-  _FocusPainter(this.owner) : super(repaint: owner._repaint);
+  _FocusPainter(this.owner)
+    : super(repaint: Listenable.merge([owner._repaint, owner._tint]));
   final _OutlineState owner;
 
   @override
@@ -161,6 +187,16 @@ class _FocusPainter extends CustomPainter {
       rect.inflate(1),
       const Radius.circular(10),
     );
+    if (owner.widget.animate &&
+        !owner._tint.isCompleted &&
+        rect.width * rect.height < size.width * size.height * .25) {
+      canvas.drawRRect(
+        frame,
+        Paint()
+          ..color = const Color(0xFFFFDF68)
+              .withValues(alpha: .10 * (1 - owner._tint.value)),
+      );
+    }
     final pen = Paint()..style = PaintingStyle.stroke;
     canvas.drawRRect(
       frame,

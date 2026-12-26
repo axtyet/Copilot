@@ -1,12 +1,3 @@
-//
-//  PlayerScreen+PlayerArea.swift
-//  Kazumi
-//
-//  从 PlayerScreen.swift 机械搬移：播放区几何口径、播放器
-//  区域、手势表面与拖动手势、弹幕样式与视频表面。drawable
-//  尺寸与转场耦合处只搬移，时序数值条件一行未改。
-//
-
 import AVFoundation
 import AVKit
 import MediaPlayer
@@ -14,8 +5,6 @@ import SwiftUI
 import UIKit
 
 extension PlayerScreen {
-    /// 全屏态在外层统一忽略四边容器安全区（防止自定义 `Layout` 无法向上穿透安全区导致顶部被残留内缩下推）；
-    /// 非全屏一律保留系统安全区（含 Duo 右侧竖栏与底部 Home 指示区）。
     var ignoresWindowEdges: Bool {
         isFullscreen
     }
@@ -43,7 +32,6 @@ extension PlayerScreen {
         return playback.aspectRatioMode.frameAspectRatio
     }
 
-    /// SF Symbols 尺度与热区基准：常驻工具栏统一保持原版 18pt .medium，主播放键宽栏 20pt。
     var isWideToolbar: Bool {
         isFullscreen || surfaceWidth >= 600
     }
@@ -66,18 +54,11 @@ extension PlayerScreen {
             : portraitSafeInsetsSnapshot
     }
 
-    /// 顶栏首行顶部内边距：
-    /// - 非全屏：保持 `playerTopInset = 6`（安全区由外层自动避让）；
-    /// - 全屏：扣除顶栏 `44pt` 热区内 `18pt` 图标/标题上方的 `13pt` 透明内衬与底栏 `33pt` 弹幕框下方的 `5.5pt` 内衬差值（约 `7pt`），
-    ///   使顶栏可见元素距屏幕上缘的视觉留白与底栏可见元素距屏幕下缘严格一致。
     var effectiveTopBarPadding: CGFloat {
         guard isFullscreen else { return Self.playerTopInset }
         return max(8, fullscreenBottomPadding - 7)
     }
 
-    /// 控制层（顶栏、底栏、左右锁屏与截图键）左侧安全内边距：
-    /// - 就地全屏（Duo / iPad）：系统状态栏与侧边竖栏均已隐藏，无需避让竖栏，仅留 `28pt` 避开屏幕圆角；
-    /// - 手机横屏全屏：完整避开灵动岛安全区且距物理左缘不少于 `28pt`。
     var controlLeadingPadding: CGFloat {
         guard isFullscreen else { return 16 }
         if usesInlineFullscreen { return 28 }
@@ -89,9 +70,6 @@ extension PlayerScreen {
         return max(28, safeLeading + 16)
     }
 
-    /// 控制层右侧安全内边距：
-    /// - 就地全屏（Duo / iPad）：全屏态右侧系统竖栏已隐藏，不再沿用非全屏竖栏内缩，统一留 `28pt` 避开屏幕圆角；
-    /// - 手机横屏全屏：避开右侧灵动岛安全区且距物理右缘不少于 `28pt`。
     var controlTrailingPadding: CGFloat {
         guard isFullscreen else { return 16 }
         if usesInlineFullscreen { return 28 }
@@ -103,31 +81,22 @@ extension PlayerScreen {
         return max(28, safeTrailing + 16)
     }
 
-    /// 全屏底栏距物理窗口下缘的安全内边距：避开底部 Home 指示条安全区且不少于 `16pt`。
     var fullscreenBottomPadding: CGFloat {
         max(16, max(containerInsets.bottom, sameOrientationSafeSnapshot.bottom))
     }
 
-    /// 当前控制栏可见时顶栏占用的总高度（供弹幕顶距避让计算）。
     var activeTopBarOccupiedHeight: CGFloat {
         controlsShown ? (effectiveTopBarPadding + 44) : 0
     }
 
-    /// 画面：16:9（或 4:3）画面本身，控制层压在它上面。
-    /// 竖屏里这条就是页面最上面那一块；宽形态两栏时位于左栏顶部；全屏时铺满窗口。
     @ViewBuilder
     func playerArea(_ controller: PlayerController) -> some View {
         ZStack {
             interactiveSurface(controller)
 
-            // 截图那一下的取景框（Colo 3667 的规格）：压在画面上、控制层之下。
-            // 常驻不条件插入，进度靠视图的 Animatable 插值逐帧画；
-            // 进度 0 时不透明度为 0 看不见。
             ScreenshotFlashView(progress: feedback.screenshotFlash)
                 .allowsHitTesting(false)
 
-            // 加载符号：一颗系统圈 + 下面一行网速（LP 4810）；播放/暂停气泡居中显示时暂隐免得重叠。
-            // 拆到独立子视图里读 surface 的加载字段，网速每 250ms 更新不再重算整页 body。
             PlayerLoadingHUDOverlay(
                 surface: surface,
                 isPlayPauseHUDVisible: gesture.playPauseHUD != nil,
@@ -176,6 +145,9 @@ extension PlayerScreen {
                     toolbarHitSize: toolbarHitSize,
                     l1SymbolSize: l1SymbolSize,
                     l2SymbolSize: l2SymbolSize,
+                    pictureInPictureActive: pictureInPictureActive,
+                    pictureInPictureSupported: AVPictureInPictureController.isPictureInPictureSupported()
+                        && settings.hardwareDecodeMode == .videotoolboxCopy,
                     l2ComplexSymbolSize: l2ComplexSymbolSize,
                     leadingPadding: controlLeadingPadding,
                     trailingPadding: controlTrailingPadding,
@@ -192,6 +164,7 @@ extension PlayerScreen {
                     },
                     onOpenSheet: openSheet,
                     onHandleDanmakuButton: handleDanmakuButton,
+                    onTogglePictureInPicture: toggleManualPictureInPicture,
                     onApplyCollectType: applyCollectType,
                     onStartSleepTimer: { startSleepTimer(minutes: $0) },
                     onCancelSleepTimer: cancelSleepTimer,
@@ -232,7 +205,6 @@ extension PlayerScreen {
             }
             .ignoresSafeArea(.container, edges: videoIgnoredSafeAreaEdges)
 
-            // 仅播放/暂停 HUD 置于画面正中央；其余手势/跳转/超分/倍速/状态提示保持在画面上 1/4 高度。
             if let gestureHUD = gesture.gestureHUD {
                 PlayerHUDQuarterContainer { PlayerGestureHUDView(hud: gestureHUD) }
             } else if let seekHUD = gesture.seekHUD {
@@ -255,7 +227,6 @@ extension PlayerScreen {
                     .transition(.opacity)
             }
 
-            // 片头片尾跳过胶囊（§7）：随控制栏显隐平滑避让底栏，收起时沉降回右下安全区。
             if skipPill.isVisible {
                 SkipSegmentPillView(model: skipPill)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
@@ -278,15 +249,12 @@ extension PlayerScreen {
                 .transition(.opacity)
             }
         }
-        // 锁定控制层与 HUD 动态字号上限（§5），防止超大无障碍字号撑破固定画幅工具栏。
         .dynamicTypeSize(...DynamicTypeSize.large)
-        // 画面、控制栏、HUD 这一层强制深色（LP 2026-11-06）：玻璃按深色渲染，不跟系统浅色走。
         .environment(\.colorScheme, .dark)
         .modifier(PlayerBoxModifier(fillsWindow: isFullscreen,
                                     aspectRatio: boxAspectRatio))
         .ignoresSafeArea(.container, edges: videoIgnoredSafeAreaEdges)
         .background(Color.black)
-        // MPVolumeView 得在视图树里，才拿得到它内部的音量滑杆。
         .background(
             SystemVolumeHost()
                 .frame(width: 1, height: 1)
@@ -325,8 +293,6 @@ extension PlayerScreen {
             }
             .modifier(
                 SurfaceTouchGesturesModifier(
-                    // 锁屏态即使还没拿到播放地址（解析中 / 解析失败）也要能点画面
-                    // 唤出解锁钮：控制层里那层透明的点按拦截已经去掉，统一走 handleSurfaceTap。
                     isEnabled: controller.playbackURL != nil || feedback.isLocked,
                     isSurfaceLocked: feedback.isLocked,
                     width: gestureWidth,
@@ -361,7 +327,6 @@ extension PlayerScreen {
         allowsVerticalAdjust: Bool
     ) -> some Gesture {
         DragGesture(
-            // 拖动被禁用时把起手距离设成不可达：手势类型不变，不会重建画面里的 mpv。
             minimumDistance: allowsDrag ? Self.directionLockThreshold : .greatestFiniteMagnitude,
             coordinateSpace: .global
         )
@@ -382,13 +347,11 @@ extension PlayerScreen {
                     let absW = abs(value.translation.width)
                     let absH = abs(value.translation.height)
                     if absW > absH * 1.35 {
-                        // 横滑调进度关时整段忽略，不猜成竖滑。
                         guard allowsHorizontalSeek else {
                             gesture.dragAxis = .ignored
                             gesture.dragOriginOffset = 0
                             return
                         }
-                        // 全屏下贴系统左边缘起手预留给系统边缘手势；非全屏侧滑返回已避开播放器区域，画面内全宽可拖进度。
                         if isFullscreen, value.startLocation.x < 16, value.translation.width > 0 {
                             gesture.dragAxis = .ignored
                             gesture.dragOriginOffset = 0
@@ -399,7 +362,6 @@ extension PlayerScreen {
                         gesture.seekDragStart = surface.currentTime
                         gesture.seekDragTarget = surface.currentTime
                     } else if absH > absW * 1.35 {
-                        // 竖滑调音量/亮度关时整段忽略，不猜成横滑。
                         guard allowsVerticalAdjust else {
                             gesture.dragAxis = .ignored
                             gesture.dragOriginOffset = 0
@@ -410,7 +372,6 @@ extension PlayerScreen {
                             gesture.dragOriginOffset = 0
                             return
                         }
-                        // 宽形态两栏时按左栏局部半宽划分亮度/音量，不拿右侧选集栏宽度掺算（§1）。
                         let splitMidX = isWideSplitLayout
                             ? (containerInsets.leading + width / 2)
                             : (window.width / 2)
@@ -423,7 +384,6 @@ extension PlayerScreen {
                         }
                         gesture.dragOriginOffset = value.translation.height
                     } else {
-                        // 主方向不明确（斜着滑）：整段忽略，不猜用户想调什么。
                         gesture.dragAxis = .ignored
                         gesture.dragOriginOffset = 0
                         return
@@ -484,8 +444,6 @@ extension PlayerScreen {
             }
     }
 
-    /// 弹幕观感打包：设置页那几项 + 播放器自己的弹幕开关与当前倍速。
-    /// 改成结构体是因为弹幕层要的项越来越多，一项一个参数会把调用点撑散。
     var danmakuStyle: DanmakuOverlayView.Style {
         var style = DanmakuOverlayView.Style()
         style.enabled = danmaku.danmakuEnabled
@@ -511,10 +469,6 @@ extension PlayerScreen {
         return style
     }
 
-    /// 计算当前 `MPVHostView` 局部坐标系内的顶栏下缘位置（§7 G1）：
-    /// - 控制栏显示时，传入 `max(0, activeTopBarOccupiedHeight - videoMinYInPlayerArea)`，
-    ///   若 Duo 宽形态两栏中顶栏位于 `319` 画面上方黑底区（`activeTopBarOccupiedHeight <= videoMinY`），结果自然为 `0`；
-    /// - 控制栏隐藏时，非全屏为 `0`，全屏仅让出实时硬件顶部安全区（无 `44pt` 常驻死区）。
     func effectiveDanmakuTopInset(videoMinYInPlayerArea: CGFloat) -> CGFloat {
         if controlsShown {
             return max(0, activeTopBarOccupiedHeight - videoMinYInPlayerArea)
@@ -522,7 +476,6 @@ extension PlayerScreen {
         return isFullscreen ? max(0, containerInsets.top - videoMinYInPlayerArea) : 0
     }
 
-    /// 黑底 + 视频画面（或解析中的状态）。
     @ViewBuilder
     func videoSurface(
         _ controller: PlayerController,
@@ -552,6 +505,7 @@ extension PlayerScreen {
                     backgroundAutoPiP: settings.backgroundAutoPiP,
                     surface: surface
                 )
+                .id("mpv-player")
             } else {
                 PlayerStatusOverlay(controller: controller, surface: surface, isFullscreen: isFullscreen) {
                     SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)

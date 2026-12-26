@@ -186,6 +186,28 @@ Future<TestGesture> _startTrackpadPan(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('a fling above the closing info panel pages immediately', (
+    tester,
+  ) async {
+    final pager = await _pumpFeaturedPager(tester);
+    final commands = tester.widget<PlaybackPageCommands>(
+      find.byType(PlaybackPageCommands).first,
+    );
+    commands.toggleInfo();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(CloseButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    const start = Offset(180, 280);
+    final panel = find.byKey(const ValueKey('featured-info-panel'));
+    expect(tester.getTopLeft(panel).dy, greaterThan(start.dy));
+    await tester.flingFrom(start, const Offset(0, -206), 1600);
+    await tester.pumpAndSettle();
+    expect(pager.page, 1);
+    expect(find.byKey(const ValueKey('playing-1')), findsOneWidget);
+    expect(panel, findsNothing);
+  });
+
   testWidgets(
     'TV economy keeps current featured playback and releases speculative neighbors',
     (tester) async {
@@ -755,15 +777,43 @@ void main() {
       await reverse.cancel();
       await tester.pumpAndSettle();
       expect(videos.details, [videos.items[0].id, videos.items[1].id]);
+      final playing = find.byKey(const ValueKey('playing-1'));
+      final playerElement = tester.element(playing);
+      final panel = find.byKey(const ValueKey('featured-info-panel'));
       await tester.tap(find.text('片段 1'));
+      await tester.pump();
+      final firstPanelX = tester.getTopLeft(panel).dx;
+      final playerArea = tester.getRect(playing);
+      await tester.pump(const Duration(milliseconds: 70));
+      expect(tester.getTopLeft(panel).dx, lessThan(firstPanelX));
+      expect(tester.getRect(playing), playerArea);
       await tester.pumpAndSettle();
+      expect(tester.getRect(playing), playerArea);
+      expect(tester.element(playing), same(playerElement));
       final wide = tester.getRect(find.text('视频信息'));
       expect(wide.left, greaterThan(800));
       tester.view.physicalSize = const Size(390, 800);
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(find.text('视频信息')).dy, greaterThan(260));
+      final openY = tester.getTopLeft(panel).dy;
+      final narrowPlayer = tester.getRect(playing);
       await tester.tap(find.byType(CloseButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(tester.getTopLeft(panel).dy, greaterThan(openY));
+      expect(find.byType(CloseButton).hitTestable(), findsNothing);
+      expect(tester.getRect(playing), narrowPlayer);
       await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      await tester.tap(find.text('片段 1'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.getTopLeft(panel).dy, greaterThan(openY));
+      expect(tester.getRect(playing), narrowPlayer);
+      expect(tester.element(playing), same(playerElement));
+      await tester.tapAt(const Offset(20, 140));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
       visible.value = false;
       await tester.pump();
       visible.value = true;

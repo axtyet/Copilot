@@ -11,6 +11,22 @@ final class NativePlaybackWindow {
   bool get isMaximized => _isZoomed(handle) != 0;
   bool get isMinimized => _isIconic(handle) != 0;
 
+  String get title {
+    final heap = _getProcessHeap();
+    const capacity = 512;
+    final buffer = _heapAlloc(
+      heap,
+      8,
+      capacity * sizeOf<Uint16>(),
+    ).cast<Uint16>();
+    try {
+      final length = _getWindowText(handle, buffer, capacity);
+      return String.fromCharCodes(buffer.asTypedList(length));
+    } finally {
+      _heapFree(heap, 0, buffer.cast());
+    }
+  }
+
   Size get outerSize {
     final heap = _getProcessHeap();
     final rect = _heapAlloc(heap, 8, sizeOf<_Rect>()).cast<_Rect>();
@@ -68,6 +84,15 @@ external Pointer<Void> _windowHandle(int engineId, int viewId);
 
 @Native<Int32 Function(Pointer<Void>, Pointer<_Rect>)>(symbol: 'GetWindowRect')
 external int _getWindowRect(Pointer<Void> window, Pointer<_Rect> rect);
+
+@Native<Int32 Function(Pointer<Void>, Pointer<Uint16>, Int32)>(
+  symbol: 'GetWindowTextW',
+)
+external int _getWindowText(
+  Pointer<Void> window,
+  Pointer<Uint16> buffer,
+  int capacity,
+);
 
 @Native<Int32 Function(Pointer<Void>)>(symbol: 'IsZoomed')
 external int _isZoomed(Pointer<Void> window);

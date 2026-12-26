@@ -8,6 +8,7 @@ import '../../domain/shortcut_command.dart';
 import '../../core/presentation/input_scope.dart';
 import '../../core/presentation/workspace_activity.dart';
 import '../../domain/playback_mode.dart';
+import '../../domain/video_continuation.dart';
 import '../../features/playback/domain/casting.dart';
 
 typedef CastingEpisode = ({CastMediaRequest request, String title});
@@ -33,7 +34,7 @@ final class CastingEpisodes {
     CastMediaRequest current, {
     required PlaybackMode mode,
     required bool continuousPlayback,
-    required bool continuousRelatedPlayback,
+    required VideoContinuation videoContinuation,
     required bool Function() isCurrent,
   })
   next;
@@ -49,7 +50,6 @@ class PlaybackPageCommands extends StatelessWidget {
     this.hasPrevious = false,
     this.hasNext = false,
     this.onCompleted,
-    this.onRelatedCompleted,
     this.onLoopCompleted,
     this.completedOverlay,
     this.episodePicker,
@@ -61,9 +61,7 @@ class PlaybackPageCommands extends StatelessWidget {
   final VoidCallback? toggleDescription, toggleComments;
   final Widget child;
   final bool hasPrevious, hasNext;
-  final FutureOr<void> Function()? onCompleted,
-      onRelatedCompleted,
-      onLoopCompleted;
+  final FutureOr<void> Function()? onCompleted, onLoopCompleted;
   final Widget? completedOverlay;
   final Widget Function(VoidCallback close)? episodePicker;
   final CastingEpisodes? castingEpisodes;

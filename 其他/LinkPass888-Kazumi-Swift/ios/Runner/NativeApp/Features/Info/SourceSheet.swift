@@ -1,19 +1,5 @@
-//
-//  SourceSheet.swift
-//  Kazumi
-//
-//  1:1 复刻 lib/pages/info/source_sheet.dart + source_sheet_view.dart：
-//  * 打开时用中文名（缺失时用原名）对所有已装规则并发检索；
-//  * 每条规则一行：规则名 + 状态（检索中 / N 个结果 / 无结果 / 检索失败 / 需要验证）；
-//  * 有结果时可展开全部条目，点条目回调给详情页进入播放；
-//  * 失败或需要验证时提供重试；
-//  * 别名在原版里不是详情页的独立区块，而是这一层的检索手段：
-//    「使用别名」按钮 + 规则菜单里的「使用别名检索此来源」。
-//
-
 import SwiftUI
 
-/// 别名选择器的载体，供 sheet(item:) 使用。
 struct AliasPickerTarget: Identifiable, Hashable {
     let sourceName: String
     var id: String { sourceName }
@@ -29,22 +15,15 @@ struct CaptchaFlowBox: Identifiable {
     var id: String { name }
 }
 
-/// 选源面板的耗时只写日志，不上屏（Colo 2026-10-28）。
-///
-/// 白屏那次是拿它量的：点下去 → 面板开始画 → 列表画出来。
-/// 现在留着当常态观测：真慢了能从「设置 → 日志」里翻到，界面上不显示。
 @MainActor
 enum SheetTiming {
     static var tap: Double = 0
     static var bodyFirst: Double = 0
     static var listFirst: Double = 0
     static var appear: Double = 0
-    /// 控制器建好、开始弹面板那一刻。
     static var ready: Double = 0
     static var now: Double { CFAbsoluteTimeGetCurrent() }
 
-    /// 一次开面板的起点：点下「开始观看 / 换源」或播放页点换源那一刻。
-    /// 上一轮的各段先清掉，免得这一轮量到上一轮的旧值。
     static func begin() {
         tap = now
         bodyFirst = 0
@@ -53,13 +32,10 @@ enum SheetTiming {
         ready = 0
     }
 
-    /// 控制器建好、开始弹面板。详情页那条路控制器本来就在，
-    /// begin 后立刻 markReady，「准备」段就是 0。
     static func markReady() {
         if ready == 0 { ready = now }
     }
 
-    /// 三段都记下来，一次写一行。
     static func logIfNeeded() {
         guard tap > 0, listFirst > 0 else { return }
         func ms(_ t: Double) -> Int { t > 0 ? Int(((t - tap) * 1000).rounded()) : -1 }
@@ -76,23 +52,14 @@ enum SheetTiming {
 
 struct SourceSheet: View {
     let controller: InfoController
-    /// 点了某条结果：关面板、从详情页往右推进播放页（LP 3273 / Colo 3275）。
-    /// 返回时详情页再把面板带着原来那批结果放回来。
     var onPlay: (String, SearchItem) -> Void
-    /// 「去规则仓库添加」：面板自己关掉，由弹出它的那一页把人送进规则仓库，
-    /// 回来再把面板重新开一次（LP 2026-10-28 / Colo 3974）。为空就只提示。
     var onOpenRuleShop: (() -> Void)? = nil
-    /// 打不开外部浏览器时的一句话。
     @State private var browserFailure = false
-    /// 正在选别名去检索的来源；为空表示没有打开别名选择器。
     @State private var aliasPickerTarget: AliasPickerTarget?
     @State private var captchaFlow: CaptchaFlowBox?
-    /// 正在修改检索词的来源；为空表示没有弹出输入框。
     @State private var keywordTarget: String?
     @State private var keywordDraft = ""
     @State private var didSelectPlay = false
-    /// 这一轮检索是不是已经起跑了：起跑点挪到「列表真的画出来之后」，
-    /// 见下面 `list` 上的 `.task`。
     @State private var searchStarted = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -120,9 +87,6 @@ struct SourceSheet: View {
             .navigationTitle(sheetTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // 关闭在右上，左上留空。原来右上的「重新检索」（全部刷新）已经删掉：
-                // 每条来源的菜单里都有自己的「重新检索此来源」，而全量刷新在失败态
-                // 下会把已经出来的结果冲掉。
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") {
                         controller.closeSourceSearch()
@@ -138,8 +102,6 @@ struct SourceSheet: View {
         .overlay {
             if let box = captchaFlow {
                 GeometryReader { proxy in
-                    // CaptchaSheet 内部含 NavigationStack + ScrollView，不限高度会垂直撑满全屏；
-                    // 约束在约半屏高度（360–440pt，随键盘/横屏可用空间自动收缩），大字号靠内部 ScrollView 滚动。
                     let cardMaxHeight = min(
                         max(proxy.size.height - 32, 240),
                         min(max(proxy.size.height * 0.52, 360), 440)
@@ -169,7 +131,6 @@ struct SourceSheet: View {
                 .ignoresSafeArea(.keyboard)
             }
         }
-        // 修改此来源的检索词（main 的 onSourceSearch）：只重检这一个来源。
         .alert(
             "修改检索词",
             isPresented: Binding(
@@ -192,11 +153,8 @@ struct SourceSheet: View {
         .alert("无法打开浏览器，请稍后重试", isPresented: $browserFailure) {
             Button("好", role: .cancel) {}
         }
-        // 半屏起步，上滑到全屏（LP 2026-10-28「开始观看没必要弹全屏窗口，半屏差不多，
-        // 可以上滑顶部全屏」/ Colo 3969）。挂在面板自己身上，两个入口一起生效。
         .presentationDetents([.medium, .large], selection: $detent)
         .onAppear {
-            // 大字号下内容在半屏里放不下，直接开整屏（Ato 6521 / Colo 6522）。
             if dynamicTypeSize.isAccessibilitySize { detent = .large }
         }
         .presentationDragIndicator(.visible)
@@ -217,7 +175,6 @@ struct SourceSheet: View {
 
     // MARK: - 动作
 
-    /// 「去规则仓库添加」：先把这一轮检索收掉，再把意图交给弹出面板的那一页。
     private func goToRuleShop() {
         controller.closeSourceSearch()
         if let onOpenRuleShop {
@@ -227,9 +184,6 @@ struct SourceSheet: View {
         }
     }
 
-    /// 「在浏览器中打开」，网址照 main 的 _openInBrowser 取：
-    /// 走接口的规则开 baseUrl，走网页的规则开 searchURL 并把 @keyword 换成这一条的检索词。
-    /// 用外部浏览器，不是应用内。
     private func openInBrowser(_ group: InfoController.SourceGroup) {
         guard let plugin = controller.plugin(named: group.name) else {
             browserFailure = true
@@ -258,7 +212,6 @@ struct SourceSheet: View {
         return ScrollView {
             LazyVStack(spacing: 10) {
                 ForEach(controller.installedRules) { plugin in
-                    // 逐行算：只给看得见的那几行建 SourceGroup（见 InfoController）
                     groupCard(controller.sourceGroup(named: plugin.name))
                 }
             }
@@ -266,21 +219,14 @@ struct SourceSheet: View {
             .padding(.vertical, 12)
         }
         .scrollIndicators(.hidden)
-        // 检索从这里起跑，不从面板出现就起跑（LP 2026-10-28「点开始观看白屏很久」）：
-        // 第一条规则开跑时要把规则脚本现编一遍，那几秒是同步占着主线程的。
-        // 起跑点放在列表上，就保证了「五行规则 + 检索中」已经画出来之后再占线程；
-        // 放在面板上，第一次开面板时它抢在首帧之前，整块面板就白着等它跑完。
         .task {
             await startSearchIfNeeded()
         }
     }
 
-    /// 起一轮检索：先让列表画出来，再起检索；第一个回来的源就地展开，
-    /// 最后一批结果可能和检索结束同一帧到，补一次（用户自己收起过就不再替他展开）。
     private func startSearchIfNeeded() async {
         guard !searchStarted else { return }
         searchStarted = true
-        // 让出这一帧：列表已经排好、真的上屏了，再开始占主线程。
         await Task.yield()
         let search = Task { await controller.searchAllSources() }
         let expander = Task { @MainActor in
@@ -299,8 +245,6 @@ struct SourceSheet: View {
         }
     }
 
-    /// 第一条已有结果的来源名：直接查规则列表与检索服务，
-    /// 不重建整表 SourceGroup（规则几百条时每 100ms map 一遍太贵）。
     private func firstSourceWithResults() -> String? {
         for plugin in controller.installedRules {
             let name = plugin.name
@@ -345,7 +289,6 @@ struct SourceSheet: View {
                 }
                 .buttonStyle(.plain)
 
-                // 原版每条规则右上角有个「更多」菜单（_buildSourceMenu）。
                 sourceMenu(group)
                     .padding(.trailing, 8)
             }
@@ -395,8 +338,6 @@ struct SourceSheet: View {
                 .buttonStyle(.plain)
             }
 
-            // 一格里最多一行动作：失败只留「重试」，找不到只留「使用别名」。
-            // 两个一起给过，看着就是「这一块到底该点哪个」。
             if group.status == .error {
                 Divider().padding(.leading, 14)
                 Button {
@@ -407,8 +348,6 @@ struct SourceSheet: View {
                 .buttonStyle(.plain)
             }
 
-            // 找不到时只给「使用别名」。字用「使用别名」不用「更换别名」：
-            // 这一屏是挑一个别名拿去搜，不是改别名（弹层标题就叫「别名检索」）。
             if group.status == .noResult && !controller.aliases.isEmpty {
                 Divider().padding(.leading, 14)
                 Button {
@@ -424,7 +363,6 @@ struct SourceSheet: View {
         )
     }
 
-    /// 卡片下面那一行动作按钮的样式：整行宽、上下 10、强调色。
     private func actionRowLabel(icon: String?, title: String) -> some View {
         HStack(spacing: 6) {
             if let icon {
@@ -440,11 +378,6 @@ struct SourceSheet: View {
         .contentShape(Rectangle())
     }
 
-    /// 每条规则的「更多」菜单，对应原版 source_sheet_view.dart 的 _buildSourceMenu。
-    ///
-    /// 四项照 main。第四项「在浏览器中打开」一度没放，理由是「拿不到一个能直接
-    /// 打开的网址」——那是错的：main 并不开检索请求本身，走接口的规则开 baseUrl，
-    /// 走网页的规则开 searchURL 把关键词填进去，两个我们都有（LP 3260 / Colo）。
     private func sourceMenu(_ group: InfoController.SourceGroup) -> some View {
         Menu {
             Button {
@@ -481,15 +414,12 @@ struct SourceSheet: View {
         .accessibilityLabel(String(localized: "\(String(describing: group.name)) 的更多操作"))
     }
 
-    /// 别名选择器，对应原版 source_alias_dialog.dart 的 _AliasPickerDialog：
-    /// 标题「别名检索」，副标题「仅检索来源：xxx」，点一个别名就用它去检索这个来源。
     private func aliasPicker(for sourceName: String) -> some View {
         NavigationStack {
             List {
                 Section {
                     ForEach(controller.aliases, id: \.self) { alias in
                         Button {
-                            // 先展开这一条，检索结果回来后就直接铺在下面。
                             controller.sourceExpanded.insert(sourceName)
                             aliasPickerTarget = nil
                             Task {
@@ -533,10 +463,6 @@ struct SourceSheet: View {
         .frame(width: 18, height: 18)
     }
 
-    /// 一条规则都没有：一句话加一颗按钮，把人送去规则仓库（Colo 3974）。
-    ///
-    /// 「先关面板再推页」的抢动画问题交给弹出它的那一页：按钮只把意图报上去，
-    /// 那边等关闭动画收完再推（`.sheet(onDismiss:)`），回来时再把面板开一次。
     private var emptyRuleView: some View {
         VStack(spacing: 10) {
             Image(systemName: "shippingbox")

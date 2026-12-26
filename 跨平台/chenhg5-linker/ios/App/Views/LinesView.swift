@@ -7,11 +7,11 @@ struct GroupSummaryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Text(group.name).font(.lkBodyEmphasis).foregroundStyle(Palette.fg).lineLimit(1)
+                Text(group.name).font(.lkBodyEmphasis).foregroundStyle(Palette.fg)
                 Badge(text: groupKind(group))
             }
             if let current = currentText(group) {
-                Text(current).font(.lkCaption).foregroundStyle(Palette.muted).lineLimit(1)
+                Text(current).font(.lkCaption).foregroundStyle(Palette.muted)
             }
         }
     }
@@ -75,7 +75,9 @@ struct GroupView: View {
                         }
                     }
                     if let sw = g.lastSwitch {
-                        Text(Words.ui("pol.lastSwitch", ["time": shortTime(sw.at), "from": sw.from, "to": sw.to]) + " · " + switchWhy(sw))
+                        // The move, then why on its own line: in one run the
+                        // names wrap in the middle.
+                        Text(Words.ui(sw.from.isEmpty ? "pol.firstPick" : "pol.lastSwitch", ["time": shortTime(sw.at), "from": sw.from, "to": sw.to]) + "\n" + switchWhy(sw))
                             .font(.lkCaption)
                             .foregroundStyle(Palette.muted)
                     }
@@ -134,8 +136,11 @@ struct GroupView: View {
         return r
     }
 
-    /// Why a smart group last moved.
+    /// Why a smart group last moved, or made its first choice (from is empty).
     private func switchWhy(_ sw: GroupSwitch) -> String {
+        if sw.reason.contains(" was fastest in a speed test") { return Words.ui("pol.switchSpeedTest", ["to": sw.to]) }
+        if sw.from.isEmpty { return Words.ui(sw.reason.contains("first to connect") ? "pol.firstConnect" : "pol.firstHealth") }
+        if sw.reason.contains("is not tested yet") { return Words.ui("pol.switchTested", ["from": sw.from, "to": sw.to]) }
         guard sw.failover == true else { return Words.ui("pol.switchBetter", ["from": sw.from, "to": sw.to]) }
         if let m = matches(#"is down \((\d+) connection failures in a row\)"#, sw.reason) {
             return Words.ui("pol.switchDownFailures", ["from": sw.from, "n": m[0]])
@@ -208,16 +213,13 @@ private struct MemberRow: View {
     var body: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(member)
-                        .font(current ? .lkBody.weight(.semibold) : .lkBody)
-                        .foregroundStyle(Palette.fg)
-                        .lineLimit(1)
-                    if current {
-                        Badge(text: Words.ui("loc.current"), tone: .accent, filled: true)
-                    }
-                    if let scores = group.scores {
-                        ScoreBadge(score: scores[member])
+                // The badges go under a name that leaves them no room, rather
+                // than squeeze it into a narrow column.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { name; badges }
+                    VStack(alignment: .leading, spacing: 4) {
+                        name
+                        HStack(spacing: 6) { badges }
                     }
                 }
                 Text(subtitle).font(.caption2).foregroundStyle(Palette.muted).lineLimit(1)
@@ -231,6 +233,23 @@ private struct MemberRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityHint(group.scores.map { scoreDetail($0[member]) } ?? "")
+    }
+
+    private var name: some View {
+        Text(member)
+            .font(current ? .lkBody.weight(.semibold) : .lkBody)
+            .foregroundStyle(Palette.fg)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var badges: some View {
+        if current {
+            Badge(text: Words.ui("loc.current"), tone: .accent, filled: true)
+        }
+        if let scores = group.scores {
+            ScoreBadge(score: scores[member])
+        }
     }
 
     /// "vless · grpc · reality", "built-in" or "group".

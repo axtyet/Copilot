@@ -23,6 +23,7 @@ import '../../../shared/ui/responsive_layout_scope.dart';
 import '../../../shared/ui/width_layout_builder.dart';
 import '../../../domain/video.dart';
 import '../../../domain/playback_mode.dart';
+import '../../../shared/ui/sliver_bottom_inset.dart';
 import '../../../shared/ui/state_view.dart';
 import '../../../shared/ui/playback_page_layout.dart';
 import '../../../shared/ui/scroll_collapsing_header.dart';
@@ -36,6 +37,7 @@ import '../../../shared/ui/video_card_interaction_scope.dart';
 import '../../feed/application/home_repository_provider.dart';
 import '../../feed/application/watch_later_removal_controller.dart';
 import '../../feed/domain/home_repository.dart';
+import '../application/continuous_video_playback.dart';
 import '../application/playback_queue_controller.dart';
 import '../domain/video_actions_repository.dart';
 import '../domain/video_card_interactions.dart';
@@ -205,10 +207,16 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
       _queueSequence = VideoQueueSequence.sequential;
       _queueOrderRevision++;
       _queuePlayback.reset();
-      _lastVideo = null;
-      _lastCid = null;
-      _pendingAdvance = null;
-      if (widget.queue == null) _queueSession?.discardNextVideo();
+      // Leaving the queue via autoplay still owns the prepared zero-start
+      // intent and the old surface while the next video's detail is loading.
+      if (widget.queue != null ||
+          oldWidget.id == widget.id ||
+          _pendingAdvance?.id != widget.id) {
+        _lastVideo = null;
+        _lastCid = null;
+        _pendingAdvance = null;
+        if (widget.queue == null) _queueSession?.discardNextVideo();
+      }
     }
     _syncQueue();
     if (oldWidget.id != widget.id) {
@@ -440,9 +448,6 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
                   _changePart(video, selected, 1, completed: true),
               onLoopCompleted: () =>
                   _changePart(video, selected, 1, completed: true, loop: true),
-              onRelatedCompleted: widget.queue == null
-                  ? () => _playRelated(video, selected)
-                  : null,
               completedOverlay: interactiveNode == null || choices == null
                   ? null
                   : Builder(
@@ -642,6 +647,7 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
                                           onOpenUser: widget.onOpenUser,
                                         ),
                                       ),
+                                      const SliverBottomInset(),
                                     ],
                                   )
                                 : VideoCommentsPanel(
@@ -763,6 +769,7 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
     return onLogin != null && widget.actionsBuilder != null
         ? VideoActionsScope(
             detail: video,
+            part: selected,
             onLogin: onLogin,
             active: !transitioning,
             child: page,
@@ -951,58 +958,64 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
     widget.onPartChanged?.call(part);
   }
 
-  Future<void> _playRelated(VideoDetail video, VideoPart selected) async {
-    if (widget.id != video.summary.id || widget.onAdvanceVideo == null) return;
+  Future<void> _continueVideo(VideoDetail video, VideoPart current) async {
+    if (_loadingNextQueue) return;
     final session = ref.read(playbackSessionProvider);
     final generation = session.sourceGeneration;
-    List<VideoSummary> related;
-    // The page retains this provider until navigation/disposal; its transport
-    // owns cancellation. A completion can arrive before recommendations load.
-    final subscription = ref.listenManual(
-      filteredRelatedVideosProvider(video.summary.id),
-      (_, _) {},
-    );
+    final revision = session.playbackModeRevision;
+    final orderRevision = _queueOrderRevision;
+    final reversed = _reversedCollectionId;
+    final queueId = widget.queue?.id;
+    bool active() =>
+        mounted &&
+        widget.id == video.summary.id &&
+        _queueOrderRevision == orderRevision &&
+        _reversedCollectionId == reversed &&
+        (queueId == null || _validQueue?.id == queueId) &&
+        session.canContinueVideo &&
+        session.sourceGeneration == generation &&
+        session.playbackModeRevision == revision &&
+        session.snapshots.value.phase == PlaybackPhase.ended;
+    var paging = false;
+    final ContinuousVideoTarget? result;
     try {
-      related = await ref
-          .read(filteredRelatedVideosProvider(video.summary.id).future)
-          .timeout(const Duration(seconds: 25));
+      result = await nextContinuousVideo(
+        ref,
+        video,
+        current.cid,
+        preferences: session.videoContinuation,
+        isCurrent: active,
+        readQueue: queueId == null ? null : () => _effectiveQueue,
+        queueSequence: _queueSequence,
+        reverseCollection: _collectionReversed(video),
+        onPaging: () {
+          paging = true;
+          _loadingNextQueue = true;
+          _completionWaiting = (
+            id: widget.id,
+            generation: generation,
+            mode: PlaybackMode.continuous,
+            modeRevision: revision,
+            loop: false,
+          );
+        },
+      );
     } catch (error) {
-      if (mounted &&
-          session.sourceGeneration == generation &&
-          session.sourceMatchesAccount) {
-        showAppNotice(context, _failure(error, '相关视频加载失败，已停止连续播放'));
+      if (mounted && active()) {
+        showAppNotice(context, _failure(error, '加载下一项失败，已停止连续播放'));
       }
       return;
     } finally {
-      subscription.close();
+      if (paging) _loadingNextQueue = false;
     }
-    if (!mounted ||
-        !session.continuousRelatedPlaybackEnabled ||
-        !session.sourceMatchesAccount ||
-        session.sourceGeneration != generation ||
-        session.snapshots.value.phase != PlaybackPhase.ended ||
-        widget.id != video.summary.id ||
-        widget.queue != null) {
-      return;
-    }
-    final next = related
-        .where((item) => item.id != video.summary.id)
-        .firstOrNull;
-    if (next == null ||
-        !session.prepareNextVideo(
-          video.summary.id,
-          selected.cid,
-          nextId: next.id,
-          completed: true,
-        )) {
-      return;
-    }
-    _pendingAdvance = (
-      id: next.id,
-      scope: session.accountScope(),
-      epoch: session.sessionEpoch(),
+    if (result == null || !active()) return;
+    _openTarget(
+      video,
+      current,
+      result.target,
+      completed: true,
+      leaveQueue: result.leaveQueue,
     );
-    widget.onAdvanceVideo?.call(next.id, null);
   }
 
   bool _canReverseCollection(VideoDetail video) =>
@@ -1070,6 +1083,7 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
             .where((part) => part.cid == (_selectedCid ?? widget.initialCid))
             .firstOrNull ??
         selected;
+    if (completed && !loop) return _continueVideo(video, current);
     var next = _adjacentSource(video, current, direction);
     if (next == null && _canPageQueue(direction)) {
       if (_loadingNextQueue) return;
@@ -1077,13 +1091,12 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
       if (queue == null) return;
       final session = _queueSession;
       final generation = session?.sourceGeneration;
-      final mode = session?.playbackMode;
       final modeRevision = session?.playbackModeRevision;
       if (completed && generation != null) {
         _completionWaiting = (
           id: widget.id,
           generation: generation,
-          mode: mode ?? PlaybackMode.continuous,
+          mode: PlaybackMode.listLoop,
           modeRevision: modeRevision ?? 0,
           loop: loop,
         );
@@ -1155,8 +1168,22 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
       );
     }
     if (next == null) return;
+    _openTarget(video, current, next, completed: completed, loop: loop);
+  }
+
+  void _openTarget(
+    VideoDetail video,
+    VideoPart current,
+    VideoSequenceTarget next, {
+    required bool completed,
+    bool loop = false,
+    bool leaveQueue = false,
+  }) {
     _completionWaiting = null;
-    final target = next;
+    final open = widget.queue != null && !leaveQueue
+        ? widget.onOpenQueueVideo
+        : widget.onAdvanceVideo;
+    if (next.id != video.summary.id && open == null) return;
     final session = ref.exists(playbackSessionProvider)
         ? ref.read(playbackSessionProvider)
         : null;
@@ -1189,15 +1216,11 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
           epoch: session.sessionEpoch(),
         );
       }
-      if (widget.queue != null) {
-        widget.onOpenQueueVideo?.call(next.id, next.cid);
-      } else {
-        widget.onAdvanceVideo?.call(next.id, next.cid);
-      }
+      open?.call(next.id, next.cid);
       return;
     }
     final part = video.parts.firstWhere(
-      (part) => part.cid == (target.cid ?? video.parts.first.cid),
+      (part) => part.cid == (next.cid ?? video.parts.first.cid),
     );
     _selectPart(part);
   }

@@ -1,12 +1,3 @@
-//
-//  SyncplayClient.swift
-//  Kazumi
-//
-//  基于 Apple Network.framework 实现的 Syncplay 1.2.x 协议客户端。
-//  负责与 Syncplay 服务器（如 publicserver.syncplay.pl 或自建服务）建立长连接，
-//  处理 Hello 握手、Ping/Pong 时钟延迟测算、换行分隔 JSON 解析与事件分发。
-//
-
 import Foundation
 import Network
 
@@ -50,24 +41,19 @@ final class SyncplayClient: @unchecked Sendable {
     private var isClosed = false
     private var incomingBuffer = Data()
 
-    // Ping & RTT 状态
     private var clientRtt: Double = 0
     private var avgRtt: Double = 0
     private var lastLatencyCalculation: Double?
     private let pingWeight: Double = 0.85
     private var pingTimer: Task<Void, Never>?
 
-    // 本地播放状态缓存
     private var localPosition: Double = 0
     private var localPaused: Bool = true
     private var clientIgnoringOnTheFly: Int = 0
     private var serverIgnoringOnTheFly: Int = 0
 
-    // 已知成员
     private var members: [String: SyncplayMember] = [:]
 
-    /// 事件回调在 init 时定死：赋值发生在主线程、调用全在 `queue` 上，
-    /// 做成 `let` 就没有跨线程读写这回事，不需要再靠「赋值后不再改」的约定。
     private let onEvent: @Sendable (SyncplayClientEvent) -> Void
 
     init(
@@ -279,7 +265,6 @@ final class SyncplayClient: @unchecked Sendable {
             let roomName = ((hello["room"] as? [String: Any])?["name"] as? String) ?? room
             onEvent(.connected(server: "\(host):\(port)", user: user, room: roomName))
 
-            // 设置 Ready
             sendJSON(["Set": ["ready": ["isReady": true, "manuallyInitiated": false]]])
         }
 
@@ -305,7 +290,6 @@ final class SyncplayClient: @unchecked Sendable {
     }
 
     private func handleState(_ state: [String: Any]) {
-        // Ping / Latency
         if let ping = state["ping"] as? [String: Any] {
             if let latencyCalc = ping["clientLatencyCalculation"] as? Double {
                 let now = Date().timeIntervalSince1970
@@ -323,7 +307,6 @@ final class SyncplayClient: @unchecked Sendable {
             }
         }
 
-        // IgnoringOnTheFly 避免本地操作回声
         if let ignoring = state["ignoringOnTheFly"] as? [String: Any] {
             if let serverAck = (ignoring["server"] as? NSNumber)?.intValue ?? (ignoring["server"] as? Int) {
                 clientIgnoringOnTheFly = max(0, clientIgnoringOnTheFly - serverAck)
@@ -334,7 +317,6 @@ final class SyncplayClient: @unchecked Sendable {
         }
 
         if clientIgnoringOnTheFly > 0 {
-            // 本地还有未被服务器确认的滑动/暂停操作，暂不被远端状态覆盖
             return
         }
 

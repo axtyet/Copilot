@@ -4,10 +4,13 @@ import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -440,11 +443,12 @@ fun LinesScreen(
                         last = e.last,
                         onClick = { group?.let { haptic(); onSelect(it.name, e.row.name) } },
                     )
-                    is Entry.Cards -> Row(Modifier.padding(horizontal = PageGutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Names grow; the two cards of a row stay the same height.
+                    is Entry.Cards -> Row(Modifier.padding(horizontal = PageGutter, vertical = 4.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (r in listOfNotNull(e.a, e.b)) {
                             LineCard(
                                 r, delays[r.name], tagFor(r.name), highlight = flash == r.name, enabled = !busy && group != null,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
                             ) { group?.let { haptic(); onSelect(it.name, r.name) } }
                         }
                         if (e.b == null) Spacer(Modifier.weight(1f))
@@ -489,7 +493,7 @@ private fun AutoItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = if (onClick == null) 2 else 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.muted)
             }
             trailing(on)
         }
@@ -529,22 +533,21 @@ private fun LineItem(
         ) {
             Flag(row.flag.ifEmpty { "🌐" }, 24.sp)
             Column(Modifier.weight(1f)) {
-                // Two lines, and the whole width: providers' names often
-                // share a long prefix ("🇯🇵 Japan Premium IEPL 01 x2.0"), and
-                // one line cut them all to the same text (V2EX #296). The
-                // current tag sits on the place's row, where it leaves the
-                // name its room.
+                // The whole name, on as many lines as it needs, and the whole
+                // width: providers' names often share a long prefix ("🇯🇵 Japan
+                // Premium IEPL 01 x2.0"), and any limit can cut them all to
+                // the same text (V2EX #296, #346). The current tag sits on the
+                // place's row, where it leaves the name its room.
                 Text(
                     row.title,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     if (tag != null) CurrentTag(tag)
                 }
+                DelayCause(delay)
             }
             SignalBars(delay)
             DelayText(delay, colored = false)
@@ -573,8 +576,9 @@ private fun LineCard(r: LineRow, delay: Delay?, tag: String?, highlight: Boolean
                 Flag(r.flag.ifEmpty { "🌐" }, 20.sp, Modifier.weight(1f))
                 DelayText(delay)
             }
-            Text(r.title, style = MaterialTheme.typography.bodyMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(r.title, style = MaterialTheme.typography.bodyMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
             Text(r.place, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            DelayCause(delay)
             if (tag != null) CurrentTag(tag)
         }
     }

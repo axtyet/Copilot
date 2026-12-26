@@ -1,0 +1,292 @@
+--- a/crates/config/src/builtin.rs
++++ b/crates/config/src/builtin.rs
+@@ -49,10 +49,10 @@
+             "REJECT" => Reject::Reject,
+             "REJECT-DROP" => Reject::Drop,
+             "REJECT-NO-DROP" => Reject::NoDrop,
+-            "REJECT-TINYGIF" | "REJECT-IMG" => Reject::TinyGif,
+-            "REJECT-DICT" => Reject::Dict,
+-            "REJECT-ARRAY" => Reject::Array,
+-            "REJECT-200" | "REJECT-VIDEO" => Reject::Ok200,
++            "REJECT-TINYGIF" | "REJECT-IMG" | "REJECT-IMG-NO-DROP" => Reject::TinyGif,
++            "REJECT-DICT" | "REJECT-DICT-NO-DROP" => Reject::Dict,
++            "REJECT-ARRAY" | "REJECT-ARRAY-NO-DROP" => Reject::Array,
++            "REJECT-200" | "REJECT-VIDEO" | "REJECT-VIDEO-NO-DROP" => Reject::Ok200,
+             _ => return None,
+         })
+     }
+--- a/crates/config/src/mitm/module/loon/action.rs
++++ b/crates/config/src/mitm/module/loon/action.rs
+@@ -206,20 +206,10 @@
+         };
+         let verb = self.name.rsplit('.').next().unwrap_or_default();
+         if self.name.contains(".json.") {
+-            let expression = if verb == "delete" {
+-                let paths = (0..count)
+-                    .map(|at| match row(at).as_slice() {
+-                        [path] => jq_path(&self.scope.string(path)?),
+-                        _ => Err(unreadable("json.delete takes key paths")),
+-                    })
+-                    .collect::<Result<Vec<_>, _>>()?;
+-                format!("del({})", paths.join(", "))
+-            } else {
+-                (0..count)
+-                    .map(|at| self.json_edit(verb, &row(at)))
+-                    .collect::<Result<Vec<_>, _>>()?
+-                    .join(" | ")
+-            };
++            let expression = (0..count)
++                .map(|at| self.json_edit(verb, &row(at)))
++                .collect::<Result<Vec<_>, _>>()?
++                .join(" | ");
+             out.push(self.body(BodyActionDef::Jq(expression)));
+             return Ok(());
+         }
+@@ -593,9 +583,14 @@
+ 
+ /// Loon's JSON edits as jq: `replace` leaves a path that is not there as it is.
+ pub(super) fn json_edit(edit: &str, path: &str, value: &str) -> String {
+-    match edit {
++    independent(&match edit {
+         "add" => format!("{path} = {value}"),
+         "replace" => format!("if {path} != null then {path} = {value} else . end"),
+         _ => format!("del({path})"),
+-    }
++    })
++}
++
++/// An edit whose failure, on a body of another shape, leaves the others of its line in effect.
++pub(in crate::mitm::module) fn independent(edit: &str) -> String {
++    format!("(. as $x | try ({edit}) catch $x)")
+ }
+--- a/crates/config/src/mitm/module/loon/legacy.rs
++++ b/crates/config/src/mitm/module/loon/legacy.rs
+@@ -12,67 +12,19 @@
+ use super::{Out, Refusal, unreadable};
+ use crate::mitm::module::ArgumentDef;
+ use crate::mitm::script::split_script_line;
+-use crate::mitm::text::{decode_base64, quote};
++use crate::mitm::text::{decode_base64, quote, split_fields};
+ use crate::mitm::{
+     BodyActionDef, BodyRewriteDef, HeadConditionsDef, HeaderEditDef, HeaderRewriteDef, LineError,
+     MapLocalBody, UrlAction, UrlRewriteDef, parse_url_rewrite,
+ };
+ 
+-struct Token {
+-    text: String,
+-    end: usize,
+-}
+-
+-/// Splits on spaces; a run in double quotes, or in single quotes that open a token or a
+-/// value, stays whole without its quotes.
+-fn tokens(line: &str) -> Option<Vec<Token>> {
+-    let mut tokens = Vec::new();
+-    let mut chars = line.char_indices().peekable();
+-    while let Some(&(start, c)) = chars.peek() {
+-        if c == ' ' || c == '\t' {
+-            chars.next();
+-            continue;
+-        }
+-        let mut text = String::new();
+-        let mut quote: Option<char> = None;
+-        let mut end = line.len();
+-        while let Some((at, c)) = chars.next() {
+-            if let Some(mark) = quote {
+-                if mark == '"' && c == '\\' && chars.peek().is_some_and(|&(_, next)| next == '"') {
+-                    chars.next();
+-                    text.push('"');
+-                } else if c == mark {
+-                    quote = None;
+-                } else {
+-                    text.push(c);
+-                }
+-                continue;
+-            }
+-            if c == ' ' || c == '\t' {
+-                end = at;
+-                break;
+-            }
+-            let opens_value = at == start || line.get(..at).is_some_and(|head| head.ends_with('='));
+-            if c == '"' || (c == '\'' && opens_value) {
+-                quote = Some(c);
+-            } else {
+-                text.push(c);
+-            }
+-        }
+-        if quote.is_some() {
+-            return None;
+-        }
+-        tokens.push(Token { text, end });
+-    }
+-    Some(tokens)
+-}
+-
+ pub(in crate::mitm::module) fn read_legacy(line: &str) -> Result<Vec<Out>, Refusal> {
+-    let tokens = tokens(line).ok_or_else(|| unreadable("unclosed quote"))?;
++    let tokens = split_fields(line).map_err(|err| unreadable(err.message))?;
+     let (Some(first), Some(second)) = (tokens.first(), tokens.get(1)) else {
+         return Err(unreadable("expected a pattern and an action"));
+     };
+-    let pattern = first.text.clone();
++    // The docs have a legacy rewrite's regex ignore case.
++    let pattern = format!("(?i){}", first.text);
+     let mut at = 1;
+     if matches!(second.text.as_str(), "-" | "_") && tokens.len() > 2 {
+         at = 2;
+@@ -84,7 +36,7 @@
+         .skip(at + 1)
+         .map(|token| token.text.as_str())
+         .collect();
+-    let rest = line.get(action_token.end..).unwrap_or_default().trim();
++    let rest = line.get(action_token.to..).unwrap_or_default().trim();
+     let matched = Match {
+         url: pattern.clone(),
+         single_url: true,
+@@ -99,7 +51,7 @@
+         Out::Url(Ok(UrlRewriteDef {
+             pattern: pattern.clone(),
+             head: None,
+-            replacement: replacement.to_string(),
++            replacement: spaced(replacement),
+             action,
+         }))
+     };
+@@ -120,7 +72,10 @@
+         return Ok(vec![url(&second.text, kind)]);
+     }
+     if action == "url" {
+-        return Ok(vec![Out::Url(parse_url_rewrite(line))]);
++        let read = parse_url_rewrite(line);
++        return Ok(vec![Out::Url(
++            read.map(|def| UrlRewriteDef { pattern, ..def }),
++        )]);
+     }
+     if tokens.len() == 2 && !action.contains('-') {
+         return Ok(vec![url(&second.text, UrlAction::Header)]);
+@@ -155,7 +110,10 @@
+             }
+         }
+         "body-replace-regex" => vec![body(replacements(&values))],
+-        "body-json-jq" => vec![body(Ok(BodyActionDef::Jq(unquoted(rest).to_string())))],
++        "body-json-jq" => jq_actions(rest)
++            .into_iter()
++            .map(|jq| body(Ok(jq)))
++            .collect(),
+         "body-json-add" | "body-json-replace" | "body-json-del" => {
+             let edit = verb.rsplit('-').next().unwrap_or_default();
+             vec![body(json_edits(edit, rest).map(BodyActionDef::Jq))]
+@@ -208,28 +166,33 @@
+             "{verb} takes {width} values per header"
+         )));
+     }
+-    values
++    let edits = values
+         .chunks(width)
+         .map(|chunk| {
+             let name = name(chunk.first().copied().unwrap_or_default())?;
+             let value = |at: usize| {
+                 let text = chunk.get(at).copied().unwrap_or_default();
+-                HeaderValue::from_str(text).map_err(|_| {
++                HeaderValue::from_str(&spaced(text)).map_err(|_| {
+                     LineError::invalid(format!("invalid header value {}", quote(text)))
+                 })
+             };
+             Ok(match verb {
+-                "header-add" => HeaderEditDef::Add(name, value(1)?),
+-                "header-replace" => HeaderEditDef::Replace(name, value(1)?),
+-                "header-del" => HeaderEditDef::Del(name),
+-                _ => HeaderEditDef::ReplaceRegex(
++                "header-add" => vec![HeaderEditDef::Add(name, value(1)?)],
++                // As `header.set`, which it became: a header that is not there is added.
++                "header-replace" => vec![
++                    HeaderEditDef::Del(name.clone()),
++                    HeaderEditDef::Add(name, value(1)?),
++                ],
++                "header-del" => vec![HeaderEditDef::Del(name)],
++                _ => vec![HeaderEditDef::ReplaceRegex(
+                     name,
+                     chunk.get(1).copied().unwrap_or_default().to_string(),
+-                    chunk.get(2).copied().unwrap_or_default().to_string(),
+-                ),
++                    spaced(chunk.get(2).copied().unwrap_or_default()),
++                )],
+             })
+         })
+-        .collect()
++        .collect::<Result<Vec<_>, LineError>>()?;
++    Ok(edits.into_iter().flatten().collect())
+ }
+ 
+ fn name(text: &str) -> Result<HeaderName, LineError> {
+@@ -245,12 +208,43 @@
+             .chunks(2)
+             .map(|pair| {
+                 let at = |i: usize| pair.get(i).copied().unwrap_or_default().to_string();
+-                (at(0), at(1))
++                (at(0), spaced(&at(1)))
+             })
+             .collect(),
+     ))
+ }
+ 
++/// Loon writes a space inside a value as `\x20`.
++fn spaced(text: &str) -> String {
++    text.replace("\\x20", " ")
++}
++
++/// One or more of `'expression'` and `jq-path="file"`, run in turn.
++fn jq_actions(rest: &str) -> Vec<BodyActionDef> {
++    let mut actions = Vec::new();
++    let mut rest = rest.trim();
++    while !rest.is_empty() {
++        let (file, text) = match rest.strip_prefix("jq-path=") {
++            Some(text) => (true, text),
++            None => (false, rest),
++        };
++        let end = text
++            .strip_prefix('\'')
++            .and_then(|inner| inner.find('\'').map(|at| at + 2))
++            .or_else(|| file.then(|| text.find(char::is_whitespace)).flatten())
++            .unwrap_or(text.len());
++        let (one, after) = text.split_at_checked(end).unwrap_or((text, ""));
++        let one = unquoted(one.trim()).to_string();
++        actions.push(if file {
++            BodyActionDef::JqFile(one)
++        } else {
++            BodyActionDef::Jq(one)
++        });
++        rest = after.trim();
++    }
++    actions
++}
++
+ fn unquoted(text: &str) -> &str {
+     for mark in ['\'', '"'] {
+         if text.len() >= 2 && text.starts_with(mark) && text.ends_with(mark) {
+@@ -270,11 +264,11 @@
+         return Err(LineError::syntax("a key path is missing its value"));
+     }
+     if edit == "del" {
+-        let paths = args
++        let edits = args
+             .iter()
+-            .map(|arg| path(arg))
+-            .collect::<Result<Vec<_>, _>>()?;
+-        return Ok(format!("del({})", paths.join(", ")));
++            .map(|arg| Ok(json_edit("del", &path(arg)?, "")))
++            .collect::<Result<Vec<_>, LineError>>()?;
++        return Ok(edits.join(" | "));
+     }
+     let edits = args
+         .chunks(2)
+--- a/crates/config/src/mitm/module/loon/mod.rs
++++ b/crates/config/src/mitm/module/loon/mod.rs
+@@ -18,7 +18,7 @@
+ use super::rule::Refusal;
+ use crate::mitm::{BodyRewriteDef, HeaderRewriteDef, MapLocalDef, Read, ScriptDef, UrlRewriteDef};
+ 
+-pub(super) use action::jq_path;
++pub(super) use action::{independent, jq_path};
+ pub(super) use legacy::{legacy_script, read_legacy};
+ 
+ /// What a line gives Concord's lists; a line may give several.

@@ -219,7 +219,7 @@ private struct ShelfLayoutEditorView: View {
             }
             .font(.subheadline)
             .foregroundStyle(ShelfCustomizationTheme.accent)
-            .frame(minHeight: 36)
+            .appControlTarget()
         }
         .accessibilityIdentifier("bookshelf.customization.sample")
     }
@@ -321,18 +321,9 @@ private struct ShelfLayoutEditorView: View {
     }
 
     private var styleChoices: [ShelfStyleChoice] {
-        let builtins: [ShelfStyleChoice]
-        switch mode {
-        case .list:
-            builtins = ShelfLayoutPreset.allCases.map { preset in
-                ShelfStyleChoice(id: "preset.\(preset.rawValue)", title: preset.title, lines: preset.lines,
-                                 configuration: previewConfiguration(lines: preset.lines), isSaved: false)
-            }
-        case .cover:
-            builtins = ShelfCoverLayoutPreset.allCases.map { preset in
-                ShelfStyleChoice(id: "preset.\(preset.rawValue)", title: preset.title, lines: preset.lines,
-                                 configuration: previewConfiguration(lines: preset.lines), isSaved: false)
-            }
+        let builtins = mode.builtInPresets.map { preset in
+            ShelfStyleChoice(id: preset.id, title: preset.title, lines: preset.lines,
+                             configuration: previewConfiguration(lines: preset.lines), isSaved: false)
         }
         let saved = draft.saved.map {
             ShelfStyleChoice(id: "saved.\($0.id.uuidString)", title: $0.name,
@@ -386,17 +377,8 @@ private struct ShelfLayoutEditorView: View {
         .contentShape(Rectangle())
     }
 
-    private var builtinPresetLines: [(id: String, lines: [ShelfLine])] {
-        switch mode {
-        case .list:
-            return ShelfLayoutPreset.allCases.map { ("preset.\($0.rawValue)", $0.lines) }
-        case .cover:
-            return ShelfCoverLayoutPreset.allCases.map { ("preset.\($0.rawValue)", $0.lines) }
-        }
-    }
-
     private func applyStyleChoice(_ id: String) {
-        if let preset = builtinPresetLines.first(where: { $0.id == id }) {
+        if let preset = mode.builtInPresets.first(where: { $0.id == id }) {
             selectedStyleID = id
             edit(resetBaseline: true) { $0.current.lines = preset.lines }
             selected = nil
@@ -421,7 +403,7 @@ private struct ShelfLayoutEditorView: View {
                 return
             }
         }
-        if let preset = builtinPresetLines.first(where: { $0.lines == draft.current.lines }) {
+        if let preset = mode.builtInPresets.first(where: { $0.lines == draft.current.lines }) {
             selectedStyleID = preset.id
             return
         }

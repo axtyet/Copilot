@@ -1,15 +1,4 @@
 ﻿//
-//  PluginTestScreen.swift
-//  Kazumi
-//
-//  规则测试，1:1 对应 lib/pages/plugin_editor/plugin_test_page.dart：
-//   1. 搜索请求 —— 原始响应（API 规则格式化成 JSON）；
-//   2. 结果解析 —— 解析出的条目，点开可看命中的片段；
-//   3. 播放线路 —— 用第一条搜索结果的地址去取线路与剧集。
-//
-//  与原版一致，用第一条搜索结果做选集测试；任何一步失败都停下来，
-//  把错误原文原样展示（规则出错时这句话就是唯一的线索）。
-//
 
 import SwiftUI
 
@@ -34,14 +23,11 @@ struct PluginTestScreen: View {
     @State private var chapters: [Road] = []
     @State private var chapterDiagnostics: [String] = []
 
-    /// 展开状态：三段各自独立，与原版的 ExpansionTile 一致。
     @State private var expanded: Set<String> = ["parse"]
 
-    /// 引擎是值类型、只持有 Sendable 依赖，页面可以直接持有。
     private let engine = RuleEngine()
 
     private var plugin: Plugin? {
-        // 与控制器的查找规则保持一致（规则名忽略大小写）。
         plugins.plugin(named: ruleID)
     }
 
@@ -49,7 +35,6 @@ struct PluginTestScreen: View {
         !(searchResponse?.data.isEmpty ?? true)
     }
 
-    /// 需要选集测试的条件与原版一致：API 选集模式，或填了线路 XPath。
     private var needsChapterParse: Bool {
         guard let plugin else { return false }
         return plugin.chapterMode == .api || !plugin.chapterRoads.isEmpty
@@ -193,7 +178,6 @@ struct PluginTestScreen: View {
                                 .font(.caption2)
                                 .foregroundStyle(KazumiPalette.tertiaryText(for: colorScheme))
                                 .textSelection(.enabled)
-                            // 原版把命中片段挂在条目下面，方便对照选择器。
                             if matchedFragments.indices.contains(index) {
                                 Text(matchedFragments[index])
                                     .font(.system(.caption2, design: .monospaced))
@@ -276,8 +260,6 @@ struct PluginTestScreen: View {
         done: Bool,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        // 展开状态直接由 expanded 决定；初始只展开「结果解析」，
-        // 与原版 ExpansionTile 的默认展开态一致。
         let isOpen = expanded.contains(id)
         VStack(alignment: .leading, spacing: 10) {
             Button {
@@ -394,8 +376,6 @@ struct PluginTestScreen: View {
         testTask = Task { @MainActor in
             defer { if generation == testGeneration { isTesting = false } }
 
-            // 与原版一致：搜索成功后再用第一条结果去取线路；中途失败就停在这里，
-            // 已经拿到的部分结果留在界面上。
             let config = RuleExecutionConfig(plugin: plugin)
             do {
                 let trace = try await engine.search(config, keyword: trimmed, includeFragments: true)
@@ -422,7 +402,6 @@ struct PluginTestScreen: View {
         }
     }
 
-    /// 与 Dart 的 `JsonEncoder.withIndent('  ')` 一致；不是 JSON 时原样返回。
     private static func prettyJSON(_ raw: String) -> String {
         guard let value = try? JSONValue.decode(raw) else { return raw }
         return value.serialized(pretty: true)

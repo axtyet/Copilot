@@ -1,17 +1,9 @@
-//
-//  DLNABrowser.swift
-//  Kazumi
-//
-//  DLNA 设备发现：**单播**探测，不用 SSDP 组播。
-//
-
 import Foundation
 import Network
 import Observation
 import Darwin
 import os
 
-/// 一台找到的 DLNA 渲染设备。
 struct DLNADevice: Identifiable, Equatable, Sendable {
     var id: String { controlURL.absoluteString }
     let name: String
@@ -21,14 +13,12 @@ struct DLNADevice: Identifiable, Equatable, Sendable {
 
     var detail: String? { ip }
 
-    /// 下次手动连接可直接使用的地址；HTTP/HTTPS 未显式写端口时补标准端口。
     var reconnectAddress: String {
         let port = location.port ?? controlURL.port ?? (location.scheme?.lowercased() == "https" ? 443 : 80)
         return "\(ip):\(port)"
     }
 }
 
-/// 设备发现状态机。一次只跑一轮，收到就往后抛。
 @Observable
 @MainActor
 final class DLNABrowser {
@@ -73,9 +63,7 @@ final class DLNABrowser {
 
     private let prober = DLNAUnicastProber()
     private var searchTask: Task<Void, Never>?
-    /// 独立保存已发现列表，搜索态切走后手动连接仍能把设备并回原列表。
     private var knownDevices: [DLNADevice] = []
-    /// 每次开始、手动连接或停止都换代；较早操作即使晚返回也不能覆盖新状态。
     private var operationGeneration = 0
 
     func start(preferredAddress: String? = nil) {
@@ -104,12 +92,10 @@ final class DLNABrowser {
         progressText = nil
     }
 
-    /// 手动输入电视/电脑 IP（支持 "192.168.1.10"、"192.168.1.10:端口" 或完整 "http://..." 链接）
     func probeIP(_ raw: String) async {
         let input = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
 
-        // 手动连接优先于后台网段扫描；旧扫描即使晚返回也不能盖掉手动结果。
         searchTask?.cancel()
         searchTask = nil
         operationGeneration &+= 1
@@ -132,7 +118,6 @@ final class DLNABrowser {
     }
 
     private func runSearch(preferredAddress: String?, generation: Int) async {
-        // 仅当明确为策略拒绝（PolicyDenied）时才拦截，防止 Info.plist 漏配 Bonjour 导致误杀
         if await LocalNetworkPermission.isExplicitlyDenied() {
             guard generation == operationGeneration else { return }
             state = .failed(.permission)
@@ -141,7 +126,6 @@ final class DLNABrowser {
         }
         guard !Task.isCancelled, generation == operationGeneration else { return }
 
-        // 若有上次成功连接的地址，先快速单点探测，秒出设备
         if let preferred = preferredAddress?.trimmingCharacters(in: .whitespacesAndNewlines), !preferred.isEmpty {
             progressText = String(localized: "正在连接上次使用的设备…")
             if let quickDevice = await prober.probeSingleInput(preferred) {
@@ -172,7 +156,6 @@ final class DLNABrowser {
         progressText = nil
     }
 
-    /// 本机 Wi-Fi（en0）网段前缀，如 "192.168.31"。
     nonisolated static func wifiSubnetPrefix() -> String? {
         var address: String?
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
@@ -206,7 +189,6 @@ final class DLNABrowser {
 // MARK: - 单播扫描引擎
 
 actor DLNAUnicastProber {
-    /// 扩充 PC 接收端（Macast / MiniCast / Kodi / Windows 媒体流）与常见电视端口兜底
     private let fallbackTargets: [(port: Int, path: String)] = [
         (1068, "/description.xml"), // Macast 默认
         (8895, "/description.xml"), // MiniCast 常见
@@ -222,7 +204,6 @@ actor DLNAUnicastProber {
         (8060, "/dial/dd.xml"),
     ]
 
-    /// 常见描述文件后缀路径（用于用户输入 IP:端口 时遍历）
     private let commonPaths = [
         "/description.xml",
         "/desc.xml",
@@ -239,12 +220,10 @@ actor DLNAUnicastProber {
         return URLSession(configuration: config)
     }()
 
-    /// 支持 3 种手动输入格式：完整 http URL、"IP:端口"、纯 "IP"
     func probeSingleInput(_ rawInput: String) async -> DLNADevice? {
         let input = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowercaseInput = input.lowercased()
 
-        // 1. 完整 http://... 链接（如直接从 Macast 复制出来的链接）
         if (lowercaseInput.hasPrefix("http://") || lowercaseInput.hasPrefix("https://")),
            let url = URL(string: input),
            let host = url.host {
@@ -253,7 +232,6 @@ actor DLNAUnicastProber {
             }
         }
 
-        // 2. "IP:端口" 格式（如 "192.168.31.88:54321"）
         let clean: String
         if lowercaseInput.hasPrefix("http://") {
             clean = String(input.dropFirst("http://".count))
@@ -290,7 +268,6 @@ actor DLNAUnicastProber {
             }
         }
 
-        // 3. 纯 IP 格式：先发多 ST 头的 UDP 1900 单播探测，再扫常见端口兜底
         guard parts.count == 1, let first = parts.first, !first.isEmpty else { return nil }
         let ip = String(first)
         let locations = await unicastMSearch(to: ip, timeout: 1.2)
@@ -300,7 +277,6 @@ actor DLNAUnicastProber {
         return await probeFallbackPorts(ip: ip)
     }
 
-    /// 扫整个 /24，分批并发
     func scanSubnet(prefix: String) async -> [DLNADevice] {
         let ips = (1...254).map { "\(prefix).\($0)" }
         let batchSize = 50
@@ -377,7 +353,6 @@ actor DLNAUnicastProber {
         let connection = NWConnection(host: host, port: port, using: .udp)
         let locations = LocationAccumulator()
 
-        // 同时兼容只认 AVTransport、MediaRenderer 或 ssdp:all 的不同接收端。
         let searchTargets = [
             "urn:schemas-upnp-org:service:AVTransport:1",
             "urn:schemas-upnp-org:device:MediaRenderer:1",
@@ -397,7 +372,6 @@ actor DLNAUnicastProber {
                         if let data,
                            let text = String(data: data, encoding: .utf8),
                            let location = Self.extractLocation(from: text) {
-                            // ssdp:all 可能先回媒体服务器或网关；先收齐，再逐一验证描述文件。
                             locations.insert(location)
                         }
                         if error == nil {
@@ -439,7 +413,6 @@ actor DLNAUnicastProber {
     }
 
     private static func extractLocation(from response: String) -> URL? {
-        // 兼容 "\r\n" 与 "\n" 换行
         for line in response.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.uppercased().hasPrefix("LOCATION:") {
@@ -454,8 +427,6 @@ actor DLNAUnicastProber {
     // MARK: 设备描述（强制覆写虚拟网卡 Host）
 
     private func fetchDescription(from rawLocationURL: URL, ip: String) async -> DLNADevice? {
-        // 【关键修复】：如果电脑开了 Tailscale/Clash，SSDP 返回的 LOCATION 可能是 100.x.x.x 或 198.18.x.x，
-        // 强制将 URL 的 host 替换为我们实际打通的局域网 IP。
         let locationURL: URL
         if var comp = URLComponents(url: rawLocationURL, resolvingAgainstBaseURL: false) {
             comp.host = ip
@@ -490,8 +461,6 @@ actor DLNAUnicastProber {
                 guard let url = comp.url else { return nil }
                 controlURL = url
             } else {
-                // 相对 controlURL 必须按描述文件（或 URLBase）解析，不能一律塞到域名根目录；
-                // 例如 /upnp/desc.xml 里的 "ctl/AVTransport" 应落在 /upnp/ctl/AVTransport。
                 let declaredBase = Self.xmlTag("URLBase", in: xml).flatMap { URL(string: $0) }
                 let baseURL = declaredBase ?? locationURL
                 guard let resolved = URL(string: rawPath, relativeTo: baseURL)?.absoluteURL,
@@ -560,8 +529,6 @@ private final class Once<Value: Sendable>: @unchecked Sendable {
 // MARK: - 本地网络权限检查（防误杀优化）
 
 private enum LocalNetworkPermission {
-    /// 只有当系统明确返回 PolicyDenied / NotPermitted 时才判定为无权限；
-    /// 避免因 Info.plist 未声明 _dlna._tcp 导致误报无权限。
     static func isExplicitlyDenied() async -> Bool {
         await withCheckedContinuation { continuation in
             let state = ProbeState()
@@ -606,7 +573,6 @@ private enum LocalNetworkPermission {
 private extension NWError {
     var isLocalNetworkDenied: Bool {
         if case .dns(let code) = self {
-            // dns_sd.h：PolicyDenied = -65570，NotPermitted = -65571。
             return code == -65570 || code == -65571
         }
         return false

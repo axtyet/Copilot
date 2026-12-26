@@ -1,0 +1,10 @@
+<!doctype html>
+<script>
+  {
+    const { fetch, name } = globalThis;
+    onerror = (message) => {
+      fetch(`/fail/${name}`, { method: 'POST', body: message });
+    };
+  }
+</script>
+<script src="/worker" crossorigin></script>

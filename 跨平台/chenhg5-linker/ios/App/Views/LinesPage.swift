@@ -496,13 +496,16 @@ private struct LineRow: View {
                 .frame(width: 30)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
+                    // The whole name, on as many lines as it needs: similar
+                    // lines often differ only at the end (V2EX #346).
                     Text(row.nick ?? row.place.label)
                         .font(.lkBodyEmphasis)
                         .foregroundStyle(Palette.fg)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let tag { Badge(text: tag, tone: .accent, filled: true) }
                 }
-                Text(detail).font(.lkCaption).foregroundStyle(Palette.muted).lineLimit(1)
+                // A renamed line's own name is here, whole too.
+                Text(detail).font(.lkCaption).foregroundStyle(Palette.muted).lineLimit(row.nick == nil ? 1 : nil)
             }
             Spacer(minLength: Space.xs)
             LatencyView(delay: model.delays[row.name], bars: true)
@@ -555,13 +558,14 @@ private struct LineCard: View {
             Text(row.nick ?? row.place.label)
                 .font(.lkBodyEmphasis)
                 .foregroundStyle(Palette.fg)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
             Text(row.place.place).font(.lkCaption).foregroundStyle(Palette.muted).lineLimit(1)
             LatencyView(delay: model.delays[row.name], bars: true)
                 .padding(.top, 2)
         }
         .padding(Space.m)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // Names grow; the two cards of a row stay the same height.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Palette.panel, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         .background {
             if flash || tag != nil {
@@ -633,7 +637,7 @@ private struct ChoiceRow: View {
                 .background(Palette.fg.opacity(0.06), in: Circle())
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.lkBodyEmphasis).foregroundStyle(Palette.fg).lineLimit(1)
-                Text(detail).font(.lkCaption).foregroundStyle(Palette.muted).lineLimit(add == nil ? 1 : 2)
+                Text(detail).font(.lkCaption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }

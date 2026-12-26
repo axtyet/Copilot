@@ -1,20 +1,24 @@
-//
-//  PlayerTopBar.swift
-//  Kazumi
-//
-//  从 PlayerScreen.swift 抽出：控制层顶栏，以及只被顶栏/底栏共用的
-//  弹幕开关、弹幕设置按钮（连同设置图标渲染）与顶栏快进按钮。
-//  PlayerScreen 只传 controller、状态模型、几何数值和动作回调；
-//  返回、收藏状态改写、定时关闭的启停、弹幕开关判定与「更多」菜单
-//  本体仍由 PlayerScreen 处理，顶栏通过回调/插槽接入。
-//  版面、文案、菜单项与动画一行未改。
-//
-
 import SwiftUI
 import UIKit
 
-/// 顶栏（控制层上行）：返回/标题在左，弹幕开关、一起看、快进、
-/// 追番状态、定时关闭与「更多」在右；「更多」由调用方以插槽传入。
+enum PlayerFullscreenMetrics {
+    static let backButtonHitSize: CGFloat = 44
+
+    // 返回箭头在 44 点按钮里水平居中，状态行时间和进度条左侧与箭头左缘对齐。
+    static let leadingGlyphInset: CGFloat = {
+        let configuration = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+        let glyphWidth = UIImage(systemName: "chevron.left", withConfiguration: configuration)?.size.width ?? 10
+        return max(0, (backButtonHitSize - glyphWidth) / 2)
+    }()
+
+    // 更多按钮（...）在右侧按钮区域内居中，电量图标和进度条右侧与其右缘对齐。
+    static func trailingGlyphInset(toolbarHitSize: CGFloat, symbolSize: CGFloat) -> CGFloat {
+        let configuration = UIImage.SymbolConfiguration(pointSize: symbolSize, weight: .medium)
+        let glyphWidth = UIImage(systemName: "ellipsis", withConfiguration: configuration)?.size.width ?? 18
+        return max(0, (toolbarHitSize - glyphWidth) / 2)
+    }
+}
+
 struct PlayerTopBar<MoreMenuContent: View>: View {
     var controller: PlayerController
     var danmaku: PlayerDanmakuModel
@@ -27,24 +31,24 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
     var collectSymbolName: String
     var toolbarHitSize: CGFloat
     var l2SymbolSize: CGFloat
+    var pictureInPictureActive: Bool
+    var pictureInPictureSupported: Bool
     var leadingPadding: CGFloat
     var trailingPadding: CGFloat
     var topPadding: CGFloat
     var onReturn: () -> Void
     var onOpenSyncPlay: () -> Void
     var onDanmakuButtonTap: () -> Void
+    var onTogglePictureInPicture: () -> Void
     var onApplyCollectType: (CollectType) -> Void
     var onStartSleepTimer: (Int) -> Void
     var onCancelSleepTimer: () -> Void
     var onPinControlsWhileMenuOpen: () -> Void
     @ViewBuilder var moreMenu: () -> MoreMenuContent
 
-    /// 顶栏：
-    /// - 非全屏：返回、弹幕开关、片头跳过、定时关闭、更多；
-    /// - 全屏：返回 ＋ 番剧标题·集数，右侧片头跳过、追番状态、定时关闭、更多。
     var body: some View {
         HStack(spacing: 6) {
-            PlayerIconButton(hitSize: 44) {
+            PlayerIconButton(hitSize: PlayerFullscreenMetrics.backButtonHitSize) {
                 onReturn()
             } content: {
                 Image(systemName: "chevron.left")
@@ -55,7 +59,6 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
 
             if isFullscreen {
                 let episodeNumber = max(1, controller.currentEpisode)
-                // 标题先截断，集数固定保留：长标题不能把「· 01」挤没。
                 HStack(spacing: 4) {
                     Text(title)
                         .lineLimit(1)
@@ -102,10 +105,27 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
                     .accessibilityLabel(String(localized: "一起看状态"))
                 }
                 PlayerSkipForwardButton(surface: surface, controls: controls, toolbarHitSize: toolbarHitSize)
+                if pictureInPictureSupported {
+                    pictureInPictureButton
+                }
                 if isFullscreen {
                     collectButton
                 }
                 sleepTimerButton
+                    .overlay(alignment: .top) {
+                        if isFullscreen, let sleepTimerEnd = menu.sleepTimerEnd {
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                let remaining = max(0, Int(sleepTimerEnd.timeIntervalSince(context.date)))
+                                Text(String(format: "%02d:%02d", remaining / 60, remaining % 60))
+                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .fixedSize()
+                                    .accessibilityLabel(String(localized: "定时关闭"))
+                            }
+                            .offset(y: 6 - topPadding)
+                            .allowsHitTesting(false)
+                        }
+                    }
                 moreMenu()
             }
             .fixedSize()
@@ -116,9 +136,7 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
         .overlay(alignment: .top) {
             if isFullscreen {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(context.date, format: .dateTime.hour().minute())
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.85))
+                    fullscreenStatusLine(date: context.date)
                 }
                 .padding(.top, 6)
                 .allowsHitTesting(false)
@@ -126,8 +144,49 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
         }
     }
 
-    /// 顶栏的定时关闭（横竖屏都在顶栏直达，正在倒数的档位实时显示 mm:ss）。
-    /// `timer` 符号采用 `17.4pt`（`scale: .medium`），取此前偏大与偏小两档的视觉中间值。
+    // 标题两侧给时间、电量留出位置，开启定时关闭时右侧还要放倒数，标题始终居中。
+    private var statusTitleSideReserve: CGFloat {
+        max(leadingPadding + 60, trailingPadding + 100)
+    }
+
+    private var episodeHeading: String {
+        controller.currentEpisodeTitle ?? ""
+    }
+
+    private func fullscreenStatusLine(date: Date) -> some View {
+        ZStack {
+            if !episodeHeading.isEmpty {
+                Text(episodeHeading)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, statusTitleSideReserve)
+            }
+            HStack(spacing: 6) {
+                Text(date, format: .dateTime.hour().minute())
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.85))
+                Spacer(minLength: 0)
+                PlayerBatterySymbol()
+            }
+            .padding(.leading, leadingPadding + PlayerFullscreenMetrics.leadingGlyphInset)
+            .padding(.trailing, trailingPadding + PlayerFullscreenMetrics.trailingGlyphInset(toolbarHitSize: toolbarHitSize, symbolSize: l2SymbolSize))
+        }
+    }
+
+    private var pictureInPictureButton: some View {
+        PlayerIconButton(hitSize: toolbarHitSize) {
+            onTogglePictureInPicture()
+        } content: {
+            Image(systemName: pictureInPictureActive ? "pip.exit" : "pip.enter")
+                .playerIcon(pointSize: max(12, l2SymbolSize - 2), weight: .medium, optical: .detailed)
+                .foregroundStyle(.white)
+        }
+        .accessibilityLabel(pictureInPictureActive ? String(localized: "退出画中画") : String(localized: "画中画"))
+    }
+
     private var sleepTimerButton: some View {
         let isRunning = sleepTimerRemaining != nil
         return PlayerIconButton(hitSize: toolbarHitSize) {
@@ -158,18 +217,19 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
         }
     }
 
-    /// 用户选的那一档（选中的勾看它，不跟着倒数变）。
     private var sleepTimerRemaining: Int? {
+        sleepTimerRemaining(at: Date())
+    }
+
+    private func sleepTimerRemaining(at date: Date) -> Int? {
         guard let sleepTimerEnd = menu.sleepTimerEnd else { return nil }
-        let diff = Int(sleepTimerEnd.timeIntervalSinceNow)
-        return max(0, diff)
+        return max(0, Int(sleepTimerEnd.timeIntervalSince(date)))
     }
 
     private var sleepTimerMinutes: Int? {
         menu.sleepTimerChosenMinutes
     }
 
-    /// 档位保持固定；正在倒数的那一项标题实时显示 mm:ss。
     private func sleepTimerItemTitle(_ minutes: Int) -> String {
         if menu.sleepTimerChosenMinutes == minutes,
            let remaining = sleepTimerRemaining {
@@ -178,7 +238,6 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
         return String(localized: "\(String(describing: minutes)) 分钟")
     }
 
-    /// 收藏钮（L2 常驻工具栏层级）。
     private var collectButton: some View {
         PlayerIconButton(hitSize: toolbarHitSize) {
             SystemMenuButton(
@@ -220,7 +279,6 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
         return items
     }
 
-    /// 实心状态符号视觉偏大，按光学补偿缩一档。
     private var collectSymbolOptical: PlayerIconOptical {
         switch currentCollectType {
         case .watching, .wish, .dropped: .solid
@@ -229,7 +287,86 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
     }
 }
 
-/// 弹幕开关（顶栏非全屏与宽栏底栏共用，L2 常驻工具栏层级）。
+// 电量图标随电量、充电和低电量/省电模式变化，不显示百分比；拿不到电量（模拟器、Mac）时不显示。
+private struct PlayerBatterySymbol: View {
+    @State private var level: Float = -1
+    @State private var batteryState: UIDevice.BatteryState = .unknown
+    @State private var isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    var body: some View {
+        ZStack {
+            if let symbolName {
+                Image(systemName: symbolName)
+                    .font(.system(size: 14, weight: .medium))
+                    .imageScale(.medium)
+                    .foregroundStyle(symbolColor)
+                    .accessibilityLabel(Text("电池电量"))
+            }
+        }
+        .frame(minWidth: 1, minHeight: 1)
+        .task {
+            refresh()
+            if level < 0 || batteryState == .unknown {
+                try? await Task.sleep(for: .milliseconds(250))
+                refresh()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in
+            refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryStateDidChangeNotification)) { _ in
+            refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+    }
+
+    private var isCharging: Bool {
+        batteryState == .charging || batteryState == .full
+    }
+
+    private var percent: Double? {
+        guard level >= 0 else { return nil }
+        return Double(min(max(level, 0), 1)) * 100
+    }
+
+    private var symbolColor: Color {
+        if isCharging {
+            return .green
+        }
+        if let percent, percent < 20 {
+            return .red
+        }
+        if isLowPowerMode {
+            return .yellow
+        }
+        return .white.opacity(0.85)
+    }
+
+    private var symbolName: String? {
+        guard let percent, batteryState != .unknown else { return nil }
+        let step: Int
+        switch percent {
+        case ..<10: step = 0
+        case ..<35: step = 25
+        case ..<60: step = 50
+        case ..<85: step = 75
+        default: step = 100
+        }
+        let suffix = isCharging ? ".bolt" : ""
+        return ["battery.\(step)percent\(suffix)", "battery.100percent\(suffix)", "battery.100percent", "battery.fill"]
+            .first { UIImage(systemName: $0) != nil }
+    }
+
+    private func refresh() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        level = UIDevice.current.batteryLevel
+        batteryState = UIDevice.current.batteryState
+        isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+    }
+}
+
 struct PlayerDanmakuButton: View {
     var danmaku: PlayerDanmakuModel
     var toolbarHitSize: CGFloat
@@ -252,12 +389,9 @@ struct PlayerDanmakuButton: View {
     }
 }
 
-/// 弹幕设置按钮（宽栏底栏全屏时位于弹幕开关右侧）。
 struct PlayerDanmakuSettingsButton: View {
     var toolbarHitSize: CGFloat
     var l2SymbolSize: CGFloat
-    /// 由 PlayerScreen 传入它那一层的 colorScheme：画面区内强制深色，
-    /// 子视图自己取只会拿到 .dark，与拆分前图标缓存的深浅键不一致。
     var colorScheme: ColorScheme
     var onTap: () -> Void
 
@@ -274,7 +408,6 @@ struct PlayerDanmakuSettingsButton: View {
     }
 }
 
-/// 顶部快进按钮：单击快进，长按 1 秒修改秒数（对应原版 player_item_panel 的快进按钮）。
 struct PlayerSkipForwardButton: View {
     var surface: PlayerSurfaceModel
     var controls: PlayerControlModel
@@ -299,7 +432,6 @@ struct PlayerSkipForwardButton: View {
             .accessibilityAddTraits(.isButton)
     }
 
-    /// 顶栏跳过片头按钮图标：外圈 17pt .medium 圆弧箭头，内部整数秒数统一 8pt .regular。
     private func skipButton(seconds: Int, isForward: Bool) -> some View {
         PlayerIconButton(hitSize: toolbarHitSize) {
             ZStack {
@@ -318,10 +450,7 @@ struct PlayerSkipForwardButton: View {
     }
 }
 
-/// 弹幕设置图标渲染与缓存（底栏设置按钮与「更多」菜单共用同一张图）。
 enum PlayerDanmakuSettingsIcon {
-    /// 弹幕设置图标只在主线程读写（`image(colorScheme:)` 由底栏设置按钮与「更多」菜单调用）：
-    /// 显式标 @MainActor，不再绕开编译器检查。
     @MainActor private static var cachedIcons: [String: UIImage] = [:]
 
     @MainActor static func image(colorScheme: ColorScheme) -> UIImage {
@@ -332,8 +461,6 @@ enum PlayerDanmakuSettingsIcon {
         return rendered
     }
 
-    /// `ImageRenderer` 是 @MainActor：与缓存和入口 `image(colorScheme:)` 同隔离，
-    /// 拆分前在 PlayerScreen 的 @MainActor 上下文里没暴露，搬出来后必须显式标。
     @MainActor private static func renderIcon(scheme: ColorScheme) -> UIImage {
         let dark = scheme == .dark
         let renderer = ImageRenderer(

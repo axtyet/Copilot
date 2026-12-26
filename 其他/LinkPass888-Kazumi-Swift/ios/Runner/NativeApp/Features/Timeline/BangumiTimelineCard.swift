@@ -1,13 +1,3 @@
-//
-//  BangumiTimelineCard.swift
-//  Kazumi
-//
-//  1:1 复刻 lib/bean/card/bangumi_timeline_card.dart：
-//  * 左封面（88pt，同心圆角 16，整体外框圆角 28）、右详情；
-//  * 标题 2 行，后面是「评分」与「标签 · 标签」；
-//  * 底部是「xx 更新」「第 N 话」两个胶囊 + 正在追的书签图标。
-//
-
 import SwiftUI
 
 struct BangumiTimelineCard: View {
@@ -17,20 +7,15 @@ struct BangumiTimelineCard: View {
     var compact: Bool = false
     var updateText: String?
     var currentEpisode: Int?
-    /// 卡片最小高。宽档日列表要 176（§6.1），nil 走原来的 144 / 160。
     var cardMinHeight: CGFloat?
     var onTap: (() -> Void)?
-    /// 卡片 → 详情页缩放转场所属的命名空间（由所在导航栈提供）。
-    /// 传 nil 或开启「减弱动态效果」时不登记转场源，退回系统默认推入。
     var zoomNamespace: Namespace.ID?
 
     @Environment(AppRouter.self) private var router
     @Environment(\.colorScheme) private var colorScheme
 
-    /// 与 Dart 版一致的尺寸常量。
     private static let contentPadding: CGFloat = 12
     private static let cornerRadius: CGFloat = 28
-    /// 与详情页折叠后的 inline 标题同号同重（17pt semibold），放大转场时视觉连续。
     private static let titleFontSize: CGFloat = 17
     private static let labelFontSize: CGFloat = 12
 
@@ -47,7 +32,6 @@ struct BangumiTimelineCard: View {
             }
         }
         .buttonStyle(.plain)
-        // 整张圆角卡片作为缩放转场的源，带连续圆角裁切配置，放大与收回无缝衔接。
         .kazumiZoomSource(id: item.id, namespace: zoomNamespace, cornerRadius: Self.cornerRadius)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(item.displayName)
@@ -64,8 +48,6 @@ struct BangumiTimelineCard: View {
             minHeight: cardMinHeight ?? (compact ? 144 : 160),
             alignment: .top
         )
-        // Colo 3501 §一：卡片多、每张里装着海报＋标题＋胶囊，需要「一块面」把它们
-        // 框住——给实的浅灰底，不描边（白卡加发丝线看着像个空框）。
         .background(
             KazumiPalette.contentCardShape(cornerRadius: Self.cornerRadius, scheme: colorScheme)
         )
@@ -131,7 +113,6 @@ struct BangumiTimelineCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 评分在标签行左侧，不带胶囊背景：星标 + 分数。
     private var ratingInline: some View {
         Group {
             if item.ratingScore <= 0 {

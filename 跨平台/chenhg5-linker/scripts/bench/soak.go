@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -47,16 +48,19 @@ func cmdSoak(args []string) error {
 		return err
 	}
 	var rep struct {
-		Client     string       `json:"client"`
-		Version    string       `json:"version"`
-		Duration   string       `json:"duration"`
-		Crashes    []string     `json:"crashes"`
-		Requests   int64        `json:"requests"`
-		Failed     int64        `json:"failed"`
-		Flaps      int          `json:"link_flaps"`
-		SlopeMBph  float64      `json:"memory_slope_mb_per_hour"`
-		Samples    []soakSample `json:"rss"`
-		IperfFails int          `json:"iperf_failures"`
+		Client      string       `json:"client"`
+		Version     string       `json:"version"`
+		Duration    string       `json:"duration"`
+		Crashes     []string     `json:"crashes"`
+		Requests    int64        `json:"requests"`
+		Failed      int64        `json:"failed"`
+		Flaps       int          `json:"link_flaps"`
+		SlopeMBph   float64      `json:"memory_slope_mb_per_hour"`
+		FDSlope     float64      `json:"fd_slope_per_hour"`
+		ThreadSlope float64      `json:"thread_slope_per_hour"`
+		GoSlope     *float64     `json:"goroutine_slope_per_hour,omitempty"`
+		Samples     []soakSample `json:"rss"`
+		IperfFails  int          `json:"iperf_failures"`
 	}
 	rep.Client, rep.Version, rep.Duration = name, c.version(), o.duration.String()
 	start := func() error {
@@ -126,7 +130,14 @@ func cmdSoak(args []string) error {
 				return fmt.Errorf("restart after a crash: %v", err)
 			}
 		}
-		rep.Samples = append(rep.Samples, soakSample{At: time.Since(t0).Minutes(), RSSMB: round3(rssMB(c.pids()))})
+		pids := c.pids()
+		s := soakSample{At: time.Since(t0).Minutes(), RSSMB: round3(rssMB(pids)), FDs: openFDs(pids), Threads: threads(pids), Goroutines: -1}
+		if g, ok := c.(goroutineCounter); ok {
+			if n, err := g.goroutines(); err == nil {
+				s.Goroutines = n
+			}
+		}
+		rep.Samples = append(rep.Samples, s)
 		if time.Now().After(nextFlap) {
 			// The link goes down for 10 s; requests failing then, and for
 			// 20 s after, are the flap's, not the core's.
@@ -143,23 +154,38 @@ func cmdSoak(args []string) error {
 	rep.Requests, rep.Failed = reqs.Load(), fails.Load()
 	// Memory slope: least squares over the samples after the first hour
 	// (or the second half of a shorter soak), in MB per hour.
-	var xs, ys []float64
+	// Open files, threads and goroutines the same way: a count that keeps
+	// climbing under steady traffic is a leak even when memory hides it.
 	skip := 60.0
 	if o.duration < 2*time.Hour {
 		skip = o.duration.Minutes() / 2
 	}
-	for _, s := range rep.Samples {
-		if s.At >= skip {
-			xs, ys = append(xs, s.At/60), append(ys, s.RSSMB)
+	trend := func(v func(soakSample) float64) float64 {
+		var xs, ys []float64
+		for _, s := range rep.Samples {
+			if y := v(s); s.At >= skip && y >= 0 {
+				xs, ys = append(xs, s.At/60), append(ys, y)
+			}
 		}
+		return round3(slope(xs, ys))
 	}
-	rep.SlopeMBph = round3(slope(xs, ys))
+	rep.SlopeMBph = trend(func(s soakSample) float64 { return s.RSSMB })
+	rep.FDSlope = trend(func(s soakSample) float64 { return float64(s.FDs) })
+	rep.ThreadSlope = trend(func(s soakSample) float64 { return float64(s.Threads) })
+	if _, ok := c.(goroutineCounter); ok {
+		g := trend(func(s soakSample) float64 { return float64(s.Goroutines) })
+		rep.GoSlope = &g
+	}
 	b, _ := json.MarshalIndent(rep, "", " ")
 	if err := os.WriteFile(filepath.Join(o.out, "soak.json"), b, 0o644); err != nil {
 		return err
 	}
-	md := fmt.Sprintf("| Soak (%s, %s) | |\n|---|---|\n| Crashes | %d |\n| Requests | %d |\n| Failed requests (outside link flaps) | %d |\n| Link flaps | %d |\n| iperf3 runs that failed | %d |\n| Memory slope | %s MB/hour |\n| Memory at the end | %s MB |\n",
-		name, o.duration, len(rep.Crashes), rep.Requests, rep.Failed, rep.Flaps, rep.IperfFails, fmtNum(rep.SlopeMBph), fmtNum(lastRSS(rep.Samples)))
+	md := fmt.Sprintf("| Soak (%s, %s) | |\n|---|---|\n| Crashes | %d |\n| Requests | %d |\n| Failed requests (outside link flaps) | %d |\n| Link flaps | %d |\n| iperf3 runs that failed | %d |\n| Memory slope | %s MB/hour |\n| Memory at the end | %s MB |\n| Open files: slope, at the end | %s/hour, %d |\n| Threads: slope, at the end | %s/hour, %d |\n",
+		name, o.duration, len(rep.Crashes), rep.Requests, rep.Failed, rep.Flaps, rep.IperfFails, fmtNum(rep.SlopeMBph), fmtNum(lastRSS(rep.Samples)),
+		fmtNum(rep.FDSlope), last(rep.Samples).FDs, fmtNum(rep.ThreadSlope), last(rep.Samples).Threads)
+	if rep.GoSlope != nil {
+		md += fmt.Sprintf("| Goroutines: slope, at the end | %s/hour, %d |\n", fmtNum(*rep.GoSlope), last(rep.Samples).Goroutines)
+	}
 	if len(rep.Crashes) > 0 {
 		md += "\nCrashes:\n- " + strings.Join(rep.Crashes, "\n- ") + "\n"
 	}
@@ -168,15 +194,55 @@ func cmdSoak(args []string) error {
 }
 
 type soakSample struct {
-	At    float64 `json:"minutes"`
-	RSSMB float64 `json:"rss_mb"`
+	At      float64 `json:"minutes"`
+	RSSMB   float64 `json:"rss_mb"`
+	FDs     int     `json:"fds"`
+	Threads int     `json:"threads"`
+	// Goroutines is -1 for a core that does not say (only Linker does).
+	Goroutines int `json:"goroutines"`
 }
 
-func lastRSS(s []soakSample) float64 {
+func lastRSS(s []soakSample) float64 { return last(s).RSSMB }
+
+func last(s []soakSample) soakSample {
 	if len(s) == 0 {
-		return 0
+		return soakSample{Goroutines: -1}
 	}
-	return s[len(s)-1].RSSMB
+	return s[len(s)-1]
+}
+
+// goroutineCounter is a core that reports its goroutines.
+type goroutineCounter interface {
+	goroutines() (int, error)
+}
+
+// openFDs counts the processes' open files (sockets included).
+func openFDs(pids []int) int {
+	n := 0
+	for _, pid := range pids {
+		if es, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid)); err == nil {
+			n += len(es)
+		}
+	}
+	return n
+}
+
+// threads counts the processes' OS threads.
+func threads(pids []int) int {
+	n := 0
+	for _, pid := range pids {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if f := strings.Fields(line); len(f) == 2 && f[0] == "Threads:" {
+				v, _ := strconv.Atoi(f[1])
+				n += v
+			}
+		}
+	}
+	return n
 }
 
 func slope(xs, ys []float64) float64 {
@@ -194,4 +260,26 @@ func slope(xs, ys []float64) float64 {
 		return 0
 	}
 	return (n*sxy - sx*sy) / d
+}
+
+// goroutines asks the daemon (diag export --output -, memory.goroutines).
+// With the Linker Helper running the core, the Helper's goroutines are
+// not counted; the soak runs the core in the daemon.
+func (c *linkerCore) goroutines() (int, error) {
+	out, err := c.cli("diag", "export", "--output", "-")
+	if err != nil {
+		return 0, err
+	}
+	var d struct {
+		Memory *struct {
+			Goroutines int `json:"goroutines"`
+		} `json:"memory"`
+	}
+	if err := json.Unmarshal(out, &d); err != nil {
+		return 0, err
+	}
+	if d.Memory == nil {
+		return 0, fmt.Errorf("no memory section in the report")
+	}
+	return d.Memory.Goroutines, nil
 }

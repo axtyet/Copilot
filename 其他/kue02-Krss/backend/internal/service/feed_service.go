@@ -22,6 +22,7 @@ import (
 	"krss/backend/internal/hashutil"
 	"krss/backend/internal/model"
 	"krss/backend/internal/repository"
+	"krss/backend/internal/urlutil"
 	"krss/backend/pkg/logger"
 	"krss/backend/pkg/network"
 	"krss/backend/pkg/sanitizer"
@@ -1301,6 +1302,18 @@ func extractThumbnail(item *gofeed.Item) *string {
 					return &url
 				}
 			}
+		}
+	}
+
+	// 4. 正文 HTML 首图兜底：部分订阅（如维基百科每日图片）条目没有 image / enclosure / media
+	// 标签，图片只在正文里。落库口径与 itemToEntry 一致：Content 非空用 Content，否则 Description。
+	content := strings.TrimSpace(item.Content)
+	if content == "" {
+		content = strings.TrimSpace(item.Description)
+	}
+	if content != "" {
+		if img := urlutil.ExtractFirstImageHTML(content, item.Link); img != "" {
+			return &img
 		}
 	}
 

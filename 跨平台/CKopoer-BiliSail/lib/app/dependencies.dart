@@ -8,6 +8,7 @@ import 'dart:async';
 import '../core/platform/app_request_device.dart';
 import '../core/platform/casting_support.dart';
 import '../core/platform/live_network.dart';
+import '../core/platform/mobile_playback_network.dart';
 import '../core/platform/bilibili_webview.dart';
 import '../core/platform/playback_network.dart';
 import '../features/playback/application/vod_route_health.dart';
@@ -24,6 +25,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/network/api_requests.dart';
+import '../core/network/app_client_profile.dart';
 import '../core/network/web_device_store.dart';
 import '../domain/media_cdn.dart';
 import '../domain/audio_quality.dart';
@@ -94,6 +96,7 @@ import '../features/video/application/interactive_video_controller.dart';
 import '../features/video/application/video_card_controller.dart';
 import '../features/video/application/video_card_preview_playback.dart';
 import '../features/video/application/video_actions_controller.dart';
+import '../features/video/application/video_share_controller.dart';
 import '../features/video/data/api_video_actions_repository.dart';
 import '../features/video/application/video_author_controller.dart';
 import '../features/video/data/api_video_author_repository.dart';
@@ -183,9 +186,11 @@ class AppDependencies {
     this._downloadDiagnosticSubscription,
     this._appRecommendationCredentials,
     this.androidDevice,
+    this._mobileNetwork,
   );
 
   final AndroidDevice? androidDevice;
+  final MobilePlaybackNetwork? _mobileNetwork;
   final AppDatabase database;
   final ApiRequests requests;
   final BiliApiClient api;
@@ -311,6 +316,7 @@ class AppDependencies {
           return null;
         }
         return ApiGrpcIdentity(
+          profile: app.clientKind.apiProfile,
           mid: app.mid,
           accessToken: app.accessToken,
           buvid: app.buvid,
@@ -368,8 +374,11 @@ class AppDependencies {
       defaultFullTextTooltips: defaultFullTextTooltips,
       defaultHomeCardCoverRatio: defaultHomeCardCoverRatio,
     );
-    Future<MediaCdnPreference> cdnPreference() async =>
-        (await settings.load()).mediaCdn;
+    final mobileNetwork = (Platform.isAndroid && !television) || Platform.isIOS
+        ? MobilePlaybackNetwork()
+        : null;
+    Future<MediaCdnPolicy> cdnPreference() async =>
+        (await settings.load()).mediaCdnFor(mobileNetwork?.value);
     Future<AudioQualityPreference> audioQualityPreference() async =>
         (await settings.load()).preferredAudioQuality;
     final playbackRepository = ApiPlaybackRepository(
@@ -525,6 +534,7 @@ class AppDependencies {
             }
           },
           defaultLiveQuality: defaultNetworkLiveQuality,
+          playbackNetwork: mobileNetwork,
           accountScope: () => session.accountScope,
           progress: LocalProgressStore(
             readProgress: library.resumePosition,
@@ -603,6 +613,7 @@ class AppDependencies {
       appRecommendationCredentials ??
           SystemCredentialStore(keyPrefix: 'bilisail.app_recommendation.v1'),
       device,
+      mobileNetwork,
     );
     if (coreLog != null) {
       androidDownloadStorage?.startMediaScanLogging(coreLog);
@@ -612,6 +623,12 @@ class AppDependencies {
 
   Widget scope(Widget child) {
     final videos = ApiVideoRepository(api, requests);
+    final videoActions = ApiVideoActionsRepository(
+      VideoActionsClient(api),
+      requests,
+      accountScope: () => session.accountScope,
+      appCredentials: () => session.appCredentials,
+    );
     final feed = ApiFeedRepository(
       api,
       requests,
@@ -835,14 +852,8 @@ class AppDependencies {
             accountScope: () => session.accountScope,
           ),
         ),
-        videoActionsRepositoryProvider.overrideWithValue(
-          ApiVideoActionsRepository(
-            VideoActionsClient(api),
-            requests,
-            accountScope: () => session.accountScope,
-            appCredentials: () => session.appCredentials,
-          ),
-        ),
+        videoActionsRepositoryProvider.overrideWithValue(videoActions),
+        videoShareRepositoryProvider.overrideWithValue(videoActions),
         featuredPlayInfoPreparationProvider.overrideWithValue(
           _playbackRepository.featuredPlayInfo.prepare,
         ),
@@ -949,11 +960,17 @@ class AppDependencies {
           ),
         ),
         settingsRepositoryProvider.overrideWithValue(settings),
+        quickSetupRepositoryProvider.overrideWith(
+          (_) => playback.sessions.isEmpty ? settings : null,
+        ),
         appIconServiceProvider.overrideWithValue(const NativeAppIconService()),
         cdnSpeedTestRepositoryProvider.overrideWithValue(
           ApiCdnSpeedTestRepository(api, requests),
         ),
         settingsDefaultsProvider.overrideWithValue(settings.defaults),
+        networkQualitySupportedProvider.overrideWithValue(
+          _mobileNetwork != null,
+        ),
         systemFontCatalogProvider.overrideWithValue(
           const NativeSystemFontCatalog(),
         ),
@@ -1001,15 +1018,16 @@ class AppDependencies {
       await _downloadDiagnosticSubscription.cancel();
       await downloads.close();
       await cardPreviews.close();
-      // Flush the final history observation while its account epoch is valid.
-      await playback.close();
     } finally {
-      _androidDownloadStorage?.stopMediaScanLogging();
       try {
-        // SDK-managed HWNDs must retire while the shared engine and its message
-        // loop are still alive, after their Flutter views have unmounted.
-        await playbackWindow.close();
+        // Keep the account epoch valid until the last playback progress flush.
+        await playbackWindow.close(
+          mainWindow: window,
+          releasePlayback: playback.close,
+        );
       } finally {
+        _mobileNetwork?.dispose();
+        _androidDownloadStorage?.stopMediaScanLogging();
         requests.advanceSession();
         try {
           try {

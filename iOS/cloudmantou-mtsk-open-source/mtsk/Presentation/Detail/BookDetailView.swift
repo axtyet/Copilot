@@ -326,7 +326,7 @@ struct BookDetailView: View {
         .background(InkPaper.pageCanvas)
         .bookDetailBottomActionBar {
             if !autoPresentSourceSwitch && !appearance.usesInkLayout && editingField == nil {
-                bottomActionBar
+                detailActions.appReadableWidth()
             }
         }
         .disableMisTouchDuringSwipeBack(swipeBackGuard)
@@ -736,6 +736,8 @@ struct BookDetailView: View {
                     viewModel.item.wordCount?.nonEmptySingleLine].compactMap { $0 }.filter { !$0.isEmpty }
         let coverWidth: CGFloat = 164
         let coverHeight: CGFloat = 233
+        // 书名列与操作按钮行同宽：长书名缩字或换行后，两侧仍留安全边距，不贴屏边。
+        let heroHorizontalMargin: CGFloat = 24
         return VStack(spacing: 0) {
             DengxiaCover(sourceID: detail.sourceID, coverURL: detail.cover, localPath: viewModel.customCoverLocalPath, title: detail.displayTitle,
                          author: detail.author, width: coverWidth, height: coverHeight, cornerRadius: 7, shadow: false)
@@ -779,8 +781,8 @@ struct BookDetailView: View {
             }
             detailActions
                 .padding(.top, 22)
-            .padding(.horizontal, 24)
         }
+        .padding(.horizontal, heroHorizontalMargin)
         .frame(maxWidth: .infinity)
     }
 
@@ -1310,9 +1312,10 @@ struct BookDetailView: View {
             }
             .appFont(size: 13, weight: .semibold)
             .foregroundStyle(tint)
+            .frame(maxWidth: .infinity, minHeight: AppControlMetrics.minimumTouchTarget, alignment: .trailing)
+            .contentShape(Rectangle())
         }
         .buttonStyle(AppPressableButtonStyle())
-        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private var topBar: some View {
@@ -1554,31 +1557,33 @@ struct BookDetailView: View {
         showsChevron: Bool = true
     ) -> some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
-                Text(title)
-                    .appFont(size: 15, weight: .semibold)
-                    .foregroundStyle(.primary)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
+            AppAdaptivePair {
+                VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
+                    Text(title)
+                        .appFont(size: 15, weight: .semibold)
+                        .foregroundStyle(.primary)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .appFont(size: 13)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+            } second: {
+                if let trailing, !trailing.isEmpty {
+                    Text(trailing)
                         .appFont(size: 13)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
             }
-
-            Spacer(minLength: 8)
-
-            if let trailing, !trailing.isEmpty {
-                Text(trailing)
-                    .appFont(size: 13)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
+            .multilineTextAlignment(.leading)
 
             if showsChevron {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
+                Image(systemName: "chevron.forward")
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
         }
         .padding(.horizontal, AppSpacing.compact)
@@ -1590,10 +1595,6 @@ struct BookDetailView: View {
         )
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-    }
-
-    private var bottomActionBar: some View {
-        detailActions
     }
 
     @ViewBuilder
@@ -1887,7 +1888,7 @@ struct BookDetailView: View {
                                     allowAuthRetry: viewModel.accessFailure?.kind == .authentication
                                 )
                             }
-                        } else if let readerVM = await viewModel.makeReaderViewModel() {
+                        } else if let readerVM = await viewModel.makeReaderViewModel(startingAt: chapter) {
                             container.logger.log(
                                 "reader seed \(viewModel.lastSeedDiagnostic ?? "nil")",
                                 category: "reader"
@@ -2023,8 +2024,11 @@ private extension View {
         if #available(iOS 15.2, *) {
             safeAreaInset(edge: .bottom, content: bar)
         } else {
-            padding(.bottom, 61)
-                .overlay(alignment: .bottom, content: bar)
+            // 早期 iOS 15 保留独立的底栏，按按钮换行后的实际高度留位。
+            VStack(spacing: 0) {
+                self.frame(maxHeight: .infinity)
+                bar()
+            }
         }
     }
 }

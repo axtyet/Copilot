@@ -10,6 +10,7 @@ const why: Record<string, Key> = {
   amneziawg_conf: "imp.why.amneziawg_conf",
   amnezia_key: "imp.why.amnezia_key",
   amneziawg_15: "imp.why.amneziawg_15",
+  tls: "imp.why.tls",
 };
 
 export function skipText(t: T, s: { item: string; reason: string; code?: string }): string {

@@ -6,6 +6,7 @@ import '../../../core/platform/external_links.dart';
 import '../../../core/network/api_requests.dart';
 import '../../../core/presentation/television_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/app_refresh_indicator.dart';
@@ -16,6 +17,7 @@ import '../../../shared/ui/paged_scroll_viewport.dart';
 import '../../../shared/ui/responsive_card_grid.dart';
 import '../../../shared/ui/responsive_layout_scope.dart';
 import '../../../domain/responsive_layout_settings.dart';
+import '../../../shared/ui/sliver_bottom_inset.dart';
 import '../../../shared/ui/state_view.dart';
 import '../../../shared/ui/video_card.dart';
 import '../../../shared/ui/workspace_link.dart';
@@ -289,11 +291,13 @@ final class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                                       CrossAxisAlignment.stretch,
                                   children: [
                                     if (showHeading) ...[
-                                      Text(
-                                        '观看历史',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .titleLarge,
+                                      ContentTransition.arrival(
+                                        child: Text(
+                                          '观看历史',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .titleLarge,
+                                        ),
                                       ),
                                       const SizedBox(height: 7),
                                     ],
@@ -427,6 +431,7 @@ final class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                 ],
               ),
             ),
+            const SliverBottomInset(),
           ],
         ),
       ),

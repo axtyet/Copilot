@@ -5,6 +5,7 @@ import { RotateCcw } from "lucide-react";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { EntryColorPicker } from "@/components/settings/tabs/EntryColorPicker";
 import { FontPairSelector } from "@/components/settings/FontPairSelector";
+import { useUISettingActions, useUISettingKey } from "@/hooks/useUISettings";
 import { getRoleDef, ROLE_DEFAULTS, type ReadingRole, type RoleStyle } from "@/lib/reading-style";
 import type { RoleDefaultValue, RoleStyleKey } from "@/lib/reading-style";
 
@@ -61,6 +62,8 @@ export function RoleStyleControls({
   defaultOverrides?: Partial<Record<RoleStyleKey, RoleDefaultValue>>;
 }) {
   const { t } = useTranslation();
+  const showLineNumbers = useUISettingKey("showLineNumbers");
+  const { setShowLineNumbers } = useUISettingActions();
   const { props, defs } = getRoleDef(role);
   const defaults = { ...(ROLE_DEFAULTS[role] ?? {}), ...(defaultOverrides ?? {}) };
 
@@ -226,6 +229,19 @@ export function RoleStyleControls({
           </RolePropRow>
         );
       })}
+      {role === "code" ? (
+        <RolePropRow label={t("appearance_reading.code_line_numbers")}>
+          <SegmentedControl
+            className="shrink-0"
+            value={showLineNumbers ? "on" : "off"}
+            onValueChange={(value) => setShowLineNumbers(value === "on")}
+            options={[
+              { value: "off", label: t("appearance_view.off") },
+              { value: "on", label: t("appearance_view.on") },
+            ]}
+          />
+        </RolePropRow>
+      ) : null}
     </div>
   );
 }

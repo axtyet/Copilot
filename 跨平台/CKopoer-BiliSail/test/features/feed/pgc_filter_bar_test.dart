@@ -90,6 +90,34 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('filter rows expand locally and TV selection stays instant', (
+    tester,
+  ) async {
+    await mount(tester);
+    final panel = find.byType(PgcFilterBar);
+    double height() => tester.getSize(panel).height;
+    final before = height();
+    await tester.tap(toggle);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    final mid = height();
+    await tester.pumpAndSettle();
+    expect(mid, inExclusiveRange(before, height()));
+    await tester.tap(toggle);
+    await tester.pump();
+    expect(find.text('连载').hitTestable(), findsNothing);
+    await tester.pumpAndSettle();
+    expect(height(), before);
+    expect(changes, isEmpty);
+    await mount(tester, television: true);
+    await tester.tap(toggle);
+    await tester.pump();
+    final end = height();
+    expect(find.text('连载').hitTestable(), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(height(), end);
+  });
+
   testWidgets(
     'only reversible orders toggle and changing order clears direction',
     (tester) async {

@@ -9,6 +9,9 @@ const mockState = vi.hoisted(() => ({
   showToast: vi.fn(),
   hasNextPage: false,
   fetchNextPage: vi.fn(),
+  refetch: vi.fn(async () => {}),
+  syncMutateAsync: vi.fn(async () => {}),
+  configured: true,
 }));
 
 vi.mock("react-i18next", () => ({
@@ -28,7 +31,7 @@ vi.mock("@/hooks/useFavorites", () => ({
     isLoading: false,
     isError: false,
     error: null,
-    refetch: vi.fn(),
+    refetch: mockState.refetch,
     fetchNextPage: mockState.fetchNextPage,
     hasNextPage: mockState.hasNextPage,
     isFetchingNextPage: false,
@@ -39,7 +42,7 @@ vi.mock("@/hooks/useFavorites", () => ({
         {
           source: "bilibili",
           name: "B站",
-          configured: true,
+          configured: mockState.configured,
           count: 20,
           supportsQrLogin: true,
           supportsPublic: true,
@@ -53,7 +56,11 @@ vi.mock("@/hooks/useFavorites", () => ({
     mutateAsync: mockState.loadMoreScope,
     isPending: mockState.loading,
   }),
-  useSyncFavorites: () => ({ mutate: vi.fn(), isPending: false }),
+  useSyncFavorites: () => ({
+    mutate: vi.fn(),
+    mutateAsync: mockState.syncMutateAsync,
+    isPending: false,
+  }),
 }));
 
 import { FavoritesList } from "./FavoritesList";
@@ -118,6 +125,9 @@ beforeEach(() => {
   mockState.showToast.mockReset();
   mockState.hasNextPage = false;
   mockState.fetchNextPage.mockReset();
+  mockState.refetch.mockClear();
+  mockState.syncMutateAsync.mockClear();
+  mockState.configured = true;
   useFavoriteFilterStore.setState({
     source: "bilibili",
     account: null,
@@ -333,6 +343,29 @@ describe("FavoritesList 首次后台补齐与增量刷新", () => {
     expect(screen.queryByTestId("favorites-scope-retry-button")).toBeNull();
   });
 
+  it("未登录来源的空态在「来源与登录」按钮下方显示早期阶段警告提示", () => {
+    mockState.configured = false;
+    setQuery(undefined, []);
+    useFavoriteFilterStore.setState({
+      source: null,
+      folder: null,
+      kind: null,
+    });
+    render(
+      <FavoritesList
+        selectedFavoriteId={null}
+        onSelectFavorite={vi.fn()}
+        onOpenSources={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("favorites-empty").textContent).toContain(
+      "favorites.empty_login_title",
+    );
+    expect(screen.getByTestId("favorites-early-stage-hint").textContent).toContain(
+      "favorites.early_stage_hint",
+    );
+  });
+
   it("同步进行中切换收藏夹不并发重复请求，结束后再拉新选中的收藏夹", async () => {
     useFavoriteFilterStore.setState({ scopeAutoLoadKey: "bilibili:猫猫" });
     let resolveLoad: (value: unknown) => void = () => {};
@@ -518,5 +551,87 @@ describe("FavoritesList 首次后台补齐与增量刷新", () => {
     const hint = screen.getByTestId("favorites-scope-hint");
     expect(hint.textContent).toContain("favorites.scope_backfill_failed_hint");
     expect(hint.textContent).not.toContain("favorites.scope_backfilling");
+  });
+});
+function fireFavoriteTouch(
+  type: "touchstart" | "touchmove" | "touchend",
+  x: number,
+  y: number,
+): void {
+  const touches =
+    type === "touchend"
+      ? []
+      : ([{ clientX: x, clientY: y, identifier: 1 }] as unknown as Touch[]);
+  fireEvent(
+    document.body,
+    new TouchEvent(type, { bubbles: true, cancelable: true, touches }),
+  );
+}
+
+describe("FavoritesList 移动端下拉刷新", () => {
+  it("已登录来源时下拉走同步收藏，再重拉列表；未登录来源时只 refetch 不弹登录框", async () => {
+    setQuery(undefined);
+    const onOpenSources = vi.fn();
+    const first = render(
+      <FavoritesList
+        selectedFavoriteId={null}
+        onSelectFavorite={vi.fn()}
+        onOpenSources={onOpenSources}
+        isMobile
+      />,
+    );
+    const progress = screen.getByTestId("pull-refresh-progress");
+    expect(progress.style.top).toBe("calc(6.25rem + env(safe-area-inset-top))");
+    fireFavoriteTouch("touchstart", 100, 100);
+    fireFavoriteTouch("touchmove", 100, 240);
+    fireFavoriteTouch("touchend", 100, 240);
+    await waitFor(() =>
+      expect(mockState.syncMutateAsync).toHaveBeenCalledWith(undefined),
+    );
+    await waitFor(() => expect(mockState.refetch).toHaveBeenCalled());
+    expect(onOpenSources).not.toHaveBeenCalled();
+    first.unmount();
+
+    mockState.refetch.mockClear();
+    mockState.syncMutateAsync.mockClear();
+    mockState.configured = false;
+    render(
+      <FavoritesList
+        selectedFavoriteId={null}
+        onSelectFavorite={vi.fn()}
+        onOpenSources={onOpenSources}
+        isMobile
+      />,
+    );
+    fireFavoriteTouch("touchstart", 100, 100);
+    fireFavoriteTouch("touchmove", 100, 240);
+    fireFavoriteTouch("touchend", 100, 240);
+    await waitFor(() => expect(mockState.refetch).toHaveBeenCalled());
+    expect(mockState.syncMutateAsync).not.toHaveBeenCalled();
+    expect(onOpenSources).not.toHaveBeenCalled();
+  });
+
+  it("桌面端与详情盖住（isActive=false）时不挂载下拉刷新", () => {
+    setQuery(undefined);
+    const desktop = render(
+      <FavoritesList
+        selectedFavoriteId={null}
+        onSelectFavorite={vi.fn()}
+        onOpenSources={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("pull-refresh-progress")).toBeNull();
+    desktop.unmount();
+
+    render(
+      <FavoritesList
+        selectedFavoriteId={null}
+        onSelectFavorite={vi.fn()}
+        onOpenSources={vi.fn()}
+        isMobile
+        isActive={false}
+      />,
+    );
+    expect(screen.queryByTestId("pull-refresh-progress")).toBeNull();
   });
 });

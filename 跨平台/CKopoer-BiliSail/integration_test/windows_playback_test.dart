@@ -14,6 +14,7 @@ import 'package:bilisail/shared/ui/app_notice.dart';
 import 'package:bilisail/core/platform/desktop_window_chrome.dart';
 import 'package:bilisail/core/network/api_requests.dart';
 import 'package:bilisail/core/platform/window_service.dart';
+import 'package:bilisail/core/platform/window_size_policy.dart';
 import 'package:bilisail/core/storage/credential_store.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/video.dart';
@@ -33,6 +34,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:window_manager/window_manager.dart' show windowManager;
 
 import 'support/multi_view_binding.dart';
 
@@ -1350,12 +1352,14 @@ void main() {
               valueListenable: navigationMode,
               builder: (context, mode, _) => BiliAppShell(
                 navigationMode: mode,
+                onWindowTitleChanged: window.setTitle,
                 onActivateBrowser: () => unawaited(window.activate()),
                 playbackWindowBuilder:
                     (
                       context, {
                       required child,
                       required playback,
+                      required playbackTitle,
                       required keepPlaybackMounted,
                       required activationToken,
                       required onClose,
@@ -1363,6 +1367,7 @@ void main() {
                       required onHome,
                       required onError,
                     }) => DesktopPlaybackWindow(
+                      title: playbackTitle,
                       keepPlaybackMounted: keepPlaybackMounted,
                       activationToken: activationToken,
                       onCloseRequested: onClose,
@@ -1370,6 +1375,7 @@ void main() {
                       playback: playback == null
                           ? null
                           : WorkspacePlaybackWindow(
+                              title: playbackTitle,
                               theme: BiliTheme.light(),
                               shortcuts: const AppSettings.defaults().shortcuts,
                               onBack: onBack,
@@ -1385,52 +1391,52 @@ void main() {
                 windowControlsBuilder: (_) => const DesktopWindowControls(),
                 dragRegionBuilder: (_, child) =>
                     DesktopDragRegion(child: child),
-                pageBuilder: (context, tab) => tab.isVideo
-                    ? Row(
-                        children: [
-                          Expanded(
-                            child: Center(
-                              child: SizedBox(
-                                width: 640,
-                                child: AspectRatio(
-                                  aspectRatio: 16 / 9,
-                                  child: Builder(
-                                    builder: (context) => PlaybackPanel(
-                                      detail: VideoDetail(
-                                        summary: VideoSummary(
-                                          id: VideoId(
-                                            tab.location.pathSegments.last,
-                                          ),
-                                          title: detail.summary.title,
-                                          coverUrl: '',
-                                          author: 'fixture',
-                                          duration: part.duration,
-                                        ),
-                                        description: '',
-                                        parts: [part],
+                pageBuilder: (context, tab) {
+                  if (!tab.isVideo) return const Center(child: Text('本地工作区首页'));
+                  WorkspacePageNavigation.maybeOf(context)?.updateMediaTitle
+                      ?.call(detail.summary.title);
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: Center(
+                          child: SizedBox(
+                            width: 640,
+                            child: AspectRatio(
+                              aspectRatio: 16 / 9,
+                              child: Builder(
+                                builder: (context) => PlaybackPanel(
+                                  detail: VideoDetail(
+                                    summary: VideoSummary(
+                                      id: VideoId(
+                                        tab.location.pathSegments.last,
                                       ),
-                                      part: part,
-                                      settings: AppSettings(
-                                        navigationMode: mode,
-                                        danmakuEnabled: false,
-                                      ),
-                                      onToggleComments: () {},
-                                      window:
-                                          WindowServiceScope.maybeOf(context) ??
-                                          window,
+                                      title: detail.summary.title,
+                                      coverUrl: '',
+                                      author: 'fixture',
+                                      duration: part.duration,
                                     ),
+                                    description: '',
+                                    parts: [part],
                                   ),
+                                  part: part,
+                                  settings: AppSettings(
+                                    navigationMode: mode,
+                                    danmakuEnabled: false,
+                                  ),
+                                  onToggleComments: () {},
+                                  window:
+                                      WindowServiceScope.maybeOf(context) ??
+                                      window,
                                 ),
                               ),
                             ),
                           ),
-                          TextButton(
-                            onPressed: () {},
-                            child: const Text('推荐视频测试'),
-                          ),
-                        ],
-                      )
-                    : const Center(child: Text('本地工作区首页')),
+                        ),
+                      ),
+                      TextButton(onPressed: () {}, child: const Text('推荐视频测试')),
+                    ],
+                  );
+                },
                 child: child,
               ),
             ),
@@ -1484,6 +1490,7 @@ void main() {
         await session.seek(const Duration(milliseconds: 1700));
         await session.setRate(1.5);
         expect(find.byType(PlaybackPanel), findsOneWidget);
+        expect(await windowManager.getTitle(), '工作区本地视频 - BiliSail');
         final beforeHiding = engine.currentSnapshot.position;
         await tester.tap(find.byKey(const ValueKey('workspace-tab-home')));
         await _until(
@@ -1494,6 +1501,7 @@ void main() {
                   beforeHiding + const Duration(milliseconds: 400),
         );
         final retainedPosition = engine.currentSnapshot.position;
+        expect(await windowManager.getTitle(), '首页 - BiliSail');
         expect(
           retainedPosition,
           greaterThanOrEqualTo(const Duration(milliseconds: 1700)),
@@ -1684,14 +1692,25 @@ void main() {
           () => findMaterialTooltip('全屏（F）').evaluate().isNotEmpty,
         );
         final nativeWindow = NativePlaybackWindow(playbackView.viewId);
+        expect(nativeWindow.title, '工作区本地视频 - BiliSail');
+        expect(await windowManager.getTitle(), '首页 - BiliSail');
         // Saved geometry can reopen this fixture maximized. Establish the
         // normal-window case explicitly before testing fullscreen restoration.
         nativeWindow.restore();
         await _until(tester, () => !nativeWindow.isMaximized);
-        nativeWindow.resize(1000, 700);
+        // SetWindowPos uses physical pixels; the minimum is in logical pixels.
+        final requested =
+            WindowSizePolicy.desktopConstraints.constrain(
+              const Size(1000, 700) / playbackView.devicePixelRatio,
+            ) *
+            playbackView.devicePixelRatio;
+        nativeWindow.resize(requested.width.ceil(), requested.height.ceil());
         await tester.pump(const Duration(milliseconds: 150));
         final userSize = nativeWindow.outerSize;
-        expect(userSize, const Size(1000, 700));
+        expect(
+          userSize,
+          Size(requested.width.ceilToDouble(), requested.height.ceilToDouble()),
+        );
         expect(playbackView.viewId, isNot(primaryView?.viewId));
         final playbackWindow = WindowServiceScope.maybeOf(
           tester.element(find.byType(PlaybackPanel)),

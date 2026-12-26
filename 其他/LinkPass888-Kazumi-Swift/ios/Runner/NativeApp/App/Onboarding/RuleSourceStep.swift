@@ -1,10 +1,3 @@
-//
-//  RuleSourceStep.swift
-//  Kazumi
-//
-//  引导第三屏：添加番剧来源。规则仓库的简化版，只做搜索、安装和计数。
-//
-
 import SwiftUI
 
 struct RuleSourceStep: View {
@@ -20,7 +13,6 @@ struct RuleSourceStep: View {
     @State private var busyNames: Set<String> = []
     @State private var failedNames: Set<String> = []
 
-    /// 已装规则数：本地规则文件里有多少条，就是「已安装 N 条」的 N。
     private var installedCount: Int { plugins.pluginList.count }
 
     private var catalog: [PluginHTTPItem] {
@@ -137,7 +129,6 @@ struct RuleSourceStep: View {
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                // 跳过入口用默认黑白，不跟主题色。
                 Button("稍后再说", action: onSkip)
                     .tint(.primary)
             }
@@ -197,7 +188,6 @@ struct RuleSourceStep: View {
                     Button {
                         Task { await install(item) }
                     } label: {
-                        // 与规则商店同款：主题色淡底、正文字色。
                         Text("安装")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Color.primary)
@@ -212,7 +202,6 @@ struct RuleSourceStep: View {
                     }
                     .buttonStyle(.plain)
                 } else {
-                    // 跟规则仓库那屏一致：灰底灰字、不带勾。
                     Text("已安装")
                         .font(.subheadline)
                         .padding(.horizontal, 14)
@@ -285,9 +274,6 @@ struct RuleSourceStep: View {
         .padding(.vertical, 40)
     }
 
-    /// 跟 App 内规则仓库那屏同一套写法：标签图标＋版本号，时钟图标＋更新时间。
-    /// 「验证」跟规则管理页一样把符号和文字放在版本号这一行，颜色同为次要色。
-    /// 窄屏放不下时退回纯文字「1.2 · 8月10日」，不截断也不缩字号。
     private func detailRow(_ item: PluginHTTPItem) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {

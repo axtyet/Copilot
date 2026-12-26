@@ -1,13 +1,3 @@
-//
-//  DLNACastSession.swift
-//  Kazumi
-//
-//  DLNA 投屏会话：SetAVTransportURI → Play / Pause / Seek / Stop，走 SOAP。
-//
-//  重要边界（design-cast.md §1.4）：电视自己取流，本机 mpv 的 UA / Referer / Cookie
-//  带不过去；要这些头的片源会投不上。这里不做中转转码。
-//
-
 import Foundation
 import os
 
@@ -21,7 +11,6 @@ final class DLNACastSession {
 
     private var device: DLNADevice?
 
-    /// 连上电视并开始播。抛错就是投不出去（多为片源需要 Referer／Cookie）。
     func start(device: DLNADevice, mediaURL: URL) async throws {
         let control = device.controlURL
         connectingDeviceID = device.id
@@ -132,7 +121,6 @@ final class DLNACastSession {
         """
     }
 
-    /// DIDL-Lite 元数据：很多电视没有它就不认地址。
     private func didlMetadata(url: URL, title: String) -> String {
         let escapedURL = Self.escape(url.absoluteString)
         let escapedTitle = Self.escape(title)
@@ -158,7 +146,6 @@ final class DLNACastSession {
             .replacingOccurrences(of: "'", with: "&apos;")
     }
 
-    /// AVTransport 的时间格式：H:MM:SS。
     private static func timeStamp(_ seconds: Double) -> String {
         let total = max(0, Int(seconds))
         return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)

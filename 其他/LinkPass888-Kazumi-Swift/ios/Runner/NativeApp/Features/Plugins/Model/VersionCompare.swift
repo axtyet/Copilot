@@ -1,15 +1,6 @@
-//
-//  VersionCompare.swift
-//  Kazumi
-//
-//  1:1 翻译 lib/utils/version.dart 的 needUpdate。
-//  Dart 版本对非数字段直接抛异常；这里把非数字段当作 0，避免坏规则数据让启动失败。
-//
-
 import Foundation
 
 enum VersionCompare {
-    /// 远端版本是否比本地新。
     static func needUpdate(local: String, remote: String) -> Bool {
         let localParts = local.split(separator: ".", omittingEmptySubsequences: false)
         let remoteParts = remote.split(separator: ".", omittingEmptySubsequences: false)

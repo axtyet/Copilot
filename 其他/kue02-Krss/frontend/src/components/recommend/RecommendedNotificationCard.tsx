@@ -1,7 +1,8 @@
 import { memo, useCallback, useMemo, useState } from "react";
 import { NotificationCards } from "@/components/entry-list/NotificationCards";
 import type { TimelineTimeBasis } from "@/lib/timeline-model";
-import type { Entry, Feed } from "@/types/api";
+import type { Entry, Feed, ListViewType } from "@/types/api";
+import { useReadDecisionSetting } from "@/hooks/useReadDecisionSetting";
 
 interface RecommendedNotificationCardProps {
   entry: Entry;
@@ -41,6 +42,13 @@ export const RecommendedNotificationCard = memo(
     onLongPress,
   }: RecommendedNotificationCardProps) {
     const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+    const { getDecision } = useReadDecisionSetting();
+    // 推荐视图选「跟随所属视图」→ 内嵌通知按通知视图自己的已读判定解析；
+    // 其它档位仍按推荐视图自己的已读判定解析。
+    const readDecisionView: ListViewType =
+      getDecision("recommended") === "followEntryView"
+        ? "notification"
+        : "recommended";
 
     /** 本地选中态：再点同一条收起；不在推荐流里回传 App 选择。 */
     const handleSelect = useCallback((entryId: string) => {
@@ -81,7 +89,7 @@ export const RecommendedNotificationCard = memo(
         embedded
         showContentTypeBadge
         showReasonChips
-        readDecisionView="recommended"
+        readDecisionView={readDecisionView}
         isMobile={isMobile}
         onLongPress={onLongPress}
       />

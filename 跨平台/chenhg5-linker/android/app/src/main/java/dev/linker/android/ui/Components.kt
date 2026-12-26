@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -85,8 +86,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -94,6 +97,8 @@ import androidx.compose.ui.unit.sp
 import dev.linker.android.Delay
 import dev.linker.android.Quality
 import dev.linker.android.R
+import dev.linker.android.cutMiddle
+import dev.linker.android.delayFailure
 import dev.linker.android.qualityOf
 
 // The desktop's building blocks (web/src/index.css @layer components,
@@ -698,7 +703,7 @@ fun LinkerDialog(
     )
 }
 
-/** A line's latency, in the desktop's colours and tabular figures; "not tested" or why it failed. */
+/** A line's latency, in the desktop's colours and tabular figures; "not tested", or "timed out" and the like ([DelayCause] says why). */
 @Composable
 internal fun DelayText(d: Delay?, colored: Boolean = true) {
     // Next to signal bars the bars carry the colour and the number stays
@@ -707,7 +712,7 @@ internal fun DelayText(d: Delay?, colored: Boolean = true) {
     val style = MaterialTheme.typography.bodySmall.merge(Numeric)
     when {
         d == null -> Text(stringResource(R.string.lines_not_tested), style = style, color = c.muted.copy(alpha = 0.8f))
-        d.error != null -> Text(stringResource(R.string.quality_down), style = style, color = c.bad)
+        d.error != null -> Text(stringResource(delayFailure(d)!!.label), style = style, color = c.bad)
         d.ms != null -> Text(
             stringResource(R.string.latency_ms, d.ms.toString()),
             style = style.copy(fontWeight = FontWeight.Medium),
@@ -717,6 +722,15 @@ internal fun DelayText(d: Delay?, colored: Boolean = true) {
             },
         )
     }
+}
+
+/** Why a line failed its latency test, on a line of its own; nothing when it did not or "timed out" says it all. */
+@Composable
+internal fun DelayCause(d: Delay?) {
+    val f = delayFailure(d) ?: return
+    val style = MaterialTheme.typography.bodySmall
+    f.cause?.let { Text(stringResource(it), style = style, color = linkerColors.bad) }
+    f.raw?.let { Text(it, style = style, color = linkerColors.bad, maxLines = 2, overflow = TextOverflow.Ellipsis) }
 }
 
 /**
@@ -831,5 +845,28 @@ fun LinkerSheet(
             content()
             action?.let { PrimaryButton(it, onAction, Modifier.fillMaxWidth().padding(top = 4.dp), enabled = actionEnabled, large = true) }
         }
+    }
+}
+
+/**
+ * Text on at most [maxLines] lines that loses its middle, not its end, when
+ * it is longer. (Compose's own middle ellipsis works on one line only.)
+ * Screen readers read all of it.
+ */
+@Composable
+fun MiddleCutText(text: String, style: TextStyle, color: Color, maxLines: Int, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier) {
+        val width = constraints.maxWidth
+        val shown = remember(text, style, maxLines, width, measurer) {
+            cutMiddle(text) { !measurer.measure(it, style, maxLines = maxLines, constraints = Constraints(maxWidth = width)).hasVisualOverflow }
+        }
+        Text(
+            shown,
+            style = style,
+            color = color,
+            maxLines = maxLines,
+            modifier = if (shown == text) Modifier else Modifier.semantics { contentDescription = text },
+        )
     }
 }

@@ -35,6 +35,22 @@ function readTargetEntryIds(target: HTMLElement): string[] {
   return cluster.split(",").filter(Boolean);
 }
 
+/**
+ * 脱离文档 / 完全未渲染（display:none 等）的节点：Chrome 的 IntersectionObserver
+ * 回调里 `boundingClientRect` 各项均为 0。这种回调不代表「滚出顶部」。
+ */
+function isZeroBoundingRect(rect: DOMRectReadOnly | undefined): boolean {
+  return (
+    !!rect &&
+    rect.top === 0 &&
+    rect.bottom === 0 &&
+    rect.left === 0 &&
+    rect.right === 0 &&
+    rect.width === 0 &&
+    rect.height === 0
+  );
+}
+
 /** 滚动已读的判定时机 */
 export type ScrollMarkReadTiming = "scrollPast" | "onVisible";
 
@@ -48,6 +64,11 @@ interface UseScrollMarkReadOptions {
   resetKey: string;
   /** 滚出顶部才算读过（默认）／进入视口停留片刻就算读过（Folo 语义） */
   timing?: ScrollMarkReadTiming;
+  /**
+   * 按条目解析滚动判定时机（推荐视图「跟随所属视图」用）：
+   * 返回 null = 该条目不参与滚动 / 停留自动标已读；不传则整列表统一按 `timing`。
+   */
+  entryTiming?: (entry: Entry) => ScrollMarkReadTiming | null;
   /**
    * 返回 true 的条目**永不**参与滚动/停留自动标已读（R18 保护用：
    * 被模糊的内容除非用户主动点进正文，否则滑过去不算消费）。
@@ -77,6 +98,7 @@ export function useScrollMarkRead({
   hasNextPage,
   resetKey,
   timing = "scrollPast",
+  entryTiming,
   deferRemoval = true,
   shouldSkipEntry,
 }: UseScrollMarkReadOptions): UseScrollMarkReadResult {
@@ -123,9 +145,32 @@ export function useScrollMarkRead({
    */
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
+  /** 按条目解析出的时机（仅 entryTiming 模式）；null = 整列表统一按 timing */
+  const timingByEntryId = useMemo(() => {
+    if (!entryTiming) return null;
+    const map = new Map<string, ScrollMarkReadTiming>();
+    for (const entry of entries) {
+      const entryMode = entryTiming(entry);
+      if (entryMode) map.set(entry.id, entryMode);
+    }
+    return map;
+  }, [entries, entryTiming]);
+  const timingForEntryId = useCallback(
+    (entryId: string): ScrollMarkReadTiming | null => {
+      if (timingByEntryId) return timingByEntryId.get(entryId) ?? null;
+      return timing;
+    },
+    [timingByEntryId, timing],
+  );
   const hasUnreadEntries = useMemo(
-    () => entries.some((entry) => !entry.read && !shouldSkipEntry?.(entry)),
-    [entries, shouldSkipEntry],
+    () =>
+      entries.some(
+        (entry) =>
+          !entry.read &&
+          !shouldSkipEntry?.(entry) &&
+          (timingByEntryId ? timingByEntryId.has(entry.id) : true),
+      ),
+    [entries, shouldSkipEntry, timingByEntryId],
   );
   /** 「滚动标已读」需要把最后几条能继续滚过判定线，预留一整屏高度 */
   const scrollReadEndPadding =
@@ -399,7 +444,12 @@ export function useScrollMarkRead({
 
     const unreadIds = new Set(
       entries
-        .filter((entry) => !entry.read && !shouldSkipEntry?.(entry))
+        .filter(
+          (entry) =>
+            !entry.read &&
+            !shouldSkipEntry?.(entry) &&
+            timingForEntryId(entry.id) !== null,
+        )
         .map((entry) => entry.id),
     );
     if (unreadIds.size === 0) return;
@@ -413,6 +463,16 @@ export function useScrollMarkRead({
       (items) => {
         for (const item of items) {
           const target = item.target as HTMLElement;
+          // 节点被 React 替换 / 卸载后（典型：推荐视图里社媒卡离屏占位节点进入
+          // inView 后被换成真实卡片，根节点由 div 变为 ContextMenu），浏览器会对
+          // 已脱离文档的旧节点补发一次 isIntersecting=false、rect/rootBounds 全 0
+          // 的回调。若继续走下面的 `boundingClientRect.bottom <= rootTop` 判定，
+          // 刚进过视口的条目会被当成「滚出顶部」立刻标已读（2026-12-26 用户报
+          // 推荐视图社媒条目「看到就直接标已读」）。零尺寸节点不做任何已读判定。
+          if (!item.isIntersecting && isZeroBoundingRect(item.boundingClientRect)) {
+            observer.unobserve(target);
+            continue;
+          }
           const targetIds = readTargetEntryIds(target).filter((id) =>
             unreadIds.has(id),
           );
@@ -433,8 +493,14 @@ export function useScrollMarkRead({
           if (item.isIntersecting) {
             for (const id of pendingIds) seenEntryIds.current.add(id);
 
-            // Folo 语义：进入视口后停留片刻即视为已读
-            if (timing === "onVisible" && !dwellTimers.current.has(dwellKey)) {
+            // Folo 语义：进入视口后停留片刻即视为已读（按条目解析：只对 onVisible 的条目计时）
+            const visiblePendingIds = pendingIds.filter(
+              (id) => timingForEntryId(id) === "onVisible",
+            );
+            if (
+              visiblePendingIds.length > 0 &&
+              !dwellTimers.current.has(dwellKey)
+            ) {
               const timer = setTimeout(() => {
                 dwellTimers.current.delete(dwellKey);
                 // 上一批刚移除完、用户还没再滚，先不判
@@ -451,7 +517,9 @@ export function useScrollMarkRead({
                 }
 
                 const stillPending = targetIds.filter(
-                  (id) => !markedReadIds.current.has(id),
+                  (id) =>
+                    !markedReadIds.current.has(id) &&
+                    timingForEntryId(id) === "onVisible",
                 );
                 const height = rect.height || target.offsetHeight || 0;
                 stillPending.forEach((id, index) => {
@@ -472,14 +540,12 @@ export function useScrollMarkRead({
             dwellTimers.current.delete(dwellKey);
           }
 
-          if (timing === "onVisible") {
-            continue;
-          }
-
           const rootTop = item.rootBounds?.top ?? surface.getViewportRect().top;
           const passedIds = targetIds.filter(
             (id) =>
-              seenEntryIds.current.has(id) && !markedReadIds.current.has(id),
+              timingForEntryId(id) === "scrollPast" &&
+              seenEntryIds.current.has(id) &&
+              !markedReadIds.current.has(id),
           );
           if (
             passedIds.length === 0 ||
@@ -561,7 +627,7 @@ export function useScrollMarkRead({
       for (const timer of dwellTimers.current.values()) clearTimeout(timer);
       dwellTimers.current.clear();
     };
-  }, [contentRootRef, entries, enabled, observerVersion, queueRead, surface, timing, shouldSkipEntry]);
+  }, [contentRootRef, entries, enabled, observerVersion, queueRead, surface, timingForEntryId, shouldSkipEntry]);
 
   return { endPaddingHeight };
 }

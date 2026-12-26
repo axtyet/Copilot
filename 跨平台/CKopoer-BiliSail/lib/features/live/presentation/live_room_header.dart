@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/presentation/motion_preferences.dart';
 import '../../../domain/user.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/network_avatar.dart';
 import '../../../shared/ui/playback_disclosure.dart';
 import '../../../shared/ui/workspace_link.dart';
@@ -87,11 +88,13 @@ class _LiveRoomHeaderState extends State<LiveRoomHeader> {
     final details = [
       if (!compact && !below) const SizedBox(height: 8),
       if (!below)
-        Text(
-          room.title,
-          style: compact
-              ? theme.textTheme.titleSmall
-              : theme.textTheme.titleMedium,
+        ContentTransition.arrival(
+          child: Text(
+            room.title,
+            style: compact
+                ? theme.textTheme.titleSmall
+                : theme.textTheme.titleMedium,
+          ),
         ),
       const SizedBox(height: 7),
       DefaultTextStyle(
@@ -130,7 +133,9 @@ class _LiveRoomHeaderState extends State<LiveRoomHeader> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
-                  child: Text(room.title, style: theme.textTheme.titleMedium),
+                  child: ContentTransition.arrival(
+                    child: Text(room.title, style: theme.textTheme.titleMedium),
+                  ),
                 ),
                 const SizedBox(width: 8),
                 status,

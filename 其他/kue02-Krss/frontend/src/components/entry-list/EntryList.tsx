@@ -75,7 +75,10 @@ import {
   type VirtualizedArticleListState,
 } from "./useVirtualizedArticleList";
 import { VirtualizedArticleList } from "./VirtualizedArticleList";
-import { useScrollMarkRead } from "./useScrollMarkRead";
+import {
+  useScrollMarkRead,
+  type ScrollMarkReadTiming,
+} from "./useScrollMarkRead";
 import { usePrependScrollAnchor } from "./usePrependScrollAnchor";
 import {
   deferEntryRemoval,
@@ -103,8 +106,8 @@ import {
 } from "./NotificationTimeline";
 import { NotificationCards } from "./NotificationCards";
 import { FoldedEntriesFooter } from "./FoldedEntriesFooter";
-import { NotificationBodyPreview } from "./NotificationBodyPreview";
 import { useReadDecisionSetting } from "@/hooks/useReadDecisionSetting";
+import { resolveEntryViewType } from "@/lib/read-decision";
 import { useFilterViewStore } from "@/stores/filter-view-store";
 import { useFilterEntrySelectionStore } from "@/stores/filter-entry-selection-store";
 import { MobilePullToRefresh } from "@/components/mobile/MobilePullToRefresh";
@@ -146,6 +149,17 @@ const TRANSLATION_FAIL_COOLDOWN_MS = 5 * 60 * 1000;
 
 /** 列表筛选态（星标 / 未读 / 全部）；底部胶囊已移除，仅作请求参数与视图判断。 */
 type EntryFilter = "all" | "unread" | "starred";
+
+/** 各视图空态对应的 i18n 文案 key；推荐视图复用 recommended.empty */
+const EMPTY_STATE_MESSAGE_KEYS: Record<ListViewType, string> = {
+  article: "entry_list.no_articles",
+  picture: "entry_list.no_pictures",
+  notification: "entry_list.no_notifications",
+  social: "entry_list.no_social",
+  video: "entry_list.no_videos",
+  podcast: "entry_list.no_podcasts",
+  recommended: "recommended.empty",
+};
 
 interface EntryListProps {
   selection: SelectionType;
@@ -468,10 +482,16 @@ export function EntryList({
 
   // 按视图「已读判定」：滚动标已读开关 / 时机 / 点开是否自动标已读都收口在 hook 里
   const {
+    getDecision: getReadDecision,
     resolveFor: resolveScrollRead,
     timingFor: scrollReadTimingFor,
+    scrollTimingForEntry,
     marksReadOnOpenFor,
   } = useReadDecisionSetting();
+  /** 推荐视图当前选的是「跟随所属视图」：每条按所属内容类型视图自己的已读判定解析 */
+  const recommendFollowReadDecision =
+    contentType === "recommended" &&
+    getReadDecision("recommended") === "followEntryView";
   /** 已读条目先别消失（设置项已移除，恒开）：摘除推迟到离开这个列表时 */
   const autoMarkOnOpen = marksReadOnOpenFor(contentType);
   // 已读按钮左键动作（全局设置「外观 → 视图 → 已读按钮」）：all=全部已读（默认）/ above=可视区域以上
@@ -485,20 +505,6 @@ export function EntryList({
    * 设置里能调的只有粒度与折叠行数（15-5）。
    */
   const isNotificationTimeline = contentType === "notification";
-  /**
-   * 文章视图 hover 档（reader-transition 批新增为「悬停大图」；31-2 改成「悬停正文」）：
-   * 行还是普通文章卡片（`EntryListItem` 一行不动，含缩略图/标题/摘要），
-   * **悬停时浮块显示这一条的完整正文**（复用 29-1 那套浮块：跟随指针、不遮标题、可滚可选中），
-   * 点击行照旧打开正文（第三栏阅读器）。
-   *
-   * 用户原话（2026-09-25）：「文章视图的悬停大图，鼠标悬浮上去的时候，它也应该显示文章。
-   * 当点击的时候，正好弹出正文页面。因为文章是图，展示图片没什么用处。」
-   *
-   * 为什么用容器事件委托而不是给 `EntryListItem` 加 onMouseEnter：
-   * 那是全仓最大的热点文件，且同一份行还要服务时间线/社交/列表三条路径；
-   * 委托只认行上的 `data-entry-id`，对行本身零改动（图片视图的 hover 档不动，
-   * 它仍走 PictureHoverList + hover-img 原件）。
-   */
   const articleLayout = useUISettingKey("articleLayout");
   /** 通知视图排布档：timeline（时间轴，默认）/ cards（卡片流） */
   const notificationLayout = useUISettingKey("notificationLayout") ?? "timeline";
@@ -506,7 +512,6 @@ export function EntryList({
     "timeline",
     "cards",
   ];
-  const isArticleHover = contentType === "article" && articleLayout === "hover";
   /**
    * 实验布局批：文章「缩略图列表」档（带 64×64 缩略图的紧凑行，无悬停浮层）。
    * 常规「Inoreader列表」是另一档（`isArticlePlain`），别混。
@@ -523,102 +528,33 @@ export function EntryList({
   const articleExpVisibility = resolveExperimentalLayoutVisibility({
     experimentalFeaturesEnabled: useUISettingKey("experimentalFeaturesEnabled"),
     experimentalPictureHover: useUISettingKey("experimentalPictureHover"),
-    experimentalPictureWall: useUISettingKey("experimentalPictureWall"),
-    experimentalArticleHover: useUISettingKey("experimentalArticleHover"),
     experimentalArticleRows: useUISettingKey("experimentalArticleRows"),
   });
   /**
    * 实验布局批：文章顶栏可切换档位（按实验可见性过滤）。
-   * 常规 = 传统三栏 + 列表；「悬停正文」仅在对应实验开关打开时进入循环。
+   * 常规 = 传统三栏 + 列表；缩略图列表仅在对应实验开关打开时进入循环。
    * 只剩一档 → 不渲染切换按钮（由 EntryListHeader 据 order.length>1 判断）。
    */
-  const articleLayoutOrder = useMemo<
-    Array<"list" | "inoreader" | "rows" | "hover">
-  >(() => {
+  const articleLayoutOrder = useMemo<Array<"list" | "inoreader" | "rows">>(() => {
     /* 常规两档永远在：传统三栏 → Inoreader列表（默认顺序按用户点名的那样） */
-    const order: Array<"list" | "inoreader" | "rows" | "hover"> = [
-      "list",
-      "inoreader",
-    ];
-    /* 实验两档：只按开关进循环 —— 关掉就从选择器与顶栏一起消失。
+    const order: Array<"list" | "inoreader" | "rows"> = ["list", "inoreader"];
+    /* 实验档：只按开关进循环 —— 关掉就从选择器与顶栏一起消失。
        正用着已停用的档时不再把它塞回来（那是「入口泄漏」），
        保留渲染 + 列表顶部逃生条负责把人带回常规档。 */
     if (articleExpVisibility.articleRows) {
       order.push("rows");
     }
-    if (articleExpVisibility.articleHover) {
-      order.push("hover");
-    }
     return order;
-  }, [
-    articleExpVisibility.articleHover,
-    articleExpVisibility.articleRows,
-  ]);
-  /** 实验布局批：正用着已停用的实验档（悬停正文 / 缩略图列表）——保留渲染，给一条「切回常规」逃生条 */
-  const showDisabledArticleHoverNotice =
+  }, [articleExpVisibility.articleRows]);
+  /** 实验布局批：正用着已停用的实验档（缩略图列表）——保留渲染，给一条「切回常规」逃生条 */
+  const showDisabledExperimentalNotice =
     contentType === "article" &&
-    ((articleLayout === "hover" && !articleExpVisibility.articleHover) ||
-      (articleLayout === "rows" && !articleExpVisibility.articleRows));
-  const [articleHoverAnchor, setArticleHoverAnchor] = useState<{
-    id: string;
-    x: number;
-    y: number;
-    cardTop: number;
-    cardBottom: number;
-  } | null>(null);
-  const articleHoverCloseTimer = useRef<number | null>(null);
-  const cancelArticleHoverClose = useCallback(() => {
-    if (articleHoverCloseTimer.current !== null) {
-      window.clearTimeout(articleHoverCloseTimer.current);
-      articleHoverCloseTimer.current = null;
-    }
-  }, []);
-  /** 离开行后延迟 250ms 再收 —— 留出「把指针移进浮块继续看/选中正文」的时间 */
-  const closeArticleHoverSoon = useCallback(() => {
-    cancelArticleHoverClose();
-    articleHoverCloseTimer.current = window.setTimeout(() => {
-      articleHoverCloseTimer.current = null;
-      setArticleHoverAnchor(null);
-    }, 250);
-  }, [cancelArticleHoverClose]);
-  const handleArticleHoverOver = useCallback(
-    (event: React.MouseEvent<HTMLDivElement>) => {
-      const target = event.target as Element | null;
-      const row = target?.closest?.("[data-entry-id]");
-      const id = row?.getAttribute("data-entry-id");
-      if (!row || !id) return;
-      const rect = row.getBoundingClientRect();
-      cancelArticleHoverClose();
-      setArticleHoverAnchor((prev) =>
-        prev &&
-        prev.id === id &&
-        Math.abs(prev.x - event.clientX) < 2 &&
-        Math.abs(prev.y - event.clientY) < 2
-          ? prev
-          : {
-              id,
-              x: event.clientX,
-              y: event.clientY,
-              cardTop: rect.top,
-              cardBottom: rect.bottom,
-            },
-      );
-    },
-    [cancelArticleHoverClose],
-  );
-  const handleArticleHoverOut = useCallback(
-    (event: React.MouseEvent<HTMLDivElement>) => {
-      const next = event.relatedTarget as Element | null;
-      // 移到另一行 ⇒ 交给 mouseover 换内容；彻底离开列表/移到浮块 ⇒ 延后收
-      if (next?.closest?.("[data-entry-id]")) return;
-      closeArticleHoverSoon();
-    },
-    [closeArticleHoverSoon],
-  );
+    articleLayout === "rows" &&
+    !articleExpVisibility.articleRows;
 
   /** 28-1：顶栏左上角那颗文章档位切换（只有文章视图会拿到它）。
-   *  实验布局批：在「可见档位」里循环（传统三栏 → Inoreader列表 → [缩略图列表] → [悬停正文]）；
-   *  后两档仅在对应实验开关打开时进入循环。 */
+   *  实验布局批：在「可见档位」里循环（传统三栏 → Inoreader列表 → [缩略图列表]）；
+   *  实验档仅在对应实验开关打开时进入循环。 */
   const { setArticleLayout } = useUISettingActions();
   const handleToggleArticleLayout = useCallback(() => {
     const idx = Math.max(
@@ -681,7 +617,8 @@ export function EntryList({
   // 这里同时挡住存量设置里可能残留的 social=true。
   const fetchReadableEnabled =
     contentType === "article" && (fetchReadableByView?.[recordKey] ?? false);
-  const scrollReadEnabled = resolveScrollRead(contentType);
+  const scrollReadEnabled =
+    resolveScrollRead(contentType) || recommendFollowReadDecision;
 
   // Save/restore scroll position per selection+contentType
   const scrollKey = selectionScrollKey(selection, contentType);
@@ -817,6 +754,18 @@ export function EntryList({
     (entry: Entry) => r18ProtectedFeedIds.has(entry.feedId),
     [r18ProtectedFeedIds],
   );
+  /**
+   * 推荐视图「跟随所属视图」：按条目的订阅内容类型解析滚动判定时机；
+   * 返回 null 的条目不参与滚动 / 停留自动标已读。
+   */
+  const resolveEntryScrollTiming = useCallback(
+    (entry: Entry): ScrollMarkReadTiming | null => {
+      if (!recommendFollowReadDecision) return null;
+      const entryView = resolveEntryViewType(feedsMap.get(entry.feedId)?.type);
+      return scrollTimingForEntry("recommended", entryView);
+    },
+    [recommendFollowReadDecision, feedsMap, scrollTimingForEntry],
+  );
 
   const foldersMap = useMemo(() => {
     const map = new Map<string, Folder>();
@@ -922,12 +871,12 @@ export function EntryList({
   const inlineNoVirtual = inlineActive && isMobile;
   /**
    * 虚拟化覆盖「标准文章扁平流」与「社交列表（桌面 + 移动端）」：
-   *   - article 内容类型 + 非 hover 档（含 list 与 rows）走原路径；
+   *   - article 内容类型（list / inoreader / rows）走原路径；
    *   - 社交视图动态行高，整份 entries 全挂会卡：桌面与移动端共用同一份
    *     EntryListItem，统一接入同一虚拟容器（桌面走元素滚动、移动端走 window
    *     滚动，由 scrollSurface 决定，无需在此分叉）；
    *   - 通知时间线（吸附分组 + sticky 日期头，见 NotificationTimeline 结构说明）
-   *     与 hover 浮层档仍走原路径，一字不动。
+   *     仍走原路径，一字不动。
    *
    * 这个判定必须早于 `nativeScrollAnchor`：2026-11-25 桌面社媒接入虚拟列表后，
    * 下面那份 11-01 的「非虚拟 → 原生 anchoring」口径没同步改，社媒于是同时
@@ -935,7 +884,6 @@ export function EntryList({
    * `transform: translateY()` 整体平移，Chrome 认不出这种位移，视口就后跳 S 行。
    */
   const useVirtualList =
-    !isArticleHover &&
     !inlineNoVirtual &&
     (contentType === "article" || isSocialView);
   /**
@@ -944,8 +892,7 @@ export function EntryList({
    * 插入新条目会让所有行整体平移、总高度却可能不变，Chrome 的 anchoring 认不出
    * 这种「垫片内位移」（实测 3 条 148px 估计行 = 下移 444px 且没人补）。
    *
-   * 非虚拟列表（通知时间线 / 移动端合列）仍交给浏览器原生 anchoring；
-   * 文章 hover 档不走这里，保持 2026-11-01 的 JS 补偿 + 锁定（见下方 `!isArticleHover`）：
+   * 非虚拟列表（通知时间线 / 移动端合列）仍交给浏览器原生 anchoring：
    * 2026-11-01 用户「还是不行」的根因是 JS 兜底拿上一帧的旧锚点坐标，图片/翻译
    * 异步撑高后那串旧坐标被反复拉，整块往下走一段就停住；原生 anchoring 和布局
    * 在同一帧里补偿，不存在这个时间差。
@@ -956,9 +903,7 @@ export function EntryList({
    * （2026-11-24 用户报「点条目后跑到正文底部」，实测 5/5 复现，栈就在 stabilize）。
    * 这种「正文插入」本来就不该补偿：被点行不动、正文在它下面展开正是想要的。
    */
-  // hover 浮层档（article + hover）保持 2026-11-01 的原行为：JS 补偿 + 锁定，
-  // 不改成原生 anchoring（它本来就走原路径，这次不动它）。
-  const nativeScrollAnchor = !useVirtualList && !isArticleHover;
+  const nativeScrollAnchor = !useVirtualList;
   /* 合列插正文后把被点行对回点击前的位置。
      只盯「打开正文后的一小段时间」（`PIN_ALIGN_MS`），且用户一动手（滚轮/触摸/按键）
      立刻收手 —— 之后 pane 里的图片再撑高也不追，否则用户正往下读会被反复拉回。
@@ -1809,10 +1754,13 @@ export function EntryList({
     // 之前 resetKey 不含它 ⇒ 切视图不触发 flush，滚动标掉的已读条目留在旧视图缓存里
     // （叠加 QueryClient staleTime 30s 不重拉，切回来还在）。把 activeViewId 并入 resetKey，
     // 切视图即 flush：把本段记的待摘 id 从 unreadOnly 缓存里摘掉，回来就看不到了。
-    resetKey: `${scrollKey}\u0000${effectiveUnreadOnly}\u0000${scrollReadEnabled}\u0000${activeViewId ?? ""}`,
+    resetKey: `${scrollKey}\u0000${effectiveUnreadOnly}\u0000${scrollReadEnabled}\u0000${recommendFollowReadDecision ? "follow" : ""}\u0000${activeViewId ?? ""}`,
     // 已读判定按当前视图本身解析（推荐视图有自己的 readDecisionByView.recommended，
-    // 不能走 recordKey=article 的继承口径）
+    // 不能走 recordKey=article 的继承口径）；「跟随所属视图」时按条目解析各自时机
     timing: scrollReadTimingFor(contentType),
+    entryTiming: recommendFollowReadDecision
+      ? resolveEntryScrollTiming
+      : undefined,
     deferRemoval: true,
     shouldSkipEntry: shouldSkipScrollRead,
   });
@@ -2399,7 +2347,7 @@ export function EntryList({
                 ),
           )}
         >
-          {showDisabledArticleHoverNotice && (
+          {showDisabledExperimentalNotice && (
             <div className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
               <span>{t("appearance_view.experimental_disabled_hint")}</span>
               <button
@@ -2418,7 +2366,7 @@ export function EntryList({
               <div className="min-h-0 flex-1">
                 <EntryListEmpty
                   documentScroll={usesDocumentScroll}
-                  message={isRecommendedView ? t("recommended.empty") : undefined}
+                  message={t(EMPTY_STATE_MESSAGE_KEYS[contentType])}
                 />
               </div>
               {!mutedOnly && (
@@ -2437,10 +2385,6 @@ export function EntryList({
           ) : (
             <div
               className="w-full"
-              /* 31-2：文章 hover 档的悬停认行靠事件委托（对行零改动）；别的档不挂监听 */
-              onMouseOver={isArticleHover ? handleArticleHoverOver : undefined}
-              onMouseOut={isArticleHover ? handleArticleHoverOut : undefined}
-              data-article-body-hover={isArticleHover ? "true" : undefined}
             >
               {/* 底部留白由外层布局承担（移动端 Tab 栏 padding / 桌面无悬浮胶囊），此处不再叠加 */}
               {isNotificationTimeline ? (
@@ -2792,49 +2736,6 @@ export function EntryList({
             <div aria-hidden="true" className="h-24" data-testid="entry-selection-spacer" />
           )}
         </div>
-
-        {isArticleHover && (() => {
-          /* entries 声明在下面，这里现算悬停的那条（同 NotificationTimeline 的写法） */
-          const articleHoverEntry = articleHoverAnchor
-            ? (entries.find((entry) => entry.id === articleHoverAnchor.id) ??
-              null)
-            : null;
-          return (
-          <NotificationBodyPreview
-            entry={articleHoverEntry}
-            visible={articleHoverEntry !== null}
-            anchor={
-              articleHoverAnchor
-                ? {
-                    x: articleHoverAnchor.x,
-                    y: articleHoverAnchor.y,
-                    cardTop: articleHoverAnchor.cardTop,
-                    cardBottom: articleHoverAnchor.cardBottom,
-                  }
-                : { x: 0, y: 0, cardTop: null, cardBottom: null }
-            }
-            feedName={
-              articleHoverEntry
-                ? ((feedsMap.get(articleHoverEntry.feedId)?.title ??
-                  t("entry.unknown_feed")) as string)
-                : ""
-            }
-            autoTranslate={autoTranslate}
-            targetLanguage={targetLanguage}
-            onMouseEnter={cancelArticleHoverClose}
-            onMouseLeave={closeArticleHoverSoon}
-            /* 32-2（用户 2026-09-26 原话）：「文章视图的悬浮框能不能像图片视图里那样？
-               鼠标还在中间，效果什么都一样」⇒ 照 hover-img 原件以指针为中心 */
-            anchorMode="pointer"
-            /* 33-1（用户 2026-09-26 原话）：「悬浮框里的『移动』操作会卡住，然后就不会切换到
-               下一篇文章的内容」⇒ 以指针为中心的浮块必然被指针命中，跟随冻结 + 行 hover 丢失。
-               照图片视图的逻辑解决：浮块**不吃指针**（pointer-events: none，纯跟随预览），
-               指针始终落在卡片上 ⇒ 逐行扫过去每次都换内容，滚轮也归列表；
-               要读全文/滚动/选中，点卡片 → 进阅读区（那里有滚动条）。 */
-            interactive={false}
-          />
-          );
-        })()}
 
         {mobileActions && (
           <MobileEntryActions

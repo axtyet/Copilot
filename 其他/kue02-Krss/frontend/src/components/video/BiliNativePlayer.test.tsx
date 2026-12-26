@@ -124,6 +124,73 @@ describe("BiliNativePlayer", () => {
     expect(screen.queryByText("video.bili_no_cookie_hint")).toBeNull();
   });
 
+  it("登录态 + 高清晰度档走 DASH：回填 MPD 并上报 bili-dash", async () => {
+    const onDashResolved = vi.fn();
+    requestMock
+      .mockResolvedValueOnce({
+        ...baseResponse,
+        cookieUsed: true,
+        options: [
+          { qn: 112, label: "1080P" },
+          { qn: 64, label: "720P" },
+        ],
+      })
+      .mockResolvedValueOnce({
+        mpd: "<MPD><BaseURL>https://cdn.example.com/</BaseURL></MPD>",
+        quality: 112,
+        qualityLabel: "1080P",
+        options: [
+          { qn: 112, label: "1080P" },
+          { qn: 64, label: "720P" },
+        ],
+        cookieUsed: true,
+      });
+
+    render(
+      <BiliNativePlayer
+        entryUrl="https://www.bilibili.com/video/BVDASH/"
+        feedId="2"
+        onDashResolved={onDashResolved}
+      />,
+    );
+
+    await waitFor(() => expect(requestMock).toHaveBeenCalledTimes(2));
+    expect(requestMock.mock.calls[1]![0]).toBe("/api/video/bilibili/dash");
+    expect(onDashResolved).toHaveBeenCalledWith(
+      "<MPD><BaseURL>https://cdn.example.com/</BaseURL></MPD>",
+    );
+    expect(articleVideoProps.dash).toBe(true);
+  });
+
+  it("首次挂载保留传入的续播位置与自动起播（小窗合并回详情交接）", async () => {
+    requestMock.mockResolvedValue({ ...baseResponse });
+    render(
+      <BiliNativePlayer
+        entryUrl="https://www.bilibili.com/video/BVRESUME/"
+        feedId="2"
+        startTime={3.3}
+        autoPlay
+      />,
+    );
+    await waitFor(() => expect(screen.findByTestId("article-video")).toBeTruthy());
+    expect(articleVideoProps.startTime).toBeCloseTo(3.3);
+    expect(articleVideoProps.autoPlay).toBe(true);
+  });
+
+  it("onVolumeChange 透传给底层 ArticleVideo（静音态 / 音量上报链路）", async () => {
+    const onVolumeChange = vi.fn();
+    requestMock.mockResolvedValue({ ...baseResponse });
+    render(
+      <BiliNativePlayer
+        entryUrl="https://www.bilibili.com/video/BVVOL/"
+        feedId="2"
+        onVolumeChange={onVolumeChange}
+      />,
+    );
+    await waitFor(() => expect(screen.findByTestId("article-video")).toBeTruthy());
+    expect(articleVideoProps.onVolumeChange).toBe(onVolumeChange);
+  });
+
   it("同一实例切换到新视频地址后，新视频也能各自闪一次", async () => {
     requestMock.mockResolvedValue({ ...baseResponse });
     const { rerender } = render(

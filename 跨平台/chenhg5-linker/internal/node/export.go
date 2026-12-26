@@ -125,6 +125,13 @@ func ShareURI(n Node) (string, []string, error) {
 		if t.Fingerprint != "" {
 			q.Set("fp", t.Fingerprint)
 		}
+		if t.CertSHA256 != "" {
+			if n.Type == TypeHysteria2 {
+				q.Set("pinSHA256", t.CertSHA256)
+			} else {
+				q.Set("pcs", t.CertSHA256)
+			}
+		}
 		if len(t.ALPN) > 0 {
 			q.Set("alpn", strings.Join(t.ALPN, ","))
 		}
@@ -660,6 +667,7 @@ func ToClash(n Node) (map[string]any, error) {
 		set("skip-cert-verify", t.Insecure)
 		set("alpn", t.ALPN)
 		set("client-fingerprint", t.Fingerprint)
+		set("fingerprint", t.CertSHA256)
 		if t.Reality != nil {
 			r := map[string]any{"public-key": t.Reality.PublicKey}
 			if t.Reality.ShortID != "" {

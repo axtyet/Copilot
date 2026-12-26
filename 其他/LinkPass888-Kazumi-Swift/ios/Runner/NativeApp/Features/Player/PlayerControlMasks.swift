@@ -1,11 +1,3 @@
-//
-//  PlayerControlMasks.swift
-//  Kazumi
-//
-//  从 PlayerScreen.swift 抽出：控制层上下两条渐变遮罩。
-//  渐变停靠点、高度与不拦截触摸的行为一行未改。
-//
-
 import SwiftUI
 
 struct PlayerTopControlMask: View {

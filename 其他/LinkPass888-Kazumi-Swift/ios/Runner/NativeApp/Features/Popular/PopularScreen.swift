@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// 推荐页根视图：导航由系统管理，正文仅按安全区内的可用空间分档。
 struct PopularScreen: View {
     var zoomNamespace: Namespace.ID?
 
@@ -17,7 +16,6 @@ struct PopularScreen: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.locale) private var locale
 
-    /// 显示名可切换简繁；路由仍传原始标签，不影响列表的取数与缓存。
     private static let tags: [(query: String, traditional: String)] = [
         ("日常", "日常"), ("原创", "原創"), ("校园", "校園"), ("搞笑", "搞笑"),
         ("奇幻", "奇幻"), ("百合", "百合"), ("恋爱", "戀愛"), ("悬疑", "懸疑"),
@@ -27,7 +25,6 @@ struct PopularScreen: View {
 
     var body: some View {
         GeometryReader { proxy in
-            // 只替换窄窗中与导航工具栏共用顶部的 iPad 标签；紧凑档的系统底栏照旧。
             let showsTextTabs = proxy.size.width < FeedLayout.wideThreshold && windowMetrics.usesPadTabs
                 && horizontalSizeClass == .regular && !usesVerticalToolbar
 
@@ -42,10 +39,6 @@ struct PopularScreen: View {
                     respectsHorizontalSafeArea: usesVerticalToolbar || proxy.size.width > proxy.size.height
                 )
                 let viewportSize = CGSize(width: viewport.contentWidth, height: rawSize.height)
-                // 竖栏在右侧时，货架封面正常穿过竖栏下方，不在竖栏前截断（LP 2026-12-12）。
-                // 外层视口仍是安全区宽度：放宽它会让纵向 ScrollView 按安全区内缩内容并居中溢出，
-                // 轮播被右移进竖栏、货架右缘反而够不到原始边缘。穿栏靠货架自身溢出绘制。
-                // rawSize 可能已被系统按安全区内缩（此时右缘差为 0），竖栏宽改从右安全区取，两者取大。
                 let rightInset = layoutDirection == .leftToRight ? insets.trailing : insets.leading
                 let shelfTrailingBleed = usesVerticalToolbar
                     ? max(0, rawSize.width - (viewport.contentOffsetX + viewport.contentWidth), rightInset)
@@ -54,15 +47,11 @@ struct PopularScreen: View {
                                 posterViewportOffsetX: viewport.posterOffsetX,
                                 usesVerticalToolbar: usesVerticalToolbar,
                                 shelfTrailingBleed: shelfTrailingBleed))
-                    // 固定的是纵向 ScrollView 的视口，不是它的内容或 Hero。
-                    // 裁剪只在有竖栏延伸时加：右界放行到原始右缘，其余三边仍按视口裁，
-                    // 轮播在竖栏前止步；无竖栏时不裁，海报贴边溢出照旧。
                     .frame(width: viewportSize.width, height: viewportSize.height)
                     .modifier(ShelfBleedClip(trailingBleed: shelfTrailingBleed))
                     .position(x: viewport.contentOffsetX + viewportSize.width / 2, y: viewportSize.height / 2)
                     .frame(width: rawSize.width, height: rawSize.height)
                     .background {
-                        // 探针量未补偿的视口；仅在根页激活时采集，避免 push/pop 动画滑移或旋转中间态污染偏移。
                         PopularWindowProbe(
                             isActive: router.selectedDestination == .popular && router.popularPath.isEmpty,
                             layoutSize: rawSize,
@@ -77,7 +66,6 @@ struct PopularScreen: View {
             }
             .toolbar(showsTextTabs ? .hidden : .automatic, for: .tabBar)
         }
-        // 让 feedViewport 和外层的宽高判断都使用不受键盘挤压的视口。
         .ignoresSafeArea(.keyboard)
         .background(PopularColors.background(for: colorScheme).ignoresSafeArea())
         .modifier(PopularToolbarEdgeObserver { usesVerticalToolbar = $0 })
@@ -117,7 +105,6 @@ struct PopularScreen: View {
         }
     }
 
-    /// 分类作用在推荐内容上；其余操作仍由系统决定放横栏还是竖栏。
     private var tagToolbarItem: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Menu {
@@ -184,7 +171,6 @@ struct PopularScreen: View {
                         .padding(.bottom, 16)
                 }
                 .scrollIndicators(.hidden)
-                // 货架封面溢出到竖栏下方绘制；纵向溢出由外层 ShelfBleedClip 仍按视口裁。
                 .scrollClipDisabled(layout.shelfTrailingBleed > 0)
                 .scrollPosition(id: $visibleFeedTarget)
                 .refreshable {
@@ -203,7 +189,6 @@ struct PopularScreen: View {
                 .padding(.top, 12)
                 .padding(.bottom, 16)
             }
-            // 同分栏：只放行货架封面向右溢出，轮播自带横向裁剪仍在竖栏前止步。
             .scrollClipDisabled(layout.shelfTrailingBleed > 0)
             .scrollPosition(id: $visibleFeedTarget)
         }
@@ -285,7 +270,6 @@ struct PopularScreen: View {
             }
             .fixedSize(horizontal: true, vertical: false)
             .padding(.leading, Self.sidePadding)
-            // 与货架一致：布局宽仍是安全区宽，骨架封面溢出穿过竖栏，只在原始右缘裁。
             .frame(width: width + trailingBleed, alignment: .leading)
             .clipped()
             .frame(width: width, alignment: .leading)
@@ -326,8 +310,6 @@ struct PopularScreen: View {
         .padding(.horizontal, Self.sidePadding)
     }
 
-    /// 有行拉失败时的错误横幅：缓存照画，但当前镜像不通要报出来，
-    /// 让用户换镜像或检查网络，不自动回退另一条路。
     private var failureBanner: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
@@ -367,7 +349,6 @@ struct PopularScreen: View {
     private static let sidePadding: CGFloat = 16
     private static let columnSpacing: CGFloat = 24
 
-    /// 用稳定的榜单标识保持当前货架，避免后台更新重置滚动位置。
     private enum FeedTarget: Hashable {
         case hero
         case shelf(String)
@@ -377,15 +358,10 @@ struct PopularScreen: View {
     struct FeedLayout {
         enum Mode { case narrow, columns, wideStack }
         static let wideThreshold: CGFloat = 700
-        // 前景不忽略安全区；使用容器提议的尺寸，不再加减系统栏的 inset。
         let size: CGSize
-        /// 海报滚动层的真实宽度；默认与正文宽度相同，只有窄单栏由外层放大。
         let posterViewportWidth: CGFloat
-        /// 海报视口相对正文 Hero 卡左边缘的位移，用来对齐不对称安全区。
         let posterViewportOffsetX: CGFloat
-        /// 系统把工具栏放在侧边竖栏（如 iPhone Duo 合起/展开）时，轮播视口有硬边界。
         let usesVerticalToolbar: Bool
-        /// 右侧竖栏占去的宽度；货架封面穿过竖栏下方，不在此截断。无竖栏或竖栏在左侧时为 0。
         let shelfTrailingBleed: CGFloat
 
         init(size: CGSize, posterViewportWidth: CGFloat? = nil, posterViewportOffsetX: CGFloat = 0,
@@ -404,13 +380,11 @@ struct PopularScreen: View {
             let posterOffsetX: CGFloat
         }
 
-        /// 两个矩形都在同一个 UIWindow 内，结果以未调整的 feed 视口左缘为零。
         static func localWindowSafeX(_ safe: CGRect, viewportInWindow: CGRect) -> ClosedRange<CGFloat>? {
             guard safe.width > 0, viewportInWindow.width > 0 else { return nil }
             return (safe.minX - viewportInWindow.minX)...(safe.maxX - viewportInWindow.minX)
         }
 
-        /// 有竖栏时，ScrollView 和窄单栏轮播用同一个交集；已经扣过的边界不再扣一次。
         static func horizontalViewport(width: CGFloat, leftInset: CGFloat, rightInset: CGFloat,
                                        localSafeX: ClosedRange<CGFloat>?, respectsHorizontalSafeArea: Bool) -> HorizontalViewport {
             if respectsHorizontalSafeArea {
@@ -447,7 +421,6 @@ struct PopularScreen: View {
             return mode == .wideStack ? .tabletPortrait : .stacked
         }
 
-        /// 分栏模式下下移轮播，使中间封面顶部与右侧货架标题对齐。
         var columnsHeroTopInset: CGFloat {
             guard mode == .columns else { return 0 }
             let titleLine = UIFont.preferredFont(forTextStyle: .title3).lineHeight
@@ -464,13 +437,10 @@ struct PopularScreen: View {
         }
 
         var heroSize: CGSize {
-            // 纵向滚动容器不会为子视图提议高度：用首页安全区内的高度给整卡定预算。
-            // 分栏的按钮已贴到简介上方、外层仅按标题对齐扣除顶部间距，其余高度留给内容。
             let topInset = mode == .columns ? columnsHeroTopInset : 12
             let available = max(1, size.height - topInset)
             if mode == .columns { return CGSize(width: cardWidth, height: available) }
             let fullShelfPreview = defaultTileWidth * 1.5 + 14 + 44 + 4
-            // Duo 合起等带侧边竖栏的紧凑屏高度较矮，优先保住主封面不过度缩小，同时仍露出下方首行货架。
             let shelfPreview = (usesVerticalToolbar && mode == .narrow)
                 ? min(fullShelfPreview, max(120, available - 404))
                 : fullShelfPreview
@@ -482,8 +452,6 @@ struct PopularScreen: View {
             mode == .columns ? insetWidth - columnSpacing - cardWidth : size.width
         }
 
-        /// 货架横向滚动区实际向右延伸的量：分栏时货架右缘离安全区右缘还差一个 sidePadding，
-        /// 一并补上，封面才能穿到原始宽度右缘；无竖栏时不延伸，非 Duo 形态不变。
         var shelfBleedWidth: CGFloat {
             guard shelfTrailingBleed > 0 else { return 0 }
             return shelfTrailingBleed + (mode == .columns ? sidePadding : 0)
@@ -493,8 +461,6 @@ struct PopularScreen: View {
     }
 }
 
-/// 有右侧竖栏时给 feed 加的裁剪：右界放行货架封面穿过竖栏到原始右缘，
-/// 左/上/下仍按安全区视口裁，轮播与纵向滚动内容不渗出。无延伸时不裁。
 private struct ShelfBleedClip: ViewModifier {
     let trailingBleed: CGFloat
 
@@ -517,7 +483,6 @@ private struct ShelfBleedClipShape: Shape {
     }
 }
 
-/// 不改共享字符串目录；本页新增的题材显示名与轮播读屏文案在这里判断简繁。
 enum PopularCopy {
     static func usesTraditionalChinese(_ locale: Locale) -> Bool {
         locale.language.maximalIdentifier.hasPrefix("zh-Hant")
@@ -525,7 +490,6 @@ enum PopularCopy {
     }
 }
 
-/// 这些角色色只用于推荐页；强调色继续由全局主题提供。
 enum PopularColors {
     static func background(for scheme: ColorScheme) -> Color {
         if scheme == .dark {
@@ -553,7 +517,6 @@ enum PopularColors {
     }
 }
 
-/// 取当前页面所在窗口，不从多窗口列表猜 key window。设备属性只参与标签栏呈现。
 private struct PopularWindowProbe: UIViewRepresentable {
     struct Metrics: Equatable {
         var usesPadTabs = false
@@ -561,7 +524,6 @@ private struct PopularWindowProbe: UIViewRepresentable {
         var localSafeX: ClosedRange<CGFloat>? = nil
 
         func safeX(for width: CGFloat) -> ClosedRange<CGFloat>? {
-            // 转屏时 SwiftUI 可能先收到新尺寸；旧视口的测量不能用来扣新视口。
             abs(viewportWidth - width) <= 0.5 ? localSafeX : nil
         }
     }
@@ -615,7 +577,6 @@ private struct PopularWindowProbe: UIViewRepresentable {
             scheduleSettledReport()
         }
 
-        /// 导航返回或转屏动画结束后再复测一次，覆盖动画中间态残留的旧偏移。
         func scheduleSettledReport() {
             settledTask?.cancel()
             settledTask = Task { @MainActor [weak self] in
@@ -629,7 +590,6 @@ private struct PopularWindowProbe: UIViewRepresentable {
             guard isActive, let window, onChange != nil else { return }
             guard bounds.width > 0, window.bounds.width > 0 else { return }
             let viewportInWindow = convert(bounds, to: window)
-            // 推入二级页面滑移或转场途中视口已离开窗口水平边界时，不将该瞬时坐标当成安全区偏移。
             guard viewportInWindow.width > 0,
                   viewportInWindow.minX >= -1,
                   viewportInWindow.maxX <= window.bounds.width + 1 else { return }
@@ -641,7 +601,6 @@ private struct PopularWindowProbe: UIViewRepresentable {
             )
             guard value != lastValue else { return }
             lastValue = value
-            // 不在 UIKit 布局回调中同步改 SwiftUI 状态。
             Task { @MainActor [weak self] in
                 guard let self, self.isActive, self.lastValue == value else { return }
                 onChange?(value)
