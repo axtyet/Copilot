@@ -1343,6 +1343,32 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/plugins/areas": {
+            "get": {
+                "description": "只含已启用、且所需能力已授权的插件贡献；没有贡献就是空数组（宿主不渲染任何东西）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "各插入区域（area）上由宿主渲染的插件贡献 + 插件 i18n 字典 + 能力词表",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.PluginAreasResult"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/plugins/contributions": {
             "get": {
                 "produces": [
@@ -1357,6 +1383,316 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.pluginContributionsResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/login-actions": {
+            "get": {
+                "description": "只含 ` + "`" + `result=qr` + "`" + ` 且声明了 ` + "`" + `loginSite` + "`" + ` 的动作；停用、未授权、未声明站点的动作不下发。宿主零站点硬编码，站点名原样来自插件声明。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "已启用且已授权插件提供的扫码登录动作（收藏页来源登录入口发现用）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginLoginActionsResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/market": {
+            "get": {
+                "description": "清单来自官方 registry（可用 KRSS_PLUGIN_MARKET_URL 换源）；installed / installedVersion / updateAvailable 按本机插件目录现算。\n更新判定按语义版本比大小，不会把「源里更旧」也算成可更新。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "官方插件市场清单（带本机安装 / 更新状态）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginMarketResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "市场不可用",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/market/install": {
+            "post": {
+                "description": "服务端按本机平台下载、校验 sha256（官方包必须带校验值）后落盘并启用；更新时先归档旧目录、失败回滚，插件数据与设置保留。\n包内 manifest.id 必须与索引 id 一致，否则拒绝并清理。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "从插件市场安装或更新一个插件",
+                "parameters": [
+                    {
+                        "description": "插件 id 与版本（version 留空 = 最新）",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginMarketInstallRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginCatalogResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "参数不合法 / 本机无该平台包",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "市场里没有这个插件或版本",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "下载失败 / 校验不通过",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/market/mirrors": {
+            "get": {
+                "description": "GET 返回开关与生效前缀（未配置时给内置默认）；PUT 保存（关闭写 off，重启后仍生效）。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "GitHub 镜像加速设置",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginMirrorSettingsResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/market/readme": {
+            "get": {
+                "description": "详情弹窗用：清单里只放 readmeUrl，点开时现拉。只允许 raw.githubusercontent.com，按 URL 缓存 10 分钟。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "按需拉取插件自身的 README（?url=raw.githubusercontent.com 上的地址）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "README 原始地址（https://raw.githubusercontent.com/...）",
+                        "name": "url",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginReadmeResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "读取失败",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/market/search": {
+            "get": {
+                "description": "官方清单按 id / 名称 / 描述过滤；同时尽力并入带 krss-plugin topic 的社区仓（失败只记日志，不影响官方结果）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "按关键字过滤插件市场（?q=）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "关键字（留空 = 全部）",
+                        "name": "q",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginMarketResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "市场不可用",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/original-site": {
+            "get": {
+                "description": "按已启用插件声明的 OriginalSiteRenderer 依次询问，首个命中的插件接管；宿主零域名硬编码。空/非法 URL、无命中、插件调用异常一律 matched=false，不报错。命中后前端 iframe 走同源 /api/entries/:id/original-site，未命中回退直接嵌原 URL。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "原文站点是否由已启用插件接管（查看原文入口发现用）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "条目原文 URL（需 URL 编码）",
+                        "name": "url",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginOriginalSiteMatchResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/providers": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "列出当前可用 Provider（可按 kind 过滤）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "设施类别",
+                        "name": "kind",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/providers/{kind}": {
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "选择某类生效的 Provider",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "设施类别",
+                        "name": "kind",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "选中的插件与 Provider",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.selectProviderRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "boolean"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
                         }
                     }
                 }
@@ -1428,14 +1764,14 @@ const docTemplate = `{
         },
         "/api/plugins/{id}": {
             "delete": {
-                "description": "只对外部插件生效：停进程、把插件目录改名为 \u003cid\u003e.removed-\u003c时间戳\u003e 归档（不真删，可恢复），\n再清掉 plugin_data、plugin.\u003cid\u003e.* 设置与 plugins 行，返回最新清单。\n内置插件不可卸载，只能停用（409）。",
+                "description": "只对外部插件生效：停进程并彻底删除插件目录 plugins/\u003cid\u003e/，\n连同该 id 历史遗留的 \u003cid\u003e.removed-* 归档一起清掉（卸载不保留任何归档）；\n再清掉 plugin_data、plugin.\u003cid\u003e.* 设置与 plugins 行，返回最新清单。\n内置插件不可卸载，只能停用（409）。",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "plugins"
                 ],
-                "summary": "卸载一个外部插件（归档目录并清干净残留）",
+                "summary": "卸载一个外部插件（彻底删除程序文件并清干净残留）",
                 "parameters": [
                     {
                         "type": "string",
@@ -1501,6 +1837,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/internal_handler.pluginCatalogResponse"
                         }
+                    },
+                    "409": {
+                        "description": "需要先确认插件权限（code=plugin_consent_required，前端弹权限确认）",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
                     }
                 }
             }
@@ -1546,7 +1888,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/krss_backend_internal_plugin.InvokeResult"
+                            "$ref": "#/definitions/plugin.InvokeResult"
                         }
                     },
                     "400": {
@@ -1607,6 +1949,164 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/plugins/{id}/capabilities/{key}": {
+            "post": {
+                "description": "key 按宿主设施命名（entry.process / render.decorate / theme.write …）。没注册 404，未授权 403。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "按能力 key 派发（K0 · F3 能力注册表）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "插件 id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "能力 key",
+                        "name": "key",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "能力载荷（JSON，形状由能力契约定）",
+                        "name": "body",
+                        "in": "body",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/plugin.CapabilityResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "未授权",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "插件 / 能力不存在",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "插件已停用",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/{id}/credentials": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "读插件声明的站点共享凭证（真值，只含 manifest.credentialSites 声明过的站点）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginCredentialsResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "写插件声明过的站点共享凭证（未声明站点 403）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "插件 id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "{site, values}",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginCredentialWriteRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginCredentialsResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "该站点未在 manifest.credentialSites 声明",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/plugins/{id}/data/{collection}": {
             "get": {
                 "produces": [
@@ -1615,7 +2115,7 @@ const docTemplate = `{
                 "tags": [
                     "plugins"
                 ],
-                "summary": "列插件某个 collection 的键值（?prefix= 过滤、?limit= 限条数，缺省 200 上限 1000）",
+                "summary": "列插件某个 collection 的键值（?entryId= 条目作用域、?prefix= 过滤、?limit= 限条数）",
                 "parameters": [
                     {
                         "type": "string",
@@ -1630,6 +2130,12 @@ const docTemplate = `{
                         "name": "collection",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "条目 id（缺省/0 = 插件级作用域）",
+                        "name": "entryId",
+                        "in": "query"
                     },
                     {
                         "type": "string",
@@ -1693,6 +2199,12 @@ const docTemplate = `{
                         "name": "collection",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "条目 id（缺省/0 = 插件级作用域）",
+                        "name": "entryId",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -1750,6 +2262,12 @@ const docTemplate = `{
                         "name": "key",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "条目 id（缺省/0 = 插件级作用域）",
+                        "name": "entryId",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -1811,6 +2329,12 @@ const docTemplate = `{
                         "name": "key",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "条目 id（缺省/0 = 插件级作用域）",
+                        "name": "entryId",
+                        "in": "query"
                     },
                     {
                         "description": "值（字符串，≤256KB）",
@@ -1878,6 +2402,12 @@ const docTemplate = `{
                         "name": "key",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "条目 id（缺省/0 = 插件级作用域）",
+                        "name": "entryId",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -1898,6 +2428,109 @@ const docTemplate = `{
                     },
                     "409": {
                         "description": "插件已停用",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/{id}/grants": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "一个插件的「声明 vs 已授权」对照",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "插件 id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.PluginGrants"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "description": "只能授予 manifest 声明过的项（含 replaces 声明的核心设施）：越出声明一律 400；内置插件不接受逐条授权（409）。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "写一个插件的逐条授权（能力词 + 出网域名 + 替换设施）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "插件 id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "要授权的能力词与域名",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.putPluginGrantsRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.PluginGrants"
+                        }
+                    },
+                    "400": {
+                        "description": "越出 manifest 声明",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "内置插件 / 已停用",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.errorResponse"
                         }
@@ -1976,6 +2609,47 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/plugins/{id}/net/audit": {
+            "get": {
+                "description": "内存里最近 200 条（新的在前）；outcome = ok | denied | rate_limited | error。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "某个插件最近的代抓审计记录",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "插件 id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "最多几条（默认 50）",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginNetAuditResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/plugins/{id}/settings": {
             "get": {
                 "produces": [
@@ -2010,6 +2684,172 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.pluginSettingsResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/{id}/tasks": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "列一个插件的后台任务",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "插件 id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "提交一个插件后台任务",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "插件 id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "任务处理器 + 输入",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.submitTaskRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.PluginTaskState"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/{id}/tasks/{taskId}": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "查一个后台任务状态",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "插件 id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "任务 id",
+                        "name": "taskId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.PluginTaskState"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/{id}/tasks/{taskId}/cancel": {
+            "post": {
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "取消一个后台任务",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "插件 id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "任务 id",
+                        "name": "taskId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "boolean"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
                         }
                     }
                 }
@@ -2369,63 +3209,6 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/video/bilibili/login/qrcode": {
-            "get": {
-                "tags": [
-                    "proxy"
-                ],
-                "summary": "Poll Bilibili web login QR code status",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "qrcode key",
-                        "name": "key",
-                        "in": "query",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/krss_backend_internal_service.BilibiliLoginStatus"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.errorResponse"
-                        }
-                    },
-                    "502": {
-                        "description": "Bad Gateway",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.errorResponse"
-                        }
-                    }
-                }
-            },
-            "post": {
-                "tags": [
-                    "proxy"
-                ],
-                "summary": "Create a Bilibili web login QR code",
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/krss_backend_internal_service.BilibiliLoginQRCode"
-                        }
-                    },
-                    "502": {
-                        "description": "Bad Gateway",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.errorResponse"
-                        }
-                    }
-                }
-            }
-        },
         "/api/video/bilibili/playurl": {
             "post": {
                 "description": "Backend-side Bilibili playurl resolution: the official iframe cannot receive our saved cookie (cross-origin), so logged-in quality needs a direct media url fetched here and played through the media proxy.",
@@ -2455,100 +3238,6 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/krss_backend_internal_service.BilibiliPlayResult"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.errorResponse"
-                        }
-                    },
-                    "502": {
-                        "description": "Bad Gateway",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.errorResponse"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/video/zhihu/login/qrcode": {
-            "get": {
-                "tags": [
-                    "proxy"
-                ],
-                "summary": "Poll Zhihu web login QR code status",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "qrcode key",
-                        "name": "key",
-                        "in": "query",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.zhihuLoginStatusResponse"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.errorResponse"
-                        }
-                    },
-                    "502": {
-                        "description": "Bad Gateway",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.errorResponse"
-                        }
-                    }
-                }
-            },
-            "post": {
-                "tags": [
-                    "proxy"
-                ],
-                "summary": "Create a Zhihu web login QR code",
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.zhihuLoginQRCodeResponse"
-                        }
-                    },
-                    "502": {
-                        "description": "Bad Gateway",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.errorResponse"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/video/zhihu/login/qrcode/resume": {
-            "post": {
-                "tags": [
-                    "proxy"
-                ],
-                "summary": "Resume Zhihu web login QR code after security verification",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "previous qrcode key",
-                        "name": "key",
-                        "in": "query",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.zhihuLoginQRCodeResponse"
                         }
                     },
                     "400": {
@@ -6661,98 +7350,6 @@ const docTemplate = `{
                 }
             }
         },
-        "/theme/marketplace/import": {
-            "post": {
-                "description": "下载指定扩展（publisher.extension）的最新 vsix，解析 package.json 的 contributes.themes，返回每个主题的 label / uiTheme / 是否 include / 主题 JSON 原文。只取配色，不执行任何主题代码。",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "theme"
-                ],
-                "summary": "Import a VS Code Marketplace theme",
-                "parameters": [
-                    {
-                        "description": "扩展 id，形如 publisher.extension",
-                        "name": "request",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.themeImportRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/krss_backend_internal_service.ThemeImportResult"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.errorResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.errorResponse"
-                        }
-                    },
-                    "502": {
-                        "description": "Bad Gateway",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.errorResponse"
-                        }
-                    }
-                }
-            }
-        },
-        "/theme/marketplace/search": {
-            "get": {
-                "description": "在 Marketplace 的 Themes 类目下搜索配色主题（自动过滤文件/产品图标类主题）。q 为空返回最热门的一批；limit 默认 20，夹在 1..40。",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "theme"
-                ],
-                "summary": "Search VS Code Marketplace themes",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "搜索关键字",
-                        "name": "q",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "description": "返回条数（默认 20，最大 40）",
-                        "name": "limit",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.themeSearchResponse"
-                        }
-                    },
-                    "502": {
-                        "description": "Bad Gateway",
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler.errorResponse"
-                        }
-                    }
-                }
-            }
-        },
         "/tts": {
             "post": {
                 "description": "Synthesize speech: OpenAI official / gpt-realtime models use the Realtime API (returns audio/wav); other OpenAI-compatible upstreams proxy /audio/speech and stream the audio back.",
@@ -7581,7 +8178,7 @@ const docTemplate = `{
                 "decorations": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/krss_backend_internal_plugin.Decoration"
+                        "$ref": "#/definitions/plugin.Decoration"
                     }
                 }
             }
@@ -7702,7 +8299,15 @@ const docTemplate = `{
         "internal_handler.errorResponse": {
             "type": "object",
             "properties": {
+                "code": {
+                    "description": "Code 机器可识别的错误标识（可选；前端优先按 code 判断，不匹配文案）。",
+                    "type": "string"
+                },
                 "error": {
+                    "type": "string"
+                },
+                "resetAt": {
+                    "description": "ResetAt GitHub 限流时配额重置时间（RFC3339 UTC，可能缺失）；前端据此显示「预计何时恢复」。",
                     "type": "string"
                 }
             }
@@ -7911,7 +8516,7 @@ const docTemplate = `{
                     "description": "ProxyConfig：本条单独指定的一套代理（密码已掩码）；缺省 = 用全局那套",
                     "allOf": [
                         {
-                            "$ref": "#/definitions/krss_backend_internal_model.ProxyOverrideConfig"
+                            "$ref": "#/definitions/model.ProxyOverrideConfig"
                         }
                     ]
                 },
@@ -7992,7 +8597,7 @@ const docTemplate = `{
                     "description": "PluginActions 插件贡献的动作（55 批；bark 的「推送到手机」等）。\n必须在这层出/入都带上，否则编辑器改一条规则再保存会把推送动作悄悄丢掉。",
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/krss_backend_internal_model.PluginActionRef"
+                        "$ref": "#/definitions/model.PluginActionRef"
                     }
                 },
                 "star": {
@@ -8215,7 +8820,7 @@ const docTemplate = `{
                 "matchedConditions": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/krss_backend_internal_model.FilterCondition"
+                        "$ref": "#/definitions/model.FilterCondition"
                     }
                 },
                 "publishedAt": {
@@ -8463,7 +9068,7 @@ const docTemplate = `{
                     "description": "ProxyConfig：本层单独指定的一套代理（密码已掩码）；缺省 = 用全局那套",
                     "allOf": [
                         {
-                            "$ref": "#/definitions/krss_backend_internal_model.ProxyOverrideConfig"
+                            "$ref": "#/definitions/model.ProxyOverrideConfig"
                         }
                     ]
                 },
@@ -8623,10 +9228,10 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "mapping": {
-                    "$ref": "#/definitions/krss_backend_internal_model.MCPFieldMapping"
+                    "$ref": "#/definitions/model.MCPFieldMapping"
                 },
                 "pagination": {
-                    "$ref": "#/definitions/krss_backend_internal_model.MCPPagination"
+                    "$ref": "#/definitions/model.MCPPagination"
                 },
                 "resourceUri": {
                     "type": "string"
@@ -8656,7 +9261,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "mapping": {
-                    "$ref": "#/definitions/krss_backend_internal_model.MCPFieldMapping"
+                    "$ref": "#/definitions/model.MCPFieldMapping"
                 },
                 "resourceUri": {
                     "type": "string"
@@ -8795,7 +9400,7 @@ const docTemplate = `{
                     "description": "LastFailure 结构化失败（16-12：列表行/测试/预览三处共用）",
                     "allOf": [
                         {
-                            "$ref": "#/definitions/krss_backend_internal_model.MCPFailure"
+                            "$ref": "#/definitions/model.MCPFailure"
                         }
                     ]
                 },
@@ -9068,11 +9673,18 @@ const docTemplate = `{
                 "actions": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/krss_backend_internal_plugin.ActionMeta"
+                        "$ref": "#/definitions/plugin.ActionMeta"
                     }
                 },
                 "builtin": {
                     "type": "boolean"
+                },
+                "credentialSites": {
+                    "description": "CredentialSites 插件声明要读的站点（契约 v2）；设置页据此渲染「站点凭证」输入框。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "description": {
                     "type": "string"
@@ -9093,8 +9705,27 @@ const docTemplate = `{
                 "sections": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/krss_backend_internal_plugin.SettingsSection"
+                        "$ref": "#/definitions/plugin.SettingsSection"
                     }
+                },
+                "settings": {
+                    "description": "Settings 原生设置 schema（契约 v2 §3.2）；前端据此走通用 SettingsSchemaForm。\nCatalogItem 虽嵌了 Meta 带 Settings，但这个手写投影必须显式带出，否则目录接口丢字段。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.SettingsSchema"
+                        }
+                    ]
+                },
+                "source": {
+                    "type": "string"
+                },
+                "tier": {
+                    "description": "Tier / Source 插件来源（builtin / official / thirdparty / community / local）",
+                    "type": "string"
+                },
+                "title": {
+                    "description": "Title 插件卡片标题的可选文本引用（manifest 的 title，审查 P2-10）：\n` + "`" + `{\"$t\":\"key\"}` + "`" + ` 走插件字典，或普通字符串；缺省时前端回落 name。\n同样因为 CatalogItem 嵌 Meta，这里必须显式带出，否则目录接口丢字段。\nswaggertype：json.RawMessage 默认会被 swag 画成「整数数组」（[]byte），与实际形状不符；\n实际是 ` + "`" + `{\"$t\":\"key\"}` + "`" + ` 对象或普通字符串，文档按 object 标，描述里写清两种形状。",
+                    "type": "object"
                 },
                 "transport": {
                     "description": "Transport builtin（编译进二进制）| http（外部进程，即装即用）",
@@ -9124,7 +9755,35 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "$ref": "#/definitions/krss_backend_internal_plugin.Contribution"
+                            "$ref": "#/definitions/plugin.Contribution"
+                        }
+                    }
+                }
+            }
+        },
+        "internal_handler.pluginCredentialWriteRequest": {
+            "type": "object",
+            "properties": {
+                "site": {
+                    "type": "string"
+                },
+                "values": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "internal_handler.pluginCredentialsResponse": {
+            "type": "object",
+            "properties": {
+                "sites": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": "string"
                         }
                     }
                 }
@@ -9177,10 +9836,104 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "lang": {
+                    "type": "string"
+                },
+                "params": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "payload": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "query": {
+                    "description": "Query 数据源查询的输入框内容（K0 · F1）；Payload 行内动作被点那一行的 {key, props}；\nLang 当前界面语言（插件 i18n 的动态文案）。三者都只是**透传**：宿主不解释、不改写。",
+                    "type": "string"
+                },
                 "selection": {
-                    "$ref": "#/definitions/krss_backend_internal_plugin.Selection"
+                    "$ref": "#/definitions/plugin.Selection"
                 },
                 "surface": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.pluginLoginActionsResponse": {
+            "type": "object",
+            "properties": {
+                "loginActions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/krss_backend_internal_service.LoginAction"
+                    }
+                }
+            }
+        },
+        "internal_handler.pluginMarketInstallRequest": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.pluginMarketResponse": {
+            "type": "object",
+            "properties": {
+                "plugins": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/krss_backend_internal_service.MarketItem"
+                    }
+                }
+            }
+        },
+        "internal_handler.pluginMirrorSettingsResponse": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "prefixes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "internal_handler.pluginNetAuditResponse": {
+            "type": "object",
+            "properties": {
+                "entries": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/krss_backend_internal_service.PluginNetAuditEntry"
+                    }
+                }
+            }
+        },
+        "internal_handler.pluginOriginalSiteMatchResponse": {
+            "type": "object",
+            "properties": {
+                "matched": {
+                    "type": "boolean"
+                },
+                "pluginId": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.pluginReadmeResponse": {
+            "type": "object",
+            "properties": {
+                "html": {
                     "type": "string"
                 }
             }
@@ -9202,7 +9955,7 @@ const docTemplate = `{
                 "views": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/krss_backend_internal_plugin.View"
+                        "$ref": "#/definitions/plugin.View"
                     }
                 }
             }
@@ -9265,7 +10018,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "config": {
-                    "$ref": "#/definitions/krss_backend_internal_model.ProxyOverrideConfig"
+                    "$ref": "#/definitions/model.ProxyOverrideConfig"
                 },
                 "createdAt": {
                     "type": "string"
@@ -9288,6 +10041,29 @@ const docTemplate = `{
                 },
                 "updatedAt": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_handler.putPluginGrantsRequest": {
+            "type": "object",
+            "properties": {
+                "capabilities": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "hosts": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "replaces": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -9489,6 +10265,17 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_handler.selectProviderRequest": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "pluginId": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_handler.settingsImportResponse": {
             "type": "object",
             "properties": {
@@ -9502,6 +10289,20 @@ const docTemplate = `{
             "properties": {
                 "count": {
                     "type": "integer"
+                }
+            }
+        },
+        "internal_handler.submitTaskRequest": {
+            "type": "object",
+            "properties": {
+                "handler": {
+                    "type": "string"
+                },
+                "input": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
                 }
             }
         },
@@ -9534,25 +10335,6 @@ const docTemplate = `{
                 },
                 "summary": {
                     "type": "string"
-                }
-            }
-        },
-        "internal_handler.themeImportRequest": {
-            "type": "object",
-            "properties": {
-                "id": {
-                    "type": "string"
-                }
-            }
-        },
-        "internal_handler.themeSearchResponse": {
-            "type": "object",
-            "properties": {
-                "themes": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/krss_backend_internal_service.ThemeSearchItem"
-                    }
                 }
             }
         },
@@ -9623,7 +10405,7 @@ const docTemplate = `{
                 "segments": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/krss_backend_internal_model.PodcastTranscriptSegment"
+                        "$ref": "#/definitions/model.PodcastTranscriptSegment"
                     }
                 },
                 "source": {
@@ -9657,7 +10439,7 @@ const docTemplate = `{
                 "sources": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/krss_backend_internal_model.PodcastTranscriptSource"
+                        "$ref": "#/definitions/model.PodcastTranscriptSource"
                     }
                 },
                 "transcript": {
@@ -10024,10 +10806,10 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "mapping": {
-                    "$ref": "#/definitions/krss_backend_internal_model.MCPFieldMapping"
+                    "$ref": "#/definitions/model.MCPFieldMapping"
                 },
                 "pagination": {
-                    "$ref": "#/definitions/krss_backend_internal_model.MCPPagination"
+                    "$ref": "#/definitions/model.MCPPagination"
                 },
                 "resourceUri": {
                     "type": "string"
@@ -10169,560 +10951,6 @@ const docTemplate = `{
                 }
             }
         },
-        "internal_handler.zhihuLoginQRCodeResponse": {
-            "type": "object",
-            "properties": {
-                "image": {
-                    "type": "string"
-                },
-                "qrcodeKey": {
-                    "type": "string"
-                },
-                "url": {
-                    "type": "string"
-                }
-            }
-        },
-        "internal_handler.zhihuLoginStatusResponse": {
-            "type": "object",
-            "properties": {
-                "cookie": {
-                    "type": "string"
-                },
-                "message": {
-                    "type": "string"
-                },
-                "redirect": {
-                    "type": "string"
-                },
-                "status": {
-                    "description": "not_scanned | scanned | success | expired | risk_control | error",
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_model.FilterCondition": {
-            "type": "object",
-            "properties": {
-                "field": {
-                    "type": "string"
-                },
-                "logic": {
-                    "type": "string"
-                },
-                "negate": {
-                    "type": "boolean"
-                },
-                "operator": {
-                    "type": "string"
-                },
-                "value": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_model.MCPFailure": {
-            "type": "object",
-            "properties": {
-                "bucket": {
-                    "type": "string"
-                },
-                "code": {
-                    "type": "string"
-                },
-                "raw": {
-                    "type": "string"
-                },
-                "suggestion": {
-                    "type": "string"
-                },
-                "title": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_model.MCPFieldMapping": {
-            "type": "object",
-            "properties": {
-                "author": {
-                    "type": "string"
-                },
-                "content": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "listPath": {
-                    "description": "ListPath 列表路径（如 data.items / results / notes）。空 = 结果本身就是数组。",
-                    "type": "string"
-                },
-                "publishedAt": {
-                    "description": "PublishedAt 时间字段；Author 作者；ID 去重键字段（id / key / slug / url）。",
-                    "type": "string"
-                },
-                "thumbnail": {
-                    "type": "string"
-                },
-                "title": {
-                    "type": "string"
-                },
-                "url": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_model.MCPPagination": {
-            "type": "object",
-            "properties": {
-                "cursorParam": {
-                    "description": "CursorParam 传给工具的游标参数名（空 = 按 inputSchema 自动找 cursor/nextCursor/pageToken/offset/page）；\nCursorPath 从返回里读下一页游标的路径（空 = 按 nextCursor/cursor/next_cursor/pageToken 自动找）。",
-                    "type": "string"
-                },
-                "cursorPath": {
-                    "type": "string"
-                },
-                "maxItems": {
-                    "type": "integer"
-                },
-                "maxPages": {
-                    "description": "MaxPages 最多追几页；MaxItems 最多收几条（双上限，先到先停）。",
-                    "type": "integer"
-                },
-                "mode": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_model.PluginActionRef": {
-            "type": "object",
-            "properties": {
-                "action": {
-                    "type": "string"
-                },
-                "config": {
-                    "type": "object",
-                    "additionalProperties": {
-                        "type": "string"
-                    }
-                },
-                "plugin": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_model.PodcastTranscriptSegment": {
-            "type": "object",
-            "properties": {
-                "end": {
-                    "type": "number"
-                },
-                "speaker": {
-                    "type": "string"
-                },
-                "start": {
-                    "type": "number"
-                },
-                "text": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_model.PodcastTranscriptSource": {
-            "type": "object",
-            "properties": {
-                "language": {
-                    "type": "string"
-                },
-                "rel": {
-                    "type": "string"
-                },
-                "type": {
-                    "type": "string"
-                },
-                "url": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_model.ProxyOverrideConfig": {
-            "type": "object",
-            "properties": {
-                "host": {
-                    "type": "string"
-                },
-                "password": {
-                    "type": "string"
-                },
-                "port": {
-                    "type": "integer"
-                },
-                "type": {
-                    "type": "string"
-                },
-                "username": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_plugin.ActionMeta": {
-            "type": "object",
-            "properties": {
-                "actionId": {
-                    "type": "string"
-                },
-                "enabled": {
-                    "type": "boolean"
-                },
-                "fields": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/krss_backend_internal_plugin.Field"
-                    }
-                },
-                "label": {
-                    "type": "string"
-                },
-                "pluginId": {
-                    "type": "string"
-                },
-                "pluginName": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_plugin.Contribution": {
-            "type": "object",
-            "properties": {
-                "action": {
-                    "type": "string"
-                },
-                "confirm": {
-                    "type": "string"
-                },
-                "fields": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/krss_backend_internal_plugin.Field"
-                    }
-                },
-                "group": {
-                    "type": "string"
-                },
-                "icon": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "label": {
-                    "type": "string"
-                },
-                "match": {
-                    "description": "Match 主机后缀匹配（如 bilibili.com / youtube.com）：前端按当前条目 URL 的 host 过滤，\n空 = 不限制。只对带 Page 的富面板有意义。",
-                    "type": "string"
-                },
-                "op": {
-                    "type": "string"
-                },
-                "page": {
-                    "description": "Page 富面板挂点（entry.detail.footer）的 HTML 入口，相对 ` + "`" + `/api/plugins/:id/ui/` + "`" + `。\n声明了 Page 的贡献必须是富面板 surface（见 registry.sanitizeContributions），\n否则丢弃 —— 防止把 iframe 面板塞进按钮 / 右键菜单。",
-                    "type": "string"
-                },
-                "permissions": {
-                    "description": "Permissions 由宿主在聚合时注入该插件声明的 Meta.Permissions（与 View.Permissions 同口径），\n前端据此建沙箱 bridge（缺了 network / data 之类会 permission denied）。",
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "plugin": {
-                    "description": "Plugin 由宿主在聚合时注入（插件自己声明时不用填）：前端靠它知道该调哪个插件。",
-                    "type": "string"
-                },
-                "refresh": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "selection": {
-                    "type": "string"
-                },
-                "surface": {
-                    "$ref": "#/definitions/krss_backend_internal_plugin.Surface"
-                },
-                "target": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_plugin.Decoration": {
-            "type": "object",
-            "properties": {
-                "color": {
-                    "type": "string"
-                },
-                "data": {
-                    "type": "object",
-                    "additionalProperties": {
-                        "type": "string"
-                    }
-                },
-                "end": {
-                    "type": "integer"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "plugin": {
-                    "description": "宿主注入",
-                    "type": "string"
-                },
-                "start": {
-                    "type": "integer"
-                },
-                "style": {
-                    "description": "highlight|underline|note",
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_plugin.ExportFile": {
-            "type": "object",
-            "properties": {
-                "content": {
-                    "type": "string"
-                },
-                "filename": {
-                    "type": "string"
-                },
-                "mime": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_plugin.Field": {
-            "type": "object",
-            "properties": {
-                "help": {
-                    "type": "string"
-                },
-                "key": {
-                    "type": "string"
-                },
-                "label": {
-                    "type": "string"
-                },
-                "options": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/krss_backend_internal_plugin.Option"
-                    }
-                },
-                "placeholder": {
-                    "type": "string"
-                },
-                "required": {
-                    "type": "boolean"
-                },
-                "type": {
-                    "description": "\"text\" | \"secret\" | \"select\" | \"bool\"",
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_plugin.InvokeResult": {
-            "type": "object",
-            "properties": {
-                "files": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/krss_backend_internal_plugin.ExportFile"
-                    }
-                },
-                "level": {
-                    "type": "string"
-                },
-                "message": {
-                    "type": "string"
-                },
-                "refresh": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                }
-            }
-        },
-        "krss_backend_internal_plugin.Option": {
-            "type": "object",
-            "properties": {
-                "label": {
-                    "type": "string"
-                },
-                "value": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_plugin.Selection": {
-            "type": "object",
-            "properties": {
-                "entryIds": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
-                },
-                "feedIds": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
-                },
-                "filterId": {
-                    "type": "integer"
-                },
-                "textRange": {
-                    "$ref": "#/definitions/krss_backend_internal_plugin.TextRange"
-                },
-                "viewId": {
-                    "type": "integer"
-                }
-            }
-        },
-        "krss_backend_internal_plugin.SettingsSection": {
-            "type": "object",
-            "properties": {
-                "fields": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/krss_backend_internal_plugin.Field"
-                    }
-                },
-                "id": {
-                    "type": "string"
-                },
-                "title": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_plugin.Surface": {
-            "type": "string",
-            "enum": [
-                "entry.contextmenu",
-                "entry.list.toolbar",
-                "entry.reader.toolbar",
-                "entry.reader.body",
-                "feed.contextmenu",
-                "filter.editor.footer",
-                "settings.section",
-                "app.command",
-                "view.toolbar",
-                "entry.detail.footer"
-            ],
-            "x-enum-varnames": [
-                "SurfaceEntryContextMenu",
-                "SurfaceEntryListToolbar",
-                "SurfaceEntryReaderToolbar",
-                "SurfaceEntryReaderBody",
-                "SurfaceFeedContextMenu",
-                "SurfaceFilterEditorFooter",
-                "SurfaceSettingsSection",
-                "SurfaceAppCommand",
-                "SurfaceViewToolbar",
-                "SurfaceEntryDetailFooter"
-            ]
-        },
-        "krss_backend_internal_plugin.TextRange": {
-            "type": "object",
-            "properties": {
-                "end": {
-                    "type": "integer"
-                },
-                "start": {
-                    "type": "integer"
-                },
-                "text": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_plugin.View": {
-            "type": "object",
-            "properties": {
-                "entry": {
-                    "description": "custom 用：iframe 入口",
-                    "type": "string"
-                },
-                "icon": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "kind": {
-                    "description": "\"declarative\" | \"custom\"",
-                    "type": "string"
-                },
-                "label": {
-                    "type": "string"
-                },
-                "layout": {
-                    "description": "list|grid|timeline",
-                    "type": "string"
-                },
-                "open": {
-                    "description": "\"\"|reader|external",
-                    "type": "string"
-                },
-                "permissions": {
-                    "description": "Permissions 宿主注入：该插件声明的权限。沙箱 bridge 靠它决定给不给 data / entries:read。\n插件不用自己填（填了也会被覆盖成它 Meta 里那份）。",
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "plugin": {
-                    "description": "宿主注入",
-                    "type": "string"
-                },
-                "query": {
-                    "$ref": "#/definitions/krss_backend_internal_plugin.ViewQuery"
-                }
-            }
-        },
-        "krss_backend_internal_plugin.ViewQuery": {
-            "type": "object",
-            "properties": {
-                "feedIds": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
-                },
-                "search": {
-                    "type": "string"
-                },
-                "sort": {
-                    "type": "string"
-                },
-                "starred": {
-                    "type": "boolean"
-                },
-                "types": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "unread": {
-                    "type": "boolean"
-                }
-            }
-        },
         "krss_backend_internal_service.AIProviderConfig": {
             "type": "object",
             "properties": {
@@ -10840,35 +11068,6 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "qualityLabel": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_service.BilibiliLoginQRCode": {
-            "type": "object",
-            "properties": {
-                "image": {
-                    "type": "string"
-                },
-                "qrcodeKey": {
-                    "type": "string"
-                },
-                "url": {
-                    "type": "string"
-                }
-            }
-        },
-        "krss_backend_internal_service.BilibiliLoginStatus": {
-            "type": "object",
-            "properties": {
-                "cookie": {
-                    "type": "string"
-                },
-                "message": {
-                    "type": "string"
-                },
-                "status": {
-                    "description": "not_scanned | scanned | success | expired",
                     "type": "string"
                 }
             }
@@ -11032,23 +11231,6 @@ const docTemplate = `{
                 }
             }
         },
-        "krss_backend_internal_service.ImportedTheme": {
-            "type": "object",
-            "properties": {
-                "contents": {
-                    "type": "string"
-                },
-                "hasInclude": {
-                    "type": "boolean"
-                },
-                "label": {
-                    "type": "string"
-                },
-                "uiTheme": {
-                    "type": "string"
-                }
-            }
-        },
         "krss_backend_internal_service.LocalFont": {
             "type": "object",
             "properties": {
@@ -11078,6 +11260,29 @@ const docTemplate = `{
                 }
             }
         },
+        "krss_backend_internal_service.LoginAction": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "pluginId": {
+                    "type": "string"
+                },
+                "pluginName": {
+                    "type": "string"
+                },
+                "pollAction": {
+                    "type": "string"
+                },
+                "site": {
+                    "type": "string"
+                }
+            }
+        },
         "krss_backend_internal_service.MCPInspectResult": {
             "type": "object",
             "properties": {
@@ -11092,7 +11297,7 @@ const docTemplate = `{
                     "description": "Failure 结构化失败（16-12：向导预览与测试按钮共用同一套文案）。",
                     "allOf": [
                         {
-                            "$ref": "#/definitions/krss_backend_internal_model.MCPFailure"
+                            "$ref": "#/definitions/model.MCPFailure"
                         }
                     ]
                 },
@@ -11100,7 +11305,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "mapping": {
-                    "$ref": "#/definitions/krss_backend_internal_model.MCPFieldMapping"
+                    "$ref": "#/definitions/model.MCPFieldMapping"
                 },
                 "nextCursor": {
                     "description": "NextCursor 第一页之后还有页时回传（向导「拉更多」把游标塞进 arguments 再 inspect）。",
@@ -11221,7 +11426,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "mapping": {
-                    "$ref": "#/definitions/krss_backend_internal_model.MCPFieldMapping"
+                    "$ref": "#/definitions/model.MCPFieldMapping"
                 },
                 "model": {
                     "type": "string"
@@ -11247,7 +11452,7 @@ const docTemplate = `{
                     "description": "Failure 结构化失败（16-12：三处共用；成功时为 nil）。",
                     "allOf": [
                         {
-                            "$ref": "#/definitions/krss_backend_internal_model.MCPFailure"
+                            "$ref": "#/definitions/model.MCPFailure"
                         }
                     ]
                 },
@@ -11315,6 +11520,105 @@ const docTemplate = `{
                 }
             }
         },
+        "krss_backend_internal_service.MarketItem": {
+            "type": "object",
+            "properties": {
+                "author": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "homepage": {
+                    "description": "插件主页（仓库里的插件目录）",
+                    "type": "string"
+                },
+                "hosts": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "icon": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "installed": {
+                    "type": "boolean"
+                },
+                "installedVersion": {
+                    "type": "string"
+                },
+                "minHostVersion": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "permissions": {
+                    "description": "Permissions / Hosts 只用于「安装确认」弹窗展示插件会申请什么能力、访问哪些主机；最终以插件包内 manifest 为准。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "platforms": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/krss_backend_internal_service.MarketPlatform"
+                    }
+                },
+                "readme": {
+                    "description": "README 原文（旧字段，兼容内联清单）",
+                    "type": "string"
+                },
+                "readmeHtml": {
+                    "description": "README 渲染后的 HTML（旧字段，兼容内联清单）",
+                    "type": "string"
+                },
+                "readmeUrl": {
+                    "description": "插件自身 README 的原始地址（详情弹窗按需拉取）",
+                    "type": "string"
+                },
+                "sdkVersion": {
+                    "description": "SDKVersion / MinHostVersion 兼容声明（registry 索引 + 包内 manifest 同源）：\n缺省 = 旧插件，不拦截；显式声明后安装/更新由 checkPluginCompat 校验。",
+                    "type": "string"
+                },
+                "source": {
+                    "description": "来自哪个源（registry 地址）；只由宿主按来源填",
+                    "type": "string"
+                },
+                "tier": {
+                    "type": "string"
+                },
+                "updateAvailable": {
+                    "type": "boolean"
+                },
+                "version": {
+                    "description": "源里的最新版本",
+                    "type": "string"
+                }
+            }
+        },
+        "krss_backend_internal_service.MarketPlatform": {
+            "type": "object",
+            "properties": {
+                "sha256": {
+                    "type": "string"
+                },
+                "signature": {
+                    "$ref": "#/definitions/krss_backend_internal_service.packageSignature"
+                },
+                "size": {
+                    "type": "integer"
+                },
+                "url": {
+                    "type": "string"
+                }
+            }
+        },
         "krss_backend_internal_service.NetworkSettings": {
             "type": "object",
             "properties": {
@@ -11378,6 +11682,174 @@ const docTemplate = `{
                 }
             }
         },
+        "krss_backend_internal_service.PluginAreasResult": {
+            "type": "object",
+            "properties": {
+                "areas": {
+                    "description": "Areas 全部已启用插件的贡献（已按 area→order→id 排序；未授权能力的贡献已剔除）。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.AreaContribution"
+                    }
+                },
+                "capabilities": {
+                    "description": "Capabilities 宿主能力词表（与 PluginGrants.Capabilities 同一份）。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "i18n": {
+                    "description": "I18n 插件自带字典：pluginID → lang → key → 文案。",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "krss_backend_internal_service.PluginGrants": {
+            "type": "object",
+            "properties": {
+                "builtin": {
+                    "description": "Builtin 内置插件随二进制分发，视为已授予其声明的全部能力（不做逐条授权）。",
+                    "type": "boolean"
+                },
+                "capabilities": {
+                    "description": "Capabilities 宿主能力词表（可授予的词，全量，供展示）。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "consentRequired": {
+                    "description": "ConsentRequired 当前声明还有未被已确认快照覆盖的项（内置插件恒 false）。",
+                    "type": "boolean"
+                },
+                "declared": {
+                    "description": "Declared 插件 manifest 声明的已知能力词（申请；不含内部词 settings 与未知词）。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "descriptions": {
+                    "description": "Descriptions 全量宿主词表的中英人话说明（词 → {zh, en}），由宿主下发，插件不可覆盖。",
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/plugin.PermissionText"
+                    }
+                },
+                "granted": {
+                    "description": "Granted 已授权的能力词。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "hostsDeclared": {
+                    "description": "HostsDeclared manifest network.hosts 声明的域名（申请）。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "hostsGranted": {
+                    "description": "HostsGranted 已授权的域名。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pluginId": {
+                    "type": "string"
+                },
+                "replacesConflicts": {
+                    "description": "ReplacesConflicts 可替换设施 → 声明它的插件 id 列表（含本插件）；同一目标被多个插件声明时前端标冲突。",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "replacesDeclared": {
+                    "description": "ReplacesDeclared 声明的可替换核心设施（已知词，申请；未授权不生效）。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "replacesGranted": {
+                    "description": "ReplacesGranted 已授权的可替换核心设施。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "sources": {
+                    "description": "Sources 每条授权的来源：key = \"capability:\u003c词\u003e\" / \"host:\u003c域名\u003e\"，值 = migration | user。",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "unknownCapabilities": {
+                    "description": "UnknownCapabilities 声明里既不在宿主词表内、也不是内部词 settings 的能力词（面板标「未知能力」，禁授权）。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "unknownReplaces": {
+                    "description": "UnknownReplaces 声明里不在宿主可替换设施词表内的词（面板提示，禁授权）。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "krss_backend_internal_service.PluginNetAuditEntry": {
+            "type": "object",
+            "properties": {
+                "bytes": {
+                    "type": "integer"
+                },
+                "elapsedMs": {
+                    "type": "integer"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "method": {
+                    "type": "string"
+                },
+                "outcome": {
+                    "description": "Outcome ok | denied | rate_limited | error",
+                    "type": "string"
+                },
+                "plugin": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "integer"
+                },
+                "time": {
+                    "type": "string"
+                }
+            }
+        },
         "krss_backend_internal_service.PluginNetRequest": {
             "type": "object",
             "properties": {
@@ -11397,6 +11869,10 @@ const docTemplate = `{
                 "method": {
                     "type": "string"
                 },
+                "responseEncoding": {
+                    "description": "ResponseEncoding 响应体编码：\"\" / \"text\" = 只回文本类；\"base64\" = 二进制响应，body 以 base64 回\n（配合 ContentType / Size）。",
+                    "type": "string"
+                },
                 "url": {
                     "type": "string"
                 }
@@ -11406,6 +11882,19 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "body": {
+                    "description": "Body 文本响应体（Encoding=text 时有值）。",
+                    "type": "string"
+                },
+                "bodyBase64": {
+                    "description": "BodyBase64 二进制响应体（Encoding=base64 时有值）。",
+                    "type": "string"
+                },
+                "contentType": {
+                    "description": "ContentType 响应 content-type（原样）。",
+                    "type": "string"
+                },
+                "encoding": {
+                    "description": "Encoding 实际用的响应体编码：\"text\" | \"base64\"。",
                     "type": "string"
                 },
                 "headers": {
@@ -11414,8 +11903,51 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "size": {
+                    "description": "Size 回给插件的字节数。",
+                    "type": "integer"
+                },
                 "status": {
                     "type": "integer"
+                },
+                "truncated": {
+                    "description": "Truncated 文本响应是否被大小上限截断。",
+                    "type": "boolean"
+                }
+            }
+        },
+        "krss_backend_internal_service.PluginTaskState": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "handler": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "output": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "pluginId": {
+                    "type": "string"
+                },
+                "progress": {
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "updatedAt": {
+                    "type": "string"
                 }
             }
         },
@@ -11639,7 +12171,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "config": {
-                    "$ref": "#/definitions/krss_backend_internal_model.ProxyOverrideConfig"
+                    "$ref": "#/definitions/model.ProxyOverrideConfig"
                 },
                 "mode": {
                     "type": "string"
@@ -11719,40 +12251,6 @@ const docTemplate = `{
                 },
                 "version": {
                     "type": "integer"
-                }
-            }
-        },
-        "krss_backend_internal_service.ThemeImportResult": {
-            "type": "object",
-            "properties": {
-                "extensionId": {
-                    "type": "string"
-                },
-                "themes": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/krss_backend_internal_service.ImportedTheme"
-                    }
-                }
-            }
-        },
-        "krss_backend_internal_service.ThemeSearchItem": {
-            "type": "object",
-            "properties": {
-                "description": {
-                    "type": "string"
-                },
-                "displayName": {
-                    "type": "string"
-                },
-                "extensionId": {
-                    "type": "string"
-                },
-                "installs": {
-                    "type": "integer"
-                },
-                "publisher": {
-                    "type": "string"
                 }
             }
         },
@@ -12010,6 +12508,1426 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "updatedAt": {
+                    "type": "string"
+                }
+            }
+        },
+        "krss_backend_internal_service.packageSignature": {
+            "type": "object",
+            "properties": {
+                "alg": {
+                    "description": "Alg 签名算法，目前只认 \"ed25519\"。",
+                    "type": "string"
+                },
+                "keyId": {
+                    "description": "KeyId 信任列表里的公钥标识，宿主按它查公钥。",
+                    "type": "string"
+                },
+                "signature": {
+                    "description": "Signature base64url（无填充）的 ed25519 签名，64 字节。",
+                    "type": "string"
+                }
+            }
+        },
+        "model.FilterCondition": {
+            "type": "object",
+            "properties": {
+                "field": {
+                    "type": "string"
+                },
+                "logic": {
+                    "type": "string"
+                },
+                "negate": {
+                    "type": "boolean"
+                },
+                "operator": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.MCPFailure": {
+            "type": "object",
+            "properties": {
+                "bucket": {
+                    "type": "string"
+                },
+                "code": {
+                    "type": "string"
+                },
+                "raw": {
+                    "type": "string"
+                },
+                "suggestion": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.MCPFieldMapping": {
+            "type": "object",
+            "properties": {
+                "author": {
+                    "type": "string"
+                },
+                "content": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "listPath": {
+                    "description": "ListPath 列表路径（如 data.items / results / notes）。空 = 结果本身就是数组。",
+                    "type": "string"
+                },
+                "publishedAt": {
+                    "description": "PublishedAt 时间字段；Author 作者；ID 去重键字段（id / key / slug / url）。",
+                    "type": "string"
+                },
+                "thumbnail": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "url": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.MCPPagination": {
+            "type": "object",
+            "properties": {
+                "cursorParam": {
+                    "description": "CursorParam 传给工具的游标参数名（空 = 按 inputSchema 自动找 cursor/nextCursor/pageToken/offset/page）；\nCursorPath 从返回里读下一页游标的路径（空 = 按 nextCursor/cursor/next_cursor/pageToken 自动找）。",
+                    "type": "string"
+                },
+                "cursorPath": {
+                    "type": "string"
+                },
+                "maxItems": {
+                    "type": "integer"
+                },
+                "maxPages": {
+                    "description": "MaxPages 最多追几页；MaxItems 最多收几条（双上限，先到先停）。",
+                    "type": "integer"
+                },
+                "mode": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.PluginActionRef": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "config": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "plugin": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.PodcastTranscriptSegment": {
+            "type": "object",
+            "properties": {
+                "end": {
+                    "type": "number"
+                },
+                "speaker": {
+                    "type": "string"
+                },
+                "start": {
+                    "type": "number"
+                },
+                "text": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.PodcastTranscriptSource": {
+            "type": "object",
+            "properties": {
+                "language": {
+                    "type": "string"
+                },
+                "rel": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                },
+                "url": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.ProxyOverrideConfig": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string"
+                },
+                "password": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "integer"
+                },
+                "type": {
+                    "type": "string"
+                },
+                "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.ActionMeta": {
+            "type": "object",
+            "properties": {
+                "actionId": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.Field"
+                    }
+                },
+                "label": {
+                    "type": "string"
+                },
+                "pluginId": {
+                    "type": "string"
+                },
+                "pluginName": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.Area": {
+            "type": "string",
+            "enum": [
+                "settings.appearance",
+                "settings.ai",
+                "settings.general",
+                "entry.contextmenu",
+                "entry.detail.footer",
+                "entry.list.actions",
+                "sidebar",
+                "views",
+                "settings.section"
+            ],
+            "x-enum-varnames": [
+                "AreaSettingsAppearance",
+                "AreaSettingsAI",
+                "AreaSettingsGeneral",
+                "AreaEntryContextMenu",
+                "AreaEntryDetailFooter",
+                "AreaEntryListActions",
+                "AreaSidebar",
+                "AreaViews",
+                "AreaSettingsSection"
+            ]
+        },
+        "plugin.AreaContribution": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "area": {
+                    "$ref": "#/definitions/plugin.Area"
+                },
+                "confirm": {
+                    "$ref": "#/definitions/plugin.Text"
+                },
+                "description": {
+                    "$ref": "#/definitions/plugin.Text"
+                },
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.Field"
+                    }
+                },
+                "icon": {
+                    "type": "string"
+                },
+                "id": {
+                    "description": "ID 插件写的本地 id；宿主归一时改写成 \"\u003cpluginID\u003e:\u003clocalId\u003e\"。",
+                    "type": "string"
+                },
+                "modal": {
+                    "$ref": "#/definitions/plugin.ModalSpec"
+                },
+                "order": {
+                    "description": "Order 同 area 内的排序权重（小的在前，缺省 0）；相等时按 id 排，保证输出稳定。",
+                    "type": "integer"
+                },
+                "permissions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "plugin": {
+                    "description": "Plugin / Source / Permissions 由宿主注入，插件声明时不用（也不该）填。",
+                    "type": "string"
+                },
+                "query": {
+                    "$ref": "#/definitions/plugin.DataSource"
+                },
+                "refresh": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "requirePermissions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "selection": {
+                    "type": "string"
+                },
+                "source": {
+                    "description": "Source 固定 \"plugin:\u003cpluginID\u003e\"，前端据此分组。",
+                    "type": "string"
+                },
+                "title": {
+                    "description": "Title / Description 可以是字面量，也可以是 {\"$t\":\"key\"}。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.Text"
+                        }
+                    ]
+                },
+                "variant": {
+                    "description": "Variant 入口的画法（宿主定义的变体名；空 = 宿主默认画法）。目前只有 \"entry\"\n（设置页里的整行入口）。未知取值被清空，不丢贡献。",
+                    "type": "string"
+                },
+                "visible": {
+                    "description": "Visible 缺省 true。false = 宿主不下发（贡献仍在册，但不渲染）。",
+                    "type": "boolean"
+                }
+            }
+        },
+        "plugin.CapabilityResult": {
+            "type": "object",
+            "properties": {
+                "payload": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                }
+            }
+        },
+        "plugin.CardMedia": {
+            "type": "object",
+            "properties": {
+                "aspect": {
+                    "description": "16:9|1:1|4:3",
+                    "type": "string"
+                },
+                "position": {
+                    "description": "top|left",
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.ComponentNode": {
+            "type": "object",
+            "properties": {
+                "children": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.ComponentNode"
+                    }
+                },
+                "props": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.Contribution": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "confirm": {
+                    "type": "string"
+                },
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.Field"
+                    }
+                },
+                "group": {
+                    "type": "string"
+                },
+                "icon": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "match": {
+                    "description": "Match 主机后缀匹配（如 bilibili.com / youtube.com）：前端按当前条目 URL 的 host 过滤，\n空 = 不限制。只对带 Page 的富面板有意义。\n\n兼容：插件 Go 代码里大量是 ` + "`" + `Match: \"bilibili.com\"` + "`" + ` 字符串字面量，类型保持不变；\n需要 types/feedIds/hosts 对象谓词时写 MatchSpec（或让 JSON 的 ` + "`" + `match` + "`" + ` 是对象，\nUnmarshalJSON 会自动解析进 MatchSpec，见下）。",
+                    "type": "string"
+                },
+                "matchSpec": {
+                    "description": "MatchSpec 富面板挂点的对象匹配谓词（契约 v2 §5.4）：types/feedIds/hosts 三者同时满足才命中，\n空/缺省表示该维度不限。旧字符串 match 仍走 Match（前端归一为 {hosts:[…]}）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.MatchSpec"
+                        }
+                    ]
+                },
+                "op": {
+                    "type": "string"
+                },
+                "order": {
+                    "description": "Order 同挂点内的排序权重（小的在前，缺省 0）。前端按它稳定升序排列面板。",
+                    "type": "integer"
+                },
+                "page": {
+                    "description": "Page 富面板挂点（entry.detail.footer）的 HTML 入口，相对 ` + "`" + `/api/plugins/:id/ui/` + "`" + `。\n声明了 Page 的贡献必须是富面板 surface（见 registry.sanitizeContributions），\n否则丢弃 —— 防止把 iframe 面板塞进按钮 / 右键菜单。",
+                    "type": "string"
+                },
+                "permissions": {
+                    "description": "Permissions 由宿主在聚合时注入该插件声明的 Meta.Permissions（与 View.Permissions 同口径），\n前端据此建沙箱 bridge（缺了 network / data 之类会 permission denied）。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "plugin": {
+                    "description": "Plugin 由宿主在聚合时注入（插件自己声明时不用填）：前端靠它知道该调哪个插件。",
+                    "type": "string"
+                },
+                "refresh": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "requirePermissions": {
+                    "description": "RequirePermissions 是动作级权限要求（v2 §3.4）：由 SchemaActionsToContributions 从\nsettings.schema.groups[].actions[].permissions 归一写入，与插件级 Permissions 区分；\ninvoke 时按命中该贡献的 RequirePermissions 施加动作级门（feeds:write 允许 hostOps 写 feed 等）。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "selection": {
+                    "type": "string"
+                },
+                "surface": {
+                    "$ref": "#/definitions/plugin.Surface"
+                },
+                "target": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.DataFooter": {
+            "type": "object",
+            "properties": {
+                "close": {
+                    "$ref": "#/definitions/plugin.Text"
+                },
+                "note": {
+                    "$ref": "#/definitions/plugin.Text"
+                }
+            }
+        },
+        "plugin.DataSource": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "description": "Action 查询动作 id（插件实现 Invoker）。",
+                    "type": "string"
+                },
+                "actions": {
+                    "description": "Actions 行内动作（宿主把被点的那一行的 {key, props} 作为 payload 带给动作）。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.RowAction"
+                    }
+                },
+                "auto": {
+                    "description": "Auto 打开模态框即查一次（缺省 true）。",
+                    "type": "boolean"
+                },
+                "container": {
+                    "description": "Container query 模态框的容器（与 ModalSpec.Container 同口径；贡献同时给了 modal 时以 modal 为准）。",
+                    "type": "string"
+                },
+                "debounceMs": {
+                    "description": "DebounceMs \u003e0 = 输入即查（防抖）；0 / 缺省 = 回车或点搜索按钮才查。",
+                    "type": "integer"
+                },
+                "footer": {
+                    "description": "Footer 模态框页脚（说明文案 + 关闭按钮文案）；缺省 = 宿主不画页脚。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.DataFooter"
+                        }
+                    ]
+                },
+                "item": {
+                    "description": "Item 结果行的组件与默认 props（每行 props 与它合并，行覆盖默认）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.ItemSpec"
+                        }
+                    ]
+                },
+                "keepResultsOnError": {
+                    "description": "KeepResultsOnError 查询失败时是否保留上一次的结果（缺省 false = 失败即换成错误视图）。",
+                    "type": "boolean"
+                },
+                "params": {
+                    "description": "Params 固定参数，宿主原样带给动作。",
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "placeholder": {
+                    "description": "Placeholder 输入框占位文案。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.Text"
+                        }
+                    ]
+                },
+                "rowState": {
+                    "description": "RowState 行态推导：宿主拿每行 props[KeyProp] 当作效果 Effect 的入参，问执行器\n「这条是不是已经生效」，据此把行内动作切到 done 态。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.RowState"
+                        }
+                    ]
+                },
+                "search": {
+                    "description": "Search 搜索框的补充规格（按钮文案 / 回车是否提交）；缺省 = 宿主默认。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.SearchSpec"
+                        }
+                    ]
+                },
+                "states": {
+                    "description": "States 三态文案（缺省用宿主文案）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.DataStates"
+                        }
+                    ]
+                }
+            }
+        },
+        "plugin.DataStates": {
+            "type": "object",
+            "properties": {
+                "empty": {
+                    "$ref": "#/definitions/plugin.StateSpec"
+                },
+                "error": {
+                    "$ref": "#/definitions/plugin.StateSpec"
+                },
+                "idle": {
+                    "description": "还没查过",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.StateSpec"
+                        }
+                    ]
+                },
+                "loading": {
+                    "$ref": "#/definitions/plugin.StateSpec"
+                }
+            }
+        },
+        "plugin.Decoration": {
+            "type": "object",
+            "properties": {
+                "color": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "end": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "plugin": {
+                    "description": "宿主注入",
+                    "type": "string"
+                },
+                "start": {
+                    "type": "integer"
+                },
+                "style": {
+                    "description": "highlight|underline|note",
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.DetailMedia": {
+            "type": "object",
+            "properties": {
+                "aspect": {
+                    "type": "string"
+                },
+                "position": {
+                    "type": "string"
+                },
+                "type": {
+                    "description": "video|image|none",
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.DetailSpec": {
+            "type": "object",
+            "properties": {
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "header": {
+                    "description": "title-meta|hero|minimal",
+                    "type": "string"
+                },
+                "media": {
+                    "$ref": "#/definitions/plugin.DetailMedia"
+                },
+                "mode": {
+                    "description": "host|plugin",
+                    "type": "string"
+                },
+                "panels": {
+                    "description": "P4：原样透传",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                }
+            }
+        },
+        "plugin.ExportFile": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string"
+                },
+                "filename": {
+                    "type": "string"
+                },
+                "mime": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.Field": {
+            "type": "object",
+            "properties": {
+                "help": {
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "options": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.Option"
+                    }
+                },
+                "placeholder": {
+                    "type": "string"
+                },
+                "required": {
+                    "type": "boolean"
+                },
+                "type": {
+                    "description": "\"text\" | \"secret\" | \"select\" | \"bool\"",
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.InvokeResult": {
+            "type": "object",
+            "properties": {
+                "files": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.ExportFile"
+                    }
+                },
+                "kind": {
+                    "description": "Kind 结果渲染方式（见 ResultKinds）；空 = 旧动作，按 inline+Message 兜底（v2 §4.1）。",
+                    "type": "string"
+                },
+                "level": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "payload": {
+                    "description": "Payload 对应 Kind 的结构化载荷（JSON 原样透传，结构见前端 ActionResponse 各分支）。",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "refresh": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "plugin.ItemSpec": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "type": "string"
+                },
+                "props": {
+                    "type": "object",
+                    "additionalProperties": {}
+                }
+            }
+        },
+        "plugin.ListCard": {
+            "type": "object",
+            "properties": {
+                "density": {
+                    "type": "string"
+                },
+                "kind": {
+                    "description": "entry|video",
+                    "type": "string"
+                },
+                "media": {
+                    "$ref": "#/definitions/plugin.CardMedia"
+                },
+                "rows": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "titleLines": {
+                    "type": "integer"
+                }
+            }
+        },
+        "plugin.ListFilter": {
+            "type": "object",
+            "properties": {
+                "feedIds": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "keyword": {
+                    "type": "string"
+                },
+                "types": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "plugin.ListSort": {
+            "type": "object",
+            "properties": {
+                "dir": {
+                    "description": "asc|desc",
+                    "type": "string"
+                },
+                "field": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.ListSpec": {
+            "type": "object",
+            "properties": {
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "card": {
+                    "description": "卡片规格",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.ListCard"
+                        }
+                    ]
+                },
+                "density": {
+                    "description": "comfortable|compact",
+                    "type": "string"
+                },
+                "filter": {
+                    "$ref": "#/definitions/plugin.ListFilter"
+                },
+                "groupBy": {
+                    "description": "date|feed|none",
+                    "type": "string"
+                },
+                "layout": {
+                    "description": "list|grid|timeline",
+                    "type": "string"
+                },
+                "sort": {
+                    "$ref": "#/definitions/plugin.ListSort"
+                },
+                "toolbar": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "plugin.MatchSpec": {
+            "type": "object",
+            "properties": {
+                "feedIds": {
+                    "description": "FeedIDs 订阅源白名单；空 = 不限。",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "hosts": {
+                    "description": "Hosts 主机后缀白名单（如 bilibili.com）；空 = 不限。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "types": {
+                    "description": "Types 内容类型白名单（article/picture/notification/social/video）；空 = 不限。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "plugin.ModalSpec": {
+            "type": "object",
+            "properties": {
+                "body": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.ComponentNode"
+                    }
+                },
+                "container": {
+                    "description": "Container 模态框容器：heroui（缺省，K0 现有行为）| radix。未知取值被清空。",
+                    "type": "string"
+                },
+                "description": {
+                    "$ref": "#/definitions/plugin.Text"
+                },
+                "footer": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.ComponentNode"
+                    }
+                },
+                "icon": {
+                    "type": "string"
+                },
+                "size": {
+                    "description": "Size sm | md | lg，缺省 md。",
+                    "type": "string"
+                },
+                "title": {
+                    "$ref": "#/definitions/plugin.Text"
+                }
+            }
+        },
+        "plugin.Option": {
+            "type": "object",
+            "properties": {
+                "label": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.PermissionText": {
+            "type": "object",
+            "properties": {
+                "en": {
+                    "type": "string"
+                },
+                "zh": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.RowAction": {
+            "type": "object",
+            "properties": {
+                "confirm": {
+                    "$ref": "#/definitions/plugin.Text"
+                },
+                "icon": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "label": {
+                    "$ref": "#/definitions/plugin.Text"
+                },
+                "requirePermissions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "states": {
+                    "description": "States 过渡态（pending = 执行中，done = 已生效）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.RowActionStates"
+                        }
+                    ]
+                },
+                "style": {
+                    "description": "default | primary | danger | secondary",
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.RowActionState": {
+            "type": "object",
+            "properties": {
+                "disabled": {
+                    "type": "boolean"
+                },
+                "icon": {
+                    "type": "string"
+                },
+                "label": {
+                    "$ref": "#/definitions/plugin.Text"
+                }
+            }
+        },
+        "plugin.RowActionStates": {
+            "type": "object",
+            "properties": {
+                "done": {
+                    "$ref": "#/definitions/plugin.RowActionState"
+                },
+                "pending": {
+                    "$ref": "#/definitions/plugin.RowActionState"
+                }
+            }
+        },
+        "plugin.RowState": {
+            "type": "object",
+            "properties": {
+                "effect": {
+                    "type": "string"
+                },
+                "keyProp": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.SchemaAction": {
+            "type": "object",
+            "properties": {
+                "clearsCredential": {
+                    "description": "ClearsCredential 是一个站点名（如 \"bilibili\"）：该动作执行成功后，宿主清空该站点的凭证——\n对本 schema 里 ` + "`" + `type:\"credential\" \u0026\u0026 site==该值` + "`" + ` 的字段写入空串，后端 SiteCredentialService.Set\n遇空串会 Delete。用于「清除 Cookie」这类动作，避免只弹个 toast 而凭证还在。",
+                    "type": "string"
+                },
+                "confirm": {
+                    "$ref": "#/definitions/plugin.SchemaConfirm"
+                },
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.Field"
+                    }
+                },
+                "icon": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "loginSite": {
+                    "description": "LoginSite 标注该扫码动作登录的站点凭证 key（契约 v2 §4.4 登录动作）。\n与 Meta.CredentialSites、存储键 ` + "`" + `site.\u003csite\u003e.\u003cfield\u003e` + "`" + ` 同口径；宿主收藏页 / 来源管理\n据此把「扫码登录」入口挂到对应站点卡片，宿主不认识具体站点。仅对 Result == ResultKindQR\n的动作有意义；留空 = 宿主无法按站点归类，不进登录动作发现清单。",
+                    "type": "string"
+                },
+                "permissions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pollAction": {
+                    "description": "PollAction 仅当 Result==\"qr\" 时使用：扫码动作（如 login.start）返回 qr 后，宿主按它轮询\n这个插件动作（如 login.poll）拿登录状态。它会额外编译出一条隐藏的 settings.section 贡献，\n只用于 invoke 门——因为 login.poll 通常不写进 groups[].actions[]，否则 plugin_service.Invoke\n的 findContribution 命中不到、报 ErrPluginSurfaceUndeclared。前端只遍历 schema.actions，不会渲染它。",
+                    "type": "string"
+                },
+                "result": {
+                    "type": "string"
+                },
+                "style": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.SchemaConfirm": {
+            "type": "object",
+            "properties": {
+                "body": {
+                    "type": "string"
+                },
+                "danger": {
+                    "type": "boolean"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.SchemaField": {
+            "type": "object",
+            "properties": {
+                "default": {},
+                "disabled": {
+                    "type": "boolean"
+                },
+                "field": {
+                    "type": "string"
+                },
+                "help": {
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "max": {
+                    "type": "number"
+                },
+                "min": {
+                    "type": "number"
+                },
+                "multiline": {
+                    "type": "boolean"
+                },
+                "options": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.Option"
+                    }
+                },
+                "placeholder": {
+                    "type": "string"
+                },
+                "required": {
+                    "type": "boolean"
+                },
+                "rows": {
+                    "type": "integer"
+                },
+                "secret": {
+                    "type": "boolean"
+                },
+                "site": {
+                    "type": "string"
+                },
+                "step": {
+                    "type": "number"
+                },
+                "type": {
+                    "type": "string"
+                },
+                "visibleWhen": {
+                    "$ref": "#/definitions/plugin.SchemaVisibleWhen"
+                }
+            }
+        },
+        "plugin.SchemaGroup": {
+            "type": "object",
+            "properties": {
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.SchemaAction"
+                    }
+                },
+                "description": {
+                    "type": "string"
+                },
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.SchemaField"
+                    }
+                },
+                "id": {
+                    "type": "string"
+                },
+                "layout": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.SchemaVisibleWhen": {
+            "type": "object",
+            "properties": {
+                "eq": {
+                    "type": "string"
+                },
+                "in": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "key": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.SearchSpec": {
+            "type": "object",
+            "properties": {
+                "button": {
+                    "description": "Button 搜索按钮文案；空 = 不画按钮。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.Text"
+                        }
+                    ]
+                },
+                "submitOnEnter": {
+                    "description": "SubmitOnEnter 回车是否提交（缺省 false = 沿用 debounceMs 的口径）。",
+                    "type": "boolean"
+                }
+            }
+        },
+        "plugin.Selection": {
+            "type": "object",
+            "properties": {
+                "entryIds": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "feedIds": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "filterId": {
+                    "type": "integer"
+                },
+                "textRange": {
+                    "$ref": "#/definitions/plugin.TextRange"
+                },
+                "viewId": {
+                    "type": "integer"
+                }
+            }
+        },
+        "plugin.SettingsSchema": {
+            "type": "object",
+            "properties": {
+                "groups": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.SchemaGroup"
+                    }
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "plugin.SettingsSection": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "description": "Description v2 §3.2 group.description 兼容字段；旧结构没有它 = 空串，JSON 省略。",
+                    "type": "string"
+                },
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.Field"
+                    }
+                },
+                "id": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.StateSpec": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "$ref": "#/definitions/plugin.Text"
+                },
+                "icon": {
+                    "type": "string"
+                },
+                "rows": {
+                    "description": "Rows loading 态画几行骨架（缺省 3，1–10）。",
+                    "type": "integer"
+                },
+                "shape": {
+                    "description": "Shape 骨架形状：row-card（行卡片骨架）；空 = 宿主默认。未知取值被清空。",
+                    "type": "string"
+                },
+                "title": {
+                    "$ref": "#/definitions/plugin.Text"
+                },
+                "variant": {
+                    "description": "Variant 状态的画法：dashed（虚线框）/ inline（行内条）；空 = 宿主默认。未知取值被清空。",
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.Surface": {
+            "type": "string",
+            "enum": [
+                "entry.contextmenu",
+                "entry.list.toolbar",
+                "entry.reader.toolbar",
+                "entry.reader.body",
+                "feed.contextmenu",
+                "filter.editor.footer",
+                "settings.section",
+                "app.command",
+                "view.toolbar",
+                "entry.detail.footer"
+            ],
+            "x-enum-varnames": [
+                "SurfaceEntryContextMenu",
+                "SurfaceEntryListToolbar",
+                "SurfaceEntryReaderToolbar",
+                "SurfaceEntryReaderBody",
+                "SurfaceFeedContextMenu",
+                "SurfaceFilterEditorFooter",
+                "SurfaceSettingsSection",
+                "SurfaceAppCommand",
+                "SurfaceViewToolbar",
+                "SurfaceEntryDetailFooter"
+            ]
+        },
+        "plugin.Text": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "type": "string"
+                },
+                "literal": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.TextRange": {
+            "type": "object",
+            "properties": {
+                "end": {
+                    "type": "integer"
+                },
+                "start": {
+                    "type": "integer"
+                },
+                "text": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.View": {
+            "type": "object",
+            "properties": {
+                "area": {
+                    "description": "split|pane",
+                    "type": "string"
+                },
+                "chrome": {
+                    "description": "v2 §5.1 占位（P0 冻结、P3 渲染消费）。旧视图不填 = 空，行为不变：",
+                    "type": "string"
+                },
+                "detail": {
+                    "$ref": "#/definitions/plugin.DetailSpec"
+                },
+                "entry": {
+                    "description": "custom 用：iframe 入口",
+                    "type": "string"
+                },
+                "icon": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "kind": {
+                    "description": "\"declarative\" | \"custom\"",
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "layout": {
+                    "description": "list|grid|timeline",
+                    "type": "string"
+                },
+                "list": {
+                    "description": "v2 §5.1 列表/详情声明（P3 渲染消费）。旧视图不填 = nil，行为不变：",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.ListSpec"
+                        }
+                    ]
+                },
+                "open": {
+                    "description": "\"\"|reader|external",
+                    "type": "string"
+                },
+                "permissions": {
+                    "description": "Permissions 宿主注入：该插件声明的权限。沙箱 bridge 靠它决定给不给 data / entries:read。\n插件不用自己填（填了也会被覆盖成它 Meta 里那份）。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "plugin": {
+                    "description": "宿主注入",
+                    "type": "string"
+                },
+                "query": {
+                    "$ref": "#/definitions/plugin.ViewQuery"
+                },
+                "render": {
+                    "description": "preferred/fallback（declarative|sandboxed）",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.ViewRender"
+                        }
+                    ]
+                }
+            }
+        },
+        "plugin.ViewQuery": {
+            "type": "object",
+            "properties": {
+                "feedIds": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "hosts": {
+                    "description": "v2 §5.1 视图级主机后缀匹配（如 bilibili.com），空=不限制",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "search": {
+                    "type": "string"
+                },
+                "sort": {
+                    "type": "string"
+                },
+                "starred": {
+                    "type": "boolean"
+                },
+                "types": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "unread": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "plugin.ViewRender": {
+            "type": "object",
+            "properties": {
+                "fallback": {
+                    "type": "string"
+                },
+                "preferred": {
                     "type": "string"
                 }
             }

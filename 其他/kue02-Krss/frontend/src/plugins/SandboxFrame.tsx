@@ -7,10 +7,6 @@ import type {
   PluginBridgeEntry,
   PluginBridgeView,
 } from "./bridge";
-import { resumeZhihuLoginQRCode, type ZhihuLoginQRCode } from "@/plugins/api";
-import { ZhihuVerifyPanel } from "@/components/zhihu/ZhihuVerifyPanel";
-import { buildZhihuVerifyUrl } from "@/components/zhihu/zhihu-verify";
-import { showToast } from "@/stores/toast-store";
 
 /**
  * 插件自带界面的沙箱容器（56-25）。
@@ -105,45 +101,6 @@ export function SandboxFrame({
   >(null);
   /** 当前待确认请求的出口。放 ref 里：卸载时也要能把它兑现（插件不该永远等回执） */
   const pendingConfirmRef = useRef<((ok: boolean) => void) | null>(null);
-  const [zhihuVerifyRequest, setZhihuVerifyRequest] = useState<{
-    key: string;
-    redirect?: string;
-    resolve: (qr: ZhihuLoginQRCode | null) => void;
-  } | null>(null);
-  const [zhihuVerifyBusy, setZhihuVerifyBusy] = useState(false);
-
-  /** 插件请求知乎扫码安全验证：宿主弹窗内嵌代理页，验证完成后用同一会话续扫并回传新二维码 */
-  const requestZhihuVerify = useCallback(
-    (request: { key: string; redirect?: string }) =>
-      new Promise<ZhihuLoginQRCode | null>((resolve) => {
-        setZhihuVerifyBusy(false);
-        setZhihuVerifyRequest({ ...request, resolve });
-      }),
-    [],
-  );
-
-  const finishZhihuVerify = useCallback(
-    (qr: ZhihuLoginQRCode | null) => {
-      setZhihuVerifyRequest((current) => {
-        current?.resolve(qr);
-        return null;
-      });
-      setZhihuVerifyBusy(false);
-    },
-    [],
-  );
-
-  const completeZhihuVerify = useCallback(async () => {
-    if (!zhihuVerifyRequest || zhihuVerifyBusy) return;
-    setZhihuVerifyBusy(true);
-    try {
-      const result = await resumeZhihuLoginQRCode(zhihuVerifyRequest.key);
-      finishZhihuVerify(result);
-    } catch {
-      showToast(t("plugins.zhihu_comments.qr_resume_failed"));
-      finishZhihuVerify(null);
-    }
-  }, [finishZhihuVerify, t, zhihuVerifyBusy, zhihuVerifyRequest]);
 
   /** 把一条「插件想确认」变成宿主弹窗，并等用户点（回调里才碰 ref，渲染期不碰） */
   const requestConfirm = useCallback(
@@ -175,13 +132,11 @@ export function SandboxFrame({
           : undefined,
         locale,
         confirm: requestConfirm,
-        zhihuVerify: requestZhihuVerify,
         navigate: onNavigate ? (target) => onNavigate(target) : undefined,
       }),
     [
       getFrameWindow,
       requestConfirm,
-      requestZhihuVerify,
       pluginId,
       locale,
       permissionsKey,
@@ -273,49 +228,6 @@ export function SandboxFrame({
         }}
         data-plugin-id={pluginId}
       />
-      {zhihuVerifyRequest &&
-        (() => {
-          const verifyUrl = buildZhihuVerifyUrl(
-            zhihuVerifyRequest.key,
-            zhihuVerifyRequest.redirect,
-          );
-          return (
-            <Modal>
-              <Modal.Backdrop
-                isOpen
-                onOpenChange={(open) => !open && finishZhihuVerify(null)}
-              >
-                <Modal.Container>
-                  <Modal.Dialog className="max-w-lg">
-                    <Modal.CloseTrigger />
-                    <Modal.Header>
-                      <Modal.Heading>
-                        {t("plugins.zhihu_comments.qr_verify_title")}
-                      </Modal.Heading>
-                    </Modal.Header>
-                    <Modal.Body>
-                      <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
-                        {t("plugins.zhihu_comments.qr_verify_hint")}
-                      </p>
-                      {verifyUrl ? (
-                        <ZhihuVerifyPanel
-                          src={verifyUrl}
-                          busy={zhihuVerifyBusy}
-                          onVerified={() => void completeZhihuVerify()}
-                          onContinue={() => void completeZhihuVerify()}
-                        />
-                      ) : (
-                        <div className="text-sm text-muted-foreground">
-                          {t("plugins.zhihu_comments.qr_resume_failed")}
-                        </div>
-                      )}
-                    </Modal.Body>
-                  </Modal.Dialog>
-                </Modal.Container>
-              </Modal.Backdrop>
-            </Modal>
-          );
-        })()}
       {confirmRequest && (
         <Modal>
           <Modal.Backdrop isOpen onOpenChange={(open) => !open && settleConfirm(false)}>

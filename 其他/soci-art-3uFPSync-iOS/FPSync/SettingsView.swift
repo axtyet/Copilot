@@ -5,16 +5,19 @@ struct SettingsView: View {
     @ObservedObject var model: InstallViewModel
     @Binding var selectedTab: AppTab
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("authProvider") private var authProvider = "threeu"
     @State private var sourceCredential = ""
+    @State private var showAuthOptions = false
     @State private var showPairingImporter = false
     @State private var showClearConfirmation = false
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             Form {
                 aboutSection
                 languageSection
                 credentialSection
+                authProviderSection
                 pairingSection
                 authorizationSection
                 loopbackSection
@@ -47,7 +50,7 @@ struct SettingsView: View {
                 Text(L("清除后需要重新配对才能安装应用。"))
             }
             .task { sourceCredential = CredentialStore.load() }
-            .onChange(of: sourceCredential) { _, newValue in
+            .onChange(of: sourceCredential) { newValue in
                 let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.isEmpty {
                     CredentialStore.delete()
@@ -62,7 +65,7 @@ struct SettingsView: View {
 
     private var authorizationSection: some View {
         Section {
-            LabeledContent(L("授权状态")) {
+            InfoRow(L("授权状态")) {
                 HStack(spacing: 6) {
                     if model.isReauthorizing {
                         ProgressView()
@@ -74,6 +77,14 @@ struct SettingsView: View {
                         .font(.rowDetail)
                         .foregroundStyle(model.authorizationStatusTint)
                 }
+            }
+            InfoRow(LD("3uTools 首次授权")) {
+                Text(firstAuthorizationText(provider: "threeu"))
+                    .foregroundStyle(.secondary)
+            }
+            InfoRow(LD("i4 首次授权")) {
+                Text(firstAuthorizationText(provider: "i4"))
+                    .foregroundStyle(.secondary)
             }
             if let detail = model.authorizationDetail {
                 Text(detail)
@@ -111,10 +122,10 @@ struct SettingsView: View {
         Section {
             Picker(L("语言"), selection: $appLanguage) {
                 ForEach(L10n.supported, id: \.code) { item in
-                    Text(item.code == "system" ? L("跟随系统") : item.name).tag(item.code)
+                    Text(item.code == "system" ? L("跟随系统") : item.name)
+                        .tag(item.code)
                 }
             }
-            .pickerStyle(.menu)
         } header: {
             Text(L("语言"))
         } footer: {
@@ -126,7 +137,7 @@ struct SettingsView: View {
 
     private var credentialSection: some View {
         Section {
-            LabeledContent(L("源 FairPlay 凭证")) {
+            InfoRow(L("源 FairPlay 凭证")) {
                 SecureField(L("32 位十六进制"), text: $sourceCredential)
                     .keyboardType(.asciiCapable)
                     .textInputAutocapitalization(.never)
@@ -153,6 +164,70 @@ struct SettingsView: View {
         return value.count == 32 && value.allSatisfy { $0.isHexDigit }
     }
 
+    // MARK: - Authorization service
+
+    private var authProviderSection: some View {
+        Section {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    showAuthOptions.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(LD("授权服务"))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Text(authProvider == "i4" ? LD("i4（a775 包）") : LD("3uTools（c1f2 包）"))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Image(systemName: showAuthOptions ? "chevron.up" : "chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showAuthOptions {
+                authOptionRow(id: "threeu", title: LD("3uTools（c1f2 包）"))
+                authOptionRow(id: "i4", title: LD("i4（a775 包）"))
+            }
+        } header: {
+            Text(LD("授权服务"))
+        } footer: {
+            Text(LD("3uTools 使用 a2-s.3u.com 与 c1f2 账户；i4 使用 a2-s.i4.cn 与 a775 账户。手动导入的 c1f2/a775 IPA 会自动转换到当前目标账户；其他账户加密的原始包需要填写源凭证。"))
+        }
+    }
+
+    private func authOptionRow(id: String, title: String) -> some View {
+        Button {
+            authProvider = id
+            model.reloadAuthorization()
+            withAnimation(.easeInOut(duration: 0.18)) {
+                showAuthOptions = false
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                if authProvider == id {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(authProvider == id ? .isSelected : [])
+    }
+
+    private func firstAuthorizationText(provider: String) -> String {
+        guard let record = AuthorizationStore.load(provider: provider) else { return L("未授权") }
+        return DateFormatter.localizedString(from: record.firstAuthorizedAt, dateStyle: .short, timeStyle: .short)
+    }
+
     // MARK: - Pairing
 
     private var pairingSection: some View {
@@ -172,11 +247,11 @@ struct SettingsView: View {
             .accessibilityHint(L("从“文件”App 选择远程配对或传统配对文件"))
 
             if model.hasPairing {
-                LabeledContent(L("配对类型")) {
+                InfoRow(L("配对类型")) {
                     Text(model.pairingKind?.displayName ?? L("已配对"))
                         .foregroundStyle(.primary)
                 }
-                LabeledContent(L("配对来源")) {
+                InfoRow(L("配对来源")) {
                     Text(model.pairingName ?? L("配对记录"))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.trailing)
@@ -191,7 +266,7 @@ struct SettingsView: View {
                 }
                 .disabled(model.isInstalling)
             } else {
-                LabeledContent(L("当前配对")) {
+                InfoRow(L("当前配对")) {
                     Text(L("未配对"))
                         .foregroundStyle(.secondary)
                 }
@@ -233,7 +308,6 @@ struct SettingsView: View {
                         Spacer(minLength: 8)
                         Text(pin)
                             .font(.pinCode)
-                            .contentTransition(.numericText())
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
@@ -333,20 +407,20 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent(L("应用")) {
+            InfoRow(L("应用")) {
                 Text(model.appDisplayName)
                     .foregroundStyle(.primary)
             }
-            LabeledContent(L("版本")) {
+            InfoRow(L("版本")) {
                 Text(model.appVersionText)
                     .font(.technical)
                     .foregroundStyle(.secondary)
             }
-            LabeledContent(L("系统要求")) {
-                Text(L("iOS 17 或更高版本"))
+            InfoRow(L("系统要求")) {
+                Text(LD("iOS 15.0 或更高版本"))
                     .foregroundStyle(.secondary)
             }
-            LabeledContent(L("作者")) {
+            InfoRow(L("作者")) {
                 Text("soci-art")
                     .foregroundStyle(.secondary)
             }
@@ -420,13 +494,23 @@ struct LogView: View {
     @State private var copiedCount = 0
     @State private var showCopiedTip = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showShare = false
 
     var body: some View {
         Group {
             if model.logLines.isEmpty {
-                ContentUnavailableView(L("暂无日志"),
-                                       systemImage: "text.page",
-                                       description: Text(L("开始一次安装后，这里会显示完整过程。")))
+                VStack(spacing: 10) {
+                    Image(systemName: "text.page")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text(L("暂无日志"))
+                        .font(.headline)
+                    Text(L("开始一次安装后，这里会显示完整过程。"))
+                        .font(.rowCaption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -438,7 +522,7 @@ struct LogView: View {
                             .padding(16)
                             .id("log-end")
                     }
-                    .onChange(of: model.logLines.count) { _, _ in
+                    .onChange(of: model.logLines.count) { _ in
                         if reduceMotion {
                             proxy.scrollTo("log-end", anchor: .bottom)
                         } else {
@@ -471,7 +555,9 @@ struct LogView: View {
                 .accessibilityLabel(showCopiedTip ? L("已复制日志") : L("复制日志"))
 
                 if let exportURL {
-                    ShareLink(item: exportURL) {
+                    Button {
+                        showShare = true
+                    } label: {
                         Label(L("导出"), systemImage: "square.and.arrow.up")
                     }
                     .disabled(model.logLines.isEmpty)
@@ -480,9 +566,13 @@ struct LogView: View {
             }
         }
         .onAppear { exportURL = model.exportLogFileURL() }
-        .onChange(of: model.logLines.count) { _, _ in
+        .onChange(of: model.logLines.count) { _ in
             exportURL = model.exportLogFileURL()
         }
-        .sensoryFeedback(.selection, trigger: copiedCount)
+        .sheet(isPresented: $showShare) {
+            if let exportURL {
+                ActivityView(items: [exportURL])
+            }
+        }
     }
 }

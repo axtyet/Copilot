@@ -19,8 +19,8 @@ import (
 	"fmt"
 	"log"
 
-	"krss/backend/internal/plugin"
-	"krss/backend/internal/plugin/sdk"
+	"github.com/kue02/krss/sdk"
+	"github.com/kue02/krss/sdk/plugin"
 )
 
 const pluginID = "hello-menu"

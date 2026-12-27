@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	anubischallenge "krss/backend/internal/service/anubis"
 	"github.com/Noooste/azuretls-client"
+	anubischallenge "krss/backend/internal/service/anubis"
 )
 
 const anubisMaxRetries = 2

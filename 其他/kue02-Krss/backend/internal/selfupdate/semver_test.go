@@ -45,6 +45,39 @@ func TestNormalizeVersion(t *testing.T) {
 	require.Equal(t, "1.4.6", selfupdate.NormalizeVersion("1.4.6"))
 }
 
+func TestIsPrerelease(t *testing.T) {
+	cases := []struct {
+		tag  string
+		want bool
+	}{
+		{"1.4.8-dev.46+def", true},
+		{"1.5.0-alpha.1", true},
+		{"1.0.0-RC.1", true},
+		// 大写 V 前缀与非语义化 dash tag，口径与脚本 update-feed.py 的 is_prerelease 对齐。
+		{"V1.0.0-alpha.1", true},
+		{"release-1.0", true},
+		{"v1.0.0", false},
+		{"1.1.9.1", false},
+		// '-' 只出现在构建元数据里：不算预发布。
+		{"1.0.0+build-1", false},
+		{"1.0.0+build-123", false},
+		{"", false},
+		// '-' 后无后缀：不算预发布。
+		{"1.0.0-", false},
+		// 怪输入：开头多 v/V 前缀（NormalizeVersion 先剥 v 再剥 V），口径与脚本 update-feed.py 对齐。
+		{"vv1.0.0", false},
+		{"vv1.0.0-alpha.1", true},
+		{"VV1.0.0-alpha.1", true},
+		{"Vv1.0.0", false},
+		{"vvv1.0.0-alpha.1", true},
+		{"vV1.0.0-alpha.1", true},
+		{"Vv1.0.0-alpha.1", true},
+	}
+	for _, tc := range cases {
+		require.Equal(t, tc.want, selfupdate.IsPrerelease(tc.tag), "IsPrerelease(%q)", tc.tag)
+	}
+}
+
 func TestIsSafeVersion(t *testing.T) {
 	require.True(t, selfupdate.IsSafeVersion("1.4.7-dev.123+abc1234"))
 	require.False(t, selfupdate.IsSafeVersion(""))

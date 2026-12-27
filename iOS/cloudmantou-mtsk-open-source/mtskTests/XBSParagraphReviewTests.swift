@@ -287,4 +287,209 @@ final class XBSParagraphReviewTests: XCTestCase {
         let sent = await loader.requests
         XCTAssertTrue(sent.isEmpty)
     }
+
+    func testParagraphCountsRecoveredFromRawCountResponse() async throws {
+        let (source, normalized) = try fixture(fields)
+        let loader = ParagraphHTTP()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let kernel = XBSKernelService(transport: XBSTransport(loader: loader, cache: XBSResponseCache(directory: root)), fileRoot: root)
+        let counts = try await kernel.paragraphCounts(source: source, normalized: normalized, chapter: chapter)
+        XCTAssertEqual(counts, [XBSParagraphChapter.Count(index: 0, count: 8),
+                                XBSParagraphChapter.Count(index: 2, count: 4)])
+        let indexes = try await kernel.paragraphIndexes(source: source, normalized: normalized, chapter: chapter)
+        XCTAssertEqual(indexes, [0, 2])
+    }
+
+    func testParagraphCountsFromExplicitRuleOutput() async throws {
+        var config = fields
+        config["段评·计数解析"] = "$.indices"
+        config["段评·计数请求"] = "@js: return {response:{indices:'0:8,2:4,3:0'}};"
+        let (source, normalized) = try fixture(config)
+        let loader = ParagraphHTTP()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let kernel = XBSKernelService(transport: XBSTransport(loader: loader, cache: XBSResponseCache(directory: root)), fileRoot: root)
+        let counts = try await kernel.paragraphCounts(source: source, normalized: normalized, chapter: chapter)
+        XCTAssertEqual(counts, [XBSParagraphChapter.Count(index: 0, count: 8),
+                                XBSParagraphChapter.Count(index: 2, count: 4)])
+        XCTAssertEqual(XBSParagraphChapter.entries("{\"0\":3,\"2\":{\"count\":12}}"),
+                       [XBSParagraphChapter.Count(index: 0, count: 3),
+                        XBSParagraphChapter.Count(index: 2, count: 12)])
+    }
+
+    func testReaderParagraphMarkCarriesCounts() {
+        let marks = ReaderParagraphMark.make(in: "甲\n乙\n丙", indexes: [0, 1, 2], counts: [0: 8, 2: 1200])
+        XCTAssertEqual(marks.map(\.count), [8, nil, 1200])
+    }
+
+    func testCommentBubbleCapsAt99Plus() {
+        let big = ReaderInlineMedia.attachments(in: "<comment count=\"108891\" onpress=\"x\">").first
+        XCTAssertEqual(big?.commentCount, "99+")
+        let small = ReaderInlineMedia.attachments(in: "<comment count=\"42\" onpress=\"x\">").first
+        XCTAssertEqual(small?.commentCount, "42")
+    }
+
+    func testParagraphRepliesLoadWhenReplyRulesConfigured() async throws {
+        var config = fields
+        config["段评·编号"] = "$.id"
+        config["段评·回复请求"] = "/replies?chapter=%@chapterId&index=%@paragraph&review=%@reviewId"
+        config["段评·回复列表"] = "$.data.data_list"
+        config["段评·回复正文"] = "$.comment.common.content.text"
+        config["段评·回复昵称"] = "$.comment.common.user_info.base_info.user_name"
+        let (source, normalized) = try fixture(config)
+        XCTAssertTrue(source.paragraphRules?.hasReplyRules == true)
+        let loader = ParagraphHTTP()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let kernel = XBSKernelService(transport: XBSTransport(loader: loader, cache: XBSResponseCache(directory: root)), fileRoot: root)
+        let review = XBSReview(id: "r-42", title: nil, detail: "段评正文", author: "甲", avatar: nil,
+                               time: nil, score: nil, replyCount: "1")
+        let replies = try await kernel.paragraphReplies(source: source, normalized: normalized,
+                                                       chapter: chapter, index: 2, text: "甲&乙=1#?", review: review)
+        XCTAssertEqual(replies.count, 1)
+        XCTAssertEqual(replies.first?.detail, "好一场春雨")
+        let sent = await loader.requests
+        XCTAssertEqual(sent.last, "https://reader.example/replies?chapter=7345678901234567890&index=2&review=r-42")
+    }
+
+    @MainActor
+    private func waitForReplyLoader(_ loader: ReaderParagraphReplyLoader, timeout: UInt64 = 1_000_000_000) async {
+        let deadline = Date().addingTimeInterval(TimeInterval(timeout) / 1_000_000_000)
+        while Date() < deadline {
+            if !loader.isLoading { return }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    @MainActor
+    func testReplyLoaderRetryAfterFailureKeepsExpandedAndRefetches() async throws {
+        var config = fields
+        config["段评·编号"] = "$.id"
+        config["段评·回复请求"] = "/replies?review=%@reviewId"
+        config["段评·回复列表"] = "$.data.data_list"
+        config["段评·回复正文"] = "$.comment.common.content.text"
+        let (source, normalized) = try fixture(config)
+        let loader = ReplyToggleHTTP()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let kernel = XBSKernelService(transport: XBSTransport(loader: loader, cache: XBSResponseCache(directory: root)), fileRoot: root)
+        let context = XBSCommunityContext(source: source, normalized: normalized, kernel: kernel)
+        let review = XBSReview(id: "r-42", title: nil, detail: "段评正文", author: "甲", avatar: nil,
+                               time: nil, score: nil, replyCount: "2")
+        let mark = ReaderParagraphMark(index: 2, end: 3, text: "甲", count: 9)
+        let state = ReaderParagraphReplyLoader()
+
+        await loader.setFailNext(true)
+        state.toggle(review, context: context, chapter: chapter, mark: mark)
+        await waitForReplyLoader(state)
+        XCTAssertTrue(state.isExpanded(review))
+        XCTAssertTrue(state.failed)
+        XCTAssertNil(state.replies)
+        XCTAssertEqual(state.requestCount, 1)
+
+        state.retry(review, context: context, chapter: chapter, mark: mark)
+        await waitForReplyLoader(state)
+        XCTAssertTrue(state.isExpanded(review))
+        XCTAssertFalse(state.failed)
+        XCTAssertEqual(state.replies?.count, 1)
+        XCTAssertEqual(state.replies?.first?.detail, "回复2")
+        XCTAssertEqual(state.requestCount, 2)
+    }
+
+    @MainActor
+    func testReplyLoaderGenerationBlocksStaleResults() async throws {
+        var config = fields
+        config["段评·编号"] = "$.id"
+        config["段评·回复请求"] = "/replies?review=%@reviewId"
+        config["段评·回复列表"] = "$.data.data_list"
+        config["段评·回复正文"] = "$.comment.common.content.text"
+        let (source, normalized) = try fixture(config)
+        let loader = ReplyToggleHTTP()
+        await loader.setHoldFirst(true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let kernel = XBSKernelService(transport: XBSTransport(loader: loader, cache: XBSResponseCache(directory: root)), fileRoot: root)
+        let context = XBSCommunityContext(source: source, normalized: normalized, kernel: kernel)
+        let review = XBSReview(id: "r-42", title: nil, detail: "段评正文", author: "甲", avatar: nil,
+                               time: nil, score: nil, replyCount: "2")
+        let mark = ReaderParagraphMark(index: 2, end: 3, text: "甲", count: 9)
+        let state = ReaderParagraphReplyLoader()
+
+        state.toggle(review, context: context, chapter: chapter, mark: mark)
+        // 等 fixture 确认第一请求已真正进入网络层，再收起/重开，确保旧结果确实在途。
+        await loader.waitForFirstStart()
+        state.collapse()
+        state.toggle(review, context: context, chapter: chapter, mark: mark)
+        await waitForReplyLoader(state)
+        XCTAssertEqual(state.replies?.first?.detail, "回复2")
+        let beforeRelease = await loader.requests.count
+        XCTAssertEqual(beforeRelease, 2)
+        XCTAssertEqual(state.requestCount, 2)
+
+        // 释放第一请求的迟到响应，确认它被代次拦截、不覆盖新结果。
+        await loader.releaseFirst()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(state.replies?.first?.detail, "回复2")
+        XCTAssertTrue(state.isExpanded(review))
+        let afterRelease = await loader.requests.count
+        XCTAssertEqual(afterRelease, 2)
+    }
+}
+
+private actor ReplyToggleHTTP: XBSHTTPLoading {
+    private(set) var requests: [String] = []
+    private var failNext = false
+    private var holdFirst = false
+    private var firstStarted = false
+    private var firstStartedWaiters: [CheckedContinuation<Void, Never>] = []
+    private var firstReleaseWaiters: [CheckedContinuation<Void, Never>] = []
+    private var firstReleased = false
+
+    func setFailNext(_ value: Bool) { failNext = value }
+    func setHoldFirst(_ value: Bool) { holdFirst = value }
+
+    func waitForFirstStart() async {
+        if firstStarted { return }
+        await withCheckedContinuation { firstStartedWaiters.append($0) }
+    }
+
+    func releaseFirst() {
+        firstReleased = true
+        let waiters = firstReleaseWaiters
+        firstReleaseWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    func load(_ request: RequestDescriptor) async throws -> LoadedResponse {
+        let index = requests.count + 1
+        requests.append(request.url)
+        let shouldFail = failNext
+        failNext = false
+        let shouldHold = index == 1 && holdFirst
+        if index == 1 {
+            firstStarted = true
+            let waiters = firstStartedWaiters
+            firstStartedWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+        }
+        if shouldHold, !firstReleased {
+            await withCheckedContinuation { firstReleaseWaiters.append($0) }
+        }
+        if shouldFail {
+            let data = try JSONSerialization.data(withJSONObject: ["detail": "boom"])
+            return LoadedResponse(finalURL: request.url, statusCode: 500, headers: ["Content-Type": "application/json"],
+                                  rawData: data, text: String(decoding: data, as: UTF8.self), runtimeEngine: .http)
+        }
+        let data = try JSONSerialization.data(withJSONObject: [
+            "data": ["data_list": [["comment": ["common": ["content": ["text": "回复\(index)"]]]]]]
+        ])
+        return LoadedResponse(finalURL: request.url, statusCode: 200, headers: ["Content-Type": "application/json"],
+                              rawData: data, text: String(decoding: data, as: UTF8.self), runtimeEngine: .http)
+    }
 }

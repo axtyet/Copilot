@@ -154,4 +154,80 @@ final class ActualReadingConfirmationTests: XCTestCase {
         XCTAssertEqual(store.latest?.bookID, "book-b")
         XCTAssertEqual(store.latest?.lastReadAt, t2)
     }
+
+    @MainActor
+    func testRecordSkipIfSameBookAvoidsRedundantUserDefaultsWrite() throws {
+        let suiteName = "mtsk.tests.actualReadingSkipSameBook.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = LastActualReadingStore(defaults: defaults)
+        var didChangeCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { _ in
+            didChangeCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let t1 = Date(timeIntervalSince1970: 2_000)
+        let t2 = Date(timeIntervalSince1970: 2_010)
+        let t3 = Date(timeIntervalSince1970: 2_020)
+        let t4 = Date(timeIntervalSince1970: 2_030)
+
+        // 1. First record with skipIfSameBook writes and returns true.
+        XCTAssertTrue(store.record(
+            bookID: "book-a",
+            sourceID: "src-a",
+            mediaKind: "text",
+            isLocal: false,
+            lastReadAt: t1,
+            source: .actualReading,
+            skipIfSameBook: true
+        ))
+        XCTAssertEqual(store.latest?.lastReadAt, t1)
+        let writesAfterFirst = didChangeCount
+        XCTAssertGreaterThan(writesAfterFirst, 0)
+
+        // 2. Repeated record for same book/source/kind/isLocal with skipIfSameBook returns false without posting didChange.
+        XCTAssertFalse(store.record(
+            bookID: "book-a",
+            sourceID: "src-a",
+            mediaKind: "text",
+            isLocal: false,
+            lastReadAt: t2,
+            source: .actualReading,
+            skipIfSameBook: true
+        ))
+        XCTAssertEqual(store.latest?.lastReadAt, t1)
+        XCTAssertEqual(didChangeCount, writesAfterFirst)
+
+        // 3. Settled write (skipIfSameBook: false) updates lastReadAt and returns true.
+        XCTAssertTrue(store.record(
+            bookID: "book-a",
+            sourceID: "src-a",
+            mediaKind: "text",
+            isLocal: false,
+            lastReadAt: t3,
+            source: .actualReading,
+            skipIfSameBook: false
+        ))
+        XCTAssertEqual(store.latest?.lastReadAt, t3)
+        XCTAssertGreaterThan(didChangeCount, writesAfterFirst)
+
+        // 4. Different bookID or sourceID with skipIfSameBook writes immediately.
+        XCTAssertTrue(store.record(
+            bookID: "book-a",
+            sourceID: "src-b",
+            mediaKind: "text",
+            isLocal: false,
+            lastReadAt: t4,
+            source: .actualReading,
+            skipIfSameBook: true
+        ))
+        XCTAssertEqual(store.latest?.sourceID, "src-b")
+        XCTAssertEqual(store.latest?.lastReadAt, t4)
+    }
 }

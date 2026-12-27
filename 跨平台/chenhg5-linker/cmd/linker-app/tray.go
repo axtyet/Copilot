@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -62,8 +63,11 @@ type tray struct {
 	// still finds its item). See releaseSubmenus.
 	subs, old []*application.Menu
 	title     string
-	steady    bool // the title has its fixed-width font (steadyTitle)
+	bar       traymenu.Bar // the rest of the macOS item, as last drawn
+	steady    bool         // the title has its fixed-width font (steadyTitle)
 	tip       string
+
+	updating atomic.Bool // a subscription update from the menu is running
 
 	routesMu sync.Mutex // guards the cached lists below
 	apps     []api.AppInfo
@@ -118,8 +122,8 @@ func (t *tray) rebuildGap() time.Duration {
 // model reads the daemon's state into a menu model.
 func (t *tray) model() traymenu.Model {
 	st := t.svc.Status()
-	in := traymenu.Input{Status: st, Delays: t.svc.Delays().Delays, ShowSpeed: t.svc.MenuBarSpeed(),
-		GOOS: runtime.GOOS, Lang: appLang(), Name: appName()}
+	in := traymenu.Input{Status: st, Delays: t.svc.Delays().Delays, GOOS: runtime.GOOS, Lang: appLang(), Name: appName()}
+	in.Style, in.Lines = t.svc.MenuBar()
 	if st.Running {
 		in.Traffic = t.svc.Traffic()
 	}
@@ -247,6 +251,11 @@ func (t *tray) paint(m traymenu.Model, step traymenu.DrawStep) {
 		t.icon.SetLabel(m.Title)
 		t.title = m.Title
 	}
+	// Drawn again only when it changed. Without a status item yet the next
+	// draw tries again.
+	if m.Bar != t.bar && drawTrayBar(m.Bar) {
+		t.bar = m.Bar
+	}
 	if m.Tooltip != t.tip {
 		t.icon.SetTooltip(m.Tooltip)
 		t.tip = m.Tooltip
@@ -315,6 +324,9 @@ func (t *tray) add(menu *application.Menu, items []traymenu.Item) {
 			mi = menu.Add(it.Label)
 		}
 		mi.SetEnabled(!it.Disabled && it.Kind != traymenu.Label)
+		if it.Shortcut != "" {
+			mi.SetAccelerator(it.Shortcut)
+		}
 		t.items = append(t.items, mi)
 		if it.Action.Kind != "" {
 			act := it.Action
@@ -329,6 +341,22 @@ func (t *tray) rereadRoutes() {
 	t.routesMu.Lock()
 	t.appsAt = time.Time{}
 	t.routesMu.Unlock()
+}
+
+// updateSubs updates every subscription; a click while that runs does
+// nothing more. The error names the subscriptions that failed.
+func (t *tray) updateSubs() error {
+	if !t.updating.CompareAndSwap(false, true) {
+		return nil
+	}
+	defer t.updating.Store(false)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	res, err := t.svc.UpdateSubscriptions(ctx, nil)
+	if err != nil {
+		return err
+	}
+	return traymenu.UpdateError(res)
 }
 
 // run carries out a menu action through the Service, then shows the new
@@ -371,6 +399,8 @@ func (t *tray) run(a traymenu.Action) {
 		_, err = t.svc.Select(api.SelectRequest{Group: a.Group, Member: a.Member})
 	case traymenu.ActLinesFrom:
 		_, err = t.svc.SetLinesFrom(api.LinesFromRequest{Source: a.Source})
+	case traymenu.ActUpdateSubs:
+		err = t.updateSubs()
 	case traymenu.ActRouteApp:
 		_, err = t.svc.RouteApp(api.AppRoute{Name: a.App, Via: a.Via})
 		t.rereadRoutes()

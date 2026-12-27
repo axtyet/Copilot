@@ -4,11 +4,11 @@ import (
 	"context"
 	"testing"
 
-	"krss/backend/internal/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/testutil"
 	"krss/backend/internal/service"
 
+	"github.com/kue02/krss/sdk/model"
 	"github.com/stretchr/testify/require"
 )
 

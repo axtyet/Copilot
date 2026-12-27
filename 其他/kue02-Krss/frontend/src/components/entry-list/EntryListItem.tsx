@@ -59,6 +59,7 @@ import { useEntryBriefStore } from "@/stores/entry-brief-store";
 import { regenerateEntryBriefForEntry } from "@/services/entry-brief-client";
 import { EntryBriefLine } from "./EntryBriefLine";
 import { PluginSlot } from "@/plugins/PluginSlot";
+import { AreaMount } from "@/plugins/AreaHost";
 import { useTargetOps } from "@/plugins/useTargetOps";
 import { openFilterEditorForEntry } from "@/stores/filter-editor-store";
 import { useAutoReadable } from "@/hooks/useAutoReadable";
@@ -80,12 +81,13 @@ import {
 } from "@/lib/proxy-image-recovery";
 import { useInView } from "@/hooks/useInView";
 import { ArticleContent } from "@/components/ui/article-content";
+import { EntryVideoContext } from "@/components/ui/entry-video-context";
 import { MachineTranslatedBadge } from "./machine-translated-badge";
 import { QualityBadges } from "./quality-badges";
 import { ContentTypeBadge } from "@/components/ui/content-type-badge";
 import { resolveReadingFontPair } from "@/lib/reading-fonts";
 import { useMobileLongPress } from "@/hooks/useMobileLongPress";
-import type { Entry, Feed, Folder } from "@/types/api";
+import type { Entry, Feed, Folder, ListViewType } from "@/types/api";
 
 const URL_PATTERN = /\bhttps?:\/\/\S+/i;
 
@@ -122,6 +124,8 @@ interface EntryListItemProps {
   targetLanguage?: string;
   /** 社交媒体视图（第四类内容）：时间线式铺开正文，而不是卡片列表 */
   social?: boolean;
+  /** 当前列表所属内容类型（内嵌视频小窗登记会话时作为已读判定视图） */
+  contentType?: ListViewType;
   /**
    * 社交媒体视图离屏时是否降级为轻量占位（默认 true）。
    *
@@ -339,6 +343,12 @@ export function EntryContextMenuContent({
         variant="menu"
         selection={{ entryIds: [entry.id] }}
       />
+      {/* K0 · F1：统一贡献轨的条目右键菜单挂点；没有贡献时 AreaMount 返回 null */}
+      <AreaMount
+        area="entry.contextmenu"
+        variant="menu"
+        selection={{ entryIds: [entry.id] }}
+      />
     </ContextMenuContent>
   );
 }
@@ -353,6 +363,7 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
       onClick,
       targetLanguage,
       social = false,
+      contentType,
       deferSocialOffscreen = true,
       fetchReadable = false,
       autoExpandLong = false,
@@ -368,6 +379,12 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
     ref,
   ) {
     const { t } = useTranslation();
+    // 内嵌视频小窗宿主：正文里的 `<video>` 据此登记会话、滚出视口切小窗。
+    const videoHost = {
+      entry,
+      feed: feed ?? null,
+      view: (contentType ?? "article") as ListViewType,
+    };
     const publishedAt = entry.publishedAt
       ? formatRelativeTime(entry.publishedAt, t)
       : null;
@@ -986,11 +1003,13 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
                         }}
                         onTransitionEnd={() => setExpandTarget(null)}
                       >
-                        <ArticleContent
-                          content={socialBodyText}
-                          articleUrl={entry.url}
-                          fitImages
-                        />
+                        <EntryVideoContext.Provider value={videoHost}>
+                          <ArticleContent
+                            content={socialBodyText}
+                            articleUrl={entry.url}
+                            fitImages
+                          />
+                        </EntryVideoContext.Provider>
                       </div>
                       )}
 
@@ -1043,11 +1062,13 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
                         : {}),
                     }}
                   >
-                    <ArticleContent
-                      content={socialQuote}
-                      articleUrl={entry.url}
-                      fitImages
-                    />
+                    <EntryVideoContext.Provider value={videoHost}>
+                      <ArticleContent
+                        content={socialQuote}
+                        articleUrl={entry.url}
+                        fitImages
+                      />
+                    </EntryVideoContext.Provider>
                   </div>
                 )}
 
@@ -1099,10 +1120,16 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
                         }
                         className="flex size-7 items-center justify-center rounded-[var(--radius)] text-muted-foreground transition-colors duration-200 hover:bg-item-hover hover:text-foreground"
                       >
-                        <Link2 className="size-4" />
-                      </button>
+                      <Link2 className="size-4" />
+                    </button>
                     </>
                   )}
+                  {/* K0 · F1：行内动作挂点（图标按钮）；没有贡献时不渲染 */}
+                  <AreaMount
+                    area="entry.list.actions"
+                    variant="row"
+                    selection={{ entryIds: [entry.id] }}
+                  />
                 </div>
 
                 {/* 底部元信息：阅读时长 + 感兴趣 / 不感兴趣（桌面悬停浮现、移动端常显）+ 原文/复制 */}
@@ -1428,4 +1455,3 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
  * 卡片自己的内部状态（图片加载、展开）不受影响，所以浅比较就够。
  */
 export const EntryListItem = memo(EntryListItemBase);
-

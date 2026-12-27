@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"krss/backend/internal/model"
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/model"
+	"github.com/kue02/krss/sdk/plugin"
 	mock_repo "krss/backend/internal/repository/mock"
 	"krss/backend/internal/service"
 	"krss/backend/pkg/opml"
@@ -350,6 +350,16 @@ func (s *feedServiceStub) WithReadingDecisionScorer(_ service.ReadingDecisionSco
 	return s
 }
 
+// WithPipeline 流水线：stub 不接，返回自己即可。
+func (s *feedServiceStub) WithPipeline(_ *service.PipelineRunner) service.FeedService {
+	return s
+}
+
+// WithPluginDataCleaner 条目级插件数据清理：stub 不接，返回自己即可。
+func (s *feedServiceStub) WithPluginDataCleaner(_ service.PluginDataEntryCleaner) service.FeedService {
+	return s
+}
+
 type refreshServiceStub struct {
 	done chan []int64
 }
@@ -408,6 +418,11 @@ func (s *refreshServiceStub) WithQualityAutoScorer(_ service.QualityAutoScorer) 
 
 // WithReadingDecisionScorer 阅读判定：stub 不接，返回自己即可。
 func (s *refreshServiceStub) WithReadingDecisionScorer(_ service.ReadingDecisionScorer) service.RefreshService {
+	return s
+}
+
+// WithPipeline 流水线：stub 不接，返回自己即可。
+func (s *refreshServiceStub) WithPipeline(_ *service.PipelineRunner) service.RefreshService {
 	return s
 }
 

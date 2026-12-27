@@ -18,7 +18,6 @@ import type {
   PodcastTranscriptTranslationRequest,
   ImportTask,
   MarkAllReadParams,
-  StarredCountResponse,
   ViewCountsResponse,
   UnreadCountsResponse,
   FeedProxyResponse,
@@ -100,24 +99,26 @@ import type {
   FavoriteSyncResponse,
   SiteCredential,
 } from "@/types/favorites";
-import type {
-  ThemeMarketplaceItem,
-  ThemeMarketplaceSearchResponse,
-  ImportedVscodeTheme,
-  ThemeMarketplaceImportResponse,
-} from "@/types/theme-marketplace";
 
 // 登录 token 存 localStorage（键名见 LS_KEYS.authToken）
 const TOKEN_SPEC = LS_KEYS.authToken;
 
 export class ApiError extends Error {
   status: number;
+  /** 机器可识别的错误标识（如 plugin_consent_required）；缺省为 undefined。 */
+  code?: string;
   /** 429 限流时后端返回的配额重置时间（RFC3339），没有则为 null */
   resetAt: string | null;
 
-  constructor(message: string, status: number, resetAt: string | null = null) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    resetAt: string | null = null,
+  ) {
     super(message);
     this.status = status;
+    this.code = code;
     this.resetAt = resetAt;
   }
 }
@@ -126,6 +127,19 @@ function isErrorResponse(value: unknown): value is ApiErrorResponse {
   if (typeof value !== "object" || value === null) return false;
   if (!("error" in value)) return false;
   return typeof (value as { error: unknown }).error === "string";
+}
+
+function errorCodeOf(data: unknown): string | undefined {
+  if (!isErrorResponse(data)) return undefined;
+  return typeof data.code === "string" && data.code ? data.code : undefined;
+}
+
+/**
+ * 刷新接口在「已有一轮在跑」时返回 409（`refresh already in progress`）。
+ * 各刷新入口据此跟随当前轮次显示进度，而不是把「已在刷新」误报成「刷新失败」。
+ */
+export function isRefreshInProgress(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409;
 }
 
 async function parseResponse(response: Response): Promise<unknown> {
@@ -182,6 +196,7 @@ async function fetchWithAuth(
     throw new ApiError(
       extractErrorMessage(data, response.statusText) || "Request failed",
       response.status,
+      errorCodeOf(data),
     );
   }
 
@@ -318,13 +333,17 @@ function withTimeout(
 }
 
 /**
+ * request 的可选项：标准 RequestInit + 可选的 timeoutMs（覆盖 30s 兜底）。
+ *
+ * 大载荷调用（插件动作直调，见 src/plugins/api.ts 的 PLUGIN_INVOKE_TIMEOUT_MS）必须与后端
+ * 预算同档，否则后端还没做完、前端就先掐断了 —— 那正是「本来能成却被判超时」。
+ */
+export type RequestOptions = RequestInit & { timeoutMs?: number };
+
+/**
  * 通用请求器。55-8 起对外导出：插件模块（src/plugins/api.ts）要复用同一套
  * 地址拼接 / 认证头 / 超时与错误映射，别在那边另写一份 fetch。
  */
-export type RequestOptions = RequestInit & {
-  /** 覆盖这次请求的兜底超时（毫秒）；缺省用 REQUEST_TIMEOUT_MS（30s） */
-  timeoutMs?: number;
-};
 
 export async function request<T>(
   path: string,
@@ -379,7 +398,12 @@ export async function request<T>(
       isErrorResponse(data) && typeof data.resetAt === "string"
         ? data.resetAt
         : null;
-    throw new ApiError(message || "Request failed", response.status, resetAt);
+    throw new ApiError(
+      message || "Request failed",
+      response.status,
+      errorCodeOf(data),
+      resetAt,
+    );
   }
 
   if (response.status === 204) {
@@ -966,14 +990,6 @@ export async function updateEntryStarred(
     method: "PATCH",
     body: JSON.stringify({ starred }),
   });
-}
-
-export async function getStarredCount(
-  contentType?: ListViewType,
-): Promise<StarredCountResponse> {
-  // contentType：侧栏「只显示当前内容类型的星标」那一档的数
-  const query = contentType ? `?contentType=${encodeURIComponent(contentType)}` : "";
-  return request<StarredCountResponse>(`/api/starred-count${query}`);
 }
 
 /**
@@ -2348,40 +2364,6 @@ export async function createMCPOutboundToken(): Promise<MCPOutboundTokenResponse
 
 export async function revokeMCPOutboundToken(): Promise<void> {
   return request<void>("/api/mcp/outbound/token", { method: "DELETE" });
-}
-
-
-// ---------- VS Code 主题商店导入（只取配色） ----------
-
-/** 搜索 VS Code Marketplace 主题。后端返回的 installs 可能缺失，统一兜底。 */
-export async function searchThemeMarketplace(
-  query: string,
-  limit = 20,
-): Promise<ThemeMarketplaceItem[]> {
-  const params = new URLSearchParams({
-    q: query,
-    limit: String(limit),
-  });
-  const url = `${API_BASE_URL}/api/theme/marketplace/search?${params.toString()}`;
-  const response = await fetchWithAuth(url, { method: "GET" });
-  const data = (await parseResponse(response)) as ThemeMarketplaceSearchResponse | null;
-  return data?.themes ?? [];
-}
-
-/** 导入指定扩展里的所有主题（返回每套主题的 JSON 原文与 hasInclude 标记）。 */
-export async function importThemeMarketplace(
-  id: string,
-): Promise<{ extensionId: string; themes: ImportedVscodeTheme[] }> {
-  const url = `${API_BASE_URL}/api/theme/marketplace/import`;
-  const response = await fetchWithAuth(url, {
-    method: "POST",
-    body: JSON.stringify({ id }),
-  });
-  const data = (await parseResponse(response)) as ThemeMarketplaceImportResponse | null;
-  if (!data) {
-    throw new ApiError("导入失败：后端返回了空响应", 0);
-  }
-  return { extensionId: data.extensionId, themes: data.themes ?? [] };
 }
 
 // ---------------------------------------------------------------------------

@@ -114,6 +114,13 @@ func swapExe(src, target, previous string, tries int, pause time.Duration) error
 	return nil
 }
 
+// ReplaceExe puts src at target as an update does (swapExe): through a
+// copy beside it, putting the old one back on failure. With previous set,
+// the replaced copy is kept there (PreviousDir) for going back.
+func ReplaceExe(src, target, previous string) error {
+	return swapExe(src, target, previous, 20, 500*time.Millisecond)
+}
+
 // placeExe moves the copied update into place; tests make it fail.
 var placeExe = os.Rename
 

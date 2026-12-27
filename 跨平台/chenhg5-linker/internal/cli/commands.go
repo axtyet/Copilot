@@ -847,6 +847,7 @@ func init() {
 				{Name: "tun-mtu", Kind: KindInt, Usage: "enhanced mode's interface MTU, 1280 to 9000 (0: the core's default)"},
 				{Name: "fake-ip-filter", Kind: KindStrings, Usage: "a name that keeps its real answer while Fake IP is on: example.com, +.example.com (with subdomains), .example.com (subdomains only), *.example.com, geosite:<category>, rule-set:<name> (repeatable; replaces the list; '' clears it)"},
 				{Name: "tun-strict-route", Kind: KindOnOff, Usage: "enhanced mode keeps traffic from going around the interface (off only to debug: DNS may leak)"},
+				{Name: "tun-kill-switch", Kind: KindOnOff, Usage: "macOS, Linux: while enhanced mode is on, nothing leaves outside Linker, even when its core is not running (the local network stays reachable); turning enhanced mode off or stopping Linker lifts it"},
 				{Name: "quick-links-trusted", Kind: KindStrings, Usage: "the kinds of linker:// link that still run without asking: a subset of the trusted ones, or none (trust itself is given in the app, when a link asks)", Enum: []string{"mode", "select", "route", "none"}},
 				{Name: "allow-lan", Kind: KindOnOff, Usage: "let other devices use the proxy"},
 				{Name: "lan-user", Kind: KindString, Usage: "the username other devices give on the proxy ports (with --lan-password; this computer gives none)"},
@@ -861,6 +862,8 @@ func init() {
 				{Name: "log-level", Kind: KindString, Usage: "the least important log lines kept (trace, debug, info, warn, error); takes effect at once, connections stay up", Enum: []string{"trace", "debug", "info", "warn", "error"}},
 				{Name: "launch-at-login", Kind: KindOnOff, Usage: "start Linker when you log in (only when the Linker app runs)"},
 				{Name: "menu-bar-speed", Kind: KindOnOff, Usage: "speed next to the menu-bar icon (only when the Linker app runs)"},
+				{Name: "menu-bar-style", Kind: KindString, Usage: "macOS: what the menu bar shows: icon, icon-speed (the default) or speed (without the icon; the icon comes back, dimmed, while nothing goes through Linker) (only when the Linker app runs)", Enum: api.MenuBarStyles},
+				{Name: "menu-bar-speed-lines", Kind: KindString, Usage: "macOS: the menu bar speed on 2 lines (the default: upload above download, about half as wide) or 1 (only when the Linker app runs)", Enum: []string{"1", "2"}},
 				{Name: "launch-silently", Kind: KindOnOff, Usage: "opened at login, start in the tray (menu bar) without the window (only when the Linker app runs)"},
 				{Name: "lightweight-window", Kind: KindOnOff, Usage: "closing the window frees it, leaving the tray and the core; opening it builds it again (only when the Linker app runs)"},
 				{Name: "hide-dock-icon", Kind: KindOnOff, Usage: "macOS: closing the window also hides the Dock icon, leaving the menu bar icon; showing the window brings it back (only when the Linker app runs)"},
@@ -981,7 +984,14 @@ func init() {
 					}
 					req.Android = &a
 				}
-				for flag, dst := range map[string]**bool{"launch-at-login": &req.LaunchAtLogin, "tailscale-bypass": &req.TUNPreserveTailscale, "allow-lan": &req.AllowLAN, "ipv6": &req.IPv6, "tun-strict-route": &req.TUNStrictRoute, "menu-bar-speed": &req.MenuBarSpeed, "launch-silently": &req.LaunchSilently, "lightweight-window": &req.LightweightWindow, "hide-dock-icon": &req.HideDockIcon, "update-reminders": &req.UpdateReminders} {
+				if v := e.Str("menu-bar-style"); v != "" {
+					req.MenuBarStyle = &v
+				}
+				if v := e.Str("menu-bar-speed-lines"); v != "" {
+					n, _ := strconv.Atoi(v) // an Enum: 1 or 2
+					req.MenuBarSpeedLines = &n
+				}
+				for flag, dst := range map[string]**bool{"launch-at-login": &req.LaunchAtLogin, "tailscale-bypass": &req.TUNPreserveTailscale, "allow-lan": &req.AllowLAN, "ipv6": &req.IPv6, "tun-strict-route": &req.TUNStrictRoute, "tun-kill-switch": &req.TUNKillSwitch, "menu-bar-speed": &req.MenuBarSpeed, "launch-silently": &req.LaunchSilently, "lightweight-window": &req.LightweightWindow, "hide-dock-icon": &req.HideDockIcon, "update-reminders": &req.UpdateReminders} {
 					if v := e.Str(flag); v != "" {
 						b := v == "true"
 						if !b && v != "false" {
@@ -2727,7 +2737,7 @@ func init() {
 			Human: humanChange,
 		},
 		{
-			Noun: "rule", Verb: "list", Summary: "list rules in match order", Run: get[api.RuleList]("/v1/rules"), Human: humanRules,
+			Noun: "rule", Verb: "list", Summary: "list rules in match order; own marks those you added rather than an imported configuration", Run: get[api.RuleList]("/v1/rules"), Human: humanRules,
 		},
 		{
 			Noun: "rule", Verb: "types", Summary: "list rule types, and the policies and rule sets rules can name",
@@ -3016,7 +3026,7 @@ func init() {
 		},
 		{
 			Noun: "profile", Verb: "migrate", Summary: "import a detected configuration ID, saving a recovery point first", DryRun: true,
-			Flags: []FlagSpec{{Name: "from", Kind: KindString, Required: true, Usage: "configuration ID from profile detect; paths are not accepted"}, {Name: "preview", Kind: KindString, Usage: "optional preview ID from an earlier dry run; verifies the source has not changed"}, {Name: "override", Kind: KindStrings, Usage: "take this setting from the config instead of keeping this computer's: mode, test_url, dns.direct, dns.hosts, dns.policy, dns.proxy_server, fake_ip_filter or listeners (repeatable or comma-separated; listed in the result's settings)", Enum: profile.LocalKeys}},
+			Flags: []FlagSpec{{Name: "from", Kind: KindString, Required: true, Usage: "configuration ID from profile detect; paths are not accepted"}, {Name: "preview", Kind: KindString, Usage: "optional preview ID from an earlier dry run; verifies the source has not changed"}, {Name: "override", Kind: KindStrings, Usage: "take this setting from the config instead of keeping this computer's: mode, test_url, dns.direct, dns.hosts, dns.policy, dns.proxy_server, fake_ip_filter or listeners (repeatable or comma-separated; listed in the result's settings)", Enum: profile.LocalKeys}, keepRulesFlag},
 			Run:   migrateProfile, Human: humanMigratedProfile,
 		},
 		{
@@ -3057,14 +3067,14 @@ func init() {
 		},
 		{
 			Noun: "profile", Verb: "import-surge", DryRun: true,
-			Summary: "replace proxies, groups and rules with a converted Surge config; this computer's settings (mode, test URL, DNS, listen, ...) are kept unless --override names them",
-			Flags:   []FlagSpec{{Name: "file", Kind: KindString, Required: true, Usage: "Surge .conf, - for stdin"}, {Name: "override", Kind: KindStrings, Usage: "take this setting from the config instead of keeping this computer's: mode, test_url, dns.direct, dns.hosts, dns.policy, dns.proxy_server, fake_ip_filter or listeners (repeatable or comma-separated; listed in the result's settings)", Enum: profile.LocalKeys}},
+			Summary: "replace proxies, groups and rules with a converted Surge config; this computer's settings (mode, test URL, DNS, listen, ...) are kept unless --override names them, and so are the rules you added (--keep-rules)",
+			Flags:   []FlagSpec{{Name: "file", Kind: KindString, Required: true, Usage: "Surge .conf, - for stdin"}, {Name: "override", Kind: KindStrings, Usage: "take this setting from the config instead of keeping this computer's: mode, test_url, dns.direct, dns.hosts, dns.policy, dns.proxy_server, fake_ip_filter or listeners (repeatable or comma-separated; listed in the result's settings)", Enum: profile.LocalKeys}, keepRulesFlag},
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				text, err := readInput(e, "file", "")
 				if err != nil {
 					return nil, err
 				}
-				return do[api.SurgeImportResult](ctx, e, http.MethodPost, "/v1/profile/import-surge", api.SurgeImport{Conf: text, DryRun: dry(e), Override: overrides(e)})
+				return do[api.SurgeImportResult](ctx, e, http.MethodPost, "/v1/profile/import-surge", api.SurgeImport{Conf: text, DryRun: dry(e), Override: overrides(e), KeepRules: keepRules(e)})
 			},
 			Human: func(w io.Writer, v any) {
 				r := v.(api.SurgeImportResult)
@@ -3073,19 +3083,20 @@ func init() {
 				for _, d := range r.Dropped {
 					fmt.Fprintf(w, "dropped %s: %s\n", d.Item, d.Reason)
 				}
+				humanOwnRules(w, r)
 				humanImportSettings(w, r.Settings)
 			},
 		},
 		{
 			Noun: "profile", Verb: "import-clash", DryRun: true,
-			Summary: "replace proxies, groups and rules with a converted Clash/mihomo config; this computer's settings (mode, test URL, DNS, listen, ...) are kept unless --override names them",
-			Flags:   []FlagSpec{{Name: "file", Kind: KindString, Required: true, Usage: "Clash YAML, - for stdin"}, {Name: "override", Kind: KindStrings, Usage: "take this setting from the config instead of keeping this computer's: mode, test_url, dns.direct, dns.hosts, dns.policy, dns.proxy_server, fake_ip_filter or listeners (repeatable or comma-separated; listed in the result's settings)", Enum: profile.LocalKeys}},
+			Summary: "replace proxies, groups and rules with a converted Clash/mihomo config; this computer's settings (mode, test URL, DNS, listen, ...) are kept unless --override names them, and so are the rules you added (--keep-rules)",
+			Flags:   []FlagSpec{{Name: "file", Kind: KindString, Required: true, Usage: "Clash YAML, - for stdin"}, {Name: "override", Kind: KindStrings, Usage: "take this setting from the config instead of keeping this computer's: mode, test_url, dns.direct, dns.hosts, dns.policy, dns.proxy_server, fake_ip_filter or listeners (repeatable or comma-separated; listed in the result's settings)", Enum: profile.LocalKeys}, keepRulesFlag},
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				text, err := readInput(e, "file", "")
 				if err != nil {
 					return nil, err
 				}
-				return do[api.ClashImportResult](ctx, e, http.MethodPost, "/v1/profile/import-clash", api.ClashImport{YAML: text, DryRun: dry(e), Override: overrides(e)})
+				return do[api.ClashImportResult](ctx, e, http.MethodPost, "/v1/profile/import-clash", api.ClashImport{YAML: text, DryRun: dry(e), Override: overrides(e), KeepRules: keepRules(e)})
 			},
 			Human: func(w io.Writer, v any) {
 				r := v.(api.ClashImportResult)
@@ -3094,18 +3105,19 @@ func init() {
 				for _, d := range r.Dropped {
 					fmt.Fprintf(w, "dropped %s: %s\n", d.Item, d.Reason)
 				}
+				humanOwnRules(w, r)
 				humanImportSettings(w, r.Settings)
 			},
 		},
 		{
-			Noun: "sysproxy", Verb: "enable", Summary: "point the OS HTTP/HTTPS/SOCKS proxy at Linker (macOS, Windows)", DryRun: true,
+			Noun: "sysproxy", Verb: "enable", Summary: "point the OS HTTP/HTTPS/SOCKS proxy at Linker (macOS, Windows); on macOS this applies to every account on the computer", DryRun: true,
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				return do[api.Change](ctx, e, http.MethodPost, "/v1/system-proxy", api.SystemProxyRequest{Enabled: true, DryRun: dry(e)})
 			},
 			Human: humanChange,
 		},
 		{
-			Noun: "sysproxy", Verb: "disable", Summary: "turn the OS proxy off", DryRun: true,
+			Noun: "sysproxy", Verb: "disable", Summary: "turn the OS proxy off (on macOS for every account on the computer)", DryRun: true,
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				return do[api.Change](ctx, e, http.MethodPost, "/v1/system-proxy", api.SystemProxyRequest{Enabled: false, DryRun: dry(e)})
 			},
@@ -3215,6 +3227,9 @@ func humanStatus(w io.Writer, v any) {
 		sp := "off"
 		if s.SystemProxy.Enabled {
 			sp = "on → " + s.SystemProxy.Server
+			if s.SystemProxy.Other {
+				sp += " (another program's proxy, not Linker)"
+			}
 		}
 		fmt.Fprintf(w, "system proxy %s\n", sp)
 	}
@@ -3505,6 +3520,8 @@ func humanRules(w io.Writer, v any) {
 			fmt.Fprintf(w, "%3d  %s  (line %s is gone, using %s)\n", i, r.Line, r.Gone.Line, r.Gone.Using)
 		case r.Source == api.RuleSourceDevice:
 			fmt.Fprintf(w, "%3d  %s  (device)\n", i, r.Line)
+		case r.Own:
+			fmt.Fprintf(w, "%3d  %s  (yours)\n", i, r.Line)
 		default:
 			fmt.Fprintf(w, "%3d  %s\n", i, r.Line)
 		}

@@ -10,6 +10,22 @@ import Combine
 import Foundation
 import MediaPlayer
 
+/// 当前播放器条目的即时状态。两个「从当前位置」入口与时长刷新都只认这一份快照，
+/// 不再混用 ViewModel 缓存的 `duration` 与播放器位置，避免同章重取流时把旧时长配到新条目上。
+struct AudioBookCurrentItemSnapshot {
+    let itemStatus: AVPlayerItem.Status
+    let playerStatus: AVPlayer.Status
+    let timeControlStatus: AVPlayer.TimeControlStatus
+    let duration: TimeInterval
+    let position: TimeInterval
+    let isPlaybackBufferEmpty: Bool
+}
+
+private struct AudioBookCurrentPositionMarker {
+    let duration: TimeInterval
+    let position: TimeInterval
+}
+
 enum AudioPlaybackMode: String, CaseIterable, Identifiable {
     case listEndStop = "顺序播放"
     case listLoop = "列表循环"
@@ -65,6 +81,8 @@ final class AudioBookPlayerViewModel: ObservableObject {
     @Published private(set) var isLoadingChapters = false
     @Published private(set) var currentTime: TimeInterval = 0
     @Published private(set) var duration: TimeInterval = 0
+    /// 菜单显示用的就绪状态；点击时仍会从当前条目重新取值并完整校验。
+    @Published private(set) var canSetSkipFromCurrentPosition = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var accessFailure: SourceAccessFailure?
     @Published var playbackRate: Float = 1.0 {
@@ -107,6 +125,8 @@ final class AudioBookPlayerViewModel: ObservableObject {
     private var player: AVPlayer?
     private let playerFactory: (AVPlayerItem) -> AVPlayer
     private let playerItemFactory: (AVURLAsset) -> AVPlayerItem
+    /// 测试替身只替换 AVFoundation 即时状态；生产环境为 `nil`，始终读取当前 player / item。
+    private let currentItemSnapshotProvider: (() -> AudioBookCurrentItemSnapshot?)?
     private var playerItem: AVPlayerItem?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
@@ -129,8 +149,9 @@ final class AudioBookPlayerViewModel: ObservableObject {
     private var hasLeftPlayer: Bool { playbackState.hasLeftPlayer }
     private var isStarting = false
     private var hasReadResumeProgress = false
-    private var pendingResumeTime: TimeInterval?
-    private var isRestoringPosition = false
+    // 模块内可读写，供 ViewModel 回归测试构造「续播尚未完成 / seek 尚未完成」窗口。
+    var pendingResumeTime: TimeInterval?
+    var isRestoringPosition = false
     private var hasConfiguredAudioSession = false
     private var loadTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
@@ -151,6 +172,7 @@ final class AudioBookPlayerViewModel: ObservableObject {
         isPersistedBookshelfEntry: Bool = true,
         playerFactory: ((AVPlayerItem) -> AVPlayer)? = nil,
         playerItemFactory: ((AVURLAsset) -> AVPlayerItem)? = nil,
+        currentItemSnapshotProvider: (() -> AudioBookCurrentItemSnapshot?)? = nil,
         defaults: UserDefaults = .standard,
         playbackOwnership: PlaybackOwnership? = nil,
         backgroundKeepAlive: BackgroundPlaybackKeepAlive = BackgroundPlaybackKeepAlive(),
@@ -163,8 +185,9 @@ final class AudioBookPlayerViewModel: ObservableObject {
             ?? (playerFactory == nil ? .shared : PlaybackOwnership(notificationCenter: NotificationCenter()))
         self.bookID = bookID
         self.defaults = defaults
-        self.skipIntroSeconds = AudioChapterSkipPolicy.seconds(defaults.double(forKey: "audio.skipIntro." + bookID))
-        self.skipOutroSeconds = AudioChapterSkipPolicy.seconds(defaults.double(forKey: "audio.skipOutro." + bookID))
+        let skipSettings = AudioChapterSkipPolicy.load(bookID: bookID, defaults: defaults)
+        self.skipIntroSeconds = skipSettings.intro
+        self.skipOutroSeconds = skipSettings.outro
         self.bookTitle = bookTitle
         self.bookAuthor = bookAuthor
         self.bookCoverURL = bookCoverURL
@@ -180,6 +203,7 @@ final class AudioBookPlayerViewModel: ObservableObject {
         self.isPersistedBookshelfEntry = isPersistedBookshelfEntry
         self.playerFactory = playerFactory ?? { AVPlayer(playerItem: $0) }
         self.playerItemFactory = playerItemFactory ?? { AVPlayerItem(asset: $0) }
+        self.currentItemSnapshotProvider = currentItemSnapshotProvider
         // 朗读或视频开始出声时让路。
         let claim = playbackClaim
         ownershipObserver = self.playbackOwnership.observeOtherClaims(excluding: { claim }) { [weak self] in
@@ -245,6 +269,7 @@ final class AudioBookPlayerViewModel: ObservableObject {
         removePlayerObservers()
         player?.pause()
         isPlaying = false
+        refreshCurrentPositionMarkerAvailability()
         playbackOwnership.removeRemoteCommands(for: playbackClaim)
         if playbackOwnership.current == playbackClaim || playbackOwnership.current == nil {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -415,7 +440,7 @@ final class AudioBookPlayerViewModel: ObservableObject {
         if #available(iOS 16.1, *), playbackOwnership === PlaybackOwnership.shared {
             ListeningActivityController.shared.update(owner: playbackClaim, bookID: bookID, title: bookTitle,
                 state: .init(chapter: currentChapter.title, playing: isPlaying, elapsed: currentTime,
-                             duration: duration, rate: Double(playbackRate)))
+                             duration: nowPlayingDuration, rate: Double(playbackRate)))
         }
         loadNowPlayingArtworkIfNeeded()
         var info: [String: Any] = [
@@ -423,11 +448,21 @@ final class AudioBookPlayerViewModel: ObservableObject {
             MPMediaItemPropertyAlbumTitle: bookTitle,
             MPMediaItemPropertyArtist: bookAuthor ?? bookTitle,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPMediaItemPropertyPlaybackDuration: duration,
+            MPMediaItemPropertyPlaybackDuration: nowPlayingDuration,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? playbackRate : 0
         ]
         info[MPMediaItemPropertyArtwork] = nowPlayingArtwork
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /// 锁屏与后台控制把「片尾开始」当作本章终点，剩余时间才不会把即将跳过的片尾算进去。
+    /// 用户手动进入片尾后恢复完整时长；播放页内进度条始终保留完整章节，便于继续拖进片尾。
+    private var nowPlayingDuration: TimeInterval {
+        guard !didSkipTail,
+              let interval = AudioChapterSkipPolicy.interval(
+                duration: duration, intro: skipIntroSeconds, outro: skipOutroSeconds),
+              interval.upperBound < duration, currentTime < interval.upperBound else { return duration }
+        return interval.upperBound
     }
 
     private func loadNowPlayingArtworkIfNeeded() {
@@ -509,19 +544,28 @@ final class AudioBookPlayerViewModel: ObservableObject {
         player.playImmediately(atRate: playbackRate)
         isPlaying = true
         updateNowPlayingInfo()
+        refreshCurrentPositionMarkerAvailability()
     }
 
     func start() async {
         guard !Task.isCancelled, !hasLeftPlayer, !isStarting, player == nil, !isLoadingURL else { return }
         isStarting = true
-        defer { isStarting = false }
+        canSetSkipFromCurrentPosition = false
+        defer {
+            isStarting = false
+            refreshCurrentPositionMarkerAvailability()
+        }
         errorMessage = nil
         accessFailure = nil
         let requestedChapterID = currentChapter.id
         var didMatchRequestedChapter = true
         if chapters.count <= 1, let chapterListLoader {
             isLoadingChapters = true
-            defer { isLoadingChapters = false }
+            canSetSkipFromCurrentPosition = false
+            defer {
+                isLoadingChapters = false
+                refreshCurrentPositionMarkerAvailability()
+            }
             do {
                 let loaded = try await chapterListLoader()
                 guard !Task.isCancelled, !hasLeftPlayer, currentChapter.id == requestedChapterID else { return }
@@ -616,6 +660,7 @@ final class AudioBookPlayerViewModel: ObservableObject {
         duration = 0
         errorMessage = nil
         accessFailure = nil
+        canSetSkipFromCurrentPosition = false
         // pausePlayback 会交还保活；换章取流期间没有声音，必须重新申请。
         sustainBackgroundGapIfNeeded()
         Task { [weak self] in
@@ -700,13 +745,119 @@ final class AudioBookPlayerViewModel: ObservableObject {
         player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))
         currentTime = clamped
         updateNowPlayingInfo()
+        refreshCurrentPositionMarkerAvailability()
     }
 
+    /// 预设与「关闭」沿用 PR #177 原有语义：只保存配置，不 seek 当前章；
+    /// 播放器有有限位置时，按当前展示时长重算「用户是否主动停在片尾」。
     func setSkipTimes(intro: Double, outro: Double) {
-        skipIntroSeconds = AudioChapterSkipPolicy.seconds(intro)
-        skipOutroSeconds = AudioChapterSkipPolicy.seconds(outro)
-        defaults.set(skipIntroSeconds, forKey: "audio.skipIntro." + bookID)
-        defaults.set(skipOutroSeconds, forKey: "audio.skipOutro." + bookID)
+        persistSkipTimes(intro: intro, outro: outro)
+        if let player {
+            let position = player.currentTime().seconds
+            if position.isFinite {
+                didSkipTail = AudioChapterSkipPolicy.tailHandledAfterSeek(
+                    to: max(0, position), duration: duration,
+                    intro: skipIntroSeconds, outro: skipOutroSeconds)
+            }
+        }
+        updateNowPlayingInfo()
+        refreshCurrentPositionMarkerAvailability()
+    }
+
+    /// 两个「当前位置」入口专用：时长与位置都来自点击时重新校验通过的当前 readyToPlay 条目。
+    private func applySkipTimes(
+        intro: Double,
+        outro: Double,
+        marker: AudioBookCurrentPositionMarker
+    ) {
+        persistSkipTimes(intro: intro, outro: outro)
+        duration = marker.duration
+        didSkipTail = AudioChapterSkipPolicy.tailHandledAfterSeek(
+            to: marker.position, duration: marker.duration,
+            intro: skipIntroSeconds, outro: skipOutroSeconds)
+        updateNowPlayingInfo()
+        refreshCurrentPositionMarkerAvailability()
+    }
+
+    private func persistSkipTimes(intro: Double, outro: Double) {
+        let settings = AudioChapterSkipPolicy.Settings(
+            intro: AudioChapterSkipPolicy.seconds(intro),
+            outro: AudioChapterSkipPolicy.seconds(outro)
+        )
+        skipIntroSeconds = settings.intro
+        skipOutroSeconds = settings.outro
+        AudioChapterSkipPolicy.save(settings, bookID: bookID, defaults: defaults)
+    }
+
+    /// 当前 player / item 的即时快照。生产环境要求 ViewModel 持有的 item 仍是 player 的当前条目；
+    /// 测试可注入替身覆盖 AVFoundation 的状态组合，但不会绕过 ViewModel 自身的加载、续播与失败状态。
+    private func currentItemSnapshot() -> AudioBookCurrentItemSnapshot? {
+        if let currentItemSnapshotProvider {
+            return currentItemSnapshotProvider()
+        }
+        guard let player, let item = playerItem, player.currentItem === item else { return nil }
+        return AudioBookCurrentItemSnapshot(
+            itemStatus: item.status,
+            playerStatus: player.status,
+            timeControlStatus: player.timeControlStatus,
+            duration: item.duration.seconds,
+            position: player.currentTime().seconds,
+            isPlaybackBufferEmpty: item.isPlaybackBufferEmpty
+        )
+    }
+
+    /// 把已观测到的当前条目时长写回展示值；这不改变「从当前位置」的就绪判定，
+    /// 后者仍只接受当前 readyToPlay 条目的即时时长与位置。
+    func applyCurrentItemSnapshot(_ snapshot: AudioBookCurrentItemSnapshot) {
+        if snapshot.duration.isFinite, snapshot.duration > 0 {
+            duration = snapshot.duration
+        }
+        refreshCurrentPositionMarkerAvailability()
+    }
+
+    /// 两个「当前位置」入口共用的唯一就绪判定。暂停与播放都允许；加载、缓冲、续播恢复、
+    /// 失败、条目替换中以及任何无效时长 / 位置都拒绝。
+    private func currentPositionMarker() -> AudioBookCurrentPositionMarker? {
+        guard !hasLeftPlayer, !isStarting, !isLoadingURL,
+              pendingResumeTime == nil, !isRestoringPosition,
+              errorMessage == nil, accessFailure == nil,
+              let snapshot = currentItemSnapshot(),
+              snapshot.itemStatus == .readyToPlay,
+              snapshot.playerStatus == .readyToPlay,
+              snapshot.timeControlStatus != .waitingToPlayAtSpecifiedRate,
+              !snapshot.isPlaybackBufferEmpty,
+              snapshot.duration.isFinite, snapshot.duration > 0,
+              snapshot.position.isFinite, snapshot.position >= 0 else { return nil }
+        return AudioBookCurrentPositionMarker(duration: snapshot.duration, position: snapshot.position)
+    }
+
+    /// 刷新菜单项显示状态。点击入口不会信任这里的旧值，而是再次调用 `currentPositionMarker()`。
+    func refreshCurrentPositionMarkerAvailability() {
+        let isAvailable = currentPositionMarker() != nil
+        if canSetSkipFromCurrentPosition != isAvailable {
+            canSetSkipFromCurrentPosition = isAvailable
+        }
+    }
+
+    func setIntroFromCurrentPosition() {
+        // 菜单显示后状态可能变化，因此点击时必须重新读取当前条目并完整校验。
+        // 未就绪时静默返回：不保存、不 seek，也不覆盖已有片头片尾配置。
+        guard let marker = currentPositionMarker(),
+              let intro = AudioChapterSkipPolicy.introSeconds(at: marker.position) else {
+            refreshCurrentPositionMarkerAvailability()
+            return
+        }
+        applySkipTimes(intro: intro, outro: skipOutroSeconds, marker: marker)
+    }
+
+    func setOutroFromCurrentPosition() {
+        guard let marker = currentPositionMarker(),
+              let outro = AudioChapterSkipPolicy.outroSeconds(
+                at: marker.position, duration: marker.duration) else {
+            refreshCurrentPositionMarkerAvailability()
+            return
+        }
+        applySkipTimes(intro: skipIntroSeconds, outro: outro, marker: marker)
     }
 
     func setRate(_ rate: Float) {
@@ -933,6 +1084,7 @@ final class AudioBookPlayerViewModel: ObservableObject {
         isLoadingURL = true
         errorMessage = nil
         accessFailure = nil
+        canSetSkipFromCurrentPosition = false
         let chapter = currentChapter
         let context = bookContext(for: chapter)
         let nextURL = nextChapter()?.url
@@ -961,6 +1113,7 @@ final class AudioBookPlayerViewModel: ObservableObject {
                 self.isLoadingURL = false
                 self.accessFailure = SourceAccessFailure.from(error)
                 self.errorMessage = error.localizedDescription
+                self.refreshCurrentPositionMarkerAvailability()
                 self.releaseBackgroundGapSustain()
             }
         }
@@ -1009,16 +1162,18 @@ final class AudioBookPlayerViewModel: ObservableObject {
         hasAppliedIntro = false
         didSkipTail = false
         isLoadingURL = false
+        refreshCurrentPositionMarkerAvailability()
 
         statusObservation = item.observe(\.status, options: [.new]) { [weak self, weak newPlayer] item, _ in
             Task { @MainActor in
                 guard let self, let newPlayer, self.playerItem == item, self.player === newPlayer else { return }
+                if item.status == .readyToPlay, let snapshot = self.currentItemSnapshot() {
+                    self.applyCurrentItemSnapshot(snapshot)
+                } else {
+                    self.refreshCurrentPositionMarkerAvailability()
+                }
                 switch item.status {
                 case .readyToPlay:
-                    let seconds = item.duration.seconds
-                    if seconds.isFinite, seconds > 0 {
-                        self.duration = seconds
-                    }
                     self.applyInitialPositionIfReady()
                     self.isLoadingURL = false
                     self.startPlayerPlaybackAutomatically()
@@ -1047,8 +1202,11 @@ final class AudioBookPlayerViewModel: ObservableObject {
                 if self.pendingResumeTime == nil, !self.isRestoringPosition {
                     self.currentTime = max(0, time.seconds)
                 }
-                let duration = item.duration.seconds
-                if duration.isFinite, duration > 0 { self.duration = duration }
+                if let snapshot = self.currentItemSnapshot() {
+                    self.applyCurrentItemSnapshot(snapshot)
+                } else {
+                    self.refreshCurrentPositionMarkerAvailability()
+                }
                 self.refreshAudiobookGapSustain()
                 self.applyInitialPositionIfReady()
                 self.updateNowPlayingInfo()
@@ -1109,6 +1267,7 @@ final class AudioBookPlayerViewModel: ObservableObject {
             let status = player.timeControlStatus
             Task { @MainActor [weak self] in
                 guard let self, self.player === player else { return }
+                self.refreshCurrentPositionMarkerAvailability()
                 if status == .waitingToPlayAtSpecifiedRate, self.playbackState.canAutoPlay {
                     self.sustainBackgroundGapIfNeeded()
                 } else if status == .playing {
@@ -1154,17 +1313,22 @@ final class AudioBookPlayerViewModel: ObservableObject {
         let position = duration > 0 ? min(duration, requested) : requested
         let needsSeek = pendingResumeTime != nil || currentTime < intro
         pendingResumeTime = nil
-        guard needsSeek, position > 0 else { return }
+        guard needsSeek, position > 0 else {
+            refreshCurrentPositionMarkerAvailability()
+            return
+        }
         currentTime = position
         didSkipTail = AudioChapterSkipPolicy.tailHandledAfterSeek(
             to: position, duration: duration, intro: skipIntroSeconds, outro: skipOutroSeconds)
         isRestoringPosition = true
+        refreshCurrentPositionMarkerAvailability()
         player.seek(to: CMTime(seconds: position, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item] _ in
             Task { @MainActor in
                 guard let self, let item, self.playerItem === item else { return }
                 self.isRestoringPosition = false
                 self.updateNowPlayingInfo()
+                self.refreshCurrentPositionMarkerAvailability()
                 self.startPlayerPlaybackAutomatically()
             }
         }
@@ -1212,6 +1376,7 @@ final class AudioBookPlayerViewModel: ObservableObject {
         pausePlayback(preservingIntent: true)
         isLoadingURL = false
         errorMessage = message
+        refreshCurrentPositionMarkerAvailability()
     }
 
     private func pausePlayback(preservingIntent: Bool = false) {
@@ -1219,6 +1384,7 @@ final class AudioBookPlayerViewModel: ObservableObject {
         player?.pause()
         isPlaying = false
         updateNowPlayingInfo()
+        refreshCurrentPositionMarkerAvailability()
         scheduleProgressSave()
         releaseBackgroundGapSustain()
     }

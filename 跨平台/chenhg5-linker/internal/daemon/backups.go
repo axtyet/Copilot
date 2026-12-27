@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,6 +29,10 @@ type restorePreview struct {
 	Source   string
 	Fetched  map[string]*subCache
 }
+
+// restoreFromFile is the Source of restoring a backup file, not one of this
+// computer's recovery points.
+const restoreFromFile = "before backup import"
 
 func (s *Service) backupStore() backup.Store {
 	return backup.Store{Dir: filepath.Join(s.home, "backups")}
@@ -359,7 +362,7 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 	}
 	var d *backup.Document
 	var err error
-	source := "before backup import"
+	source := restoreFromFile
 	if req.BackupID != "" {
 		d, err = s.readBackupDoc(req.BackupID)
 		source = "before rollback"
@@ -450,16 +453,9 @@ func (s *Service) writeStateLocked() error {
 	if err != nil {
 		return err
 	}
-	path := s.statePath()
-	temp := filepath.Join(s.home, ".restore-state-"+backup.ID())
-	if err = backup.WriteFile(temp, b); err != nil {
-		return err
-	}
-	if err = os.Rename(temp, path); err != nil {
-		os.Remove(temp)
-		return err
-	}
-	return nil
+	// Never in place: Linker may end at any moment, and a file cut short
+	// loses every setting at the next start.
+	return writeFileSynced(s.statePath(), b)
 }
 func (s *Service) RestoreBackup(req api.RestoreRequest) (result api.RestoreResult, retErr error) {
 	defer func() { result.WarningDetails = backupMessages(result.Warnings) }()
@@ -517,6 +513,11 @@ func (s *Service) RestoreBackup(req api.RestoreRequest) (result api.RestoreResul
 	s.restoring = true
 	ch, applyErr := s.apply(v.Profile, false, sum(api.SumRestored, "configuration restored"))
 	s.restoring = false
+	if ch.Applied && v.Source == restoreFromFile {
+		// It may come from another computer: which of its rules an import
+		// brought there is not known here.
+		s.setImportedRules(nil)
+	}
 	if !ch.Applied && v.Modules != nil {
 		s.swapModules(oldMetas, oldMods)
 		s.layerFixup()

@@ -74,21 +74,45 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // 注意：入口 `index.html` 不进 precache。旧配置把它打进 precache（CacheFirst），
+        // 旧 SW 会用缓存的 index.html + 旧 hashed js 长期挡住新版本；入口 HTML 改由下面的
+        // 导航 NetworkFirst 规则处理（在线先取网络、离线回退缓存壳）。
         globPatterns: [
-          "index.html",
           "manifest.webmanifest",
           "assets/*.js",
           "assets/*.css",
           "*.png",
           "*.svg",
         ],
-        navigateFallback: "index.html",
-        navigateFallbackDenylist: [/^\/api/, /^\/account\/unhuman/, /^\/zhihu-verify-proxy/],
+        // 不再设 navigateFallback：它会把 index.html 强制拉回 precache；离线 SPA 壳由
+        // 导航 NetworkFirst 缓存兜底（在线访问过的壳会进 krss-html-shell）。
+        // 显式置空覆盖 vite-plugin-pwa 的默认值 `index.html`（不写会被默认值回填）。
+        navigateFallback: null,
         cleanupOutdatedCaches: true,
         // Workaround for Chrome 143+ ServiceWorkerAutoPreload regression (chromium #466790291)
         // Opt out of auto-preload by routing all requests through fetch-event
         importScripts: ["sw-preload-fix.js"],
         runtimeCaching: [
+          {
+            // 文档导航（HTML 入口）NetworkFirst：在线刷新 / 重开先取最新 index.html，
+            // 离线才回退缓存壳；规则排在最前，优先于静态资源与图片缓存。
+            urlPattern: ({ request, url, sameOrigin }) =>
+              sameOrigin &&
+              request.mode === "navigate" &&
+              !/^\/(api|account\/unhuman|zhihu-verify-proxy)(\/|$)/.test(url.pathname),
+            handler: "NetworkFirst",
+            options: {
+              cacheName: "krss-html-shell",
+              networkTimeoutSeconds: 3,
+              expiration: {
+                maxEntries: 10,
+                maxAgeSeconds: 60 * 60 * 24 * 7,
+              },
+              cacheableResponse: {
+                statuses: [200],
+              },
+            },
+          },
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
             handler: "CacheFirst",

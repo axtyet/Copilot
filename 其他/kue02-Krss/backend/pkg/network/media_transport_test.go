@@ -3,7 +3,6 @@ package network
 import (
 	"context"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -15,8 +14,7 @@ import (
 // 必修2：媒体档 transport 必须是长连接 + 只限响应头超时（不是整请求超时）。
 func TestNewMediaTransport_KeepAliveAndHeaderTimeout(t *testing.T) {
 	f := NewClientFactory(&mockProvider{ipStack: "default"}, &mockProvider{})
-	dial := func(ctx context.Context, network, addr string) (net.Conn, error) { return nil, nil }
-	tr := f.newMediaTransport(dial, "", 7*time.Second)
+	tr := f.newMediaTransport("default", "", 7*time.Second)
 
 	require.False(t, tr.DisableKeepAlives, "媒体档必须复用长连接")
 	require.Equal(t, 7*time.Second, tr.ResponseHeaderTimeout, "只限首字节")

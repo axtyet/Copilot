@@ -117,6 +117,9 @@ type Config struct {
 	// InstallUpdate installs a downloaded, verified release file and
 	// restarts the app (the app sets it).
 	InstallUpdate func(path string) error
+	// Shared: the app is installed for every account of the computer;
+	// updates and going back ask for administrator rights (the app sets it).
+	Shared SharedInstall
 	// NoUpdates, when set, says why this build does not look for updates
 	// (a preview build).
 	NoUpdates string
@@ -178,6 +181,10 @@ type state struct {
 	// HideMenuBarSpeed: the app's menu-bar icon shows no speed (an app
 	// preference, so not in the profile).
 	HideMenuBarSpeed bool `json:"hide_menu_bar_speed,omitempty"`
+	// MenuBarSpeedOnly: on macOS, the speed without the icon.
+	MenuBarSpeedOnly bool `json:"menu_bar_speed_only,omitempty"`
+	// MenuBarSpeedOneLine: on macOS, that speed on one line, not two.
+	MenuBarSpeedOneLine bool `json:"menu_bar_speed_one_line,omitempty"`
 	// ShowAtLogin: opened at login, the app shows its window (by default
 	// it starts silently in the tray). LightweightWindow: closing the
 	// window frees it. App preferences, so not in the profile.
@@ -266,9 +273,13 @@ type Service struct {
 	builtDeviceFallback map[string][]string // last build; nil with native MAC capture
 	runDeviceFallback   map[string][]string // only committed after a successful start
 	builtDeviceNetwork  string
-	runDeviceNetwork    string
-	deviceFallbackAt    time.Time // successful start or fallback refresh, guarded by mu
-	readNeighbors       func() (map[netip.Addr]string, error)
+	// builtTUNIPv4Only and runTUNIPv4Only: whether the config built last,
+	// and the one running, leave the tunnel without IPv6 (tunIPv4Only).
+	builtTUNIPv4Only bool
+	runTUNIPv4Only   bool
+	runDeviceNetwork string
+	deviceFallbackAt time.Time // successful start or fallback refresh, guarded by mu
+	readNeighbors    func() (map[netip.Addr]string, error)
 	// listLAN lists this computer's addresses on its networks (nil: the
 	// real interfaces, lanInterfaceAddrs); tests set their own.
 	listLAN func() ([]api.LANAddress, error)
@@ -304,6 +315,7 @@ type Service struct {
 	dockHook      func(hide bool)
 	helperSetup   api.HelperSetup
 	installUpdate func(path string) error
+	shared        SharedInstall
 	// rollingBack: one POST /v1/update/rollback at a time.
 	rollingBack sync.Mutex
 	// gatewayOn mirrors prof.GatewayOn() for readers that do not hold mu
@@ -366,6 +378,11 @@ type Service struct {
 	netRead  func(context.Context) (netinfo.Snapshot, error)
 	// netChanged carries NetworkChanged to WatchNetwork on phones.
 	netChanged chan struct{}
+	// resetMu guards coreUpAt (when the core last started) and lastReset
+	// (when resetCoreNetwork last ended open connections).
+	resetMu   sync.Mutex
+	coreUpAt  time.Time
+	lastReset time.Time
 	// platform is Config.Platform.
 	platform string
 	netOv    netOverlay
@@ -374,6 +391,7 @@ type Service struct {
 	lanGW lanGatewayRun
 	// App block (appblock.go): the firewall, and test seams.
 	abFW          appblock.Firewall
+	ks            killSwitch // the kill switch as last set (killswitch.go)
 	abSilent      func() bool
 	abScan        func(folder string) ([]string, error)
 	abExists      func(path string) bool
@@ -484,7 +502,9 @@ type Service struct {
 	bg background
 
 	restorePreviews map[string]restorePreview
-	restoring       bool // guarded by mu; selections are supplied by a confirmed restore
+	imported        *importedRules // which rules imports brought (ownrules.go); nil: cannot tell; guarded by mu
+	importOwn       *ownRules      // guarded by mu; the change being applied is an import (applyConfig takes it)
+	restoring       bool           // guarded by mu; selections are supplied by a confirmed restore
 	mu              sync.Mutex
 	prof            *profile.Profile
 	rev             string
@@ -579,7 +599,7 @@ func New(cfg Config) (*Service, error) {
 	if cfg.Core == nil {
 		return nil, errors.New("daemon: no core")
 	}
-	s := &Service{collectNetwork: cfg.NetworkAudit, home: cfg.Home, appExe: cfg.AppExe, installHelper: cfg.InstallHelper, helperReg: cfg.HelperRegistration, helperApprove: cfg.OpenHelperApproval, helperSetup: cfg.HelperSetup, installUpdate: cfg.InstallUpdate,
+	s := &Service{collectNetwork: cfg.NetworkAudit, home: cfg.Home, appExe: cfg.AppExe, installHelper: cfg.InstallHelper, helperReg: cfg.HelperRegistration, helperApprove: cfg.OpenHelperApproval, helperSetup: cfg.HelperSetup, installUpdate: cfg.InstallUpdate, shared: cfg.Shared,
 		noUpdates: cfg.NoUpdates, server: cfg.Server, updateAPI: cfg.UpdateAPI, core: cfg.Core, sys: cfg.SystemProxy, http: cfg.HTTPClient, subs: map[string]*subCache{}, logs: newLogRing(),
 		secrets: cfg.Secrets}
 	if cfg.ClaudeCode != "" {
@@ -679,8 +699,11 @@ func New(cfg Config) (*Service, error) {
 		if err := p.Save(s.profilePath()); err != nil {
 			return nil, err
 		}
+		s.setImportedRules(&importedRules{Rules: map[string]int{}}) // nothing imported yet
 	case err != nil:
 		return nil, err
+	default:
+		s.loadImportedRules()
 	}
 	if migrateAutoGroups(p) {
 		// Linker's own automatic groups now choose per destination.
@@ -692,7 +715,13 @@ func New(cfg Config) (*Service, error) {
 	s.gatewayOn.Store(p.GatewayOn())
 	s.rev = revision(p)
 	if b, err := os.ReadFile(s.statePath()); err == nil {
-		_ = json.Unmarshal(b, &s.st)
+		if err := json.Unmarshal(b, &s.st); err != nil {
+			// The next save would replace it: keep what is there.
+			log.Printf("read settings: %v; the file is kept as state.json.broken", err)
+			if err := replaceFile(s.statePath(), s.statePath()+".broken"); err != nil {
+				log.Printf("read settings: %v", err)
+			}
+		}
 		// A choice saved for a group that now picks by itself (Linker's
 		// Auto, once a speed-picked select group) is dropped.
 		if s.st.Selected != nil {
@@ -735,8 +764,9 @@ func (s *Service) saveState() {
 	if s.home == "" {
 		return
 	}
-	b, _ := json.MarshalIndent(s.st, "", "  ")
-	_ = os.WriteFile(s.statePath(), b, 0o600)
+	if err := s.writeStateLocked(); err != nil {
+		log.Printf("save settings: %v", err)
+	}
 }
 
 func (s *Service) loadSub(name string) *subCache {
@@ -773,7 +803,7 @@ func (s *Service) saveSub(name string, c *subCache) error {
 		return err
 	}
 	s.updateLogSecrets()
-	return os.WriteFile(s.subPath(name), b, 0o600)
+	return writeFileSynced(s.subPath(name), b)
 }
 
 func (s *Service) subNodes(name string) []node.Node { return s.loadSub(name).Nodes }
@@ -852,7 +882,8 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 	s.lanGW.plan = s.lanGatewayPlanFor(p)
 	s.lanBound = s.lanAuthAddrs(p)
 	s.lanSources = s.lanSourcePrefixes(p)
-	res, err := compile.SingBox(r, compile.Options{Platform: platform, SelfUID: s.selfUID(), LANAddrs: s.lanBound, LANSources: s.lanSources, LANGateway: lanGatewayOptions(s.lanGW.plan), TUNName: s.appBlockTUNName(p), Network: s.buildNetwork(), Selected: sel, CacheFile: s.cachePath(), Controller: ctrl, Secret: s.secret, RuleSetFiles: files, TUNIPv4Only: !s.mobile() && (!systemHasIPv6() || s.tunNoIPv6), TUNDNS: tunDNSListen,
+	s.builtTUNIPv4Only = s.tunIPv4Only()
+	res, err := compile.SingBox(r, compile.Options{Platform: platform, SelfUID: s.selfUID(), LANAddrs: s.lanBound, LANSources: s.lanSources, LANGateway: lanGatewayOptions(s.lanGW.plan), TUNName: s.appBlockTUNName(p), Network: s.buildNetwork(), Selected: sel, CacheFile: s.cachePath(), Controller: ctrl, Secret: s.secret, RuleSetFiles: files, TUNIPv4Only: s.builtTUNIPv4Only, TUNDNS: tunDNSListen,
 		// LINKER_CORE_LOG (e.g. debug) raises the core's log level for
 		// troubleshooting; in enhanced mode the log is the helper's.
 		LogLevel: os.Getenv("LINKER_CORE_LOG"), DeviceMACFallback: deviceFallback,
@@ -955,6 +986,11 @@ func (s *Service) apply(p *profile.Profile, dry bool, sm summary) (api.Change, e
 }
 
 func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupReason string) (api.Change, error) {
+	own := s.importOwn
+	s.importOwn = nil
+	if !dry {
+		defer s.syncKillSwitchLocked() // enhanced mode or the kill switch may have changed
+	}
 	clearRestoredMarks(p)
 	// The new profile may bring other network policies: build with the
 	// overlay it gives, and keep that only if the change is applied.
@@ -1004,6 +1040,12 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 		s.netOv = prevOv
 		return api.Change{}, errorf(api.CodeInternal, "", "save profile: %v", err)
 	}
+	switch {
+	case own != nil:
+		s.recordImport(p, *own)
+	case !s.restoring:
+		s.rulesChanged(p)
+	}
 	s.prof, s.rev, s.warnings = p, ch.Revision, res.Warnings
 	s.updateLogSecrets()
 	s.gatewayOn.Store(p.GatewayOn())
@@ -1032,6 +1074,9 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 			s.lastErr = err.Error()
 			if safe {
 				return s.stopUnbuilt(ch, err)
+			}
+			if e := tunOtherAccount(err); e != nil {
+				return ch, e
 			}
 			return ch, actFirst(errorf(api.CodeUnavailable, "the profile was saved; run `linker core start` after fixing the cause", "reload: %v", err))
 		}
@@ -1115,6 +1160,27 @@ func unbuiltWarning(cause error) string {
 
 // mobile reports whether the daemon runs inside a phone app.
 func (s *Service) mobile() bool { return compile.Mobile(s.platform) }
+
+// tunIPv4Only reports whether the tunnel goes without an IPv6 address. A
+// computer: when it has no IPv6, or would not give the interface an IPv6
+// address. Android: when the phone's network has no global IPv6 address
+// (#520). With an IPv6 address on the VPN, Android tells apps IPv6 works
+// and they connect to IPv6 addresses, which DIRECT cannot reach from such
+// a network: the app sees its connection accepted, then dropped, and does
+// not fall back to IPv4. Without one, Android refuses IPv6 to the apps at
+// once (a VPN that sets up no IPv6 blocks it), as when Linker is off, and
+// they use IPv4. The VPN is rebuilt when the network gains or loses IPv6
+// (onNetworkLocked). Until the network is known, the tunnel keeps IPv6.
+func (s *Service) tunIPv4Only() bool {
+	if !s.mobile() {
+		return !systemHasIPv6() || s.tunNoIPv6
+	}
+	if s.platform != PlatformAndroid {
+		return false
+	}
+	n, known := s.Network()
+	return known && n.Online() && !n.GlobalIPv6()
+}
 
 // switcher is a core that can run in the Linker Helper (core/dual).
 type switcher interface {
@@ -1373,6 +1439,8 @@ func (s *Service) Status() api.Status {
 	st.RuleData = s.ruleDataState(running)
 	if issue := portIssue(s.lastErr, s.prof); issue != nil {
 		st.LastErrorCode, st.LastErrorArgs = api.ReasonPortBusy, map[string]string{"addr": issue.Listen}
+	} else {
+		st.LastErrorCode = vpnReason(s.lastErr)
 	}
 	if r, err := s.resolve(s.prof); err == nil {
 		st.Nodes = len(r.Nodes)
@@ -1380,6 +1448,10 @@ func (s *Service) Status() api.Status {
 		if slices.ContainsFunc(st.Sources, func(x api.LineSource) bool { return x.ID == s.prof.LinesFrom }) {
 			st.LinesFrom = s.prof.LinesFrom
 		}
+	}
+	if sp != nil && sp.Enabled {
+		host, port, err := s.listenHostPort()
+		sp.Other = err == nil && !sameProxyServer(sp.Server, host, port)
 	}
 	st.SystemProxy = sp
 	st.Groups, _ = s.groupsFrom(running, live, liveErr)
@@ -1415,7 +1487,11 @@ func (s *Service) Status() api.Status {
 func (s *Service) Start(req api.StartRequest) (api.Change, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.startLocked(req)
+	ch, err := s.startLocked(req)
+	if !req.DryRun {
+		s.syncKillSwitchLocked()
+	}
+	return ch, err
 }
 
 // startLocked is Start. Callers hold s.mu.
@@ -1442,6 +1518,9 @@ func (s *Service) startLocked(req api.StartRequest) (api.Change, error) {
 	if err := s.startCore(cfg); err != nil {
 		s.lastErr = err.Error()
 		s.startIssue = nil
+		if e := tunOtherAccount(err); e != nil {
+			return api.Change{}, e
+		}
 		hint := "check that remote rule sets can be downloaded"
 		e := errorf(api.CodeUnavailable, hint, "%v", err)
 		if issue := portIssue(err.Error(), s.prof); issue != nil {
@@ -1475,6 +1554,14 @@ func (s *Service) startLocked(req api.StartRequest) (api.Change, error) {
 				e.Details = append(e.Details, "free: "+issue.FreeListen)
 			}
 		}
+		switch vpnReason(err.Error()) {
+		case api.ReasonVPNDenied:
+			e.Suggestion = "start again and allow the VPN when the phone asks"
+			reason(actFirst(e), api.ReasonVPNDenied)
+		case api.ReasonVPNTimeout:
+			e.Suggestion = "turn off other VPN apps, then start again"
+			reason(actFirst(e), api.ReasonVPNTimeout)
+		}
 		return api.Change{}, e
 	}
 	s.lastErr = ""
@@ -1497,6 +1584,18 @@ func (s *Service) startLocked(req api.StartRequest) (api.Change, error) {
 	}
 	s.saveState()
 	return ch, nil
+}
+
+// vpnReason is the reason code of a start that failed because the phone's
+// VPN did not come up, or "".
+func vpnReason(text string) string {
+	switch core.VPNFailure(text) {
+	case core.ErrVPNDenied:
+		return api.ReasonVPNDenied
+	case core.ErrVPNTimeout:
+		return api.ReasonVPNTimeout
+	}
+	return ""
 }
 
 // currentStartIssue is the last start's known problem while it still
@@ -1575,6 +1674,7 @@ func (s *Service) stopCoreLocked() (proxyOff bool, perr, err error) {
 	s.st.Running = false
 	s.hrec = helperRecovery{} // stopped on purpose: nothing to reconnect
 	s.saveState()
+	s.syncKillSwitchLocked() // stopped on purpose: lifted
 	return proxyOff, perr, err
 }
 
@@ -1634,6 +1734,7 @@ func (s *Service) Resume() error {
 		s.saveState()
 	}
 	s.repairDeadProxyLocked()
+	s.syncKillSwitchLocked() // holds while the core could not start; lifts one nobody wants
 	s.mu.Unlock()
 	return err
 }
@@ -1878,9 +1979,13 @@ func (s *Service) ImportClash(req api.ClashImport) (api.ClashImportResult, error
 	}
 	// Lines a subscription serves are not copied: a provider's config
 	// carries them inline, and the copy would be listed twice.
-	folded, _, _ := s.foldDuplicates(p, nil)
+	brings := len(p.Rules)
+	own := s.keepOwnRules(s.prof, p, req.KeepRules)
+	folded, renamed, _ := s.foldDuplicates(p, nil)
+	own.follow(renamed)
 	off := s.fitOverrides(p)
 	before := s.prof
+	s.importOwn = &own
 	ch, err := s.applyConfig(p, req.DryRun, sum(api.SumProfileClash, "profile replaced from Clash config"), "before Clash import")
 	if err != nil {
 		return api.ClashImportResult{}, err
@@ -1894,7 +1999,7 @@ func (s *Service) ImportClash(req api.ClashImport) (api.ClashImportResult, error
 	if ch.Applied && len(added) > 0 {
 		s.kickUpdates() // fetch the new subscriptions now, not at the next tick
 	}
-	res := api.ClashImportResult{Change: ch, Proxies: len(p.Proxies), Groups: len(p.Groups), Rules: len(p.Rules), Dropped: warns, SubscriptionsJoin: joined, SubscriptionsAdded: added, InSubscription: folded, MainGroup: mainGroupOf(p), Settings: settings,
+	res := api.ClashImportResult{Change: ch, Proxies: len(p.Proxies), Groups: len(p.Groups), Rules: brings, Dropped: warns, SubscriptionsJoin: joined, SubscriptionsAdded: added, InSubscription: folded, MainGroup: mainGroupOf(p), Settings: settings,
 		Replaces: api.ClashReplaced{Proxies: len(before.Proxies), Groups: len(before.Groups), Rules: len(before.Rules)}}
 	for _, e := range p.Proxies {
 		if n, err := e.Resolve(); err == nil {
@@ -1904,6 +2009,7 @@ func (s *Service) ImportClash(req api.ClashImport) (api.ClashImportResult, error
 	for _, g := range p.Groups {
 		res.GroupNames = append(res.GroupNames, g.Name)
 	}
+	own.report(&res)
 	res.Overrides = s.keptOverrides(p, off)
 	return res, nil
 }
@@ -2392,7 +2498,7 @@ func (s *Service) Test(ctx context.Context, req api.TestRequest) (api.TestResult
 		return api.TestResult{}, errorf(api.CodeInvalid, "", "%v", err)
 	}
 	if !s.core.Running() {
-		return api.TestResult{}, actFirst(errorf(api.CodeUnavailable, "run `linker core start` first", "core is not running"))
+		return api.TestResult{}, reason(actFirst(errorf(api.CodeUnavailable, "run `linker core start` first", "core is not running")), api.ReasonCoreNotRunning)
 	}
 	names := req.Names
 	if req.Group != "" {
@@ -2463,7 +2569,7 @@ func (s *Service) ProbeGroup(ctx context.Context, req api.GroupProbeRequest) (ap
 		return api.GroupProbe{}, errorf(api.CodeBadRequest, "e.g. --dest example.com:443", "dest %q: want host:port", req.Dest)
 	}
 	if !s.core.Running() {
-		return api.GroupProbe{}, actFirst(errorf(api.CodeUnavailable, "run `linker core start` first", "core is not running"))
+		return api.GroupProbe{}, reason(actFirst(errorf(api.CodeUnavailable, "run `linker core start` first", "core is not running")), api.ReasonCoreNotRunning)
 	}
 	p, ok := s.core.(core.GroupProber)
 	if !ok {
@@ -3037,6 +3143,9 @@ func (s *Service) UpdateSubscriptions(ctx context.Context, names []string) ([]ap
 			if err := s.saveSub(res.Name, c); err != nil {
 				return results, errorf(api.CodeInternal, "", "%v", err)
 			}
+		} else if errors.Is(ctx.Err(), context.Canceled) {
+			// Linker quit or the caller left during the update: that says
+			// nothing about the provider, and is no failure to count.
 		} else {
 			// Keep the cached nodes; remember the failure for backing off.
 			old := s.loadSub(res.Name)

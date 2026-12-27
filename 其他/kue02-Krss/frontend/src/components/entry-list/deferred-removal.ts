@@ -101,16 +101,24 @@ export function deferUnreadRemovals(
   for (const [queryKey, data] of queries) {
     const params = queryKey[1] as { unreadOnly?: boolean } | undefined;
     if (!params?.unreadOnly || !data) continue;
-    let index = 0;
-    for (const page of data.pages) {
-      for (const entry of page.entries) {
-        if (ids.has(entry.id)) {
-          const single = queryClient.getQueryData<Entry>(["entry", entry.id]);
-          const read = single ? single.read : entry.read;
-          // 已读态那份记下来，列表上要显示成已读
-          if (read) deferEntryRemoval(entry.id, { ...(single ?? entry), read: true }, index);
-        }
-        index += 1;
+    const rawEntries = data.pages.flatMap((page) => page.entries ?? []);
+    // 下标要按「合并 deferred 后的展示顺序」算：前一个已读条目已被重拉移除时，
+    // 它在 raw cache 里不存在，直接用 raw 下标会让后续条目的插回位置整体前移、顺序错位。
+    const displayEntries = mergeDeferredRemovals(rawEntries);
+    const displayIndex = new Map(
+      displayEntries.map((entry, index) => [entry.id, index]),
+    );
+    for (const entry of rawEntries) {
+      if (!ids.has(entry.id)) continue;
+      const single = queryClient.getQueryData<Entry>(["entry", entry.id]);
+      const read = single ? single.read : entry.read;
+      // 已读态那份记下来，列表上要显示成已读
+      if (read) {
+        deferEntryRemoval(
+          entry.id,
+          { ...(single ?? entry), read: true },
+          displayIndex.get(entry.id) ?? 0,
+        );
       }
     }
   }

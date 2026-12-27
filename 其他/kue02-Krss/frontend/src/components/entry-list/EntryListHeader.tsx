@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ToggleButton } from "@heroui/react";
+import { Badge, ToggleButton } from "@heroui/react";
 import {
   AlignJustify,
   Filter,
@@ -8,11 +8,16 @@ import {
   LayoutGrid,
   LayoutList,
   MoreHorizontal,
+  Star,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { RefreshStatus } from "@/api";
 import { InfoHint } from "@/components/settings/settings-primitives";
 import { RefreshTooltip } from "./RefreshTooltip";
+import {
+  EntryViewOptions,
+  type EntryViewOptionsView,
+} from "./EntryViewOptions";
 import {
   BackIcon,
   CircleOutlineIcon,
@@ -58,7 +63,7 @@ interface EntryListHeaderProps {
   title: string;
   /** 标题旁的问号说明（推荐视图：画像/判定状态动态文案；空字符串时不渲染） */
   titleHint?: string;
-  /** 标题下的一行说明（如「已静音」视图的解释）；有它时不再显示未读计数 */
+  /** 标题下的一行说明（如「已静音」视图的解释） */
   subtitle?: string;
   unreadCount: number;
   unreadOnly: boolean;
@@ -94,6 +99,17 @@ interface EntryListHeaderProps {
    */
   starredViewOnly?: boolean;
   onToggleStarredViewOnly?: () => void;
+  /** 第二栏「星标」按钮的选中态（当前是否在星标视图） */
+  starredActive?: boolean;
+  /**
+   * 切换星标视图：在第二栏已读/未读切换的右侧加一颗星标按钮。
+   * 不传则不渲染（其它复用本组件的视图不受影响）。
+   */
+  onToggleStarred?: () => void;
+  /**
+   * 星标按钮上的数量徽标：按当前条目列表口径算出的星标数（0 不显示，>99 显示 99+）。
+   */
+  starredCount?: number;
   isRefreshing?: boolean;
   /** 本次刷新待刷新的源总数 */
   refreshTotal?: number;
@@ -178,6 +194,9 @@ export function EntryListHeader({
   onForceRefresh,
   starredViewOnly,
   onToggleStarredViewOnly,
+  starredActive = false,
+  onToggleStarred,
+  starredCount = 0,
   isRefreshing = false,
   refreshTotal = 0,
   refreshCompleted = 0,
@@ -249,6 +268,33 @@ export function EntryListHeader({
     videoOrder[(currentVideoIdx + 1) % videoOrder.length] ?? "list";
 
   /*
+   * 桌面标题行的「查看选项」复合按钮：四组旧循环圆钮合并成一个入口。
+   * 哪一组旧按钮本该渲染，就把哪一组的视图 / 当前档 / 可见档位顺序交给新组件；
+   * 移动端「更多」面板里的布局项与 onToggle* props 原样保留不动。
+   */
+  const viewOptions: {
+    view: EntryViewOptionsView;
+    current: string;
+    order: readonly string[];
+  } | null = showArticleToggle
+    ? { view: "article", current: articleLayout ?? "list", order: articleOrder }
+    : showNotificationToggle
+      ? {
+          view: "notification",
+          current: notificationLayout ?? "timeline",
+          order: notificationOrder,
+        }
+      : showPictureToggle
+        ? {
+            view: "picture",
+            current: pictureLayout ?? "grid",
+            order: pictureOrder,
+          }
+        : showVideoToggle
+          ? { view: "video", current: videoLayout ?? "grid", order: videoOrder }
+          : null;
+
+  /*
    * 已读按钮：左键动作由设置 markReadAction 决定（默认 all=全部已读）；
    * 右键菜单 / 「更多」面板始终给「另一个」动作。onMarkAboveVisibleRead 未传
    * （图片视图复用本组件、没有可视区索引）时只有「全部已读」一颗，行为与样式零变化。
@@ -261,12 +307,29 @@ export function EntryListHeader({
   const secondaryMarkAction = markPrimaryIsAll
     ? (onMarkAboveVisibleRead ?? onMarkAllRead)
     : onMarkAllRead;
-  const primaryMarkLabel = markPrimaryIsAll
-    ? t("entry.mark_all_read")
-    : t("entry.mark_visible_above_read");
   const secondaryMarkLabel = markPrimaryIsAll
     ? t("entry.mark_visible_above_read")
     : t("entry.mark_all_read");
+  /* 未读数随按钮显示：顶栏不再单独占一行「xx 条未读」，读屏/悬浮提示把动作与未读条数一起说清楚。
+     「视区以上标为已读」只作用于视区上方、数量与整表未读数不同，所以 above 档不带数字（审查 P2-4）。 */
+  const primaryMarkTitle = t(
+    markPrimaryIsAll
+      ? "entry.mark_all_read_count"
+      : "entry.mark_visible_above_read",
+    { count: unreadCount },
+  );
+  const markReadButtonClass =
+    "group flex h-8 shrink-0 items-center gap-1 rounded-full px-2 text-foreground transition-colors duration-200 hover:bg-item-hover active:scale-95";
+  /* 未读数上限 999+，防止超大数字把动作区挤爆；精确条数仍在 aria-label / title 里（审查 P3-3）。 */
+  const markReadCountText = unreadCount > 999 ? "999+" : String(unreadCount);
+  const markReadCount = (
+    <span className="min-w-[1.5ch] text-center text-xs font-medium leading-none tabular-nums text-muted-foreground transition-colors duration-200 group-hover:text-foreground">
+      {markReadCountText}
+    </span>
+  );
+  /* 星标数量徽标：0 不显示，>99 截断成 99+（与旧侧栏角标口径一致） */
+  const showStarredBadge = starredCount > 0;
+  const starredBadgeLabel = starredCount > 99 ? "99+" : String(starredCount);
 
   if (isMobile) {
     return (
@@ -301,14 +364,6 @@ export function EntryListHeader({
                 {title}
               </h1>
               {titleHint ? <InfoHint text={titleHint} /> : null}
-              {unreadCount > 0 ? (
-                <span
-                  aria-label={t("entry.unread_count", { count: unreadCount })}
-                  className="shrink-0 rounded-full bg-default/70 px-1.5 py-0.5 text-[10px] font-semibold leading-3 tabular-nums text-muted-foreground"
-                >
-                  {unreadCount > 999 ? "999+" : unreadCount}
-                </span>
-              ) : null}
             </div>
             {subtitle ? (
               <p className="truncate text-[10px] leading-3 text-muted-foreground">
@@ -319,26 +374,23 @@ export function EntryListHeader({
 
           {/* 右侧动作区直接沿用 Web 端同一套：按钮 size-8、间距 gap-0.5、各图标尺寸按 Web 端
               （刷新/全部已读 size-4、未读切换 size-5），不再在移动端另造一套尺寸。 */}
-          {onRefresh ? (
+          {unreadCount > 0 ? (
             <button
               type="button"
-              onClick={() => onRefresh()}
-              disabled={isRefreshing}
-              aria-label={
-                isRefreshing ? t("entry.refreshing") : t("entry.refresh_view")
-              }
-              className="flex size-8 shrink-0 items-center justify-center rounded-full text-foreground transition-colors active:bg-item-hover disabled:opacity-60"
+              onClick={primaryMarkAction}
+              aria-label={primaryMarkTitle}
+              title={primaryMarkTitle}
+              className={markReadButtonClass}
             >
-              {isRefreshing ? (
-                <RefreshSpinner
-                  remaining={Math.max(0, refreshTotal - refreshCompleted)}
-                />
+              {markPrimaryIsAll ? (
+                <CheckCircleIcon className="size-4 shrink-0" />
               ) : (
-                /* 与 Web 端同一颗图标、同一尺寸 */
-                <RefreshIcon className="size-4" />
+                <MarkAboveReadIcon className="size-4 shrink-0" />
               )}
+              {markPrimaryIsAll ? markReadCount : null}
             </button>
-          ) : null} {showUnreadToggle ? (
+          ) : null}
+          {showUnreadToggle ? (
             <button
               type="button"
               onClick={onToggleUnreadOnly}
@@ -357,18 +409,53 @@ export function EntryListHeader({
               )}
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={primaryMarkAction}
-            aria-label={primaryMarkLabel}
-            className="flex size-8 shrink-0 items-center justify-center rounded-full text-foreground transition-colors active:bg-item-hover"
-          >
-            {markPrimaryIsAll ? (
-              <CheckCircleIcon className="size-4" />
-            ) : (
-              <MarkAboveReadIcon className="size-4" />
-            )}
-          </button>
+          {onToggleStarred ? (
+            /* RAC 的 ToggleButton 会过滤掉原生 title 属性，悬浮提示挂在包裹层上 */
+            <Badge.Anchor
+              className="inline-flex shrink-0"
+              title={
+                starredActive ? t("entry.exit_starred") : t("entry.view_starred")
+              }
+            >
+              <ToggleButton
+                isIconOnly
+                size="sm"
+                variant="ghost"
+                isSelected={Boolean(starredActive)}
+                onChange={onToggleStarred}
+                aria-label={
+                  starredActive
+                    ? t("entry.exit_starred")
+                    : t("entry.view_starred")
+                }
+                {...{
+                  "data-testid": "mobile-header-star-toggle",
+                  "data-active": starredActive ? "true" : "false",
+                }}
+                className={cn(
+                  "size-8 min-w-8 shrink-0 rounded-full transition-colors duration-200",
+                  starredActive
+                    ? "text-amber-500 hover:bg-amber-500/10 data-[selected=true]:bg-transparent data-[selected=true]:text-amber-500 data-[selected=true]:hover:bg-amber-500/10"
+                    : "text-muted-foreground hover:bg-item-hover",
+                )}
+              >
+                <Star
+                  className={cn(
+                    "size-4",
+                    starredActive && "fill-amber-500",
+                  )}
+                  strokeWidth={2}
+                />
+              </ToggleButton>
+              {showStarredBadge ? (
+                <Badge placement="top-right" size="sm" variant="soft" color="default">
+                  <Badge.Label className="text-[10px] leading-none tabular-nums">
+                    {starredBadgeLabel}
+                  </Badge.Label>
+                </Badge>
+              ) : null}
+            </Badge.Anchor>
+          ) : null}
           <button
             type="button"
             onClick={() => setMoreOpen(true)}
@@ -405,7 +492,7 @@ export function EntryListHeader({
               }}
             />
           ) : null}
-          {onMarkAboveVisibleRead ? (
+          {unreadCount > 0 && onMarkAboveVisibleRead ? (
             <MobileActionSheetItem
               icon={
                 markPrimaryIsAll ? (
@@ -579,100 +666,62 @@ export function EntryListHeader({
             <span className="block truncate text-xs text-muted-foreground">
               {subtitle}
             </span>
-          ) : (
-            unreadCount > 0 && (
-              <span className="block truncate text-xs text-muted-foreground">
-                {t("entry.unread_count", { count: unreadCount })}
-              </span>
-            )
-          )}
+          ) : null}
         </div>
-        {/* 28-1 / 28-6（用户：「把它放在右侧，右侧就是文字的右侧…不是右侧三个按钮的位置」）：
-            展示方式切换按钮，紧跟在标题文字右边；图标表达「点下去会变成什么」。
-            文章视图两档循环；图片视图三档循环（瀑布流 → 网格 → 悬停大图）。 */}
-        {showArticleToggle && (
-          <button
-            type="button"
-            onClick={onToggleArticleLayout}
-            aria-label={t(`appearance_view.article_layout_${nextArticleLayoutKey}`)}
-            {...{
-              title: t(`appearance_view.article_layout_${nextArticleLayoutKey}`),
-            }}
-            className="flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-200 hover:bg-item-hover active:scale-95"
-          >
-            {articleLayout === "rows" ? (
-              /* 缩略图列表档 */
-              <FileTextIcon className="size-4" />
-            ) : articleLayout === "inoreader" ? (
-              /* Inoreader 列表档（静态行） */
-              <AlignJustify className="size-4" />
-            ) : (
-              /* 传统三栏 */
-              <LayoutList className="size-4" />
-            )}
-          </button>
-        )}
-        {showNotificationToggle && (
-          <button
-            type="button"
-            onClick={onToggleNotificationLayout}
-            aria-label={t(
-              `appearance_view.notification_layout_${nextNotificationLayoutKey}`,
-            )}
-            {...{
-              title: t(
-                `appearance_view.notification_layout_${nextNotificationLayoutKey}`,
-              ),
-            }}
-            className="flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-200 hover:bg-item-hover active:scale-95"
-          >
-            {notificationLayout === "cards" ? (
-              <LayoutGrid className="size-4" />
-            ) : (
-              <LayoutList className="size-4" />
-            )}
-          </button>
-        )}
-        {showPictureToggle && (
-          /* 28-7：图片视图档位循环 —— 网格 ⇄ 悬停大图。
-             图标画当前档，提示文案说「点下去会变成什么」。 */
-          <button
-            type="button"
-            onClick={onTogglePictureLayout}
-            aria-label={t(`appearance_view.picture_layout_${nextPictureLayoutKey}`)}
-            {...{
-              title: t(`appearance_view.picture_layout_${nextPictureLayoutKey}`),
-            }}
-            className="flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-200 hover:bg-item-hover active:scale-95"
-          >
-            {pictureLayout === "hover" ? (
-              <Images className="size-4" />
-            ) : (
-              <LayoutGrid className="size-4" />
-            )}
-          </button>
-        )}
-        {showVideoToggle && (
-          /* 视频视图：网格 ⇄ 横向列表。图标画当前档，提示文案说「点下去会变成什么」。 */
-          <button
-            type="button"
-            onClick={onToggleVideoLayout}
-            aria-label={t(`appearance_view.video_layout_${nextVideoLayoutKey}`)}
-            {...{
-              title: t(`appearance_view.video_layout_${nextVideoLayoutKey}`),
-            }}
-            className="flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-200 hover:bg-item-hover active:scale-95"
-          >
-            {videoLayout === "list" ? (
-              <LayoutList className="size-4" />
-            ) : (
-              <LayoutGrid className="size-4" />
-            )}
-          </button>
+        {/* 桌面标题行的「查看选项」复合按钮：密度档位 + 打开文章（文章视图）。
+            旧四档循环圆钮已并入此入口；移动端布局项仍在「更多」面板里。 */}
+        {viewOptions && (
+          <EntryViewOptions
+            view={viewOptions.view}
+            current={viewOptions.current}
+            order={viewOptions.order}
+          />
         )}
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5">
+        {unreadCount > 0 &&
+          (onMarkAboveVisibleRead ? (
+            <ContextMenu>
+              <ContextMenuTrigger asChild>
+                <button
+                  type="button"
+                  onClick={primaryMarkAction}
+                  title={primaryMarkTitle}
+                  aria-label={primaryMarkTitle}
+                  className={markReadButtonClass}
+                >
+                  {markPrimaryIsAll ? (
+                    <CheckCircleIcon className="size-4 shrink-0" />
+                  ) : (
+                    <MarkAboveReadIcon className="size-4 shrink-0" />
+                  )}
+                  {markPrimaryIsAll ? markReadCount : null}
+                </button>
+              </ContextMenuTrigger>
+              <ContextMenuContent>
+                <ContextMenuItem onClick={secondaryMarkAction}>
+                  {markPrimaryIsAll ? (
+                    <MarkAboveReadIcon className="size-4 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <CheckCircleIcon className="size-4 shrink-0 text-muted-foreground" />
+                  )}
+                  {secondaryMarkLabel}
+                </ContextMenuItem>
+              </ContextMenuContent>
+            </ContextMenu>
+          ) : (
+            <button
+              type="button"
+              onClick={onMarkAllRead}
+              title={primaryMarkTitle}
+              aria-label={primaryMarkTitle}
+              className={markReadButtonClass}
+            >
+              <CheckCircleIcon className="size-4 shrink-0" />
+              {markReadCount}
+            </button>
+          ))}
         {onRefresh && (
           <RefreshTooltip status={refreshStatus}>
           <ContextMenu>
@@ -724,7 +773,8 @@ export function EntryListHeader({
         {onToggleStarredViewOnly && (
           /* 20-2（用户：「把这个当前视图也改成图标的那种形式，然后默认选中」）：
              与相邻的刷新/未读/全读按钮同款 —— 32px 圆形图标按钮，选中态用组件库自带的
-             柔和强调底，图标本身也实心化（与未读那颗「实心/描边」的写法一致） */
+             柔和强调底，图标本身也实心化（与未读那颗「实心/描边」的写法一致）。
+             排在星标/退出星标之前，保证退出星标与普通视图的星标同处动作区最右 */
           <ToggleButton
             isIconOnly
             size="sm"
@@ -746,43 +796,53 @@ export function EntryListHeader({
             />
           </ToggleButton>
         )}
-        {onMarkAboveVisibleRead ? (
-          <ContextMenu>
-            <ContextMenuTrigger asChild>
-              <button
-                type="button"
-                onClick={primaryMarkAction}
-                title={primaryMarkLabel}
-                aria-label={primaryMarkLabel}
-                className="flex size-8 items-center justify-center rounded-full transition-colors duration-200 hover:bg-item-hover active:scale-95"
-              >
-                {markPrimaryIsAll ? (
-                  <CheckCircleIcon className="size-4" />
-                ) : (
-                  <MarkAboveReadIcon className="size-4" />
-                )}
-              </button>
-            </ContextMenuTrigger>
-            <ContextMenuContent>
-              <ContextMenuItem onClick={secondaryMarkAction}>
-                {markPrimaryIsAll ? (
-                  <MarkAboveReadIcon className="size-4 shrink-0 text-muted-foreground" />
-                ) : (
-                  <CheckCircleIcon className="size-4 shrink-0 text-muted-foreground" />
-                )}
-                {secondaryMarkLabel}
-              </ContextMenuItem>
-            </ContextMenuContent>
-          </ContextMenu>
-        ) : (
-          <button
-            type="button"
-            onClick={onMarkAllRead}
-            title={t("entry.mark_all_read")}
-            className="flex size-8 items-center justify-center rounded-full transition-colors duration-200 hover:bg-item-hover active:scale-95"
+        {onToggleStarred && (
+          /* 第二栏的「星标」入口：与第一栏那颗星标同义，放在动作区最后（读者反馈：
+             退出星标与星标同位置，星标视图里筛选在前、退出星标仍在最右）。
+             点击切到星标视图，再点一次回到进入前的视图；选中态沿用正文工具栏的琥珀星标。
+             用组件库的 ToggleButton（不手搓开关语义），选中态去掉自带的强调底、保留琥珀星（审查 P3-2）。 */
+          /* RAC 的 ToggleButton 会过滤掉原生 title 属性，悬浮提示挂在包裹层上 */
+          <Badge.Anchor
+            className="inline-flex shrink-0"
+            title={
+              starredActive ? t("entry.exit_starred") : t("entry.view_starred")
+            }
           >
-            <CheckCircleIcon className="size-4" />
-          </button>
+            <ToggleButton
+              isIconOnly
+              size="sm"
+              variant="ghost"
+              isSelected={Boolean(starredActive)}
+              onChange={onToggleStarred}
+              aria-label={
+                starredActive ? t("entry.exit_starred") : t("entry.view_starred")
+              }
+              {...{
+                "data-active": starredActive ? "true" : "false",
+              }}
+              className={cn(
+                "size-8 min-w-8 shrink-0 rounded-full transition-colors duration-200 active:scale-95",
+                starredActive
+                  ? "text-amber-500 hover:bg-amber-500/10 data-[selected=true]:bg-transparent data-[selected=true]:text-amber-500 data-[selected=true]:hover:bg-amber-500/10"
+                  : "text-foreground hover:bg-item-hover",
+              )}
+            >
+              <Star
+                className={cn(
+                  "size-4",
+                  starredActive && "fill-current",
+                )}
+                strokeWidth={2}
+              />
+            </ToggleButton>
+            {showStarredBadge ? (
+              <Badge placement="top-right" size="sm" variant="soft" color="default">
+                <Badge.Label className="text-[10px] leading-none tabular-nums">
+                  {starredBadgeLabel}
+                </Badge.Label>
+              </Badge>
+            ) : null}
+          </Badge.Anchor>
         )}
         {/* 56-15：列表工具栏的插件挂点（`entry.list.toolbar`）。插在宿主按钮之后 ——
             插件项是「附加」，不改既有按钮的顺序与位置；没有贡献时插槽什么都不渲染。
@@ -792,6 +852,9 @@ export function EntryListHeader({
           variant="toolbar"
           selection={{ entryIds: selectedEntryIds ?? [] }}
         />
+        {/* 契约 v2 §2：视图工具栏插件挂点（`view.toolbar`）。与列表工具栏同一排按钮，
+            插件按钮接在宿主按钮之后；应用级动作不依赖选中态，selection 传空。 */}
+        <PluginSlot surface="view.toolbar" variant="toolbar" selection={{}} />
       </div>
     </div>
   );

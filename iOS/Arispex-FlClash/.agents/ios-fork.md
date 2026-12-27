@@ -307,6 +307,7 @@ that upstream did the same: read its new code, then bring the patch up to date, 
 | `15-refused-entries` | a module's DNS or host entry the profile refuses, or a `GEOSITE` category the data lacks, goes alone | the same |
 | `16-inline-script-check` | `mitm.readModule` finds the scripts a module carries inline | its `issues` stay empty for such a module |
 | `17-pattern-memory` | a module's patterns without the cache each used one kept, below | upstream's `Pattern` keeps no lazy DFA |
+| `18-idle-reports` | an idle direct connection without a timer, see Battery | upstream's `relay` keeps no timer for an attached stack that moves nothing |
 
 To change one: make a repository of `build/concord/app/concord/crates` outside this one, commit it, edit, then write the
 difference over the patch. `05` to `16` build on each other, so the ones after it may need new context. Unit tests
@@ -458,6 +459,26 @@ before the Core opens; the app does not call it.
 Before iOS 27 the heap also keeps the pages it has freed, and they count until it is asked for them. `HeapRelief` asks
 every 10 s while the footprint is at 16 MiB or more. On iOS 18.6, browsing settled at 17 to 19 MiB instead of 25 to 29,
 for 8 ms of work in a minute. iOS 27 gives them back by itself; iOS 26 was not measured and is treated as older.
+
+## Battery
+
+The processor time of the tunnel is small. What costs is waking the processor and the radio for connections that say
+nothing, and a phone holds dozens of them. So the tunnel does without:
+
+- TCP keep-alive. On iOS `lib/common/recipe.dart` sends `disable-keep-alive: true`; on Android the Core turns it off by
+  itself. Upstream's default probes each idle connection every 15 s, and its rows are on the desktop's page only. A
+  connection dropped without a word is noticed at its next use, as without a VPN.
+- The timer of an idle direct connection. Upstream reads the byte counts of each one every second for as long as it
+  lives. With `18-idle-reports` a second without a byte stops the timer, and the next byte starts it.
+- Tests and scripts at a wake. The Core's clock stands still while the phone sleeps, so its cached addresses do not
+  age: `wake()` drops the DNS connections and the cache, and leaves it there. `network.update` would also run the
+  `network-changed` scripts and have each smart group forget its nodes and test them all. Upstream sends that only
+  when the network has changed, and so does the path monitor.
+- Frequent looks at its own footprint. It reads it every 5 s; `HeapRelief` counts these readings, so change both
+  together.
+
+In a stand-in tunnel in the simulator, with 70 silent connections of which 57 were direct, this took the wakeups from
+2,864 a minute to 60. To check on a phone, Instruments' Activity Monitor counts the idle wakeups of `PacketTunnel`.
 
 ## Tailscale
 

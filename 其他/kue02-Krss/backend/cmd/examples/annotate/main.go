@@ -11,7 +11,7 @@ import (
 	"context"
 	"log"
 
-	"krss/backend/internal/plugin/sdk"
+	"github.com/kue02/krss/sdk"
 )
 
 func main() {

@@ -261,6 +261,9 @@ struct LatencyView: View {
     let delay: Delay?
     var bars = false
     var font: Font = .lkNumber(.caption)
+    /// A test is measuring this line now: a spinner in place of the old
+    /// result (the desktop does the same).
+    var testing = false
 
     private var stale: Bool {
         guard let at = delay?.at else { return false }
@@ -271,8 +274,19 @@ struct LatencyView: View {
     }
 
     var body: some View {
+        if testing {
+            ProgressView()
+                .controlSize(.mini)
+                .tint(Palette.muted)
+                .accessibilityLabel(Words.ui("loc.testing"))
+        } else {
+            result
+        }
+    }
+
+    private var result: some View {
         let q = Quality(delay)
-        HStack(spacing: 6) {
+        return HStack(spacing: 6) {
             if bars {
                 HStack(alignment: .bottom, spacing: 2) {
                     ForEach(1 ... 3, id: \.self) { i in

@@ -65,6 +65,22 @@ func TestNetworkSetupEnableAndGet(t *testing.T) {
 	}
 }
 
+// Only the settings that point at Linker go off, and one that fails does
+// not keep the others on.
+func TestNetworkSetupDisableAt(t *testing.T) {
+	f := &fakeMac{on: map[string]string{
+		"Wi-Fi/webproxy": "127.0.0.1:7890", "Wi-Fi/securewebproxy": "127.0.0.1:7890", "Wi-Fi/socksfirewallproxy": "127.0.0.1:1080",
+		"USB LAN/webproxy": "proxy.corp:8080", "USB LAN/securewebproxy": "127.0.0.1:7891",
+	}, fail: "-setwebproxystate Wi-Fi"}
+	err := networkSetup{run: f.run}.disableAt("127.0.0.1:7890", "127.0.0.1:7891")
+	if err == nil {
+		t.Fatal("the failure is not reported")
+	}
+	if want := []string{"-setsecurewebproxystate Wi-Fi off", "-setsecurewebproxystate USB LAN off"}; !slices.Equal(f.writes, want) {
+		t.Fatalf("writes %v", f.writes)
+	}
+}
+
 func TestAdminRequired(t *testing.T) {
 	if !adminRequired(14, "") || !adminRequired(1, "** Error: Command requires admin privileges.") || adminRequired(4, "** Error: The parameters were not valid.") || adminRequired(0, "") {
 		t.Fatal("wrong")

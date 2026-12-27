@@ -40,6 +40,7 @@ import {
   type ReadingProfile,
 } from "@/api";
 import { cn } from "@/lib/utils";
+import { AreaMount } from "@/plugins/AreaHost";
 import { formatDateTime } from "@/lib/table-utils";
 import {
   describeEffectiveAIScene,
@@ -1758,6 +1759,14 @@ export function AISettings() {
 
       {/* MCP 服务：连接管理 + 「新建 MCP 订阅」向导入口 */}
       <MCPServersSection />
+
+      {/* K0 · F1：设置页「AI」分区挂点；没有贡献时不渲染 */}
+      <AreaMount
+        area="settings.ai"
+        variant="settings"
+        selection={{}}
+        wrapperClassName="space-y-3"
+      />
         </>
       ) : (
         <>

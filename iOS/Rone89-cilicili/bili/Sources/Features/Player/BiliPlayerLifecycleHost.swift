@@ -96,7 +96,23 @@ struct PlayerSurfaceSnapshot: Equatable {
     var usesNativePlaybackControls: Bool { snapshot.usesNativePlaybackControls }
     var showsExplicitPlaybackStartControl: Bool { snapshot.showsExplicitPlaybackStartControl }
     var recentSponsorBlockSkipNotice: SponsorBlockSkipNotice? { snapshot.recentSponsorBlockSkipNotice }
+    private var appearanceGeneration = 0
+    func cancelPendingAppearance() { appearanceGeneration &+= 1 }
+    func scheduleAppearance(
+        for player: PlayerStateViewModel, allowsActivation: (() -> Bool)? = nil,
+        configure: @escaping (PlayerStateViewModel) -> Void
+    ) {
+        cancelPendingAppearance()
+        let generation = appearanceGeneration
+        DispatchQueue.main.async { [weak self, weak player] in
+            guard let self, self.appearanceGeneration == generation, let player,
+                !player.isTerminated, allowsActivation?() ?? true else { return }
+            self.bind(viewModel: player)
+            configure(player)
+        }
+    }
     func bind(viewModel: PlayerStateViewModel) {
+        cancelPendingAppearance()
         guard self.viewModel !== viewModel else {
             refreshSnapshot(from: viewModel)
             return }
@@ -124,7 +140,7 @@ struct PlayerSurfaceSnapshot: Equatable {
         observe(viewModel.$isPictureInPictureActive)
         observe(viewModel.$isPictureInPictureEnabled)
         observe(viewModel.$recentSponsorBlockSkipNotice)
-        viewModel.$loadingProgress.removeDuplicates { abs($0 - $1) < 0.01 }
+        viewModel.loadingProgressStore.$loadingProgress.removeDuplicates { abs($0 - $1) < 0.01 }
             .sink { [weak self] _ in self?.scheduleSnapshotRefresh() }.store(in: &cancellables)
     }
     private func scheduleSnapshotRefresh() {
@@ -440,6 +456,7 @@ struct PlayerPlaybackProgressContext {
         backgroundTaskGeneration += 1
         let generation = backgroundTaskGeneration
         backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "cc.bili.player.progress") {
+            [weak self] in
             Task { @MainActor [weak self] in self?.endBackgroundTaskIfNeeded() }
         }
         saveProgress(currentTime, context: context)
@@ -671,12 +688,20 @@ struct BiliPlayerViewRuntimeContextBuilder {
     }
     private func handleAppear() {
         guard !viewModel.isTerminated, allowsPlaybackActivation else { return }
-        surfaceState.bind(viewModel: viewModel)
+        let desiredPiP = isPictureInPictureEnabled
+        let pipGeneration = viewModel.pictureInPicturePreferenceGeneration
+        let desiredGravity = videoGravity
+        let desiredRate = BiliPlaybackRate(rawValue: libraryStore.defaultPlaybackRate) ?? .x10
         visibilityActions.syncSecondaryControlsPresentation(configuration.isSecondaryControlsPresented)
-        viewModel.setPictureInPictureEnabled(isPictureInPictureEnabled)
-        viewModel.setVideoGravity(videoGravity)
-        viewModel.setPlaybackRate(BiliPlaybackRate(rawValue: libraryStore.defaultPlaybackRate) ?? .x10)
-        if viewModel.wantsAutoplay { viewModel.play() }
+        surfaceState.scheduleAppearance(for: viewModel, allowsActivation: configuration.allowsPlaybackActivation) {
+            targetViewModel in
+            if targetViewModel.pictureInPicturePreferenceGeneration == pipGeneration {
+                targetViewModel.setPictureInPictureEnabled(desiredPiP)
+            }
+            targetViewModel.setVideoGravity(desiredGravity)
+            targetViewModel.setPlaybackRate(desiredRate)
+            if targetViewModel.wantsAutoplay { targetViewModel.play() }
+        }
         startProgressReporter()
         if configuration.isLayoutTransitioning {
             handleLayoutTransitionChange(true)
@@ -717,6 +742,9 @@ struct BiliPlayerViewRuntimeContextBuilder {
             speedBoostActions.end(reason: .systemInterrupted)
         case .background:
             speedBoostActions.end(reason: .background)
+            viewModel.setBackgroundPlaybackEnabled(libraryStore.backgroundPlaybackEnabled)
+            viewModel.setAutomaticPictureInPictureFromInlineAllowed(libraryStore.pictureInPictureEnabled)
+            viewModel.setResumesPlaybackOnAppReturnEnabled(libraryStore.resumesPlaybackOnAppReturnEnabled)
             let shouldSnapshotBeforeBackgroundSuspend =
                 viewModel.shouldContinuePlaybackInBackgroundForLifecycle && !viewModel.isPictureInPictureActive
             if shouldSnapshotBeforeBackgroundSuspend {
@@ -732,6 +760,7 @@ struct BiliPlayerViewRuntimeContextBuilder {
         }
     }
     private func handleDisappear() {
+        surfaceState.cancelPendingAppearance()
         speedBoostActions.end(reason: viewModel.isTerminated ? .terminated : .disappear)
         appBackgroundRecoverySnapshotModel.release(immediate: true)
         progressReporter.stop()

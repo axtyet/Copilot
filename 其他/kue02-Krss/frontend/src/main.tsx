@@ -8,6 +8,8 @@ import { queryClient } from "@/lib/queryClient";
 import { bootstrapQueryCache } from "@/lib/query-persist";
 import { I18nProvider } from "@/components/i18n-provider";
 import { ErrorBoundary } from "@/components/error-boundary";
+// 宿主效果执行器（结果 kind = hostEffects）的注册点：宿主自己的状态只由宿主自己写
+import "@/themes/theme-write-effect";
 
 const BOOT_READY_ATTR = "data-krss-boot-ready";
 const BOOT_SOFT_PARAM = "_boot_soft";

@@ -111,24 +111,128 @@ function writeThemes(themes: ImportedTheme[]): void {
   writeLocalValue(LS_KEYS.importedThemes, JSON.stringify(themes));
 }
 
-function notifyImportedThemesChanged(): void {
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new Event("krss:imported-themes-changed"));
+/** 宿主主题库变了（导入 / 删除 / 远端覆盖）时广播的 DOM 事件名。 */
+export const IMPORTED_THEMES_CHANGED_EVENT = "krss:imported-themes-changed";
+
+/* ------------------------------------------------------------------------- *
+ * 派生缓存：已导入的 source 集合
+ *
+ * 「行态推导」要对每一行问一次「这个扩展导入过主题没有」，无缓存时每行都要把整座主题库
+ * 读一遍 + 解析一遍（O(行数 × 库字节数)）。这里按「库版本」缓存 source 集合：写 / 删 /
+ * 远端覆盖 / 事件广播都会让版本 +1，版本没变就复用缓存，不碰存储。
+ * ------------------------------------------------------------------------- */
+
+/** 库版本：任何一次写 / 删 / 远端覆盖 / 事件广播都会 +1。 */
+let libraryVersion = 0;
+
+let sourceCache: { version: number; keyPresent: boolean; sources: ReadonlySet<string> } | null = null;
+
+function invalidateImportedThemeCaches(): void {
+  libraryVersion += 1;
+  sourceCache = null;
+}
+
+/** localStorage（隐私模式 / 非浏览器环境拿不到就 null）。 */
+function localStorageOrNull(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage;
+  } catch {
+    return null;
   }
 }
 
-export function upsertImportedTheme(theme: ImportedTheme): void {
-  const themes = listImportedThemes();
-  const index = themes.findIndex((item) => item.id === theme.id);
-  if (index >= 0) {
-    themes[index] = theme;
-  } else {
-    themes.push(theme);
+/**
+ * 库键还在不在本地存储里：只扫键名（O(键数)），**不读库内容**。
+ *
+ * 用来发现「整库被别处清掉」这种绕开本模块的改动（清站点数据 / `localStorage.clear()`）——
+ * 它既不经过写路径也不发事件，光靠版本号发现不了。
+ *
+ * 只覆盖「键有 ↔ 键无」。**键还在、内容被别处换掉**（另一个标签页导入 / 删除主题）光扫键名
+ * 发现不了，靠下面跨标签页的 `storage` 监听兜住；同一标签页内不经写路径的改动（只有手动改
+ * DevTools / 控制台）不会发 `storage`，只能靠本模块广播的事件。故意不在这里按内容比对：
+ * 那会给每一行的行态推导都加一次整库读取，缓存就白做了。
+ */
+function libraryKeyPresent(): boolean {
+  const store = localStorageOrNull();
+  if (!store) return false;
+  const key = LS_KEYS.importedThemes.key;
+  for (let index = 0; index < store.length; index += 1) {
+    if (store.key(index) === key) return true;
   }
-  writeThemes(themes);
+  return false;
+}
+
+/** 已导入主题的 `source` 集合；按库版本缓存，库没变就不重读整座库。 */
+export function importedThemeSources(): ReadonlySet<string> {
+  const keyPresent = libraryKeyPresent();
+  if (sourceCache && sourceCache.version === libraryVersion && sourceCache.keyPresent === keyPresent) {
+    return sourceCache.sources;
+  }
+  const sources = new Set(listImportedThemes().map((theme) => theme.source));
+  sourceCache = { version: libraryVersion, keyPresent, sources };
+  return sources;
+}
+
+function notifyImportedThemesChanged(): void {
+  invalidateImportedThemeCaches();
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(IMPORTED_THEMES_CHANGED_EVENT));
+  }
+}
+
+// 别的模块手动广播（不经本模块的写路径）时，同样让派生缓存失效。
+if (typeof window !== "undefined") {
+  window.addEventListener(IMPORTED_THEMES_CHANGED_EVENT, invalidateImportedThemeCaches);
+}
+
+// 跨标签页：`storage` 事件只发给**其它**标签页，本窗口收不到 `IMPORTED_THEMES_CHANGED_EVENT`，
+// 派生缓存也就不会失效 —— A 页导入 / 删除主题（或 DevTools 直接改 `krss-imported-themes`）后，
+// B 页的插件行态会永久停在旧值（A 已导入、B 仍显示未导入；A 已删除、B 仍显示已完成）。
+// 这里在本窗口补发一次事件：缓存失效 + 注入的样式跟齐 + 监听者（行态 / 外观页主题列表）刷新。
+// `event.key === null`（整库 clear，如清站点数据）同样要覆盖；与本模块无关的键直接忽略。
+// 本窗口自己写库不会触发 `storage`，所以不会与写路径重复派发，也不存在死循环。
+// 同源 iframe 写 sessionStorage 也会往 window 冒 `storage`（同名键甚至 `key === null`），
+// `storageArea` 不是 localStorage 就与本库无关：直接忽略，免得白读一次整库 + 重写样式 + 广播。
+// `storageArea` 为 null（手工构造的事件）时照旧处理。
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== null && event.key !== LS_KEYS.importedThemes.key) return;
+    // 裸读 `window.localStorage` 在隐私模式 / 存储被禁用时会抛异常（与 libraryKeyPresent 同款风险），
+    // 改走 localStorageOrNull()。拿不到本地存储时**无从比对** storageArea：不能把它误判成
+    // 「不是 localStorage」而把合法事件丢掉 —— 照旧处理（与 storageArea 为 null 同一条分支）。
+    const store = localStorageOrNull();
+    if (store && event.storageArea && event.storageArea !== store) return;
+    syncImportedThemeStyles();
+    notifyImportedThemesChanged();
+  });
+}
+
+/**
+ * 批量 upsert：整座库只读一次、写一次、注入一次样式、广播一次。
+ *
+ * 淘汰时点与逐条 {@link upsertImportedTheme} 一致（每并入一条就按体积上限淘汰一次），
+ * 所以最终库内容与逐条写完全相同，只是省掉了中间那几轮整库读写 / 样式重建 / 事件广播。
+ */
+export function upsertImportedThemes(themes: readonly ImportedTheme[]): void {
+  if (themes.length === 0) return;
+  const library = listImportedThemes();
+  for (const theme of themes) {
+    const index = library.findIndex((item) => item.id === theme.id);
+    if (index >= 0) {
+      library[index] = theme;
+    } else {
+      library.push(theme);
+    }
+    enforceLibraryCap(library);
+  }
+  writeThemes(library);
   syncImportedThemeStyles();
   notifyImportedThemesChanged();
   scheduleSettingsFlush("ui.theme_library");
+}
+
+export function upsertImportedTheme(theme: ImportedTheme): void {
+  upsertImportedThemes([theme]);
 }
 
 export function removeImportedTheme(id: string): void {

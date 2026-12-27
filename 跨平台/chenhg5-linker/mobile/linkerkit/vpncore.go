@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,7 +23,8 @@ import (
 type Host interface {
 	// StartVPN starts the VPN (the first time, the system asks the person
 	// to allow it). It may return before the VPN is up; Linker waits for
-	// its control socket.
+	// its control socket. When it was not allowed, the error's text is
+	// VPNDenied.
 	StartVPN() error
 	// StopVPN stops the VPN.
 	StopVPN() error
@@ -42,8 +44,13 @@ type Host interface {
 	SecretDelete(name string) error
 }
 
-// startWait is how long Start waits for a tunnel it asked for to answer.
-const startWait = 20 * time.Second
+// VPNDenied is the text of StartVPN's error when the person (or the system)
+// did not allow the VPN. Errors cross the language boundary as text only.
+const VPNDenied = "vpn.denied"
+
+// startWait is how long Start waits for a tunnel it asked for to answer (tests
+// shorten it).
+var startWait = 20 * time.Second
 
 // vpnCore is the daemon's core inside the phone app: the core itself runs
 // in the VPN (Tunnel) and is driven over its control socket. Starting
@@ -107,6 +114,9 @@ func (v *vpnCore) Start(config []byte) error {
 		return errors.New("the VPN cannot be started from here")
 	}
 	if err := v.host.StartVPN(); err != nil {
+		if strings.Contains(err.Error(), VPNDenied) { // Java puts the exception's class before it
+			return core.ErrVPNDenied
+		}
 		return fmt.Errorf("start the VPN: %w", err)
 	}
 	deadline := time.Now().Add(startWait)
@@ -116,7 +126,7 @@ func (v *vpnCore) Start(config []byte) error {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return errors.New("the VPN did not start; check the system's VPN settings")
+	return core.ErrVPNTimeout
 }
 
 // Stop implements core.Core.

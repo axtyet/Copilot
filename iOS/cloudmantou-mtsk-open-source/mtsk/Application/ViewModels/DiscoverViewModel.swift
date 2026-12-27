@@ -10,7 +10,8 @@ import Foundation
 
 @MainActor
 final class DiscoverViewModel: ObservableObject {
-    @Published private(set) var sources: [SourceSummary] = []
+    @Published private(set) var sourceCatalog = DiscoverSourceCatalog([])
+    var sources: [SourceSummary] { sourceCatalog.sources }
     private(set) var hasLoadedSourceCatalog = false
     @Published private(set) var selectedSource: StoredSource?
     @Published private(set) var currentDiscoverMode: DiscoverMode = .category
@@ -228,6 +229,9 @@ final class DiscoverViewModel: ObservableObject {
         activate()
         await loadIfNeeded()
     }
+
+    /// 设置页首屏与返回时的变化比对使用同一份书源。
+    var settingsSource: StoredSource? { settingsRoundTripBaseline?.source }
 
     func beginSettingsRoundTrip(for source: StoredSource) {
         failedLoginFormTransitionsBySource.removeValue(forKey: source.alias)
@@ -550,7 +554,7 @@ final class DiscoverViewModel: ObservableObject {
             let discoverSources = Self.deduplicatedDiscoverSources(
                 enabledSources.filter(\.isDiscoverEligible)
             )
-            sources = discoverSources
+            sourceCatalog = DiscoverSourceCatalog(discoverSources)
             if let current = selectedSource,
                let refreshed = discoverSources.first(where: { $0.alias == current.alias }) {
                 if SourceSummary(current) != refreshed {
@@ -639,7 +643,7 @@ final class DiscoverViewModel: ObservableObject {
             let discoverSources = Self.deduplicatedDiscoverSources(
                 enabledSources.filter(\.isDiscoverEligible)
             )
-            sources = discoverSources
+            sourceCatalog = DiscoverSourceCatalog(discoverSources)
             guard let first = discoverSources.first else {
                 errorMessage = String(localized: "还没有可用发现书源，请先导入带 exploreUrl 且启用发现的书源。")
                 return

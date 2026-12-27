@@ -15,7 +15,6 @@ import {
   updateEntryStarred,
   markAllAsRead,
   getUnreadCounts,
-  getStarredCount,
   setEntryNotInterested,
   setEntryInterested,
 } from "@/api";
@@ -29,7 +28,6 @@ import {
 import type {
   Entry,
   EntryListParams,
-  ListViewType,
   MarkAllReadParams,
   RecommendationMeta,
   UnreadCountsResponse,
@@ -692,16 +690,6 @@ export function useMarkAllAsRead() {
   });
 }
 
-export function useStarredCount(contentType?: ListViewType) {
-  return useQuery({
-    // 两档星标各一个数（全部 / 只当前内容类型），缓存键要带内容类型
-    queryKey: ["starredCount", contentType ?? "all"],
-    queryFn: () => getStarredCount(contentType),
-    staleTime: 30_000,
-    refetchInterval: 60_000,
-  });
-}
-
 export function useMarkAsStarred() {
   const queryClient = useQueryClient();
 
@@ -739,7 +727,8 @@ export function useMarkAsStarred() {
       // 47-1：若这条正被「先别摘」记着，同步快照里的星标态，
       // 免得列表重拉时 mergeDeferredRemovals 用旧快照把星标盖回去。
       patchDeferredEntry(id, { starred });
-      queryClient.invalidateQueries({ queryKey: ["starredCount"] });
+      // 星标数量徽标走 entries count 接口：失效计数缓存，让各列表口径的星标数即时刷新。
+      queryClient.invalidateQueries({ queryKey: ["entries", "count"] });
       // viewCounts 靠 useViewCounts 自带 120s 自动刷，这里不手动 invalidate
       //
       // ⚠️ 默认**不要** invalidateQueries(["entries"])：星标本身不改变「只看未读 / 全部」的

@@ -10,7 +10,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/service"
 	"krss/backend/pkg/logger"
 	"krss/backend/pkg/network"
@@ -79,22 +79,22 @@ type mcpServerRequest struct {
 }
 
 type mcpServerResponse struct {
-	ID            string            `json:"id"`
-	Name          string            `json:"name"`
-	Transport     string            `json:"transport"`
-	URL           string            `json:"url"`
-	AuthType      string            `json:"authType"`
-	Headers       map[string]string `json:"headers,omitempty"`
-	Enabled       bool              `json:"enabled"`
-	IsConnected   bool              `json:"isConnected"`
-	LastError     *string           `json:"lastError,omitempty"`
-	ToolCount     int               `json:"toolCount"`
-	ResourceCount int               `json:"resourceCount"`
-	Purposes      []string          `json:"purposes"`
-	UseGlobalFetch         bool  `json:"useGlobalFetch"`
-	FetchTimeoutSeconds    *int  `json:"fetchTimeoutSeconds,omitempty"`
-	FetchConcurrency       *int  `json:"fetchConcurrency,omitempty"`
-	RefreshIntervalMinutes *int  `json:"refreshIntervalMinutes,omitempty"`
+	ID                     string            `json:"id"`
+	Name                   string            `json:"name"`
+	Transport              string            `json:"transport"`
+	URL                    string            `json:"url"`
+	AuthType               string            `json:"authType"`
+	Headers                map[string]string `json:"headers,omitempty"`
+	Enabled                bool              `json:"enabled"`
+	IsConnected            bool              `json:"isConnected"`
+	LastError              *string           `json:"lastError,omitempty"`
+	ToolCount              int               `json:"toolCount"`
+	ResourceCount          int               `json:"resourceCount"`
+	Purposes               []string          `json:"purposes"`
+	UseGlobalFetch         bool              `json:"useGlobalFetch"`
+	FetchTimeoutSeconds    *int              `json:"fetchTimeoutSeconds,omitempty"`
+	FetchConcurrency       *int              `json:"fetchConcurrency,omitempty"`
+	RefreshIntervalMinutes *int              `json:"refreshIntervalMinutes,omitempty"`
 	// LastTransport 上次成功的传输（transport='auto' 时下次优先试它 —— 16-10）
 	LastTransport string `json:"lastTransport,omitempty"`
 	// OAuth 状态（16-11：secret/token 只出掩码，真值永不出接口）
@@ -104,25 +104,25 @@ type mcpServerResponse struct {
 	OAuthExpiresAt    *string `json:"oauthExpiresAt,omitempty"`
 	OAuthAuthServer   string  `json:"oauthAuthServer,omitempty"`
 	// LastFailure 结构化失败（16-12：列表行/测试/预览三处共用）
-	LastFailure  *model.MCPFailure `json:"lastFailure,omitempty"`
-	LastUsedAt   *string           `json:"lastUsedAt,omitempty"`
-	CreatedAt    string            `json:"createdAt"`
-	UpdatedAt    string            `json:"updatedAt"`
+	LastFailure *model.MCPFailure `json:"lastFailure,omitempty"`
+	LastUsedAt  *string           `json:"lastUsedAt,omitempty"`
+	CreatedAt   string            `json:"createdAt"`
+	UpdatedAt   string            `json:"updatedAt"`
 }
 
 type mcpInspectRequest struct {
-	Kind        string                `json:"kind"`
-	ToolName    string                `json:"toolName"`
-	ResourceURI string                `json:"resourceUri"`
-	Arguments   map[string]any        `json:"arguments"`
-	Limit       int                   `json:"limit"`
+	Kind        string                 `json:"kind"`
+	ToolName    string                 `json:"toolName"`
+	ResourceURI string                 `json:"resourceUri"`
+	Arguments   map[string]any         `json:"arguments"`
+	Limit       int                    `json:"limit"`
 	Mapping     *model.MCPFieldMapping `json:"mapping"`
-	Tier        string                `json:"tier"`
+	Tier        string                 `json:"tier"`
 }
 
 type mcpOutboundOptionsRequest struct {
-	Enabled      bool   `json:"enabled"`
-	WriteEnabled bool   `json:"writeEnabled"`
+	Enabled      bool `json:"enabled"`
+	WriteEnabled bool `json:"writeEnabled"`
 	// BaseURL 对外访问地址（用户填的公网/局域网可达 origin；空字符串 = 清掉）。
 	BaseURL string `json:"baseUrl"`
 }

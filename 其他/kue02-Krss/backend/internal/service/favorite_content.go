@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/net/html"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // FavoriteContent 收藏详情按内容形态按需解析出的可加载内容：

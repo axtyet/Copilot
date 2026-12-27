@@ -1027,6 +1027,11 @@ private struct VideoDetailCompactEntryWithSheet: View {
     private(set) static var pageBuildCountForTesting = 0
     private(set) static var seasonBuildCountForTesting = 0
 
+    static func clearMemoryCache() {
+        pageCache.removeAll(keepingCapacity: false)
+        seasonCache.removeAll(keepingCapacity: false)
+    }
+
     static func resetForTesting() {
         pageCache.removeAll()
         seasonCache.removeAll()
@@ -1559,6 +1564,9 @@ extension VideoDetailViewModel {
         guard !isPlaybackTerminatedForNavigation, video.bvid != detail.bvid else { return }
         switchEpisodeContent(
             to: video, startsFromBeginning: startsFromBeginning, reloadsInlineContent: startsFromBeginning)
+        // `resetInlineStateForContentSwitch()` always clears related videos. Manual episode selection skips the
+        // inline content reload above, so schedule the related list explicitly instead of leaving it idle forever.
+        scheduleRelatedLoadIfNeeded()
         let switchedBVID = video.bvid
         Task(priority: .userInitiated) { [weak self] in
             guard let self, self.detail.bvid == switchedBVID else { return }
@@ -1625,6 +1633,7 @@ extension VideoDetailViewModel {
         relatedState = .idle
         lastRelatedLoadTimedOut = false
         interactionState = VideoInteractionState()
+        mutatingFollowMIDs.removeAll()
         interactionMessage = nil
         favoriteFolders = []
         favoriteFolderState = .idle

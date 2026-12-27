@@ -18,7 +18,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"krss/backend/internal/localsummary"
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/service/ai"
 	"krss/backend/pkg/logger"

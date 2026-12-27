@@ -43,11 +43,16 @@ describe("selectionScrollKey", () => {
     );
   });
 
-  it('should generate unique key for "starred" selection per contentType', () => {
-    const selection: SelectionType = { type: "starred" };
+  it("星标叠加在当前列表口径上，key 带 starred 后缀", () => {
+    const scoped: SelectionType = { type: "all", starred: true };
+    const global: SelectionType = {
+      type: "all",
+      starred: true,
+      starredAll: true,
+    };
 
-    expect(selectionScrollKey(selection, "article")).toBe("starred:article");
-    expect(selectionScrollKey(selection, "picture")).toBe("starred:picture");
+    expect(selectionScrollKey(scoped, "article")).toBe("all:article:starred");
+    expect(selectionScrollKey(global, "article")).toBe("all:article:starred-all");
   });
 
   it("should produce different keys across different selection types", () => {
@@ -56,7 +61,7 @@ describe("selectionScrollKey", () => {
       selectionScrollKey({ type: "all" }, ct),
       selectionScrollKey({ type: "feed", feedId: "all" }, ct),
       selectionScrollKey({ type: "folder", folderId: "all" }, ct),
-      selectionScrollKey({ type: "starred" }, ct),
+      selectionScrollKey({ type: "all", starred: true }, ct),
     ];
 
     expect(new Set(keys).size).toBe(4);

@@ -118,7 +118,24 @@ func cmdRun(args []string) error {
 	if len(c.Errors) > 0 {
 		return fmt.Errorf("%d errors (see %s; app logs in %s)", len(c.Errors), filepath.Join(o.out, "results.md"), work)
 	}
-	return os.RemoveAll(work)
+	removeWork(work, 30*time.Second)
+	return nil
+}
+
+// removeWork deletes the work folder. On Windows the web view's processes
+// end after the app and hold files in it until then. A folder left behind
+// says nothing about the app: it is no failure.
+func removeWork(dir string, d time.Duration) {
+	for end := time.Now().Add(d); ; time.Sleep(100 * time.Millisecond) {
+		err := os.RemoveAll(dir)
+		if err == nil {
+			return
+		}
+		if time.Now().After(end) {
+			logf("work folder left behind: %v", err)
+			return
+		}
+	}
 }
 
 func logf(format string, a ...any) {

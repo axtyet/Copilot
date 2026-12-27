@@ -34,7 +34,6 @@ func NewRouter(
 	exportHandler *handler.ExportHandler,
 	backupHandler *handler.BackupHandler,
 	updateHandler *handler.UpdateHandler,
-	themeMarketplaceHandler *handler.ThemeMarketplaceHandler,
 	podcastTranscriptHandler *handler.PodcastTranscriptHandler,
 	siteCredentialHandler *handler.SiteCredentialHandler,
 	favoriteHandler *handler.FavoriteHandler,
@@ -88,8 +87,6 @@ func NewRouter(
 	exportHandler.RegisterRoutes(api)
 	backupHandler.RegisterRoutes(api)
 	updateHandler.RegisterRoutes(api)
-	// 主题商店（VS Code Marketplace 主题搜索 + 导入，只取配色）
-	themeMarketplaceHandler.RegisterRoutes(api)
 	// 播客字幕（issue #13）：读取/拉取来源字幕 + 云端或本地 whisper.cpp 生成。
 	if podcastTranscriptHandler != nil {
 		podcastTranscriptHandler.RegisterRoutes(api)
@@ -109,9 +106,6 @@ func NewRouter(
 	iconHandler.RegisterRoutes(e)
 	// 自托管字体：公开只读静态资源（@font-face 不带 Authorization），须在 registerStatic 兜底之前注册
 	fontHandler.RegisterRoutes(e)
-
-	// 知乎安全验证同源内嵌代理：iframe 不带 JWT，靠一次性二维码 key 授权，须在静态兜底之前注册
-	proxyHandler.RegisterZhihuVerifyPublicRoutes(e)
 
 	registerStatic(e, staticDir)
 

@@ -11,7 +11,11 @@ import kotlinx.coroutines.delay
  * What the screens show, refreshed from the daemon while the app is visible
  * (the daemon pushes nothing; polling stops with the screen).
  */
-class AppState(private val manager: Deferred<Manager>) {
+class AppState(
+    private val manager: Deferred<Manager>,
+    /** A failure in the person's language ([problemOf]). */
+    val explain: (Throwable) -> Problem = { Problem(it.message ?: it.toString()) },
+) {
     /** The daemon's API, once the daemon has started. */
     private suspend fun api(): LinkerApi = LinkerApi(manager.await())
 
@@ -34,11 +38,32 @@ class AppState(private val manager: Deferred<Manager>) {
     var testing by mutableStateOf(false)
         private set
     private var slowAt = 0L
-    var error by mutableStateOf<String?>(null)
+    /** Why the last action failed; shown as a toast. */
+    var error by mutableStateOf<Problem?>(null)
+        private set
+    /** Why Linker could not be turned on: only this is a failed connection, shown on Home and in the guide. */
+    var startError by mutableStateOf<Problem?>(null)
+
+    /** Says that something failed. */
+    fun fail(e: Throwable) {
+        error = explain(e)
+    }
+
+    /** Turns Linker on; a failure is a [startError], until the next try. */
+    suspend fun start() {
+        busy = true
+        startError = null
+        runCatching { api().start() }.onFailure { startError = explain(it) }
+        refresh()
+        busy = false
+    }
 
     suspend fun refresh() {
         val api = api()
-        runCatching { api.status() }.onSuccess { status = it }
+        runCatching { api.status() }.onSuccess {
+            status = it
+            if (it.running) startError = null
+        }
         if (status?.running == true) {
             runCatching { api.traffic() }.onSuccess { traffic = it }
         } else {
@@ -69,8 +94,9 @@ class AppState(private val manager: Deferred<Manager>) {
     private suspend fun testWith(block: suspend LinkerApi.() -> Unit) {
         if (testing) return
         testing = true
+        error = null
         val api = api()
-        runCatching { api.block() }.onFailure { error = it.message }
+        runCatching { api.block() }.onFailure { fail(it) }
         runCatching { api.delays() }.onSuccess { delays = it }
         testing = false
     }
@@ -97,7 +123,7 @@ class AppState(private val manager: Deferred<Manager>) {
     suspend fun <T> run(block: suspend LinkerApi.() -> T): T? {
         busy = true
         error = null
-        val r = runCatching { api().block() }.onFailure { error = it.message }.getOrNull()
+        val r = runCatching { api().block() }.onFailure { fail(it) }.getOrNull()
         refresh()
         refreshSubscriptions()
         refreshPerApp()
@@ -138,7 +164,7 @@ class AppState(private val manager: Deferred<Manager>) {
     suspend fun chooseAccent(id: String) {
         choosingAccent = id
         error = null
-        runCatching { api().setAccent(id) }.onFailure { error = it.message }
+        runCatching { api().setAccent(id) }.onFailure { fail(it) }
         refresh()
         choosingAccent = null
     }
@@ -155,7 +181,7 @@ class AppState(private val manager: Deferred<Manager>) {
     suspend fun act(block: suspend LinkerApi.() -> Unit) {
         busy = true
         error = null
-        runCatching { api().block() }.onFailure { error = it.message }
+        runCatching { api().block() }.onFailure { fail(it) }
         refresh()
         busy = false
     }

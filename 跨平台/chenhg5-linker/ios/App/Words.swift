@@ -23,7 +23,7 @@ enum Words {
             return
         }
         bundle = b
-        PlaceLanguage.override = lproj.hasPrefix("zh-Hant") ? "zh-TW" : lproj.hasPrefix("zh") ? "zh" : "en"
+        PlaceLanguage.override = PlaceLanguage.of(lproj)
     }
     #endif
 
@@ -93,8 +93,21 @@ enum Words {
             options[selector] = String(c[(i + 1) ..< close])
             i = close + 1
         }
-        let pick = options["=\(value)"] ?? (value == "1" ? options["one"] : nil) ?? options["other"] ?? value
+        let pick = options["=\(value)"] ?? options[pluralForm(value)] ?? options["other"] ?? value
         return fill(pick.replacingOccurrences(of: "#", with: value), args)
+    }
+
+    /// The plural form a count takes in the app's language (CLDR's rules):
+    /// Russian has 1 сервер, 2 сервера, 5 серверов; the others only "one".
+    static func pluralForm(_ value: String, lang: String = PlaceLanguage.current) -> String {
+        guard lang == "ru" else { return value == "1" ? "one" : "other" }
+        guard let n = Int(value).map(abs) else { return "other" }
+        if (11 ... 14).contains(n % 100) { return "many" }
+        switch n % 10 {
+        case 1: return "one"
+        case 2 ... 4: return "few"
+        default: return "many"
+        }
     }
 
     /// A known problem (reason code) with its next step, when this app knows

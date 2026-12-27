@@ -280,6 +280,9 @@ private struct ReaderChapterContentSlot {
     let chapterURL: String
     let chapterIndex: Int
     let content: ChapterContentModel
+    let contentFingerprint: String
+    let contentRevision: String
+    let displayText: String
 
     func matches(_ chapter: ChapterItem) -> Bool {
         content.sourceID == chapter.sourceID
@@ -655,7 +658,12 @@ final class ReaderStore: ObservableObject {
         actualReadingGate.invalidate()
     }
 
-    func confirmActualReadingIfVisible(bookID: String, sourceID: String, eventTime: Date = Date()) {
+    func confirmActualReadingIfVisible(
+        bookID: String,
+        sourceID: String,
+        eventTime: Date = Date(),
+        deferTimestampRefresh: Bool = false
+    ) {
         guard !bookID.isEmpty, bookID == self.bookID,
               let confirmedTime = actualReadingGate.confirmActualReading(eventTime: eventTime) else { return }
         LastActualReadingStore.shared.record(
@@ -664,7 +672,8 @@ final class ReaderStore: ObservableObject {
             mediaKind: "text",
             isLocal: false,
             lastReadAt: confirmedTime,
-            source: .actualReading
+            source: .actualReading,
+            skipIfSameBook: deferTimestampRefresh
         )
     }
 
@@ -702,7 +711,11 @@ final class ReaderStore: ObservableObject {
         return book
     }
 
-    private static func makeContentRevision(for output: ChapterContentModel?, chapterID: String) -> String {
+    private static func makeContentRevision(
+        for output: ChapterContentModel?,
+        chapterID: String,
+        cleanFingerprint: String? = nil
+    ) -> String {
         guard let output else {
             return "\(chapterID)|nil"
         }
@@ -710,38 +723,55 @@ final class ReaderStore: ObservableObject {
             chapterID,
             output.sourceID,
             output.finalURL ?? "nil",
-            ReaderContentFingerprint.make(for: output.cleanContent),
+            cleanFingerprint ?? ReaderContentFingerprint.make(for: output.cleanContent),
             ReaderContentFingerprint.make(for: output.title ?? "")
         ].joined(separator: "|")
     }
 
     private func makeContentSlot(for chapter: ChapterItem, content: ChapterContentModel) -> ReaderChapterContentSlot {
-        ReaderChapterContentSlot(
+        let stripped = ChapterContentModel(
+            sourceID: content.sourceID, title: content.title, rawContent: "",
+            cleanContent: content.cleanContent, nextPageUrl: content.nextPageUrl, finalURL: content.finalURL
+        )
+        let fingerprint = ReaderContentFingerprint.make(for: stripped.cleanContent)
+        let revision = Self.makeContentRevision(for: stripped, chapterID: chapter.id, cleanFingerprint: fingerprint)
+        let displayText = ContentCleaner.displayTextWithoutImageMarkup(stripped.cleanContent)
+        return ReaderChapterContentSlot(
             chapterID: chapter.id,
             chapterURL: chapter.url,
             chapterIndex: chapterCacheIndex(for: chapter),
-            content: ChapterContentModel(
-                sourceID: content.sourceID, title: content.title, rawContent: "",
-                cleanContent: content.cleanContent, nextPageUrl: content.nextPageUrl, finalURL: content.finalURL
-            )
+            content: stripped,
+            contentFingerprint: fingerprint,
+            contentRevision: revision,
+            displayText: displayText
         )
     }
 
-    private func slotContent(for chapter: ChapterItem) -> ChapterContentModel? {
+    private func resolvedContentSlot(for chapter: ChapterItem, at index: Int? = nil) -> ReaderChapterContentSlot? {
+        if let index, let slot = pageWindowSlots[index], slot.matches(chapter) {
+            return slot
+        }
         if let currentChapterSlot, currentChapterSlot.matches(chapter) {
-            return currentChapterSlot.content
+            return currentChapterSlot
         }
         if let previousChapterSlot, previousChapterSlot.matches(chapter) {
-            return previousChapterSlot.content
+            return previousChapterSlot
         }
         if let nextChapterSlot, nextChapterSlot.matches(chapter) {
-            return nextChapterSlot.content
+            return nextChapterSlot
         }
-        let index = chapterCacheIndex(for: chapter)
-        if let slot = pageWindowSlots[index], slot.matches(chapter) {
-            return slot.content
+        let resolvedIndex = index ?? chapterCacheIndex(for: chapter)
+        if index == nil, let slot = pageWindowSlots[resolvedIndex], slot.matches(chapter) {
+            return slot
         }
-        return chapterLoadCoordinator.readyContent(cacheKey: contentCacheKey(for: chapter))
+        guard let content = chapterLoadCoordinator.readyContent(cacheKey: contentCacheKey(for: chapter)) else {
+            return nil
+        }
+        return makeContentSlot(for: chapter, content: content)
+    }
+
+    private func slotContent(for chapter: ChapterItem) -> ChapterContentModel? {
+        resolvedContentSlot(for: chapter)?.content
     }
 
     private func updateSlotsAfterTransition(
@@ -852,32 +882,38 @@ final class ReaderStore: ObservableObject {
         }
     }
 
+    private func makeAdjacentCandidate(
+        from slot: ReaderChapterContentSlot,
+        chapter: ChapterItem,
+        index: Int
+    ) -> ReaderAdjacentChapterPageCandidate {
+        let revision = slot.chapterID == chapter.id
+            ? slot.contentRevision
+            : Self.makeContentRevision(for: slot.content, chapterID: chapter.id, cleanFingerprint: slot.contentFingerprint)
+        return ReaderAdjacentChapterPageCandidate(
+            id: "\(chapter.id)|\(slot.content.sourceID)|\(slot.content.finalURL ?? "nil")|\(slot.contentFingerprint)",
+            bookID: bookID,
+            chapter: chapter,
+            chapterIndex: index,
+            contentRevision: revision,
+            sourceID: slot.content.sourceID,
+            finalURL: slot.content.finalURL,
+            cleanContent: slot.content.cleanContent,
+            contentTitle: slot.content.title ?? "",
+            nativeDisplayText: slot.displayText
+        )
+    }
+
     private func pageWindowCandidate(at index: Int) -> ReaderAdjacentChapterPageCandidate? {
         guard chapters.indices.contains(index) else { return nil }
         let chapter = chapters[index]
         guard isReadableChapterCandidate(chapter) else { return nil }
-        guard let content = pageWindowContent(for: chapter, at: index) else { return nil }
-        return ReaderAdjacentChapterPageCandidate(
-            id: "\(chapter.id)|\(content.sourceID)|\(content.finalURL ?? "nil")|\(ReaderContentFingerprint.make(for: content.cleanContent))",
-            bookID: bookID,
-            chapter: chapter,
-            chapterIndex: index,
-            contentRevision: Self.makeContentRevision(for: content, chapterID: chapter.id),
-            sourceID: content.sourceID,
-            finalURL: content.finalURL,
-            cleanContent: content.cleanContent,
-            contentTitle: content.title ?? ""
-        )
+        guard let slot = resolvedContentSlot(for: chapter, at: index) else { return nil }
+        return makeAdjacentCandidate(from: slot, chapter: chapter, index: index)
     }
 
     private func pageWindowContent(for chapter: ChapterItem, at index: Int) -> ChapterContentModel? {
-        if let slot = pageWindowSlots[index], slot.matches(chapter) {
-            return slot.content
-        }
-        if let content = slotContent(for: chapter) {
-            return content
-        }
-        return nil
+        resolvedContentSlot(for: chapter, at: index)?.content
     }
 
     /// Content for the chapter at an explicit index (e.g. the visible
@@ -987,17 +1023,7 @@ final class ReaderStore: ObservableObject {
         guard let slot, slot.chapterIndex == expectedIndex else { return nil }
         guard chapters.indices.contains(slot.chapterIndex) else { return nil }
         let chapter = chapters[slot.chapterIndex]
-        return ReaderAdjacentChapterPageCandidate(
-            id: "\(chapter.id)|\(slot.content.sourceID)|\(slot.content.finalURL ?? "nil")|\(ReaderContentFingerprint.make(for: slot.content.cleanContent))",
-            bookID: bookID,
-            chapter: chapter,
-            chapterIndex: slot.chapterIndex,
-            contentRevision: Self.makeContentRevision(for: slot.content, chapterID: chapter.id),
-            sourceID: slot.content.sourceID,
-            finalURL: slot.content.finalURL,
-            cleanContent: slot.content.cleanContent,
-            contentTitle: slot.content.title ?? ""
-        )
+        return makeAdjacentCandidate(from: slot, chapter: chapter, index: slot.chapterIndex)
     }
 
     var chapterIndex: Int {
@@ -1459,9 +1485,25 @@ final class ReaderStore: ObservableObject {
 
     private func syncAdjacentSlotIfNeeded(_ output: ChapterContentModel, for chapter: ChapterItem, at index: Int) {
         if index == readableChapterIndex(before: chapterIndex) {
+            if let existing = previousChapterSlot,
+               existing.chapterIndex == index,
+               existing.matches(chapter),
+               existing.content.cleanContent == output.cleanContent,
+               existing.content.title == output.title,
+               existing.content.finalURL == output.finalURL {
+                return
+            }
             previousChapterSlot = makeContentSlot(for: chapter, content: output)
             refreshAdjacentPageCandidates()
         } else if index == readableChapterIndex(after: chapterIndex) {
+            if let existing = nextChapterSlot,
+               existing.chapterIndex == index,
+               existing.matches(chapter),
+               existing.content.cleanContent == output.cleanContent,
+               existing.content.title == output.title,
+               existing.content.finalURL == output.finalURL {
+                return
+            }
             nextChapterSlot = makeContentSlot(for: chapter, content: output)
             refreshAdjacentPageCandidates()
         }
@@ -1734,6 +1776,11 @@ final class ReaderStore: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             await self.persist(snapshot: snapshot)
         }
+    }
+
+    func cancelPendingDebouncedProgressSave() {
+        debouncedProgressSaveTask?.cancel()
+        debouncedProgressSaveTask = nil
     }
 
     func flushConfirmedProgressInBackground(notifyBookshelfWhenSaved: Bool) -> Task<Void, Never>? {
@@ -2927,6 +2974,7 @@ final class ReaderStore: ObservableObject {
     }
 
     func handleChapterCacheMemoryPressure() {
+        ContentCleaner.clearDisplayTextCache()
         cancelAutomaticPrefetch()
         chapterLoadCoordinator.cancelPrefetchLoads()
         let center = pageWindowCenterChapterIndex
@@ -3367,6 +3415,7 @@ final class ReaderStore: ObservableObject {
                             sourceID: request.chapter.sourceID, success: report.success, latencyMs: report.elapsedMs
                         )
                     }
+                    _ = ContentCleaner.displayTextWithoutImageMarkup(content.cleanContent)
                     return content
                 } catch {
                     if !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled {

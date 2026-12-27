@@ -30,6 +30,10 @@ trap restore EXIT INT TERM
 
 GOBIN="$work/bin" sh scripts/go-retry.sh install "golang.org/x/mobile/cmd/gomobile@$MOBILE_VERSION" "golang.org/x/mobile/cmd/gobind@$MOBILE_VERSION"
 sh scripts/go-retry.sh get "golang.org/x/mobile@$MOBILE_VERSION"
+# gomobile lists every module and hides a failure: it then goes on with an
+# empty go.mod ("missing module declaration"). Listed here first, with
+# retries, the list needs no network later.
+sh scripts/go-retry.sh list -m all > /dev/null
 # gomobile runs `go mod tidy`, which downloads more modules: retried too.
 sh scripts/go-retry.sh shim "$work/bin"
 mkdir -p "$(dirname "$OUT")"

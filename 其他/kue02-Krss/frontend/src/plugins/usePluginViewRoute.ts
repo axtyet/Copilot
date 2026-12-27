@@ -25,9 +25,12 @@ export function withViewParam(
   location: string,
   search: string,
   key: string,
+  dropEntry = false,
 ): string {
   const params = new URLSearchParams(search);
   params.set(VIEW_PARAM, key);
+  // 切换插件视图时丢掉上一条详情：否则 ?entry= 会被带进另一个视图，渲染出串台的详情。
+  if (dropEntry) params.delete("entry");
   return href(location, params.toString());
 }
 
@@ -90,7 +93,7 @@ export function usePluginViewRoute(): PluginViewRoute {
 
   const openView = useCallback(
     (key: string) => {
-      navigate(withViewParam(location, search, key), { replace: true });
+      navigate(withViewParam(location, search, key, true), { replace: true });
     },
     [location, search, navigate],
   );

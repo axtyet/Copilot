@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/testutil"
 	"krss/backend/internal/service"

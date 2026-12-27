@@ -1313,3 +1313,37 @@ html[data-icon-radius] [data-slot="feed-icon"] {
     background-color 0.2s ease,
     box-shadow 0.2s ease;
 }
+
+/* ------------------------------------------------------------------
+ * 无缝视频小窗舞台（video-stage）
+ * 播放器实例在详情 / 正文内嵌 / 小窗之间只搬容器，不重挂媒体元素。
+ * ------------------------------------------------------------------ */
+/* 宿主槽位里容器被搬去小窗或停放层时，用占位维持原比例，避免正文跳动 */
+[data-video-stage-slot="host"]:empty {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+
+/* 小窗画面槽位 / FLIP 飞行容器里只有画面本身可交互：统一由小窗卡片接管点击 / 拖动 / 按钮，
+ * 皮肤自带控制条、弹层、提示、来源药丸、B 站提示等在小窗内与飞行途中全部隐藏，
+ * 避免飞行中控制条闪现 / 缩放裁切。 */
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) * {
+  pointer-events: none !important;
+}
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) .video-controls,
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) .video-controls-content,
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) .video-controls-center,
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) .video-controls-backdrop,
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) .video-controls-buffering,
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) .media-controls,
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) .media-buffering-indicator,
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) .media-dialog,
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) .media-tooltip-group,
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) .media-alert-dialog,
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) .media-error-dialog,
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) .video-control-extras-holder,
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) [data-article-video-source],
+:is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) [data-bili-hint] {
+  display: none !important;
+}

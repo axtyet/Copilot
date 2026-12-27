@@ -43,6 +43,18 @@ enum SourceImportLinkParser {
         extractRemoteURL(fromDeepLinkString: url.absoluteString, parsedURL: url)
     }
 
+    /// 校验剪贴板文本是否包含可解析的书源链接或 JSON，供首页与书源管理页共用。
+    static func validatedClipboardText(_ raw: String?) -> (text: String?, errorMessage: String?) {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return (nil, String(localized: "剪贴板为空"))
+        }
+        guard parse(trimmed) != nil else {
+            return (nil, String(localized: "剪贴板未检测到有效的书源链接或 JSON"))
+        }
+        return (trimmed, nil)
+    }
+
     private static func extractRemoteURL(fromDeepLinkString rawString: String, parsedURL: URL? = nil) -> String? {
         let trimmed = rawString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let schemeEnd = trimmed.range(of: "://") else { return nil }

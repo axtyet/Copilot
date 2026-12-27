@@ -130,6 +130,29 @@ export function goTo(page: string, anchor?: string) {
   if (anchor) showAnchor(anchor);
 }
 
+// RuleQuestion is a request to test on the Rules page.
+export interface RuleQuestion {
+  host: string;
+  app?: string;
+  port?: number;
+  ip?: string;
+}
+
+let question: RuleQuestion | undefined;
+
+// askRules opens the Rules page and tests the request there.
+export function askRules(q: RuleQuestion) {
+  question = q;
+  goTo("rules");
+}
+
+// takeQuestion hands the Rules page the request to test, once.
+export function takeQuestion() {
+  const q = question;
+  question = undefined;
+  return q;
+}
+
 let anchorTimer: number | undefined;
 
 function showAnchor(anchor: string) {

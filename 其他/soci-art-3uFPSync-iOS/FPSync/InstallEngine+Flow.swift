@@ -57,6 +57,22 @@ extension InstallEngine {
             }
             log(String(format: LD("配对文件：类型=%@ hasLockdown=%@ hasRPPairing=%@ bytes=%d"), String(configuration.pairingKind.displayName), String(describing: configuration.pairingKind.hasLockdown), String(describing: configuration.pairingKind.hasRPPairing), Int(configuration.pairingData.count)))
 
+            // iOS 15/16: classic lockdown over any loopback provider (built-in,
+            // LocalDevVPN, reflector). Requires a classic/composite pairing file
+            // and an already-authorized device keybag.
+            // Dedicated iOS 15/16 classic loopback path. Completely skipped on
+            // iOS 17/18/26/27 so the existing RSD path cannot be affected.
+            if LegacyTunnel.isLegacyOS,
+               configuration.pairingKind.hasLockdown,
+               configuration.skipAuthorization,
+               source != .reauthorize,
+               LegacyTunnel.isReachable(host: configuration.peerIP, port: 62078) {
+                try runLegacyLoopbackInstall(configuration: configuration, source: source,
+                                             cancelToken: cancelToken, onEvent: onEvent,
+                                             appName: &appName, bundleID: &bundleID)
+                return
+            }
+
             var adapter: OpaquePointer? = nil
             var handshake: OpaquePointer? = nil
             var directHeartbeat: DirectHeartbeat? = nil
@@ -149,7 +165,11 @@ extension InstallEngine {
             guard let adapter, let handshake else {
                 throw InstallFailure(message: L("配对隧道句柄为空"))
             }
+            cancelToken.setAbortHandler {
+                _ = adapter_close(adapter)
+            }
             defer {
+                cancelToken.clearAbortHandler()
                 directHeartbeat?.stop()
                 rsd_handshake_free(handshake)
                 adapter_free(adapter)
@@ -183,13 +203,15 @@ extension InstallEngine {
             let skipAuth = source != .reauthorize && configuration.skipAuthorization
             if skipAuth {
                 stageEvent(.authorize, L("使用已保存的设备授权"))
-                log(L("已授权，跳过 step2 / ATC / step3 在线认证"))
+                log(String(format: LD("已授权，跳过 step2 / ATC / step3 在线认证（授权服务=%@）"), configuration.authProvider.displayName))
                 onEvent(.progress(1.0))
                 try checkCancelled()
             } else {
                 try performAuthorization(adapter: adapter, handshake: handshake, afc: afc,
                                          udid: udid, fpCert: fpCert, fpDeviceType: fpDeviceType,
-                                         keyTypeSupport: keyTypeSupport, cancelToken: cancelToken,
+                                         keyTypeSupport: keyTypeSupport,
+                                         authProvider: configuration.authProvider,
+                                         cancelToken: cancelToken,
                                          announceProgress: true, stageEvent: stageEvent,
                                          log: log, onEvent: onEvent)
                 try checkCancelled()
@@ -213,7 +235,7 @@ extension InstallEngine {
             let ipaToInstall: URL
             switch source {
             case .localDevVPN:
-                guard let bundled = Bundle.main.url(forResource: bundledLocalDevVPNResource,
+                guard let bundled = Bundle.main.url(forResource: configuration.authProvider.bundledLocalDevVPNResource,
                                                     withExtension: "ipa") else {
                     throw InstallFailure(message: L("内置 LocalDevVPN IPA 缺失"))
                 }
@@ -221,7 +243,7 @@ extension InstallEngine {
                 appName = "LocalDevVPN"
                 bundleID = "com.jkcoxson.LocalDevVPN"
                 let size = (try? bundled.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                log(String(format: L("使用内置 LocalDevVPN IPA（%d 字节，已针对 3u 授权重新个性化）"), Int(size)))
+                log(String(format: LD("使用内置 LocalDevVPN IPA（%d 字节，已针对 %@ 授权重新个性化）"), Int(size), configuration.authProvider.displayName))
                 onEvent(.progress(1.0))
             case .reauthorize:
                 throw InstallFailure(message: L("重新授权流程不应进入 IPA 处理阶段"))
@@ -235,7 +257,9 @@ extension InstallEngine {
                 stageEvent(.repackage, L("正在检查并重新个性化 SINF…"))
                 let result = try IPAPersonalizer.personalize(ipaURL: inputCopy,
                                                              outputURL: output,
+                                                             target: configuration.authProvider.personalizeTarget,
                                                              sourceCredentialHex: configuration.sourceCredentialHex,
+                                                             stripMetadata: false,
                                                              log: log)
                 ipaToInstall = output
                 appName = result.displayName ?? source.displayName
@@ -249,11 +273,35 @@ extension InstallEngine {
             stageEvent(.upload, L("正在上传安装包…"))
             AfcIO.makeDirectory(client: afc, path: "/PublicStaging")
             // 固定文件名：先删掉上次异常退出可能留下的同名包，再上传。
-            let remotePath = "/PublicStaging/fpsync-staging.ipa"
-            AfcIO.remove(client: afc, path: remotePath)
-            defer { AfcIO.remove(client: afc, path: remotePath) }
+            let stagingDir = "/PublicStaging"
+            let stagingEntries = AfcIO.listDirectory(client: afc, path: stagingDir)
+            let staleStaging = stagingEntries.filter {
+                $0 == "fpsync-staging.ipa" || ($0.hasPrefix("fpsync-staging-") && $0.hasSuffix(".ipa"))
+            }
+            log(String(format: LD("发现旧 staging：%d 个"), staleStaging.count))
+            var stagingCleanupFailed: [String] = []
+            for name in staleStaging {
+                let removed = AfcIO.remove(client: afc, path: stagingDir + "/" + name)
+                log(String(format: LD("清理 staging %@：%@"), name, removed ? LD("成功") : LD("失败")))
+                if !removed { stagingCleanupFailed.append(name) }
+            }
+            if !stagingCleanupFailed.isEmpty {
+                throw InstallFailure(message: String(format: LD("清理旧 staging 失败：%@，请重启设备后重试"), stagingCleanupFailed.joined(separator: ", ")))
+            }
+            let remotePath = "/PublicStaging/fpsync-staging-\(UUID().uuidString.prefix(8)).ipa"
+            log(String(format: LD("本次 staging：%@"), remotePath))
+            defer {
+                let cleaned = AfcIO.remove(client: afc, path: remotePath)
+                if cleaned {
+                    log(LD("清理本次 staging：成功"))
+                } else {
+                    let stillThere = AfcIO.listDirectory(client: afc, path: stagingDir).contains(URL(fileURLWithPath: remotePath).lastPathComponent)
+                    log(stillThere ? LD("清理本次 staging：失败（文件仍存在）") : LD("清理本次 staging：文件已由系统清理"))
+                }
+            }
 
             let writeHandle = try AfcIO.openWrite(client: afc, path: remotePath)
+            log(LD("AFC 上传文件打开成功"))
             var closed = false
             defer { if !closed { AfcIO.close(handle: writeHandle) } }
             let fileHandle = try FileHandle(forReadingFrom: ipaToInstall)
@@ -261,14 +309,16 @@ extension InstallEngine {
             let total = (try? ipaToInstall.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             var sent = 0
             var lastLoggedMB = -1
+            var lastProgressSent = 0
             log(String(format: LD("开始上传：%d 字节 → %@"), Int(total), String(remotePath)))
             while true {
                 try checkCancelled()
-                let chunk = try fileHandle.read(upToCount: 64 * 1024) ?? Data()
+                let chunk = try fileHandle.read(upToCount: 128 * 1024) ?? Data()
                 if chunk.isEmpty { break }
                 try AfcIO.write(handle: writeHandle, data: chunk, checkCancelled: checkCancelled)
                 sent += chunk.count
-                if total > 0 {
+                if total > 0, sent - lastProgressSent >= 256 * 1024 || sent == total {
+                    lastProgressSent = sent
                     onEvent(.progress(min(1, Double(sent) / Double(total))))
                 }
                 let mb = sent / (1024 * 1024)
@@ -277,8 +327,10 @@ extension InstallEngine {
                     log(String(format: L("已上传 %d MB / %d MB"), Int(mb), Int(max(1, total / (1024 * 1024)))))
                 }
             }
+            log(String(format: LD("上传数据发送完成：%d 字节，准备关闭文件"), Int(sent)))
             AfcIO.close(handle: writeHandle)
             closed = true
+            log(LD("上传文件关闭完成"))
             log(String(format: L("上传完成：%d 字节 → %@"), Int(sent), String(remotePath)))
             onEvent(.progress(1.0))
             try checkCancelled()
@@ -303,7 +355,9 @@ extension InstallEngine {
                 stageEvent(.install, L("授权失效，正在重新授权并重试…"))
                 try performAuthorization(adapter: adapter, handshake: handshake, afc: afc,
                                          udid: udid, fpCert: fpCert, fpDeviceType: fpDeviceType,
-                                         keyTypeSupport: keyTypeSupport, cancelToken: cancelToken,
+                                         keyTypeSupport: keyTypeSupport,
+                                         authProvider: configuration.authProvider,
+                                         cancelToken: cancelToken,
                                          announceProgress: false, stageEvent: stageEvent,
                                          log: log, onEvent: onEvent)
                 try checkCancelled()
@@ -341,7 +395,9 @@ extension InstallEngine {
     private static func performAuthorization(adapter: OpaquePointer, handshake: OpaquePointer,
                                              afc: OpaquePointer, udid: String,
                                              fpCert: Data, fpDeviceType: UInt32,
-                                             keyTypeSupport: UInt32, cancelToken: CancelToken,
+                                             keyTypeSupport: UInt32,
+                                             authProvider: InstallEngine.AuthProvider,
+                                             cancelToken: CancelToken,
                                              announceProgress: Bool,
                                              stageEvent: (InstallStage, String) -> Void,
                                              log: @escaping (String) -> Void,
@@ -352,8 +408,8 @@ extension InstallEngine {
         func progress(_ value: Double) {
             if announceProgress { onEvent(.progress(value)) }
         }
-        if announceProgress { stageEvent(.authorize, L("正在向 3u 验证设备…")) }
-        let threeU = ThreeUClient()
+        if announceProgress { stageEvent(.authorize, String(format: LD("正在向 %@ 验证设备…"), authProvider.displayName)) }
+        let threeU = ThreeUClient(server: authProvider == .i4 ? .i4 : .threeU)
         let step2 = try threeU.step2(udid: udid, log: log)
         log(String(format: L("step2 通过：value=0x%08x Grappa %d 字节"), step2.value, step2.grappa.count))
         progress(0.25)
@@ -400,9 +456,13 @@ extension InstallEngine {
         log(String(format: L("step3 通过：afsync.rs=%d 字节，afsync.rs.sig=%d 字节"), Int(step3.rs.count), Int(step3.rsSig.count)))
         progress(0.8)
 
-        try AfcIO.writeFile(client: afc, path: "/AirFair/sync/afsync.rs", data: step3.rs)
-        try AfcIO.writeFile(client: afc, path: "/AirFair/sync/afsync.rs.sig", data: step3.rsSig)
-        log(L("已写入 /AirFair/sync/afsync.rs 与 .sig"))
+        log(String(format: LD("开始写入 /AirFair/sync/afsync.rs（%d 字节）"), step3.rs.count))
+        try AfcIO.writeFile(client: afc, path: "/AirFair/sync/afsync.rs", data: step3.rs, log: log)
+        log(LD("afsync.rs 写入完成"))
+        log(String(format: LD("开始写入 /AirFair/sync/afsync.rs.sig（%d 字节）"), step3.rsSig.count))
+        try AfcIO.writeFile(client: afc, path: "/AirFair/sync/afsync.rs.sig", data: step3.rsSig, log: log)
+        log(LD("afsync.rs.sig 写入完成"))
+        log(LD("准备发送 FinishedSyncingMetadata"))
 
         switch AtcHandshake.finishSync(connection: atcConnection, cancelToken: cancelToken, log: log) {
         case .success:
@@ -416,6 +476,73 @@ extension InstallEngine {
         onEvent(.authorized(udid: udid))
         idevice_stream_free(atcStream)
         atcStreamRaw = nil
+    }
+
+    private static func runLegacyLoopbackInstall(configuration: Configuration,
+                                                  source: InstallSource,
+                                                  cancelToken: CancelToken,
+                                                  onEvent: @escaping (InstallEvent) -> Void,
+                                                  appName: inout String,
+                                                  bundleID: inout String?) throws {
+        let log: (String) -> Void = { onEvent(.log($0)) }
+        let workDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("3uFPSync-legacy-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        onEvent(.stage(.repackage, L("正在准备 IPA…")))
+        let ipaToInstall: URL
+        switch source {
+        case .localDevVPN:
+            guard let bundled = Bundle.main.url(forResource: configuration.authProvider.bundledLocalDevVPNResource,
+                                                withExtension: "ipa") else {
+                throw InstallFailure(message: L("内置 LocalDevVPN IPA 缺失"))
+            }
+            ipaToInstall = bundled
+            appName = "LocalDevVPN"
+            bundleID = "com.jkcoxson.LocalDevVPN"
+        case .ipaFile(let url):
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let inputCopy = workDir.appendingPathComponent("input.ipa")
+            try FileManager.default.copyItem(at: url, to: inputCopy)
+            let output = workDir.appendingPathComponent("personalized.ipa")
+            let result = try IPAPersonalizer.personalize(ipaURL: inputCopy, outputURL: output,
+                                                         target: configuration.authProvider.personalizeTarget,
+                                                         sourceCredentialHex: configuration.sourceCredentialHex,
+                                                         stripMetadata: false, log: log)
+            ipaToInstall = output
+            appName = result.displayName ?? source.displayName
+            bundleID = result.bundleIdentifier
+        case .reauthorize:
+            throw InstallFailure(message: L("重新授权流程不应进入 IPA 处理阶段"))
+        }
+        if cancelToken.isCancelled { throw InstallFailure(message: L("已取消")) }
+        onEvent(.stage(.upload, L("正在上传安装包…")))
+        var legacyInstalled = false
+        var lastLegacyError: Error?
+        for attempt in 1...2 {
+            if cancelToken.isCancelled { throw InstallFailure(message: L("已取消")) }
+            do {
+                try LegacyTunnel.install(host: configuration.peerIP,
+                                         pairingData: configuration.pairingData,
+                                         ipaURL: ipaToInstall,
+                                         progress: { onEvent(.progress($0)) },
+                                         cancelToken: cancelToken,
+                                         log: log)
+                legacyInstalled = true
+                break
+            } catch {
+                lastLegacyError = error
+                if attempt == 1 {
+                    log(String(format: "classic 安装失败，重建会话重试：%@", error.localizedDescription))
+                }
+            }
+        }
+        if !legacyInstalled, let lastLegacyError { throw lastLegacyError }
+        onEvent(.stage(.install, LD("正在安装应用…")))
+        onEvent(.progress(1.0))
+        onEvent(.finished(InstallReport(appName: appName, bundleIdentifier: bundleID,
+                                        installed: true, message: L("安装完成"))))
     }
 
     private static func isKeybagMismatch(_ message: String) -> Bool {
@@ -441,7 +568,7 @@ extension InstallEngine {
         for name in candidateNames {
             if let found = silentRSDServicePort(handshake: handshake, name: name) {
                 port = found
-                log("RSD \(name) port=\(found)")
+                log(String(format: LD("RSD %@ port=%d"), name, Int(found)))
                 break
             }
         }
@@ -547,7 +674,7 @@ extension InstallEngine {
                 }
                 throw error
             }
-            log("installd ← \(reply)")
+            log(String(format: LD("installd ← %@"), reply))
             if let description = reply["ErrorDescription"] as? String {
                 throw InstallFailure(message: String(format: L("安装失败：%@"), String(description)))
             }
@@ -677,7 +804,7 @@ extension InstallEngine {
         }
         guard let info else { return nil }
         defer { rsd_free_service(info) }
-        log("RSD \(name) port=\(info.pointee.port) usesRemoteXPC=\(info.pointee.uses_remote_xpc)")
+        log(String(format: LD("RSD %@ port=%d usesRemoteXPC=%@"), name, Int(info.pointee.port), String(describing: info.pointee.uses_remote_xpc)))
         return info.pointee.port
     }
 

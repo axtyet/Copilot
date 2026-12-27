@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"krss/backend/internal/plugin/sdk"
+	"github.com/kue02/krss/sdk"
 )
 
 // store 插件自己的键值数据（collection → key → 不透明字符串）。

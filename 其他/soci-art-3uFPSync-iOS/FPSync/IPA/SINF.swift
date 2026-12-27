@@ -111,9 +111,30 @@ enum SINFAtomCodec {
 }
 
 enum SINFProcessor {
-    static let targetUser: [UInt8] = [0xE3, 0xCF, 0xAE, 0x50]
-    static let targetKey: [UInt8] = [0x00, 0x00, 0x00, 0x02]
-    static let targetBuyer = "Anonymous"
+    /// 再個性化のターゲット口座。user/key は SINF の外層 selector、buyer は name、
+    /// credentialHex はその口座の 16 バイト鍵（hex）。priv は K=credential^0x30 で再暗号化する。
+    struct Target {
+        let user: [UInt8]
+        let key: [UInt8]
+        let buyer: String
+        let credentialHex: String
+
+        /// 3uTools/公開 c1f2 口座（selector e3cfae50 / key 00000002）。鍵は公開。
+        static let c1f2 = Target(user: [0xE3, 0xCF, 0xAE, 0x50], key: [0x00, 0x00, 0x00, 0x02],
+                                 buyer: "Anonymous", credentialHex: "c1f2fa8a9545286ebdc7dc59efc4ca3e")
+        /// 爱思助手 i4 の a775 共有口座（selector a775eea7 / key 00000005）。
+        /// 鍵は実機キーバッグから fairplay-decrypt(credential-retrieval) で抽出したもの。
+        static let a775 = Target(user: [0xA7, 0x75, 0xEE, 0xA7], key: [0x00, 0x00, 0x00, 0x05],
+                                 buyer: "Anonymous", credentialHex: "336660d56462b2f36acbe995da0d07de")
+
+        /// 復号時に総当たりする内蔵口座（どちらで暗号化された包でも開けるように）。
+        static let builtins: [Target] = [c1f2, a775]
+    }
+
+    // Backward-compatible names used by existing tests.
+    static let targetUser: [UInt8] = Target.c1f2.user
+    static let targetKey: [UInt8] = Target.c1f2.key
+    static let targetBuyer: String = Target.c1f2.buyer
 
     private struct Parsed {
         let rootChildren: [SINFAtom]
@@ -127,57 +148,85 @@ enum SINFProcessor {
     }
 
     /// 解析并解密 SINF；校验 c1f2 明文布局。失败时抛出中文可读错误。
+    /// Read only the outer selector / buyer name without decrypting `priv`.
+    /// Used to classify c1f2 (3uTools) packages vs aid-native packages.
+    static func outerIdentity(sinfData: Data) throws -> (user: Data, key: Data, name: String) {
+        let parsed = try parseStructure([UInt8](sinfData))
+        return (Data(parsed.schiAtoms[parsed.userIndex].payload),
+                Data(parsed.schiAtoms[parsed.keyIndex].payload),
+                String(decoding: cString(parsed.schiAtoms[parsed.nameIndex].payload), as: UTF8.self))
+    }
+
     static func decrypt(sinfData: Data, credentialHex: String) throws -> SINFDecrypted {
         let parsed = try parseStructure([UInt8](sinfData))
         return try decrypt(parsed: parsed, credentialHex: credentialHex)
     }
 
+    /// Backward-compatible c1f2 entry point used by existing tests.
     static func process(sinfData: Data,
                         credentialHex: String,
                         sourceCredentialHex: String? = nil,
                         log: (String) -> Void) throws -> SINFProcessOutcome {
+        let target = Target(user: [0xE3, 0xCF, 0xAE, 0x50], key: [0x00, 0x00, 0x00, 0x02],
+                            buyer: "Anonymous", credentialHex: credentialHex)
+        return try process(sinfData: sinfData, target: target,
+                           sourceCredentialHex: sourceCredentialHex,
+                           includeBuiltins: false, log: log)
+    }
+
+    static func process(sinfData: Data,
+                        target: Target = .c1f2,
+                        sourceCredentialHex: String? = nil,
+                        includeBuiltins: Bool = true,
+                        log: (String) -> Void) throws -> SINFProcessOutcome {
         let originalBytes = [UInt8](sinfData)
         let parsed = try parseStructure(originalBytes)
-        let targetCredentialHex = credentialHex
+        let targetCredentialHex = target.credentialHex
+
+        // 復号候補: ①ターゲット鍵 ②内蔵(c1f2/a775) ③利用者の源凭証。
+        // どれかで "itun" 明文が出れば成功。ターゲットを先頭にして「既にターゲット口座か」を優先判定。
+        var candidateHexes: [String] = [targetCredentialHex]
+        func addCandidate(_ hex: String) {
+            if !candidateHexes.contains(where: { $0.caseInsensitiveCompare(hex) == .orderedSame }) {
+                candidateHexes.append(hex)
+            }
+        }
+        if includeBuiltins {
+            for b in Target.builtins { addCandidate(b.credentialHex) }
+        }
         let trimmedSource = sourceCredentialHex?.trimmingCharacters(in: .whitespacesAndNewlines)
-        var usableSource = (trimmedSource?.isEmpty ?? true) ? nil : trimmedSource
-        if let candidate = usableSource,
-           candidate.lowercased() != targetCredentialHex.lowercased(),
-           (try? credentialBytes(candidate)) == nil {
-            log(L("提供的源凭证格式无效（需 32 位十六进制），已忽略"))
-            usableSource = nil
+        if let candidate = trimmedSource, !candidate.isEmpty {
+            if (try? credentialBytes(candidate)) != nil {
+                addCandidate(candidate)
+            } else {
+                log(L("提供的源凭证格式无效（需 32 位十六进制），已忽略"))
+            }
         }
 
-        // 先尝试目标凭证（c1f2）。只有“凭证不对”才回退到源凭证；
-        // 结构损坏等错误直接抛出，避免被误报成源凭证错误。
+        // 候補を順に試す。"itun" で開けなければ次へ。構造破損等はそのまま投げる。
         var decrypted: SINFDecrypted?
-        var usedTargetCredential = false
-        var targetError: Error?
-        do {
-            decrypted = try decrypt(parsed: parsed, credentialHex: targetCredentialHex)
-            usedTargetCredential = true
-        } catch let error as IPAPersonalizerError {
-            if case .sinfNotC1F2 = error {
-                targetError = error
-            } else {
+        var usedHex: String?
+        var notMatchError: Error?
+        for hex in candidateHexes {
+            do {
+                decrypted = try decrypt(parsed: parsed, credentialHex: hex)
+                usedHex = hex
+                break
+            } catch let error as IPAPersonalizerError {
+                if case .sinfNotC1F2 = error { notMatchError = error; continue }
                 throw error
             }
-        } catch {
-            throw error
         }
-        if decrypted == nil,
-           let usableSource,
-           usableSource.lowercased() != targetCredentialHex.lowercased() {
-            do {
-                decrypted = try decrypt(parsed: parsed, credentialHex: usableSource)
-                log(L("c1f2 无法解开 priv，改用提供的源凭证解密"))
-            } catch {
+        guard let decrypted, let usedHex else {
+            // 源凭証を渡されたのに解けなかった → c1f2/源凭証で復号不可。
+            // 源凭証なしで内蔵鍵でも解けない → c1f2(内蔵)凭証で暗号化されていない。
+            let hadValidSource = (trimmedSource.map { !$0.isEmpty && (try? credentialBytes($0)) != nil }) ?? false
+            if hadValidSource {
                 throw IPAPersonalizerError.sourceCredentialMismatch
             }
+            throw notMatchError ?? IPAPersonalizerError.sinfNotC1F2
         }
-        guard let decrypted else {
-            throw targetError ?? IPAPersonalizerError.sinfNotC1F2
-        }
+        let usedTargetCredential = usedHex.caseInsensitiveCompare(targetCredentialHex) == .orderedSame
         let clear = decrypted.clear
         let innerAtoms = try SINFAtomCodec.parseInner(clear)
 
@@ -185,8 +234,8 @@ enum SINFProcessor {
         let outerNameC = cString(outerNamePayload)
         let outerUser = parsed.schiAtoms[parsed.userIndex].payload
         let outerKey = parsed.schiAtoms[parsed.keyIndex].payload
-        let targetNameBytes = Array(targetBuyer.utf8)
-        let outerIsTarget = outerUser == targetUser && outerKey == targetKey && outerNameC == targetNameBytes
+        let targetNameBytes = Array(target.buyer.utf8)
+        let outerIsTarget = outerUser == target.user && outerKey == target.key && outerNameC == targetNameBytes
 
         var innerIsTarget = true
         for atom in innerAtoms {
@@ -196,7 +245,7 @@ enum SINFProcessor {
             } else if atom.type == "user" || atom.type == "key " {
                 // 4 字节的是 selector；16 字节的 key 是 work key，必须保留。
                 if atom.payloadLength == 4 {
-                    let wanted = atom.type == "user" ? targetUser : targetKey
+                    let wanted = atom.type == "user" ? target.user : target.key
                     if payload != wanted { innerIsTarget = false }
                 }
             }
@@ -207,7 +256,7 @@ enum SINFProcessor {
             return SINFProcessOutcome(data: sinfData, modified: false)
         }
         if !usedTargetCredential {
-            log(L("将用 c1f2 重新加密 priv 并改写 selector/name"))
+            log(LD("目标凭证无法解开 priv，已用其它内置/源凭证解密后重包"))
         }
 
         let credential = try credentialBytes(targetCredentialHex)
@@ -223,9 +272,9 @@ enum SINFProcessor {
             let oldPayload = Array(clear[atom.payloadOffset..<(atom.payloadOffset + atom.payloadLength)])
             var newPayload = oldPayload
             if atom.type == "name" {
-                newPayload = makeNamePayload(oldLength: oldPayload.count)
+                newPayload = makeNamePayload(oldLength: oldPayload.count, buyer: target.buyer)
             } else if (atom.type == "user" || atom.type == "key "), oldPayload.count == 4 {
-                newPayload = atom.type == "user" ? targetUser : targetKey
+                newPayload = atom.type == "user" ? target.user : target.key
             }
             let atomType = Array(atom.type.utf8)
             guard atomType.count == 4 else {
@@ -253,9 +302,9 @@ enum SINFProcessor {
         }
 
         var newSchiAtoms = parsed.schiAtoms
-        newSchiAtoms[parsed.userIndex].payload = targetUser
-        newSchiAtoms[parsed.keyIndex].payload = targetKey
-        newSchiAtoms[parsed.nameIndex].payload = makeNamePayload(oldLength: outerNamePayload.count)
+        newSchiAtoms[parsed.userIndex].payload = target.user
+        newSchiAtoms[parsed.keyIndex].payload = target.key
+        newSchiAtoms[parsed.nameIndex].payload = makeNamePayload(oldLength: outerNamePayload.count, buyer: target.buyer)
         newSchiAtoms[parsed.privIndex].payload = newPriv
 
         var newRootChildren = parsed.rootChildren
@@ -269,12 +318,13 @@ enum SINFProcessor {
         guard checkDecrypted.clear == newClear else {
             throw IPAPersonalizerError.cryptoFailed(L("priv 重新加密后的自校验明文不一致"))
         }
-        guard checkParsed.schiAtoms[checkParsed.userIndex].payload == targetUser,
-              checkParsed.schiAtoms[checkParsed.keyIndex].payload == targetKey,
+        guard checkParsed.schiAtoms[checkParsed.userIndex].payload == target.user,
+              checkParsed.schiAtoms[checkParsed.keyIndex].payload == target.key,
               cString(checkParsed.schiAtoms[checkParsed.nameIndex].payload) == targetNameBytes else {
             throw IPAPersonalizerError.cryptoFailed(L("重新个性化后的 selector 自校验失败"))
         }
-        log(L("已更新 selector 为 user=e3cfae50 key=00000002 name=Anonymous，priv 自校验通过"))
+        log(String(format: LD("已重新个性化 selector=%@ key=%@ name=%@，priv 自校验通过"),
+                   hexString(target.user), hexString(target.key), String(target.buyer)))
         return SINFProcessOutcome(data: finalData, modified: true)
     }
 
@@ -373,10 +423,14 @@ enum SINFProcessor {
         return bytes
     }
 
-    private static func makeNamePayload(oldLength: Int) -> [UInt8] {
-        let name = Array(targetBuyer.utf8)
+    private static func makeNamePayload(oldLength: Int, buyer: String) -> [UInt8] {
+        let name = Array(buyer.utf8)
         if oldLength <= name.count { return name }
         return name + [UInt8](repeating: 0, count: oldLength - name.count)
+    }
+
+    private static func hexString(_ bytes: [UInt8]) -> String {
+        bytes.map { String(format: "%02x", $0) }.joined()
     }
 
     static func credentialBytes(_ hex: String) throws -> Data {

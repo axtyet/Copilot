@@ -185,10 +185,7 @@ fun ModulesScreen(state: AppState, onBack: () -> Unit) {
         when {
             all == null -> item { Loading() }
             // The desktop's "add one from an address" happens on the computer.
-            all.isEmpty() -> {
-                item { EmptyState(R.drawable.lc_puzzle, stringResource(R.string.mod_none), modifier = Modifier.padding(horizontal = PageGutter, vertical = 8.dp)) }
-                item { Hint(stringResource(R.string.read_only_here)) }
-            }
+            all.isEmpty() -> item { EmptyState(R.drawable.lc_puzzle, stringResource(R.string.mod_none), modifier = Modifier.padding(horizontal = PageGutter, vertical = 8.dp)) }
             else -> {
                 itemsIndexed(all, key = { _, m -> m.name }) { i, m ->
                     val c = linkerColors

@@ -7,8 +7,8 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/handler"
-	"krss/backend/internal/plugin"
 	"krss/backend/internal/service"
 )
 

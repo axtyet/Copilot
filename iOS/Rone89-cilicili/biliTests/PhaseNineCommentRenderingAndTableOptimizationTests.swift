@@ -5,6 +5,52 @@ import XCTest
 @testable import bili
 
 @MainActor final class PhaseNineCommentRenderingAndTableOptimizationTests: XCTestCase {
+    func testMediaPrefetcherDeduplicatesAndCancelsWhenGeometryOrBatchChanges() throws {
+        let prefetcher = VideoDetailCommentMediaPrefetcher()
+        let comment = Comment(
+            rpid: 1, content: CommentContent(
+                message: "图片", pictures: [
+                    DynamicImageItem(url: "https://i0.hdslb.com/bfs/new_dyn/prefetch.jpg", width: 800, height: 600, size: nil)
+                ]))
+        func schedule(width: CGFloat = 390, scale: CGFloat = 3, padding: CGFloat = 16, offset: CGFloat = 40) {
+            prefetcher.schedule(
+                commentIDs: [comment.id], comments: [comment], tableWidth: width, horizontalPadding: padding,
+                contentLeadingOffset: offset, displayScale: scale)
+        }
+
+        schedule()
+        let first = try XCTUnwrap(prefetcher.task)
+        schedule()
+        XCTAssertFalse(first.isCancelled)
+        XCTAssertFalse(prefetcher.needsGeometryUpdate(
+            tableWidth: 390, horizontalPadding: 16, contentLeadingOffset: 40, displayScale: 3))
+
+        schedule(width: 500)
+        XCTAssertTrue(first.isCancelled)
+        let wider = try XCTUnwrap(prefetcher.task)
+        schedule(width: 500, scale: 2)
+        XCTAssertTrue(wider.isCancelled)
+        let scaled = try XCTUnwrap(prefetcher.task)
+        schedule(width: 500, scale: 2, padding: 24)
+        XCTAssertTrue(scaled.isCancelled)
+        let padded = try XCTUnwrap(prefetcher.task)
+        schedule(width: 500, scale: 2, padding: 24, offset: 64)
+        XCTAssertTrue(padded.isCancelled)
+        let shifted = try XCTUnwrap(prefetcher.task)
+        prefetcher.schedule(
+            commentIDs: [2], comments: [Comment(rpid: 2)], tableWidth: 500, horizontalPadding: 24,
+            contentLeadingOffset: 64, displayScale: 2)
+        XCTAssertTrue(shifted.isCancelled)
+        XCTAssertNil(prefetcher.lastRequest)
+
+        schedule()
+        let restarted = try XCTUnwrap(prefetcher.task)
+        prefetcher.cancel()
+        XCTAssertTrue(restarted.isCancelled)
+        XCTAssertNil(prefetcher.task)
+        XCTAssertNil(prefetcher.lastRequest)
+    }
+
     func testHeightSeedingPolicyGatesInactiveTabAndSelectsForwardBoundedDeferredWindow() {
         XCTAssertFalse(VideoDetailCommentHeightSeedingPolicy.shouldSeedOffscreen(isActive: false, width: 390))
         XCTAssertFalse(VideoDetailCommentHeightSeedingPolicy.shouldSeedOffscreen(isActive: true, width: 10))
@@ -1067,10 +1113,15 @@ import XCTest
 
         // Tree mode with collapse & focusParent
         let treeCoordinator = CommentReplyTreeCoordinator(initialMode: .tree)
-        let nodes = treeCoordinator.visibleNodes(replies: [reply1, reply2], rootID: 100, blockedMIDs: [])
+        // Overlapping pages can supply the same reply twice.
+        let overlapping = VideoDetailCommentThreadRepliesSnapshot(
+            state: .loaded, replies: [reply1, reply2, reply1], replyDisplays: replyDisplays + [replyDisplays[0]],
+            hasMoreReplies: true, foldCard: nil, isLoadingFoldedReplies: false)
+        let nodes = treeCoordinator.visibleNodes(replies: overlapping.replies, rootID: 100, blockedMIDs: [])
+        XCTAssertEqual(nodes.map(\.id), [101, 102])
         hostController.rootView = VideoDetailCommentThreadTableViewHost(
             mode: .replies(
-                rootComment: root, snapshot: repliesSnapshot, totalReplyCount: 3, selectedSort: .hot,
+                rootComment: root, snapshot: overlapping, totalReplyCount: 3, selectedSort: .hot,
                 isTreeMode: true, isLoadingAllForTree: false, treeProgress: 1.0, treeNodes: nodes, collapsedNodeIDs: [],
                 highlightedReplyID: nil, anchorHighlightTrigger: 0, focusedNodeID: nil, focusScrollRevision: 0,
                 scrollTargetID: nil, scrollRequestToken: 0, scrollAnimated: false,
@@ -1358,6 +1409,47 @@ import XCTest
         XCTAssertEqual(bridged.visibleReplyCount, dynamicDisplay.visibleReplyCount)
     }
 
+    func testCommentPictureLayoutAndPrefetchAcrossWidthsAndCounts() throws {
+        let images = (0..<10).map { index in
+            DynamicImageItem(url: "https://i0.hdslb.com/bfs/new_dyn/grid_\(index).jpg", width: 800, height: 800, size: nil)
+        }
+        let invalid = DynamicImageItem(url: "", width: nil, height: nil, size: nil)
+        for width: CGFloat in [120, 132, 320] {
+            for count in 0...10 {
+                let pictures = Array(images.prefix(count))
+                let items = CompactDynamicImageDisplayItems.make(from: pictures)
+                let layout = CommentPictureLayout.make(items: items, bodyWidth: width, singleWidth: min(132, width))
+                XCTAssertEqual(layout.frames.count, min(9, count))
+                if count == 0 {
+                    XCTAssertEqual(layout.size, .zero)
+                } else if count == 1 {
+                    XCTAssertEqual(layout.size.width, min(132, width))
+                    XCTAssertEqual(CommentPictureLayout.make(items: items, bodyWidth: width, singleWidth: 132).size.width, 132)
+                } else {
+                    let gridWidth = min(width, 300)
+                    XCTAssertEqual(layout.size.width, gridWidth)
+                    let last = try XCTUnwrap(layout.frames.last)
+                    XCTAssertEqual(last.maxX, gridWidth, accuracy: 0.001)
+                    XCTAssertEqual(last.maxY, layout.size.height, accuracy: 0.001)
+                    if count == 3 { XCTAssertEqual(layout.frames[0].height, layout.size.height) }
+                    if count == 7 { XCTAssertEqual(last.width, gridWidth) }
+                    if count == 5 || count == 8 { XCTAssertEqual(last.width, (gridWidth - 4) / 2) }
+                }
+                for scale: CGFloat in [2, 3] {
+                    let comment = Comment(rpid: 1, content: CommentContent(message: "图", pictures: [invalid] + pictures))
+                    let requests = VideoDetailCommentTablePrefetchPolicy.extractAlignedPictureRequests(
+                        from: [comment, comment], bodyWidth: width, displayScale: scale)
+                    let tiles = layout.tiles(items: items, scale: scale).prefix(4)
+                    XCTAssertEqual(requests.count, tiles.count)
+                    for (request, tile) in zip(requests, tiles) {
+                        XCTAssertEqual(request.source.url, tile.primaryURL)
+                        XCTAssertEqual(request.targetPixelSize, tile.targetPixelSize)
+                    }
+                }
+            }
+        }
+    }
+
     func testCommentAvatarAndMosaicPicturePrefetchMatchesDisplayTileCacheKeysExactly() throws {
         let avatarURL = "https://i0.hdslb.com/bfs/face/align-avatar.jpg"
         let singlePic = DynamicImageItem(
@@ -1410,6 +1502,101 @@ import XCTest
         XCTAssertEqual(prefetched[1].targetPixelSize, multiLayout.pictureTiles[0].targetPixelSize)
         XCTAssertEqual(prefetched[2].source.url, multiLayout.pictureTiles[1].primaryURL)
         XCTAssertEqual(prefetched[2].targetPixelSize, multiLayout.pictureTiles[1].targetPixelSize)
+    }
+
+    func testSharedCommentPictureTileControlRendersBadgesOverflowAndResetsCleanly() throws {
+        let images = (0..<11).map { idx in
+            DynamicImageItem(
+                url: "https://i0.hdslb.com/bfs/new_dyn/shared_\(idx).jpg", width: 800, height: 800, size: nil)
+        }
+        let items = CompactDynamicImageDisplayItems.make(from: images)
+        let group = ZoomyImagePreviewGroup()
+        let tile = VideoDetailCommentNativePictureTileControl()
+        let stubImage = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { ctx in
+            UIColor.systemGreen.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }
+        tile.setImageLoaderForTesting(
+            BiliNativeRemoteImageLoader(
+                memoryLookup: { _, _, _ in stubImage },
+                asyncFetch: { _, _, _, _ in nil }))
+
+        XCTAssertEqual(tile.placeholderIconView.tintColor, .tertiaryLabel)
+        XCTAssertEqual(tile.accessibilityTraits, [.button, .image])
+
+        let overflowSpec = VideoDetailCommentNativePictureTileFactory.makeSpec(
+            item: items[8], totalCount: items.count,
+            frame: CGRect(x: 0, y: 0, width: 84, height: 84), cornerRadius: 0, scale: 3)
+        let customFont = UIFont.systemFont(ofSize: 21, weight: .bold)
+        tile.configure(spec: overflowSpec, displayScale: 3, plusBadgeFont: customFont, previewGroup: group)
+        tile.layoutIfNeeded()
+
+        XCTAssertFalse(tile.isHidden)
+        XCTAssertEqual(tile.overflowLabel.text, "+2")
+        XCTAssertEqual(tile.overflowLabel.font, customFont)
+        XCTAssertFalse(tile.overflowLabel.isHidden)
+        XCTAssertTrue(tile.badgePill.isHidden)
+        XCTAssertNotNil(tile.imageView.image)
+        XCTAssertTrue(tile.placeholderIconView.isHidden)
+        XCTAssertEqual(tile.accessibilityLabel, "第 9 张图片，共 11 张")
+
+        tile.reset()
+        XCTAssertTrue(tile.isHidden)
+        XCTAssertEqual(tile.currentItemID, "")
+        XCTAssertNil(tile.imageView.image)
+        XCTAssertFalse(tile.placeholderIconView.isHidden)
+        XCTAssertTrue(tile.badgePill.isHidden)
+        XCTAssertTrue(tile.overflowLabel.isHidden)
+        XCTAssertEqual(tile.alpha, 1)
+    }
+
+    func testSharedCommentContextMenuBuilderAlignsFreeCopyAndSupportsReplyChain() {
+        let comment = Comment(
+            rpid: 8801,
+            member: CommentMember(mid: "42", uname: "测试用户", avatar: nil),
+            content: CommentContent(message: "这是一条用于验证共享菜单的评论"))
+        let coordinator = CommentActionCoordinator()
+        var repliedComment: Comment?
+        var chainInvoked = false
+
+        let config = VideoDetailCommentNativeContextMenuBuilder.makeConfiguration(
+            for: comment,
+            replyToComment: { repliedComment = $0 },
+            moderationContext: nil,
+            coordinator: coordinator,
+            replyChainProvider: { target in
+                chainInvoked = true
+                return [target]
+            })
+        XCTAssertNotNil(config)
+
+        let menu = VideoDetailCommentNativeContextMenuBuilder.makeMenu(
+            for: comment,
+            copyText: "这是一条用于验证共享菜单的评论",
+            replyToComment: { repliedComment = $0 },
+            moderationContext: nil,
+            coordinator: coordinator,
+            replyChainProvider: { target in
+                chainInvoked = true
+                return [target]
+            })
+        let actions = menu.children.flatMap { element -> [UIAction] in
+            if let inline = element as? UIMenu {
+                return inline.children.compactMap { $0 as? UIAction }
+            }
+            return (element as? UIAction).map { [$0] } ?? []
+        }
+        let titles = actions.map(\.title)
+        XCTAssertTrue(titles.contains("回复"))
+        XCTAssertTrue(titles.contains("复制评论"))
+        XCTAssertTrue(titles.contains("自由选择与过滤"))
+        XCTAssertFalse(titles.contains("自由选择文字"))
+        XCTAssertTrue(titles.contains(CommentContextMenuPolicy.saveCommentShareCardTitle))
+
+        let freeCopyAction = actions.first { $0.title == "自由选择与过滤" }
+        XCTAssertEqual(freeCopyAction?.image, UIImage(systemName: "text.viewfinder"))
+        XCTAssertNil(repliedComment)
+        XCTAssertFalse(chainInvoked)
     }
 
     private func findTableView(in root: UIView) -> UITableView? {

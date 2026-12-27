@@ -10,20 +10,21 @@ extension DrawerSidebar {
     var yelanBody: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 22) {
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 8) {
                         Text("我的书架").dengxiaTitle(size: 22, bold: true).foregroundStyle(InkPaper.ink)
                             .accessibilityAddTraits(.isHeader)
-                        Text("\(defaultShelfCount + customShelfCounts.values.reduce(0, +)) 本藏书")
-                            .appFont(size: 12).foregroundStyle(InkPaper.inkSecondary)
+                        Spacer(minLength: 8)
+                        DrawerMenuEditButton(
+                            foreground: InkPaper.ink,
+                            fill: InkPaper.surface.opacity(0.6),
+                            action: onEditMenu
+                        )
                     }
-                    Spacer(minLength: 8)
-                    DrawerMenuEditButton(
-                        foreground: InkPaper.ink,
-                        fill: InkPaper.surface.opacity(0.6),
-                        action: onEditMenu
-                    )
-                    .offset(y: -6)
+                    .frame(height: homeDockHeaderRowHeight)
+
+                    Text("\(defaultShelfCount + customShelfCounts.values.reduce(0, +)) 本藏书")
+                        .appFont(size: 12).foregroundStyle(InkPaper.inkSecondary)
                 }
                 .padding(.horizontal, 12)
 
@@ -36,7 +37,7 @@ extension DrawerSidebar {
                     yelanMenuGroup(group.section.title, items: group.items)
                 }
             }
-            .padding(.horizontal, 20).padding(.top, topSpacerHeight).padding(.bottom, 40)
+            .padding(.horizontal, 20).padding(.top, topSafeAreaInset + 8).padding(.bottom, 40)
         }
         .accessibilityIdentifier("drawer.menu.scroll")
     }

@@ -78,6 +78,7 @@ func TestNewAzureSessionForURL_DomainRuleBeatsGlobalProxy(t *testing.T) {
 	provider := &fakeRouteProvider{routes: map[string]string{"127.0.0.1": ""}}
 	factory := NewClientFactory(&fakeProxyProvider{url: "http://127.0.0.1:1"}, &noopProvider{}).
 		WithSourceProxy(provider)
+	factory.ssrfGuardDisabledForTest = true // 本测试专验本地直连路由，跳过 SSRF 守卫
 
 	session := factory.NewAzureSessionForURL(context.Background(), server.URL+"/x", 0, 3*time.Second)
 	defer session.Close()

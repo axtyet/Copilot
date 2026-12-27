@@ -11,7 +11,11 @@ static bool linker_steady_title_in(NSView *v) {
 	if ([v isKindOfClass:[NSStatusBarButton class]]) {
 		NSStatusBarButton *b = (NSStatusBarButton *)v;
 		CGFloat size = b.font != nil ? b.font.pointSize : [NSFont systemFontSize];
-		b.font = [NSFont monospacedSystemFontOfSize:size - 1 weight:NSFontWeightRegular];
+		// Now and then macOS has no answer (see linker_speed_font): the next
+		// draw asks again.
+		NSFont *font = [NSFont monospacedSystemFontOfSize:size - 1 weight:NSFontWeightRegular];
+		if (font == nil) return false;
+		b.font = font;
 		return true;
 	}
 	bool found = false;
@@ -39,5 +43,6 @@ import "C"
 // characters, the title then keeps its width. The menu bar's own font does
 // not: its digits, letters and even its figure space differ in width.
 // Wails has no call for the font, so it is set on the status item's button.
-// Call it on the UI thread; false when there is no status item yet.
+// Call it on the UI thread; false when there is no status item yet, or no
+// font: call it again later.
 func steadyTitle() bool { return bool(C.linker_steady_title()) }

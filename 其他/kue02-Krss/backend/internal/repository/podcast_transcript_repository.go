@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // ErrTranscriptJobNotActive 占坑任务已被取消或被新任务替换，旧协程不能再写结果。

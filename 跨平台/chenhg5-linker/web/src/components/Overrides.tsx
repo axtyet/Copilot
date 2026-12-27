@@ -36,22 +36,23 @@ export const subScope = (name: string) => `subscription:${name}`;
 
 const on = (o: Override) => o.enabled !== false;
 
-// OverridesLink is what a scope shows on the Subscriptions page: a quiet
-// "Overrides" link while it has none, else how many (and how many off),
-// with a mark when one has warnings.
+// OverridesLink is what a scope shows on the Subscriptions page: a small
+// "My changes" button, with how many overrides there are (and how many
+// off), and a mark when one has warnings.
 export function OverridesLink({ items, label, onOpen }: { items: OverrideInfo[]; label: string; onOpen: () => void }) {
   const { t } = useT();
   const off = items.filter((o) => !on(o)).length;
   const warned = items.some((o) => o.warnings?.length);
   if (!items.length)
     return (
-      <button type="button" className="text-[12px] text-muted hover:text-fg hover:underline" onClick={onOpen} data-overrides-link>
-        {label}
+      <button type="button" className="btn-ghost h-7 px-2 text-[12px]" onClick={onOpen} data-overrides-link>
+        <Layers size={12} /> {label}
       </button>
     );
   return (
-    <button type="button" className="inline-flex min-w-0 items-center gap-1.5 text-[12px] text-accent2 hover:underline" onClick={onOpen} data-overrides-link>
-      <span className="truncate">{off ? t("ovr.countOff", { n: items.length, off }) : t("ovr.count", { n: items.length })}</span>
+    <button type="button" className="btn-ghost h-7 min-w-0 px-2 text-[12px]" onClick={onOpen} data-overrides-link>
+      <Layers size={12} className="shrink-0" />
+      <span className="truncate">{label} · {off ? t("ovr.countOff", { n: items.length, off }) : t("ovr.count", { n: items.length })}</span>
       {warned && <AlertTriangle size={12} className="shrink-0 text-warn" aria-label={t("ovr.hasWarnings")} />}
     </button>
   );

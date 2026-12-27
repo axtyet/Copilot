@@ -324,6 +324,12 @@
 "imp.localTitle" = "The config also sets these settings of this computer";
 "imp.looksLikeSub" = "This looks like a subscription address";
 "imp.looksLikeSubHint" = "A subscription keeps your lines up to date. Add it as a subscription instead of a single line.";
+"imp.ownRuleNot" = "Not kept: {name} is no longer there";
+"imp.ownRules" = "{n, plural, one {Keep my rule} other {Keep my # rules}}";
+"imp.ownRulesHint" = "They go above the imported rules, so they still win.";
+"imp.ownRulesNone" = "Your own rules cannot be kept";
+"imp.ownRulesOld" = "Keep {n, plural, one {# rule} other {# rules}} this configuration does not have";
+"imp.ownRulesOldHint" = "Linker cannot tell whether you added these or an earlier import did. From now on it remembers.";
 "imp.preview" = "Preview";
 "imp.replace" = "Detected {format} configuration. Preview first: importing replaces lines, groups and rules, and saves a recovery point.";
 "imp.skipped" = "skipped {item}: {reason}";
@@ -404,6 +410,7 @@
 "loc.test" = "Test speed";
 "loc.testN" = "Test {n, plural, one {# line} other {# lines}}";
 "loc.testOff" = "Turn Linker on to test speed.";
+"loc.testing" = "Testing…";
 "loc.title" = "Lines";
 "loc.undoStale" = "The line has changed since, so this was not undone";
 "loc.undone" = "Back to {place}";
@@ -526,13 +533,13 @@
 "ov.uncertain" = "{n, plural, one {# earlier rule (GEOIP / GEOSITE / RULE-SET) is} other {# earlier rules (GEOIP / GEOSITE / RULE-SET) are}} only checked live";
 "ov.upload" = "Upload";
 "ov.where" = "Where does it go?";
-"ovr.allTitle" = "Overrides for all subscriptions";
+"ovr.allTitle" = "My changes to all subscriptions";
 "ovr.count" = "{n, plural, one {# override} other {# overrides}}";
 "ovr.countOff" = "{n, plural, one {# override} other {# overrides}}, {off} off";
 "ovr.empty" = "No overrides yet.";
 "ovr.hasWarnings" = "Has warnings";
 "ovr.inactive" = "Waits for its subscription";
-"ovr.link" = "Overrides";
+"ovr.link" = "My changes";
 "ovr.mark.from" = "From override {name}";
 "ovr.mark.removed" = "Removed by override {name}";
 "ovr.off" = "Off";
@@ -545,7 +552,7 @@
 "ovr.orphan" = "This subscription is gone; these overrides wait until it is back.";
 "ovr.phoneReadOnly" = "Read only here. Overrides are edited in Linker on a computer.";
 "ovr.scopeAll" = "All subscriptions";
-"ovr.subTitle" = "Overrides for {name}";
+"ovr.subTitle" = "My changes to {name}";
 "ovr.undo" = "Undo";
 "ovr.undoChanged" = "The profile changed after this; Undo would also undo the later changes. Use Backup & restore to choose what to restore.";
 "ovr.undoFailed" = "This recovery point cannot be restored now";
@@ -574,6 +581,7 @@
 "phone.killSwitch.error" = "Couldn't change the kill switch: {err}";
 "phone.killSwitch.hint" = "While Linker is on, nothing reaches the internet around it, even when its connection drops: iOS sends everything through Linker and connects it again by itself. The local network stays reachable. Some Apple services (notifications, calls and messages over the cellular network) still go around it. Turning Linker off lifts it. A Wi-Fi sign-in page (hotel, airport) can't open while it is on: turn it off to sign in.";
 "phone.lineCount" = "Lines";
+"phone.modNone" = "No modules. Add them in Linker on your computer.";
 "phone.noCamera" = "No camera available";
 "phone.ok" = "OK";
 "phone.openSettings" = "Open Settings";
@@ -721,6 +729,10 @@
 "reason.core.not_running.hint" = "Turn Linker on first.";
 "reason.core.port_busy" = "Another program is already using {addr}";
 "reason.core.port_busy.hint" = "Quit the other program (often another proxy app), or pick a free port for listen on the Profile page.";
+"reason.core.vpn_denied" = "Linker was not allowed to set up a VPN";
+"reason.core.vpn_denied.hint" = "Turn Linker on again and allow the VPN when your phone asks.";
+"reason.core.vpn_timeout" = "The VPN did not start";
+"reason.core.vpn_timeout.hint" = "Turn off other VPN apps, then turn Linker on again.";
 "reason.delay.closed" = "The server closed the connection";
 "reason.delay.dns" = "Could not find the server (DNS)";
 "reason.delay.failed" = "The test failed";
@@ -772,8 +784,12 @@
 "reason.sub.network.hint" = "Check your network and the address. Some providers block updates until you are connected through one of their lines.";
 "reason.sysproxy.admin" = "macOS lets only an administrator change the system proxy";
 "reason.sysproxy.admin.hint" = "Turn on enhanced mode: it needs no system proxy. Or use an administrator account, or turn off “Require an administrator password to access system-wide settings” in System Settings › Privacy & Security › Advanced.";
+"reason.sysproxy.helper_outdated" = "macOS lets only an administrator change the system proxy, and the Linker Helper is too old to do it";
+"reason.sysproxy.helper_outdated.hint" = "Turn on enhanced mode once: that updates the Linker Helper, which can then set the system proxy for you, in normal mode too.";
 "reason.sysproxy.na" = "This system cannot set the system proxy automatically";
 "reason.sysproxy.na.hint" = "Set your apps or browser to use Linker's address yourself.";
+"reason.tun.other_account" = "Enhanced mode is on for another account on this computer. Turn it off there first.";
+"reason.tun.other_account.hint" = "Only one account at a time can use enhanced mode. Until then Linker works in normal mode.";
 "reason.update.checksum" = "The file failed its integrity check";
 "reason.update.network" = "Couldn't reach the download server";
 "reason.update.server" = "The download server returned an error";
@@ -840,6 +856,7 @@
 "req.viaDirect" = "Direct";
 "req.viewApps" = "By app";
 "req.viewList" = "Connections";
+"req.why" = "Why this line?";
 "rules.add" = "Add to top";
 "rules.addBtn" = "Add rule";
 "rules.addCond" = "Add condition";
@@ -866,6 +883,8 @@
 "rules.new" = "New rule";
 "rules.noResolveHint" = "don't look up a website's address for this rule";
 "rules.noRuleSets" = "No rule lists yet (add one on the Sites page)";
+"rules.own" = "Mine";
+"rules.ownHint" = "Added by you. Subscription updates never change it, and importing a configuration again keeps it.";
 "rules.pol.builtin" = "Built in";
 "rules.pol.groups" = "Groups";
 "rules.pol.nodes" = "Nodes";
@@ -890,8 +909,10 @@
 "rules.srcHint.list" = "A rule list from the Sites page";
 "rules.srcHint.site" = "Shown on the Sites page";
 "rules.subtitle" = "Checked top to bottom; the first match wins. Drag to reorder, test where a request goes.";
+"rules.test.addFor" = "Add a rule for {site}";
 "rules.test.app" = "App (optional)";
 "rules.test.clear" = "Clear test";
+"rules.test.editHit" = "Edit this rule";
 "rules.test.hit" = "Matches rule #{n}";
 "rules.test.host" = "Website or IP to test";
 "rules.test.mode" = "{mode} mode: rules are not used";
@@ -969,6 +990,7 @@
 "sites.mineHint" = "A site you add here wins over the kinds above. Subdomains are included (openai.com also covers chat.openai.com).";
 "sites.modeNotice.direct" = "Direct mode: nothing goes through a line, so the choices below are set aside until you switch back to Rule.";
 "sites.modeNotice.global" = "Global mode: every site goes through the line chosen on Home, so the choices below are set aside until you switch back to Rule.";
+"sites.noMatch" = "No sites match.";
 "sites.note" = "Order: per-app choices first, then My sites, rule subscriptions, kinds of sites, and Everything else. Advanced › Rules shows the same choices as rule lines.";
 "sites.r.allow" = "Allow";
 "sites.r.off" = "Default";
@@ -976,7 +998,9 @@
 "sites.r.rejectLong" = "Block (don't open)";
 "sites.remove" = "Remove {what}";
 "sites.removed" = "Removed {what}";
+"sites.search" = "Search my sites";
 "sites.set" = "{what}: {how}";
+"sites.shown" = "{n} of {total, plural, one {# site} other {# sites}}";
 "sites.siteAdded" = "{site} goes through the Home choice; change it on the right";
 "sites.sitePlaceholder" = "Type a site or paste a link, e.g. openai.com";
 "sites.subtitle" = "Choose where kinds of sites, or single sites, go.";

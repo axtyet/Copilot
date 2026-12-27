@@ -7,8 +7,105 @@
 
 import SwiftUI
 
+enum HomeImportMenuItemID: String, Codable, CaseIterable, Identifiable, Sendable {
+    case importDocument
+    case scanSourceQRCode
+    case importSourceFromClipboard
+    case wifiTransfer
+    case lanReading
+
+    var id: String { rawValue }
+    var title: String { descriptor.title }
+    var symbolName: String { descriptor.symbol }
+    var accessibilityIdentifier: String { descriptor.id }
+
+    /// 默认仅开启最常用的三项导入入口；传书与局域网阅读（含 Pro 校验）可在设置中开启。
+    var isDefaultEnabled: Bool {
+        switch self {
+        case .importDocument, .scanSourceQRCode, .importSourceFromClipboard: return true
+        case .wifiTransfer, .lanReading: return false
+        }
+    }
+
+    private var descriptor: (title: String, symbol: String, id: String) {
+        switch self {
+        case .importDocument: return (String(localized: "导入书籍或书源"), "square.and.arrow.down", "home.import.document")
+        case .scanSourceQRCode: return (String(localized: "扫码导入书源"), "qrcode.viewfinder", "home.import.scanQR")
+        case .importSourceFromClipboard: return (String(localized: "从剪贴板导入书源"), "doc.on.clipboard", "home.import.clipboard")
+        case .wifiTransfer: return (String(localized: "Wi-Fi 传书"), "wifi", "home.import.wifiTransfer")
+        case .lanReading: return (String(localized: "局域网阅读"), "antenna.radiowaves.left.and.right", "lanReading.open")
+        }
+    }
+}
+
+/// 书架顶栏「+」与底部导航栏「添加书籍」共用的菜单开关与排序偏好。
+struct HomeImportMenuConfiguration: Codable, Equatable, Sendable {
+    struct Entry: Codable, Equatable, Hashable, Identifiable, Sendable {
+        let id: HomeImportMenuItemID
+        var isEnabled: Bool
+    }
+
+    static let storageKey = "ui.homeImportMenu.configuration.v1"
+    var entries: [Entry]
+
+    static let standard = HomeImportMenuConfiguration(
+        entries: HomeImportMenuItemID.allCases.map { Entry(id: $0, isEnabled: $0.isDefaultEnabled) }
+    )
+
+    init(entries: [Entry]) {
+        var seen = Set<HomeImportMenuItemID>()
+        var normalized = entries.filter { seen.insert($0.id).inserted }
+        normalized += HomeImportMenuItemID.allCases
+            .filter { !seen.contains($0) }
+            .map { Entry(id: $0, isEnabled: $0.isDefaultEnabled) }
+        if !normalized.contains(where: \.isEnabled), !normalized.isEmpty {
+            normalized[0].isEnabled = true
+        }
+        self.entries = normalized
+    }
+
+    var visibleItems: [HomeImportMenuItemID] { entries.filter(\.isEnabled).map(\.id) }
+    func isEnabled(_ item: HomeImportMenuItemID) -> Bool { entries.first { $0.id == item }?.isEnabled ?? item.isDefaultEnabled }
+    func canDisable(_ item: HomeImportMenuItemID) -> Bool { !isEnabled(item) || visibleItems.count > 1 }
+
+    @discardableResult
+    mutating func setEnabled(_ enabled: Bool, for item: HomeImportMenuItemID) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == item }), enabled || canDisable(item) else { return false }
+        entries[index].isEnabled = enabled
+        return true
+    }
+
+    @discardableResult
+    mutating func move(fromOffsets source: IndexSet, toOffset destination: Int) -> Bool {
+        var reordered = entries
+        reordered.move(fromOffsets: source, toOffset: destination)
+        guard reordered != entries else { return false }
+        entries = reordered
+        return true
+    }
+
+    func encodedJSONString() -> String? {
+        (try? JSONEncoder().encode(entries)).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    static func decoded(from raw: String?) -> HomeImportMenuConfiguration {
+        decodeEntries(raw).map(HomeImportMenuConfiguration.init(entries:)) ?? .standard
+    }
+
+    static func isValidEncodedJSON(_ raw: String) -> Bool {
+        decodeEntries(raw).map { !$0.isEmpty } ?? false
+    }
+
+    private static func decodeEntries(_ raw: String?) -> [Entry]? {
+        guard let raw, !raw.isEmpty, let data = raw.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode([Entry].self, from: data)
+    }
+}
+
 struct HomeImportActions {
     let onImportDocument: () -> Void
+    let onScanSourceQRCode: () -> Void
+    let onImportSourceFromClipboard: () -> Void
     let onWiFiTransfer: () -> Void
     let onLANReading: () -> Void
     var showsLANProBadge: Bool = false
@@ -17,6 +114,8 @@ struct HomeImportActions {
     func deferred(_ schedule: @escaping (@escaping () -> Void) -> Void) -> HomeImportActions {
         HomeImportActions(
             onImportDocument: { schedule(onImportDocument) },
+            onScanSourceQRCode: { schedule(onScanSourceQRCode) },
+            onImportSourceFromClipboard: { schedule(onImportSourceFromClipboard) },
             onWiFiTransfer: { schedule(onWiFiTransfer) },
             onLANReading: { schedule(onLANReading) },
             showsLANProBadge: showsLANProBadge
@@ -24,23 +123,50 @@ struct HomeImportActions {
     }
 
     /// 只需要展示菜单条目、不接动作的场景（如设置页预览）。
-    static let preview = HomeImportActions(onImportDocument: {}, onWiFiTransfer: {}, onLANReading: {})
+    static func preview(showsLANProBadge: Bool = false) -> HomeImportActions {
+        HomeImportActions(
+            onImportDocument: {},
+            onScanSourceQRCode: {},
+            onImportSourceFromClipboard: {},
+            onWiFiTransfer: {},
+            onLANReading: {},
+            showsLANProBadge: showsLANProBadge
+        )
+    }
+
+    static let preview = preview()
 }
 
 struct HomeImportMenuItems: View {
     let actions: HomeImportActions
+    var configuration: HomeImportMenuConfiguration? = nil
+    @AppStorage(HomeImportMenuConfiguration.storageKey) private var storedJSON = ""
 
     var body: some View {
-        Button(action: actions.onImportDocument) {
-            Label("导入书籍或书源", systemImage: "square.and.arrow.down")
+        let activeConfiguration = configuration ?? HomeImportMenuConfiguration.decoded(from: storedJSON)
+        ForEach(activeConfiguration.visibleItems) { item in
+            Button(action: action(for: item)) {
+                Label(title(for: item), systemImage: item.symbolName)
+            }
+            .accessibilityIdentifier(item.accessibilityIdentifier)
         }
-        Button(action: actions.onLANReading) {
-            Label(
-                actions.showsLANProBadge ? String(localized: "局域网阅读 · Pro") : String(localized: "局域网阅读"),
-                systemImage: "desktopcomputer"
-            )
+    }
+
+    private func title(for item: HomeImportMenuItemID) -> String {
+        if item == .lanReading && actions.showsLANProBadge {
+            return String(localized: "局域网阅读 · Pro")
         }
-        .accessibilityIdentifier("lanReading.open")
+        return item.title
+    }
+
+    private func action(for item: HomeImportMenuItemID) -> () -> Void {
+        switch item {
+        case .importDocument: return actions.onImportDocument
+        case .scanSourceQRCode: return actions.onScanSourceQRCode
+        case .importSourceFromClipboard: return actions.onImportSourceFromClipboard
+        case .wifiTransfer: return actions.onWiFiTransfer
+        case .lanReading: return actions.onLANReading
+        }
     }
 }
 
@@ -199,6 +325,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     let onDelete: (BookshelfItemViewData) -> Void
     /// 沉浸式标题栏：放在滚动内容最上方，随内容一起滚走（悬浮导航栏开启时由根视图传入）。
     var scrollHeader: AnyView? = nil
+    var onActivePresentationChange: ((Bool) -> Void)? = nil
     @State private var pendingRoute: BookshelfSecondaryRoute?
     /// 阅读器里点「换源」：带换源页的详情页挂在阅读器的导航目标里面，叠在阅读器上（书架 → 阅读器 → 详情 → 换源）。
     /// 以前是设 pendingRoute，它和 readingItem 是并列在书架上的两个 isPresented 目标，同时为真时
@@ -272,6 +399,14 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     private var showsResumeCard: Bool {
         BookshelfResumeCardPreference.fromRaw(resumeCardModeRaw)
             .resolved(themeDefault: ThemePresentationDefaults.active.showsBookshelfResumeCard)
+    }
+
+    private var hasActivePresentation: Bool {
+        readingItem != nil
+            || pendingRoute != nil
+            || readerSourceSwitchItem != nil
+            || localReaderController.readingBook != nil
+            || deferredAction != nil
     }
 
     private var selectedBookCount: Int { selectedOnlineBookIDs.count + selectedLocalBookIDs.count }
@@ -473,6 +608,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
             showsShelfTopActions = false
             resetRevealedRow()
         }
+        .onChangeCompat(of: hasActivePresentation) { onActivePresentationChange?($0) }
         .ignoresSafeArea(.keyboard)
     }
 

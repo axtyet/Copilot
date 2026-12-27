@@ -9,14 +9,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/testutil"
 	"krss/backend/internal/service"
 )
 
-// TestUninstall_ExternalPluginCleansUp 外部插件卸载：目录改名归档（原路径消失、.removed-* 在）、
-// plugin_data 清空、plugin.<id>.* 设置清空、plugins 行删除、返回清单不含它；Ensure 不会立刻把它扫回来。
+// TestUninstall_ExternalPluginCleansUp 外部插件卸载：目录被**彻底删除**（原路径消失、无 .removed-* 残留，
+// 包括该 id 历史上遗留的旧归档）、plugin_data 清空、plugin.<id>.* 设置清空、plugins 行删除、
+// 返回清单不含它；Ensure 不会立刻把它扫回来；别的插件的归档不受影响。
 func TestUninstall_ExternalPluginCleansUp(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	pluginRepo := repository.NewPluginRepository(db)
@@ -30,6 +31,14 @@ func TestUninstall_ExternalPluginCleansUp(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	manifest := `{"id":"ext1","name":"外部插件","version":"1.0.0","transport":"http","entrypoint":"./ext1","autostart":false}`
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(manifest), 0o644))
+
+	// 历史上遗留的两份本插件旧归档 + 一个别的插件的归档（后者必须原样保留）。
+	legacyArchive1 := filepath.Join(pluginsDir, id+".removed-20200101T000000Z")
+	legacyArchive2 := filepath.Join(pluginsDir, id+".removed-20210101T000000Z")
+	otherArchive := filepath.Join(pluginsDir, "other.removed-20200101T000000Z")
+	for _, d := range []string{legacyArchive1, legacyArchive2, otherArchive} {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+	}
 
 	host := service.NewPluginHost(reg, pluginRepo, pluginsDir,
 		service.WithPluginReadyTimeout(2*time.Second),
@@ -47,8 +56,8 @@ func TestUninstall_ExternalPluginCleansUp(t *testing.T) {
 	require.True(t, hasCatalogItem(items, id), "卸载前清单里应有它")
 
 	// 造残留：plugin_data + plugin.<id>.* 设置。
-	require.NoError(t, dataRepo.Put(ctx, id, "kv", "k", `"v"`))
-	require.NoError(t, dataRepo.Put(ctx, id, "cache", "c", `"w"`))
+	require.NoError(t, dataRepo.Put(ctx, id, "kv", "k", `"v"`, 0))
+	require.NoError(t, dataRepo.Put(ctx, id, "cache", "c", `"w"`, 0))
 	require.NoError(t, settingsRepo.Set(ctx, "plugin.ext1.url", "https://example.com"))
 	require.NoError(t, settingsRepo.Set(ctx, "plugin.ext1.token", "secret"))
 
@@ -56,12 +65,15 @@ func TestUninstall_ExternalPluginCleansUp(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, hasCatalogItem(items, id), "卸载后清单不含它")
 
-	// 目录：原路径消失，.removed-* 归档在。
+	// 目录：原路径彻底消失，且不产生新的 .removed-* 归档。
 	_, statErr := os.Stat(dir)
-	require.True(t, os.IsNotExist(statErr), "原插件目录应消失")
-	archives, err := filepath.Glob(dir + ".removed-*")
+	require.True(t, os.IsNotExist(statErr), "原插件目录应被彻底删除")
+	archives, err := filepath.Glob(filepath.Join(pluginsDir, id+".removed-*"))
 	require.NoError(t, err)
-	require.Len(t, archives, 1, "应留下一个 .removed-* 归档目录")
+	require.Empty(t, archives, "卸载应彻底删除，不留任何 .removed-* 归档（含历史遗留）")
+	// 别的插件的归档不能被误删。
+	_, statErr = os.Stat(otherArchive)
+	require.NoError(t, statErr, "别的插件的归档不能被卸载顺手清掉")
 
 	// plugin_data 清空。
 	count, err := dataRepo.Count(ctx, id)
@@ -80,9 +92,9 @@ func TestUninstall_ExternalPluginCleansUp(t *testing.T) {
 		require.NotEqual(t, id, st.ID, "plugins 行应已删除")
 	}
 
-	// Ensure 不会立刻把它重新扫回来（改名后已不在 <id>）。
+	// Ensure 不会立刻把它重新扫回来（目录已删）。
 	require.NoError(t, host.Ensure(ctx))
-	require.False(t, host.Has(id), "归档后宿主不应再认领该 id")
+	require.False(t, host.Has(id), "删除后宿主不应再认领该 id")
 }
 
 // TestUninstall_BuiltinRejected 内置插件不可卸载：返回 ErrPluginBuiltinCannotUninstall；
@@ -113,9 +125,9 @@ func hasCatalogItem(items []plugin.CatalogItem, id string) bool {
 	return false
 }
 
-// TestUninstall_RetryAfterArchiveSucceeds 审查 MEDIUM-2：归档成功但后续 DB 清理失败后，
+// TestUninstall_RetryAfterPartialCleanupSucceeds 审查 MEDIUM-2：删除目录成功但后续 DB 清理失败后，
 // 重试时注册表/宿主都已不认这个 id，只要 plugins 行还在，就必须继续幂等清理而不是回 404。
-func TestUninstall_RetryAfterArchiveSucceeds(t *testing.T) {
+func TestUninstall_RetryAfterPartialCleanupSucceeds(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	pluginRepo := repository.NewPluginRepository(db)
 	dataRepo := repository.NewPluginDataRepository(db)
@@ -139,13 +151,12 @@ func TestUninstall_RetryAfterArchiveSucceeds(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, hasCatalogItem(items, id))
 
-	require.NoError(t, dataRepo.Put(ctx, id, "kv", "k", `"v"`))
+	require.NoError(t, dataRepo.Put(ctx, id, "kv", "k", `"v"`, 0))
 	require.NoError(t, settingsRepo.Set(ctx, "plugin.ext-retry.url", "https://example.com"))
 
-	// 模拟第一次卸载：目录已归档、注册表已摘，但清 DB 失败（这里直接先做归档）。
-	_, err = host.Archive(id)
-	require.NoError(t, err)
-	require.False(t, host.Has(id), "归档后宿主不再认领")
+	// 模拟第一次卸载：目录已彻底删除、注册表已摘，但清 DB 失败（这里直接先做删除）。
+	require.NoError(t, host.Remove(id))
+	require.False(t, host.Has(id), "删除后宿主不再认领")
 
 	// 重试：注册表/宿主都没有它，但 plugins 行还在 ⇒ 继续清理，不能 404。
 	items, err = svc.Uninstall(ctx, id)

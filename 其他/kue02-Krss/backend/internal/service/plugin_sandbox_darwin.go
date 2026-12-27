@@ -1,0 +1,100 @@
+//go:build darwin
+
+package service
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// defaultMemoryWatchdog Darwin 默认值：RSS 软上限 2 GiB，5s 采样一次。
+// 阈值可经 WithPluginMemoryWatchdog 调整；rlimit 在 Darwin 收不住内存（见 plugin_limits_darwin.go）。
+func defaultMemoryWatchdog() (int64, time.Duration) {
+	return 2 << 30, 5 * time.Second
+}
+
+// sandboxExecPath macOS legacy seatbelt 沙箱执行器（/usr/bin/sandbox-exec）。
+const sandboxExecPath = "/usr/bin/sandbox-exec"
+
+// sandboxProfileFile 插件目录内的 profile 文件名。
+const sandboxProfileFile = "plugin.sb"
+
+// sandboxExecAvailable 本机 sandbox-exec 是否存在且可执行。不可用时宿主退回环境隔离
+// （独立 HOME/TMPDIR/XDG）+ 无 OS 级文件沙箱，边界见 docs/plugins/security.md。
+func sandboxExecAvailable() bool {
+	info, err := os.Stat(sandboxExecPath)
+	if err != nil {
+		return false
+	}
+	return !info.IsDir() && info.Mode().Perm()&0o111 != 0
+}
+
+// writeSandboxProfile 生成某插件的 seatbelt profile 并落盘到插件目录（0600），返回 profile 路径。
+//
+// 规则口径：allow default 打底（保证 Go/Node 运行库、动态链接器、证书读取不被误伤），
+// 再拒绝宿主数据目录与整个用户家目录（Library / Documents / Downloads / Desktop / Pictures 等
+// 全部内容读写），最后重新放行插件自身目录（含 .home / tmp / socket / settings.json）。
+// 网络侧：封死回环出站与 TCP 入站，只放行自身 plugin.sock 的 Unix socket 供宿主 RPC；
+// 公网直连保留（官方 bark 推送 / B 站扫码登录直接用 net/http，不走宿主 /net）；
+// 子进程派生由 deny process-fork 封死。
+// 路径必须用 EvalSymlinks 解析后的真实路径（/tmp 在 macOS 上指向 /private/tmp，不解析会导致 deny 不命中）。
+func (h *PluginHost) writeSandboxProfile(pluginDir string) (string, error) {
+	dataDir := h.dataDir
+	if dataDir == "" {
+		dataDir = filepath.Dir(h.dir)
+	}
+	realPluginDir := evalRealPath(pluginDir)
+	realDataDir := evalRealPath(dataDir)
+	socketPath := filepath.Join(realPluginDir, pluginSocketFile)
+
+	var home string
+	if h, err := os.UserHomeDir(); err == nil && h != "" {
+		home = evalRealPath(h)
+	}
+
+	var b strings.Builder
+	b.WriteString("(version 1)\n(allow default)\n")
+	// 宿主数据目录（数据库 / 配置 / 其它插件目录）：拒绝内容读写；放行元数据（stat / 遍历），
+	// 否则 getcwd 解析父目录链会 EPERM，shell 脚本 / 部分程序起不来。
+	if realDataDir != "" {
+		fmt.Fprintf(&b, "(deny file-read* file-write* (subpath %q))\n", realDataDir)
+		fmt.Fprintf(&b, "(allow file-read-metadata (subpath %q))\n", realDataDir)
+	}
+	// 整个用户家目录一概拒绝内容读写（不只是几个 dotdir）：插件只能读自身目录与系统运行库。
+	// 家目录内放行元数据仅用于解析插件自身目录的父级路径，不开放目录枚举与文件内容。
+	if home != "" {
+		fmt.Fprintf(&b, "(deny file-read* file-write* (subpath %q))\n", home)
+		fmt.Fprintf(&b, "(allow file-read-metadata (subpath %q))\n", home)
+	}
+	b.WriteString("; 重新放行插件自身目录（含 .home / tmp / socket / settings.json）\n")
+	fmt.Fprintf(&b, "(allow file-read* file-write* (subpath %q))\n", realPluginDir)
+	b.WriteString("; 网络：封回环出站与任意 TCP 入站，只放行宿主 <-> 插件自身 plugin.sock 的 Unix socket；\n")
+	b.WriteString("; 公网直连保留（bark 推送、B 站/知乎扫码登录等官方插件直接用 net/http，不走宿主 /net）。\n")
+	b.WriteString("(deny network-outbound (remote ip \"localhost:*\"))\n")
+	b.WriteString("(deny network-inbound)\n")
+	fmt.Fprintf(&b, "(allow network-inbound (local unix-socket (path %q)))\n", socketPath)
+	fmt.Fprintf(&b, "(allow network-outbound (remote unix-socket (path %q)))\n", socketPath)
+	b.WriteString("; 禁止派生子进程（Go runtime 线程不受影响）\n")
+	b.WriteString("(deny process-fork)\n")
+
+	profilePath := filepath.Join(pluginDir, sandboxProfileFile)
+	if err := os.WriteFile(profilePath, []byte(b.String()), 0o600); err != nil {
+		return "", err
+	}
+	return profilePath, nil
+}
+
+// evalRealPath 解析符号链接后的真实绝对路径；解析失败时退回原路径。
+func evalRealPath(p string) string {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	return abs
+}

@@ -37,6 +37,9 @@ export function FoldedEntriesFooter({
 }: FoldedEntriesFooterProps) {
   const { t } = useTranslation();
 
+  // 折叠条数为 0 时整段不渲染（不留禁用态按钮）；调用方也在 count>0 时才挂本组件。
+  if (count <= 0) return null;
+
   return (
     <div className="mx-auto mb-3 mt-1 w-full max-w-[clamp(45ch,60vw,65ch)] px-2">
       <button

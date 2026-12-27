@@ -2,12 +2,12 @@ package db_test
 
 import (
 	"context"
+	"github.com/kue02/krss/sdk/model"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"krss/backend/internal/db"
-	"krss/backend/internal/model"
 	"krss/backend/internal/repository/testutil"
 )
 

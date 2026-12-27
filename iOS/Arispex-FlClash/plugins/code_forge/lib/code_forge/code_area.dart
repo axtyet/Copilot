@@ -73,6 +73,9 @@ class CodeForge extends StatefulWidget {
   /// When true, the user cannot modify the text content.
   final bool readOnly;
 
+  /// The look of the system keyboard, which only iOS and iPadOS follow.
+  final Brightness keyboardAppearance;
+
   /// Whether to wrap long lines.
   ///
   /// When true, lines wrap at the editor boundary. When false,
@@ -145,6 +148,7 @@ class CodeForge extends StatefulWidget {
     this.textStyle,
     this.innerPadding,
     this.readOnly = false,
+    this.keyboardAppearance = Brightness.light,
     this.lineWrap = false,
     this.lineNumberStyle,
     this.tabSize,

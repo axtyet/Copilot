@@ -12,6 +12,7 @@ import { CalendarIcon, ClockIcon } from "@/components/ui/icons";
 import { FeedIcon } from "@/components/ui/feed-icon";
 import { PluginSlot } from "@/plugins/PluginSlot";
 import { PluginPanel } from "@/plugins/PluginPanel";
+import { AreaMount } from "@/plugins/AreaHost";
 import { useEntryDecorations } from "@/components/reader/useEntryDecorations";
 import { useReaderTextRange } from "@/components/reader/useReaderTextRange";
 import { AiSummaryBox } from "./AiSummaryBox";
@@ -50,6 +51,8 @@ interface EntryContentBodyProps {
   notice?: string;
   /** 编辑外观模式：由父级工具栏统一开关 */
   editMode?: boolean;
+  /** 是否渲染「回到顶部」按钮（移动端 pager 邻页传 false，避免 fixed 按钮叠露在屏幕角） */
+  showBackToTop?: boolean;
 }
 
 export function EntryContentBody({
@@ -68,6 +71,7 @@ export function EntryContentBody({
   onRegenerateSummary,
   notice,
   editMode: editModeProp,
+  showBackToTop = true,
 }: EntryContentBodyProps) {
   const { t } = useTranslation();
   const { publishedLong, readingTime } = useEntryMeta(entry, displayContent);
@@ -266,7 +270,7 @@ export function EntryContentBody({
       className={
         embedded
           ? "entry-content-viewport [overflow-anchor:none]"
-          : "entry-content-viewport flex-1 overflow-y-auto overscroll-y-none [overflow-anchor:none]"
+          : "entry-content-viewport flex-1 overflow-y-auto overscroll-y-none overscroll-x-none [overflow-anchor:none]"
       }
     >
       {/**
@@ -389,7 +393,14 @@ export function EntryContentBody({
             title: entry.title,
             url: entry.url,
             feedId: entry.feedId,
+            contentType: entry.contentType ?? undefined,
           }}
+        />
+        {/* K0 · F1：详情页脚挂点；没有贡献时 AreaMount 返回 null */}
+        <AreaMount
+          area="entry.detail.footer"
+          variant="block"
+          selection={{ entryIds: [entry.id] }}
         />
       </div>
 
@@ -401,7 +412,7 @@ export function EntryContentBody({
         />
       )}
 
-      {scrollNode && <BackToTopButton scrollNode={scrollNode} />}
+      {scrollNode && showBackToTop && <BackToTopButton scrollNode={scrollNode} />}
     </div>
   );
 }

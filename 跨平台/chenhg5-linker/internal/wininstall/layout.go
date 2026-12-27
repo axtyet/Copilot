@@ -38,6 +38,11 @@ type Layout struct {
 	// the usual one for AppName.
 	UninstallKeyPath string
 
+	// Machine is where an install for all users of the computer is
+	// (Program Files, ProgramData). Its existence changes what a starting
+	// Linker does (chooseStartStep).
+	Machine MachineLayout
+
 	// noLogin keeps tests from touching the user's login item.
 	noLogin bool
 	// tempDir, when set, stands in for the system's temporary folder.
@@ -50,9 +55,11 @@ type Layout struct {
 }
 
 // DefaultLayout is the layout of the user running the app, whose data
-// folder is home.
+// folder is home, with the computer's all-users layout.
 func DefaultLayout(home string) Layout {
-	return NewLayout(getenv("LOCALAPPDATA"), getenv("APPDATA"), userHomeDir(), home)
+	l := NewLayout(getenv("LOCALAPPDATA"), getenv("APPDATA"), userHomeDir(), home)
+	l.Machine = DefaultMachineLayout()
+	return l
 }
 
 // NewLayout builds a layout from its folders.

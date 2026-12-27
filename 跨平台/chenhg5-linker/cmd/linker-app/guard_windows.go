@@ -47,4 +47,4 @@ func dispatchGuard(args []string) bool {
 
 // disarmOnSignal: Windows ends a program without a signal it can catch
 // (closing the window and signing out go through the app's quit).
-func disarmOnSignal() {}
+func disarmOnSignal(func()) {}

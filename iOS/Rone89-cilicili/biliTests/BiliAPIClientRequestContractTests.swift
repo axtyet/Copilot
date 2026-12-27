@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftUI
 import UIKit
 import XCTest
@@ -6,6 +7,66 @@ import XCTest
 @testable import bili
 
 final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
+    @MainActor func testClearDuringStaleDecodeDoesNotStartRefresh() async throws {
+        await BiliAPIResponseMemoryCache.shared.clear()
+        let api = try makeAPI(cookieHeader: "")
+        let base = try XCTUnwrap(URL(string: "https://api.bilibili.com"))
+        let path = "/test/cache-epoch-\(UUID().uuidString)"
+        let request = try await api.makeRequest(base: base, path: path, query: [:], cookieHeader: "")
+        let key = try XCTUnwrap(BiliAPIClient.responseCacheKey(for: request))
+        let policy = BiliAPIResponseCachePolicy(freshTTL: 1, staleTTL: 300)
+        await BiliAPIResponseMemoryCache.shared.store(
+            Data(#""stale""#.utf8), for: key, policy: policy, now: Date().addingTimeInterval(-10))
+        let epoch = BiliAPIResponseCacheEpoch.current
+        let requests = RequestContractCounter()
+        RequestContractURLProtocol.install { request in
+            _ = requests.increment()
+            return Self.response(for: request, body: #""fresh""#)
+        }
+        defer { RequestContractURLProtocol.reset() }
+
+        let pending = Task {
+            let result: GatedStaleResponse = try await api.get(
+                base: base, path: path, query: [:], cookieHeader: "", responseCachePolicy: policy)
+            return result.value
+        }
+        let entered = await Task.detached {
+            StaleResponseDecodeGate.entered.wait(timeout: .now() + 5) == .success
+        }.value
+        XCTAssertTrue(entered)
+        await BiliAPIResponseMemoryCache.shared.clear()
+        StaleResponseDecodeGate.release.signal()
+        let value = try await pending.value
+        XCTAssertEqual(value, "stale")
+        XCTAssertEqual(requests.currentValue, 0)
+        XCTAssertNil(api.refreshResponseCacheInBackground(
+            request, responseType: GatedStaleResponse.self, cacheKey: key, policy: policy,
+            cacheEpoch: epoch, priority: URLSessionTask.defaultPriority, responseDataObserver: nil))
+        let cached = await BiliAPIResponseMemoryCache.shared.freshData(for: key)
+        XCTAssertNil(cached)
+        XCTAssertNil(BiliAPIDecodedObjectCache.shared.freshValue(for: key, as: GatedStaleResponse.self))
+    }
+
+    @MainActor func testCancelledHydrationCannotOwnTheReplacementBatch() async throws {
+        let api = try makeAPI(cookieHeader: "", recommendSource: .app)
+        let seed = try JSONDecoder.bili.decode(
+            VideoItem.self, from: Data(#"{"bvid":"BVRestart","aid":1234,"title":"原始标题"}"#.utf8))
+        let model = HomeViewModel(api: api, libraryStore: api.libraryStore, sessionStore: api.sessionStore)
+        model.scheduleRecommendMetadataHydration(for: [seed], revision: model.requestRevision)
+        let old = try XCTUnwrap(model.recommendMetadataHydrationTasks.first)
+        model.cancelRecommendMetadataHydrationTasks()
+        model.scheduleRecommendMetadataHydration(for: [seed], revision: model.requestRevision)
+        let replacement = try XCTUnwrap(model.recommendMetadataHydrationTasks.first)
+        XCTAssertNotEqual(old.key, replacement.key)
+        XCTAssertTrue(old.value.isCancelled)
+        model.scheduleRecommendMetadataHydration(for: [seed], revision: model.requestRevision)
+        XCTAssertEqual(model.recommendMetadataHydrationTasks.count, 1)
+        model.cancelRecommendMetadataHydrationTasks()
+        await old.value.value
+        await replacement.value.value
+        XCTAssertTrue(model.recommendMetadataHydrationTasks.isEmpty)
+    }
+
     @MainActor func testDuplicateRecommendMetadataHydrationResultsDoNotCrashOrDuplicateFeed() async throws {
         await BiliAPIResponseMemoryCache.shared.clear()
         RequestContractURLProtocol.install { request in
@@ -19,15 +80,19 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         let api = try makeAPI(cookieHeader: "", recommendSource: .app)
         let seed = try JSONDecoder.bili.decode(
             VideoItem.self, from: Data(#"{"bvid":"BVDuplicateHydration","aid":1,"title":"原始标题"}"#.utf8))
-        let model = HomeViewModel(api: api, libraryStore: api.libraryStore, sessionStore: api.sessionStore)
+        let snapshots = HydrationSnapshotRecorder()
+        let model = HomeViewModel(api: api, libraryStore: api.libraryStore, sessionStore: api.sessionStore,
+            snapshotStorage: snapshots)
         model.updateFeed([seed])
         model.scheduleRecommendMetadataHydration(
-            for: [seed, seed], revision: model.requestRevision, reason: "duplicate-result-regression")
+            for: [seed, seed], revision: model.requestRevision)
         let task = try XCTUnwrap(model.recommendMetadataHydrationTasks.values.first)
         await task.value
         XCTAssertEqual(model.videos.count, 1)
         XCTAssertEqual(model.videos.first?.bvid, seed.bvid)
         XCTAssertEqual(model.videos.first?.pubdate, 1_700_000_000)
+        XCTAssertEqual(snapshots.saved.withLock { $0.count }, 1)
+        XCTAssertEqual(snapshots.saved.withLock { $0.first?.first?.pubdate }, 1_700_000_000)
         XCTAssertTrue(model.recommendMetadataHydrationTasks.isEmpty)
     }
     @MainActor func testRecommendMetadataLookaheadHydratesTailCardsBeyondInitialLimitWithoutDuplicates() async throws {
@@ -54,7 +119,7 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         }
         let model = HomeViewModel(api: api, libraryStore: api.libraryStore, sessionStore: api.sessionStore)
         model.updateFeed(seeds)
-        model.scheduleRecommendMetadataHydration(for: seeds, revision: model.requestRevision, reason: "refresh")
+        model.scheduleRecommendMetadataHydration(for: seeds, revision: model.requestRevision)
         for task in Array(model.recommendMetadataHydrationTasks.values) { await task.value }
         let hydratedAfterRefresh = model.videos.filter { $0.pubdate != nil }.count
         XCTAssertGreaterThan(hydratedAfterRefresh, 0)
@@ -101,11 +166,15 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
             viewModel: model, initialVideo: seed, runtimeSettings: runtime,
             rotationCoordinator: PlaybackRotationCoordinator(), initialContentTab: .detail)
         var summaryHeight: CGFloat = 0
+        var renderedCID: Int?
         let controller = UIHostingController(
             rootView: PgcSummaryRefreshHarness(
                 viewModel: model, gate: container.contentUpdateGate, runtimeSettings: runtime.snapshot,
-                onHeight: { summaryHeight = $0 }
-            ).environmentObject(AppDependencies()).environmentObject(api.libraryStore).environmentObject(
+                onHeight: { height, cid in
+                    summaryHeight = height
+                    renderedCID = cid
+                }
+            ).environmentObject(AppDependencies()).environmentObject(api.libraryStore).environment(api.libraryStore).environmentObject(
                 api.sessionStore))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first(where: \.isKeyWindow)
@@ -122,13 +191,18 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         for _ in 0..<200 where summaryHeight == 0 { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertGreaterThan(summaryHeight, 0)
         let skeletonHeight = summaryHeight
+        XCTAssertNil(renderedCID)
         XCTAssertTrue(recorder.requests.isEmpty, "The unresolved seed must not race the foreground query")
         let resolved = try await model.fetchFullDetail(identity: model.detailLoadIdentity, priority: .userInitiated)
         // Keep the same parent and model identity, as the production shell does.
         model.detail = seed.mergingFilledValues(from: resolved)
-        for _ in 0..<200 where summaryHeight <= skeletonHeight + 80 { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertGreaterThan(
-            summaryHeight, skeletonHeight + 80, "Season information and actions must replace the skeleton")
+        // Check the mounted view's resolved episode and layout transition. The exact
+        // height delta depends on typography and the compact episode selector.
+        for _ in 0..<200 where renderedCID != 1001 || summaryHeight <= skeletonHeight {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(renderedCID, 1001)
+        XCTAssertGreaterThan(summaryHeight, skeletonHeight, "Season information must replace the skeleton")
         XCTAssertEqual(recorder.requests.count, 1, "The section must reuse the resolved season response")
         XCTAssertEqual(model.detail.cid, 1001)
     }
@@ -788,6 +862,34 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
                 BiliReplyMainListCodec.endpointPath, BiliReplyMainListCodec.endpointPath, "/x/v2/reply/main",
             ])
     }
+    @MainActor func testGuestCommentReadsStayAnonymousAfterGrpcFailure() async throws {
+        let recorder = RequestContractRecorder()
+        RequestContractURLProtocol.install { request in
+            recorder.record(request)
+            if request.url?.path.hasPrefix("/x/v2/reply/") == true {
+                return Self.response(for: request, body: #"{"code":0,"data":{"replies":[]}}"#)
+            }
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["grpc-status": "13"])!
+            return (response, Data())
+        }
+        defer { RequestContractURLProtocol.reset() }
+        let api = try makeAPI(
+            cookieHeader: "SESSDATA=test; DedeUserID=1001; bili_jct=csrf", accessKey: "test-key", guestModeEnabled: true)
+        _ = try await api.fetchComments(oid: "456", type: 1)
+        _ = try await api.fetchCommentReplies(oid: "456", type: 1, root: 123)
+        _ = try await api.fetchCommentDialog(oid: "456", type: 1, root: 123, dialog: 456)
+        let requests = recorder.requests
+        XCTAssertEqual(requests.compactMap { $0.url?.path }.filter { $0.hasPrefix("/x/v2/reply/") },
+            ["/x/v2/reply/main", "/x/v2/reply/reply", "/x/v2/reply/dialog/cursor"])
+        for request in requests {
+            let cookies = cookieValues(in: request.value(forHTTPHeaderField: "Cookie"))
+            XCTAssertNil(cookies["SESSDATA"])
+            XCTAssertNil(cookies["DedeUserID"])
+            XCTAssertNil(cookies["bili_jct"])
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+        }
+    }
     @MainActor func testMainCommentsInGuestModeUsesAnonymousGrpcWithoutAuthorizationHeader() async throws {
         await BiliAPIResponseMemoryCache.shared.clear()
         let emptyAuthHeaders = BiliListenerPlaylistCodec.grpcHeaders(
@@ -927,6 +1029,26 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
                 ["SESSDATA": "interaction-session", "DedeUserID": "2002"])
         }
     }
+    @MainActor func testCommentViewerChangesForGuestAndSeparateAccountSelections() throws {
+        let api = try makeAPI(cookieHeader: "SESSDATA=main; DedeUserID=1001")
+        _ = try api.sessionStore.saveAdditionalAccount([
+            Self.makeCookie(name: "DedeUserID", value: "2002"),
+            Self.makeCookie(name: "SESSDATA", value: "other"),
+        ])
+        let original = BiliCommentFirstPageCache.Viewer.current(for: api)
+        api.libraryStore.setGuestModeEnabled(true)
+        XCTAssertNotEqual(original, .current(for: api))
+        api.libraryStore.setGuestModeEnabled(false)
+        XCTAssertEqual(original, .current(for: api))
+        try api.sessionStore.selectInteractionAccount(mid: 2002)
+        let interaction = BiliCommentFirstPageCache.Viewer.current(for: api)
+        XCTAssertNotEqual(original, interaction)
+        XCTAssertEqual(interaction.interactionMID, 2002)
+        XCTAssertEqual(interaction.playbackMID, 1001)
+        try api.sessionStore.selectPlaybackAccount(mid: 2002)
+        XCTAssertNotEqual(interaction, .current(for: api))
+    }
+
     @MainActor func testCommentReadsUseSelectedInteractionAccountByDefault() async throws {
         await BiliAPIResponseMemoryCache.shared.clear()
         let requestExpectation = expectation(description: "interaction account comment reads captured")
@@ -971,11 +1093,9 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
     }
     @MainActor func testCommentDialogPropagatesAPIError() async throws {
         await BiliAPIResponseMemoryCache.shared.clear()
-        let requestExpectation = expectation(description: "comment dialog error captured")
         let recorder = RequestContractRecorder()
         RequestContractURLProtocol.install { request in
             recorder.record(request)
-            requestExpectation.fulfill()
             return Self.response(
                 for: request,
                 body: """
@@ -985,14 +1105,16 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         defer { RequestContractURLProtocol.reset() }
         let api = try makeAPI(cookieHeader: "SESSDATA=session-value")
         do {
-            _ = try await api.fetchCommentDialog(oid: "999", type: 1, root: 1000, dialog: 1001)
+            // Pin this error-propagation contract to the HTTP cursor endpoint.
+            _ = try await api.fetchCommentDialog(
+                oid: "999", type: 1, root: 1000, dialog: 1001, cookieHeader: "SESSDATA=session-value")
             XCTFail("Expected the API error to be propagated")
         } catch let error as BiliAPIError {
             guard case .api(let code, let message) = error else { return XCTFail("Unexpected API error: \(error)") }
             XCTAssertEqual(code, -404)
             XCTAssertEqual(message, "评论不存在")
         }
-        await fulfillment(of: [requestExpectation], timeout: 2)
+        XCTAssertEqual(recorder.requests.count, 1)
         XCTAssertEqual(recorder.request?.url?.path, "/x/v2/reply/dialog/cursor")
     }
     @MainActor func testDynamicFeedBuildsFirstPageAndOffsetPaginationRequests() async throws {
@@ -3124,6 +3246,7 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         await BiliAPIResponseMemoryCache.shared.clear()
         let wbiStarted = expectation(description: "WBI request started")
         let webpageFinished = expectation(description: "webpage hedge finished")
+        let attempts = RequestContractCounter()
         let releaseWBI = DispatchSemaphore(value: 0)
         let completion = RequestContractCompletionFlag()
         let recorder = RequestContractRecorder()
@@ -3138,8 +3261,10 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
                 )
             }
             if request.url?.path == "/x/player/wbi/playurl" {
-                wbiStarted.fulfill()
-                _ = releaseWBI.wait(timeout: .now() + 3)
+                if attempts.increment() == 1 {
+                    wbiStarted.fulfill()
+                    _ = releaseWBI.wait(timeout: .now() + 3)
+                }
                 return Self.response(for: request, body: #"{"code":-352,"message":"risk control","data":null}"#)
             }
             return Self.response(for: request, body: #"{"code":-404,"message":"unexpected"}"#)
@@ -3176,7 +3301,7 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         XCTAssertEqual(result?.data.quality, 80)
         let completedAfterWBIFailure = await completion.didComplete
         XCTAssertTrue(completedAfterWBIFailure)
-        XCTAssertEqual(recorder.requests.filter { $0.url?.path == "/x/player/wbi/playurl" }.count, 1)
+        XCTAssertEqual(recorder.requests.filter { $0.url?.path == "/x/player/wbi/playurl" }.count, 2)
     }
     @MainActor func testStartupPlayableFallbackDeadlineReturnsRaceCandidateWithoutCancellingSharedStage() async throws {
         await BiliAPIResponseMemoryCache.shared.clear()
@@ -3196,9 +3321,9 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
             guard request.url?.path == "/x/player/wbi/playurl" else {
                 return Self.response(for: request, body: #"{"code":-404,"message":"unexpected"}"#)
             }
-            guard playURLRequestCounter.increment() > 2 else {
-                return Self.response(for: request, body: lowerQualityResponse)
-            }
+            // Only the webpage may offer 80. Two matching candidates would verify the
+            // quality ceiling and correctly skip the full fallback and its deadline.
+            _ = playURLRequestCounter.increment()
             return Self.response(for: request, body: #"{"code":-404,"message":"full fallback unavailable"}"#)
         }
         defer { RequestContractURLProtocol.reset() }
@@ -3222,8 +3347,9 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         let elapsed = CFAbsoluteTimeGetCurrent() - start
         XCTAssertEqual(data.quality, 80)
         XCTAssertEqual(data.dash?.video?.first?.id, 80)
-        XCTAssertGreaterThanOrEqual(elapsed, 0.55)
-        XCTAssertGreaterThanOrEqual(playURLRequestCounter.currentValue, 3)
+        let grace = PlayableFallbackDeadlineExperiment.fullFallbackGraceNanoseconds
+        XCTAssertGreaterThanOrEqual(elapsed, Double(grace) / 1_000_000_000)
+        XCTAssertGreaterThanOrEqual(playURLRequestCounter.currentValue, 1)
         XCTAssertGreaterThanOrEqual(webpageRequestCounter.currentValue, 2)
         let sharedStageRemainedInFlight = await slowWebpageGate.isWaiting
         let context = await api.playbackAPIRequestContext()
@@ -3232,8 +3358,8 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
             cookieMode: "auth-webpage-\(context.playbackStreamSourcePreference.cachePlatform)",
             credentialVersion: context.playbackCredentialVersion)
         let pendingSharedStageTask = await api.state.playURLStageTask(for: sharedStageKey)?.task
-        let sharedStageTask = try XCTUnwrap(pendingSharedStageTask)
         await slowWebpageGate.release()
+        let sharedStageTask = try XCTUnwrap(pendingSharedStageTask)
         XCTAssertTrue(sharedStageRemainedInFlight)
         guard case .failure(let sharedStageError) = await sharedStageTask.result else {
             return XCTFail("Expected the released shared webpage stage to fail")
@@ -3249,7 +3375,7 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         let diagnostics = try await startupSchedulerDiagnostics(for: bvid, containing: "outcome=deadlineFallback")
         XCTAssertTrue(diagnostics.contains("fullFallbackResult=deadline"))
         XCTAssertTrue(diagnostics.contains("fallbackDeadline=on"))
-        XCTAssertTrue(diagnostics.contains("fallbackDeadlineBudget=650ms"))
+        XCTAssertTrue(diagnostics.contains("fallbackDeadlineBudget=\(grace / 1_000_000)ms"))
     }
     @MainActor func testFetchWebPagePlayInfoRejectsNonzeroStreamWithoutValidFullPage() async throws {
         RequestContractURLProtocol.install { request in Self.response(for: request, body: "<html>no playinfo</html>") }
@@ -3693,7 +3819,8 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         defer { RequestContractURLProtocol.reset() }
         let api = try makeAPI(cookieHeader: "")
         let model = LiveViewModel(api: api)
-        await model.refresh()
+        await LiveFeedWarmCache.shared.store([])
+        await model.loadInitial()
         XCTAssertEqual(model.rooms.map(\.id), [701, 702])
         XCTAssertTrue(model.hasMore)
         await model.loadMore()
@@ -3733,29 +3860,26 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         model.selectCategory(LiveFeedCategory(parentID: group.id, areaID: child.id))
         XCTAssertTrue(model.rooms.isEmpty)
         await model.loadInitial()
-        await model.refresh()
         XCTAssertEqual(model.rooms.map(\.id), [987])
+        await model.refresh()
+        XCTAssertEqual(model.rooms.map(\.id), [988])
         let roomRequests = recorder.requests.filter { $0.url?.path == "/room/v1/area/getRoomList" }
         XCTAssertEqual(
             roomRequests.compactMap { Self.queryValue(named: "parent_area_id", in: $0) }, ["2", "2", "2", "2"])
         XCTAssertEqual(roomRequests.compactMap { Self.queryValue(named: "area_id", in: $0) }, ["0", "0", "86", "86"])
-        XCTAssertEqual(roomRequests.compactMap { Self.queryValue(named: "page", in: $0) }, ["1", "2", "1", "1"])
+        XCTAssertEqual(roomRequests.compactMap { Self.queryValue(named: "page", in: $0) }, ["1", "2", "1", "2"])
     }
     @MainActor func testFollowedLiveFeedSkipsOfflineRoomsAndClearsOnLogout() async throws {
         let recorder = RequestContractRecorder()
         RequestContractURLProtocol.install { request in
             recorder.record(request)
-            let isFirstPage = Self.queryValue(named: "page", in: request) == "1"
-            let rooms =
-                isFirstPage
-                ? """
-                {"roomid":801,"title":"未开播","uname":"关注甲","live_status":0}
-                """
-                : """
-                {"roomid":802,"title":"正在播","uname":"关注乙","live_status":1,"room_cover":"https://example.com/live.jpg"}
-                """
-            return Self.response(
-                for: request, body: "{\"code\":0,\"data\":{\"totalPage\":2,\"live_count\":1,\"list\":[\(rooms)]}}")
+            // The followed feed puts live rooms first. An offline tail ends pagination.
+            return Self.response(for: request, body: """
+                {"code":0,"data":{"totalPage":2,"live_count":1,"list":[
+                    {"roomid":802,"title":"正在播","uname":"关注乙","live_status":1,"room_cover":"https://example.com/live.jpg"},
+                    {"roomid":801,"title":"未开播","uname":"关注甲","live_status":0}
+                ]}}
+                """)
         }
         defer { RequestContractURLProtocol.reset() }
         let api = try makeAPI(cookieHeader: "SESSDATA=session-value; DedeUserID=1001")
@@ -3764,7 +3888,8 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         XCTAssertEqual(model.rooms.map(\.id), [802])
         XCTAssertEqual(model.rooms.first?.displayCover, "https://example.com/live.jpg")
         XCTAssertFalse(model.hasMore)
-        XCTAssertEqual(recorder.requests.compactMap { Self.queryValue(named: "page", in: $0) }, ["1", "2"])
+        await model.loadMore()
+        XCTAssertEqual(recorder.requests.compactMap { Self.queryValue(named: "page", in: $0) }, ["1"])
         XCTAssertTrue(recorder.requests.allSatisfy { $0.url?.path == "/xlive/web-ucenter/v1/xfetter/FeedList" })
         XCTAssertTrue(
             recorder.requests.allSatisfy { $0.value(forHTTPHeaderField: "Cookie")?.contains("DedeUserID=1001") == true }
@@ -3773,7 +3898,7 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         XCTAssertTrue(model.requiresLogin)
         XCTAssertTrue(model.rooms.isEmpty)
         await model.refresh()
-        XCTAssertEqual(recorder.requests.count, 2)
+        XCTAssertEqual(recorder.requests.count, 1)
     }
     @MainActor func testFetchLiveStreamInfoBuildsWebAndAndroidRequestsAndDecodesCandidate() async throws {
         await BiliAPIResponseMemoryCache.shared.clear()
@@ -4740,8 +4865,17 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         let model = UploaderViewModel(seedOwner: VideoOwner(mid: 1001, name: "用户", face: nil), api: api)
         await model.loadInitial()
         let request = try XCTUnwrap(recorder.request)
-        XCTAssertNil(Self.queryValues(for: request)["access_key"])
-        XCTAssertFalse(request.value(forHTTPHeaderField: "Cookie")?.contains("SESSDATA") == true)
+        XCTAssertEqual(request.url?.path, "/x/v2/space")
+        for sent in recorder.requests {
+            XCTAssertNil(Self.queryValues(for: sent)["access_key"])
+            let cookies = sent.value(forHTTPHeaderField: "Cookie") ?? ""
+            XCTAssertFalse(cookies.contains("SESSDATA"))
+            XCTAssertFalse(cookies.contains("DedeUserID"))
+        }
+        let context = await api.uploaderProfileRequestContext()
+        XCTAssertEqual(context.cookieHeader, context.anonymousCookieHeader)
+        XCTAssertNil(context.appAccessKey)
+        XCTAssertFalse(context.isLoggedIn)
         XCTAssertFalse(model.isOwnSpace)
         XCTAssertFalse(model.canChangeRelation)
     }
@@ -5698,17 +5832,26 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
     let viewModel: VideoDetailViewModel
     @ObservedObject var gate: VideoDetailContentUpdateGate
     let runtimeSettings: VideoDetailRuntimeSettingsSnapshot
-    let onHeight: (CGFloat) -> Void
+    let onHeight: (CGFloat, Int?) -> Void
     var body: some View {
         let _ = gate.revision
+        let renderedCID = viewModel.detail.cid
         VideoDetailLoadedDetailContentPage(
             viewModel: viewModel, detail: viewModel.detail, layoutWidth: 390, mountsSecondaryContent: false,
             runtimeSettings: runtimeSettings, onShowNetworkDiagnostics: {}, onShowFavoriteFolders: {},
             onShowCoinPicker: {}, showsRecommendations: false
         ).fixedSize(horizontal: false, vertical: true).onGeometryChange(for: CGFloat.self) {
             $0.size.height
-        } action: { onHeight($0) }
+        } action: { onHeight($0, renderedCID) }
     }
+}
+
+private nonisolated final class HydrationSnapshotRecorder: HomeFeedSnapshotStoring {
+    let saved = OSAllocatedUnfairLock(initialState: [[VideoItem]]())
+    func save(videos: [VideoItem], context: HomeFeedSnapshotContext, lastSeenMarkerIndex: Int?) {
+        saved.withLock { $0.append(videos) }
+    }
+    func load(context: HomeFeedSnapshotContext) async -> HomeFeedSnapshotRestore? { nil }
 }
 
 private final class RequestContractRecorder: @unchecked Sendable {
@@ -5728,6 +5871,25 @@ private final class RequestContractRecorder: @unchecked Sendable {
         lock.lock()
         storedRequests.append(request)
         lock.unlock()
+    }
+}
+
+private nonisolated enum StaleResponseDecodeGate {
+    static let entered = DispatchSemaphore(value: 0)
+    static let release = DispatchSemaphore(value: 0)
+}
+
+private nonisolated struct GatedStaleResponse: Decodable, Sendable {
+    let value: String
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        value = try container.decode(String.self)
+        if value == "stale" {
+            StaleResponseDecodeGate.entered.signal()
+            guard StaleResponseDecodeGate.release.wait(timeout: .now() + 10) == .success else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Decode gate timed out")
+            }
+        }
     }
 }
 

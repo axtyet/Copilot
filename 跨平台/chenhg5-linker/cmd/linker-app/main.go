@@ -77,6 +77,17 @@ func main() {
 		}
 		return
 	}
+	// Installing for all users, and the elevated part of uninstalling it,
+	// need neither the home nor a window (Windows).
+	if handled, code := dispatchInstallAllUsers(os.Args[1:]); handled {
+		os.Exit(code)
+	}
+	if handled, code := dispatchMachineUninstall(os.Args[1:]); handled {
+		os.Exit(code)
+	}
+	if handled, code := dispatchUpdateStep(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	// The elevated copy consumes its own arguments before anything reads the
 	// home, the API address or the instance lock.
 	if rest, err := applyElevatedArgs(os.Args[1:]); err != nil {
@@ -306,7 +317,7 @@ func run() error {
 		noUpdates = "a preview build; it is rebuilt, not updated"
 	}
 	svc, err := daemon.New(daemon.Config{Home: home, Core: cli.DaemonCore(singbox.New(), helperLabel()), AppExe: exe,
-		InstallHelper: installHelper, HelperRegistration: helperRegistrationFunc(), OpenHelperApproval: openHelperApprovalFunc(), InstallUpdate: updateInstaller(), NoUpdates: noUpdates, AppBlock: appBlockFirewall(), Region: startRegion})
+		InstallHelper: installHelper, HelperRegistration: helperRegistrationFunc(), OpenHelperApproval: openHelperApprovalFunc(), InstallUpdate: updateInstaller(), Shared: sharedInstall(), NoUpdates: noUpdates, AppBlock: appBlockFirewall(), Region: startRegion})
 	if err != nil {
 		return err
 	}
@@ -331,7 +342,7 @@ func run() error {
 		return fmt.Errorf("daemon: %w", err)
 	}
 	// From here, a Linker that dies without quitting is started again.
-	armGuard()
+	armGuard(app.Quit)
 	if elevatedTUN && elevation.IsElevated() {
 		// The person asked for enhanced mode before the UAC restart; turn it
 		// on now that the core can create the interface. A failure is shown

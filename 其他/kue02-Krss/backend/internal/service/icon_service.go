@@ -26,9 +26,9 @@ import (
 	"golang.org/x/net/html"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/kue02/krss/sdk/model"
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/config"
-	"krss/backend/internal/model"
-	"krss/backend/internal/plugin"
 	"krss/backend/internal/repository"
 	"krss/backend/pkg/logger"
 	"krss/backend/pkg/network"

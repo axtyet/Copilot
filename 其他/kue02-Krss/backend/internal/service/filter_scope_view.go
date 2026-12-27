@@ -3,8 +3,8 @@ package service
 import (
 	"strings"
 
-	"krss/backend/internal/model"
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/model"
+	"github.com/kue02/krss/sdk/plugin"
 )
 
 // 内容类型视图 scope（scope_type='view'）：

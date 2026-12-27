@@ -52,7 +52,7 @@ func writePrevious(path string, p previousInfo) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o600)
+	return writeFileSynced(path, b)
 }
 
 // beforeUpdate runs just before an update installs: it saves a backup of
@@ -83,6 +83,17 @@ func (s *Service) beforeInstall(to, reason string) {
 // than keepPrevious, or one that is gone, is forgotten.
 func (s *Service) settlePrevious() {
 	if s.home == "" || s.mobile() {
+		return
+	}
+	if s.shared != nil {
+		// The kept copy is the computer's (SharedInstall.Previous); this
+		// person keeps only the note with their backup from before.
+		if p, err := readPrevious(s.pendingPath()); err == nil {
+			os.Remove(s.pendingPath())
+			if p.Version != version.Version {
+				writePrevious(s.previousPath(), p)
+			}
+		}
 		return
 	}
 	dir := update.PreviousDir(s.updatesDir())

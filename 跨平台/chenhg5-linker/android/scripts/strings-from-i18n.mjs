@@ -5,9 +5,10 @@
 //
 //   node android/scripts/strings-from-i18n.mjs          write the files
 //   node android/scripts/strings-from-i18n.mjs --check  fail if they are stale
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PHONE_WORDS } from "../../scripts/phone-words.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -115,6 +116,13 @@ const KEYS = {
   "net.ms": "latency_ms",
   "home.all": "all",
   "loc.subtitle": "lines_subtitle",
+  "loc.switched": "loc_switched",
+  "loc.undone": "loc_undone",
+  "loc.undoStale": "loc_undo_stale",
+  "ovr.undo": "undo",
+  "phone.subBack": "phone_sub_back",
+  "phone.subUndoFailed": "phone_sub_undo_failed",
+  "phone.undoChanged": "phone_undo_changed",
   "loc.test": "lines_test",
   "loc.search": "lines_search",
   "loc.sortDefault": "lines_sort_default",
@@ -206,6 +214,8 @@ const KEYS = {
   "sub.addTitle": "sub_add_title",
   "sub.name": "sub_name",
   "sub.namePlaceholder": "sub_name_placeholder",
+  "sub.nameOptional": "sub_name_optional",
+  "sub.defaultName": "sub_default_name",
   "sub.url": "sub_url",
   "sub.addUpdate": "sub_add_update",
   "sub.never": "sub_never",
@@ -278,7 +288,7 @@ const KEYS = {
   "rules.src.list": "rules_src_list",
   "mod.title": "mod_title",
   "mod.hint": "mod_hint",
-  "mod.none": "mod_none",
+  "phone.modNone": "mod_none",
   "mod.neverRun": "mod_never_run",
   "mod.pasted": "mod_pasted",
   "mod.updateAvailable": "mod_update_available",
@@ -364,11 +374,22 @@ const ICU = {
   "mod.counts": "mod_counts",
 };
 
-// The three dictionaries and their resource folders.
+// Texts with a plural part where the English has none. The app fills these
+// by name (chg.*, Problem.kt), as plain strings: here they are worded so
+// that they fit any number.
+const PLAIN = {
+  ru: {
+    "chg.app.block_sync": "Блокируется программ, когда Linker выключен: {programs}",
+    "chg.lines.deduped": "Удалено добавленных вручную серверов, которые есть и в подписке: {count}",
+  },
+};
+
+// The dictionaries and their resource folders.
 const DICTS = [
   { name: "en", start: "const en = {", dir: "values" },
   { name: "zh", start: "const zh: Record<Key, string> = {", dir: "values-zh-rCN" },
   { name: "zhTW", start: "const zhTW: Record<Key, string> = {", dir: "values-zh-rTW" },
+  { name: "ru", start: "const ru: Record<Key, string> = {", dir: "values-ru" },
 ];
 
 const src = readFileSync(join(root, "web/src/i18n.tsx"), "utf8");
@@ -406,13 +427,22 @@ function placeholders(s, en) {
   });
 }
 
+// closing is where the brace opened at s[from] closes.
+function closing(s, from) {
+  let depth = 0;
+  for (let i = from; i < s.length; i++) {
+    if (s[i] === "{") depth++;
+    else if (s[i] === "}" && --depth === 0) return i;
+  }
+  throw new Error(`unbalanced braces: ${s}`);
+}
+
 // pluralForms turns "Added {n, plural, one {# line} other {# lines}}" into
-// [["one", "Added %1$d line"], ["other", "Added %1$d lines"]]: the count is
-// the first argument; other placeholders follow it. Without a plural part
+// [["one", "Added %1$d line"], ["other", "Added %1$d lines"]], with every
+// form the language has (Russian: one, few, many, other): the count is the
+// first argument; other placeholders follow it. Without a plural part
 // (Chinese), {n} is the count and one form serves all.
 function pluralForms(s, count, en) {
-  const m = /^(.*?)\{(\w+), plural, one \{([^}]*)\} other \{([^}]*)\}\}(.*)$/s.exec(s);
-  if (m && m[2] !== count) throw new Error(`plural on {${m[2]}}, expected {${count}}`);
   const fill = (t) => {
     const order = [count, ...en.filter((n) => n !== count)];
     return t.replace(/%/g, "%%").replace(/#|\{(\w+)\}/g, (all, name) => {
@@ -421,8 +451,24 @@ function pluralForms(s, count, en) {
       return `%${order.indexOf(name) + 1}$s`;
     });
   };
+  const m = /\{(\w+), plural, /.exec(s);
   if (!m) return [["other", fill(s)]];
-  return [["one", fill(m[1] + m[3] + m[5])], ["other", fill(m[1] + m[4] + m[5])]];
+  if (m[1] !== count) throw new Error(`plural on {${m[1]}}, expected {${count}}`);
+  const end = closing(s, m.index);
+  const [before, after] = [s.slice(0, m.index), s.slice(end + 1)];
+  if (/, plural, /.test(after)) throw new Error(`more than one plural part: ${s}`);
+  const forms = [];
+  for (let i = m.index + m[0].length; i < end; ) {
+    const open = s.indexOf("{", i);
+    if (open < 0 || open > end) break;
+    const q = s.slice(i, open).trim();
+    if (!["zero", "one", "two", "few", "many", "other"].includes(q)) throw new Error(`plural form "${q}": ${s}`);
+    const close = closing(s, open);
+    forms.push([q, fill(before + s.slice(open + 1, close) + after)]);
+    i = close + 1;
+  }
+  if (!forms.some(([q]) => q === "other")) throw new Error(`no "other" form: ${s}`);
+  return forms;
 }
 
 // Android string resources escape quotes and apostrophes.
@@ -448,17 +494,25 @@ for (const k of Object.keys(enWords)) {
     KEYS[k] = resName(k);
     continue;
   }
+  // Known problems (Problem.kt), named by code: reason.core.not_running is
+  // reason_core_not_running. Those with a plural part stay Linker's words.
+  if (/^reason\.(sub|core|group|node|rulelist|profile)\./.test(k) && !/, plural/.test(enWords[k])) {
+    KEYS[k] = resName(k);
+    continue;
+  }
   if (!(k.startsWith("asst.") || k.startsWith("reason.assistant.") || k.startsWith("chg.assistant."))) continue;
   if (/\{n, plural/.test(enWords[k])) PLURALS[k] = [resName(k), "n"];
   else KEYS[k] = resName(k);
 }
 for (const d of DICTS) {
-  const words = dict(d.start);
+  const words = { ...dict(d.start), ...PHONE_WORDS[d.name] };
   let xml = '<?xml version="1.0" encoding="utf-8"?>\n';
   xml += "<!-- Generated by android/scripts/strings-from-i18n.mjs from web/src/i18n.tsx. Do not edit. -->\n<resources>\n";
   for (const [key, res] of Object.entries(KEYS)) {
     if (!(key in words)) throw new Error(`i18n.tsx (${d.name}): no ${key}`);
-    xml += `    <string name="${res}">${escape(placeholders(words[key], names(enWords[key])))}</string>\n`;
+    const text = PLAIN[d.name]?.[key] ?? words[key];
+    if (/, plural, /.test(text)) throw new Error(`i18n.tsx (${d.name}): ${key} has a plural part, which a <string> cannot hold: list it in PLURALS, or word it without one in PLAIN`);
+    xml += `    <string name="${res}">${escape(placeholders(text, names(enWords[key])))}</string>\n`;
   }
   for (const [key, [res, count]] of Object.entries(PLURALS)) {
     if (!(key in words)) throw new Error(`i18n.tsx (${d.name}): no ${key}`);
@@ -473,10 +527,11 @@ for (const d of DICTS) {
     xml += `    <string name="${res}" formatted="false">${escape(words[key])}</string>\n`;
   }
   // A proposal card's title (asst.will.*, chg.*) is filled from the
-  // proposal's named arguments: the names, in %1$s, %2$s order, go with it.
+  // proposal's named arguments, a reason (reason.*) from the problem's: the
+  // names, in %1$s, %2$s order, go with it.
   if (d === DICTS[0]) {
     for (const [key, res] of Object.entries(KEYS)) {
-      if ((key.startsWith("asst.will.") || key.startsWith("chg.")) && names(enWords[key]).length) {
+      if ((key.startsWith("asst.will.") || key.startsWith("chg.") || key.startsWith("reason.")) && names(enWords[key]).length) {
         xml += `    <string name="${res}__args" translatable="false">${names(enWords[key]).join(",")}</string>\n`;
       }
     }
@@ -489,6 +544,7 @@ for (const d of DICTS) {
       stale = true;
     }
   } else {
+    mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, xml);
   }
 }

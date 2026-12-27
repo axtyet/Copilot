@@ -21,6 +21,13 @@ interface FeedJumpBackState {
   fromFeedId: string | null;
   remember: (previousHref: string, fromFeedId: string) => void;
   clear: () => void;
+  /**
+   * 全局「前往订阅」动作（由 AuthenticatedApp 注册，与条目卡片点来源名走同一条
+   * handleJumpToFeed：记返回态 + 关侧栏 + selectFeed）。小窗等常驻组件不在这棵子树里，
+   * 通过它复用同一条跳转路径，任意视图下都可用。
+   */
+  jumpToFeed: ((feedId: string) => void) | null;
+  setJumpToFeed: (handler: ((feedId: string) => void) | null) => void;
 }
 
 export const useFeedJumpBackStore = create<FeedJumpBackState>((set) => ({
@@ -28,6 +35,8 @@ export const useFeedJumpBackStore = create<FeedJumpBackState>((set) => ({
   fromFeedId: null,
   remember: (previousHref, fromFeedId) => set({ previousHref, fromFeedId }),
   clear: () => set({ previousHref: null, fromFeedId: null }),
+  jumpToFeed: null,
+  setJumpToFeed: (handler) => set({ jumpToFeed: handler }),
 }));
 
 /**
@@ -42,8 +51,9 @@ export function isSameSelection(
   if (a.type !== b.type) return false;
   if (a.type === "feed" && b.type === "feed") return a.feedId === b.feedId;
   if (a.type === "folder" && b.type === "folder") return a.folderId === b.folderId;
-  if (a.type === "starred" && b.type === "starred") {
-    return Boolean(a.viewOnly) === Boolean(b.viewOnly);
+  if (a.type === "all" && b.type === "all") {
+    return Boolean(a.starred) === Boolean(b.starred) &&
+      Boolean(a.starredAll) === Boolean(b.starredAll);
   }
   return true;
 }

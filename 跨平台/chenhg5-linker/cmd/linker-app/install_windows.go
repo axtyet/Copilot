@@ -1,12 +1,14 @@
 package main
 
 import (
+	"errors"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 
+	"github.com/chenhg5/linker/internal/elevation"
 	"github.com/chenhg5/linker/internal/i18n"
 	"github.com/chenhg5/linker/internal/update"
 	"github.com/chenhg5/linker/internal/wininstall"
@@ -98,9 +100,16 @@ func dispatchUninstall(args []string) (bool, error) {
 		nativeAlert(appName(), err.Error())
 		return true, err
 	}
-	if err := uninstallApp(exe, home); err != nil {
+	uninstall := uninstallApp
+	if wininstall.RunsForAllUsers(exe) {
+		quiet := containsString(args, wininstall.QuietArg)
+		uninstall = func(exe, home string) error { return uninstallAllUsers(exe, home, quiet) }
+	}
+	if err := uninstall(exe, home); err != nil {
 		log.Printf("uninstall: %v", err)
-		nativeAlert(appName(), err.Error())
+		if !containsString(args, wininstall.QuietArg) && !errors.Is(err, elevation.ErrCancelled) {
+			nativeAlert(appName(), err.Error())
+		}
 		return true, err
 	}
 	return true, nil

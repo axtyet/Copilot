@@ -222,9 +222,10 @@ struct DynamicAttributedTextInput: Equatable {
             glyphIndex = NSMaxRange(lineRange)
         }
         if canCacheResult {
+            let didExceed = exceeds
             Self.lineOverflowStorage.withLock { storage in
                 if storage.count >= 512 { storage.removeAll(keepingCapacity: true) }
-                storage[overflowKey] = exceeds
+                storage[overflowKey] = didExceed
             }
         }
         return exceeds
@@ -744,11 +745,12 @@ struct DynamicFeedTextContent: View {
     }
     private func updateExpansionVisibility(fittingWidth width: CGFloat) {
         guard allowsCollapsing, width.isFinite, width > 1 else {
-            measuredShowsExpandButton = nil
+            if measuredShowsExpandButton != nil { measuredShowsExpandButton = nil }
             return
         }
-        measuredShowsExpandButton = collapsedInput.resolvingTypography(
+        let next = collapsedInput.resolvingTypography(
             contentSizeCategory: dynamicTypeSize.uiContentSizeCategory
         ).exceedsMaximumLineCount(fittingWidth: width)
+        if measuredShowsExpandButton != next { measuredShowsExpandButton = next }
     }
 }

@@ -6,10 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/pkg/logger"
 )
@@ -584,8 +585,8 @@ func isSensitiveSettingKey(key string) bool {
 
 func matchSettingPatterns(key string, patterns []string) bool {
 	for _, pattern := range patterns {
-		if strings.HasSuffix(pattern, "*") {
-			if strings.HasPrefix(key, strings.TrimSuffix(pattern, "*")) {
+		if strings.Contains(pattern, "*") {
+			if matched, err := path.Match(pattern, key); err == nil && matched {
 				return true
 			}
 			continue

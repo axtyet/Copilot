@@ -36,7 +36,7 @@ func runRound(o *options, a *linkerApp, up *upstream, c *clientResult, round int
 		}
 		shot(key)
 		if webView != (s.WebProcs > 0) {
-			fail(key, fmt.Errorf("%d web view processes, want some: %v", s.WebProcs, webView))
+			fail(key, fmt.Errorf("%d web view processes, want some: %v %v", s.WebProcs, webView, s.Web))
 		}
 		s.record(c, key)
 		logf("%-9s memory %.0f MB (web view %.0f), RSS %.0f MB, CPU %.1f%%, %d processes", key, s.Mem, s.WebMem, s.RSS, s.CPU, s.Procs)

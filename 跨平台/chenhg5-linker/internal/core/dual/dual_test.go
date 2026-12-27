@@ -128,3 +128,40 @@ func TestHelperLogs(t *testing.T) {
 		t.Fatalf("remote without logs: %v", err)
 	}
 }
+
+// resetFake resets its network itself.
+type resetFake struct {
+	fake
+	resets int
+}
+
+func (r *resetFake) ResetNetwork() error { r.resets++; return nil }
+
+// statsFake can only close connections (the Linker Helper's core).
+type statsFake struct {
+	fake
+	closed []string
+}
+
+func (s *statsFake) Totals() (int64, int64, error)           { return 0, 0, nil }
+func (s *statsFake) Connections() ([]core.Connection, error) { return nil, nil }
+func (s *statsFake) CloseConnection(id string) error         { s.closed = append(s.closed, id); return nil }
+
+// TestResetNetworkFollowsCurrentCore: the core in use resets its network;
+// one that cannot closes every connection instead.
+func TestResetNetworkFollowsCurrentCore(t *testing.T) {
+	local, remote := &resetFake{}, &statsFake{}
+	d := New(local, remote)
+	if err := d.ResetNetwork(); err != nil || local.resets != 1 {
+		t.Fatalf("local: %v, %d resets", err, local.resets)
+	}
+	if err := d.UseRemote(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ResetNetwork(); err != nil || len(remote.closed) != 1 || remote.closed[0] != "" {
+		t.Fatalf("remote: %v, closed %q", err, remote.closed)
+	}
+	if err := New(&fake{}, nil).ResetNetwork(); !errors.Is(err, core.ErrNotRunning) {
+		t.Fatalf("a core that can do neither: %v", err)
+	}
+}

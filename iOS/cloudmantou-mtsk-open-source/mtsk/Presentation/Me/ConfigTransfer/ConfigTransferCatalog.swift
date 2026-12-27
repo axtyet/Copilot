@@ -397,6 +397,11 @@ enum ConfigTransferCatalog {
         ConfigTransferSwitch("bookshelf.active.shelf", .string, "当前书架", .bookshelf),
         ConfigTransferSwitch("bookshelf.filter.finishedOnly", .bool, "仅显示已读完", .bookshelf),
         ConfigTransferSwitch("bookshelf.batchExportFormat", .string, "批量导出格式", .bookshelf),
+        ConfigTransferSwitch(HomeImportMenuConfiguration.storageKey, .string, "书架加号菜单", .bookshelf,
+                             validator: { value in
+                                 guard case .string(let raw) = value else { return false }
+                                 return HomeImportMenuConfiguration.isValidEncodedJSON(raw)
+                             }),
         /// 自定义分组只是"书架的显示分组"这一个界面偏好，不含书单内容。
         ConfigTransferSwitch("bookshelf.customGroups", .string, "书架自定义分组", .bookshelf)
     ]
@@ -417,6 +422,9 @@ enum ConfigTransferCatalog {
 
     private static let comicSwitches: [ConfigTransferSwitch] = [
         ConfigTransferSwitch(ComicReaderSettings.Key.pageTurn, .string, "漫画翻页方式", .comic),
+        ConfigTransferSwitch(ComicReaderSettings.Key.reversePageTurnDirection, .bool, "漫画反转翻页方向", .comic),
+        ConfigTransferSwitch(ComicReaderSettings.Key.comicBackground, .string, "漫画背景", .comic,
+                             validator: stringIn(Set(ComicBackgroundColor.allCases.map(\.rawValue)))),
         ConfigTransferSwitch(ComicReaderSettings.Key.prefetchingEnabled, .bool, "漫画预加载", .comic),
         ConfigTransferSwitch(ComicReaderSettings.Key.chapterFontSize, .double, "漫画章节名字号", .comic,
                              validator: doubleIn(Bounds.fontSize)),

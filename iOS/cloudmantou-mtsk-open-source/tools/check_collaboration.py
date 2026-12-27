@@ -10,11 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", default="HEAD", help="模块边界的比较基线，默认检查本地未提交变更")
+    parser.add_argument("--base", default="HEAD", help="模块边界与防回退检查的比较基线，默认检查本地未提交变更")
     args = parser.parse_args()
     checks = [
         ("模块边界", "tools/check_module_boundaries.py", "--base", args.base),
         ("协作文档", "tools/check_architecture_docs.py"),
+        ("合并防回退", "tools/check_merge_regressions.py", "--base", args.base),
         ("主题边界", "tools/check_theme_boundaries.py"),
         ("成员初始化顺序", "tools/local_static_check.py", "--memberwise-only"),
         ("检查脚本自测", "-m", "unittest", "discover", "-s", "tools/tests"),

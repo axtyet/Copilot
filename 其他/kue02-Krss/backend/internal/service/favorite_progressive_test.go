@@ -15,7 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/testutil"
 	"krss/backend/internal/service"
@@ -72,12 +72,12 @@ func TestFavoriteService_ProgressiveBilibiliLoginHeadAndCursor(t *testing.T) {
 	}))
 	defer server.Close()
 
-	account, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
 	adapter := service.NewBilibiliFavoriteAdapter(server.URL).WithRequestDelay(0)
 	svc := service.NewFavoriteService(favRepo, settingsRepo, credService, nil).
 		WithHTTPClient(server.Client()).
 		WithAdapter(adapter)
+	account, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 
 	first, err := svc.Sync(ctx, "bilibili")
 	require.NoError(t, err)
@@ -327,12 +327,12 @@ func TestFavoriteService_ProgressiveZhihuLoginHeadAndCursor(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := credService.AddCookie(ctx, "zhihu", "知乎主号", "z_c0=zzz")
-	require.NoError(t, err)
 	adapter := service.NewZhihuFavoriteAdapter(server.URL).WithRequestDelay(0)
 	svc := service.NewFavoriteService(favRepo, settingsRepo, credService, nil).
 		WithHTTPClient(server.Client()).
 		WithAdapter(adapter)
+	_, err := svc.SaveSiteCookie(ctx, "zhihu", "知乎主号", "z_c0=zzz")
+	require.NoError(t, err)
 
 	first, err := svc.Sync(ctx, "zhihu")
 	require.NoError(t, err)

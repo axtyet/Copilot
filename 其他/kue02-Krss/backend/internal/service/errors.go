@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 var (
@@ -46,6 +46,10 @@ var (
 	ErrPluginActionNotFound     = errors.New("plugin action not found")
 	ErrPluginActionNotInvokable = errors.New("plugin action is not invokable")
 	ErrPluginSurfaceUndeclared  = errors.New("plugin action is not declared for this surface")
+	// ErrPluginHostOpsForbidden 插件动作返回 hostOps，但命中动作未声明 feeds:write —— 403（v2 §4.3.1 权限门）。
+	ErrPluginHostOpsForbidden = errors.New("plugin host ops forbidden")
+	// ErrPluginHostOpsUnavailable 该部署未接 feed 写能力，无法执行 hostOps —— 500。
+	ErrPluginHostOpsUnavailable = errors.New("plugin host ops unavailable")
 	// 插件专属数据（56-19）：这个部署没挂数据仓储（plugin_data 表在、但没接进 service）。
 	// 单独一个错是为了让 500 日志一眼看出是装配漏了，而不是被当成插件的问题。
 	ErrPluginDataUnavailable = errors.New("plugin data storage is not available")
@@ -59,21 +63,49 @@ var (
 	ErrPluginUIUnavailable = errors.New("plugin ui assets unavailable")
 	// ErrPluginBuiltinCannotUninstall 内置插件不可卸载（只能停用）—— 卸载走 409。
 	ErrPluginBuiltinCannotUninstall = errors.New("内置插件不可卸载，只能停用")
+	// ErrPluginConsentRequired 非内置插件还没确认过当前声明的权限（首次启用 / 市场更新新增权限）——
+	// 启用门禁回 409；前端据此先弹权限确认，允许后全量授权再启用。
+	ErrPluginConsentRequired = errors.New("需要先确认插件权限")
+	// ErrPluginCapabilityNotGranted 插件声明了这个能力，但用户没授权（403）。
+	ErrPluginCapabilityNotGranted = errors.New("插件未获授权该能力")
+	// ErrPluginHostNotGranted 插件声明了这个域名，但用户没授权（403）。
+	ErrPluginHostNotGranted = errors.New("插件未获授权访问该域名")
+	// ErrPluginCapabilityUnknown 插件没有注册这个能力（404）。
+	ErrPluginCapabilityUnknown = errors.New("插件没有这个能力")
 	// 插件包上传（56-36）：zip 结构 / manifest / entrypoint 不合法、目标 id 已存在。
 	ErrPluginPackageInvalid = errors.New("插件包不合法")
 	ErrPluginPackageExists  = errors.New("插件已存在")
+	// ErrPluginUploadNeedsAck 本地上传的包未经过宿主签名校验，需要用户显式确认后才安装。
+	// 强制（enforce）策略下未签名包直接拒；warn/off 策略下缺确认回此哨兵（400，code=plugin_upload_unsigned_ack_required）。
+	ErrPluginUploadNeedsAck = errors.New("本地上传的插件包未经过签名校验，需要显式确认后安装")
 	// ErrPluginProtocolIncompatible 外部插件自报的协议版本与宿主不一致 —— 永久错误，不重试。
 	// 单独一个哨兵让 startLocked 能 fail-fast，而不是当成普通崩溃看护 5 轮。
 	ErrPluginProtocolIncompatible = errors.New("插件协议版本不兼容")
 	// 插件网络代抓（POST /api/plugins/:id/net，视频评论插件的地基）。
 	//   ErrPluginNoNetworkPermission 插件没声明 network 权限 —— 403；
+	//   ErrPluginNetHostsRequired   插件没声明 network.hosts（空 = 不能代抓）—— 400；
 	//   ErrPluginNetBlocked         目标解析到私网 / loopback / link-local / ULA —— 400（SSRF 拦截）；
 	//   ErrPluginNetUnsupportedContentType 只回文本类，二进制回 400；
 	//   ErrPluginNetFetchFailed     联系不上目标 / 超时 / 重定向过多 —— 502（网关类故障）。
 	ErrPluginNoNetworkPermission       = errors.New("plugin has no network permission")
+	ErrPluginNetHostsRequired          = errors.New("plugin net hosts required")
 	ErrPluginNetBlocked                = errors.New("plugin net target blocked")
 	ErrPluginNetUnsupportedContentType = errors.New("unsupported content-type")
 	ErrPluginNetFetchFailed            = errors.New("plugin net fetch failed")
+	// 站点共享凭证（契约 v2，/api/plugins/:id/credentials）：
+	//   ErrPluginCredentialSiteUndeclared   想读/写的站点不在插件 manifest.credentialSites —— 403；
+	//   ErrPluginCredentialStoreUnavailable 该部署没接站点凭证存储 —— 500。
+	ErrPluginCredentialSiteUndeclared   = errors.New("plugin credential site not declared")
+	ErrPluginCredentialStoreUnavailable = errors.New("plugin credential store unavailable")
+	// 异步任务（P4-3）：
+	//   ErrTaskNotFound        任务不存在 / 不属于该插件；
+	//   ErrTaskHandlerNotFound 插件没有注册这个任务处理器；
+	//   ErrTaskAlreadyFinished 任务已终态，不能再取消 / 重跑；
+	//   ErrTaskStorageUnavailable 该部署没接任务仓储 —— 500。
+	ErrTaskNotFound           = errors.New("task not found")
+	ErrTaskHandlerNotFound    = errors.New("task handler not found")
+	ErrTaskAlreadyFinished    = errors.New("task already finished")
+	ErrTaskStorageUnavailable = errors.New("task storage is not available")
 )
 
 // UpdateRateLimitedError 一次 GitHub 限流响应（403/429 且响应头能解析出重置时间）。

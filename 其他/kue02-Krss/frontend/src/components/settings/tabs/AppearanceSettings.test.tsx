@@ -45,8 +45,6 @@ vi.mock("@tanstack/react-query", () => ({
 vi.mock("@/api", () => ({
   getAISettings: vi.fn().mockResolvedValue({ providers: [] }),
   updateAppearanceSettings,
-  searchThemeMarketplace: vi.fn(),
-  importThemeMarketplace: vi.fn(),
 }));
 
 vi.mock("@/hooks/useTheme", () => ({
@@ -74,6 +72,13 @@ vi.mock("@/hooks/useTheme", () => ({
 
 vi.mock("@/hooks/useAppearanceSettings", () => ({
   useAppearanceSettings: () => ({ data: appearanceState.data, isLoading: false }),
+}));
+
+/** K1：把插件挂点换成一个带属性的标记，便于断言它在外观页里的位置（真实 AreaMount 无贡献时渲染 null） */
+vi.mock("@/plugins/AreaHost", () => ({
+  AreaMount: ({ area, variant }: { area: string; variant?: string }) => (
+    <div data-testid="area-mount" data-area={area} data-variant={variant ?? ""} />
+  ),
 }));
 
 /**
@@ -1431,4 +1436,39 @@ describe("AppearanceSettings 设置页精简第二批", () => {
     expect(screen.queryByText("appearance_shape.icon_radius")).toBeNull();
   });
 
+});
+
+describe("K1：外观页的插件入口挂点", () => {
+  it("挂点只有一个：area=settings.appearance / variant=settings，位于深色色板之后、强调色之前", () => {
+    render(<AppearanceSettings />);
+
+    const mounts = screen.getAllByTestId("area-mount");
+    expect(mounts).toHaveLength(1);
+    const mount = mounts[0]!;
+    expect(mount.getAttribute("data-area")).toBe("settings.appearance");
+    expect(mount.getAttribute("data-variant")).toBe("settings");
+
+    const dark = screen.getByText("theme.dark_palette");
+    const accent = screen.getByText("theme.accent_color");
+    // 深色色板在前
+    expect(dark.compareDocumentPosition(mount) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 强调色在后
+    expect(mount.compareDocumentPosition(accent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 与色板同处一个 space-y-2.5 容器里（挂点跟着色板走，不是掉到分隔线下面）
+    expect(mount.parentElement).toBe(dark.closest(".space-y-2\\.5"));
+    expect(mount.parentElement?.contains(dark)).toBe(true);
+  });
+
+  it("导入主题的删除入口仍在：已导入主题可删（宿主映射函数与 AlertDialog 没被零残留误删）", () => {
+    render(<AppearanceSettings />);
+
+    // 删除确认框默认不出现；色板行照旧渲染（light / dark 两行）
+    expect(screen.getByText("theme.light_palette")).toBeTruthy();
+    expect(screen.getByText("theme.dark_palette")).toBeTruthy();
+    expect(screen.queryByText("theme.import.delete_title")).toBeNull();
+    // 零残留：导入模态框的入口按钮与文案都不该出现
+    expect(screen.queryByText("theme.import.button")).toBeNull();
+    expect(screen.queryByText("theme.import.button_hint")).toBeNull();
+    expect(screen.queryByText("theme.import.title")).toBeNull();
+  });
 });

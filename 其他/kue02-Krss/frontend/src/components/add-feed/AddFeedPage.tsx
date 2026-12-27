@@ -99,10 +99,10 @@ export function AddFeedPage({
           {/* URL Form */}
           <FeedUrlForm onSubmit={discoverFeed} isLoading={isLoading} />
 
-          {/* RSSHub 实例改写提示 */}
+          {/* 地址被插件改写提示 */}
           {rewrittenFrom && (
             <p className="mt-2 break-all text-xs text-muted-foreground">
-              {t("settings.rsshub_rewritten_hint")}
+              {t("add_feed.rewritten_hint")}
             </p>
           )}
 

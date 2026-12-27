@@ -793,6 +793,9 @@ enum MTSKReaderTypesettingPipeline {
             return nil
         }
         let displayTitle = ReaderInlineMedia.displayTitle(contentTitle: contentTitle, chapterTitle: chapterTitle)
+        if !contentTitle.isEmpty {
+            _ = ReaderInlineMedia.titleAttachment(contentTitle)
+        }
         let titleBlock = MTSKChapterTitleBlock.make(
             title: displayTitle,
             bodyFontSize: config.fontSize,
@@ -1135,7 +1138,7 @@ final class MTSKReaderTextFrameCache: @unchecked Sendable {
 
     private let cache: NSCache<NSString, Entry> = {
         let cache = NSCache<NSString, Entry>()
-        cache.countLimit = 24
+        cache.countLimit = 48
         return cache
     }()
 

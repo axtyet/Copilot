@@ -20,14 +20,14 @@ import type { ProxyDomainMemoryItem } from "@/types/api";
 import { cn } from "@/lib/utils";
 import { showToast } from "@/stores/toast-store";
 import { Button, Input } from "@heroui/react";
-import { ChevronRight, Globe, Network, Server, ShieldCheck } from "lucide-react";
+import { ChevronRight, Globe, Network, ShieldCheck } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
-  GroupLabel,
   SectionCard,
   SettingRow,
+  Sheet,
 } from "@/components/settings/settings-primitives";
 
 export function NetworkSettings() {
@@ -45,6 +45,8 @@ export function NetworkSettings() {
   const [isSaving, setIsSaving] = useState(false);
   /** 12-7：加载/保存成功时的快照，用来判断「有没有未保存的改动」 */
   const [baseline, setBaseline] = useState<string | null>(null);
+  /** 端口是否被用户编辑过：老库残留的非法端口在未编辑前不阻断保存 */
+  const [portTouched, setPortTouched] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "success" | "error">(
     "idle",
@@ -74,6 +76,12 @@ export function NetworkSettings() {
     known: Boolean(proxySources),
   };
 
+  /** 端口留空（0）表示未填写；填写后由前端校验 1–65535（后端全局设置保存时不做端口范围校验） */
+  const portInvalid =
+    settings.port !== 0 && (settings.port < 1 || settings.port > 65535);
+  /** 用户本次会话新输入的非法端口；历史持久化脏值在未编辑前不阻断保存 */
+  const portInvalidNew = portInvalid && portTouched;
+
   useEffect(() => {
     getNetworkSettings()
       .then((data) => {
@@ -89,16 +97,35 @@ export function NetworkSettings() {
       .catch(() => setMemory([]));
   }, []);
 
-  const handleEnabledChange = async (checked: boolean) => {
-    const newSettings = { ...settings, enabled: checked };
-    setSettings(newSettings);
+  /** 持久化前归一化：未触碰的历史脏端口（非法值）写库前清成 0（未填写），避免把非法端口原样回写库 */
+  const normalizePersisted = (next: NetworkSettingsType): NetworkSettingsType =>
+    portInvalid && !portTouched ? { ...next, port: 0 } : next;
+
+  /**
+   * 旁路自动保存统一出口：
+   * - 新输入的非法端口（已触碰）未解决前不写库，绕过不了保存守卫；
+   * - 历史脏端口随本次保存归一化为 0。
+   * 返回是否落库成功；被守卫拦下或请求失败时回退本地草稿。
+   */
+  const persistBypass = async (next: NetworkSettingsType): Promise<boolean> => {
+    if (portInvalidNew) return false;
+    const normalized = normalizePersisted(next);
     try {
-      await updateNetworkSettings(newSettings);
-      setBaseline(JSON.stringify(newSettings));
+      await updateNetworkSettings(normalized);
+      setSettings(normalized);
+      setBaseline(JSON.stringify(normalized));
+      setPortTouched(false);
+      return true;
     } catch {
-      // Revert on error
-      setSettings(settings);
+      return false;
     }
+  };
+
+  const handleEnabledChange = async (checked: boolean) => {
+    const next = { ...settings, enabled: checked };
+    setSettings(next);
+    const ok = await persistBypass(next);
+    if (!ok) setSettings(settings);
   };
 
   const handleTypeChange = (type: ProxyType) => {
@@ -106,27 +133,17 @@ export function NetworkSettings() {
   };
 
   const handleIPStackChange = async (ipStack: IPStack) => {
-    const newSettings = { ...settings, ipStack };
-    setSettings(newSettings);
-    try {
-      await updateNetworkSettings(newSettings);
-      setBaseline(JSON.stringify(newSettings));
-    } catch {
-      // Revert on error
-      setSettings(settings);
-    }
+    const next = { ...settings, ipStack };
+    setSettings(next);
+    const ok = await persistBypass(next);
+    if (!ok) setSettings(settings);
   };
 
   const handleModeChange = async (mode: "proxy" | "smart") => {
-    const newSettings = { ...settings, mode };
-    setSettings(newSettings);
-    try {
-      await updateNetworkSettings(newSettings);
-      setBaseline(JSON.stringify(newSettings));
-    } catch {
-      // Revert on error
-      setSettings(settings);
-    }
+    const next = { ...settings, mode };
+    setSettings(next);
+    const ok = await persistBypass(next);
+    if (!ok) setSettings(settings);
   };
 
   const handleMemoryDialogOpenChange = (open: boolean) => {
@@ -153,11 +170,16 @@ export function NetworkSettings() {
   };
 
   const handleSave = async () => {
+    // 兜底：用户新输入的非法端口已被保存按钮禁用，这里拦住脏状态一键保存的旁路
+    if (portInvalidNew) return;
     setIsSaving(true);
     setSaveStatus("idle");
+    const normalized = normalizePersisted(settings);
     try {
-      await updateNetworkSettings(settings);
-      setBaseline(JSON.stringify(settings));
+      await updateNetworkSettings(normalized);
+      setSettings(normalized);
+      setBaseline(JSON.stringify(normalized));
+      setPortTouched(false);
       setSaveStatus("success");
       setTimeout(() => setSaveStatus("idle"), 2000);
     } catch {
@@ -225,7 +247,9 @@ export function NetworkSettings() {
     [t],
   );
 
-  const canTest = settings.host && settings.port > 0;
+  const canTest = settings.host && settings.port > 0 && !portInvalid;
+  // 历史持久化脏值未编辑时仍可保存；只有用户新输入的非法端口才禁用保存
+  const canSave = !isSaving && !portInvalidNew;
 
   /** 记忆摘要：加载中 / 空态 / 有结论三种文案；计数来自 memory */
   const memorySummary =
@@ -381,59 +405,59 @@ export function NetworkSettings() {
       />
 
       {/* 代理配置：无论启用与否默认收成一行摘要，点开仍能编辑；收起不丢未保存编辑 */}
-      <SectionCard
-        icon={<Server className="size-4" />}
-        title={t("settings.proxy_config_title")}
-      >
-        <div className="px-1 py-2.5">
+      <Sheet dataTestId="proxy-config-card">
+        <div className="flex items-center justify-between gap-2 px-4 py-3">
           <button
             type="button"
             aria-expanded={configExpanded}
+            aria-controls={configExpanded ? "proxy-config-body" : undefined}
             onClick={() => setConfigExpanded((v) => !v)}
-            className="group flex w-full items-center justify-between gap-2 rounded-[var(--radius)] border border-border px-3 py-2 text-left transition-colors duration-200 hover:bg-item-hover"
+            className="flex min-w-0 flex-1 items-center gap-2 text-left"
           >
-            <span className="flex min-w-0 items-center gap-2">
-              <ChevronRight
-                className={cn(
-                  "size-3.5 shrink-0 text-muted-foreground transition-transform duration-200",
-                  configExpanded && "rotate-90",
-                )}
-              />
-              <span className="min-w-0 truncate text-sm text-muted-foreground">
-                {configSummary}
-              </span>
+            <ChevronRight
+              aria-hidden="true"
+              className={cn(
+                "size-3.5 shrink-0 text-muted-foreground transition-transform duration-200",
+                configExpanded && "rotate-90",
+              )}
+            />
+            <span className="shrink-0 text-sm font-semibold text-foreground">
+              {t("settings.proxy_config_title")}
             </span>
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {configExpanded
-                ? t("settings.proxy_collapse")
-                : t("settings.proxy_config_edit")}
+            <span className="min-w-0 truncate text-sm text-muted-foreground">
+              {configSummary}
             </span>
           </button>
+          <Button
+            size="sm"
+            variant="secondary"
+            aria-expanded={configExpanded}
+            aria-controls={configExpanded ? "proxy-config-body" : undefined}
+            onPress={() => setConfigExpanded((v) => !v)}
+          >
+            {configExpanded
+              ? t("settings.proxy_collapse")
+              : t("settings.proxy_config_edit")}
+          </Button>
         </div>
 
         {configExpanded && (
-          <>
-            <div className="flex justify-end px-1 pt-1">
-              <button
-                type="button"
-                onClick={() => setConfigExpanded(false)}
-                className="text-xs text-muted-foreground transition-colors duration-200 hover:text-foreground"
-              >
-                {t("settings.proxy_collapse")}
-              </button>
-            </div>
+          <div
+            id="proxy-config-body"
+            className="divide-y divide-border/50 px-3 py-1.5"
+          >
+            <SettingRow label={t("settings.proxy_type")}>
+              <SegmentedControl
+                className="shrink-0"
+                value={settings.type}
+                onValueChange={handleTypeChange}
+                options={proxyTypeOptions}
+                ariaLabel={t("settings.proxy_type")}
+              />
+            </SettingRow>
 
-            <div className="divide-y divide-border/50">
-              <SettingRow label={t("settings.proxy_type")}>
-                <SegmentedControl
-                  className="shrink-0"
-                  value={settings.type}
-                  onValueChange={handleTypeChange}
-                  options={proxyTypeOptions}
-                />
-              </SettingRow>
-
-              <SettingRow label={t("settings.proxy_host")}>
+            <SettingRow label={t("settings.proxy_host_port")}>
+              <div className="flex flex-wrap items-center gap-2">
                 <Input
                   type="text"
                   value={settings.host}
@@ -442,55 +466,78 @@ export function NetworkSettings() {
                   }
                   placeholder="127.0.0.1"
                   aria-label={t("settings.proxy_host")}
-                  className="w-44"
+                  className="w-32 sm:w-36"
                 />
-              </SettingRow>
-
-              <SettingRow label={t("settings.proxy_port")}>
                 <Input
                   type="number"
+                  min={1}
+                  max={65535}
                   value={settings.port || ""}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setPortTouched(true);
                     setSettings({
                       ...settings,
                       port: parseInt(e.target.value, 10) || 0,
-                    })
-                  }
+                    });
+                  }}
                   placeholder="7890"
                   aria-label={t("settings.proxy_port")}
-                  className="w-24"
+                  aria-invalid={portInvalidNew || undefined}
+                  aria-describedby={
+                    portInvalid ? "proxy-port-invalid" : undefined
+                  }
+                  className="w-20"
                 />
-              </SettingRow>
-            </div>
+                {portInvalid && (
+                  <span
+                    id="proxy-port-invalid"
+                    className="w-full text-xs text-destructive"
+                  >
+                    {t("settings.proxy_port_invalid")}
+                  </span>
+                )}
+              </div>
+            </SettingRow>
 
-            <GroupLabel>{t("settings.proxy_auth")}</GroupLabel>
-            <div className="divide-y divide-border/50">
-              <SettingRow label={t("settings.proxy_username")}>
+            <SettingRow label={t("settings.proxy_auth")}>
+              <div className="flex flex-wrap items-center gap-2">
                 <Input
                   type="text"
                   value={settings.username}
                   onChange={(e) =>
                     setSettings({ ...settings, username: e.target.value })
                   }
+                  placeholder={t("settings.proxy_username")}
                   aria-label={t("settings.proxy_username")}
-                  className="w-44"
+                  autoComplete="username"
+                  className="w-24 sm:w-28"
                 />
-              </SettingRow>
-
-              <SettingRow label={t("settings.proxy_password")}>
                 <Input
                   type="password"
                   value={settings.password}
                   onChange={(e) =>
                     setSettings({ ...settings, password: e.target.value })
                   }
+                  placeholder={t("settings.proxy_password")}
                   aria-label={t("settings.proxy_password")}
-                  className="w-44"
+                  autoComplete="current-password"
+                  className="w-24 sm:w-28"
                 />
-              </SettingRow>
-            </div>
+              </div>
+            </SettingRow>
 
-            <div className="flex flex-wrap items-center gap-2 px-1 pb-2 pt-3">
+            <div className="flex flex-wrap items-center justify-end gap-2 px-1 py-2.5">
+              {testMessage && (
+                <span
+                  className={cn(
+                    "mr-auto text-sm",
+                    testStatus === "success" && "text-green-600",
+                    testStatus === "error" && "text-destructive",
+                  )}
+                >
+                  {testMessage}
+                </span>
+              )}
               <Button
                 size="sm"
                 variant="outline"
@@ -498,8 +545,7 @@ export function NetworkSettings() {
                 isDisabled={isTesting || !canTest}
                 className={cn(
                   testStatus === "success" && "border-green-600 text-green-600",
-                  testStatus === "error" &&
-                    "border-destructive text-destructive",
+                  testStatus === "error" && "border-destructive text-destructive",
                 )}
               >
                 {isTesting
@@ -510,7 +556,7 @@ export function NetworkSettings() {
                 size="sm"
                 variant="primary"
                 onPress={handleSave}
-                isDisabled={isSaving}
+                isDisabled={!canSave}
                 className={cn(
                   saveStatus === "success" &&
                     "bg-green-600 text-white hover:bg-green-600",
@@ -524,21 +570,10 @@ export function NetworkSettings() {
                     ? t("settings.saved")
                     : t("settings.save")}
               </Button>
-              {testMessage && (
-                <span
-                  className={cn(
-                    "text-sm",
-                    testStatus === "success" && "text-green-600",
-                    testStatus === "error" && "text-destructive",
-                  )}
-                >
-                  {testMessage}
-                </span>
-              )}
             </div>
-          </>
+          </div>
         )}
-      </SectionCard>
+      </Sheet>
 
       {/* 智能代理记忆完整列表弹层：骨架照 ProxyOverrideManager —— 固定高度 + flex 列 + 中间真滚动层 */}
       <Dialog open={memoryDialogOpen} onOpenChange={handleMemoryDialogOpenChange}>

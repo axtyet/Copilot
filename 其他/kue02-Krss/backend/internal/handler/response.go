@@ -30,6 +30,8 @@ func idPtrToString(id *int64) *string {
 
 type errorResponse struct {
 	Error string `json:"error"`
+	// Code 机器可识别的错误标识（可选；前端优先按 code 判断，不匹配文案）。
+	Code string `json:"code,omitempty"`
 	// ResetAt GitHub 限流时配额重置时间（RFC3339 UTC，可能缺失）；前端据此显示「预计何时恢复」。
 	ResetAt string `json:"resetAt,omitempty"`
 }
@@ -88,14 +90,44 @@ func writeServiceError(c echo.Context, err error) error {
 		return c.JSON(http.StatusNotFound, errorResponse{Error: "plugin not found"})
 	case errors.Is(err, service.ErrPluginDisabled):
 		return c.JSON(http.StatusConflict, errorResponse{Error: "plugin disabled"})
+	// 启用门禁：非内置插件还没确认当前声明的权限（首次启用 / 市场更新新增权限）→ 409，
+	// code=plugin_consent_required，前端据此弹权限确认。
+	case errors.Is(err, service.ErrPluginConsentRequired):
+		return c.JSON(http.StatusConflict, errorResponse{Error: "plugin consent required", Code: "plugin_consent_required"})
 	// 卸载内置插件：409 + 一句能给用户看的中文口径（只能停用）。
 	case errors.Is(err, service.ErrPluginBuiltinCannotUninstall):
 		return c.JSON(http.StatusConflict, errorResponse{Error: err.Error()})
 	// 插件包上传：包结构/manifest 不合法回 400，同名已安装回 409（透出具体原因，用户能照着改）。
 	case errors.Is(err, service.ErrPluginPackageInvalid):
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: err.Error()})
+	// 本地上传未签名包缺用户确认：400，code=plugin_upload_unsigned_ack_required，前端据此弹确认。
+	case errors.Is(err, service.ErrPluginUploadNeedsAck):
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: err.Error(), Code: "plugin_upload_unsigned_ack_required"})
+	case errors.Is(err, service.ErrPluginIncompatibleSDK),
+		errors.Is(err, service.ErrPluginIncompatibleHost):
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: err.Error()})
 	case errors.Is(err, service.ErrPluginPackageExists):
 		return c.JSON(http.StatusConflict, errorResponse{Error: err.Error()})
+	case errors.Is(err, service.ErrPluginMarketNotFound):
+		return c.JSON(http.StatusNotFound, errorResponse{Error: err.Error()})
+	case errors.Is(err, service.ErrPluginMarketNotInstallable):
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: err.Error()})
+	case errors.Is(err, service.ErrPluginMarketNoPlatform):
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: err.Error()})
+	case errors.Is(err, service.ErrPluginMarketChecksum):
+		return c.JSON(http.StatusBadGateway, errorResponse{Error: err.Error()})
+	// 插件包签名：缺签名（强制策略）/ 签名不可信 / 签名不通过，与 sha256 校验同类 → 502。
+	case errors.Is(err, service.ErrPluginSignatureMissing),
+		errors.Is(err, service.ErrPluginSignatureInvalid),
+		errors.Is(err, service.ErrPluginSignatureUnknownKey):
+		return c.JSON(http.StatusBadGateway, errorResponse{Error: err.Error()})
+	// 拒绝降级到更旧版本 → 409 状态冲突。
+	case errors.Is(err, service.ErrPluginDowngradeBlocked):
+		return c.JSON(http.StatusConflict, errorResponse{Error: err.Error()})
+	case errors.Is(err, service.ErrPluginReadmeUnavailable):
+		return c.JSON(http.StatusBadGateway, errorResponse{Error: err.Error()})
+	case errors.Is(err, service.ErrPluginMarketUnavailable):
+		return c.JSON(http.StatusBadGateway, errorResponse{Error: err.Error()})
 	case errors.Is(err, service.ErrPluginActionNotTestable):
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: "plugin action not testable"})
 	// 56-18 配额：每插件数据键到顶（10 万）。409 = 「状态冲突、需要你先清理」，不是请求格式错。
@@ -104,12 +136,17 @@ func writeServiceError(c echo.Context, err error) error {
 	// 插件网络代抓（评论插件）：没权限 403 / 被 SSRF 拦或非文本 400 / 抓取失败 502。
 	case errors.Is(err, service.ErrPluginNoNetworkPermission):
 		return c.JSON(http.StatusForbidden, errorResponse{Error: "plugin has no network permission"})
+	case errors.Is(err, service.ErrPluginNetHostsRequired):
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "plugin has not declared network hosts"})
 	case errors.Is(err, service.ErrPluginNetBlocked):
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: "blocked target address"})
 	case errors.Is(err, service.ErrPluginNetUnsupportedContentType):
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: "unsupported content-type"})
 	case errors.Is(err, service.ErrPluginNetFetchFailed):
 		return c.JSON(http.StatusBadGateway, errorResponse{Error: "plugin net fetch failed"})
+	// 站点共享凭证：读/写未声明的站点一律 403（插件不该碰别的站点登录态）。
+	case errors.Is(err, service.ErrPluginCredentialSiteUndeclared):
+		return c.JSON(http.StatusForbidden, errorResponse{Error: "plugin credential site not declared"})
 	// 56-5/56-6 界面直调：动作没装 / 没实现 Invoker / 这个挂点没声明。
 	case errors.Is(err, service.ErrPluginActionNotFound):
 		return c.JSON(http.StatusNotFound, errorResponse{Error: "plugin action not found"})
@@ -117,6 +154,34 @@ func writeServiceError(c echo.Context, err error) error {
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: "plugin action is not invokable"})
 	case errors.Is(err, service.ErrPluginSurfaceUndeclared):
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: "plugin action is not declared for this surface"})
+	// K0 · F3 声明 ≠ 授权：能力词 / 出网域名没在插件页授过 → 403；能力没注册 → 404。
+	// 403 的语义是「插件声明了、但用户没给」——前端据此提示去插件页授权，而不是当成插件坏了。
+	case errors.Is(err, service.ErrPluginCapabilityNotGranted):
+		return c.JSON(http.StatusForbidden, errorResponse{Error: "plugin capability not granted"})
+	case errors.Is(err, service.ErrPluginHostNotGranted):
+		return c.JSON(http.StatusForbidden, errorResponse{Error: "plugin network host not granted"})
+	case errors.Is(err, service.ErrPluginCapabilityUnknown):
+		return c.JSON(http.StatusNotFound, errorResponse{Error: "plugin capability not registered"})
+	// K0 · F2 代抓：被限速 / 冷却 → 429；二进制响应超上限 → 413。
+	case errors.Is(err, service.ErrPluginNetRateLimited):
+		var limited service.PluginNetRateLimitError
+		if errors.As(err, &limited) && limited.RetryAfter > 0 {
+			seconds := int(limited.RetryAfter.Round(time.Second).Seconds())
+			if seconds < 1 {
+				seconds = 1
+			}
+			c.Response().Header().Set("Retry-After", strconv.Itoa(seconds))
+		}
+		return c.JSON(http.StatusTooManyRequests, errorResponse{Error: "plugin net rate limited"})
+	case errors.Is(err, service.ErrPluginNetTooLarge):
+		return c.JSON(http.StatusRequestEntityTooLarge, errorResponse{Error: "plugin net response too large"})
+	// 异步任务（P4-3）：不存在 / 处理器缺失 → 404；已终态 → 409；存储未接 → 500。
+	case errors.Is(err, service.ErrTaskNotFound), errors.Is(err, service.ErrTaskHandlerNotFound):
+		return c.JSON(http.StatusNotFound, errorResponse{Error: err.Error()})
+	case errors.Is(err, service.ErrTaskAlreadyFinished):
+		return c.JSON(http.StatusConflict, errorResponse{Error: err.Error()})
+	case errors.Is(err, service.ErrTaskStorageUnavailable):
+		return c.JSON(http.StatusInternalServerError, errorResponse{Error: "task storage unavailable"})
 	default:
 		logger.Error("handler internal error", "module", "handler", "action", "request", "resource", "http", "result", "failed", "error", err)
 		return c.JSON(http.StatusInternalServerError, errorResponse{Error: "internal error"})

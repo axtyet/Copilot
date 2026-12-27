@@ -73,23 +73,42 @@ describe("router", () => {
       });
     });
 
-    it("should parse /starred（20-2 起默认就是「只当前视图」）", () => {
+    it("legacy /starred 解析成「全部」+ 星标叠加（当前列表范围）", () => {
       const result = parseRoute("/starred", "");
       expect(result).toEqual({
-        selection: { type: "starred", viewOnly: true },
+        selection: { type: "all", starred: true, starredAll: false },
         entryId: null,
-        unreadOnly: true,
+        unreadOnly: false,
         contentType: "article",
       });
     });
 
-    it("should parse /starred/:entryId", () => {
+    it("legacy /starred/:entryId", () => {
       const result = parseRoute("/starred/333", "");
       expect(result).toEqual({
-        selection: { type: "starred", viewOnly: true },
+        selection: { type: "all", starred: true, starredAll: false },
         entryId: "333",
-        unreadOnly: true,
+        unreadOnly: false,
         contentType: "article",
+      });
+    });
+
+    it("新口径：/feed/:id 上叠星标", () => {
+      const result = parseRoute("/feed/456", "starred=true");
+      expect(result.selection).toEqual({
+        type: "feed",
+        feedId: "456",
+        starred: true,
+        starredAll: false,
+      });
+    });
+
+    it("新口径：/all?starred=true&starredScope=all 为全局全部星标", () => {
+      const result = parseRoute("/all", "starred=true&starredScope=all");
+      expect(result.selection).toEqual({
+        type: "all",
+        starred: true,
+        starredAll: true,
       });
     });
 
@@ -156,20 +175,22 @@ describe("router", () => {
       );
     });
 
-    it("should build /starred path（默认档显式写成 scope=view）", () => {
-      expect(buildPath({ type: "starred" })).toBe("/starred?scope=view");
-    });
-
-    it("should build /starred with entry id", () => {
-      expect(buildPath({ type: "starred" }, "333")).toBe(
-        "/starred/333?scope=view",
+    it("应该在 /all 上叠星标参数", () => {
+      expect(buildPath({ type: "all", starred: true }, null, false, "article")).toBe(
+        "/all?unread=false&starred=true&type=article",
       );
     });
 
-    it("should build /starred?scope=all when the view-only scope is off", () => {
-      expect(buildPath({ type: "starred", viewOnly: false })).toBe(
-        "/starred?scope=all",
+    it("应该在 /all 上叠星标参数并带 entry id", () => {
+      expect(buildPath({ type: "all", starred: true }, "333", false, "article")).toBe(
+        "/all/333?unread=false&starred=true&type=article",
       );
+    });
+
+    it("starredScope=all 时写全局全部星标参数", () => {
+      expect(
+        buildPath({ type: "all", starred: true, starredAll: true }, null, false, "article"),
+      ).toBe("/all?unread=false&starred=true&starredScope=all&type=article");
     });
 
     it("should add unread query parameter", () => {
@@ -280,13 +301,21 @@ describe("router", () => {
   });
 });
 
-  it("should parse /starred?scope=view as the current-view starred scope", () => {
+  it("legacy /starred?scope=view 解析成当前列表范围的星标", () => {
     const result = parseRoute("/starred", "?scope=view&type=social");
-    expect(result.selection).toEqual({ type: "starred", viewOnly: true });
+    expect(result.selection).toEqual({
+      type: "all",
+      starred: true,
+      starredAll: false,
+    });
     expect(result.contentType).toBe("social");
   });
 
-  it("should parse /starred?scope=all as the all-starred scope", () => {
+  it("legacy /starred?scope=all 解析成全局全部星标", () => {
     const result = parseRoute("/starred", "?scope=all");
-    expect(result.selection).toEqual({ type: "starred", viewOnly: false });
+    expect(result.selection).toEqual({
+      type: "all",
+      starred: true,
+      starredAll: true,
+    });
   });

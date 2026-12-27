@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { renderHook, waitFor, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useInvokePluginAction } from "./useInvokePluginAction";
-import type { PluginContribution } from "./types";
+import type { PluginContribution, PluginInvokeResult } from "./types";
 
 const mocks = vi.hoisted(() => ({
   invokePluginAction: vi.fn(),
@@ -45,6 +45,13 @@ function setup(item: PluginContribution = contribution) {
   );
   const { result } = renderHook(() => useInvokePluginAction(item), { wrapper });
   return { result, invalidate };
+}
+
+/** 最近一次调用传给接口的 body（断言「原样透传」用）。 */
+function lastBody(): Record<string, unknown> {
+  const call = mocks.invokePluginAction.mock.calls.at(-1);
+  if (!call) throw new Error("invokePluginAction 没被调用");
+  return call[2] as Record<string, unknown>;
 }
 
 describe("useInvokePluginAction", () => {
@@ -162,6 +169,69 @@ describe("useInvokePluginAction", () => {
       });
 
       await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
+    });
+  });
+
+  describe("K0 · F1：query / payload 原样透传", () => {
+    it("入参：query 与 payload 原样进 body，不改写、不裁剪", async () => {
+      mocks.invokePluginAction.mockResolvedValue({});
+      const { result } = setup();
+      const payload = {
+        key: "row-1",
+        props: { title: "订阅源 A", nested: { deep: [1, 2, 3] } },
+      };
+
+      await act(async () => {
+        await result.current.mutateAsync({ selection: { entryIds: [] }, query: "关键词", payload });
+      });
+
+      expect(mocks.invokePluginAction).toHaveBeenCalledWith("demo", "translate", {
+        surface: "entry.contextmenu",
+        selection: { entryIds: [] },
+        config: undefined,
+        params: undefined,
+        query: "关键词",
+        payload,
+      });
+      // 同一份引用：宿主没有在中间复制 / 改写
+      expect(lastBody().payload).toBe(payload);
+    });
+
+    it("出参：插件回答里的 payload 原样回到调用方手里（以前被丢掉了）", async () => {
+      const payload = { items: [{ key: "a", props: { title: "A" } }], total: 1 };
+      mocks.invokePluginAction.mockResolvedValue({ kind: "data", payload });
+      const { result } = setup();
+
+      let returned: PluginInvokeResult | undefined;
+      await act(async () => {
+        returned = await result.current.mutateAsync({ selection: { entryIds: [] } });
+      });
+
+      expect(returned?.kind).toBe("data");
+      expect(returned?.payload).toBe(payload);
+    });
+
+    it("空 query 也照样传（宿主不替插件猜「要不要省掉」）", async () => {
+      mocks.invokePluginAction.mockResolvedValue({});
+      const { result } = setup();
+
+      await act(async () => {
+        await result.current.mutateAsync({ selection: { entryIds: [] }, query: "" });
+      });
+
+      expect(lastBody().query).toBe("");
+    });
+
+    it("payload 缺省时字段为 undefined（后端按 JSON 省略）", async () => {
+      mocks.invokePluginAction.mockResolvedValue({});
+      const { result } = setup();
+
+      await act(async () => {
+        await result.current.mutateAsync({ selection: { entryIds: [] } });
+      });
+
+      expect(lastBody().payload).toBeUndefined();
+      expect(lastBody().query).toBeUndefined();
     });
   });
 });

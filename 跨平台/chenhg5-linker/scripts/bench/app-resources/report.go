@@ -245,11 +245,11 @@ func compare(bf *baselineFile, r *results, tol float64) (string, error) {
 	if now == nil {
 		return "", fmt.Errorf("no linker column in the result")
 	}
-	base := map[string]float64{}
+	base, high := map[string]float64{}, map[string]float64{} // median and worst round
 	if m := bf.Machines[kind(r.Meta)]; m != nil && m.Clients["linker"] != nil {
 		fmt.Fprintf(&b, "Baseline: %s.\n\n", kind(r.Meta))
 		for k, xs := range m.Clients["linker"].Samples {
-			base[k] = median(xs)
+			base[k], high[k] = median(xs), slices.Max(xs)
 		}
 	} else {
 		for _, m := range bf.Machines {
@@ -260,6 +260,7 @@ func compare(bf *baselineFile, r *results, tol float64) (string, error) {
 				if v, ok := base[k]; strings.HasSuffix(k, "_mb") && (!ok || median(xs) > v) {
 					base[k] = median(xs)
 				}
+				high[k] = max(high[k], slices.Max(xs))
 			}
 		}
 		if len(base) == 0 {
@@ -286,9 +287,11 @@ func compare(bf *baselineFile, r *results, tol float64) (string, error) {
 			continue
 		}
 		// Another job on the same host slows some rounds; a real change
-		// shows in all of them. So the best round decides.
+		// shows in all of them. So the best round decides, against the
+		// baseline's worst: idle CPU on the same kind of CI Mac was
+		// anywhere from 10% to 29% in rounds of the same code.
 		v, best, mark := median(now.Samples[k]), slices.Min(now.Samples[k]), ""
-		if best-was > floor && best-was > tol*math.Abs(was) {
+		if top := high[k]; best-top > floor && best-top > tol*math.Abs(top) {
 			mark = " **worse**"
 			worse = append(worse, fmt.Sprintf("%s: %s -> %s", k, fmtNum(was), fmtNum(v)))
 		}

@@ -58,7 +58,7 @@ class RepositoryChecks(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         (self.root / "tools").mkdir()
-        for script in ("check_module_boundaries.py", "check_architecture_docs.py"):
+        for script in ("check_module_boundaries.py", "check_architecture_docs.py", "check_merge_regressions.py"):
             shutil.copyfile(TOOLS / script, self.root / "tools" / script)
         self.git("init", "-q")
 
@@ -76,6 +76,128 @@ class RepositoryChecks(unittest.TestCase):
                                 cwd=self.root, capture_output=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0 if success else 1, result.stdout + result.stderr)
         return result.stdout + result.stderr
+
+    def snapshot(self, *parents):
+        self.git("add", "-A")
+        parent_args = [arg for parent in parents for arg in ("-p", parent)]
+        return self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.org",
+                        "commit-tree", self.git("write-tree"), *parent_args, "-m", "Fixture")
+
+    def test_merge_protects_calls_and_detects_historical_content(self):
+        script = "check_merge_regressions.py"
+        path = "mtsk/Core/Speech/AudioPlaybackController.swift"
+        call = "MPNowPlayingInfoPropertyPlaybackRate: NowPlayingRatePolicy.rate("
+        self.write(path, "// " + call)
+        original = self.snapshot()
+        self.write(path, call)
+        base = self.snapshot(original)
+        self.write(path, "// " + call)
+        rollback = self.snapshot(base)
+        self.write(path, call.replace(" ", "\n  "))
+        self.run_check(script, "--base", base)
+        output = self.run_check(script, "--base", base, "--target", rollback)
+        self.assertIn("锁屏播放速率", output)
+        self.assertIn("较早版本", output)
+        (self.root / path).unlink()
+        self.assertIn("锁屏播放速率", self.run_check(script, "--base", base))
+
+    def test_move_and_rename_preserve_features_but_test_literals_do_not(self):
+        script = "check_merge_regressions.py"
+        entry = '.accessibilityIdentifier("source.manager.back.button")'
+        self.write("mtsk/Header.swift", entry + "\nnext.setPinned(true)")
+        base = self.snapshot()
+        (self.root / "mtsk/Header.swift").unlink()
+        self.write("mtsk/New/Toolbar.swift", entry + "\nupdated.setPinned(true)")
+        self.run_check(script, "--base", base)
+        moved = self.snapshot(base)
+        self.run_check(script, "--base", base, "--target", moved)
+        self.write("mtsk/New/Toolbar.swift", ".accessibilityIdentifier(IDs.back)")
+        self.write("mtsk/IDs.swift", 'enum IDs { static let back = "source.manager.back.button" }')
+        self.run_check(script, "--base", moved)
+        (self.root / "mtsk/IDs.swift").unlink()
+        self.write("mtsk/New/Toolbar.swift", "// " + entry)
+        self.write("mtskUITests/Toolbar.swift", entry)
+        self.assertIn("source.manager.back.button", self.run_check(script, "--base", moved, success=False))
+
+    def test_lan_check_removal_and_resource_warning(self):
+        script = "check_merge_regressions.py"
+        self.write("mtsk/Service.swift", "a.allows(.lanReading)\nb.allows(.lanReading)\n")
+        self.write("mtsk/Header.swift", 'Image("hero").accessibilityIdentifier("other.button")')
+        base = self.snapshot()
+        self.write("mtsk/Header.swift", "EmptyView()")
+        warnings = self.run_check(script, "--base", base)
+        self.assertIn("other.button", warnings)
+        self.assertIn("hero", warnings)
+        self.write("mtsk/Service.swift", "gate.allows(.lanReading)\n")
+        self.write("mtsk/Presentation/Button.swift", "ui.allows(.lanReading)\n")
+        self.assertIn("局域网阅读", self.run_check(script, "--base", base, success=False))
+
+    def test_key_test_rename_is_allowed_but_an_unrelated_addition_is_not_a_replacement(self):
+        script = "check_merge_regressions.py"
+        path = "mtskTests/Rate.swift"
+        original = '@Test func pausedPublishesZeroRate() { check { expect("}") } }'
+        self.write(path, original)
+        base = self.snapshot()
+        self.write(path, original.replace("pausedPublishesZeroRate", "pausedRate"))
+        output = self.run_check(script, "--base", base)
+        self.assertIn("KEY_TESTS", output)
+        (self.root / path).unlink()
+        self.write("mtskTests/MovedRate.swift", original)
+        self.run_check(script, "--base", base)
+        (self.root / "mtskTests/MovedRate.swift").unlink()
+        self.write(path, "func testSomethingElse() { expect(true) }")
+        self.assertIn("pausedPublishesZeroRate", self.run_check(script, "--base", base, success=False))
+
+    def test_merge_preview_checks_merged_tree_without_changing_worktree(self):
+        script = "check_merge_regressions.py"
+        path = "mtsk/Presentation/Root/BookshelfGroupManagerView.swift"
+        self.write(path, '.accessibilityIdentifier("bookshelf.groups.inlineAdd.input")\n')
+        base = self.snapshot()
+        self.write("mtsk/Local.swift", "let local = 1\n")
+        local = self.snapshot(base)
+        (self.root / "mtsk/Local.swift").unlink()
+        self.write(path, "let legacy = 1\n")
+        incoming = self.snapshot(base)
+        self.git("update-ref", "HEAD", incoming)
+        before = self.git("status", "--porcelain")
+        output = self.run_check(script, "--base", local, "--incoming", incoming, success=False)
+        self.assertIn("bookshelf.groups.inlineAdd.input", output)
+        self.assertEqual(self.git("status", "--porcelain"), before)
+        self.assertEqual(self.git("rev-parse", "HEAD"), incoming)
+        self.write(path, "let local = 2\n")
+        self.assertIn("未提交", self.run_check(script, "--incoming", local, success=False))
+        conflicting = self.snapshot(base)
+        self.assertIn("合并冲突", self.run_check(script, "--base", conflicting,
+                                               "--incoming", incoming, success=False))
+
+    def test_merge_check_stops_on_unresolved_worktree_conflict(self):
+        path = "mtsk/Core/Speech/AudioPlaybackController.swift"
+        self.write(path, "let rate = 1.0\n")
+        base = self.snapshot()
+        self.write(path, "let rate = 1.25\n")
+        ours = self.snapshot(base)
+        self.write(path, "let rate = 1.5\n")
+        theirs = self.snapshot(base)
+        self.git("update-ref", "HEAD", ours)
+        self.git("reset", "--hard", "-q", ours)
+        merge = subprocess.run(
+            [
+                "git", "-c", "core.autocrlf=false",
+                "-c", "user.name=Fixture", "-c", "user.email=test@example.org",
+                "merge", "--no-commit", "--no-ff", theirs,
+            ],
+            cwd=self.root, capture_output=True, encoding="utf-8",
+        )
+        self.assertEqual(merge.returncode, 1, merge.stdout + merge.stderr)
+        self.assertTrue(self.git("ls-files", "--unmerged"))
+        self.assertIn("仍有未解决的 Git 冲突", self.run_check("check_merge_regressions.py", "--base", ours, success=False))
+        shutil.copyfile(TOOLS / "check_collaboration.py", self.root / "tools/check_collaboration.py")
+        self.write("tools/check_theme_boundaries.py", "print('theme check reached')")
+        self.write("tools/local_static_check.py", "print('memberwise check reached')")
+        self.write("tools/tests/test_example.py", "import unittest")
+        output = self.run_check("check_collaboration.py", "--base", ours, success=False)
+        self.assertIn("仍有未解决的 Git 冲突", output)
+        self.assertIn("合并防回退", output)
 
     def test_delta_includes_new_files_and_extra_occurrences(self):
         path = "mtsk/Domain/A.swift"
@@ -122,7 +244,7 @@ class RepositoryChecks(unittest.TestCase):
         output = self.run_check("check_collaboration.py", "--base", "missing-base", success=False)
         self.assertIn("theme check reached", output)
         self.assertIn("memberwise check reached", output)
-        self.assertIn("检查失败：模块边界、协作文档", output)
+        self.assertIn("检查失败：模块边界、协作文档、合并防回退", output)
 
     def test_memberwise_overloaded_inits_and_wrong_order(self):
         good_file = self.root / "mtsk/Demo.swift"

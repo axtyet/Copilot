@@ -81,7 +81,7 @@ fun UsageScreen(state: AppState, labels: AppLabels, onBack: () -> Unit) {
     // Read now, then every 30 s while the page shows (the desktop polls the same).
     LaunchedEffect(range, by, attempt) {
         while (true) {
-            state.usage().onSuccess { usage = it; failed = null }.onFailure { failed = it.message ?: it.toString() }
+            state.usage().onSuccess { usage = it; failed = null }.onFailure { failed = state.explain(it).text }
             state.usageSeries(by, range).onSuccess { series = it }
             refreshing = false
             delay(30_000)

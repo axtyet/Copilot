@@ -107,8 +107,17 @@ struct GroupView: View {
                 } label: {
                     Label(Words.ui("loc.sort"), systemImage: "arrow.up.arrow.down")
                 }
-                Button(Words.ui("pol.test")) { model.test(group: name) }
-                    .disabled(model.busy)
+                let testing = model.isTesting([name])
+                Button {
+                    _ = model.test(group: name)
+                } label: {
+                    if testing {
+                        ProgressView().accessibilityLabel(Words.ui("loc.testing"))
+                    } else {
+                        Text(Words.ui("pol.test"))
+                    }
+                }
+                .disabled(testing || model.busy)
             }
         }
         .onAppear { model.loadNodes() }
@@ -228,7 +237,7 @@ private struct MemberRow: View {
                 }
             }
             Spacer()
-            LatencyView(delay: model.delays[member])
+            LatencyView(delay: model.delays[member], testing: model.testing.contains(member))
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)

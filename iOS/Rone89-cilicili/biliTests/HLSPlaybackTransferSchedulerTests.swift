@@ -651,6 +651,35 @@ final class HLSPlaybackTransferSchedulerTests: XCTestCase {
         result.cachePayload?.cleanup()
     }
 
+    func testStreamParallelCancellationDuringResponseDoesNotRetryAcrossCDNs() async throws {
+        let totalLength = 256 * 1024
+        let range = HTTPByteRange(start: 0, endInclusive: Int64(totalLength - 1))
+        let pieces: [HTTPByteRange] = [
+            HTTPByteRange(start: 0, endInclusive: 128 * 1024 - 1),
+            HTTPByteRange(start: 128 * 1024, endInclusive: 256 * 1024 - 1),
+        ]
+        let plan = HLSParallelChunkPlan(pieces: pieces, maxConcurrency: 2)
+        let cdnA = URL(string: "https://upos-sz-mirrorali.bilivideo.com/upgcxcode/cancel.m4s")!
+        let cdnB = URL(string: "https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/cancel.m4s")!
+        let transport = CancelledResponseRangeTransport()
+        let header = Data("HTTP/1.1 200 OK\r\nContent-Length: \(totalLength)\r\n\r\n".utf8)
+        let sink = RecordingRangeSink()
+
+        do {
+            _ = try await HLSRemoteRangeStreamer.streamParallel(
+                range: range, plan: plan, from: [cdnA, cdnB], headers: [:], responseHeader: header,
+                sink: sink, cacheLimit: 1024 * 1024, closesConnection: false,
+                transferSnapshot: .startupDefault, environment: wifiEnv, paceMeter: HLSTransferPaceMeter(),
+                transport: transport, stallCheckIntervalNanoseconds: 25_000_000)
+            XCTFail("Cancelled parallel stream must throw CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        }
+        XCTAssertLessThanOrEqual(
+            transport.startCount, pieces.count,
+            "Cancelled response must not retry across alternate CDNs (got \(transport.startCount) starts)")
+    }
+
     func testStreamingFirstSegmentPrefetchPolicyBoundariesAndMutuallyExclusiveWithBufferedPrefetch() {
         let lowPowerCellEnv = PlaybackEnvironment(
             networkClass: .cellular, isLowPowerModeEnabled: true, isThermallyConstrained: false,
@@ -739,6 +768,70 @@ final class HLSPlaybackTransferSchedulerTests: XCTestCase {
         XCTAssertEqual(prefetchTransport.recordedRanges, ["bytes=\(range.start)-\(range.endInclusive)"])
         XCTAssertTrue(fallbackTransport.recordedRanges.isEmpty)
         result.cachePayload?.cleanup()
+    }
+
+    func testContinuationBufferClipsTailAndResumesAfterPartialRead() async throws {
+        let sink = RecordingRangeSink()
+        let range = HTTPByteRange(start: 30, endInclusive: 38)
+        let cache = try XCTUnwrap(VideoRangeStreamCacheCollector(range: range, cacheLimit: 9))
+        var first = HLSRemoteRangeStreamer.ContinuationBuffer(length: 9, chunkSize: 4)
+        let chunks = AsyncThrowingStream<Data, Error> { source in
+            source.yield(Data([1, 2, 3, 4]))
+            source.yield(Data())
+            source.yield(Data([5]))
+            source.finish(throwing: URLError(.networkConnectionLost))
+        }
+        var observations: [Int] = []
+        do {
+            try await first.consume(chunks, sink: sink, cache: cache) { observations.append($0) }
+            XCTFail("A transport loss must reach the resume policy")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .networkConnectionLost)
+        }
+        XCTAssertEqual(first.sentBytes, 4)
+        XCTAssertEqual(first.receivedBytes, 5)
+        try await first.flush(to: sink, cache: cache)
+        let tail = try XCTUnwrap(HLSMidStreamResumePolicy.remainingRange(originalRange: range, sentBytes: first.sentBytes))
+        XCTAssertEqual(tail, HTTPByteRange(start: 35, endInclusive: 38))
+        var second = HLSRemoteRangeStreamer.ContinuationBuffer(length: tail.length, chunkSize: 8)
+        let backup = AsyncThrowingStream<Data, Error> { source in
+            source.yield(Data([6, 7, 8, 9, 10, 11]))
+            source.finish()
+        }
+        try await second.consume(backup, sink: sink, cache: cache) { observations.append($0) }
+        XCTAssertEqual(observations, [4, 1, 4])
+        XCTAssertEqual(second.sentBytes, 4)
+        XCTAssertEqual(sink.collectedData(), Data(1...9))
+        XCTAssertEqual(try cache.finish()?.loadData(), sink.collectedData())
+    }
+
+    func testContinuationBufferRejectsFailedSinkAndCancellationBeforeFlush() async throws {
+        let cache = try XCTUnwrap(VideoRangeStreamCacheCollector(
+            range: HTTPByteRange(start: 0, endInclusive: 1), cacheLimit: 2))
+        var leg = HLSRemoteRangeStreamer.ContinuationBuffer(length: 2, chunkSize: 4)
+        let chunks = AsyncThrowingStream<Data, Error> { source in
+            source.yield(Data([1, 2]))
+            source.finish()
+        }
+        do {
+            try await leg.consume(chunks, sink: RecordingRangeSink(failAfterWrites: 0), cache: cache) { _ in }
+            XCTFail("Expected local write failure")
+        } catch let error as HLSRangeLocalConnectionError {
+            XCTAssertTrue(error.underlying is HLSRangeLocalConnectionFailure)
+        }
+        XCTAssertEqual(leg.sentBytes, 0)
+        let sink = RecordingRangeSink()
+        let cancelled = Task { [leg] in
+            var buffer = leg
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await buffer.flush(to: sink, cache: cache)
+        }
+        do {
+            try await cancelled.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertTrue(sink.collectedData().isEmpty)
+        XCTAssertEqual(try cache.finish()?.loadData(), Data())
     }
 
     func testPrefetchedStreamResumesMidStreamStallOntoAlternateCDNWithoutReFetchingPrefix() async throws {
@@ -1229,6 +1322,20 @@ private final class ScriptedRangeTransport: HLSRemoteRangeTransport, @unchecked 
             httpVersion: "HTTP/1.1",
             headerFields: ["Content-Range": "bytes \(reqRange.start)-\(reqRange.endInclusive)/\(total)"])!
         return ScriptedStream(response: response, behavior: handler(request, attempt))
+    }
+}
+
+nonisolated private final class CancelledResponseRangeTransport: HLSRemoteRangeTransport {
+    private final class CancelledStream: HLSRemoteRangeTransportStream {
+        let chunks: AsyncThrowingStream<Data, Error> = AsyncThrowingStream { $0.finish(throwing: URLError(.cancelled)) }
+        func response() async throws -> URLResponse { throw URLError(.cancelled) }
+        func cancel() {}
+    }
+    private let starts = OSAllocatedUnfairLock(initialState: 0)
+    var startCount: Int { starts.withLock { $0 } }
+    func start(request: URLRequest) -> any HLSRemoteRangeTransportStream {
+        starts.withLock { $0 += 1 }
+        return CancelledStream()
     }
 }
 

@@ -6,8 +6,9 @@
 //   - 自定义视图（Views + ui/index.html）：沙箱 iframe 里用 bridge.js 读自己的数据；
 //   - 数据落在插件自己的 data.json（外部插件不碰宿主 DB）。
 //
-// 形态：编成可执行 + plugin.json 丢进 $KRSS_DATA_DIR/plugins/annotate/（外部轨），
-// 与内置插件共用 internal/plugin 的同一套契约 —— 区别只在「谁 spawn 我、资源从哪来」。
+// 形态：编成可执行 + plugin.json 丢进 $KRSS_DATA_DIR/plugins/annotate/（外部轨）。
+// 契约来自 SDK 的 sdk/plugin/ 包，与编译进主程序的插件共用同一套接口 ——
+// 区别只在「谁 spawn 我、资源从哪来」。
 //
 // ⚠️ 样板边界（不假装已经打通）：Invoke 写的是插件进程里的 data.json，而插件页面的
 // krss.data.* 走宿主 DB 的插件数据接口（56-17~20）—— 两条通道在 v1 尚未合并（导出/回填
@@ -21,7 +22,7 @@ import (
 	"io/fs"
 	"strconv"
 
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/plugin"
 )
 
 const (

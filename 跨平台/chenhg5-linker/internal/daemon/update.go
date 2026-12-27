@@ -84,6 +84,18 @@ func (s *Service) UpdateInfo(ctx context.Context, force bool) api.UpdateInfo {
 		}
 	}
 	info.CanInstall = s.installUpdate != nil && info.Asset != ""
+	if s.shared != nil {
+		// Installed for everyone: installing asks an administrator, and
+		// another account may have updated the program already, which
+		// this Linker then only needs to restart to use.
+		info.NeedsAdmin = info.CanInstall
+		if inst := s.shared.Installed(); inst != "" && update.Newer(version.Version, inst) {
+			info.Installed = inst
+			if info.Latest == "" || !update.Newer(inst, info.Latest) {
+				info.Newer = false
+			}
+		}
+	}
 	if u.downloading {
 		info.Downloading = true
 		info.Progress = &api.UpdateProgress{Done: u.done, Total: u.total}
@@ -542,7 +554,7 @@ func (s *Service) InstallUpdate(ctx context.Context) (api.UpdateInfo, error) {
 		s.st.HelperCore = false // still here: nothing to take over
 		s.saveState()
 		s.mu.Unlock()
-		return info, errorf(api.CodeInternal, "download it from "+info.URL, "install: %v", err)
+		return info, adminError(err, "download it from "+info.URL, "install: %v", err)
 	}
 	return info, nil
 }

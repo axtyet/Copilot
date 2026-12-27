@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/chenhg5/linker/internal/killswitch"
 )
 
 // On Linux the helper is a systemd system service: the binary is copied to
@@ -135,6 +137,10 @@ func uninstall(p Paths, label string) error {
 	}
 	if systemdRunning() {
 		_ = systemctl("daemon-reload")
+	}
+	// Without the Helper nothing could lift a kill switch's block.
+	if err := killswitch.Lift(p.Dir); err != nil {
+		return fmt.Errorf("lifting the kill switch: %v", err)
 	}
 	for _, f := range []string{p.Binary, p.Socket} {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {

@@ -103,6 +103,73 @@ final class StartupAndAPILoadingOptimizationTests: XCTestCase {
         XCTAssertNil(cache.freshValue(for: key, as: SamplePayload.self, now: start))
     }
 
+    @MainActor func testClearAPIRemovesPersistedURLResponse() async throws {
+        let url = try XCTUnwrap(URL(string: "https://fixture.invalid/\(UUID().uuidString)"))
+        // Unrelated app requests and previous asynchronous clears change shared disk usage.
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = URLCache(memoryCapacity: 0, diskCapacity: 8 * 1024 * 1024, directory: directory)
+        let request = URLRequest(url: url)
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Cache-Control": "public, max-age=600"]))
+        let payload = Data(repeating: 19, count: 128 * 1024)
+        cache.storeCachedResponse(CachedURLResponse(response: response, data: payload), for: request)
+        // Wait for persistence before measuring removal.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while cache.currentDiskUsage < payload.count, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThanOrEqual(cache.currentDiskUsage, payload.count)
+        XCTAssertEqual(cache.cachedResponse(for: request)?.data, payload)
+        BiliURLSessionFactory.clearAPIURLCache(cache)
+        let removalDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        // URLCache may retain allocated disk space after the entry itself has disappeared.
+        while cache.cachedResponse(for: request) != nil, ContinuousClock.now < removalDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(cache.cachedResponse(for: request))
+    }
+
+    @MainActor func testClearAPIResetsAllResponseTiersAndCommentPages() async throws {
+        let key = UUID().uuidString
+        let payload = Data([1, 2, 3])
+        let request = URLRequest(url: try XCTUnwrap(URL(string: "https://fixture.invalid/\(key)")))
+        let urlCache = try XCTUnwrap(BiliURLSessionFactory.makeAPIConfiguration().urlCache)
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil))
+        // Keep the Foundation fixture synchronous. The app-owned disk tier is exercised below.
+        urlCache.storeCachedResponse(
+            CachedURLResponse(response: response, data: payload, storagePolicy: .allowedInMemoryOnly), for: request)
+        let memory = BiliAPIResponseMemoryCache.shared
+        let disk = BiliAPIResponseDiskCache.shared
+        let decoded = BiliAPIDecodedObjectCache.shared
+        let comments = BiliCommentFirstPageCache.shared
+        let viewer = BiliCommentFirstPageCache.Viewer(
+            playbackMID: nil, interactionMID: nil, playbackVersion: 0, interactionVersion: 0, guest: true)
+        await memory.store(payload, for: key, policy: .detail)
+        decoded.store(42, for: key, policy: .detail)
+        disk.store(payload, for: key, policy: .detail)
+        comments.store(CommentPage(replies: [], topReplies: [], cursor: nil),
+            oid: key, type: 1, sort: .hot, viewer: viewer)
+        await disk.waitForPendingWrites()
+        let initial = await memory.freshData(for: key)
+        XCTAssertEqual(initial, payload)
+        XCTAssertEqual(urlCache.cachedResponse(for: request)?.data, payload)
+        XCTAssertEqual(decoded.freshValue(for: key, as: Int.self), 42)
+        XCTAssertEqual(disk.load(for: key, allowingStale: false)?.data, payload)
+        XCTAssertNotNil(comments.page(oid: key, type: 1, sort: .hot, viewer: viewer))
+
+        await ResourceCacheCenter.clearAPI()
+
+        let cleared = await memory.staleData(for: key)
+        XCTAssertNil(cleared)
+        XCTAssertNil(urlCache.cachedResponse(for: request))
+        XCTAssertNil(decoded.staleValue(for: key, as: Int.self))
+        XCTAssertNil(disk.load(for: key, allowingStale: true))
+        XCTAssertNil(comments.page(oid: key, type: 1, sort: .hot, viewer: viewer))
+    }
+
     func testAPIResponseDiskCachePersistsEligiblePoliciesAndSupportsSWR() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("api-disk-swr-tests-\(UUID().uuidString)", isDirectory: true)

@@ -44,7 +44,6 @@ vi.mock("@/hooks/useFavorites", () => ({
           name: "B站",
           configured: mockState.configured,
           count: 20,
-          supportsQrLogin: true,
           supportsPublic: true,
           cookieCount: 1,
           publicCount: 0,
@@ -581,7 +580,8 @@ describe("FavoritesList 移动端下拉刷新", () => {
       />,
     );
     const progress = screen.getByTestId("pull-refresh-progress");
-    expect(progress.style.top).toBe("calc(6.25rem + env(safe-area-inset-top))");
+    expect(progress.classList.contains("fixed")).toBe(true);
+    expect(progress.style.top).toBe("");
     fireFavoriteTouch("touchstart", 100, 100);
     fireFavoriteTouch("touchmove", 100, 240);
     fireFavoriteTouch("touchend", 100, 240);

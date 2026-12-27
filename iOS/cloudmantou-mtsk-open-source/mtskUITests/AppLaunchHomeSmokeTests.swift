@@ -145,13 +145,34 @@ final class AppLaunchHomeSmokeTests: XCTestCase {
         XCTAssertTrue(shelf.isSelected)
         add.tap()
         XCTAssertTrue(app.buttons["导入书籍或书源"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["局域网阅读"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["扫码导入书源"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["从剪贴板导入书源"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["局域网阅读"].firstMatch.exists)
         // 点菜单外部关闭，检查没有切到空的动作页，也没有自动触发导入。
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
         let importButton = app.buttons["root.siteManager.button"].firstMatch
         XCTAssertTrue(importButton.waitForExistence(timeout: 5))
         XCTAssertTrue(importButton.isHittable)
         XCTAssertTrue(shelf.isSelected)
+    }
+
+    @MainActor
+    func testSiteManagerBackButtonWorksWithoutSwiping() throws {
+        guard systemSupportsHomeDock else { throw XCTSkip("需要 iOS 26+ 的系统标签栏") }
+        XCTAssertTrue(waitForHomeDock())
+        app.dockItem("home.dock.discover").tap()
+        let more = app.buttons["discover.header.more"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 8))
+        more.tap()
+        let manage = app.buttons["管理书源"].firstMatch
+        XCTAssertTrue(manage.waitForExistence(timeout: 5))
+        manage.tap()
+        let back = app.buttons["source.manager.back.button"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        XCTAssertTrue(back.isHittable)
+        back.tap()
+        XCTAssertTrue(more.waitForExistence(timeout: 8))
+        XCTAssertTrue(more.isHittable)
     }
 
     /// 直接检查系统栏和书架按钮，避免把容器标识当作底栏已渲染的证据。

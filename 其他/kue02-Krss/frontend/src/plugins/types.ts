@@ -1,5 +1,5 @@
 /**
- * 插件模块前端契约（与后端 GET /api/plugins 一一对应）。
+ * 插件模块前端契约（与后端 GET /api/plugins 一一对应；Go 侧契约见 sdk/plugin/）。
  *
  * 后端形状见 backend/internal/handler/plugin_handler.go 的 pluginCatalogItem：
  * 清单只管「是什么、开没开、声明了哪些动作与设置段」；设置段的界面是代码、随包发。
@@ -32,6 +32,8 @@ export interface PluginActionMeta {
 export interface PluginSection {
   id: string;
   title: string;
+  /** 契约 v2 §3.2：段说明，旧结构没有它 = 缺省 */
+  description?: string;
   fields: PluginField[];
 }
 
@@ -46,8 +48,38 @@ export interface PluginMeta {
   enabled: boolean;
   /** 崩溃 / 就绪失败时宿主写进来的原因（crashed 状态必带；后端 omitempty，可能是空串） */
   lastError?: string;
+  /**
+   * 插件图标名（manifest 的 icon 字段，如 bell / rss）。宿主按 ICON_NAMES 映射成图标，
+   * 认不出就回落通用占位 —— 不再按插件 id 硬编码图标。
+   */
+  icon?: string;
+  /**
+   * 来源层级：official（官方）/ community（社区）/ thirdparty（第三方）。
+   * 由宿主按「来源」赋值（官方市场 → official，GitHub topic → thirdparty 等），
+   * 安装时持久化；与 transport 无关（transport 说的是打包方式，不是来源）。
+   */
+  tier?: string;
+  /** 来源别名（后端可能以 source 字段回传，取 tier 优先、source 兜底） */
+  source?: string;
+  /** 契约 v2：插件声明要读的站点（如 ["bilibili"]），设置页据此渲染站点凭证输入框 */
+  credentialSites?: string[];
   actions: PluginActionMeta[];
   sections: PluginSection[];
+  /**
+   * 契约 v2 §3：原生设置 schema（可选）。有则优先于 sections / credentialSites 的旧结构，
+   * 由 settings-schema.ts 的 normalizeSettings 归一后供 P1 的 SettingsSchemaForm 消费。
+   */
+  schema?: SettingsSchema;
+  /**
+   * 后端 HTTP 目录直接透传 `plugin.Meta.Settings`，其 JSON 键是 `settings`（与 manifest 一致）。
+   * normalize() 会把它归一到 `schema`；这里保留原名以便兼容两种字段。
+   */
+  settings?: SettingsSchema;
+  /**
+   * 插件卡片标题的可选文本引用（manifest 的 title）：`{"$t":"key"}` 或普通字符串。
+   * 前端按当前语言查 `GET /api/plugins/areas` 的 `i18n` 字典解析，缺省回落 name。
+   */
+  title?: unknown;
 }
 
 export interface PluginSettings {
@@ -61,7 +93,7 @@ export interface PluginSettings {
 export const PLUGIN_MASKED_VALUE = "••••••••";
 
 /*
- * 界面贡献（56-4）。后端形状见 backend/internal/plugin/contribution.go 的 Contribution
+ * 界面贡献。后端形状见 sdk/plugin/contribution.go 的 Contribution
  * 与 GET /api/plugins/contributions 的 `{ surfaces: Record<Surface, Contribution[]> }`。
  * 一条 contrib 说的是「哪个挂点上多一个按钮 / 菜单项 / 设置卡片」，点下去调用插件动作。
  */
@@ -79,6 +111,39 @@ export type PluginSelection = {
   viewId?: string;
   textRange?: { start: number; end: number; text: string };
 };
+
+/**
+ * 面板匹配谓词（契约 v2 §5.4）：types/feedIds/hosts 三者同时满足才命中。
+ * 每个维度为空/缺省 = 该维度不限；旧字符串 match 归一为 `{ hosts: [字符串] }`。
+ */
+export interface PluginPanelMatch {
+  /** 内容类型白名单（article/picture/notification/social/video）；空 = 不限 */
+  types?: string[];
+  /** 订阅源白名单；空 = 不限 */
+  feedIds?: number[];
+  /** 主机后缀白名单（如 bilibili.com）；空 = 不限 */
+  hosts?: string[];
+}
+
+/**
+ * 面板规格（契约 v2 §5.4），把 `entry.detail.footer` 的贡献正式收敛成 PanelSpec。
+ * `page` 必须有才渲染（P 轨沙箱页面）；`slot` 缺省 `entry.detail.footer`。
+ * 当前由 PluginPanel 在运行时归一生成；类型也供 P4 文档 / 后续 bridge 使用。
+ */
+export interface PluginPanelSpec {
+  /** 挂点，缺省 `entry.detail.footer`（预留 sidebar） */
+  slot?: string;
+  /** 匹配谓词；旧字符串兼容（归一为 {hosts:[…]}） */
+  match?: PluginPanelMatch | string;
+  /** 面板标题（取贡献 label） */
+  title?: string;
+  /** 图标（取贡献 icon） */
+  icon?: string;
+  /** P 轨页面路径（相对 /api/plugins/:id/ui/），为空不渲染 */
+  page?: string;
+  /** 同挂点内排序权重（小的在前，缺省 0） */
+  order?: number;
+}
 
 /** 插件声明的一条界面贡献（宿主注入 plugin / pluginName，其余来自插件 manifest） */
 export type PluginContribution = {
@@ -100,6 +165,11 @@ export type PluginContribution = {
   /** 动作跑完后要失效的前端 caches，例如 ["entries"] */
   refresh?: string[];
   /**
+   * 同一挂点内的排序权重（小的在前）。后端 Contribution.Order（json order）下发，
+   * 缺省当 0；前端按它稳定升序排序（见 PluginPanel）。
+   */
+  order?: number;
+  /**
    * 富面板挂点（entry.detail.footer）的 HTML 入口，相对 `/api/plugins/:id/ui/`。
    * 声明了 page 的贡献渲染成沙箱 iframe 面板（见 PluginPanel），不带 action。
    */
@@ -107,10 +177,20 @@ export type PluginContribution = {
   /**
    * 主机后缀匹配（如 bilibili.com / youtube.com）：前端按当前条目 URL 的 host 过滤；
    * 空 = 不限制。只对带 page 的富面板有意义。
+   *
+   * 契约 v2 §5.4：类型从旧字符串升级为「字符串 | 对象谓词」，旧字符串仍兼容
+   * （归一为 `{ hosts: [字符串] }`）。对象谓词优先看 matchSpec。
    */
-  match?: string;
+  match?: string | PluginPanelMatch;
+  /** 面板对象匹配谓词（types/feedIds/hosts）；优先级高于 match。后端 json 键 matchSpec */
+  matchSpec?: PluginPanelMatch;
   /** 宿主注入：该插件声明的权限（sandbox bridge 靠它放行 network / data 等） */
   permissions?: string[];
+  /**
+   * 动作级权限要求（契约 v2 §3.4）：由 settings.schema 动作归一写入，
+   * invoke 时按命中该贡献的 requirePermissions 做动作级门（feeds:write 等）。
+   */
+  requirePermissions?: string[];
 };
 
 export type PluginViewQuery = {
@@ -118,6 +198,8 @@ export type PluginViewQuery = {
   feedIds?: number[];
   /** 限定内容类型（article / picture / notification / social） */
   types?: string[];
+  /** 契约 v2 §5.1 视图级主机后缀匹配（如 bilibili.com）；空/缺省 = 不限制 */
+  hosts?: string[];
   unread?: boolean;
   starred?: boolean;
   search?: string;
@@ -125,10 +207,82 @@ export type PluginViewQuery = {
   sort?: string;
 };
 
+/** 卡片媒体位置与比例（契约 v2 §5.2） */
+export type PluginCardMedia = {
+  /** top | left（认不出按 top） */
+  position?: string;
+  /** 16:9 | 1:1 | 4:3（认不出按 16:9） */
+  aspect?: string;
+};
+
+/** 列表卡片规格（契约 v2 §5.2） */
+export type PluginListCard = {
+  /** entry | video（认不出按 entry；video-grid = layout:grid + kind:video） */
+  kind?: string;
+  /** 字段词表，映射 Entry/Video props（title/media/meta/actions…） */
+  rows?: string[];
+  media?: PluginCardMedia;
+  titleLines?: number;
+  /** comfortable | compact */
+  density?: string;
+};
+
+/** 列表排序（契约 v2 §5.2） */
+export type PluginListSort = {
+  field?: string;
+  /** asc | desc（认不出按 desc） */
+  dir?: string;
+};
+
+/** 列表前端筛选（契约 v2 §5.2） */
+export type PluginListFilter = {
+  types?: string[];
+  feedIds?: number[];
+  keyword?: string;
+};
+
+/** 列表渲染规格（契约 v2 §5.2） */
+export type PluginListSpec = {
+  /** list | grid | timeline（认不出按 list） */
+  layout?: string;
+  card?: PluginListCard;
+  /** date | feed | none（认不出按 none） */
+  groupBy?: string;
+  sort?: PluginListSort;
+  filter?: PluginListFilter;
+  actions?: string[];
+  density?: string;
+  toolbar?: string[];
+};
+
+/** 详情媒体区（契约 v2 §5.3） */
+export type PluginDetailMedia = {
+  /** video | image | none（audio/gallery 暂不暴露，未知按 none） */
+  type?: string;
+  position?: string;
+  aspect?: string;
+};
+
+/**
+ * 详情渲染规格（契约 v2 §5.3）。
+ * `panels` 由 PluginPanel 在 `entry.detail.footer` 渲染（`PanelSpec` 列表）；此处保留透传，
+ * 避免后端 → 前端往返丢字段。
+ */
+export type PluginDetailSpec = {
+  /** title-meta | hero | minimal（认不出按 minimal） */
+  header?: string;
+  media?: PluginDetailMedia;
+  actions?: string[];
+  /** host | plugin */
+  mode?: string;
+  /** 底部插槽面板（契约 v2 §5.4 PanelSpec 列表）；P4 收敛类型，透传不在此直接渲染 */
+  panels?: PluginPanelSpec[];
+};
+
 /**
  * 插件注册的一个视图（56-27 后端 / 56-28 前端）。
  *
- * 后端形状见 backend/internal/plugin/view.go；只含**已启用**插件，
+ * 后端形状见 sdk/plugin/view.go；只含**已启用**插件，
  * 宿主注入 `plugin`，按插件 id 排序。`kind` 的非法值后端已降级成 declarative，
  * 这里仍按字符串收（老前端遇到新 kind 不该炸），渲染前用 `normalizePluginView` 归一。
  */
@@ -147,6 +301,16 @@ export type PluginView = {
   permissions?: string[];
   /** ""|reader|external（本棒只按主区域渲染，不外跳） */
   open?: string;
+  /** 契约 v2 §5.1 占位：badge|none（P0 冻结、P3 渲染消费） */
+  chrome?: string;
+  /** 契约 v2 §5.1 占位：preferred/fallback（declarative|sandboxed） */
+  render?: { preferred?: string; fallback?: string };
+  /** 契约 v2 §5.1 占位：split|pane */
+  area?: string;
+  /** 契约 v2 §5.2 列表渲染规格（P3 消费；缺省走旧的 layout 字段） */
+  list?: PluginListSpec;
+  /** 契约 v2 §5.3 详情渲染规格（P3 消费；有它且选中条目时主区域可渲染详情） */
+  detail?: PluginDetailSpec;
 };
 
 /** 插件动作的返回：给一句提示 + 要刷新哪些 caches */
@@ -156,6 +320,13 @@ export type PluginInvokeResult = {
   refresh?: string[];
   /** 插件导出的文件（后端字段是 filename；宿主决定落到「设置 → 通用 → 导出目录」，没配就浏览器下载） */
   files?: { filename: string; content: string }[];
+  /**
+   * 契约 v2 §4.1：结果渲染方式（toast|inline|dialog|qr|preview|review|hostOps|files）。
+   * 空 = 旧动作，按 inline + message 兜底。
+   */
+  kind?: string;
+  /** 契约 v2 §4.1：对应 kind 的结构化载荷（结构见 ActionResponse 各分支） */
+  payload?: unknown;
 };
 
 /*
@@ -176,3 +347,295 @@ export type PluginDecoration = {
   /** 插件自留的附加信息，原样落到 `data-decoration-data`（JSON） */
   data?: Record<string, string>;
 };
+
+/* ============================================================================
+ * 契约 v2 §三 settings.schema —— P0 冻结（作者态声明形状）
+ *
+ * P0 只冻结类型，供 P1 的 SettingsSchemaForm / settings-schema.ts 归一直接消费；
+ * 渲染器不在 P0 实现。后端 Go 侧对应 sdk/plugin 的 SchemaGroup / SchemaAction。
+ * ========================================================================== */
+
+/** 设置字段类型枚举（契约 v2 §3.2） */
+export type SettingsFieldType =
+  | "text"
+  | "password"
+  | "url"
+  | "number"
+  | "textarea"
+  | "switch"
+  | "select"
+  | "radio"
+  | "credential"
+  | "action"
+  | "label"
+  | "divider";
+
+/** 分组布局（§3.2） */
+export type SettingsLayout = "stack" | "tabs" | "collapse";
+
+/** 动作视觉风格（§3.2） */
+export type SettingsActionStyle = "primary" | "secondary" | "ghost" | "danger";
+
+/** 动作结果渲染方式（§3.2 / §4.1） */
+export type SettingsActionResult =
+  | "toast"
+  | "inline"
+  | "dialog"
+  | "qr"
+  | "preview"
+  | "review"
+  | "hostOps"
+  | "files"
+  /**
+   * 地址改写 hook（不渲染按钮/结果）：宿主在添加订阅等链路按约定调用，
+   * 插件把传入 URL 改写成自有实例地址。详见 docs/plugins/runtime-extensions.md。
+   */
+  | "urlRewrite";
+
+/** 下拉 / 单选选项 */
+export interface SettingsOption {
+  value: string;
+  label: string;
+}
+
+/** 条件显示：字段 key 等于 eq，或命中 in 之一时可见（§3.2） */
+export interface SettingsVisibleWhen {
+  key: string;
+  eq?: string;
+  in?: string[];
+}
+
+/** 设置字段（归一后的统一形状，覆盖旧 secret / multiline 等语义 + v2 新类型） */
+export interface SettingsField {
+  type: SettingsFieldType;
+  /** 裸键（与后端 value 表键一致） */
+  key: string;
+  label?: string;
+  help?: string;
+  placeholder?: string;
+  required?: boolean;
+  disabled?: boolean;
+  /** 条件显示 */
+  visibleWhen?: SettingsVisibleWhen;
+  /** 缺省值 */
+  default?: string | number | boolean;
+  /** select / radio 用 */
+  options?: SettingsOption[];
+  /** password 类：值以掩码回填 */
+  secret?: boolean;
+  /** textarea */
+  multiline?: boolean;
+  rows?: number;
+  /** number */
+  min?: number;
+  max?: number;
+  step?: number;
+  /** credential 类：站点 + 该站点下字段名 */
+  site?: string;
+  field?: string;
+}
+
+/** 动作执行前确认（AlertDialog） */
+export interface SettingsConfirm {
+  title: string;
+  body?: string;
+  danger?: boolean;
+}
+
+/** schema 动作声明（§3.2 / §3.4） */
+export interface SettingsAction {
+  id: string;
+  label?: string;
+  icon?: string;
+  style?: SettingsActionStyle;
+  confirm?: SettingsConfirm;
+  fields?: SettingsField[];
+  result?: SettingsActionResult;
+  /** 动作级权限要求（归一进 PluginContribution.requirePermissions） */
+  permissions?: string[];
+  /**
+   * 仅 `result:"qr"` 的扫码动作使用：宿主轮询的插件动作 id（如 `login.poll`）。
+   * 前端只透传、不渲染；后端据此额外编译一条隐藏的 settings.section 贡献用于 invoke 门。
+   */
+  pollAction?: string;
+  /**
+   * 动作成功后要清空的站点凭证（站点名，如 `bilibili`）。前端执行成功后会找出本 schema 里
+   * `type:"credential" && site===该值` 的字段，以空串调 savePluginCredential，让后端删除该站点凭证。
+   */
+  clearsCredential?: string;
+  /**
+   * 该扫码动作登录的站点凭证 key（契约 v2 §4.4 登录动作）。与 `credentialSites`、存储键
+   * `site.<site>.<field>` 同口径；宿主收藏页按它把「扫码登录」入口挂到对应来源卡片。
+   * 仅对 `result:"qr"` 的动作有意义；留空 = 宿主无法按站点归类，不进登录动作发现清单。
+   */
+  loginSite?: string;
+}
+
+/**
+ * 宿主发现到的一个插件扫码登录动作（GET /api/plugins/login-actions 下发）。
+ * 站点名原样来自插件声明，宿主不做站点特判；收藏页按 `site` 匹配来源卡片。
+ */
+export type PluginLoginAction = {
+  pluginId: string;
+  pluginName: string;
+  /** 触发扫码的动作 id（login.start 之类） */
+  action: string;
+  /** 按钮文案（插件声明，缺省由宿主回落通用「扫码登录」） */
+  label?: string;
+  /** 登录站点凭证 key（对齐收藏来源 `source` / `site`） */
+  site: string;
+  /** 轮询动作 id（透传契约 v2 §4.4；弹窗轮询动作以 qr 结果 payload 的 poll.actionId 为准） */
+  pollAction?: string;
+};
+
+/** 设置分组（§3.2） */
+export interface SettingsGroup {
+  id: string;
+  title: string;
+  description?: string;
+  layout?: SettingsLayout;
+  fields?: SettingsField[];
+  actions?: SettingsAction[];
+}
+
+/** 设置 schema 顶层（§3.2） */
+export interface SettingsSchema {
+  version?: number;
+  groups: SettingsGroup[];
+}
+
+/* ============================================================================
+ * 契约 v2 §4.2 动作结果（ActionResponse 联合）—— P0 冻结类型，P1 实现渲染
+ * ========================================================================== */
+
+/** 二维码轮询参数（qr 结果用；宿主按它轮询 qr 状态） */
+export interface QrPoll {
+  actionId: string;
+  params?: Record<string, unknown>;
+  intervalMs?: number;
+}
+
+/** 二维码状态值（契约 v2 §4.4 qr 协议枚举） */
+export type QrStatusValue =
+  | "loading"
+  | "not_scanned"
+  | "scanned"
+  | "success"
+  | "expired"
+  | "risk_control"
+  | "error";
+
+/**
+ * 状态词 → 宿主状态枚举映射（契约 v2 §4.4「按 statusMap 渲染」）。
+ * 插件可用自己的状态词（如 `waiting`），这里映射到宿主统一枚举；缺省时宿主直接把原始状态当枚举用。
+ */
+export type QrStatusMap = Record<string, QrStatusValue>;
+
+/**
+ * 二维码轮询结果（插件 `login.poll` 动作返回，契约 v2 §4.4）。
+ * `status` 是宿主可识别的状态枚举；成功时带 `credentials` 供宿主落库到站点凭证库。
+ */
+export interface QrPollResult {
+  status: QrStatusValue;
+  message?: string;
+  /** 风控等状态下插件给出的安全验证跳转地址（宿主渲染成「打开安全验证」链接）。 */
+  redirect?: string;
+  credentials?: { site: string; values: Record<string, string> };
+}
+
+/** 预览表格一行 */
+export interface PreviewRow {
+  label: string;
+  value?: string;
+  before?: string;
+  after?: string;
+  /** 插件可选的补充说明（如 rsshub 的改写前后整段）；第二列在没有 before/after/value 时展示它。 */
+  detail?: string;
+}
+
+/** 差异块（preview 里的 diff） */
+export interface DiffBlock {
+  header?: string;
+  lines: { kind: "add" | "del" | "context"; text: string }[];
+}
+
+/** 复核行（review 结果）：id 是决策键，逐行 merge/skip 后收集起来回传 */
+export interface ReviewRow {
+  /** 决策键（回传 decisions[ id ] = merge|skip） */
+  id: string;
+  label: string;
+  /** 附注（如源/目标条目数、星标数等展示信息） */
+  detail?: string;
+  before?: string;
+  after?: string;
+  /** 是否默认勾选应用（默认 true） */
+  apply?: boolean;
+}
+
+/** 宿主受控写操作（hostOps 结果；需 feeds:write） */
+export type HostOp =
+  | { op: "feed.updateUrl"; feedId: string; url: string }
+  | { op: "feed.merge"; sourceFeedId: string; targetFeedId: string };
+
+/** 动作结果联合（§4.2）：宿主按 kind 分派渲染 */
+export type ActionResponse =
+  | { kind: "toast"; message: string; level?: "success" | "error" | "info" }
+  | { kind: "inline"; message: string; level?: "success" | "error" | "info" }
+  | { kind: "dialog"; title: string; body: string; danger?: boolean }
+  | {
+      kind: "qr";
+      /** 二维码图片（data URL 或图床 URL）；兼容旧字段 `url`（宿主解析时回退） */
+      image: string;
+      /** 二维码过期时间（epoch 毫秒，可选；宿主可用于提前停轮询） */
+      expiresAt?: number;
+      poll: QrPoll;
+      statusMap?: QrStatusMap;
+      message?: string;
+      /** 首屏动作也可直接带安全验证跳转地址。 */
+      redirect?: string;
+    }
+  | { kind: "preview"; title?: string; rows: PreviewRow[]; diff?: DiffBlock[] }
+  | { kind: "review"; title?: string; rows: ReviewRow[]; submitAction?: string | SettingsAction }
+  | { kind: "hostOps"; ops?: HostOp[]; ok?: boolean; applied?: number; errors?: string[] }
+  | { kind: "files"; files: { filename: string; content: string }[] }
+  /**
+   * K0 · F1：宿主不认识的结果类型（`kind` 不在白名单里）。
+   *
+   * 以前这里会降级成「把 payload 的 JSON 原文当 inline 文本吐出来」—— 那等于把插件的
+   * 内部结构原样摊给用户看（也可能很长 / 很怪）。现在宿主只说人话：
+   * 「插件返回了宿主不认识的结果类型 <kind>」，**不渲染任何插件内容**。
+   */
+  | { kind: "unknown"; kindName: string };
+
+/** 异步任务状态（P4-3）：与后端 sdk/plugin/task.go 状态机一致。 */
+export type PluginTaskStatus =
+  | "queued"
+  | "running"
+  | "done"
+  | "failed"
+  | "cancelled";
+
+/** 一条后台任务的对外状态（P4-3）。 */
+export interface PluginTask {
+  id: string;
+  pluginId: string;
+  handler: string;
+  status: PluginTaskStatus;
+  progress: number;
+  output?: unknown;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 一个 Provider 选项（P4-4）。 */
+export interface PluginProvider {
+  kind: string;
+  pluginId: string;
+  id: string;
+  label: string;
+  fields?: unknown[];
+  caps?: string[];
+  order: number;
+  selected: boolean;
+}

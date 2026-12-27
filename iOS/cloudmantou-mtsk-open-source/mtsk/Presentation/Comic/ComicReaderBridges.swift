@@ -13,6 +13,9 @@ import UIKit
     weak var session: ComicReaderViewModel?
     @ObservedObject var settings: ComicReaderSettings
     @Binding var isChromeVisible: Bool
+    var comicBackgroundSystemIsDark: Bool = false
+    /// 底栏状态行所在高度（自屏幕底边起算，含安全区）：引擎据此判断浮层文字该用亮字还是暗字。
+    var statusProbeBottomInset: CGFloat = 0
     var onTapCenter: () -> Void
     /// 菜单显示时开始滑动：收起菜单，滚动照常进行。
     var onSwipeWhileChromeVisible: () -> Void
@@ -43,6 +46,9 @@ import UIKit
         engine.prefetchingEnabled = settings.prefetchingEnabled
         engine.fastScrollEnabled = settings.fastScroll
         engine.chapterHeaderStyle = settings.chapterHeaderStyle
+        engine.comicBackground = settings.comicBackground
+        engine.comicBackgroundSystemIsDark = comicBackgroundSystemIsDark
+        engine.statusProbeBottomInset = statusProbeBottomInset
     }
 
     func makeCoordinator() -> Coordinator {
@@ -78,9 +84,10 @@ import UIKit
             )
 
             let didKeyChange = (key != loadedChapterKey)
-            // 阅读进度跨章不等于内容变更。显式导航仍须重建连续区间，
-            // 因为同一窗口中可能隔着尚未加载的章节。
-            if didKeyChange || session.programmaticNavigationTarget != nil {
+            // 阅读进度跨章不等于内容变更；签名里已含未加载章节的占位，同一窗口隔着
+            // 空章的缺口不会漏，所以只在签名真的变了才重建连续区间。同章拖动进度条
+            // 只是位置变化，重建会丢掉行高和已上屏的图，看着就是从白屏重新加载。
+            if didKeyChange {
                 loadedChapterKey = key
                 engine.reload(rows: Self.scrollRows(for: session), forNavigation: session.programmaticNavigationTarget != nil)
             }
@@ -136,9 +143,13 @@ import UIKit
 @MainActor struct ComicPageBridgeView: UIViewControllerRepresentable {
     weak var session: ComicReaderViewModel?
     @Binding var isChromeVisible: Bool
-    /// 日漫模式（右左）与页间隔来自翻页方式；变更由上层 `.id` 重建引擎。
+    /// 反转翻页方向与卡片模式来自漫画设置，变更由上层 `.id` 重建引擎；背景色原地刷新。
     var isRightToLeft: Bool = false
-    var hasPageGap: Bool = false
+    var isCardMode: Bool = false
+    var comicBackground: ComicBackgroundColor = .system
+    var comicBackgroundSystemIsDark: Bool = false
+    /// 底栏状态行所在高度（自屏幕底边起算，含安全区）：引擎据此判断浮层文字该用亮字还是暗字。
+    var statusProbeBottomInset: CGFloat = 0
     var onTapCenter: () -> Void
     /// 菜单显示时开始滑动翻页：收起菜单，翻页照常进行。
     var onSwipeWhileChromeVisible: () -> Void
@@ -160,7 +171,10 @@ import UIKit
         engine.session = session
         engine.isChromeVisible = isChromeVisible
         engine.isRightToLeft = isRightToLeft
-        engine.hasPageGap = hasPageGap
+        engine.isCardMode = isCardMode
+        engine.comicBackground = comicBackground
+        engine.comicBackgroundSystemIsDark = comicBackgroundSystemIsDark
+        engine.statusProbeBottomInset = statusProbeBottomInset
     }
 
     func makeCoordinator() -> Coordinator {

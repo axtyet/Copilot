@@ -6,6 +6,7 @@ import type {
   FavoriteSyncResult,
   SiteCookieAccount,
 } from "@/types/favorites";
+import type { PluginLoginAction } from "@/plugins/types";
 
 const mockState = vi.hoisted(() => ({
   statusSources: [] as FavoriteSourceStatus[],
@@ -15,7 +16,16 @@ const mockState = vi.hoisted(() => ({
   addPublic: vi.fn(),
   deletePublic: vi.fn(),
   deleteAccount: vi.fn(),
+  saveCredential: vi.fn(),
   showToast: vi.fn(),
+  loginActions: [] as PluginLoginAction[],
+  invokePluginAction: vi.fn(),
+  fetchLoginActions: vi.fn(),
+  getSiteCredential: vi.fn(),
+  invalidateQueries: vi.fn(),
+  clipboardWrite: vi.fn(),
+  fields: undefined as Record<string, string> | undefined,
+  legacyCookie: "",
 }));
 
 vi.mock("react-i18next", () => ({
@@ -47,27 +57,60 @@ vi.mock("@/hooks/useFavorites", () => ({
     mutateAsync: mockState.deleteAccount,
     isPending: false,
   }),
-  useSaveSiteCredential: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useSaveSiteCredential: () => ({
+    mutateAsync: mockState.saveCredential,
+    isPending: false,
+  }),
   useSiteCredential: () => ({
-    data: { site: "bilibili", cookie: "", configured: true, accounts: mockState.accounts },
+    data: {
+      site: "bilibili",
+      cookie: mockState.legacyCookie,
+      fields: mockState.fields,
+      configured: true,
+      accounts: mockState.accounts,
+    },
     isLoading: false,
   }),
 }));
 
 vi.mock("@/plugins/api", () => ({
-  createBilibiliLoginQRCode: vi.fn(),
-  createZhihuLoginQRCode: vi.fn(),
-  pollBilibiliLoginStatus: vi.fn(),
-  pollZhihuLoginStatus: vi.fn(),
-  resumeZhihuLoginQRCode: vi.fn(),
+  fetchPluginLoginActions: mockState.fetchLoginActions,
+  invokePluginAction: mockState.invokePluginAction,
 }));
 
-vi.mock("@/components/zhihu/ZhihuVerifyPanel", () => ({
-  ZhihuVerifyPanel: () => null,
+vi.mock("@/plugins/useLoginActions", () => ({
+  usePluginLoginActions: () => mockState.loginActions,
 }));
+
+vi.mock("@/plugins/QrLoginModal", () => ({
+  QrLoginModal: (props: {
+    pluginId: string;
+    image: string;
+    onClose: () => void;
+    onSuccess: () => void;
+    onRetry: () => void;
+  }) => (
+    <div data-testid="qr-login-modal" data-plugin-id={props.pluginId} data-image={props.image}>
+      <button type="button" data-testid="qr-success" onClick={props.onSuccess}>
+        success
+      </button>
+      <button type="button" data-testid="qr-retry" onClick={props.onRetry}>
+        retry
+      </button>
+      <button type="button" data-testid="qr-close" onClick={props.onClose}>
+        close
+      </button>
+    </div>
+  ),
+}));
+
+vi.mock("@tanstack/react-query", () => ({
+  useQueryClient: () => ({ invalidateQueries: mockState.invalidateQueries }),
+}));
+
 
 vi.mock("@/api", () => ({
-  getSiteCredential: vi.fn(),
+  getSiteCredential: mockState.getSiteCredential,
 }));
 
 vi.mock("@/stores/toast-store", () => ({
@@ -95,7 +138,6 @@ beforeEach(() => {
       name: "B站",
       configured: true,
       count: 3,
-      supportsQrLogin: true,
       supportsPublic: true,
       cookieCount: 2,
       publicCount: 2,
@@ -140,7 +182,22 @@ beforeEach(() => {
   ];
   mockState.syncAccount.mockReset();
   mockState.addPublic.mockReset();
+  mockState.deletePublic.mockReset();
+  mockState.deleteAccount.mockReset();
+  mockState.saveCredential.mockReset();
   mockState.showToast.mockReset();
+  mockState.invokePluginAction.mockReset();
+  mockState.fetchLoginActions.mockReset();
+  mockState.getSiteCredential.mockReset();
+  mockState.invalidateQueries.mockReset();
+  mockState.clipboardWrite.mockReset();
+  mockState.loginActions = [];
+  mockState.fields = undefined;
+  mockState.legacyCookie = "";
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: mockState.clipboardWrite },
+  });
 });
 
 afterEach(() => {
@@ -313,6 +370,240 @@ describe("FavoritesSourcesDialog 账号独立刷新", () => {
     );
     await waitFor(() =>
       expect(mockState.showToast).toHaveBeenCalledWith("favorites.account_refreshed"),
+    );
+  });
+});
+describe("插件扫码登录动作（S1 通用登录动作）", () => {
+  const qrStart = () => ({
+    kind: "qr",
+    payload: { image: "data:image/png;base64,AAAA", poll: { actionId: "login.poll" } },
+  });
+
+  it("没有可用登录动作时不显示扫码按钮，Cookie 粘贴回退保留", () => {
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+    expect(screen.queryByTestId("qr-login-bilibili")).toBeNull();
+    expect(screen.getByText("favorites.save_cookie")).toBeTruthy();
+  });
+
+  it("匹配到动作：点击拉起扫码弹窗，成功后刷新站点凭证与状态", async () => {
+    mockState.loginActions = [
+      {
+        pluginId: "site-login",
+        pluginName: "站点登录",
+        action: "login.start",
+        label: "扫码登录",
+        site: "bilibili",
+        pollAction: "login.poll",
+      },
+    ];
+    mockState.invokePluginAction.mockResolvedValue(qrStart());
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+
+    fireEvent.click(screen.getByTestId("qr-login-bilibili"));
+    await waitFor(() =>
+      expect(mockState.invokePluginAction).toHaveBeenCalledWith("site-login", "login.start", {
+        surface: "settings.section",
+        selection: {},
+        params: {},
+      }),
+    );
+    const modal = await screen.findByTestId("qr-login-modal");
+    expect(modal.getAttribute("data-plugin-id")).toBe("site-login");
+    expect(modal.getAttribute("data-image")).toBe("data:image/png;base64,AAAA");
+
+    fireEvent.click(screen.getByTestId("qr-success"));
+    await waitFor(() =>
+      expect(mockState.invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ["site-credentials", "bilibili"],
+      }),
+    );
+    expect(mockState.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ["favorites", "status"],
+    });
+    expect(mockState.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ["pluginSettings"],
+    });
+    expect(mockState.showToast).toHaveBeenCalledWith("favorites.login_success");
+  });
+
+  it("重试：过期后点刷新会重新拉起首动作", async () => {
+    mockState.loginActions = [
+      { pluginId: "site-login", pluginName: "站点登录", action: "login.start", site: "bilibili" },
+    ];
+    mockState.invokePluginAction.mockResolvedValue(qrStart());
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+
+    fireEvent.click(await screen.findByTestId("qr-login-bilibili"));
+    await screen.findByTestId("qr-login-modal");
+
+    fireEvent.click(screen.getByTestId("qr-retry"));
+    await waitFor(() => expect(mockState.invokePluginAction).toHaveBeenCalledTimes(2));
+    expect(mockState.invokePluginAction).toHaveBeenLastCalledWith("site-login", "login.start", {
+      surface: "settings.section",
+      selection: {},
+      params: {},
+    });
+  });
+
+  it("首动作抛错：toast 报错，不弹窗", async () => {
+    mockState.loginActions = [
+      { pluginId: "site-login", pluginName: "站点登录", action: "login.start", site: "bilibili" },
+    ];
+    mockState.invokePluginAction.mockRejectedValue(new Error("permission denied"));
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+
+    fireEvent.click(screen.getByTestId("qr-login-bilibili"));
+    await waitFor(() => expect(mockState.showToast).toHaveBeenCalledWith("permission denied"));
+    expect(screen.queryByTestId("qr-login-modal")).toBeNull();
+  });
+
+  it("首动作返回非 qr 结果：toast 报错，不弹窗", async () => {
+    mockState.loginActions = [
+      { pluginId: "site-login", pluginName: "站点登录", action: "login.start", site: "bilibili" },
+    ];
+    mockState.invokePluginAction.mockResolvedValue({ kind: "toast", payload: { message: "hi" } });
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+
+    fireEvent.click(screen.getByTestId("qr-login-bilibili"));
+    await waitFor(() => expect(screen.queryByTestId("qr-login-modal")).toBeNull());
+    expect(mockState.showToast).toHaveBeenCalledWith("plugins.schema_action_failed");
+  });
+
+  it("动作站点不匹配来源时不显示按钮（宿主零站点硬编码）", () => {
+    mockState.loginActions = [
+      { pluginId: "site-login", pluginName: "站点登录", action: "login.start", site: "zhihu" },
+    ];
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+    expect(screen.queryByTestId("qr-login-bilibili")).toBeNull();
+  });
+
+  it("取消/关闭弹窗：停止轮询且不落凭证，弹窗关闭后可再次拉起", async () => {
+    mockState.loginActions = [
+      { pluginId: "site-login", pluginName: "站点登录", action: "login.start", site: "bilibili" },
+    ];
+    mockState.invokePluginAction.mockResolvedValue(qrStart());
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+
+    fireEvent.click(await screen.findByTestId("qr-login-bilibili"));
+    await screen.findByTestId("qr-login-modal");
+
+    fireEvent.click(screen.getByTestId("qr-close"));
+    await waitFor(() => expect(screen.queryByTestId("qr-login-modal")).toBeNull());
+    expect(mockState.showToast).not.toHaveBeenCalledWith("favorites.login_success");
+
+    // 关闭后可再次拉起首动作
+    fireEvent.click(screen.getByTestId("qr-login-bilibili"));
+    await waitFor(() => expect(mockState.invokePluginAction).toHaveBeenCalledTimes(2));
+  });
+
+  const threeUnconfiguredSources = (): FavoriteSourceStatus[] => [
+    { source: "bilibili", name: "B站", configured: false, count: 3, supportsPublic: true, cookieCount: 0, publicCount: 0 },
+    { source: "zhihu", name: "知乎", configured: false, count: 1, supportsPublic: true, cookieCount: 0, publicCount: 0 },
+    { source: "x", name: "X", configured: false, count: 0, supportsPublic: false, cookieCount: 0, publicCount: 0 },
+  ];
+
+  it("B站/知乎/X 三张卡片在无登录动作时都正常渲染，不出现扫码按钮，Cookie 保存路径不受影响", async () => {
+    mockState.statusSources = threeUnconfiguredSources();
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+
+    expect(screen.getByTestId("favorite-source-bilibili")).toBeTruthy();
+    expect(screen.getByTestId("favorite-source-zhihu")).toBeTruthy();
+    expect(screen.getByTestId("favorite-source-x")).toBeTruthy();
+    expect(screen.queryByTestId("qr-login-bilibili")).toBeNull();
+    expect(screen.queryByTestId("qr-login-zhihu")).toBeNull();
+    expect(screen.queryByTestId("qr-login-x")).toBeNull();
+
+    // Cookie 输入框与保存按钮仍在；粘贴后走统一站点凭证保存，不报错。
+    const biliCard = screen.getByTestId("favorite-source-bilibili");
+    fireEvent.change(within(biliCard).getByLabelText("favorites.cookie_input_label"), {
+      target: { value: "SESSDATA=abc123" },
+    });
+    fireEvent.click(within(biliCard).getByText("favorites.save_cookie"));
+    expect(mockState.showToast).not.toHaveBeenCalledWith("favorites.cookie_save_failed");
+    await waitFor(() =>
+      expect(mockState.saveCredential).toHaveBeenCalledWith({
+        site: "bilibili",
+        cookie: "SESSDATA=abc123",
+      }),
+    );
+  });
+
+  it("动作按站点挂载：B站/知乎出现扫码按钮，X 不出现", () => {
+    mockState.statusSources = threeUnconfiguredSources();
+    mockState.loginActions = [
+      { pluginId: "bilicomments", pluginName: "B站评论", action: "login.start", label: "扫码登录", site: "bilibili", pollAction: "login.poll" },
+      { pluginId: "zhihucomments", pluginName: "知乎评论", action: "login.start", label: "扫码登录", site: "zhihu", pollAction: "login.poll" },
+    ];
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+
+    expect(screen.getByTestId("qr-login-bilibili")).toBeTruthy();
+    expect(screen.getByTestId("qr-login-zhihu")).toBeTruthy();
+    expect(screen.queryByTestId("qr-login-x")).toBeNull();
+  });
+});
+
+describe("站点凭证 fields 字段表消费", () => {
+  beforeEach(() => {
+    mockState.accounts = [];
+  });
+
+  it("复制优先读 fields.cookie，不回退旧顶层 cookie", async () => {
+    mockState.fields = { cookie: "FIELD_COOKIE", extra: "keep-me" };
+    mockState.legacyCookie = "LEGACY_COOKIE";
+    mockState.getSiteCredential.mockResolvedValue({
+      site: "bilibili",
+      cookie: "LEGACY_COOKIE",
+      fields: { cookie: "FIELD_COOKIE", extra: "keep-me" },
+      configured: true,
+      accounts: [],
+    });
+
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+    fireEvent.click(screen.getByLabelText("actions.copy"));
+
+    await waitFor(() =>
+      expect(mockState.clipboardWrite).toHaveBeenCalledWith("FIELD_COOKIE"),
+    );
+    expect(mockState.clipboardWrite).not.toHaveBeenCalledWith("LEGACY_COOKIE");
+  });
+
+  it("响应没有 fields 时回退旧顶层 cookie", async () => {
+    mockState.legacyCookie = "LEGACY_COOKIE";
+    mockState.getSiteCredential.mockResolvedValue({
+      site: "bilibili",
+      cookie: "LEGACY_COOKIE",
+      configured: true,
+      accounts: [],
+    });
+
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+    fireEvent.click(screen.getByLabelText("actions.copy"));
+
+    await waitFor(() =>
+      expect(mockState.clipboardWrite).toHaveBeenCalledWith("LEGACY_COOKIE"),
+    );
+  });
+
+  it("保存 Cookie 只提交 cookie 字段，不回传其它字段（后端保留其余字段）", async () => {
+    mockState.saveCredential.mockResolvedValue({
+      site: "bilibili",
+      cookie: "NEW_COOKIE",
+      fields: { cookie: "NEW_COOKIE", extra: "keep-me" },
+      configured: true,
+      accounts: [],
+    });
+
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+    fireEvent.change(screen.getByLabelText("favorites.cookie_input_label"), {
+      target: { value: "NEW_COOKIE" },
+    });
+    fireEvent.click(screen.getByText("favorites.save_cookie"));
+
+    await waitFor(() =>
+      expect(mockState.saveCredential).toHaveBeenCalledWith({
+        site: "bilibili",
+        cookie: "NEW_COOKIE",
+      }),
     );
   });
 });

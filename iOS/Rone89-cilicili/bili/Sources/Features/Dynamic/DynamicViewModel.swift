@@ -728,6 +728,12 @@ nonisolated enum DynamicVisibleDetailPrewarmPolicy {
     func filteredCurrentItems() -> [DynamicFeedItem] {
         contentFilter.filtered(rawItems.filter { feedKind.includes($0) })
     }
+    func removeDynamic(id: String) -> [DynamicFeedItem] {
+        let beforeCount = rawItems.count
+        rawItems.removeAll { $0.idStr == id }
+        guard rawItems.count != beforeCount else { return filteredCurrentItems() }
+        return filteredCurrentItems()
+    }
     func refreshTopUploaderStripItems(setItems: @escaping ([DynamicTopUploaderStripItem]) -> Void) {
         topUploaderStripTask?.cancel()
         topUploaderStripTask = Task { [api] in
@@ -857,6 +863,7 @@ nonisolated enum DynamicVisibleDetailPrewarmPolicy {
     @Published private(set) var topUploaderStripRevision = 0
     private let lifecycleCoordinator: DynamicFeedLifecycleCoordinator
     private var filterCancellable: AnyCancellable?
+    private var deletionCancellable: AnyCancellable?
     private var loadRequestRevision = 0
     private(set) var loadAdmission = FeedLoadAdmission()
     private var cachedInitialRefreshTask, activeRefreshTask: Task<Void, Never>?
@@ -877,6 +884,20 @@ nonisolated enum DynamicVisibleDetailPrewarmPolicy {
         ).combineLatest(libraryStore.$blockedDynamicKeywords).removeDuplicates { lhs, rhs in
             lhs.0.0 == rhs.0.0 && lhs.0.1 == rhs.0.1 && lhs.0.2 == rhs.0.2 && lhs.1 == rhs.1
         }.dropFirst().sink { [weak self] _ in self?.items = self?.lifecycleCoordinator.filteredCurrentItems() ?? [] }
+        deletionCancellable = NotificationCenter.default.publisher(for: .biliDynamicDidDelete)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] notification in
+                guard let self, let deletedID = DynamicMutationBroadcast.deletedDynamicID(from: notification) else {
+                    return
+                }
+                self.removeDynamicLocally(id: deletedID)
+            }
+    }
+    func removeDynamicLocally(id: String) {
+        let updated = lifecycleCoordinator.removeDynamic(id: id)
+        if items.contains(where: { $0.idStr == id }) || updated.count != items.count {
+            items = updated
+        }
     }
     deinit {
         cachedInitialRefreshTask?.cancel()
@@ -961,7 +982,7 @@ nonisolated enum DynamicVisibleDetailPrewarmPolicy {
         await task.value
     }
     func loadMoreIfNeeded(current item: DynamicFeedItem?) async {
-        guard let item, let index = items.lastIndex(where: { $0.id == item.id }), index >= max(0, items.count - 4)
+        guard let item, FeedPaginationWindow(4).contains(item, in: items)
         else { return }
         await loadMore()
     }
@@ -1043,9 +1064,7 @@ nonisolated enum DynamicVisibleDetailPrewarmPolicy {
 
 @MainActor final class DynamicViewModelHolder: ObservableObject {
     @Published var viewModel: DynamicViewModel?
-    private var cancellable: AnyCancellable?
-    private var snapshotRefreshTask: Task<Void, Never>?
-    private var lastSnapshot: DynamicRenderSnapshot?
+    private var observation: RenderSnapshotObserver<DynamicRenderSnapshot>?
     private var viewModels: [DynamicFeedQuery: DynamicViewModel] = [:]
     private var recentUPQueries: [DynamicFeedQuery] = []
     var topUploaderStripViewModel: DynamicViewModel? { viewModels[DynamicFeedQuery(kind: .all)] }
@@ -1060,11 +1079,8 @@ nonisolated enum DynamicVisibleDetailPrewarmPolicy {
         }
     }
     func reconfigure(api: BiliAPIClient, libraryStore: LibraryStore, sessionStore: SessionStore) {
-        snapshotRefreshTask?.cancel()
-        snapshotRefreshTask = nil
-        cancellable = nil
+        observation = nil
         viewModel = nil
-        lastSnapshot = nil
         viewModels.values.forEach { $0.invalidateAccount() }
         viewModels.removeAll()
         recentUPQueries = []
@@ -1076,9 +1092,7 @@ nonisolated enum DynamicVisibleDetailPrewarmPolicy {
     ) {
         let query = DynamicFeedQuery(kind: kind, hostMID: hostMID)
         guard kind != .up || (hostMID ?? 0) > 0, viewModel?.query != query else { return }
-        snapshotRefreshTask?.cancel()
-        snapshotRefreshTask = nil
-        cancellable = nil
+        observation = nil
         let model =
             viewModels[query]
             ?? DynamicViewModel(
@@ -1095,22 +1109,13 @@ nonisolated enum DynamicVisibleDetailPrewarmPolicy {
     private func observe(_ viewModel: DynamicViewModel) {
         viewModels[viewModel.query] = viewModel
         self.viewModel = viewModel
-        lastSnapshot = DynamicRenderSnapshot(viewModel)
-        cancellable = viewModel.objectWillChange.sink { [weak self] _ in self?.scheduleSnapshotRefresh(for: viewModel) }
-    }
-    private func scheduleSnapshotRefresh(for viewModel: DynamicViewModel) {
-        guard snapshotRefreshTask == nil else { return }
-        snapshotRefreshTask = Task { @MainActor [weak self, weak viewModel] in
-            try? await Task.sleep(nanoseconds: 16_000_000)
-            guard let self, let viewModel, !Task.isCancelled else { return }
-            self.snapshotRefreshTask = nil
-            let snapshot = DynamicRenderSnapshot(viewModel)
-            guard snapshot != self.lastSnapshot else { return }
-            self.lastSnapshot = snapshot
+        observation = RenderSnapshotObserver(
+            viewModel, delay: .milliseconds(16), snapshot: DynamicRenderSnapshot.init
+        ) { [weak self] source in
+            guard let self, self.viewModel === source else { return }
             self.objectWillChange.send()
         }
     }
-    deinit { snapshotRefreshTask?.cancel() }
 }
 
 private struct DynamicRenderSnapshot: Equatable {

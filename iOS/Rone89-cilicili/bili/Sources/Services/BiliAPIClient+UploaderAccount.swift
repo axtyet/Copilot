@@ -430,6 +430,59 @@ extension BiliAPIClient {
         }
         throw BiliAPIError.missingSESSDATA
     }
+    func fetchUploaderViewerRelations(mids: [Int]) async throws -> [Int: Bool] {
+        var seen = Set<Int>()
+        let validMIDs = mids.filter { $0 > 0 && seen.insert($0).inserted }
+        guard !validMIDs.isEmpty else { return [:] }
+        let snapshot = await uploaderProfileRequestContext()
+        let fids = validMIDs.map(String.init).joined(separator: ",")
+        let refererMID = validMIDs[0]
+        if snapshot.isLoggedIn, !snapshot.cookieHeader.isEmpty {
+            do {
+                let raw: [String: UploaderViewerRelation] = try await getPayload(
+                    path: "/x/relation/relations",
+                    query: ["fids": fids],
+                    referer: "https://space.bilibili.com/\(refererMID)",
+                    userAgent: Self.webUserAgent,
+                    cookieHeader: snapshot.cookieHeader,
+                    cachePolicy: .reloadIgnoringLocalCacheData)
+                var resolved: [Int: Bool] = Dictionary(uniqueKeysWithValues: validMIDs.map { ($0, false) })
+                for (key, relation) in raw {
+                    if let mid = Int(key), mid > 0 {
+                        resolved[mid] = relation.following == true
+                    }
+                }
+                return resolved
+            } catch {
+                if snapshot.appAccessKey?.isEmpty != false { throw error }
+            }
+        }
+        if let accessKey = snapshot.appAccessKey, !accessKey.isEmpty {
+            let profile = BiliAppSigner.Profile.androidLogin
+            let query = BiliAppSigner.sign(
+                [
+                    "access_key": accessKey, "build": profile.build, "c_locale": "zh_CN", "channel": profile.channel,
+                    "fids": fids, "mobi_app": profile.mobiApp, "platform": profile.platform, "s_locale": "zh_CN",
+                    "statistics": profile.statistics,
+                ], profile: profile)
+            let raw: [String: UploaderViewerRelation] = try await getPayload(
+                path: "/x/relation/relations",
+                query: query,
+                referer: "https://space.bilibili.com/\(refererMID)",
+                userAgent: profile.userAgent,
+                cookieHeader: snapshot.cookieHeader,
+                additionalHeaders: Self.uploaderAppHeaders(cookieHeader: snapshot.cookieHeader, profile: profile),
+                cachePolicy: .reloadIgnoringLocalCacheData)
+            var resolved: [Int: Bool] = Dictionary(uniqueKeysWithValues: validMIDs.map { ($0, false) })
+            for (key, relation) in raw {
+                if let mid = Int(key), mid > 0 {
+                    resolved[mid] = relation.following == true
+                }
+            }
+            return resolved
+        }
+        throw BiliAPIError.missingSESSDATA
+    }
     private struct UploaderInitialStats {
         var mid: Int?
         var name, face, sign: String?
@@ -533,7 +586,7 @@ extension BiliAPIClient {
         try Task.checkCancellation()
         let current = await MainActor.run { UploaderSpaceRequestIdentity(self.requestSnapshot()) }
         guard mid > 0, UploaderSpaceRequestIdentity(snapshot) == current else { throw BiliAPIError.missingPayload }
-        return snapshot.isLoggedIn && snapshot.isAccountPurposeEnabled && !snapshot.guestModeEnabled
+        return snapshot.isLoggedIn && snapshot.allowsUploaderCredentials
             ? snapshot.cookieHeader : snapshot.anonymousCookieHeader
     }
     func fetchSpaceFavoriteFolders(mid: Int, snapshot: RequestSnapshot) async throws -> UploaderSpaceFavoriteGroup {
@@ -583,7 +636,7 @@ extension BiliAPIClient {
         var fields = ["build": profile.build, "version": profile.appVersion, "c_locale": "zh_CN", "s_locale": "zh_CN",
             "channel": profile.channel, "mobi_app": profile.mobiApp, "platform": profile.platform,
             "statistics": profile.statistics, "vmid": String(mid)]
-        let usesAccount = snapshot.isLoggedIn
+        let usesAccount = snapshot.isLoggedIn && snapshot.allowsUploaderCredentials
         if usesAccount, let accessKey = snapshot.appAccessKey, !accessKey.isEmpty { fields["access_key"] = accessKey }
         let cookie = usesAccount ? snapshot.cookieHeader : snapshot.anonymousCookieHeader
         let overview: UploaderSpaceOverview = try await getPayload(
@@ -856,14 +909,14 @@ extension BiliAPIClient {
             referer: "https://www.bilibili.com/video/av\(aid)", cookieHeader: context.cookieHeader)
     }
     func fetchAccountWatchLater() async throws -> [AccountVideoEntry] {
-        let snapshot = await requestSnapshot(purpose: .historyRead)
+        let snapshot = requestSnapshot(purpose: .historyRead)
         guard snapshot.isLoggedIn else { throw BiliAPIError.missingSESSDATA }
         let response: BiliResponse<DynamicJSONValue> = try await get(
             base: baseURL, path: "/x/v2/history/toview", query: [:], cookieHeader: snapshot.cookieHeader,
             cachePolicy: .reloadIgnoringLocalCacheData)
         try response.checkCode()
         let entries = response.payload?.accountVideoEntries ?? []
-        let latest = await requestSnapshot(purpose: .historyRead)
+        let latest = requestSnapshot(purpose: .historyRead)
         if latest.isLoggedIn, latest.currentUserMID == snapshot.currentUserMID,
             latest.playbackCredentialVersion == snapshot.playbackCredentialVersion,
             latest.cookieHeader == snapshot.cookieHeader {
@@ -917,7 +970,7 @@ extension BiliAPIClient {
             guard folderID > 0, UploaderSpaceRequestIdentity(snapshot) == current else {
                 throw BiliAPIError.missingPayload
             }
-            cookieHeader = snapshot.isLoggedIn && snapshot.isAccountPurposeEnabled && !snapshot.guestModeEnabled
+            cookieHeader = snapshot.isLoggedIn && snapshot.allowsUploaderCredentials
                 ? snapshot.cookieHeader : snapshot.anonymousCookieHeader
         } else {
             let context = await accountLibraryRequestContext(purpose: .interaction)
@@ -971,13 +1024,13 @@ extension BiliAPIClient {
         }
     }
     nonisolated func libraryManagementContext(purpose: BiliAccountPurpose) async throws -> LibraryManagementContext {
-        let snapshot = await requestSnapshot(purpose: purpose)
+        let snapshot = requestSnapshot(purpose: purpose)
         guard snapshot.isLoggedIn, snapshot.currentUserMID != nil else { throw BiliAPIError.missingSESSDATA }
         guard snapshot.csrfToken?.isEmpty == false else { throw BiliAPIError.missingCSRF }
         return LibraryManagementContext(purpose: purpose, snapshot: snapshot)
     }
     nonisolated func isCurrentLibraryContext(_ context: LibraryManagementContext) async -> Bool {
-        let current = await requestSnapshot(purpose: context.purpose)
+        let current = requestSnapshot(purpose: context.purpose)
         return current.isLoggedIn && current.currentUserMID == context.snapshot.currentUserMID
             && current.playbackCredentialVersion == context.snapshot.playbackCredentialVersion
             && current.cookieHeader == context.snapshot.cookieHeader

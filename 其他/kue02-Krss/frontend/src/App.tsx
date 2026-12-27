@@ -37,10 +37,13 @@ import {
 import { PictureMasonry, Lightbox } from "@/components/picture-masonry";
 import { VideoGrid, VideoDetail } from "@/components/video";
 import { MiniVideoPlayer } from "@/components/video/MiniVideoPlayer";
+import { VideoStageProvider } from "@/components/video/video-stage";
 import { PodcastList, PodcastDetail, MiniPodcastPlayer } from "@/components/podcast";
 import { RecommendedDetail } from "@/components/recommend/RecommendedDetail";
 import { MobileTabBar } from "@/components/mobile/MobileTabBar";
 import { MobileEntryContentSwitch } from "@/components/mobile/MobileEntryContentSwitch";
+import { MobileEntryPager } from "@/components/mobile/MobileEntryPager";
+import { applyMobileSwipeBackVisual } from "@/components/mobile/mobile-swipe-back-visual";
 import {
   applyMobileTabTap,
   getMobileListScrollTop,
@@ -64,6 +67,8 @@ import { FavoritesList } from "@/components/favorites/FavoritesList";
 import { FavoritesDetail } from "@/components/favorites/FavoritesDetail";
 import { FavoritesSourcesDialog } from "@/components/favorites/FavoritesSourcesDialog";
 import { PluginActionDialog } from "@/plugins/PluginSlot";
+import { AreaHostDialog } from "@/plugins/AreaHost";
+import { EntryViewOptionsPanel } from "@/components/entry-list/EntryViewOptions";
 import { PluginViewOutlet } from "@/plugins/PluginViewPane";
 import { usePluginViewRoute } from "@/plugins/usePluginViewRoute";
 import { SettingsModal, ProfileModal } from "@/components/settings";
@@ -87,13 +92,18 @@ import {
   shortcutsHelp,
   useShortcutsHelpOpen,
 } from "@/stores/shortcuts-store";
-import { useSelection, selectionToParams } from "@/hooks/useSelection";
+import {
+  useSelection,
+  buildMarkAllReadParams,
+} from "@/hooks/useSelection";
+import { useFilterViewStore } from "@/stores/filter-view-store";
 import { useFavoriteCount } from "@/hooks/useFavorites";
 import { useMarkAllAsRead, useEntry } from "@/hooks/useEntries";
 import { useMobileLayout } from "@/hooks/useMobileLayout";
 import { useMobileDocumentScrollMode } from "@/hooks/useMobileDocumentScrollMode";
 import { useAuth } from "@/hooks/useAuth";
 import { useFeeds } from "@/hooks/useFeeds";
+import { useVideoPlayerStore } from "@/stores/video-player-store";
 import { useFolders } from "@/hooks/useFolders";
 import { useAppearanceSettings } from "@/hooks/useAppearanceSettings";
 import { useTitle, buildTitle } from "@/hooks/useTitle";
@@ -242,7 +252,6 @@ function AuthenticatedApp() {
     selectAll,
     selectFeed,
     selectFolder,
-    selectStarred,
     selectFavorites,
     selectFavorite,
     selectedEntryId,
@@ -250,6 +259,8 @@ function AuthenticatedApp() {
     unreadOnly,
     toggleUnreadOnly,
     contentType,
+    toggleStarred,
+    toggleStarredAll,
   } = useSelection();
 
   /**
@@ -354,6 +365,19 @@ function AuthenticatedApp() {
   // Dynamic title management
   const { t } = useTranslation();
   const { data: feeds = [] } = useFeeds();
+  // 冷启时 feeds 晚于播放会话到达：按会话的 feedId 补写订阅标题 / 图标，小窗来源行不空白。
+  const sessionFeedId = useVideoPlayerStore((s) => s.session?.feedId ?? null);
+  const sessionEntryIdForFeed = useVideoPlayerStore(
+    (s) => s.session?.entryId ?? null,
+  );
+  useEffect(() => {
+    if (!sessionFeedId || !sessionEntryIdForFeed) return;
+    const feed = feeds.find((item) => item.id === sessionFeedId);
+    if (!feed) return;
+    useVideoPlayerStore
+      .getState()
+      .setFeedMeta(feed.title?.trim() || "", feed.iconPath, sessionEntryIdForFeed);
+  }, [feeds, sessionFeedId, sessionEntryIdForFeed]);
   const { data: folders = [] } = useFolders();
   const { data: appearanceSettings, isLoading: isAppearanceLoading } =
     useAppearanceSettings();
@@ -387,13 +411,12 @@ function AuthenticatedApp() {
   useTitle(title);
 
   /**
-   * 12-6：星标视图下切换「只查看当前视图」（只看当前内容类型的星标）。
-   * 侧栏那一档已按 20-2 收敛掉，现在只剩中栏列表头那个图标按钮走这里。
+   * 星标漏斗：开启 = 只看当前条目列表范围的星标；关闭 = 全部星标（全局）。
+   * 走第二栏列表头那个图标按钮。
    */
   const handleToggleStarredViewOnly = useCallback(() => {
-    if (selection.type !== "starred") return;
-    selectStarred({ replace: true }, !selection.viewOnly);
-  }, [selectStarred, selection]);
+    toggleStarredAll();
+  }, [toggleStarredAll]);
 
   // Mobile-aware selection handlers (all hooks must be before any conditional returns)
   // Use replace to avoid creating history entries for sidebar navigation
@@ -450,6 +473,17 @@ function AuthenticatedApp() {
     navigate(href, { replace: true });
   }, [navigate]);
 
+  // 小窗（挂在 AuthenticatedApp 外）点订阅源名也要走同一条「前往订阅」路径：
+  // 把 handleJumpToFeed 注册进 store，任意视图下都能复用（含返回态记忆）。
+  useEffect(() => {
+    useFeedJumpBackStore.getState().setJumpToFeed(handleJumpToFeed);
+    return () => {
+      if (useFeedJumpBackStore.getState().jumpToFeed === handleJumpToFeed) {
+        useFeedJumpBackStore.getState().setJumpToFeed(null);
+      }
+    };
+  }, [handleJumpToFeed]);
+
   const jumpBackHref = useFeedJumpBackStore((state) => state.previousHref);
   const jumpBackFromFeedId = useFeedJumpBackStore((state) => state.fromFeedId);
 
@@ -471,13 +505,11 @@ function AuthenticatedApp() {
   );
 
   /**
-   * 20-2：星标入口收敛后只剩这一个入口（侧栏那一行）——**默认进「只当前视图」那一档**
-   * （用户 2026-09-18：「默认选中」）。要看全部星标就在第二栏列表头把那个图标按钮关掉。
+   * 第二栏顶栏星标按钮：在当前条目列表上叠加 / 退出星标筛选（见 useSelection.toggleStarred）。
    */
-  const handleSelectStarred = useCallback(() => {
-    closeSidebar();
-    selectStarred({ replace: true }, true);
-  }, [selectStarred, closeSidebar]);
+  const handleToggleStarred = useCallback(() => {
+    toggleStarred();
+  }, [toggleStarred]);
 
   const handleSelectFavorites = useCallback(() => {
     closeSidebar();
@@ -504,7 +536,14 @@ function AuthenticatedApp() {
   }, [navigate, contentType]);
 
   const handleMarkAllRead = useCallback(() => {
-    markAllAsRead(selectionToParams(selection, contentType));
+    const store = useFilterViewStore.getState();
+    markAllAsRead(
+      buildMarkAllReadParams(selection, contentType, {
+        viewId: store.viewId,
+        scopeKey: store.scopeKey,
+        mutedOnly: store.mutedOnly,
+      }),
+    );
   }, [markAllAsRead, selection, contentType]);
 
   const handleSelectAll = useCallback(
@@ -780,11 +819,40 @@ function AuthenticatedApp() {
     [selectedEntryId],
   );
 
+  const mobileDetailSectionRef = useRef<HTMLElement | null>(null);
+  /** 清理自定义左滑返回加在详情 section 上的跟手 inline 样式 */
+  const resetMobileSwipeBackVisual = useCallback(() => {
+    applyMobileSwipeBackVisual(mobileDetailSectionRef.current, null);
+  }, []);
+
   // 应用内返回按钮：标记为「滑出」再走 showList（客户端导航，保留滑出动画）。
   const handleMobileBack = useCallback(() => {
+    resetMobileSwipeBackVisual();
     closeIntentRef.current = "slide";
     showList();
-  }, [showList]);
+  }, [showList, resetMobileSwipeBackVisual]);
+
+  // 左 15% 区右滑跟手返回：由 pager 驱动详情 section 的 translateX，露出下方的列表页；
+  // 样式写入/清空复用 applyMobileSwipeBackVisual（单测覆盖）并同步到当前 section。
+  const handleMobileSwipeBackDragOffset = useCallback(
+    (offset: number | null, durationMs = 0) => {
+      applyMobileSwipeBackVisual(
+        mobileDetailSectionRef.current,
+        offset,
+        durationMs,
+      );
+    },
+    [],
+  );
+
+  // 自定义左 15% 滑动返回：pager 先播 220ms 跟手收尾（拖到屏外），落点后再走
+  // instant 关闭（不播 App 的 300ms 滑出），避免和主树原生返回观感不一致；
+  // 顶部返回箭头仍走 handleMobileBack 保留滑出动画。
+  const handleMobileSwipeBack = useCallback(() => {
+    resetMobileSwipeBackVisual();
+    closeIntentRef.current = "instant";
+    showList();
+  }, [showList, resetMobileSwipeBackVisual]);
 
   // 用 ref 记住上一次的 mobileView，判断「这一帧是不是正在关闭」。
   // 用 useLayoutEffect 在绘制前回写，避免快速 open→close 时读到旧值而误判。
@@ -826,8 +894,9 @@ function AuthenticatedApp() {
   );
 
   const mobileEntryContent = retainedDetailEntryId ? (
-    <MobileEntryContentSwitch entryId={retainedDetailEntryId}>
-      {contentType === "recommended" ? (
+    contentType === "recommended" ? (
+      // 推荐详情（视频/播客混排）保持原切换层，不接入左右滑动 pager
+      <MobileEntryContentSwitch entryId={retainedDetailEntryId}>
         <RecommendedDetail
           key={retainedDetailEntryId}
           entryId={retainedDetailEntryId}
@@ -840,23 +909,33 @@ function AuthenticatedApp() {
           tocPinned={tocPinned}
           onTocChange={handleTocChange}
         />
-      ) : (
-        <Suspense fallback={<EntryContentFallback />}>
-          <LazyEntryContent
-            key={retainedDetailEntryId}
-            entryId={retainedDetailEntryId}
-            contentType={contentType}
-            isMobile
-            tocSide={tocSide}
-            tocDefaultExpanded={tocDefaultExpanded}
-            tocOffsetY={tocOffsetY}
-            tocPinned={tocPinned}
-            onTocChange={handleTocChange}
-            onBack={handleMobileBack}
-          />
-        </Suspense>
-      )}
-    </MobileEntryContentSwitch>
+      </MobileEntryContentSwitch>
+    ) : (
+      // 普通详情（文章 / 通知 / 社交等）：左右滑动 1:1 跟手切换上下篇
+      <MobileEntryPager
+        entryId={retainedDetailEntryId}
+        active={mobileView === "detail"}
+        onBack={handleMobileSwipeBack}
+        onBackDragOffset={handleMobileSwipeBackDragOffset}
+        renderEntry={(id, { pageActive, arrivedBySwitch }) => (
+          <Suspense fallback={<EntryContentFallback />}>
+            <LazyEntryContent
+              entryId={id}
+              contentType={contentType}
+              isMobile
+              pageActive={pageActive}
+              arrivedBySwitch={arrivedBySwitch}
+              tocSide={tocSide}
+              tocDefaultExpanded={tocDefaultExpanded}
+              tocOffsetY={tocOffsetY}
+              tocPinned={tocPinned}
+              onTocChange={handleTocChange}
+              onBack={handleMobileBack}
+            />
+          </Suspense>
+        )}
+      />
+    )
   ) : (
     <EntryContentPlaceholder message={t("entry.select_article")} />
   );
@@ -874,6 +953,7 @@ function AuthenticatedApp() {
       selectedEntryId={selectedEntryId}
       onSelectEntry={selectEntry}
       onMarkAllRead={handleMarkAllRead}
+      onToggleStarred={handleToggleStarred}
       unreadOnly={unreadOnly}
       onToggleUnreadOnly={toggleUnreadOnly}
       onCloseEntry={() => selectEntry(null)}
@@ -939,7 +1019,6 @@ function AuthenticatedApp() {
       selection={selection}
       onSelectFeed={handleSelectFeed}
       onSelectFolder={handleSelectFolder}
-      onSelectStarred={handleSelectStarred}
       onSelectAll={handleSelectAll}
       favoritesActive={selection.type === "favorites"}
       onSelectFavorites={handleSelectFavorites}
@@ -1142,6 +1221,7 @@ function AuthenticatedApp() {
             unreadOnly={unreadOnly}
             onToggleUnreadOnly={toggleUnreadOnly}
             onMarkAllRead={handleMarkAllRead}
+            onToggleStarred={handleToggleStarred}
             isMobile
             isActive={mobileView !== "detail"}
             onMenuClick={openSidebar}
@@ -1169,6 +1249,7 @@ function AuthenticatedApp() {
               unreadOnly={unreadOnly}
               onToggleUnreadOnly={toggleUnreadOnly}
               onMarkAllRead={handleMarkAllRead}
+              onToggleStarred={handleToggleStarred}
               selectedEntryId={selectedEntryId}
               onSelectEntry={selectEntry}
               isMobile
@@ -1228,6 +1309,7 @@ function AuthenticatedApp() {
               unreadOnly={unreadOnly}
               onToggleUnreadOnly={toggleUnreadOnly}
               onMarkAllRead={handleMarkAllRead}
+              onToggleStarred={handleToggleStarred}
               selectedEntryId={selectedEntryId}
               onSelectEntry={selectEntry}
               isMobile
@@ -1291,6 +1373,7 @@ function AuthenticatedApp() {
                 isArticleInlineMobile ? setMobileInlineEntryId : selectEntry
               }
               onMarkAllRead={handleMarkAllRead}
+              onToggleStarred={handleToggleStarred}
               unreadOnly={unreadOnly}
               onToggleUnreadOnly={toggleUnreadOnly}
               onToggleStarredViewOnly={handleToggleStarredViewOnly}
@@ -1345,6 +1428,7 @@ function AuthenticatedApp() {
               超高 section 的底边，沉到 home indicator 之下（桌面 F12 display-mode:browser 用 dvh
               所以正常）。用 100dvh 让包含块等于可视底，两者都回到安全区之上。 */}
           <section
+            ref={mobileDetailSectionRef}
             className={cn(
               "mobile-detail-page fixed inset-0 z-30 h-[100dvh] overflow-hidden bg-background",
               isDetailInstantClose || mobileDetailNoMotion
@@ -1485,6 +1569,7 @@ function AuthenticatedApp() {
                   selectedEntryId={selectedEntryId}
                   onSelectEntry={selectEntry}
                   onMarkAllRead={handleMarkAllRead}
+                  onToggleStarred={handleToggleStarred}
                   unreadOnly={unreadOnly}
                   onToggleUnreadOnly={toggleUnreadOnly}
                   onToggleStarredViewOnly={handleToggleStarredViewOnly}
@@ -1555,6 +1640,7 @@ function AuthenticatedApp() {
                   selectedEntryId={selectedEntryId}
                   onSelectEntry={selectEntry}
                   onMarkAllRead={handleMarkAllRead}
+                  onToggleStarred={handleToggleStarred}
                   unreadOnly={unreadOnly}
                   onToggleUnreadOnly={toggleUnreadOnly}
                   onToggleStarredViewOnly={handleToggleStarredViewOnly}
@@ -1618,6 +1704,7 @@ function AuthenticatedApp() {
               unreadOnly={unreadOnly}
               onToggleUnreadOnly={toggleUnreadOnly}
               onMarkAllRead={handleMarkAllRead}
+              onToggleStarred={handleToggleStarred}
               isTablet={isTablet}
               onToggleSidebar={toggleSidebarVisible}
               sidebarVisible={sidebarVisible}
@@ -1658,6 +1745,7 @@ function AuthenticatedApp() {
                   unreadOnly={unreadOnly}
                   onToggleUnreadOnly={toggleUnreadOnly}
                   onMarkAllRead={handleMarkAllRead}
+                  onToggleStarred={handleToggleStarred}
                   selectedEntryId={selectedEntryId}
                   onSelectEntry={selectEntry}
                   isActive={!selectedEntryId}
@@ -1718,6 +1806,7 @@ function AuthenticatedApp() {
                   unreadOnly={unreadOnly}
                   onToggleUnreadOnly={toggleUnreadOnly}
                   onMarkAllRead={handleMarkAllRead}
+                  onToggleStarred={handleToggleStarred}
                   selectedEntryId={selectedEntryId}
                   onSelectEntry={selectEntry}
                   isActive={!selectedEntryId}
@@ -1767,6 +1856,7 @@ function AuthenticatedApp() {
               selectedEntryId={selectedEntryId}
               onSelectEntry={selectEntry}
               onMarkAllRead={handleMarkAllRead}
+              onToggleStarred={handleToggleStarred}
               unreadOnly={unreadOnly}
               onToggleUnreadOnly={toggleUnreadOnly}
               onCloseEntry={() => selectEntry(null)}
@@ -1873,13 +1963,13 @@ function AppContent() {
     // 它内部按手机/桌面/各种视图有 8 个不同的 return，挂里面必然漏掉几个；
     // 接口在 JWT 组内，未登录调只会 401，所以也只能在登录之后。
     return (
-      <>
+      <VideoStageProvider>
         <AuthenticatedApp />
         <MiniPodcastPlayer />
         <MiniVideoPlayer />
         <UpdateChecker />
         <UpdateDetailsDialog />
-      </>
+      </VideoStageProvider>
     );
   }
 
@@ -1916,6 +2006,11 @@ function App() {
             {/* 插件动作的弹窗（参数表单 / 确认）：同样必须在顶层 ——
                 右键菜单一点就卸载，挂在菜单项里的弹窗会跟着消失 */}
             <PluginActionDialog />
+            {/* 统一贡献（areas）的模态框层：与 PluginActionDialog 同理必须挂顶层 ——
+                右键菜单 / 行内动作一点就卸载，挂点里的弹窗会跟着消失 */}
+            <AreaHostDialog />
+            {/* 条目栏「查看选项」浮层：挂在 App 顶层，EntryList 因三栏重排重挂时面板不卸载 */}
+            <EntryViewOptionsPanel />
             {/*
              * 设置 / 资料弹窗挂在这里（与侧栏 Sheet 平级），不挂在 Sidebar 里 ——
              * 弹窗要能从任意一栏唤起（桌面端 Sidebar 只存在于第一栏），挂在里面就到不了第二栏；

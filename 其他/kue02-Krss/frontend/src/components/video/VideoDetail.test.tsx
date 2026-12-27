@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entry, Feed } from "@/types/api";
 import { useVideoPlayerStore } from "@/stores/video-player-store";
@@ -48,6 +48,15 @@ const state = vi.hoisted(() => ({
     autoSummary: false,
   } as Record<string, unknown>,
 }));
+
+const matchState = vi.hoisted(() => ({
+  match: undefined as { matched: boolean } | undefined,
+  pending: false,
+}));
+
+const originalSiteProps = vi.hoisted(
+  () => [] as Array<{ url?: string | null; frameSrc?: string | null; pending?: boolean }>,
+);
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "zh" } }),
@@ -150,11 +159,35 @@ vi.mock("@/lib/use-authed-image", () => ({
 }));
 
 vi.mock("@/components/entry-content/EntryContentHeader", () => ({
-  EntryContentHeader: () => <div data-testid="entry-content-header" />,
+  EntryContentHeader: (props: { onToggleOriginalSite?: () => void }) => (
+    <button
+      aria-label="toggle-original-site"
+      onClick={props.onToggleOriginalSite}
+    />
+  ),
 }));
 
 vi.mock("@/components/entry-content/OriginalSiteView", () => ({
-  OriginalSiteView: () => null,
+  OriginalSiteView: (props: {
+    url: string;
+    frameSrc?: string | null;
+    pending?: boolean;
+  }) => {
+    originalSiteProps.push({
+      url: props.url,
+      frameSrc: props.frameSrc,
+      pending: props.pending,
+    });
+    return <div data-testid="original-site" />;
+  },
+}));
+
+vi.mock("@/plugins/useOriginalSiteMatch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/plugins/useOriginalSiteMatch")>()),
+  useOriginalSiteMatch: () => ({
+    data: matchState.match,
+    isPending: matchState.pending,
+  }),
 }));
 
 vi.mock("@/components/ui/article-iframe", () => ({
@@ -248,6 +281,9 @@ describe("VideoDetail 自动翻译 / 自动摘要接线", () => {
       autoTranslate: false,
       autoSummary: false,
     };
+    matchState.match = undefined;
+    matchState.pending = false;
+    originalSiteProps.length = 0;
   });
 
   it("订阅级 autoTranslate 为真时把 autoTranslate: true 传给 useAITranslation", () => {
@@ -366,7 +402,7 @@ describe("VideoDetail 自动翻译 / 自动摘要接线", () => {
 });
 
 describe("VideoDetail · 播放器 store 接线（小窗跟随）", () => {
-  it("挂载时 attachDetail 注册同条目会话，卸载时 detachDetail 清空", () => {
+  it("挂载时 attachDetail 注册同条目会话，卸载时 detachDetail 清空", async () => {
     state.entry = makeEntry({ url: "https://example.com/a.mp4" });
     const { unmount } = render(
       <VideoDetail entryId="1" onBack={() => undefined} />,
@@ -377,6 +413,10 @@ describe("VideoDetail · 播放器 store 接线（小窗跟随）", () => {
     expect(storeState.detailOpen).toBe(true);
 
     unmount();
+    // 非浮起回收走 0ms 定时器，flush 后再断言清空
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     storeState = useVideoPlayerStore.getState();
     expect(storeState.session).toBeNull();
     expect(storeState.detailOpen).toBe(false);
@@ -438,5 +478,125 @@ describe("VideoDetail · 播放器 store 接线（小窗跟随）", () => {
     storeState = useVideoPlayerStore.getState();
     expect(storeState.floating).toBe(true);
     expect(storeState.session?.resumeAt).toBeCloseTo(0.9, 1);
+  });
+});
+
+describe("VideoDetail 查看原文入口同源匹配", () => {
+  beforeEach(() => {
+    state.entry = makeEntry();
+    matchState.match = undefined;
+    matchState.pending = false;
+    originalSiteProps.length = 0;
+  });
+
+  it("命中 → 传同源 frameSrc，不挂 pending", async () => {
+    matchState.match = { matched: true };
+    render(<VideoDetail entryId="1" onBack={() => undefined} />);
+    fireEvent.click(screen.getByLabelText("toggle-original-site"));
+    await screen.findByTestId("original-site");
+
+    const last = originalSiteProps[originalSiteProps.length - 1];
+    expect(last?.url).toBe("https://example.com/watch");
+    expect(last?.frameSrc).toBe("/api/entries/1/original-site");
+    expect(last?.pending).toBe(false);
+  });
+
+  it("pending → 传 pending 占位，不传 frameSrc", async () => {
+    matchState.pending = true;
+    render(<VideoDetail entryId="1" onBack={() => undefined} />);
+    fireEvent.click(screen.getByLabelText("toggle-original-site"));
+    await screen.findByTestId("original-site");
+
+    const last = originalSiteProps[originalSiteProps.length - 1];
+    expect(last?.pending).toBe(true);
+    expect(last?.frameSrc).toBeUndefined();
+  });
+
+  it("未命中 → 回退原 URL，不传 frameSrc", async () => {
+    matchState.match = { matched: false };
+    render(<VideoDetail entryId="1" onBack={() => undefined} />);
+    fireEvent.click(screen.getByLabelText("toggle-original-site"));
+    await screen.findByTestId("original-site");
+
+    const last = originalSiteProps[originalSiteProps.length - 1];
+    expect(last?.url).toBe("https://example.com/watch");
+    expect(last?.frameSrc).toBeUndefined();
+    expect(last?.pending).toBe(false);
+  });
+});
+
+describe("P2-3 详情回调按 entry.id 门控 + 冷启 feeds 晚到补写", () => {
+  beforeEach(() => {
+    useVideoPlayerStore.getState().close();
+    articleVideoCalls.onPlay = undefined;
+    articleVideoCalls.onPause = undefined;
+    articleVideoCalls.onTimeUpdate = undefined;
+    articleVideoCalls.onEnded = undefined;
+    articleVideoCalls.onVolumeChange = undefined;
+    markReadMock.mutate.mockClear();
+  });
+
+  it("异条目会话接管后，旧详情播放器的迟到事件不再污染当前会话", () => {
+    state.entry = makeEntry({ id: "1", url: "https://example.com/a.mp4" });
+    render(<VideoDetail entryId="1" onBack={() => undefined} />);
+
+    // 模拟全局会话已切到另一条视频（浮起态）
+    useVideoPlayerStore.setState({
+      session: {
+        entryId: "2",
+        feedId: "f2",
+        title: "另一条",
+        feedTitle: "另一个频道",
+        kind: "direct",
+        src: "/api/video/2",
+        resumeAt: 12,
+      },
+      floating: true,
+      detailOpen: false,
+      playing: true,
+      currentTime: 12,
+      duration: 100,
+      muted: false,
+      volume: 1,
+    });
+
+    articleVideoCalls.onTimeUpdate?.({
+      currentTarget: { currentTime: 99, duration: 200 } as HTMLVideoElement,
+    });
+    articleVideoCalls.onPause?.();
+    articleVideoCalls.onVolumeChange?.({
+      currentTarget: { muted: true, volume: 0.2 } as HTMLVideoElement,
+    });
+    articleVideoCalls.onEnded?.();
+
+    const storeState = useVideoPlayerStore.getState();
+    expect(storeState.session?.entryId).toBe("2");
+    expect(storeState.floating).toBe(true);
+    expect(storeState.playing).toBe(true);
+    expect(storeState.currentTime).toBe(12);
+    expect(storeState.muted).toBe(false);
+    expect(storeState.volume).toBe(1);
+    expect(markReadMock.mutate).not.toHaveBeenCalled();
+
+    // 旧播放器的迟到 onPlay 同样被条目门控挡住（当前会话仍未在播）
+    useVideoPlayerStore.setState({ playing: false });
+    articleVideoCalls.onPlay?.();
+    expect(useVideoPlayerStore.getState().playing).toBe(false);
+  });
+
+  it("feeds 晚到后把订阅标题 / 图标补写进当前会话（小窗来源行可显示）", () => {
+    state.entry = makeEntry({ id: "1", url: "https://example.com/a.mp4" });
+    state.feeds = [];
+    const { rerender } = render(
+      <VideoDetail entryId="1" onBack={() => undefined} />,
+    );
+    expect(useVideoPlayerStore.getState().session?.feedTitle).toBe("");
+
+    state.feeds = [
+      { ...feed, id: "10", title: "晚到频道", iconPath: "late.png" } as Feed,
+    ];
+    rerender(<VideoDetail entryId="1" onBack={() => undefined} />);
+    expect(useVideoPlayerStore.getState().session?.feedTitle).toBe("晚到频道");
+    expect(useVideoPlayerStore.getState().session?.feedIconPath).toBe("late.png");
   });
 });

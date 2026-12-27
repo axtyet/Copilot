@@ -68,6 +68,7 @@ struct QueueRecoveryConfirmationPolicyTests {
         wantsPlayback: Bool = true,
         isPaused: Bool = true,
         isWaiting: Bool = false,
+        hasWaitReason: Bool = false,
         startPlaybackTime: TimeInterval = 0,
         currentPlaybackTime: TimeInterval = 0
     ) -> QueueRecoveryConfirmationOutcome {
@@ -77,6 +78,7 @@ struct QueueRecoveryConfirmationPolicyTests {
             wantsPlayback: wantsPlayback,
             isPaused: isPaused,
             isWaiting: isWaiting,
+            hasWaitReason: hasWaitReason,
             startPlaybackTime: startPlaybackTime,
             currentPlaybackTime: currentPlaybackTime
         )
@@ -103,5 +105,62 @@ struct QueueRecoveryConfirmationPolicyTests {
     @Test func staleGenerationOrItemIsIgnored() {
         #expect(outcome(isCurrentGeneration: false) == .stale)
         #expect(outcome(isSameQueueItem: false) == .stale)
+    }
+
+    @Test func slowStartWithWaitReasonIsNotSettled() {
+        // 条目未就绪 / 缓冲空：没有推进也不算假播放。
+        #expect(outcome(hasWaitReason: true) == .waiting)
+        #expect(outcome(isPaused: false, hasWaitReason: true) == .waiting)
+    }
+
+    @Test func progressBeatsWaitReason() {
+        // 已经推进过就不再看等待理由，直接结束观察。
+        #expect(outcome(hasWaitReason: true, currentPlaybackTime: 1) == .progressed)
+        #expect(outcome(isWaiting: true, currentPlaybackTime: 1) == .progressed)
+    }
+
+    @Test func idleChecksAndBudgetThresholds() {
+        #expect(!QueueRecoveryConfirmationPolicy.shouldSettle(idleChecks: 1))
+        #expect(QueueRecoveryConfirmationPolicy.shouldSettle(idleChecks: 2))
+        #expect(!QueueRecoveryConfirmationPolicy.isBudgetExhausted(waited: 7.9))
+        #expect(QueueRecoveryConfirmationPolicy.isBudgetExhausted(waited: 8))
+    }
+
+    @Test func playingWithoutProgressKeepsObserving() {
+        // 播放器声称在播（既没 paused 也没有等待理由）但时间没动：
+        // 不能当成功提前退出观察，也不能结算成暂停。
+        #expect(outcome(isPaused: false) == .observing)
+        #expect(outcome(isPaused: false, currentPlaybackTime: 0.1) == .observing)
+    }
+
+    @Test func budgetCanBeInjectedForTests() {
+        #expect(!QueueRecoveryConfirmationPolicy.isBudgetExhausted(waited: 0.1, budget: 0.15))
+        #expect(QueueRecoveryConfirmationPolicy.isBudgetExhausted(waited: 0.15, budget: 0.15))
+        // 不传预算时仍是策略默认的 8 秒。
+        #expect(!QueueRecoveryConfirmationPolicy.isBudgetExhausted(waited: 7.9))
+    }
+
+    @Test func defaultTimingMatchesPolicyConstants() {
+        let timing = QueueRecoveryConfirmationPolicy.Timing()
+        #expect(timing.checkInterval == QueueRecoveryConfirmationPolicy.checkInterval)
+        #expect(timing.stallBudget == QueueRecoveryConfirmationPolicy.stallBudget)
+    }
+}
+
+@Suite("Now Playing rate policy")
+struct NowPlayingRatePolicyTests {
+
+    @Test func actuallyPlayingNeverPublishesPausedRate() {
+        // 中断恢复竞态：意图标志还没翻回 true，但播放器已经出声，
+        // 控制中心不能继续显示暂停（否则点播放会被当成无操作）。
+        #expect(NowPlayingRatePolicy.rate(wantsPlayback: false, isActuallyPlaying: true, currentRate: 1.25) == 1.25)
+    }
+
+    @Test func bufferingWithPlaybackIntentKeepsRate() {
+        #expect(NowPlayingRatePolicy.rate(wantsPlayback: true, isActuallyPlaying: false, currentRate: 1.5) == 1.5)
+    }
+
+    @Test func pausedPublishesZeroRate() {
+        #expect(NowPlayingRatePolicy.rate(wantsPlayback: false, isActuallyPlaying: false, currentRate: 1.5) == 0)
     }
 }

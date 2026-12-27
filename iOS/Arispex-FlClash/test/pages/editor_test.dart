@@ -6,7 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/glyph_finders.dart';
 import '../helpers/test_app.dart';
-import '../plugins/code_forge/support.dart' show initEditorNative;
+import '../plugins/code_forge/support.dart' show initEditorNative, settle;
 import 'package:prism_ui/prism_ui.dart';
 
 final _viewSizeOverride = viewSizeProvider.overrideWithBuild(
@@ -87,6 +87,45 @@ void main() {
     await pressSave();
     expect(saved, ['Renamed']);
   });
+
+  testWidgets('the keyboard is as dark as the app, also once that changes', (
+    tester,
+  ) async {
+    Future<void> pumpPage(Brightness brightness) async {
+      await tester.pumpWidget(
+        TestApp(
+          overrides: [_viewSizeOverride],
+          theme: ThemeData(
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: const Color(0xFF6750A4),
+              brightness: brightness,
+            ),
+          ),
+          child: const EditorPage(
+            title: 'Editor',
+            content: 'mixed-port: 7890',
+            onSave: _noopSave,
+          ),
+        ),
+      );
+      await settle(tester);
+    }
+
+    Object? appearance() =>
+        tester.testTextInput.setClientArgs!['keyboardAppearance'];
+
+    await pumpPage(Brightness.dark);
+    tester
+        .state<EditorViewState>(find.byType(EditorView))
+        .controller!
+        .focusNode!
+        .requestFocus();
+    await settle(tester);
+    expect(appearance(), 'Brightness.dark');
+
+    await pumpPage(Brightness.light);
+    expect(appearance(), 'Brightness.light');
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 }
 
 EditorSaved? _noopSave(String title, EditorContent content) => null;

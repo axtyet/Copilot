@@ -1,189 +1,265 @@
 import { useCallback, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useLocation, useSearch } from "wouter";
-import { parseRoute, buildPath } from "@/lib/router";
-import { useUISettingKey, setUISetting } from "@/hooks/useUISettings";
+import { useLocation, useSearch, type NavigateOptions } from "wouter";
 import { getEntry } from "@/api";
-import type { ListViewType } from "@/types/api";
+import {
+  buildPath,
+  parseRoute,
+  type RouteState,
+} from "@/lib/router";
+import {
+  useUISettingKey,
+  setUISetting,
+} from "@/hooks/useUISettings";
+import type {
+  ListViewType,
+  MarkAllReadParams,
+  EntryListParams,
+} from "@/types/api";
+
+type StarredOverlay = {
+  /** 星标作为叠加在当前条目列表上的筛选态（不是独立 selection） */
+  starred?: boolean;
+  /** 星标漏斗关闭时：看「全部星标」（全局所有星标，不带任何范围参数）；
+   * 开启 / 缺省：只看当前条目列表范围内的星标。 */
+  starredAll?: boolean;
+};
 
 export type SelectionType =
-  | { type: "all" }
-  | { type: "feed"; feedId: string }
-  | { type: "folder"; folderId: string }
-  // viewOnly = 只显示当前内容类型（视图）下的星标条目
-  | { type: "starred"; viewOnly?: boolean }
-  // favorites = 收藏视图（外部平台「我的收藏」聚合，没有已读状态）
-  | { type: "favorites" };
+  | ({ type: "all" } & StarredOverlay)
+  | ({ type: "feed"; feedId: string } & StarredOverlay)
+  | ({ type: "folder"; folderId: string } & StarredOverlay)
+  | ({ type: "favorites" } & StarredOverlay);
 
-interface NavigateOptions {
-  replace?: boolean;
+/** 当前是否处于星标筛选态 */
+export function isStarredSelection(selection: SelectionType): boolean {
+  return Boolean(selection.starred);
 }
 
-interface UseSelectionReturn {
-  selection: SelectionType;
-  selectAll: (contentType?: ListViewType, options?: NavigateOptions) => void;
-  selectFeed: (
-    feedId: string,
-    options?: NavigateOptions,
-    contentType?: ListViewType,
-  ) => void;
-  selectFolder: (
-    folderId: string,
-    options?: NavigateOptions,
-    contentType?: ListViewType,
-  ) => void;
-  selectStarred: (options?: NavigateOptions, viewOnly?: boolean) => void;
-  selectFavorites: (options?: NavigateOptions) => void;
-  selectFavorite: (favoriteId: string | null, options?: NavigateOptions) => void;
-  selectedEntryId: string | null;
-  selectEntry: (entryId: string | null, options?: NavigateOptions) => void;
-  unreadOnly: boolean;
-  toggleUnreadOnly: () => void;
-  contentType: ListViewType;
-  setContentType: (contentType: ListViewType) => void;
+/** 星标筛选态是否为「全部星标」（全局，不带范围） */
+export function isStarredAll(selection: SelectionType): boolean {
+  return isStarredSelection(selection) && Boolean(selection.starredAll);
 }
 
-export function useSelection(): UseSelectionReturn {
+/** 剥离星标叠加层，回到普通条目列表 */
+function stripStarred(selection: SelectionType): SelectionType {
+  if (!isStarredSelection(selection)) return selection;
+  const { starred: _starred, starredAll: _starredAll, ...rest } = selection;
+  return rest;
+}
+
+/**
+ * 条目列表 / 计数 / 未读数 / 全部标已读共用的请求口径。
+ *
+ * - 普通态：按 当前内容类型（全部/文件夹）或订阅源 取条目。
+ * - 星标态：
+ *   - 全局全部星标（starredAll）：只带 starredOnly + includeMuted，不带任何范围参数；
+ *   - 当前列表范围内星标：保留当前 feedId/folderId/contentType，再叠 starredOnly + includeMuted。
+ */
+export function selectionToParams(
+  selection: SelectionType,
+  contentType?: ListViewType,
+): Partial<EntryListParams> {
+  const starred = isStarredSelection(selection);
+  const starredAll = isStarredAll(selection);
+
+  if (starred && starredAll) {
+    return { starredOnly: true, includeMuted: true };
+  }
+
+  const params: Partial<EntryListParams> = {};
+  switch (selection.type) {
+    case "feed":
+      params.feedId = selection.feedId;
+      break;
+    case "folder":
+      params.folderId = selection.folderId;
+      break;
+  }
+
+  const contentTypeApplies =
+    Boolean(contentType) &&
+    (selection.type === "all" ||
+      selection.type === "folder" ||
+      (selection.type === "feed" && contentType === "recommended"));
+  if (contentTypeApplies) params.contentType = contentType;
+
+  if (starred) {
+    params.starredOnly = true;
+    params.includeMuted = true;
+  }
+  return params;
+}
+
+/** 哪些内容类型不读「保存视图 / 已静音回看」过滤 store（视频 / 图片 / 播客列表） */
+const CONTENT_TYPES_WITHOUT_FILTER_STORE = new Set<ListViewType>([
+  "video",
+  "picture",
+  "podcast",
+]);
+
+export interface ViewScopeStore {
+  viewId: string | null;
+  scopeKey: string | null;
+  mutedOnly: boolean;
+}
+
+/**
+ * 「全部标为已读」请求体，必须与当前列表同口径：
+ * - 星标态带 starredOnly；全局全部星标时不带任何范围 / viewId；
+ * - 保存视图激活且作用域匹配时带 viewId；
+ * - 已静音回看只带 mutedOnly。
+ */
+export function buildMarkAllReadParams(
+  selection: SelectionType,
+  contentType: ListViewType,
+  store: ViewScopeStore,
+): Partial<MarkAllReadParams> {
+  const usesFilterStore =
+    !CONTENT_TYPES_WITHOUT_FILTER_STORE.has(contentType);
+  const starred = isStarredSelection(selection);
+  const starredAll = isStarredAll(selection);
+  const useMuted =
+    usesFilterStore &&
+    store.mutedOnly &&
+    !starred &&
+    selection.type !== "favorites";
+
+  if (starred) {
+    if (starredAll) return { starredOnly: true };
+    const base = selectionToParams(selection, contentType);
+    const { includeMuted: _includeMuted, ...scope } = base;
+    const params: Partial<MarkAllReadParams> = {
+      ...scope,
+      starredOnly: true,
+    };
+    if (
+      usesFilterStore &&
+      selection.type === "all" &&
+      store.viewId &&
+      store.scopeKey === `all:${contentType}`
+    ) {
+      params.viewId = store.viewId;
+    }
+    return params;
+  }
+
+  const base = selectionToParams(selection, useMuted ? undefined : contentType);
+  const { includeMuted: _includeMuted, ...scope } = base;
+  const params: Partial<MarkAllReadParams> = { ...scope };
+  if (
+    usesFilterStore &&
+    !useMuted &&
+    selection.type === "all" &&
+    store.viewId &&
+    store.scopeKey === `all:${contentType}`
+  ) {
+    params.viewId = store.viewId;
+  }
+  if (useMuted) params.mutedOnly = true;
+  return params;
+}
+
+/** 收藏这类不参与未读筛选的视图：进入时写死 unread=false，离开时回到记住的档位 */
+function leavingUnreadFreeView(route: RouteState): boolean {
+  return route.selection.type === "favorites";
+}
+
+export function useSelection() {
   const [location, navigate] = useLocation();
   const search = useSearch();
-  const queryClient = useQueryClient();
-
-  /**
-   * 47-1（用户 2026-10-12）：地址栏没带 `?unread` 时用「记住的那一档」——
-   * 默认 true（只显示未读），用户手动关掉后写回设置、下次打开仍是他上次那档。
-   */
   const rememberedUnreadOnly = useUISettingKey("unreadOnly");
-
-  const routeState = useMemo(
+  const route = useMemo<RouteState>(
     () => parseRoute(location, search, rememberedUnreadOnly),
     [location, search, rememberedUnreadOnly],
   );
+  const routeState: RouteState = route;
 
-  /**
-   * 收藏 / 星标是不参与未读筛选的视图：它们路由里被写死的 `unread=false` 只服务自身。
-   * 从这两类视图切回普通视图（全部 / 订阅 / 文件夹）时，未读档位要回到用户记住的
-   * 那一档（UI 设置 `unreadOnly`，默认只看未读），不能把收藏视图的 false 带过去，
-   * 否则普通视图会被地址栏里的 `unread=false` 卡成「显示全部」。
-   */
-  const leavingUnreadFreeView =
-    routeState.selection.type === "favorites" ||
-    routeState.selection.type === "starred";
-  const unreadForNormalView = leavingUnreadFreeView
-    ? rememberedUnreadOnly
-    : routeState.unreadOnly;
+  const navigateWithRoute = useCallback(
+    (next: Partial<RouteState>, options?: NavigateOptions) => {
+      const merged: RouteState = {
+        selection: next.selection ?? routeState.selection,
+        entryId: next.entryId !== undefined ? next.entryId : routeState.entryId,
+        unreadOnly: next.unreadOnly !== undefined ? next.unreadOnly : routeState.unreadOnly,
+        contentType: next.contentType ?? routeState.contentType,
+      };
+      navigate(buildPath(merged.selection, merged.entryId, merged.unreadOnly, merged.contentType), {
+        replace: options?.replace,
+      });
+    },
+    [navigate, routeState],
+  );
 
   const selectAll = useCallback(
     (contentType?: ListViewType, options?: NavigateOptions) => {
-      navigate(
-        buildPath(
-          { type: "all" },
-          null,
-          unreadForNormalView,
-          contentType ?? routeState.contentType,
-        ),
+      navigateWithRoute(
+        {
+          selection: { type: "all" },
+          contentType: contentType ?? routeState.contentType,
+          unreadOnly: leavingUnreadFreeView(routeState)
+            ? rememberedUnreadOnly
+            : routeState.unreadOnly,
+        },
         options,
       );
     },
-    [navigate, unreadForNormalView, routeState.contentType],
+    [navigateWithRoute, routeState, rememberedUnreadOnly],
   );
 
   const selectFeed = useCallback(
     (feedId: string, options?: NavigateOptions, contentType?: ListViewType) => {
-      navigate(
-        buildPath(
-          { type: "feed", feedId },
-          null,
-          unreadForNormalView,
-          // 24-3：默认跟当前 ?type=；搜索跳订阅时调用方传目标订阅实际的类型，
-          // 否则目标订阅不在当前类型下就是一片空。
-          contentType ?? routeState.contentType,
-        ),
+      navigateWithRoute(
+        {
+          selection: { type: "feed", feedId },
+          contentType: contentType ?? routeState.contentType,
+          unreadOnly: leavingUnreadFreeView(routeState)
+            ? rememberedUnreadOnly
+            : routeState.unreadOnly,
+        },
         options,
       );
     },
-    [navigate, unreadForNormalView, routeState.contentType],
+    [navigateWithRoute, routeState, rememberedUnreadOnly],
   );
 
   const selectFolder = useCallback(
-    (
-      folderId: string,
-      options?: NavigateOptions,
-      contentType?: ListViewType,
-    ) => {
-      navigate(
-        buildPath(
-          { type: "folder", folderId },
-          null,
-          unreadForNormalView,
-          // 文件夹自带内容类型：切换内容类型的动画期间侧栏仍短暂渲染旧类型的文件夹树，
-          // 若沿用 routeState.contentType（已是新类型）就会用「旧类型文件夹 id + 新类型」拼路径，
-          // 后端按 feeds.type=新类型 过滤该文件夹子树得 0 条 ⇒ 空列表（用户报「标着十几条却没有任何条目」）。
-          // 调用方传入文件夹自身的 type 即可根治（同 24-3 selectFeed 的口径）。
-          contentType ?? routeState.contentType,
-        ),
+    (folderId: string, options?: NavigateOptions, contentType?: ListViewType) => {
+      navigateWithRoute(
+        {
+          selection: { type: "folder", folderId },
+          contentType: contentType ?? routeState.contentType,
+          unreadOnly: leavingUnreadFreeView(routeState)
+            ? rememberedUnreadOnly
+            : routeState.unreadOnly,
+        },
         options,
       );
     },
-    [navigate, unreadForNormalView, routeState.contentType],
-  );
-
-  const selectStarred = useCallback(
-    /**
-     * viewOnly = 「只显示当前视图的星标」那一档。
-     *
-     * 20-2（用户 2026-09-18：星标入口收敛 + 默认选中）：**缺省就是 true** ——
-     * 从侧栏「星标」进来看到的是当前内容类型下的星标；要看全部星标，
-     * 在第二栏列表头把那个图标按钮关掉（传 false）。
-     */
-    (options?: NavigateOptions, viewOnly = true) => {
-      navigate(
-        buildPath(
-          { type: "starred", viewOnly },
-          null,
-          // 星标是「收藏」视图，不应该受当前未读筛选影响：
-          // 之前沿用 routeState.unreadOnly，从「只看未读」进星标会拼出
-          // `/starred?unread=true`，而此时收藏里多半没有未读条目 ⇒ 空列表。
-          // 这里（以及所有调用点）一律 unread=false。
-          false,
-          routeState.contentType,
-        ),
-        options,
-      );
-    },
-    [navigate, routeState.contentType],
+    [navigateWithRoute, routeState, rememberedUnreadOnly],
   );
 
   const selectFavorites = useCallback(
     (options?: NavigateOptions) => {
-      navigate(
-        buildPath(
-          { type: "favorites" },
-          null,
-          // 收藏视图不受未读筛选影响
-          false,
-          routeState.contentType,
-        ),
+      navigateWithRoute(
+        { selection: { type: "favorites" }, unreadOnly: false },
         options,
       );
     },
-    [navigate, routeState.contentType],
+    [navigateWithRoute],
   );
 
   // 在收藏视图里选/取消选中一条收藏：不预取条目（收藏不是 Entry），只改地址栏第二段。
   const selectFavorite = useCallback(
     (favoriteId: string | null, options?: NavigateOptions) => {
-      navigate(
-        buildPath(
-          { type: "favorites" },
-          favoriteId,
-          false,
-          routeState.contentType,
-        ),
+      navigateWithRoute(
+        { selection: { type: "favorites" }, entryId: favoriteId },
         options,
       );
     },
-    [navigate, routeState.contentType],
+    [navigateWithRoute],
   );
+
+  const queryClient = useQueryClient();
 
   const selectEntry = useCallback(
     (entryId: string | null, options?: NavigateOptions) => {
@@ -195,120 +271,73 @@ export function useSelection(): UseSelectionReturn {
           })
           .catch(() => {});
       }
-      navigate(
-        buildPath(
-          routeState.selection,
-          entryId,
-          routeState.unreadOnly,
-          routeState.contentType,
-        ),
-        options,
-      );
+      navigateWithRoute({ entryId }, options);
     },
-    [
-      navigate,
-      queryClient,
-      routeState.selection,
-      routeState.unreadOnly,
-      routeState.contentType,
-    ],
+    [navigateWithRoute, queryClient, routeState.selection.type],
   );
+
+  /**
+   * 切换星标筛选态。
+   * - 当前在星标态：退出，回到当前列表的普通状态（未读档位回到记住的那一档）；
+   * - 否则：在当前条目列表范围上叠加星标（默认「当前列表范围」，漏斗开启）。
+   */
+  const toggleStarred = useCallback(() => {
+    if (isStarredSelection(routeState.selection)) {
+      navigateWithRoute({
+        selection: stripStarred(routeState.selection),
+        unreadOnly: rememberedUnreadOnly,
+      });
+      return;
+    }
+    const base = stripStarred(routeState.selection);
+    if (base.type === "favorites") return;
+    navigateWithRoute({
+      selection: { ...base, starred: true, starredAll: false },
+      unreadOnly: false,
+    });
+  }, [navigateWithRoute, routeState.selection, rememberedUnreadOnly]);
+
+  /**
+   * 星标漏斗：开启 = 只看当前条目列表范围的星标；关闭 = 全部星标（全局）。
+   * 仅在星标态下可用。
+   */
+  const toggleStarredAll = useCallback(() => {
+    const selection = routeState.selection;
+    if (!isStarredSelection(selection) || selection.type === "favorites") return;
+    navigateWithRoute({
+      selection: { ...selection, starred: true, starredAll: !isStarredAll(selection) },
+    });
+  }, [navigateWithRoute, routeState.selection]);
 
   const toggleUnreadOnly = useCallback(() => {
     const next = !routeState.unreadOnly;
-    // 47-1：把这一档记下来（用户 2026-10-12 拍板「默认开 + 记住上次选择」）。
-    // 写设置与导航都做：设置管「下次打开」，导航管「当场这一屏」。
     setUISetting("unreadOnly", next);
-    navigate(
-      buildPath(
-        routeState.selection,
-        routeState.entryId,
-        next,
-        routeState.contentType,
-      ),
-      { replace: true },
-    );
-  }, [
-    navigate,
-    routeState.selection,
-    routeState.entryId,
-    routeState.unreadOnly,
-    routeState.contentType,
-  ]);
+    navigateWithRoute({ unreadOnly: next });
+  }, [navigateWithRoute, routeState.unreadOnly]);
 
   const setContentType = useCallback(
     (contentType: ListViewType) => {
-      navigate(
-        buildPath(
-          routeState.selection,
-          routeState.entryId,
-          routeState.unreadOnly,
-          contentType,
-        ),
-      );
+      navigateWithRoute({ contentType });
     },
-    [navigate, routeState.selection, routeState.entryId, routeState.unreadOnly],
+    [navigateWithRoute],
   );
 
   return {
     selection: routeState.selection,
+    selectedEntryId: routeState.entryId,
+    unreadOnly: routeState.unreadOnly,
+    contentType: routeState.contentType,
     selectAll,
     selectFeed,
     selectFolder,
-    selectStarred,
     selectFavorites,
     selectFavorite,
-    selectedEntryId: routeState.entryId,
     selectEntry,
-    unreadOnly: routeState.unreadOnly,
+    toggleStarred,
+    toggleStarredAll,
     toggleUnreadOnly,
-    contentType: routeState.contentType,
     setContentType,
   };
 }
 
-export function selectionToParams(
-  selection: SelectionType,
-  contentType?: ListViewType,
-): {
-  feedId?: string;
-  folderId?: string;
-  starredOnly?: boolean;
-  contentType?: ListViewType;
-} {
-  const base: {
-    feedId?: string;
-    folderId?: string;
-    starredOnly?: boolean;
-    contentType?: ListViewType;
-  } = {};
-
-  // all 用内容类型来筛；folder 也要带上：文件夹子树里可能有不同内容类型的订阅
-  // （OPML 导入可造出跨类型嵌套），不带则列表显示全部类型、头部未读数/全部标读只算当前类型，
-  // 出现「列表条数与数量对不上」。带上后列表/计数/全部标读三处口径一致。
-  // 例外：星标视图里那一档「只显示当前视图」也要按内容类型筛（用户 2026-09-17 要求）
-  if (
-    contentType &&
-    (selection.type === "all" ||
-      selection.type === "folder" ||
-      // 推荐视图按订阅筛选时仍要带 contentType=recommended：推荐接口据此走推荐候选
-      // 再叠加 feedId 过滤；不带的话普通列表接口会把这个订阅的未读条目全量吐出来。
-      (selection.type === "feed" && contentType === "recommended") ||
-      (selection.type === "starred" && selection.viewOnly))
-  ) {
-    base.contentType = contentType;
-  }
-
-  switch (selection.type) {
-    case "all":
-      return base;
-    case "feed":
-      return { ...base, feedId: selection.feedId };
-    case "folder":
-      return { ...base, folderId: selection.folderId };
-    case "starred":
-      return { ...base, starredOnly: true };
-    case "favorites":
-      return base;
-  }
-}
+export type UseSelection = ReturnType<typeof useSelection>;

@@ -413,6 +413,16 @@ tun_gone && ok "disconnect: the VPN's interface is gone" || bad "disconnect: the
 adb shell ip -o link 2> /dev/null | grep -E ": tun[0-9]+[:@]" > "$T/tun-after-disconnect.txt"
 [ -z "$(fetch)" ] && ok "after disconnect the address is unreachable (direct)" || bad "still proxied after disconnect"
 shot 3-disconnected
+# A speed test needs the VPN: with Linker off it says so. It is not a failed
+# connection, which only a failed Turn on is.
+if python3 "$HERE/ui.py" tap "Test speed" && wait_has "Turn Linker on first." 5; then
+	shot 3-test-while-off
+	python3 "$HERE/ui.py" has "Could not connect: Linker is off" "Could not connect: core is not running" && bad "Home: a speed test while off shows as a failed connection" || ok "Home: a speed test while off says to turn Linker on"
+	sleep 6
+else
+	bad "Home: a speed test while off says nothing"
+	shot 3-test-while-off
+fi
 
 # Settings: add a subscription as a person does (the VPN is off; the
 # emulator reaches this machine's web server as 10.0.2.2).
@@ -427,6 +437,29 @@ if python3 "$HERE/ui.py" tap Settings && sleep 2 && python3 "$HERE/ui.py" tap "A
 	done
 	[ $i -lt 15 ] && ok "Settings: the subscription is added and updated" || bad "Settings: subscription"
 	shot 7-settings
+	# Updating says how it went.
+	python3 "$HERE/ui.py" tap "Update all" && wait_has "Test: 2 lines" 10 &&
+		ok "Settings: updating says how many lines there are" || bad "Settings: updating says nothing, or an error"
+	shot 7-settings-updated
+	# An address that cannot be read: the sheet stays, with the reason and
+	# what was typed. Without a name it is not refused.
+	python3 "$HERE/ui.py" tap "Add a subscription" && sleep 1
+	python3 "$HERE/ui.py" tap URL && adb shell input text "http://10.0.2.2:18080/gone"
+	hide_keyboard
+	python3 "$HERE/ui.py" tap "Add and update" && sleep 4
+	python3 "$HERE/ui.py" has "http://10.0.2.2:18080/gone" && ok "Settings: a subscription that fails keeps the sheet open" || bad "Settings: a failed subscription loses its address"
+	shot 7-sub-failed
+	adb shell input keyevent BACK
+	sleep 1
+	# Removing says so and can be undone.
+	if python3 "$HERE/ui.py" tap Remove && sleep 2 && python3 "$HERE/ui.py" tap Remove && wait_has "Subscriptions removed: Test" 6; then
+		shot 7-sub-removed
+		python3 "$HERE/ui.py" tap Undo && wait_has "Test is back, and its lines download again" 10 &&
+			ok "Settings: removing a subscription can be undone" || bad "Settings: undoing a removed subscription"
+	else
+		bad "Settings: removing a subscription says nothing"
+		shot 7-sub-removed
+	fi
 	# Per-app VPN: "Only these" with nothing chosen opens the picker;
 	# choose Chrome and save. It is under the subscriptions: scroll until
 	# it shows.
@@ -554,7 +587,7 @@ done
 python3 "$HERE/ui.py" has "gone" && ok "Settings: overrides waiting for a subscription that is gone" || bad "Settings: no row for the gone subscription"
 shot 13-overrides-rows
 if python3 "$HERE/ui.py" tap "All subscriptions" && sleep 2; then
-	python3 "$HERE/ui.py" has "Overrides for all subscriptions" && python3 "$HERE/ui.py" has Mine && ok "Settings: overrides for all subscriptions, listed" || bad "Settings: overrides page"
+	python3 "$HERE/ui.py" has "My changes to all subscriptions" && python3 "$HERE/ui.py" has Mine && ok "Settings: overrides for all subscriptions, listed" || bad "Settings: overrides page"
 	python3 "$HERE/ui.py" has "Read only here. Overrides are edited in Linker on a computer." && ok "overrides: read only" || bad "overrides: no read-only note"
 	shot 13-overrides
 	adb shell cmd uimode night yes; sleep 3
@@ -595,7 +628,7 @@ for _ in 1 2 3 4 5 6 7 8; do
 	adb shell input swipe 540 1600 540 900 300; sleep 1
 done
 if python3 "$HERE/ui.py" tap Modules && sleep 3; then
-	python3 "$HERE/ui.py" has "No modules. Add one from an address or paste its text." && ok "Settings: Modules (none in the test profile)" || bad "Settings: Modules page"
+	python3 "$HERE/ui.py" has "No modules. Add them in Linker on your computer." && ok "Settings: Modules (none in the test profile)" || bad "Settings: Modules page"
 	shot 10-modules
 	adb shell input keyevent KEYCODE_BACK; sleep 2
 else
@@ -974,6 +1007,15 @@ if start_with "$T/p10.yaml" && python3 "$HERE/ui.py" tap Lines && wait_has "Test
 	python3 "$HERE/ui.py" tap 线路 && sleep 2
 	shot 20-failed-lines-zh
 	night yes; shot 20-failed-lines-zh-dark; night no
+	# Russian words are the longest: every tab on this narrow screen.
+	app_lang ru
+	for tab in Главная:home Серверы:lines Приложения:apps Настройки:settings; do
+		python3 "$HERE/ui.py" tap "${tab%%:*}" && sleep 2 && shot "21-ru-${tab#*:}" || bad "Russian: no ${tab%%:*} tab"
+	done
+	night yes; shot 21-ru-settings-dark; night no
+	adb shell input swipe 540 1900 540 500 300; sleep 1; shot 21-ru-settings-2
+	adb shell input swipe 540 1900 540 500 300; sleep 1; shot 21-ru-settings-3
+	python3 "$HERE/ui.py" tap Серверы && sleep 2
 	app_lang ""
 	for _ in 1 2 3; do adb shell input swipe 540 1900 540 400 300; sleep 1; done
 	python3 "$HERE/ui.py" tap Backup && sleep 3 && shot 20-failed-group-en

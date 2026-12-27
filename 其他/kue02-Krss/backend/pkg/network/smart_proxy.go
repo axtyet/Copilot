@@ -75,6 +75,10 @@ func (t *SmartTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			if err == nil {
 				return resp, nil
 			}
+			// 连接守卫拒绝（策略问题，不是线路不通）：不换腿、不记记忆，直接失败。
+			if IsConnGuardRejection(err) {
+				return nil, err
+			}
 			// 代理腿这次挂了（节点抖动/断网恢复）：立刻改用直连，成功就把记忆翻回 direct。
 			// 不能死守记忆把一次代理故障变成整站不可用。
 			if directResp, directErr := t.direct.RoundTrip(req); directErr == nil {
@@ -89,6 +93,10 @@ func (t *SmartTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		directResp, directErr := t.direct.RoundTrip(req)
 		if directErr == nil {
 			return directResp, nil
+		}
+		// 连接守卫拒绝：不换腿、不记记忆，直接失败。
+		if IsConnGuardRejection(directErr) {
+			return nil, directErr
 		}
 		if t.viaProxy != nil {
 			if proxyResp, proxyErr := t.viaProxy.RoundTrip(req); proxyErr == nil {
@@ -118,6 +126,10 @@ func (t *SmartTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return directResp, nil
 	}
 	cancel()
+	// 连接守卫拒绝：不确认重试、不走代理腿、不记域记忆 —— 换腿等于绕过守卫。
+	if IsConnGuardRejection(directErr) {
+		return nil, directErr
+	}
 
 	// 直连短探测失败（超时或硬失败）。这时**还不能**断定直连不通 —— 可能只是「慢但能通」。
 	//

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"krss/backend/internal/model"
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/model"
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/repository"
 	"krss/backend/pkg/logger"
 )
@@ -30,8 +30,8 @@ type EntryListParams struct {
 	MutedOnly bool
 	// FoldedOnly 只看被规则折叠的条目（列表底部「查看折叠」）。
 	FoldedOnly bool
-	Limit     int
-	Offset    int
+	Limit      int
+	Offset     int
 }
 
 // EntrySearchParams 搜索增强的参数（service 层自有的类型，避免把 repository 类型暴露到 handler）。
@@ -89,6 +89,9 @@ type EntryService interface {
 	// Unmute 取消单条条目的静音（规则写上去的标记由用户手动反悔）：清 muted/filter_id 并退回未读。
 	Unmute(ctx context.Context, id int64) error
 	MarkAllAsRead(ctx context.Context, feedID *int64, folderID *int64, contentType *string) error
+	// MarkAllAsReadScoped 按当前列表筛选口径标已读（星标 / 已静音 / 保存筛选视图），
+	// 保证「按钮显示多少未读」与「实际标掉多少」是同一口径。
+	MarkAllAsReadScoped(ctx context.Context, params EntryListParams) error
 	GetUnreadCounts(ctx context.Context) (map[int64]int, error)
 	// GetStarredCount 星标数；contentType 为空串 = 全部内容类型。
 	GetStarredCount(ctx context.Context, contentType string) (int, error)
@@ -110,6 +113,10 @@ type EntryService interface {
 	// WithAIQuality 装上质量打分库（issue #12 阶段二）：筛选视图里质量类字段的求值来源。
 	// 不传 = 质量条件一律按「未打分 → 不匹配」处理。
 	WithAIQuality(repo repository.EntryAIQualityRepository) EntryService
+	// WithPipeline 装上流水线编排器（P4-5：阅读期 entry.enrich 阶段并入读路径）。不传 = 不跑。
+	WithPipeline(runner *PipelineRunner) EntryService
+	// WithPluginDataCleaner 装上条目级插件数据清理器（P4-1 级联：条目批量删除后清残留）。
+	WithPluginDataCleaner(cleaner PluginDataEntryCleaner) EntryService
 	// ListPodcastProgress 全部播客单集收听进度（issue #13）。
 	ListPodcastProgress(ctx context.Context) ([]model.PodcastProgress, error)
 	// SavePodcastProgress 写入单集收听进度（position/duration 均为秒，>= 0）。
@@ -134,6 +141,10 @@ type entryService struct {
 	settings SettingsService
 	// aiQuality 质量打分类字段来源（issue #12 阶段二）；nil = 质量条件按未打分处理。
 	aiQuality repository.EntryAIQualityRepository
+	// pipeline P4-5 流水线编排器；nil = 阅读期不跑流水线阶段。
+	pipeline *PipelineRunner
+	// dataCleaner 条目删除后清理残留的条目级插件数据（P4-1 级联）；nil = 不清理（老行为）。
+	dataCleaner PluginDataEntryCleaner
 }
 
 func NewEntryService(
@@ -179,11 +190,24 @@ func (s *entryService) WithAIQuality(repo repository.EntryAIQualityRepository) E
 	return s
 }
 
+// WithPipeline 装上流水线编排器（P4-5：阅读期 entry.enrich 并入读路径）。
+func (s *entryService) WithPipeline(runner *PipelineRunner) EntryService {
+	s.pipeline = runner
+	return s
+}
+
+// WithPluginDataCleaner 装上条目级插件数据清理器（P4-1 级联：条目批量删除后清残留）。
+// builder 形状同其他 With*：既有调用点零改动，nil = 不清理。
+func (s *entryService) WithPluginDataCleaner(cleaner PluginDataEntryCleaner) EntryService {
+	s.dataCleaner = cleaner
+	return s
+}
+
 // runEntryProcessors 阅读期处理（55 批）：插件对某类订阅源的特别优化落在这一层。
 // 铁律：处理器出错只记日志、返回原条目 —— 阅读体验不能被一个插件搞坏；
 // 也不写库（读路径 Pure），入库数据永远保持源站原样。
 func (s *entryService) runEntryProcessors(ctx context.Context, entry model.Entry) model.Entry {
-	if s.plugins == nil {
+	if s.plugins == nil && s.pipeline == nil {
 		return entry
 	}
 	feed, err := s.feeds.GetByID(ctx, entry.FeedID)
@@ -191,23 +215,29 @@ func (s *entryService) runEntryProcessors(ctx context.Context, entry model.Entry
 		// 订阅源取不到（刚被删 / 数据不齐）：不认路，原样返回。
 		return entry
 	}
-	for _, processor := range s.plugins.EntryProcessors() {
-		// 父 ctx 已取消（用户离开 / 请求断开）：立即停手，别再调后面的插件。
-		if ctx.Err() != nil {
-			break
+	if s.plugins != nil {
+		for _, processor := range s.plugins.EntryProcessors() {
+			// 父 ctx 已取消（用户离开 / 请求断开）：立即停手，别再调后面的插件。
+			if ctx.Err() != nil {
+				break
+			}
+			if !processor.Matches(feed, entry) {
+				continue
+			}
+			// 每个插件单独限时：单个插件卡住/超时只跳过它，继续下一个，绝不拖住正文。
+			procCtx, cancel := context.WithTimeout(ctx, s.processorTimeout)
+			processed, err := processor.Process(procCtx, entry)
+			cancel()
+			if err != nil {
+				logger.Warn("entry processor failed", "module", "service", "action", "process", "resource", "entry", "result", "failed", "processor", processor.ID(), "entry_id", entry.ID, "error", err)
+				continue
+			}
+			entry = processed
 		}
-		if !processor.Matches(feed, entry) {
-			continue
-		}
-		// 每个插件单独限时：单个插件卡住/超时只跳过它，继续下一个，绝不拖住正文。
-		procCtx, cancel := context.WithTimeout(ctx, s.processorTimeout)
-		processed, err := processor.Process(procCtx, entry)
-		cancel()
-		if err != nil {
-			logger.Warn("entry processor failed", "module", "service", "action", "process", "resource", "entry", "result", "failed", "processor", processor.ID(), "entry_id", entry.ID, "error", err)
-			continue
-		}
-		entry = processed
+	}
+	// P4-5：阅读期流水线 entry.enrich 阶段（编排器内部已做超时 / panic / 错误隔离）。
+	if s.pipeline != nil {
+		entry = s.pipeline.RunEntry(ctx, plugin.StageEntryEnrich, feed, entry)
 	}
 	return entry
 }
@@ -605,6 +635,71 @@ func (s *entryService) MarkManyAsRead(ctx context.Context, ids []int64, read boo
 	return nil
 }
 
+// MarkAllAsReadScoped 按当前列表筛选口径把未读标已读：
+//   - 保存筛选视图：复用 listByView 的作用域 + 条件求值（与列表/计数同口径），只标命中的未读；
+//   - 星标 / 已静音等：按 EntryListFilter 走同口径 SQL（星标视图包含静音条目，与列表一致）。
+func (s *entryService) MarkAllAsReadScoped(ctx context.Context, params EntryListParams) error {
+	if params.FeedID != nil {
+		if _, err := s.feeds.GetByID(ctx, *params.FeedID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+	}
+	if params.FolderID != nil {
+		if _, err := s.folders.GetByID(ctx, *params.FolderID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+	}
+
+	if params.ViewID != nil {
+		viewParams := params
+		viewParams.UnreadOnly = true
+		viewParams.Offset = 0
+		entries, err := s.listByView(ctx, *params.ViewID, viewParams, viewScanLimit)
+		if err != nil {
+			logger.Error("entries mark all read scoped view failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "view_id", *params.ViewID, "error", err)
+			return err
+		}
+		ids := make([]int64, 0, len(entries))
+		for _, e := range entries {
+			if !e.Read {
+				ids = append(ids, e.ID)
+			}
+		}
+		if err := s.MarkManyAsRead(ctx, ids, true); err != nil {
+			return err
+		}
+		logger.Info("entries marked read scoped", "module", "service", "action", "update", "resource", "entry", "result", "ok", "view_id", *params.ViewID, "count", len(ids))
+		return nil
+	}
+
+	// 推荐视图混合全部内容类型：星标 / 已静音筛选不能落到 feeds.type='recommended'（没有这种源）。
+	contentType := params.ContentType
+	if contentType != nil && *contentType == "recommended" {
+		contentType = nil
+	}
+	filter := repository.EntryListFilter{
+		FeedID:       params.FeedID,
+		FolderID:     params.FolderID,
+		ContentType:  contentType,
+		UnreadOnly:   true,
+		StarredOnly:  params.StarredOnly,
+		MutedOnly:    params.MutedOnly,
+		IncludeMuted: params.StarredOnly || params.MutedOnly,
+	}
+	if err := s.entries.MarkAllAsReadScoped(ctx, filter); err != nil {
+		logger.Error("entries mark all read scoped failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "starred_only", params.StarredOnly, "muted_only", params.MutedOnly, "error", err)
+		return err
+	}
+	logger.Info("entries marked read scoped", "module", "service", "action", "update", "resource", "entry", "result", "ok", "starred_only", params.StarredOnly, "muted_only", params.MutedOnly)
+	return nil
+}
+
 func (s *entryService) MarkAllAsRead(ctx context.Context, feedID *int64, folderID *int64, contentType *string) error {
 	// Validate feedID exists if provided
 	if feedID != nil {
@@ -797,6 +892,15 @@ func (s *entryService) ClearEntryCache(ctx context.Context) (int64, error) {
 	if err != nil {
 		logger.Error("entry cache clear failed", "module", "service", "action", "clear", "resource", "entry", "result", "failed", "error", err)
 		return 0, err
+	}
+	// P4-1 级联：被删条目上的条目级插件数据一并清掉（插件级数据不受影响）。
+	// 清理是 best-effort：扫库失败不回滚已完成的条目删除，只记日志。
+	if s.dataCleaner != nil {
+		if orphan, err := s.dataCleaner.DeleteOrphanPluginData(ctx); err != nil {
+			logger.Warn("orphan plugin data cleanup failed", "module", "service", "action", "clear", "resource", "plugin_data", "result", "failed", "error", err)
+		} else if orphan > 0 {
+			logger.Debug("orphan plugin data cleaned", "module", "service", "action", "clear", "resource", "plugin_data", "result", "ok", "count", orphan)
+		}
 	}
 	// 不重置 feeds 的 Conditional GET：本次只清理「已读且未收藏」的条目，
 	// 若清空 ETag，下一轮轮询会立刻全量回灌，被删的已读文章会以未读身份重新入库，

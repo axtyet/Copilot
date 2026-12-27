@@ -12,7 +12,6 @@ vi.mock("@/api", () => ({
   updateEntryStarred: vi.fn(() => Promise.resolve()),
   markAllAsRead: vi.fn(() => Promise.resolve()),
   getUnreadCounts: vi.fn(),
-  getStarredCount: vi.fn(),
 }));
 
 import { listEntries } from "@/api";

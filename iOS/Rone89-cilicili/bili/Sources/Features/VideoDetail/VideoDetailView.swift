@@ -10,7 +10,7 @@ enum VideoDetailTheme {
     static let secondarySurface = Color(.tertiarySystemGroupedBackground)
 }
 
-enum VideoDetailSkeletonStyle {
+nonisolated enum VideoDetailSkeletonStyle {
     static let actionStripFillOpacity = 0.92
     static let commentAvatarSize: CGFloat = 38
     static let commentRowVerticalPadding: CGFloat = 9
@@ -216,7 +216,6 @@ private struct VideoDetailInitialContent: View {
 }
 
 struct VideoDetailSummaryCard: View {
-    @Environment(\.isDuoUnfoldedInnerDisplay) private var isDuoUnfoldedInnerDisplay
     let viewModel: VideoDetailViewModel
     let contentWidth: CGFloat
     let showsNetworkDiagnosticsButton: Bool
@@ -227,44 +226,30 @@ struct VideoDetailSummaryCard: View {
     let onShowCoinPicker: () -> Void
     var onOpenDanmakuComposer: (() -> Void)? = nil
     var body: some View {
-        let usesWideOwnerStrip = VideoDetailActionStripLayoutPolicy.usesWideOwnerCapsuleStrip(
-            contentWidth: contentWidth, isDuoUnfoldedInnerDisplay: isDuoUnfoldedInnerDisplay)
+        let actionHandlers = VideoDetailActionStripHandlers.make(
+            viewModel: viewModel,
+            onShowFavoriteFolders: onShowFavoriteFolders,
+            onShowCoinPicker: onShowCoinPicker,
+            onOpenDanmakuComposer: onOpenDanmakuComposer)
         VStack(alignment: .leading, spacing: 0) {
             if showsVideoInfo {
                 VideoDetailInfoBlock(
                     store: viewModel.descriptionRenderStore, defaultExpanded: defaultExpandDescription,
-                    hidesOwnerInMetadata: usesWideOwnerStrip, omitsExpandedContent: defaultExpandDescription,
+                    hidesOwnerInMetadata: true, omitsExpandedContent: defaultExpandDescription,
                     contentWidth: contentWidth)
             }
             VideoDetailActionStripContainer(
                 descriptionStore: viewModel.descriptionRenderStore, store: viewModel.interactionRenderStore,
                 contentWidth: contentWidth, aid: viewModel.detail.aid,
-                onFollow: {
-                    Haptics.light()
-                    Task { [weak viewModel] in if await viewModel?.toggleFollow() == true { Haptics.success() } }
-                },
-                onLike: {
-                    Haptics.light()
-                    Task { [weak viewModel] in if await viewModel?.toggleLike() == true { Haptics.success() } }
-                },
-                onCoin: {
-                    Haptics.medium()
-                    onShowCoinPicker()
-                },
-                onFavorite: {
-                    Haptics.light()
-                    onShowFavoriteFolders()
-                },
-                onTripleAction: {
-                    Haptics.medium()
-                    Task { [weak viewModel] in
-                        if await viewModel?.performTripleAction() == true { Haptics.success() }
-                    }
-                },
-                onOpenDanmakuComposer: onOpenDanmakuComposer,
-                onNoticeMessage: { [weak viewModel] message in
-                    viewModel?.interactionMessage = message
-                })
+                onFollow: actionHandlers.onFollow,
+                onFollowMID: actionHandlers.onFollowMID,
+                onLike: actionHandlers.onLike,
+                onCoin: actionHandlers.onCoin,
+                onFavorite: actionHandlers.onFavorite,
+                onRepost: actionHandlers.onRepost,
+                onTripleAction: actionHandlers.onTripleAction,
+                onOpenDanmakuComposer: actionHandlers.onOpenDanmakuComposer,
+                onNoticeMessage: actionHandlers.onNoticeMessage)
             .padding(.top, showsVideoInfo ? VideoDetailSummarySpacingPolicy.infoToActions : 0)
             if showsVideoInfo && defaultExpandDescription {
                 VideoDetailExpandedDescriptionBlock(
@@ -278,7 +263,7 @@ struct VideoDetailSummaryCard: View {
             VideoDetailInteractionNotice(store: viewModel.interactionRenderStore)
             VideoDetailPlayURLNotice(
                 placeholderStore: viewModel.playbackRenderStore.placeholderStore,
-                retry: { Task { [weak viewModel] in await viewModel?.retryPlayURL() } })
+                retry: actionHandlers.onRetryPlayURL)
         }
         .frame(width: contentWidth, alignment: .leading)
         .environment(\.commentTimestampJumpContext, viewModel.commentTimestampJumpContext)
@@ -595,6 +580,7 @@ private struct VideoDetailSheetHostModifier: ViewModifier {
     @State private var isShowingSubtitleSelection = false
     @State private var isShowingQualitySelection = false
     @State private var isShowingCastSelection = false
+    @State private var repostComposerTarget: BiliRepostTarget?
     var route: Binding<VideoDetailSheetRoute?>
     var isShowingFavoriteFolders, isShowingCoinPicker, isShowingDanmakuSettings,
         isShowingNetworkDiagnostics: Binding<Bool>
@@ -642,7 +628,7 @@ private struct VideoDetailSheetHostModifier: ViewModifier {
                     submitReplyWithMetadata: dialog.submitReplyWithMetadata
                 )
                 .environmentObject(dependencies)
-                .environmentObject(libraryStore)
+                .environmentObject(libraryStore).environment(libraryStore)
                 .environmentObject(dependencies.sessionStore)
                 .environment(\.openVideoOwnerRouteAction, openVideoOwnerRoute)
                 .environment(
@@ -718,6 +704,22 @@ private struct VideoDetailSheetHostModifier: ViewModifier {
                     relatedStore: viewModel.relatedRenderStore,
                     libraryStore: libraryStore
                 ).softTopScrollEdgeContainer()
+            }
+            .onReceive(viewModel.$repostComposerTarget.removeDuplicates()) { target in
+                if repostComposerTarget != target {
+                    repostComposerTarget = target
+                }
+            }
+            .background {
+                DynamicRepostComposerPresenter(target: $repostComposerTarget) { result in
+                    viewModel.recordVideoRepostSucceeded(result: result)
+                }
+                .allowsHitTesting(false)
+            }
+            .onChange(of: repostComposerTarget) { _, newValue in
+                if newValue == nil, viewModel.repostComposerTarget != nil {
+                    viewModel.repostComposerTarget = nil
+                }
             }
             .onReceive(viewModel.$isShowingSubtitleSelection.removeDuplicates()) { isShowing in
                 if isShowingSubtitleSelection != isShowing {
@@ -846,11 +848,11 @@ private struct VideoDetailSheetHostModifier: ViewModifier {
     @ViewBuilder
     private func inspectorActiveContent(maxHeight _: CGFloat?) -> some View {
         if let utility = splitColumnOverlay.utilitySheet {
-            utility.content.environment(\.videoDetailSplitSheetDismiss) {
+            utility.content.environment(\.videoDetailSplitSheetDismiss, .init {
                 let current = splitColumnOverlay.utilitySheet
                 splitColumnOverlay.utilitySheet = nil
                 current?.onDismiss()
-            }
+            })
         }
     }
 
@@ -865,7 +867,7 @@ private struct VideoDetailSheetHostModifier: ViewModifier {
         return viewModel.makeCommentRepliesSheet(
             presentation: presentation, submitReply: submitReply,
             submitReplyWithMetadata: submitReplyWithMetadata
-        ).environmentObject(dependencies).environmentObject(libraryStore).environmentObject(dependencies.sessionStore)
+        ).environmentObject(dependencies).environmentObject(libraryStore).environment(libraryStore).environmentObject(dependencies.sessionStore)
             .environment(\.openVideoOwnerRouteAction, openVideoOwnerRoute)
             .environment(\.videoDetailStandardHorizontalInset, sheetHorizontalInset)
             .environment(\.videoDetailBelowPlayerSheetMaxHeight, maxHeight).environment(
@@ -1186,7 +1188,7 @@ private struct VideoDetailViewContentResolver: View {
 
 private struct VideoDetailComposerPresentersBackground: View {
     let viewModel: VideoDetailViewModel
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @ObservedObject var sessionStore: SessionStore
     let dependencies: AppDependencies
     @Binding var commentComposerTarget: DynamicCommentComposerTarget?
@@ -1230,7 +1232,7 @@ private struct VideoDetailComposerPresentersBackground: View {
 
 private struct VideoDetailFavoriteFoldersReloadObserver: View {
     let viewModel: VideoDetailViewModel
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @ObservedObject var sessionStore: SessionStore
     let isDeferredForPortraitFeed: Bool
     @State private var currentAID: Int
@@ -1462,7 +1464,7 @@ struct VideoDetailView: View {
                     onExpandFromCollapsedToolbar: { collapsedHeaderBridge.onExpandPausedPlayer?() },
                     returnToPortraitSwipeFeedAction: portraitReturnAction,
                     allowsSplitToolbarBackWhenImmersive: isSplitToolbarBackVisible && !hidesBottomToolbarForInlineOverlay)
-            ).environment(\.navigationHistoryBackAction, popOneVideoLevel).environment(\.markRelatedVideoNavigation) {
+            ).environment(\.navigationHistoryBackAction, .init(popOneVideoLevel)).environment(\.markRelatedVideoNavigation) {
                 video in
                 #if DEBUG
                     if let cid = video.cid { PlayerMetricsLog.markRelatedCandidateClicked(bvid: video.bvid, cid: cid) }
@@ -1486,10 +1488,12 @@ struct VideoDetailView: View {
             key: PortraitFeedDarkNavigationChromePreferenceKey.self,
             value: isPortraitFeedDarkChromeActive
         ).navigationHistoryTitle(historyTitle)
-            .environment(\.navigationHistoryBackAction, popOneVideoLevel)
+            .environment(\.navigationHistoryBackAction, .init(popOneVideoLevel))
     }
     private func configureInitial() {
-        runtimeSettings.bind(dependencies.libraryStore)
+        let libraryStore = dependencies.libraryStore
+        let settingsStore = runtimeSettings
+        DispatchQueue.main.async { settingsStore.bind(libraryStore) }
         if !hasAppliedInitialDefaultTab {
             hasAppliedInitialDefaultTab = true
             let resolvedTab = VideoDetailViewPresentationState.resolveInitialContentTab(

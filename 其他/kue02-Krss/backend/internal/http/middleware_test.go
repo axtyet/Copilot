@@ -308,4 +308,10 @@ func TestJWTAuthMiddleware_PluginDataToken(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, call("/api/plugins/annotate/data/annotations/x", "bad-token"), "假 token 401")
 	require.Equal(t, http.StatusUnauthorized, call("/api/plugins/annotate/data/annotations/x", ""), "没 token 也不许")
 	require.Equal(t, http.StatusUnauthorized, call("/api/plugins/annotate/settings", "good-token-123456"), "非 data 路径 token 无效，要登录")
+
+	// 宿主代抓 /net：只放行自己的 /net；跨插件、/net/audit 审计、其它路由都不认插件 token。
+	require.Equal(t, http.StatusOK, call("/api/plugins/annotate/net", "good-token-123456"), "自己的 /net 放行")
+	require.Equal(t, http.StatusUnauthorized, call("/api/plugins/bark/net", "good-token-123456"), "别人的 /net 不许碰")
+	require.Equal(t, http.StatusUnauthorized, call("/api/plugins/annotate/net/audit", "good-token-123456"), "/net/audit 是登录态路由，插件 token 不认")
+	require.Equal(t, http.StatusUnauthorized, call("/api/entries", "good-token-123456"), "非插件路由不认插件 token")
 }

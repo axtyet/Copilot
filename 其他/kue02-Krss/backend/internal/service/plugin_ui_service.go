@@ -5,7 +5,7 @@ import (
 	"io/fs"
 	"time"
 
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/plugin"
 )
 
 // 56-24 沙箱 UI 资源通道（service 侧）。

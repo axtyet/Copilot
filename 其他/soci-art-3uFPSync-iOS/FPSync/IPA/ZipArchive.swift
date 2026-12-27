@@ -156,7 +156,7 @@ final class ZipArchive {
 
     // MARK: - Rewriting
 
-    static func writeRewritten(archive: ZipArchive, replacements: [Int: Data], outputURL: URL, log: (String) -> Void) throws {
+    static func writeRewritten(archive: ZipArchive, replacements: [Int: Data], drop: Set<Int> = [], minimumSize: UInt64 = 0, outputURL: URL, log: (String) -> Void) throws {
         let tempURL = try makeTempURL(for: outputURL)
         let outHandle: FileHandle
         do {
@@ -172,6 +172,7 @@ final class ZipArchive {
             written.reserveCapacity(archive.entries.count)
 
             for (index, entry) in archive.entries.enumerated() {
+                if drop.contains(index) { continue }
                 let local = try archive.localHeader(for: entry)
                 let replacement = replacements[index]
                 let localFlags = local.flags & ~UInt16(0x0008)
@@ -287,7 +288,19 @@ final class ZipArchive {
             guard written.count <= Int(UInt16.max) else {
                 throw IPAPersonalizerError.zip64Unsupported
             }
-            let comment = archive.archiveComment
+            var comment = archive.archiveComment
+            // When dropping an entry reduces the archive tail, pad the EOCD
+            // comment so the final file keeps the original IPA byte length.
+            // iOS 27.2 AFC staging stalls on the shortened tail otherwise.
+            if minimumSize > 0 {
+                let baseSize = outOffset + 22
+                if baseSize + UInt64(comment.count) < minimumSize {
+                    let pad = minimumSize - baseSize - UInt64(comment.count)
+                    if pad <= UInt64(Int(UInt16.max) - comment.count) {
+                        comment.append(Data(repeating: 0, count: Int(pad)))
+                    }
+                }
+            }
             guard comment.count <= Int(UInt16.max) else {
                 throw IPAPersonalizerError.unsupported(L("ZIP 注释过长"))
             }

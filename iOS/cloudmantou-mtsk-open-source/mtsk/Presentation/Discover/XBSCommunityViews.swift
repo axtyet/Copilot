@@ -319,6 +319,13 @@ struct XBSReviewRow: View {
     let sourceID: String
     let review: XBSReview
     var isParagraph = false
+    var replies: [XBSReview]?
+    var isLoadingReplies = false
+    var repliesFailed = false
+    var showsReplyToggle = false
+    var repliesExpanded = false
+    var onToggleReplies: (() -> Void)?
+    var onRetryReplies: (() -> Void)?
     @State private var expanded = false
 
     private var displayTime: String? {
@@ -344,7 +351,13 @@ struct XBSReviewRow: View {
                     Label(likes, systemImage: "hand.thumbsup").appFont(size: 12).foregroundStyle(.secondary)
                 }
                 if let replies = review.replyCount {
-                    Label(replies, systemImage: "bubble.left").appFont(size: 12).foregroundStyle(.secondary)
+                    Label(replies, systemImage: repliesExpanded ? "chevron.up" : "bubble.left")
+                        .appFont(size: 12)
+                        .foregroundStyle(showsReplyToggle ? AnyShapeStyle(XiangseStyle.accent) : AnyShapeStyle(.secondary))
+                } else if showsReplyToggle {
+                    Image(systemName: repliesExpanded ? "chevron.up" : "bubble.left")
+                        .appFont(size: 12)
+                        .foregroundStyle(XiangseStyle.accent)
                 }
             }
             if let title = review.title { Text(title).appFont(size: 15, weight: .semibold) }
@@ -352,11 +365,36 @@ struct XBSReviewRow: View {
                 Text(detail)
                     .appFont(size: 14)
                     .foregroundStyle(.secondary)
-                    .lineLimit(expanded ? nil : 5)
-                    .onTapGesture { expanded.toggle() }
+                    .lineLimit(expanded || repliesExpanded ? nil : 5)
+                    .onTapGesture { if !showsReplyToggle { expanded.toggle() } }
+            }
+            if showsReplyToggle, repliesExpanded {
+                if isLoadingReplies {
+                    ProgressView().frame(maxWidth: .infinity, alignment: .leading)
+                } else if repliesFailed {
+                    // 独立重试动作：保持展开态重新请求，不触发收起切换。
+                    Text("加载回复失败，轻点重试")
+                        .appFont(size: 12)
+                        .foregroundStyle(XiangseStyle.accent)
+                        .contentShape(Rectangle())
+                        .onTapGesture { onRetryReplies?() }
+                } else if let replies {
+                    if replies.isEmpty {
+                        Text("暂无回复").appFont(size: 12).foregroundStyle(.tertiary)
+                    } else {
+                        ForEach(replies) { sub in
+                            XBSReviewRow(sourceID: sourceID, review: sub, isParagraph: true)
+                                .padding(.leading, 14)
+                        }
+                    }
+                }
             }
         }
         .padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if showsReplyToggle { onToggleReplies?() } else { expanded.toggle() }
+        }
     }
 }
 

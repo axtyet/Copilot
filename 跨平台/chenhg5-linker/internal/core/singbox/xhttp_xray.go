@@ -418,7 +418,9 @@ func xraySecurity(t *option.OutboundTLSOptions) (proto.Message, error) {
 	return c, nil
 }
 
-// xrayRange is Xray's Int32Range: 5 or "5" or "1-10".
+// xrayRange is Xray's Int32Range: 5 or "5" or "1-10". An empty string or
+// null is the zero range, as if the key were missing (Xray reads "" as 0;
+// panels write it for settings left blank); so is a string of spaces.
 type xrayRange struct{ From, To int32 }
 
 func (r *xrayRange) UnmarshalJSON(b []byte) error {
@@ -432,6 +434,10 @@ func (r *xrayRange) UnmarshalJSON(b []byte) error {
 		return errors.New("want a number or a range such as \"1-10\"")
 	}
 	s = strings.TrimSpace(s)
+	if s == "" {
+		*r = xrayRange{}
+		return nil
+	}
 	lo, hi := s, s
 	// The dash between the bounds, not a leading minus.
 	if i := strings.Index(s[min(1, len(s)):], "-"); i >= 0 {

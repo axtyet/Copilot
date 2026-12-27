@@ -150,6 +150,40 @@ describe("deferred-removal", () => {
 
       expect(hasDeferredRemovals()).toBe(false);
     });
+
+    it("连续标读两篇且前一篇已被重拉移除：新条目下标按合并后的展示顺序计算，重拉后仍保持 [a, b, c]", () => {
+      const a = makeEntry("a");
+      const b = makeEntry("b");
+      const c = makeEntry("c");
+      const queryKey = ["entries", { unreadOnly: true, tag: 0 }];
+      const client = seedClient([
+        { unreadOnly: true, entries: [a, b, c] },
+      ]);
+
+      // 标读 a（原位置 0）并 deferred
+      client.setQueryData(["entry", "a"], { ...a, read: true });
+      deferUnreadRemovals(client, new Set(["a"]));
+
+      // 列表重拉：未读列表里 a 已被移除，展示顺序仍是 [a, b, c]
+      client.setQueryData(queryKey, {
+        pages: [{ entries: [b, c], hasMore: false }],
+      });
+      expect(idsOf(mergeDeferredRemovals([b, c]))).toEqual(["a", "b", "c"]);
+
+      // 再标读 b：raw cache 只有 [b, c]，b 的 raw 下标是 0；
+      // 但展示顺序是 [a, b, c]，记录的下标必须是 1，否则重拉后插回成 [b, a, c]
+      client.setQueryData(["entry", "b"], { ...b, read: true });
+      deferUnreadRemovals(client, new Set(["b"]));
+
+      // 第二次重拉：未读列表只剩 c
+      client.setQueryData(queryKey, {
+        pages: [{ entries: [c], hasMore: false }],
+      });
+      const merged = mergeDeferredRemovals([c]);
+      expect(idsOf(merged)).toEqual(["a", "b", "c"]);
+      expect(merged[0]?.read).toBe(true);
+      expect(merged[1]?.read).toBe(true);
+    });
   });
 
   describe("patchDeferredEntry（47-1：先别摘的条目上继续改星标/已读）", () => {

@@ -94,17 +94,3 @@ struct DiscoverDengxiaTrailingActions<Controls: View>: View {
         .padding(.top, 2)
     }
 }
-
-struct DiscoverCollectionTrailingActions<Controls: View>: View {
-    private let controls: Controls
-
-    init(@ViewBuilder controls: () -> Controls) {
-        self.controls = controls()
-    }
-
-    var body: some View {
-        HStack(spacing: 4) {
-            controls
-        }
-    }
-}

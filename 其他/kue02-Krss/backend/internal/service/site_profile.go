@@ -25,11 +25,6 @@ type SiteProfileResolver interface {
 	Resolve(ctx context.Context, site, cookie string) (SiteProfile, error)
 }
 
-// WithSiteProfileResolver 让凭证管理器在保存账号或首次读取时补全昵称/头像。
-func WithSiteProfileResolver(resolver SiteProfileResolver) SiteCredentialOption {
-	return func(s *siteCredentialService) { s.profileResolver = resolver }
-}
-
 type httpSiteProfileResolver struct {
 	clientFactory *network.ClientFactory
 	bilibiliBase  string

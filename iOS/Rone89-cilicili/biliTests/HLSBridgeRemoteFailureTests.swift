@@ -177,6 +177,47 @@ final class SIDXParserTests: XCTestCase {
         XCTAssertEqual(references[1].startTime, 2.5, accuracy: 0.000_1)
         XCTAssertEqual(references[1].startTimeTicks, 2_500)
     }
+    @MainActor func testSkipsLeadingBoxWhenComputingAbsoluteMediaRange() throws {
+        let prefix = Data([0, 0, 0, 8] + "free".utf8)
+        let index = makeSIDX(timescale: 1_000, earliestPresentationTime: 0, firstOffset: 10,
+            references: [(size: 120, duration: 2_000)])
+        let references = try SIDXParser.parseReferences(from: prefix + index, sidxStartOffset: 100)
+        XCTAssertEqual(references.first?.range, HTTPByteRange(start: 162, endInclusive: 281))
+    }
+    @MainActor func testValidIndexDoesNotRetry() async throws {
+        let data = makeSIDX(timescale: 1000, earliestPresentationTime: 0, firstOffset: 0,
+            references: [(size: 20, duration: 1000)])
+        let refs = try await SIDXParser.resolveReferences(from: data,
+            indexRange: HTTPByteRange(start: 50, endInclusive: 93)) { _ in
+                XCTFail("Unexpected network retry")
+                throw CancellationError()
+            }
+        XCTAssertEqual(refs.first?.range.start, 94)
+    }
+    @MainActor func testTruncatedIndexRecoversFromShiftedWindowAndSkipsInvalidMarker() async throws {
+        let data = makeSIDX(timescale: 1000, earliestPresentationTime: 0, firstOffset: 5,
+            references: [(size: 20, duration: 1000)])
+        let prefix = Data([0, 0, 0, 2] + "sidx".utf8)
+        let refs = try await SIDXParser.resolveReferences(from: data.dropLast(),
+            indexRange: HTTPByteRange(start: 40_000, endInclusive: 40_042)) { window in
+                XCTAssertEqual(window, HTTPByteRange(start: 7232, endInclusive: 72_810))
+                return prefix + data
+            }
+        XCTAssertEqual(refs.first?.range.start, 7289)
+    }
+    @MainActor func testInvalidWindowFailsWithoutPartialSegmentList() async {
+        let data = makeSIDX(timescale: 1000, earliestPresentationTime: 0, firstOffset: 0,
+            references: [(size: 20, duration: 1000), (size: 30, duration: 1000)]).dropLast()
+        do {
+            _ = try await SIDXParser.resolveReferences(from: data,
+                indexRange: HTTPByteRange(start: 10, endInclusive: 64)) { window in
+                    XCTAssertEqual(window.start, 0)
+                    return data
+                }
+            XCTFail("Truncated index was accepted")
+        } catch PlayerEngineError.unsupportedMedia {
+        } catch { XCTFail("Unexpected error: \(error)") }
+    }
     private func makeSIDX(
         timescale: UInt32, earliestPresentationTime: UInt32, firstOffset: UInt32,
         references: [(size: UInt32, duration: UInt32)]
@@ -601,7 +642,7 @@ final class HLSProxyHTTPResponseBuilderTests: XCTestCase {
 
 #if DEBUG
     final class LocalHLSProxyServerIntegrationTests: XCTestCase {
-        @MainActor func testParallelBridgesUseDistinctSystemAssignedPorts() async throws {
+        @MainActor func testParallelBridgesSharePortAndIsolateSessionPaths() async throws {
             let videoURL = try XCTUnwrap(URL(string: "https://upos.example.test/video.m4s"))
             let audioURL = try XCTUnwrap(URL(string: "https://upos.example.test/audio.m4s"))
             let plan = makeRoutePlan(videoURL: videoURL, audioURL: audioURL)
@@ -610,7 +651,16 @@ final class HLSProxyHTTPResponseBuilderTests: XCTestCase {
             let bridges = try await [first, second]
             defer { bridges.forEach { $0.stop() } }
             let ports = try bridges.map { try XCTUnwrap($0.masterPlaylistURL.port) }
-            XCTAssertEqual(Set(ports).count, bridges.count)
+            XCTAssertEqual(Set(ports).count, 1)
+            let sessions = try bridges.map {
+                try XCTUnwrap(LocalHLSSessionPathRouter.split(path: $0.masterPlaylistURL.path)).sessionID
+            }
+            XCTAssertEqual(Set(sessions).count, bridges.count)
+            bridges[0].stop()
+            let remaining = try await fetch(bridges[1].masterPlaylistURL)
+            XCTAssertEqual(remaining.response.statusCode, 200)
+            let stopped = try await fetch(bridges[0].masterPlaylistURL)
+            XCTAssertEqual(stopped.response.statusCode, 404)
         }
         @MainActor func testServesLocalPlaylistsAndTranslatesSegmentRangeRequests() async throws {
             let videoData = testData(byteCount: 512)
@@ -623,7 +673,8 @@ final class HLSProxyHTTPResponseBuilderTests: XCTestCase {
             defer { upstream.stop() }
             let bridge = try await LocalHLSBridge.makeForTesting(
                 from: makeRoutePlan(
-                    videoURL: upstream.url(path: "/video.m4s"), audioURL: upstream.url(path: "/audio.m4s")),
+                    videoURL: upstream.url(path: "/video.m4s"), audioURL: upstream.url(path: "/audio.m4s"),
+                    secondVideoRange: HTTPByteRange(start: 200, endInclusive: 209)),
                 headers: [
                     "User-Agent": "LocalHLSProxyServerIntegrationTests/1.0",
                     "Referer": "https://www.bilibili.com/video/BV1", "Cookie": "SESSDATA=test",
@@ -639,15 +690,15 @@ final class HLSProxyHTTPResponseBuilderTests: XCTestCase {
             let videoPlaylist = try await fetch(videoPlaylistURL)
             XCTAssertEqual(videoPlaylist.response.statusCode, 200)
             XCTAssertTrue(String(data: videoPlaylist.data, encoding: .utf8)?.contains("#EXT-X-MAP") == true)
+            // The first segment may already be fully prefetched. Request a cold second segment.
             let segmentURL = bridge.masterPlaylistURL.deletingLastPathComponent().appendingPathComponent(
-                "media/video/segment-0.m4s")
+                "media/video/segment-1.m4s")
             let segment = try await fetch(segmentURL, rangeHeader: "bytes=2-5")
             XCTAssertEqual(segment.response.statusCode, 206)
             XCTAssertEqual(segment.response.value(forHTTPHeaderField: "Content-Range"), "bytes 2-5/10")
-            XCTAssertEqual(segment.data, videoData.subdata(in: 102..<106))
+            XCTAssertEqual(segment.data, videoData.subdata(in: 202..<206))
             let requests = await upstream.recordedRequests()
-            let videoRequest = try XCTUnwrap(requests.first { $0.path == "/video.m4s" })
-            XCTAssertEqual(videoRequest.rangeHeader, "bytes=102-105")
+            let videoRequest = try XCTUnwrap(requests.first { $0.path == "/video.m4s" && $0.rangeHeader == "bytes=202-205" })
             XCTAssertEqual(videoRequest.headers["user-agent"], "LocalHLSProxyServerIntegrationTests/1.0")
             XCTAssertEqual(videoRequest.headers["referer"], "https://www.bilibili.com/video/BV1")
             XCTAssertEqual(videoRequest.headers["cookie"], "SESSDATA=test")
@@ -790,24 +841,25 @@ final class HLSProxyHTTPResponseBuilderTests: XCTestCase {
                 metricsID: "keep-alive-streaming-test")
             defer { bridge.stop() }
             let port = try XCTUnwrap(bridge.masterPlaylistURL.port)
+            let prefix = bridge.masterPlaylistURL.deletingLastPathComponent().path
             let client = try RawHTTPKeepAliveClient(port: UInt16(port))
             try await client.connect()
             defer { client.close() }
             // 1. Streaming remote range (>= 512 KB) over HTTP/1.1 keep-alive.
             let first = try await client.sendAndReceive(
-                "GET /media/video/segment-0.m4s HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: keep-alive\r\n\r\n")
+                "GET \(prefix)/media/video/segment-0.m4s HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: keep-alive\r\n\r\n")
             XCTAssertEqual(first.statusLine, "HTTP/1.1 200 OK")
             XCTAssertEqual(first.headers["connection"]?.lowercased(), "keep-alive")
             XCTAssertEqual(first.body, expectedVideoSegment)
             // 2. Reuse the exact same TCP socket for the second segment (cache hit path).
             let second = try await client.sendAndReceive(
-                "GET /media/video/segment-0.m4s HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: keep-alive\r\n\r\n")
+                "GET \(prefix)/media/video/segment-0.m4s HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: keep-alive\r\n\r\n")
             XCTAssertEqual(second.statusLine, "HTTP/1.1 200 OK")
             XCTAssertEqual(second.headers["connection"]?.lowercased(), "keep-alive")
             XCTAssertEqual(second.body, expectedVideoSegment)
             // 3. Reuse the exact same TCP socket for a non-streaming audio segment, then close.
             let third = try await client.sendAndReceive(
-                "GET /media/audio/segment-0.m4s HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n\r\n")
+                "GET \(prefix)/media/audio/segment-0.m4s HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n\r\n")
             XCTAssertEqual(third.statusLine, "HTTP/1.1 200 OK")
             XCTAssertEqual(third.headers["connection"]?.lowercased(), "close")
             XCTAssertEqual(third.body, expectedAudioSegment)
@@ -815,18 +867,20 @@ final class HLSProxyHTTPResponseBuilderTests: XCTestCase {
         private func makeRoutePlan(
             videoURL: URL, videoFallbackURLs: [URL] = [], audioURL: URL,
             videoReferenceRange: HTTPByteRange = HTTPByteRange(start: 100, endInclusive: 109),
-            audioReferenceRange: HTTPByteRange = HTTPByteRange(start: 20, endInclusive: 29)
+            audioReferenceRange: HTTPByteRange = HTTPByteRange(start: 20, endInclusive: 29),
+            secondVideoRange: HTTPByteRange? = nil
         ) -> HLSBridgeRoutePlan {
-            HLSBridgeRoutePlan(
+            let ranges = [videoReferenceRange] + (secondVideoRange.map { [$0] } ?? [])
+            return HLSBridgeRoutePlan(
                 videoRenditions: [
                     HLSRendition(
                         sourceURL: videoURL, fallbackSourceURLs: videoFallbackURLs, mediaType: .video, quality: 80,
                         initialization: HTTPByteRange(start: 0, endInclusive: 9), initializationData: nil,
-                        references: [
+                        references: ranges.enumerated().map { index, range in
                             SIDXParser.Reference(
-                                range: videoReferenceRange, duration: 1, startTime: 0, startTimeTicks: 0,
+                                range: range, duration: 1, startTime: Double(index), startTimeTicks: .init(index * 1_000),
                                 timescale: 1_000)
-                        ], targetDuration: 1, bandwidth: 1_800_000, codec: "hvc1.1.6.L120.B0", mediaTimeOffset: 0,
+                        }, targetDuration: 1, bandwidth: 1_800_000, codec: "hvc1.1.6.L120.B0", mediaTimeOffset: 0,
                         baseMediaDecodeTimeOffsetTicks: 0, dynamicRange: .sdr, dolbyVisionConfiguration: nil,
                         hlsBaseLayerCodec: nil, dimensions: CGSize(width: 1920, height: 1080), frameRate: 30)
                 ],

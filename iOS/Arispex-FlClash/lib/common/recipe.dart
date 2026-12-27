@@ -310,7 +310,10 @@ Iterable<PatchEntry> _generalEntries(PatchInputs data, String os) {
     PatchEntry.replace(['log-level'], config.logLevel.name),
     PatchEntry.replace(['keep-alive-interval'], config.keepAliveInterval),
     PatchEntry.replace(['keep-alive-idle'], config.keepAliveIdle),
-    PatchEntry.replace(['disable-keep-alive'], config.disableKeepAlive),
+    // The Core turns it off by itself on Android, the other phone.
+    PatchEntry.replace([
+      'disable-keep-alive',
+    ], os == 'ios' || config.disableKeepAlive),
     PatchEntry.replace(['routing-mark'], outboundRows ? config.routingMark : 0),
     ..._replaceEach(
       const [],

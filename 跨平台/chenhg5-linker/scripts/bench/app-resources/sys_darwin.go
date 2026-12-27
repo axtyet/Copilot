@@ -19,7 +19,11 @@ func listProcs() ([]procInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ps: %w", err)
 	}
-	return parsePS(string(out)), nil
+	ps := parsePS(string(out))
+	for i := range ps {
+		ps[i].owner = responsible(ps[i].pid)
+	}
+	return ps, nil
 }
 
 func fillMemory(ps []procInfo) error {

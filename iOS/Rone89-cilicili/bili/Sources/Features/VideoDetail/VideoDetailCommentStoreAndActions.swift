@@ -114,6 +114,7 @@ struct VideoDetailCommentListState {
     var didCompleteInitialLoad = false
     var selectedSort: CommentSort = .hot
     var cursor = ""
+    var cursorSource: CommentPageSource?
     var end = false
     var foldCard: CommentFoldCard?
     var isLoadingFoldedComments = false
@@ -912,8 +913,9 @@ extension VideoDetailViewModel {
         let sort = selectedCommentSort
         let generation = advanceCommentPageLoadGeneration()
         let isInitialPage = comments.isEmpty && commentCursor.isEmpty
+        let viewer = BiliCommentFirstPageCache.Viewer.current(for: api)
         if isInitialPage, !bypassInitialCache,
-            let cachedPage = BiliCommentFirstPageCache.shared.page(oid: target.oid, type: target.type, sort: sort)
+            let cachedPage = BiliCommentFirstPageCache.shared.page(oid: target.oid, type: target.type, sort: sort, viewer: viewer)
         {
             applyLoadedCommentPage(cachedPage, isInitialPage: true)
             let pageComments = (cachedPage.topReplies ?? []) + (cachedPage.replies ?? [])
@@ -938,14 +940,10 @@ extension VideoDetailViewModel {
                 let page = try await fetchCommentsWithTimeout(
                     target: target, cursor: commentCursor, sort: sort, timeout: isInitialPage ? 15 : nil)
                 guard isCurrentCommentPageLoad(target: target, sort: sort, generation: generation) else { return }
-                guard !Task.isCancelled else {
-                    didResolveLoadingState = true
-                    resetCommentStateAfterCancellation(isInitialPage: isInitialPage, wasLoadingMore: isLoadingMore)
-                    return
-                }
+                guard !Task.isCancelled, viewer == .current(for: api) else { return }
                 applyLoadedCommentPage(page, isInitialPage: isInitialPage)
                 if isInitialPage {
-                    BiliCommentFirstPageCache.shared.store(page, oid: target.oid, type: target.type, sort: sort)
+                    BiliCommentFirstPageCache.shared.store(page, oid: target.oid, type: target.type, sort: sort, viewer: viewer)
                 }
                 let pageComments = (page.topReplies ?? []) + (page.replies ?? [])
                 scheduleCommentMediaPrefetch(for: pageComments)
@@ -965,18 +963,10 @@ extension VideoDetailViewModel {
                 }
                 remainingEmptyPageSkips -= 1
                 continueCommentPageLoadAfterEmptySkip(isLoadingMore: isLoadingMore)
-            } catch is CancellationError {
-                guard isCurrentCommentPageLoad(target: target, sort: sort, generation: generation) else { return }
-                didResolveLoadingState = true
-                resetCommentStateAfterCancellation(isInitialPage: isInitialPage, wasLoadingMore: isLoadingMore)
-                return
             } catch {
-                guard isCurrentCommentPageLoad(target: target, sort: sort, generation: generation) else { return }
-                guard !Task.isCancelled else {
-                    didResolveLoadingState = true
-                    resetCommentStateAfterCancellation(isInitialPage: isInitialPage, wasLoadingMore: isLoadingMore)
-                    return
-                }
+                guard isCurrentCommentPageLoad(target: target, sort: sort, generation: generation),
+                    !(error is CancellationError), !Task.isCancelled, viewer == .current(for: api)
+                else { return }
                 didResolveLoadingState = true
                 failCommentPageLoad(error, presentsErrors: presentsErrors)
                 return
@@ -1071,6 +1061,7 @@ extension VideoDetailViewModel {
             commentListState.foldCard = nil
         }
         commentListState.cursor = page.cursor?.effectiveNext ?? ""
+        commentListState.cursorSource = page.source
         commentListState.end = page.cursor?.isEnd ?? ((page.replies ?? []).isEmpty && commentListState.cursor.isEmpty)
         if isInitialPage { commentListState.didCompleteInitialLoad = true }
         commentListState.state = .loaded
@@ -1323,12 +1314,15 @@ extension VideoDetailViewModel {
     func fetchCommentsWithTimeout(
         target: VideoDetailCommentTarget, cursor: String, sort: CommentSort, timeout: TimeInterval?
     ) async throws -> CommentPage {
+        let source = cursor.isEmpty ? nil : commentListState.cursorSource
         guard let timeout else {
-            return try await api.fetchComments(oid: target.oid, type: target.type, cursor: cursor, sort: sort)
+            return try await api.fetchComments(
+                oid: target.oid, type: target.type, cursor: cursor, sort: sort, cursorSource: source)
         }
         return try await withThrowingTaskGroup(of: CommentPage.self) { group in
             group.addTask(priority: .userInitiated) {
-                try await self.api.fetchComments(oid: target.oid, type: target.type, cursor: cursor, sort: sort)
+                try await self.api.fetchComments(
+                    oid: target.oid, type: target.type, cursor: cursor, sort: sort, cursorSource: source)
             }
             group.addTask(priority: .utility) {
                 try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
@@ -1578,6 +1572,7 @@ extension VideoDetailViewModel {
             BiliCommentFirstPageCache.shared.invalidate(oid: target.oid, type: target.type)
         }
         commentCursor = ""
+        commentListState.cursorSource = nil
         commentsEnd = false
         commentFoldCard = nil
         isLoadingFoldedComments = false
@@ -1596,6 +1591,7 @@ extension VideoDetailViewModel {
         let conservative = PlaybackEnvironment.current.shouldPreferConservativePlayback
         let commentLimit = conservative ? 6 : 12
         let pictureLimit = conservative ? 3 : 6
+        let emoteLimit = conservative ? 8 : 18
         var seenAvatars = Set<String>()
         var avatarSources: [RemoteImageSource] = []
         var seenEmotes = Set<String>()
@@ -1610,10 +1606,10 @@ extension VideoDetailViewModel {
             {
                 avatarSources.append(RemoteImageSource(url: thumb, fallbackURL: URL(string: rawAvatar)))
             }
-            if emoteURLs.count < (conservative ? 8 : 18), let emotes = comment.content?.emotes {
+            if emoteURLs.count < emoteLimit, let emotes = comment.content?.emotes {
                 for emote in emotes.values {
-                    guard emoteURLs.count < (conservative ? 8 : 18),
-                        let rawURL = emote.displayURL,
+                    guard emoteURLs.count < emoteLimit else { break }
+                    guard let rawURL = emote.displayURL,
                         seenEmotes.insert(rawURL).inserted,
                         let url = URL(string: rawURL)
                     else { continue }
@@ -1638,21 +1634,13 @@ extension VideoDetailViewModel {
         guard !avatarSources.isEmpty || !emoteURLs.isEmpty || !pictureSources.isEmpty else { return }
         let concurrency = conservative ? 2 : 5
         commentMediaPrefetchTask?.cancel()
-        commentMediaPrefetchTask = Task(priority: .utility) {
-            async let avatarsTask: Void = {
-                guard !avatarSources.isEmpty else { return }
-                await RemoteImageCache.shared.prefetch(
-                    avatarSources, targetPixelSize: 96, maximumConcurrentLoads: concurrency)
-            }()
-            async let emotesTask: Void = {
-                guard !emoteURLs.isEmpty else { return }
-                await BiliEmoteImageStore.shared.prefetch(emoteURLs, maximumConcurrentLoads: concurrency)
-            }()
-            async let picturesTask: Void = {
-                guard !pictureSources.isEmpty else { return }
-                await RemoteImageCache.shared.prefetch(
-                    pictureSources, targetPixelSize: 360, maximumConcurrentLoads: conservative ? 1 : 3)
-            }()
+        commentMediaPrefetchTask = Task(priority: .utility) { [avatarSources, emoteURLs, pictureSources] in
+            async let avatarsTask: Void = RemoteImageCache.shared.prefetch(
+                avatarSources, targetPixelSize: 96, maximumConcurrentLoads: concurrency)
+            async let emotesTask: Void = BiliEmoteImageStore.shared.prefetch(
+                emoteURLs, maximumConcurrentLoads: concurrency)
+            async let picturesTask: Void = RemoteImageCache.shared.prefetch(
+                pictureSources, targetPixelSize: 360, maximumConcurrentLoads: conservative ? 1 : 3)
             _ = await (avatarsTask, emotesTask, picturesTask)
         }
     }

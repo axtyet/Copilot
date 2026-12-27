@@ -15,6 +15,7 @@ struct BiliPlayerSurfaceChromeState {
     let topLeadingControlsAccessory, topCenterControlsAccessory, topTrailingControlsAccessory: AnyView?
     let isFullscreenActive: Bool
     let controlsBottomLift, controlsHorizontalInset: CGFloat
+    var snapshotVerticalLift: CGFloat = 0
     let contentInsets: EdgeInsets
     let errorMessage: String?
     var recentSponsorBlockSkipNotice: SponsorBlockSkipNotice? = nil
@@ -198,7 +199,9 @@ struct BiliPlayerControlsOverlayLayer: View {
                             .padding(.bottom, state.controlsBottomLift + bottomInset)
                     } else {
                         let bottomPad: CGFloat = bottomInset > 0 ? 4 : (usesFullscreenChromeSpacing ? 10 : 8)
-                        playbackControls.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        playbackControls.environment(\.playerBottomEdgeButtonRowInsets,
+                            EdgeInsets(top: 0, leading: leadingPad, bottom: 0, trailing: trailingPad)
+                        ).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                             .padding(.leading, leadingPad).padding(.trailing, trailingPad)
                             .padding(.bottom, bottomPad + state.controlsBottomLift + bottomInset)
                     }
@@ -224,6 +227,14 @@ struct BiliPlayerControlsOverlayLayer: View {
     }
 }
 
+nonisolated enum PlayerControlEdgeScrimPolicy {
+    static let topMaxOpacity: Double = 0.54
+    static let topMidOpacity: Double = 0.28
+    static let topTailOpacity: Double = 0.08
+    static let bottomMidOpacity: Double = 0.24
+    static let bottomMaxOpacity: Double = 0.58
+}
+
 private struct PlayerControlEdgeScrimLayer: View {
     let contentInsets: EdgeInsets
     var showsTopScrim = true
@@ -233,18 +244,22 @@ private struct PlayerControlEdgeScrimLayer: View {
             let visibleHeight = max(1, proxy.size.height - contentInsets.top - contentInsets.bottom)
             VStack(spacing: 0) {
                 if showsTopScrim {
-                    LinearGradient(stops: [.init(color: .black.opacity(0.64), location: 0),
-                            .init(color: .black.opacity(0.36), location: 0.45),
-                            .init(color: .black.opacity(0.10), location: 0.78), .init(color: .clear, location: 1),
-                        ], startPoint: .top, endPoint: .bottom
-                    ).frame(width: visibleWidth, height: min(max(visibleHeight * 0.24, 80), 132))
+                    LinearGradient(stops: [
+                        .init(color: .black.opacity(PlayerControlEdgeScrimPolicy.topMaxOpacity), location: 0),
+                        .init(color: .black.opacity(PlayerControlEdgeScrimPolicy.topMidOpacity), location: 0.48),
+                        .init(color: .black.opacity(PlayerControlEdgeScrimPolicy.topTailOpacity), location: 0.78),
+                        .init(color: .clear, location: 1),
+                    ], startPoint: .top, endPoint: .bottom
+                    ).frame(width: visibleWidth, height: min(max(visibleHeight * 0.25, 84), 136))
                         .frame(maxWidth: .infinity, alignment: .top)
                 }
                 Spacer(minLength: 0)
                 LinearGradient(stops: [
-                        .init(color: .clear, location: 0), .init(color: .black.opacity(0.18), location: 0.52),
-                        .init(color: .black.opacity(0.44), location: 1), ], startPoint: .top, endPoint: .bottom
-                ).frame(width: visibleWidth, height: min(max(visibleHeight * 0.28, 72), 148))
+                    .init(color: .clear, location: 0),
+                    .init(color: .black.opacity(PlayerControlEdgeScrimPolicy.bottomMidOpacity), location: 0.45),
+                    .init(color: .black.opacity(PlayerControlEdgeScrimPolicy.bottomMaxOpacity), location: 1),
+                ], startPoint: .top, endPoint: .bottom
+                ).frame(width: visibleWidth, height: min(max(visibleHeight * 0.30, 84), 156))
                     .frame(maxWidth: .infinity, alignment: .bottom)
             }.padding(contentInsets)
         }.allowsHitTesting(false).accessibilityHidden(true)
@@ -264,6 +279,7 @@ struct BiliPlayerSurfaceOverlayLayer: View {
     let state: BiliPlayerSurfaceChromeState
     let speedBoostModel: PlayerSpeedBoostModel
     let seekPreviewModel: PlayerSeekPreviewModel
+    var hidesLockedSpeedBoostIndicator = false
     var onUnlockSpeedBoost: (() -> Void)? = nil
     var body: some View {
         let topAccessoryPadding = max(0, state.contentInsets.top) + (state.presentation == .embedded ? 10 : 16)
@@ -288,13 +304,27 @@ struct BiliPlayerSurfaceOverlayLayer: View {
                     }.padding(state.presentation == .embedded ? 12 : 16).zIndex(2)
                 }
                 if state.showsSeekSnapshot {
-                    PlayerRotationTransitionSnapshotView(snapshot: state.seekSnapshot, constrainsToVideoAspect: false
-                    ).background(Color.black).opacity(state.seekSnapshotDisplayOpacity).zIndex(5)
+                    ZStack {
+                        Color.black
+                        PlayerRotationTransitionSnapshotView(
+                            snapshot: state.seekSnapshot, constrainsToVideoAspect: false
+                        )
+                        .offset(y: -state.snapshotVerticalLift)
+                    }
+                    .opacity(state.seekSnapshotDisplayOpacity)
+                    .zIndex(5)
                 }
                 if state.showsAppBackgroundRecoverySnapshot {
-                    PlayerRotationTransitionSnapshotView(snapshot: state.appBackgroundRecoverySnapshot,
-                        constrainsToVideoAspect: state.constrainsRotationSnapshotToVideoAspect
-                    ).background(Color.black).opacity(state.appBackgroundRecoverySnapshotOpacity).zIndex(6)
+                    ZStack {
+                        Color.black
+                        PlayerRotationTransitionSnapshotView(
+                            snapshot: state.appBackgroundRecoverySnapshot,
+                            constrainsToVideoAspect: state.constrainsRotationSnapshotToVideoAspect
+                        )
+                        .offset(y: -state.snapshotVerticalLift)
+                    }
+                    .opacity(state.appBackgroundRecoverySnapshotOpacity)
+                    .zIndex(6)
                 }
                 if state.showsRotationSnapshot {
                     PlayerRotationTransitionSnapshotView(snapshot: state.rotationSnapshot,
@@ -329,7 +359,8 @@ struct BiliPlayerSurfaceOverlayLayer: View {
             }
             PlayerSpeedBoostOverlayHost(
                 speedBoostModel: speedBoostModel, topAccessoryPadding: topAccessoryPadding,
-                transition: overlayTransition, onUnlockSpeedBoost: onUnlockSpeedBoost
+                transition: overlayTransition, hidesLockedSpeedBoostIndicator: hidesLockedSpeedBoostIndicator,
+                onUnlockSpeedBoost: onUnlockSpeedBoost
             ).zIndex(8)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
             .onAppear {
@@ -437,9 +468,10 @@ private struct PlayerSpeedBoostOverlayHost: View {
     @ObservedObject var speedBoostModel: PlayerSpeedBoostModel
     let topAccessoryPadding: CGFloat
     let transition: AnyTransition
+    let hidesLockedSpeedBoostIndicator: Bool
     let onUnlockSpeedBoost: (() -> Void)?
     var body: some View {
-        if speedBoostModel.isIndicatorVisible {
+        if speedBoostModel.isIndicatorVisible(hidesLockedIndicator: hidesLockedSpeedBoostIndicator) {
             PlayerSpeedBoostIndicator(phase: speedBoostModel.phase, displayedRate: speedBoostModel.displayedRate,
                 displayedRateTitle: speedBoostModel.displayedRateTitle,
                 isLockTargetHighlighted: speedBoostModel.isLockTargetHighlighted, onUnlock: onUnlockSpeedBoost

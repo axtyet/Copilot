@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository/mock"
 	"krss/backend/internal/service"
 	"krss/backend/pkg/network"

@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { refreshFeeds } from "@/api";
+import { isRefreshInProgress, refreshFeeds } from "@/api";
 import { showToast } from "@/stores/toast-store";
 import {
   useDeleteFeed,
@@ -88,7 +88,11 @@ export function useFeedMenuActions(): Required<FeedMenuActions> & {
         // 12-10：立刻拉一次刷新状态，中栏进度条与结果弹框不用等下一轮轮询
         queryClient.invalidateQueries({ queryKey: ["refreshStatus"] });
         showToast(t("entry.refreshing_n_feeds", { count: 1 }));
-      } catch {
+      } catch (err) {
+        if (isRefreshInProgress(err)) {
+          showToast(t("feeds.refresh_in_progress"));
+          return;
+        }
         showToast(t("entry.refresh_failed"));
       }
     },

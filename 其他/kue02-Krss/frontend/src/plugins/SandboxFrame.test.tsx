@@ -87,7 +87,7 @@ describe("SandboxFrame", () => {
     expect(postMessage).toHaveBeenCalledTimes(1);
     const [message, targetOrigin] = postMessage.mock.calls[0];
     expect(message.type).toBe("host:init");
-    expect(message.payload.version).toBe(1);
+    expect(message.payload.version).toBe(2);
     expect(message.payload.pluginId).toBe("annotate");
     expect(message.payload.permissions).toEqual(["data", "entries:read"]);
     expect(message.payload.theme["--foreground"]).toBe("#222222");

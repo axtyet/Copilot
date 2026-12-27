@@ -172,11 +172,6 @@ struct UploaderSpaceBottomToolbarContent: ToolbarContent {
     }
 }
 
-nonisolated private struct UploaderViewportGeometry: Equatable, Sendable {
-    let safeSize: CGSize
-    let trailingChromeClearance: CGFloat
-}
-
 nonisolated enum UploaderHeaderCopyPolicy {
     static func uidDisplayText(mid: Int, isCopied: Bool) -> String {
         isCopied ? "已复制 UID: \(mid)" : "UID: \(mid)"
@@ -238,7 +233,7 @@ struct UploaderSpaceContentView: View {
         GeometryReader { geometry in
             Group {
                 if allowsPullToRefresh {
-                    baseScrollContent.refreshable { await refreshSelectedSection() }
+                    baseScrollContent.refreshable { await refreshSelectedSection() }.nativePullRefreshSensitivity()
                 } else {
                     baseScrollContent
                 }
@@ -296,37 +291,10 @@ struct UploaderSpaceContentView: View {
             }
         }.toolbarBackground(.automatic, for: .bottomBar).toolbarVisibility(
             isPresentedInSheet ? .hidden : .visible, for: .bottomBar
-        ).overlay(alignment: .top) {
-            if let notice = actionNotice {
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { actionNotice = nil }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: notice.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(notice.isSuccess ? Color.green : Color.orange)
-                            .accessibilityHidden(true)
-                        Text(notice.message).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
-                    }.padding(.horizontal, 14).padding(.vertical, 10)
-                        .frame(minHeight: UploaderSpaceLayoutPolicy.minimumInteractiveHeight)
-                        .biliGlassEffect(in: Capsule())
-                }.buttonStyle(.plain)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-                    .accessibilityLabel(notice.message)
-                    .accessibilityHint("轻点关闭提示")
-                    .accessibilityAction(named: "关闭提示") { actionNotice = nil }
-                    .task(id: notice.id) {
-                        AccessibilityNotification.Announcement(notice.message).post()
-                        guard !UIAccessibility.isVoiceOverRunning, !UIAccessibility.isSwitchControlRunning else { return }
-                        try? await Task.sleep(for: .seconds(notice.isSuccess ? 2.4 : 4.2))
-                        guard !Task.isCancelled else { return }
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                            if actionNotice?.id == notice.id { actionNotice = nil }
-                        }
-                    }
-            }
-        }
+        ).floatingGlassNoticeOverlay(
+            notice: $actionNotice,
+            minimumHeight: UploaderSpaceLayoutPolicy.minimumInteractiveHeight
+        )
     }
     private func presentActionFeedback(isSuccess: Bool, message: String) {
         withAnimation(reduceMotion ? nil : .spring(duration: 0.26)) {
@@ -358,13 +326,7 @@ struct UploaderSpaceContentView: View {
             let next = UploaderSpaceLayoutPolicy.showsScrolledNavigationTitle(
                 scrollOffset: offset, hasBanner: backgroundURL != nil)
             if next != showsScrolledTitle { showsScrolledTitle = next }
-        }.duoCoverFullWidthContainer().nativeTopScrollEdgeEffect(hidesRootNavigationTitle: false).onGeometryChange(
-            for: UploaderViewportGeometry.self
-        ) { proxy in
-            UploaderViewportGeometry(
-                safeSize: AdaptiveLayoutPolicy.gridViewportSize(for: proxy),
-                trailingChromeClearance: AdaptiveLayoutPolicy.duoFoldedTrailingChromeClearance(for: proxy))
-        } action: { geometry in
+        }.duoCoverFullWidthContainer().nativeTopScrollEdgeEffect(hidesRootNavigationTitle: false).onAdaptiveViewportChange(.grid) { geometry in
             let rounded = CGSize(width: geometry.safeSize.width, height: geometry.safeSize.height.rounded(.down))
             if abs(rounded.width - containerSize.width) > 0.5 || abs(rounded.height - containerSize.height) > 0.5 {
                 containerSize = rounded

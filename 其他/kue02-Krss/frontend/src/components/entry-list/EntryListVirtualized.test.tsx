@@ -78,9 +78,13 @@ vi.mock("@/hooks/useGeneralSettings", () => ({
   useGeneralSettings: vi.fn(() => ({ data: { markReadOnScroll: false } })),
 }));
 
-vi.mock("@/hooks/useSelection", () => ({
-  selectionToParams: vi.fn(() => ({})),
-}));
+vi.mock("@/hooks/useSelection", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/hooks/useSelection")>();
+  return {
+    ...actual,
+    selectionToParams: vi.fn(() => ({})),
+  };
+});
 
 vi.mock("@/lib/html-utils", () => ({
   stripHtml: (html: string) => html,

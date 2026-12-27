@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/handler"
-	"krss/backend/internal/model"
 	"krss/backend/internal/service"
 )
 

@@ -27,7 +27,9 @@ func (s *Service) ImportSurge(req api.SurgeImport) (api.SurgeImportResult, error
 	var result *profile.Profile
 	var off map[string]string
 	var folded []api.DuplicateLine
+	var own ownRules
 	ch, err := s.ChangeProfileWithBackup(sum(api.SumProfileSurge, "before Surge import"), req.DryRun, func(current *profile.Profile) error {
+		old := current.Clone()
 		merged, local := profile.ImportLocal(current, p, req.Override)
 		settings = local
 		merged.Subscriptions = current.Subscriptions
@@ -53,10 +55,14 @@ func (s *Service) ImportSurge(req api.SurgeImport) (api.SurgeImportResult, error
 		}
 		// The config's groups name renamed subscriptions: take them again.
 		current.Groups = p.Groups
+		own = s.keepOwnRules(old, current, req.KeepRules)
 		// Lines a subscription serves are not copied (as for Clash).
-		folded, _, _ = s.foldDuplicates(current, nil)
+		var renamed map[string]string
+		folded, renamed, _ = s.foldDuplicates(current, nil)
+		own.follow(renamed)
 		off = s.fitOverrides(current)
 		result = current.Clone()
+		s.importOwn = &own // for the applyConfig that follows
 		return nil
 	})
 	if err != nil {
@@ -77,5 +83,6 @@ func (s *Service) ImportSurge(req api.SurgeImport) (api.SurgeImportResult, error
 		res.Overrides = s.keptOverrides(result, off)
 		s.mu.Unlock()
 	}
+	own.report(&res)
 	return res, nil
 }

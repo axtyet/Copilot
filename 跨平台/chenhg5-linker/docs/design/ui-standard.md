@@ -503,7 +503,7 @@ Japan · Tokyo", or what the kind includes), and on the right a segmented
 route: Default (Sites) / Home choice / Fastest / Country or line ▾ / Direct.
 Ads and trackers is Allow / Block. When the mode is not Rule, a warn notice
 says these choices wait, with a "Back to Rule" button. Sites adds My sites
-and rule lists below; Apps adds an explanation under the card.
+(with a search at the end of its heading from 6 sites on) and rule lists below; Apps adds an explanation under the card.
 On iPhone, Sites stands in for Apps (a Packet Tunnel does not know the app);
 on Android, Apps is per-app routing, as on the desktop.
 

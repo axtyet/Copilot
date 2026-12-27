@@ -13,14 +13,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/testutil"
 	"krss/backend/internal/service"
 )
 
 type packageInstaller interface {
-	InstallPackage(ctx context.Context, filename string, r io.ReaderAt, size int64) ([]plugin.CatalogItem, error)
+	InstallPackage(ctx context.Context, filename string, r io.ReaderAt, size int64, acknowledgeUnsigned bool) ([]plugin.CatalogItem, error)
 }
 
 type builtinStub struct{ meta plugin.Meta }
@@ -46,7 +46,7 @@ func buildPluginZip(t *testing.T, files map[string]string) []byte {
 	return buf.Bytes()
 }
 
-func newUploadTestService(t *testing.T, pluginsDir string) (service.PluginService, *plugin.Registry) {
+func newUploadTestService(t *testing.T, pluginsDir string) (service.PluginService, *plugin.Registry, repository.SettingsRepository) {
 	t.Helper()
 	db := testutil.NewTestDB(t)
 	pluginRepo := repository.NewPluginRepository(db)
@@ -58,17 +58,17 @@ func newUploadTestService(t *testing.T, pluginsDir string) (service.PluginServic
 		service.WithPluginStopGrace(50*time.Millisecond),
 	)
 	t.Cleanup(host.Stop)
-	return service.NewPluginService(reg, pluginRepo, settingsRepo, service.WithPluginHost(host)), reg
+	return service.NewPluginService(reg, pluginRepo, settingsRepo, service.WithPluginHost(host)), reg, settingsRepo
 }
 
 func TestInstallPackage_InstallsZipAndStaysDisabled(t *testing.T) {
 	pluginsDir := t.TempDir()
-	svc, _ := newUploadTestService(t, pluginsDir)
+	svc, _, _ := newUploadTestService(t, pluginsDir)
 	payload := buildPluginZip(t, map[string]string{
 		"plugin.json": `{"id":"hello-pack","name":"包里来的","version":"0.1.0","transport":"http","entrypoint":"./hello-pack","autostart":true}`,
 		"hello-pack":  "#!/bin/sh\n",
 	})
-	items, err := svc.(packageInstaller).InstallPackage(context.Background(), "hello-pack.zip", bytes.NewReader(payload), int64(len(payload)))
+	items, err := svc.(packageInstaller).InstallPackage(context.Background(), "hello-pack.zip", bytes.NewReader(payload), int64(len(payload)), true)
 	require.NoError(t, err)
 	var found *plugin.CatalogItem
 	for i := range items {
@@ -85,25 +85,66 @@ func TestInstallPackage_InstallsZipAndStaysDisabled(t *testing.T) {
 	require.Contains(t, string(manifest), `"hello-pack"`)
 }
 
+func TestInstallPackage_RejectsUnknownPermissionWord(t *testing.T) {
+	svc, _, _ := newUploadTestService(t, t.TempDir())
+	payload := buildPluginZip(t, map[string]string{
+		"plugin.json": `{"id":"odd-pack","name":"怪词","version":"0.1.0","transport":"http","entrypoint":"./odd-pack","permissions":["feeds:read","comments.read"]}`,
+		"odd-pack":    "#!/bin/sh\n",
+	})
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "odd.zip", bytes.NewReader(payload), int64(len(payload)), true)
+	require.ErrorIs(t, err, service.ErrPluginPackageInvalid, "manifest 里的未知权限词必须拒收")
+
+	// 内部词 settings 仍放行（插件读写自身设置用），已装/上传不拦。
+	okPayload := buildPluginZip(t, map[string]string{
+		"plugin.json":   `{"id":"settings-pack","name":"内部词","version":"0.1.0","transport":"http","entrypoint":"./settings-pack","permissions":["feeds:read","settings"]}`,
+		"settings-pack": "#!/bin/sh\n",
+	})
+	_, err = svc.(packageInstaller).InstallPackage(context.Background(), "settings.zip", bytes.NewReader(okPayload), int64(len(okPayload)), true)
+	require.NoError(t, err)
+}
+
+func TestInstallPackage_RejectsIncompatibleHostVersion(t *testing.T) {
+	svc, _, _ := newUploadTestService(t, t.TempDir())
+	// 声明的最低宿主版本高于当前宿主：直接拒收，不落盘。
+	payload := buildPluginZip(t, map[string]string{
+		"plugin.json": `{"id":"future-pack","name":"要新宿主","version":"0.1.0","transport":"http","entrypoint":"./future-pack","minHostVersion":"99.0.0"}`,
+		"future-pack": "#!/bin/sh\n",
+	})
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "future.zip", bytes.NewReader(payload), int64(len(payload)), true)
+	require.ErrorIs(t, err, service.ErrPluginIncompatibleHost)
+	require.Contains(t, err.Error(), "99.0.0")
+}
+
+func TestInstallPackage_RejectsIncompatibleSDKVersion(t *testing.T) {
+	svc, _, _ := newUploadTestService(t, t.TempDir())
+	// 声明的 SDK 版本与宿主内置 SDK 对不上：直接拒收。
+	payload := buildPluginZip(t, map[string]string{
+		"plugin.json": `{"id":"sdk-pack","name":"新 SDK","version":"0.1.0","transport":"http","entrypoint":"./sdk-pack","sdkVersion":"1.0.0"}`,
+		"sdk-pack":    "#!/bin/sh\n",
+	})
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "sdk.zip", bytes.NewReader(payload), int64(len(payload)), true)
+	require.ErrorIs(t, err, service.ErrPluginIncompatibleSDK)
+}
+
 func TestInstallPackage_RejectsPathTraversal(t *testing.T) {
-	svc, _ := newUploadTestService(t, t.TempDir())
+	svc, _, _ := newUploadTestService(t, t.TempDir())
 	payload := buildPluginZip(t, map[string]string{
 		"plugin.json":   `{"id":"evil","name":"evil","version":"0.1.0","transport":"http","entrypoint":"./evil"}`,
 		"../escape.txt": "x",
 	})
-	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "evil.zip", bytes.NewReader(payload), int64(len(payload)))
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "evil.zip", bytes.NewReader(payload), int64(len(payload)), true)
 	require.ErrorIs(t, err, service.ErrPluginPackageInvalid)
 }
 
 func TestInstallPackage_RejectsDuplicateAndBuiltinID(t *testing.T) {
 	pluginsDir := t.TempDir()
-	svc, reg := newUploadTestService(t, pluginsDir)
+	svc, reg, _ := newUploadTestService(t, pluginsDir)
 	require.NoError(t, reg.Register(builtinStub{meta: plugin.Meta{ID: "builtin-x", Name: "内置", Builtin: true}}))
 	payload := buildPluginZip(t, map[string]string{
 		"plugin.json": `{"id":"builtin-x","name":"冒名","version":"0.1.0","transport":"http","entrypoint":"./x"}`,
 		"x":           "#!/bin/sh\n",
 	})
-	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "x.zip", bytes.NewReader(payload), int64(len(payload)))
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "x.zip", bytes.NewReader(payload), int64(len(payload)), true)
 	require.ErrorIs(t, err, service.ErrPluginPackageExists)
 
 	require.NoError(t, os.MkdirAll(filepath.Join(pluginsDir, "dup"), 0o755))
@@ -111,45 +152,45 @@ func TestInstallPackage_RejectsDuplicateAndBuiltinID(t *testing.T) {
 		"plugin.json": `{"id":"dup","name":"重复","version":"0.1.0","transport":"http","entrypoint":"./dup"}`,
 		"dup":         "#!/bin/sh\n",
 	})
-	_, err = svc.(packageInstaller).InstallPackage(context.Background(), "dup.zip", bytes.NewReader(payload), int64(len(payload)))
+	_, err = svc.(packageInstaller).InstallPackage(context.Background(), "dup.zip", bytes.NewReader(payload), int64(len(payload)), true)
 	require.ErrorIs(t, err, service.ErrPluginPackageExists)
 }
 
 func TestInstallPackage_RejectsMissingEntrypoint(t *testing.T) {
-	svc, _ := newUploadTestService(t, t.TempDir())
+	svc, _, _ := newUploadTestService(t, t.TempDir())
 	payload := buildPluginZip(t, map[string]string{
 		"plugin.json": `{"id":"noexe","name":"缺入口","version":"0.1.0","transport":"http","entrypoint":"./missing"}`,
 	})
-	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "noexe.zip", bytes.NewReader(payload), int64(len(payload)))
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "noexe.zip", bytes.NewReader(payload), int64(len(payload)), true)
 	require.ErrorIs(t, err, service.ErrPluginPackageInvalid)
 }
 
 func TestInstallPackage_RejectsUnsupportedTransport(t *testing.T) {
 	pluginsDir := t.TempDir()
-	svc, _ := newUploadTestService(t, pluginsDir)
+	svc, _, _ := newUploadTestService(t, pluginsDir)
 	payload := buildPluginZip(t, map[string]string{
 		"plugin.json": `{"id":"grpc-pack","name":"rpc","version":"0.1.0","transport":"grpc","entrypoint":"./grpc-pack"}`,
 		"grpc-pack":   "#!/bin/sh\n",
 	})
-	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "grpc-pack.zip", bytes.NewReader(payload), int64(len(payload)))
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "grpc-pack.zip", bytes.NewReader(payload), int64(len(payload)), true)
 	require.ErrorIs(t, err, service.ErrPluginPackageInvalid)
 	_, statErr := os.Stat(filepath.Join(pluginsDir, "grpc-pack"))
 	require.True(t, os.IsNotExist(statErr), "校验失败的包不能落盘留下孤儿目录")
 }
 
 func TestInstallPackage_RejectsDirectoryEntrypoint(t *testing.T) {
-	svc, _ := newUploadTestService(t, t.TempDir())
+	svc, _, _ := newUploadTestService(t, t.TempDir())
 	payload := buildPluginZip(t, map[string]string{
 		"plugin.json": `{"id":"dir-entry","name":"目录入口","version":"0.1.0","transport":"http","entrypoint":"./bin"}`,
 		"bin/x":       "x",
 	})
-	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "dir-entry.zip", bytes.NewReader(payload), int64(len(payload)))
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "dir-entry.zip", bytes.NewReader(payload), int64(len(payload)), true)
 	require.ErrorIs(t, err, service.ErrPluginPackageInvalid)
 }
 
 func TestInstallPackage_SkipsFinderMetadataAndSetsExecutable(t *testing.T) {
 	pluginsDir := t.TempDir()
-	svc, _ := newUploadTestService(t, pluginsDir)
+	svc, _, _ := newUploadTestService(t, pluginsDir)
 	payload := buildPluginZip(t, map[string]string{
 		"pkg/plugin.json":        `{"id":"pkg","name":"包根目录","version":"0.1.0","transport":"http","entrypoint":"./pkg"}`,
 		"pkg/pkg":                "#!/bin/sh\n",
@@ -157,7 +198,7 @@ func TestInstallPackage_SkipsFinderMetadataAndSetsExecutable(t *testing.T) {
 		"__MACOSX/._plugin.json": "junk",
 		".DS_Store":              "junk",
 	})
-	items, err := svc.(packageInstaller).InstallPackage(context.Background(), "pkg.zip", bytes.NewReader(payload), int64(len(payload)))
+	items, err := svc.(packageInstaller).InstallPackage(context.Background(), "pkg.zip", bytes.NewReader(payload), int64(len(payload)), true)
 	require.NoError(t, err, "Finder 元数据不应让唯一顶层目录判定失败")
 	var found bool
 	for _, it := range items {
@@ -172,7 +213,7 @@ func TestInstallPackage_SkipsFinderMetadataAndSetsExecutable(t *testing.T) {
 }
 
 func TestInstallPackage_RejectsSymlinkAndAbsolutePaths(t *testing.T) {
-	svc, _ := newUploadTestService(t, t.TempDir())
+	svc, _, _ := newUploadTestService(t, t.TempDir())
 	build := func(add func(*zip.Writer)) []byte {
 		var buf bytes.Buffer
 		zw := zip.NewWriter(&buf)
@@ -197,7 +238,7 @@ func TestInstallPackage_RejectsSymlinkAndAbsolutePaths(t *testing.T) {
 		_, err = w.Write([]byte("/etc/passwd"))
 		require.NoError(t, err)
 	})
-	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "symlink.zip", bytes.NewReader(symlinkPayload), int64(len(symlinkPayload)))
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "symlink.zip", bytes.NewReader(symlinkPayload), int64(len(symlinkPayload)), true)
 	require.ErrorIs(t, err, service.ErrPluginPackageInvalid)
 
 	absPayload := build(func(zw *zip.Writer) {
@@ -206,18 +247,18 @@ func TestInstallPackage_RejectsSymlinkAndAbsolutePaths(t *testing.T) {
 		_, err = w.Write([]byte("x"))
 		require.NoError(t, err)
 	})
-	_, err = svc.(packageInstaller).InstallPackage(context.Background(), "abs.zip", bytes.NewReader(absPayload), int64(len(absPayload)))
+	_, err = svc.(packageInstaller).InstallPackage(context.Background(), "abs.zip", bytes.NewReader(absPayload), int64(len(absPayload)), true)
 	require.ErrorIs(t, err, service.ErrPluginPackageInvalid)
 }
 
 func TestInstallPackage_RejectsOversizedPackage(t *testing.T) {
-	svc, _ := newUploadTestService(t, t.TempDir())
-	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "huge.zip", bytes.NewReader([]byte{0}), (64<<20)+1)
+	svc, _, _ := newUploadTestService(t, t.TempDir())
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "huge.zip", bytes.NewReader([]byte{0}), (64<<20)+1, true)
 	require.ErrorIs(t, err, service.ErrPluginPackageInvalid)
 }
 
 func TestInstallPackage_RejectsTooManyFiles(t *testing.T) {
-	svc, _ := newUploadTestService(t, t.TempDir())
+	svc, _, _ := newUploadTestService(t, t.TempDir())
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	for i := 0; i < 2001; i++ {
@@ -228,6 +269,32 @@ func TestInstallPackage_RejectsTooManyFiles(t *testing.T) {
 	}
 	require.NoError(t, zw.Close())
 	payload := buf.Bytes()
-	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "many.zip", bytes.NewReader(payload), int64(len(payload)))
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "many.zip", bytes.NewReader(payload), int64(len(payload)), true)
 	require.ErrorIs(t, err, service.ErrPluginPackageInvalid)
+}
+
+// TestInstallPackage_UnsignedUploadNeedsAck 未确认未签名包：warn 缺省策略下拒绝，不落盘。
+func TestInstallPackage_UnsignedUploadNeedsAck(t *testing.T) {
+	pluginsDir := t.TempDir()
+	svc, _, _ := newUploadTestService(t, pluginsDir)
+	payload := buildPluginZip(t, map[string]string{
+		"plugin.json": `{"id":"ack-pack","name":"待确认","version":"0.1.0","transport":"http","entrypoint":"./ack-pack"}`,
+		"ack-pack":    "#!/bin/sh\n",
+	})
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "ack.zip", bytes.NewReader(payload), int64(len(payload)), false)
+	require.ErrorIs(t, err, service.ErrPluginUploadNeedsAck)
+	_, statErr := os.Stat(filepath.Join(pluginsDir, "ack-pack"))
+	require.True(t, os.IsNotExist(statErr), "被拒包不能落盘")
+}
+
+// TestInstallPackage_EnforceRejectsUnsignedUpload 强制策略下未签名本地上传即使用户确认也拒绝。
+func TestInstallPackage_EnforceRejectsUnsignedUpload(t *testing.T) {
+	svc, _, settingsRepo := newUploadTestService(t, t.TempDir())
+	require.NoError(t, settingsRepo.Set(context.Background(), "plugin.signing_policy", "enforce"))
+	payload := buildPluginZip(t, map[string]string{
+		"plugin.json":  `{"id":"enforce-pack","name":"强制策略","version":"0.1.0","transport":"http","entrypoint":"./enforce-pack"}`,
+		"enforce-pack": "#!/bin/sh\n",
+	})
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "enforce.zip", bytes.NewReader(payload), int64(len(payload)), true)
+	require.ErrorIs(t, err, service.ErrPluginSignatureMissing)
 }

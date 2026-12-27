@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import UIKit
 import XCTest
@@ -185,6 +186,223 @@ final class HomeFeedNativeCollectionViewTests: XCTestCase {
         XCTAssertTrue(names.contains("复制 BV 号"))
         XCTAssertTrue(names.contains("分享视频"))
         XCTAssertTrue(names.contains("仅在本机屏蔽该 UP"))
+    }
+
+    @MainActor func testSharedVideoMenuFiltersUnavailableActionsAndBusyFeedback() throws {
+        func actions(_ menu: UIMenu) -> [UIAction] {
+            menu.children.flatMap { element -> [UIAction] in
+                if let submenu = element as? UIMenu { return actions(submenu) }
+                return [element as? UIAction].compactMap { $0 }
+            }
+        }
+        let limited = HomeVideoCardMenuActions(
+            canAddWatchLater: false, addToWatchLater: { _ in }, openOwnerSpace: { _ in }, onCopyText: { _, _ in })
+        let anonymous = try JSONDecoder.bili.decode(
+            VideoItem.self, from: Data(#"{"bvid":"BV1NoOwner","title":"No owner"}"#.utf8))
+        let menu = try XCTUnwrap(HomeFeedNativeContextMenuBuilder.makeMenu(
+            for: anonymous, cardMenuActions: limited, recommendationFeedback: nil))
+        XCTAssertEqual(actions(menu).map(\.title), ["复制视频链接", "复制 BV 号", "分享视频"])
+        XCTAssertNil(HomeFeedNativeContextMenuBuilder.makeMenu(
+            for: anonymous, cardMenuActions: nil, recommendationFeedback: nil))
+        let busy = HomeRecommendationFeedbackActions(
+            canSubmit: false, canSynchronizeBlock: false, isBusy: true, submit: { _, _, _ in }, block: { _, _ in })
+        let video = makeVideo(index: 7)
+        let blocked = try XCTUnwrap(HomeFeedNativeContextMenuBuilder.makeMenu(
+            for: video, cardMenuActions: limited, recommendationFeedback: busy))
+        let items = actions(blocked)
+        XCTAssertFalse(items.contains { $0.title == "添加到稍后再看" || $0.title == "拉黑并同步到 Bilibili" })
+        let local = try XCTUnwrap(items.first { $0.title == "仅在本机屏蔽" })
+        XCTAssertTrue(local.attributes.contains([.disabled, .destructive]))
+        XCTAssertEqual(HomeFeedNativeContextMenuBuilder.blockTitle(for: video), "屏蔽「测试UP7」？")
+    }
+
+    @MainActor func testBiliMultipliedAlphaPreservesIntrinsicSemanticAlphaAndUpdatesOwnerAvatarBorder() throws {
+        for style: UIUserInterfaceStyle in [.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            let baseAlpha = UIColor.separator.resolvedColor(with: traits).cgColor.alpha
+            let multiplied = UIColor.separator.biliMultipliedAlpha(0.28, traits: traits)
+            XCTAssertLessThan(baseAlpha, 0.9, "UIColor.separator should carry intrinsic translucency")
+            XCTAssertEqual(multiplied.cgColor.alpha, baseAlpha * 0.28, accuracy: 0.005)
+            XCTAssertLessThan(
+                multiplied.cgColor.alpha, 0.28,
+                "biliMultipliedAlpha must multiply rather than overwrite semantic alpha")
+        }
+
+        // Verify VideoDetailActionsNativeCollectionViewCell wide owner avatar border uses multiplied alpha.
+        let descStore = VideoDetailDescriptionRenderStore()
+        var snapshot = descStore.snapshot
+        snapshot.bvidText = "BVAlphaTest1"
+        snapshot.titleText = "Alpha Test"
+        snapshot.owner = VideoOwner(mid: 777, name: "测试UP", face: nil)
+        snapshot.hasResolvedDetailMetadata = true
+        descStore.update(snapshot)
+
+        let spec = VideoDetailNativeActionsSpec(
+            descriptionStore: descStore,
+            interactionStore: VideoDetailInteractionRenderStore(),
+            placeholderStore: VideoDetailPlayerPlaceholderRenderStore(),
+            aid: 777,
+            showsNetworkDiagnosticsButton: false,
+            onFollow: {}, onLike: {}, onCoin: {}, onFavorite: {}, onTripleAction: {},
+            onOpenDanmakuComposer: nil, onShowNetworkDiagnostics: {}, onRetryPlayURL: {}, onNoticeMessage: { _ in })
+        let deps = AppDependencies()
+        let env = VideoDetailDetailCellEnvironment(
+            dependencies: deps, libraryStore: deps.libraryStore, sessionStore: deps.sessionStore,
+            colorScheme: .light, appContentColorScheme: nil, appThemeTintColor: .pink, dynamicTypeSize: .large,
+            actionButtonStyle: .plain, showsActionCounts: true, videoCoverAspectRatio: .defaultValue,
+            standardHorizontalInset: 16, isDuoUnfoldedInnerDisplay: true, markRelatedVideoNavigation: nil,
+            openVideo: nil, prewarmVideoRoute: nil, openAppURL: nil, openVideoOwnerRoute: nil,
+            shouldAllowVideoRouteTap: { true }, commentContentOwnerMID: 777)
+        let layout = VideoDetailNativeActionsLayoutCalculator.measure(
+            spec: spec, layoutWidth: 720, standardHorizontalInset: 24, isDuoUnfoldedInnerDisplay: true,
+            actionButtonStyle: .plain, showsActionCounts: true, contentSizeCategory: .large,
+            isAccessibilityDynamicType: false, activeFallbackMessage: nil, activeInteractionMessage: nil)
+        let cell = VideoDetailActionsNativeCollectionViewCell(frame: CGRect(x: 0, y: 0, width: 720, height: 60))
+        cell.configure(
+            layout: layout, spec: spec, environment: env, stateController: VideoDetailNativeActionsStateController(),
+            animatedTransitions: false)
+        cell.layoutIfNeeded()
+
+        func findShapeLayers(in layer: CALayer) -> [CAShapeLayer] {
+            var results: [CAShapeLayer] = []
+            if let shape = layer as? CAShapeLayer { results.append(shape) }
+            for sub in layer.sublayers ?? [] { results.append(contentsOf: findShapeLayers(in: sub)) }
+            return results
+        }
+
+        let borderLayer = try XCTUnwrap(
+            findShapeLayers(in: cell.contentView.layer).first { !$0.isHidden && abs($0.lineWidth - 0.6) < 0.05 },
+            "Expected wide owner avatar CAShapeLayer border")
+        let expectedAlpha = UIColor.separator.biliMultipliedAlpha(0.28, traits: cell.traitCollection).cgColor.alpha
+        let actualAlpha = try XCTUnwrap(borderLayer.strokeColor?.alpha)
+        XCTAssertEqual(actualAlpha, expectedAlpha, accuracy: 0.005)
+        XCTAssertLessThan(actualAlpha, 0.28)
+    }
+
+    @MainActor func testBiliNativeRemoteImageLoaderHandlesSyncHitCancelReuseAndNilRetryRecovery() async throws {
+        let stubImage = UIGraphicsImageRenderer(size: CGSize(width: 12, height: 12)).image { ctx in
+            UIColor.systemPink.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 12, height: 12))
+        }
+        let testURL = try XCTUnwrap(URL(string: "https://example.com/p1-loader-test.jpg"))
+        let req = BiliNativeRemoteImageRequest(
+            cacheKey: "\(testURL.absoluteString)|120|3",
+            primaryURL: testURL,
+            fallbackURL: nil,
+            scale: 3,
+            targetPixelSize: 120,
+            priority: .visible)
+
+        // (a) Synchronous decoded memory hit executes inline with zero async calls.
+        let asyncCallCount = OSAllocatedUnfairLock(initialState: 0)
+        let syncLoader = BiliNativeRemoteImageLoader(
+            memoryLookup: { url, _, _ in url == testURL ? stubImage : nil },
+            asyncFetch: { _, _, _, _ in
+                asyncCallCount.withLock { $0 += 1 }
+                return nil
+            })
+        var deliveredSync: UIImage?
+        var clearedSync = false
+        syncLoader.load(
+            req,
+            hasDisplayedImage: false,
+            onClear: { clearedSync = true },
+            onImage: { deliveredSync = $0 })
+        XCTAssertNotNil(deliveredSync)
+        XCTAssertFalse(clearedSync)
+        XCTAssertEqual(syncLoader.loadedKey, req.cacheKey)
+        XCTAssertFalse(syncLoader.hasInFlightTask)
+        XCTAssertEqual(asyncCallCount.withLock { $0 }, 0)
+
+        // (b) cancel() resets state so re-configuring with the exact same request reloads cleanly.
+        let fetchState = OSAllocatedUnfairLock(initialState: (calls: 0, returnNil: false))
+        let asyncLoader = BiliNativeRemoteImageLoader(
+            memoryLookup: { _, _, _ in nil },
+            asyncFetch: { _, _, _, _ in
+                let shouldReturnNil = fetchState.withLock { state -> Bool in
+                    state.calls += 1
+                    return state.returnNil
+                }
+                await Task.yield()
+                return shouldReturnNil ? nil : stubImage
+            })
+        var receivedImages: [UIImage] = []
+        asyncLoader.load(req, hasDisplayedImage: false, onClear: {}, onImage: { receivedImages.append($0) })
+        XCTAssertEqual(asyncLoader.loadingKey, req.cacheKey)
+        asyncLoader.cancel()
+        XCTAssertNil(asyncLoader.loadingKey)
+        XCTAssertNil(asyncLoader.loadedKey)
+        XCTAssertFalse(asyncLoader.hasInFlightTask)
+
+        asyncLoader.load(req, hasDisplayedImage: false, onClear: {}, onImage: { receivedImages.append($0) })
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(receivedImages.count, 1)
+        XCTAssertEqual(asyncLoader.loadedKey, req.cacheKey)
+
+        // (c) Returning nil (e.g. suppressed during fast fling) must NOT lock cacheKey; retry succeeds.
+        let retryState = OSAllocatedUnfairLock(initialState: (calls: 0, returnNil: true))
+        let retryLoader = BiliNativeRemoteImageLoader(
+            memoryLookup: { _, _, _ in nil },
+            asyncFetch: { _, _, _, _ in
+                let shouldReturnNil = retryState.withLock { state -> Bool in
+                    state.calls += 1
+                    return state.returnNil
+                }
+                await Task.yield()
+                return shouldReturnNil ? nil : stubImage
+            })
+        var retryDelivered: UIImage?
+        retryLoader.load(req, hasDisplayedImage: false, onClear: {}, onImage: { retryDelivered = $0 })
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertNil(retryDelivered)
+        XCTAssertNil(retryLoader.loadingKey)
+        XCTAssertNil(retryLoader.loadedKey)
+
+        retryState.withLock { $0.returnNil = false }
+        retryLoader.load(req, hasDisplayedImage: false, onClear: {}, onImage: { retryDelivered = $0 })
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertNotNil(retryDelivered)
+        XCTAssertEqual(retryLoader.loadedKey, req.cacheKey)
+        XCTAssertEqual(retryState.withLock { $0.calls }, 2)
+    }
+
+    @MainActor func testHomeFeedNativeCoverViewRetriesAfterNilSuppressionResult() async throws {
+        let coverView = HomeFeedNativeCoverView(frame: CGRect(x: 0, y: 0, width: 180, height: 100))
+        let stubImage = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 16)).image { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
+        }
+        let state = OSAllocatedUnfairLock(initialState: (calls: 0, returnNil: true))
+        coverView.setImageLoaderForTesting(
+            BiliNativeRemoteImageLoader(
+                memoryLookup: { _, _, _ in nil },
+                asyncFetch: { _, _, _, _ in
+                    let shouldReturnNil = state.withLock { s -> Bool in
+                        s.calls += 1
+                        return s.returnNil
+                    }
+                    await Task.yield()
+                    return shouldReturnNil ? nil : stubImage
+                }))
+        let url = try XCTUnwrap(URL(string: "https://example.com/home-cover-retry.jpg"))
+        let req = HomeFeedNativeCoverRequest(
+            primaryURL: url, fallbackURL: nil, targetPixelSize: 360, displayScale: 3,
+            cacheKey: "\(url.absoluteString)|360|3")
+        let style = makeStyleSnapshot()
+
+        coverView.configure(
+            request: req, viewText: "1.2万", durationText: "03:05", allowsViewCount: true, allowsDuration: true,
+            metadataInset: 8, style: style)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertNil(coverView.displayedImageForTesting)
+
+        state.withLock { $0.returnNil = false }
+        coverView.configure(
+            request: req, viewText: "1.2万", durationText: "03:05", allowsViewCount: true, allowsDuration: true,
+            metadataInset: 8, style: style)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertNotNil(coverView.displayedImageForTesting)
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
     }
 
     // MARK: - Helpers

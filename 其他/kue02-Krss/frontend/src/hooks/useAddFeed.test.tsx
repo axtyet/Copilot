@@ -30,12 +30,13 @@ vi.mock("@/api", () => ({
   }),
 }));
 
-// RSSHub 实例地址现在读插件设置（55-18）；这些用例不测改写，给空值即可
+// 地址改写 hook：目录里没有候选插件时不触发改写；这些用例不测改写，给空目录即可
 vi.mock("@/plugins/api", () => ({
   fetchPluginSettings: vi.fn().mockResolvedValue({}),
   savePluginSettings: vi.fn(),
   testPluginAction: vi.fn(),
   fetchPlugins: vi.fn().mockResolvedValue([]),
+  invokePluginAction: vi.fn(),
   setPluginEnabled: vi.fn(),
   rescanPlugins: vi.fn(),
 }));

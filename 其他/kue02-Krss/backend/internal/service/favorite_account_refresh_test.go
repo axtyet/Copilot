@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/testutil"
 	"krss/backend/internal/service"
@@ -25,11 +25,6 @@ func TestFavoriteService_SyncAccountIsolated(t *testing.T) {
 	favRepo := repository.NewFavoriteRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
-
-	first, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
-	second, err := credService.AddCookie(ctx, "bilibili", "小号", "SESSDATA=second")
-	require.NoError(t, err)
 
 	adapter := &stubFavoriteAdapter{
 		id: "bilibili",
@@ -45,6 +40,11 @@ func TestFavoriteService_SyncAccountIsolated(t *testing.T) {
 		},
 	}
 	svc := service.NewFavoriteService(favRepo, settingsRepo, credService, nil).WithAdapter(adapter)
+
+	first, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
+	second, err := svc.SaveSiteCookie(ctx, "bilibili", "小号", "SESSDATA=second")
+	require.NoError(t, err)
 
 	_, err = svc.Sync(ctx, "bilibili")
 	require.NoError(t, err)

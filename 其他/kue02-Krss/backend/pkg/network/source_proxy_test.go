@@ -118,9 +118,9 @@ func TestClientFactory_AzureSessionForFeed(t *testing.T) {
 	require.Equal(t, []int64{3}, source.seen)
 }
 
-// 全局调用（feed=0，如扫码登录）必须保留智能档的 smart: 前缀。
+// 全局调用（feed=0，如插件登录动作）必须保留智能档的 smart: 前缀。
 // 老路径 NewHTTPClientForFeed(0) 拿的是裸 GetProxyURL()，会把智能退化成强制代理，
-// 登录请求就从代理节点出去（用户报扫码 IP 在新加坡）。
+// 登录请求就从代理节点出去（用户曾报登录 IP 落在海外节点）。
 type fakeGlobalProvider struct {
 	fakeSourceProvider
 	globalURL string

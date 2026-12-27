@@ -34,6 +34,10 @@ import { FeedIcon } from "@/components/ui/feed-icon";
 import { CalendarIcon, ClockIcon, HeadphonesIcon } from "@/components/ui/icons";
 import { formatDuration } from "@/components/video/video-duration";
 import { PluginPanel } from "@/plugins/PluginPanel";
+import {
+  resolveOriginalSiteFrame,
+  useOriginalSiteMatch,
+} from "@/plugins/useOriginalSiteMatch";
 import { useBottomScrollBlank } from "@/components/entry-list/useBottomScrollBlank";
 import { PodcastPlayerPanel } from "./PodcastPlayerPanel";
 import { PodcastTranscriptPanel } from "./PodcastTranscriptPanel";
@@ -74,6 +78,15 @@ export function PodcastDetail({
   const [iconError, setIconError] = useState(false);
   const [showOriginalSite, setShowOriginalSite] = useState(false);
   const [bodyTab, setBodyTab] = useState<"description" | "transcript">("description");
+  // 与正文栏同一套原文接管匹配：命中走同源代理；pending 先挂占位，不抢挂原 URL iframe。
+  const { data: originalSiteMatch, isPending: originalSitePending } =
+    useOriginalSiteMatch(entry?.url);
+  const originalSiteFrame = resolveOriginalSiteFrame(
+    entry?.id,
+    entry?.url,
+    originalSiteMatch,
+    originalSitePending,
+  );
 
   // 按视图「已读判定」（外观 → 按视图设置 → 播客）：默认「播完自动标已读」，
   // 播完由全局播放器 store 标已读；也支持点开才标已读 / 滚出顶部 / 看到即已读 / 手动标记已读。
@@ -297,7 +310,12 @@ export function PodcastDetail({
             <span>{t("podcast.select_episode")}</span>
           </div>
         ) : showOriginalSite && entry.url ? (
-          <OriginalSiteView url={entry.url} reserveHeaderSpace={false} />
+          <OriginalSiteView
+            url={entry.url}
+            frameSrc={originalSiteFrame.frameSrc}
+            pending={originalSiteFrame.pending}
+            reserveHeaderSpace={false}
+          />
         ) : (
           <div
             className={cn(

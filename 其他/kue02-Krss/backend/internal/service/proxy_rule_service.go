@@ -6,7 +6,7 @@ import (
 	"errors"
 	"strings"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 )
 

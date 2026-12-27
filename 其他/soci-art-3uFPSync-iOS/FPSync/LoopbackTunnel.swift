@@ -17,7 +17,7 @@ final class LoopbackTunnel: ObservableObject {
     /// no matter whether the tunnel is the built-in extension or an external
     /// loopback app (LocalDevVPN, StikDebug, ...).
     @Published private(set) var tunnelReachable = false
-    @Published private(set) var isProbing = false
+    private var isProbing = false
 
     private var manager: NETunnelProviderManager?
     private var observer: NSObjectProtocol?
@@ -118,11 +118,17 @@ final class LoopbackTunnel: ObservableObject {
         let generation = probeGeneration
         isProbing = true
         Task.detached(priority: .utility) { [weak self] in
-            let reachable = Self.tcpReachable(host: host, port: port, timeout: 0.7)
+            let rsdReachable = Self.tcpReachable(host: host, port: port, timeout: 0.7)
+            // iOS 15/16 has no RSD; classic lockdownd listens on 62078 through
+            // any loopback provider (LocalDevVPN, built-in, or a reflector).
+            let lockdownReachable = rsdReachable ? false : Self.tcpReachable(host: host, port: 62078, timeout: 0.7)
+            let reachable = rsdReachable || lockdownReachable
             await MainActor.run { [weak self] in
                 guard let self, self.probeGeneration == generation else { return }
                 self.isProbing = false
-                self.tunnelReachable = reachable
+                if self.tunnelReachable != reachable {
+                    self.tunnelReachable = reachable
+                }
             }
         }
     }

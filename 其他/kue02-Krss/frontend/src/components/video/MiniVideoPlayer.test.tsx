@@ -1,19 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forwardRef } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MiniVideoPlayer } from "./MiniVideoPlayer";
 import { MINI_VIDEO_LAYOUT_STORAGE_KEY } from "./mini-video-size";
 import { useVideoPlayerStore, type VideoSession } from "@/stores/video-player-store";
+import { useFeedJumpBackStore } from "@/stores/feed-jump-back-store";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
+  location: "/all",
   createObjectURL: vi.fn(() => "blob:mock-mpd"),
   revokeObjectURL: vi.fn(),
   podcastTrack: null as unknown,
 }));
 
 vi.mock("wouter", () => ({
-  useLocation: () => ["/all", mocks.navigate],
+  useLocation: () => [mocks.location, mocks.navigate],
   useSearch: () => "",
 }));
 
@@ -157,9 +159,11 @@ describe("MiniVideoPlayer", () => {
     window.localStorage.clear();
     setViewport(1024, 768);
     mocks.navigate.mockClear();
+    mocks.location = "/all";
     mocks.createObjectURL.mockClear();
     mocks.revokeObjectURL.mockClear();
     mocks.podcastTrack = null;
+    useFeedJumpBackStore.setState({ jumpToFeed: null });
     HTMLMediaElement.prototype.play = vi.fn(() => Promise.resolve());
     HTMLMediaElement.prototype.pause = vi.fn();
     // jsdom 不实现 blob URL 工厂，补最小桩
@@ -194,6 +198,17 @@ describe("MiniVideoPlayer", () => {
     expect(mocks.navigate).toHaveBeenCalledWith("/all/e1?type=video");
   });
 
+  it("会话携带返回地址时，点回优先导航到该来源路由（不一律跳视频视图）", () => {
+    seedFloatingSession({ returnHref: "/favorites/fav9" });
+    render(<MiniVideoPlayer />);
+
+    const titleButton = screen
+      .getByText("视频标题")
+      .closest("button") as HTMLElement;
+    fireEvent.click(titleButton);
+    expect(mocks.navigate).toHaveBeenCalledWith("/favorites/fav9");
+  });
+
   it("画面区轻点也返回详情", () => {
     seedFloatingSession();
     render(<MiniVideoPlayer />);
@@ -224,6 +239,77 @@ describe("MiniVideoPlayer", () => {
     expect(cardEl().getAttribute("data-mini-width")).toBe("280");
     // 小窗内手势不触发列表下拉刷新
     expect(cardEl().hasAttribute("data-no-pull")).toBe(true);
+  });
+
+  it("四角缩放手柄图标按各自所在角的方向朝向（↖ ↗ ↙ ↘）", () => {
+    seedFloatingSession();
+    render(<MiniVideoPlayer />);
+
+    const expected: Record<string, string> = {
+      tl: "lucide-arrow-up-left",
+      tr: "lucide-arrow-up-right",
+      bl: "lucide-arrow-down-left",
+      br: "lucide-arrow-down-right",
+    };
+    for (const [corner, iconClass] of Object.entries(expected)) {
+      const handle = screen.getByTestId(`mini-video-resize-${corner}`);
+      const svg = handle.querySelector("svg");
+      expect(svg).toBeTruthy();
+      const cls = svg?.getAttribute("class") ?? "";
+      expect(cls).toContain(iconClass);
+      expect(cls).not.toContain("move-diagonal");
+    }
+  });
+
+  it("订阅源行：有 iconPath 时显示图标图片；点订阅源名称触发「前往订阅」且不误回详情", () => {
+    const jump = vi.fn();
+    useFeedJumpBackStore.setState({ jumpToFeed: jump });
+    seedFloatingSession({ feedIconPath: "icons/f1.png" });
+    render(<MiniVideoPlayer />);
+
+    const feedButton = screen.getByTestId("mini-video-feed");
+    expect(feedButton.getAttribute("title")).toBe("entry.view_feed");
+    expect(feedButton.getAttribute("aria-label")).toBe("entry.view_feed");
+    const img = feedButton.querySelector("img");
+    expect(img).toBeTruthy();
+    expect(img?.getAttribute("src")).toContain("/icons/icons/f1.png");
+    expect(feedButton.textContent).toContain("频道名");
+
+    fireEvent.click(feedButton);
+    expect(jump).toHaveBeenCalledWith("f1");
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it("订阅源行：没有 iconPath 时用 FeedIcon 兜底", () => {
+    seedFloatingSession({ feedIconPath: undefined });
+    render(<MiniVideoPlayer />);
+
+    const feedButton = screen.getByTestId("mini-video-feed");
+    expect(feedButton.querySelector("img")).toBeNull();
+    expect(feedButton.querySelector("svg")).toBeTruthy();
+    expect(feedButton.textContent).toContain("频道名");
+  });
+
+  it("订阅源行：只有 iconPath 没有 feedTitle 时 tooltip / aria-label 有兜底文案", () => {
+    seedFloatingSession({ feedTitle: "", feedIconPath: "icons/f1.png" });
+    render(<MiniVideoPlayer />);
+
+    const feedButton = screen.getByTestId("mini-video-feed");
+    expect(feedButton.querySelector("img")).toBeTruthy();
+    expect(feedButton.getAttribute("title")).toBe("entry.view_feed_generic");
+    expect(feedButton.getAttribute("aria-label")).toBe("entry.view_feed_generic");
+  });
+
+  it("已在目标路由时点小窗回详情不重复压历史", () => {
+    mocks.location = "/favorites/fav9";
+    seedFloatingSession({ returnHref: "/favorites/fav9" });
+    render(<MiniVideoPlayer />);
+
+    const titleButton = screen
+      .getByText("视频标题")
+      .closest("button") as HTMLElement;
+    fireEvent.click(titleButton);
+    expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
   it("进度条显示当前 / 总时长，可键盘调整且不触发跳详情", () => {
@@ -507,5 +593,41 @@ describe("MiniVideoPlayer", () => {
     const state = useVideoPlayerStore.getState();
     expect(state.muted).toBe(false);
     expect(state.volume).toBeCloseTo(0.5);
+  });
+});
+
+
+describe("MiniVideoPlayer P3-E 来源图标失败态随 iconPath 重置", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    setViewport(1024, 768);
+    mocks.navigate.mockClear();
+    mocks.location = "/all";
+    HTMLMediaElement.prototype.play = vi.fn(() => Promise.resolve());
+    HTMLMediaElement.prototype.pause = vi.fn();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    setViewport(1024, 768);
+  });
+
+  it("图标加载失败兜底后切换 iconPath 会重新尝试新图标", () => {
+    seedFloatingSession({ feedTitle: "频道名", feedIconPath: "icons/bad.png" });
+    render(<MiniVideoPlayer />);
+    const feedButton = screen.getByTestId("mini-video-feed");
+    const firstImg = feedButton.querySelector("img") as HTMLImageElement;
+    expect(firstImg).toBeTruthy();
+    fireEvent.error(firstImg);
+    expect(feedButton.querySelector("img")).toBeNull();
+    expect(feedButton.querySelector("svg")).toBeTruthy();
+
+    act(() => {
+      useVideoPlayerStore
+        .getState()
+        .setFeedMeta("频道名", "icons/good.png", "e1");
+    });
+    const nextImg = feedButton.querySelector("img") as HTMLImageElement;
+    expect(nextImg).toBeTruthy();
+    expect(nextImg.getAttribute("src")).toContain("/icons/icons/good.png");
   });
 });

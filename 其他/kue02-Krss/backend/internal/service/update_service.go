@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"runtime"
 	"strings"
@@ -243,6 +244,29 @@ func WithUpdateBaseURL(base string) UpdateServiceOption {
 	}
 }
 
+// WithUpdateFeedURL 静态更新 feed 根地址（可含 {channel} 占位符；为空按 AppRepo 派生
+// jsDelivr / raw 候选）。仅在 UpdateBaseURL 为空、走 GitHub/feed 兜底链时生效。
+func WithUpdateFeedURL(url string) UpdateServiceOption {
+	return func(s *updateService) {
+		s.feedURL = strings.TrimRight(strings.TrimSpace(url), "/")
+	}
+}
+
+// WithUpdateNonAPIEnabled 开关非 API 兜底（github.com 302 + releases/download manifest）；
+// 测试默认关闭，避免桩服务外的真实出网。
+func WithUpdateNonAPIEnabled(enabled bool) UpdateServiceOption {
+	return func(s *updateService) {
+		s.nonAPIEnabled = enabled
+	}
+}
+
+// WithUpdateNonAPIBase 覆盖非 API 兜底的 web 源根地址（测试指向 httptest）。
+func WithUpdateNonAPIBase(base string) UpdateServiceOption {
+	return func(s *updateService) {
+		s.nonAPIBase = strings.TrimRight(strings.TrimSpace(base), "/")
+	}
+}
+
 // WithUpdateArch 覆盖运行架构（测试用；默认 runtime.GOARCH）。
 func WithUpdateArch(arch string) UpdateServiceOption {
 	return func(s *updateService) {
@@ -309,6 +333,15 @@ type updateService struct {
 	installer *selfupdate.Installer
 	now       func() time.Time
 
+	// feedURL 静态更新 feed 覆盖地址（KRSS_UPDATE_FEED_URL）；空则按 repo 派生候选。
+	feedURL string
+	// nonAPIEnabled 是否启用非 API 兜底（github.com web 302 + releases/download）。
+	nonAPIEnabled bool
+	// nonAPIBase 非 API 兜底 web 源根地址（默认 https://github.com；测试可覆盖）。
+	nonAPIBase string
+	// stateStore API 配额状态（ETag / 冷却 / 最近成功结果），可选文件持久化。
+	stateStore *updateStateStore
+
 	mu       sync.Mutex
 	cached   *UpdateInfo
 	cachedAt time.Time
@@ -341,6 +374,10 @@ func NewUpdateService(clientFactory *network.ClientFactory, opts ...UpdateServic
 	for _, opt := range opts {
 		opt(s)
 	}
+	if s.nonAPIBase == "" {
+		s.nonAPIBase = "https://github.com"
+	}
+	s.stateStore = newUpdateStateStore(s.dataDir)
 	if s.arch == "" {
 		s.arch = runtime.GOARCH
 	}
@@ -356,10 +393,25 @@ func NewUpdateService(clientFactory *network.ClientFactory, opts ...UpdateServic
 			s.allowedHosts = []string{u.Hostname()}
 			s.allowHTTP = u.Scheme == "http"
 		}
+		// 显式 feedURL 覆盖同样放行其 host：baseURL 与 feedURL 同时被覆盖时，
+		// feed 端点 / 资产地址才不会被 SSRF 校验拦下。
+		if h := feedHostFromURL(s.feedURL); h != "" {
+			s.allowedHosts = append(s.allowedHosts, h)
+			if fu, err := url.Parse(s.feedURL); err == nil && fu.Scheme == "http" {
+				s.allowHTTP = true
+			}
+		}
 	case s.apiBase != defaultUpdateAPIBase:
 		if u, err := url.Parse(s.apiBase); err == nil && u.Hostname() != "" {
 			s.allowedHosts = []string{u.Hostname()}
 			s.allowHTTP = u.Scheme == "http"
+		}
+		// 显式 feedURL 覆盖（测试/模拟环境指向桩服务）也要放行其 host，否则 feed 端点被 SSRF 校验拦下。
+		if fu, err := url.Parse(s.feedURL); err == nil && fu.Hostname() != "" {
+			s.allowedHosts = append(s.allowedHosts, fu.Hostname())
+			if fu.Scheme == "http" {
+				s.allowHTTP = true
+			}
 		}
 	default:
 		s.allowedHosts = []string{
@@ -368,6 +420,10 @@ func NewUpdateService(clientFactory *network.ClientFactory, opts ...UpdateServic
 			githubObjectsHost,
 			githubReleaseAssetsHost,
 			githubReleasesContentHostLegacy,
+		}
+		s.allowedHosts = append(s.allowedHosts, feedCandidateHosts...)
+		if h := feedHostFromURL(s.feedURL); h != "" {
+			s.allowedHosts = append(s.allowedHosts, h)
 		}
 		s.allowHTTP = false
 	}
@@ -424,6 +480,19 @@ func (s *updateService) Check(ctx context.Context) (*UpdateInfo, error) {
 	forcedProxy := forcedProxyFromContext(ctx)
 	if cached := s.cachedInfo(); cached != nil && cached.Channel == channel {
 		return cached, nil
+	}
+	// 限流冷却期：绝不再打 GitHub API（0 出网）。优先内存缓存，其次持久化旧成功结果
+	// （stale-while-limited），都没有才回带 resetAt 的 429。强制代理重试用与失败短缓存一致的口径绕过。
+	if forcedProxy == "" {
+		if active, resetAt, stale := s.stateStore.cooldownActive(channel, s.now()); active {
+			if cached := s.cachedInfo(); cached != nil && cached.Channel == channel {
+				return cached, nil
+			}
+			if stale != nil {
+				return cloneUpdateInfo(stale), nil
+			}
+			return nil, &UpdateRateLimitedError{StatusCode: http.StatusTooManyRequests, ResetAt: resetAt}
+		}
 	}
 	// 失败短缓存（30s）：普通检查/自动轮询不能每次重试都真打 GitHub；
 	// 强制代理拉取（「使用代理下载」/「使用代理重下」）必须绕过它，否则用户切代理后会被旧失败挡住。
@@ -559,7 +628,8 @@ func (s *updateService) logCheckFailure(err error) {
 	logger.Error("update check failed", fields...)
 }
 
-// fetch 按当前通道拉取最新版本信息：静态源（KRSS_UPDATE_BASE_URL）优先，否则 GitHub Release。
+// fetch 按当前通道拉取最新版本信息，兜底链：静态镜像源 → 静态 feed（零 API 配额）→
+// GitHub API（ETag/冷却）→ 非 API 兜底（github.com 302 + releases/download manifest）。
 func (s *updateService) fetch(ctx context.Context) (*UpdateInfo, error) {
 	channel := s.resolveChannel(ctx)
 	var (
@@ -569,16 +639,50 @@ func (s *updateService) fetch(ctx context.Context) (*UpdateInfo, error) {
 	)
 	switch {
 	case s.baseURL != "":
+		// 自建镜像 / 本地模拟：原有静态 manifest 模式，行为不变。
 		info, cand, err = s.fetchStatic(ctx, channel)
-	case channel == updateChannelDev:
-		info, cand, err = s.fetchGitHubDev(ctx)
 	default:
-		info, cand, err = s.fetchGitHubStable(ctx)
+		// 派生候选只在默认 GitHub 模式下启用；apiBase 被覆盖（测试 / 模拟环境）时直走 API，
+		// 避免桩服务外向真实 jsDelivr / raw / github.com 出网。显式 feedURL 覆盖不受此限。
+		simulatedGitHub := s.apiBase != defaultUpdateAPIBase
+		feedEnabled := s.feedURL != "" || !simulatedGitHub
+		// 1) 静态 feed：jsDelivr / raw 静态 JSON，不占 GitHub API 配额。
+		if feedEnabled {
+			if channel == updateChannelDev {
+				info, cand, err = s.fetchFeedDev(ctx)
+			} else {
+				info, cand, err = s.fetchFeedStable(ctx)
+			}
+		}
+		// 2) feed 未启用或不可达 → GitHub API（带 ETag 条件请求与持久化冷却）。
+		if !feedEnabled || err != nil {
+			if channel == updateChannelDev {
+				info, cand, err = s.fetchGitHubDev(ctx)
+			} else {
+				info, cand, err = s.fetchGitHubStable(ctx)
+			}
+		}
+		// 3) API 也不可用 → 非 API 兜底（不经过 api.github.com）。
+		// nonAPIBase 被测试桩显式覆盖时同样放行，便于在桩环境验证兜底链。
+		nonAPIStubOverride := s.nonAPIBase != "" && s.nonAPIBase != "https://github.com"
+		if err != nil && s.nonAPIEnabled && (!simulatedGitHub || nonAPIStubOverride) {
+			info, cand, err = s.fetchNonAPI(ctx, channel)
+		}
 	}
 	if err != nil {
 		return nil, err
 	}
+	if info == nil {
+		logger.Error("update fetch returned nil info without error", "module", "service", "action", "check", "channel", channel)
+		return nil, fmt.Errorf("%w: nil update info", ErrUpdateCheckFailed)
+	}
 	s.setCachedCandidate(cand)
+	// 成功后持久化最近结果（供限流冷却期 stale 回放）；API 路径顺带记 ETag 与原始 body。
+	etag, body := "", ""
+	if cand != nil {
+		etag, body = cand.etag, cand.lastBody
+	}
+	s.stateStore.saveSuccess(channel, etag, body, info)
 	return info, nil
 }
 

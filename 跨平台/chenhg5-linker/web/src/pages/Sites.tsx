@@ -25,6 +25,8 @@ import { changeText } from "../errors";
 import { useApp } from "../state";
 import { textDir, useT, type Lang } from "../i18n";
 import { PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
+import { FilterSummary, SearchToggle } from "../components/filters";
+import { fold } from "../settingsFind";
 import { checksFor, useUnlock, type LineChecks } from "../components/Unlock";
 import { RouteControl, useRouteChoices, type RouteSeg } from "./Apps";
 
@@ -48,12 +50,16 @@ function Tile({ children }: { children: ReactNode }) {
   return <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[28%] bg-fg/[0.06] text-fg/70">{children}</span>;
 }
 
-function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+// action sits at the end of the heading, over the card's own edge.
+function Section({ title, hint, action, children }: { title: string; hint?: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section className="space-y-2">
-      <div className="px-1">
-        <h2 className="text-[13px] font-semibold">{title}</h2>
-        {hint && <p className="text-[12px] leading-relaxed text-muted">{hint}</p>}
+      <div className="flex items-end justify-between gap-4">
+        <div className="min-w-0 px-1">
+          <h2 className="text-[13px] font-semibold">{title}</h2>
+          {hint && <p className="text-[12px] leading-relaxed text-muted">{hint}</p>}
+        </div>
+        {action && <div className="shrink-0">{action}</div>}
       </div>
       {children}
     </section>
@@ -71,6 +77,9 @@ function ago(iso: string | undefined, lang: Lang) {
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
 }
 
+// My sites gets a search from this many, as the route menus do.
+const SEARCH_FROM = 6;
+
 // CHANGE as run's ok message: show the change's own summary.
 const CHANGE = "\u0000change";
 
@@ -81,6 +90,7 @@ export default function Sites() {
   const { data, error, reload } = usePoll(api.sites, 8000);
   const { countries, lines, groups } = useRouteChoices();
   const [domain, setDomain] = useState("");
+  const [q, setQ] = useState("");
   const [listURL, setListURL] = useState("");
   const [busy, setBusy] = useState<string>();
   // The AI tools row's menu shows which lines work with the AI services.
@@ -185,6 +195,7 @@ export default function Sites() {
     if (!d) return;
     run("site", () => api.routeSite({ domain: d, via: "proxy" }), t("sites.siteAdded", { site: d }));
     setDomain("");
+    setQ(""); // the new site shows, whatever was searched
   };
   const addList = () => {
     const u = listURL.trim();
@@ -200,6 +211,16 @@ export default function Sites() {
   };
 
   const cats = data?.categories ?? [];
+  // My sites, searched by name and by where they go. The search stays while
+  // it holds text, so removing a site never leaves the list filtered with no
+  // way to clear it.
+  const mine = data?.sites ?? [];
+  const words = fold(q).split(/\s+/).filter(Boolean);
+  const searching = words.length > 0;
+  const shown = mine.map((s, i) => ({ s, i })).filter(({ s }) => {
+    const text = fold(`${s.domain}\n${routeLabel(s.route)}`);
+    return words.every((w) => text.includes(w));
+  });
   return (
     <>
       <PageHeader title={t("sites.title")} subtitle={t("sites.subtitle")} />
@@ -279,7 +300,16 @@ export default function Sites() {
             </div>
           </Section>
 
-          <Section title={t("sites.mine")} hint={t("sites.mineHint")}>
+          <Section
+            title={t("sites.mine")}
+            hint={t("sites.mineHint")}
+            action={(mine.length >= SEARCH_FROM || searching) && <SearchToggle hotkey value={q} onChange={setQ} placeholder={t("sites.search")} />}
+          >
+            {searching && shown.length > 0 && (
+              <div className="px-1">
+                <FilterSummary active onClear={() => setQ("")} text={t("sites.shown", { n: shown.length, total: mine.length })} />
+              </div>
+            )}
             <div className="card divide-y divide-line/70">
               <form
                 className="flex items-center gap-3 px-5 py-3"
@@ -299,7 +329,15 @@ export default function Sites() {
                   {t("sites.addSite")}
                 </button>
               </form>
-              {(data?.sites ?? []).map((s, i) => (
+              {searching && shown.length === 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4" data-no-match>
+                  <span className="text-[13px] text-muted">{t("sites.noMatch")}</span>
+                  <button className="btn-ghost" onClick={() => setQ("")}>
+                    {t("loc.clearSearch")}
+                  </button>
+                </div>
+              )}
+              {shown.map(({ s, i }) => (
                 <div key={`${s.domain}:${i}`} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
                   <Tile>
                     <span className="text-[14px] font-semibold">{s.domain[0]?.toUpperCase()}</span>

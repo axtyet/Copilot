@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/testutil"
 	"krss/backend/internal/service"
@@ -237,6 +237,12 @@ func TestBackupService_Export_SensitiveAndNeverKeys(t *testing.T) {
 		{"mcp.outbound_token", "mcp-secret"},
 		{"mcp.outbound_token_prefix", "mcp-prefix"},
 		{"notify.bark_url", "https://api.day.app/DEVICEKEY"},
+		{"site.zhihu.credentials", `{"cookie":"zhihu-secret"}`},
+		{"site.zhihu.cookie", "zhihu-legacy"},
+		{"site.bilibili.cookies", `[{"cookie":"bili-secret"}]`},
+		{"favorite.cookie_accounts", `[{"site":"zhihu","cookie":"fav-secret"}]`},
+		{"plugin.zhihucomments.zhihu_cookie", "legacy-zhihu"},
+		{"plugin.bilicomments.bili_cookie", "legacy-bili"},
 		{"user.password_hash", "HASH"},
 		{"user.jwt_secret", "JWTSECRET"},
 	} {
@@ -255,6 +261,8 @@ func TestBackupService_Export_SensitiveAndNeverKeys(t *testing.T) {
 	for _, k := range []string{
 		"ai.api_key", "general.rsshub_access_key", "rsshub.access_key", "plugin.rsshub.access_key",
 		"mcp.outbound_token", "mcp.outbound_token_prefix", "notify.bark_url",
+		"site.zhihu.credentials", "site.zhihu.cookie", "site.bilibili.cookies",
+		"favorite.cookie_accounts", "plugin.zhihucomments.zhihu_cookie", "plugin.bilicomments.bili_cookie",
 		"user.password_hash", "user.jwt_secret",
 	} {
 		_, ok := doc.Settings[k]
@@ -277,6 +285,12 @@ func TestBackupService_Export_SensitiveAndNeverKeys(t *testing.T) {
 	require.Equal(t, "plugin-secret", doc2.Settings["plugin.rsshub.access_key"])
 	require.Equal(t, "mcp-secret", doc2.Settings["mcp.outbound_token"])
 	require.Equal(t, "https://api.day.app/DEVICEKEY", doc2.Settings["notify.bark_url"])
+	require.Equal(t, `{"cookie":"zhihu-secret"}`, doc2.Settings["site.zhihu.credentials"], "勾选敏感凭证后站点凭证可导出")
+	require.Equal(t, "zhihu-legacy", doc2.Settings["site.zhihu.cookie"])
+	require.Equal(t, `[{"cookie":"bili-secret"}]`, doc2.Settings["site.bilibili.cookies"])
+	require.Equal(t, `[{"site":"zhihu","cookie":"fav-secret"}]`, doc2.Settings["favorite.cookie_accounts"])
+	require.Equal(t, "legacy-zhihu", doc2.Settings["plugin.zhihucomments.zhihu_cookie"])
+	require.Equal(t, "legacy-bili", doc2.Settings["plugin.bilicomments.bili_cookie"])
 	_, hasHash := doc2.Settings["user.password_hash"]
 	_, hasJWT := doc2.Settings["user.jwt_secret"]
 	require.False(t, hasHash, "永不出导键即使勾选凭证也不能导出")

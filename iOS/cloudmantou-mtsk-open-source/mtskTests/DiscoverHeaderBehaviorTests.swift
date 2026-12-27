@@ -2,6 +2,47 @@ import XCTest
 @testable import mtsk
 
 final class DiscoverHeaderBehaviorTests: XCTestCase {
+    func testSourceLabelRemovesDecorativeEmojiAndKeepsFullTextForWidthBasedTruncation() {
+        XCTAssertEqual(
+            DiscoverHeaderPolicy.sourceLabel("17k小说网-API解密版-v0311-纯JS"),
+            "17k小说网-API解密版-v0311-纯JS"
+        )
+        XCTAssertEqual(DiscoverHeaderPolicy.sourceLabel("🦁 六个字的书源"), "六个字的书源")
+        XCTAssertEqual(DiscoverHeaderPolicy.sourceLabel("📚我的书源"), "📚我的书源")
+    }
+
+    func testDockTrailingMaxWidthAlignsWithCategoriesBoundaryWhenAvailable() {
+        XCTAssertEqual(
+            DiscoverHeaderPolicy.dockTrailingMaxWidth(
+                containerWidth: 393,
+                horizontalPadding: 24,
+                categoryBoundaryX: 82
+            ),
+            287
+        )
+        XCTAssertNil(
+            DiscoverHeaderPolicy.dockTrailingMaxWidth(
+                containerWidth: 393,
+                horizontalPadding: 24,
+                categoryBoundaryX: nil
+            )
+        )
+        XCTAssertNil(
+            DiscoverHeaderPolicy.dockTrailingMaxWidth(
+                containerWidth: 0,
+                horizontalPadding: 24,
+                categoryBoundaryX: 82
+            )
+        )
+        XCTAssertNil(
+            DiscoverHeaderPolicy.dockTrailingMaxWidth(
+                containerWidth: 100,
+                horizontalPadding: 24,
+                categoryBoundaryX: 82
+            )
+        )
+    }
+
     func testHeaderSearchButtonAvoidsDuplicatingDockSearchAndBackfillsWhenDisabled() {
         XCTAssertFalse(
             DiscoverHeaderPolicy.showsSearchButton(isDockMode: true, dockHasSearch: true),

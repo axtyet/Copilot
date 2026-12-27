@@ -10,8 +10,8 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/handler"
-	"krss/backend/internal/plugin"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/testutil"
 	"krss/backend/internal/service"
@@ -177,4 +177,55 @@ func TestPluginDataHandler_PluginNotFoundOrDisabled(t *testing.T) {
 	rec = doJSON(e, http.MethodGet, "/api/plugins/contrib-demo/data/kv/probe", "")
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), "plugin disabled")
+}
+
+// TestPluginDataHandler_EntryScope ?entryId= 条目作用域：不同条目同名键互不串；
+// 删某条目 collection 只清该条目；非法 entryId 回 400（P4-1）。
+func TestPluginDataHandler_EntryScope(t *testing.T) {
+	e, _ := newPluginDataServer(t)
+
+	put := func(entry, val string) {
+		target := "/api/plugins/contrib-demo/data/kv/state"
+		if entry != "0" {
+			target += "?entryId=" + entry
+		}
+		require.Equal(t, http.StatusOK, doJSON(e, http.MethodPut, target, `{"value":"`+val+`"}`).Code)
+	}
+	put("100", "e100")
+	put("200", "e200")
+	put("0", "plugin")
+
+	get := func(entry string) (int, string) {
+		target := "/api/plugins/contrib-demo/data/kv/state"
+		if entry != "0" {
+			target += "?entryId=" + entry
+		}
+		rec := doJSON(e, http.MethodGet, target, "")
+		return rec.Code, rec.Body.String()
+	}
+
+	code, body := get("100")
+	require.Equal(t, http.StatusOK, code, body)
+	require.JSONEq(t, `{"key":"state","value":"e100"}`, body)
+	code, body = get("200")
+	require.Equal(t, http.StatusOK, code, body)
+	require.JSONEq(t, `{"key":"state","value":"e200"}`, body)
+	code, body = get("0")
+	require.Equal(t, http.StatusOK, code, body)
+	require.JSONEq(t, `{"key":"state","value":"plugin"}`, body)
+
+	// 删条目 100 的 collection：条目 200 与插件级留着。
+	require.Equal(t, http.StatusNoContent,
+		doJSON(e, http.MethodDelete, "/api/plugins/contrib-demo/data/kv?entryId=100", "").Code)
+	code, _ = get("100")
+	require.Equal(t, http.StatusNotFound, code)
+	code, body = get("200")
+	require.Equal(t, http.StatusOK, code)
+	require.JSONEq(t, `{"key":"state","value":"e200"}`, body)
+
+	// 非法 entryId → 400（非数字、负数）。
+	rec := doJSON(e, http.MethodGet, "/api/plugins/contrib-demo/data/kv/state?entryId=abc", "")
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	rec = doJSON(e, http.MethodGet, "/api/plugins/contrib-demo/data/kv/state?entryId=-5", "")
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 }

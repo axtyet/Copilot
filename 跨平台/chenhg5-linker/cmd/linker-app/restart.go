@@ -34,7 +34,27 @@ func appRoutes(svc *daemon.Service, links *linkHandler, shortcuts *hotkey.Manage
 		}
 		switch {
 		case r.URL.Path == "/v1/app" && r.Method == http.MethodGet:
-			writeAppJSON(w, http.StatusOK, map[string]any{"app": true, "restart": true, "notifications": appNotifier != nil, "save": true, "lang": true, "open": true, "hotkeys": shortcuts.Supported()})
+			writeAppJSON(w, http.StatusOK, map[string]any{"app": true, "restart": true, "notifications": appNotifier != nil, "save": true, "lang": true, "open": true, "hotkeys": shortcuts.Supported(), "install": installScope()})
+		case r.URL.Path == "/v1/app/install-all-users" && r.Method == http.MethodPost:
+			// Windows: install this Linker for everyone on the computer
+			// (asks for administrator rights), then restart from there.
+			if err := InstallForAllUsers(); err != nil {
+				body := map[string]any{"error": "unavailable", "message": err.Error(), "retryable": true}
+				code := http.StatusInternalServerError
+				switch {
+				case errors.Is(err, elevation.ErrCancelled):
+					code, body["reason_code"] = http.StatusConflict, api.ReasonAdminCancelled
+				case errors.Is(err, elevation.ErrUnsupported):
+					code, body["error"] = http.StatusNotImplemented, "unsupported"
+				}
+				writeAppJSON(w, code, body)
+				return
+			}
+			if err := restartApp(svc); err != nil {
+				writeAppJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal", "message": "installed for everyone; restart Linker to use it (" + err.Error() + ")", "retryable": false})
+				return
+			}
+			writeAppJSON(w, http.StatusOK, map[string]any{"restarting": true})
 		case r.URL.Path == "/v1/app/notifications/authorize" && r.Method == http.MethodPost:
 			// The person turned a kind of notification on: ask the system
 			// for permission now (macOS asks once; elsewhere it is given).

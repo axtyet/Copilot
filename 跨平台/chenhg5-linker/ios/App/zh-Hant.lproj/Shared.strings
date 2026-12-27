@@ -324,6 +324,12 @@
 "imp.localTitle" = "設定檔裡還有這些本機設定";
 "imp.looksLikeSub" = "這看起來是一個訂閱網址";
 "imp.looksLikeSubHint" = "訂閱會自動更新線路。建議新增為訂閱，而不是當成一條線路。";
+"imp.ownRuleNot" = "無法保留：{name} 已經不在了";
+"imp.ownRules" = "保留我自己的 {n} 條規則";
+"imp.ownRulesHint" = "放在匯入的規則前面，照樣先生效。";
+"imp.ownRulesNone" = "你自己的規則無法保留";
+"imp.ownRulesOld" = "保留這份設定裡沒有的 {n} 條規則";
+"imp.ownRulesOldHint" = "Linker 分不清這些是你加的，還是以前匯入的。以後會記住。";
 "imp.preview" = "預覽";
 "imp.replace" = "已識別 {format} 設定檔。請先預覽：匯入會替換線路、策略群組和規則，並儲存還原點。";
 "imp.skipped" = "跳過 {item}：{reason}";
@@ -404,6 +410,7 @@
 "loc.test" = "測速";
 "loc.testN" = "測速 · {n} 條";
 "loc.testOff" = "請先開啟 Linker 再測速。";
+"loc.testing" = "測速中…";
 "loc.title" = "線路";
 "loc.undoStale" = "之後又換過線路，所以沒有復原";
 "loc.undone" = "已換回 {place}";
@@ -526,13 +533,13 @@
 "ov.uncertain" = "前面有 {n} 條規則（GEOIP / GEOSITE / RULE-SET）只能在實際連線時判斷";
 "ov.upload" = "上傳";
 "ov.where" = "它會走哪條線？";
-"ovr.allTitle" = "所有訂閱的覆寫";
+"ovr.allTitle" = "我對所有訂閱的修改";
 "ovr.count" = "{n} 個覆寫";
 "ovr.countOff" = "{n} 個覆寫，{off} 個已關閉";
 "ovr.empty" = "還沒有覆寫。";
 "ovr.hasWarnings" = "有警告";
 "ovr.inactive" = "等待它的訂閱";
-"ovr.link" = "覆寫";
+"ovr.link" = "我的修改";
 "ovr.mark.from" = "來自覆寫「{name}」";
 "ovr.mark.removed" = "被覆寫「{name}」移除";
 "ovr.off" = "關閉";
@@ -545,7 +552,7 @@
 "ovr.orphan" = "這個訂閱已不存在；這些覆寫會等它回來再生效。";
 "ovr.phoneReadOnly" = "此處唯讀。覆寫請在電腦上的 Linker 中編輯。";
 "ovr.scopeAll" = "所有訂閱";
-"ovr.subTitle" = "{name} 的覆寫";
+"ovr.subTitle" = "我對 {name} 的修改";
 "ovr.undo" = "復原";
 "ovr.undoChanged" = "之後設定檔又有變更，復原會連那些變更一起復原。請到設定備份選擇要還原的內容。";
 "ovr.undoFailed" = "現在無法還原這個還原點";
@@ -574,6 +581,7 @@
 "phone.killSwitch.error" = "無法變更斷網保護：{err}";
 "phone.killSwitch.hint" = "Linker 開啟時，任何流量都無法繞過它上網，即使連線中斷也是如此：iOS 會讓所有流量經過 Linker，並自動重新連線。區域網路仍可存取。部分 Apple 服務（通知，以及走行動網路的通話和簡訊）仍會繞過它。關閉 Linker 即解除。開啟期間無法開啟 Wi-Fi 登入頁（飯店、機場）：先關閉此項再登入。";
 "phone.lineCount" = "線路";
+"phone.modNone" = "還沒有模組。請在電腦上的 Linker 裡新增。";
 "phone.noCamera" = "沒有可用的相機";
 "phone.ok" = "好";
 "phone.openSettings" = "開啟設定";
@@ -721,6 +729,10 @@
 "reason.core.not_running.hint" = "請先開啟 Linker。";
 "reason.core.port_busy" = "{addr} 被別的程式佔用了";
 "reason.core.port_busy.hint" = "結束佔用它的程式（常見是另一個代理軟體），或在「設定檔」頁把 listen 改成空閒連接埠。";
+"reason.core.vpn_denied" = "沒有允許 Linker 設定 VPN";
+"reason.core.vpn_denied.hint" = "再次開啟 Linker，在手機詢問時選擇允許。";
+"reason.core.vpn_timeout" = "VPN 沒有啟動";
+"reason.core.vpn_timeout.hint" = "先關掉其他 VPN 應用程式，再重新開啟 Linker。";
 "reason.delay.closed" = "伺服器斷開了連線";
 "reason.delay.dns" = "網域解析失敗";
 "reason.delay.failed" = "測試失敗";
@@ -772,8 +784,12 @@
 "reason.sub.network.hint" = "檢查網路和網址是否正確；有的服務商要先連上它的線路才能更新訂閱。";
 "reason.sysproxy.admin" = "macOS 只允許管理員更改系統代理";
 "reason.sysproxy.admin.hint" = "可以開啟「增強模式」，它不需要系統代理。也可以改用管理員帳號，或在「系統設定 › 隱私權與安全性 › 進階」裡關閉「需要管理者密碼才能存取整個系統的設定」。";
+"reason.sysproxy.helper_outdated" = "macOS 只允許管理員更改系統代理，而 Linker Helper 版本太舊，不能代為設定";
+"reason.sysproxy.helper_outdated.hint" = "開啟一次「增強模式」就會更新 Linker Helper，之後它就能替你設定系統代理，關掉增強模式後也可以。";
 "reason.sysproxy.na" = "這個系統不能自動設定系統代理";
 "reason.sysproxy.na.hint" = "請手動把 App 或瀏覽器的代理設為 Linker 的位址。";
+"reason.tun.other_account" = "這台電腦上的另一個帳戶正在使用增強模式。請先在那個帳戶裡關閉它。";
+"reason.tun.other_account.hint" = "同一時間只有一個帳戶能使用增強模式。在此之前，Linker 以普通模式運作。";
 "reason.update.checksum" = "檔案驗證沒通過";
 "reason.update.network" = "連不上下載伺服器";
 "reason.update.server" = "下載伺服器出錯";
@@ -840,6 +856,7 @@
 "req.viaDirect" = "直連";
 "req.viewApps" = "依應用程式";
 "req.viewList" = "連線";
+"req.why" = "為什麼走這條？";
 "rules.add" = "新增到最前";
 "rules.addBtn" = "新增規則";
 "rules.addCond" = "新增條件";
@@ -866,6 +883,8 @@
 "rules.new" = "新增規則";
 "rules.noResolveHint" = "這條規則不為網站查詢 IP 位址";
 "rules.noRuleSets" = "還沒有規則列表（在網站頁新增）";
+"rules.own" = "我的";
+"rules.ownHint" = "你自己加的。訂閱更新不會改動它，重新匯入設定時也會保留。";
 "rules.pol.builtin" = "內建";
 "rules.pol.groups" = "策略群組";
 "rules.pol.nodes" = "節點";
@@ -890,8 +909,10 @@
 "rules.srcHint.list" = "網站頁裡的規則列表";
 "rules.srcHint.site" = "在網站頁可見";
 "rules.subtitle" = "從上往下比對，第一條命中的生效；拖曳調整順序，測試請求會走哪裡。";
+"rules.test.addFor" = "為 {site} 新增規則";
 "rules.test.app" = "App（可選）";
 "rules.test.clear" = "清除測試";
+"rules.test.editHit" = "修改這條規則";
 "rules.test.hit" = "命中第 {n} 條";
 "rules.test.host" = "要測試的網站或 IP";
 "rules.test.mode" = "{mode} 模式：不使用規則";
@@ -969,6 +990,7 @@
 "sites.mineHint" = "這裡加的網站優先於上面的分類，子網域也包括在內（填 openai.com，chat.openai.com 也算）。";
 "sites.modeNotice.direct" = "目前是直連模式：所有網站都不走線路，下面的設定暫不生效，切回規則模式後恢復。";
 "sites.modeNotice.global" = "目前是全域模式：所有網站都走首頁選的線路，下面的設定暫不生效，切回規則模式後恢復。";
+"sites.noMatch" = "沒有符合的網站。";
 "sites.note" = "優先順序：按應用程式的設定 → 我的網站 → 規則訂閱 → 常用分類 → 其他所有網站。「進階 › 規則」裡能看到同樣的設定（一行一條）。";
 "sites.r.allow" = "不攔截";
 "sites.r.off" = "預設";
@@ -976,7 +998,9 @@
 "sites.r.rejectLong" = "攔截（不讓開啟）";
 "sites.remove" = "刪除 {what}";
 "sites.removed" = "已刪除 {what}";
+"sites.search" = "搜尋我的網站";
 "sites.set" = "{what}：{how}";
+"sites.shown" = "顯示 {n} / {total} 個";
 "sites.siteAdded" = "{site} 先跟首頁走，可以在右邊改";
 "sites.sitePlaceholder" = "輸入網站或貼上連結，例如 openai.com";
 "sites.subtitle" = "讓某類網站或某個網站走你指定的線路。";

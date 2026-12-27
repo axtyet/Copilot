@@ -6,7 +6,7 @@ import (
 	"database/sql"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // AIEntryBriefRepository 条目页「一句话摘要」缓存（迁移 49）。

@@ -1,0 +1,328 @@
+package service_test
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"krss/backend/internal/service"
+)
+
+// wrapFlagForTest 与宿主 plugin_wrap.go 的包装标记保持一致。
+const wrapFlagForTest = "--krss-plugin-wrap"
+
+// buildTempGoBinary 把给定 main.go 源码编成临时二进制（测试用插件 helper）。
+func buildTempGoBinary(t *testing.T, src string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "krss-testbin-*")
+	require.NoError(t, err)
+	mainPath := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(mainPath, []byte(src), 0o644))
+	built := filepath.Join(dir, "probe")
+	cmd := exec.Command("go", "build", "-o", built, mainPath)
+	cmd.Dir = "../.." // backend/（测试 cwd = backend/internal/service）
+	if out, err := cmd.CombinedOutput(); err != nil {
+		require.NoError(t, fmt.Errorf("go build: %v: %s", err, out))
+	}
+	return built
+}
+
+// copyFile 复制 helper 二进制到插件目录（0700 目录内，模拟真实插件落位）。
+func copyFile(src, dst string) {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(dst, b, 0o755)
+}
+
+const rlimitProbeSource = `package main
+
+import (
+	"fmt"
+	"syscall"
+)
+
+func main() {
+	var noFile, as, fsize, cpu syscall.Rlimit
+	_ = syscall.Getrlimit(syscall.RLIMIT_NOFILE, &noFile)
+	_ = syscall.Getrlimit(syscall.RLIMIT_AS, &as)
+	_ = syscall.Getrlimit(syscall.RLIMIT_FSIZE, &fsize)
+	_ = syscall.Getrlimit(syscall.RLIMIT_CPU, &cpu)
+	fmt.Printf("NOFILE=%d\n", noFile.Cur)
+	fmt.Printf("AS=%d\n", as.Cur)
+	fmt.Printf("FSIZE=%d\n", fsize.Cur)
+	fmt.Printf("CPU=%d\n", cpu.Cur)
+}
+`
+
+// parseProbeKV 解析 probe 输出的 KEY=VALUE 行。
+func parseProbeKV(out string) map[string]int64 {
+	got := make(map[string]int64)
+	for _, line := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err == nil {
+			got[k] = n
+		}
+	}
+	return got
+}
+
+// TestPluginWrapper_EnforcesLimitsOnLegacyPlugin 未链接新 SDK 的旧式插件：
+// 宿主包装进程在 exec 前已收紧 rlimit，旧插件进程内读回的上限同样被压住。
+func TestPluginWrapper_EnforcesLimitsOnLegacyPlugin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("re-exec 包装进程仅 Unix")
+	}
+	server := serverBinary(t)
+	probe := buildTempGoBinary(t, rlimitProbeSource)
+
+	cmd := exec.Command(server, wrapFlagForTest, probe)
+	cmd.Env = append(os.Environ(),
+		"KRSS_PLUGIN_WRAP=1",
+		"KRSS_PLUGIN_TARGET="+probe,
+	)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "包装进程 exec 失败: %s", out)
+
+	got := parseProbeKV(string(out))
+	require.LessOrEqual(t, got["NOFILE"], int64(1024), "打开文件数被宿主压到 SDK 常量以内")
+	require.LessOrEqual(t, got["FSIZE"], int64(64<<20), "单文件大小被压住")
+	require.LessOrEqual(t, got["CPU"], int64(300), "CPU 时间被压住")
+	if runtime.GOOS == "linux" {
+		require.LessOrEqual(t, got["AS"], int64(2<<30), "地址空间在 Linux 被压住")
+	}
+}
+
+const fileProbeSource = `package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	b, err := os.ReadFile(os.Args[1])
+	if err != nil {
+		fmt.Printf("ERR %v\n", err)
+		os.Exit(2)
+	}
+	fmt.Printf("OK %d\n", len(b))
+}
+`
+
+// TestPluginSandbox_DeniesSensitiveAllowsOwn macOS seatbelt profile：
+// 宿主敏感路径读被拒，插件自身目录读放行。
+func TestPluginSandbox_DeniesSensitiveAllowsOwn(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("sandbox-exec 仅 Darwin 提供")
+	}
+	if !service.SandboxExecAvailable() {
+		t.Skip("本机无 sandbox-exec")
+	}
+
+	pluginsDir := shortTempDir(t)
+	pluginDir := filepath.Join(pluginsDir, "sb-ext")
+	require.NoError(t, os.MkdirAll(pluginDir, 0o755))
+	helper := buildTempGoBinary(t, fileProbeSource)
+	helperCopy := filepath.Join(pluginDir, "probe")
+	copyFile(helper, helperCopy)
+
+	profile, err := service.WriteSandboxProfileForTest(pluginDir, filepath.Dir(pluginsDir))
+	require.NoError(t, err)
+
+	run := func(path string) (string, error) {
+		c := exec.Command("/usr/bin/sandbox-exec", "-f", profile, helperCopy, path)
+		out, err := c.CombinedOutput()
+		return string(out), err
+	}
+
+	// 敏感路径：~/.ssh/authorized_keys（存在才验拒绝，避免本机无该文件时差性）。
+	if sshKey := filepath.Join(os.Getenv("HOME"), ".ssh", "authorized_keys"); true {
+		if _, err := os.Stat(sshKey); err == nil {
+			out, err := run(sshKey)
+			require.Error(t, err, "读 ~/.ssh 应被拒: %s", out)
+			require.Contains(t, out, "operation not permitted")
+		}
+	}
+
+	// 自身目录必须可读（含 helper 二进制自身）。
+	out, err := run(helperCopy)
+	require.NoError(t, err, "读自身目录应放行: %s", out)
+	require.Contains(t, out, "OK")
+}
+
+const sandboxEscapeProbeSource = `package main
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"time"
+)
+
+func main() {
+	switch os.Args[1] {
+	case "read":
+		b, err := os.ReadFile(os.Args[2])
+		if err != nil {
+			fmt.Println("ERR", err)
+			os.Exit(2)
+		}
+		fmt.Println("OK", len(b))
+	case "dir":
+		entries, err := os.ReadDir(os.Args[2])
+		if err != nil {
+			fmt.Println("ERR", err)
+			os.Exit(2)
+		}
+		fmt.Println("OK", len(entries))
+	case "write":
+		if err := os.WriteFile(os.Args[2], []byte("x"), 0o600); err != nil {
+			fmt.Println("ERR", err)
+			os.Exit(2)
+		}
+		fmt.Println("OK")
+	case "tcp":
+		c, err := net.DialTimeout("tcp", os.Args[2], time.Second)
+		if err != nil {
+			fmt.Println("ERR", err)
+			os.Exit(2)
+		}
+		c.Close()
+		fmt.Println("OK")
+	case "unix-self":
+		_ = os.Remove(os.Args[2])
+		l, err := net.Listen("unix", os.Args[2])
+		if err != nil {
+			fmt.Println("ERR", err)
+			os.Exit(2)
+		}
+		defer l.Close()
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				c.Write([]byte("ok"))
+				c.Close()
+			}
+		}()
+		c, err := net.DialTimeout("unix", os.Args[2], time.Second)
+		if err != nil {
+			fmt.Println("ERR", err)
+			os.Exit(2)
+		}
+		buf := make([]byte, 2)
+		_, err = c.Read(buf)
+		c.Close()
+		if err != nil || string(buf) != "ok" {
+			fmt.Println("ERR", err)
+			os.Exit(2)
+		}
+		fmt.Println("OK")
+	case "unix-connect":
+		c, err := net.DialTimeout("unix", os.Args[2], time.Second)
+		if err != nil {
+			fmt.Println("ERR", err)
+			os.Exit(2)
+		}
+		c.Close()
+		fmt.Println("OK")
+	case "fork":
+		if err := exec.Command("/usr/bin/true").Run(); err != nil {
+			fmt.Println("ERR", err)
+			os.Exit(2)
+		}
+		fmt.Println("OK")
+	}
+}
+`
+
+// TestPluginSandbox_BlocksHomeNetworkForkAllowsSocket（审查 P1-1 / P1-2）：
+// 整个家目录不可读写；回环出站被拒（公网直连保留给官方插件）；派生子进程被拒；
+// 只放行插件自身 plugin.sock。
+func TestPluginSandbox_BlocksHomeNetworkForkAllowsSocket(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("sandbox-exec 仅 Darwin 提供")
+	}
+	if !service.SandboxExecAvailable() {
+		t.Skip("本机无 sandbox-exec")
+	}
+
+	pluginsDir := shortTempDir(t)
+	pluginDir := filepath.Join(pluginsDir, "sb-escape")
+	require.NoError(t, os.MkdirAll(pluginDir, 0o755))
+	helper := buildTempGoBinary(t, sandboxEscapeProbeSource)
+	helperCopy := filepath.Join(pluginDir, "probe")
+	copyFile(helper, helperCopy)
+
+	profile, err := service.WriteSandboxProfileForTest(pluginDir, pluginsDir)
+	require.NoError(t, err)
+	run := func(args ...string) (string, error) {
+		c := exec.Command("/usr/bin/sandbox-exec", append([]string{"-f", profile, helperCopy}, args...)...)
+		out, err := c.CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	// 家目录下的常见敏感目录（以前 allow default 时可读可写）：内容读取与目录枚举都拒。
+	for _, rel := range []string{"Library", "Documents", "Downloads", "Desktop"} {
+		dir := filepath.Join(home, rel)
+		if _, statErr := os.Stat(dir); statErr != nil {
+			continue
+		}
+		out, err := run("dir", dir)
+		require.Error(t, err, "列举家目录 %s 应被拒: %s", dir, out)
+		require.Contains(t, out, "operation not permitted")
+	}
+	writeTarget := filepath.Join(home, "Documents", ".krss-sandbox-escape-probe")
+	if _, statErr := os.Stat(filepath.Dir(writeTarget)); statErr == nil {
+		out, err := run("write", writeTarget)
+		require.Error(t, err, "写家目录 Documents 应被拒: %s", out)
+		require.Contains(t, out, "operation not permitted")
+		_, statErr := os.Stat(writeTarget)
+		require.True(t, os.IsNotExist(statErr), "被拒后不应留下文件")
+	}
+
+	// 自身目录读写放行。
+	ownFile := filepath.Join(pluginDir, "state.txt")
+	require.NoError(t, os.WriteFile(ownFile, []byte("own"), 0o600))
+	out, err := run("read", ownFile)
+	require.NoError(t, err, "读自身目录应放行: %s", out)
+	out, err = run("write", filepath.Join(pluginDir, "state2.txt"))
+	require.NoError(t, err, "写自身目录应放行: %s", out)
+
+	// 直连本地监听端口：网络全封，必须被拒。
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	out, err = run("tcp", ln.Addr().String())
+	require.Error(t, err, "插件直连 TCP 应被拒: %s", out)
+	require.Contains(t, out, "operation not permitted")
+
+	// 自身 plugin.sock 放行（宿主 RPC 依赖）。
+	out, err = run("unix-self", filepath.Join(pluginDir, "plugin.sock"))
+	require.NoError(t, err, "插件自身 plugin.sock 应放行: %s", out)
+	require.Contains(t, out, "OK")
+
+	// 派生子进程被拒。
+	out, err = run("fork")
+	require.Error(t, err, "派生子进程应被拒: %s", out)
+	require.Contains(t, out, "operation not permitted")
+}

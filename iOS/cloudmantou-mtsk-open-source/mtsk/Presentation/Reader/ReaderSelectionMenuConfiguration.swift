@@ -89,7 +89,7 @@ public enum ReaderSelectionMenuItem: String, CaseIterable, Codable, Identifiable
     }
 }
 
-/// 长按选字工具栏全局配置（在线与本地小说阅读共用，纳入设置备份恢复，不绑定单书排版方案）。
+/// 长按选字工具全局配置（在线与本地小说阅读共用，纳入设置备份恢复，不绑定单书排版方案）。
 public struct ReaderSelectionMenuConfiguration: Codable, Equatable, Sendable {
     public static let storageKey = "reader.selectionMenu.configuration.v1"
 
@@ -252,7 +252,7 @@ public struct ReaderSelectionMenuConfiguration: Codable, Equatable, Sendable {
     }
 }
 
-/// 长按选字工具栏管理页：实时预览 + 单项开关（至少保留一项）+ 拖动排序 + 恢复默认。
+/// 长按选字工具管理页：实时预览 + 单项开关（至少保留一项）+ 拖动排序 + 恢复默认。
 /// 不重复增加总开关（总开关由外部「长按选择文字」统一控制）。
 struct ReaderSelectionMenuEditorView: View {
     @Environment(\.dismiss) private var dismiss
@@ -366,7 +366,7 @@ struct ReaderSelectionMenuEditorView: View {
         }
         .environment(\.editMode, .constant(.active))
         .appSettingsSurface()
-        .navigationTitle("选字工具栏")
+        .navigationTitle("选字工具")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {

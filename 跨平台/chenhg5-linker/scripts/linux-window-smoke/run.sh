@@ -12,7 +12,8 @@
 # home and XDG config folder and the app's API port 127.0.0.1:9097: run it
 # where no other Linker runs. Needs Xvfb, openbox, wmctrl, xdotool,
 # dbus-run-session and Python 3 with GObject (python3-gi).
-# Prints PASS/FAIL per check and "RESULT pass=N fail=M"; exits 1 on a FAIL.
+# Prints PASS/FAIL per check and "RESULT pass=N fail=M"; exits 1 on a FAIL,
+# after the logs of the app and the display.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 APP=${1:-$(command -v linker-app)}
@@ -42,7 +43,18 @@ sleep 1
 openbox > "$T/openbox.log" 2>&1 &
 WM=$!
 TRAY= APPPID=
+pass=0; fail=0
+# After a FAIL: what the app and the display said, so a CI log explains itself.
+logs() {
+	for f in "$T/app.out" "$LINKER_HOME/app.log" "$T/xvfb.log" "$T/openbox.log" "$T/tray.log"; do
+		[ -s "$f" ] || continue
+		echo "--- ${f#"$T/"} (last 40 lines)"
+		# Xvfb's keymap compiler warns about dozens of unknown keysyms every time.
+		grep -v 'Could not resolve keysym' "$f" | tail -40
+	done
+}
 cleanup() {
+	[ "$fail" = 0 ] || logs
 	[ -n "$APPPID" ] && kill "$APPPID" 2> /dev/null
 	[ -n "$TRAY" ] && kill "$TRAY" 2> /dev/null
 	kill "$WM" "$XVFB" 2> /dev/null
@@ -51,7 +63,6 @@ cleanup() {
 trap cleanup EXIT
 echo "linux-window-smoke: $APP, logs in $T"
 
-pass=0; fail=0
 ok()  { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
 # within <seconds> <command...>: true once the command is.
@@ -63,6 +74,17 @@ answers() { "$CLI" --home "$LINKER_HOME" --json status 2> /dev/null | grep -q '"
 running() { [ -n "$APPPID" ] && kill -0 "$APPPID" 2> /dev/null; }
 start() { "$APP" "$@" >> "$T/app.out" 2>&1 & APPPID=$!; within 40 answers; }
 again() { "$APP" >> "$T/app.out" 2>&1; } # a second launch hands over to the running app
+# The state of the shortcut and the display, seen from outside the app.
+hotkey() { "$PY" "$HERE/hotkey.py" "$@" 2>&1; }
+# No press before the checks: it could hide the fault they are there to find.
+hotkey > "$T/hotkey-before.txt"
+bad_shortcut() {
+	bad "$1"
+	echo "  the saved shortcut: $(grep -c 'Ctrl+Alt+Shift+F10' "$LINKER_HOME/state.json") in state.json; app running: $(running && echo yes || echo no)"
+	sed 's/^/  before the app started: /' "$T/hotkey-before.txt"
+	hotkey press | sed 's/^/  now: /'
+	wmctrl -l | sed 's/^/  window: /'
+}
 # These are separate presses, not an auto-repeat burst (400 ms debounce).
 shortcut() { sleep 0.5; xdotool key --clearmodifiers ctrl+alt+shift+F10; }
 quit() { kill "$APPPID" 2> /dev/null; wait "$APPPID" 2> /dev/null; APPPID=; within 10 not webview; }
@@ -99,9 +121,9 @@ webview && ok "close (lightweight off): the web view is kept" || bad "close: web
 again
 within 10 visible && ok "opened again from the launcher: the window shows" || bad "not shown again"
 shortcut
-within 10 not visible && ok "global shortcut: hides the visible window" || bad "shortcut: window still visible"
+within 10 not visible && ok "global shortcut: hides the visible window" || bad_shortcut "shortcut: window still visible"
 shortcut
-within 10 visible && ok "global shortcut: shows the hidden window" || bad "shortcut: window still hidden"
+within 10 visible && ok "global shortcut: shows the hidden window" || bad_shortcut "shortcut: window still hidden"
 
 # Lightweight mode: closing frees the web view; opening builds it again.
 set_ --lightweight-window true && ok "settings set --lightweight-window true" || bad "lightweight setting"
@@ -113,7 +135,7 @@ within 20 visible && within 20 webview && ok "opened again: the window is built 
 close
 within 10 not visible && within 15 not webview || bad "shortcut setup: lightweight window not closed"
 shortcut
-within 20 visible && within 20 webview && ok "global shortcut: rebuilds the destroyed lightweight window" || bad "shortcut: lightweight window not rebuilt"
+within 20 visible && within 20 webview && ok "global shortcut: rebuilds the destroyed lightweight window" || bad_shortcut "shortcut: lightweight window not rebuilt"
 # Again and again: one web process at a time, and the app does not grow.
 rss() { ps -o rss= -p "$APPPID" | tr -d ' '; }
 first=$(rss) cycles=0 most=0
@@ -147,7 +169,7 @@ sleep 3
 not visible && not webview && ok "silent start, lightweight: no window and no web view at all" || bad "silent start built a window"
 answers && ok "silent start: the daemon answers" || bad "silent start: no daemon"
 shortcut
-within 20 visible && within 20 webview && ok "global shortcut: creates the window after a silent lightweight start" || bad "shortcut: silent window not created"
+within 20 visible && within 20 webview && ok "global shortcut: creates the window after a silent lightweight start" || bad_shortcut "shortcut: silent window not created"
 close
 within 10 not visible && within 15 not webview || bad "silent start: shortcut-created window not closed"
 again
@@ -169,7 +191,7 @@ quit
 start --hidden
 "$CLI" --home "$LINKER_HOME" --json core start > /dev/null || bad "the core does not start"
 quit
-started=0 menus=0
+started=0 menus=0 clean=0
 menu() { "$PY" "$HERE/menu.py" 2> /dev/null; }
 menu_says() { menu | grep -q "$1"; }
 for c in 1 2 3 4 5 6 7 8 9 10; do
@@ -178,8 +200,20 @@ for c in 1 2 3 4 5 6 7 8 9 10; do
 	running && started=$((started+1))
 	within 5 menu_says 'Quit Linker' && menus=$((menus+1))
 	quit
+	# A quit that ran to its end took daemon.json away and kept the settings.
+	[ ! -e "$LINKER_HOME/daemon.json" ] && grep -q 'Ctrl+Alt+Shift+F10' "$LINKER_HOME/state.json" && grep -q '"running": true' "$LINKER_HOME/state.json" && clean=$((clean+1))
 done
 [ "$started" = 10 ] && ok "started 10 times with the core running: it stays up every time" || { bad "started 10 times with the core running: up only $started times"; tail -5 "$LINKER_HOME/app.log"; }
+
+# The end of a login session: SIGTERM, then SIGHUP at once.
+start --hidden
+kill -TERM "$APPPID"; kill -HUP "$APPPID"
+wait "$APPPID" 2> /dev/null; APPPID=; within 10 not webview
+[ ! -e "$LINKER_HOME/daemon.json" ] && ok "end of the session (SIGTERM, then SIGHUP): the quit still finishes" || bad "end of the session: the quit was cut short"
+start --hidden
+kill -HUP "$APPPID"; wait "$APPPID" 2> /dev/null; APPPID=; within 10 not webview
+[ ! -e "$LINKER_HOME/daemon.json" ] && ok "SIGHUP: the quit finishes" || bad "SIGHUP: the quit was cut short"
+[ "$clean" = 10 ] && ok "quit 10 times by SIGTERM: each quit finished, the settings and the running core are remembered" || { bad "quit 10 times by SIGTERM: only $clean finished with the settings kept"; cat "$LINKER_HOME/state.json"; }
 
 # What a right click on the tray icon shows (#506): the menu was often empty,
 # and never changed after the start.

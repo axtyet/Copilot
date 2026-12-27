@@ -20,6 +20,7 @@ nonisolated enum VideoDetailNoticePresentationPolicy {
             || trimmed.hasPrefix("已从稍后再看移除")
             || trimmed.hasPrefix("已取消")
             || trimmed.hasPrefix("已复制")
+            || (trimmed.hasPrefix("已转发") && !trimmed.contains("失败"))
             || trimmed.hasPrefix("本视频已完成")
     }
 }
@@ -326,14 +327,53 @@ extension VideoDetailViewModel {
             interactionMessage = "暂时无法关注该 UP 主"
             return false
         }
+        return await toggleFollow(mid: mid)
+    }
+    @discardableResult func toggleFollow(mid targetMID: Int) async -> Bool {
+        guard targetMID > 0 else {
+            interactionMessage = "暂时无法关注该 UP 主"
+            return false
+        }
+        let currentUserMID = sessionStore.user?.mid ?? sessionStore.mainAccountMID
+        guard currentUserMID != targetMID else { return false }
         let bvid = detail.bvid
-        let targetState = !interactionState.isFollowing
-        return await performInteractionMutation(
-            .follow, isCurrent: { isCurrentVideoContext(bvid: bvid, ownerMID: mid) }
-        ) {
-            try await api.setUploaderFollowing(mid: mid, following: targetState)
-            guard isCurrentVideoContext(bvid: bvid, ownerMID: mid) else { throw CancellationError() }
-            interactionState.isFollowing = targetState
+        let primaryOwnerMID = detail.owner?.mid
+        let isPrimaryOwner = (primaryOwnerMID == targetMID)
+        let targetState = !interactionState.isFollowing(mid: targetMID, primaryOwnerMID: primaryOwnerMID)
+        if isPrimaryOwner {
+            mutatingFollowMIDs.insert(targetMID)
+            defer { mutatingFollowMIDs.remove(targetMID) }
+            return await performInteractionMutation(
+                .follow, isCurrent: { isCurrentVideoContext(bvid: bvid, ownerMID: primaryOwnerMID) }
+            ) {
+                try await api.setUploaderFollowing(mid: targetMID, following: targetState)
+                guard isCurrentVideoContext(bvid: bvid, ownerMID: primaryOwnerMID) else { throw CancellationError() }
+                interactionState.isFollowing = targetState
+                interactionState.staffFollowingByMID[targetMID] = targetState
+            }
+        }
+        guard !isPlaybackInvalidatedForNavigation, !mutatingFollowMIDs.contains(targetMID) else { return false }
+        mutatingFollowMIDs.insert(targetMID)
+        interactionMutationRevision += 1
+        interactionMessage = nil
+        defer {
+            if !isPlaybackInvalidatedForNavigation {
+                mutatingFollowMIDs.remove(targetMID)
+            }
+        }
+        do {
+            try await api.setUploaderFollowing(mid: targetMID, following: targetState)
+            guard !isPlaybackInvalidatedForNavigation, isCurrentVideoContext(bvid: bvid) else { return false }
+            interactionState.staffFollowingByMID[targetMID] = targetState
+            return true
+        } catch {
+            guard !isPlaybackInvalidatedForNavigation, isCurrentVideoContext(bvid: bvid) else { return false }
+            if case BiliAPIError.missingSESSDATA = error {
+                interactionMessage = "请先登录后再进行互动操作"
+            } else {
+                interactionMessage = error.localizedDescription
+            }
+            return false
         }
     }
     @discardableResult func performInteractionMutation(
@@ -435,6 +475,10 @@ extension VideoDetailViewModel {
             guard isCurrentVideoContext(aid: aid, bvid: bvid) else { return }
         }
         await loadInteractionState(aid: aid, bvid: bvid, preserving: confirmation)
+        guard isCurrentVideoContext(aid: aid, bvid: bvid) else { return }
+        if detail.isCoAuthored {
+            await loadStaffFollowRelations(for: detail.effectiveStaffMembers, bvid: bvid, aid: aid)
+        }
     }
     func loadInteractionState(
         aid capturedAID: Int? = nil, bvid capturedBVID: String? = nil,
@@ -449,6 +493,11 @@ extension VideoDetailViewModel {
                 isCurrentVideoContext(aid: aid, bvid: bvid)
             else { return }
             if let isFollowing = uploaderProfile?.following { state.isFollowing = isFollowing }
+            var mergedStaffFollowing = interactionState.staffFollowingByMID
+            if let primaryMID = detail.owner?.mid, primaryMID > 0 {
+                mergedStaffFollowing[primaryMID] = state.isFollowing
+            }
+            state.staffFollowingByMID = mergedStaffFollowing
             if let confirmation { state = confirmation.reconciling(state) }
             interactionState = state
             if state.isFavorited {
@@ -489,11 +538,38 @@ extension VideoDetailViewModel {
             let profile = try await api.fetchUploaderProfile(mid: mid)
             guard !Task.isCancelled, isCurrentVideoContext(aid: aid, bvid: bvid, ownerMID: mid) else { return }
             uploaderProfile = profile
-            interactionState.isFollowing = profile.following == true
+            let isFollowing = profile.following == true
+            interactionState.isFollowing = isFollowing
+            interactionState.staffFollowingByMID[mid] = isFollowing
         } catch {
             guard !Task.isCancelled, isCurrentVideoContext(aid: aid, bvid: bvid, ownerMID: mid) else { return }
             uploaderProfile = nil
             interactionState.isFollowing = false
+        }
+    }
+    func loadStaffFollowRelations(
+        for capturedStaff: [VideoStaffMember]? = nil, bvid capturedBVID: String? = nil, aid capturedAID: Int? = nil
+    ) async {
+        let staff = capturedStaff ?? detail.effectiveStaffMembers
+        guard staff.count >= 2 else { return }
+        let bvid = capturedBVID ?? detail.bvid
+        let aid = capturedAID ?? detail.aid
+        let capturedRevision = interactionMutationRevision
+        do {
+            let relations = try await api.fetchUploaderViewerRelations(mids: staff.map(\.mid))
+            guard !Task.isCancelled, capturedRevision == interactionMutationRevision,
+                isCurrentVideoContext(aid: aid, bvid: bvid)
+            else { return }
+            var merged = interactionState.staffFollowingByMID
+            for (mid, following) in relations {
+                merged[mid] = following
+            }
+            interactionState.staffFollowingByMID = merged
+            if let primaryMID = detail.owner?.mid, let primaryFollowing = relations[primaryMID] {
+                interactionState.isFollowing = primaryFollowing
+            }
+        } catch {
+            // Non-fatal: keep existing primary owner follow state when unauthenticated or transient error occurs.
         }
     }
     var currentUploaderInteractionIdentity: String? {
@@ -550,7 +626,9 @@ extension VideoDetailViewModel {
             }
             async let uploader: Void = self.loadUploaderProfile(mid: ownerMID, bvid: bvid, aid: aid)
             async let interaction: Void = self.loadInteractionState(aid: aid, bvid: bvid)
-            _ = await (uploader, interaction)
+            async let staffRelations: Void = self.loadStaffFollowRelations(
+                for: self.detail.effectiveStaffMembers, bvid: bvid, aid: aid)
+            _ = await (uploader, interaction, staffRelations)
             if !isStillValid(), self.uploaderInteractionLoadIdentity == identity,
                 self.uploaderInteractionLoadGeneration == generation
             {
@@ -562,5 +640,30 @@ extension VideoDetailViewModel {
         uploaderInteractionTask?.cancel()
         uploaderInteractionTask = nil
         if advancesGeneration { uploaderInteractionLoadGeneration += 1 }
+    }
+
+    func presentRepostComposer() {
+        guard !isPlaybackInvalidatedForNavigation else { return }
+        guard let aid = detail.aid, aid > 0,
+            let target = BiliRepostTarget.video(
+                aid: aid,
+                bvid: detail.bvid,
+                title: detail.title,
+                authorName: detail.owner?.name,
+                coverURLString: detail.pic,
+                shareURL: descriptionRenderStore.shareURL
+            )
+        else {
+            interactionMessage = "视频信息加载中，请稍后再试"
+            return
+        }
+        repostComposerTarget = target
+    }
+
+    func recordVideoRepostSucceeded(result: DynamicRepostExecutionResult) {
+        guard !isPlaybackInvalidatedForNavigation else { return }
+        detail = detail.updatingInteractionCounts(shareDelta: 1)
+        interactionMessage = result.toastMessage
+        transientFeedbackToast = VideoDetailTransientToast(message: result.toastMessage)
     }
 }

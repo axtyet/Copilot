@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import IDevice
 
@@ -41,27 +42,35 @@ enum AfcIO {
         return data
     }
 
-    static func writeFile(client: OpaquePointer, path: String, data: Data) throws {
+    static func writeFile(client: OpaquePointer, path: String, data: Data,
+                          log: ((String) -> Void)? = nil) throws {
         var file: OpaquePointer? = nil
+        log?("AFC 打开写入 \(path)（\(data.count) 字节）")
         if let err = path.withCString({ afc_file_open(client, $0, AfcWrOnly, &file) }) {
             let detail = describe(err)
             idevice_error_free(err)
             throw Failure(message: String(format: L("打开 %@ 写入失败：%@"), String(path), String(detail)))
         }
         guard let file else { throw Failure(message: String(format: L("AFC 文件句柄为空：%@"), String(path))) }
-        defer { if let err = afc_file_close(file) { idevice_error_free(err) } }
+        log?("AFC 打开成功 \(path)，开始写入")
+        defer {
+            if let err = afc_file_close(file) { idevice_error_free(err) }
+            log?("AFC 关闭完成 \(path)")
+        }
 
         try data.withUnsafeBytes { raw in
             guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
             var offset = 0
             while offset < data.count {
-                let chunk = min(64 * 1024, data.count - offset)
+                let chunk = min(4 * 1024, data.count - offset)
+                log?("AFC 写入 \(path) 偏移=\(offset) 块=\(chunk)")
                 if let err = afc_file_write(file, base + offset, chunk) {
                     let detail = describe(err)
                     idevice_error_free(err)
                     throw Failure(message: String(format: L("写入 %@ 失败：%@"), String(path), String(detail)))
                 }
                 offset += chunk
+                log?("AFC 写入完成 \(path) 偏移=\(offset)")
             }
         }
     }
@@ -92,7 +101,7 @@ enum AfcIO {
             var offset = 0
             while offset < data.count {
                 try checkCancelled?()
-                let chunk = min(64 * 1024, data.count - offset)
+                let chunk = min(128 * 1024, data.count - offset)
                 if let err = afc_file_write(handle.file, base + offset, chunk) {
                     let detail = describe(err)
                     idevice_error_free(err)
@@ -115,9 +124,34 @@ enum AfcIO {
         }
     }
 
-    static func remove(client: OpaquePointer, path: String) {
+    static func listDirectory(client: OpaquePointer, path: String) -> [String] {
+        var entries: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>? = nil
+        var count = 0
+        if let err = path.withCString({ afc_list_directory(client, $0, &entries, &count) }) {
+            idevice_error_free(err)
+            return []
+        }
+        guard let entries else { return [] }
+        defer {
+            for i in 0..<count {
+                if let name = entries[i] { idevice_string_free(name) }
+            }
+            free(entries)
+        }
+        var names: [String] = []
+        names.reserveCapacity(count)
+        for i in 0..<count {
+            if let name = entries[i] { names.append(String(cString: name)) }
+        }
+        return names
+    }
+
+    @discardableResult
+    static func remove(client: OpaquePointer, path: String) -> Bool {
         if let err = path.withCString({ afc_remove_path(client, $0) }) {
             idevice_error_free(err)
+            return false
         }
+        return true
     }
 }

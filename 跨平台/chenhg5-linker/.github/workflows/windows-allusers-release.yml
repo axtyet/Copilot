@@ -1,0 +1,44 @@
+name: Windows all-users update from a real release
+
+# Run by hand: it needs the internet (the release file and its
+# SHA256SUMS from GitHub), which the CI tests do not use. It installs a
+# build of this tree for everyone, stamped as an older version, and
+# updates it to a published release with --apply-update, the way an
+# update does (scripts/windows-allusers/release-update.ps1).
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "Version this tree's build is stamped as (older than `to`)"
+        default: v0.7.24
+        required: true
+      to:
+        description: "Published release to update to"
+        default: v0.7.25
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  release-update:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        shell: bash
+        run: sh scripts/go-retry.sh modules
+      - name: Build this tree as ${{ inputs.from }}
+        shell: bash
+        env:
+          FROM: ${{ inputs.from }}
+        run: make windows-app VERSION="$FROM"
+      - name: Install for everyone and update to ${{ inputs.to }} (Windows runners run as administrator)
+        shell: pwsh
+        env:
+          FROM: ${{ inputs.from }}
+          TO: ${{ inputs.to }}
+        run: pwsh scripts/windows-allusers/release-update.ps1 -Exe bin/Linker.exe -From $env:FROM -To $env:TO

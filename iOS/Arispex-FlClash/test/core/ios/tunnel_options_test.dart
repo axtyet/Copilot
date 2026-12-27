@@ -71,4 +71,18 @@ void main() {
   test('iOS opens no port only a redirect could reach', () {
     expect(transparentPortsOf('ios'), (redir: false, tproxy: false));
   });
+
+  test('iOS probes no idle connection', () {
+    Object? disabled(String os) => recipePatchOf(
+      PatchInputs(
+        patchConfig: const PatchClashConfig(),
+        appendSystemDns: false,
+        os: os,
+        defaultUA: 'FlClash-Test',
+      ),
+    ).singleWhere((entry) => entry.path.join() == 'disable-keep-alive').value;
+
+    expect(disabled('ios'), isTrue);
+    expect(disabled('macos'), isFalse);
+  });
 }

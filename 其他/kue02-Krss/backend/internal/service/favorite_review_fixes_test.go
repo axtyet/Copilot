@@ -15,7 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/testutil"
 	"krss/backend/internal/service"
@@ -295,8 +295,6 @@ func TestFavoriteService_CookieAndPublicDuplicateURLDedup(t *testing.T) {
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
 
-	cookieAccount, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
 	adapter := &stubFavoriteAdapter{
 		id: "bilibili",
 		fetchByCookie: map[string][]model.Favorite{
@@ -337,6 +335,8 @@ func TestFavoriteService_CookieAndPublicDuplicateURLDedup(t *testing.T) {
 		network.NewClientFactoryForTest(server.Client()),
 	).WithBilibiliAPIBase(server.URL).WithAdapter(adapter)
 
+	cookieAccount, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 	publicAccount, err := svc.AddPublicAccount(ctx, "bilibili", "/bilibili/fav/12345/999", "")
 	require.NoError(t, err)
 
@@ -399,9 +399,18 @@ func TestFavoriteService_SingleAccountRefreshSkipsCleanupBeforeLinksAuthoritativ
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
 
-	first, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	adapter := &stubFavoriteAdapter{
+		id: "bilibili",
+		fetchByCookie: map[string][]model.Favorite{
+			"SESSDATA=first": {
+				{SourceItemID: "bv1", Title: "主号 A", URL: "https://example.com/a", SavedAt: time.Now().UTC()},
+			},
+		},
+	}
+	svc := service.NewFavoriteService(favRepo, settingsRepo, credService, nil).WithAdapter(adapter)
+	first, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
 	require.NoError(t, err)
-	_, err = credService.AddCookie(ctx, "bilibili", "小号", "SESSDATA=second")
+	_, err = svc.SaveSiteCookie(ctx, "bilibili", "小号", "SESSDATA=second")
 	require.NoError(t, err)
 
 	now := time.Now().UTC()
@@ -416,16 +425,6 @@ func TestFavoriteService_SingleAccountRefreshSkipsCleanupBeforeLinksAuthoritativ
 		"bv2": {first.ID},
 		"bv3": {first.ID},
 	}))
-
-	adapter := &stubFavoriteAdapter{
-		id: "bilibili",
-		fetchByCookie: map[string][]model.Favorite{
-			"SESSDATA=first": {
-				{SourceItemID: "bv1", Title: "主号 A", URL: "https://example.com/a", SavedAt: now},
-			},
-		},
-	}
-	svc := service.NewFavoriteService(favRepo, settingsRepo, credService, nil).WithAdapter(adapter)
 
 	result, err := svc.SyncAccount(ctx, "bilibili", first.ID)
 	require.NoError(t, err)
@@ -504,9 +503,23 @@ func TestFavoriteService_PartialSourceSyncDoesNotMarkLinksAuthoritative(t *testi
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
 
-	first, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	adapter := &stubFavoriteAdapter{
+		id: "bilibili",
+		fetchByCookie: map[string][]model.Favorite{
+			"SESSDATA=first": {
+				{SourceItemID: "bv1", Title: "主号 A", URL: "https://example.com/a", SavedAt: time.Now().UTC()},
+			},
+			"SESSDATA=second": {
+				{SourceItemID: "bv3", Title: "小号旧收藏 C", URL: "https://example.com/c", SavedAt: time.Now().UTC()},
+			},
+		},
+		fetchErrByCookie:  map[string]error{"SESSDATA=first": errors.New("主号登录失效")},
+		truncatedByCookie: map[string]bool{"SESSDATA=second": true},
+	}
+	svc := service.NewFavoriteService(favRepo, settingsRepo, credService, nil).WithAdapter(adapter)
+	first, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
 	require.NoError(t, err)
-	_, err = credService.AddCookie(ctx, "bilibili", "小号", "SESSDATA=second")
+	_, err = svc.SaveSiteCookie(ctx, "bilibili", "小号", "SESSDATA=second")
 	require.NoError(t, err)
 
 	now := time.Now().UTC()
@@ -521,21 +534,6 @@ func TestFavoriteService_PartialSourceSyncDoesNotMarkLinksAuthoritative(t *testi
 		"bv2": {first.ID},
 		"bv3": {first.ID},
 	}))
-
-	adapter := &stubFavoriteAdapter{
-		id: "bilibili",
-		fetchByCookie: map[string][]model.Favorite{
-			"SESSDATA=first": {
-				{SourceItemID: "bv1", Title: "主号 A", URL: "https://example.com/a", SavedAt: now},
-			},
-			"SESSDATA=second": {
-				{SourceItemID: "bv3", Title: "小号旧收藏 C", URL: "https://example.com/c", SavedAt: now},
-			},
-		},
-		fetchErrByCookie:  map[string]error{"SESSDATA=first": errors.New("主号登录失效")},
-		truncatedByCookie: map[string]bool{"SESSDATA=second": true},
-	}
-	svc := service.NewFavoriteService(favRepo, settingsRepo, credService, nil).WithAdapter(adapter)
 
 	// 整来源同步：主号失败、小号成功但截断，不能把整来源关联标成可信。
 	results, err := svc.Sync(ctx, "bilibili")
@@ -571,8 +569,6 @@ func TestFavoriteService_NewAccountSingleRefreshCleanupWorks(t *testing.T) {
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
 
-	first, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
 	now := time.Now().UTC()
 	adapter := &stubFavoriteAdapter{
 		id: "bilibili",
@@ -584,6 +580,8 @@ func TestFavoriteService_NewAccountSingleRefreshCleanupWorks(t *testing.T) {
 		},
 	}
 	svc := service.NewFavoriteService(favRepo, settingsRepo, credService, nil).WithAdapter(adapter)
+	first, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 
 	// 全新账号只点行内刷新：第一次建立该账号自己的关联并跳过清理。
 	firstResult, err := svc.SyncAccount(ctx, "bilibili", first.ID)
@@ -761,8 +759,6 @@ func TestFavoriteService_SourceSyncDeletedPublicAccountWithSurvivorWarns(t *test
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
 
-	_, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
 	now := time.Now().UTC()
 	adapter := &stubFavoriteAdapter{
 		id: "bilibili",
@@ -812,6 +808,8 @@ func TestFavoriteService_SourceSyncDeletedPublicAccountWithSurvivorWarns(t *test
 		favRepo, settingsRepo, credService,
 		network.NewClientFactoryForTest(server.Client()),
 	).WithBilibiliAPIBase(server.URL).WithAdapter(adapter)
+	_, err := realSvc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 	deleteAccount = func() error {
 		accounts, listErr := realSvc.ListPublicAccounts(context.Background())
 		if listErr != nil {

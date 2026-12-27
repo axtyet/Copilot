@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { getRefreshStatus, refreshAllFeeds, refreshFeeds } from "@/api";
+import { getRefreshStatus, isRefreshInProgress, refreshAllFeeds, refreshFeeds } from "@/api";
 import { useFeeds } from "@/hooks/useFeeds";
 import { useFolders } from "@/hooks/useFolders";
 import { showToast } from "@/stores/toast-store";
 import { collectDescendantFolderIds } from "@/lib/folder-tree";
-import type { SelectionType } from "@/hooks/useSelection";
+import { isStarredAll, type SelectionType } from "@/hooks/useSelection";
 import type { ContentType } from "@/types/api";
 
 /** 触发后等后端真正进入刷新态的最短时间（避免 POST 刚回来就误判「已结束」） */
@@ -42,7 +42,9 @@ export function useViewRefresh(selection: SelectionType, contentType: ContentTyp
     if (localRefreshing) return;
 
     let ids: string[] = [];
-    if (selection.type === "feed") {
+    if (isStarredAll(selection)) {
+      // 全局全部星标：刷新范围是全部订阅（ids 为空即刷新全部）
+    } else if (selection.type === "feed") {
       ids = [selection.feedId];
     } else if (selection.type === "folder") {
       const folderIds = collectDescendantFolderIds(folders, selection.folderId);
@@ -94,7 +96,11 @@ export function useViewRefresh(selection: SelectionType, contentType: ContentTyp
     try {
       if (ids.length > 0) await refreshFeeds(ids);
       else await refreshAllFeeds();
-    } catch {
+    } catch (err) {
+      if (isRefreshInProgress(err)) {
+        // 已有一轮在跑：进度轮询继续跟着它显示，不当作失败、也别清本地状态
+        return;
+      }
       stopPolling();
       setLocalRefreshing(false);
       setProgress(null);

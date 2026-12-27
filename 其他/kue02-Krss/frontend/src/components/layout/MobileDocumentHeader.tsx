@@ -1,6 +1,5 @@
-import { useEffect, useId, type ReactNode, type RefObject } from "react";
+import { type ReactNode, type RefObject } from "react";
 import { cn } from "@/lib/utils";
-import { setMobileDocumentHeaderHidden } from "@/components/layout/mobile-document-header-state";
 
 interface MobileDocumentHeaderProps {
   enabled: boolean;
@@ -18,18 +17,6 @@ export function MobileDocumentHeader({
   children,
   hidden = false,
 }: MobileDocumentHeaderProps) {
-  // 把收起状态同步给 portal 到 body 的下拉刷新进度条（它不随顶栏一起 transform）。
-  // 用 id 注册，卸载 / 禁用时注销，避免残留 hidden 把别的视图进度条顶走。
-  const headerId = useId();
-  useEffect(() => {
-    if (!enabled) return;
-    setMobileDocumentHeaderHidden(headerId, hidden);
-  }, [enabled, headerId, hidden]);
-  useEffect(() => {
-    if (!enabled) return;
-    return () => setMobileDocumentHeaderHidden(headerId, false);
-  }, [enabled, headerId]);
-
   return (
     <>
       <div

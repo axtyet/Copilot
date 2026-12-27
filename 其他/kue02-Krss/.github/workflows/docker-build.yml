@@ -7,6 +7,7 @@ on:
     paths:
       - "frontend/**"
       - "backend/**"
+      - "sdk/**"
       - "docker/**"
       - "scripts/**"
       - ".dockerignore"
@@ -16,6 +17,8 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
+  # 官方插件签名公钥（非机密；私钥只在 krss-plugins Actions Secret，用于签 registry）
+  PLUGIN_OFFICIAL_SIGNING_KEYS_JSON: '{"official-2026-12":"0oc9YU4uD6uvpEIiGxzTQif1asuX3wdzrLMF9pCkvtc"}'
 
 # 防止两次 push 并发覆盖 develop prerelease 的资产（固定 tag develop，用 --clobber 覆盖上传）。
 concurrency:
@@ -83,19 +86,53 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: "1.25"
-          cache-dependency-path: backend/go.sum
+          cache-dependency-path: |
+            backend/go.sum
+            sdk/go.sum
 
       - name: Download dependencies
         run: go mod download
 
       - name: Run tests
-        run: go test ./... -race
+        run: go test ./... -race -timeout 20m
 
       - name: Run lint
         uses: golangci/golangci-lint-action@v9
         with:
           version: latest
           working-directory: backend
+
+  test-sdk:
+    name: SDK Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.25"
+          cache-dependency-path: sdk/go.sum
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: |
+          # RLIMIT 用例（含调用 Serve 的集成用例）会把进程地址空间压到 2GiB 且无法恢复硬限，与 -race 的虚拟内存保留冲突；这两个用例单独不带 -race 跑。
+          go test ./... -race -skip '^(TestApplyProcessLimits_ConstrainsResources|TestServe_ExternalRoundTrip)$'
+          go test . -run '^TestApplyProcessLimits_ConstrainsResources$' -count=1
+          go test . -run '^TestServe_ExternalRoundTrip$' -count=1
 
   test-frontend:
     name: Frontend Tests
@@ -122,7 +159,7 @@ jobs:
         run: bun run test
 
   build:
-    needs: [prepare, test-backend, test-frontend]
+    needs: [prepare, test-backend, test-sdk, test-frontend]
     if: needs.prepare.outputs.skip_dev != 'true'
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -171,6 +208,7 @@ jobs:
             COMMIT=${{ needs.prepare.outputs.commit }}
             BUILD_TIME=${{ needs.prepare.outputs.build_time }}
             CHANNEL=dev
+            OFFICIAL_SIGNING_KEYS_JSON=${{ env.PLUGIN_OFFICIAL_SIGNING_KEYS_JSON }}
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ steps.meta.outputs.image_name }}:buildcache-${{ matrix.arch }}
           cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ steps.meta.outputs.image_name }}:buildcache-${{ matrix.arch }},mode=max
           outputs: type=image,name=${{ env.REGISTRY }}/${{ steps.meta.outputs.image_name }},push-by-digest=true,name-canonical=true,push=true
@@ -316,6 +354,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
       - name: Download runtime assets
         uses: actions/download-artifact@v8
         with:
@@ -370,3 +411,18 @@ jobs:
               --prerelease \
               --notes "开发通道滚动构建，每次推送 main 覆盖资产（自动生成，请勿手动改）。"
           fi
+
+      - name: Publish dev update feed
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          FEED_CHANNEL=dev \
+          REPO="${{ github.repository }}" \
+          TAG="v${{ needs.prepare.outputs.version }}" \
+          VERSION="${{ needs.prepare.outputs.version }}" \
+          COMMIT="${{ needs.prepare.outputs.commit }}" \
+          BUILT_AT="${{ needs.prepare.outputs.build_time }}" \
+          MANIFEST_PATH="develop-assets/manifest.json" \
+          OUTPUT="dev.json" \
+          python3 scripts/update-feed.py
+          bash scripts/update-feed-push.sh dev dev.json "${{ github.repository }}"

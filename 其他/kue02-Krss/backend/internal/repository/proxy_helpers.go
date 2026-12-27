@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // 代理按来源生效（迁移 26）：feeds / folders 各两列。

@@ -49,6 +49,7 @@ extension _EditorStateKeyboard on _CodeForgeState {
         inputAction: TextInputAction.newline,
         autocorrect: false,
         enableIMEPersonalizedLearning: false,
+        keyboardAppearance: widget.keyboardAppearance,
         viewId: View.of(context).viewId,
       ),
     );

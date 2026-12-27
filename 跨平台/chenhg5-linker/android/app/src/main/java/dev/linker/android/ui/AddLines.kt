@@ -13,16 +13,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.linker.android.AppState
+import dev.linker.android.Problem
 import dev.linker.android.R
 import dev.linker.android.Scanned
 import dev.linker.android.classifyScan
 import dev.linker.android.looksLikeSubscription
+import dev.linker.android.problemOf
+import dev.linker.android.subscriptionName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -42,16 +46,19 @@ sealed interface AddLines {
 fun AddLinesDialogs(state: AppState, open: AddLines?, onOpen: (AddLines?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val current by rememberUpdatedState(open)
     when (open) {
         is AddLines.Sub -> AddSubscriptionDialog(
+            state,
+            scope,
             open.url,
             onDismiss = { onOpen(null) },
+            // Added: this sheet closes, unless the person closed it meanwhile
+            // and opened another one.
+            onAdded = { if (current === open) onOpen(null) },
             // A share link scanned from the dialog is lines, not a subscription.
             onLines = { text -> onOpen(null); importLines(context, scope, state, text) },
-        ) { name, url ->
-            onOpen(null)
-            addSubscription(context, scope, state, name, url)
-        }
+        )
         AddLines.Paste -> PasteDialog(
             onDismiss = { onOpen(null) },
             onAsSubscription = { url -> onOpen(AddLines.Sub(url)) },
@@ -61,7 +68,7 @@ fun AddLinesDialogs(state: AppState, open: AddLines?, onOpen: (AddLines?) -> Uni
         }
         AddLines.Scan -> QrScannerDialog(onDismiss = { onOpen(null) }) { text ->
             when (val s = classifyScan(text)) {
-                // Like a pasted address: it still needs a name.
+                // Like a pasted address: a look at it first, and a name if they like.
                 is Scanned.Subscription -> onOpen(AddLines.Sub(s.url))
                 is Scanned.Lines -> { onOpen(null); importLines(context, scope, state, s.text) }
                 Scanned.Unknown -> {
@@ -74,12 +81,21 @@ fun AddLinesDialogs(state: AppState, open: AddLines?, onOpen: (AddLines?) -> Uni
     }
 }
 
-private fun addSubscription(context: Context, scope: CoroutineScope, state: AppState, name: String, url: String) {
+/** Updates these subscriptions (all of them without names) and says how each went, as on iOS. */
+fun updateSubscriptions(context: Context, scope: CoroutineScope, state: AppState, names: List<String>? = null) {
     scope.launch {
-        // Its lines join the main group (a new profile's "Proxy").
-        val group = state.status?.mainGroup?.name ?: "Proxy"
-        if (state.run { addSubscription(name, url, group) } != null) {
-            Toasts.ok(context.getString(R.string.sub_added, name))
+        val results = state.run { updateSubscriptions(names) } ?: return@launch
+        val failed = results.filter { it.error != null }
+        val lines = results.map { r ->
+            val problem = r.error?.let { problemOf(context, it, r.errorCode, r.errorArgs) }
+            if (problem != null) "${r.name}: ${problem.text}"
+            else context.resources.getQuantityString(R.plurals.sub_nodes_result, r.nodes, r.nodes, r.name)
+        }.joinToString("\n")
+        if (failed.isEmpty()) {
+            Toasts.ok(lines)
+        } else {
+            // What to do next, when it is the same for all that failed.
+            Toasts.fail(lines, failed.map { problemOf(context, it.error.orEmpty(), it.errorCode, it.errorArgs).hint }.distinct().singleOrNull())
         }
     }
 }
@@ -100,7 +116,7 @@ fun clipboardText(context: Context): String {
 
 /**
  * "Add what you copied": a subscription address opens the subscription
- * dialog with it (it needs a name); anything else is imported as lines.
+ * dialog with it; anything else is imported as lines.
  */
 fun addFromClipboard(context: Context, scope: CoroutineScope, state: AppState, onOpen: (AddLines?) -> Unit) {
     val text = clipboardText(context)
@@ -111,9 +127,25 @@ fun addFromClipboard(context: Context, scope: CoroutineScope, state: AppState, o
     }
 }
 
+/**
+ * A subscription's address and, if they like, a name (else its address's
+ * host, as on iOS and the desktop). The sheet stays open while Linker reads
+ * the subscription, and when that fails: the reason is in it, and what was
+ * typed is still there. [scope] outlives the sheet, so closing it does not
+ * stop the work; how it went is then a toast.
+ */
 @Composable
-private fun AddSubscriptionDialog(url0: String, onDismiss: () -> Unit, onLines: (String) -> Unit, onAdd: (String, String) -> Unit) {
+private fun AddSubscriptionDialog(
+    state: AppState,
+    scope: CoroutineScope,
+    url0: String,
+    onDismiss: () -> Unit,
+    onAdded: () -> Unit,
+    onLines: (String) -> Unit,
+) {
     val context = LocalContext.current
+    var adding by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf<Problem?>(null) }
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf(url0) }
     var scanning by remember { mutableStateOf(false) }
@@ -121,11 +153,29 @@ private fun AddSubscriptionDialog(url0: String, onDismiss: () -> Unit, onLines: 
         onDismiss = onDismiss,
         title = stringResource(R.string.sub_add_title),
         action = stringResource(R.string.sub_add_update),
-        onAction = { onAdd(name.trim(), url.trim()) },
-        actionEnabled = name.isNotBlank() && looksLikeSubscription(url),
+        onAction = {
+            adding = true
+            failed = null
+            scope.launch {
+                val address = url.trim()
+                val named = name.trim().ifEmpty { subscriptionName(address) ?: context.getString(R.string.sub_default_name) }
+                // Its lines join the main group (a new profile's "Proxy").
+                val group = state.status?.mainGroup?.name ?: "Proxy"
+                if (state.run { addSubscription(named, address, group) } != null) {
+                    Toasts.ok(context.getString(R.string.sub_added, named))
+                    onAdded()
+                } else {
+                    failed = state.error
+                }
+                adding = false
+            }
+        },
+        actionEnabled = !adding && looksLikeSubscription(url),
+        actionBusy = adding,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             LinkerTextField(name, { name = it }, label = stringResource(R.string.sub_name), placeholder = stringResource(R.string.sub_name_placeholder), modifier = Modifier.fillMaxWidth())
+            Text(stringResource(R.string.sub_name_optional), style = MaterialTheme.typography.bodySmall, color = linkerColors.muted)
             // The address is a secret: never logged, masked by the daemon afterwards.
             LinkerTextField(
                 url, { url = it },
@@ -135,6 +185,7 @@ private fun AddSubscriptionDialog(url0: String, onDismiss: () -> Unit, onLines: 
                     IconAction(stringResource(R.string.scan_qr), R.drawable.lc_scan_line, onClick = { scanning = true })
                 },
             )
+            failed?.let { ErrorNote(listOfNotNull(it.text, it.hint).joinToString("\n")) }
         }
     }
     if (scanning) {

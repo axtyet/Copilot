@@ -9,13 +9,23 @@ import {
 import { useTranslation } from "react-i18next";
 import { ImageOff } from "lucide-react";
 import { VirtuosoMasonry } from "@virtuoso.dev/masonry";
-import { useEntriesInfinite, useUnreadCounts } from "@/hooks/useEntries";
+import {
+  useEntriesInfinite,
+  useEntryCount,
+  useUnreadCounts,
+} from "@/hooks/useEntries";
 import { useFeeds } from "@/hooks/useFeeds";
 import { useFolders } from "@/hooks/useFolders";
 import { useMasonryColumn } from "@/hooks/useMasonryColumn";
 import { useSwipeGesture } from "@/hooks/useSwipeGesture";
-import { selectionToParams, type SelectionType } from "@/hooks/useSelection";
+import {
+  selectionToParams,
+  isStarredSelection,
+  isStarredAll,
+  type SelectionType,
+} from "@/hooks/useSelection";
 import { flattenUniqueEntries } from "@/lib/entry-pagination";
+import { computeFolderSubtreeUnread } from "@/lib/folder-tree";
 import { cn } from "@/lib/utils";
 import { useImageDimensionsStore } from "@/stores/image-dimensions-store";
 import { SelectableEntryRow } from "@/components/entry-list/SelectableEntryRow";
@@ -51,6 +61,8 @@ interface PictureMasonryProps {
   unreadOnly: boolean;
   onToggleUnreadOnly: () => void;
   onMarkAllRead: () => void;
+  /** 第二栏顶栏的星标切换（与第一栏「星标」入口同义） */
+  onToggleStarred?: () => void;
   isMobile?: boolean;
   /** 移动端详情打开时关闭下拉刷新，避免详情里的手势误触发列表刷新 */
   isActive?: boolean;
@@ -158,7 +170,6 @@ function getSelectionKey(selection: SelectionType): string {
     case "folder":
       return selection.folderId;
     case "all":
-    case "starred":
     case "favorites":
       return selection.type;
   }
@@ -185,6 +196,7 @@ export function PictureMasonry({
   unreadOnly,
   onToggleUnreadOnly,
   onMarkAllRead,
+  onToggleStarred,
   isMobile,
   isActive = true,
   onMenuClick,
@@ -198,6 +210,8 @@ export function PictureMasonry({
 }: PictureMasonryProps) {
   const { t } = useTranslation();
   const params = selectionToParams(selection, contentType);
+  const starred = isStarredSelection(selection);
+  const starredAll = isStarredAll(selection);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -290,9 +304,29 @@ export function PictureMasonry({
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
     useEntriesInfinite({
       ...params,
-      unreadOnly,
+      unreadOnly: starred ? false : unreadOnly,
       hasThumbnail: true,
+      ...(starred ? { includeMuted: true } : {}),
     });
+  // 星标态未读数：按当前星标列表口径取（全局全部星标不带范围），不能拿订阅未读之和。
+  const { data: starredUnreadCountData } = useEntryCount(
+    starred
+      ? starredAll
+        ? { starredOnly: true, includeMuted: true, unreadOnly: true, hasThumbnail: true }
+        : { ...params, unreadOnly: true, includeMuted: true, hasThumbnail: true }
+      : params,
+    isActive && starred,
+  );
+  // 星标按钮数量徽标：按当前条目列表口径 + starredOnly/includeMuted/unreadOnly=false。
+  const { data: starredBadgeCountData } = useEntryCount(
+    starred
+      ? starredAll
+        ? { starredOnly: true, includeMuted: true, unreadOnly: false, hasThumbnail: true }
+        : { ...params, unreadOnly: false, includeMuted: true, hasThumbnail: true }
+      : { ...params, starredOnly: true, includeMuted: true, unreadOnly: false, hasThumbnail: true },
+    isActive,
+  );
+  const starredBadgeCount = starredBadgeCountData?.count ?? 0;
   // 标题译文：目标语言取 AI 设置的摘要语言，自动翻译开关取全局 AI 设置
   const { data: aiSettings } = useAISettings();
   const targetLanguage = aiSettings?.summaryLanguage ?? "zh-CN";
@@ -634,14 +668,13 @@ export function PictureMasonry({
         return (
           foldersMap.get(selection.folderId)?.name || t("entry_list.folder")
         );
-      case "starred":
-        return t("entry_list.starred");
       case "favorites":
         return t("favorites.title");
     }
   }, [selection, feedsMap, foldersMap, t]);
 
   const unreadCount = useMemo(() => {
+    if (starred) return starredUnreadCountData?.count ?? 0;
     if (!unreadCounts) return 0;
     const counts = unreadCounts.counts;
     switch (selection.type) {
@@ -652,17 +685,25 @@ export function PictureMasonry({
       case "feed":
         return counts[selection.feedId] ?? 0;
       case "folder":
-        return feeds
-          .filter(
-            (f) => f.folderId === selection.folderId && f.type === contentType,
-          )
-          .reduce((sum, f) => sum + (counts[f.id] ?? 0), 0);
-      case "starred":
-        return 0;
+        return computeFolderSubtreeUnread(
+          folders,
+          feeds,
+          counts,
+          selection.folderId,
+          contentType,
+        );
       case "favorites":
         return 0;
     }
-  }, [unreadCounts, selection, feeds, contentType]);
+  }, [
+    unreadCounts,
+    selection,
+    feeds,
+    folders,
+    contentType,
+    starred,
+    starredUnreadCountData,
+  ]);
 
   // 实验布局批：当前正用着已停用的实验布局 —— 保留渲染，但给一条「切回常规」逃生条
   const disabledExperimentNotice =
@@ -684,7 +725,11 @@ export function PictureMasonry({
           title={title}
           onBackFromFeedJump={feedJumpBackHref ? onBackFromFeedJump : undefined}
           unreadCount={unreadCount}
-          unreadOnly={unreadOnly}
+          starredActive={starred}
+          starredCount={starredBadgeCount}
+          onToggleStarred={onToggleStarred}
+          unreadOnly={starred ? false : unreadOnly}
+          showUnreadToggle={!starred}
           onToggleUnreadOnly={onToggleUnreadOnly}
           onMarkAllRead={onMarkAllRead}
           scrollToTopScope="picture"

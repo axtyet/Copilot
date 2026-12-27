@@ -455,7 +455,7 @@ func (s *Service) saveAppBlockApplied(exes []string) {
 	b, _ := json.Marshal(struct {
 		Exes []string `json:"exes"`
 	}{exes})
-	if err := os.WriteFile(filepath.Join(s.home, appBlockFile), b, 0o600); err != nil {
+	if err := writeFileSynced(filepath.Join(s.home, appBlockFile), b); err != nil {
 		s.event("app block", "could not save %s: %v", appBlockFile, err)
 	}
 }

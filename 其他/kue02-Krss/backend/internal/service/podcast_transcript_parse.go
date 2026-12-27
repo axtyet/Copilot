@@ -12,7 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // ErrTranscriptNoContent 字幕文件能下载但解析不出有效句子（空文件 / 格式不支持）。

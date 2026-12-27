@@ -21,6 +21,7 @@ export '../../../domain/video_continuation.dart';
 import '../../../domain/playback_network.dart';
 import '../../../domain/playback_progress_reporting.dart';
 import 'shortcut_settings.dart';
+import 'app_update.dart' show normalizeUpdateMirror;
 import '../../../domain/recommendation_settings.dart';
 import '../../../domain/responsive_layout_settings.dart';
 import '../../../domain/wheel_scroll_animation.dart';
@@ -196,12 +197,14 @@ final class AppSettings {
     this.cacheImages = true,
     this.recordSearchHistory = true,
     this.checkPrereleaseUpdates = false,
+    this.updateMirror = '',
     this.wheelDampingRatio = 1.3,
     this.wheelScrollAnimation = defaultWheelScrollAnimation,
     this.chromiumScrollCurve = ChromiumScrollCurve.easeInOut,
     this.wheelScrollDistanceMultiplier = 1,
     this.wheelScrollDurationMultiplier = defaultWheelScrollDurationMultiplier,
     this.danmakuEnabled = true,
+    this.keepLiveSuperChats = false,
     this.danmakuShowVip = true,
     this.danmakuOpacity = 0.8,
     this._danmakuFontScale = 1.0,
@@ -211,6 +214,7 @@ final class AppSettings {
     this.featuredAutoPlay = true,
     this.featuredAutoAdvance = false,
     this.backgroundPlayback = true,
+    this.windowsMediaControls = true,
     this.mobileMiniPlayerMode = MobileMiniPlayerMode.inApp,
     this.autoMiniPlayerOnBack = false,
     this.allowAudioMixing = false,
@@ -352,12 +356,14 @@ final class AppSettings {
        cacheImages = true,
        recordSearchHistory = true,
        checkPrereleaseUpdates = false,
+       updateMirror = '',
        wheelDampingRatio = 1.3,
        wheelScrollAnimation = defaultWheelScrollAnimation,
        chromiumScrollCurve = ChromiumScrollCurve.easeInOut,
        wheelScrollDistanceMultiplier = 1,
        wheelScrollDurationMultiplier = defaultWheelScrollDurationMultiplier,
        danmakuEnabled = true,
+       keepLiveSuperChats = false,
        danmakuShowVip = true,
        danmakuOpacity = 0.8,
        danmakuSendStyle = (mode: 1, color: 0xffffff, colorful: false),
@@ -365,6 +371,7 @@ final class AppSettings {
        featuredAutoPlay = true,
        featuredAutoAdvance = false,
        backgroundPlayback = true,
+       windowsMediaControls = true,
        autoMiniPlayerOnBack = false,
        allowAudioMixing = false,
        defaultShowComments = false,
@@ -462,6 +469,7 @@ final class AppSettings {
   final bool cacheImages;
   final bool recordSearchHistory;
   final bool checkPrereleaseUpdates;
+  final String updateMirror;
 
   /// Mouse-wheel spring damping ratio; 1 is critically damped.
   final double wheelDampingRatio;
@@ -470,6 +478,7 @@ final class AppSettings {
   final double wheelScrollDistanceMultiplier;
   final double wheelScrollDurationMultiplier;
   final bool danmakuEnabled;
+  final bool keepLiveSuperChats;
   final bool danmakuShowVip;
   final double danmakuOpacity;
   final double _danmakuFontScale;
@@ -491,6 +500,7 @@ final class AppSettings {
   final bool featuredAutoPlay;
   final bool featuredAutoAdvance;
   final bool backgroundPlayback;
+  final bool windowsMediaControls;
   final MobileMiniPlayerMode mobileMiniPlayerMode;
   final bool autoMiniPlayerOnBack;
   final bool allowAudioMixing;
@@ -641,12 +651,14 @@ final class AppSettings {
     bool? cacheImages,
     bool? recordSearchHistory,
     bool? checkPrereleaseUpdates,
+    String? updateMirror,
     double? wheelDampingRatio,
     WheelScrollAnimation? wheelScrollAnimation,
     ChromiumScrollCurve? chromiumScrollCurve,
     double? wheelScrollDistanceMultiplier,
     double? wheelScrollDurationMultiplier,
     bool? danmakuEnabled,
+    bool? keepLiveSuperChats,
     bool? danmakuShowVip,
     double? danmakuOpacity,
     double? danmakuFontScale,
@@ -655,6 +667,7 @@ final class AppSettings {
     bool? featuredAutoPlay,
     bool? featuredAutoAdvance,
     bool? backgroundPlayback,
+    bool? windowsMediaControls,
     MobileMiniPlayerMode? mobileMiniPlayerMode,
     bool? autoMiniPlayerOnBack,
     bool? allowAudioMixing,
@@ -764,6 +777,7 @@ final class AppSettings {
     recordSearchHistory: recordSearchHistory ?? this.recordSearchHistory,
     checkPrereleaseUpdates:
         checkPrereleaseUpdates ?? this.checkPrereleaseUpdates,
+    updateMirror: updateMirror ?? this.updateMirror,
     wheelDampingRatio: wheelDampingRatio ?? this.wheelDampingRatio,
     wheelScrollAnimation: wheelScrollAnimation ?? this.wheelScrollAnimation,
     chromiumScrollCurve: chromiumScrollCurve ?? this.chromiumScrollCurve,
@@ -772,6 +786,7 @@ final class AppSettings {
     wheelScrollDurationMultiplier:
         wheelScrollDurationMultiplier ?? this.wheelScrollDurationMultiplier,
     danmakuEnabled: danmakuEnabled ?? this.danmakuEnabled,
+    keepLiveSuperChats: keepLiveSuperChats ?? this.keepLiveSuperChats,
     danmakuShowVip: danmakuShowVip ?? this.danmakuShowVip,
     danmakuOpacity: danmakuOpacity ?? this.danmakuOpacity,
     danmakuFontScale: danmakuFontScale ?? _danmakuFontScale,
@@ -783,6 +798,7 @@ final class AppSettings {
     featuredAutoPlay: featuredAutoPlay ?? this.featuredAutoPlay,
     featuredAutoAdvance: featuredAutoAdvance ?? this.featuredAutoAdvance,
     backgroundPlayback: backgroundPlayback ?? this.backgroundPlayback,
+    windowsMediaControls: windowsMediaControls ?? this.windowsMediaControls,
     mobileMiniPlayerMode: mobileMiniPlayerMode ?? this.mobileMiniPlayerMode,
     autoMiniPlayerOnBack: autoMiniPlayerOnBack ?? this.autoMiniPlayerOnBack,
     allowAudioMixing: allowAudioMixing ?? this.allowAudioMixing,
@@ -988,6 +1004,7 @@ final class AppSettings {
         value >= min && value <= maximumPlaybackCacheMiB ? value : fallback;
     final subtitleFamily = family(subtitleSystemFontFamily);
     return copyWith(
+      updateMirror: normalizeUpdateMirror(updateMirror) ?? '',
       tvSafeInsetPercent:
           tvSafeInsetPercent >= 0 && tvSafeInsetPercent <= maxTvSafeInsetPercent
           ? tvSafeInsetPercent

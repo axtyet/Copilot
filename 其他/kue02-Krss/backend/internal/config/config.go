@@ -48,6 +48,9 @@ type Config struct {
 	// UpdateBaseURL 非空时更新检查/下载走静态源：{base}/{channel}/manifest.json 与同目录资产
 	// （本地模拟演练、自建镜像源用）；为空走 GitHub Release。
 	UpdateBaseURL string
+	// UpdateFeedURL 静态更新 feed 根地址（可含 {channel} 占位符；为空按 AppRepo 派生
+	// jsDelivr / raw.githubusercontent.com 候选）。仅在 UpdateBaseURL 为空时生效。
+	UpdateFeedURL string
 }
 
 func Load() Config {
@@ -89,6 +92,7 @@ func Load() Config {
 		PprofAddr:     pprofAddr,
 		UpdateMode:    os.Getenv("KRSS_UPDATE_MODE"),
 		UpdateBaseURL: strings.TrimRight(strings.TrimSpace(os.Getenv("KRSS_UPDATE_BASE_URL")), "/"),
+		UpdateFeedURL: strings.TrimRight(strings.TrimSpace(os.Getenv("KRSS_UPDATE_FEED_URL")), "/"),
 	}
 }
 

@@ -567,8 +567,8 @@ private final class HomeDockTabBarFadeView: UIView {
 
 // MARK: - 沉浸式顶栏（标题 + 操作区 + 可选问候副标题）
 
-private let homeDockHeaderRowHeight: CGFloat = 38
-private let homeDockHeaderTitleSize: CGFloat = 32
+let homeDockHeaderRowHeight: CGFloat = 36
+private let homeDockHeaderTitleSize: CGFloat = 38
 
 /// 首页书架顶栏的时段问候。
 ///
@@ -623,41 +623,60 @@ enum HomeShelfGreeting: CaseIterable, Equatable {
     }
 }
 
-/// 四页（书架/发现/统计/设置）共用的沉浸式顶栏：
-/// 第一行固定 38pt 高度并垂直居中对齐 32pt 大标题与右侧 38pt 玻璃操作区；副标题独立位于第一行下方，不再拉偏右侧按钮。
+/// 五页（书架/发现/推荐/统计/设置）共用的沉浸式顶栏：
+/// 第一行固定 36pt 高度并垂直居中对齐 38pt 大标题（中文视觉字高与 36pt 玻璃圆钮/胶囊外缘齐平）与右侧 36pt 玻璃操作区；副标题独立位于第一行下方，不再拉偏右侧按钮。
 struct HomeDockHeader<Trailing: View>: View {
     let title: String
     let subtitle: String?
     let showsDynamicGreeting: Bool
+    let prioritizesSingleLineTitle: Bool
     let horizontalPadding: CGFloat
+    let backAction: (() -> Void)?
+    let backAccessibilityIdentifier: String?
     @ViewBuilder let trailing: () -> Trailing
 
     init(
         title: String,
         subtitle: String? = nil,
         showsDynamicGreeting: Bool = false,
+        prioritizesSingleLineTitle: Bool = false,
         horizontalPadding: CGFloat = 24,
+        backAction: (() -> Void)? = nil,
+        backAccessibilityIdentifier: String? = nil,
         @ViewBuilder trailing: @escaping () -> Trailing
     ) {
         self.title = title
         self.subtitle = subtitle
         self.showsDynamicGreeting = showsDynamicGreeting
+        self.prioritizesSingleLineTitle = prioritizesSingleLineTitle
         self.horizontalPadding = horizontalPadding
+        self.backAction = backAction
+        self.backAccessibilityIdentifier = backAccessibilityIdentifier
         self.trailing = trailing
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: 0) {
+                if let backAction {
+                    Button(action: backAction) {
+                        HomeDockHeaderCircleIcon(systemImage: "chevron.left", fontSize: 16, weight: .semibold)
+                    }
+                    .buttonStyle(AppPressableButtonStyle())
+                    .accessibilityLabel(String(localized: "返回"))
+                    .accessibilityIdentifier(backAccessibilityIdentifier ?? "")
+                    .padding(.trailing, 10)
+                }
                 titleText
                     .foregroundStyle(InkPaper.primaryText)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.9)
+                    .lineLimit(1)
+                    .layoutPriority(3)
+                    .minimumScaleFactor(0.85)
                     .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: AppSpacing.xSmall)
+                Spacer(minLength: prioritizesSingleLineTitle ? 10 : 12)
                 trailing().layoutPriority(1)
             }
-            .frame(minHeight: homeDockHeaderRowHeight)
+            .frame(height: homeDockHeaderRowHeight)
 
             if showsDynamicGreeting {
                 TimelineView(.everyMinute) { context in
@@ -669,6 +688,7 @@ struct HomeDockHeader<Trailing: View>: View {
         }
         .padding(.horizontal, horizontalPadding)
         .padding(.top, 8)
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder
@@ -703,16 +723,39 @@ extension HomeDockHeader where Trailing == EmptyView {
     }
 }
 
-/// 悬浮顶栏右侧 38×38 圆形液态玻璃图标（与发现页 38pt 顶栏胶囊统一高度，点击区扩至 44×44）。
+/// 首页顶栏胶囊底（书架加号圆钮、发现页返回/书源/工具胶囊共用）：
+/// iOS 26+ 统一走原生液态玻璃；低版本或开启「降低透明度」时灯下用纸面胶囊，其余主题复用全局 `appGlass`。
+extension View {
+    @ViewBuilder
+    func homeHeaderGlassCapsule(interactive: Bool = false) -> some View {
+        let shape = Capsule(style: .continuous)
+        if HomeHeaderAppearanceKind.active == .dengxia {
+            nativeGlass(in: shape, interactive: interactive) {
+                shape.fill(InkPaper.surface.opacity(0.82))
+            }
+        } else {
+            appGlass(
+                in: shape,
+                fallback: InkPaper.fieldFill,
+                interactive: interactive,
+                opaqueFallback: InkPaper.fieldFill
+            )
+        }
+    }
+}
+
+/// 顶栏 36×36 圆形液态玻璃图标（书架加号、发现页返回等顶栏单图标按钮共用，点击区扩至 44×44）。
 struct HomeDockHeaderCircleIcon: View {
     let systemImage: String
+    var fontSize: CGFloat = 17
+    var weight: Font.Weight = .medium
 
     var body: some View {
         Image(systemName: systemImage)
-            .font(.system(size: 17, weight: .medium))
+            .font(.system(size: fontSize, weight: weight))
             .foregroundStyle(InkPaper.primaryText)
             .frame(width: homeDockHeaderRowHeight, height: homeDockHeaderRowHeight)
-            .appGlass(in: Circle(), interactive: true)
+            .homeHeaderGlassCapsule(interactive: true)
             .appExpandedHitArea(visibleSize: homeDockHeaderRowHeight)
     }
 }

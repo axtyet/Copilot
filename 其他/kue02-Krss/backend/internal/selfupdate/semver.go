@@ -158,6 +158,13 @@ func NormalizeVersion(v string) string {
 	return v
 }
 
+// IsPrerelease 判断版本号是否带 SemVer 预发布后缀（如 1.4.8-dev.46+def / 1.5.0-alpha.1）。
+// 稳定通道据此排除预发布形态版本：即使 feed/Release 快照里 prerelease 标记缺失或为 false，
+// 版本号本身带预发布后缀也不得作为 stable latest。
+func IsPrerelease(v string) bool {
+	return len(parseVersion(v).pre) > 0
+}
+
 // IsSafeVersion 判断版本号能否安全地当作目录名（长度有限、无路径分隔符、无 ..）。
 func IsSafeVersion(v string) bool {
 	if v == "" || len(v) > 128 || strings.HasPrefix(v, ".") || strings.Contains(v, "..") {

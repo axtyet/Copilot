@@ -151,7 +151,7 @@ struct ModulesView: View {
         List {
             if let modules = model.modules {
                 if modules.isEmpty {
-                    Text(Words.ui("mod.none")).foregroundStyle(Palette.muted)
+                    Text(Words.ui("phone.modNone")).foregroundStyle(Palette.muted)
                         .panelRows()
                 } else {
                     Section {

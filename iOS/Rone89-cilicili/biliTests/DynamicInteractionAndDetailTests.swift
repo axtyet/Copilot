@@ -190,30 +190,37 @@ import XCTest
                         isFollowing: false, isLiked: true, isCoined: false, isFavorited: true,
                         coinCount: 0, isMutatingLike: false, isMutatingCoin: false,
                         isMutatingFavorite: false, isMutatingFollow: false,
-                        likeCount: 1_286_000, totalCoinCount: 0, favoriteCount: 891_000
+                        likeCount: 1_286_000, totalCoinCount: 0, favoriteCount: 891_000,
+                        shareCount: 12_300
                     )
                     let root = VideoDetailActionStrip(
-                        model: model, onFollow: {}, onLike: {}, onCoin: {}, onFavorite: {}
+                        model: model, onFollow: {}, onLike: {}, onCoin: {}, onFavorite: {}, onRepost: {}
                     )
                     .environment(\.showsVideoDetailActionCounts, showsCounts)
                     .environment(\.videoDetailActionButtonStyle, style)
                     .environmentObject(deps)
-                    .environmentObject(deps.libraryStore)
+                    .environmentObject(deps.libraryStore).environment(deps.libraryStore)
                     .environmentObject(deps.sessionStore)
 
                     let host = UIHostingController(rootView: root)
                     host.safeAreaRegions = []
                     let window = UIWindow(windowScene: scene)
-                    window.frame = CGRect(x: 0, y: 0, width: width + 32, height: 120)
+                    window.frame = CGRect(x: 0, y: 0, width: width + 32, height: 140)
                     window.rootViewController = host
                     window.makeKeyAndVisible()
                     try await Task.sleep(for: .milliseconds(80))
                     host.view.layoutIfNeeded()
 
-                    let fitted = host.sizeThatFits(in: CGSize(width: width, height: 120))
+                    let usesWide = VideoDetailActionStripLayoutPolicy.usesWideOwnerCapsuleStrip(
+                        contentWidth: width, userInterfaceIdiom: UIDevice.current.userInterfaceIdiom)
+                    let expectedHeight: CGFloat = usesWide
+                        ? VideoDetailActionStrip.Metrics.rowHeight
+                        : VideoDetailActionStrip.Metrics.rowHeight * 2
+                            + VideoDetailSummarySpacingPolicy.compactOwnerToActions
+                    let fitted = host.sizeThatFits(in: CGSize(width: width, height: 140))
                     XCTAssertEqual(
-                        fitted.height, 44, accuracy: 1.0,
-                        "操作栏高度在 showsCounts=\(showsCounts), style=\(style), width=\(width) 下必须保持 44pt 零纵向增高"
+                        fitted.height, expectedHeight, accuracy: 1.0,
+                        "操作栏高度在 showsCounts=\(showsCounts), style=\(style), width=\(width) 下必须保持 \(expectedHeight)pt 零纵向增高"
                     )
                     XCTAssertLessThanOrEqual(
                         fitted.width, width + 1.0,
@@ -252,7 +259,7 @@ import XCTest
             .environment(\.showsVideoDetailActionCounts, true)
             .environment(\.videoDetailActionButtonStyle, style)
             .environmentObject(deps)
-            .environmentObject(deps.libraryStore)
+            .environmentObject(deps.libraryStore).environment(deps.libraryStore)
             .environmentObject(deps.sessionStore)
 
             let host = UIHostingController(rootView: root)
@@ -323,8 +330,10 @@ import XCTest
                     "liquidGlass 下角标文字与底色亮度差 \(brightestLuma - darkestLuma) 应保持高对比清晰度"
                 )
             } else {
-                XCTAssertGreaterThan(
-                    darkestLuma, 0.24,
+                // The renderer stores 8-bit channels. Compare against the nearest
+                // representable value of the intended 0.24 minimum.
+                XCTAssertGreaterThanOrEqual(
+                    (darkestLuma * 255).rounded(), (0.24 * 255).rounded(),
                     "plain 普通样式应保持柔和次级灰而非死黑 (darkest=\(darkestLuma))"
                 )
                 XCTAssertLessThan(

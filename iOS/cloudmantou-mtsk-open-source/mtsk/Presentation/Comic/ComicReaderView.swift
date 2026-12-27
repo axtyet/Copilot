@@ -7,9 +7,9 @@
 //  ReaderPanelTransitionState / ReaderCapabilities，顶栏、底栏与面板随纸墨、经典皮肤统一切换。
 //  菜单显示时不盖拦截层：轻点与滑动直接落到内容引擎，滑动会先收起菜单再照常翻页 / 滚动。
 //  漫画独有功能全部保留：
-//  - 翻页方式（滚动／普通／日漫 × 有无间隔）的「翻页」底栏入口
+//  - 翻页方式（滚动／平移／卡片）与反转方向开关的「翻页」底栏入口
 //  - 右下角进度浮标：章节标题 + 页进度（+ 全书百分比）
-//  - 漫画阅读设置：侧滑返回方式、进度信息、滚动模式
+//  - 漫画阅读设置：侧滑返回方式、进度信息、漫画背景、滚动
 //  - 「更多」：加入书架、缓存本章供离线阅读、重试失败项、取消当前下载
 //  缓存入口收容在「更多」面板；换源由调用方经 onRequestSourceSwitch 接入。
 //
@@ -24,6 +24,8 @@ import UIKit
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var inheritedColorScheme
+    @Environment(\.readerSystemColorScheme) private var readerSystemColorScheme
+    @Environment(\.appRootColorScheme) private var appRootColorScheme
 
     /// 书名（参考顶栏标题）。
     let bookTitle: String
@@ -183,9 +185,12 @@ import UIKit
         .modifier(ReaderSafeAreaObserver(insets: $viewportSafeAreaInsets, hasMeasured: .constant(true)))
         .readerSystemStatusBar(
             isExiting: didRequestReaderExit,
+            followsSystemAppearance: samplesSystemAppearance,
             menuVisible: isChromeVisible || activePanel != nil,
-            backgroundColor: ReadingChromeStyle.background
+            backgroundColor: ReadingChromeStyle.background,
+            resolvedColorScheme: readerChromeColorScheme
         )
+        .environment(\.colorScheme, readerChromeColorScheme)
         .readerPersistentOverlaysHidden(readerPreferences.autoHideHomeIndicator && !isChromeVisible)
         .readerKeepScreenOn(readerPreferences.keepScreenOn, minutes: keepScreenOnMinutes)
         // 先收成容器：不然外层标识会盖掉子视图自己的（进度浮标被改名成 comic.session.*）。
@@ -225,6 +230,26 @@ import UIKit
 
     // MARK: - 内容引擎
 
+    /// 真实设备明暗：由阅读器宿主探针提供，独立于状态栏对外框的强制明暗。
+    private var deviceColorScheme: ColorScheme {
+        readerSystemColorScheme ?? inheritedColorScheme
+    }
+
+    /// 漫画外框明暗：经典皮肤固定深色；其余主题跟随 App 外观，App 跟随系统时随真实设备切换。
+    private var readerChromeColorScheme: ColorScheme {
+        AppSkinBehavior.active.comicForcesDarkScheme ? .dark : (appRootColorScheme ?? deviceColorScheme)
+    }
+
+    /// 自适应主题需要探针驱动外框跟随；固定外框时，仅「漫画背景」选择跟随系统才需要采样。
+    private var samplesSystemAppearance: Bool {
+        appRootColorScheme == nil || settings.comicBackground == .system
+    }
+
+    /// 反转方向开关仅对平移与卡片生效。
+    private var reversesPageTurnDirection: Bool {
+        settings.pageTurn.supportsDirectionReversal && settings.reversePageTurnDirection
+    }
+
     @ViewBuilder
     private var engineView: some View {
         if settings.pageTurn.isScroll {
@@ -232,6 +257,8 @@ import UIKit
                 session: viewModel,
                 settings: settings,
                 isChromeVisible: $isChromeVisible,
+                comicBackgroundSystemIsDark: deviceColorScheme == .dark,
+                statusProbeBottomInset: statusProbeBottomInset,
                 onTapCenter: toggleChrome,
                 onSwipeWhileChromeVisible: hideChrome,
                 onRequestChapter: { index in Task { await viewModel.loadScrollChapter(index) } }
@@ -241,13 +268,16 @@ import UIKit
             ComicPageBridgeView(
                 session: viewModel,
                 isChromeVisible: $isChromeVisible,
-                isRightToLeft: settings.pageTurn.isRightToLeft,
-                hasPageGap: settings.pageTurn.hasPageGap,
+                isRightToLeft: reversesPageTurnDirection,
+                isCardMode: settings.pageTurn.isCard,
+                comicBackground: settings.comicBackground,
+                comicBackgroundSystemIsDark: deviceColorScheme == .dark,
+                statusProbeBottomInset: statusProbeBottomInset,
                 onTapCenter: toggleChrome,
                 onSwipeWhileChromeVisible: hideChrome
             )
-            // 朝向/间隔属于引擎装配参数，切换后重建引擎才能生效。
-            .id("comic-page-engine-\(settings.pageTurn.rawValue)")
+            // 翻页方式与反转方向属于引擎装配参数，切换后重建引擎才能生效。
+            .id("comic-page-engine-\(settings.pageTurn.rawValue)-\(reversesPageTurnDirection)")
         }
     }
 
@@ -265,7 +295,6 @@ import UIKit
 
     /// chrome 常深色（经典皮肤）；纸墨皮肤随阅读器明暗走统一色板。
     private static var chromeBackground: Color { ReadingChromeStyle.background }
-    private static var chromeInactive: Color { ReadingChromeStyle.inactive }
 
     /// 选中态与文字阅读器强调色同源（香色红 / 朱砂）。
     private static var accent: Color { ReadingChromeStyle.accent }
@@ -290,6 +319,17 @@ import UIKit
     /// 底栏上方是否有下载 / 加载 / 错误状态行。
     private var hasDownloadStatusLine: Bool {
         downloadProgressText != nil || viewModel.isLoadingChapter || viewModel.chapterErrorMessage != nil
+    }
+
+    /// 状态行文字所在高度（自屏幕底边起算）：工具栏 + 进度行 + 状态行自身的一半。
+    /// 引擎在这一点上采样页面纸色，决定浮层文字该用亮字还是暗字。
+    private var statusProbeBottomInset: CGFloat {
+        comicSafeAreaBottomInset + ReaderBottomBarLayout().height + 12
+    }
+
+    /// 状态行没有底色，文字跟着底下的页面走：浅色纸页用暗字，深色页用亮字。
+    private var downloadStatusColor: Color {
+        viewModel.statusTextIsLight ? Color(white: 0.96) : Color(white: 0.08)
     }
 
     /// 整块底栏高度（可选状态行 + 进度行 + 工具栏 + 底部安全区）：
@@ -339,9 +379,10 @@ import UIKit
     private var bottomOverlay: some View {
         let layout = ReaderBottomBarLayout()
         return VStack(spacing: 0) {
+            // 状态行只画文字：不再铺整行底色，缓存进度/完成提示浮在页面上，
+            // 不要额外一条与工具栏同色的带子。
             Group { downloadStatusLine }
                 .frame(maxWidth: .infinity)
-                .background(layout.background)
             ReaderBottomControls(
                 layout: layout,
                 stepper: readerChapterStepper,
@@ -408,9 +449,9 @@ import UIKit
         )
     }
 
-    /// 经典皮肤下漫画 chrome 恒为深色（comicForcesDarkScheme）；纸墨皮肤跟随系统/App 明暗。
+    /// 经典皮肤下漫画 chrome 恒为深色（comicForcesDarkScheme）；其余主题随 App 外观与真实设备明暗切换。
     private var panelColorScheme: ColorScheme {
-        AppSkinBehavior.active.comicForcesDarkScheme ? .dark : inheritedColorScheme
+        readerChromeColorScheme
     }
 
     private func panelShell(for panel: ComicPanel) -> some View {
@@ -463,9 +504,9 @@ import UIKit
     private func idealContentHeight(for panel: ComicPanel) -> CGFloat {
         switch panel {
         case .pageTurn:
-            return CGFloat(ComicPageTurnMode.allCases.count) * 46 + 16
+            return CGFloat(ComicPageTurnMode.allCases.count) * 46 + 16 + 46
         case .settings:
-            return 528
+            return 620
         case .more:
             var rows = 1 // 缓存本章供离线阅读
             if onAddToBookshelf != nil, !isInBookshelf { rows += 1 }
@@ -486,10 +527,32 @@ import UIKit
                 }
                 pageTurnOptionRow(mode)
             }
+            ReaderSettingsDivider()
+            reversePageTurnRow
         }
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity)
         .background(ReaderSettingsStyle.panelBackground)
+    }
+
+    /// 反转方向作用于平移与卡片；上下滚动时保留原值但禁用开关。
+    private var reversePageTurnRow: some View {
+        let isEnabled = settings.pageTurn.supportsDirectionReversal
+        return HStack(spacing: 12) {
+            Text("反转翻页方向")
+                .appChromeFont(size: 15, weight: .medium)
+                .foregroundStyle(ReadingChromeStyle.onChrome(isEnabled ? 0.9 : 0.48))
+            Spacer(minLength: 8)
+            Toggle("反转翻页方向", isOn: $settings.reversePageTurnDirection)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(ReaderSettingsStyle.accent)
+                .disabled(!isEnabled)
+                .accessibilityIdentifier("comic.pageTurn.reverseDirection")
+        }
+        .padding(.horizontal, AppSpacing.large)
+        .padding(.vertical, 10)
+        .frame(minHeight: 46)
     }
 
     private func pageTurnOptionRow(_ mode: ComicPageTurnMode) -> some View {
@@ -687,12 +750,12 @@ import UIKit
         if let downloadProgressText {
             Text(downloadProgressText)
                 .appChromeFont(size: 11)
-                .foregroundStyle(Self.chromeInactive)
+                .foregroundStyle(downloadStatusColor)
                 .lineLimit(1)
         }
         if viewModel.isLoadingChapter {
             ProgressView()
-                .tint(ReadingChromeStyle.onChrome(0.8))
+                .tint(downloadStatusColor)
                 .scaleEffect(0.7)
         }
         if let error = viewModel.chapterErrorMessage {

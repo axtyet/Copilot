@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // FavoriteScopeList 列出一个账号下的全部分页抓取范围（收藏夹 / 合集 / 赞同 / 划线）。

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/plugin"
 )
 
 // 三个动作共用一套骨架：

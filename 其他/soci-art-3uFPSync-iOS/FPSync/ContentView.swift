@@ -32,15 +32,11 @@ struct ContentView: View {
                 model.importIPAs(from: [url])
             }
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase) { phase in
             if phase == .active {
                 model.reloadImportedIPAs()
             }
         }
-        .sensoryFeedback(.selection, trigger: model.loopback.isOn)
-        .sensoryFeedback(.success, trigger: model.successFeedbackCount)
-        .sensoryFeedback(.success, trigger: model.pairingFeedbackCount)
-        .sensoryFeedback(.error, trigger: model.failureFeedbackCount)
     }
 }
 
@@ -54,7 +50,7 @@ struct InstallView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     statusCard
@@ -143,17 +139,10 @@ struct InstallView: View {
                     Spacer(minLength: 0)
                 }
 
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        pairingChip
-                        directChip
-                        loopbackChip
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        pairingChip
-                        directChip
-                        loopbackChip
-                    }
+                VStack(alignment: .leading, spacing: 8) {
+                    pairingChip
+                    directChip
+                    loopbackChip
                 }
 
                 Text(model.directGuidance)
@@ -380,7 +369,7 @@ struct InstallView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(L("安装 LocalDevVPN"))
                             .font(.cardTitle)
-                        Text(L("安装内置的 LocalDevVPN（已针对 3u 授权重新个性化），自动完成授权同步、SINF 处理、上传与安装。"))
+                        Text(LD("安装内置的 LocalDevVPN（按当前授权服务选择 c1f2 / a775 包），自动完成授权同步、SINF 处理、上传与安装。"))
                             .font(.cardBody)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -402,7 +391,7 @@ struct InstallView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(L("安装 IPA 文件"))
                             .font(.cardTitle)
-                        Text(L("选择 App Store 已下架的加密 IPA（需 3u/c1f2 凭证加密）；未加密或已解密的 IPA 不提供安装。可多选，支持从其它 App 分享导入。"))
+                        Text(LD("选择 App Store 已下架的加密 IPA（支持 c1f2 / a775，其他账户包需提供源凭证）；未加密或已解密的 IPA 不提供安装。可多选，支持从其它 App 分享导入。"))
                             .font(.cardBody)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -525,6 +514,15 @@ struct InstallView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
+                    if !installFailed {
+                        Button(model.isCancelling ? L("正在取消…") : L("取消")) {
+                            model.cancelInstall()
+                        }
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Theme.danger)
+                        .disabled(model.isCancelling)
+                        .accessibilityLabel(L("取消安装"))
+                    }
                 }
 
                 if !installFailed {
@@ -576,12 +574,7 @@ struct InstallView: View {
                         }
                     }
                 } else {
-                    SecondaryActionButton(title: model.isCancelling ? L("正在取消…") : L("取消安装"),
-                                          systemImage: "stop.circle",
-                                          tint: Theme.danger) {
-                        model.cancelInstall()
-                    }
-                    .disabled(model.isCancelling)
+                    EmptyView()
                 }
             }
         }

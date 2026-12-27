@@ -43,7 +43,7 @@ struct HomeDockSettingsView: View {
             } header: {
                 Text(HomeDockItemCategory.tools.title)
             } footer: {
-                Text("工具默认不占用导航栏位置，需要时可在这里开启；书架右上角的「+」仍保留导入书籍或书源、局域网阅读入口。")
+                Text("工具默认不占用导航栏位置，需要时可在这里开启；书架右上角的「+」与此处工具菜单共用「书架加号菜单」配置。")
             }
 
             Section {

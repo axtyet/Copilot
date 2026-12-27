@@ -10,7 +10,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"krss/backend/internal/handler"
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/service"
 	"krss/backend/internal/service/mock"
 )
@@ -451,4 +451,119 @@ func TestEntryHandler_CountRecommended_FoldedOnlyUsesRecommendFoldedQuery(t *tes
 	require.Equal(t, 13, resp.Count)
 	require.Equal(t, 1, recommend.foldedCntCalls, "推荐折叠计数应走推荐折叠专用计数")
 	require.Zero(t, recommend.countCalls, "foldedOnly 不应误走推荐主计数分支")
+}
+
+// 第二栏星标入口：从推荐视图（contentType=recommended）进入 /starred 时，
+// 后端不能落回推荐候选分支 —— 推荐视图混合全部内容类型，按「全部星标」普通列表取数。
+func TestEntryHandler_List_RecommendedStarredOnlyUsesPlainStarredList(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	mockService := mock.NewMockEntryService(ctrl)
+	recommend := &fakeRecommendService{result: &service.RecommendResult{
+		Entries: []model.Entry{{ID: 1, FeedID: 1}},
+		Reasons: map[int64][]service.RecommendReason{},
+	}}
+	h := handler.NewEntryHandlerHelper(mockService, nil).WithRecommend(recommend)
+
+	var got service.EntryListParams
+	mockService.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, params service.EntryListParams) ([]model.Entry, error) {
+			got = params
+			return []model.Entry{{ID: 7, FeedID: 1}}, nil
+		},
+	)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/entries?contentType=recommended&starredOnly=true", nil)
+	c, rec := newTestContext(e, req)
+	require.NoError(t, h.List(c))
+	var resp handler.EntryListResponse
+	assertJSONResponse(t, rec, http.StatusOK, &resp)
+	require.Len(t, resp.Entries, 1)
+	require.True(t, got.StarredOnly)
+	require.Nil(t, got.ContentType, "推荐视图的 starredOnly 不按 contentType 过滤，按全部星标取数")
+	require.Zero(t, recommend.listCalls, "starredOnly 不应误走推荐分支")
+}
+
+func TestEntryHandler_Count_RecommendedStarredOnlyUsesPlainStarredCount(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	mockService := mock.NewMockEntryService(ctrl)
+	recommend := &fakeRecommendService{count: 9}
+	h := handler.NewEntryHandlerHelper(mockService, nil).WithRecommend(recommend)
+
+	var got service.EntryListParams
+	mockService.EXPECT().Count(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, params service.EntryListParams) (int, error) {
+			got = params
+			return 4, nil
+		},
+	)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/entries/count?contentType=recommended&starredOnly=true", nil)
+	c, rec := newTestContext(e, req)
+	require.NoError(t, h.Count(c))
+	var resp handler.EntryCountResponse
+	assertJSONResponse(t, rec, http.StatusOK, &resp)
+	require.Equal(t, 4, resp.Count)
+	require.True(t, got.StarredOnly)
+	require.Nil(t, got.ContentType)
+	require.Zero(t, recommend.countCalls, "starredOnly 不应误走推荐计数分支")
+}
+
+// starredOnly 不能绕过 contentType 非法校验（审查 P2-6 / P3-6）。
+func TestEntryHandler_List_StarredOnlyStillRejectsInvalidContentType(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	mockService := mock.NewMockEntryService(ctrl)
+	h := handler.NewEntryHandlerHelper(mockService, nil)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/entries?contentType=bogus&starredOnly=true", nil)
+	c, rec := newTestContext(e, req)
+	require.NoError(t, h.List(c))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestEntryHandler_Count_StarredOnlyStillRejectsInvalidContentType(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	mockService := mock.NewMockEntryService(ctrl)
+	h := handler.NewEntryHandlerHelper(mockService, nil)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/entries/count?contentType=bogus&starredOnly=true", nil)
+	c, rec := newTestContext(e, req)
+	require.NoError(t, h.Count(c))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// contentType 前后带空格时，推荐判定与普通分支口径一致（统一 TrimSpace，审查 P3-6）。
+func TestEntryHandler_List_RecommendedTrimmedStarredOnlyUsesPlainList(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	mockService := mock.NewMockEntryService(ctrl)
+	recommend := &fakeRecommendService{result: &service.RecommendResult{
+		Entries: []model.Entry{{ID: 1, FeedID: 1}},
+		Reasons: map[int64][]service.RecommendReason{},
+	}}
+	h := handler.NewEntryHandlerHelper(mockService, nil).WithRecommend(recommend)
+
+	var got service.EntryListParams
+	mockService.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, params service.EntryListParams) ([]model.Entry, error) {
+			got = params
+			return nil, nil
+		},
+	)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/entries?contentType=%20recommended%20&starredOnly=true", nil)
+	c, rec := newTestContext(e, req)
+	require.NoError(t, h.List(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.True(t, got.StarredOnly)
+	require.Nil(t, got.ContentType)
+	require.Zero(t, recommend.listCalls)
 }

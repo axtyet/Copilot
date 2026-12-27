@@ -19,6 +19,7 @@
 </p>
 
 <p align="center">
+  <a href="https://ckopoer.github.io/BiliSail/">项目主页</a> ·
   <a href="#下载与安装">下载与安装</a> ·
   <a href="docs/README.md">项目文档</a> ·
   <a href="https://github.com/CKopoer/BiliSail/issues">问题反馈</a> ·
@@ -32,13 +33,14 @@ BiliSail（哔帆）支持视频、影视、直播和课程播放，提供原生
 ## 功能亮点
 
 - **发现内容**　浏览推荐、热门、分区和关注动态，在精选中滑动切换视频，也可以搜索视频、番剧、直播和 UP 主。
-- **播放与连播**　调整画质、倍速、字幕和弹幕样式。稍后再看、收藏夹和 UP 主投稿列表支持顺序或倒序连播。
+- **播放与连播**　调整画质、倍速、字幕和弹幕样式。稍后再看、收藏夹和 UP 主投稿列表支持顺序、倒序或随机连播。
 - **投屏与遥控**　将视频、影视和直播投到同一局域网内的 DLNA 设备。点播时可在哔帆里拖动进度条、切换画质和选集，具体功能取决于接收设备。iOS 暂不支持投屏。
 - **下载与离线**　批量下载视频、分 P 或剧集，支持断点续传，可保存为 MP4、MKV 或音视频分轨。下载的视频按合集归类，番剧按季归类，离线时也能看已保存的字幕和弹幕。
 - **账号与互动**　可用扫码、密码或短信登录，查看云端历史、收藏、稍后再看和私信，也能发表评论、点赞和投币。普通视频和精选页支持长按点赞按钮或点赞快捷键（默认 `Q`）一键三连，进度环走满前松开即可取消。
-- **桌面操作**　鼠标悬停预览视频，自定义播放快捷键。在 Windows 和 macOS 上使用双标签模式时，可在独立窗口播放，同时继续浏览。
+- **桌面操作**　鼠标悬停预览视频，自定义播放快捷键。Windows 和 macOS 的双标签页模式提供独立播放窗口，可以边看边逛。多标签页模式可自定义播放标签数量上限。
+- **Android TV**　用电视遥控器浏览推荐、搜索视频、切换剧集和调整弹幕。手机、平板和电视共用 Android 安装包。
 
-主分支已加入随机连播、自定义播放标签数量上限和 Android TV 遥控器操作。下载前请查看对应版本的[发布说明](https://github.com/CKopoer/BiliSail/releases)确认支持情况。
+如何开启独立播放窗口、离线观看弹幕或安装 Linux 版？请查看[常见问题](https://ckopoer.github.io/BiliSail/#faq)。各版本的功能变化见[发布说明](https://github.com/CKopoer/BiliSail/releases)。
 
 ## 界面预览
 
@@ -53,27 +55,37 @@ BiliSail（哔帆）支持视频、影视、直播和课程播放，提供原生
 
 ## 下载与安装
 
-[最新正式版](https://github.com/CKopoer/BiliSail/releases/latest) · [全部版本（含预发布）](https://github.com/CKopoer/BiliSail/releases)
+[按设备选择安装包](https://ckopoer.github.io/BiliSail/#downloads) · [最新正式版](https://github.com/CKopoer/BiliSail/releases/latest) · [全部版本（含预发布）](https://github.com/CKopoer/BiliSail/releases)
 
 <!-- release-downloads:start -->
-下载版本：[v1.3.4+2](https://github.com/CKopoer/BiliSail/releases/tag/v1.3.4%2B2)。
+下载版本：[v1.3.4+7](https://github.com/CKopoer/BiliSail/releases/tag/v1.3.4%2B7)。
 
 | 平台 | 最新正式版下载 |
 | --- | --- |
-| Windows x64 | [EXE](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-windows-x64.exe) / [MSI](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-windows-x64.msi) / [MSIX](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-windows-x64.msix) / [证书 CER](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-windows-x64.cer) |
-| Windows ARM64 | [EXE](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-windows-arm64.exe) / [MSI](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-windows-arm64.msi) / [MSIX](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-windows-arm64.msix) / [证书 CER](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-windows-arm64.cer) |
-| Android arm64 | [APK](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-android-arm64.apk) |
-| Android ARMv7 | [APK](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-android-armv7.apk) |
-| macOS arm64 / Intel x64 | [Apple Silicon DMG](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-macos-arm64.dmg) / [Intel x64 DMG](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-macos-x64.dmg) |
-| iOS arm64 | [未签名 IPA](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-ios-arm64-unsigned.ipa) |
-| Linux x64 | [Flatpak](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-linux-x64.flatpak) / [AppImage](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-linux-x64.AppImage) / [DEB](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B2/BiliSail-1.3.4%2B2-linux-x64.deb) |
+| Windows x64 | [EXE](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-windows-x64.exe) / [MSI](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-windows-x64.msi) / [MSIX](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-windows-x64.msix) / [证书 CER](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-windows-x64.cer) |
+| Windows ARM64 | [EXE](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-windows-arm64.exe) / [MSI](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-windows-arm64.msi) / [MSIX](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-windows-arm64.msix) / [证书 CER](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-windows-arm64.cer) |
+| Android arm64 | [APK](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-android-arm64.apk) |
+| Android ARMv7 | [APK](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-android-armv7.apk) |
+| macOS arm64 / Intel x64 | [Apple Silicon DMG](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-macos-arm64.dmg) / [Intel x64 DMG](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-macos-x64.dmg) |
+| iOS arm64 | [未签名 IPA](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-ios-arm64-unsigned.ipa) |
+| Linux x64 | [Flatpak](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-linux-x64.flatpak) / [AppImage](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-linux-x64.AppImage) / [DEB](https://github.com/CKopoer/BiliSail/releases/download/v1.3.4%2B7/BiliSail-1.3.4%2B7-linux-x64.deb) |
 <!-- release-downloads:end -->
 
 - **Android**　手机、平板和电视共用 APK。系统支持 `arm64-v8a` 时优先选 arm64，仅支持 `armeabi-v7a` 时选 ARMv7。
-- **Android TV**　电视适配仍在[验证中](docs/android-tv/08-checklist.md)。建议使用 Android 9 或更高版本，部分旧系统可能缺少播放器所需的 Vulkan 符号。支持电视模式的版本可在「设置 → 外观 → 界面模式」中手动切换。
+- **Android TV**　电视适配仍在[验证中](docs/android-tv/08-checklist.md)。建议使用 Android 9 或更高版本，部分旧系统可能缺少播放器所需的 Vulkan 符号。可在「设置 → 外观与显示 → 界面模式」中手动切换。
 - **Windows**　EXE、MSI、MSIX 任选其一。使用测试签名的安装包时，请按[安装说明](docs/validation/ci-cd.md#windows-msix-签名与安装)核对并信任随包提供的证书。
 - **macOS 与 iOS**　Mac 请按芯片选择相应的 DMG，详见 [macOS 安装说明](docs/validation/ci-cd.md#macos-dmg-安装)。iPhone 和 iPad 的 IPA 需自行签名。
 - **Linux**　各格式的安装命令和运行依赖见 [Linux 安装说明](docs/validation/ios-linux.md#linux)。
+
+### iOS 软件源
+
+在 iPhone 或 iPad 上用 Safari 打开[安装与更新](https://ckopoer.github.io/BiliSail/#ios)，可通过 SideStore 或 LiveContainer 添加哔帆官方软件源，也可直接安装最新版。手动添加时请复制下面的地址。
+
+```text
+https://ckopoer.github.io/BiliSail/apps.json
+```
+
+只变更构建号时，SideStore 可能不提示更新，可从上面的页面安装新版。LiveContainer 更新时请选择替换原应用，沿用原数据容器。
 
 ## 参与贡献
 
@@ -81,7 +93,7 @@ BiliSail（哔帆）支持视频、影视、直播和课程播放，提供原生
 
 ## 使用声明
 
-本应用是哔哩哔哩第三方客户端，视频、影视、直播、课程及相关内容均来自哔哩哔哩，与官方无隶属关系。
+BiliSail（哔帆）是一款开源 B 站第三方客户端，与哔哩哔哩官方无隶属关系。视频、影视、直播、课程及相关内容均来自哔哩哔哩。
 
 本项目可作为学习交流与编程技术研究的参考。
 

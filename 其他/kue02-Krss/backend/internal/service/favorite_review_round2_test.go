@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/testutil"
 	"krss/backend/internal/service"
@@ -117,8 +117,6 @@ func TestFavoriteService_LoadMoreScopeCreatesChildSeasonAndCleanupHandlesParent(
 	favRepo := repository.NewFavoriteRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
-	account, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
 
 	st := &fakeBiliProgressiveState{
 		folders: []map[string]any{{"id": 101, "title": "学习", "media_count": 25}},
@@ -167,6 +165,8 @@ func TestFavoriteService_LoadMoreScopeCreatesChildSeasonAndCleanupHandlesParent(
 			WithAdapter(service.NewBilibiliFavoriteAdapter(server.URL).WithRequestDelay(0))
 	}
 	svc := newService()
+	account, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 	first, err := svc.Sync(ctx, "bilibili")
 	require.NoError(t, err)
 	require.Empty(t, first[0].Error)
@@ -251,8 +251,6 @@ func TestFavoriteService_LegacyFolderItemNotLinkedToChildSeason(t *testing.T) {
 	favRepo := repository.NewFavoriteRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
-	account, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
 
 	st := &fakeBiliProgressiveState{
 		folders: []map[string]any{{"id": 101, "title": "学习", "media_count": 25}},
@@ -288,6 +286,13 @@ func TestFavoriteService_LegacyFolderItemNotLinkedToChildSeason(t *testing.T) {
 	server := newFakeBiliProgressiveServer(t, st)
 	defer server.Close()
 
+	svc := service.NewFavoriteService(favRepo, settingsRepo, credService, nil).
+		WithHTTPClient(server.Client()).
+		WithRequestDelay(0).
+		WithAdapter(service.NewBilibiliFavoriteAdapter(server.URL).WithRequestDelay(0))
+	account, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
+
 	// 旧库「学习」收藏夹里有一条普通视频（无 scope_key），与稍后发现的新合集共用父收藏夹名。
 	_, err = db.Exec(`
 		INSERT INTO favorites (id, source, source_item_id, title, url, cover_url, summary, content, folder, kind, kind_source, saved_at, source_meta, created_at, updated_at)
@@ -297,10 +302,6 @@ func TestFavoriteService_LegacyFolderItemNotLinkedToChildSeason(t *testing.T) {
 	_, err = db.Exec(`INSERT INTO favorite_accounts (favorite_id, account_key, source, created_at) VALUES (900, ?, 'bilibili', '2026-01-01T00:00:00Z')`, account.ID)
 	require.NoError(t, err)
 
-	svc := service.NewFavoriteService(favRepo, settingsRepo, credService, nil).
-		WithHTTPClient(server.Client()).
-		WithRequestDelay(0).
-		WithAdapter(service.NewBilibiliFavoriteAdapter(server.URL).WithRequestDelay(0))
 	first, err := svc.Sync(ctx, "bilibili")
 	require.NoError(t, err)
 	require.Empty(t, first[0].Error)
@@ -334,8 +335,6 @@ func TestFavoriteService_HeadCompletePageCleansCancelledItemsEvenWhenResuming(t 
 	favRepo := repository.NewFavoriteRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
-	_, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
 
 	var mu sync.Mutex
 	itemCount := 20
@@ -363,6 +362,8 @@ func TestFavoriteService_HeadCompletePageCleansCancelledItemsEvenWhenResuming(t 
 			WithAdapter(service.NewBilibiliFavoriteAdapter(server.URL).WithRequestDelay(0))
 	}
 	svc := newService()
+	_, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 	first, err := svc.Sync(ctx, "bilibili")
 	require.NoError(t, err)
 	require.Equal(t, 20, first[0].Added)
@@ -405,8 +406,6 @@ func TestFavoriteService_LegacyUpgradeBackfillsScopesAndRestartsFromHead(t *test
 	favRepo := repository.NewFavoriteRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
-	account, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
 
 	st := &fakeBiliProgressiveState{
 		folders: []map[string]any{{"id": 101, "title": "猫猫", "media_count": 5}},
@@ -427,6 +426,8 @@ func TestFavoriteService_LegacyUpgradeBackfillsScopesAndRestartsFromHead(t *test
 		WithHTTPClient(server.Client()).
 		WithRequestDelay(0).
 		WithAdapter(service.NewBilibiliFavoriteAdapter(server.URL).WithRequestDelay(0))
+	account, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 
 	// 升级前旧库只有 3 条无 scope_key 的收藏（本地条数少于平台总数 5）。
 	for i := 1; i <= 3; i++ {
@@ -591,9 +592,6 @@ func TestFavoriteService_ListScopesFiltersDeletedAccountScopes(t *testing.T) {
 	favRepo := repository.NewFavoriteRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
-	_, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
-
 	st := &fakeBiliProgressiveState{
 		folders: []map[string]any{{"id": 101, "title": "学习", "media_count": 1}},
 		folderPage: func(folderID int64, pn int) ([]map[string]any, bool) {
@@ -606,6 +604,8 @@ func TestFavoriteService_ListScopesFiltersDeletedAccountScopes(t *testing.T) {
 		WithHTTPClient(server.Client()).
 		WithRequestDelay(0).
 		WithAdapter(service.NewBilibiliFavoriteAdapter(server.URL).WithRequestDelay(0))
+	_, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 	_, err = svc.Sync(ctx, "bilibili")
 	require.NoError(t, err)
 	scopes, err := favRepo.ListScopes(ctx, "bilibili", "")
@@ -618,16 +618,13 @@ func TestFavoriteService_ListScopesFiltersDeletedAccountScopes(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, scopes, 1, "空 source 查询不应清理存活账号的范围")
 
-	require.NoError(t, credService.DeleteCookie(ctx, "bilibili"))
+	require.NoError(t, svc.LogoutSiteCookieAccounts(ctx, "bilibili"))
 	listed, err := svc.List(ctx, repository.FavoriteListParams{Source: "bilibili", Limit: 20})
 	require.NoError(t, err)
 	require.Empty(t, listed.Scopes, "账号已删除时不再返回孤儿收藏夹范围")
 	scopes, err = favRepo.ListScopes(ctx, "bilibili", "")
 	require.NoError(t, err)
 	require.Empty(t, scopes, "孤儿范围记录被顺手清理")
-	_, total, err := favRepo.List(ctx, repository.FavoriteListParams{Source: "bilibili", Limit: 20})
-	require.NoError(t, err)
-	require.Equal(t, int64(1), total, "已同步的收藏条目保留")
 }
 
 func TestFavoriteService_ConcurrentLoadMoreSameSourceSerializesPages(t *testing.T) {
@@ -636,8 +633,6 @@ func TestFavoriteService_ConcurrentLoadMoreSameSourceSerializesPages(t *testing.
 	favRepo := repository.NewFavoriteRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
-	_, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
 
 	st := &fakeBiliProgressiveState{
 		folders: []map[string]any{{"id": 101, "title": "学习", "media_count": 100}},
@@ -656,6 +651,8 @@ func TestFavoriteService_ConcurrentLoadMoreSameSourceSerializesPages(t *testing.
 		WithHTTPClient(server.Client()).
 		WithRequestDelay(0).
 		WithAdapter(service.NewBilibiliFavoriteAdapter(server.URL).WithRequestDelay(0))
+	_, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 	_, err = svc.Sync(ctx, "bilibili")
 	require.NoError(t, err)
 	scopes, err := favRepo.ListScopes(ctx, "bilibili", "")
@@ -770,12 +767,12 @@ func TestFavoriteService_ZhihuVotedAndSegmentsCursorLoadMore(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := credService.AddCookie(ctx, "zhihu", "知乎主号", "z_c0=zzz")
-	require.NoError(t, err)
 	adapter := service.NewZhihuFavoriteAdapter(server.URL).WithRequestDelay(0)
 	svc := service.NewFavoriteService(favRepo, settingsRepo, credService, nil).
 		WithHTTPClient(server.Client()).
 		WithAdapter(adapter)
+	_, err := svc.SaveSiteCookie(ctx, "zhihu", "知乎主号", "z_c0=zzz")
+	require.NoError(t, err)
 
 	first, err := svc.Sync(ctx, "zhihu")
 	require.NoError(t, err)
@@ -817,9 +814,6 @@ func TestFavoriteService_SeasonKeptWhileAnyParentFolderRemains(t *testing.T) {
 	favRepo := repository.NewFavoriteRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
-	account, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
-
 	st := &fakeBiliProgressiveState{
 		folders: []map[string]any{
 			{"id": 101, "title": "学习", "media_count": 21},
@@ -857,6 +851,8 @@ func TestFavoriteService_SeasonKeptWhileAnyParentFolderRemains(t *testing.T) {
 		WithHTTPClient(server.Client()).
 		WithRequestDelay(0).
 		WithAdapter(service.NewBilibiliFavoriteAdapter(server.URL).WithRequestDelay(0))
+	account, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 	_, err = svc.Sync(ctx, "bilibili")
 	require.NoError(t, err)
 

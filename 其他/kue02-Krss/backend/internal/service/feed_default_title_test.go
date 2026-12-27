@@ -86,4 +86,3 @@ func TestFallbackFeedTitleLengthClamp(t *testing.T) {
 	assert.LessOrEqual(t, len([]rune(got)), 80)
 	assert.NotEmpty(t, got)
 }
-

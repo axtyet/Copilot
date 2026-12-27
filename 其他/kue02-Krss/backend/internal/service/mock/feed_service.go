@@ -11,10 +11,10 @@ package mock
 
 import (
 	context "context"
-	model "krss/backend/internal/model"
 	service "krss/backend/internal/service"
 	reflect "reflect"
 
+	model "github.com/kue02/krss/sdk/model"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -278,6 +278,34 @@ func (m *MockFeedService) UpdateURL(ctx context.Context, id int64, feedURL strin
 func (mr *MockFeedServiceMockRecorder) UpdateURL(ctx, id, feedURL any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateURL", reflect.TypeOf((*MockFeedService)(nil).UpdateURL), ctx, id, feedURL)
+}
+
+// WithPipeline mocks base method.
+func (m *MockFeedService) WithPipeline(runner *service.PipelineRunner) service.FeedService {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithPipeline", runner)
+	ret0, _ := ret[0].(service.FeedService)
+	return ret0
+}
+
+// WithPipeline indicates an expected call of WithPipeline.
+func (mr *MockFeedServiceMockRecorder) WithPipeline(runner any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithPipeline", reflect.TypeOf((*MockFeedService)(nil).WithPipeline), runner)
+}
+
+// WithPluginDataCleaner mocks base method.
+func (m *MockFeedService) WithPluginDataCleaner(cleaner service.PluginDataEntryCleaner) service.FeedService {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithPluginDataCleaner", cleaner)
+	ret0, _ := ret[0].(service.FeedService)
+	return ret0
+}
+
+// WithPluginDataCleaner indicates an expected call of WithPluginDataCleaner.
+func (mr *MockFeedServiceMockRecorder) WithPluginDataCleaner(cleaner any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithPluginDataCleaner", reflect.TypeOf((*MockFeedService)(nil).WithPluginDataCleaner), cleaner)
 }
 
 // WithQualityAutoScorer mocks base method.

@@ -7,6 +7,17 @@
 
 import Foundation
 
+/// 远端列表接口（`/v1/models`、`/v1/audio/voices`）的结果。
+///
+/// `.endpointUnsupported` 是**正常业务分支**：服务端没有这个端点时回退内置音色 /
+/// 手动填写模型名，不该先抛错再靠嗅探状态码把它认回来。
+/// 其余失败（401/403、429、5xx、超时、非 HTTP 响应）一律抛 `TTSServiceError`，
+/// 让界面能说出「该改地址、换 Key 还是查网络」。
+private enum RemoteListResult<Value> {
+    case list(Value)
+    case endpointUnsupported
+}
+
 final class OpenAICompatibleTTSProvider: TTSProvider, Sendable {
     let id: String
     let displayName: String
@@ -151,7 +162,12 @@ final class OpenAICompatibleTTSProvider: TTSProvider, Sendable {
         if !configuredVoice.isEmpty {
             voice = configuredVoice
         } else {
-            voice = (try? await fetchRemoteVoices())?.first?.id
+            // 只有服务端没有音色端点才回退 alloy；鉴权 / 限流 / 超时要原样抛出，
+            // 否则「测试连接」会把配置错误报成合成失败。
+            switch try await fetchRemoteVoices() {
+            case .list(let voices): voice = voices.first?.id
+            case .endpointUnsupported: voice = "alloy"
+            }
         }
         _ = try await synthesize(
             TTSSynthesisRequest(text: "测试", voice: voice, profileID: UUID())
@@ -161,9 +177,10 @@ final class OpenAICompatibleTTSProvider: TTSProvider, Sendable {
     func voices() async throws -> [TTSVoice] {
         // Prefer the server's own voice list (GET /v1/audio/voices) so
         // self-hosted OpenAI-compatible TTS services can expose their
-        // voices for selection. Any failure falls back to the built-in
-        // OpenAI voices below.
-        if let remote = try? await fetchRemoteVoices(), !remote.isEmpty {
+        // voices for selection. 只有服务端没有这个端点（或列表为空）才回退内置音色；
+        // 鉴权 / 限流 / 服务端错误 / 超时必须抛出去，否则用户会选到服务端根本不存在的
+        // 内置音色，最后才报成「音色不存在」。
+        if case .list(let remote) = try await fetchRemoteVoices(), !remote.isEmpty {
             return remote
         }
         return [
@@ -178,10 +195,12 @@ final class OpenAICompatibleTTSProvider: TTSProvider, Sendable {
 
     /// Server-advertised model ids (`GET /v1/models`, OpenAI list shape).
     /// Empty when the service does not expose the endpoint; callers keep
-    /// the free-text model field as fallback.
+    /// the free-text model field as fallback. 其余失败原样抛出。
     func models() async throws -> [String] {
-        guard let url = Self.remoteListURL(from: baseURL, path: "models") else { return [] }
-        let json = try await fetchJSON(url: url)
+        guard let url = Self.remoteListURL(from: baseURL, path: "models") else {
+            throw TTSServiceError.invalidURL(baseURL)
+        }
+        guard case .list(let json) = try await fetchRemoteList(url: url) else { return [] }
         let rawList = (json["data"] as? [Any]) ?? (json["models"] as? [Any]) ?? []
         var seen = Set<String>()
         var models: [String] = []
@@ -214,25 +233,57 @@ final class OpenAICompatibleTTSProvider: TTSProvider, Sendable {
         return URL(string: urlString)
     }
 
-    private func fetchJSON(url: URL) async throws -> [String: Any] {
+    /// 列表类 GET（`/v1/models`、`/v1/audio/voices`）。
+    ///
+    /// 以前非 2xx、坏 JSON 一律 `return [:]`：401 / 404 / 5xx / 超时在界面上都变成
+    /// 同一句「未获取到模型列表」，无从排错。现在端点缺失走 `.endpointUnsupported`
+    /// 返回值，其余按状态码抛可区分的 `TTSServiceError`。
+    private func fetchRemoteList(url: URL) async throws -> RemoteListResult<[String: Any]> {
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "GET"
         urlRequest.timeoutInterval = 15
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         let apiKey = apiKeyProvider().trimmingCharacters(in: .whitespacesAndNewlines)
         if !apiKey.isEmpty {
             urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await urlSession.data(for: urlRequest)
-        guard let httpResponse = response as? HTTPURLResponse,
-              (200...299).contains(httpResponse.statusCode),
-              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return [:] }
-        return json
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await urlSession.data(for: urlRequest)
+        } catch let error as URLError where error.code == .timedOut {
+            throw TTSServiceError.networkFailure("请求超时")
+        } catch {
+            throw TTSServiceError.networkFailure(error.localizedDescription)
+        }
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw TTSServiceError.networkFailure("无效的 HTTP 响应")
+        }
+        switch httpResponse.statusCode {
+        case 200...299:
+            // 端点在，但返回的不是 JSON 对象（自建服务常这样）：按「没有可用列表」处理，
+            // 仍是正常分支，不当成鉴权失败。
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return .list([:])
+            }
+            return .list(json)
+        case 404, 405, 501:
+            return .endpointUnsupported
+        case 401, 403:
+            throw TTSServiceError.unauthorized("HTTP \(httpResponse.statusCode)")
+        case 429:
+            throw TTSServiceError.rateLimited("HTTP 429")
+        default:
+            // 不回传响应体：列表接口的错误体可能带鉴权信息或整段 URL。
+            throw TTSServiceError.serverError(statusCode: httpResponse.statusCode, message: "列表接口请求失败")
+        }
     }
 
-    private func fetchRemoteVoices() async throws -> [TTSVoice] {
-        guard let url = Self.remoteListURL(from: baseURL, path: "audio/voices") else { return [] }
-        let json = try await fetchJSON(url: url)
+    private func fetchRemoteVoices() async throws -> RemoteListResult<[TTSVoice]> {
+        guard let url = Self.remoteListURL(from: baseURL, path: "audio/voices") else {
+            throw TTSServiceError.invalidURL(baseURL)
+        }
+        guard case .list(let json) = try await fetchRemoteList(url: url) else { return .endpointUnsupported }
 
         let rawList = (json["data"] as? [Any]) ?? (json["voices"] as? [Any]) ?? []
         var seen = Set<String>()
@@ -253,6 +304,6 @@ final class OpenAICompatibleTTSProvider: TTSProvider, Sendable {
             guard !trimmedID.isEmpty, seen.insert(trimmedID).inserted else { continue }
             voices.append(TTSVoice(id: trimmedID, name: name.isEmpty ? trimmedID : name, language: "通用", gender: "通用"))
         }
-        return voices
+        return .list(voices)
     }
 }

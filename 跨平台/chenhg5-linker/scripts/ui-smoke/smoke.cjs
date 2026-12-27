@@ -297,6 +297,7 @@ rules:
     await ruleSets(browser, base, api, shots);
     await listenersAndSubRules(browser, base, api, shots);
     await desktopGateway(browser, base, api, shots);
+    await killSwitch(browser, base, api, shots);
     await assistantChecks(browser, base, api, shots);
     if (fs.readFileSync(sourceFile, "utf8") !== sourceBody || fs.statSync(sourceFile).mtimeMs !== sourceMTime) bad("migration source stays read-only", "source bytes or modification time changed");
     else ok("migration source stays read-only");
@@ -695,6 +696,53 @@ async function sweep(browser, base, theme, width, shots) {
       await page.reload();
       await page.getByRole("switch").first().waitFor();
       if (await page.getByRole("switch", { name: "Hide the Dock icon when the window is closed", exact: true }).count()) throw new Error("shown off macOS");
+    });
+    current = "Menu bar style (macOS app fixture)";
+    await step(page, problems, shots, `Settings › Menu bar (${theme}, ${width})`, async () => {
+      // Like the Dock icon: the macOS app's answer on top of the real one.
+      let app = { menu_bar_speed: true, menu_bar_style: "icon-speed", menu_bar_speed_lines: 2 };
+      let sent;
+      const fixture = async (route) => {
+        if (route.request().method() === "PATCH") {
+          sent = route.request().postDataJSON();
+          app = { ...app, ...sent };
+          await route.fulfill({ json: { changed: true, summary: "settings changed", summary_code: "settings.changed" } });
+          return;
+        }
+        const real = await (await route.fetch()).json();
+        await route.fulfill({ json: { ...real, ...app } });
+      };
+      const only = async (want) => {
+        await until(async () => sent && JSON.stringify(sent) === JSON.stringify(want), `sent ${JSON.stringify(want)} and nothing else`);
+      };
+      await page.route("**/v1/settings", fixture);
+      try {
+        await page.goto(`${base}/#settings`);
+        await page.reload();
+        const one = page.getByRole("button", { name: "One line", exact: true });
+        await one.waitFor();
+        await one.scrollIntoViewIfNeeded();
+        const sideways = await overflow(page);
+        if (sideways.length) throw new Error(sideways.join("; "));
+        await page.screenshot({ path: path.join(shots, `settings-menubar-${theme}-${width}.png`) });
+        // One choice of what is shown: no separate speed switch.
+        if (await page.getByRole("switch", { name: "Speed in the menu bar", exact: true }).count()) throw new Error("the speed switch as well as the style");
+        await one.click();
+        await only({ menu_bar_speed_lines: 1 });
+        await page.getByRole("button", { name: "Speed only", exact: true }).click();
+        await only({ menu_bar_style: "speed" });
+        // Without a speed there is nothing to lay out.
+        await page.getByRole("button", { name: "Icon", exact: true }).click();
+        await only({ menu_bar_style: "icon" });
+        await one.waitFor({ state: "detached" });
+        // Elsewhere (Windows): the switch, no styles.
+        app = { menu_bar_speed: true };
+        await page.reload();
+        await page.getByRole("switch", { name: "Speed in the menu bar", exact: true }).waitFor();
+        if (await page.getByRole("button", { name: "Speed only", exact: true }).count()) throw new Error("styles shown off macOS");
+      } finally {
+        await page.unroute("**/v1/settings", fixture);
+      }
     });
     current = "Lines: add an automatic group";
     await step(page, problems, shots, `Lines › Automatic (fastest) › Add, for a main group without one (${theme}, ${width})`, async () => {
@@ -1662,13 +1710,14 @@ async function interactions(browser, base, api, shots) {
     await step(page, problems, shots, "Home: on, but neither the system proxy nor enhanced mode takes traffic: a notice turns the system proxy on", async () => {
       // This Linux has no system proxy Linker can set, so the status is
       // stubbed as on a Mac or Windows PC whose system proxy was turned
-      // off: capture "none", system proxy off. Turning it on is stubbed too.
+      // taken over by another program: capture "none", `other`. Every switch
+      // then shows it off. Turning it on is stubbed too.
       let fixed = false;
       const stubStatus = async (route) => {
         const res = await route.fetch();
         const st = await res.json();
         st.running = true;
-        st.system_proxy = fixed ? { enabled: true, server: st.listen } : { enabled: false };
+        st.system_proxy = fixed ? { enabled: true, server: st.listen } : { enabled: true, server: "127.0.0.1:10808", other: true };
         st.capture = fixed ? "system_proxy" : "none";
         await route.fulfill({ response: res, json: st });
       };
@@ -1691,6 +1740,14 @@ async function interactions(browser, base, api, shots) {
         await notice.waitFor({ timeout: 8000 });
         const text = await notice.innerText();
         if (!text.includes("Traffic isn't going through Linker")) throw new Error(`notice: ${text}`);
+        const chip = await page.locator('main [data-status-chip="sysproxy"]').innerText();
+        if (!/Off\s*$/.test(chip)) throw new Error(`another program's proxy shows as: ${chip}`);
+        await go("overview");
+        const sw = page.locator('main [data-anchor="sysproxy"] [role="switch"]');
+        await sw.waitFor({ timeout: 8000 });
+        if ((await sw.getAttribute("aria-checked")) !== "false") throw new Error("another program's proxy shows the switch on");
+        await go("home");
+        await notice.waitFor({ timeout: 8000 });
         // For review by eye: the notice, light and dark, both widths.
         for (const theme of THEMES)
           for (const width of WIDTHS) {
@@ -1942,10 +1999,27 @@ async function interactions(browser, base, api, shots) {
         const sp = (await speedEl.textContent()) || "";
         if (!sp.includes("↓2.3 MB/s")) throw new Error(`connection speed: ${sp}`);
         if (await page.locator("main [data-request=u1] [data-testid=req-speed]").count()) throw new Error("a closed connection shows a speed");
+        // Without the app filter again the page is back at By app (#551):
+        // by the filter's tag, also after a reload, and by Clear.
+        const isView = (name) => page.locator("main").getByRole("button", { name, exact: true }).and(page.locator("[aria-pressed=true]")).count();
+        const tag = page.locator("main button[aria-label='Remove filter Google Chrome']");
+        await go("requests");
+        await tag.click();
+        await until(async () => (await chrome.count()) > 0 && (await isView("By app")) > 0, "back at By app after removing the filter");
+        await chrome.click();
+        await page.locator("main [data-shown] button").click();
+        await until(async () => (await chrome.count()) > 0 && (await isView("By app")) > 0, "back at By app after Clear");
+        // Connections chosen by hand stays when the filter goes.
+        await chrome.click();
+        await page.getByRole("button", { name: "By app", exact: true }).click();
+        await page.getByRole("button", { name: "Connections", exact: true }).click();
+        await tag.click();
+        await page.locator("main [data-request=t1]").waitFor({ timeout: 8000 });
+        if (!(await isView("Connections"))) throw new Error("left Connections, chosen by hand, when the filter was removed");
       } finally {
         await page.unroute("**/v1/requests?*", stub);
         await page.evaluate(() => {
-          for (const k of ["linker.req.app", "linker.req.view", "linker.req.appSort"]) localStorage.removeItem(k);
+          for (const k of ["linker.req.app", "linker.req.view", "linker.req.fromApps", "linker.req.appSort"]) localStorage.removeItem(k);
         });
       }
     });
@@ -2969,7 +3043,7 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
-    await step(page, problems, shots, "Subscriptions: overrides stay a quiet link; create one with a rule (preview first), list it, switch it off; Clash Verge Rev import dry run", async () => {
+    await step(page, problems, shots, "Subscriptions: overrides are behind My changes; create one with a rule (preview first), list it, switch it off; Clash Verge Rev import dry run", async () => {
       const body = lines(["Ovr HK 1", "Ovr JP 1"], 25000);
       const srv = http.createServer((_, res) => res.end(body));
       await new Promise((r) => srv.listen(0, "127.0.0.1", r));
@@ -2978,11 +3052,11 @@ async function interactions(browser, base, api, shots) {
         await api("POST", "/v1/subscriptions/add", { name: "Smoke Ovr", url: `http://127.0.0.1:${srv.address().port}/sub`, group: "Proxy", update: true });
         if ((await names()).length) throw new Error(`overrides before the test: ${await names()}`);
         await go("subscriptions");
-        // No overrides: quiet links only, no card and no count.
+        // No overrides: the buttons only, no card and no count.
         const card = page.locator("main .card", { hasText: "Smoke Ovr" });
         const link = card.locator("[data-overrides-link]");
         await link.waitFor();
-        if ((await link.innerText()).trim() !== "Overrides") throw new Error(`card link: ${await link.innerText()}`);
+        if ((await link.innerText()).trim() !== "My changes") throw new Error(`card link: ${await link.innerText()}`);
         // Copy link: the real address goes to the clipboard (fetched on click,
         // never shown); the toast warns it holds the access token.
         const subURL = `http://127.0.0.1:${srv.address().port}/sub`;
@@ -3048,7 +3122,7 @@ async function interactions(browser, base, api, shots) {
         await page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
         await qrd.waitFor({ state: "detached" });
         const all = page.locator(`main [data-overrides-scope="all"]`);
-        if ((await all.innerText()).trim() !== "Overrides for all subscriptions" || (await all.evaluate((e) => e.classList.contains("card")))) throw new Error("the all-subscriptions row is not a quiet link");
+        if ((await all.innerText()).trim() !== "My changes to all subscriptions" || (await all.evaluate((e) => e.classList.contains("card")))) throw new Error("the all-subscriptions row is not a button outside a card");
         // Create one with a rule through the editor.
         await link.click();
         const dialog = page.getByRole("dialog");
@@ -3072,7 +3146,7 @@ async function interactions(browser, base, api, shots) {
         await until(async () => (await names()).includes("Smoke override"), "the override saved");
         await page.getByRole("button", { name: "Undo" }).waitFor();
         await dialog.locator('[data-override="Smoke override"]').waitFor();
-        await until(async () => (await link.innerText()).trim() === "1 override", "the card counts it");
+        await until(async () => (await link.innerText()).trim() === "My changes · 1 override", "the card counts it");
         // Switch it off.
         await dialog.getByRole("switch", { name: "Override Smoke override on or off" }).click();
         await until(async () => (await api("GET", "/v1/overrides")).overrides.find((o) => o.name === "Smoke override")?.enabled === false, "switched off");
@@ -4130,6 +4204,88 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
+    await step(page, problems, shots, "Settings › Update, installed for everyone: the shield, and a restart when another account updated", async () => {
+      // The update API is answered here: nothing is installed.
+      let cur;
+      const upd = (r) => r.fulfill({ json: cur });
+      await page.route("**/v1/update**", upd);
+      const open = async () => {
+        await page.goto(`${base}/#settings`);
+        await page.reload();
+        await page.locator("main [data-update]").waitFor();
+      };
+      try {
+        // Downloaded: installing shows the shield.
+        cur = { current: "v0.3.8", latest: "v0.3.9", newer: true, downloaded: true, can_install: true, needs_admin: true, asset: "Linker_v0.3.9_windows_amd64.exe", reminders: true };
+        await open();
+        await page.locator("main [data-update=downloaded] [data-needs-admin]").waitFor();
+
+        // Another account updated it: restart, not the update again.
+        cur = { current: "v0.3.8", latest: "v0.3.9", newer: false, installed: "v0.3.9", can_install: true, needs_admin: true, reminders: true };
+        await open();
+        await page.locator("main [data-update=installed] [data-restart-to-use]").waitFor();
+        await page.getByText("v0.3.9 is installed for everyone; restart Linker to use it").waitFor();
+
+        // The kept version: going back asks an administrator; no end date.
+        cur = { current: "v0.3.9", latest: "v0.3.9", newer: false, reminders: true, previous: { version: "v0.3.8", at: new Date().toISOString(), until: "0001-01-01T00:00:00Z", can_rollback: true, needs_admin: true } };
+        await open();
+        const row = page.locator("main [data-previous-version]");
+        await row.waitFor();
+        if ((await row.innerText()).includes("kept until")) throw new Error(`row: ${await row.innerText()}`);
+        if (!(await row.locator("[data-go-back] svg").count())) throw new Error("no shield on Go back");
+      } finally {
+        await page.unroute("**/v1/update**", upd);
+      }
+    });
+
+    await step(page, problems, shots, "Settings › Install for everyone (Windows): asks first, sends the request, and says so when installed", async () => {
+      // The app's answers are given here: nothing is installed.
+      let scope = "user";
+      let posted = 0;
+      const app = (r) => {
+        const what = new URL(r.request().url()).pathname;
+        if (what === "/v1/app/install-all-users") {
+          posted++;
+          return r.fulfill({ json: { restarting: true } });
+        }
+        // Only the install field: with app false the page asks for no other
+        // app-only things, which this daemon does not serve.
+        if (what === "/v1/app") return r.fulfill({ json: { app: false, restart: false, install: scope } });
+        return r.fallback();
+      };
+      await page.route("**/v1/app**", app);
+      const open = async () => {
+        await page.goto(`${base}/#settings`);
+        await page.reload();
+        await page.locator("main [data-update]").waitFor();
+      };
+      const dlg = page.locator("[role=dialog][aria-modal=true]");
+      try {
+        await open();
+        const btn = page.locator("main [data-install-all-users]");
+        await btn.waitFor();
+        await btn.click();
+        await dlg.getByText("Install Linker for everyone?").waitFor();
+        if (posted) throw new Error("installed before the person confirmed");
+        await dlg.locator("[data-install-all-users-confirm]").click();
+        await until(async () => posted === 1, "the install request");
+        await page.getByText("Installed for everyone. Restarting Linker…").waitFor();
+
+        scope = "all-users";
+        await open();
+        await page.getByText("Installed for everyone on this computer").waitFor();
+        if (await btn.count()) throw new Error("the install button shows on an all-users install");
+
+        // Not an installed Windows app (the web UI, macOS, Linux): no row.
+        scope = "";
+        await open();
+        await sleep(300);
+        if ((await btn.count()) || (await page.getByText("Installed for everyone on this computer").count())) throw new Error("an install row outside Windows");
+      } finally {
+        await page.unroute("**/v1/app**", app);
+      }
+    });
+
     await step(page, problems, shots, "Settings › Version: manifest fallback, check error kinds and unknown download size", async () => {
       const rel = { current: "v0.6.3", latest: "v9.0.0", newer: true, notes: "", url: "https://example.invalid/release", asset: "Linker_v9.0.0_macos.dmg", can_install: true };
       let cur = { ...rel };
@@ -5088,6 +5244,90 @@ async function interactions(browser, base, api, shots) {
       await row.waitFor({ state: "detached" });
     });
 
+    await step(page, problems, shots, "Requests: why this line, then a rule for the site, tested again", async () => {
+      const host = "www.why-smoke.example";
+      const line = "DOMAIN-SUFFIX,why-smoke.example,DIRECT";
+      const start = new Date(Date.now() - 60000).toISOString();
+      const row = { id: "why1", host, dest_ip: "192.0.2.80", dest_port: "443", network: "tcp", app: "curl", process: "/usr/bin/curl", chain: ["Main", "Tokyo 01"], rule: "final", via: "proxy", upload: 1, download: 2, active: false, start, end: start };
+      const fixture = (route) => route.fulfill({ json: { requests: [row], total: 1 } });
+      let asked;
+      const watch = (req) => { if (req.url().endsWith("/v1/route/explain")) asked = req.postDataJSON(); };
+      await page.route(/\/v1\/requests(\?|$)/, fixture);
+      page.on("request", watch);
+      try {
+        await go("requests");
+        await page.locator("main [data-request=why1]").locator("button").first().click();
+        await page.locator("[data-why]").click();
+        // The Rules page has the request filled in and tested.
+        const add = page.locator("[data-test-add]");
+        await add.waitFor();
+        if ((await page.getByLabel("Website or IP to test", { exact: true }).inputValue()) !== host) throw new Error("the request's site is not filled in");
+        if (asked?.host !== host || asked.process !== "curl" || asked.port !== 443 || asked.ips?.[0] !== "192.0.2.80") throw new Error(`asked ${JSON.stringify(asked)}`);
+        if (!(await add.innerText()).includes("why-smoke.example")) throw new Error("no rule offered for the site");
+        await page.screenshot({ path: path.join(shots, "why-this-line.png") });
+        await add.click();
+        const dlg = page.locator("[role=dialog]");
+        await until(async () => (await dlg.locator("input[aria-label=Value]").first().inputValue()) === "why-smoke.example", "the site in the new rule");
+        await dlg.locator("select[aria-label=Policy]").selectOption("DIRECT");
+        await dlg.locator("text=Valid rule").waitFor();
+        await dlg.locator("button", { hasText: "Add rule" }).click();
+        await dlg.waitFor({ state: "detached" });
+        // Tested again by itself: the new rule wins now.
+        await page.locator("main .card", { has: add }).getByText(line, { exact: true }).waitFor();
+        await page.locator("[data-test-edit]").click();
+        await until(async () => (await dlg.locator("input[aria-label=Value]").first().inputValue()) === "why-smoke.example", "the rule that matched in the editor");
+        await page.keyboard.press("Escape");
+        await dlg.waitFor({ state: "detached" });
+        // Opened later, the page starts empty.
+        await go("rules");
+        if (await add.count()) throw new Error("the request is still tested");
+      } finally {
+        await page.unroute(/\/v1\/requests(\?|$)/, fixture);
+        page.off("request", watch);
+        if ((await api("GET", "/v1/rules")).rules.some((r) => r.line === line)) await api("POST", "/v1/rules/remove", { rule: line });
+      }
+    });
+
+    await step(page, problems, shots, "importing a configuration keeps the person's own rules", async () => {
+      const mine = "DOMAIN-SUFFIX,own-smoke.example,DIRECT";
+      await api("POST", "/v1/rules/add", { rule: mine });
+      let sent;
+      let known = false; // this daemon's profile was written by hand: it cannot tell
+      const fixture = async (route) => {
+        const req = route.request().postDataJSON();
+        if (!req.dry_run) sent = req;
+        // Nothing is imported for real: later steps use this profile.
+        const real = await (await route.fetch({ postData: JSON.stringify({ ...req, dry_run: true }) })).json();
+        await route.fulfill({ json: known ? { ...real, own_rules_known: true, own_rules_kept: true, own_rules: [{ rule: mine }, { rule: "DOMAIN-SUFFIX,gone.example,Old line", problem: "x", missing: "Old line" }] } : real });
+      };
+      await page.route("**/v1/profile/import-clash", fixture);
+      try {
+        for (known of [false, true]) {
+          await go("locations");
+          await page.getByRole("button", { name: "Add", exact: true }).click();
+          const dlg = page.getByRole("dialog");
+          await dlg.locator("textarea").fill("proxies:\n  - {name: New, type: http, server: 127.0.0.1, port: 9}\nproxy-groups:\n  - {name: Main, type: select, proxies: [New]}\nrules:\n  - MATCH,Main\n");
+          await dlg.getByRole("button", { name: "Preview", exact: true }).click();
+          const own = dlg.locator("[data-own-rules]");
+          await own.waitFor();
+          const text = await own.textContent();
+          if (!text.includes(mine)) throw new Error(`own rules: ${text}`);
+          if (known && (!text.includes("Keep my rule") || !text.includes("Not kept: Old line is no longer there"))) throw new Error(`own rules: ${text}`);
+          const box = own.getByRole("checkbox");
+          if ((await box.isChecked()) !== known) throw new Error(`keep my rules ticked: ${!known}, Linker knows: ${known}`);
+          await own.scrollIntoViewIfNeeded();
+          await page.screenshot({ path: path.join(shots, `import-own-rules-${known ? "known" : "old"}.png`) });
+          await box.click();
+          await dlg.getByRole("button", { name: "Import", exact: true }).click();
+          await dlg.waitFor({ state: "detached" });
+          if (sent?.keep_rules !== !known) throw new Error(`sent keep_rules ${sent?.keep_rules}`);
+        }
+      } finally {
+        await page.unroute("**/v1/profile/import-clash", fixture);
+        await api("POST", "/v1/rules/remove", { rule: mine });
+      }
+    });
+
     await step(page, problems, shots, "share a node and export nodes on the Policies page", async () => {
       await go("policies");
       const row = page.locator("tbody tr").filter({ has: page.locator("td:first-child", { hasText: /^Tokyo 01$/ }) });
@@ -5126,6 +5366,79 @@ async function interactions(browser, base, api, shots) {
       await api("POST", "/v1/sites/route", { domain: "ui-smoke.test", via: "off" });
       const after = (await api("GET", "/v1/sites")).sites.length;
       if (after !== before) throw new Error(`site rule not removed (${before} -> ${after})`);
+    });
+
+    await step(page, problems, shots, "Sites › My sites: a search from 6 sites on finds by name and by choice, says when nothing matches, clears, and fits at two widths", async () => {
+      const before = (await api("GET", "/v1/sites")).sites;
+      if (before.length >= 6) throw new Error(`${before.length} sites are left from earlier steps, want fewer than 6`);
+      const was = await page.evaluate(() => document.documentElement.getAttribute("data-theme"));
+      const theme = (v) => page.evaluate((x) => (x ? document.documentElement.setAttribute("data-theme", x) : document.documentElement.removeAttribute("data-theme")), v);
+      const added = [["youtube.com", "proxy"], ["docs.github.com", "proxy"], ["bilibili.com", "direct"], ["taobao.com", "direct"], ["news.example.org", "proxy"], ["ads.example.net", "reject"], ["wikipedia.org", "proxy"]];
+      try {
+        await go("sites");
+        const mine = page.locator("main section").filter({ has: page.getByRole("heading", { name: "My sites", exact: true }) });
+        await mine.waitFor();
+        if (await mine.locator("[data-search-toggle]").count()) throw new Error("a search shows for a short list");
+        for (const [domain, via] of added) await api("POST", "/v1/sites/route", { domain, via });
+        await go("home");
+        await go("sites");
+        const total = before.length + added.length;
+        const rows = mine.getByRole("button", { name: /^Remove / });
+        const shows = async (what, names) => {
+          const want = names.map((n) => `Remove ${n}`).sort().join();
+          await until(async () => (await rows.evaluateAll((l) => l.map((b) => b.getAttribute("aria-label")).sort().join())) === want, `${what}: ${names.join(", ")}`);
+        };
+        await mine.locator("[data-search-toggle]").waitFor();
+        if ((await rows.count()) !== total) throw new Error(`${await rows.count()} rows, want ${total}`);
+        const views = async (name) => {
+          for (const width of [1100, 860]) {
+            await page.setViewportSize({ width, height: 800 });
+            const box = await mine.locator("[data-search]").boundingBox().catch(() => null);
+            if (name !== "closed" && !(box?.width >= 220)) throw new Error(`${width}px: the search field is ${box?.width} px wide`);
+            for (const v of ["light", "dark"]) {
+              await theme(v);
+              await sleep(200);
+              const found = await overflow(page);
+              if (found.length) throw new Error(`${name} ${width}px: ${found.join("; ")}`);
+              await mine.getByRole("heading").evaluate((e) => e.scrollIntoView({ block: "center" }));
+              await page.screenshot({ path: path.join(shots, `sites-search-${name}-${width}-${v}.png`) });
+            }
+          }
+          await theme(was);
+          await page.setViewportSize({ width: 1100, height: 800 });
+        };
+        await views("closed");
+        await page.keyboard.press("/");
+        const field = mine.locator("[data-search]");
+        await field.fill("TUBE");
+        await shows("part of a name", ["youtube.com"]);
+        await mine.getByText(`1 of ${total} sites`).waitFor();
+        await field.fill("direct");
+        await shows("a choice", [...before.filter((s) => s.route === "direct").map((s) => s.domain), "bilibili.com", "taobao.com"]);
+        await field.fill("example block");
+        await shows("a name and a choice", ["ads.example.net"]);
+        await field.fill("example");
+        await shows("two names", [...before.filter((s) => s.domain.includes("example")).map((s) => s.domain), "news.example.org", "ads.example.net"]);
+        await views("found");
+        await field.fill("nothing like this");
+        await mine.getByText("No sites match.").waitFor();
+        await views("none");
+        await mine.locator("[data-no-match]").getByRole("button", { name: "Clear search" }).click();
+        await until(async () => (await rows.count()) === total, "all sites again");
+        // Adding a site shows it, whatever was searched.
+        await page.keyboard.press("/");
+        await field.fill("bili");
+        await shows("before adding", ["bilibili.com"]);
+        await mine.getByRole("textbox").last().fill("added-smoke.test");
+        await page.keyboard.press("Enter");
+        added.push(["added-smoke.test"]);
+        await rows.and(page.getByRole("button", { name: "Remove added-smoke.test" })).waitFor();
+        if ((await rows.count()) !== total + 1) throw new Error("the search stayed on after adding a site");
+      } finally {
+        await theme(was);
+        await page.setViewportSize({ width: 1100, height: 800 });
+        for (const [domain] of added) await api("POST", "/v1/sites/route", { domain, via: "off" }).catch(() => {});
+      }
     });
 
     await step(page, problems, shots, "Sites page: no page-wide duration; Temporary 1 hour in a row's route menu, then +1 hour and End now on the row", async () => {
@@ -5686,6 +5999,101 @@ async function desktopGateway(browser, base, api, shots) {
       await c.getByText("could not start on port 53").waitFor({ timeout: 3000 });
       await c.scrollIntoViewIfNeeded();
       await c.screenshot({ path: path.join(shots, `devices-gateway-${theme}-${width}.png`) });
+    });
+    await ctx.close();
+  }
+}
+
+// killSwitch: Settings › Advanced › Enhanced mode has the kill switch on
+// macOS and Linux (not Windows, where GET /v1/settings leaves it out). Off
+// by default, its switch saves it; while it blocks (stand-in status) the
+// row says so and how to get out.
+async function killSwitch(browser, base, api, shots) {
+  const before = await api("GET", "/v1/settings");
+  if (before.tun_kill_switch === undefined) return;
+  const open = async (page) => {
+    await page.evaluate(() => (location.hash = "settings"));
+    await page.reload();
+    await page.waitForSelector("main details");
+    await page.evaluate(() => document.querySelectorAll("main details").forEach((d) => (d.open = true)));
+    const row = page.locator('main [data-anchor="kill-switch"]');
+    await row.waitFor({ timeout: 8000 });
+    await row.scrollIntoViewIfNeeded();
+    return row;
+  };
+  {
+    const { ctx, page, problems } = await newPage(browser, base, "light", 1100, () => "kill-switch");
+    try {
+      await step(page, problems, shots, "kill switch: off by default; its switch turns it on and off", async () => {
+        if (before.tun_kill_switch !== false) throw new Error(`default ${before.tun_kill_switch}`);
+        const row = await open(page);
+        const sw = row.getByRole("switch", { name: "Kill switch" });
+        await row.getByText("A Wi-Fi sign-in page").waitFor({ timeout: 3000 });
+        await sw.click();
+        await until(async () => (await api("GET", "/v1/settings")).tun_kill_switch === true, "saved on");
+        // Enhanced mode is off here: on, but it must say it protects nothing.
+        await row.getByText("Not active, nothing is blocked: enhanced mode is off").waitFor({ timeout: 8000 });
+        if ((await api("GET", "/v1/settings")).kill_switch?.inactive !== "enhanced_mode_off") throw new Error("inactive reason");
+        await sw.click();
+        await until(async () => (await api("GET", "/v1/settings")).tun_kill_switch === false, "saved off");
+      });
+    } finally {
+      await ctx.close();
+      await api("PATCH", "/v1/settings", { tun_kill_switch: false }).catch(() => {});
+    }
+  }
+  for (const theme of THEMES) for (const width of WIDTHS) {
+    const { ctx, page, problems } = await newPage(browser, base, theme, width, () => "kill-switch-shot");
+    await page.route("**/v1/settings", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const res = await route.fetch();
+      route.fulfill({ response: res, json: { ...(await res.json()), tun_kill_switch: true, kill_switch: { armed: true, blocking: true } } });
+    });
+    await step(page, problems, shots, `kill switch: blocking, says how to get out (${theme} ${width})`, async () => {
+      const row = await open(page);
+      await row.getByText("Blocking now").waitFor({ timeout: 8000 });
+      await sleep(300);
+      await page.screenshot({ path: path.join(shots, `settings-kill-switch-blocking-${theme}-${width}.png`) });
+    });
+    await ctx.close();
+  }
+  for (const theme of THEMES) {
+    const { ctx, page, problems } = await newPage(browser, base, theme, 1100, () => "kill-switch-shot");
+    await page.route("**/v1/settings", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const res = await route.fetch();
+      route.fulfill({ response: res, json: { ...(await res.json()), tun_kill_switch: true, kill_switch: { armed: false, inactive: "helper_outdated", error: "this Linker Helper is older than Linker and has no kill switch" } } });
+    });
+    // As on a Mac, where Linker installs the Helper itself.
+    await page.route("**/v1/status", async (route) => {
+      const res = await route.fetch();
+      const json = await res.json();
+      delete json.helper_setup;
+      route.fulfill({ response: res, json });
+    });
+    let installs = 0;
+    await page.route("**/v1/helper/install", (route) => {
+      installs++;
+      route.fulfill({ status: 200, json: {} });
+    });
+    await step(page, problems, shots, `kill switch: on but not active says so, and offers the Helper update (${theme})`, async () => {
+      const row = await open(page);
+      await row.getByText("Not active, nothing is blocked: this Linker Helper is older").waitFor({ timeout: 8000 });
+      const update = row.getByTestId("helper-update");
+      await update.waitFor({ timeout: 8000 });
+      await sleep(300);
+      await page.screenshot({ path: path.join(shots, `settings-kill-switch-inactive-${theme}-1100.png`) });
+      await update.click();
+      await until(async () => installs === 1, "the update asked for");
+    });
+    await ctx.close();
+  }
+  for (const theme of THEMES) {
+    const { ctx, page, problems } = await newPage(browser, base, theme, 1100, () => "kill-switch-shot");
+    await step(page, problems, shots, `kill switch: off, what it does (${theme})`, async () => {
+      await open(page);
+      await sleep(300);
+      await page.screenshot({ path: path.join(shots, `settings-kill-switch-${theme}-1100.png`) });
     });
     await ctx.close();
   }

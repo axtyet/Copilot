@@ -366,27 +366,34 @@ func TestListenerLimitUDP(t *testing.T) {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 2048)
-	var n int64
-	warm := time.Now().Add(500 * time.Millisecond)
-	var start time.Time
-	end := warm.Add(2 * time.Second)
-	for time.Now().Before(end) {
-		_ = conn.SetReadDeadline(end)
-		m, _, err := conn.ReadFrom(buf)
-		if err != nil {
-			break
-		}
-		if time.Now().After(warm) {
-			if start.IsZero() {
-				start = time.Now()
+	measured(t, "UDP download", func() []string {
+		var n int64
+		warm := time.Now().Add(500 * time.Millisecond)
+		var start time.Time
+		end := warm.Add(2 * time.Second)
+		for time.Now().Before(end) {
+			_ = conn.SetReadDeadline(end)
+			m, _, err := conn.ReadFrom(buf)
+			if err != nil {
+				break
 			}
-			n += int64(m)
+			if time.Now().After(warm) {
+				if start.IsZero() {
+					start = time.Now()
+				}
+				n += int64(m)
+			}
 		}
-	}
-	if start.IsZero() {
-		t.Fatal("no UDP data")
-	}
-	within(t, "UDP download", float64(n)/time.Since(start).Seconds(), down)
+		if start.IsZero() {
+			return []string{"no UDP data"}
+		}
+		r := float64(n) / time.Since(start).Seconds()
+		if p := offCap("UDP download", r, down); p != "" {
+			return []string{p}
+		}
+		t.Logf("UDP download: %.1f Mbit/s (cap %.1f)", r/mbit, down/mbit)
+		return nil
+	})
 }
 
 func TestBucketTakeWithin(t *testing.T) {

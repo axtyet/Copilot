@@ -100,7 +100,7 @@ func writeModuleFile(path string, f moduleFile) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o600)
+	return writeFileSynced(path, b)
 }
 
 func readModuleFile(path string) (*moduleFile, error) {

@@ -22,9 +22,10 @@ struct VideoSurfaceView: UIViewRepresentable {
         view.configureBoundsRefresh(for: viewModel)
         applyNativeControlsPreferences(to: view)
         view.setPlayerViewModel(viewModel, prefersNativePlaybackControls: prefersNativePlaybackControls)
-        viewModel.setPictureInPictureEnabled(isPictureInPictureEnabled)
+        viewModel.schedulePictureInPictureEnabled(isPictureInPictureEnabled, from: view)
         viewModel.attachSurface(view, prefersNativePlaybackControls: prefersNativePlaybackControls,
-            preservesReadinessDuringSurfaceHandoff: view.isLiveSurfaceHandoffActive)
+            preservesReadinessDuringSurfaceHandoff: view.isLiveSurfaceHandoffActive,
+            defersPublishedStateUpdates: true)
         return view
     }
     func updateUIView(_ uiView: VideoSurfaceContainerView, context _: Context) {
@@ -32,7 +33,7 @@ struct VideoSurfaceView: UIViewRepresentable {
         uiView.configureSurfaceHandoff(usesLiveSurfaceDuringLayoutTransition: usesLiveSurfaceDuringLayoutTransition,
             isLayoutTransitioning: isLayoutTransitioningForSurfaceHandoff ?? disablesImplicitLayoutAnimations)
         guard !viewModel.isTerminated else {
-            uiView.detachPlayerSurface()
+            uiView.detachPlayerSurface(defersPublishedStateUpdates: true)
             return }
         if uiView.isPreparingForSurfaceDetach {
             guard uiView.cancelPendingSurfaceDetachIfPossible(for: viewModel) else { return }
@@ -40,9 +41,10 @@ struct VideoSurfaceView: UIViewRepresentable {
         uiView.configureBoundsRefresh(for: viewModel)
         applyNativeControlsPreferences(to: uiView)
         uiView.setPlayerViewModel(viewModel, prefersNativePlaybackControls: prefersNativePlaybackControls)
-        viewModel.setPictureInPictureEnabled(isPictureInPictureEnabled)
+        viewModel.schedulePictureInPictureEnabled(isPictureInPictureEnabled, from: uiView)
         viewModel.attachSurface(uiView, prefersNativePlaybackControls: prefersNativePlaybackControls,
-            preservesReadinessDuringSurfaceHandoff: uiView.isLiveSurfaceHandoffActive)
+            preservesReadinessDuringSurfaceHandoff: uiView.isLiveSurfaceHandoffActive,
+            defersPublishedStateUpdates: true)
         viewModel.endSurfaceMigrationHold()
         uiView.setNeedsLayout()
         uiView.invalidateVideoLayout()
@@ -57,11 +59,14 @@ struct VideoSurfaceView: UIViewRepresentable {
             && (showsNativePlaybackSpeeds ?? NativePlaybackControlsExperiment.storedSpeedsEnabled())
         let resolvedEnablesGestures = prefersNativePlaybackControls
             && (enablesNativeSurfaceGestures ?? NativePlaybackControlsExperiment.usesNativeSurfaceGestureController())
+        let effectivePictureInPictureEnabled = isPictureInPictureEnabled && viewModel.playbackContentMode == .video
         let resolvedNativePiP: Bool? = prefersNativePlaybackControls
-            ? (nativeAllowsPictureInPicturePlayback ?? (resolvedShowsControls
+            ? (viewModel.playbackContentMode != .video
+                ? false
+                : (nativeAllowsPictureInPicturePlayback ?? (resolvedShowsControls
                     ? NativePlaybackControlsExperiment.storedAllowsPictureInPicturePlayback(
-                        fallback: isPictureInPictureEnabled) : nil)) : nil
-        view.setPictureInPictureEnabled(isPictureInPictureEnabled)
+                        fallback: effectivePictureInPictureEnabled) : nil))) : nil
+        view.setPictureInPictureEnabled(effectivePictureInPictureEnabled)
         view.setNativeAllowsPictureInPicturePlayback(resolvedNativePiP)
         view.setEnablesNativeSurfaceGestures(resolvedEnablesGestures)
         view.setShowsSystemPlaybackControls(resolvedShowsControls)
@@ -261,7 +266,9 @@ final class VideoSurfaceContainerView: UIView {
             }
         }
     }
-    func detachPlayerSurface(preservingReadinessDuringSurfaceHandoff: Bool = false) {
+    func detachPlayerSurface(
+        preservingReadinessDuringSurfaceHandoff: Bool = false, defersPublishedStateUpdates: Bool = false
+    ) {
         cancelDeferredSurfaceDetach()
         cancelCoordinatedSurfaceLayoutRefresh()
         cancelDeferredBoundSurfaceLayoutRefresh()
@@ -269,7 +276,8 @@ final class VideoSurfaceContainerView: UIView {
         isPendingSurfaceDetach = true
         onBoundsChange = nil
         playerViewModel?.detachSurface(
-            self, preservesReadinessDuringSurfaceHandoff: preservingReadinessDuringSurfaceHandoff)
+            self, preservesReadinessDuringSurfaceHandoff: preservingReadinessDuringSurfaceHandoff,
+            defersPublishedStateUpdates: defersPublishedStateUpdates)
         setNativePlaybackControllerEnabled(false)
         playerViewModel = nil
     }
@@ -1342,9 +1350,15 @@ extension NativePlayerSurfaceGestureController: UIGestureRecognizerDelegate {
 }
 
 private struct NativePlayerSurfaceGestureHUD: View {
+    @AppStorage(LibraryStore.hidesLockedSpeedBoostIndicatorKey)
+    private var storedHidesLockedSpeedBoostIndicator = false
     @ObservedObject var model: NativePlayerSurfaceGestureHUDModel
     @ObservedObject var speedBoostModel: PlayerSpeedBoostModel
+    var hidesLockedSpeedBoostIndicatorOverride: Bool? = nil
     let onUnlockSpeedBoost: () -> Void
+    private var hidesLockedSpeedBoostIndicator: Bool {
+        hidesLockedSpeedBoostIndicatorOverride ?? storedHidesLockedSpeedBoostIndicator
+    }
     var body: some View {
         ZStack {
             Group {
@@ -1358,7 +1372,7 @@ private struct NativePlayerSurfaceGestureHUD: View {
                 case nil: EmptyView()
                 }
             }.allowsHitTesting(false)
-            if speedBoostModel.isIndicatorVisible {
+            if speedBoostModel.isIndicatorVisible(hidesLockedIndicator: hidesLockedSpeedBoostIndicator) {
                 PlayerSpeedBoostIndicator(phase: speedBoostModel.phase, displayedRate: speedBoostModel.displayedRate,
                     displayedRateTitle: speedBoostModel.displayedRateTitle,
                     isLockTargetHighlighted: speedBoostModel.isLockTargetHighlighted, onUnlock: onUnlockSpeedBoost

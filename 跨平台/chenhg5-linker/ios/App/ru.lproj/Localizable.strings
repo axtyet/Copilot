@@ -1,0 +1,26 @@
+/* Linker for iOS: Russian. Wording follows web/src/i18n.tsx. */
+
+"Turn On Linker" = "Включить Linker";
+"Turn Off Linker" = "Выключить Linker";
+"Turn Linker On or Off" = "Включить или выключить Linker";
+"Set Linker Mode" = "Сменить режим Linker";
+"Choose Linker Line" = "Выбрать сервер Linker";
+"Connects through Linker. The first time, iOS asks to allow the VPN configuration." = "Подключает через Linker. В первый раз iOS спросит, разрешить ли конфигурацию VPN.";
+"Disconnects Linker." = "Отключает Linker.";
+"Turns Linker on when it is off, and off when it is on." = "Включает Linker, если он выключен, и выключает, если включён.";
+"Rule follows your rules; Global sends everything through the chosen line; Direct sends nothing through it." = "«Правила»: по вашим правилам; «Глобально»: всё через выбранный сервер; «Напрямую»: ничего через сервер.";
+"Chooses the line a group uses." = "Выбирает сервер, который использует группа.";
+"Linker is off" = "Linker выключен";
+"Set Linker mode to ${mode}" = "Сменить режим Linker на ${mode}";
+"Choose ${line}" = "Выбрать ${line}";
+"Turn On" = "Включить";
+"Turn Off" = "Выключить";
+"Set Mode" = "Сменить режим";
+"Choose Line" = "Выбрать сервер";
+"Group" = "Группа прокси";
+
+"Rule" = "Правила";
+"Global" = "Глобально";
+"Direct" = "Напрямую";
+"Line" = "Сервер";
+"Mode" = "Режим";

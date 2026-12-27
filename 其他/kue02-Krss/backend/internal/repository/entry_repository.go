@@ -6,10 +6,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/kue02/krss/sdk/model"
 	"strings"
 	"time"
 
-	"krss/backend/internal/model"
 	"krss/backend/internal/textutil"
 	"krss/backend/internal/urlutil"
 	"krss/backend/pkg/snowflake"
@@ -171,6 +171,9 @@ type EntryRepository interface {
 	SetNotInterested(ctx context.Context, id int64, value bool) error
 	UpdateReadableContent(ctx context.Context, id int64, content string) error
 	MarkAllAsRead(ctx context.Context, feedID *int64, folderID *int64, contentType *string) error
+	// MarkAllAsReadScoped 按列表筛选口径（星标 / 已静音 / 订阅 / 文件夹子树 / 内容类型）把命中的未读标已读。
+	// 星标视图包含被规则静音的条目（IncludeMuted）；已折叠条目仍按默认排除。
+	MarkAllAsReadScoped(ctx context.Context, filter EntryListFilter) error
 	GetAllUnreadCounts(ctx context.Context) ([]UnreadCount, error)
 	// GetStarredCount 星标总数；contentType 非 nil 时只数该内容类型（侧栏两档星标各要一个数）。
 	GetStarredCount(ctx context.Context, contentType *string) (int, error)
@@ -760,6 +763,39 @@ func (r *entryRepository) UpdateManyReadStatus(ctx context.Context, ids []int64,
 		`UPDATE entries SET `+sets+` WHERE id IN (`+strings.Join(placeholders, ",")+")",
 		args...,
 	)
+	return err
+}
+
+// MarkAllAsReadScoped 按列表筛选口径把命中的未读标已读（星标 / 已静音 / 订阅 / 文件夹子树 / 内容类型）。
+// 只更新 read = 0 的条目；星标视图沿用列表口径包含被规则静音的条目，已折叠条目默认排除。
+func (r *entryRepository) MarkAllAsReadScoped(ctx context.Context, filter EntryListFilter) error {
+	now := formatTime(time.Now())
+	query := `UPDATE entries SET read = 1, updated_at = ? WHERE read = 0`
+	args := []interface{}{now}
+	if filter.FolderID != nil {
+		query += ` AND feed_id IN (SELECT id FROM feeds WHERE folder_id IN (` + folderSubtreeSQLFor(1) + `))`
+		args = append(args, *filter.FolderID)
+	}
+	if filter.ContentType != nil {
+		query += ` AND feed_id IN (SELECT id FROM feeds WHERE type = ?)`
+		args = append(args, *filter.ContentType)
+	}
+	if filter.FeedID != nil {
+		query += ` AND feed_id = ?`
+		args = append(args, *filter.FeedID)
+	}
+	if filter.StarredOnly {
+		query += ` AND starred = 1`
+	}
+	if filter.MutedOnly {
+		query += ` AND muted = 1`
+	} else if !filter.IncludeMuted {
+		query += ` AND muted = 0`
+	}
+	if !filter.IncludeFolded {
+		query += ` AND folded = 0`
+	}
+	_, err := r.db.ExecContext(ctx, query, args...)
 	return err
 }
 

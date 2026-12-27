@@ -121,6 +121,15 @@ func (d *Core) HelperLogs(ctx context.Context) (core.HelperLogs, error) {
 	return core.HelperLogs{}, ErrNoHelper
 }
 
+// SetSystemProxy asks the Linker Helper to set or clear the system proxy,
+// whichever core is in use.
+func (d *Core) SetSystemProxy(ctx context.Context, on bool, host string, port int) error {
+	if r, ok := d.Remote.(core.SystemProxySetter); ok {
+		return r.SetSystemProxy(ctx, on, host, port)
+	}
+	return ErrNoHelper
+}
+
 // HelperReady reports whether the helper answers now.
 func (d *Core) HelperReady(ctx context.Context) bool {
 	return d.Remote != nil && d.Remote.Ping(ctx) == nil
@@ -308,6 +317,20 @@ func (d *Core) ClosedConnections(since uint64) ([]core.Connection, uint64, error
 		return h.ClosedConnections(since)
 	}
 	return nil, since, core.ErrNotRunning
+}
+
+// ResetNetwork implements core.NetworkResetter for the current core. A core
+// that cannot (the Linker Helper's) closes every connection instead: the
+// part that matters most after a sleep.
+func (d *Core) ResetNetwork() error {
+	cur := d.cur()
+	if r, ok := cur.(core.NetworkResetter); ok {
+		return r.ResetNetwork()
+	}
+	if s, ok := cur.(core.Stats); ok {
+		return s.CloseConnection("")
+	}
+	return core.ErrNotRunning
 }
 
 func (d *Core) CloseConnection(id string) error {

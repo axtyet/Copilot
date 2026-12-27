@@ -190,8 +190,10 @@ struct BiliPlayerView: View {
             holdCurrentFrameForSeek: holdCurrentFrameForSeek, prepareUserSeekWarmup: prepareUserSeekWarmupIfNeeded,
             resetPreparedScrubProgress: { lastPreparedScrubProgress = -1 }).context
         let state = BiliPlayerViewRenderState(context: context.renderContext, verticalSizeClass: verticalSizeClass)
-        let surface = BiliPlayerViewContent(context: context.renderContext, renderState: state)
-            .environment(\.playerNativeControlMetrics, state.controlMetrics)
+        let surface = BiliPlayerViewContent(
+            context: context.renderContext, renderState: state,
+            hidesLockedSpeedBoostIndicator: libraryStore.hidesLockedSpeedBoostIndicator
+        ).environment(\.playerNativeControlMetrics, state.controlMetrics)
         hostedSurface(surface).biliPlayerLifecycle(
                 isFullscreenActive: configuration.isFullscreenActive, presentation: configuration.presentation,
                 isLayoutTransitioning: configuration.isLayoutTransitioning,
@@ -252,6 +254,7 @@ private struct BiliPlayerViewContent: View {
     @Environment(\.colorScheme) private var inheritedColorScheme
     let context: BiliPlayerViewRenderContext
     let renderState: BiliPlayerViewRenderState
+    let hidesLockedSpeedBoostIndicator: Bool
     @State private var isMoreControlsPresented = false
     @State private var showsRateChoices = false
     @StateObject private var screenLockModel = PlayerFullscreenScreenLockModel()
@@ -263,6 +266,7 @@ private struct BiliPlayerViewContent: View {
                 .zIndex(0)
             BiliPlayerSurfaceOverlayLayer(
                 state: state, speedBoostModel: context.speedBoostModel, seekPreviewModel: context.seekPreviewModel,
+                hidesLockedSpeedBoostIndicator: hidesLockedSpeedBoostIndicator,
                 onUnlockSpeedBoost: renderState.speedBoostActions.unlock)
             BiliPlayerControlsOverlayLayer(state: state, playbackControls: AnyView(playbackControls),
                 scrubState: context.seekPreviewModel.scrubState)
@@ -279,6 +283,9 @@ private struct BiliPlayerViewContent: View {
             .onReceive(context.viewModel.$isFullscreenScreenLocked.removeDuplicates()) { locked in
                 if isScreenLocked != locked { isScreenLocked = locked }
                 if !locked { screenLockModel.reset() }
+            }
+            .onReceive(context.viewModel.$playbackRate.removeDuplicates()) { rate in
+                context.speedBoostModel.clearLockedStateIfRateChangedManually(to: rate)
             }
             .onChange(of: context.configuration.isFullscreenActive) { _, active in
                 if !active { resetFullscreenScreenLock() }
@@ -356,7 +363,9 @@ private struct BiliPlayerViewContent: View {
             showsRateChoices = false
             isMoreControlsPresented = true
         } label: {
-            Image(systemName: "gear").font(.system(size: metrics.iconSize + 3, weight: .semibold))
+            Image(systemName: "gear")
+                .font(.system(size: PlayerControlIcon.pointSize("gear", base: metrics.iconSize), weight: .semibold))
+                .imageScale(.medium)
                 .foregroundStyle(.white).frame(width: metrics.controlHeight, height: metrics.controlHeight)
         }.biliPlayerCompactGlassCircle(metrics: metrics).accessibilityLabel("更多播放设置")
             .accessibilityIdentifier("ui.player.more")
@@ -391,12 +400,23 @@ private struct BiliPlayerViewContent: View {
 private struct BiliPlayerMoreControlsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appThemeTintColor) private var appTintColor
-    @EnvironmentObject private var libraryStore: LibraryStore
+    @Environment(LibraryStore.self) private var libraryStore
     @AppStorage(PlaybackRecoveryTestSettings.showsPlayerMenuEntryKey) private var showsRecoveryTestEntry = false
     @AppStorage(PlaybackDeveloperMenuPolicy.showsPlayerDebugEntriesKey) private var showsPlayerDebugEntries = false
     @ObservedObject var viewModel: PlayerStateViewModel
+    @ObservedObject private var diagnosticsStore: PlayerDiagnosticsStore
     let configuration: BiliPlayerViewConfiguration
     @Binding var showsRateChoices: Bool
+    init(
+        viewModel: PlayerStateViewModel,
+        configuration: BiliPlayerViewConfiguration,
+        showsRateChoices: Binding<Bool>
+    ) {
+        self.viewModel = viewModel
+        self._diagnosticsStore = ObservedObject(wrappedValue: viewModel.diagnosticsStore)
+        self.configuration = configuration
+        self._showsRateChoices = showsRateChoices
+    }
     var body: some View {
         NavigationStack {
             List {
@@ -507,14 +527,14 @@ private struct BiliPlayerMoreControlsSheet: View {
         }.appNativeNonVideoSheetSizing(kind: .shortContent, wideSizing: .form)
     }
     private var decodeTitle: String {
-        let diagnostics = viewModel.engineDiagnostics
+        let diagnostics = diagnosticsStore.engineDiagnostics
         var parts = [diagnostics.decodePath.title]
         if diagnostics.hardwareDecodeRequested { parts.append("硬解") }
         if let compat = diagnostics.isHardwareDecodeCompatible { parts.append(compat ? "硬解兼容" : "硬解不兼容") }
         return parts.joined(separator: " · ")
     }
     private var videoFormatTitle: String {
-        let diagnostics = viewModel.engineDiagnostics
+        let diagnostics = diagnosticsStore.engineDiagnostics
         let codecName = diagnostics.codec.flatMap { codec -> String? in
             guard !codec.isEmpty else { return nil }
             switch codec.uppercased() {

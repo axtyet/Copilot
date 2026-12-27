@@ -3,9 +3,9 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { ArrowRight, ChevronRight, Layers, Pause, Play, Radio, Sparkles, Split, X } from "lucide-react";
 import { collapseRequests, matchQuery, parseQuery } from "../requests";
 import { api, type Request } from "../api";
-import { useApp } from "../state";
+import { askRules, useApp } from "../state";
 import { chain, type T, useT } from "../i18n";
-import { age, bytes, siteOf, speed } from "../format";
+import { age, bytes, isIP, processRuleName, siteOf, speed } from "../format";
 import { Empty, PageHeader, PageLoad, Segmented, usePoll, useToast } from "../components/ui";
 import { ActiveFilters, count, FilterChips, FilterPopover, FilterSection, FilterSummary, SearchToggle, useDebounced, useStored } from "../components/filters";
 import { RouteDialog } from "../components/RouteDialog";
@@ -64,8 +64,6 @@ function duration(r: Request) {
   return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
 }
 
-const isIP = (h: string) => !h || /^[\d.]+$/.test(h) || h.includes(":");
-
 const recent = () => api.requests({ limit: 1000 });
 const STATES = ["all", "active", "closed", "failed"];
 const STATE_LABEL = { active: "req.active", closed: "req.closed", failed: "req.failed" } as const;
@@ -96,9 +94,18 @@ export default function Requests() {
   const [q, setQ] = useStored("linker.req.q", "");
   const qd = useDebounced(q);
   const [state, setState] = useStored("linker.req.state", "all", (v) => STATES.includes(v));
-  const [app, setApp] = useStored("linker.req.app", "all");
+  const [app, storeApp] = useStored("linker.req.app", "all");
   const [line, setLine] = useStored("linker.req.line", "all");
   const [rule, setRule] = useStored("linker.req.rule", "all");
+  // An app opened from By app shows its connections; without the app filter
+  // again, however it was cleared, the page goes back to By app.
+  const [fromApps, setFromApps] = useStored("linker.req.fromApps", "off", (v) => v === "on" || v === "off");
+  const chooseView = (v: string) => (setFromApps("off"), setView(v));
+  const openApp = (a: string) => (storeApp(a), setView("list"), setFromApps("on"));
+  const setApp = (a: string) => {
+    storeApp(a);
+    if (a === "all" && fromApps === "on") chooseView("apps");
+  };
   const [sel, setSel] = useState<string>();
   const [routeFirst, setRouteFirst] = useState(false);
   const [routing, setRouting] = useState<Request>();
@@ -167,7 +174,7 @@ export default function Requests() {
         <Segmented
           compact
           value={view as "list" | "apps"}
-          onChange={setView}
+          onChange={chooseView}
           options={[
             { value: "list", label: t("req.viewList") },
             { value: "apps", label: t("req.viewApps") },
@@ -232,7 +239,7 @@ export default function Requests() {
           {!data ? (
             <PageLoad error={error} onRetry={reload} />
           ) : view === "apps" && matched.length > 0 ? (
-            <AppList rows={matched} sort={appSort as "speed" | "total"} onSort={setAppSort} onPick={(a) => (setApp(a), setView("list"))} />
+            <AppList rows={matched} sort={appSort as "speed" | "total"} onSort={setAppSort} onPick={openApp} />
           ) : rows.length === 0 ? (
             <Empty icon={<Radio size={28} />} title={all.length ? t("req.noMatch") : t("req.empty")}>
               {all.length ? t("req.noMatchHint") : running ? t("req.emptyOn") : t("req.emptyOff")}
@@ -511,6 +518,13 @@ function Detail({
           <span className="inline-flex flex-wrap items-center gap-1.5">
             <span className="font-mono">{r.rule}</span>
             <LayerTag layer={r.layer} t={t} />
+            <button
+              className="rounded text-[12px] text-accent2 hover:underline"
+              onClick={() => askRules({ host: r.host || r.dest_ip || "", app: processRuleName(r.process), port: Number(r.dest_port) || undefined, ip: r.dest_ip })}
+              data-why
+            >
+              {t("req.why")}
+            </button>
           </span>,
         )}
         {field(t("req.state"), r.active ? t("req.openFor", { d: duration(r) }) : t("req.closedAfter", { d: duration(r) }))}

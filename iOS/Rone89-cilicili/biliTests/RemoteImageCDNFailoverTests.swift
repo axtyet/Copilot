@@ -1,5 +1,6 @@
 import UIKit
 import XCTest
+import os
 
 @testable import bili
 
@@ -158,6 +159,87 @@ final class RemoteImageCDNFailoverTests: XCTestCase {
         cache.clear()
         cache.resetDiagnostics()
     }
+    func testRemoteImageCDNHealthMemoryConcurrentReadWriteMatchesTotals() async throws {
+        let memory = RemoteImageCDNHealthMemory(failureTTL: 30, failureThreshold: 2)
+        let originalURL = try XCTUnwrap(URL(string: "https://i0.hdslb.com/bfs/archive/concurrent.jpg"))
+        let switchedURL = try XCTUnwrap(URL(string: "https://i1.hdslb.com/bfs/archive/concurrent.jpg"))
+        let workers = 20
+        let iterationsPerWorker = 50
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<workers {
+                group.addTask {
+                    let now = Date()
+                    for step in 0..<iterationsPerWorker {
+                        let target = step.isMultiple(of: 2) ? originalURL : switchedURL
+                        memory.recordRequest(for: target, originalURL: originalURL)
+                        memory.recordSuccess(for: target)
+                        memory.recordTransientFailure(for: target, now: now)
+                        memory.recordHTTPFailure(for: target)
+                        memory.recordDecodeFailure(for: target)
+                        memory.recordOtherFailure(for: target)
+                        memory.recordCancellation(for: target)
+                        let candidates = memory.orderedCandidates(for: [originalURL], now: now)
+                        XCTAssertEqual(candidates.count, 3)
+                        _ = memory.diagnostics(now: now)
+                    }
+                }
+            }
+        }
+        let expected = workers * iterationsPerWorker
+        let snapshot = memory.diagnostics()
+        XCTAssertEqual(snapshot.requestCount, expected)
+        XCTAssertEqual(snapshot.successCount, expected)
+        XCTAssertEqual(snapshot.transientFailureCount, expected)
+        XCTAssertEqual(snapshot.httpFailureCount, expected)
+        XCTAssertEqual(snapshot.decodeFailureCount, expected)
+        XCTAssertEqual(snapshot.otherFailureCount, expected)
+        XCTAssertEqual(snapshot.cancellationCount, expected)
+        XCTAssertEqual(snapshot.automaticSwitchCount, expected / 2)
+        XCTAssertEqual(snapshot.hosts.reduce(0) { $0 + $1.requestCount }, expected)
+    }
+    func testForcedReloadRetainsOriginalWaiterAndSharesConcurrentReloads() async throws {
+        let url = try XCTUnwrap(URL(string: "https://fixture.invalid/overlap.png"))
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        let delivery = DispatchQueue(label: "test.image.delivery")
+        delivery.suspend()
+        StubDelayedImageURLProtocol.setPayload(png, delivery: delivery)
+        defer { StubDelayedImageURLProtocol.setPayload(Data()) }
+        let cache = RemoteImageCache(sessionFactory: {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.urlCache = nil
+            configuration.protocolClasses = [StubDelayedImageURLProtocol.self]
+            return URLSession(configuration: configuration)
+        })
+        let completed = expectation(description: "All callers receive the refreshed image")
+        completed.expectedFulfillmentCount = 3
+        func load(_ policy: RemoteImageCachePolicy) {
+            Task {
+                let image = await cache.load(url: url, scale: 1, cachePolicy: policy)
+                XCTAssertNotNil(image)
+                completed.fulfill()
+            }
+        }
+        load(.standard)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while await cache.statistics().loadTaskCount == 0, ContinuousClock.now < deadline { await Task.yield() }
+        load(.reloadIgnoringLocalCacheData)
+        load(.reloadIgnoringLocalCacheData)
+        var stats = await cache.statistics()
+        while stats.loadTaskCount + stats.inFlightReuseCount < 3, ContinuousClock.now < deadline {
+            await Task.yield()
+            stats = await cache.statistics()
+        }
+        delivery.resume()
+        XCTAssertEqual(stats.loadTaskCount, 2)
+        XCTAssertEqual(stats.inFlightReuseCount, 1)
+        await fulfillment(of: [completed], timeout: 3)
+        let final = await cache.statistics()
+        XCTAssertEqual(final.inFlightCount, 0)
+    }
+
     func testConcurrentLoadsPrefetchCancellationsAndPathChangeRefreshStayActorIsolated() async throws {
         let pngData = try XCTUnwrap(
             UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { context in
@@ -229,31 +311,24 @@ final class RemoteImageCDNFailoverTests: XCTestCase {
 }
 
 private final class StubDelayedImageURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let payloadLock = NSLock()
-    private static var storedPayload = Data()
+    private static let fixture = OSAllocatedUnfairLock(
+        initialState: (payload: Data(), delivery: DispatchQueue.global(qos: .userInitiated)))
     private let stateLock = NSLock()
     private var workItem: DispatchWorkItem?
     private var isStopped = false
-    static func setPayload(_ data: Data) {
-        payloadLock.lock()
-        storedPayload = data
-        payloadLock.unlock()
-    }
-    private static func currentPayload() -> Data {
-        payloadLock.lock()
-        defer { payloadLock.unlock() }
-        return storedPayload
+    static func setPayload(_ data: Data, delivery: DispatchQueue = .global(qos: .userInitiated)) {
+        fixture.withLock { $0 = (data, delivery) }
     }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
+        let (payload, delivery) = Self.fixture.withLock { $0 }
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.stateLock.lock()
             let stopped = self.isStopped
             self.stateLock.unlock()
             guard !stopped, let url = self.request.url else { return }
-            let payload = Self.currentPayload()
             guard
                 let response = HTTPURLResponse(
                     url: url, statusCode: 200, httpVersion: "HTTP/1.1",
@@ -271,7 +346,7 @@ private final class StubDelayedImageURLProtocol: URLProtocol, @unchecked Sendabl
         let stopped = isStopped
         stateLock.unlock()
         guard !stopped else { return }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(2), execute: item)
+        delivery.asyncAfter(deadline: .now() + .milliseconds(2), execute: item)
     }
     override func stopLoading() {
         stateLock.lock()

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"krss/backend/internal/handler"
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	repomock "krss/backend/internal/repository/mock"
 	"krss/backend/internal/service"
 	svcmock "krss/backend/internal/service/mock"

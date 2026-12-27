@@ -35,6 +35,9 @@ import (
 type Core struct {
 	mu  sync.Mutex
 	box *box.Box
+	// tunRelease drops this core's hold on the computer-wide enhanced
+	// mode mark (tunmark), while a box with a TUN inbound runs.
+	tunRelease func()
 	// pending is the box CheckRules built last, for Start (prepared).
 	pmu     sync.Mutex
 	pending *prepared
@@ -296,9 +299,21 @@ func (c *Core) startLocked(rest, same []byte, lims map[string]core.Limit) error 
 		opts   option.Options
 		b      *box.Box
 	)
+	// release drops the enhanced mode mark taken for the new box, unless
+	// the box starts and keeps it.
+	release := func() {}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	if p := c.takePrepared(same); p != nil {
 		// Checked just now (CheckRules): start the box that check built.
 		// A box binds its ports when it starts, not when it is built.
+		if release, err = holdTUN(p.opts); err != nil {
+			_ = discard(p.ctx, p.box, p.cancel)
+			return err // the running box keeps running
+		}
 		c.stopLocked()
 		ctx, cancel, opts, b = p.ctx, p.cancel, p.opts, p.box
 	} else {
@@ -307,6 +322,11 @@ func (c *Core) startLocked(rest, same []byte, lims map[string]core.Limit) error 
 		if err != nil {
 			cancel()
 			return fmt.Errorf("sing-box config: %w", err)
+		}
+		// Before the running box stops: refused, it keeps running.
+		if release, err = holdTUN(opts); err != nil {
+			cancel()
+			return err
 		}
 		// Listeners must be released before the new box binds the same ports.
 		c.stopLocked()
@@ -354,6 +374,7 @@ func (c *Core) startLocked(rest, same []byte, lims map[string]core.Limit) error 
 		return fmt.Errorf("sing-box start: %w", err)
 	}
 	c.owner = owner
+	c.tunRelease, release = release, func() {}
 	c.box, c.cancel, c.ctrl, c.totals, c.closed, c.ctx, c.notes = b, cancel, controllerFrom(opts), totals, closed, ctx, notes
 	c.runConfig, c.runLimits = same, lims
 	return nil
@@ -373,6 +394,10 @@ func (c *Core) stopLocked() error {
 	err := c.box.Close()
 	c.owner.Close()
 	c.cancel()
+	if c.tunRelease != nil {
+		c.tunRelease()
+		c.tunRelease = nil
+	}
 	c.owner = nil
 	c.box, c.cancel, c.ctrl, c.runConfig, c.runLimits = nil, nil, nil, nil, nil
 	return err
@@ -563,4 +588,35 @@ func (c *Core) Test(ctx context.Context, names []string, url string, timeout tim
 	wg.Wait()
 	c.recordSpeedTest(ctx, b, out)
 	return out, nil
+}
+
+// ResetNetwork implements core.NetworkResetter: what sing-box does when the
+// default interface changes (close every connection, tell the outbounds,
+// reset the DNS transports and HTTP clients), and it clears the DNS cache,
+// which sing-box keeps across such a change.
+func (c *Core) ResetNetwork() error {
+	c.mu.Lock()
+	b, ctx := c.box, c.ctx
+	c.mu.Unlock()
+	if b == nil {
+		return core.ErrNotRunning
+	}
+	b.Network().ResetNetwork(ctx)
+	if r := service.FromContext[adapter.DNSRouter](ctx); r != nil {
+		r.ClearCache()
+	}
+	return nil
+}
+
+// holdTUN takes the computer-wide enhanced mode mark when opts has a TUN
+// inbound (tunHold: tunmark on Windows, nothing elsewhere): refused with core.ErrTUNOtherAccount
+// while another process, another account's Linker or Helper, runs
+// enhanced mode.
+func holdTUN(opts option.Options) (func(), error) {
+	for _, in := range opts.Inbounds {
+		if in.Type == C.TypeTun {
+			return tunHold()
+		}
+	}
+	return func() {}, nil
 }

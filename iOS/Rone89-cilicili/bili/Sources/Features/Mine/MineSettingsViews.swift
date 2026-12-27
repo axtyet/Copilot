@@ -163,7 +163,10 @@ struct MineSettingsToggle: View {
         self.info = info
         self._isOn = isOn
     }
-    init(_ title: String, info: String? = nil, get: @escaping () -> Bool, set: @escaping (Bool) -> Void) {
+    init(
+        _ title: String, info: String? = nil, get: @escaping @MainActor () -> Bool,
+        set: @escaping @MainActor (Bool) -> Void
+    ) {
         self.init(title, info: info, isOn: Binding(get: get, set: set))
     }
     var body: some View { Toggle(isOn: $isOn) { MineSettingsLabel(title, info: info) } }
@@ -175,8 +178,8 @@ struct MineSettingsMenuPicker<SelectionValue: Hashable, Content: View>: View {
     @Binding var selection: SelectionValue
     @ViewBuilder let content: () -> Content
     init(
-        _ title: String, info: String? = nil, get: @escaping () -> SelectionValue,
-        set: @escaping (SelectionValue) -> Void, @ViewBuilder content: @escaping () -> Content
+        _ title: String, info: String? = nil, get: @escaping @MainActor () -> SelectionValue,
+        set: @escaping @MainActor (SelectionValue) -> Void, @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = title
         self.info = info
@@ -226,7 +229,7 @@ struct MinePlaybackPreferenceChip: View {
 }
 
 struct MineInterfaceSettingsView: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     var body: some View {
         Form { MineDisplaySettingsSection(libraryStore: libraryStore) }.mineSettingsFormChrome(
             title: "显示与界面", tint: libraryStore.appTintColor)
@@ -234,7 +237,7 @@ struct MineInterfaceSettingsView: View {
 }
 
 struct MineHomeAndSearchSettingsView: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     var body: some View {
         Form {
             MineHomeSettingsSection(libraryStore: libraryStore)
@@ -247,7 +250,7 @@ struct MineHomeAndSearchSettingsView: View {
 }
 
 struct MineDetailAndCommentSettingsView: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     var body: some View {
         Form { MineDetailAndCommentSettingsSection(libraryStore: libraryStore) }.mineSettingsFormChrome(
             title: "详情页与评论", tint: libraryStore.appTintColor)
@@ -267,7 +270,7 @@ struct MineDisplaySettingsSection: View {
     @Environment(\.isDuoUnfoldedInnerDisplay) private var isDuoUnfoldedInnerDisplay
     @Environment(\.isDuoFoldedCoverDisplay) private var isDuoFoldedCoverDisplay
     @AppStorage(PlaybackDeveloperMenuPolicy.showsPlayerDebugEntriesKey) private var showsDeveloperDebugEntries = false
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     var body: some View {
         Section("外观与主题") {
             MineSettingsMenuPicker(
@@ -432,7 +435,7 @@ nonisolated enum SettingsResetStatePolicy {
 }
 
 struct RootTabSettingsView: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @Environment(\.editMode) private var editMode
     private var visibleTabs: [AppTab] { libraryStore.visibleRootTabs }
     private var reorderableVisibleTabs: [AppTab] { visibleTabs.filter(\.canReorderInRootTabBar) }
@@ -523,7 +526,7 @@ struct RootTabSettingsView: View {
 }
 
 struct MineDetailAndCommentSettingsSection: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @AppStorage(CommentInteractionSettings.longPressActionsEnabledKey) private var commentLongPressActionsEnabled =
         false
     var body: some View {
@@ -621,7 +624,7 @@ nonisolated enum ThemeColorSettingsPolicy {
 }
 
 private struct MineAppIconControl: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @Environment(\.colorScheme) private var colorScheme
 
     private let styleColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 4)
@@ -687,7 +690,7 @@ private struct MineAppIconControl: View {
 }
 
 private struct MineThemeColorControl: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @State private var selectionMode: ThemeColorSelectionMode = .tone
     @State private var tintHexDraft = ""
     @Environment(\.colorScheme) private var colorScheme
@@ -836,7 +839,7 @@ struct MineHomeSettingsSection: View {
     @Environment(\.restrictsHomeFeedLayoutToAdaptiveGrid) private var restrictsHomeFeedLayoutToAdaptiveGrid
     @EnvironmentObject private var homeRecommendDiagnosticsStore: HomeRecommendDiagnosticsStore
     @EnvironmentObject private var sessionStore: SessionStore
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     var body: some View {
         let availableLayouts = AdaptiveLayoutPolicy.availableHomeFeedLayouts(
             restrictsToAdaptiveGrid: restrictsHomeFeedLayoutToAdaptiveGrid)
@@ -865,7 +868,7 @@ struct MineHomeSettingsSection: View {
             ) { ForEach(PortraitFeedStreamSourcePreference.allCases) { source in Text(source.title).tag(source) } }
                 .accessibilityIdentifier("settings.home.portraitFeedStreamSource")
             MineSettingsMenuPicker(
-                "首页视频播放模式", info: HomeVideoPlaybackMode.settingsInfo,
+                "视频播放模式", info: HomeVideoPlaybackMode.settingsInfo,
                 get: { libraryStore.homeVideoPlaybackMode }, set: { libraryStore.setHomeVideoPlaybackMode($0) }
             ) { ForEach(HomeVideoPlaybackMode.allCases) { mode in Text(mode.title).tag(mode) } }
                 .accessibilityIdentifier("settings.home.videoPlaybackMode")
@@ -895,6 +898,15 @@ struct MineHomeSettingsSection: View {
             MineSettingsToggle(
                 "封面显示播放量", get: { libraryStore.showsVideoCoverStats }, set: { libraryStore.setShowsVideoCoverStats($0) }
             ).accessibilityIdentifier("settings.display.videoCoverStats")
+            MineSettingsMenuPicker(
+                "下拉刷新灵敏度", info: NativePullRefreshSensitivity.settingsInfo,
+                get: { libraryStore.nativePullRefreshSensitivity },
+                set: { libraryStore.setNativePullRefreshSensitivity($0) }
+            ) {
+                ForEach(NativePullRefreshSensitivity.allCases) { sensitivity in
+                    Text(sensitivity.title).tag(sensitivity)
+                }
+            }.accessibilityIdentifier("settings.home.pullRefreshSensitivity")
         }
         Section("每日必看") {
             MineSettingsMenuPicker(
@@ -987,7 +999,7 @@ struct MineHomeSettingsSection: View {
 }
 
 struct HomeCustomizationSettingsView: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @Environment(\.editMode) private var editMode
     private var visibleOptions: [HomePageOption] { libraryStore.visibleHomePageOptions }
     private var hiddenOptions: [HomePageOption] {
@@ -1072,7 +1084,7 @@ struct HomeCustomizationSettingsView: View {
 }
 
 struct DynamicFeedTabSettingsView: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @Environment(\.editMode) private var editMode
     private var visibleKinds: [DynamicFeedKind] { libraryStore.visibleDynamicFeedKinds }
     private var hiddenKinds: [DynamicFeedKind] { DynamicFeedKind.defaultOrder.filter { !visibleKinds.contains($0) } }
@@ -1133,7 +1145,7 @@ struct DynamicFeedTabSettingsView: View {
 }
 
 struct DynamicFeedLayoutSettingsView: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     private var visibleModes: [DynamicFeedLayoutMode] { libraryStore.visibleDynamicFeedLayoutModes }
     private var hiddenModes: [DynamicFeedLayoutMode] {
         DynamicFeedLayoutMode.defaultOrder.filter { !visibleModes.contains($0) }
@@ -1198,7 +1210,7 @@ struct DynamicFeedLayoutSettingsView: View {
 }
 
 struct DynamicFeedDefaultLayoutPicker<Label: View>: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @ViewBuilder let label: () -> Label
     var body: some View {
         let modes = libraryStore.visibleDynamicFeedLayoutModes
@@ -1258,7 +1270,7 @@ nonisolated enum MinePrivacyPresentationPolicy {
 }
 
 struct MinePrivacySettingsView: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     var body: some View {
         let summary = MinePrivacyPresentationPolicy.statusSummary(
             incognito: libraryStore.incognitoModeEnabled,
@@ -1305,7 +1317,7 @@ struct MinePrivacySettingsView: View {
 }
 
 struct MineSettingsBackupView: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @State private var exportableEntryCount = SettingsBackupService.exportableEntryCount()
     @State private var localBackupFiles: [LocalBackupFileEntry] = []
     @State private var signingMismatchInfo: (bundleID: String, profileAppID: String)? =

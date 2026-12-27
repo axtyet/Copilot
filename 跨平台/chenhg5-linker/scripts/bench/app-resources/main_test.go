@@ -2,6 +2,9 @@ package main
 
 import (
 	"math"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +51,57 @@ func TestMine(t *testing.T) {
 	got = ids([]procInfo{{pid: 10, ppid: 5, start: 1}, {pid: 12, ppid: 1, start: 3}, {pid: 11, ppid: 1, start: 9}})
 	if len(got) != 2 || got[0] != 10 || got[1] != 12 {
 		t.Fatalf("got %v", got)
+	}
+}
+
+// On macOS a web view's processes are launchd's children: only those with
+// the app's owner are its own, not another program's that start meanwhile.
+func TestMineLeavesOutOtherProgramsWebViews(t *testing.T) {
+	if !detachedWeb {
+		t.Skip("macOS only: elsewhere they are the app's children")
+	}
+	web := "com.apple.WebKit.WebContent"
+	m := &meter{root: 10, before: map[int]bool{1: true}, known: map[int]int64{}}
+	got := m.mine([]procInfo{{pid: 10, ppid: 5, owner: 5}, {pid: 11, ppid: 1, owner: 5, name: web}, {pid: 12, ppid: 1, owner: 40, name: web}})
+	if len(got) != 2 || got[1].pid != 11 {
+		t.Errorf("got %v", got)
+	}
+	// Without owners, every one that came up since counts.
+	if got = m.mine([]procInfo{{pid: 10, ppid: 5}, {pid: 11, ppid: 1, name: web}, {pid: 12, ppid: 1, name: web}}); len(got) != 3 {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestWaitFree(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	closed := make(chan struct{})
+	go func() { time.Sleep(200 * time.Millisecond); close(closed); l.Close() }()
+	waitFree(10*time.Second, addr)
+	select {
+	case <-closed:
+	default:
+		t.Error("returned while the port was still taken")
+	}
+}
+
+// On Windows a file still open cannot be deleted.
+func TestRemoveWorkWaitsForOpenFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(dir, "open"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { time.Sleep(300 * time.Millisecond); f.Close() }()
+	removeWork(dir, 10*time.Second)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("still there: %v", err)
 	}
 }
 
@@ -107,6 +161,16 @@ func TestCompare(t *testing.T) {
 		_, err := compare(bf, run("linux/amd64", "A", map[string][]float64{"home_mem_mb": {300}, "home_cpu_pct": cpu, "open_growth_mb": {0}}), 0.2)
 		if (err != nil) != (bad != "") {
 			t.Errorf("rounds %v: %v", cpu, err)
+		}
+	}
+	// So are the baseline's own rounds: worse means worse than all of them.
+	noisy := &baselineFile{Machines: map[string]*results{}}
+	r := run("darwin/amd64", "A", map[string][]float64{"home_cpu_pct": {24, 10, 11}})
+	noisy.Machines[kind(r.Meta)] = r
+	for bad, cpu := range map[string][]float64{"": {27, 24, 14}, "home_cpu_pct": {31, 30, 40}} {
+		_, err := compare(noisy, run("darwin/amd64", "A", map[string][]float64{"home_cpu_pct": cpu}), 0.2)
+		if (err != nil) != (bad != "") {
+			t.Errorf("noisy baseline, rounds %v: %v", cpu, err)
 		}
 	}
 	if _, err := compare(bf, run("linux/amd64", "A", map[string][]float64{}), 0.2); err == nil {

@@ -98,6 +98,7 @@ struct DiscoverDataMetricsView: View {
                 }
                 .padding(.horizontal, 24)
             }
+            .reservesHomeSwipe()
             .padding(.top, 16)
             if let selected {
                 Text(Self.caption(for: selected))

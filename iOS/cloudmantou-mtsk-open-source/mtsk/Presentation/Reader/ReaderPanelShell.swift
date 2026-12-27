@@ -85,6 +85,10 @@ struct ReaderPanelShell<Content: View>: View {
             guard fitsContentHeight, height > 0, abs(height - measuredContentHeight) > 0.5 else { return }
             measuredContentHeight = height
         }
+        // 下拉关闭时保留拖拽位移直到面板滑出屏幕，重新打开前再复位，避免消失前先弹回原位造成“抽搐”。
+        .onChangeCompat(of: isVisible) { visible in
+            if visible { dragOffset = 0 }
+        }
         .transition(reduceMotion ? .opacity : .offset(y: idealContentHeight + AppControlMetrics.minimumTouchTarget + bottomOffset + safeBottomInset + 32))
     }
 
@@ -100,11 +104,9 @@ struct ReaderPanelShell<Content: View>: View {
                     dragOffset = 0
                     return
                 }
-                let shouldDismiss = value.translation.height > 72
-                    || value.predictedEndTranslation.height > 160
-                if shouldDismiss {
+                if shouldDismissPanel(value) {
                     AppHaptics.light()
-                    dragOffset = 0
+                    // 不立刻清零 dragOffset：面板从当前手指位置继续滑出，关闭动画结束后保持隐藏，下次打开再复位。
                     onClose()
                 } else {
                     withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
@@ -112,6 +114,19 @@ struct ReaderPanelShell<Content: View>: View {
                     }
                 }
             }
+    }
+
+    /// 下拉关闭判定：拖过足够距离，或向下甩动（结合位移与系统按松手速度预测的惯性终点距离）。
+    private func shouldDismissPanel(_ value: DragGesture.Value) -> Bool {
+        let downward = max(0, value.translation.height)
+        let predictedDownward = max(0, value.predictedEndTranslation.height)
+        let flingDistance = max(0, predictedDownward - downward)
+        // 拖拽距离足够：直接关闭
+        if downward >= 64 { return true }
+        // 快速向下甩动：位移不大但惯性预测足够远，也给关闭
+        if downward >= 12 && flingDistance >= 90 { return true }
+        // 兜底：预测终点已经滑出较远距离
+        return predictedDownward >= 150
     }
 
     private func movingPanel<PanelContent: View>(height: CGFloat, @ViewBuilder content: () -> PanelContent) -> some View {

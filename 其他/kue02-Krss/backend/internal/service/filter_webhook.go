@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // webhook 动作的投递细节：出网、异步、幂等性交给下游自己判断。

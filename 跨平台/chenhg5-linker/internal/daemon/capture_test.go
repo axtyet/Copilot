@@ -89,11 +89,17 @@ func TestCapture(t *testing.T) {
 	if c := s.Status().Capture; c != api.CaptureNone {
 		t.Fatalf("another program's proxy: %q", c)
 	}
+	if sp := s.Status().SystemProxy; !sp.Enabled || !sp.Other || sp.Ours() {
+		t.Fatalf("another program's proxy counts as Linker's: %+v", sp)
+	}
 	if _, err := s.SetSystemProxy(api.SystemProxyRequest{Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	if c := s.Status().Capture; c != api.CaptureSystemProxy {
 		t.Fatalf("system proxy on: %q", c)
+	}
+	if sp := s.Status().SystemProxy; !sp.Ours() {
+		t.Fatalf("Linker's own proxy: %+v", sp)
 	}
 	s.mu.Lock()
 	s.prof.TUN = true

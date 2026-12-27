@@ -1,22 +1,23 @@
 /**
- * 沙箱插件的 bridge v1（宿主侧，56-25）。
+ * 沙箱插件的 bridge v2（宿主侧，56-25）。
  *
- * 沙箱 iframe 是 `sandbox="allow-scripts"`、**不给** `allow-same-origin`：它的 origin 是 opaque，
+ * 沙箱 iframe 是 `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"`、**不给** `allow-same-origin`：它的 origin 是 opaque，
  * 拿不到宿主的 DOM / localStorage / cookie，宿主也认不出它的 origin（`event.origin` 恒为 "null"）。
  * 两侧唯一的通道就是 `postMessage` —— 这个文件是宿主那一半：谁能发、发来什么、能不能办、答什么。
  *
- * 协议（`docs/dev/插件模块.md` / 计划 §3.4）：
+ * 协议（`docs/plugins/protocol.md` / 计划 §3.4）：
  *   host→plugin  host:init            {version, pluginId, permissions, locale, theme, entry?, view?}
  *   host→plugin  host:event           {type:"theme", theme, locale}（换肤/换语言，不重跑首屏）
  *   host→plugin  host:data.result     {id, value?, error?}
  *   host→plugin  host:entries.result  {id, entry?, error?}
  *   host→plugin  host:confirm.result  {id, confirmed}
  *   host→plugin  host:net.result      {id, status?, headers?, body?, error?}
- *   host→plugin  host:bili.login.result {id, result?, error?}
- *   host→plugin  host:export.result   {id, error}（v1 不做导出）
+ *   host→plugin  host:credentials.result {id, values?, error?}（values 是该 site 的 {field: 真值}）
+ *   host→plugin  host:export.result   {id, error}（v2 仍不做导出）
  *   plugin→host  plugin:ready | plugin:data.get|set|list|remove | plugin:settings.get|set
+ *                | plugin:credentials.get {id, site} | plugin:credentials.set {id, site, values}
  *                | plugin:entries.get | plugin:ui.toast | plugin:ui.confirm | plugin:navigate
- *                | plugin:net.get | plugin:bili.login.start|poll | plugin:export
+ *                | plugin:net.get | plugin:export
  *
  * 三条硬规矩：
  *   1. **只认自己那个 iframe**：`event.source === frameWindow`，否则整条丢掉（连回执都不发 ——
@@ -26,26 +27,31 @@
  *      导出要 `export`；没有就回 error，**不去打接口**。
  */
 
-import { getEntry } from "@/api";
+import { getEntry, listEntries, listFeeds, listFolders } from "@/api";
 import { showToast } from "@/stores/toast-store";
-import type { Entry } from "@/types/api";
+import type { ContentType, Entry, EntryListParams } from "@/types/api";
 import {
-  createBilibiliLoginQRCode,
-  createZhihuLoginQRCode,
   deletePluginData,
+  fetchPluginCredentials,
   fetchPluginData,
   fetchPluginNet,
   fetchPluginSettings,
   listPluginData,
-  pollBilibiliLoginStatus,
-  pollZhihuLoginStatus,
   putPluginData,
+  savePluginCredential,
   savePluginSettings,
-  type ZhihuLoginQRCode,
 } from "./api";
+import { fetchPluginContributions, invokePluginAction } from "./api";
+import {
+  matchesPanel,
+  normalizeMatch,
+  toPanelSpec,
+} from "./panelSpec";
+import type { PluginPanelEntry } from "./panelSpec";
+import { emitPluginSettingsChanged } from "./settingsEvents";
 
 /** 协议版本：宿主与插件对齐用，插件可以据此提示「你的 SDK 太旧」 */
-export const BRIDGE_VERSION = 1;
+export const BRIDGE_VERSION = 2;
 
 /**
  * 请求超时。插件发来一条请求、宿主这边 10 秒还没办完（后端卡住 / 网络挂住），
@@ -54,10 +60,20 @@ export const BRIDGE_VERSION = 1;
 export const BRIDGE_TIMEOUT_MS = 10_000;
 
 /**
- * 网络代抓的超时（比默认 10s 宽）。评论接口偶尔慢，且后端本身给 15s 整体超时，
- * 两端口径对齐：宿主在 15s 内没拿到就回 `{error:"timeout"}`。
+ * 网络代抓的超时：5 分钟，与后端宿主代抓（pluginNetTimeout）同值。
+ *
+ * 原来的 15s 是按「后端本身给 15s 整体超时」对齐的；后端代抓预算放宽到 5 分钟之后（一次代抓要
+ * 下载最多 40MiB，按 512KiB/s 的慢链路要 ≈80s），这里不能比它短，否则「本来能成」的大包会先在
+ * 宿主这一侧被判超时。仍然是有界超时：宿主在 5 分钟内没拿到就回 `{error:"timeout"}`。
  */
-export const BRIDGE_NET_TIMEOUT_MS = 15_000;
+export const BRIDGE_NET_TIMEOUT_MS = 300_000;
+
+/**
+ * 沙箱插件发起动作直调的超时：5 分钟，与 `invokePluginAction` 内部的长预算同值
+ * （见 src/plugins/api.ts 的 PLUGIN_INVOKE_TIMEOUT_MS）。动作直调可能带大载荷回来，
+ * 外层这圈不能比内层短。
+ */
+export const BRIDGE_INVOKE_TIMEOUT_MS = 300_000;
 
 /**
  * 抄给插件的主题变量。
@@ -182,11 +198,6 @@ export type PluginBridgeOptions = {
    * 不传 = 没有确认能力，一律回 false。
    */
   confirm?: (request: { title: string; body?: string }) => Promise<boolean>;
-  /** 知乎安全验证弹窗：用户完成验证后返回新的二维码；取消返回 null。 */
-  zhihuVerify?: (request: {
-    key: string;
-    redirect?: string;
-  }) => Promise<ZhihuLoginQRCode | null>;
   /** 切视图 / 打开条目；不传 = 忽略（沙箱不能自己改宿主路由） */
   navigate?: (target: { viewId?: string; entryId?: string }) => void;
   /** 请求超时（毫秒），缺省 10s */
@@ -202,6 +213,11 @@ export type PluginBridge = {
   handleMessage: (event: MessageEvent) => void;
   /** 往沙箱发一条消息：初始化用 host:init，换肤/换语言用 host:event */
   post: (type: string, payload: Record<string, unknown>) => void;
+  /**
+   * 主动推送主题（契约 v2 §6.3）：宿主主题变化时由 SandboxFrame 调，发 `host:theme`。
+   * 不传参 = 现读 `<html>` 的 CSS 变量；也可以传入一份显式的 `{变量名:值}` 覆盖。
+   */
+  pushTheme: (theme?: Record<string, string>) => void;
 };
 
 /** 插件请求的 id：协议表把它放在 payload 里，顶层也认（两种写法都见过，别让插件白等） */
@@ -470,7 +486,7 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
           ...(entry?.feedId && Number(entry.feedId) > 0
             ? { feedId: Number(entry.feedId) }
             : {}),
-        }),
+        }, BRIDGE_NET_TIMEOUT_MS),
         BRIDGE_NET_TIMEOUT_MS,
       );
       if (!outcome.ok) {
@@ -556,14 +572,13 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
         return;
       }
       post("host:settings.result", { id, values: outcome.value });
-      // B 站评论面板（iframe）里扫码/保存 Cookie 成功后，宿主播放器不会自动重取流；
-      // 刷新一次让播放器以新 Cookie 换到更高清晰度（iframe 沙箱内无法刷新父页，只能由宿主做）。
-      if (
-        action === "set" &&
-        pluginId === "bilicomments" &&
-        str(payload.key) === "bili_cookie"
-      ) {
-        window.setTimeout(() => window.location.reload(), 600);
+      // 保存成功后广播一次通用「设置变更」事件：需要跟随变化的宿主模块（如播放器换 Cookie）
+      // 自己订阅并按 keys 判断，宿主不再认识具体插件 id（旧逻辑写死 bilicomments 后整页刷新）。
+      if (action === "set") {
+        emitPluginSettingsChanged({
+          pluginId,
+          keys: [str(payload.key)],
+        });
       }
     } catch (error) {
       post("host:settings.result", { id, error: errorMessage(error) });
@@ -571,98 +586,383 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
   }
 
   /**
-   * B 站网页扫码登录（评论面板里也能直接登录）。
+   * 站点凭证读写（plugin:credentials.get/set）。
    *
-   * 插件 iframe 拿不到宿主 API，也生成不了二维码；由宿主代它调现有扫码接口，
-   * 把 `{url, qrcodeKey, image(data URL)}` 与轮询结果原样回给插件。
-   * 只认 `network` 权限（与评论代抓同一档），没有就不打接口。
+   * 凭证按「站点」存、跨插件共享（契约 v2 §1.2）：插件读自己声明的站点拿到真值去请求站点；
+   * 写只落在 `site.<site>.<field>`，宿主只允许写该插件 manifest.CredentialSites 声明的站点。
+   * 与 plugin:settings 一样要 `settings` 权限（凭证属于设置的一种），没有就回 error、不打接口。
+   * 消息形状（与后端 / SDK owner 对齐，勿改）：
+   *   plugin→host `plugin:credentials.get {id, site}` / `plugin:credentials.set {id, site, values}`；
+   *   host→plugin `host:credentials.result {id, values}`（values 为该 site 的 `{field: 真值}`），失败 `{id, error}`。
    */
-  async function handleBiliLogin(
-    action: "start" | "poll",
+  async function handleCredentials(
+    action: "get" | "set",
     payload: Record<string, unknown>,
     id: string,
   ): Promise<void> {
-    if (!can("network")) {
-      post("host:bili.login.result", {
-        id,
-        error: "permission denied: network",
-      });
+    const reply = (body: {
+      values?: Record<string, string>;
+      error?: string;
+    }) => post("host:credentials.result", { id, ...body });
+
+    if (!can("settings")) {
+      reply({ error: "permission denied: settings" });
+      return;
+    }
+    // 契约 v2 §6.5：site 必须是非空字符串（数字/对象一律拒绝，不 trim 出空串再当站点用）
+    const site = typeof payload.site === "string" ? payload.site.trim() : "";
+    if (!site) {
+      reply({ error: "site is required" });
       return;
     }
     try {
-      const outcome =
-        action === "start"
-          ? await withTimeout(createBilibiliLoginQRCode(), timeoutMs)
-          : await withTimeout(
-              pollBilibiliLoginStatus(str(payload.key)),
-              timeoutMs,
-            );
-      if (!outcome.ok) {
-        post("host:bili.login.result", { id, error: outcome.error });
+      if (action === "get") {
+        const sites = await withTimeout(
+          fetchPluginCredentials(pluginId),
+          timeoutMs,
+        );
+        if (!sites.ok) {
+          reply({ error: sites.error });
+          return;
+        }
+        reply({ values: sites.value[site] ?? {} });
         return;
       }
-      post("host:bili.login.result", { id, result: outcome.value });
+      const values: Record<string, string> = {};
+      const raw = payload.values;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        reply({ error: "values is required" });
+        return;
+      }
+      for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof value === "string") values[key] = value;
+      }
+      const sites = await withTimeout(
+        savePluginCredential(pluginId, site, values),
+        timeoutMs,
+      );
+      if (!sites.ok) {
+        reply({ error: sites.error });
+        return;
+      }
+      reply({ values: sites.value[site] ?? {} });
+      emitPluginSettingsChanged({
+        pluginId,
+        keys: Object.keys(values).map((field) => `site.${site}.${field}`),
+      });
     } catch (error) {
-      post("host:bili.login.result", { id, error: errorMessage(error) });
+      reply({ error: errorMessage(error) });
+    }
+  }
+
+  /** 条目查询的过滤条件（契约 v2 §6.5，宽进严出：认不出的键/值一律丢弃，不报错） */
+  type EntryFilter = {
+    types?: string[];
+    feedIds?: number[];
+    unread?: boolean;
+    starred?: boolean;
+    search?: string;
+    sort?: "newest" | "oldest";
+  };
+
+  function normalizeEntryFilter(value: unknown): EntryFilter {
+    const raw =
+      value && typeof value === "object" && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : {};
+    const out: EntryFilter = {};
+    if (Array.isArray(raw.types)) {
+      const types = raw.types
+        .filter((entry): entry is string => typeof entry === "string")
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+      if (types.length) out.types = types;
+    }
+    if (Array.isArray(raw.feedIds)) {
+      const ids: number[] = [];
+      for (const entry of raw.feedIds) {
+        const n = typeof entry === "number" ? entry : Number(entry);
+        if (Number.isFinite(n) && Number.isInteger(n) && n > 0) ids.push(n);
+      }
+      if (ids.length) out.feedIds = ids;
+    }
+    if (typeof raw.unread === "boolean") out.unread = raw.unread;
+    if (typeof raw.starred === "boolean") out.starred = raw.starred;
+    if (typeof raw.search === "string" && raw.search.trim()) {
+      out.search = raw.search.trim();
+    }
+    if (raw.sort === "newest" || raw.sort === "oldest") out.sort = raw.sort;
+    return out;
+  }
+
+  /** 整数夹取：非数字 / NaN 用 fallback，越界夹到 [min,max] */
+  function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+    const n = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    const i = Math.trunc(n);
+    if (i < min) return min;
+    if (i > max) return max;
+    return i;
+  }
+
+  /** 把一条 Entry 投影成「只含身份与展示字段」的白名单对象（正文绝不下发）。 */
+  function projectEntry(entry: Entry): Record<string, unknown> {
+    const out: Record<string, unknown> = {
+      id: entry.id,
+      title: entry.title ?? "",
+      url: entry.url ?? "",
+    };
+    if (entry.feedId) out.feedId = entry.feedId;
+    if (entry.contentType) out.contentType = entry.contentType;
+    const date = entry.publishedAt ?? entry.createdAt;
+    if (date) out.date = date;
+    if (entry.author) out.author = entry.author;
+    const summary = (entry as Entry & { summary?: string }).summary;
+    if (summary) out.summary = summary;
+    if (entry.thumbnailUrl) out.thumbnailUrl = entry.thumbnailUrl;
+    return out;
+  }
+
+  /**
+   * 查一批条目（plugin:entries.query，契约 v2 §6.5）。
+   *
+   * 只回身份与展示字段（`{id,title,url,feedId?,contentType?,date?,author?,summary?,thumbnailUrl?}`），
+   * **绝不下发正文** —— 正文要插件按 entries:full 单独走 plugin:entries.get。
+   * filter 宽进严出：feedIds 数字非法丢弃、types 只留字符串、limit 1..100、offset>=0。
+   */
+  async function handleEntriesQuery(
+    payload: Record<string, unknown>,
+    id: string,
+  ): Promise<void> {
+    const reply = (body: { entries?: unknown[]; error?: string }) =>
+      post("host:entries.query.result", { id, ...body });
+
+    if (!can("entries:read") && !can("entries:full")) {
+      reply({ error: "permission denied: entries:read" });
+      return;
+    }
+    const filter = normalizeEntryFilter(payload.filter);
+    const limit = clampInt(payload.limit, 1, 100, 30);
+    const offset = clampInt(payload.offset, 0, Number.MAX_SAFE_INTEGER, 0);
+
+    try {
+      const params: EntryListParams = { limit, offset };
+      // 单值维度下推给后端；多值维度在后端拿回一页后本地再过滤（后端只接受单值）。
+      if (filter.feedIds && filter.feedIds.length === 1) {
+        params.feedId = String(filter.feedIds[0]);
+      }
+      if (filter.types && filter.types.length === 1) {
+        params.contentType = filter.types[0] as ContentType;
+      }
+      if (filter.unread) params.unreadOnly = true;
+      if (filter.starred) params.starredOnly = true;
+
+      const outcome = await withTimeout(listEntries(params), timeoutMs);
+      if (!outcome.ok) {
+        reply({ error: outcome.error });
+        return;
+      }
+      let entries = outcome.value.entries ?? [];
+      if (filter.feedIds && filter.feedIds.length > 1) {
+        const wanted = new Set(filter.feedIds.map((n) => String(n)));
+        entries = entries.filter((entry) => wanted.has(String(entry.feedId)));
+      }
+      if (filter.types && filter.types.length > 1) {
+        const wanted = new Set(filter.types);
+        entries = entries.filter(
+          (entry) => Boolean(entry.contentType) && wanted.has(entry.contentType as string),
+        );
+      }
+      if (filter.search) {
+        const needle = filter.search.toLowerCase();
+        entries = entries.filter((entry) =>
+          [entry.title, entry.author, entry.url].some(
+            (field) => typeof field === "string" && field.toLowerCase().includes(needle),
+          ),
+        );
+      }
+      if (filter.sort === "oldest") entries = [...entries].reverse();
+      reply({ entries: entries.map(projectEntry) });
+    } catch (error) {
+      reply({ error: errorMessage(error) });
     }
   }
 
   /**
-   * 知乎网页扫码登录（知乎评论面板里也能直接登录）。
-   *
-   * 与 B 站同构：宿主代插件调扫码接口，把 `{url, qrcodeKey, image(data URL)}`
-   * 与轮询结果原样回给插件。只认 `network` 权限（与评论代抓同一档），没有就不打接口。
+   * 列订阅源（plugin:feeds.list，契约 v2 §6.5）：只回身份与展示字段，
+   * 不含凭证 / 代理配置等敏感信息。需要 `feeds:read` 或 `feeds:write`。
    */
-  async function handleZhihuLogin(
-    action: "start" | "poll" | "verify",
-    payload: Record<string, unknown>,
-    id: string,
-  ): Promise<void> {
-    if (!can("network")) {
-      post("host:zhihu.login.result", {
-        id,
-        error: "permission denied: network",
-      });
+  async function handleFeedsList(id: string): Promise<void> {
+    const reply = (body: { feeds?: unknown[]; error?: string }) =>
+      post("host:feeds.result", { id, ...body });
+
+    if (!can("feeds:read") && !can("feeds:write")) {
+      reply({ error: "permission denied" });
       return;
     }
     try {
-      if (action === "verify") {
-        const key = str(payload.key);
-        const redirect = str(payload.redirect) || undefined;
-        if (!key) {
-          post("host:zhihu.login.result", { id, error: "key is required" });
-          return;
-        }
-        if (!options.zhihuVerify) {
-          post("host:zhihu.login.result", {
-            id,
-            error: "zhihu verification is not available",
-          });
-          return;
-        }
-        const result = await options.zhihuVerify({ key, redirect });
-        if (!result) {
-          post("host:zhihu.login.result", {
-            id,
-            error: "已取消安全验证",
-          });
-          return;
-        }
-        post("host:zhihu.login.result", { id, result });
-        return;
-      }
-      const outcome =
-        action === "start"
-          ? await withTimeout(createZhihuLoginQRCode(), timeoutMs)
-          : await withTimeout(pollZhihuLoginStatus(str(payload.key)), timeoutMs);
+      const outcome = await withTimeout(
+        Promise.all([listFeeds(), listFolders()]),
+        timeoutMs,
+      );
       if (!outcome.ok) {
-        post("host:zhihu.login.result", { id, error: outcome.error });
+        reply({ error: outcome.error });
         return;
       }
-      post("host:zhihu.login.result", { id, result: outcome.value });
+      const [feeds, folders] = outcome.value;
+      const folderName = new Map<string, string>();
+      for (const folder of folders) folderName.set(folder.id, folder.name);
+      reply({
+        feeds: feeds.map((feed) => {
+          const out: Record<string, unknown> = {
+            id: feed.id,
+            title: feed.title,
+            url: feed.url,
+            type: feed.type,
+          };
+          if (feed.folderId) {
+            out.folderId = feed.folderId;
+            const name = folderName.get(feed.folderId);
+            if (name) out.folderTitle = name;
+          }
+          return out;
+        }),
+      });
     } catch (error) {
-      post("host:zhihu.login.result", { id, error: errorMessage(error) });
+      reply({ error: errorMessage(error) });
     }
+  }
+
+  /**
+   * 列某条目上命中的面板（plugin:panels.list，契约 v2 §6.5）。
+   *
+   * 与 `PluginPanel.tsx` 共用同一套归一/匹配（`./panelSpec.ts`）：取 `entry.detail.footer`
+   * 的贡献，归一成 PanelSpec 后按当前条目判命中，按 order 升序返回。
+   */
+  async function handlePanelsList(
+    payload: Record<string, unknown>,
+    id: string,
+  ): Promise<void> {
+    const reply = (body: { panels?: unknown[]; error?: string }) =>
+      post("host:panels.result", { id, ...body });
+
+    if (!can("entries:read") && !can("entries:full")) {
+      reply({ error: "permission denied: entries:read" });
+      return;
+    }
+    // 只认 entryId：payload.id 是请求回执 id，绝不能当条目 id 兜底
+    const entryId = str(payload.entryId);
+    if (!entryId) {
+      reply({ error: "entryId is required" });
+      return;
+    }
+    try {
+      const outcome = await withTimeout(
+        Promise.all([getEntry(entryId), fetchPluginContributions()]),
+        timeoutMs,
+      );
+      if (!outcome.ok) {
+        reply({ error: outcome.error });
+        return;
+      }
+      const [found, surfaces] = outcome.value;
+      const footer = surfaces["entry.detail.footer"] ?? [];
+      const target: PluginPanelEntry = {
+        id: found.id,
+        url: found.url,
+        feedId: found.feedId,
+        contentType: found.contentType ?? undefined,
+      };
+      const panels = footer
+        .filter(
+          (contribution) =>
+            Boolean(contribution.page) &&
+            matchesPanel(normalizeMatch(contribution.matchSpec ?? contribution.match), target),
+        )
+        .map((contribution) => {
+          const spec = toPanelSpec(contribution);
+          return {
+            plugin: contribution.plugin,
+            id: contribution.id,
+            title: spec.title,
+            icon: spec.icon,
+            page: spec.page,
+            order: spec.order ?? 0,
+          };
+        })
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      reply({ panels });
+    } catch (error) {
+      reply({ error: errorMessage(error) });
+    }
+  }
+
+  /**
+   * 调本插件自己声明的动作（plugin:actions.invoke，契约 v2 §6.5）。
+   *
+   * 只允许 actionId 命中「本插件」贡献/设置段声明的动作 id 集合；不在集合里回 unknown action。
+   * 复用 `invokePluginAction`，成功回 `{kind,message}`、失败回 `{error}`。
+   */
+  async function handleActionInvoke(
+    payload: Record<string, unknown>,
+    id: string,
+  ): Promise<void> {
+    const reply = (body: {
+      kind?: string;
+      message?: string;
+      payload?: unknown;
+      error?: string;
+    }) => post("host:actions.result", { id, ...body });
+
+    const actionId = str(payload.actionId);
+    if (!actionId) {
+      reply({ error: "actionId is required" });
+      return;
+    }
+    const rawParams = payload.params;
+    const params =
+      rawParams && typeof rawParams === "object" && !Array.isArray(rawParams)
+        ? (rawParams as Record<string, unknown>)
+        : {};
+    try {
+      const surfacesOutcome = await withTimeout(fetchPluginContributions(), timeoutMs);
+      if (!surfacesOutcome.ok) {
+        reply({ error: surfacesOutcome.error });
+        return;
+      }
+      const ownContributions = Object.values(surfacesOutcome.value)
+        .flat()
+        .filter((contribution) => contribution.plugin === pluginId);
+      const hit = ownContributions.find((contribution) => contribution.action === actionId);
+      if (!hit) {
+        reply({ error: "unknown action" });
+        return;
+      }
+      const outcome = await withTimeout(
+        invokePluginAction(pluginId, actionId, {
+          surface: hit.surface,
+          selection: {},
+          params,
+        }),
+        BRIDGE_INVOKE_TIMEOUT_MS,
+      );
+      if (!outcome.ok) {
+        reply({ error: outcome.error });
+        return;
+      }
+      const result = outcome.value;
+      reply({
+        kind: result.kind ?? "",
+        message: result.message ?? "",
+        payload: result.payload,
+      });
+    } catch (error) {
+      reply({ error: errorMessage(error) });
+    }
+  }
+
+  function pushTheme(theme?: Record<string, string>): void {
+    post("host:theme", { theme: theme ?? getThemeVars() });
   }
 
   function handleMessage(event: MessageEvent): void {
@@ -701,26 +1001,29 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
       case "plugin:settings.set":
         void handleSettings("set", payload, id);
         return;
+      case "plugin:credentials.get":
+        void handleCredentials("get", payload, id);
+        return;
+      case "plugin:credentials.set":
+        void handleCredentials("set", payload, id);
+        return;
       case "plugin:entries.get":
         void handleEntriesGet(payload, id);
         return;
+      case "plugin:entries.query":
+        void handleEntriesQuery(payload, id);
+        return;
+      case "plugin:feeds.list":
+        void handleFeedsList(id);
+        return;
+      case "plugin:panels.list":
+        void handlePanelsList(payload, id);
+        return;
+      case "plugin:actions.invoke":
+        void handleActionInvoke(payload, id);
+        return;
       case "plugin:net.get":
         void handleNet(payload, id);
-        return;
-      case "plugin:bili.login.start":
-        void handleBiliLogin("start", payload, id);
-        return;
-      case "plugin:bili.login.poll":
-        void handleBiliLogin("poll", payload, id);
-        return;
-      case "plugin:zhihu.login.start":
-        void handleZhihuLogin("start", payload, id);
-        return;
-      case "plugin:zhihu.login.poll":
-        void handleZhihuLogin("poll", payload, id);
-        return;
-      case "plugin:zhihu.login.verify":
-        void handleZhihuLogin("verify", payload, id);
         return;
       case "plugin:ui.toast":
         toast(str(payload.message));
@@ -732,11 +1035,11 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
         handleNavigate(payload);
         return;
       case "plugin:export":
-        // v1 不做导出（下载由宿主接管是 56-31 的事）：有权限也回 error，别让插件以为写成功
+        // v2 仍不做导出（下载由宿主接管是 56-31 的事）：有权限也回 error，别让插件以为写成功
         post("host:export.result", {
           id,
           error: can("export")
-            ? "export is not available in bridge v1"
+            ? "export is not available in bridge v2"
             : "permission denied: export",
         });
         return;
@@ -746,5 +1049,5 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
     }
   }
 
-  return { sendInit, sendTheme, handleMessage, post };
+  return { sendInit, sendTheme, handleMessage, post, pushTheme };
 }

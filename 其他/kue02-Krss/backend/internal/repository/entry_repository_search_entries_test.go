@@ -3,12 +3,12 @@ package repository_test
 import (
 	"context"
 	"fmt"
+	"github.com/kue02/krss/sdk/model"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
-	"krss/backend/internal/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/testutil"
 )

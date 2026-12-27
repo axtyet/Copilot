@@ -2,10 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { SyntheticEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { request } from "@/api";
+import { onPluginSettingsChanged } from "@/plugins/settingsEvents";
 import { ArticleVideo } from "@/components/ui/article-video";
+import {
+  useEntryVideoHost,
+  type EntryVideoHost,
+} from "@/components/ui/entry-video-context";
 import { cn } from "@/lib/utils";
 import { resolveMpdBaseUrls } from "@/lib/mpd-base-url";
 import { useVideoPlayerStore } from "@/stores/video-player-store";
+import { VideoStageSlot } from "@/components/video/video-stage";
+import {
+  useVideoStageAvailable,
+} from "@/components/video/video-stage-hooks";
 
 interface BilibiliQualityOption {
   qn: number;
@@ -27,6 +36,8 @@ interface BilibiliPlayResponse {
 interface BiliNativePlayerProps {
   entryUrl: string;
   feedId?: string | number;
+  /** 显式会话条目 id（视频详情页视频使用）；不传则取 EntryVideoContext 宿主条目。 */
+  entryId?: string;
   poster?: string;
   className?: string;
   wide?: boolean;
@@ -83,7 +94,37 @@ type HintState = { url: string; stage: "shown" | "leaving" };
  * 为什么不用官方 iframe：iframe 跑在 bilibili.com 源里，第三方 Cookie 注入不进去，
  * 所以登录态和清晰度都只能靠浏览器自身；这里换直链才能真正用上我们存的 Cookie。
  */
-export function BiliNativePlayer({
+export function BiliNativePlayer(props: BiliNativePlayerProps) {
+  const host = useEntryVideoHost();
+  const stageAvailable = useVideoStageAvailable();
+  const entryId = props.entryId ?? host?.entry.id ?? null;
+  if (!stageAvailable || !entryId) {
+    return <BiliNativePlayerBody {...props} host={host} />;
+  }
+  const role = props.entryId
+    ? "detail"
+    : host?.detail === true
+      ? "embed-detail"
+      : "embed-card";
+  const slotKey = `video:${role}:${entryId}:bili:${props.entryUrl}`;
+  return (
+    <VideoStageSlot slotKey={slotKey} entryId={entryId}>
+      <BiliNativePlayerBody
+        {...props}
+        host={host}
+        entryId={entryId}
+        stageSlotKey={slotKey}
+      />
+    </VideoStageSlot>
+  );
+}
+
+type BiliNativePlayerBodyProps = BiliNativePlayerProps & {
+  host: EntryVideoHost | null;
+  stageSlotKey?: string;
+};
+
+function BiliNativePlayerBody({
   entryUrl,
   feedId,
   poster,
@@ -100,18 +141,45 @@ export function BiliNativePlayer({
   onUserTakeover,
   onDashResolved,
   onSourceResolved,
-}: BiliNativePlayerProps) {
+  entryId: entryIdProp,
+  host,
+  stageSlotKey,
+}: BiliNativePlayerBodyProps) {
   const { t } = useTranslation();
+  // 内嵌宿主上下文：登记会话归属方 entryId，回填 store 时按条目门控（详情路径无上下文，不传即通过）。
+  const hostEntryId = host?.entry.id;
+  const entryId = entryIdProp ?? hostEntryId ?? null;
   const currentTimeRef = useRef(0);
   const playingRef = useRef(false);
   const firstLoadRef = useRef(true);
-  const [autoPlay, setAutoPlay] = useState(Boolean(autoPlayProp));
+  // autoPlay 由外层显式传入（详情 ↔ 小窗恢复）或由加载流程（换清晰度续播）覆盖：
+  // override 只在「产生它的 autoPlay prop 与当前一致」时生效，否则退回当前 prop
+  // （小窗合并回详情时 resumeAt>0 让 prop 变 true，旧 override 自然失效）。
+  // 首次 load 把 override 固定为当时的 prop 值；之后用户暂停再切清晰度时
+  // keepPosition 写入 false 能压过恒为 true 的 prop，保持暂停。
+  const autoPlayPropRef = useRef(Boolean(autoPlayProp));
+  const [autoPlayState, setAutoPlayState] = useState<{
+    prop: boolean;
+    override: boolean | null;
+  }>(() => ({ prop: Boolean(autoPlayProp), override: null }));
+  const override =
+    autoPlayState.prop === Boolean(autoPlayProp) ? autoPlayState.override : null;
+  const autoPlay = override ?? Boolean(autoPlayProp);
   const [data, setData] = useState<BilibiliPlayResponse | null>(null);
   const [qn, setQn] = useState(112);
   const [startAt, setStartAt] = useState(startTime ?? 0);
   const [dashSrc, setDashSrc] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const dashUrlRef = useRef<string | undefined>(undefined);
+
+  // 回调 / 归属镜像：稳定 load 的身份，详情 ↔ 小窗恢复挂载换新 props 时不重新换直链。
+  const onDashResolvedRef = useRef(onDashResolved);
+  const hostEntryIdRef = useRef(hostEntryId);
+  useEffect(() => {
+    onDashResolvedRef.current = onDashResolved;
+    hostEntryIdRef.current = hostEntryId;
+    autoPlayPropRef.current = Boolean(autoPlayProp);
+  });
 
   // 把后端合成的 MPD 文本转成 blob URL 交给 dash-video；仅相对 BaseURL 补 origin，
   // 已是绝对地址的保持原样。
@@ -152,10 +220,19 @@ export function BiliNativePlayer({
     async (nextQn: number, keepPosition: boolean) => {
       if (keepPosition) {
         setStartAt(currentTimeRef.current);
-        setAutoPlay(playingRef.current);
+        setAutoPlayState({
+          prop: autoPlayPropRef.current,
+          override: playingRef.current,
+        });
       } else if (!firstLoadRef.current) {
         setStartAt(0);
-        setAutoPlay(false);
+        setAutoPlayState({ prop: autoPlayPropRef.current, override: false });
+      } else {
+        // 首次 load 把 override 固定为当前 autoPlay prop，后续换清晰度才能独立覆盖。
+        setAutoPlayState({
+          prop: autoPlayPropRef.current,
+          override: autoPlayPropRef.current,
+        });
       }
       // 首次挂载保留传入的 startTime / autoPlay（从小窗合并回详情时续播）。
       firstLoadRef.current = false;
@@ -194,8 +271,13 @@ export function BiliNativePlayer({
               });
               setQn(dash.quality || nextQn);
               setStatus("ready");
-              onDashResolved?.(dash.mpd);
-              useVideoPlayerStore.getState().reportKind("bili-dash");
+              onDashResolvedRef.current?.(dash.mpd);
+              useVideoPlayerStore
+                .getState()
+                .setDash(dash.mpd, hostEntryIdRef.current);
+              useVideoPlayerStore
+                .getState()
+                .reportKind("bili-dash", hostEntryIdRef.current);
               return;
             }
           } catch {
@@ -206,17 +288,35 @@ export function BiliNativePlayer({
         setData(prog);
         setQn(prog.quality || nextQn);
         setStatus("ready");
-        useVideoPlayerStore.getState().reportKind("bili-progressive");
+        useVideoPlayerStore
+          .getState()
+          .reportKind("bili-progressive", hostEntryIdRef.current);
       } catch {
         setStatus("error");
       }
     },
-    [entryUrl, feedId, applyDashMpd, onDashResolved],
+    [entryUrl, feedId, applyDashMpd],
   );
 
   useEffect(() => {
     void load(112, false);
   }, [load]);
+
+  // Cookie 变更后重取流：站点凭证 site.bilibili.cookie（或旧插件键 bili_cookie）一变化，
+  // 就以当前清晰度、保留播放进度重新加载，让新登录的 Cookie 立刻生效。
+  // 这取代了旧逻辑里「bridge 写死 bilicomments + 整页刷新」——播放器自己认识自己依赖的站点键，
+  // 宿主不再需要认识任何插件 id。
+  useEffect(() => {
+    return onPluginSettingsChanged((detail) => {
+      if (
+        detail.keys.some(
+          (key) => key === "site.bilibili.cookie" || key === "bili_cookie",
+        )
+      ) {
+        void load(qn, true);
+      }
+    });
+  }, [load, qn]);
 
   // 卸载时清掉提示相关的计时器，避免在已卸载组件上 setState。
   useEffect(() => {
@@ -265,6 +365,9 @@ export function BiliNativePlayer({
       {data && playableSrc ? (
         <ArticleVideo
           src={playableSrc}
+          entryId={entryId ?? undefined}
+          persist={false}
+          stageSlotKey={stageSlotKey}
           dash={data.dash}
           poster={poster}
           referer="https://www.bilibili.com/"
@@ -304,6 +407,7 @@ export function BiliNativePlayer({
 
       {data && !data.cookieUsed && hint && hint.url === entryUrl ? (
         <div
+          data-bili-hint=""
           className={cn(
             "pointer-events-none absolute bottom-24 left-2 z-20 rounded bg-black/55 px-2 py-1 text-[11px] text-white/80 transition-opacity duration-300",
             hint.stage === "shown" ? "opacity-100" : "opacity-0",

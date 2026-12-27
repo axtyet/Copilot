@@ -118,6 +118,8 @@ struct ComicReaderBootstrapView: View {
     @State private var downloadText: String?
     @State private var downloadTask: Task<Void, Never>?
     @State private var downloadPollTask: Task<Void, Never>?
+    /// 缓存完成文案的自动收尾（到点清空，避免提示常驻）。
+    @State private var downloadStatusDismissTask: Task<Void, Never>?
     @State private var isCatalogPresented = false
     /// 全屏目录转场会话（与在线/本地阅读器共用 `ReaderCatalogSwipeDismissContainer` 状态机）。
     @State private var catalogSession = ReaderCatalogTransitionSession()
@@ -137,6 +139,9 @@ struct ComicReaderBootstrapView: View {
     @State private var sourceToastScopeKey: String?
     /// 书架状态未查清前按「已在书架」处理，避免误弹试看退出提示。
     @State private var isInBookshelf = true
+
+    /// 缓存结束提示的停留时长（完成 / 中断 / 已取消 / 章节未就绪）。
+    private static let downloadResultDisplayDuration: TimeInterval = 3
 
     var bookshelfItem: BookshelfItemViewData?
     var onOpenCatalog: (() -> Void)?
@@ -706,22 +711,22 @@ struct ComicReaderBootstrapView: View {
         guard let vm = viewModel,
               let manifest = vm.currentManifest,
               let bundle = vm.sourceBundle(chapterIndex: vm.currentChapterIndex) else {
-            downloadText = "当前章节尚未加载完成"
+            showDownloadResult("当前章节尚未加载完成")
             return
         }
         downloadTask?.cancel()
-        downloadText = "正在缓存 \(manifest.title)…"
+        showDownloadStatus("正在缓存 \(manifest.title)…")
         downloadTask = Task { @MainActor in
             await container.comicOfflineManager.downloadChapter(manifest: manifest, bundle: bundle)
             guard !Task.isCancelled else { return }
             if await container.comicOfflineManager.isChapterComplete(manifest: manifest, bundle: bundle) {
-                downloadText = "本章已缓存完成"
+                showDownloadResult("本章已缓存完成")
             } else if let progress = await container.comicOfflineManager.progress(
                 bookID: manifest.bookID, chapterIndex: manifest.chapterIndex
             ), progress.failed > 0 {
-                downloadText = "缓存中断：\(progress.done)/\(progress.total)，\(progress.failed) 张失败可重试"
+                showDownloadResult("缓存中断：\(progress.done)/\(progress.total)，\(progress.failed) 张失败可重试")
             } else {
-                downloadText = nil
+                showDownloadStatus(nil)
             }
         }
         // 进度轮询（下载任务独立运行，此处只刷新文案；页面退出时取消轮询，下载继续）。
@@ -735,7 +740,7 @@ struct ComicReaderBootstrapView: View {
                 if let progress = await container.comicOfflineManager.progress(
                     bookID: bookID, chapterIndex: chapterIndex
                 ), await container.comicOfflineManager.isRunning(bookID: bookID, chapterIndex: chapterIndex) {
-                    downloadText = "正在缓存 \(progress.done)/\(progress.total)"
+                    showDownloadStatus("正在缓存 \(progress.done)/\(progress.total)")
                 } else {
                     return
                 }
@@ -751,7 +756,7 @@ struct ComicReaderBootstrapView: View {
         let chapterIndex = manifest.chapterIndex
         Task { @MainActor in
             await container.comicOfflineManager.cancelChapter(bookID: bookID, chapterIndex: chapterIndex)
-            downloadText = "已取消缓存"
+            showDownloadResult("已取消缓存")
         }
     }
 
@@ -760,14 +765,39 @@ struct ComicReaderBootstrapView: View {
               let manifest = vm.currentManifest,
               let bundle = vm.sourceBundle(chapterIndex: vm.currentChapterIndex) else { return }
         downloadTask?.cancel()
-        downloadText = "正在重试失败项…"
+        showDownloadStatus("正在重试失败项…")
         downloadTask = Task { @MainActor in
             await container.comicOfflineManager.retryFailed(manifest: manifest, bundle: bundle)
             if await container.comicOfflineManager.isChapterComplete(manifest: manifest, bundle: bundle) {
-                downloadText = "本章已缓存完成"
+                showDownloadResult("本章已缓存完成")
             } else {
-                downloadText = nil
+                showDownloadStatus(nil)
             }
+        }
+    }
+
+    /// 进行中的缓存状态（进度、重试中）：常驻到下一次状态覆盖，下载没结束提示就先没了反而看不懂。
+    private func showDownloadStatus(_ text: String?) {
+        setDownloadStatus(text, dismissAfter: nil)
+    }
+
+    /// 缓存结束的提示（完成 / 中断 / 已取消 / 章节未就绪）：写完即计时，到时自动收掉。
+    /// 计时挂在装配层状态上，和底栏是否收起无关——菜单没弹出时也在走，
+    /// 再弹出时不会看到早就过期的提示。
+    private func showDownloadResult(_ text: String) {
+        setDownloadStatus(text, dismissAfter: Self.downloadResultDisplayDuration)
+    }
+
+    private func setDownloadStatus(_ text: String?, dismissAfter seconds: TimeInterval?) {
+        downloadStatusDismissTask?.cancel()
+        downloadStatusDismissTask = nil
+        downloadText = text
+        guard let text, let seconds else { return }
+        downloadStatusDismissTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            // 期间被别的状态改写（重新缓存、取消）就不动它。
+            guard !Task.isCancelled, downloadText == text else { return }
+            downloadText = nil
         }
     }
 

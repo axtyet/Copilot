@@ -1,5 +1,6 @@
 import XCTest
 #if canImport(UIKit)
+import SwiftUI
 import UIKit
 @testable import mtsk
 
@@ -768,6 +769,392 @@ final class ReaderScrollModeTests: XCTestCase {
         )
         XCTAssertEqual(gate.receive(ch2Scrolling), .deferWhileScrolling(ch2Scrolling))
         XCTAssertEqual(gate.selectionForFlush(), ch2Scrolling)
+    }
+
+    func testChapterSliceLightweightEquatablePreservesExactSemantics() throws {
+        let shared = makeChapter(index: 1, title: "第一章 相等性", heights: [300, 280])
+        func copy(slices: [MTSKTextSlice]? = nil, heights: [CGFloat]? = nil) -> MTSKReadScrollContainer.ChapterSlice {
+            MTSKReadScrollContainer.ChapterSlice(
+                chapterIndex: shared.chapterIndex,
+                chapterID: shared.chapterID,
+                chapterTitle: shared.chapterTitle,
+                slices: slices ?? shared.slices,
+                heights: heights ?? shared.heights,
+                sourceID: shared.sourceID,
+                chapterURL: shared.chapterURL,
+                titleMediaSource: shared.titleMediaSource,
+                contentRevision: shared.contentRevision
+            )
+        }
+        XCTAssertEqual(shared, copy())
+        let rebuilt = shared.slices.map {
+            MTSKTextSlice(attributedString: NSAttributedString(attributedString: $0.attributedString), sourceUTF16Range: $0.sourceUTF16Range)
+        }
+        XCTAssertEqual(shared, copy(slices: rebuilt))
+        XCTAssertNotEqual(shared, copy(heights: [301, 280]))
+        XCTAssertNotEqual(shared, copy(slices: [makeSlice(text: "不同的正文内容"), shared.slices[1]]))
+    }
+
+    func testRetainedPrecedingChaptersHelperBoundsHistoryAndDropsStaleRevisions() {
+        let chapters = (0...13).map { makeChapter(index: $0, title: "第\($0)章", heights: [300]) }
+
+        // At or below high-water mark (10): keep all preceding chapters with zero trims.
+        let atHighWater = MTSKReaderEngineHostViewController.retainedPrecedingChapters(
+            existing: Array(chapters[0...10]),
+            coreOrdered: [chapters[10], chapters[11], chapters[12]],
+            adjacentCandidates: []
+        )
+        XCTAssertEqual(atHighWater.map(\.chapterIndex), Array(0...9))
+
+        // Above high-water mark (11 preceding): batch-trim down to low-water target (4).
+        let overHighWater = MTSKReaderEngineHostViewController.retainedPrecedingChapters(
+            existing: Array(chapters[0...11]),
+            coreOrdered: [chapters[11], chapters[12], chapters[13]],
+            adjacentCandidates: []
+        )
+        XCTAssertEqual(overHighWater.map(\.chapterIndex), [7, 8, 9, 10])
+
+        // Stops retaining earlier chapters when adjacentCandidates reports a changed revision.
+        let staleCandidate = ReaderAdjacentChapterPageCandidate(
+            id: "cand-5",
+            bookID: "book-1",
+            chapter: ChapterItem(sourceID: "test", title: "第5章", url: "ch-5", index: 5),
+            chapterIndex: 5,
+            contentRevision: "rev-5-updated",
+            sourceID: "test",
+            finalURL: "ch-5",
+            cleanContent: "正文",
+            contentTitle: "",
+            nativeDisplayText: "正文",
+            nativeChapterID: "ch-5"
+        )
+        let filtered = MTSKReaderEngineHostViewController.retainedPrecedingChapters(
+            existing: Array(chapters[0...10]),
+            coreOrdered: [chapters[10], chapters[11], chapters[12]],
+            adjacentCandidates: [staleCandidate]
+        )
+        XCTAssertEqual(filtered.map(\.chapterIndex), [6, 7, 8, 9])
+
+        // Stops retaining earlier chapters when an intermediate slice is missing.
+        let withGap = Array(chapters[0...6]) + Array(chapters[8...10])
+        let gapStopped = MTSKReaderEngineHostViewController.retainedPrecedingChapters(
+            existing: withGap,
+            coreOrdered: [chapters[10], chapters[11], chapters[12]],
+            adjacentCandidates: []
+        )
+        XCTAssertEqual(gapStopped.map(\.chapterIndex), [8, 9])
+
+        // Follows logical continuity from ReaderChapterWindow across a skipped volume header (index 7).
+        let volumeSkipped = MTSKReaderEngineHostViewController.retainedPrecedingChapters(
+            existing: withGap,
+            coreOrdered: [chapters[10], chapters[11], chapters[12]],
+            adjacentCandidates: [],
+            windowProvider: { center in
+                let prevIndex = center == 8 ? 6 : center - 1
+                let previous: ReaderChapterWindow.Neighbor = prevIndex >= 0
+                    ? .pending(index: prevIndex, id: "ch-\(prevIndex)")
+                    : .boundary
+                return ReaderChapterWindow(center: center, previous: previous, next: .boundary)
+            }
+        )
+        XCTAssertEqual(volumeSkipped.map(\.chapterIndex), [0, 1, 2, 3, 4, 5, 6, 8, 9])
+
+        // Stops when ReaderChapterWindow reports a mismatched chapter ID across the volume header.
+        let volumeIDMismatch = MTSKReaderEngineHostViewController.retainedPrecedingChapters(
+            existing: withGap,
+            coreOrdered: [chapters[10], chapters[11], chapters[12]],
+            adjacentCandidates: [],
+            windowProvider: { center in
+                let prevIndex = center == 8 ? 6 : center - 1
+                let prevID = center == 8 ? "ch-6-reloaded" : "ch-\(prevIndex)"
+                let previous: ReaderChapterWindow.Neighbor = prevIndex >= 0
+                    ? .pending(index: prevIndex, id: prevID)
+                    : .boundary
+                return ReaderChapterWindow(center: center, previous: previous, next: .boundary)
+            }
+        )
+        XCTAssertEqual(volumeIDMismatch.map(\.chapterIndex), [8, 9])
+
+        // Drops all retained chapters when the catalog anchor ID no longer matches existing slices.
+        let replacedCore = [MTSKReadScrollContainer.ChapterSlice(
+            chapterIndex: chapters[10].chapterIndex,
+            chapterID: "replaced-ch-10",
+            chapterTitle: chapters[10].chapterTitle,
+            slices: chapters[10].slices,
+            heights: chapters[10].heights,
+            sourceID: "test",
+            chapterURL: "ch-10",
+            titleMediaSource: "",
+            contentRevision: "rev-10"
+        )]
+        XCTAssertTrue(
+            MTSKReaderEngineHostViewController.retainedPrecedingChapters(
+                existing: Array(chapters[0...10]),
+                coreOrdered: replacedCore,
+                adjacentCandidates: []
+            ).isEmpty
+        )
+    }
+
+    func testTailTrimFastPathPreservesOffsetWithoutReload() {
+        let container = MTSKReadScrollContainer()
+        container.loadViewIfNeeded()
+        container.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        container.view.layoutIfNeeded()
+
+        let ch1 = makeChapter(index: 1, title: "第一章", heights: [500, 480])
+        let ch2 = makeChapter(index: 2, title: "第二章", heights: [500, 480])
+        let ch3 = makeChapter(index: 3, title: "第三章", heights: [500, 480])
+        container.setChapters([ch1, ch2, ch3], scrollToChapter: 1)
+        container.tableView.contentOffset.y = 180
+        container.tableView.layoutIfNeeded()
+        let beforeY = container.tableView.contentOffset.y
+
+        container.syncChapters([ch1, ch2], anchorChapterIndex: 1)
+        XCTAssertEqual(container.chapters.map(\.chapterIndex), [1, 2])
+        XCTAssertEqual(container.tableView.contentOffset.y, beforeY, accuracy: 0.5)
+    }
+
+    func testContentCleanerAndTitleAttachmentCacheCorrectness() throws {
+        ContentCleaner.clearDisplayTextCache()
+        let raw = "第一段\n”\n第二段"
+        let firstClean = ContentCleaner.displayTextWithoutImageMarkup(raw)
+        let secondClean = ContentCleaner.displayTextWithoutImageMarkup(raw)
+        XCTAssertEqual(firstClean, secondClean)
+        XCTAssertEqual(firstClean, "第一段”\n第二段")
+        ContentCleaner.clearDisplayTextCache()
+        XCTAssertEqual(ContentCleaner.displayTextWithoutImageMarkup(raw), firstClean)
+
+        ReaderInlineMedia.clearParsedMediaCache()
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='18'><text>3</text></svg>"
+        let b64 = Data(svg.utf8).base64EncodedString()
+        let title = "第一章 标题data:image/svg+xml;base64,\(b64),{\"click\":\"openComment()\",\"style\":\"text\"}"
+        let firstAttachment = try XCTUnwrap(ReaderInlineMedia.titleAttachment(title))
+        let secondAttachment = try XCTUnwrap(ReaderInlineMedia.titleAttachment(title))
+        XCTAssertTrue(firstAttachment === secondAttachment)
+        XCTAssertNil(ReaderInlineMedia.titleAttachment("普通章节标题"))
+        XCTAssertNil(ReaderInlineMedia.titleAttachment(""))
+        ReaderInlineMedia.clearParsedMediaCache()
+        let rebuiltAttachment = try XCTUnwrap(ReaderInlineMedia.titleAttachment(title))
+        XCTAssertFalse(firstAttachment === rebuiltAttachment)
+        XCTAssertEqual(rebuiltAttachment.commentCount, "3")
+    }
+
+    func testTextReadTVPoolsCommentButtonsAcrossSliceReuse() {
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='18'><text>7</text></svg>"
+        let b64 = Data(svg.utf8).base64EncodedString()
+        let html = "第一段<img src=\"data:image/svg+xml;base64,\(b64),{&quot;click&quot;:&quot;c1&quot;,&quot;style&quot;:&quot;text&quot;}\">第二段<img src=\"data:image/svg+xml;base64,\(b64),{&quot;click&quot;:&quot;c2&quot;,&quot;style&quot;:&quot;text&quot;}\">"
+
+        func makeDecorated(_ body: String) -> NSAttributedString {
+            let attr = NSMutableAttributedString(
+                string: body,
+                attributes: [.font: UIFont.systemFont(ofSize: 20)]
+            )
+            ReaderInlineMedia.decorate(attr, html: html, fontSize: 20, maxWidth: 350, maxHeight: 200)
+            return attr
+        }
+
+        let tv = MTSKTextReadTV(frame: CGRect(x: 0, y: 0, width: 350, height: 160))
+        tv.attributedString = makeDecorated("第一段\u{fffc}第二段\u{fffc}")
+        let firstButtons = tv.subviews.compactMap { $0 as? ReaderInlineMediaButton }.filter { !$0.isHidden }
+        XCTAssertEqual(firstButtons.count, 2)
+        let firstIDs = Set(firstButtons.map(ObjectIdentifier.init))
+
+        tv.attributedString = makeDecorated("甲乙丙\u{fffc}丁戊己\u{fffc}")
+        let secondButtons = tv.subviews.compactMap { $0 as? ReaderInlineMediaButton }.filter { !$0.isHidden }
+        XCTAssertEqual(secondButtons.count, 2)
+        XCTAssertEqual(Set(secondButtons.map(ObjectIdentifier.init)), firstIDs)
+        XCTAssertFalse(tv.isAccessibilityElement)
+
+        tv.attributedString = NSAttributedString(
+            string: "纯文本切片不含段评",
+            attributes: [.font: UIFont.systemFont(ofSize: 20)]
+        )
+        let activeAfterPlain = tv.subviews.compactMap { $0 as? ReaderInlineMediaButton }.filter { !$0.isHidden }
+        XCTAssertTrue(activeAfterPlain.isEmpty)
+        XCTAssertTrue(tv.isAccessibilityElement)
+        XCTAssertEqual(tv.accessibilityTraits, .staticText)
+    }
+
+    func testReaderLiveScrollStatusUpdatesAndResets() {
+        let status = ReaderLiveScrollStatus()
+        XCTAssertFalse(status.isActive)
+        status.update(chapterTitle: "第一章 山雨", chapterIndex: 1, pageIndex: 2, totalPages: 6)
+        XCTAssertTrue(status.isActive)
+        XCTAssertEqual(status.chapterTitle, "第一章 山雨")
+        XCTAssertEqual(status.chapterIndex, 1)
+        XCTAssertEqual(status.pageIndex, 2)
+        XCTAssertEqual(status.totalPages, 6)
+
+        status.reset()
+        XCTAssertFalse(status.isActive)
+        XCTAssertEqual(status.chapterTitle, "")
+        XCTAssertEqual(status.chapterIndex, 0)
+        XCTAssertEqual(status.pageIndex, 0)
+        XCTAssertEqual(status.totalPages, 1)
+    }
+
+    func testResolvedStaticColorPreventsSpuriousTypographyReloadForOpacityColor() {
+        let host = MTSKReaderEngineHostViewController()
+        host.turnPageType = 3
+        host.isViewportReady = true
+        host.requiresAttachedWindow = false
+        host.loadViewIfNeeded()
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+
+        let opacityText = Color.black.opacity(0.86)
+        let paperBg = Color(red: 0.96, green: 0.96, blue: 0.95)
+        let staticTextA = UIColor(opacityText).resolvedStaticColor(for: host.traitCollection)
+        let staticTextB = UIColor(opacityText).resolvedStaticColor(for: host.traitCollection)
+        let staticBg = UIColor(paperBg).resolvedStaticColor(for: host.traitCollection)
+        XCTAssertEqual(staticTextA, staticTextB)
+
+        host.themeTextColor = staticTextA
+        host.themeBackgroundColor = staticBg
+        host.updateContent(
+            text: "这是一段用于验证浅色透明正文色不会误触发全量重排的正文。",
+            contentRevision: "rev-color-0",
+            chapterTitle: "第一章 颜色稳定性",
+            chapterIndex: 0,
+            chapterID: "ch-color-0",
+            sourceID: "test"
+        )
+        let revisionAfterLoad = host.layoutRevision
+        XCTAssertGreaterThan(revisionAfterLoad, 0)
+
+        // Freshly bridged dynamic colors representing identical RGBA values must not trigger repagination.
+        host.updateTypography(
+            fontSize: host.fontSize,
+            lineSpacing: host.lineSpacing,
+            paragraphSpacing: host.paragraphSpacing,
+            wordSpacing: host.wordSpacing,
+            fontName: host.fontName,
+            headIndentCharacters: host.headIndentCharacters,
+            horizontalPadding: host.horizontalPadding,
+            topMargin: host.topMargin,
+            bottomMargin: host.bottomMargin,
+            textColor: UIColor(opacityText),
+            backgroundColor: UIColor(paperBg),
+            alignment: host.alignment,
+            fontWeight: host.fontWeight,
+            titleStyle: host.titleStyle,
+            typesetStyle: host.typesetStyle,
+            dialogueHighlight: host.dialogueHighlight
+        )
+        XCTAssertEqual(host.layoutRevision, revisionAfterLoad)
+
+        // A genuinely different color must still trigger repagination.
+        host.updateTypography(
+            fontSize: host.fontSize,
+            lineSpacing: host.lineSpacing,
+            paragraphSpacing: host.paragraphSpacing,
+            wordSpacing: host.wordSpacing,
+            fontName: host.fontName,
+            headIndentCharacters: host.headIndentCharacters,
+            horizontalPadding: host.horizontalPadding,
+            topMargin: host.topMargin,
+            bottomMargin: host.bottomMargin,
+            textColor: UIColor(Color.red.opacity(0.86)),
+            backgroundColor: UIColor(paperBg),
+            alignment: host.alignment,
+            fontWeight: host.fontWeight,
+            titleStyle: host.titleStyle,
+            typesetStyle: host.typesetStyle,
+            dialogueHighlight: host.dialogueHighlight
+        )
+        XCTAssertGreaterThan(host.layoutRevision, revisionAfterLoad)
+    }
+
+    func testHasScrollNeighborsLoadedReflectsContainerWindow() async {
+        let host = MTSKReaderEngineHostViewController()
+        host.turnPageType = 3
+        host.isViewportReady = true
+        host.requiresAttachedWindow = false
+        host.totalChapterCount = 3
+        host.chapterWindow = { center in
+            switch center {
+            case 1:
+                return ReaderChapterWindow(
+                    center: 1,
+                    previous: .ready(index: 0, id: "ch-0"),
+                    next: .ready(index: 2, id: "ch-2")
+                )
+            default:
+                return .contiguous(around: center, count: 3)
+            }
+        }
+        host.loadViewIfNeeded()
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+
+        host.updateContent(
+            text: "第二章正文用于验证邻章是否均已挂载到连续滚动容器。",
+            contentRevision: "rev-neighbor-1",
+            chapterTitle: "第二章",
+            chapterIndex: 1,
+            chapterID: "ch-1",
+            sourceID: "test",
+            totalChapterCount: 3,
+            adjacentCandidates: []
+        )
+        XCTAssertFalse(host.hasScrollNeighborsLoaded(around: 1))
+        XCTAssertFalse(host.hasScrollNeighborsLoaded(around: 0))
+
+        let makeCandidate: (Int, String) -> ReaderAdjacentChapterPageCandidate = { idx, title in
+            let body = "\(title)正文内容足够长以生成有效切片。"
+            return ReaderAdjacentChapterPageCandidate(
+                id: "cand-\(idx)",
+                bookID: "book-1",
+                chapter: ChapterItem(sourceID: "test", title: title, url: "chapter://\(idx)", index: idx),
+                chapterIndex: idx,
+                contentRevision: "rev-neighbor-\(idx)",
+                sourceID: "test",
+                finalURL: "chapter://\(idx)",
+                cleanContent: body,
+                contentTitle: title,
+                nativeDisplayText: body,
+                nativeChapterID: "ch-\(idx)"
+            )
+        }
+        host.updateContent(
+            text: "第二章正文用于验证邻章是否均已挂载到连续滚动容器。",
+            contentRevision: "rev-neighbor-1",
+            chapterTitle: "第二章",
+            chapterIndex: 1,
+            chapterID: "ch-1",
+            sourceID: "test",
+            totalChapterCount: 3,
+            adjacentCandidates: [makeCandidate(0, "第一章"), makeCandidate(2, "第三章")]
+        )
+        for _ in 0..<100 where !host.hasScrollNeighborsLoaded(around: 1) {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(host.hasScrollNeighborsLoaded(around: 1))
+        XCTAssertFalse(host.hasScrollNeighborsLoaded(around: 9))
+
+        // 目录已更新，拖动中的容器仍挂着同下标的旧切片。
+        host.chapterWindow = { center in
+            ReaderChapterWindow(center: center, previous: .ready(index: 0, id: "ch-0"),
+                                next: .pending(index: 2, id: "new-2"))
+        }
+        XCTAssertFalse(host.hasScrollNeighborsLoaded(around: 1))
+        host.chapterWindow = { center in
+            ReaderChapterWindow(center: center, previous: .pending(index: 0, id: "new-0"),
+                                next: .ready(index: 2, id: "ch-2"))
+        }
+        XCTAssertFalse(host.hasScrollNeighborsLoaded(around: 1))
+
+        var replacement = makeCandidate(0, "新第一章")
+        replacement.nativeChapterID = "new-0"
+        host.chapterWindow = { center in
+            ReaderChapterWindow(center: center, previous: .ready(index: 0, id: "new-0"),
+                                next: .ready(index: 2, id: "ch-2"))
+        }
+        XCTAssertFalse(host.hasScrollNeighborsLoaded(around: 1))
+        host.updateAdjacentCandidates([replacement, makeCandidate(2, "第三章")])
+        for _ in 0..<100 where !host.hasScrollNeighborsLoaded(around: 1) {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(host.hasScrollNeighborsLoaded(around: 1))
     }
 }
 #endif

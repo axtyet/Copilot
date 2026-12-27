@@ -55,6 +55,7 @@ nonisolated struct VideoDetailInteractionMutationConfirmation: Equatable, Sendab
     var optimisticStat: VideoStat? = nil
     func reconciling(_ refreshedState: VideoInteractionState) -> VideoInteractionState {
         var reconciled = refreshedState
+        reconciled.staffFollowingByMID.merge(state.staffFollowingByMID) { _, confirmed in confirmed }
         switch kind {
         case .like: reconciled.isLiked = state.isLiked
         case .coin:
@@ -108,16 +109,11 @@ nonisolated struct VideoDetailFavoriteFolderMutationConfirmation: Equatable, Sen
     }
 
     func isSatisfied(by folders: [FavoriteFolder]) -> Bool {
-        let byID = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
-        let allAddedMatch = addedFolderIDs.allSatisfy { id in
-            guard let folder = byID[id] else { return true }
-            return folder.isFavorited
+        // A partial response can omit folders. Every returned copy must agree.
+        folders.allSatisfy { folder in
+            (!addedFolderIDs.contains(folder.id) || folder.isFavorited)
+                && (!removedFolderIDs.contains(folder.id) || !folder.isFavorited)
         }
-        let allRemovedMatch = removedFolderIDs.allSatisfy { id in
-            guard let folder = byID[id] else { return true }
-            return !folder.isFavorited
-        }
-        return allAddedMatch && allRemovedMatch
     }
 
     func applying(to folders: [FavoriteFolder]) -> [FavoriteFolder] {
@@ -439,6 +435,7 @@ extension UIApplication {
     @Published var isShowingSubtitleSelection = false
     @Published var isShowingQualitySelection = false
     @Published var isShowingCastSelection = false
+    @Published var repostComposerTarget: BiliRepostTarget?
     @Published var videoListenAudioVariants: [VideoListenAudioVariant] = []
     @Published var selectedVideoListenAudioPreferenceKey: String?
     var automaticVideoListenAudioVariantID: String?
@@ -487,6 +484,11 @@ extension UIApplication {
             scheduleRenderStoreSync([.interaction, .description])
         }
     }
+    var mutatingFollowMIDs: Set<Int> = [] {
+        didSet {
+            scheduleRenderStoreSync([.interaction, .description])
+        }
+    }
     var interactionMutationRevision = 0
     @Published var favoriteFolders: [FavoriteFolder] = [] { didSet { scheduleRenderStoreSync(.favoriteFolder) } }
     @Published var favoriteFolderState: LoadingState = .idle { didSet { scheduleRenderStoreSync(.favoriteFolder) } }
@@ -498,7 +500,7 @@ extension UIApplication {
         didSet {
             playbackSession.replaceActivePlayer(with: stablePlayerViewModel)
             cleanupStablePlaybackBeforeDeinit = stablePlayerViewModel.map { player in
-                { Task { @MainActor [player] in player.stop(reason: .deallocated) } }
+                { @Sendable in Task { @MainActor [player] in player.stop(reason: .deallocated) } }
             }
             scheduleRenderStoreSync([.networkDiagnostics, .playerIdentity])
         }
@@ -551,6 +553,23 @@ extension UIApplication {
     var startupPlayURLTask: Task<PlayURLData, Error>?
     var startupPlayURLTaskKey: String?
     var startupPlayURLRequestLease: StartupPlayURLRequestLease?
+    // One playback load may share or replace multiple network requests.
+    struct PlaybackLoad: Sendable {
+        let bvid: String
+        let generation: Int
+    }
+    private var playbackLoadGeneration = 0
+    var currentPlaybackLoad: PlaybackLoad { PlaybackLoad(bvid: detail.bvid, generation: playbackLoadGeneration) }
+
+    @discardableResult func beginPlaybackLoad() -> PlaybackLoad {
+        playbackLoadGeneration &+= 1
+        return currentPlaybackLoad
+    }
+
+    func isCurrentPlaybackLoad(_ load: PlaybackLoad, cid: Int? = nil, page: Int? = nil) -> Bool {
+        load.generation == playbackLoadGeneration && isCurrentPlaybackContext(bvid: load.bvid, cid: cid, page: page)
+    }
+
     var startupPlayURLGeneration = 0
     var cloudHistoryResumeTask: Task<VideoHistoryProgress?, Never>?
     var cloudHistoryResumeTaskAid: Int?

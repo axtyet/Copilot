@@ -111,11 +111,6 @@ private struct ArticleDetailLoadingPlaceholder: View {
     }
 }
 
-nonisolated struct DetailViewportGeometry: Equatable, Sendable {
-    let safeSize: CGSize
-    let trailingChromeClearance: CGFloat
-}
-
 private struct ArticleDetailView: View {
     let route: ArticleRoute
     let detail: ArticleDetail
@@ -131,7 +126,7 @@ private struct ArticleDetailView: View {
     @State private var richCommentComposerTarget: DynamicCommentComposerTarget?
     @StateObject private var richCommentDrafts = RichCommentDraftStore()
     @StateObject private var commentActionCoordinator = CommentActionCoordinator()
-    @State private var viewportGeometry: DetailViewportGeometry?
+    @State private var viewportGeometry: AdaptiveViewportGeometry?
     @State private var currentLikeCount: Int?
     init(
         route: ArticleRoute, detail: ArticleDetail, api: BiliAPIClient, isNavigationTitleHidden: Binding<Bool>,
@@ -229,11 +224,7 @@ private struct ArticleDetailView: View {
                 }
             }.padding(.horizontal, articleInset).padding(.top, 12).padding(.bottom, 28).adaptiveReadableWidth().padding(
                 .trailing, viewportGeometry?.trailingChromeClearance ?? 0)
-        }.duoCoverFullWidthContainer().onGeometryChange(for: DetailViewportGeometry.self) { geometry in
-            DetailViewportGeometry(
-                safeSize: AdaptiveLayoutPolicy.safeContentSize(for: geometry),
-                trailingChromeClearance: AdaptiveLayoutPolicy.duoFoldedTrailingChromeClearance(for: geometry))
-        } action: { _, nextGeometry in
+        }.duoCoverFullWidthContainer().onAdaptiveViewportChange(.content) { nextGeometry in
             if viewportGeometry != nextGeometry { viewportGeometry = nextGeometry }
         }.defersRemoteImageLoadsDuringFastScroll().scrollIndicators(.hidden).scrollEdgeEffectStyle(.soft, for: .top)
             .nativeTopScrollEdgeEffect(hidesRootNavigationTitle: false).nativeBottomScrollEdgeBlurVisibility(
@@ -247,7 +238,7 @@ private struct ArticleDetailView: View {
                 } else {
                     withAnimation(.smooth(duration: 0.18)) { isNavigationTitleHidden = isHidden }
                 }
-            }.refreshable { await refreshArticleAndComments() }.background(Color(.systemBackground)).toolbarBackground(
+            }.refreshable { await refreshArticleAndComments() }.nativePullRefreshSensitivity().background(Color(.systemBackground)).toolbarBackground(
                 .automatic, for: .bottomBar
             ).toolbar {
                 DetailMoreToolbarMenu(
@@ -594,6 +585,7 @@ struct DetailMoreToolbarMenu: ToolbarContent {
     let identifier: String
     let onCopyToast: () -> Void
     let onRefresh: () async -> Void
+    var onDelete: (() -> Void)? = nil
     @ToolbarContentBuilder var body: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
@@ -608,6 +600,13 @@ struct DetailMoreToolbarMenu: ToolbarContent {
                     Button("在浏览器中打开", systemImage: "safari") { openURL(shareURL) }
                 }
                 Button("刷新", systemImage: "arrow.clockwise") { Task { await onRefresh() } }
+                if let onDelete {
+                    Section {
+                        Button("删除动态", systemImage: "trash", role: .destructive) {
+                            onDelete()
+                        }
+                    }
+                }
             } label: {
                 Image(systemName: "ellipsis")
             }.foregroundStyle(.primary).tint(.primary).accessibilityIdentifier(identifier).accessibilityLabel("更多操作")

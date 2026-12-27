@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/plugin"
 )
 
 // newMetaUnixServer 起一个监听 Unix socket 的假插件进程（只实现 /ready 与 /meta），

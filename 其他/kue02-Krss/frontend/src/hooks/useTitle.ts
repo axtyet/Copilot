@@ -39,8 +39,6 @@ export function buildTitle({
       const folder = foldersMap.get(selection.folderId);
       return folder ? `${folder.name} | Krss` : "Krss";
     }
-    case "starred":
-      return `${t("entry_list.starred")} | Krss`;
     case "favorites":
       return `${t("favorites.title")} | Krss`;
     default:

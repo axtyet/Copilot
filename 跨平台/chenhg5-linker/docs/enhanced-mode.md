@@ -250,11 +250,32 @@ Either way there is no saved state that a crash could leave behind, unlike macOS
 
 The routing rules enhanced mode adds (`ip rule`) are in a range of the helper's own (table `24000`+ and priorities `20000`+, different for the preview helper, away from sing-box's defaults that other tools use). The core removes them when it stops; if the helper is killed before that, they are harmless (their table is empty once the interface is gone) and the helper removes exactly those when it starts again. `scripts/tun-e2e` tests both, including a `kill -9`.
 
+### Setting the system proxy
+
+macOS lets only an administrator change the system proxy when the account is
+a standard one, or when **Require an administrator password to access
+system-wide settings** is on (System Settings › Privacy & Security ›
+Advanced). Linker tries as you first; when macOS refuses for that reason and
+the Linker Helper runs, the Helper sets the system proxy, and later turns it
+off. This works in normal mode too, with no password. The Helper is installed
+the first time enhanced mode is turned on, which needs an administrator once.
+
+macOS keeps the proxy settings for the whole computer, not for one account.
+When Linker or its Helper sets the system proxy, it is set for every account on
+this Mac, and it is off for every account when it is turned off.
+
+Without the Helper, Linker says what to do: use enhanced mode, use an
+administrator account, or turn that setting off. A Helper too old for this
+needs an update first: turning enhanced mode on does it, and so does
+`linker helper update`. The Helper says what it can do
+(`system_proxy` in its feature list), so Linker never guesses from its version.
+
 ### What the helper accepts
 
 The helper runs as root, so it trusts nothing it is sent:
 
 - **Who may connect.** The socket belongs to the user who installed the helper (mode `0600`), and each connection's peer is checked by the kernel (`LOCAL_PEERCRED` on macOS, `SO_PEERCRED` on Linux): only that user and root are served.
+- **The system proxy (macOS).** The request holds only on or off and Linker's own address. The address must be an IP address of this computer, so the Helper cannot send the computer's traffic elsewhere; the bypass list and the settings it changes are fixed in the Helper. Turning it off clears only settings that point at the address the Helper set last (kept in `system-proxy.json` in its folder), whatever address the request names; another program's proxy stays, also one an administrator set. The settings are the whole computer's, so what the Helper sets applies to every account. The tradeoff: the Helper cannot tell whether a local port is Linker's, so where macOS asks for an administrator, the owner's programs can still have it point the system proxy at any port of this computer without a password. That is the same trust as the rest of the Helper, which serves only that user and already changes the system's DNS for them.
 - **What it runs.** Every config is filtered before the core sees it. Logs never go to a file. The cache file lives in the helper's own folder. The controller listens on loopback only. The checked file inputs (local rule sets and `*_path` fields such as certificates and keys) are restricted to the installed user's home, as described below.
 
 On macOS and Linux, file inputs checked by the helper (local rule sets and
@@ -277,7 +298,7 @@ filesystem sandbox. Windows core activation remains disabled.
 
 ## How it behaves
 
-- The interface gets `172.19.0.1/30` and `fdfe:dcba:9876::1/126` (IPv4 only where the system has no IPv6), with automatic and strict routes, so traffic cannot slip around it. When the system refuses the interface its IPv6 address (Windows with IPv6 switched off by the `DisabledComponents` registry value or unbound from adapters, which answers "set ipv6 address: Element not found"), Linker starts it again with IPv4 only, notes so in the events, and keeps to IPv4 until it restarts.
+- The interface gets `172.19.0.1/30` and `fdfe:dcba:9876::1/126` (IPv4 only where the system has no IPv6), with automatic and strict routes, so traffic cannot slip around it. When the system refuses the interface its IPv6 address (Windows with IPv6 switched off by the `DisabledComponents` registry value or unbound from adapters, which answers "set ipv6 address: Element not found"), Linker starts it again with IPv4 only, notes so in the events, and keeps to IPv4 until it restarts. On Android the VPN takes IPv6 only while the phone's network has a global IPv6 address, and is set up again when that changes: with IPv6 on the VPN, Android tells apps IPv6 works, and on Wi-Fi without IPv6 the apps' connections to IPv6 addresses going direct could not be made, and were dropped after the app had connected, so it did not fall back to IPv4 (#520). Without it, Android refuses IPv6 to the apps at once, as when Linker is off.
 - With IPv6 turned off (Settings, or `ipv6: false`), the interface still takes IPv6, so it cannot leave around the proxy, but connections to public IPv6 addresses are refused as they start: the app's attempt is reset at once and it falls back to IPv4 (apps with their own DNS, such as WeChat, try IPv6 addresses even when Linker answers names with IPv4 only). The Requests page lists each refusal as rejected, "IPv6 is off". Private and ULA IPv6 (the LAN, a tailnet) work as before. Linker's own connections (a subscription, an update, a rule list; the CLI is the same program) are not refused: IPv6 off is for the apps. One limit remains: names still resolve to IPv4 only, so a provider reachable only over IPv6 by name, going direct, cannot be fetched while IPv6 is off in enhanced mode; turn IPv6 on for it. If an app still misbehaves, turning IPv6 on is the way out.
 - Linker's own outgoing connections are bound to the real network interface, so they do not loop back in.
 - DNS queries are answered by Linker's DNS settings. macOS's resolver sends its queries out of the real network interface, never into the virtual one, so on macOS the core also answers DNS on `127.0.0.1:53`, and while enhanced mode runs the helper points every network service's DNS server there (and flushes the DNS cache, so answers cached before, poisoned ones on a censored network, are not reused). The previous DNS settings are saved in the helper's folder. The updated helper restores them only while the current value still matches Linker's installed value, verifies the result, preserves external changes and keeps failed recovery records for retry. See [network audit](network-audit.md). A "system" DNS server in your DNS settings means the network's own server (DHCP) in enhanced mode, since the system's resolver now points at Linker. Because a router's DNS server can stop answering while the rest of the network works, that server has public fallbacks: when it has not answered a lookup within 400 ms (or fails), Linker also asks 223.5.5.5 and 1.1.1.1 and takes the first answer. When it keeps not answering (three lookups in a row), lookups go to the fallbacks at once, without waiting the 400 ms, and the network's server is checked in the background (at most every 5 seconds) and used again as soon as it answers; Home's network check and `linker status` say so meanwhile (`direct_dns` in `GET /v1/status`); check the router, or set a DNS server explicitly (`linker settings set --dns-direct 223.5.5.5`), which is then used as given, without fallbacks.
@@ -287,5 +308,16 @@ filesystem sandbox. Windows core activation remains disabled.
 - If the core cannot start in the helper, Linker goes back to normal mode instead of leaving the computer offline, and says why (`linker event list`).
 - Turning it off works even when the profile no longer builds (a hand edit, a rule set gone): the setting is saved, and the core, which cannot be reloaded without it, stops (system proxy off, DNS put back); fix the profile (`linker profile check`), then start Linker again. The same holds for turning IPv6 and LAN access off.
 - The system proxy setting is independent: with both on, browsers use the proxy port and everything else goes through the interface.
+
+## Kill switch (macOS and Linux)
+
+Off by default. Settings › Advanced › Enhanced mode › **Kill switch** (`linker settings set --tun-kill-switch`, profile `tun_kill_switch: true`). While enhanced mode is on, nothing leaves the computer outside Linker, even when Linker stops working: its core crashes, fails to start, or the computer restarts before Linker is back. Without it, enhanced mode's routes go away with the core and apps reach the internet directly until Linker returns.
+
+- **What still works.** Loopback, the local network (private, link-local and multicast addresses, so printers, file shares and the router's page), DHCP, enhanced mode's own interface, and Linker itself. DNS (port 53) is Linker's alone: other apps reach the local network but not a DNS server on it. Linker is told apart by the Helper's service (its cgroup) on Linux and by the user root on macOS. On macOS root is unrestricted only while the core runs or is starting (at most a minute); while the block holds without a running core, root gets the local network and DNS only.
+- **When it holds.** It is armed while enhanced mode, the setting and Linker are all on. A crash, a failed start or a restart of the Helper or the computer keeps it: the Helper restores it when it starts, before the core. Settings shows "Blocking now" while it holds with the core down.
+- **How to get out.** Deliberate acts lift it: turning the kill switch off, turning enhanced mode off, turning Linker off (`linker core stop`), quitting Linker, or uninstalling the Helper (`linker helper uninstall`). An update that hands the core to the Helper keeps it.
+- **Wi-Fi sign-in pages.** A hotel's or an airport's sign-in page can't open while it blocks. Turn the kill switch off, sign in, then turn it on again.
+- **macOS 13 and later, Helper in the app bundle.** Deleting Linker.app does not run an uninstaller: if the block was holding, it lasts until the Mac restarts (the rules live in memory; nothing brings them back without the Helper). Turn the kill switch off before you delete Linker.
+- **How.** A Helper running as root installs the rules: an `nftables` table `linker_killswitch_<helper label>` (an output chain whose policy is drop; the `nft` command must be installed) on Linux, a `pf` anchor `com.apple/linker.killswitch.<helper label>` on macOS (pf is enabled with a reference the Helper releases when it lifts the block). Traffic forwarded for other devices (gateway mode) is not covered. Windows comes later.
 
 See [Tunnel and route audit](network-audit.md) for read-only inspection, planned changes, optional Tailscale bypass, recovery records and verification limits.

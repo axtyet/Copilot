@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LS_KEYS, writeLocalValue } from "@/lib/settings-storage";
 import {
   getImportedTheme,
@@ -7,6 +7,7 @@ import {
   syncImportedThemeStyles,
   themeOptionsFromImported,
   upsertImportedTheme,
+  upsertImportedThemes,
   type ImportedTheme,
 } from "./imported-themes";
 
@@ -89,5 +90,75 @@ describe("themeOptionsFromImported", () => {
       { id: "vsc-demo", name: "Demo Theme", color: "#101010" },
     ]);
     expect(themeOptionsFromImported("light")).toEqual([]);
+  });
+});
+
+describe("批量 upsert：一次写库", () => {
+  const theme = (id: string, over: Partial<ImportedTheme> = {}): ImportedTheme => ({
+    ...SAMPLE,
+    id,
+    name: id,
+    ...over,
+  });
+
+  it("最终库内容与逐条 upsert 完全一致（含覆盖库内已有 id、批内重复 id）", () => {
+    const seed = [theme("vsc-a", { importedAt: 1 }), theme("vsc-b", { importedAt: 2 })];
+    const batch = [
+      theme("vsc-a", { name: "覆盖库内已有", importedAt: 3 }),
+      theme("vsc-c", { importedAt: 4 }),
+      theme("vsc-c", { name: "批内后写覆盖先写", importedAt: 5 }),
+      theme("vsc-d", { importedAt: 6 }),
+    ];
+
+    for (const item of seed) upsertImportedTheme(item);
+    for (const item of batch) upsertImportedTheme(item);
+    const perItem = listImportedThemes();
+
+    window.localStorage.clear();
+    for (const item of seed) upsertImportedTheme(item);
+    upsertImportedThemes(batch);
+    const batched = listImportedThemes();
+
+    expect(batched).toEqual(perItem);
+    expect(batched.map((item) => item.id)).toEqual(["vsc-a", "vsc-b", "vsc-c", "vsc-d"]);
+    expect(batched[0]?.name).toBe("覆盖库内已有");
+    expect(batched[2]?.name).toBe("批内后写覆盖先写");
+  });
+
+  it("触发体积上限淘汰时，最终库内容仍与逐条 upsert 一致", () => {
+    const big = (id: string, importedAt: number): ImportedTheme =>
+      theme(id, {
+        importedAt,
+        tokens: { "--background": "#101010", "--padding": "x".repeat(120 * 1024) },
+      });
+    const themes = [big("vsc-1", 1), big("vsc-2", 2), big("vsc-3", 3), big("vsc-4", 4), big("vsc-5", 5)];
+
+    for (const item of themes) upsertImportedTheme(item);
+    const perItem = listImportedThemes();
+    // 库上限 400KB：5 条 × 120KB 必然触发淘汰
+    expect(perItem.length).toBeLessThan(themes.length);
+
+    window.localStorage.clear();
+    upsertImportedThemes(themes);
+    expect(listImportedThemes()).toEqual(perItem);
+  });
+
+  it("批量只写库一次（逐条写会写 N 次）", () => {
+    for (const item of [theme("vsc-a"), theme("vsc-b")]) upsertImportedTheme(item);
+
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      upsertImportedThemes([theme("vsc-c"), theme("vsc-d"), theme("vsc-e")]);
+      expect(setItem.mock.calls.filter(([key]) => key === LS_KEYS.importedThemes.key)).toHaveLength(1);
+    } finally {
+      setItem.mockRestore();
+    }
+    expect(listImportedThemes().map((item) => item.id)).toEqual([
+      "vsc-a",
+      "vsc-b",
+      "vsc-c",
+      "vsc-d",
+      "vsc-e",
+    ]);
   });
 });

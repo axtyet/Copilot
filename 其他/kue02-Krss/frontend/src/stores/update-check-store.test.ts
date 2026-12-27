@@ -147,7 +147,7 @@ describe("update-check-store", () => {
     const store = useUpdateCheckStore.getState();
 
     mocks.checkForUpdate.mockRejectedValueOnce(
-      new ApiError("x", 429, "2026-12-26T11:30:00Z"),
+      new ApiError("x", 429, undefined, "2026-12-26T11:30:00Z"),
     );
     await store.check({ force: true });
     expect(useUpdateCheckStore.getState().rateLimitResetAt).toBe(

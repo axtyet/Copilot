@@ -221,33 +221,34 @@ struct RootTabView: View {
             if showsColdLaunchPortraitCurtain {
                 PortraitFeedColdLaunchCurtain()
             }
-        }.onGeometryChange(for: RootDisplayLayoutTraits.self) { proxy in
+        }.onGeometryChange(for: AdaptiveGeometryInput.self) { proxy in
+            AdaptiveGeometryInput(size: proxy.size, safeAreaInsets: proxy.safeAreaInsets)
+        } action: { input in
             let idiom = UIDevice.current.userInterfaceIdiom
             let window = UIApplication.shared.playbackDetailForegroundKeyWindow
             let isDuoUnfolded =
-                AdaptiveLayoutPolicy.isDuoUnfoldedInnerDisplay(containerSize: proxy.size, userInterfaceIdiom: idiom)
+                AdaptiveLayoutPolicy.isDuoUnfoldedInnerDisplay(containerSize: input.size, userInterfaceIdiom: idiom)
                 || (window.map {
                     AdaptiveLayoutPolicy.isDuoUnfoldedInnerDisplay(
                         containerSize: $0.bounds.size, userInterfaceIdiom: $0.traitCollection.userInterfaceIdiom)
                 } ?? false)
             let isDuoFolded =
                 !isDuoUnfolded
-                && (AdaptiveLayoutPolicy.isDuoFoldedCoverDisplay(containerSize: proxy.size, userInterfaceIdiom: idiom)
+                && (AdaptiveLayoutPolicy.isDuoFoldedCoverDisplay(containerSize: input.size, userInterfaceIdiom: idiom)
                     || AdaptiveLayoutPolicy.isDuoFoldedCoverDisplay(for: window))
             let restrictsHomeLayout =
                 AdaptiveLayoutPolicy.restrictsHomeFeedLayoutToAdaptiveGrid(
-                    containerSize: proxy.size, safeAreaInsets: proxy.safeAreaInsets, userInterfaceIdiom: idiom)
+                    containerSize: input.size, safeAreaInsets: input.safeAreaInsets, userInterfaceIdiom: idiom)
                 || AdaptiveLayoutPolicy.restrictsHomeFeedLayoutToAdaptiveGrid(for: window)
-            let activeSize = (window?.bounds.size).flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } ?? proxy.size
+            let activeSize = (window?.bounds.size).flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } ?? input.size
             let activeIdiom = window?.traitCollection.userInterfaceIdiom ?? idiom
             let supportsVerticalBar = AdaptiveLayoutPolicy.supportsDuoNativeVerticalBar(
                 containerSize: activeSize, userInterfaceIdiom: activeIdiom)
-            return RootDisplayLayoutTraits(
+            let nextValue = RootDisplayLayoutTraits(
                 isDuoUnfoldedInnerDisplay: isDuoUnfolded, isDuoFoldedCoverDisplay: isDuoFolded,
                 isDuoVerticalBarSupported: supportsVerticalBar,
                 restrictsHomeFeedLayoutToAdaptiveGrid: restrictsHomeLayout,
                 isLandscape: activeSize.width > activeSize.height)
-        } action: { nextValue in
             let didChangeDuoDisplayMode = isDuoInnerFullscreenActive != nextValue.isDuoUnfoldedInnerDisplay
             if didChangeDuoDisplayMode { isDuoInnerFullscreenActive = nextValue.isDuoUnfoldedInnerDisplay }
             let didChangeDuoCoverMode = isDuoFoldedCoverActive != nextValue.isDuoFoldedCoverDisplay
@@ -279,13 +280,9 @@ struct RootTabView: View {
                     hidesHomeIndicator: hidesGlobalHomeIndicator
                 ).frame(width: 0, height: 0).allowsHitTesting(false)
             }
-        }.environment(\.openVideoAction, openVideo).environment(\.openLiveRoomAction, openLiveRoom).environment(
-            \.prewarmLiveRoomAction, beginLiveRoomPreload
-        ).environment(
-            \.prewarmVideoRouteAction, beginPlaybackPreload
-        ).environment(\.openPgcSeasonRouteAction, openPgcSeasonRoute).environment(
-            \.openVideoOwnerRouteAction, openVideoOwnerRoute
-        ).environment(\.openAppURLAction, openAppURL).environment(\.appThemeTintColor, rootSettings.appTintColor)
+        }.modifier(RootRoutingEnvironment(configure: configureRoutingActions)).environment(
+            \.appThemeTintColor, rootSettings.appTintColor
+        )
             .environment(\.appThemeTintFillColor, rootSettings.appTintFillColor).environment(
                 \.appThemeSoftBadgeTextColor, rootSettings.appSoftBadgeTextColor
             )
@@ -299,6 +296,8 @@ struct RootTabView: View {
                 \.videoCoverAspectRatio, rootSettings.videoCoverAspectRatio
             ).environment(
                 \.padGridColumnDensity, rootSettings.padGridColumnDensity
+            ).environment(
+                \.nativePullRefreshSensitivity, rootSettings.nativePullRefreshSensitivity
             ).environment(
                 \.bottomScrollEdgeBlurEnabled, rootSettings.bottomScrollEdgeBlurEnabled
             ).environment(
@@ -347,7 +346,9 @@ struct RootTabView: View {
                     .appSynchronizedSheetAppearance(colorScheme: resolvedContentScheme)
             }.presentsAppUpdateSheet(updateStore: dependencies.appUpdateStore).onAppear {
                 refreshSystemColorScheme()
-                runtimeSettings.bind(dependencies.libraryStore)
+                let libraryStore = dependencies.libraryStore
+                let settingsStore = runtimeSettings
+                DispatchQueue.main.async { settingsStore.bind(libraryStore) }
                 if AppOrientationLock.supportedOrientations == .portrait {
                     AppOrientationLock.reconcileDisplayOrientation(
                         in: UIApplication.shared.playbackDetailForegroundKeyWindow?.windowScene)
@@ -419,6 +420,18 @@ struct RootTabView: View {
     private var usesBottomCompactTabBarOnPad: Bool {
         RootTabBarPlacementPolicy.usesCompactBottomTabBar(userInterfaceIdiom: UIDevice.current.userInterfaceIdiom)
     }
+    func configureRoutingActions(_ routingActions: RootRoutingActionRegistry) {
+        routingActions.update(
+            openVideo: openVideo,
+            openLiveRoom: openLiveRoom,
+            prewarmLiveRoom: beginLiveRoomPreload,
+            prewarmVideoRoute: beginPlaybackPreload,
+            openPgcSeasonRoute: openPgcSeasonRoute,
+            openVideoOwnerRoute: openVideoOwnerRoute,
+            openAppURL: openAppURL
+        )
+    }
+
     private var rootTabBar: some View {
         let rootSettings = runtimeSettings.currentSnapshot(fallback: dependencies.libraryStore)
         let appTintColor = rootSettings.appTintColor
@@ -792,7 +805,10 @@ struct RootTabView: View {
     }
     var shouldAutoOpenDetail: Bool { !didConsumeStartupVideo && shouldStartDetail && startBVID == nil }
     func openStartupVideoIfNeeded() {
-        if !didConsumeStartupVideo, let startBVID { openVideo(Self.seedVideo(bvid: startBVID)) }
+        if !didConsumeStartupVideo, let startBVID {
+            let startupVideo = Self.seedVideo(bvid: startBVID)
+            openVideoPayload(video: startupVideo, route: startupVideo, traceSource: "startupVideo")
+        }
     }
     func openStartupLiveRoomIfNeeded() {
         guard !didConsumeStartupLiveRoom, let startLiveRoomID else { return }
@@ -966,48 +982,58 @@ struct RootTabView: View {
     func openMineOverlayRoute(_ route: MineOverlayRoute) {
         withAnimation(.smooth(duration: 0.30)) { appendActiveRootRoute(route) }
     }
-    func openVideo(_ video: VideoItem) { openVideoPayload(video: video, route: video, traceSource: "openVideo") }
-    /// Taps in the home feed (Issue #78). Only "推荐" honors the home video playback mode; every other entry
-    /// point, including "热门", deep links, startup restore and picture-in-picture restore, keeps `openVideo`.
+    func openVideo(_ video: VideoItem) {
+        openVideoRespectingPlaybackMode(video, source: nil, traceSource: "openVideo")
+    }
+    /// Taps in the home feed share the global video playback mode setting with all other video entry points.
     func openHomeFeedVideo(_ video: VideoItem, mode: HomeFeedMode) {
+        let source = mode == .recommend ? homeViewModelHolder.viewModel : nil
+        openVideoRespectingPlaybackMode(video, source: source, traceSource: "openHomeFeedVideo")
+    }
+    private func openVideoRespectingPlaybackMode(
+        _ video: VideoItem, source: HomeViewModel?, traceSource: String
+    ) {
         let playbackMode = dependencies.libraryStore.homeVideoPlaybackMode
-        guard mode == .recommend, playbackMode != .classic, HomePortraitPlaybackPolicy.isEligible(video),
-            HomePortraitPlaybackPolicy.isEligibleEnvironment(
+        let hasRetainedMiniPlayer = SystemMiniPlayerCoordinator.shared.hasRetainedSession(for: video)
+        guard HomePortraitPlaybackPolicy.shouldUsePortraitPlayerRouting(
+            mode: playbackMode,
+            isEligibleVideo: HomePortraitPlaybackPolicy.isEligible(video),
+            isEligibleEnvironment: HomePortraitPlaybackPolicy.isEligibleEnvironment(
                 window: UIApplication.shared.playbackDetailForegroundKeyWindow),
-            let homeViewModel = homeViewModelHolder.viewModel
-        else {
-            openVideo(video)
+            hasRetainedMiniPlayer: hasRetainedMiniPlayer
+        ) else {
+            openVideoPayload(video: video, route: video, traceSource: traceSource)
             return
         }
         let metadataRatio = HomePortraitPlaybackPolicy.metadataAspectRatio(for: video)
         if playbackMode == .portrait || metadataRatio != nil {
             if HomePortraitPlaybackPolicy.opensPortraitFeed(mode: playbackMode, aspectRatio: metadataRatio) {
-                openPortraitFeed(startingAt: video, source: homeViewModel, allowsVerticalPaging: false)
+                openPortraitFeed(startingAt: video, source: source, allowsVerticalPaging: false)
             } else {
-                openVideo(video)
+                openVideoPayload(video: video, route: video, traceSource: traceSource)
             }
             return
         }
         let gate = homePortraitFeedOpenGate
         guard let token = gate.begin(video.bvid) else { return }
-        if !SystemMiniPlayerCoordinator.shared.hasRetainedSession(for: video) {
-            beginPlaybackPreload(for: video)
-        }
+        beginPlaybackPreload(for: video)
+        let originTab = selectedTab
+        let originPathCount = activeRootNavigationPathCount
         let preferredQuality = dependencies.libraryStore.effectivePreferredVideoQuality
         Task { @MainActor in
             let ratio = await HomePortraitPlaybackPolicy.resolvedAspectRatio(
                 for: video, preferredQuality: preferredQuality)
-            guard gate.consume(token), selectedTab == .home, homeNavigationPath.isEmpty,
-                homePageSelection == .feed(.recommend), homeViewModelHolder.viewModel === homeViewModel,
-                homeViewModel.mode == .recommend, dependencies.libraryStore.homeVideoPlaybackMode == .automatic
+            guard gate.consume(token), selectedTab == originTab,
+                activeRootNavigationPathCount == originPathCount,
+                dependencies.libraryStore.homeVideoPlaybackMode == .automatic
             else { return }
             if HomePortraitPlaybackPolicy.opensPortraitFeed(mode: .automatic, aspectRatio: ratio),
                 HomePortraitPlaybackPolicy.isEligibleEnvironment(
                     window: UIApplication.shared.playbackDetailForegroundKeyWindow)
             {
-                openPortraitFeed(startingAt: video, source: homeViewModel, allowsVerticalPaging: false)
+                openPortraitFeed(startingAt: video, source: source, allowsVerticalPaging: false)
             } else {
-                openVideo(video)
+                openVideoPayload(video: video, route: video, traceSource: traceSource)
             }
         }
     }

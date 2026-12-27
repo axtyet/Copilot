@@ -5,7 +5,7 @@ import (
 	"context"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // EntryAIQualityRepository 条目 AI 质量打分结果（issue #12，迁移 46）。

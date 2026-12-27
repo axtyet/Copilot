@@ -271,6 +271,7 @@ Each round starts the app afresh, twice:
 - **Traffic**: 20 HTTP requests a second, each on a new connection, to 200 names in turn; one steady 10 Mbit/s download; 20 connections that stay open with 1 KB/s each. It goes through the app's proxy port to the profile's one node, a SOCKS5 server inside the benchmark that answers every request itself. SOCKS5 has no encryption: this measures the app around the core, and the core benchmark above measures the protocols. A run fails when the traffic did not arrive.
 - **Memory** is what each system itself counts as the app's own, all its processes added up, the median of a sample every 5 s: on Linux PSS (resident memory, a page shared by several processes divided among them), on macOS the physical footprint (Activity Monitor's Memory column), on Windows the private working set (Task Manager's Memory column). The RSS column (working set on Windows) counts a shared page once in every process, so it is higher; it is there to compare with what other tools print. Do not compare memory between systems.
 - **CPU** is the CPU time of all the processes over the minute, 100 for one CPU in use.
+- **Web view processes on macOS** belong to the system's launchd, not to the app. Those that came up after the app count when the system holds the same process responsible for them as for the app, so another program's web pages do not.
 - **Memory change in the long run** is the last five minutes minus the first five: about zero for an app that does not leak.
 
 ## What the numbers do not say
@@ -281,7 +282,7 @@ Each round starts the app afresh, twice:
 
 ## Weekly check
 
-[.github/workflows/app-resources.yml](../.github/workflows/app-resources.yml) runs it every Tuesday on Linux (the AppImage), macOS and Windows, and on pull requests that change it. The job fails when memory or CPU in any state is more than 20% worse than in [scripts/bench/app-resources/baseline.json](../scripts/bench/app-resources/baseline.json) and also worse by more than a floor (15 MB; 2% of a CPU idle, 8% with traffic), when the long run grew by over 40 MB more than the baseline's, or when something did not work. A state fails only when even its best round is that much worse than the baseline's median: other jobs on the same host slow single rounds, a real change shows in all of them.
+[.github/workflows/app-resources.yml](../.github/workflows/app-resources.yml) runs it every Tuesday on Linux (the AppImage), macOS and Windows, and on pull requests that change it. The job fails when memory or CPU in any state is more than 20% worse than in [scripts/bench/app-resources/baseline.json](../scripts/bench/app-resources/baseline.json) and also worse by more than a floor (15 MB; 2% of a CPU idle, 8% with traffic), when the long run grew by over 40 MB more than the baseline's, or when something did not work. A state fails only when even its best round is that much worse than the baseline's worst round: other jobs on the same host slow single rounds, a real change shows in all of them.
 
 As above, there is one baseline per kind of machine (system, CPU model and number of CPUs). On a kind without one, only memory is checked, against the highest baseline of the same system, as memory hardly depends on the CPU. To add or replace a baseline, download a run's `results.json` and commit what this writes:
 

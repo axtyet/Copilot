@@ -25,6 +25,7 @@
 		<string>en</string>
 		<string>zh-Hans</string>
 		<string>zh-Hant</string>
+		<string>ru</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Linker uses the camera only to scan QR codes of subscriptions and lines.</string>

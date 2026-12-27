@@ -11,11 +11,11 @@ package mock
 
 import (
 	context "context"
-	model "krss/backend/internal/model"
 	repository "krss/backend/internal/repository"
 	reflect "reflect"
 	time "time"
 
+	model "github.com/kue02/krss/sdk/model"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -384,6 +384,20 @@ func (m *MockEntryRepository) MarkAllAsRead(ctx context.Context, feedID, folderI
 func (mr *MockEntryRepositoryMockRecorder) MarkAllAsRead(ctx, feedID, folderID, contentType any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkAllAsRead", reflect.TypeOf((*MockEntryRepository)(nil).MarkAllAsRead), ctx, feedID, folderID, contentType)
+}
+
+// MarkAllAsReadScoped mocks base method.
+func (m *MockEntryRepository) MarkAllAsReadScoped(ctx context.Context, filter repository.EntryListFilter) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkAllAsReadScoped", ctx, filter)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkAllAsReadScoped indicates an expected call of MarkAllAsReadScoped.
+func (mr *MockEntryRepositoryMockRecorder) MarkAllAsReadScoped(ctx, filter any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkAllAsReadScoped", reflect.TypeOf((*MockEntryRepository)(nil).MarkAllAsReadScoped), ctx, filter)
 }
 
 // MarkOpened mocks base method.

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/url"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // IsHashFilenameForTest exposes hash filename check for tests.

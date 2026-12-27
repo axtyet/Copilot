@@ -272,6 +272,7 @@ struct AssistantView: View {
 
     private var lang: String {
         let l = Locale.preferredLanguages.first ?? "en"
+        if l.hasPrefix("ru") { return "ru" }
         if l.hasPrefix("zh-Hant") || l.hasPrefix("zh-TW") || l.hasPrefix("zh-HK") { return "zh-TW" }
         return l.hasPrefix("zh") ? "zh" : "en"
     }

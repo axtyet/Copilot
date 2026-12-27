@@ -118,6 +118,120 @@ app icons on the Apps page are read from the executable's icon resource
 `ShellExecuteW`. Updating from Linker 0.7.14 or older still runs that
 version's PowerShell installer once; updates after that do not.
 
+### Installing for everyone on the computer
+
+On a shared computer, Linker can be installed once for every account,
+in Program Files, instead of for one person. The design and its reasons
+are in [design-windows-all-users.md](design-windows-all-users.md).
+
+- **How:** Settings → General → **Install for everyone on this
+  computer**, or `Linker_<version>_windows_amd64.exe --install-all-users`.
+  Either asks for administrator rights. An administrator terminal, or a
+  deployment tool, runs it without a prompt. `--dry-run` lists what would
+  be written, and `--quiet` shows no dialog. The exit code is 0 on
+  success, 3 when another account's Linker is running, 4 when a newer
+  Linker is already installed for everyone, 5 when a folder Linker needs
+  exists and Linker did not create it, and 1 otherwise.
+- **Where:**
+  - the program goes to `C:\Program Files\Linker\Linker.exe`, beside the
+    Linker Helper's service program. The `linker` CLI is not installed
+    for everyone: it stays each person's own;
+  - shared state goes to `%ProgramData%\Linker\App`, with a log of each
+    install or uninstall in `install.log`;
+  - the Start menu shortcut is in the common Start menu;
+  - the uninstall entry is under
+    `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Linker`.
+- **Folder permissions:** Linker creates these folders admin-only.
+  SYSTEM and Administrators have full control and Users may read and run;
+  `%ProgramData%\Linker` itself is for administrators only, as the Helper
+  requires. The permissions are explicit, not inherited. A folder that is
+  already there and was not created this way (another owner, users may
+  change it, or a link) stops the install, and is neither used nor taken
+  over.
+- **Each person:**
+  - keeps their own `%APPDATA%\linker` (profile, subscriptions, logs),
+    login item and `~/.local/bin/linker.exe`;
+  - moves to the all-users program the next time their Linker starts:
+    their per-user install (its program, shortcut and HKCU entry) is
+    removed, and their login item points at Program Files. This happens
+    even when their per-user copy is newer.
+- **Uninstall:** Settings → Apps runs `"…\Linker.exe" --uninstall`.
+  - **The person's own part:** their Linker quits, their system proxy
+    and login item go, and their CLI shim goes.
+  - **With administrator rights:** the program, the shortcut, the
+    HKLM entry, `%ProgramData%\Linker\App` and the app block's filters
+    are removed. Everyone's data folders stay, and so does the Linker
+    Helper service, which another account's Linker may still use;
+    `"…\Linker.exe" --uninstall-helper` in an administrator terminal
+    removes it.
+  - **Others still running Linker:** the uninstall stops while Linker
+    (the all-users one, or a per-user one not moved yet) still runs for
+    another account, and asks for it to be quit first. A
+    clean quit turns that person's system proxy off.
+- **Updates:** each person's Linker finds and downloads updates as
+  usual. **Restart to update** shows a shield: it asks for an
+  administrator's approval once.
+  - The installed `C:\Program Files\Linker\Linker.exe` then runs
+    elevated with `--apply-update`; the downloaded file never runs with
+    administrator rights.
+  - Only a local file on a fixed drive is accepted; any other path gets
+    the same answer (6).
+  - That step copies the update into its own admin-only
+    `%ProgramData%\Linker\App\staging`, checks that copy against the
+    release's `SHA256SUMS`, which it fetches itself, and installs only a
+    newer version. It fetches directly, or through the person's Linker
+    when GitHub is not reachable directly. Either way it trusts only
+    the computer's root certificates (LocalMachine ROOT and AuthRoot), not
+    ones an account added for itself.
+  - It replaces the program while it runs and reports only an exit code;
+    the person's Linker then restarts from the new program. It checks the
+    versions first, since that needs neither the file nor the network:
+    7 when the update is not newer than the installed program (read from
+    its version resource). Then the file: 6 when it cannot be used (not
+    a regular file on a fixed local drive, such as a network path) or does
+    not match the checksum. 1 for anything else, such as a command line
+    without `--version vX.Y.Z` or an installed version that cannot be
+    read.
+  - Other accounts keep running the old copy and see **Restart Linker**
+    to use the new version, without downloading it again.
+- **Going back:** the version an update replaced is kept for everyone in
+  `%ProgramData%\Linker\App\previous.noindex`, with its SHA-256 in
+  `previous.json`, until the next update. **Go back** (with a shield)
+  runs the installed program elevated with `--rollback`. It takes no file
+  from the caller, and puts the kept copy back only while the version
+  installed is the one that replaced it and the copy matches
+  `previous.json` (8 otherwise), and keeps the version it replaces in turn.
+  Each person's profile choice when going back stays their own.
+- **Testing an update from a real release:** the workflow "Windows
+  all-users update from a real release" (run by hand, as it needs the
+  internet) installs a build of this tree for everyone, stamped as an
+  older version, and updates it to a published release with
+  `--apply-update`, checking a changed file and a network path are
+  refused, the installed file matches the release's `SHA256SUMS`, and
+  the replaced version is kept (`scripts/windows-allusers/release-update.ps1`).
+
+### Several people signed in at once
+
+Each person signed in runs their own Linker, with their own profile,
+whether Linker is installed for everyone or per person.
+
+- **Ports:** Linker's control port moves to a free one when it is taken.
+  A profile made on first start takes the first free proxy port from
+  7890 (and browser port from 7900), so a second person's Linker starts
+  without a port clash; an existing profile keeps its ports.
+- **The proxy port is shared:** it listens on `127.0.0.1`, and other
+  accounts on this computer can use it too. Proxy authentication would
+  limit it to one account, but the Windows system proxy cannot send it.
+- **System proxy:** a per-person setting, so each person's points at
+  their own Linker.
+- **Enhanced mode:** the virtual adapter and routes are the computer's,
+  so only one account at a time can use it. While it is on for one
+  account, turning it on in another says "Enhanced mode is on for another
+  account on this computer. Turn it off there first." before anything
+  changes, and that Linker stays in normal mode. The Linker Helper
+  serves the account that installed it, and is not replaced for another
+  account while enhanced mode is on.
+
 ## Taskbar jump list
 
 Right-clicking Linker's taskbar button (or a pinned Linker) shows a jump list

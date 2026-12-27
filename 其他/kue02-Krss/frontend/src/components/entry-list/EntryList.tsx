@@ -31,12 +31,18 @@ import {
   requestEntriesHeadSync,
   syncEntriesHeadOnActivate,
 } from "@/lib/entries-head-sync";
-import { getRefreshStatus, refreshAllFeeds, refreshFeeds } from "@/api";
+import { getRefreshStatus, isRefreshInProgress, refreshAllFeeds, refreshFeeds } from "@/api";
 import { showToast } from "@/stores/toast-store";
 import { useFolders } from "@/hooks/useFolders";
 import { useAISettings } from "@/hooks/useAISettings";
 import { useSwipeGesture } from "@/hooks/useSwipeGesture";
-import { selectionToParams, type SelectionType } from "@/hooks/useSelection";
+import {
+  selectionToParams,
+  isStarredSelection,
+  isStarredAll,
+  type SelectionType,
+} from "@/hooks/useSelection";
+import { VideoScrollRootContext } from "@/components/ui/video-scroll-root-context";
 import { flattenUniqueEntries } from "@/lib/entry-pagination";
 import {
   collectDescendantFolderIds,
@@ -172,6 +178,8 @@ interface EntryListProps {
   onToggleUnreadOnly: () => void;
   /** 12-6：星标视图下的「只查看当前视图」开关（与侧栏那个是同一个语义） */
   onToggleStarredViewOnly?: () => void;
+  /** 第二栏顶栏的星标切换（与第一栏「星标」入口同义；再点一次回原视图） */
+  onToggleStarred?: () => void;
   contentType: ListViewType;
   isMobile?: boolean;
   onMenuClick?: () => void;
@@ -217,6 +225,7 @@ export function EntryList({
   sidebarVisible,
   isActive = true,
   onToggleStarredViewOnly,
+  onToggleStarred,
   onSelectFeedFromEntry,
   feedJumpBackHref,
   onBackFromFeedJump,
@@ -250,6 +259,8 @@ export function EntryList({
    * （那 2 条属于别的内容类型），用户点「查看已静音」就会看到一片空。
    */
   const params = selectionToParams(selection, mutedOnly ? undefined : contentType);
+  const starred = isStarredSelection(selection);
+  const starredAll = isStarredAll(selection);
   /**
    * 保存筛选视图（设置 → 自动化 里建的「范围 + 条件」）：侧栏点一下就叠加到当前列表上。
    * 与「已静音」同一套本地状态的理由 —— 它不是一个导航维度，选中时若列表作用域
@@ -287,15 +298,18 @@ export function EntryList({
   ]);
 
   // 列表筛选态（星标 > 未读 > 全部）。「已静音」是独立回看入口（设置 → 自动化），状态见 mutedOnly
-  const filterValue: EntryFilter =
-    selection.type === "starred"
-      ? "starred"
-      : unreadOnly
-        ? "unread"
-        : "all";
-  // 「已静音」是独立的回看视图，不叠加「只看未读」——否则规则静音前已读的条目就回看不到了
-  const effectiveUnreadOnly = mutedOnly ? false : unreadOnly;
+  const filterValue: EntryFilter = starred
+    ? "starred"
+    : unreadOnly
+      ? "unread"
+      : "all";
+  // 「已静音」是独立的回看视图，不叠加「只看未读」——否则规则静音前已读的条目就回看不到了；
+  // 星标列表同样忽略未读筛选（看过了才收藏，只看未读没有意义）。
+  const effectiveUnreadOnly = mutedOnly || starred ? false : unreadOnly;
   const isRecommendedView = contentType === "recommended";
+  /* 推荐的专属数据/提示逻辑只在真正的推荐流里启用；从推荐视图点星标进来的
+     星标列表（混合全部内容类型）仍复用混排卡片渲染，但不能误跑推荐折叠口径/推荐提示。 */
+  const isRecommendedFeed = isRecommendedView && !starred;
 
   const containerRef = useRef<HTMLDivElement>(null);
   /** 「向下」合列模式下接在「被点那一行」后面的正文块（点条目后要滚到它） */
@@ -314,6 +328,11 @@ export function EntryList({
     containerRef,
     headerRef,
   });
+  // 内嵌视频 IO 根：把列表真实滚动容器交给深层的 ArticleVideo 宿主（N4）。
+  const videoScrollRoot = useMemo(
+    () => ({ getIntersectionRoot: () => scrollSurface.getIntersectionRoot() }),
+    [scrollSurface],
+  );
   /**
    * 平滑回顶时会临时关掉「内容位移兜底」：兜底里的 scrollBy 会打断 smooth 动画
    * （实测 Toast 点回顶停在原处，就是被 0.5px 的兜底补正掐断的）。
@@ -374,13 +393,13 @@ export function EntryList({
   const entriesListParams = {
     ...params,
     unreadOnly: effectiveUnreadOnly,
-    // 选中的筛选视图：作用域与条件都由视图携带（后端按视图取数）
-    ...(activeViewId ? { viewId: activeViewId } : {}),
-    // 「已静音」才传 mutedOnly；星标视图带上静音条目（用户显式收藏的内容不该被规则藏起来）；
+    // 选中的筛选视图：作用域与条件都由视图携带（后端按视图取数）；全局全部星标不带 viewId
+    ...(activeViewId && !starredAll ? { viewId: activeViewId } : {}),
+    // 「已静音」才传 mutedOnly；星标列表带上静音条目（用户显式收藏的内容不该被规则藏起来）；
     // 其余状态不传 includeMuted（默认就是隐藏静音条目）
     ...(mutedOnly
       ? { mutedOnly: true }
-      : filterValue === "starred"
+      : starred
         ? { includeMuted: true }
         : {}),
   };
@@ -390,12 +409,14 @@ export function EntryList({
   // 走 contentType=recommended + foldedOnly=true 专用查询，不叠加订阅/文件夹/保存视图筛选，也不叠未读。
   // 注意：先调折叠查询、再调主列表查询（让 useEntriesInfinite 最后一次调用始终是主列表，
   // 既有单测据此断言主列表参数）。
-  const foldedParams: EntryListParams = isRecommendedView
+  const foldedParams: EntryListParams = isRecommendedFeed
     ? { contentType: "recommended", unreadOnly: false, foldedOnly: true }
     : {
         ...params,
         unreadOnly: false,
-        ...(activeViewId ? { viewId: activeViewId } : {}),
+        ...(activeViewId && !starredAll ? { viewId: activeViewId } : {}),
+        // 星标列表本身含静音星标，折叠页脚也必须同口径，否则静音星标折叠条目数对不上。
+        ...(starred ? { includeMuted: true } : {}),
         foldedOnly: true,
       };
   const [foldedOpen, setFoldedOpen] = useState(false);
@@ -417,9 +438,9 @@ export function EntryList({
     useEntriesInfinite(entriesListParams);
   // 推荐视图元信息（已判定 / 候选总数 / 画像是否为空等）；普通视图没有这个字段。
   const recommendation = data?.pages[0]?.recommendation;
-  useRecommendationAuto(recommendation, isRecommendedView && isActive);
+  useRecommendationAuto(recommendation, isRecommendedFeed && isActive);
   const recommendedHint = useMemo(() => {
-    if (!isRecommendedView || !recommendation) return undefined;
+    if (!isRecommendedFeed || !recommendation) return undefined;
     if (recommendation.profileEmpty) {
       return t("recommended.hint_learning");
     }
@@ -430,9 +451,42 @@ export function EntryList({
       decided: recommendation.decided,
       total: recommendation.total,
     });
-  }, [isRecommendedView, recommendation, t]);
+  }, [isRecommendedFeed, recommendation, t]);
   // 右上角浮标的「共 N 条」：与列表同口径，分页参数在 hook 内剥掉。
   const { data: entryCount } = useEntryCount(entriesListParams, isActive);
+  /* 星标态的未读数：按当前星标列表（含当前视图范围的 viewId）取；全局全部星标不带范围。
+     不能拿 /unread-counts 的订阅未读之和（那是全站未读口径）。 */
+  const { data: starredUnreadCountData } = useEntryCount(
+    starred
+      ? starredAll
+        ? { starredOnly: true, includeMuted: true, unreadOnly: true }
+        : { ...entriesListParams, unreadOnly: true }
+      : entriesListParams,
+    isActive && starred,
+  );
+  /* 星标按钮上的数量徽标：始终按当前条目列表口径（feedId/folderId/viewId/contentType），
+     再加 starredOnly + includeMuted、unreadOnly=false；全局全部星标只带 starredOnly + includeMuted。 */
+  const { data: starredBadgeCountData } = useEntryCount(
+    starred
+      ? starredAll
+        ? { starredOnly: true, includeMuted: true, unreadOnly: false }
+        : { ...entriesListParams, unreadOnly: false }
+      : {
+          ...params,
+          starredOnly: true,
+          includeMuted: true,
+          unreadOnly: false,
+          ...(activeViewId && !starredAll ? { viewId: activeViewId } : {}),
+        },
+    isActive,
+  );
+  const starredBadgeCount = starredBadgeCountData?.count ?? 0;
+  /* 「已静音」回看视图的按钮计数必须按 mutedOnly 口径（与 buildMarkAllReadParams 同范围），
+     不能沿用选择范围的未读总数，否则会出现「显示 N 条未读、点了只标 M 条」（审查残留）。 */
+  const { data: mutedUnreadCountData } = useEntryCount(
+    { ...params, mutedOnly: true, unreadOnly: true },
+    isActive && mutedOnly,
+  );
   useEffect(() => {
     setFoldedOpen(false);
   }, [
@@ -442,6 +496,10 @@ export function EntryList({
     unreadOnly,
     mutedOnly,
   ]);
+  // 折叠条数掉到 0 时同时收起（页脚也不再渲染），避免留着一个空的展开态。
+  useEffect(() => {
+    if (foldedCount === 0) setFoldedOpen(false);
+  }, [foldedCount]);
 
   // Swipe gesture: Right swipe opens sidebar (only on mobile)
   useSwipeGesture(listWrapperRef, {
@@ -1198,7 +1256,7 @@ export function EntryList({
       (aiSettings?.entryBriefEnabled ?? true) &&
       (isSocialView ||
         isNotificationTimeline ||
-        isRecommendedView ||
+        isRecommendedFeed ||
         (contentType === "article" && !isArticlePlain)),
     targetLanguage,
     feedsById: feedsMap,
@@ -1430,7 +1488,9 @@ export function EntryList({
     if (isRefreshing) return;
 
     let ids: string[] = [];
-    if (selection.type === "feed") {
+    if (starredAll) {
+      // 全局全部星标：刷新范围是全部订阅（ids 为空即刷新全部）
+    } else if (selection.type === "feed") {
       ids = [selection.feedId];
     } else if (selection.type === "folder") {
       // 刷新文件夹时连同所有后代文件夹里的订阅一起刷，别只刷直接子级。
@@ -1537,7 +1597,11 @@ export function EntryList({
       }
       // 「已在刷新中」也会走到这里：那就跟着它在跑的这一轮一起显示进度，不报错
       pollRefreshStatus();
-    } catch {
+    } catch (err) {
+      if (isRefreshInProgress(err)) {
+        // 409（已有一轮在跑）：进度轮询已在跑，跟着当前轮次显示即可，不报失败
+        return;
+      }
       stopRefreshPolling();
       setIsRefreshing(false);
       setRefreshProgress(null);
@@ -1549,6 +1613,7 @@ export function EntryList({
     folders,
     isRefreshing,
     selection,
+    starredAll,
     stopRefreshPolling,
     t,
   ]);
@@ -1990,8 +2055,6 @@ export function EntryList({
         return (
           foldersMap.get(selection.folderId)?.name || t("entry_list.folder")
         );
-      case "starred":
-        return t("entry_list.starred");
       case "favorites":
         return t("favorites.title");
     }
@@ -1999,10 +2062,18 @@ export function EntryList({
 
   // Calculate unread count from API data (not from loaded entries)
   const unreadCount = useMemo(() => {
+    // 从推荐视图点进星标时 contentType 仍是 recommended，但列表已是普通星标列表，
+    // 必须先走星标自己的未读计数（审查 P2-3：此前被推荐分支拦成 0，按钮不出现）。
+    if (mutedOnly) {
+      return mutedUnreadCountData?.count ?? 0;
+    }
+    if (starred) {
+      return starredUnreadCountData?.count ?? 0;
+    }
     // 推荐视图：列表头上的「未读数」恒取未读候选口径（candidateTotal，已按当前订阅/文件夹过滤），
     // 不能拿 entryCount.count —— 关闭「只看未读」时它是 7 天窗未读+已读总数。
     if (contentType === "recommended") {
-      if (selection.type === "starred" || selection.type === "favorites") {
+      if (selection.type === "favorites") {
         return 0;
       }
       return recommendation?.candidateTotal ?? 0;
@@ -2026,12 +2097,21 @@ export function EntryList({
           selection.folderId,
           contentType,
         );
-      case "starred":
-        return 0; // Starred view doesn't show unread count
       case "favorites":
         return 0;
     }
-  }, [unreadCounts, selection, feeds, folders, contentType, recommendation]);
+  }, [
+    unreadCounts,
+    selection,
+    starred,
+    feeds,
+    folders,
+    contentType,
+    recommendation,
+    starredUnreadCountData,
+    mutedOnly,
+    mutedUnreadCountData,
+  ]);
 
   // filterValue 见文件上方，用于请求参数与标题判断
   // 「已静音」是回看视图：标题跟着变，并给一行说明（这条视图里看到的不是新内容，而是被规则收起来的）
@@ -2145,6 +2225,7 @@ export function EntryList({
   };
 
   return (
+    <VideoScrollRootContext.Provider value={videoScrollRoot}>
     <div
       ref={listWrapperRef}
       className={cn(
@@ -2179,23 +2260,28 @@ export function EntryList({
           subtitle={headerSubtitle}
           onBackFromFeedJump={feedJumpBackHref ? onBackFromFeedJump : undefined}
           unreadCount={
-            activeViewId ? (viewUnreadCount ?? unreadCount) : unreadCount
+            activeViewId && !mutedOnly && !starred
+              ? (viewUnreadCount ?? unreadCount)
+              : unreadCount
           }
-          unreadOnly={unreadOnly}
+          unreadOnly={effectiveUnreadOnly}
           /* 58-1：星标视图不显示「只看未读」切换（用户 2026-10-29） */
-          showUnreadToggle={selection.type !== "starred"}
+          showUnreadToggle={!starred}
           onToggleUnreadOnly={onToggleUnreadOnly}
           onMarkAllRead={onMarkAllRead}
           onMarkAboveVisibleRead={handleMarkAboveVisibleRead}
           markReadAction={markReadAction}
           onRefresh={handleRefresh}
           onForceRefresh={() => void handleRefresh(true)}
-          starredViewOnly={
-            selection.type === "starred" ? Boolean(selection.viewOnly) : undefined
-          }
+          starredViewOnly={starred ? !starredAll : undefined}
           onToggleStarredViewOnly={
-            selection.type === "starred" ? onToggleStarredViewOnly : undefined
+            starred && !isRecommendedView
+              ? onToggleStarredViewOnly
+              : undefined
           }
+          starredActive={starred}
+          starredCount={starredBadgeCount}
+          onToggleStarred={onToggleStarred}
           isRefreshing={showRefreshing}
           refreshTotal={shownTotal}
           refreshCompleted={shownCompleted}
@@ -2369,7 +2455,7 @@ export function EntryList({
                   message={t(EMPTY_STATE_MESSAGE_KEYS[contentType])}
                 />
               </div>
-              {!mutedOnly && (
+              {!mutedOnly && foldedCount > 0 && (
                 <FoldedEntriesFooter
                   count={foldedCount}
                   open={foldedOpen}
@@ -2600,6 +2686,7 @@ export function EntryList({
                         autoTranslate={autoTranslate}
                         targetLanguage={targetLanguage}
                         social={isSocialView}
+                        contentType={contentType}
                         deferSocialOffscreen={false}
                         fetchReadable={fetchReadableEnabled}
                         autoExpandLong={expandLongByView?.[recordKey] ?? false}
@@ -2653,6 +2740,7 @@ export function EntryList({
                       autoTranslate={autoTranslate}
                       targetLanguage={targetLanguage}
                       social={isSocialView}
+                      contentType={contentType}
                       fetchReadable={fetchReadableEnabled}
                       autoExpandLong={expandLongByView?.[recordKey] ?? false}
                       isMobile={isMobile}
@@ -2709,7 +2797,7 @@ export function EntryList({
                   </button>
                 </div>
               )}
-              {!mutedOnly && (
+              {!mutedOnly && foldedCount > 0 && (
                 <FoldedEntriesFooter
                   count={foldedCount}
                   open={foldedOpen}
@@ -2751,6 +2839,7 @@ export function EntryList({
 
       </div>
     </div>
+    </VideoScrollRootContext.Provider>
   );
 }
 

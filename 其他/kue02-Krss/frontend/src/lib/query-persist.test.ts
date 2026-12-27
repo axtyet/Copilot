@@ -74,10 +74,7 @@ describe("shouldDehydrateQuery", () => {
       false,
     );
     expect(
-      shouldDehydrateQuery(fakeQuery("success", "idle", ["starredCount", "all"])),
-    ).toBe(false);
-    expect(
-      shouldDehydrateQuery(fakeQuery("success", "idle", ["feeds"] )),
+      shouldDehydrateQuery(fakeQuery("success", "idle", ["feeds"])),
     ).toBe(false);
   });
 

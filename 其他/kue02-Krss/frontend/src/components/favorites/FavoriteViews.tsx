@@ -12,6 +12,7 @@ import { isDirectVideoUrl } from "@/lib/video-embed";
 import { ArticleIframe, resolveIframeSrc } from "@/components/ui/article-iframe";
 import type { BilibiliPlayerMode } from "@/components/ui/article-iframe";
 import { ArticleVideo } from "@/components/ui/article-video";
+import { EntryVideoContext, type EntryVideoHost } from "@/components/ui/entry-video-context";
 import { BiliNativePlayer } from "@/components/video/BiliNativePlayer";
 import { ArticleProse } from "@/components/entry-content/ArticleProse";
 import { PodcastPlayerPanel } from "@/components/podcast/PodcastPlayerPanel";
@@ -45,6 +46,33 @@ function favoritePluginEntry(item: FavoriteItem) {
     id: `favorite:${item.id}`,
     title: item.title,
     url: item.url,
+  };
+}
+
+/** 收藏条目合成一条 Entry，供内嵌视频小窗登记会话（收藏不是订阅源抓来的条目）。 */
+function favoriteEntry(item: FavoriteItem): Entry {
+  return {
+    id: `favorite:${item.id}`,
+    feedId: "",
+    title: item.title || item.url,
+    url: item.url,
+    thumbnailUrl: item.coverUrl,
+    author: item.author,
+    publishedAt: item.publishedAt,
+    read: true,
+    starred: false,
+    muted: false,
+    createdAt: item.savedAt,
+    updatedAt: item.savedAt,
+  };
+}
+
+/** 收藏视图的内嵌视频小窗宿主：点回 `/favorites/:id`。 */
+function favoriteVideoHost(item: FavoriteItem): EntryVideoHost {
+  return {
+    entry: favoriteEntry(item),
+    feed: null,
+    returnHref: `/favorites/${item.id}`,
   };
 }
 
@@ -180,6 +208,7 @@ export function FavoriteVideoView({ item }: FavoriteViewProps) {
         </div>
       ) : null}
 
+      <EntryVideoContext.Provider value={favoriteVideoHost(item)}>
       <div className="group/player relative">
         {isDirect && directSrc ? (
           <ArticleVideo
@@ -224,6 +253,7 @@ export function FavoriteVideoView({ item }: FavoriteViewProps) {
           </div>
         )}
       </div>
+      </EntryVideoContext.Provider>
 
       <div className="mt-5">
         <FavoriteHeading item={item} />
@@ -394,7 +424,11 @@ export function FavoriteArticleView({ item }: FavoriteViewProps) {
           {t("favorites.content_loading")}
         </div>
       ) : html ? (
-        <ArticleProse content={html} articleUrl={item.url} />
+        <ArticleProse
+          content={html}
+          articleUrl={item.url}
+          host={favoriteVideoHost(item)}
+        />
       ) : (
         <>
           <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-border/60 bg-secondary/30 px-3 py-2 text-xs text-muted-foreground">

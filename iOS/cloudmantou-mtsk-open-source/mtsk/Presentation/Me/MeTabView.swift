@@ -88,19 +88,71 @@ struct MeTabView: View {
         showsDockHeader && HomeHeaderAppearanceKind.active.hasTransparentPageBackground
     }
 
+    /// 嵌入设置页的表层底色：灯下透明透出首页底图，其余主题沿用列表画布色（顶栏区域与 List 同底色）。
+    private var settingsSurfaceBackground: Color {
+        if settingsSurfaceTransparent { return .clear }
+        return AppSkinLayout.active.listSurface.isInk ? InkPaper.canvas : InkPaper.groupedCanvas
+    }
+
     var body: some View {
-        List {
+        Group {
             if showsDockHeader {
-                Section {
-                    // 具名顶栏避免手势每帧重建 AnyView；insetGrouped 首节默认自带约 16pt 顶部留白，相减对齐其余三页顶栏高度。
-                    HomeDockHeader(title: String(localized: "设置"), horizontalPadding: 4)
-                        .padding(.top, max(0, topContentInset - 16))
-                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                VStack(spacing: 0) {
+                    // 与书架 / 发现 / 统计页同一个 HomeDockHeader：左边距 24pt、安全区顶部 + 8pt，保证大字对齐。
+                    HomeDockHeader(title: String(localized: "设置"), horizontalPadding: 24)
+                        .padding(.bottom, 6)
+                    settingsListContent
+                }
+            } else {
+                settingsListContent
+            }
+        }
+        .background(settingsSurfaceBackground)
+        .compatibleNestedNavigationDestination(item: $selectedDestination) { destination in
+            destinationView(for: destination)
+        }
+        .sheet(isPresented: $showsDictionaryRules) { ReaderDictionaryRulesView() }
+        .task {
+            await viewModel.loadSummary()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .appConfigurationDidImport)) { _ in
+            // 导入配置只改了 UserDefaults，后台任务不会自己重排——这里补一次。
+            rescheduleBackgroundTasksAfterConfigurationChange()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .appConfigurationDidReset)) { _ in
+            // 恢复默认配置后，后台任务同样需要按新的设置重新安排。
+            rescheduleBackgroundTasksAfterConfigurationChange()
+        }
+        .onAppear {
+            guard let initialDestination = initialDestination else { return }
+            if usesRootRouteNavigation { openRoute(.meDestination(initialDestination)) }
+            else if selectedDestination == nil { selectedDestination = initialDestination }
+        }
+        .alert("提示", isPresented: Binding(
+            get: {
+                selectedDestination != .cloudBackup
+                    && selectedDestination != .cacheManagement
+                    && viewModel.actionMessage != nil
+            },
+            set: { newValue in
+                if !newValue {
+                    viewModel.dismissMessage()
                 }
             }
+        )) {
+            Button("知道了", role: .cancel) {
+                viewModel.dismissMessage()
+            }
+        } message: {
+            Text(viewModel.actionMessage ?? "")
+        }
+        .pageLifecycleLog("MeTabView") {
+            "destination=\(selectedDestination?.rawValue ?? "root")"
+        }
+    }
 
+    private var settingsListContent: some View {
+        List {
             if PremiumAvailability.isEntryVisible() {
                 PremiumEntrySection(store: container.entitlementStore)
             }
@@ -139,14 +191,27 @@ struct MeTabView: View {
                     }
                     settingsRow(title: String(localized: "书架自定义"), destination: .shelfCustomization)
                         .accessibilityIdentifier("settings.bookshelf.customization")
+                    MeRouteRow(
+                        usesRootRoute: usesRootRouteNavigation,
+                        identifier: "settings.bookshelf.importMenu",
+                        action: { openExtraRoute(.homeImportMenuSettings) },
+                        label: {
+                            Text("书架加号菜单")
+                                .foregroundStyle(.primary)
+                        },
+                        destination: { HomeImportMenuSettingsView() }
+                    )
                     Toggle("新章节通知", isOn: $notifyOnUpdate)
+                        .reservesHomeSwipe()
                         .accessibilityIdentifier("settings.bookshelf.notifyOnUpdate")
                         .onChangeCompat(of: notifyOnUpdate) { enabled in
                             if enabled { BookshelfUpdateNotificationService.shared.requestAuthorizationIfNeeded() }
                         }
                     Toggle("显示书架更新标记", isOn: $showsUpdateBadge)
+                        .reservesHomeSwipe()
                         .accessibilityIdentifier("settings.bookshelf.updateBadge")
                     Toggle("启动后继续上次阅读", isOn: $autoRead)
+                        .reservesHomeSwipe()
                 }
                 Group {
                     Toggle("开始阅读自动加入书架", isOn: $autoAddOnRead)
@@ -156,6 +221,7 @@ struct MeTabView: View {
                         .accessibilityIdentifier("settings.bookshelf.openAnimation")
                     Toggle("显示书源检测进度条", isOn: $showSourceCheckBanner)
                 }
+                .reservesHomeSwipe()
             } header: {
                 Text("书架与首页")
             } footer: {
@@ -204,6 +270,7 @@ struct MeTabView: View {
 
             Section {
                 Toggle("振动反馈", isOn: $hapticsEnabled)
+                    .reservesHomeSwipe()
                     .accessibilityIdentifier("settings.haptics.enabled")
             } header: {
                 Text("交互与反馈")
@@ -223,47 +290,6 @@ struct MeTabView: View {
             bottomSafeAreaInset: bottomSafeAreaInset,
             transparentSurface: settingsSurfaceTransparent
         ))
-        .compatibleNestedNavigationDestination(item: $selectedDestination) { destination in
-            destinationView(for: destination)
-        }
-        .sheet(isPresented: $showsDictionaryRules) { ReaderDictionaryRulesView() }
-        .task {
-            await viewModel.loadSummary()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .appConfigurationDidImport)) { _ in
-            // 导入配置只改了 UserDefaults，后台任务不会自己重排——这里补一次。
-            rescheduleBackgroundTasksAfterConfigurationChange()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .appConfigurationDidReset)) { _ in
-            // 恢复默认配置后，后台任务同样需要按新的设置重新安排。
-            rescheduleBackgroundTasksAfterConfigurationChange()
-        }
-        .onAppear {
-            guard let initialDestination = initialDestination else { return }
-            if usesRootRouteNavigation { openRoute(.meDestination(initialDestination)) }
-            else if selectedDestination == nil { selectedDestination = initialDestination }
-        }
-        .alert("提示", isPresented: Binding(
-            get: {
-                selectedDestination != .cloudBackup
-                    && selectedDestination != .cacheManagement
-                    && viewModel.actionMessage != nil
-            },
-            set: { newValue in
-                if !newValue {
-                    viewModel.dismissMessage()
-                }
-            }
-        )) {
-            Button("知道了", role: .cancel) {
-                viewModel.dismissMessage()
-            }
-        } message: {
-            Text(viewModel.actionMessage ?? "")
-        }
-        .pageLifecycleLog("MeTabView") {
-            "destination=\(selectedDestination?.rawValue ?? "root")"
-        }
     }
 
     private func rescheduleBackgroundTasksAfterConfigurationChange() {
@@ -313,6 +339,7 @@ private struct MeTabChromeModifier: ViewModifier {
     let topContentInset: CGFloat
     let bottomSafeAreaInset: CGFloat
     let transparentSurface: Bool
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     func body(content: Content) -> some View {
         applyNav(applySurface(applyEmbed(content)))
@@ -321,9 +348,9 @@ private struct MeTabChromeModifier: ViewModifier {
     @ViewBuilder
     private func applyEmbed<V: View>(_ view: V) -> some View {
         if hasScrollHeader {
+            // 沿用合并前设置页的 List 布局：让 List 遵循系统安全区，不再叠 ignoresSafeArea / 顶部 contentMargins；
+            // 否则嵌入 TabView 的 List 在抽屉推挤（offset / scaleEffect）时会反复重排内容，而不是整页一起移动。
             applyScrollMargins(view)
-                .ignoresSafeArea(.container, edges: Edge.Set([.top, .bottom]))
-                .hideTopScrollEdgeWhenImmersive(topContentInset > 0)
         } else {
             view
         }
@@ -333,7 +360,6 @@ private struct MeTabChromeModifier: ViewModifier {
     private func applyScrollMargins<V: View>(_ view: V) -> some View {
         if #available(iOS 17.0, *) {
             view
-                .contentMargins(.top, 0, for: .scrollContent)
                 .contentMargins(.bottom, bottomSafeAreaInset, for: .scrollContent)
         } else {
             view
@@ -343,10 +369,38 @@ private struct MeTabChromeModifier: ViewModifier {
     @ViewBuilder
     private func applySurface<V: View>(_ view: V) -> some View {
         if transparentSurface {
-            let sized = view.appReadableWidth(AppWideLayout.listWidth)
-            if #available(iOS 16.0, *) { sized.scrollContentBackground(.hidden) } else { sized }
+            // 隐藏滚动背景直接作用在 List 上，再交给宽度约束与裁剪，避免嵌入 TabView 页面后行卡片向右侧溢出。
+            widthCapped(hidingScrollBackground(view))
+        } else if AppSkinLayout.active.listSurface.isInk {
+            widthCapped(hidingScrollBackground(view))
+                .appCanvasBackgroundCompat(InkPaper.canvas, legacyOnIOS15: false)
         } else {
-            view.appSettingsSurface()
+            widthCapped(view)
+                .appCanvasBackgroundCompat(InkPaper.groupedCanvas, legacyOnIOS15: false)
+        }
+    }
+
+    /// 嵌入首页的主题列表隐藏系统滚动背景（iOS 16+）；低版本保持系统默认背景。
+    @ViewBuilder
+    private func hidingScrollBackground<V: View>(_ view: V) -> some View {
+        if #available(iOS 16.0, *) {
+            view.scrollContentBackground(.hidden)
+        } else {
+            view
+        }
+    }
+
+    /// 宽屏（iPad）用共享的可读宽度约束并居中，再裁剪防止嵌入 TabView 时行卡片向右溢出；手机等紧凑宽度直接填满。
+    @ViewBuilder
+    private func widthCapped<V: View>(_ view: V) -> some View {
+        if horizontalSizeClass == .regular {
+            view
+                .appReadableWidth(AppWideLayout.listWidth)
+                .clipped()
+        } else {
+            view
+                .frame(maxWidth: .infinity)
+                .clipped()
         }
     }
 
@@ -415,6 +469,7 @@ struct MeRoutePage: View {
             case .meExtra(.themeManager): ThemeManagerView(store: container.skinStore)
             case .meExtra(.appIconSettings): AppIconSettingsView(gate: container.premiumGate)
             case .meExtra(.homeDockSettings): HomeDockSettingsView()
+            case .meExtra(.homeImportMenuSettings): HomeImportMenuSettingsView()
             case .meExtra(.bookshelfBatchExport): BookshelfBatchExportPage(viewModel: viewModel)
             case .meExtra(.ttsConfig): TTSConfigSettingsView(onOpenVoicePackManager: { onNavigate?(.meExtra(.voicePackManager)) })
             case .meExtra(.readerInteraction): ReaderInteractionSettingsPage()
@@ -913,6 +968,7 @@ private struct ComicReaderSettingsPage: View {
     @AppStorage(ComicReaderSettings.Key.fastScroll) private var fastScroll = false
     @AppStorage(ComicReaderSettings.Key.showDividers) private var showDivider = false
     @AppStorage(ComicReaderSettings.Key.showScrollIndicator) private var showScrollIndicator = false
+    @AppStorage(ComicReaderSettings.Key.comicBackground) private var comicBackground = ComicBackgroundColor.system
 
     var body: some View {
         Form {
@@ -932,7 +988,13 @@ private struct ComicReaderSettingsPage: View {
                 Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showFullProgress), isOn: $showBookProgress)
             }
 
-            Section("滚动模式") {
+            Section(ComicReaderSettings.title(for: ComicReaderSettings.Key.comicBackground)) {
+                ComicBackgroundOptionsPicker(selection: $comicBackground)
+                Text(ComicReaderSettings.comicBackgroundDescription)
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+
+            Section("滚动") {
                 Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.fastScroll), isOn: $fastScroll)
                 Text("开启后，松手滑行距离更长，适合快速浏览长条漫画。")
                     .font(.footnote).foregroundStyle(.secondary)

@@ -100,6 +100,13 @@
     <string name="latency_ms">%1$s ms</string>
     <string name="all">All</string>
     <string name="lines_subtitle">Pick where your traffic goes out. Closer usually means faster.</string>
+    <string name="loc_switched">Now using %1$s</string>
+    <string name="loc_undone">Back to %1$s</string>
+    <string name="loc_undo_stale">The line has changed since, so this was not undone</string>
+    <string name="undo">Undo</string>
+    <string name="phone_sub_back">%1$s is back, and its lines download again</string>
+    <string name="phone_sub_undo_failed">The subscription could not be added back now: its address may not be answering.</string>
+    <string name="phone_undo_changed">The profile changed after this, so it was not undone.</string>
     <string name="lines_test">Test speed</string>
     <string name="lines_search">Search names, places or IPs</string>
     <string name="lines_sort_default">As listed</string>
@@ -191,6 +198,8 @@
     <string name="sub_add_title">Add subscription</string>
     <string name="sub_name">Name</string>
     <string name="sub_name_placeholder">e.g. My provider</string>
+    <string name="sub_name_optional">Optional: named after the address if left empty.</string>
+    <string name="sub_default_name">Subscription</string>
     <string name="sub_url">URL</string>
     <string name="sub_add_update">Add and update</string>
     <string name="sub_never">never</string>
@@ -263,7 +272,7 @@
     <string name="rules_src_list">Rule list</string>
     <string name="mod_title">Modules</string>
     <string name="mod_hint">Sets of rules you turn on and off as a whole, such as a Surge .sgmodule. They apply before your own rules, top first.</string>
-    <string name="mod_none">No modules. Add one from an address or paste its text.</string>
+    <string name="mod_none">No modules. Add them in Linker on your computer.</string>
     <string name="mod_never_run">Linker never runs scripts or decrypts HTTPS.</string>
     <string name="mod_pasted">pasted</string>
     <string name="mod_update_available">Update</string>
@@ -290,9 +299,9 @@
     <string name="mod_reason_host_value">invalid value</string>
     <string name="mod_reason_host_mapping">unsupported mapping for %1$s</string>
     <string name="mod_reason_dns_server">unsupported DNS server for %1$s</string>
-    <string name="ovr_link">Overrides</string>
-    <string name="ovr_all_title">Overrides for all subscriptions</string>
-    <string name="ovr_sub_title">Overrides for %1$s</string>
+    <string name="ovr_link">My changes</string>
+    <string name="ovr_all_title">My changes to all subscriptions</string>
+    <string name="ovr_sub_title">My changes to %1$s</string>
     <string name="ovr_scope_all">All subscriptions</string>
     <string name="ovr_has_warnings">Has warnings</string>
     <string name="ovr_on">On</string>
@@ -537,6 +546,39 @@
     <string name="chg_tun_fallback">Enhanced mode could not start; back to normal mode</string>
     <string name="chg_selected">; %1$s now uses %2$s</string>
     <string name="chg_new_group"> (new group %1$s)</string>
+    <string name="reason_sub_http">The subscription address answered with an error (HTTP %1$s)</string>
+    <string name="reason_sub_http_hint">Check that you copied the whole address and that it has not expired; your provider can give you a new one.</string>
+    <string name="reason_sub_http_404">The subscription address was not found (HTTP 404)</string>
+    <string name="reason_sub_http_denied">The provider refused the subscription address (HTTP %1$s)</string>
+    <string name="reason_sub_format">That address does not return a subscription</string>
+    <string name="reason_sub_format_html">That address answered with a web page, not a subscription. Open it in a browser to see what it says, or set the User-Agent your provider names</string>
+    <string name="reason_sub_format_json">That address answered with JSON, not a subscription: often a notice from the provider (an expired plan, a client it does not allow). Check your account, or set the User-Agent your provider names</string>
+    <string name="reason_sub_format_empty">That address answered with nothing. Check that the plan is active, or set the User-Agent your provider names</string>
+    <string name="reason_sub_format_hint">Copy the “subscription link” or “Clash link” from your provider, not the address of their website.</string>
+    <string name="reason_sub_format_html_hint">Copy the “subscription link” or “Clash link” from your provider, not the address of their website.</string>
+    <string name="reason_sub_network">Could not reach the subscription address</string>
+    <string name="reason_sub_network_hint">Check your network and the address. Some providers block updates until you are connected through one of their lines.</string>
+    <string name="reason_sub_exists">A subscription named %1$s already exists</string>
+    <string name="reason_sub_exists_hint">Pick another name, or remove the old one first.</string>
+    <string name="reason_core_port_busy">Another program is already using %1$s</string>
+    <string name="reason_core_port_busy_hint">Quit the other program (often another proxy app), or pick a free port for listen on the Profile page.</string>
+    <string name="reason_group_in_use_hint">Change or remove what uses it first.</string>
+    <string name="reason_group_not_found">There is no policy group %1$s</string>
+    <string name="reason_group_auto_exists">%1$s already has an automatic group, %2$s</string>
+    <string name="reason_node_not_found">There is no node %1$s</string>
+    <string name="reason_node_via_cycle">These nodes and groups would connect through each other in a loop</string>
+    <string name="reason_node_via_cycle_hint">Pick a node or group that does not lead back here.</string>
+    <string name="reason_rulelist_fetch">Could not download the rule list</string>
+    <string name="reason_rulelist_fetch_hint">Check the address, or turn Linker on so it can download through a line.</string>
+    <string name="reason_rulelist_exists">A rule list named %1$s already exists</string>
+    <string name="reason_core_not_running">Linker is off</string>
+    <string name="reason_core_not_running_hint">Turn Linker on first.</string>
+    <string name="reason_core_vpn_denied">Linker was not allowed to set up a VPN</string>
+    <string name="reason_core_vpn_denied_hint">Turn Linker on again and allow the VPN when your phone asks.</string>
+    <string name="reason_core_vpn_timeout">The VPN did not start</string>
+    <string name="reason_core_vpn_timeout_hint">Turn off other VPN apps, then turn Linker on again.</string>
+    <string name="reason_profile_conflict">The configuration was changed elsewhere meanwhile</string>
+    <string name="reason_profile_conflict_hint">Reload the page and make your change again.</string>
     <string name="reason_assistant_not_setup">The assistant has no API key or model yet</string>
     <string name="reason_assistant_not_setup_hint">Set it up on the AI assistant page.</string>
     <string name="reason_assistant_disabled">The assistant is turned off</string>
@@ -560,6 +602,8 @@
     <string name="reason_assistant_model_bad_hint">Copy the ids from the service\'s model list; separate several with commas.</string>
     <string name="reason_assistant_model_missing">The model service says it has no model named %1$s (HTTP %2$s: %3$s)</string>
     <string name="reason_assistant_model_missing_hint">Check the service\'s model list and copy the id exactly.</string>
+    <string name="reason_profile_secret_placeholder">%1$s still has a hidden secret (***) with no saved one to keep</string>
+    <string name="reason_profile_secret_placeholder_hint">A new or renamed node or subscription needs its own password, key or address. Show secrets to edit them.</string>
     <string name="chg_until"> until %1$s</string>
     <string name="chg_rule_added_temp">Temporary rule added before your rules</string>
     <string name="chg_temp_extended">Temporary rule for %1$s now ends %2$s</string>
@@ -754,6 +798,20 @@
     <string name="chg_sysproxy_on__args" translatable="false">addr</string>
     <string name="chg_selected__args" translatable="false">group,member</string>
     <string name="chg_new_group__args" translatable="false">group</string>
+    <string name="reason_sub_http__args" translatable="false">status</string>
+    <string name="reason_sub_http_denied__args" translatable="false">status</string>
+    <string name="reason_sub_exists__args" translatable="false">name</string>
+    <string name="reason_core_port_busy__args" translatable="false">addr</string>
+    <string name="reason_group_not_found__args" translatable="false">name</string>
+    <string name="reason_group_auto_exists__args" translatable="false">group,name</string>
+    <string name="reason_node_not_found__args" translatable="false">name</string>
+    <string name="reason_rulelist_exists__args" translatable="false">name</string>
+    <string name="reason_assistant_key_invalid__args" translatable="false">status</string>
+    <string name="reason_assistant_provider__args" translatable="false">status</string>
+    <string name="reason_assistant_budget__args" translatable="false">budget</string>
+    <string name="reason_assistant_model_bad__args" translatable="false">model</string>
+    <string name="reason_assistant_model_missing__args" translatable="false">model,status,detail</string>
+    <string name="reason_profile_secret_placeholder__args" translatable="false">name</string>
     <string name="chg_until__args" translatable="false">until</string>
     <string name="chg_temp_extended__args" translatable="false">subject,until</string>
     <string name="chg_temp_removed__args" translatable="false">subject</string>

@@ -9,15 +9,22 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   useEntriesInfinite,
+  useEntryCount,
   useMarkManyAsRead,
   useUnreadCounts,
 } from "@/hooks/useEntries";
 import { useFeeds } from "@/hooks/useFeeds";
 import { useFolders } from "@/hooks/useFolders";
 import { usePodcastProgress } from "@/hooks/usePodcastProgress";
-import { selectionToParams, type SelectionType } from "@/hooks/useSelection";
+import {
+  selectionToParams,
+  isStarredSelection,
+  isStarredAll,
+  type SelectionType,
+} from "@/hooks/useSelection";
 import { useScrollToTop } from "@/hooks/useScrollToTop";
 import { flattenUniqueEntries } from "@/lib/entry-pagination";
+import { computeFolderSubtreeUnread } from "@/lib/folder-tree";
 import { cn } from "@/lib/utils";
 import { EntryListHeader } from "@/components/entry-list/EntryListHeader";
 import { MobileDocumentHeader } from "@/components/layout/MobileDocumentHeader";
@@ -49,6 +56,8 @@ interface PodcastListProps {
   unreadOnly: boolean;
   onToggleUnreadOnly: () => void;
   onMarkAllRead: () => void;
+  /** 第二栏顶栏的星标切换（与第一栏「星标」入口同义） */
+  onToggleStarred?: () => void;
   selectedEntryId?: string | null;
   onSelectEntry: (entryId: string | null) => void;
   isMobile?: boolean;
@@ -73,6 +82,7 @@ export function PodcastList({
   unreadOnly,
   onToggleUnreadOnly,
   onMarkAllRead,
+  onToggleStarred,
   onSelectEntry,
   isMobile,
   isActive = true,
@@ -87,6 +97,8 @@ export function PodcastList({
 }: PodcastListProps) {
   const { t } = useTranslation();
   const params = selectionToParams(selection, contentType);
+  const starred = isStarredSelection(selection);
+  const starredAll = isStarredAll(selection);
 
   const wrapperRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
@@ -110,7 +122,30 @@ export function PodcastList({
   const { data: unreadCounts } = useUnreadCounts();
   const { data: progressData } = usePodcastProgress();
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
-    useEntriesInfinite({ ...params, unreadOnly });
+    useEntriesInfinite({
+      ...params,
+      unreadOnly: starred ? false : unreadOnly,
+      ...(starred ? { includeMuted: true } : {}),
+    });
+  // 星标态未读数：按当前星标列表口径取（全局全部星标不带范围），不能拿订阅未读之和。
+  const { data: starredUnreadCountData } = useEntryCount(
+    starred
+      ? starredAll
+        ? { starredOnly: true, includeMuted: true, unreadOnly: true }
+        : { ...params, unreadOnly: true, includeMuted: true }
+      : params,
+    isActive && starred,
+  );
+  // 星标按钮数量徽标：按当前条目列表口径 + starredOnly/includeMuted/unreadOnly=false。
+  const { data: starredBadgeCountData } = useEntryCount(
+    starred
+      ? starredAll
+        ? { starredOnly: true, includeMuted: true, unreadOnly: false }
+        : { ...params, unreadOnly: false, includeMuted: true }
+      : { ...params, starredOnly: true, includeMuted: true, unreadOnly: false },
+    isActive,
+  );
+  const starredBadgeCount = starredBadgeCountData?.count ?? 0;
   const { mutate: markManyAsRead } = useMarkManyAsRead();
   const playEntry = usePodcastPlayerStore((s) => s.playEntry);
   const setPlayContext = usePodcastPlayerStore((s) => s.setPlayContext);
@@ -210,14 +245,13 @@ export function PodcastList({
         return feedsMap.get(selection.feedId)?.title || t("entry_list.feed");
       case "folder":
         return foldersMap.get(selection.folderId)?.name || t("entry_list.folder");
-      case "starred":
-        return t("entry_list.starred");
       case "favorites":
         return t("favorites.title");
     }
   }, [selection, feedsMap, foldersMap, t]);
 
   const unreadCount = useMemo(() => {
+    if (starred) return starredUnreadCountData?.count ?? 0;
     if (!unreadCounts) return 0;
     const counts = unreadCounts.counts;
     switch (selection.type) {
@@ -228,18 +262,25 @@ export function PodcastList({
       case "feed":
         return counts[selection.feedId] ?? 0;
       case "folder":
-        return feeds
-          .filter(
-            (feed) =>
-              feed.folderId === selection.folderId && feed.type === contentType,
-          )
-          .reduce((sum, feed) => sum + (counts[feed.id] ?? 0), 0);
-      case "starred":
-        return 0;
+        return computeFolderSubtreeUnread(
+          folders,
+          feeds,
+          counts,
+          selection.folderId,
+          contentType,
+        );
       case "favorites":
         return 0;
     }
-  }, [unreadCounts, selection, feeds, contentType]);
+  }, [
+    unreadCounts,
+    selection,
+    feeds,
+    folders,
+    contentType,
+    starred,
+    starredUnreadCountData,
+  ]);
 
   // 触底加载下一页
   const handleScroll = useCallback(() => {
@@ -310,7 +351,11 @@ export function PodcastList({
             feedJumpBackHref ? onBackFromFeedJump : undefined
           }
           unreadCount={unreadCount}
-          unreadOnly={unreadOnly}
+          starredActive={starred}
+          starredCount={starredBadgeCount}
+          onToggleStarred={onToggleStarred}
+          unreadOnly={starred ? false : unreadOnly}
+          showUnreadToggle={!starred}
           onToggleUnreadOnly={onToggleUnreadOnly}
           onMarkAllRead={onMarkAllRead}
           scrollToTopScope="podcast"

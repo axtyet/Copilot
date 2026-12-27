@@ -1,41 +1,20 @@
 // cmd/gui/frontend/src/main.ts
 import './polyfills';
-import { Events, Window } from "@wailsio/runtime";
+import { Events } from "@wailsio/runtime";
 import { ScanService } from "../bindings/github.com/sinspired/CloudflareBestIP/internal/scanservice";
 import { markdownToHTML } from "./utils/markdown";
 import { getCurrentLocale, initI18n, t } from "./i18n";
+import { applyCompatibilityClasses, detectRuntime } from "./runtime/compatibility";
+import { setupWindowControls } from "./window/controls";
+import { setupWindowSizePersistence } from "./window/size-persistence";
+import { createResultHistoryDatabase, type ResultHistoryDatabaseRecord } from "./storage/result-history-database";
 
-function supportsFlexGap(): boolean {
-  const probe = document.createElement("div");
-  const first = document.createElement("div");
-  const second = document.createElement("div");
-  probe.style.display = "flex";
-  probe.style.flexDirection = "column";
-  probe.style.rowGap = "1px";
-  probe.style.position = "absolute";
-  probe.style.visibility = "hidden";
-  first.style.height = "1px";
-  second.style.height = "1px";
-  probe.appendChild(first);
-  probe.appendChild(second);
-  document.body.appendChild(probe);
-  const supported = probe.scrollHeight === 3;
-  document.body.removeChild(probe);
-  return supported;
-}
-
-if (!supportsFlexGap()) document.documentElement.classList.add("no-flex-gap");
+// Keep feature detection and platform classes before UI initialization.
+applyCompatibilityClasses();
+const { isMobileRuntime, isWindowsDesktop } = detectRuntime();
 
 // Initialize language before rendering dynamic interface labels.
 initI18n();
-
-const isTouchMac = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
-const isIOSRuntime = /iPhone|iPad|iPod/i.test(navigator.userAgent) || isTouchMac;
-const isMobileRuntime = /Android/i.test(navigator.userAgent) || isIOSRuntime;
-const isWindowsDesktop = /Windows NT/i.test(navigator.userAgent) && !isMobileRuntime;
-document.documentElement.classList.toggle("is-mobile", isMobileRuntime);
-document.documentElement.classList.toggle("is-ios", isIOSRuntime);
-document.documentElement.classList.toggle("is-desktop", !isMobileRuntime);
 
 const appVersion = typeof __APP_VERSION__ !== "undefined" && __APP_VERSION__ ? __APP_VERSION__ : "dev";
 const appVersionLabel = appVersion === "dev" || appVersion === "unknown"
@@ -46,144 +25,13 @@ document.querySelectorAll<HTMLElement>("[data-app-version]").forEach(element => 
   element.title = appVersion;
 });
 
-function setupWindowControls() {
-  if (isMobileRuntime) return;
-  const minimiseButtons = document.querySelectorAll<HTMLButtonElement>("[data-window-action='minimise']");
-  const maximiseButtons = document.querySelectorAll<HTMLButtonElement>("[data-window-action='maximise']");
-  const closeButtons = document.querySelectorAll<HTMLButtonElement>("[data-window-action='close']");
-  if (!minimiseButtons.length && !maximiseButtons.length && !closeButtons.length) return;
+// Window integration runs after platform and version labels are initialized.
+setupWindowControls(isMobileRuntime, isWindowsDesktop);
+setupWindowSizePersistence(isMobileRuntime);
 
-  const runWindowAction = async (action: () => unknown) => {
-    try {
-      await action();
-    } catch (error) {
-      console.warn("窗口操作失败", error);
-    }
-  };
 
-  const updateMaximiseState = async () => {
-    try {
-      const maximised = await Window.IsMaximised();
-      maximiseButtons.forEach(button => {
-        button.setAttribute("aria-label", maximised ? "还原" : "最大化");
-        button.title = maximised ? "还原" : "最大化";
-        button.innerHTML = maximised
-          ? '<svg viewBox="0 0 16 16" aria-hidden="true"><g transform="translate(3.5 3.5) scale(0.0105)"><path d="M682.666667 227.541333A113.792 113.792 0 0 1 796.458667 341.333333v568.874667A113.792 113.792 0 0 1 682.666667 1024H113.792A113.792 113.792 0 0 1 0 910.208V341.333333a113.792 113.792 0 0 1 113.792-113.792H682.666667zM682.666667 341.333333H113.792v568.874667H682.666667V341.333333z m227.541333-341.333333A113.792 113.792 0 0 1 1024 113.792V682.666667a113.792 113.792 0 0 1-113.792 113.792v-682.666667h-682.666667A113.792 113.792 0 0 1 341.333333 0h568.874667z" fill="currentColor" stroke="none"/></g></svg>'
-          : '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx=".8"/></svg>';
-      });
-    } catch {
-      // Browser preview mode
-    }
-  };
 
-  minimiseButtons.forEach(button => button.addEventListener("click", () => {
-    void runWindowAction(() => Window.Minimise());
-  }));
-  maximiseButtons.forEach(button => button.addEventListener("click", () => {
-    void runWindowAction(async () => {
-      if (await Window.IsMaximised()) await Window.Restore();
-      else await Window.Maximise();
-      await updateMaximiseState();
-    });
-  }));
-  closeButtons.forEach(button => button.addEventListener("click", () => {
-    void runWindowAction(() => Window.Close());
-  }));
 
-  if (!isWindowsDesktop) {
-    document.querySelectorAll<HTMLElement>(".desktop-titlebar, .topbar").forEach(titlebar => {
-      titlebar.addEventListener("dblclick", event => {
-        const target = event.target as Element | null;
-        if (target && target.closest("a, button, input, select, textarea, .accent-picker")) return;
-        void runWindowAction(async () => {
-          if (await Window.IsMaximised()) await Window.Restore();
-          else await Window.Maximise();
-          await updateMaximiseState();
-        });
-      });
-    });
-  }
-
-  window.addEventListener("resize", () => { void updateMaximiseState(); });
-  void updateMaximiseState();
-}
-
-setupWindowControls();
-
-const WINDOW_SIZE_ENABLED_KEY = "cfbestip.remember-window-size.v1";
-const WINDOW_SIZE_STORAGE_KEY = "cfbestip.window-size.v1";
-
-function setupWindowSizePersistence() {
-  if (isMobileRuntime) return;
-
-  const controls = Array.from(document.querySelectorAll<HTMLInputElement>("[data-remember-window-size]"));
-  if (!controls.length) return;
-
-  let enabled = true;
-  let initialized = false;
-  let resizeTimer = 0;
-
-  try {
-    const savedPreference = localStorage.getItem(WINDOW_SIZE_ENABLED_KEY);
-    if (savedPreference !== null) enabled = savedPreference === "true";
-  } catch { /* Keep the default enabled state if storage is unavailable. */ }
-
-  const syncControls = () => controls.forEach(control => { control.checked = enabled; });
-  syncControls();
-
-  const saveCurrentSize = async () => {
-    if (!enabled || !initialized) return;
-    try {
-      if (await Window.IsMaximised() || await Window.IsFullscreen() || await Window.IsMinimised()) return;
-      const { width, height } = await Window.Size();
-      if (!enabled || !Number.isInteger(width) || !Number.isInteger(height) || width < 760 || height < 560) return;
-      localStorage.setItem(WINDOW_SIZE_STORAGE_KEY, JSON.stringify({ width, height }));
-    } catch { /* Browser preview or a closing native window. */ }
-  };
-
-  const scheduleSave = () => {
-    if (!enabled || !initialized) return;
-    window.clearTimeout(resizeTimer);
-    resizeTimer = window.setTimeout(() => { void saveCurrentSize(); }, 250);
-  };
-
-  window.addEventListener("resize", scheduleSave);
-
-  controls.forEach(control => control.addEventListener("change", () => {
-    enabled = control.checked;
-    syncControls();
-    try {
-      localStorage.setItem(WINDOW_SIZE_ENABLED_KEY, String(enabled));
-      if (enabled) void saveCurrentSize();
-      else {
-        window.clearTimeout(resizeTimer);
-        localStorage.removeItem(WINDOW_SIZE_STORAGE_KEY);
-      }
-    } catch { /* Storage may be unavailable. */ }
-  }));
-
-  void (async () => {
-    try {
-      if (!enabled) return;
-      const raw = localStorage.getItem(WINDOW_SIZE_STORAGE_KEY);
-      if (!raw) return;
-      const saved = JSON.parse(raw) as { width?: number; height?: number };
-      const { width: savedWidth, height: savedHeight } = saved;
-      if (typeof savedWidth !== "number" || typeof savedHeight !== "number" ||
-          !Number.isInteger(savedWidth) || !Number.isInteger(savedHeight) ||
-          savedWidth < 760 || savedHeight < 560 || savedWidth > 10000 || savedHeight > 10000) return;
-
-      const availableWidth = window.screen?.availWidth || 0;
-      const availableHeight = window.screen?.availHeight || 0;
-      const maxWidth = availableWidth > 0 ? Math.max(760, availableWidth - 24) : savedWidth;
-      const maxHeight = availableHeight > 0 ? Math.max(560, availableHeight - 24) : savedHeight;
-      await Window.SetSize(Math.min(savedWidth, maxWidth), Math.min(savedHeight, maxHeight));
-    } catch { /* Browser preview or an unavailable native window. */ }
-    finally { initialized = true; }
-  })();
-}
-
-setupWindowSizePersistence();
 
 type ScanProgress = { phase: string; done: number; total: number; alive: number; qualified: number; message?: string };
 type ProxyIPStatus = "valid" | "invalid" | "untested" | "skipped";
@@ -389,6 +237,11 @@ let selectedProxyIPCustomSourceIDs: string[] = [];
 let proxyIPUseOptimizedCandidates = true;
 let mihomoUseOptimizedCandidates = true;
 let mihomoUsePreviousProxyIPCandidates = true;
+let historySnapshotEditableMode: ResultMode | null = null;
+
+function historySnapshotAllowsLibraryChange(): boolean {
+  return historySnapshotEditableMode === taskMode;
+}
 let running = false;
 let starting = false;
 let stopping = false;
@@ -610,7 +463,9 @@ type ResultMode = "cdn" | "proxyip" | "mihomo";
 type ResultHistorySummary = ScanSummary | ProxyIPTaskSummary | MihomoSummary;
 type ResultHistoryStorageStatus = "pending" | "indexeddb" | "localstorage" | "session";
 type ResultHistoryLibrarySnapshot = {
-  version: 1;
+  // v2 stores the complete editable custom-source catalogue, not just the
+  // subset selected for the run. v1 records are legacy partial snapshots.
+  version: 1 | 2;
   mode: ResultMode;
   libraryCategory?: CDNLibraryCategory;
   selectedLibraryIDs?: string[];
@@ -641,18 +496,7 @@ type ResultHistoryEntry = {
   storageStatus?: ResultHistoryStorageStatus;
   legacyLimited?: boolean;
 };
-type StoredResultHistoryRecord = {
-  id: string;
-  mode: ResultMode;
-  savedAt: number;
-  libraryLabel?: string;
-  librarySnapshot?: ResultHistoryLibrarySnapshot;
-  premiumRouteCount?: number;
-  resultCount: number;
-  summaryText: string;
-  summary: ResultHistorySummary;
-  legacyLimited?: boolean;
-};
+type StoredResultHistoryRecord = ResultHistoryDatabaseRecord<ResultHistorySummary, ResultHistoryLibrarySnapshot, ResultMode>;
 const resultHistoryLimit = 5;
 const resultHistoryStoragePrefix = "cloudflare-best-ip.result-history.v2.";
 const legacyResultHistoryStoragePrefix = "cloudflare-best-ip.result-history.v1.";
@@ -661,170 +505,35 @@ const resultHistorySelectionPrefix = "cloudflare-best-ip.result-history-selectio
 const resultDatabaseName = "cfbestip-result-history";
 const resultDatabaseVersion = 1;
 const resultDatabaseStore = "snapshots";
-let resultDatabasePromise: Promise<IDBDatabase | null> | null = null;
+const resultHistoryDatabase = createResultHistoryDatabase<ResultHistorySummary, ResultHistoryLibrarySnapshot, ResultMode>(
+  resultDatabaseName,
+  resultDatabaseVersion,
+  resultDatabaseStore,
+);
+const putResultHistoryRecord = (entry: ResultHistoryEntry): Promise<boolean> => {
+  if (!entry.summary) return Promise.resolve(false);
+  const record: StoredResultHistoryRecord = {
+    id: entry.id,
+    mode: entry.mode,
+    savedAt: entry.savedAt,
+    libraryLabel: entry.libraryLabel,
+    librarySnapshot: entry.librarySnapshot,
+    premiumRouteCount: entry.premiumRouteCount,
+    resultCount: entry.resultCount,
+    summaryText: entry.summaryText,
+    summary: entry.summary,
+    legacyLimited: entry.legacyLimited,
+  };
+  return resultHistoryDatabase.put(record);
+};
+const getResultHistoryRecord = (id: string): Promise<ResultHistorySummary | null> => resultHistoryDatabase.getSummary(id);
+const getResultHistoryLibrarySnapshot = (id: string, mode: ResultMode): Promise<ResultHistoryLibrarySnapshot | undefined> =>
+  resultHistoryDatabase.getLibrarySnapshot(id, mode);
+const listResultHistoryRecords = (mode: ResultMode): Promise<StoredResultHistoryRecord[]> =>
+  resultHistoryDatabase.list(mode, resultHistoryLimit);
+const deleteResultHistoryRecord = (id: string): Promise<void> => resultHistoryDatabase.remove(id);
+const pruneStoredResultHistory = (mode: ResultMode, keepIDs: Set<string>): Promise<void> => resultHistoryDatabase.prune(mode, keepIDs);
 let resultStorageWarningShown = false;
-
-function openResultDatabase(): Promise<IDBDatabase | null> {
-  if (typeof window.indexedDB === "undefined") return Promise.resolve(null);
-  if (!resultDatabasePromise) {
-    resultDatabasePromise = new Promise(resolve => {
-      let settled = false;
-      const finish = (database: IDBDatabase | null) => {
-        if (settled) {
-          if (database) database.close();
-          return;
-        }
-        settled = true;
-        resolve(database);
-      };
-      try {
-        const request = window.indexedDB.open(resultDatabaseName, resultDatabaseVersion);
-        request.onupgradeneeded = () => {
-          const database = request.result;
-          if (!database.objectStoreNames.contains(resultDatabaseStore)) {
-            database.createObjectStore(resultDatabaseStore, { keyPath: "id" });
-          }
-        };
-        request.onsuccess = () => {
-          const database = request.result;
-          database.onversionchange = () => {
-            database.close();
-            resultDatabasePromise = null;
-          };
-          finish(database);
-        };
-        request.onerror = () => finish(null);
-        request.onblocked = () => finish(null);
-      } catch {
-        finish(null);
-      }
-    });
-  }
-  return resultDatabasePromise;
-}
-
-function putResultHistoryRecord(entry: ResultHistoryEntry): Promise<boolean> {
-  const summary = entry.summary;
-  return openResultDatabase().then(database => {
-    if (!database || !summary) return false;
-    return new Promise<boolean>(resolve => {
-      try {
-        const transaction = database.transaction(resultDatabaseStore, "readwrite");
-        const record: StoredResultHistoryRecord = {
-          id: entry.id,
-          mode: entry.mode,
-          savedAt: entry.savedAt,
-          libraryLabel: entry.libraryLabel,
-          librarySnapshot: entry.librarySnapshot,
-          premiumRouteCount: entry.premiumRouteCount,
-          resultCount: entry.resultCount,
-          summaryText: entry.summaryText,
-          summary,
-          legacyLimited: entry.legacyLimited,
-        };
-        transaction.objectStore(resultDatabaseStore).put(record);
-        transaction.oncomplete = () => resolve(true);
-        transaction.onerror = () => resolve(false);
-        transaction.onabort = () => resolve(false);
-      } catch {
-        resolve(false);
-      }
-    });
-  });
-}
-
-function getResultHistoryRecord(id: string): Promise<ResultHistorySummary | null> {
-  return openResultDatabase().then(database => {
-    if (!database) return null;
-    return new Promise<ResultHistorySummary | null>(resolve => {
-      try {
-        const request = database.transaction(resultDatabaseStore, "readonly").objectStore(resultDatabaseStore).get(id);
-        request.onsuccess = () => {
-          const record = request.result as StoredResultHistoryRecord | undefined;
-          resolve(record && record.summary && typeof record.summary === "object" ? record.summary : null);
-        };
-        request.onerror = () => resolve(null);
-      } catch {
-        resolve(null);
-      }
-    });
-  });
-}
-
-
-function getResultHistoryLibrarySnapshot(id: string, mode: ResultMode): Promise<ResultHistoryLibrarySnapshot | undefined> {
-  return openResultDatabase().then(database => {
-    if (!database) return undefined;
-    return new Promise<ResultHistoryLibrarySnapshot | undefined>(resolve => {
-      try {
-        const request = database.transaction(resultDatabaseStore, "readonly").objectStore(resultDatabaseStore).get(id);
-        request.onsuccess = () => {
-          const record = request.result as StoredResultHistoryRecord | undefined;
-          const snapshot = record?.librarySnapshot;
-          resolve(snapshot && snapshot.version === 1 && snapshot.mode === mode ? snapshot : undefined);
-        };
-        request.onerror = () => resolve(undefined);
-      } catch { resolve(undefined); }
-    });
-  });
-}
-
-function listResultHistoryRecords(mode: ResultMode): Promise<StoredResultHistoryRecord[]> {
-  return openResultDatabase().then(database => {
-    if (!database) return [];
-    return new Promise<StoredResultHistoryRecord[]>(resolve => {
-      const records: StoredResultHistoryRecord[] = [];
-      try {
-        const request = database.transaction(resultDatabaseStore, "readonly").objectStore(resultDatabaseStore).openCursor();
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor) {
-            records.sort((a, b) => b.savedAt - a.savedAt || b.id.localeCompare(a.id));
-            resolve(records.slice(0, resultHistoryLimit));
-            return;
-          }
-          const record = cursor.value as StoredResultHistoryRecord;
-          if (record && record.mode === mode && typeof record.id === "string" && record.summary) records.push(record);
-          cursor.continue();
-        };
-        request.onerror = () => resolve([]);
-      } catch { resolve([]); }
-    });
-  });
-}
-
-function deleteResultHistoryRecord(id: string): Promise<void> {
-  return openResultDatabase().then(database => new Promise<void>(resolve => {
-    if (!database) { resolve(); return; }
-    try {
-      const transaction = database.transaction(resultDatabaseStore, "readwrite");
-      transaction.objectStore(resultDatabaseStore).delete(id);
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => resolve();
-      transaction.onabort = () => resolve();
-    } catch { resolve(); }
-  }));
-}
-
-function pruneStoredResultHistory(mode: ResultMode, keepIDs: Set<string>): Promise<void> {
-  return openResultDatabase().then(database => new Promise<void>(resolve => {
-    if (!database) { resolve(); return; }
-    try {
-      const transaction = database.transaction(resultDatabaseStore, "readwrite");
-      const request = transaction.objectStore(resultDatabaseStore).openCursor();
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) return;
-        const record = cursor.value as { id?: unknown; mode?: unknown };
-        if (record?.mode === mode && typeof record.id === "string" && !keepIDs.has(record.id)) cursor.delete();
-        cursor.continue();
-      };
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => resolve();
-      transaction.onabort = () => resolve();
-    } catch { resolve(); }
-  }));
-}
 
 function resultHistoryResultCount(mode: ResultMode, summary: ResultHistorySummary): number {
   if (mode === "proxyip") return Array.isArray((summary as ProxyIPTaskSummary).results) ? ((summary as ProxyIPTaskSummary).results || []).length : 0;
@@ -1342,6 +1051,11 @@ function handleCustomSourceVisibleSelection(event: MouseEvent, container: HTMLEl
       if (shouldSelect) selected.add(id); else selected.delete(id);
     }
     selectedProxyIPCustomSourceIDs = Array.from(selected);
+    proxyIPUseOptimizedCandidates = false;
+    mihomoUseOptimizedCandidates = false;
+    mihomoUsePreviousProxyIPCandidates = false;
+    historySnapshotEditableMode = null;
+    updateProxyIPCandidatePresetButtons();
     syncRenderedProxyIPPickerSelection();
     proxyipLibraryStatus.textContent = `已选择「${proxyIPSelectionLabel()}」。`;
   }
@@ -2818,6 +2532,9 @@ function hasNewResultOutcome(summary: ResultSummaryOutcome): boolean {
 let activeRunHasError = false;
 
 function beginResultRun(mode: ResultMode, hadPreviousResults: boolean, libraryLabel = "来源未记录") {
+  // The selected historical configuration has now been consumed by a new run.
+  // Return quick-preset locking to its normal behavior after this run finishes.
+  historySnapshotEditableMode = null;
   currentHistoryRunIdByMode[mode] = null;
   currentHistoryLibraryLabelByMode[mode] = libraryLabel.trim() || "来源未记录";
   activeResultScanMode = mode;
@@ -11318,7 +11035,7 @@ if (window.visualViewport) {
 }
 
 function setProxyIPCustomPickerOpen(open: boolean): void {
-  const shouldOpen = open && activeProxyIPTag === "__custom__" && !proxyIPCandidatePresetsActive() && !running;
+  const shouldOpen = open && activeProxyIPTag === "__custom__" && !(proxyIPCandidatePresetsActive() && !historySnapshotAllowsLibraryChange()) && !running;
   if (shouldOpen) void refreshCustomSourceFileStatuses();
   proxyIPCustomPickerOpen = shouldOpen;
   proxyipCustomPickerPanel.hidden = !shouldOpen;
@@ -11352,7 +11069,7 @@ function updateProxyIPCandidatePresetButtons(): void {
   optimized.disabled = running || optimizedCount === 0;
   previous.disabled = running || previousCount === 0 || previous.hidden;
 
-  const locked = proxyIPCandidatePresetsActive();
+  const locked = proxyIPCandidatePresetsActive() && !historySnapshotAllowsLibraryChange();
   byId<HTMLInputElement>("proxyipLibrarySearch").disabled = locked || running;
   proxyipLibrarySelect.disabled = locked || running;
   proxyipCustomPickerTrigger.disabled = locked || running;
@@ -11374,6 +11091,7 @@ function activateProxyIPCustomSourceView(openDialog = false): void {
   proxyIPUseOptimizedCandidates = false;
   mihomoUseOptimizedCandidates = false;
   mihomoUsePreviousProxyIPCandidates = false;
+  historySnapshotEditableMode = null;
   activeProxyIPTag = "__custom__";
   proxyipLibrarySearchInput.value = "";
   proxyipCustomSearchInput.value = "";
@@ -11396,7 +11114,7 @@ function renderProxyIPLibraryFilters() {
   custom.title = `${customInputSources.length} 个自定义来源`;
   custom.setAttribute("aria-pressed", activeProxyIPTag === "__custom__" ? "true" : "false");
   proxyipLibraryFilters.appendChild(custom);
-  const locked = proxyIPCandidatePresetsActive();
+  const locked = proxyIPCandidatePresetsActive() && !historySnapshotAllowsLibraryChange();
   for (const chip of Array.from(proxyipLibraryFilters.querySelectorAll<HTMLButtonElement>("button"))) {
     chip.disabled = locked || running;
     chip.setAttribute("aria-disabled", String(locked || running));
@@ -11433,7 +11151,7 @@ function renderProxyIPLibraryOptions(clearCandidatesOnSelectionChange = false, r
   proxyipLibrarySearchInput.hidden = isCustomView;
   const selectRow = byId<HTMLElement>("proxyipLibrarySelectRow");
   selectRow.classList.toggle("custom-view", isCustomView);
-  const locked = proxyIPCandidatePresetsActive();
+  const locked = proxyIPCandidatePresetsActive() && !historySnapshotAllowsLibraryChange();
   proxyipLibrarySelect.disabled = locked || running;
   proxyipLibrarySearchInput.disabled = locked || running;
   proxyipCustomSearchInput.disabled = locked || running;
@@ -11716,13 +11434,16 @@ function updateScanPresetStatus() {
   if (!id || activeLibraryCategory === "custom") {
     scanPresetStatus.textContent = "选择来源后自动匹配参数；手动调整始终优先";
     applyRecommendedPresetButton.disabled = running || !id;
+    applyRecommendedPresetButton.dataset.presetState = "idle";
     return;
   }
   const recommended = recommendedScanPreset(selectedLibraryIDs);
   const changedCount = manualScanPresetOverrides.size;
-  scanPresetStatus.textContent = changedCount
-    ? `${recommended.description} · 保留 ${changedCount} 项手动设置`
-    : `${recommended.description} · 已应用推荐参数`;
+  const presetAlreadyApplied = changedCount === 0;
+  scanPresetStatus.textContent = presetAlreadyApplied
+    ? `${recommended.description} · 已应用推荐参数`
+    : `${recommended.description} · 保留 ${changedCount} 项手动设置`;
+  applyRecommendedPresetButton.dataset.presetState = presetAlreadyApplied ? "applied" : "overridden";
   applyRecommendedPresetButton.disabled = running;
   applyRecommendedPresetButton.title = "清除手动覆盖，并将当前来源的推荐参数应用到所有参数项";
 }
@@ -12218,7 +11939,6 @@ function scheduleSettingsSave() {
 
 async function startScan() {
   if (running) return;
-  restoreLiveLibrarySelection();
   const options = readOptions();
   options.locale = getCurrentLocale();
   // Manual IPs and custom files/URLs belong exclusively to the custom
@@ -12335,7 +12055,6 @@ function validateIPInfoConcurrency(): boolean {
 
 async function startProxyIPScan() {
   if (running || !validateIPInfoConcurrency()) return;
-  restoreLiveLibrarySelection();
   // Normalize and validate the endpoint synchronously before taking the UI
   // into a running state. No remote work has started if this check fails.
   let endpoint = normalizeProxyCheckEndpoint(selectedProxyCheckEndpoint());
@@ -12871,7 +12590,6 @@ function setMihomoPreparationProgress(percent: number, state: string, detail: st
 
 async function startMihomoScan() {
   if (running || !validateIPInfoConcurrency()) return;
-  restoreLiveLibrarySelection();
   mihomoProgressMax = 0;
   const subscription = subscriptionInput.value.trim();
   const hasCurrentParsedNodes = subscriptionNodes.length > 0 && subscriptionParsedInput === subscription;
@@ -13938,7 +13656,6 @@ function normalizeFontScale(raw: number): number {
   return Number((steps * FONT_SCALE_STEP).toFixed(2));
 }
 
-const fontReadouts = Array.from(document.querySelectorAll<HTMLElement>(".font-scale-readout"));
 const fontRanges = Array.from(document.querySelectorAll<HTMLInputElement>(".font-scale-range"));
 const fontSteps = Array.from(document.querySelectorAll<HTMLButtonElement>(".font-scale-step[data-font-delta]"));
 const fontPresets = Array.from(document.querySelectorAll<HTMLButtonElement>(".font-scale-preset[data-font-scale]"));
@@ -13956,7 +13673,6 @@ function applyFontScale(scale: number, persist = true) {
   document.documentElement.style.fontSize = percent === 100 ? "" : `${percent}%`;
   document.documentElement.dataset.fontScale = String(percent);
 
-  for (const el of fontReadouts) el.textContent = `${percent}%`;
   for (const input of fontRanges) input.value = String(percent);
   for (const btn of fontPresets) {
     const presetPercent = Math.round(Number(btn.dataset.fontScale || "1") * 100);
@@ -14417,12 +14133,13 @@ librarySearchInput.addEventListener("input", () => {
 proxyipLibraryFilters.addEventListener("click", event => {
   event.stopPropagation();
   const button = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-proxyip-tag]");
-  if (!button || button.disabled || proxyIPCandidatePresetsActive()) return;
+  if (!button || button.disabled || (proxyIPCandidatePresetsActive() && !historySnapshotAllowsLibraryChange())) return;
   const nextTag = button.dataset.proxyipTag || "all";
   if (nextTag === activeProxyIPTag) return;
   proxyIPUseOptimizedCandidates = false;
   mihomoUseOptimizedCandidates = false;
   mihomoUsePreviousProxyIPCandidates = false;
+  historySnapshotEditableMode = null;
   activeProxyIPTag = nextTag;
   proxyipLibrarySearchInput.value = "";
   proxyipCustomSearchInput.value = "";
@@ -14474,6 +14191,11 @@ proxyipLibrarySelect.addEventListener("change", () => {
   const previousSelection = selectedProxyIPLibraryIDs[0] || savedProxyIPLibrary;
   selectedProxyIPLibraryIDs = [nextSelection];
   savedProxyIPLibrary = nextSelection;
+  proxyIPUseOptimizedCandidates = false;
+  mihomoUseOptimizedCandidates = false;
+  mihomoUsePreviousProxyIPCandidates = false;
+  historySnapshotEditableMode = null;
+  updateProxyIPCandidatePresetButtons();
   if (previousSelection !== nextSelection) {
     proxyipLibraryStatus.textContent = `已选择「${proxyIPSelectionLabel()}」。`;
   }
@@ -14492,6 +14214,11 @@ proxyipLibraryOptions.addEventListener("click", event => {
   const removeCustom = target?.closest<HTMLButtonElement>("[data-remove-custom-source]");
   if (removeCustom) {
     const id = removeCustom.dataset.removeCustomSource || "";
+    proxyIPUseOptimizedCandidates = false;
+    mihomoUseOptimizedCandidates = false;
+    mihomoUsePreviousProxyIPCandidates = false;
+    historySnapshotEditableMode = null;
+    updateProxyIPCandidatePresetButtons();
     customInputSources = customInputSources.filter(item => item.id !== id);
     if (id === "__manual_ip__") {
       byId<HTMLTextAreaElement>("directIP").value = "";
@@ -14524,6 +14251,11 @@ proxyipLibraryOptions.addEventListener("change", event => {
   const selected = new Set(selectedProxyIPCustomSourceIDs);
   if (customCheckbox.checked) selected.add(id); else selected.delete(id);
   selectedProxyIPCustomSourceIDs = Array.from(selected);
+  proxyIPUseOptimizedCandidates = false;
+  mihomoUseOptimizedCandidates = false;
+  mihomoUsePreviousProxyIPCandidates = false;
+  historySnapshotEditableMode = null;
+  updateProxyIPCandidatePresetButtons();
   syncRenderedProxyIPPickerSelection();
   const next = selectedProxyIPCustomSourceIDs.join("|");
   if (previous !== next) {
@@ -15309,6 +15041,7 @@ async function confirmMobileNetworkCaveat(
 function renderDesktopUpdaterProgress() {
   if (!desktopUpdateProgressEl || isMobileRuntime) return;
   desktopUpdateProgressEl.hidden = desktopUpdateStatus === "idle";
+  desktopUpdateProgressEl.dataset.state = desktopUpdateStatus;
   desktopUpdateProgressEl.classList.toggle("is-indeterminate", desktopUpdateStatus === "preparing" || (desktopUpdateStatus === "downloading" && desktopUpdatePercent === null));
   if (updateProgressLabel) {
     const labels: Record<typeof desktopUpdateStatus, string> = {
@@ -15362,9 +15095,8 @@ const openUpdateModal = () => {
   if (!pendingAppUpdate || !updateBackdrop) return;
   updateBackdrop.hidden = false;
   renderDesktopUpdaterProgress();
-  // Some older Android WebViews can throw when focus is moved into a freshly
-  // displayed fixed-position dialog. Showing the dialog must not depend on it.
-  try { updateLater?.focus(); } catch { /* Keep the update dialog visible. */ }
+  // Do not autofocus an action button when the updater opens. Older WebViews
+  // can leave a persistent theme-colored focus rectangle after this call.
 };
 
 const closeUpdateModal = () => {
@@ -16359,6 +16091,7 @@ function refreshProxyIPCandidateSourceUI(): void {
 
 useOptimizedProxyCandidatesButton.addEventListener("click", () => {
   if (running || qualifiedCDNCandidateEndpoints().length === 0) return;
+  historySnapshotEditableMode = null;
   if (taskMode === "proxyip") proxyIPUseOptimizedCandidates = !proxyIPUseOptimizedCandidates;
   else if (taskMode === "mihomo") mihomoUseOptimizedCandidates = !mihomoUseOptimizedCandidates;
   else return;
@@ -16371,6 +16104,7 @@ useOptimizedProxyCandidatesButton.addEventListener("click", () => {
 
 usePreviousProxyCandidatesButton.addEventListener("click", () => {
   if (running || taskMode !== "mihomo" || previousProxyIPCandidateEndpoints().length === 0) return;
+  historySnapshotEditableMode = null;
   mihomoUsePreviousProxyIPCandidates = !mihomoUsePreviousProxyIPCandidates;
   if (proxyIPCandidatePresetsActive()) activeProxyIPTag = "all";
   proxyipLibraryStatus.textContent = proxyIPCandidatePresetsActive()
@@ -17791,7 +17525,7 @@ function readResultHistoryLibrarySnapshotFallback(entry: Pick<ResultHistoryEntry
     if (!raw) return undefined;
     const parsed = JSON.parse(raw) as { librarySnapshot?: ResultHistoryLibrarySnapshot };
     const snapshot = parsed?.librarySnapshot;
-    return snapshot && snapshot.version === 1 && snapshot.mode === entry.mode ? snapshot : undefined;
+    return snapshot && (snapshot.version === 1 || snapshot.version === 2) && snapshot.mode === entry.mode ? snapshot : undefined;
   } catch { return undefined; }
 }
 
@@ -17952,25 +17686,24 @@ function formatResultHistoryDate(timestamp: number): string {
   } catch { return new Date(timestamp).toLocaleString(); }
 }
 
-function captureResultHistoryLibrarySnapshot(mode: ResultMode, includeAllCustomSources = false): ResultHistoryLibrarySnapshot {
-  const customSelection = new Set(mode === "cdn" ? selectedCustomSourceIDs : selectedProxyIPCustomSourceIDs);
-  const customSourceSnapshot = customInputSources
-    .filter(source => includeAllCustomSources || customSelection.has(source.id))
-    .map(source => ({ ...source }));
+function captureResultHistoryLibrarySnapshot(mode: ResultMode): ResultHistoryLibrarySnapshot {
+  // A history record is a complete working snapshot. Save every custom source,
+  // including currently unselected ones, so switching records can restore the
+  // exact catalogue that existed at that point in time.
+  const customSourceSnapshot = customInputSources.map(source => ({ ...source }));
   return {
-    version: 1,
+    version: 2,
     mode,
+    customSources: customSourceSnapshot,
     ...(mode === "cdn" ? {
       libraryCategory: activeLibraryCategory,
       selectedLibraryIDs: [...selectedLibraryIDs],
       selectedCustomSourceIDs: [...selectedCustomSourceIDs],
-      customSources: customSourceSnapshot,
       directIP: byId<HTMLTextAreaElement>("directIP").value,
       manualIPSelected,
     } : mode === "proxyip" ? {
       proxyIPLibraryIDs: [...selectedProxyIPLibraryIDs],
       proxyIPCustomSourceIDs: [...selectedProxyIPCustomSourceIDs],
-      customSources: customSourceSnapshot,
       activeProxyIPTag,
       proxyIPUseOptimizedCandidates,
       mihomoUseOptimizedCandidates,
@@ -17979,41 +17712,79 @@ function captureResultHistoryLibrarySnapshot(mode: ResultMode, includeAllCustomS
       subscriptionInput: subscriptionInput.value,
       mihomoMode,
       mihomoServerFallbackCandidates: byId<HTMLTextAreaElement>("mihomoServerFallbackCandidates").value,
+      ...(mihomoMode !== "original" ? {
+        proxyIPLibraryIDs: [...selectedProxyIPLibraryIDs],
+        proxyIPCustomSourceIDs: [...selectedProxyIPCustomSourceIDs],
+        activeProxyIPTag,
+        proxyIPUseOptimizedCandidates,
+        mihomoUseOptimizedCandidates,
+        mihomoUsePreviousProxyIPCandidates,
+      } : {}),
     }),
   };
 }
 
-let liveLibraryStateBeforeHistory: ResultHistoryLibrarySnapshot | null = null;
-let viewingHistoricalLibrary = false;
-let historyLibraryDisabledStates: Array<{ element: HTMLButtonElement | HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement; disabled: boolean }> = [];
-
-function setHistoryLibraryReadOnly(readOnly: boolean) {
-  if (readOnly) {
-    const selector = [
-      "#libraryPickerTrigger", "#libraryCategoryFilters button", "#librarySearch",
-      "#libraryOptionList button", "#libraryOptionList input", "#applyRecommendedPreset",
-      "#proxyipLibraryFilters button", "#proxyipLibrarySelectRow select",
-      "#proxyipLibraryOptions button", "#proxyipLibraryOptions input",
-      "#proxyipCustomPickerTrigger", "#proxyipCustomPickerPanel button", "#proxyipCustomPickerPanel input",
-      "#directIP", "#subscriptionInput", "#mihomoServerFallbackCandidates",
-    ].join(",");
-    historyLibraryDisabledStates = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(selector))
-      .map(element => ({ element, disabled: element.disabled }));
-    historyLibraryDisabledStates.forEach(item => { item.element.disabled = true; });
-    return;
+function normalizeHistoricalCustomSourceCatalogue(sources: unknown): CustomInputSource[] {
+  if (!Array.isArray(sources)) return [];
+  const result: CustomInputSource[] = [];
+  const seenIDs = new Set<string>();
+  for (const raw of sources) {
+    if (!raw || typeof raw !== "object") continue;
+    const source = raw as Partial<CustomInputSource>;
+    if (typeof source.id !== "string" || !source.id.trim()
+      || typeof source.source !== "string"
+      || (source.kind !== "file" && source.kind !== "url" && source.kind !== "manual")
+      || seenIDs.has(source.id)) continue;
+    const normalized: CustomInputSource = {
+      id: source.id,
+      source: source.source,
+      kind: source.kind,
+      ...(typeof source.name === "string" ? { name: source.name } : {}),
+    };
+    if (normalized.kind === "manual" && !parseManualCandidateInput(normalized.source).length) continue;
+    seenIDs.add(normalized.id);
+    result.push(normalized);
   }
-  historyLibraryDisabledStates.forEach(item => { item.element.disabled = item.disabled; });
-  historyLibraryDisabledStates = [];
+  return result;
 }
 
+// Resolve IDs against the catalogue of the snapshot that is currently active,
+// not against a different snapshot that happened to be loaded before it.
+function resolveHistoricalCustomSourceIDs(
+  selectedIDs: string[] | undefined,
+): string[] {
+  const requested = selectedIDs || [];
+  const currentIDs = new Set(customInputSources.map(source => source.id));
+  const missingIDs = requested.filter(id => !currentIDs.has(id));
+  if (missingIDs.length) {
+    addToast(
+      `这条历史记录中有 ${missingIDs.length} 个来源选择无法还原，已跳过；可以重新选择其他来源。`,
+      "warning",
+    );
+  }
+  return requested.filter(id => currentIDs.has(id));
+}
+
+// Switching history entries switches the entire editable catalogue snapshot.
+// v2 records contain every custom source. Older v1 records only stored selected
+// sources, so keep the current catalogue for those legacy records rather than
+// destructively replacing it with an incomplete list.
 function renderHistoricalLibrarySelection(snapshot: ResultHistoryLibrarySnapshot) {
-  if (!liveLibraryStateBeforeHistory) liveLibraryStateBeforeHistory = captureResultHistoryLibrarySnapshot(snapshot.mode, true);
-  viewingHistoricalLibrary = true;
+  historySnapshotEditableMode = snapshot.mode;
+  if (snapshot.version >= 2 && Array.isArray(snapshot.customSources)) {
+    customInputSources = normalizeHistoricalCustomSourceCatalogue(snapshot.customSources);
+    // File availability is environmental state, not historical configuration.
+    // Recheck paths for the newly activated snapshot instead of carrying over
+    // status badges from a different source catalogue.
+    customSourceFileStatus = {};
+    customSourceStatusRefreshAt = 0;
+  } else {
+    addToast("这条旧历史记录只保存了当时选中的自定义来源，完整来源列表无法还原；当前来源列表保持不变。", "warning");
+  }
   if (snapshot.mode === "cdn") {
     if (snapshot.libraryCategory) activeLibraryCategory = snapshot.libraryCategory;
     selectedLibraryIDs = [...(snapshot.selectedLibraryIDs || [])];
-    selectedCustomSourceIDs = [...(snapshot.selectedCustomSourceIDs || [])];
-    if (snapshot.customSources) customInputSources = snapshot.customSources.map(source => ({ ...source }));
+    selectedCustomSourceIDs = resolveHistoricalCustomSourceIDs(snapshot.selectedCustomSourceIDs);
     if (typeof snapshot.directIP === "string") byId<HTMLTextAreaElement>("directIP").value = snapshot.directIP;
     manualIPSelected = snapshot.manualIPSelected === true;
     renderLibraryCategoryFilters();
@@ -18022,59 +17793,40 @@ function renderHistoricalLibrarySelection(snapshot: ResultHistoryLibrarySnapshot
     updateCustomSourceDescription();
   } else if (snapshot.mode === "proxyip") {
     selectedProxyIPLibraryIDs = [...(snapshot.proxyIPLibraryIDs || [])];
-    selectedProxyIPCustomSourceIDs = [...(snapshot.proxyIPCustomSourceIDs || [])];
-    if (snapshot.customSources) customInputSources = snapshot.customSources.map(source => ({ ...source }));
+    selectedProxyIPCustomSourceIDs = resolveHistoricalCustomSourceIDs(snapshot.proxyIPCustomSourceIDs);
     if (snapshot.activeProxyIPTag) activeProxyIPTag = snapshot.activeProxyIPTag;
     if (typeof snapshot.proxyIPUseOptimizedCandidates === "boolean") proxyIPUseOptimizedCandidates = snapshot.proxyIPUseOptimizedCandidates;
     if (typeof snapshot.mihomoUseOptimizedCandidates === "boolean") mihomoUseOptimizedCandidates = snapshot.mihomoUseOptimizedCandidates;
     if (typeof snapshot.mihomoUsePreviousProxyIPCandidates === "boolean") mihomoUsePreviousProxyIPCandidates = snapshot.mihomoUsePreviousProxyIPCandidates;
+    updateProxyIPCandidatePresetButtons();
+    renderProxyIPLibraryFilters();
     renderProxyIPLibraryOptions();
+    byId<HTMLElement>("proxyipLibraryStatus").textContent = proxyIPCandidatePresetsActive()
+      ? "快捷候选已启用；也可以选择其他来源。"
+      : `已定位历史来源「${proxyIPSelectionLabel()}」，可直接重新检测或改选其他来源。`;
   } else {
     subscriptionInput.value = snapshot.subscriptionInput || "";
     if (snapshot.mihomoMode) mihomoMode = snapshot.mihomoMode;
     byId<HTMLTextAreaElement>("mihomoServerFallbackCandidates").value = snapshot.mihomoServerFallbackCandidates || "";
+    if (mihomoMode !== "original" && snapshot.proxyIPLibraryIDs) {
+      selectedProxyIPLibraryIDs = [...snapshot.proxyIPLibraryIDs];
+      selectedProxyIPCustomSourceIDs = resolveHistoricalCustomSourceIDs(snapshot.proxyIPCustomSourceIDs);
+      if (snapshot.activeProxyIPTag) activeProxyIPTag = snapshot.activeProxyIPTag;
+      if (typeof snapshot.proxyIPUseOptimizedCandidates === "boolean") proxyIPUseOptimizedCandidates = snapshot.proxyIPUseOptimizedCandidates;
+      if (typeof snapshot.mihomoUseOptimizedCandidates === "boolean") mihomoUseOptimizedCandidates = snapshot.mihomoUseOptimizedCandidates;
+      if (typeof snapshot.mihomoUsePreviousProxyIPCandidates === "boolean") mihomoUsePreviousProxyIPCandidates = snapshot.mihomoUsePreviousProxyIPCandidates;
+    }
+    setMihomoMode(mihomoMode, false);
+    if (mihomoMode !== "original") {
+      byId<HTMLElement>("proxyipLibraryStatus").textContent = proxyIPCandidatePresetsActive()
+        ? "快捷候选已启用；也可以选择其他来源。"
+        : `已定位历史来源「${proxyIPSelectionLabel()}」，可直接重新检测或改选其他来源。`;
+    }
   }
-  if (snapshot.mode === "cdn") {
-    sourceDescription.textContent = `历史记录来源快照（只读） · ${sourceDescription.textContent}`;
-  } else if (snapshot.mode === "proxyip") {
-    byId<HTMLElement>("proxyipLibraryStatus").textContent = `历史记录来源快照（只读） · ${proxyIPSelectionLabel()}`;
+  scheduleSettingsSave();
+  if (snapshot.version >= 2 && Array.isArray(snapshot.customSources)) {
+    void refreshCustomSourceFileStatuses(true);
   }
-  document.body.classList.add("is-viewing-history-library");
-  setHistoryLibraryReadOnly(true);
-}
-
-function restoreLiveLibrarySelection() {
-  if (!viewingHistoricalLibrary || !liveLibraryStateBeforeHistory) return;
-  const snapshot = liveLibraryStateBeforeHistory;
-  if (snapshot.mode === "cdn") {
-    if (snapshot.libraryCategory) activeLibraryCategory = snapshot.libraryCategory;
-    selectedLibraryIDs = [...(snapshot.selectedLibraryIDs || [])];
-    selectedCustomSourceIDs = [...(snapshot.selectedCustomSourceIDs || [])];
-    if (snapshot.customSources) customInputSources = snapshot.customSources.map(source => ({ ...source }));
-    if (typeof snapshot.directIP === "string") byId<HTMLTextAreaElement>("directIP").value = snapshot.directIP;
-    manualIPSelected = snapshot.manualIPSelected === true;
-    renderLibraryCategoryFilters();
-    renderCDNLibraryOptions();
-    setLibraryPickerSummary();
-    updateCustomSourceDescription();
-  } else if (snapshot.mode === "proxyip") {
-    selectedProxyIPLibraryIDs = [...(snapshot.proxyIPLibraryIDs || [])];
-    selectedProxyIPCustomSourceIDs = [...(snapshot.proxyIPCustomSourceIDs || [])];
-    if (snapshot.customSources) customInputSources = snapshot.customSources.map(source => ({ ...source }));
-    if (snapshot.activeProxyIPTag) activeProxyIPTag = snapshot.activeProxyIPTag;
-    if (typeof snapshot.proxyIPUseOptimizedCandidates === "boolean") proxyIPUseOptimizedCandidates = snapshot.proxyIPUseOptimizedCandidates;
-    if (typeof snapshot.mihomoUseOptimizedCandidates === "boolean") mihomoUseOptimizedCandidates = snapshot.mihomoUseOptimizedCandidates;
-    if (typeof snapshot.mihomoUsePreviousProxyIPCandidates === "boolean") mihomoUsePreviousProxyIPCandidates = snapshot.mihomoUsePreviousProxyIPCandidates;
-    renderProxyIPLibraryOptions();
-  } else {
-    subscriptionInput.value = snapshot.subscriptionInput || "";
-    if (snapshot.mihomoMode) mihomoMode = snapshot.mihomoMode;
-    byId<HTMLTextAreaElement>("mihomoServerFallbackCandidates").value = snapshot.mihomoServerFallbackCandidates || "";
-  }
-  setHistoryLibraryReadOnly(false);
-  liveLibraryStateBeforeHistory = null;
-  viewingHistoricalLibrary = false;
-  document.body.classList.remove("is-viewing-history-library");
 }
 
 function saveResultHistorySnapshot(mode: ResultMode, data: ResultHistorySummary, legacyLimited = false) {
@@ -18391,7 +18143,13 @@ async function showResultHistoryEntry(entry: ResultHistoryEntry, button?: HTMLBu
       return;
     }
     const snapshot = cloneResultHistorySummary(summary);
-    restoreLiveLibrarySelection();
+    // Capture the view before changing the selected ID. The newest record is
+    // the normal live-result view; returning to it from an older snapshot is
+    // a different user action from opening another historical snapshot.
+    const previousWasHistorical = isShowingHistoryResult(entry.mode);
+    const previousSelectedID = selectedHistoryIdByMode[entry.mode];
+    const targetIsLatest = latestHistoryEntry(entry.mode)?.id === entry.id;
+    const selectionChanged = previousSelectedID !== entry.id;
     entry.librarySnapshot = entry.librarySnapshot
       || await getResultHistoryLibrarySnapshot(entry.id, entry.mode)
       || readResultHistoryLibrarySnapshotFallback(entry);
@@ -18435,6 +18193,13 @@ async function showResultHistoryEntry(entry: ResultHistoryEntry, button?: HTMLBu
     closeResultHistory(false);
     syncResultHistoryControls();
     updateResultActions();
+    if (selectionChanged && !targetIsLatest) {
+      addLog("已切换到历史记录。");
+      addToast("已载入历史快照，可修改来源后重新检测。", "success");
+    } else if (selectionChanged && targetIsLatest && previousWasHistorical) {
+      addLog("已切回最新记录。");
+      addToast("已恢复最新结果和来源。", "success");
+    }
   } finally {
     if (button) {
       button.disabled = false;
@@ -18461,7 +18226,7 @@ document.addEventListener("keydown", event => {
 
 async function restoreCachedSummaries() {
   const modes: ResultMode[] = ["cdn", "proxyip", "mihomo"];
-  const indexedDBAvailable = Boolean(await openResultDatabase());
+  const indexedDBAvailable = await resultHistoryDatabase.isAvailable();
 
   // Migrate v1 inline snapshots (which may already contain the old 400-row
   // truncation) into IndexedDB without applying any further truncation.

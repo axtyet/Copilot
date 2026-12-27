@@ -741,6 +741,9 @@ type RuleInfo struct {
 	profile.Rule
 	Source string `json:"source,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Own: the person added it; no import of a configuration brought it.
+	// Left out when nothing was imported, or when Linker cannot tell.
+	Own bool `json:"own,omitempty"`
 	// Gone: the rule's policy is a line that is gone now.
 	Gone *GoneLine `json:"gone,omitempty"`
 	// RemovedBy is the override that deletes this rule from the rules in
@@ -855,6 +858,10 @@ type ClashImport struct {
 	// test_url, dns.direct, dns.hosts, dns.policy) to take from the config.
 	// Others are kept; see Settings in the result.
 	Override []string `json:"override,omitempty"`
+	// KeepRules keeps the rules the person added above the imported ones, or
+	// not (see OwnRules in the result). Left out: kept when Linker can tell
+	// which are theirs.
+	KeepRules *bool `json:"keep_rules,omitempty"`
 }
 
 // ClashImportResult reports a Clash conversion.
@@ -895,6 +902,27 @@ type ClashImportResult struct {
 	// applies them to the imported routing. Warnings say what of them
 	// no longer matches (or no longer fits) the result.
 	Overrides []KeptOverride `json:"overrides,omitempty"`
+	// OwnRules are the rules the person added. OwnRulesKept: they are (in a
+	// preview: would be) above the imported ones, but for those with a
+	// Problem. OwnRulesKnown false: Linker cannot tell which are theirs, as
+	// the profile may come from an import it kept no record of; OwnRules
+	// are then the rules the configuration does not have, for the person to
+	// choose.
+	OwnRules      []OwnRule `json:"own_rules,omitempty"`
+	OwnRulesKnown bool      `json:"own_rules_known"`
+	OwnRulesKept  bool      `json:"own_rules_kept"`
+}
+
+// OwnRule is a rule the person added, in an import's result.
+type OwnRule struct {
+	Rule string `json:"rule"`
+	// Becomes is the rule as kept, when its policy has another name in the
+	// configuration (the main group).
+	Becomes string `json:"becomes,omitempty"`
+	// Problem says why it cannot be kept: Missing, the policy, rule list,
+	// sub-rule table or listener it names, is not there any more.
+	Problem string `json:"problem,omitempty"`
+	Missing string `json:"missing,omitempty"`
 }
 
 // KeptOverride is an override an import keeps.
@@ -1131,6 +1159,12 @@ type Settings struct {
 	TUNStack       *string `json:"tun_stack,omitempty"`
 	TUNMTU         *int    `json:"tun_mtu,omitempty"`
 	TUNStrictRoute *bool   `json:"tun_strict_route,omitempty"`
+	// TUNKillSwitch: enhanced mode lets nothing leave outside Linker, even
+	// while the core is not running. GET always gives it.
+	TUNKillSwitch *bool `json:"tun_kill_switch,omitempty"`
+	// KillSwitch says where the kill switch stands (GET only); absent when
+	// it is off and holds nothing.
+	KillSwitch *KillSwitchStatus `json:"kill_switch,omitempty"`
 	// FakeIPFilter: names that keep real answers while Fake IP is on
 	// (Clash syntax). GET always gives it; a PUT without it keeps it.
 	FakeIPFilter *[]string `json:"fake_ip_filter,omitempty"`
@@ -1151,6 +1185,15 @@ type Settings struct {
 	// Windows it is in the tray icon's tooltip either way). Like
 	// LaunchAtLogin: nil when unchanged (PUT) or outside the app (GET).
 	MenuBarSpeed *bool `json:"menu_bar_speed,omitempty"`
+	// MenuBarStyle is what the macOS menu bar shows (MenuBarStyles), and
+	// MenuBarSpeedLines whether its speed is on two lines (upload above
+	// download, about half as wide) or one. MenuBarSpeed is the same choice
+	// for clients that know only a switch: false is MenuBarIcon. When both
+	// are sent, a style other than the current one counts, else the switch.
+	// App on macOS only: nil elsewhere (GET), and
+	// a PUT with them is refused.
+	MenuBarStyle      *string `json:"menu_bar_style,omitempty"`
+	MenuBarSpeedLines *int    `json:"menu_bar_speed_lines,omitempty"`
 	// QuickLinksTrusted are the kinds of linker:// link (mode, select) that
 	// run without asking. App only, like MenuBarSpeed: nil when unchanged
 	// (PUT) or outside the app (GET).
@@ -1190,6 +1233,17 @@ type Settings struct {
 	DryRun       bool   `json:"dry_run,omitempty"`
 }
 
+// What the macOS menu bar shows (Settings.MenuBarStyle). While nothing goes
+// through Linker it is the dimmed icon, whatever the style.
+const (
+	MenuBarIcon      = "icon"
+	MenuBarIconSpeed = "icon-speed"
+	MenuBarSpeedOnly = "speed"
+)
+
+// MenuBarStyles lists them.
+var MenuBarStyles = []string{MenuBarIcon, MenuBarIconSpeed, MenuBarSpeedOnly}
+
 // SettingsPatch is PATCH /v1/settings: only the fields given change, so
 // two clients changing different settings do not undo each other (PUT
 // /v1/settings replaces them all and stays for older clients). DNSHosts
@@ -1207,6 +1261,7 @@ type SettingsPatch struct {
 	TUNStack             *string                       `json:"tun_stack,omitempty"` // system, gvisor or mixed
 	TUNMTU               *int                          `json:"tun_mtu,omitempty"`   // 1280-9000; 0: the core's default
 	TUNStrictRoute       *bool                         `json:"tun_strict_route,omitempty"`
+	TUNKillSwitch        *bool                         `json:"tun_kill_switch,omitempty"`
 	FakeIPFilter         *[]string                     `json:"fake_ip_filter,omitempty"` // replaces the list; [] clears it
 	TestURL              *string                       `json:"test_url,omitempty"`
 	DNSRemote            *[]string                     `json:"dns_remote,omitempty"`
@@ -1216,6 +1271,8 @@ type SettingsPatch struct {
 	DNSPolicy            *[]profile.DNSPolicy          `json:"dns_policy,omitempty"`
 	LaunchAtLogin        *bool                         `json:"launch_at_login,omitempty"`
 	MenuBarSpeed         *bool                         `json:"menu_bar_speed,omitempty"`
+	MenuBarStyle         *string                       `json:"menu_bar_style,omitempty"`
+	MenuBarSpeedLines    *int                          `json:"menu_bar_speed_lines,omitempty"`
 	QuickLinksTrusted    *[]string                     `json:"quick_links_trusted,omitempty"`
 	LaunchSilently       *bool                         `json:"launch_silently,omitempty"`
 	LightweightWindow    *bool                         `json:"lightweight_window,omitempty"`
@@ -1672,6 +1729,12 @@ type UpdateInfo struct {
 	Downloaded bool `json:"downloaded,omitempty"`
 	// CanInstall: this Linker can install it itself (the desktop app).
 	CanInstall bool `json:"can_install,omitempty"`
+	// NeedsAdmin: installing asks for an administrator's approval (Windows,
+	// Linker installed for everyone on the computer).
+	NeedsAdmin bool `json:"needs_admin,omitempty"`
+	// Installed: another account has already updated the shared program to
+	// this newer version; restarting Linker starts it.
+	Installed string `json:"installed,omitempty"`
 	// Downloading: a download is under way; Progress says how far.
 	Downloading bool            `json:"downloading,omitempty"`
 	Progress    *UpdateProgress `json:"progress,omitempty"`
@@ -1701,6 +1764,9 @@ type UpdatePrevious struct {
 	Until time.Time `json:"until"`
 	// CanRollback: this Linker can install it itself (the desktop app).
 	CanRollback bool `json:"can_rollback"`
+	// NeedsAdmin: going back asks for an administrator's approval; the
+	// copy is kept until the next update (Until is then zero).
+	NeedsAdmin bool `json:"needs_admin,omitempty"`
 }
 
 // UpdateRollback is POST /v1/update/rollback: go back to the version the
@@ -2023,6 +2089,10 @@ type SurgeImport struct {
 	// test_url, dns.direct, dns.hosts, dns.policy) to take from the config.
 	// Others are kept; see Settings in the result.
 	Override []string `json:"override,omitempty"`
+	// KeepRules keeps the rules the person added above the imported ones, or
+	// not (see OwnRules in the result). Left out: kept when Linker can tell
+	// which are theirs.
+	KeepRules *bool `json:"keep_rules,omitempty"`
 }
 type SurgeImportResult = ClashImportResult
 
@@ -2039,6 +2109,10 @@ type ProfileMigration struct {
 	// test_url, dns.direct, dns.hosts, dns.policy) to take from the config.
 	// Others are kept; see Settings in the result.
 	Override []string `json:"override,omitempty"`
+	// KeepRules keeps the rules the person added above the imported ones, or
+	// not (see OwnRules in the result). Left out: kept when Linker can tell
+	// which are theirs.
+	KeepRules *bool `json:"keep_rules,omitempty"`
 }
 
 type ProfileMigrationResult struct {
@@ -2130,3 +2204,25 @@ type DirectDNS struct {
 	Fallbacks       []string  `json:"fallbacks"`
 	FallbackAnswers int64     `json:"fallback_answers,omitempty"`
 }
+
+// KillSwitchStatus is where the kill switch stands. Armed: the firewall
+// lets nothing leave outside Linker. Blocking: armed while the core does
+// not run, so only the local network and Linker itself get out. Error:
+// why it could not be turned on or lifted. Inactive: the setting is on
+// but nothing is protected, and why (KillSwitchInactive*).
+type KillSwitchStatus struct {
+	Armed    bool   `json:"armed"`
+	Blocking bool   `json:"blocking,omitempty"`
+	Error    string `json:"error,omitempty"`
+	Inactive string `json:"inactive,omitempty"`
+}
+
+// Why a kill switch that is turned on protects nothing.
+const (
+	KillSwitchInactiveTUNOff = "enhanced_mode_off" // it works through enhanced mode
+	KillSwitchInactiveOff    = "linker_off"        // Linker is turned off
+	KillSwitchInactiveFailed = "failed"            // arming failed: see Error
+	// The Linker Helper predates the kill switch: updating it (POST
+	// /v1/helper/install, `linker helper update`) fixes this.
+	KillSwitchInactiveHelperOld = "helper_outdated"
+)

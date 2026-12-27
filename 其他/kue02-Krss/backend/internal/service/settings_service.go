@@ -1806,6 +1806,12 @@ func sensitiveSettingKeys() []string {
 		"mcp.outbound_token_hash",
 		// RSSHub 实例 ACCESS_KEY 的旧键。
 		"general.rsshub_access_key",
+		// 站点会话凭证（site_credential_service.go）：规范化键与旧兼容键，全部默认不导出。
+		"site.*.credentials",
+		"site.*.cookies",
+		"site.*.cookie",
+		// 旧收藏账号 Cookie 表（favorite_accounts.go）。
+		"favorite.cookie_accounts",
 	}
 }
 
@@ -1815,6 +1821,10 @@ func extraSensitiveSettingKeys() []string {
 	return []string{
 		"plugin.rsshub.access_key",
 		"rsshub.access_key",
+		// 旧插件写入的 Cookie 键（如 plugin.zhihucomments.zhihu_cookie）；通配规则放这里，
+		// 不塞进 excludedSettingKeys，避免动态插件键守门测试把通配符当死键。
+		"plugin.*.cookie",
+		"plugin.*.*_cookie",
 	}
 }
 

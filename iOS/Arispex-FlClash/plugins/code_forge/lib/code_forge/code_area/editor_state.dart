@@ -148,6 +148,13 @@ class _CodeForgeState extends State<CodeForge>
         _openImeConnection();
       }
     }
+    // iOS reads the keyboard's look only as a connection opens.
+    if (widget.keyboardAppearance != oldWidget.keyboardAppearance &&
+        (_connection?.attached ?? false)) {
+      _closeImeConnection();
+      _openImeConnection();
+      if (_lastBottomViewInset > 0) _connection?.show();
+    }
   }
 
   @override

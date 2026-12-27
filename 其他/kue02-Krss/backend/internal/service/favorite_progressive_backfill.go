@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // WithAutoBackfill 启用「首次同步后自动后台全量补齐」：

@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/pkg/logger"
 )
 
@@ -24,5 +24,26 @@ func (s *pluginService) Views(ctx context.Context) []plugin.View {
 		}
 	}
 	s.ensureExternal(ctx)
-	return s.registry.AllViews()
+	views := s.registry.AllViews()
+	if s.grants == nil {
+		return views
+	}
+	// 声明 ≠ 授权（K0 · F3）：视图注入给沙箱 bridge 的 permissions 换成「声明 ∩ 已授权」，
+	// bridge 的 can() 门禁按它放行 data / entries:read；没授权的词一个都不给。
+	// 裁剪口径与 AreaContributions / Contributions 共用 grantedPermissionWords（不再各抄一遍）；
+	// 一次聚合里每个插件只查一次授权仓储（effectivePermissions 每调一次就是一次 s.grants.List）。
+	effectives := make(map[string]map[string]bool, len(views))
+	for i := range views {
+		meta, ok := s.registry.Meta(views[i].Plugin)
+		if !ok || meta.Builtin {
+			continue
+		}
+		effective, cached := effectives[meta.ID]
+		if !cached {
+			effective = s.effectivePermissions(ctx, meta)
+			effectives[meta.ID] = effective
+		}
+		views[i].Permissions = grantedPermissionWords(effective, views[i].Permissions)
+	}
+	return views
 }

@@ -506,6 +506,7 @@ class _CodeEditorState extends ConsumerState<_CodeEditor> {
         Language.text => langPlaintext,
       },
       editorTheme: _editorTheme,
+      keyboardAppearance: _colorScheme!.brightness,
       tabSize: 2,
       useSpaceAsTab: true,
       selectionStyle: _selectionStyle,

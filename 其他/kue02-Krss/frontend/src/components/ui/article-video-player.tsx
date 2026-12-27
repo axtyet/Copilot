@@ -49,6 +49,8 @@ export interface ArticleVideoPlayerProps {
   onPlay?: ReactEventHandler<HTMLVideoElement>;
   onPause?: ReactEventHandler<HTMLVideoElement>;
   onEnded?: ReactEventHandler<HTMLVideoElement>;
+  onWaiting?: ReactEventHandler<HTMLVideoElement>;
+  onPlaying?: ReactEventHandler<HTMLVideoElement>;
   /** 静音态 / 音量变化时上报（供小窗接管时继承） */
   onVolumeChange?: ReactEventHandler<HTMLVideoElement>;
   /** 用户在播放器内手动点播（点播放键 / Enter / Space）时回调；暂停态才算点播 */
@@ -96,15 +98,26 @@ export function ArticleVideoPlayer({
   onPlay,
   onPause,
   onEnded,
+  onWaiting,
+  onPlaying,
   onVolumeChange,
   onUserTakeover,
   onSourceResolved,
   dash,
 }: ArticleVideoPlayerProps) {
-  const { ref: containerRef, inView } = useInViewNow<HTMLDivElement>(
+  const { ref: inViewRef, inView } = useInViewNow<HTMLDivElement>(
     PRELOAD_ROOT_MARGIN,
   );
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  // 容器节点回调 ref：节点晚到（异步 / 条件挂载）时同步成 state，让点播接管监听 effect
+  // 在节点挂上后重跑一次，闭合「effect 当次 ref 为空、之后不再重试」的缺口。
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null);
+  const setRootRef = useCallback((node: HTMLDivElement | null) => {
+    rootRef.current = node;
+    inViewRef.current = node;
+    setRootEl(node);
+  }, [inViewRef]);
   // 元素挂载时机：plain <Video> 提交后 ref 即挂上；DASH 走 React.lazy Suspense，
   // chunk 加载完才挂载。用回调 ref 把当前节点同步成 state，让续播 / 起播 effect
   // 在节点首次挂上时重跑一次，闭合「effect 当次 videoRef 为空、之后不再重试」的缺口。
@@ -114,13 +127,44 @@ export function ArticleVideoPlayer({
     setVideoEl(node);
   }, []);
 
+  // 媒体身份（src + 具体 <video> 节点）与它的首次起播位置。
+  // 无缝小窗切回时沿用同一个媒体实例，新传入的 startTime 只是「当前进度」，
+  // 不能再 seek 回旧点位（会跳变 / 重新缓冲）；只有换源（切清晰度）或新实例才续播。
+  const startTimeRef = useRef(startTime);
+  startTimeRef.current = startTime;
+  const mediaIdentityRef = useRef<{
+    src: string;
+    videoEl: HTMLVideoElement;
+    initialStartTime: number;
+    seeked: boolean;
+  } | null>(null);
+  useEffect(() => {
+    const video = videoEl;
+    if (!video) return;
+    const prev = mediaIdentityRef.current;
+    if (!prev || prev.src !== src || prev.videoEl !== video) {
+      const initial = startTimeRef.current ?? 0;
+      mediaIdentityRef.current = {
+        src,
+        videoEl: video,
+        initialStartTime: initial > 0 ? initial : 0,
+        seeked: false,
+      };
+    }
+  }, [src, videoEl]);
+
   // 切清晰度后视频源会换，给播放器一个续播起点（只在有值时设置一次）。
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !startTime || startTime <= 0) return;
+    const media = mediaIdentityRef.current;
+    if (!video || !media || media.videoEl !== video || media.src !== src) return;
+    const seekTo = media.initialStartTime;
+    if (!seekTo || seekTo <= 0 || media.seeked) return;
     const seek = () => {
-      if (Number.isFinite(video.duration) && startTime < video.duration) {
-        video.currentTime = startTime;
+      if (media.seeked) return;
+      if (Number.isFinite(video.duration) && seekTo < video.duration) {
+        video.currentTime = seekTo;
+        media.seeked = true;
       }
     };
     if (video.readyState >= 1) seek();
@@ -151,6 +195,8 @@ export function ArticleVideoPlayer({
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !autoPlay) return;
+    // 同一个媒体实例已经在播（无缝小窗切回详情沿用同一 <video>）：不重启、不重设。
+    if (video.readyState >= 1 && !video.paused) return;
     let cancelled = false;
     const resumeMuted = () => {
       if (cancelled) return;
@@ -242,13 +288,26 @@ export function ArticleVideoPlayer({
   // 预载分级：进视口 metadata → 离屏 none。悬停不再升 auto、也不自动起播。
   const preload = inView ? "metadata" : "none";
 
-  // 手动点播判定：只在「暂停态点播放键」时回调 `onUserTakeover`（标记手动点播，
-  // 供离开详情时决定是否升起小窗）。鼠标 / 触摸走 document 捕获的 `pointerdown`
+  // 手动点播判定：只在「暂停态点播放键 / 点画面」时回调 `onUserTakeover`（标记手动点播，
+  // 供离开详情时决定是否升起小窗）。鼠标 / 触摸走本实例容器捕获的 `pointerdown`
   // （Video.js 的 PlayButton 是原生 toggle，capture 阶段能先读到点击前的 paused）；
   // 键盘激活走 Enter keydown / Space keyup（原生 button 不会产生 pointerdown）。
-  // 在播时按播放键是暂停，不记手动；拖进度 / 调音量 / 移入移出都不碰手动标记。
+  // 已开始过的卡片中心大播放钮被皮肤置 `pointer-events:none / opacity:0`，点击必然命中
+  // 本实例 `<video>`（库的 click-to-toggle），因此画面路径也要识别为点播手势。
+  // 监听器挂在本实例容器上并按 composedPath 核归属：点另一个播放器的播放键 / 画面不得触发
+  // 本实例的 takeover，避免把屏外空闲 owner 误标成手动点播。在播时按播放键是暂停，
+  // 不记手动；拖进度 / 调音量 / 移入移出都不碰手动标记。
   useEffect(() => {
+    const root = rootEl;
+    if (!root) return;
+    const inOwnContainer = (event: Event): boolean => {
+      const path = event.composedPath ? event.composedPath() : [];
+      return path.some(
+        (node) => node === root || (node instanceof Element && root.contains(node)),
+      );
+    };
     const isPlayButton = (event: Event): boolean => {
+      if (!inOwnContainer(event)) return false;
       const path = event.composedPath ? event.composedPath() : [];
       return path.some(
         (node) =>
@@ -257,8 +316,13 @@ export function ArticleVideoPlayer({
           node.classList.contains("media-play-button"),
       );
     };
+    const isOwnVideoSurface = (event: Event): boolean => {
+      if (!inOwnContainer(event)) return false;
+      const path = event.composedPath ? event.composedPath() : [];
+      return path.some((node) => node instanceof HTMLVideoElement);
+    };
     const markManualIfPaused = (event: Event): boolean => {
-      if (!isPlayButton(event)) return false;
+      if (!isPlayButton(event) && !isOwnVideoSurface(event)) return false;
       const video = videoRef.current;
       if (!video?.paused) return false;
       callbacksRef.current.onUserTakeover?.();
@@ -275,19 +339,19 @@ export function ArticleVideoPlayer({
       if (event.key !== " ") return;
       markManualIfPaused(event);
     };
-    document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("keydown", onKeyDown, true);
-    document.addEventListener("keyup", onKeyUp, true);
+    root.addEventListener("pointerdown", onPointerDown, true);
+    root.addEventListener("keydown", onKeyDown, true);
+    root.addEventListener("keyup", onKeyUp, true);
     return () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("keydown", onKeyDown, true);
-      document.removeEventListener("keyup", onKeyUp, true);
+      root.removeEventListener("pointerdown", onPointerDown, true);
+      root.removeEventListener("keydown", onKeyDown, true);
+      root.removeEventListener("keyup", onKeyUp, true);
     };
-  }, []);
+  }, [rootEl]);
 
   return (
     <div
-      ref={containerRef}
+      ref={setRootRef}
       data-slot="article-video-player"
       className="w-full"
     >
@@ -309,6 +373,8 @@ export function ArticleVideoPlayer({
                   onPlay={onPlay}
                   onPause={onPause}
                   onEnded={onEnded}
+                  onWaiting={onWaiting}
+                  onPlaying={onPlaying}
                   onVolumeChange={onVolumeChange}
                 />
               </Suspense>
@@ -323,6 +389,8 @@ export function ArticleVideoPlayer({
                 onPlay={onPlay}
                 onPause={onPause}
                 onEnded={onEnded}
+                onWaiting={onWaiting}
+                onPlaying={onPlaying}
                 onVolumeChange={onVolumeChange}
                 // 与 NextFlux 一致：不显示原生控件，用皮肤自带控制条
               />
@@ -331,7 +399,7 @@ export function ArticleVideoPlayer({
         </VideoPlayer>
       </I18nProvider>
       <VideoControlExtras
-        hostRef={containerRef}
+        hostRef={rootRef}
         qualityOptions={qualityOptions}
         qualityValue={qualityValue}
         onSelectQuality={onSelectQuality}

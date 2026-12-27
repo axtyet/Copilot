@@ -14,7 +14,7 @@ import type {
  * 事：插件的 query key 一改，插件不该跟着改。这里只认这四类；插件写了别的一律忽略 ——
  * 宁可少刷一次，也不能让一条 `refresh: ["../../secret"]` 之类的手滑把整个缓存树打翻。
  */
-const REFRESH_QUERY_KEYS: Record<string, readonly string[]> = {
+export const REFRESH_QUERY_KEYS: Record<string, readonly string[]> = {
   entries: ["entries"],
   feeds: ["feeds"],
   filters: ["filters"],
@@ -26,6 +26,17 @@ const REFRESH_QUERY_KEYS: Record<string, readonly string[]> = {
 export type InvokePluginActionInput = {
   selection: PluginSelection;
   config?: Record<string, string>;
+  /** settings.schema 动作的字段当前值（v2 §4.1）；宿主原样透传给插件 InvokeRequest.Params */
+  params?: Record<string, unknown>;
+  /** K0 · F1 数据源输入框的内容；宿主原样透传给插件 InvokeRequest.Query */
+  query?: string;
+  /**
+   * K0 · F1 行内动作被点的那一行 `{key, props}`。
+   *
+   * 宿主**原样**透传给插件 `InvokeRequest.Payload`（不做任何改写 / 过滤）；
+   * 插件回答里的 `payload` 也**原样**回到调用方手里（`PluginInvokeResult.payload`）。
+   */
+  payload?: unknown;
 };
 
 /**
@@ -48,8 +59,8 @@ export function useInvokePluginAction(contribution: PluginContribution) {
   const { plugin, action, surface } = contribution;
 
   return useMutation<PluginInvokeResult, Error, InvokePluginActionInput>({
-    mutationFn: ({ selection, config }) =>
-      invokePluginAction(plugin, action, { surface, selection, config }),
+    mutationFn: ({ selection, config, params, query, payload }) =>
+      invokePluginAction(plugin, action, { surface, selection, config, params, query, payload }),
     onSuccess: (result) => {
       const message = result.message ?? "";
       if (message) showToast(message);
@@ -78,7 +89,7 @@ export function useInvokePluginAction(contribution: PluginContribution) {
  *
  * 写盘成功就不再下载 —— 用户已经把目录配好了，再弹一次下载反而多一步。
  */
-async function writeOrDownload(files: { filename: string; content: string }[]) {
+export async function writeOrDownload(files: { filename: string; content: string }[]) {
   const named = files.map((file) => ({ name: file.filename, content: file.content }));
   try {
     const { paths } = await exportPluginFiles(named);

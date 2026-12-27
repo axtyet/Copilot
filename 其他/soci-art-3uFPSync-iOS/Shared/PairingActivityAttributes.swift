@@ -5,6 +5,7 @@ import Foundation
 /// visible on the Dynamic Island / Lock Screen while the user is in
 /// Settings → Privacy & Security → Developer Mode confirming the pair.
 /// Shared by the app and the widget extension.
+@available(iOS 16.1, *)
 struct PairingActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         /// "等待设备连接" before the PIN exists, the 6-digit PIN after.

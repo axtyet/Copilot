@@ -81,6 +81,16 @@ jobs:
           if ($sources.Count -ne 1) { throw 'Expected one P/Invoke declaration block' }
           Add-Type -TypeDefinition $sources[0].Value
           Write-Output 'Probe syntax and declarations passed; no service/process probe was executed.'
+      - name: Parse the all-users scripts (nothing is run)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem scripts/windows-allusers/*.ps1) {
+            $tokens = $null
+            $parseErrors = $null
+            [Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count -gt 0) { throw "$($f.Name): $($parseErrors | Out-String)" }
+          }
       - name: codesign retry wrapper (scripts/codesign.sh, with a fake codesign)
         if: runner.os != 'Windows'
         run: sh scripts/codesign-test.sh
@@ -102,6 +112,15 @@ jobs:
       - name: Build
         shell: bash
         run: make build
+      - name: Install for all users for real, start and uninstall (Windows runners run as administrator)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          make windows-app VERSION=v0.0.1
+          # The CLI from the Build step, in a folder of its own: on Windows
+          # linker.exe and Linker.exe are the same name.
+          mkdir -p bin/cli && cp bin/linker bin/cli/linker.exe
+          pwsh -NoProfile -File scripts/windows-allusers/e2e.ps1 -Exe bin/Linker.exe -Cli bin/cli/linker.exe
 
   ui-smoke:
     # The built UI against a real daemon in Chromium: every page in light
@@ -330,6 +349,8 @@ jobs:
       - name: Download the Go modules (retried)
         shell: bash
         run: sh scripts/go-retry.sh modules
+      - name: nftables (the kill switch checks)
+        run: command -v nft || { sudo apt-get update && sudo apt-get install -y nftables; }
       - name: Enhanced mode end to end
         run: make tun-e2e TUN_E2E_DIR="$RUNNER_TEMP/tun-e2e"
       - name: Make logs readable
@@ -444,6 +465,14 @@ jobs:
         run: sh scripts/go-retry.sh modules
       - name: Build Linker.app
         run: make app
+      - name: Menu bar item in every style (PNGs, width and cost)
+        run: |
+          mkdir -p "$RUNNER_TEMP/menubar"
+          go run ./scripts/menubar-preview --out "$RUNNER_TEMP/menubar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: menubar-preview
+          path: ${{ runner.temp }}/menubar
       - name: Build and mount the LZMA DMG
         run: |
           python3 -m venv "$RUNNER_TEMP/dmg-venv"

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -15,8 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/handler"
-	"krss/backend/internal/plugin"
 	"krss/backend/internal/service"
 	"krss/backend/internal/service/mock"
 )
@@ -88,6 +89,47 @@ func TestPluginHandler_List(t *testing.T) {
 	require.Equal(t, "demo", resp.Plugins[0].Actions[0].PluginID)
 	require.Equal(t, "log", resp.Plugins[0].Actions[0].ActionID)
 	require.True(t, resp.Plugins[0].Actions[0].Enabled)
+}
+
+// TestPluginHandler_List_CarriesSettings 目录项必须带出 settings（契约 v2 §3.2）：
+// 之前手写投影漏了 Settings 字段，前端拿不到 schema 就 fallback legacy。
+func TestPluginHandler_List_CarriesSettings(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	items := demoCatalog()
+	items[0].Settings = &plugin.SettingsSchema{
+		Version: 1,
+		Groups: []plugin.SchemaGroup{
+			{ID: "connection", Fields: []plugin.SchemaField{{Type: "text", Key: "base_url"}}},
+			{ID: "interactive", Actions: []plugin.SchemaAction{{ID: "apply", Label: "换到该实例"}}},
+		},
+	}
+	svc := mock.NewMockPluginService(ctrl)
+	svc.EXPECT().Catalog(gomock.Any()).Return(items, nil)
+
+	h := handler.NewPluginHandler(svc)
+	c, rec := newPluginTestContext(http.MethodGet, "/api/plugins", nil)
+	require.NoError(t, h.List(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		Plugins []struct {
+			ID       string `json:"id"`
+			Settings *struct {
+				Version int `json:"version"`
+				Groups  []struct {
+					ID string `json:"id"`
+				} `json:"groups"`
+			} `json:"settings"`
+		} `json:"plugins"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Len(t, resp.Plugins, 1)
+	require.NotNil(t, resp.Plugins[0].Settings, "目录项必须带 settings")
+	require.Len(t, resp.Plugins[0].Settings.Groups, 2)
+	require.Equal(t, "connection", resp.Plugins[0].Settings.Groups[0].ID)
+	require.Equal(t, "interactive", resp.Plugins[0].Settings.Groups[1].ID)
 }
 
 // TestPluginHandler_SetEnabled 启停：把 enabled=false 带给 service，回包反映新状态。
@@ -337,6 +379,26 @@ func TestPluginHandler_Invoke(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "插件没有响应")
 }
 
+// TestPluginHandler_Invoke_CapabilityNotGranted 插件声明了能力但用户没授权 → 403（不是 502）。
+// 前端 describeInvokeError 按状态码选标题：502 会显示「插件没有响应」，与「未获授权」自相矛盾。
+func TestPluginHandler_Invoke_CapabilityNotGranted(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	svc := mock.NewMockPluginService(ctrl)
+	svc.EXPECT().Invoke(gomock.Any(), "demo", "search", gomock.Any()).
+		Return(plugin.InvokeResult{}, fmt.Errorf("%w: network, theme.write", service.ErrPluginCapabilityNotGranted))
+
+	h := handler.NewPluginHandler(svc)
+	c, rec := newPluginTestContext(http.MethodPost, "/api/plugins/demo/actions/search/invoke",
+		map[string]any{"surface": "app.command"}, "id", "actionId")
+	c.SetParamValues("demo", "search")
+
+	require.NoError(t, h.InvokePluginAction(c))
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.JSONEq(t, `{"error":"插件未获授权该能力: network, theme.write"}`, rec.Body.String())
+}
+
 // TestPluginHandler_Invoke_BadBody 请求体不是 JSON → 400 统一错误（前端拿它当「参数坏了」）。
 func TestPluginHandler_Invoke_BadBody(t *testing.T) {
 	ctrl := gomock.NewController(t)
@@ -424,4 +486,290 @@ func TestPluginHandler_Uninstall_Errors(t *testing.T) {
 	c2.SetParamValues("ghost")
 	require.NoError(t, h.Uninstall(c2))
 	require.Equal(t, http.StatusNotFound, rec2.Code)
+}
+
+// credPluginService 在 mock 上补一个 PluginCredentials（只给 /plugins/:id/credentials 用）。
+type credPluginService struct {
+	*mock.MockPluginService
+	sites     map[string]map[string]string
+	err       error
+	calledID  string
+	putSite   string
+	putValues map[string]string
+}
+
+func (c *credPluginService) PluginCredentials(_ context.Context, pluginID string) (map[string]map[string]string, error) {
+	c.calledID = pluginID
+	return c.sites, c.err
+}
+
+func (c *credPluginService) PutPluginCredentials(_ context.Context, pluginID, site string, values map[string]string) (map[string]map[string]string, error) {
+	c.calledID = pluginID
+	c.putSite = site
+	c.putValues = values
+	return c.sites, c.err
+}
+
+// TestPluginHandler_Credentials 站点凭证端点：只回声明过的站点、值掩码、未声明返回空。
+func TestPluginHandler_Credentials(t *testing.T) {
+	t.Run("声明了 bilibili：只回该站点且值掩码", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		svc := &credPluginService{
+			MockPluginService: mock.NewMockPluginService(ctrl),
+			sites:             map[string]map[string]string{"bilibili": {"cookie": "SESSDATA=real"}},
+		}
+		h := handler.NewPluginHandler(svc)
+		c, rec := newPluginTestContext(http.MethodGet, "/api/plugins/comments/credentials", nil, "id")
+		c.SetParamValues("comments")
+
+		require.NoError(t, h.PluginCredentials(c))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "comments", svc.calledID)
+
+		var resp struct {
+			Sites map[string]map[string]string `json:"sites"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Equal(t, map[string]map[string]string{"bilibili": {"cookie": "SESSDATA=real"}}, resp.Sites)
+	})
+
+	t.Run("未声明：返回空 sites", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		svc := &credPluginService{
+			MockPluginService: mock.NewMockPluginService(ctrl),
+			sites:             map[string]map[string]string{},
+		}
+		h := handler.NewPluginHandler(svc)
+		c, rec := newPluginTestContext(http.MethodGet, "/api/plugins/plain/credentials", nil, "id")
+		c.SetParamValues("plain")
+
+		require.NoError(t, h.PluginCredentials(c))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.JSONEq(t, `{"sites":{}}`, rec.Body.String())
+	})
+
+	t.Run("插件不存在：404", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		svc := &credPluginService{
+			MockPluginService: mock.NewMockPluginService(ctrl),
+			err:               service.ErrPluginNotFound,
+		}
+		h := handler.NewPluginHandler(svc)
+		c, rec := newPluginTestContext(http.MethodGet, "/api/plugins/nope/credentials", nil, "id")
+		c.SetParamValues("nope")
+
+		require.NoError(t, h.PluginCredentials(c))
+		require.Equal(t, http.StatusNotFound, rec.Code)
+	})
+}
+
+// TestPluginHandler_PutCredentials 写站点凭证：转发 {site, values}，返回全部声明站点真值；
+// 未声明站点 403。
+func TestPluginHandler_PutCredentials(t *testing.T) {
+	t.Run("声明站点：200 并转发参数", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		svc := &credPluginService{
+			MockPluginService: mock.NewMockPluginService(ctrl),
+			sites:             map[string]map[string]string{"bilibili": {"cookie": "NEW"}},
+		}
+		h := handler.NewPluginHandler(svc)
+		c, rec := newPluginTestContext(http.MethodPut, "/api/plugins/comments/credentials",
+			map[string]any{"site": "bilibili", "values": map[string]string{"cookie": "NEW"}}, "id")
+		c.SetParamValues("comments")
+
+		require.NoError(t, h.PutPluginCredentials(c))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "comments", svc.calledID)
+		require.Equal(t, "bilibili", svc.putSite)
+		require.Equal(t, map[string]string{"cookie": "NEW"}, svc.putValues)
+		require.JSONEq(t, `{"sites":{"bilibili":{"cookie":"NEW"}}}`, rec.Body.String())
+	})
+
+	t.Run("未声明站点：403", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		svc := &credPluginService{
+			MockPluginService: mock.NewMockPluginService(ctrl),
+			err:               service.ErrPluginCredentialSiteUndeclared,
+		}
+		h := handler.NewPluginHandler(svc)
+		c, rec := newPluginTestContext(http.MethodPut, "/api/plugins/comments/credentials",
+			map[string]any{"site": "zhihu", "values": map[string]string{"cookie": "x"}}, "id")
+		c.SetParamValues("comments")
+
+		require.NoError(t, h.PutPluginCredentials(c))
+		require.Equal(t, http.StatusForbidden, rec.Code)
+	})
+}
+
+// loginActionsPluginService 给 ListLoginActions 用的可选接口适配器（其余方法走 mock 基类）。
+type loginActionsPluginService struct {
+	*mock.MockPluginService
+	actions []service.LoginAction
+}
+
+func (s *loginActionsPluginService) LoginActions(context.Context) []service.LoginAction {
+	return s.actions
+}
+
+// TestPluginHandler_ListLoginActions 200：下发登录动作，字段形状对齐前端 PluginLoginAction。
+func TestPluginHandler_ListLoginActions(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	svc := &loginActionsPluginService{
+		MockPluginService: mock.NewMockPluginService(ctrl),
+		actions: []service.LoginAction{
+			{PluginID: "site-login", PluginName: "站点登录", Action: "start", Label: "扫码登录", Site: "bilibili", PollAction: "poll"},
+		},
+	}
+	h := handler.NewPluginHandler(svc)
+
+	c, rec := newPluginTestContext(http.MethodGet, "/api/plugins/login-actions", nil)
+	require.NoError(t, h.ListLoginActions(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		LoginActions []struct {
+			PluginID   string `json:"pluginId"`
+			PluginName string `json:"pluginName"`
+			Action     string `json:"action"`
+			Label      string `json:"label"`
+			Site       string `json:"site"`
+			PollAction string `json:"pollAction"`
+		} `json:"loginActions"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Len(t, resp.LoginActions, 1)
+	require.Equal(t, "site-login", resp.LoginActions[0].PluginID)
+	require.Equal(t, "站点登录", resp.LoginActions[0].PluginName)
+	require.Equal(t, "start", resp.LoginActions[0].Action)
+	require.Equal(t, "扫码登录", resp.LoginActions[0].Label)
+	require.Equal(t, "bilibili", resp.LoginActions[0].Site)
+	require.Equal(t, "poll", resp.LoginActions[0].PollAction)
+}
+
+// TestPluginHandler_ListLoginActions_Empty nil 动作列表下发为 []，不是 null。
+func TestPluginHandler_ListLoginActions_Empty(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	svc := &loginActionsPluginService{MockPluginService: mock.NewMockPluginService(ctrl), actions: nil}
+	h := handler.NewPluginHandler(svc)
+
+	c, rec := newPluginTestContext(http.MethodGet, "/api/plugins/login-actions", nil)
+	require.NoError(t, h.ListLoginActions(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"loginActions":[]`)
+}
+
+// TestPluginHandler_ListLoginActions_TwoSites 启用且已授权的两个站点动作都按形状下发。
+func TestPluginHandler_ListLoginActions_TwoSites(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	svc := &loginActionsPluginService{
+		MockPluginService: mock.NewMockPluginService(ctrl),
+		actions: []service.LoginAction{
+			{PluginID: "bilicomments", PluginName: "B站评论", Action: "login.start", Label: "扫码登录", Site: "bilibili", PollAction: "login.poll"},
+			{PluginID: "zhihucomments", PluginName: "知乎评论", Action: "login.start", Label: "扫码登录", Site: "zhihu", PollAction: "login.poll"},
+		},
+	}
+	h := handler.NewPluginHandler(svc)
+
+	c, rec := newPluginTestContext(http.MethodGet, "/api/plugins/login-actions", nil)
+	require.NoError(t, h.ListLoginActions(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		LoginActions []struct {
+			PluginID   string `json:"pluginId"`
+			Action     string `json:"action"`
+			Site       string `json:"site"`
+			PollAction string `json:"pollAction"`
+		} `json:"loginActions"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Len(t, resp.LoginActions, 2)
+	require.Equal(t, []string{"bilibili", "zhihu"}, []string{resp.LoginActions[0].Site, resp.LoginActions[1].Site})
+}
+
+// TestPluginHandler_ListLoginActions_Unavailable 服务不实现可选接口时 503。
+func TestPluginHandler_ListLoginActions_Unavailable(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	svc := mock.NewMockPluginService(ctrl) // 未实现 LoginActions 可选接口
+	h := handler.NewPluginHandler(svc)
+
+	c, rec := newPluginTestContext(http.MethodGet, "/api/plugins/login-actions", nil)
+	require.NoError(t, h.ListLoginActions(c))
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+}
+
+// originalSiteMatchPluginService 给 ListOriginalSiteMatch 用的可选接口适配器（其余方法走 mock 基类）。
+type originalSiteMatchPluginService struct {
+	*mock.MockPluginService
+	pluginID string
+	matched  bool
+}
+
+func (s *originalSiteMatchPluginService) OriginalSiteMatch(context.Context, string) (string, bool) {
+	return s.pluginID, s.matched
+}
+
+// TestPluginHandler_ListOriginalSiteMatch_Hit 200：命中插件，下发 matched=true 与 pluginId。
+func TestPluginHandler_ListOriginalSiteMatch_Hit(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	svc := &originalSiteMatchPluginService{
+		MockPluginService: mock.NewMockPluginService(ctrl),
+		pluginID:          "wechatread",
+		matched:           true,
+	}
+	h := handler.NewPluginHandler(svc)
+
+	target := "/api/plugins/original-site?url=" + url.QueryEscape("https://mp.weixin.qq.com/s/abc?__biz=xyz")
+	c, rec := newPluginTestContext(http.MethodGet, target, nil)
+	require.NoError(t, h.ListOriginalSiteMatch(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		Matched  bool   `json:"matched"`
+		PluginID string `json:"pluginId"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.True(t, resp.Matched)
+	require.Equal(t, "wechatread", resp.PluginID)
+}
+
+// TestPluginHandler_ListOriginalSiteMatch_Miss 200：未命中下发 matched=false，不带 pluginId。
+func TestPluginHandler_ListOriginalSiteMatch_Miss(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	svc := &originalSiteMatchPluginService{
+		MockPluginService: mock.NewMockPluginService(ctrl),
+		matched:           false,
+	}
+	h := handler.NewPluginHandler(svc)
+
+	target := "/api/plugins/original-site?url=" + url.QueryEscape("https://example.com/post/1")
+	c, rec := newPluginTestContext(http.MethodGet, target, nil)
+	require.NoError(t, h.ListOriginalSiteMatch(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"matched":false`)
+	require.NotContains(t, rec.Body.String(), "pluginId")
+}
+
+// TestPluginHandler_ListOriginalSiteMatch_Unavailable 服务不实现可选接口时 503。
+func TestPluginHandler_ListOriginalSiteMatch_Unavailable(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	svc := mock.NewMockPluginService(ctrl) // 未实现 OriginalSiteMatcher 可选接口
+	h := handler.NewPluginHandler(svc)
+
+	target := "/api/plugins/original-site?url=" + url.QueryEscape("https://example.com/post/1")
+	c, rec := newPluginTestContext(http.MethodGet, target, nil)
+	require.NoError(t, h.ListOriginalSiteMatch(c))
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 }

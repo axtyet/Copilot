@@ -42,8 +42,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         await shutDown()
     }
 
+    /// The Core's clock stands still while the phone sleeps, so a cached address may be hours past its time.
     override func wake() {
-        updateNetwork(moved: false)
+        tell("network.reset")
+        tell("dns.clearCache")
     }
 
     override func handleAppMessage(_ messageData: Data) async -> Data? {
@@ -238,7 +240,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     private func startSampler() {
         let timer = DispatchSource.makeTimerSource(queue: .global())
-        timer.schedule(deadline: .now(), repeating: .milliseconds(500), leeway: .milliseconds(100))
+        timer.schedule(deadline: .now(), repeating: .seconds(5), leeway: .seconds(1))
         let (memoryLog, heapRelief) = (MemoryLog(), HeapRelief())
         timer.setEventHandler { [peak] in
             let now = flc_footprint()
@@ -297,9 +299,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     /// Only another network strands the open connections; otherwise they are the Core's to judge.
     private func updateNetwork(moved: Bool) {
+        tell("network.update", ["interfaceChanged": moved])
+    }
+
+    private func tell(_ method: String, _ params: [String: Any] = [:]) {
         Task {
-            do { try await core.call("network.update", ["interfaceChanged": moved]) } catch {
-                log.error("network.update: \(error.localizedDescription, privacy: .public)")
+            do { try await core.call(method, params) } catch {
+                log.error("\(method, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }
     }

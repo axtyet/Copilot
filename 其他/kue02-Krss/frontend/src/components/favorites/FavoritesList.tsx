@@ -434,7 +434,6 @@ export function FavoritesList({
         enabled={Boolean(isMobile && isActive)}
         isRefreshing={pullRefreshing || isSyncing}
         onRefresh={handlePullRefresh}
-        topOffset="calc(6.25rem + env(safe-area-inset-top))"
       />
 
       <div

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/testutil"
 
@@ -497,6 +497,44 @@ func TestEntryRepository_MarkAllAsRead_FolderIncludesDescendants(t *testing.T) {
 	require.Len(t, counts, 1)
 	require.Equal(t, feedOther, counts[0].FeedID)
 	require.Equal(t, 1, counts[0].Count)
+}
+
+// MarkAllAsReadScoped：星标口径只标星标未读（含被静音星标，与星标列表 includeMuted 一致），
+// 不误标普通未读；已静音口径只标 muted 未读（审查 P1-1 / P2-5）。
+func TestEntryRepository_MarkAllAsReadScoped_StarredAndMuted(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	repo := repository.NewEntryRepository(db)
+	ctx := context.Background()
+
+	feedID := testutil.SeedFeed(t, db, model.Feed{Title: "F", URL: "u"})
+	starredUnread := testutil.SeedEntry(t, db, model.Entry{FeedID: feedID, Read: false, Starred: true})
+	starredMutedUnread := testutil.SeedEntry(t, db, model.Entry{FeedID: feedID, Read: false, Starred: true, Muted: true})
+	plainUnread := testutil.SeedEntry(t, db, model.Entry{FeedID: feedID, Read: false, Starred: false})
+	mutedUnread := testutil.SeedEntry(t, db, model.Entry{FeedID: feedID, Read: false, Starred: false, Muted: true})
+
+	err := repo.MarkAllAsReadScoped(ctx, repository.EntryListFilter{StarredOnly: true, IncludeMuted: true})
+	require.NoError(t, err)
+
+	counts, _ := repo.GetAllUnreadCounts(ctx)
+	require.Len(t, counts, 1)
+	require.Equal(t, 2, counts[0].Count, "只应标掉两条星标未读（含被静音的星标）")
+
+	// 已静音口径应把剩下的静音未读标掉，只留普通未读
+	err = repo.MarkAllAsReadScoped(ctx, repository.EntryListFilter{MutedOnly: true, IncludeMuted: true})
+	require.NoError(t, err)
+	counts, _ = repo.GetAllUnreadCounts(ctx)
+	require.Len(t, counts, 1)
+	require.Equal(t, 1, counts[0].Count)
+
+	entries, _ := repo.List(ctx, repository.EntryListFilter{IncludeMuted: true})
+	readByID := map[int64]bool{}
+	for _, e := range entries {
+		readByID[e.ID] = e.Read
+	}
+	require.True(t, readByID[starredUnread])
+	require.True(t, readByID[starredMutedUnread])
+	require.False(t, readByID[plainUnread])
+	require.True(t, readByID[mutedUnread])
 }
 
 func TestEntryRepository_ClearCaches(t *testing.T) {

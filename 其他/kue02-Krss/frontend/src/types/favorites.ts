@@ -98,7 +98,6 @@ export interface FavoriteSourceStatus {
   count: number;
   lastSyncAt?: string;
   lastError?: string;
-  supportsQrLogin: boolean;
   supportsPublic: boolean;
   cookieCount: number;
   publicCount: number;
@@ -144,10 +143,13 @@ export interface SiteCookieAccount {
   source?: string;
 }
 
-/** 站点凭证：B站 / 知乎 / X 共用 Cookie（「一处登录，处处可用」），支持同站点多账号。 */
+/** 收藏站点登录账号视图：账号列表 / 主账号标记 / 昵称头像归收藏模块自有模型；统一凭证层只存 site → 字段值。 */
 export interface SiteCredential {
   site: FavoriteSource;
+  /** 兼容字段：主账号 Cookie（等价于 `fields.cookie`）。新代码优先读 `fields?.cookie`。 */
   cookie: string;
+  /** 同站点全部字段值（规范键 `field: 真值`），Cookie 存于 `fields.cookie`；后端保留未被本次更新覆盖的其它字段。 */
+  fields?: Record<string, string>;
   configured: boolean;
   accounts: SiteCookieAccount[];
 }

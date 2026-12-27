@@ -243,7 +243,15 @@ private func diagnosticMultilineRow(_ title: String, _ value: String) -> some Vi
 
 private struct ObservedNetworkPlayerSection: View {
     @ObservedObject var playerViewModel: PlayerStateViewModel
+    @ObservedObject private var diagnosticsStore: PlayerDiagnosticsStore
+    @ObservedObject private var loadingProgressStore: PlayerLoadingProgressStore
     let fallbackMessage: String?
+    init(playerViewModel: PlayerStateViewModel, fallbackMessage: String?) {
+        self.playerViewModel = playerViewModel
+        self._diagnosticsStore = ObservedObject(wrappedValue: playerViewModel.diagnosticsStore)
+        self._loadingProgressStore = ObservedObject(wrappedValue: playerViewModel.loadingProgressStore)
+        self.fallbackMessage = fallbackMessage
+    }
     var body: some View {
         Section("播放器") {
             ForEach(PlaybackNetworkPlayerDiagnosticSnapshot.rows(playerViewModel: playerViewModel), id: \.0) {
@@ -270,7 +278,7 @@ nonisolated enum PlaybackNetworkDiagnosticsPresentationPolicy {
 struct PlaybackNetworkDiagnosticsSheet: View {
     @ObservedObject var diagnosticsStore: VideoDetailNetworkDiagnosticsRenderStore
     @ObservedObject var relatedStore: VideoDetailRelatedRenderStore
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.videoDetailSplitSheetDismiss) private var splitSheetDismiss
     @Environment(\.appThemeTintColor) private var appTintColor

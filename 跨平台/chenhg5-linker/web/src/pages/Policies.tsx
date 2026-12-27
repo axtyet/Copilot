@@ -502,7 +502,7 @@ function MemberGrid({ g, shown, path, tree, long }: { g: GroupState; shown: stri
                   </div>
                   {n && tree.unlock && <ServiceTags results={tree.unlock.data?.results?.[m]} targets={tree.unlock.data?.targets ?? []} />}
                 </div>
-                {testing.has(m) ? <Loader2 size={12} className="animate-spin text-muted" /> : <DelayCell d={delays[m]} className="text-[11px]" />}
+                {testing.has(m) ? <Loader2 size={12} className="animate-spin text-muted" aria-label={t("loc.testing")} /> : <DelayCell d={delays[m]} className="text-[11px]" />}
               </button>
               {sub && (
                 <button

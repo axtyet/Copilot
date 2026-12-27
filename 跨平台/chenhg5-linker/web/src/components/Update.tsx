@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ArrowUpCircle, Check, Loader2, X } from "lucide-react";
+import { ArrowUpCircle, Check, Loader2, Shield, X } from "lucide-react";
 import { api, type UpdateInfo, type UpdateRollbackResult } from "../api";
 import { goTo } from "../state";
 import { updateFailure } from "../errors";
@@ -146,7 +146,7 @@ function useUpdate() {
   return { ...s, check, download, cancel, restart };
 }
 
-type Phase = "disabled" | "checking" | "unreachable" | "rate_limited" | "check_failed" | "latest" | "newer" | "downloading" | "failed" | "downloaded" | "installing" | "relaunching" | "loading";
+type Phase = "disabled" | "checking" | "unreachable" | "rate_limited" | "check_failed" | "latest" | "newer" | "downloading" | "failed" | "downloaded" | "installing" | "relaunching" | "installed" | "loading";
 
 function phaseOf(u: UpdateInfo | undefined, step: Step): Phase {
   if (step === "relaunching") return "relaunching";
@@ -158,6 +158,7 @@ function phaseOf(u: UpdateInfo | undefined, step: Step): Phase {
   if (u.newer && u.downloaded) return "downloaded";
   if (u.newer && u.download_error) return "failed";
   if (u.newer) return "newer";
+  if (u.installed) return "installed";
   if (u.error) return u.error_kind === "rate_limited" ? "rate_limited" : u.error_kind === "unreachable" ? "unreachable" : "check_failed";
   return u.latest ? "latest" : "loading";
 }
@@ -307,8 +308,21 @@ export function UpdateRow() {
         <>
           {quiet(t("upd.ready", { v: u?.latest ?? "" }), "text-good")}
           {notesLink}
-          <button className="btn-primary" onClick={restart}>
+          <button className="btn-primary" onClick={restart} title={u?.needs_admin ? t("upd.needsAdmin") : undefined} data-needs-admin={u?.needs_admin || undefined}>
+            {u?.needs_admin && <Shield size={13} />}
             {t("upd.restart")}
+          </button>
+        </>
+      );
+      break;
+    case "installed":
+      // Another account updated Linker for everyone; this one runs the
+      // older copy until it restarts.
+      right = (
+        <>
+          {quiet(t("upd.installedElsewhere", { v: u?.installed ?? "" }), "font-medium text-accent2")}
+          <button className="btn-primary" onClick={() => api.restartApp().catch(() => undefined)} data-restart-to-use>
+            {t("upd.restartToUse")}
           </button>
         </>
       );
@@ -360,14 +374,15 @@ export function PreviousRow() {
       <div className="flex min-w-0 items-baseline gap-2">
         <span className="font-medium">{t("upd.prev.title")}</span>
         <span className="font-mono text-[12px] text-muted">{prev.version}</span>
-        <span className="text-[12px] text-muted">{t("upd.prev.until", { date: until })}</span>
+        {!prev.needs_admin && <span className="text-[12px] text-muted">{t("upd.prev.until", { date: until })}</span>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-2">
         <button className="btn-ghost" onClick={() => setAsking("remove")}>
           {t("upd.prev.remove")}
         </button>
         {prev.can_rollback && (
-          <button className="btn-ghost" onClick={() => setAsking("back")} data-go-back>
+          <button className="btn-ghost" onClick={() => setAsking("back")} title={prev.needs_admin ? t("upd.needsAdmin") : undefined} data-go-back>
+            {prev.needs_admin && <Shield size={13} />}
             {t("upd.prev.goBack", { v: prev.version })}
           </button>
         )}

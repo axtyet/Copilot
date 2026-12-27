@@ -70,7 +70,13 @@ final class VPNController: NSObject, LinkerkitHostProtocol {
     }
 
     private func save(_ manager: NETunnelProviderManager) throws {
-        let _: Void = try blocking { done in manager.saveToPreferences { done((), $0) } }
+        do {
+            let _: Void = try blocking { done in manager.saveToPreferences { done((), $0) } }
+        } catch let error as NEVPNError where error.code == .configurationReadWriteFailed {
+            // "permission denied": the person tapped Don't Allow. Linker says
+            // so in their language (core.vpn_denied).
+            throw NSError(domain: "Linker", code: 1, userInfo: [NSLocalizedDescriptionKey: LinkerkitVPNDenied])
+        }
         // A configuration must be loaded again after saving before it starts.
         let _: Void = try blocking { done in manager.loadFromPreferences { done((), $0) } }
     }

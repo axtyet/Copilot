@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { Button, Input, Modal, Skeleton, TextArea } from "@heroui/react";
 import {
   Check,
@@ -26,20 +27,14 @@ import {
   useSyncFavoriteAccount,
   useSyncFavorites,
 } from "@/hooks/useFavorites";
-import {
-  createBilibiliLoginQRCode,
-  createZhihuLoginQRCode,
-  pollBilibiliLoginStatus,
-  pollZhihuLoginStatus,
-  resumeZhihuLoginQRCode,
-  type BilibiliLoginQRCode,
-  type ZhihuLoginQRCode,
-} from "@/plugins/api";
-import { ZhihuVerifyPanel } from "@/components/zhihu/ZhihuVerifyPanel";
-import { buildZhihuVerifyUrl } from "@/components/zhihu/zhihu-verify";
 import { getSiteCredential } from "@/api";
 import { showToast } from "@/stores/toast-store";
 import { useFavoriteFilterStore } from "@/stores/favorite-filter-store";
+import { invokePluginAction } from "@/plugins/api";
+import { parseActionResult } from "@/plugins/action-result";
+import { QrLoginModal } from "@/plugins/QrLoginModal";
+import { usePluginLoginActions } from "@/plugins/useLoginActions";
+import type { ActionResponse, PluginLoginAction } from "@/plugins/types";
 import {
   FAVORITE_SOURCE_ORDER,
   favoriteSourceMeta,
@@ -49,20 +44,13 @@ import type {
   FavoriteSource,
   FavoriteSourceStatus,
   SiteCookieAccount,
+  SiteCredential,
 } from "@/types/favorites";
 
 interface FavoritesSourcesDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
-
-type QrState =
-  | "loading"
-  | "not_scanned"
-  | "scanned"
-  | "expired"
-  | "risk_control"
-  | "error";
 
 /**
  * 收藏来源与登录：B站 / 知乎 / X 三张卡。
@@ -84,6 +72,17 @@ export function FavoritesSourcesDialog({
   const deletePublicMutation = useDeleteFavoritePublicAccount();
   const publicAccounts = publicData?.accounts ?? [];
 
+  // 插件提供的扫码登录动作按站点归类（宿主零站点特判，只做 site 相等匹配）；
+  // 没有可用动作时各来源卡片保持现有 Cookie 粘贴回退。
+  const loginActions = usePluginLoginActions();
+  const loginActionBySite = useMemo(() => {
+    const map = new Map<string, PluginLoginAction>();
+    for (const action of loginActions) {
+      if (!map.has(action.site)) map.set(action.site, action);
+    }
+    return map;
+  }, [loginActions]);
+
   // 每个来源的 Cookie 草稿（不预填已保存的值，避免把敏感串铺在界面上）
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [publicDraft, setPublicDraft] = useState("");
@@ -96,18 +95,6 @@ export function FavoritesSourcesDialog({
   const [publicAvatarFailed, setPublicAvatarFailed] = useState<
     Record<string, string>
   >({});
-  const [qrSource, setQrSource] = useState<"bilibili" | "zhihu" | null>(null);
-  const [qrLogin, setQrLogin] = useState<
-    BilibiliLoginQRCode | ZhihuLoginQRCode | null
-  >(null);
-  const [qrState, setQrState] = useState<QrState>("loading");
-  const [qrRisk, setQrRisk] = useState<{ message: string; redirect?: string } | null>(
-    null,
-  );
-  const [qrPolling, setQrPolling] = useState(false);
-  const [qrVerifyOpen, setQrVerifyOpen] = useState(false);
-  const [qrResuming, setQrResuming] = useState(false);
-
   useEffect(() => {
     if (!open) {
       setDrafts({});
@@ -115,117 +102,8 @@ export function FavoritesSourcesDialog({
       setSyncingSource(null);
       setRefreshingAccounts({});
       setPublicAvatarFailed({});
-      setQrSource(null);
-      setQrPolling(false);
-      setQrVerifyOpen(false);
-      setQrResuming(false);
     }
   }, [open]);
-
-  const startQrLogin = useCallback(async (source: "bilibili" | "zhihu") => {
-    setQrSource(source);
-    setQrLogin(null);
-    setQrRisk(null);
-    setQrState("loading");
-    setQrVerifyOpen(false);
-    setQrResuming(false);
-    setQrPolling(false);
-    try {
-      const result =
-        source === "bilibili"
-          ? await createBilibiliLoginQRCode()
-          : await createZhihuLoginQRCode();
-      setQrLogin(result);
-      setQrState("not_scanned");
-      setQrPolling(true);
-    } catch {
-      setQrState("error");
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!qrSource || !qrLogin || !qrPolling) return;
-    let alive = true;
-    let busy = false;
-    let failCount = 0;
-    const timer = window.setInterval(async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        const result: {
-          status: string;
-          cookie?: string;
-          message?: string;
-          redirect?: string;
-        } =
-          qrSource === "bilibili"
-            ? await pollBilibiliLoginStatus(qrLogin.qrcodeKey)
-            : await pollZhihuLoginStatus(qrLogin.qrcodeKey);
-        if (!alive) return;
-        failCount = 0;
-        if (result.status === "success" && result.cookie) {
-          await saveMutation.mutateAsync({ site: qrSource, cookie: result.cookie });
-          if (!alive) return;
-          showToast(
-            t("favorites.login_success", {
-              source: favoriteSourceMeta[qrSource].label,
-            }),
-          );
-          setQrPolling(false);
-          setQrSource(null);
-          setQrLogin(null);
-          return;
-        }
-        if (result.status === "expired") {
-          setQrPolling(false);
-          setQrState("expired");
-          return;
-        }
-        if (result.status === "risk_control" || result.status === "error") {
-          setQrRisk({ message: result.message ?? "", redirect: result.redirect });
-          setQrState(result.status === "risk_control" ? "risk_control" : "error");
-          setQrPolling(false);
-          if (result.status === "error") setQrVerifyOpen(false);
-          return;
-        }
-        setQrState(result.status === "scanned" ? "scanned" : "not_scanned");
-      } catch {
-        failCount += 1;
-        if (alive && failCount >= 5) {
-          setQrPolling(false);
-          setQrState("error");
-        }
-      } finally {
-        busy = false;
-      }
-    }, 1500);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [qrSource, qrLogin, qrPolling, saveMutation, t]);
-
-  const handleResumeZhihu = useCallback(async () => {
-    if (qrSource !== "zhihu" || !qrLogin || qrResuming) return;
-    setQrResuming(true);
-    try {
-      const result = await resumeZhihuLoginQRCode(qrLogin.qrcodeKey);
-      setQrLogin(result);
-      setQrState("not_scanned");
-      setQrRisk(null);
-      setQrVerifyOpen(false);
-      setQrPolling(true);
-    } catch {
-      setQrState("error");
-      setQrRisk({
-        message: t("plugins.zhihu_comments.qr_resume_failed"),
-      });
-      setQrVerifyOpen(false);
-      setQrPolling(false);
-    } finally {
-      setQrResuming(false);
-    }
-  }, [qrLogin, qrResuming, qrSource, t]);
 
   const handleSaveCookie = async (site: FavoriteSource) => {
     const draft = (drafts[site] ?? "").trim();
@@ -365,13 +243,6 @@ export function FavoritesSourcesDialog({
     }
   };
 
-  const isZhihu = qrSource === "zhihu";
-  const qrPrefix = isZhihu ? "plugins.zhihu_comments" : "plugins.bili_comments";
-  const qrVerifyUrl =
-    isZhihu && qrLogin
-      ? buildZhihuVerifyUrl(qrLogin.qrcodeKey, qrRisk?.redirect)
-      : null;
-
   return (
     <>
       <Modal>
@@ -400,18 +271,13 @@ export function FavoritesSourcesDialog({
                         key={status.source}
                         status={status}
                         active={open}
+                        loginAction={loginActionBySite.get(status.source)}
                         draft={drafts[status.source] ?? ""}
                         onDraftChange={(value) =>
                           setDrafts((prev) => ({ ...prev, [status.source]: value }))
                         }
                         onSaveCookie={() => void handleSaveCookie(status.source)}
                         onLogout={() => void handleLogout(status.source)}
-                        onQrLogin={
-                          status.supportsQrLogin &&
-                          (status.source === "bilibili" || status.source === "zhihu")
-                            ? () => void startQrLogin(status.source as "bilibili" | "zhihu")
-                            : undefined
-                        }
                         onSync={() => void handleSync(status.source)}
                         onRefreshAccount={(accountId, displayName) =>
                           void handleRefreshAccount(
@@ -600,94 +466,6 @@ export function FavoritesSourcesDialog({
         </Modal.Backdrop>
       </Modal>
 
-      <Modal>
-        <Modal.Backdrop
-          isOpen={qrSource !== null}
-          onOpenChange={(next) => {
-            if (!next) {
-              setQrSource(null);
-              setQrLogin(null);
-              setQrPolling(false);
-              setQrVerifyOpen(false);
-              setQrResuming(false);
-            }
-          }}
-        >
-          <Modal.Container>
-            <Modal.Dialog className={qrVerifyOpen ? "max-w-lg" : "max-w-md"}>
-              <Modal.CloseTrigger />
-              <div className="text-sm font-medium">{t(`${qrPrefix}.qr_title`)}</div>
-              <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                {qrVerifyOpen
-                  ? t("plugins.zhihu_comments.qr_verify_hint")
-                  : t(`${qrPrefix}.qr_hint`)}
-              </div>
-              <div className="mt-4 flex flex-col items-center gap-3">
-                {qrVerifyOpen && qrVerifyUrl ? (
-                  <ZhihuVerifyPanel
-                    src={qrVerifyUrl}
-                    busy={qrResuming}
-                    onVerified={() => void handleResumeZhihu()}
-                    onContinue={() => void handleResumeZhihu()}
-                  />
-                ) : (
-                  <>
-                    {qrLogin ? (
-                      <img
-                        src={qrLogin.image}
-                        alt={t(`${qrPrefix}.qr_title`)}
-                        className="size-56 rounded-lg bg-white p-2"
-                      />
-                    ) : (
-                      <div className="flex size-56 items-center justify-center rounded-lg bg-muted text-xs text-muted-foreground">
-                        {t("video.bili_play_loading")}
-                      </div>
-                    )}
-                    <div className="text-xs text-muted-foreground">
-                      {qrState === "loading"
-                        ? t("video.bili_play_loading")
-                        : qrState === "scanned"
-                          ? t(`${qrPrefix}.qr_scanned`)
-                          : qrState === "expired"
-                            ? t(`${qrPrefix}.qr_expired`)
-                            : qrState === "risk_control"
-                              ? t("plugins.zhihu_comments.qr_risk_control")
-                              : qrState === "error"
-                                ? qrRisk?.message || t(`${qrPrefix}.qr_failed`)
-                                : t(`${qrPrefix}.qr_not_scanned`)}
-                    </div>
-                    {qrState === "risk_control" &&
-                    isZhihu &&
-                    qrVerifyUrl ? (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onPress={() => setQrVerifyOpen(true)}
-                      >
-                        {t("plugins.zhihu_comments.open_verify")}
-                      </Button>
-                    ) : null}
-                    <div className="text-center text-[11px] leading-relaxed text-muted-foreground">
-                      {t(`${qrPrefix}.qr_mobile_hint`)}
-                    </div>
-                    {(qrState === "expired" ||
-                      qrState === "error" ||
-                      qrState === "risk_control") && qrSource && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onPress={() => void startQrLogin(qrSource)}
-                      >
-                        {t(`${qrPrefix}.qr_refresh`)}
-                      </Button>
-                    )}
-                  </>
-                )}
-              </div>
-            </Modal.Dialog>
-          </Modal.Container>
-        </Modal.Backdrop>
-      </Modal>
     </>
   );
 }
@@ -698,14 +476,22 @@ function cookieTail(cookie: string): string {
   return trimmed.slice(-6);
 }
 
+/**
+ * 读取站点凭证里的 Cookie：优先新字段表 `fields.cookie`，回退兼容旧顶层 `cookie` 字段。
+ * 同站点其它字段（如额外凭证键）不由这里读取，保存时也只更新 cookie，后端原样保留。
+ */
+function siteCredentialCookie(cred: SiteCredential | undefined): string {
+  return cred?.fields?.cookie ?? cred?.cookie ?? "";
+}
+
 function SourceCard({
   status,
   active,
+  loginAction,
   draft,
   onDraftChange,
   onSaveCookie,
   onLogout,
-  onQrLogin,
   onSync,
   onRefreshAccount,
   isAccountRefreshing,
@@ -715,11 +501,11 @@ function SourceCard({
 }: {
   status: FavoriteSourceStatus;
   active: boolean;
+  loginAction?: PluginLoginAction;
   draft: string;
   onDraftChange: (value: string) => void;
   onSaveCookie: () => void;
   onLogout: () => void;
-  onQrLogin?: () => void;
   onSync: () => void;
   onRefreshAccount: (accountId: string, displayName: string) => void;
   isAccountRefreshing: (accountId: string) => boolean;
@@ -747,6 +533,58 @@ function SourceCard({
     active,
   );
   const deleteAccountMutation = useDeleteSiteCredentialAccount();
+  const queryClient = useQueryClient();
+
+  // 插件扫码登录：首动作拉起二维码 → 通用弹窗轮询 → 成功落站点凭证后刷新本来源相关缓存。
+  const [qrModal, setQrModal] = useState<{
+    response: Extract<ActionResponse, { kind: "qr" }>;
+    action: PluginLoginAction;
+  } | null>(null);
+  const [qrStarting, setQrStarting] = useState(false);
+
+  const startQr = async (action: PluginLoginAction) => {
+    setQrStarting(true);
+    try {
+      const result = await invokePluginAction(action.pluginId, action.action, {
+        surface: "settings.section",
+        selection: {},
+        params: {},
+      });
+      const parsed = parseActionResult(result);
+      if (parsed.kind !== "qr" || !parsed.image) {
+        showToast(
+          t("plugins.schema_action_failed", {
+            reason: t("plugins.schema_qr_error"),
+          }),
+        );
+        return;
+      }
+      setQrModal({ response: parsed, action });
+    } catch (error) {
+      showToast(
+        error instanceof Error
+          ? error.message
+          : t("plugins.schema_action_failed", { reason: "" }),
+      );
+    } finally {
+      setQrStarting(false);
+    }
+  };
+
+  const handleQrRetry = () => {
+    const action = qrModal?.action;
+    setQrModal(null);
+    if (action) void startQr(action);
+  };
+
+  const handleQrSuccess = () => {
+    setQrModal(null);
+    // 与保存 Cookie 同一套缓存口径：站点凭证、收藏状态、插件设置（评论/播放器共用 Cookie）。
+    void queryClient.invalidateQueries({ queryKey: ["site-credentials", status.source] });
+    void queryClient.invalidateQueries({ queryKey: ["favorites", "status"] });
+    void queryClient.invalidateQueries({ queryKey: ["pluginSettings"] });
+    showToast(t("favorites.login_success", { source: status.name }));
+  };
 
   const accounts = credential?.accounts ?? [];
   const busy = isSaving || deleteAccountMutation.isPending;
@@ -779,7 +617,7 @@ function SourceCard({
       if (!value) {
         try {
           const cred = await getSiteCredential(status.source);
-          value = cred.cookie ?? "";
+          value = siteCredentialCookie(cred);
         } catch {
           value = "";
         }
@@ -1026,6 +864,19 @@ function SourceCard({
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {loginAction && (
+          <Button
+            size="sm"
+            variant="secondary"
+            isDisabled={busy || qrStarting}
+            onPress={() => void startQr(loginAction)}
+            className="h-8"
+            data-testid={`qr-login-${status.source}`}
+          >
+            <QrCode className="size-3.5" />
+            {loginAction.label || t("favorites.qr_login")}
+          </Button>
+        )}
         <Button
           size="sm"
           variant="primary"
@@ -1035,17 +886,6 @@ function SourceCard({
         >
           {t("favorites.save_cookie")}
         </Button>
-        {onQrLogin && (
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={onQrLogin}
-            className="h-8"
-          >
-            <QrCode className="size-3.5" />
-            {t("favorites.qr_login")}
-          </Button>
-        )}
         <Button
           size="sm"
           variant="secondary"
@@ -1070,6 +910,18 @@ function SourceCard({
         )}
       </div>
 
-      </div>
+      {qrModal && (
+        <QrLoginModal
+          pluginId={qrModal.action.pluginId}
+          image={qrModal.response.image}
+          poll={qrModal.response.poll}
+          statusMap={qrModal.response.statusMap}
+          expiresAt={qrModal.response.expiresAt}
+          onClose={() => setQrModal(null)}
+          onSuccess={handleQrSuccess}
+          onRetry={handleQrRetry}
+        />
+      )}
+    </div>
   );
 }

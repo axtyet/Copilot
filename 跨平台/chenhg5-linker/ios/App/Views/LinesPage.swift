@@ -201,8 +201,9 @@ struct LinesView: View {
                 .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: Words.ui("loc.search"))
                 // Pull down to test the lines shown (a phone tests only
                 // while Linker is on: that is the VPN).
+                // The spinner stays until the results are in.
                 .refreshable {
-                    if model.running, !rows.isEmpty { model.test(names: rows.map(\.name)) }
+                    if model.running, !rows.isEmpty { await model.test(names: rows.map(\.name))?.value }
                 }
                 .toolbar {
                     // Test speed on the leading side, filters and Add on the
@@ -210,12 +211,18 @@ struct LinesView: View {
                     // room for a centred title, and iOS 26 moves it to the
                     // leading edge (Lines only, unlike every other page).
                     ToolbarItem(placement: .topBarLeading) {
+                        let testing = model.isTesting(rows.map(\.name))
                         Button {
-                            model.test(names: rows.map(\.name))
+                            _ = model.test(names: rows.map(\.name))
                         } label: {
-                            Label(isFiltered ? Words.ui("loc.testN", ["n": String(rows.count)]) : Words.ui("loc.test"), systemImage: "speedometer")
+                            if testing {
+                                // A spinner in the button while its lines are measured.
+                                ProgressView().accessibilityLabel(Words.ui("loc.testing"))
+                            } else {
+                                Label(isFiltered ? Words.ui("loc.testN", ["n": String(rows.count)]) : Words.ui("loc.test"), systemImage: "speedometer")
+                            }
                         }
-                        .disabled(model.busy || !model.running || rows.isEmpty)
+                        .disabled(testing || model.busy || !model.running || rows.isEmpty)
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         filterMenu(srcOpts: srcOpts, srcOn: srcOn, locate: current == nil ? nil : { locate(proxy, all: lines, rows: rows, auto: false) })
@@ -508,7 +515,7 @@ private struct LineRow: View {
                 Text(detail).font(.lkCaption).foregroundStyle(Palette.muted).lineLimit(row.nick == nil ? 1 : nil)
             }
             Spacer(minLength: Space.xs)
-            LatencyView(delay: model.delays[row.name], bars: true)
+            LatencyView(delay: model.delays[row.name], bars: true, testing: model.testing.contains(row.name))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, Space.m - 1)
@@ -560,7 +567,7 @@ private struct LineCard: View {
                 .foregroundStyle(Palette.fg)
                 .fixedSize(horizontal: false, vertical: true)
             Text(row.place.place).font(.lkCaption).foregroundStyle(Palette.muted).lineLimit(1)
-            LatencyView(delay: model.delays[row.name], bars: true)
+            LatencyView(delay: model.delays[row.name], bars: true, testing: model.testing.contains(row.name))
                 .padding(.top, 2)
         }
         .padding(Space.m)

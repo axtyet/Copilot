@@ -324,6 +324,12 @@
 "imp.localTitle" = "配置里还设置了这些本机设置";
 "imp.looksLikeSub" = "这看起来是一个订阅地址";
 "imp.looksLikeSubHint" = "订阅会自动更新线路。建议添加为订阅，而不是当成一条线路。";
+"imp.ownRuleNot" = "无法保留：{name} 已经不在了";
+"imp.ownRules" = "保留我自己的 {n} 条规则";
+"imp.ownRulesHint" = "放在导入的规则前面，照样先生效。";
+"imp.ownRulesNone" = "你自己的规则无法保留";
+"imp.ownRulesOld" = "保留这份配置里没有的 {n} 条规则";
+"imp.ownRulesOldHint" = "Linker 分不清这些是你加的，还是以前导入的。以后会记住。";
 "imp.preview" = "预览";
 "imp.replace" = "已识别 {format} 配置。请先预览：导入会替换线路、策略组和规则，并保存恢复点。";
 "imp.skipped" = "跳过 {item}：{reason}";
@@ -404,6 +410,7 @@
 "loc.test" = "测速";
 "loc.testN" = "测速 · {n} 条";
 "loc.testOff" = "请先开启 Linker 再测速。";
+"loc.testing" = "测速中…";
 "loc.title" = "线路";
 "loc.undoStale" = "之后又换过线路，所以没有撤销";
 "loc.undone" = "已换回 {place}";
@@ -526,13 +533,13 @@
 "ov.uncertain" = "前面有 {n} 条规则（GEOIP / GEOSITE / RULE-SET）只能在实际连接时判断";
 "ov.upload" = "上传";
 "ov.where" = "它会走哪条线？";
-"ovr.allTitle" = "所有订阅的覆写";
+"ovr.allTitle" = "我对所有订阅的修改";
 "ovr.count" = "{n} 个覆写";
 "ovr.countOff" = "{n} 个覆写，{off} 个已关闭";
 "ovr.empty" = "还没有覆写。";
 "ovr.hasWarnings" = "有警告";
 "ovr.inactive" = "等待它的订阅";
-"ovr.link" = "覆写";
+"ovr.link" = "我的修改";
 "ovr.mark.from" = "来自覆写「{name}」";
 "ovr.mark.removed" = "被覆写「{name}」移除";
 "ovr.off" = "关闭";
@@ -545,7 +552,7 @@
 "ovr.orphan" = "这个订阅已不存在；这些覆写会等它回来再生效。";
 "ovr.phoneReadOnly" = "此处只读。覆写请在电脑上的 Linker 中编辑。";
 "ovr.scopeAll" = "所有订阅";
-"ovr.subTitle" = "{name} 的覆写";
+"ovr.subTitle" = "我对 {name} 的修改";
 "ovr.undo" = "撤销";
 "ovr.undoChanged" = "之后配置又有改动，撤销会连那些改动一起撤掉。请到配置备份里选择要恢复的内容。";
 "ovr.undoFailed" = "现在无法恢复这个恢复点";
@@ -574,6 +581,7 @@
 "phone.killSwitch.error" = "无法更改断网保护：{err}";
 "phone.killSwitch.hint" = "Linker 开启时，任何流量都无法绕过它上网，即使连接中断也是如此：iOS 会让所有流量经过 Linker，并自动重新连接。局域网仍可访问。部分 Apple 服务（通知，以及走蜂窝网络的通话和短信）仍会绕过它。关闭 Linker 即解除。开启期间无法打开 Wi-Fi 登录页（酒店、机场）：先关闭此项再登录。";
 "phone.lineCount" = "线路";
+"phone.modNone" = "还没有模块。请在电脑上的 Linker 里添加。";
 "phone.noCamera" = "没有可用的相机";
 "phone.ok" = "好";
 "phone.openSettings" = "打开设置";
@@ -721,6 +729,10 @@
 "reason.core.not_running.hint" = "请先开启 Linker。";
 "reason.core.port_busy" = "{addr} 被别的程序占用了";
 "reason.core.port_busy.hint" = "退出占用它的程序（常见是另一个代理软件），或在「配置文件」页把 listen 改成空闲端口。";
+"reason.core.vpn_denied" = "没有允许 Linker 设置 VPN";
+"reason.core.vpn_denied.hint" = "再次开启 Linker，在手机询问时选择允许。";
+"reason.core.vpn_timeout" = "VPN 没有启动";
+"reason.core.vpn_timeout.hint" = "先关掉其他 VPN 应用，再重新开启 Linker。";
 "reason.delay.closed" = "服务器断开了连接";
 "reason.delay.dns" = "域名解析失败";
 "reason.delay.failed" = "测试失败";
@@ -772,8 +784,12 @@
 "reason.sub.network.hint" = "检查网络和地址是否正确；有的服务商要先连上它的线路才能更新订阅。";
 "reason.sysproxy.admin" = "macOS 只允许管理员更改系统代理";
 "reason.sysproxy.admin.hint" = "可以打开「增强模式」，它不需要系统代理。也可以换用管理员账户，或在「系统设置 › 隐私与安全性 › 高级」里关掉「访问系统范围的设置需要管理员密码」。";
+"reason.sysproxy.helper_outdated" = "macOS 只允许管理员更改系统代理，而 Linker Helper 版本太旧，不能代为设置";
+"reason.sysproxy.helper_outdated.hint" = "打开一次「增强模式」就会更新 Linker Helper，之后它就能替你设置系统代理，关掉增强模式后也可以。";
 "reason.sysproxy.na" = "这个系统不能自动设置系统代理";
 "reason.sysproxy.na.hint" = "请手动把 App 或浏览器的代理设为 Linker 的地址。";
+"reason.tun.other_account" = "这台电脑上的另一个账户正在使用增强模式。请先在那个账户里关闭它。";
+"reason.tun.other_account.hint" = "同一时间只有一个账户能使用增强模式。在此之前，Linker 以普通模式工作。";
 "reason.update.checksum" = "文件校验没通过";
 "reason.update.network" = "连不上下载服务器";
 "reason.update.server" = "下载服务器出错";
@@ -840,6 +856,7 @@
 "req.viaDirect" = "直连";
 "req.viewApps" = "按应用";
 "req.viewList" = "连接";
+"req.why" = "为什么走这条？";
 "rules.add" = "添加到最前";
 "rules.addBtn" = "添加规则";
 "rules.addCond" = "添加条件";
@@ -866,6 +883,8 @@
 "rules.new" = "新建规则";
 "rules.noResolveHint" = "这条规则不为网站查询 IP 地址";
 "rules.noRuleSets" = "还没有规则列表（在网站页添加）";
+"rules.own" = "我的";
+"rules.ownHint" = "你自己加的。订阅更新不会改动它，重新导入配置时也会保留。";
 "rules.pol.builtin" = "内置";
 "rules.pol.groups" = "策略组";
 "rules.pol.nodes" = "节点";
@@ -890,8 +909,10 @@
 "rules.srcHint.list" = "网站页里的规则列表";
 "rules.srcHint.site" = "在网站页可见";
 "rules.subtitle" = "从上往下匹配，第一条命中的生效；拖动调整顺序，测试请求会走哪里。";
+"rules.test.addFor" = "给 {site} 加条规则";
 "rules.test.app" = "App（可选）";
 "rules.test.clear" = "清除测试";
+"rules.test.editHit" = "改这条规则";
 "rules.test.hit" = "命中第 {n} 条";
 "rules.test.host" = "要测试的网站或 IP";
 "rules.test.mode" = "{mode} 模式：不使用规则";
@@ -969,6 +990,7 @@
 "sites.mineHint" = "这里加的网站优先于上面的分类，子域名也包括在内（填 openai.com，chat.openai.com 也算）。";
 "sites.modeNotice.direct" = "当前是直连模式：所有网站都不走线路，下面的设置暂不生效，切回规则模式后恢复。";
 "sites.modeNotice.global" = "当前是全局模式：所有网站都走首页选的线路，下面的设置暂不生效，切回规则模式后恢复。";
+"sites.noMatch" = "没有匹配的网站。";
 "sites.note" = "优先顺序：按应用的设置 → 我的网站 → 规则订阅 → 常用分类 → 其他所有网站。「高级 › 规则」里能看到同样的设置（一行一条）。";
 "sites.r.allow" = "不拦截";
 "sites.r.off" = "默认";
@@ -976,7 +998,9 @@
 "sites.r.rejectLong" = "拦截（不让打开）";
 "sites.remove" = "删除 {what}";
 "sites.removed" = "已删除 {what}";
+"sites.search" = "搜索我的网站";
 "sites.set" = "{what}：{how}";
+"sites.shown" = "显示 {n} / {total} 个";
 "sites.siteAdded" = "{site} 先跟首页走，可以在右边改";
 "sites.sitePlaceholder" = "输入网站或粘贴链接，例如 openai.com";
 "sites.subtitle" = "让某类网站或某个网站走你指定的线路。";

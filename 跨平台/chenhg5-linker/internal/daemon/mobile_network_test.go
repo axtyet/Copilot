@@ -29,9 +29,10 @@ func TestPhoneNetworkFollowsApp(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go s.WatchNetwork(ctx)
-	waitFor(t, func() bool { return reads.Load() == 1 })
-	if n, known := s.Network(); !known || n.SSID != "Home" {
-		t.Fatalf("network = %+v %v", n, known)
+	// The read is counted before its result is kept: wait for the result.
+	waitFor(t, func() bool { _, known := s.Network(); return known })
+	if n, _ := s.Network(); n.SSID != "Home" || reads.Load() != 1 {
+		t.Fatalf("network = %+v after %d reads", n, reads.Load())
 	}
 	// Reports collapse while a read is due; each one read is one read.
 	s.NetworkChanged()

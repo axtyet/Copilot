@@ -3,6 +3,7 @@ import Foundation
 import QuartzCore
 import SwiftUI
 import UIKit
+import os
 
 nonisolated enum PerformanceAcceptanceCheckStatus: String, Sendable {
     case pass = "PASS"
@@ -641,17 +642,20 @@ nonisolated enum PerformanceAcceptancePlayerLogAnalyzer {
     static func runLiveCommentsCheck(api: BiliAPIClient, sampleAID: Int?) async -> PerformanceAcceptanceCheckResult {
         let started = CACurrentMediaTime()
         let targetAID = sampleAID ?? 170001
-        let channelLabel = (await api.canUseCommentsGrpcChannel()) ? "gRPC" : "Web"
+        var channelLabel = (await api.canUseCommentsGrpcChannel()) ? "gRPC" : "Web"
         var metrics: [(String, String)] = [("channel", channelLabel), ("sampleAID", "\(targetAID)")]
         do {
             let p1Start = CACurrentMediaTime()
             let page1 = try await api.fetchComments(aid: targetAID, cursor: "", sort: .hot)
             let p1Ms = (CACurrentMediaTime() - p1Start) * 1_000
+            channelLabel = page1.source == .grpc ? "gRPC" : "Web"
+            metrics[0] = ("channel", channelLabel)
             let page1Count = page1.replies?.count ?? 0
             metrics += [("page1RTT", PerformanceAcceptanceReport.formatMs(p1Ms)), ("page1Count", "\(page1Count)")]
             if page1.cursor?.isEnd != true, let nextCursor = page1.cursor?.effectiveNext {
                 let p2Start = CACurrentMediaTime()
-                let page2 = try await api.fetchComments(aid: targetAID, cursor: nextCursor, sort: .hot)
+                let page2 = try await api.fetchComments(
+                    aid: targetAID, cursor: nextCursor, sort: .hot, cursorSource: page1.source)
                 let p2Ms = (CACurrentMediaTime() - p2Start) * 1_000
                 let page2Count = page2.replies?.count ?? 0
                 metrics += [("page2RTT", PerformanceAcceptanceReport.formatMs(p2Ms)), ("page2Count", "\(page2Count)")]
@@ -1101,18 +1105,20 @@ nonisolated enum PerformanceAcceptancePlayerLogAnalyzer {
 }
 
 private nonisolated final class AcceptanceWriteTrackingUserDefaults: UserDefaults, @unchecked Sendable {
-    private let lock = NSLock()
-    private var storedWriteCount = 0
-    private var storedRemoveCount = 0
-    var writeCount: Int { lock.withLock { storedWriteCount } }
-    var removeCount: Int { lock.withLock { storedRemoveCount } }
+    private struct Counts: Sendable {
+        var writeCount = 0
+        var removeCount = 0
+    }
+    private let counts = OSAllocatedUnfairLock(initialState: Counts())
+    var writeCount: Int { counts.withLock { $0.writeCount } }
+    var removeCount: Int { counts.withLock { $0.removeCount } }
     func resetCounters() {
-        lock.withLock {
-            storedWriteCount = 0
-            storedRemoveCount = 0
+        counts.withLock {
+            $0.writeCount = 0
+            $0.removeCount = 0
         }
     }
-    private func recordWrite() { lock.withLock { storedWriteCount += 1 } }
+    private func recordWrite() { counts.withLock { $0.writeCount += 1 } }
     override func set(_ value: Any?, forKey defaultName: String) {
         recordWrite()
         super.set(value, forKey: defaultName)
@@ -1130,14 +1136,14 @@ private nonisolated final class AcceptanceWriteTrackingUserDefaults: UserDefault
         super.set(value, forKey: defaultName)
     }
     override func removeObject(forKey defaultName: String) {
-        lock.withLock { storedRemoveCount += 1 }
+        counts.withLock { $0.removeCount += 1 }
         super.removeObject(forKey: defaultName)
     }
 }
 
 struct PerformanceAcceptanceSelfTestView: View {
     @EnvironmentObject private var dependencies: AppDependencies
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @StateObject private var runner = PerformanceAcceptanceSelfTestRunner()
     @StateObject private var scrollBenchmark = PerformanceAcceptanceScrollBenchmarkController()
     @State private var didCopyReport = false

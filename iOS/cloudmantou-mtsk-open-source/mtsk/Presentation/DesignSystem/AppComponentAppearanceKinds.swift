@@ -144,9 +144,6 @@ enum DiscoverAppearanceKind: Equatable {
     /// 书源控件弹窗里的下拉成对排列（灯下）。
     var pairsExploreControls: Bool { self == .dengxia }
 
-    /// 设置、筛选入口留在书源行里（灯下）；其余主题把入口并进频道栏或精选标签行。
-    var keepsActionsInSourceRow: Bool { self == .dengxia }
-
     /// 分类筛选按维度分行（经典、纸墨）；灯下、夜阑把各维度折成一块文字流。
     var usesGroupedCategoryFlow: Bool { self == .classic || self == .ink }
 
@@ -374,15 +371,9 @@ enum HomeHeaderAppearanceKind: Equatable {
         }
     }
 
-    /// 发现页头用纸墨控件；经典用系统文字按钮样式。
-    var usesInkControls: Bool { self != .classic }
-
     /// 山水底铺满整屏，书架和发现页本身透明（灯下）。
     var usesPaperBackdrop: Bool { self == .dengxia }
     var hasTransparentPageBackground: Bool { self == .dengxia }
-
-    /// 顶栏按钮底色：灯下不铺底，只留图标和字。
-    var headerButtonFill: Color { self == .dengxia ? .clear : InkPaper.fill }
 
     /// 发现页顶栏书源名使用灯下的系统字体样式。
     var usesDengxiaDiscoverTitleStyle: Bool { self == .dengxia }

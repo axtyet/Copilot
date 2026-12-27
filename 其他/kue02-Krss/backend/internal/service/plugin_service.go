@@ -3,13 +3,17 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
 	"strings"
 
-	"krss/backend/internal/model"
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/model"
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/repository"
 	"krss/backend/pkg/logger"
 	"krss/backend/pkg/network"
@@ -34,8 +38,9 @@ type PluginService interface {
 	Catalog(ctx context.Context) ([]plugin.CatalogItem, error)
 	// SetEnabled 改启停：内存注册表即时生效 + 落库。
 	SetEnabled(ctx context.Context, id string, enabled bool) ([]plugin.CatalogItem, error)
-	// Uninstall 卸载一个**外部**插件：归档目录（停进程 + 改名，不真删）→ 清 plugin_data →
-	// 清 plugin.<id>.* 设置 → 删 plugins 行 → 返回最新清单。
+	// Uninstall 卸载一个**外部**插件：彻底删除插件目录（停进程 + 删目录，连同该 id 历史遗留的
+	// .removed-* 归档一起清掉，不保留任何归档）→ 清 plugin_data → 清 plugin.<id>.* 设置 →
+	// 删 plugins 行 → 返回最新清单。
 	// 内置插件不可卸载（ErrPluginBuiltinCannotUninstall）；不存在 = ErrPluginNotFound。
 	Uninstall(ctx context.Context, id string) ([]plugin.CatalogItem, error)
 	// GetSettings 读插件设置（secret 掩码）。
@@ -58,15 +63,18 @@ type PluginService interface {
 	Views(ctx context.Context) []plugin.View
 	// Invoke 界面直调一个插件动作（56-5）：校验 surface 声明与 selection，再按插件声明的权限裁剪上下文。
 	Invoke(ctx context.Context, pluginID, actionID string, req plugin.InvokeRequest) (plugin.InvokeResult, error)
-	// 插件专属数据（56-19）—— 只能碰自己的 collection；停用的插件读写一律拒。
-	// 值是不透明字符串（插件自己的 JSON），本体不解析。
+	// 插件专属数据（56-19 / P4-1）—— 只能碰自己的 collection；停用的插件读写一律拒。
+	// 值是不透明字符串（插件自己的 JSON），本体不解析。entryID = 0 为插件级作用域，
+	// 非 0 为条目级作用域，条目之间互相隔离。
 	//   GetData 不存在 = ErrNotFound（404）；DeleteData 键不在 = ErrNotFound。
 	//   ListData 的 limit 缺省 200、上限 1000（超了收敛，不报错）。
-	GetData(ctx context.Context, pluginID, collection, key string) (string, error)
-	PutData(ctx context.Context, pluginID, collection, key, value string) error
-	DeleteData(ctx context.Context, pluginID, collection, key string) error
-	ListData(ctx context.Context, pluginID, collection, prefix string, limit int) (map[string]string, error)
-	DeleteDataCollection(ctx context.Context, pluginID, collection string) error
+	GetData(ctx context.Context, pluginID, collection, key string, entryID int64) (string, error)
+	PutData(ctx context.Context, pluginID, collection, key, value string, entryID int64) error
+	DeleteData(ctx context.Context, pluginID, collection, key string, entryID int64) error
+	ListData(ctx context.Context, pluginID, collection, prefix string, limit int, entryID int64) (map[string]string, error)
+	DeleteDataCollection(ctx context.Context, pluginID, collection string, entryID int64) error
+	// DeleteOrphanPluginData 清理已删条目残留的条目级插件数据（P4-1 级联，内部口径）。
+	DeleteOrphanPluginData(ctx context.Context) (int64, error)
 }
 
 type pluginService struct {
@@ -79,12 +87,37 @@ type pluginService struct {
 	entries InvokeEntryReader
 	feeds   InvokeFeedReader
 	filters InvokeFilterReader
+	// feedHost 界面直调 hostOps / settings 动作全量 feeds 注入所需的 feed 读写能力（复用 FeedService）。
+	// nil = 该部署未接（hostOps 回 ErrPluginHostOpsUnavailable，全量 feeds 注入跳过）。
+	feedHost PluginFeedHost
+	// feedStats 按 feed id 统计条目数/星标数（RSSHub review detail 展示用）。
+	feedStats PluginFeedStatsReader
 	// data 插件专属数据（56-19，迁移 34 的表）。nil = 该部署没开这块（调用回 ErrPluginDataUnavailable）。
 	data repository.PluginDataRepository
 	// net 插件网络代抓（评论插件的地基，规格 §3）：handler 只取插件 + 转调，SSRF / 白名单 / 超时在这里。
 	net *PluginNetService
 	// netClientFactory 代抓的出网客户端工厂（与 RSS 抓取同一套代理配置，含智能档）。
 	netClientFactory *network.ClientFactory
+	// 插件市场（P3）：registry.json 地址与 HTTP 客户端，nil 用默认/环境变量。
+	marketURL    string
+	marketClient *http.Client
+	market       marketCache
+	// topicURL GitHub topic 发现（P5，社区插件）。空=默认接口；"off"=关闭。
+	topicURL string
+	// sites 站点共享凭证（契约 v2）：插件按 manifest.credentialSites 声明要读哪些站点。
+	// nil = 没装（该部署不返回站点凭证）。
+	sites SiteCredentialService
+	// sitesProvider 延迟取站点凭证：main 装配时 PluginService 先于 SiteCredentialService 创建，
+	// 而凭证服务又依赖本服务当插件设置写入口，用闭包破环。nil = 直接用 sites。
+	sitesProvider func() SiteCredentialService
+	// grants 插件授权（K0 · F3，迁移 51 的 plugin_grants 表）。nil = 退回「声明即放行」的旧行为。
+	grants repository.PluginGrantRepository
+	// tasks 异步任务调度器（P4-3）。nil = 该部署不接任务存储。
+	tasks *TaskManager
+	// providers Provider 注册表宿主侧（P4-4）。nil = 只读清单、不落选择。
+	providers ProviderService
+	// pipeline 流水线编排器（P4-5）。nil = 不跑流水线阶段。
+	pipeline *PipelineRunner
 }
 
 // InvokeEntryReader / InvokeFeedReader / InvokeFilterReader 是界面直调需要的只读能力。
@@ -99,6 +132,19 @@ type InvokeFeedReader interface {
 
 type InvokeFilterReader interface {
 	GetByID(ctx context.Context, id int64) (model.Filter, error)
+}
+
+// PluginFeedHost 界面直调 settings 动作需要的最小 feed 能力：全量列举（feeds:read 注入）与
+// hostOps 写（feed.updateUrl / feed.merge，feeds:write 门后执行）。直接复用 FeedService 的现有方法。
+type PluginFeedHost interface {
+	List(ctx context.Context, folderID *int64) ([]model.Feed, error)
+	UpdateURL(ctx context.Context, id int64, feedURL string) (model.Feed, error)
+	MergeInto(ctx context.Context, sourceID, targetID int64) (FeedMergeResult, error)
+}
+
+// PluginFeedStatsReader 按 feed id 统计条目数/星标数（复用 EntryRepository.FeedEntryStats）。
+type PluginFeedStatsReader interface {
+	FeedEntryStats(ctx context.Context, feedID int64) (total int64, starred int64, err error)
 }
 
 // PluginServiceOption 可选装配（不塞进必填参数，老调用点零改动）。
@@ -118,10 +164,38 @@ func WithInvokeRepos(entries InvokeEntryReader, feeds InvokeFeedReader, filters 
 	}
 }
 
+// WithPluginFeedHost 挂上 feed 读写能力（v2 §4.3.1）：settings 动作全量 feeds 注入 + hostOps 写操作执行。
+// 不挂 ⇒ settings 动作拿不到全量订阅、hostOps 回 ErrPluginHostOpsUnavailable。
+func WithPluginFeedHost(feedHost PluginFeedHost) PluginServiceOption {
+	return func(s *pluginService) { s.feedHost = feedHost }
+}
+
+// WithPluginFeedStats 挂上订阅统计能力（条目数/星标数），settings 动作按 feed id 填 InvokeRequest.FeedStats。
+func WithPluginFeedStats(stats PluginFeedStatsReader) PluginServiceOption {
+	return func(s *pluginService) { s.feedStats = stats }
+}
+
 // WithPluginDataRepo 挂上插件专属数据仓储（56-19，迁移 34 的 plugin_data 表）。
 // 不挂 ⇒ GetData/PutData 等回 ErrPluginDataUnavailable（500），不会静默丢数据。
 func WithPluginDataRepo(data repository.PluginDataRepository) PluginServiceOption {
 	return func(s *pluginService) { s.data = data }
+}
+
+// WithSiteCredentials 接上站点共享凭证：/plugins/:id/credentials 按 manifest.credentialSites 出参。
+func WithSiteCredentials(sites SiteCredentialService) PluginServiceOption {
+	return func(s *pluginService) { s.sites = sites }
+}
+
+// WithSiteCredentialsProvider 用闭包延迟提供站点共享凭证（main 装配破初始化环用）。
+func WithSiteCredentialsProvider(fn func() SiteCredentialService) PluginServiceOption {
+	return func(s *pluginService) { s.sitesProvider = fn }
+}
+
+func (s *pluginService) siteCredentials() SiteCredentialService {
+	if s.sitesProvider != nil {
+		return s.sitesProvider()
+	}
+	return s.sites
 }
 
 // WithPluginNetOutboundClient 让评论插件的代抓走统一出网客户端（复用 Feed/全局代理与智能档）。
@@ -129,17 +203,36 @@ func WithPluginNetOutboundClient(f *network.ClientFactory) PluginServiceOption {
 	return func(s *pluginService) { s.netClientFactory = f }
 }
 
+// WithPluginMarket 覆盖插件市场 registry.json 地址与 HTTP 客户端（测试 / 私有源）。
+func WithPluginMarket(url string, client *http.Client) PluginServiceOption {
+	return func(s *pluginService) {
+		s.marketURL = url
+		if client != nil {
+			s.marketClient = client
+		}
+	}
+}
+
+// WithPluginTopic 覆盖 GitHub topic 发现接口（测试 / 关闭用 "off"）。
+func WithPluginTopic(url string) PluginServiceOption {
+	return func(s *pluginService) { s.topicURL = url }
+}
+
 func NewPluginService(registry *plugin.Registry, plugins repository.PluginRepository, settings repository.SettingsRepository, opts ...PluginServiceOption) PluginService {
 	svc := &pluginService{registry: registry, plugins: plugins, settings: settings}
 	for _, opt := range opts {
 		opt(svc)
 	}
-	var netOpts []PluginNetOption
-	if svc.netClientFactory != nil {
-		netOpts = append(netOpts, WithPluginNetClientFactory(svc.netClientFactory))
-	}
-	svc.net = NewPluginNetService(registry, netOpts...)
+	svc.net = svc.newPluginNetService()
 	return svc
+}
+
+// PluginNetAudit 某个插件最近的代抓审计记录（K0 · F2）。handler 用类型断言取（同 PluginNet）。
+func (s *pluginService) PluginNetAudit(pluginID string, limit int) []PluginNetAuditEntry {
+	if s.net == nil {
+		s.net = s.newPluginNetService()
+	}
+	return s.net.Audit(pluginID, limit)
 }
 
 // PluginNet 代抓一次（POST /api/plugins/:id/net）。handler 用类型断言取这条能力
@@ -147,13 +240,110 @@ func NewPluginService(registry *plugin.Registry, plugins repository.PluginReposi
 // 免得逼所有 mock 跟着改（本批在多棵树上并行，少动接口少冲突）。
 func (s *pluginService) PluginNet(ctx context.Context, pluginID string, req PluginNetRequest) (PluginNetResponse, error) {
 	if s.net == nil {
-		var netOpts []PluginNetOption
-		if s.netClientFactory != nil {
-			netOpts = append(netOpts, WithPluginNetClientFactory(s.netClientFactory))
-		}
-		s.net = NewPluginNetService(s.registry, netOpts...)
+		s.net = s.newPluginNetService()
 	}
 	return s.net.Fetch(ctx, pluginID, req)
+}
+
+// newPluginNetService 代抓服务的统一构造（构造函数与懒建走同一份配置）。
+func (s *pluginService) newPluginNetService() *PluginNetService {
+	netOpts := []PluginNetOption{WithPluginNetAuthorizer(s.authorizePluginNet)}
+	if s.netClientFactory != nil {
+		netOpts = append(netOpts, WithPluginNetClientFactory(s.netClientFactory))
+	}
+	return NewPluginNetService(s.registry, netOpts...)
+}
+
+// PluginCredentials 返回该插件 manifest.credentialSites 声明的站点凭证（真值）。
+// 插件自己要用登录态，所以这里返回明文；只返回声明过的站点，未声明 ⇒ 空 map。
+// handler 用类型断言取这条能力（与 PluginNet / DataTokenResolver 同一取舍：
+// 不往 PluginService 接口加方法逼所有 mock 改）。
+func (s *pluginService) PluginCredentials(ctx context.Context, pluginID string) (map[string]map[string]string, error) {
+	meta, err := s.pluginMeta(ctx, pluginID)
+	if err != nil {
+		return nil, err
+	}
+	return s.siteCredentialValues(ctx, meta)
+}
+
+// PutPluginCredentials 写一个站点凭证，仅限该插件 manifest.credentialSites 声明过的站点；
+// 未声明 → ErrPluginCredentialSiteUndeclared（handler 回 403）。写后返回全部声明站点的真值。
+func (s *pluginService) PutPluginCredentials(ctx context.Context, pluginID, site string, values map[string]string) (map[string]map[string]string, error) {
+	meta, err := s.pluginMeta(ctx, pluginID)
+	if err != nil {
+		return nil, err
+	}
+	site = strings.TrimSpace(site)
+	if !credentialSiteDeclared(meta.CredentialSites, site) {
+		return nil, ErrPluginCredentialSiteUndeclared
+	}
+	creds := s.siteCredentials()
+	if creds == nil {
+		return nil, ErrPluginCredentialStoreUnavailable
+	}
+	// 契约 v2 里插件凭证按字段 map 传：任意字段名（cookie / token / apiKey …）都通用读写。
+	// 掩码回传 = 用户没改这一项，跳过；空值字段由凭证层删除。
+	clean := make(map[string]string, len(values))
+	for field, value := range values {
+		if IsMaskedPluginValue(value) {
+			continue
+		}
+		clean[field] = value
+	}
+	if len(clean) == 0 {
+		return s.siteCredentialValues(ctx, meta)
+	}
+	if err := creds.SetFields(ctx, site, clean); err != nil {
+		if errors.Is(err, ErrUnsupportedCredentialSite) {
+			return nil, ErrPluginCredentialSiteUndeclared
+		}
+		return nil, err
+	}
+	return s.siteCredentialValues(ctx, meta)
+}
+
+// pluginMeta 取插件元数据；外部插件可能还没扫进注册表，补一次扫描再取。
+func (s *pluginService) pluginMeta(ctx context.Context, pluginID string) (plugin.Meta, error) {
+	meta, ok := s.registry.Meta(pluginID)
+	if ok {
+		return meta, nil
+	}
+	if s.plugins != nil {
+		if err := s.ensureBuiltin(ctx); err != nil {
+			return plugin.Meta{}, err
+		}
+	}
+	s.ensureExternal(ctx)
+	meta, ok = s.registry.Meta(pluginID)
+	if !ok {
+		return plugin.Meta{}, ErrPluginNotFound
+	}
+	return meta, nil
+}
+
+func (s *pluginService) siteCredentialValues(ctx context.Context, meta plugin.Meta) (map[string]map[string]string, error) {
+	out := map[string]map[string]string{}
+	creds := s.siteCredentials()
+	if len(meta.CredentialSites) == 0 || creds == nil {
+		return out, nil
+	}
+	for _, site := range meta.CredentialSites {
+		// 统一凭证层按 site + 字段存；插件看到的就是该站点的完整字段 map（无主账号语义）。
+		out[site] = creds.GetFields(ctx, site)
+	}
+	return out, nil
+}
+
+func credentialSiteDeclared(declared []string, site string) bool {
+	if site == "" {
+		return false
+	}
+	for _, item := range declared {
+		if item == site {
+			return true
+		}
+	}
+	return false
 }
 
 // ensureBuiltin 把表里没有的内置插件补进行（默认启用 ⇒ 老实例升级后行为零变化）。
@@ -190,14 +380,118 @@ func (s *pluginService) ensureBuiltin(ctx context.Context) error {
 
 // InstallPackage 安装设置页上传的 zip 插件包，返回最新清单。
 // 只有挂了外部插件宿主才可用（纯内置部署返回 ErrPluginPackageInvalid）。
-func (s *pluginService) InstallPackage(ctx context.Context, filename string, r io.ReaderAt, size int64) ([]plugin.CatalogItem, error) {
+// acknowledgeUnsigned 表示用户已确认「该包未经过宿主签名校验、按未签名包信任安装」；
+// 缺省 false 时，warn/off 策略下未签名本地上传会被 ErrPluginUploadNeedsAck 拦下。
+func (s *pluginService) InstallPackage(ctx context.Context, filename string, r io.ReaderAt, size int64, acknowledgeUnsigned bool) ([]plugin.CatalogItem, error) {
+	// 本地上传包不带 detached 签名，先过未签名确认门禁；市场路径不走这里（已在 InstallFromMarket 验签）。
+	if err := s.checkUploadUnsignedAck(ctx, acknowledgeUnsigned); err != nil {
+		return nil, err
+	}
+	return s.installPackageAs(ctx, "", filename, r, size)
+}
+
+// errPackagePlaced 表示「包已经 rename 落位到 plugins/<id>，但落位后的登记步骤失败」。
+// 调用方据此区分「失败的半成品目录是我们这次放的，可以删」与「目录是上一次异常残留，不能动」。
+var errPackagePlaced = errors.New("插件包已落位但后续步骤失败")
+
+// installPackageAs 安装插件包；wantID 非空时校验包内 manifest.id 与期望一致。
+//
+// 为什么必须比对：从市场装时「装哪个插件」由索引的 id 决定（启用、设置、数据都按这个 id），
+// 而落位用的是包内 manifest.id。两者不一致就会出现「点 bark、装成别的插件、还按 bark 启用」，
+// 相当于让索引（可能被篡改）指定要跑哪个包。不一致就删掉刚落的目录并报错。
+//
+// 未签名确认门禁（checkUploadUnsignedAck）只挂在本地上传入口 InstallPackage；市场路径在
+// InstallFromMarket 里已过 verifyMarketPackage 验签，不在这里重复拦截。
+func (s *pluginService) installPackageAs(ctx context.Context, wantID, filename string, r io.ReaderAt, size int64) ([]plugin.CatalogItem, error) {
 	if s.host == nil {
 		return nil, fmt.Errorf("%w：这个部署没有启用外部插件宿主", ErrPluginPackageInvalid)
 	}
-	if _, err := s.host.InstallPackage(ctx, filename, r, size); err != nil {
+	// 先记下安装前已有的插件 id 与启用位：包内 id 事先猜不到，只能装完再比对；判断「这条 DB 行
+	// 是不是本次安装新插入的」「原有的启用位是什么」都必须靠这个快照，否则会误删一个恰好同 id
+	// 但无关的插件记录，或把它的启用位翻成 false。
+	before := s.snapshotPluginStates(ctx)
+	installedID, err := s.host.InstallPackage(ctx, filename, r, size)
+	if err != nil {
+		if installedID != "" {
+			// 目录已 rename 落位，只是 Upsert / syncLocked 失败。
+			if wantID != "" && !strings.EqualFold(installedID, wantID) {
+				// 落的这个 id 不是索引声明的那个：这份目录就是孤儿，删掉，别留在 plugins/ 里。
+				if rerr := s.host.Remove(installedID); rerr != nil {
+					slog.Warn("plugin install: 包内 id 与索引不一致且后续失败，清理目录失败", "want", wantID, "got", installedID, "err", rerr)
+				}
+				s.restorePluginRow(ctx, before, installedID)
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %v", errPackagePlaced, err)
+		}
 		return nil, err
 	}
+	if wantID != "" && !strings.EqualFold(installedID, wantID) {
+		// 只删本次刚解压出来的目录：Archive 会留下 .removed- 垃圾目录，安装失败不该留垃圾。
+		if rerr := s.host.Remove(installedID); rerr != nil {
+			slog.Warn("plugin install: 包内 id 与索引不一致，清理目录失败", "want", wantID, "got", installedID, "err", rerr)
+		}
+		s.restorePluginRow(ctx, before, installedID)
+		return nil, fmt.Errorf("%w：包内插件 id 是 %s，与索引声明的 %s 不一致", ErrPluginPackageInvalid, installedID, wantID)
+	}
 	return s.Catalog(ctx)
+}
+
+// checkUploadUnsignedAck 本地上传未签名包的确认门禁。
+//
+// 本地 zip 不携带 detached 签名（签名挂在市场索引条目上），所以本地上传一律视为未签名：
+//   - enforce 策略：未签名包直接拒绝（与市场缺签名同口径），确认参数不能绕过；
+//   - off 策略：显式不要求签名，不卡确认；
+//   - warn 策略：必须 acknowledgeUnsigned=true 才放行，否则回 ErrPluginUploadNeedsAck。
+func (s *pluginService) checkUploadUnsignedAck(ctx context.Context, acknowledgeUnsigned bool) error {
+	keys := s.resolveTrustedKeys(ctx)
+	policy := s.effectiveSigningPolicy(ctx, keys)
+	switch policy {
+	case signingPolicyEnforce:
+		return fmt.Errorf("%w：强制签名策略下未签名本地上传包不可安装", ErrPluginSignatureMissing)
+	case signingPolicyOff:
+		return nil
+	default: // warn
+		if !acknowledgeUnsigned {
+			return ErrPluginUploadNeedsAck
+		}
+		return nil
+	}
+}
+
+// restorePluginRow 把本次安装顺带改动的 plugins 行还原成安装前的样子：
+// 安装前没有这条行 → 删掉本次 Upsert 出来的行；安装前就有 → 把启用位改回去（InstallPackage 一律
+// 按停用 Upsert，会把同一 id 的既有行翻成 false）。
+func (s *pluginService) restorePluginRow(ctx context.Context, before map[string]bool, id string) {
+	if before == nil {
+		// 快照拿不到：保守跳过，宁留残留也不误删。
+		return
+	}
+	if wasEnabled, ok := before[id]; ok {
+		if err := s.plugins.Upsert(ctx, id, wasEnabled); err != nil {
+			slog.Warn("plugin install: 还原既有插件启用位失败", "plugin", id, "err", err)
+		}
+		return
+	}
+	if err := s.plugins.Delete(ctx, id); err != nil {
+		slog.Warn("plugin install: 清理本次新插入的插件行失败", "plugin", id, "err", err)
+	}
+}
+
+// snapshotPluginStates 取安装前 plugins 表的 id → 启用位快照；List 失败返回 nil（调用方据此保守跳过删除）。
+func (s *pluginService) snapshotPluginStates(ctx context.Context) map[string]bool {
+	if s.plugins == nil {
+		return nil
+	}
+	rows, err := s.plugins.List(ctx)
+	if err != nil {
+		return nil
+	}
+	states := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		states[r.ID] = r.Enabled
+	}
+	return states
 }
 
 func (s *pluginService) Catalog(ctx context.Context) ([]plugin.CatalogItem, error) {
@@ -208,6 +502,22 @@ func (s *pluginService) Catalog(ctx context.Context) ([]plugin.CatalogItem, erro
 	items := s.registry.Catalog()
 	if s.host != nil {
 		s.host.Decorate(items)
+	}
+	// 来源（契约 v2）：已安装清单也带 tier/source，界面就能显示「官方 / 第三方 / 本地」。
+	for i := range items {
+		if items[i].Builtin {
+			items[i].Tier = "builtin"
+			items[i].Source = "builtin"
+			continue
+		}
+		source := ""
+		if s.settings != nil {
+			if st, err := s.settings.Get(ctx, "plugin."+items[i].ID+".source"); err == nil && st != nil {
+				source = strings.TrimSpace(st.Value)
+			}
+		}
+		items[i].Source = source
+		items[i].Tier = s.tierForSource(source)
 	}
 	return items, nil
 }
@@ -224,6 +534,17 @@ func (s *pluginService) ensureExternal(ctx context.Context) {
 	}
 }
 
+// ensureGrantsReady 读授权前把内置 / 外部清单对齐（幂等；失败不挡读，退化成注册表默认值并留日志）。
+func (s *pluginService) ensureGrantsReady(ctx context.Context) {
+	if s.plugins != nil {
+		if err := s.ensureBuiltin(ctx); err != nil {
+			logger.Warn("plugin grants ensure builtin failed",
+				"module", "service", "action", "grants", "resource", "plugin", "result", "degraded", "error", err)
+		}
+	}
+	s.ensureExternal(ctx)
+}
+
 // isExternal 这个 id 是不是外部插件（磁盘上有 manifest，或宿主正看护它）。
 func (s *pluginService) isExternal(id string) bool {
 	return s.host != nil && s.host.Has(id)
@@ -236,6 +557,18 @@ func (s *pluginService) SetEnabled(ctx context.Context, id string, enabled bool)
 	s.ensureExternal(ctx)
 	external := s.isExternal(id)
 	if enabled {
+		// 启用门禁（迁移 52）：外部插件还有未确认过的声明权限时不许直接启用 ——
+		// 返回 ErrPluginConsentRequired（409），前端先弹权限确认，全量授权后再回来启用。
+		// 没接授权仓储的旧路径不做门禁。
+		if external && s.grants != nil {
+			grants, err := s.PluginGrants(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			if grants.ConsentRequired {
+				return nil, ErrPluginConsentRequired
+			}
+		}
 		// 外部插件停用时是「进程不在 + 注册表摘除」，所以先把它拉起来再改启停位。
 		if external {
 			if err := s.host.Start(ctx, id); err != nil {
@@ -255,6 +588,11 @@ func (s *pluginService) SetEnabled(ctx context.Context, id string, enabled bool)
 	}
 	if err := s.plugins.Upsert(ctx, id, false); err != nil {
 		return nil, err
+	}
+	// 用户主动停用视为取消未完成的旧内置插件迁移收尾：清掉 pending 标记，
+	// 否则下次 MigrateLegacyExternal 重试会把用户停用的插件又启用（审查 F1 P2-2）。
+	if s.legacyPluginMigrationPending(ctx, id) {
+		s.clearLegacyPluginMigrationPending(ctx, id)
 	}
 	// 停用 = 进程真的收走（SIGTERM → 宽限 → SIGKILL），再摘注册表。
 	if external {
@@ -286,7 +624,7 @@ func (s *pluginService) Uninstall(ctx context.Context, id string) ([]plugin.Cata
 		return nil, ErrPluginBuiltinCannotUninstall
 	}
 	if !inRegistry && !external {
-		// 可能是上次归档后 DB 清理中途失败：plugins 行仍在 ⇒ 可继续幂等清理。
+		// 可能是上次删除目录后 DB 清理中途失败：plugins 行仍在 ⇒ 可继续幂等清理。
 		hasRow, err := s.pluginRowExists(ctx, id)
 		if err != nil {
 			return nil, err
@@ -295,10 +633,17 @@ func (s *pluginService) Uninstall(ctx context.Context, id string) ([]plugin.Cata
 			return nil, ErrPluginNotFound
 		}
 	}
-	// ① 归档目录（停进程 + 改名）：改名后 <id> 消失，Ensure 不会立刻重新扫到。
+	// ① 彻底删除插件目录（停进程 + os.RemoveAll）：卸载不保留任何归档，插件文件一并消失。
+	// 与「市场更新」不同，卸载是用户明确要清干净，留 .removed-* 只会永久占盘。
 	if s.host != nil {
-		if _, err := s.host.Archive(id); err != nil {
+		if err := s.host.Remove(id); err != nil {
 			return nil, err
+		}
+		// 顺带清掉该 id 历史上遗留的 .removed-* 归档目录（旧版本卸载/更新留下的）。
+		// CleanupArchives 只按 "<id>.removed-" 前缀精确匹配，绝不碰别的插件，也不碰在用的 <id>；
+		// keep=0 表示全部清除。清理失败不阻断卸载（插件本体已删、DB 清理由下面几步完成），只记日志。
+		if err := s.host.CleanupArchives(id, 0); err != nil {
+			slog.Warn("plugin uninstall: 清理历史归档失败", "plugin", id, "err", err)
 		}
 	}
 	// ② 清该插件的全部 plugin_data。
@@ -310,6 +655,26 @@ func (s *pluginService) Uninstall(ctx context.Context, id string) ([]plugin.Cata
 	// ③ 清 plugin.<id>.* 设置。
 	if _, err := s.settings.DeleteByPrefix(ctx, settingsPrefix(id)); err != nil {
 		return nil, err
+	}
+	// ③' 清该插件的全部授权行（K0 · F3）：卸载后不留任何「已授权」残留。
+	if s.grants != nil {
+		if _, err := s.grants.DeleteAll(ctx, id); err != nil {
+			return nil, err
+		}
+	}
+	// 清该插件的异步任务记录（审查 F1 P2-1：重装同名插件不应看到旧任务）。
+	if s.tasks != nil {
+		if err := s.tasks.DeletePluginTasks(ctx, id); err != nil {
+			return nil, err
+		}
+	}
+	// 清旧内置插件迁移的待续做标记（审查 C P2：卸载清干净）。
+	if s.settings != nil {
+		s.clearLegacyPluginMigrationPending(ctx, id)
+		// 卸载后重装 = 全新插件，手工撤销标记不应跟随（审查 F2 P2-2 收口）。
+		if err := s.settings.Delete(ctx, grantRevocationKeyPrefix+id); err != nil {
+			slog.Warn("plugin uninstall: 清理授权撤销标记失败", "plugin", id, "err", err)
+		}
 	}
 	// ④ 删 plugins 行。
 	if err := s.plugins.Delete(ctx, id); err != nil {
@@ -351,6 +716,9 @@ func (s *pluginService) secretFieldKeys(id string) map[string]bool {
 			for _, key := range plugin.SecretKeys(item.Meta, action.Fields) {
 				out[key] = true
 			}
+		}
+		for _, key := range plugin.SchemaSecretKeys(item.Meta) {
+			out[key] = true
 		}
 	}
 	return out
@@ -469,23 +837,32 @@ func (s *pluginService) PutSettings(ctx context.Context, id string, values map[s
 	return s.GetSettings(ctx, id)
 }
 
-// syncSiteCredentialFromPluginValues 把评论插件设置里的 Cookie 同步到 site.<site>.cookie。
-// 只处理已知站点键；掩码回传不动（用户没改这一项）；空串 = 清除。
+// syncSiteCredentialFromPluginValues 把评论插件设置里的 Cookie 同步到统一凭证层
+// （site.<site>.credentials 的 cookie 字段）。只处理已知站点键；掩码回传不动；空串 = 清除。
+// 插件清空自己的 Cookie 只清插件自己，不能反向带走共享凭证。
 func syncSiteCredentialFromPluginValues(ctx context.Context, settings repository.SettingsRepository, pluginID string, values map[string]string) {
 	if settings == nil {
 		return
 	}
 	for key, value := range values {
-		site := siteForPluginSetting(pluginID, key)
+		site := siteForLegacyPluginSetting(pluginID, key)
 		if site == "" || IsMaskedPluginValue(value) {
 			continue
 		}
 		cookie := normalizeCookie(value)
 		if cookie == "" {
-			// 插件清空自己的 Cookie 只清插件自己；系统级凭证是一对多共享的，不能被插件清空带走。
 			continue
 		}
-		_ = settings.Set(ctx, siteCredentialKey(site), cookie)
+		fields := map[string]string{}
+		if setting, err := settings.Get(ctx, siteCredentialsKey(site)); err == nil && setting != nil {
+			_ = json.Unmarshal([]byte(setting.Value), &fields)
+		}
+		fields["cookie"] = cookie
+		data, err := json.Marshal(fields)
+		if err != nil {
+			continue
+		}
+		_ = settings.Set(ctx, siteCredentialsKey(site), string(data))
 	}
 }
 
@@ -525,7 +902,47 @@ func (s *pluginService) Contributions(ctx context.Context) map[plugin.Surface][]
 		}
 	}
 	s.ensureExternal(ctx)
-	return s.registry.AllContributions()
+	all := s.registry.AllContributions()
+	if s.grants == nil {
+		return all
+	}
+	// 声明 ≠ 授权：动作级 RequirePermissions 没授权的贡献不渲染（界面能点的才算数）；
+	// 注入给前端的 item.Permissions 换成「声明 ∩ 已授权」的规范词（与 Views / AreaContributions 同一口径：
+	// 裁空白、丢空、去重、蕴含按 permissionAllowed 判，空则 nil）—— 前端 bridge 用 new Set(permissions)
+	// 精确匹配，带空白或没授权的词会让沙箱面板静默 permission denied / 越权。
+	// 一次聚合里每个插件只查一次授权仓储：effectivePermissions 每调一次就是一次 s.grants.List。
+	effectives := make(map[string]map[string]bool, len(all))
+	for surface, items := range all {
+		kept := items[:0]
+		for _, item := range items {
+			meta, ok := s.registry.Meta(item.Plugin)
+			if !ok {
+				continue
+			}
+			if meta.Builtin {
+				// 内置插件随二进制分发：不做逐条授权，贡献原样下发（注册表已归一化）。
+				kept = append(kept, item)
+				continue
+			}
+			effective, cached := effectives[meta.ID]
+			if !cached {
+				effective = s.effectivePermissions(ctx, meta)
+				effectives[meta.ID] = effective
+			}
+			if !permissionsSatisfiedBy(effective, item.RequirePermissions) {
+				continue
+			}
+			// item 是值拷贝：改它的 Permissions 只影响这一条，不会串到注册表那份上。
+			item.Permissions = grantedPermissionWords(effective, item.Permissions)
+			kept = append(kept, item)
+		}
+		if len(kept) == 0 {
+			delete(all, surface)
+			continue
+		}
+		all[surface] = kept
+	}
+	return all
 }
 
 // invokeEntryLimit 一次直调最多补多少条条目明细（前端多选撑死几百条，取数不该跟着无限涨）。
@@ -536,6 +953,7 @@ const (
 	permEntriesRead = "entries:read"
 	permEntriesFull = "entries:full"
 	permFeedsRead   = "feeds:read"
+	permFeedsWrite  = "feeds:write"
 	permFiltersRead = "filters:read"
 )
 
@@ -565,7 +983,19 @@ func (s *pluginService) Invoke(ctx context.Context, pluginID, actionID string, r
 	}
 	contribution, found := findContribution(s.registry.PluginContributions(pluginID), req.Surface, actionID)
 	if !found {
-		return plugin.InvokeResult{}, ErrPluginSurfaceUndeclared
+		// K0 · F1：统一形状的区域贡献（宿主渲染）走同一条路，surface = area。
+		areaItem, required, ok := findAreaContribution(s.registry.PluginAreaContributions(pluginID), req.Surface, actionID)
+		if !ok {
+			return plugin.InvokeResult{}, ErrPluginSurfaceUndeclared
+		}
+		contribution = plugin.Contribution{
+			Plugin: pluginID, ID: areaItem.ID, Surface: req.Surface, Action: actionID,
+			Selection: areaItem.Selection, RequirePermissions: required,
+		}
+	}
+	// 声明 ≠ 授权：动作级要求的每个能力词都要在 plugin_grants 里被授过（K0 · F3）。
+	if !meta.Builtin && s.grants != nil && !s.permissionsSatisfied(ctx, meta, contribution.RequirePermissions) {
+		return plugin.InvokeResult{}, fmt.Errorf("%w: %s", ErrPluginCapabilityNotGranted, strings.Join(contribution.RequirePermissions, ", "))
 	}
 	if contribution.Selection != plugin.SelectionNone && req.Selection.IsEmpty() {
 		return plugin.InvokeResult{}, ErrInvalid
@@ -579,6 +1009,10 @@ func (s *pluginService) Invoke(ctx context.Context, pluginID, actionID string, r
 	req = s.enrichInvoke(ctx, meta, req)
 	result, err := invoker.Invoke(ctx, req)
 	if err == nil {
+		// hostOps（v2 §4.2/§4.3.1）：写操作不能在插件进程里做，宿主按白名单执行并回执。
+		if result.Kind == invokeKindHostOps {
+			return s.executeHostOps(ctx, contribution, result)
+		}
 		return result, nil
 	}
 	// 分类（56-34）：联系不上插件 → 502；插件答话但报错 → 4xx + 插件原话。
@@ -595,25 +1029,15 @@ func (s *pluginService) Invoke(ctx context.Context, pluginID, actionID string, r
 // enrichInvoke 按插件声明的权限补上下文（内置插件不裁剪，仍然补 —— 方便插件出文案）。
 // 取不到的条目跳过并 warn：一条条目查不到不该让整个动作失败。
 func (s *pluginService) enrichInvoke(ctx context.Context, meta plugin.Meta, req plugin.InvokeRequest) plugin.InvokeRequest {
-	if s.entries == nil && s.feeds == nil && s.filters == nil {
+	if s.entries == nil && s.feeds == nil && s.filters == nil && s.feedHost == nil {
 		return req
 	}
-	granted := make(map[string]bool, len(meta.Permissions))
-	for _, perm := range meta.Permissions {
-		granted[perm] = true
-	}
-	// 内置插件编译在宿主里，本来就是同一份信任域 ⇒ 不裁剪。
-	allowed := func(perm string) bool {
-		if meta.Builtin || granted[perm] {
-			return true
-		}
-		// 权限是**分层**的：entries:full（含正文）天然蕴含 entries:read（标题/链接/摘要）。
-		// 不这么算的话，只申请 full 的插件反而拿不到条目 —— 标注插件导出就因此拿不到正文。
-		if perm == permEntriesRead && granted[permEntriesFull] {
-			return true
-		}
-		return false
-	}
+	// 声明 ≠ 授权（K0 · F3）：只有「声明 ∩ 已授权」的能力才补上下文。
+	// 内置插件编译在宿主里，本来就是同一份信任域 ⇒ 不裁剪（effectivePermissions 里按 Builtin 放行）。
+	// 权限是**分层**的：entries:full（含正文）天然蕴含 entries:read（标题/链接/摘要）——
+	// 不这么算的话，只申请 full 的插件反而拿不到条目 —— 标注插件导出就因此拿不到正文。
+	effective := s.effectivePermissions(ctx, meta)
+	allowed := func(perm string) bool { return permissionAllowed(effective, perm) }
 
 	if allowed(permEntriesRead) && s.entries != nil {
 		ids := req.Selection.EntryIDs
@@ -642,36 +1066,67 @@ func (s *pluginService) enrichInvoke(ctx context.Context, meta plugin.Meta, req 
 		req.Entries = entries
 	}
 
-	if allowed(permFeedsRead) && s.feeds != nil {
-		// 订阅来源有两种来路：调用方直接给了 feedIds（订阅右键），
-		// 或者只给了 entryIds（条目右键）——后者要按条目的 FeedID 反推，
-		// 否则插件拿不到来源名，推送正文会缺「来源 · 」那一段。
-		feedIDs := make([]int64, 0, len(req.Selection.FeedIDs)+len(req.Entries))
-		seenFeed := make(map[int64]bool, len(req.Selection.FeedIDs)+len(req.Entries))
-		for _, id := range req.Selection.FeedIDs {
-			if !seenFeed[id] {
-				seenFeed[id] = true
-				feedIDs = append(feedIDs, id)
-			}
-		}
-		for _, entry := range req.Entries {
-			if !seenFeed[entry.FeedID] {
-				seenFeed[entry.FeedID] = true
-				feedIDs = append(feedIDs, entry.FeedID)
-			}
-		}
-		feeds := make([]model.Feed, 0, len(feedIDs))
-		for _, id := range feedIDs {
-			feed, err := s.feeds.GetByID(ctx, id)
+	if allowed(permFeedsRead) {
+		// 设置页的贡献（settings.section 旧轨 + settings.* 统一形状区域，K0 · F1）没有 selection：
+		// 声明 feeds:read 时注入**全量 feeds**，否则这类贡献根本拿不到订阅。
+		if isSettingsSurface(req.Surface) && s.feedHost != nil {
+			// settings.section 动作没有 selection：声明 feeds:read 时注入**全量 feeds**（v2 §4.3.1 取数侧），
+			// 供 RSSHub instance.preview/review 拿全部订阅产出 diff / 决策行。
+			feeds, err := s.feedHost.List(ctx, nil)
 			if err != nil {
-				logger.Warn("plugin invoke feed lookup failed",
+				logger.Warn("plugin invoke full feeds list failed",
 					"module", "service", "action", "invoke", "resource", "plugin", "result", "skipped",
-					"plugin", meta.ID, "feed", id, "error", err)
+					"plugin", meta.ID, "error", err)
+			} else {
+				req.Feeds = feeds
+			}
+		} else if s.feeds != nil {
+			// 订阅来源有两种来路：调用方直接给了 feedIds（订阅右键），
+			// 或者只给了 entryIds（条目右键）——后者要按条目的 FeedID 反推，
+			// 否则插件拿不到来源名，推送正文会缺「来源 · 」那一段。
+			feedIDs := make([]int64, 0, len(req.Selection.FeedIDs)+len(req.Entries))
+			seenFeed := make(map[int64]bool, len(req.Selection.FeedIDs)+len(req.Entries))
+			for _, id := range req.Selection.FeedIDs {
+				if !seenFeed[id] {
+					seenFeed[id] = true
+					feedIDs = append(feedIDs, id)
+				}
+			}
+			for _, entry := range req.Entries {
+				if !seenFeed[entry.FeedID] {
+					seenFeed[entry.FeedID] = true
+					feedIDs = append(feedIDs, entry.FeedID)
+				}
+			}
+			feeds := make([]model.Feed, 0, len(feedIDs))
+			for _, id := range feedIDs {
+				feed, err := s.feeds.GetByID(ctx, id)
+				if err != nil {
+					logger.Warn("plugin invoke feed lookup failed",
+						"module", "service", "action", "invoke", "resource", "plugin", "result", "skipped",
+						"plugin", meta.ID, "feed", id, "error", err)
+					continue
+				}
+				feeds = append(feeds, feed)
+			}
+			req.Feeds = feeds
+		}
+	}
+
+	if req.Surface == plugin.SurfaceSettingsSection && allowed(permFeedsRead) && s.feedStats != nil && len(req.Feeds) > 0 {
+		// RSSHub review detail 要「源/目标各几条(★几条)」：按注入的 feed 逐条统计（与主树合并弹框同口径）。
+		stats := make(map[string]plugin.FeedStat, len(req.Feeds))
+		for _, feed := range req.Feeds {
+			total, starred, err := s.feedStats.FeedEntryStats(ctx, feed.ID)
+			if err != nil {
+				logger.Warn("plugin invoke feed stats failed",
+					"module", "service", "action", "invoke", "resource", "plugin", "result", "skipped",
+					"plugin", meta.ID, "feed", feed.ID, "error", err)
 				continue
 			}
-			feeds = append(feeds, feed)
+			stats[strconv.FormatInt(feed.ID, 10)] = plugin.FeedStat{Entries: int(total), Starred: int(starred)}
 		}
-		req.Feeds = feeds
+		req.FeedStats = stats
 	}
 
 	if allowed(permFiltersRead) && s.filters != nil && req.Selection.FilterID != nil {
@@ -686,6 +1141,97 @@ func (s *pluginService) enrichInvoke(ctx context.Context, meta plugin.Meta, req 
 	}
 
 	return req
+}
+
+// isSettingsSurface 这个 surface 是不是「设置页里的贡献」。
+func isSettingsSurface(surface plugin.Surface) bool {
+	return surface == plugin.SurfaceSettingsSection || strings.HasPrefix(string(surface), "settings.")
+}
+
+// invokeKindHostOps 是 hostOps 结果渲染方式的 Kind（v2 §4.2）。
+const invokeKindHostOps = "hostOps"
+
+// hostOp 是插件 hostOps 结果里的一条写操作（v2 §4.3.1 白名单：feed.updateUrl / feed.merge）。
+// 字段形状与前端 HostOp 类型、插件返回 JSON 对齐。
+type hostOp struct {
+	Op           string `json:"op"`
+	FeedID       int64  `json:"feedId,omitempty"`
+	URL          string `json:"url,omitempty"`
+	SourceFeedID int64  `json:"sourceFeedId,omitempty"`
+	TargetFeedID int64  `json:"targetFeedId,omitempty"`
+}
+
+// hostOpsReceipt hostOps 执行回执：{ok,applied,errors}（前端据此展示每条成败）。
+type hostOpsReceipt struct {
+	OK      bool     `json:"ok"`
+	Applied int      `json:"applied"`
+	Errors  []string `json:"errors"`
+}
+
+// executeHostOps 在宿主侧执行插件返回的 hostOps 写操作（feed.updateUrl / feed.merge）。
+// 权限门取命中 Contribution 的 RequirePermissions（动作级，§3.4/§4.3.1）：未声明 feeds:write 直接拒绝
+// （§九-6 负例）；写能力必须由宿主 feed-service 执行，插件进程只出 JSON、绝不直接写库。
+// 返回的 InvokeResult 仍是 Kind=hostOps，但 Payload 换成执行回执 {ok,applied,errors}。
+func (s *pluginService) executeHostOps(ctx context.Context, contribution plugin.Contribution, result plugin.InvokeResult) (plugin.InvokeResult, error) {
+	if !hasPermission(contribution.RequirePermissions, permFeedsWrite) {
+		return plugin.InvokeResult{}, fmt.Errorf("%w: 动作 %s 未声明 %s", ErrPluginHostOpsForbidden, contribution.Action, permFeedsWrite)
+	}
+	if s.feedHost == nil {
+		return plugin.InvokeResult{}, ErrPluginHostOpsUnavailable
+	}
+	var payload struct {
+		Ops []hostOp `json:"ops"`
+	}
+	if len(result.Payload) > 0 {
+		if err := json.Unmarshal(result.Payload, &payload); err != nil {
+			return plugin.InvokeResult{}, fmt.Errorf("%w: hostOps 载荷解析失败: %v", ErrInvalid, err)
+		}
+	}
+	applied := 0
+	errs := make([]string, 0)
+	for _, op := range payload.Ops {
+		switch op.Op {
+		case "feed.updateUrl":
+			if op.FeedID <= 0 || strings.TrimSpace(op.URL) == "" {
+				errs = append(errs, "feed.updateUrl: feedId/url 缺失")
+				continue
+			}
+			if _, err := s.feedHost.UpdateURL(ctx, op.FeedID, op.URL); err != nil {
+				errs = append(errs, fmt.Sprintf("feed.updateUrl(%d): %v", op.FeedID, err))
+			} else {
+				applied++
+			}
+		case "feed.merge":
+			if op.SourceFeedID <= 0 || op.TargetFeedID <= 0 {
+				errs = append(errs, "feed.merge: sourceFeedId/targetFeedId 缺失")
+				continue
+			}
+			if _, err := s.feedHost.MergeInto(ctx, op.SourceFeedID, op.TargetFeedID); err != nil {
+				errs = append(errs, fmt.Sprintf("feed.merge(%d→%d): %v", op.SourceFeedID, op.TargetFeedID, err))
+			} else {
+				applied++
+			}
+		default:
+			errs = append(errs, fmt.Sprintf("未知 hostOps 操作: %s", op.Op))
+		}
+	}
+	ok := len(errs) == 0
+	raw, _ := json.Marshal(hostOpsReceipt{OK: ok, Applied: applied, Errors: errs})
+	level := "success"
+	if !ok {
+		level = "error"
+	}
+	return plugin.InvokeResult{Kind: invokeKindHostOps, Payload: raw, Level: level, Refresh: []string{"feeds"}}, nil
+}
+
+// hasPermission 判断权限切片里是否含某权限（去空白，大小写敏感）。
+func hasPermission(items []string, want string) bool {
+	for _, item := range items {
+		if strings.TrimSpace(item) == want {
+			return true
+		}
+	}
+	return false
 }
 
 // PluginIDByDataToken 用插件进程的 token 换它的插件 id（56-32 单库数据通道）。

@@ -63,6 +63,16 @@ final savedRecommendationsProvider = Provider<RecommendationSettings?>((ref) {
       ?.recommendations;
 });
 
+// Only prune retained messages once disabling retention has been saved.
+final savedKeepLiveSuperChatsProvider = Provider<bool>((ref) {
+  ref.watch(settingsControllerProvider);
+  return ref
+          .read(settingsControllerProvider.notifier)
+          ._persisted
+          ?.keepLiveSuperChats ??
+      false;
+});
+
 final class SettingsController extends AsyncNotifier<AppSettings> {
   Future<void> _writeQueue = Future<void>.value();
   AppSettings? _persisted;
@@ -292,6 +302,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(recordSearchHistory: value));
   Future<void> setCheckPrereleaseUpdates(bool value) =>
       update((current) => current.copyWith(checkPrereleaseUpdates: value));
+  Future<void> setUpdateMirror(String value) =>
+      update((current) => current.copyWith(updateMirror: value));
   Future<void> setWheelDampingRatio(double value) =>
       update((current) => current.copyWith(wheelDampingRatio: value));
   Future<void> setWheelScrollAnimation(WheelScrollAnimation value) =>
@@ -313,6 +325,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
   );
   Future<void> setDanmakuEnabled(bool value) =>
       update((current) => current.copyWith(danmakuEnabled: value));
+  Future<void> setKeepLiveSuperChats(bool value) =>
+      update((current) => current.copyWith(keepLiveSuperChats: value));
   Future<void> setShowCollapsedProgress(bool value) =>
       update((current) => current.copyWith(showCollapsedProgress: value));
   Future<void> setQuickFavorite(bool value) =>
@@ -348,6 +362,10 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(featuredAutoAdvance: value));
   Future<void> setBackgroundPlayback(bool value) =>
       update((current) => current.copyWith(backgroundPlayback: value));
+  Future<void> setWindowsMediaControls(bool value) => _updateSettings(
+    (current) => current.copyWith(windowsMediaControls: value),
+    commitsMediaControls: true,
+  );
 
   Future<void> setAllowAudioMixing(bool value) =>
       update((current) => current.copyWith(allowAudioMixing: value));
@@ -466,6 +484,7 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       shortcuts: defaults.shortcuts,
       commitsInterface: true,
       commitsHdr: true,
+      commitsMediaControls: true,
       appIcon:
           ref.read(appIconServiceProvider).surface == AppIconSurface.unsupported
           ? null
@@ -485,6 +504,7 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
     AppIconPreference? appIcon,
     bool commitsInterface = false,
     bool commitsHdr = false,
+    bool commitsMediaControls = false,
   }) async {
     if (_setupWrite case final pending?) await pending;
     final previous = state.asData?.value ?? await future;
@@ -496,6 +516,9 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
     final revision = ++_revision;
     final writesHdr =
         commitsHdr || next.windowsHdrSwitch != previous.windowsHdrSwitch;
+    final writesMediaControls =
+        commitsMediaControls ||
+        next.windowsMediaControls != previous.windowsMediaControls;
     final writesInterface =
         commitsInterface ||
         next.androidInterfaceMode != previous.androidInterfaceMode;
@@ -506,6 +529,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
         appIcon: visible.appIcon,
         // A failed preference write must not blank the user's monitor.
         windowsHdrSwitch: visible.windowsHdrSwitch,
+        // Never publish media metadata for an unsaved opt-in.
+        windowsMediaControls: visible.windowsMediaControls,
         androidInterfaceMode: writesInterface
             ? next.androidInterfaceMode
             : visible.androidInterfaceMode,
@@ -529,6 +554,9 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
         windowsHdrSwitch: writesHdr
             ? next.windowsHdrSwitch
             : _persisted?.windowsHdrSwitch,
+        windowsMediaControls: writesMediaControls
+            ? next.windowsMediaControls
+            : _persisted?.windowsMediaControls,
         androidInterfaceMode: writesInterface
             ? next.androidInterfaceMode
             : _persisted?.androidInterfaceMode,
@@ -553,6 +581,7 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
           state.requireValue.copyWith(
             appIcon: persisted.appIcon,
             windowsHdrSwitch: persisted.windowsHdrSwitch,
+            windowsMediaControls: persisted.windowsMediaControls,
           ),
         );
         if (appIcon != null) iconRestoreFailed = false;

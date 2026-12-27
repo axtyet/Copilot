@@ -83,6 +83,7 @@ vi.mock("@/hooks/useEntries", () => ({
     useSetInterested: () => ({ mutate: vi.fn() }),
     useRecommendedCount: () => ({ data: { count: 0 } }),
   useEntriesInfinite: vi.fn(),
+  useEntryCount: vi.fn(() => ({ data: undefined })),
   useUnreadCounts: vi.fn(() => ({ data: undefined })),
   useMarkManyAsRead: vi.fn(() => ({ mutate: mockMarkManyAsRead })),
   useRemoveFromUnreadList: vi.fn(() => mockRemoveFromUnreadList),
@@ -116,9 +117,10 @@ vi.mock("@/hooks/useMasonryColumn", () => ({
   useMasonryColumn: vi.fn(() => ({ currentColumn: 2, isReady: true })),
 }));
 
-vi.mock("@/hooks/useSelection", () => ({
-  selectionToParams: vi.fn(() => ({})),
-}));
+vi.mock("@/hooks/useSelection", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/hooks/useSelection")>();
+  return { ...actual, selectionToParams: vi.fn(() => ({})) };
+});
 
 vi.mock("@/hooks/useSwipeGesture", () => ({
   useSwipeGesture: vi.fn(),

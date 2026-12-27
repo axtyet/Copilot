@@ -12,10 +12,10 @@ import (
 )
 
 func migrateProfile(ctx context.Context, e *Env) (any, error) {
-	req := api.ProfileMigration{ID: e.Str("from"), DryRun: dry(e), PreviewID: e.Str("preview"), Override: overrides(e)}
+	req := api.ProfileMigration{ID: e.Str("from"), DryRun: dry(e), PreviewID: e.Str("preview"), Override: overrides(e), KeepRules: keepRules(e)}
 	if !req.DryRun && req.PreviewID == "" {
 		var preview api.ProfileMigrationResult
-		if err := call(ctx, e, http.MethodPost, "/v1/profile/migrate", api.ProfileMigration{ID: req.ID, DryRun: true}, &preview); err != nil {
+		if err := call(ctx, e, http.MethodPost, "/v1/profile/migrate", api.ProfileMigration{ID: req.ID, DryRun: true, KeepRules: req.KeepRules}, &preview); err != nil {
 			return nil, err
 		}
 		req.PreviewID = preview.PreviewID
@@ -43,6 +43,7 @@ func humanMigratedProfile(w io.Writer, v any) {
 	for _, d := range r.Dropped {
 		fmt.Fprintf(w, "skipped %s: %s\n", d.Item, d.Reason)
 	}
+	humanOwnRules(w, r.ClashImportResult)
 	humanImportSettings(w, r.Settings)
 }
 
@@ -57,6 +58,43 @@ func overrides(e *Env) []string {
 		}
 	}
 	return out
+}
+
+var keepRulesFlag = FlagSpec{Name: "keep-rules", Kind: KindString, Enum: []string{"yes", "no"},
+	Usage: "keep the rules you added above the imported ones (default: yes when Linker knows which are yours, own_rules_known in the result; else they are only listed)"}
+
+func keepRules(e *Env) *bool {
+	v := e.Str("keep-rules")
+	if v == "" {
+		return nil
+	}
+	keep := v == "yes"
+	return &keep
+}
+
+// humanOwnRules says what an import does with the rules the person added.
+func humanOwnRules(w io.Writer, r api.ClashImportResult) {
+	if len(r.OwnRules) == 0 {
+		return
+	}
+	switch {
+	case r.OwnRulesKept:
+		fmt.Fprintf(w, "your own rules, above the imported ones (--keep-rules no to leave them out):\n")
+	case r.OwnRulesKnown:
+		fmt.Fprintf(w, "your own rules, not kept:\n")
+	default:
+		fmt.Fprintf(w, "rules the configuration does not have, not kept; Linker cannot tell which you added (--keep-rules yes to keep them):\n")
+	}
+	for _, o := range r.OwnRules {
+		switch {
+		case o.Problem != "":
+			fmt.Fprintf(w, "  %s  (cannot be kept: %s)\n", o.Rule, o.Problem)
+		case o.Becomes != "":
+			fmt.Fprintf(w, "  %s  (becomes %s)\n", o.Rule, o.Becomes)
+		default:
+			fmt.Fprintf(w, "  %s\n", o.Rule)
+		}
+	}
 }
 
 // humanImportSettings lists this computer's settings that an imported

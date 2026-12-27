@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -14,8 +15,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"krss/backend/internal/model"
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/model"
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/service"
 )
 
@@ -26,6 +27,10 @@ var (
 	pluginsrvOnce sync.Once
 	pluginsrvBin  string
 	pluginsrvErr  error
+
+	serverOnce sync.Once
+	serverBin  string
+	serverErr  error
 )
 
 // pluginsrvBinary 现编外部插件二进制（只编一次，多个用例共用）。
@@ -48,6 +53,29 @@ func pluginsrvBinary(t *testing.T) string {
 	})
 	require.NoError(t, pluginsrvErr)
 	return pluginsrvBin
+}
+
+// serverBinary 现编宿主 server 二进制作为 re-exec 包装进程（go test 下 os.Executable
+// 返回测试二进制，没有包装分支，必须显式注入编好的 server 二进制）。
+func serverBinary(t *testing.T) string {
+	t.Helper()
+	serverOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "krss-server-bin-*")
+		if err != nil {
+			serverErr = err
+			return
+		}
+		built := filepath.Join(dir, "krss-server")
+		cmd := exec.Command("go", "build", "-o", built, "./cmd/server")
+		cmd.Dir = "../.."
+		if out, err := cmd.CombinedOutput(); err != nil {
+			serverErr = fmt.Errorf("go build ./cmd/server: %v: %s", err, out)
+			return
+		}
+		serverBin = built
+	})
+	require.NoError(t, serverErr)
+	return serverBin
 }
 
 // installExternalPlugin 模拟「用户把插件文件夹丢进 plugins/」：
@@ -87,6 +115,7 @@ func newTestHost(t *testing.T, pluginsDir string, reg *plugin.Registry, repo *fa
 		service.WithPluginReadyTimeout(5*time.Second),
 		service.WithPluginBackoff(20*time.Millisecond, 200*time.Millisecond),
 		service.WithPluginStopGrace(2*time.Second),
+		service.WithPluginWrapperBinary(serverBinary(t)),
 	)
 	t.Cleanup(host.Stop)
 	return host
@@ -273,6 +302,130 @@ func TestPluginHost_DisableKillsProcess(t *testing.T) {
 	require.NoError(t, action.Execute(ctx, plugin.ActionRequest{}))
 }
 
+// installGrandchildPlugin 装一个「shell 拉起 sleep 孙进程后 exec pluginsrv」的插件，
+// 验证停用/强杀时整棵进程组（含派生孙进程）被一并收走。
+func installGrandchildPlugin(t *testing.T, pluginsDir, id, bin string) string {
+	t.Helper()
+	dir := filepath.Join(pluginsDir, id)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	raw, err := os.ReadFile(bin)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pluginsrv"), raw, 0o755))
+	script := "#!/bin/sh\nDIR=$(cd \"$(dirname \"$0\")\" && pwd)\nsleep 3600 &\necho $! > \"$DIR/grandchild.pid\"\nexec \"$DIR/pluginsrv\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "start.sh"), []byte(script), 0o755))
+	manifest := fmt.Sprintf(
+		`{"id":%q,"name":"孙进程插件","version":"0.0.1","transport":"http","entrypoint":"./start.sh","autostart":true}`,
+		id)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(manifest), 0o644))
+	return dir
+}
+
+// readGrandchildPID 轮询读 start.sh 写下的孙进程 pid（文件在 shell 拉起后台任务后才生成）。
+func readGrandchildPID(t *testing.T, dir string) int {
+	t.Helper()
+	var pid int
+	waitUntil(t, 3*time.Second, "孙进程 pid 文件生成", func() bool {
+		raw, err := os.ReadFile(filepath.Join(dir, "grandchild.pid"))
+		if err != nil {
+			return false
+		}
+		n, err := fmt.Sscanf(strings.TrimSpace(string(raw)), "%d", &pid)
+		return err == nil && n == 1 && pid > 0
+	})
+	return pid
+}
+
+// TestPluginHost_ProcessGroupIsolated 插件进独立进程组：pgid = 子进程 pid，且与宿主进程不同组。
+func TestPluginHost_ProcessGroupIsolated(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 无 POSIX 进程组语义")
+	}
+	ctx := context.Background()
+	pluginsDir := shortTempDir(t)
+	reg := plugin.NewRegistry()
+	repo := newFakePluginRepo()
+	host := newTestHost(t, pluginsDir, reg, repo)
+	svc := service.NewPluginService(reg, repo, newSettingsStub(), service.WithPluginHost(host))
+
+	installExternalPlugin(t, pluginsDir, "demo-ext", pluginsrvBinary(t), true)
+	require.NoError(t, host.Ensure(ctx))
+	_, err := svc.SetEnabled(ctx, "demo-ext", true)
+	require.NoError(t, err)
+
+	st, ok := host.State("demo-ext")
+	require.True(t, ok)
+	require.NotZero(t, st.PID)
+
+	pgid, err := syscall.Getpgid(st.PID)
+	require.NoError(t, err)
+	require.Equal(t, st.PID, pgid, "Setpgid 且 Pgid=0 ⇒ 进程组 ID 等于子进程 pid")
+	require.NotEqual(t, os.Getpid(), pgid, "插件进程组与宿主进程组不同")
+}
+
+// TestPluginHost_StopKillsGrandchildren 停用插件时，插件派生的孙进程随整组一并被杀掉，不残留逃逸。
+func TestPluginHost_StopKillsGrandchildren(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 进程树回收依赖 Job Object，本轮未落地")
+	}
+	if runtime.GOOS == "darwin" && service.SandboxExecAvailable() {
+		t.Skip("macOS seatbelt 沙箱已禁止插件 fork 派生子进程，孙进程逃逸不可能发生")
+	}
+	ctx := context.Background()
+	pluginsDir := shortTempDir(t)
+	reg := plugin.NewRegistry()
+	repo := newFakePluginRepo()
+	host := newTestHost(t, pluginsDir, reg, repo)
+	svc := service.NewPluginService(reg, repo, newSettingsStub(), service.WithPluginHost(host))
+
+	dir := installGrandchildPlugin(t, pluginsDir, "grandchild", pluginsrvBinary(t))
+	require.NoError(t, host.Ensure(ctx))
+	_, err := svc.SetEnabled(ctx, "grandchild", true)
+	require.NoError(t, err)
+
+	st, ok := host.State("grandchild")
+	require.True(t, ok)
+	require.NotZero(t, st.PID)
+
+	grandchild := readGrandchildPID(t, dir)
+	require.True(t, processAlivePID(grandchild), "停用前孙进程应在跑")
+
+	// 走 service 真链路停用 ⇒ SIGTERM 整组，宽限后 SIGKILL 整组。
+	_, err = svc.SetEnabled(ctx, "grandchild", false)
+	require.NoError(t, err)
+
+	waitUntil(t, 5*time.Second, "主进程被杀", func() bool { return processGone(st.PID) })
+	waitUntil(t, 5*time.Second, "孙进程随组被杀", func() bool { return processGone(grandchild) })
+}
+
+// TestPluginHost_SocketFileMode0600 插件 Unix socket 文件权限为 0600（仅 owner 可连）。
+func TestPluginHost_SocketFileMode0600(t *testing.T) {
+	ctx := context.Background()
+	pluginsDir := shortTempDir(t)
+	reg := plugin.NewRegistry()
+	repo := newFakePluginRepo()
+	host := newTestHost(t, pluginsDir, reg, repo)
+	svc := service.NewPluginService(reg, repo, newSettingsStub(), service.WithPluginHost(host))
+
+	installExternalPlugin(t, pluginsDir, "demo-ext", pluginsrvBinary(t), true)
+	require.NoError(t, host.Ensure(ctx))
+	_, err := svc.SetEnabled(ctx, "demo-ext", true)
+	require.NoError(t, err)
+
+	socketPath := filepath.Join(pluginsDir, "demo-ext", "plugin.sock")
+	info, err := os.Stat(socketPath)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "socket 必须 0600")
+}
+
+// processAlivePID 测试侧探测进程是否存在（与宿主 processAlive 同语义，避免暴露内部符号）。
+func processAlivePID(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err != syscall.ESRCH
+}
+
 // shortTempDir 短路径临时目录：Unix socket 路径有 104 字节上限（macOS），
 // t.TempDir() 会带上长长的测试名，加上 /demo-ext/plugin.sock 就超了，插件 listen 会直接失败。
 func shortTempDir(t *testing.T) string {
@@ -344,15 +497,33 @@ func TestPluginHost_ManifestDeclaresUI(t *testing.T) {
 
 // 插件运行时安全：外部插件子进程只拿到最小环境变量白名单，宿主敏感变量不外泄。
 func TestPluginChildEnv_OnlyWhitelistedAndInjected(t *testing.T) {
+	pluginDir := filepath.Join(t.TempDir(), "demo-ext")
 	t.Setenv("KRSS_TEST_SECRET", "super-secret-value")
 	t.Setenv("PATH", "/usr/local/bin:/usr/bin")
+	t.Setenv("HTTPS_PROXY", "http://krss:secret-pass@127.0.0.1:7890")
+	// 真实用户 HOME / TMPDIR 不得被插件继承（先建临时目录再改 TMPDIR，避免影响 t.TempDir）。
+	t.Setenv("HOME", "/Users/real-user")
+	t.Setenv("TMPDIR", "/tmp/real-tmp-placeholder")
 
-	env := service.PluginChildEnv("/tmp/plugin.sock", "tok-123", "demo-ext", "http://127.0.0.1:8082")
+	env := service.PluginChildEnv(pluginDir, "/tmp/plugin.sock", "tok-123", "demo-ext", "http://127.0.0.1:8082")
 	joined := strings.Join(env, "\n")
 
 	require.NotContains(t, joined, "KRSS_TEST_SECRET", "宿主敏感变量不许继承给插件")
 	require.NotContains(t, joined, "super-secret-value")
 	require.Contains(t, joined, "PATH=/usr/local/bin:/usr/bin", "PATH 必须放行")
+	// 代理 URL 内嵌的账号口令要剥掉，不把宿主代理凭据泄漏给插件。
+	require.Contains(t, joined, "HTTPS_PROXY=http://127.0.0.1:7890")
+	require.NotContains(t, joined, "secret-pass", "代理口令不许进插件环境")
+	require.NotContains(t, joined, "krss:secret-pass")
+
+	// 环境隔离：HOME / TMPDIR / XDG 一律指到插件专属目录，不继承真实用户 HOME / 临时目录。
+	require.Contains(t, joined, "HOME="+filepath.Join(pluginDir, ".home"))
+	require.Contains(t, joined, "TMPDIR="+filepath.Join(pluginDir, "tmp"))
+	require.Contains(t, joined, "XDG_CONFIG_HOME="+filepath.Join(pluginDir, ".home", ".config"))
+	require.Contains(t, joined, "XDG_DATA_HOME="+filepath.Join(pluginDir, ".home", ".local", "share"))
+	require.NotContains(t, joined, "/Users/real-user", "真实 HOME 不得进插件环境")
+	require.NotContains(t, joined, "/tmp/real-tmp-placeholder", "真实 TMPDIR 不得进插件环境")
+
 	for _, want := range []string{
 		"KRSS_PLUGIN_SOCKET=/tmp/plugin.sock",
 		"KRSS_PLUGIN_TOKEN=tok-123",
@@ -361,6 +532,17 @@ func TestPluginChildEnv_OnlyWhitelistedAndInjected(t *testing.T) {
 	} {
 		require.Contains(t, joined, want, "四个 KRSS_PLUGIN_* 必须注入")
 	}
+}
+
+// 插件运行时安全：entrypoint 逃逸出插件目录会被拒收（纵深防御，安装包解压时已有同名校验）。
+func TestResolvePluginEntry_RejectsEscape(t *testing.T) {
+	abs, err := service.ResolvePluginEntry("/data/plugins/demo-ext", "./demo-ext", "demo-ext")
+	require.NoError(t, err)
+	require.Equal(t, "/data/plugins/demo-ext/demo-ext", abs)
+
+	_, err = service.ResolvePluginEntry("/data/plugins/demo-ext", "../../etc/passwd", "demo-ext")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "越出插件目录")
 }
 
 // 插件运行时安全：plugin.log 超过阈值后轮转，旧内容进 plugin.log.1（只保留一代），新文件为空。

@@ -8,6 +8,7 @@ package traymenu
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -41,6 +42,7 @@ const (
 	ActMode        = "mode"         // SetMode(Mode)
 	ActSelect      = "select"       // Select(Group, Member)
 	ActLinesFrom   = "lines-from"   // SetLinesFrom(Source)
+	ActUpdateSubs  = "update-subs"  // UpdateSubscriptions(all)
 	ActTest        = "test"         // Test(Group)
 	ActRouteApp    = "route-app"    // RouteApp(App, Via), as the Apps page does
 	ActRouteSite   = "route-site"   // RouteSite(Category | Domain+Exact | List, Via), as the Sites page does
@@ -77,6 +79,8 @@ type Item struct {
 	Label    string `json:"label,omitempty"`
 	Checked  bool   `json:"checked,omitempty"`
 	Disabled bool   `json:"disabled,omitempty"`
+	// Shortcut works while the menu is open (macOS), in Wails' terms.
+	Shortcut string `json:"shortcut,omitempty"`
 	Action   Action `json:"action,omitzero"`
 	Items    []Item `json:"items,omitempty"` // a submenu's
 }
@@ -84,8 +88,19 @@ type Item struct {
 // Model is the whole menu, plus what the icon shows.
 type Model struct {
 	Title   string // next to the macOS menu-bar icon ("" for none)
+	Bar     Bar    // the rest of the macOS menu-bar item
 	Tooltip string // on hover (Windows has no title)
 	Items   []Item
+}
+
+// Bar is the macOS menu-bar item apart from Title. The zero Bar is the plain
+// icon. It never leaves the item empty: without the icon there is a speed.
+type Bar struct {
+	NoIcon bool // only the speed
+	Dim    bool // nothing goes through Linker: the icon, faded
+	// Lines are the speed on two lines instead of Title: up, then down;
+	// both "" for none.
+	Lines [2]string
 }
 
 // SpeedID is the item that changes every second; it is updated in place.
@@ -159,13 +174,14 @@ func (m Model) Find(id string) (Item, bool) {
 
 // Input is everything the menu shows.
 type Input struct {
-	Status    api.Status
-	Traffic   api.Traffic
-	Delays    map[string]api.NodeDelay
-	ShowSpeed bool   // speed next to the menu-bar icon
-	GOOS      string // runtime.GOOS
-	Lang      i18n.Lang
-	Name      string // the app's name (Linker, Linker Preview)
+	Status  api.Status
+	Traffic api.Traffic
+	Delays  map[string]api.NodeDelay
+	Style   string // what the menu bar shows: api.MenuBarStyles, "" is icon and speed
+	Lines   int    // the speed there on 2 lines, upload on top, or on 1 (macOS)
+	GOOS    string // runtime.GOOS
+	Lang    i18n.Lang
+	Name    string // the app's name (Linker, Linker Preview)
 	// Apps, Sites and Regions feed "Apps & sites": the apps seen (GET
 	// /v1/apps), how sites are routed (GET /v1/sites), and where each line
 	// exits (its country). The app reads them every few seconds, not every
@@ -206,79 +222,133 @@ func Build(in Input) Model {
 		add(Item{Kind: Button, Label: t.helperStale, Action: Action{Kind: ActHelper}}, sep)
 	}
 
-	if st.Running {
+	mac := in.GOOS == "darwin"
+	// key adds a shortcut where menus show them.
+	key := func(it Item, shortcut string) Item {
+		if mac {
+			it.Shortcut = shortcut
+		}
+		return it
+	}
+
+	switch {
+	case st.Running && mac:
+		// One line; the address is in the tooltip.
+		add(Item{ID: SpeedID, Kind: Label, Label: t.on + upDown(in.Traffic), Disabled: true})
+	case st.Running:
 		add(Item{Kind: Label, Label: t.on + st.Listen, Disabled: true})
 		add(Item{ID: SpeedID, Kind: Label, Label: Speed(in.Traffic), Disabled: true})
+	default:
+		add(Item{Kind: Label, Label: t.off, Disabled: true})
+	}
+	if st.Running {
 		add(Item{Kind: Button, Label: t.turnOff, Action: Action{Kind: ActToggleCore}})
 	} else {
-		add(Item{Kind: Label, Label: t.off, Disabled: true})
 		add(Item{Kind: Button, Label: t.turnOn, Action: Action{Kind: ActToggleCore, On: true}})
 	}
 
 	add(sep)
-	for _, md := range []struct{ id, label string }{{"rule", t.rule}, {"global", t.global}, {"direct", t.direct}} {
+	for _, md := range []struct{ id, label, key string }{{"rule", t.rule, "OptionOrAlt+R"}, {"global", t.global, "OptionOrAlt+G"}, {"direct", t.direct, "OptionOrAlt+D"}} {
 		label := md.label
 		if md.id == st.Mode && st.NetworkPolicy != "" {
 			label += fmt.Sprintf(t.byPolicy, st.NetworkPolicy)
 		}
-		add(Item{Kind: Radio, Label: label, Checked: md.id == st.Mode, Action: Action{Kind: ActMode, Mode: md.id}})
+		add(key(Item{Kind: Radio, Label: label, Checked: md.id == st.Mode, Action: Action{Kind: ActMode, Mode: md.id}}, md.key))
 	}
 
-	if it, ok := linesFromItem(st, t); ok {
-		add(sep, it)
+	// Which line: the subscription, then the policy groups.
+	lines, hasLines := linesFromItem(st, mac, t)
+	groups := menuGroups(st)
+	if hasLines || len(groups) > 0 {
+		add(sep)
+	}
+	if hasLines {
+		add(lines)
+	}
+	shown := groups[:min(len(groups), maxGroups)]
+	for i, g := range shown {
+		add(groupItem(g, i == 0, st, in.Delays, t))
+	}
+	if len(groups) > len(shown) {
+		add(Item{Kind: Button, Label: fmt.Sprintf(t.moreGroups, len(groups)-len(shown)), Action: Action{Kind: ActOpen, Page: "policies"}})
 	}
 
+	// How traffic gets to Linker.
 	add(sep)
-	sysOn := st.SystemProxy != nil && st.SystemProxy.Enabled
-	add(Item{Kind: Check, Label: t.sysProxy, Checked: sysOn, Action: Action{Kind: ActSystemProxy, On: !sysOn}})
-	add(tunItem(st, t))
+	sysOn := st.SystemProxy.Ours()
+	add(key(Item{Kind: Check, Label: t.sysProxy, Checked: sysOn, Action: Action{Kind: ActSystemProxy, On: !sysOn}}, "CmdOrCtrl+S"))
+	add(key(tunItem(st, t), "CmdOrCtrl+E"))
 	if st.TUNNeedsAdmin {
 		add(Item{Kind: Button, Label: t.restartAdmin, Action: Action{Kind: ActElevate}})
 	}
-
-	if groups := menuGroups(st); len(groups) > 0 {
-		add(sep)
-		shown := groups[:min(len(groups), maxGroups)]
-		for i, g := range shown {
-			add(groupItem(g, i == 0, st, in.Delays, t))
-		}
-		if len(groups) > len(shown) {
-			add(Item{Kind: Button, Label: fmt.Sprintf(t.moreGroups, len(groups)-len(shown)), Action: Action{Kind: ActOpen, Page: "policies"}})
-		}
-	}
+	add(key(Item{Kind: Button, Label: t.copyProxy, Disabled: st.Listen == "", Action: Action{Kind: ActCopy, Text: ProxyCommand(st.Listen, in.GOOS)}}, "CmdOrCtrl+C"))
 
 	if it, ok := routesItem(in, t); ok {
 		add(sep, it)
 	}
 
 	add(sep)
-	add(Item{Kind: Button, Label: t.copyProxy, Disabled: st.Listen == "", Action: Action{Kind: ActCopy, Text: ProxyCommand(st.Listen, in.GOOS)}})
-	add(sep)
 	add(Item{Kind: Button, Label: t.open, Action: Action{Kind: ActOpen}})
-	add(Item{Kind: Button, Label: t.quit, Action: Action{Kind: ActQuit}})
+	if mac {
+		add(key(Item{Kind: Button, Label: t.settings, Action: Action{Kind: ActOpen, Page: "settings"}}, "CmdOrCtrl+,"))
+	}
+	add(key(Item{Kind: Button, Label: t.quit, Action: Action{Kind: ActQuit}}, "CmdOrCtrl+Q"))
 
-	if st.Running {
-		if in.ShowSpeed {
-			m.Title = barTitle(in.Traffic)
-		}
-		m.Tooltip = in.Name + " · " + Speed(in.Traffic)
-	} else {
+	m.Title, m.Bar = barOf(in)
+	switch {
+	case !st.Running:
 		m.Tooltip = t.off
+	case mac:
+		m.Tooltip = in.Name + " · " + st.Listen + " · " + Speed(in.Traffic)
+	default:
+		m.Tooltip = in.Name + " · " + Speed(in.Traffic)
 	}
 	return m
 }
 
+// barOf is what the menu bar shows: the title next to the icon, and the rest
+// of the macOS item. While nothing goes through Linker (it is off, or neither
+// enhanced mode nor the system proxy brings it traffic) macOS shows the faded
+// icon and no speed, whatever the style, so the item is always there to click.
+func barOf(in Input) (string, Bar) {
+	st := in.Status
+	mac := in.GOOS == "darwin"
+	if mac && (!st.Running || st.Capture == api.CaptureNone) {
+		return "", Bar{Dim: true}
+	}
+	if !st.Running || in.Style == api.MenuBarIcon {
+		return "", Bar{}
+	}
+	if !mac {
+		return barTitle(in.Traffic), Bar{}
+	}
+	b := Bar{NoIcon: in.Style == api.MenuBarSpeedOnly}
+	if in.Lines == 1 {
+		return barTitle(in.Traffic), b
+	}
+	b.Lines = barLines(in.Traffic)
+	return "", b
+}
+
 // linesFromItem is the current subscription: which source the main group
 // takes lines from. Shown when there are subscriptions to choose from.
-func linesFromItem(st api.Status, t text) (Item, bool) {
+//
+// With update it also updates the subscriptions, and is there for a single
+// one too, with nothing to choose.
+func linesFromItem(st api.Status, update bool, t text) (Item, bool) {
 	subs := 0
 	for _, src := range st.Sources {
 		if src.Name != "" {
 			subs++
 		}
 	}
-	if subs == 0 || (subs == 1 && len(st.Sources) == 1) {
+	single := subs == 1 && len(st.Sources) == 1
+	if subs == 0 || (single && !update) {
 		return Item{}, false
+	}
+	updateItem := Item{Kind: Button, Label: t.updateSubs, Action: Action{Kind: ActUpdateSubs}}
+	if single {
+		return Item{Kind: Submenu, Label: t.linesFrom + st.Sources[0].Name, Items: []Item{updateItem}}, true
 	}
 	label := func(src api.LineSource) string {
 		if src.Name == "" {
@@ -295,6 +365,9 @@ func linesFromItem(st api.Status, t text) (Item, bool) {
 			current = label(src)
 		}
 		sub.Items = append(sub.Items, Item{Kind: Radio, Label: fmt.Sprintf("%s (%d)", label(src), src.Lines), Checked: on, Action: Action{Kind: ActLinesFrom, Source: src.ID}})
+	}
+	if update {
+		sub.Items = append(sub.Items, Item{Kind: Separator}, updateItem)
 	}
 	sub.Label = t.linesFrom + current
 	return sub, true
@@ -712,6 +785,11 @@ func Speed(tr api.Traffic) string {
 	return "↓ " + rate(tr.DownBPS) + "  ↑ " + rate(tr.UpBPS)
 }
 
+// upDown is Speed in the menu bar's order: upload first.
+func upDown(tr api.Traffic) string {
+	return "↑ " + rate(tr.UpBPS) + "  ↓ " + rate(tr.DownBPS)
+}
+
 func rate(bps int64) string {
 	switch {
 	case bps >= 1<<20:
@@ -727,6 +805,12 @@ func rate(bps int64) string {
 // keeps its width, so the icon does not move as the numbers change.
 func barTitle(t api.Traffic) string {
 	return fmt.Sprintf("↓%*s ↑%*s", compactWidth, Compact(t.DownBPS), compactWidth, Compact(t.UpBPS))
+}
+
+// barLines is the speed on two lines, upload on top; like barTitle, always
+// the same number of characters.
+func barLines(t api.Traffic) [2]string {
+	return [2]string{fmt.Sprintf("↑%*s", compactWidth, Compact(t.UpBPS)), fmt.Sprintf("↓%*s", compactWidth, Compact(t.DownBPS))}
 }
 
 // compactWidth is the most characters Compact writes.
@@ -759,7 +843,7 @@ type text struct {
 	on, off, turnOn, turnOff, sysProxy, tun, tunUnavailable, tunInstall, tunUpgrade string
 	tunNeedsAdmin, restartAdmin                                                     string
 	rule, global, direct, byPolicy, moreGroups, allMembers, test, timeout           string
-	copyProxy, open, quit, helperStale                                              string
+	copyProxy, open, quit, helperStale, updateSubs, settings                        string
 	linesFrom, allLines, manual                                                     string
 	// Apps & sites
 	routes, moreRoutes, follow, fastest, directRoute, siteOff, allow, block, custom string
@@ -797,7 +881,7 @@ func texts(lang i18n.Lang, name string) text {
 			tunNeedsAdmin: "（需要管理員權限）", restartAdmin: "以管理員身分重新啟動…",
 			rule: "規則", global: "全域", direct: "直連", byPolicy: "（網路策略「%s」）",
 			moreGroups: "更多策略群組（%d 個）…", allMembers: "全部 %d 個…", test: "測速", timeout: "逾時",
-			copyProxy: "複製終端機代理指令", open: "開啟 " + name, quit: "結束 " + name,
+			copyProxy: "複製終端機代理指令", open: "開啟 " + name, updateSubs: "更新訂閱", settings: "設定…", quit: "結束 " + name,
 			helperStale: "⚠ 更新 Linker Helper（這一版需要；更新後自動重新連線）…",
 			linesFrom:   "訂閱：", allLines: "全部", manual: "手動新增",
 			routes: "應用程式和網站", moreRoutes: "更多（%d 個）…", follow: "跟首頁", fastest: "自動最快", directRoute: "直連",
@@ -814,7 +898,7 @@ func texts(lang i18n.Lang, name string) text {
 			tunNeedsAdmin: "（需要管理员权限）", restartAdmin: "以管理员身份重新启动…",
 			rule: "规则", global: "全局", direct: "直连", byPolicy: "（网络策略「%s」）",
 			moreGroups: "更多策略组（%d 个）…", allMembers: "全部 %d 个…", test: "测速", timeout: "超时",
-			copyProxy: "复制终端代理命令", open: "打开 " + name, quit: "退出 " + name,
+			copyProxy: "复制终端代理命令", open: "打开 " + name, updateSubs: "更新订阅", settings: "设置…", quit: "退出 " + name,
 			helperStale: "⚠ 更新 Linker Helper（这一版需要；更新后自动重新连接）…",
 			linesFrom:   "订阅：", allLines: "全部", manual: "手动添加",
 			routes: "应用和网站", moreRoutes: "更多（%d 个）…", follow: "跟首页", fastest: "自动最快", directRoute: "直连",
@@ -831,7 +915,7 @@ func texts(lang i18n.Lang, name string) text {
 			tunNeedsAdmin: " (нужны права администратора)", restartAdmin: "Перезапустить от имени администратора…",
 			rule: "Правила", global: "Глобально", direct: "Напрямую", byPolicy: " (сетевая политика «%s»)",
 			moreGroups: "Другие группы прокси (%d)…", allMembers: "Все (%d)…", test: "Проверить задержку", timeout: "тайм-аут",
-			copyProxy: "Скопировать команду прокси для терминала", open: "Открыть " + name, quit: "Завершить " + name,
+			copyProxy: "Скопировать команду прокси для терминала", open: "Открыть " + name, updateSubs: "Обновить подписки", settings: "Настройки…", quit: "Завершить " + name,
 			helperStale: "⚠ Обновить Linker Helper (нужно этой версии; переподключится сам)…",
 			linesFrom:   "Подписка: ", allLines: "Все", manual: "Добавленные вручную",
 			routes: "Приложения и сайты", moreRoutes: "Ещё (%d)…", follow: "Как на главной", fastest: "Самый быстрый", directRoute: "Напрямую",
@@ -848,7 +932,7 @@ func texts(lang i18n.Lang, name string) text {
 			tunNeedsAdmin: " (دسترسی مدیر لازم است)", restartAdmin: "راه‌اندازی دوباره با دسترسی مدیر…",
 			rule: "طبق قانون‌ها", global: "سراسری", direct: "مستقیم", byPolicy: " (سیاست شبکهٔ «%s»)",
 			moreGroups: "گروه‌های پروکسی دیگر (%d)…", allMembers: "همه (%d)…", test: "آزمایش تأخیر", timeout: "پایان مهلت",
-			copyProxy: "کپی فرمان پروکسی ترمینال", open: "باز کردن " + name, quit: "خروج از " + name,
+			copyProxy: "کپی فرمان پروکسی ترمینال", open: "باز کردن " + name, updateSubs: "به‌روزرسانی اشتراک‌ها", settings: "تنظیمات…", quit: "خروج از " + name,
 			helperStale: "⚠ به‌روزرسانی Linker Helper (برای این نسخه لازم است؛ خودش دوباره وصل می‌شود)…",
 			linesFrom:   "اشتراک: ", allLines: "همه", manual: "افزوده‌شده با دست",
 			routes: "برنامه‌ها و سایت‌ها", moreRoutes: "بیشتر (%d)…", follow: "انتخاب خانه", fastest: "سریع‌ترین", directRoute: "مستقیم",
@@ -863,7 +947,7 @@ func texts(lang i18n.Lang, name string) text {
 		tunNeedsAdmin: " (needs administrator rights)", restartAdmin: "Restart as Administrator…",
 		rule: "Rule", global: "Global", direct: "Direct", byPolicy: " (network policy “%s”)",
 		moreGroups: "More Policy Groups (%d)…", allMembers: "All %d…", test: "Test Latency", timeout: "timeout",
-		copyProxy: "Copy Terminal Proxy Command", open: "Open " + name, quit: "Quit " + name,
+		copyProxy: "Copy Terminal Proxy Command", open: "Open " + name, updateSubs: "Update Subscriptions", settings: "Settings…", quit: "Quit " + name,
 		helperStale: "⚠ Update Linker Helper (this version needs it; reconnects by itself)…",
 		linesFrom:   "Subscription: ", allLines: "All", manual: "Added by hand",
 		routes: "Apps & Sites", moreRoutes: "More (%d)…", follow: "Home choice", fastest: "Fastest", directRoute: "Direct",
@@ -910,4 +994,19 @@ func Dump(m Model) string {
 	}
 	walk(m.Items, 0)
 	return b.String()
+}
+
+// UpdateError is what to tell about a subscription update, nil when every
+// one was updated: a line for each that was not.
+func UpdateError(res []api.SubscriptionUpdateResult) error {
+	var failed []string
+	for _, r := range res {
+		if r.Error != "" {
+			failed = append(failed, r.Name+": "+r.Error)
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(failed, "\n"))
 }

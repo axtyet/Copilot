@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/update"
@@ -22,11 +23,20 @@ func (s *Service) previousView() *api.UpdatePrevious {
 	if err != nil {
 		return nil
 	}
-	return &api.UpdatePrevious{Version: p.Version, At: p.At, Until: p.At.Add(keepPrevious), CanRollback: s.installUpdate != nil}
+	v := &api.UpdatePrevious{Version: p.Version, At: p.At, Until: p.At.Add(keepPrevious), CanRollback: s.installUpdate != nil}
+	if s.shared != nil {
+		// Kept for the computer until the next update; going back asks an
+		// administrator.
+		v.Until, v.CanRollback, v.NeedsAdmin = time.Time{}, true, true
+	}
+	return v
 }
 
 // keptPrevious is the note on the kept copy, when the copy is there.
 func (s *Service) keptPrevious() (previousInfo, error) {
+	if s.shared != nil {
+		return s.sharedPrevious()
+	}
 	p, err := readPrevious(s.previousPath())
 	if err != nil {
 		return p, err
@@ -69,16 +79,27 @@ func (s *Service) RollbackUpdate(ctx context.Context, req api.UpdateRollback) (a
 	kept := filepath.Join(update.PreviousDir(s.updatesDir()), p.File)
 	if req.Forget {
 		if !req.DryRun {
-			s.forgetPrevious()
+			if s.shared != nil {
+				if err := s.shared.ForgetPrevious(); err != nil {
+					return res, adminError(err, "try again", "remove the kept copy: %v", err)
+				}
+				os.Remove(s.previousPath())
+			} else {
+				s.forgetPrevious()
+			}
 			s.event("update", "the copy of Linker %s kept for going back was removed", p.Version)
 		}
 		res.Forgotten = true
 		return res, nil
 	}
-	if s.installUpdate == nil {
+	if s.shared != nil {
+		// The elevated step checks the kept copy against its own note.
+	} else if s.installUpdate == nil {
 		return res, errorf(api.CodeUnsupported, "install "+p.Version+" from "+releasesPage, "this Linker cannot install versions itself")
 	}
-	if sum, err := update.FileSum(kept); err != nil || sum != p.SHA256 {
+	if s.shared != nil {
+		// Checked by the elevated step.
+	} else if sum, err := update.FileSum(kept); err != nil || sum != p.SHA256 {
 		if !req.DryRun {
 			s.forgetPrevious()
 			s.event("update", "the copy of Linker %s kept for going back was damaged and was removed", p.Version)
@@ -110,6 +131,9 @@ func (s *Service) RollbackUpdate(ctx context.Context, req api.UpdateRollback) (a
 		}
 	}
 
+	if s.shared != nil {
+		return s.sharedRollback(res, p)
+	}
 	taken, err := update.TakePrevious(s.updatesDir(), p.File)
 	if err != nil {
 		return res, errorf(api.CodeInternal, "install "+p.Version+" from "+releasesPage, "the kept copy could not be moved: %v", err)
@@ -131,6 +155,28 @@ func (s *Service) RollbackUpdate(ctx context.Context, req api.UpdateRollback) (a
 	// The note now describes this version, which the older one keeps (the
 	// pending note becomes it when that one starts). Not reminded of this
 	// release again; a later one reminds.
+	os.Remove(s.previousPath())
+	s.mu.Lock()
+	s.st.UpdateDismissed = version.Version
+	s.saveState()
+	s.mu.Unlock()
+	return res, nil
+}
+
+// sharedRollback goes back for a shared install: the elevated step puts
+// the computer's kept copy back, and Linker restarts.
+func (s *Service) sharedRollback(res api.UpdateRollbackResult, p previousInfo) (api.UpdateRollbackResult, error) {
+	s.beforeInstall(p.Version, "before going back to "+p.Version)
+	s.handOffToHelper()
+	s.event("update", "going back to %s; Linker restarts", p.Version)
+	if err := s.shared.Rollback(); err != nil {
+		os.Remove(s.pendingPath())
+		s.mu.Lock()
+		s.st.HelperCore = false // still here: nothing to take over
+		s.saveState()
+		s.mu.Unlock()
+		return res, adminError(err, "install "+p.Version+" from "+releasesPage, "go back: %v", err)
+	}
 	os.Remove(s.previousPath())
 	s.mu.Lock()
 	s.st.UpdateDismissed = version.Version

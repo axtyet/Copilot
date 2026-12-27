@@ -62,8 +62,6 @@ describe("设置页第六批 i18n", () => {
 
   it("第六批新增文案中英成对存在", () => {
     const added = [
-      "theme.import.button",
-      "theme.import.button_hint",
       "appearance_shape.title",
       "appearance_shape.description",
       "settings.basic",

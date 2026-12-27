@@ -11,12 +11,22 @@ final class AppModel: ObservableObject {
     @Published private(set) var traffic: Traffic?
     @Published private(set) var requests: [RequestEntry] = []
     @Published private(set) var delays: [String: Delay] = [:]
+    /// The lines (and groups) a speed test is measuring now; their rows show
+    /// a spinner in place of the last result, and the test buttons wait.
+    @Published private(set) var testing: Set<String> = []
     @Published private(set) var busy = false
     @Published var errorMessage: String?
     @Published private(set) var subscriptions: [SubscriptionInfo]? {
         // Overrides name subscriptions: read them again with the list.
-        didSet { loadOverrides() }
+        didSet {
+            loadOverrides()
+            noteTroubles()
+        }
     }
+    /// The subscription troubles seen in Settings (SubscriptionTroubles).
+    @Published private var seenTroubles = Set(UserDefaults.standard.stringArray(forKey: SubscriptionTroubles.key) ?? [])
+    /// Where they are kept; nil keeps nothing (the screenshot tests).
+    private var defaults: UserDefaults? = .standard
     /// Nodes by name, for the policy groups' member subtitles.
     @Published private(set) var nodes: [String: NodeBrief] = [:]
     /// Where each line's real exit is, as Linker measured it.
@@ -43,7 +53,9 @@ final class AppModel: ObservableObject {
     /// rules, modules): the page shows it with Try again (PageLoad).
     @Published private(set) var loadErrors: [String: String] = [:]
     /// The tab on screen (Home's line card opens Lines).
-    @Published var tab: AppTab = .home
+    @Published var tab: AppTab = .home {
+        didSet { noteTroubles() }
+    }
     /// An accent colour chosen here, shown while it is saved and until the
     /// status says the same (the desktop's chooseAccent does the same).
     @Published private var pendingAccent: AccentChoice?
@@ -51,6 +63,7 @@ final class AppModel: ObservableObject {
 
     private var client: LinkerClient?
     private var timer: Timer?
+    private var ticks = 0
     /// Tells Linker when the network changes (it does not poll on phones).
     private let pathMonitor = NWPathMonitor()
 
@@ -88,14 +101,21 @@ final class AppModel: ObservableObject {
     /// Subscriptions that need a look, as the desktop's dot in the sidebar
     /// (web/src/subs.ts): a plan alert, or updates that keep failing.
     var subscriptionTroubles: Int {
-        (subscriptions ?? []).filter(Self.needsLook).count
+        (subscriptions ?? []).filter { !SubscriptionTroubles.of($0).isEmpty }.count
     }
 
-    nonisolated static func needsLook(_ s: SubscriptionInfo) -> Bool {
-        let alerts: Set<String> = ["expired", "exhausted", "expiring", "low"]
-        if let a = s.usage?.alert, alerts.contains(a) { return true }
-        let failing = (s.failures ?? 0) >= 3
-        return failing && !(s.lastError ?? "").isEmpty
+    /// Those not seen yet: the Settings tab's badge.
+    var unseenTroubles: Int {
+        SubscriptionTroubles.unseen(in: subscriptions ?? [], seen: seenTroubles)
+    }
+
+    /// Settings open: every trouble is seen. Else forgets those that are gone.
+    private func noteTroubles() {
+        guard let subscriptions else { return }
+        let seen = SubscriptionTroubles.seen(seenTroubles, in: subscriptions, looking: tab == .settings)
+        guard seen != seenTroubles else { return }
+        seenTroubles = seen
+        defaults?.set(seen.sorted(), forKey: SubscriptionTroubles.key)
     }
 
     var running: Bool { status?.running ?? false }
@@ -140,7 +160,7 @@ final class AppModel: ObservableObject {
                 pathMonitor.pathUpdateHandler = { _ in opened.networkChanged() }
                 pathMonitor.start(queue: DispatchQueue(label: "dev.linker.ios.path"))
                 refresh()
-                // For the Settings tab's badge (subscriptionTroubles).
+                // For the Settings tab's badge (unseenTroubles).
                 loadSubscriptions()
             } catch {
                 errorMessage = error.localizedDescription
@@ -148,7 +168,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Polls status and traffic once a second while the app is active.
+    /// Polls status and traffic once a second while the app is active, and
+    /// the subscriptions every 30 seconds: Linker updates them by itself, so
+    /// a trouble can come or go while the app is open.
     func setActive(_ active: Bool) {
         timer?.invalidate()
         timer = nil
@@ -156,9 +178,17 @@ final class AppModel: ObservableObject {
         open()
         // Coming back: plans and failed updates may have changed meanwhile.
         if client != nil { loadSubscriptions() }
+        ticks = 0
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+            Task { @MainActor in self?.tick() }
         }
+    }
+
+    private func tick() {
+        refresh()
+        ticks += 1
+        // Not during an action: it brings the list itself.
+        if ticks % 30 == 0, !busy { loadSubscriptions() }
     }
 
     func refresh() {
@@ -268,26 +298,56 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func test(group: String) {
-        runTest(TestRequest(group: group))
+    @discardableResult
+    func test(group: String) -> Task<Void, Never>? {
+        let members = status?.groups?.first(where: { $0.name == group })?.members ?? []
+        return runTest(TestRequest(group: group), marking: [group] + members)
     }
 
     /// Tests these lines (the ones the Lines page shows).
-    func test(names: [String]) {
-        guard !names.isEmpty else { return }
-        runTest(TestRequest(names: names))
+    @discardableResult
+    func test(names: [String]) -> Task<Void, Never>? {
+        guard !names.isEmpty else { return nil }
+        return runTest(TestRequest(names: names), marking: names)
     }
 
-    private func runTest(_ request: TestRequest) {
-        perform { client in
-            let result = try client.post("/v1/test", request, as: TestResult.self)
-            let now = ISO8601DateFormatter().string(from: .now)
-            return { model in
+    /// Whether a test is measuring any of these lines now.
+    func isTesting(_ names: [String]) -> Bool {
+        names.contains { testing.contains($0) }
+    }
+
+    /// Runs a speed test without marking the whole app busy: the lines it
+    /// measures are marked until the answer comes (the API answers once,
+    /// with every result), then their results replace the old ones. A
+    /// failure is shown, and the marks are cleared either way.
+    @discardableResult
+    func runTest(_ request: TestRequest, marking names: [String], post: ((TestRequest) throws -> TestResult)? = nil) -> Task<Void, Never>? {
+        let client = client
+        let send: (TestRequest) throws -> TestResult
+        if let post {
+            send = post
+        } else if let client {
+            send = { try client.post("/v1/test", $0, as: TestResult.self) }
+        } else {
+            return nil
+        }
+        let names = names.filter { !testing.contains($0) }
+        guard !names.isEmpty else { return nil }
+        testing.formUnion(names)
+        return Task {
+            do {
+                let result = try await Task.detached { try send(request) }.value
+                let now = ISO8601DateFormatter().string(from: .now)
                 for var d in result.results {
                     d.at = d.at ?? now
-                    model.delays[d.name] = d
+                    delays[d.name] = d
                 }
+            } catch {
+                errorMessage = error.localizedDescription
             }
+            testing.subtract(names)
+            // Groups may choose again from the results (as after any action).
+            if client != nil { refresh() }
         }
     }
 
@@ -682,8 +742,12 @@ extension AppModel {
     func useFixture(status: Status?, traffic: Traffic? = nil, delays: [String: Delay] = [:], regions: [String: RegionInfo] = [:],
                     nodes: [String: NodeBrief] = [:], subscriptions: [SubscriptionInfo]? = nil, requests: [RequestEntry] = [],
                     sites: SitesInfo? = nil, rules: [RuleInfo]? = nil, modules: [ModuleInfo]? = nil,
-                    usage: UsageInfo? = nil, usageSeries: UsageSeries? = nil, tab: AppTab = .home) {
+                    usage: UsageInfo? = nil, usageSeries: UsageSeries? = nil, tab: AppTab = .home, testing: Set<String> = [],
+                    defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        self.seenTroubles = Set(defaults?.stringArray(forKey: SubscriptionTroubles.key) ?? [])
         self.status = status
+        self.testing = testing
         self.traffic = traffic
         self.delays = delays
         self.regions = regions

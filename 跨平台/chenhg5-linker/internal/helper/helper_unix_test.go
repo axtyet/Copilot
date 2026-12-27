@@ -9,9 +9,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 
+	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/core/remote"
 )
 
@@ -148,5 +151,23 @@ sys.exit(0 if d.startswith(b"HTTP/1.1 200") else 3)`
 		t.Fatal("uid 65534 read the logs of a helper it does not own")
 	} else if !errors.As(err, &exit) || exit.ExitCode() != 3 {
 		t.Fatalf("uid 65534: %v, want refused (exit 3)", err)
+	}
+}
+
+// Over the real endpoint: the owner reaches the system proxy where this
+// platform's Helper has it, and an address of another computer is refused
+// (so this test changes nothing).
+func TestServeSystemProxy(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("Unix sockets with peer credentials")
+	}
+	sock, _ := serve(t, os.Getuid())
+	c := remote.Dial(sock)
+	if got := slices.Contains(c.HelperFeatures(), core.FeatureSystemProxy); got != core.HelperSetsSystemProxy {
+		t.Fatalf("feature listed: %v", got)
+	}
+	err := c.SetSystemProxy(context.Background(), true, "192.0.2.1", 7890)
+	if err == nil || strings.Contains(err.Error(), errNotLocal.Error()) != core.HelperSetsSystemProxy {
+		t.Fatalf("answer: %v", err)
 	}
 }

@@ -43,6 +43,7 @@ struct RecommendedBooksPage: View {
                                 .padding(.top, 12)
                         }
                         filterBar
+                            .reservesHomeSwipe()
                             .padding(.horizontal, 16)
                             .padding(.top, 12)
                         content
@@ -104,52 +105,66 @@ struct RecommendedBooksPage: View {
     // MARK: - 顶栏
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 10) {
-            if let onExit {
-                UnifiedBackButton(title: nil, style: .glassmorphic, tint: accent, action: onExit)
-                    .accessibilityIdentifier("recommendations.back")
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(String(localized: "推荐"))
-                    .font(.largeTitle.bold())
-                Text(subtitleText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Spacer(minLength: 0)
-            if viewModel.enabled {
-                Button {
-                    viewModel.clearProfile()
-                } label: {
-                    Label(String(localized: "清除画像"), systemImage: "trash.slash")
-                        .font(.caption)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("recommendations.clearProfile")
-            } else if viewModel.hasSeenConsent {
-                Button(String(localized: "开启个性化")) {
-                    viewModel.enablePersonalization()
-                }
-                .font(.caption)
-                .buttonStyle(.bordered)
-            }
-            Button {
-                AppHaptics.selection()
-                viewModel.nextBatch()
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color(.secondarySystemBackground)))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(String(localized: "换一批")))
-            .accessibilityIdentifier("recommendations.shuffle")
+        HomeDockHeader(
+            title: String(localized: "home.mode.recommend", defaultValue: "推荐"),
+            subtitle: subtitleText,
+            prioritizesSingleLineTitle: true,
+            backAction: onExit,
+            backAccessibilityIdentifier: "recommendations.back"
+        ) {
+            recommendationHeaderTrailing
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
+    }
+
+    private var recommendationHeaderTrailing: some View {
+        AppGlassGroup(spacing: 8) {
+            HStack(spacing: 8) {
+                if viewModel.enabled {
+                    Button {
+                        viewModel.clearProfile()
+                    } label: {
+                        Label(String(localized: "清除画像"), systemImage: "trash.slash")
+                            .appChromeFont(size: 12.5, weight: .medium)
+                            .foregroundStyle(InkPaper.primaryText)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .frame(height: homeDockHeaderRowHeight)
+                            .homeHeaderGlassCapsule(interactive: true)
+                            .appControlTarget()
+                    }
+                    .buttonStyle(AppPressableButtonStyle())
+                    .accessibilityIdentifier("recommendations.clearProfile")
+                } else if viewModel.hasSeenConsent {
+                    Button {
+                        viewModel.enablePersonalization()
+                    } label: {
+                        Text(String(localized: "开启个性化"))
+                            .appChromeFont(size: 12.5, weight: .medium)
+                            .foregroundStyle(InkPaper.primaryText)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .frame(height: homeDockHeaderRowHeight)
+                            .homeHeaderGlassCapsule(interactive: true)
+                            .appControlTarget()
+                    }
+                    .buttonStyle(AppPressableButtonStyle())
+                }
+                Button {
+                    AppHaptics.selection()
+                    viewModel.nextBatch()
+                } label: {
+                    HomeDockHeaderCircleIcon(
+                        systemImage: "arrow.clockwise",
+                        fontSize: 15,
+                        weight: .semibold
+                    )
+                }
+                .buttonStyle(AppPressableButtonStyle())
+                .accessibilityLabel(Text(String(localized: "换一批")))
+                .accessibilityIdentifier("recommendations.shuffle")
+            }
+        }
+        .reservesHomeSwipe()
     }
 
     private var subtitleText: String {
@@ -225,6 +240,7 @@ struct RecommendedBooksPage: View {
             }
         } else {
             heroSection
+                .reservesHomeSwipe()
             heroDots.padding(.top, 8)
             if !viewModel.activeKeywords.isEmpty {
                 keywordRow.padding(.horizontal, 16).padding(.top, 10)

@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/testutil"
 	"krss/backend/internal/service"
@@ -22,8 +22,6 @@ func TestFavoriteService_ZhihuRiskControlDoesNotPauseRequests(t *testing.T) {
 	favRepo := repository.NewFavoriteRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
-	_, err := credService.AddCookie(ctx, model.FavoriteSourceZhihu, "专治拉黑dog", "z_c0=test-cookie")
-	require.NoError(t, err)
 
 	riskCalls := 0
 	riskServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -48,6 +46,8 @@ func TestFavoriteService_ZhihuRiskControlDoesNotPauseRequests(t *testing.T) {
 		WithAdapter(adapter).
 		WithZhihuContentBaseURL(riskServer.URL).
 		WithReadability(readability)
+	_, err := favService.SaveSiteCookie(ctx, model.FavoriteSourceZhihu, "专治拉黑dog", "z_c0=test-cookie")
+	require.NoError(t, err)
 
 	results, err := favService.Sync(ctx, model.FavoriteSourceZhihu)
 	require.NoError(t, err)

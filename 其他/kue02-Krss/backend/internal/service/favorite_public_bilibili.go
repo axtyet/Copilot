@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // B站公开收藏夹直连上限：公开收藏夹接口不带登录态也能拉，但个人收藏可能上千条，
@@ -33,31 +33,24 @@ const (
 // bilibiliPublicLikeRoute 识别旧版的公开点赞路由 /bilibili/user/like/:uid。
 // 收藏视图的 B站范围只有收藏，这个路由已停用，只用于剪掉旧公开来源配置里的残留。
 func bilibiliPublicLikeRoute(route string) bool {
-	parts := splitURLPath(route)
-	return len(parts) >= 3 && parts[0] == model.FavoriteSourceBilibili &&
-		parts[1] == "user" && parts[2] == "like"
+	m, ok := matchPublicRoute(route)
+	return ok && m.kind == routeKindBilibiliLike
 }
 
 // bilibiliPublicAllFavUID 识别整主页收藏路由 /bilibili/user/fav/:uid。
 func bilibiliPublicAllFavUID(route string) (string, bool) {
-	parts := splitURLPath(route)
-	if len(parts) >= 4 && parts[0] == model.FavoriteSourceBilibili &&
-		parts[1] == "user" && parts[2] == "fav" && favoriteDigitsPattern.MatchString(parts[3]) {
-		return parts[3], true
+	m, ok := matchPublicRoute(route)
+	if ok && m.kind == routeKindBilibiliAllFav {
+		return m.identity, true
 	}
 	return "", false
 }
 
 // bilibiliPublicSingleFavFID 识别单个收藏夹路由 /bilibili/fav/:uid/:fid。
 func bilibiliPublicSingleFavFID(route string) (uid string, fid int64, ok bool) {
-	parts := splitURLPath(route)
-	if len(parts) >= 4 && parts[0] == model.FavoriteSourceBilibili &&
-		parts[1] == "fav" && favoriteDigitsPattern.MatchString(parts[2]) &&
-		favoriteDigitsPattern.MatchString(parts[3]) {
-		id, err := strconv.ParseInt(parts[3], 10, 64)
-		if err == nil && id > 0 {
-			return parts[2], id, true
-		}
+	m, ok := matchPublicRoute(route)
+	if ok && m.kind == routeKindBilibiliSingleFav {
+		return m.identity, m.fid, true
 	}
 	return "", 0, false
 }
@@ -386,9 +379,8 @@ func (s *favoriteService) fetchZhihuPublicProfile(ctx context.Context, account F
 	// 收藏夹（collection）没有对应用户 token，跳过资料解析。
 	token := ""
 	for _, route := range account.Routes {
-		parts := splitURLPath(route)
-		if len(parts) >= 4 && parts[0] == model.FavoriteSourceZhihu && parts[1] == "people" && parts[2] == "activities" {
-			token = parts[3]
+		if t, ok := zhihuActivitiesToken(route); ok {
+			token = t
 			break
 		}
 	}

@@ -115,3 +115,20 @@ linker settings set --accent sage    # mist, sage, mint, clay or mono
 
 MCP: `get_settings` and `set_settings` with `accent`. API: `accent` in
 `GET /v1/status` and GET/PUT/PATCH `/v1/settings` ([api.md](api.md)).
+
+## Menu bar (macOS)
+
+Settings › General › Menu bar chooses what Linker shows there: the icon, the
+icon and the speed (the default), or only the speed. The speed is on two
+lines, upload on top, or on one, which takes about twice the width.
+
+While nothing goes through Linker (it is off, or neither the system proxy nor
+enhanced mode is on) the menu bar shows the dimmed icon and no speed, whatever
+you chose, so there is always something to click.
+
+While the menu is open, ⌥R, ⌥G and ⌥D choose rule, global and direct, ⌘S and
+⌘E switch the system proxy and enhanced mode, ⌘C copies the terminal proxy
+command and ⌘, opens Settings.
+
+From a terminal: `linker settings set --menu-bar-style icon|icon-speed|speed`
+and `--menu-bar-speed-lines 1|2`, while the app runs.

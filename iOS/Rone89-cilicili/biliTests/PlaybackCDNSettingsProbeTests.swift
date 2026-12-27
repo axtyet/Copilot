@@ -3,6 +3,33 @@ import XCTest
 @testable import bili
 
 final class PlaybackCDNSettingsProbeTests: XCTestCase {
+    func testCancelledBatchSkipsEvenTheInitialWave() async {
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await PlaybackCDNProbeService.runBoundedProbes(
+                candidates: [.ali, .cos], maxConcurrency: 2, operation: { preference in
+                    XCTFail("Pre-cancelled batch started a probe")
+                    return PlaybackCDNProbeResult(preference: preference, elapsedMilliseconds: nil,
+                        didSucceed: false, errorDescription: nil)
+                })
+        }
+        let results = await task.value
+        XCTAssertTrue(results.isEmpty)
+    }
+
+    func testCancellationFromProgressDropsRemainingCompletions() async {
+        let task = Task {
+            await PlaybackCDNProbeService.runBoundedProbes(
+                candidates: [.ali, .cos, .hw], maxConcurrency: 2,
+                operation: { preference in
+                    PlaybackCDNProbeResult(preference: preference, elapsedMilliseconds: 10,
+                        didSucceed: true, errorDescription: nil)
+                }, onProgress: { _ in withUnsafeCurrentTask { $0?.cancel() } })
+        }
+        let results = await task.value
+        XCTAssertEqual(results.count, 1)
+    }
+
     func testUsesLatestRecordedVideoWithValidCID() {
         let progress = [
             item("BVold", cid: 1, time: 1), item("BVlatest", cid: 2, time: 2), item("BVmissing", cid: nil, time: 3),
@@ -82,6 +109,46 @@ final class PlaybackCDNSettingsProbeTests: XCTestCase {
             XCTFail("Expected cancellation")
         } catch is CancellationError {}
     }
+    @MainActor func testChangingHostOrProtocolInvalidatesDisplayedProbeResults() throws {
+        let suite = "PlaybackCDNSettingsProbeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = LibraryStore(userDefaults: defaults)
+        let sample = PlaybackCDNProbeResult(preference: .ali, elapsedMilliseconds: 40,
+            didSucceed: true, errorDescription: nil, probeMode: .realPlaybackURL)
+        let snapshot = PlaybackCDNProbeSnapshot(probedAt: Date(), recommendedPreference: .ali, results: [sample])
+        library.setPlaybackCDNProbeSnapshot(snapshot)
+        let model = PlaybackCDNSelectionViewModel()
+        model.syncInitialState(from: library)
+        XCTAssertEqual(model.result(for: .ali, libraryStore: library), sample)
+        let originalKey = library.playbackCDNProbeRunKey
+        _ = library.applyPlaybackCustomCDNHostDraft("cdn.example.com")
+        XCTAssertNotEqual(library.playbackCDNProbeRunKey, originalKey)
+        XCTAssertNil(model.result(for: .ali, libraryStore: library))
+        XCTAssertNil(model.fastestActionableResult(libraryStore: library))
+        library.setPlaybackCDNProbeSnapshot(snapshot)
+        let hostKey = library.playbackCDNProbeRunKey
+        library.setPlaybackNetworkAddressFamilyPreference(.ipv4Only)
+        XCTAssertNotEqual(library.playbackCDNProbeRunKey, hostKey)
+        XCTAssertNil(model.result(for: .ali, libraryStore: library))
+    }
+
+    @MainActor func testCustomHostDraftNormalizesRejectsAndClearsWithoutChangingSelection() throws {
+        let suite = "PlaybackCDNSettingsProbeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = LibraryStore(userDefaults: defaults)
+        XCTAssertEqual(library.applyPlaybackCustomCDNHostDraft(" https://CDN.Example.com/video "), "cdn.example.com")
+        XCTAssertEqual(library.playbackCDNPreference, .custom)
+        library.setPlaybackCDNPreference(.ali)
+        XCTAssertNil(library.applyPlaybackCustomCDNHostDraft("bad host"))
+        XCTAssertEqual(library.playbackCustomCDNHost, "cdn.example.com")
+        XCTAssertEqual(library.playbackCDNPreference, .ali)
+        XCTAssertEqual(library.applyPlaybackCustomCDNHostDraft("  "), "")
+        XCTAssertNil(library.playbackCustomCDNHost)
+        XCTAssertEqual(library.playbackCDNPreference, .ali)
+    }
+
     @MainActor func testPreviouslyRecordedVideoIsAvailableAfterStoreRestoration() throws {
         let suite = "PlaybackCDNSettingsProbeTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

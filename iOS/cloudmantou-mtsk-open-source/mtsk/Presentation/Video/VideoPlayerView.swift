@@ -28,7 +28,13 @@ struct VideoPlayerView: View {
     @State private var authUnavailableMessage: String?
     @State private var didRequestExit = false
     @State private var isPortraitFullscreen = false
-    @State private var portraitTopSafeInset: CGFloat = 0
+    /// 本窗口竖屏顶部安全区记忆：只由探针样本驱动，区分旋转过渡的临时 0 与已稳定的真实 0。
+    @State private var portraitInsetMemory = WindowPortraitInsetMemory()
+    /// 当前容器是否横屏：探针回调在 GeometryReader 之外，用它避免把横屏样本写进竖屏记忆。
+    @State private var isLandscapeContainer = false
+    /// 承载窗口的顶部安全区。初值取窗口口径兜底，之后由 `WindowSafeAreaObserver`
+    /// 在旋转 / 外接屏 / 分屏 / iPad 多窗口重排时回写。
+    @State private var windowTopInset: CGFloat = ReaderViewportLayout.currentWindowSafeAreaInsets().top
 
     private enum HUD: Equatable {
         case seek(target: TimeInterval, delta: TimeInterval)
@@ -47,11 +53,11 @@ struct VideoPlayerView: View {
             // 页面安全区在 iOS 26 带「保留但透明」的导航栏高度，补偿首帧未生效时偏大，
             // 被 max 记忆锁住后顶部多空一段；GeometryReader 忽略安全区后页面上报还可能变 0。
             // 窗口口径不受导航栏占位与旋转残留影响，阅读页已这么用。
-            let windowTop = ReaderViewportLayout.currentWindowSafeAreaInsets().top
+            let windowTop = windowTopInset
             let topInset = VideoFullscreenPolicy.topSafeInset(
                 mode: mode,
                 reported: windowTop,
-                rememberedPortrait: portraitTopSafeInset
+                rememberedPortrait: portraitInsetMemory.rememberedTop
             )
             // 一个布局里换尺寸，不分两个分支：播放画面（AVPlayerLayer 与画中画）旋转时不重建。
             // 竖屏非全屏画面落在安全区内（刘海、灵动岛之下），上方用黑色补满；全屏（横屏或竖屏全屏）铺满整屏。
@@ -69,23 +75,13 @@ struct VideoPlayerView: View {
             // 只扣一次：内容高度扣掉顶部留白，padding 再补回，总高仍为容器高，底部边界不变。
             .frame(height: VideoFullscreenPolicy.contentHeight(containerHeight: proxy.size.height, topInset: topInset), alignment: .top)
             .padding(.top, topInset)
+            // 竖屏记忆只认探针上报的本窗口样本：全局 keyWindow 兜底值（windowTopInset 初值）
+            // 可能是别的窗口，不能拿它播种记忆，否则外接屏真实 top=0 时会被别的窗口的 59 锁住。
             .onAppear {
-                if !landscape {
-                    portraitTopSafeInset = VideoFullscreenPolicy.rememberedPortraitInset(
-                        current: portraitTopSafeInset,
-                        reported: windowTop
-                    )
-                }
-            }
-            .onChange(of: windowTop) { inset in
-                if !landscape {
-                    portraitTopSafeInset = VideoFullscreenPolicy.rememberedPortraitInset(
-                        current: portraitTopSafeInset,
-                        reported: inset
-                    )
-                }
+                isLandscapeContainer = landscape
             }
             .onChange(of: landscape) { isLandscape in
+                isLandscapeContainer = isLandscape
                 if isLandscape, isPortraitFullscreen {
                     isPortraitFullscreen = false
                 }
@@ -102,6 +98,16 @@ struct VideoPlayerView: View {
         // 忽略顶部安全区必须加在 GeometryReader 本身：加在内层时容器仍从安全区下方起排，
         // padding 再加一次顶部留白，竖屏顶部会空出双倍高度的白边（#137 回归）。
         .ignoresSafeArea(.container, edges: .top)
+        // 本窗口探针：忽略安全区后这块背景与窗口等大，取到的就是窗口安全区。
+        .background(
+            WindowSafeAreaObserver { sample in
+                if abs(sample.top - windowTopInset) > 0.5 { windowTopInset = sample.top }
+                // 横屏样本不能写进竖屏记忆：否则旋转回竖屏的过渡期会按 0 留白，返回按钮压状态栏。
+                // 但换窗口的重置要照常生效：横屏时切到外接屏 / 多窗口重排，旧窗口的 59 不能带进新窗口。
+                portraitInsetMemory.record(sample, countsAsPortrait: !isLandscapeContainer)
+            }
+            .allowsHitTesting(false)
+        )
         .background(Color(uiColor: .systemBackground))
         .statusBarHidden(true)
         .navigationBarBackButtonHidden(true)
@@ -850,6 +856,62 @@ enum VideoPlayerLayoutMode: Equatable {
     var showsBottomEpisodeButton: Bool { self == .landscapeFullscreen }
 }
 
+/// 本窗口竖屏顶部安全区的记忆。
+///
+/// 必须把三种 0 分开：
+/// - 还没有本窗口的有效采样（没挂窗 / 尺寸为 0，探针根本不上报）→ 不动记忆；
+/// - 旋转过渡的临时 0（值刚变、还没稳定）→ 不动记忆，旋转回来仍按记住值留白；
+/// - 已稳定的本窗口真实 0（外接屏 / 分屏确实没有刘海）→ 采用，记忆归 0。
+///
+/// 换窗口（外接屏、iPad 多窗口重排）整体作废旧窗口记忆，旧窗口的 59 不会带到真实 top=0 的新窗口。
+struct WindowPortraitInsetMemory: Equatable {
+    /// 0 值需要在同一窗口连续保持这么久才认作真实 0。
+    /// 旋转过渡的临时 0 通常在几帧内就被新值覆盖；探针的复核上报间隔比这更长，稳定后必然满足。
+    static let stableZeroInterval: TimeInterval = 0.5
+
+    /// 记忆归属的窗口。
+    private(set) var windowID: ObjectIdentifier?
+    /// 已确认的竖屏顶部安全区。
+    private(set) var rememberedTop: CGFloat = 0
+    /// 待确认的 0 首次出现的时刻；nil 表示当前没有待确认的 0。
+    private(set) var zeroCandidateSince: TimeInterval?
+
+    /// 记录一次本窗口采样；返回 `rememberedTop` 是否变化。
+    ///
+    /// - Parameter countsAsPortrait: 本次采样是否代表竖屏布局。横屏样本不能写进竖屏记忆
+    ///   （否则旋转回竖屏的过渡期会按 0 留白），但**换窗口的重置必须无条件生效**：
+    ///   横屏时切到外接屏 / 多窗口重排，旧窗口的 59 不能带进新窗口。
+    @discardableResult
+    mutating func record(_ sample: WindowSafeAreaSample, countsAsPortrait: Bool = true) -> Bool {
+        let before = rememberedTop
+        // 换窗口才重置；暂时没挂窗（windowID 为 nil）不算换窗口，不能清掉记忆。
+        if let id = sample.windowID, id != windowID {
+            windowID = id
+            rememberedTop = 0
+            zeroCandidateSince = nil
+        }
+        // 横屏样本不改记忆、也不动 0 候选；还没有本窗口的有效采样同样不动记忆。
+        guard countsAsPortrait, sample.isAttached, sample.hasValidBounds else {
+            return rememberedTop != before
+        }
+        if sample.top > 0 {
+            // 非 0 直接采用：让被隐形导航栏撑大的旧值能回落。
+            zeroCandidateSince = nil
+            rememberedTop = sample.top
+        } else if let since = zeroCandidateSince {
+            // 同一窗口里 0 已经保持了足够久：认作真实 0。
+            if sample.timestamp - since >= Self.stableZeroInterval {
+                zeroCandidateSince = nil
+                rememberedTop = 0
+            }
+        } else {
+            // 0 刚出现：先记下时刻，旋转过渡的临时 0 不会立刻被采用。
+            zeroCandidateSince = sample.timestamp
+        }
+        return rememberedTop != before
+    }
+}
+
 enum VideoFullscreenPolicy {
     static func prefersPortraitFullscreen(videoSize: CGSize) -> Bool {
         videoSize.width > 0 && videoSize.height > videoSize.width
@@ -865,13 +927,6 @@ enum VideoFullscreenPolicy {
     static func topSafeInset(mode: VideoPlayerLayoutMode, reported: CGFloat, rememberedPortrait: CGFloat) -> CGFloat {
         if mode.isLandscape { return 0 }
         return max(reported, rememberedPortrait)
-    }
-
-    /// 记住的竖屏顶部安全区：只认窗口上报的非 0 值。
-    /// 0 是旋转过渡 / 窗口尚未挂载的残留，保留旧值兜底；非 0 直接采用，
-    /// 让被隐形导航栏撑大的旧值能回落，也避免换到更小安全区的环境（分屏、外接屏）后沿用历史最大值。
-    static func rememberedPortraitInset(current: CGFloat, reported: CGFloat) -> CGFloat {
-        reported > 0 ? reported : current
     }
 
     /// 内容高度：容器高只扣一次顶部留白，与 padding 相加后总高等于容器高。

@@ -2,1037 +2,56 @@ import Combine
 import SwiftUI
 import UIKit
 
-struct VideoDetailDetailPageContext {
-    let tab: VideoDetailContentTab
-    let layoutWidth: CGFloat
-    let topInset: CGFloat
-    let bottomInset: CGFloat
-    let minimumPlayerHeight: CGFloat
-    let standardHorizontalInset: CGFloat
-    let topContentPadding: CGFloat
-    let isActive: Bool
-    let mountsSecondaryContent: Bool
-    let contentRevision: Int
-    let tabSwipeDriver: VideoDetailTabSwipeDriver?
-    let contentTapGuard: VideoDetailContentTapGuard?
-    let sheetDriver: VideoDetailContentSheetDriver?
-    let showsBottomEdgeEffect: Bool
-    let showsTopEdgeEffect: Bool
-    let showsVerticalScrollIndicator: Bool
-    let usesSheetChrome: Bool
-    let scrollAdjustment: VideoDetailScrollAdjustment?
-    let onScrollOffsetChange: ((VideoDetailContentTab, CGFloat) -> Void)?
-    let onScrollPhaseChange: ((VideoDetailContentTab, ScrollPhase) -> Void)?
-}
+@MainActor final class VideoDetailRelatedVideoLifetime {
+    private(set) var videoID: String
+    private(set) var generation = UUID()
+    private(set) var preloadState = VideoDetailRelatedPreloadState()
 
-@MainActor struct VideoDetailDetailCellEnvironment {
-    let dependencies: AppDependencies
-    let libraryStore: LibraryStore
-    let sessionStore: SessionStore
-    let colorScheme: ColorScheme
-    let appContentColorScheme: ColorScheme?
-    let appThemeTintColor: Color
-    let appThemeTintFillColor: Color
-    let dynamicTypeSize: DynamicTypeSize
-    let actionButtonStyle: VideoDetailActionButtonStyle
-    let showsActionCounts: Bool
-    let videoCoverAspectRatio: VideoCoverAspectRatio
-    let standardHorizontalInset: CGFloat
-    let isDuoUnfoldedInnerDisplay: Bool
-    let markRelatedVideoNavigation: ((VideoItem) -> Void)?
-    let openVideo: ((VideoItem) -> Void)?
-    let prewarmVideoRoute: ((VideoItem) -> Void)?
-    let openAppURL: ((URL) -> Void)?
-    let openVideoOwnerRoute: ((VideoOwner) -> Void)?
-    let shouldAllowVideoRouteTap: (() -> Bool)?
-    let commentContentOwnerMID: Int?
+    init(videoID: String) { self.videoID = videoID }
 
-    init(
-        dependencies: AppDependencies, libraryStore: LibraryStore, sessionStore: SessionStore,
-        colorScheme: ColorScheme, appContentColorScheme: ColorScheme?, appThemeTintColor: Color,
-        appThemeTintFillColor: Color? = nil, dynamicTypeSize: DynamicTypeSize,
-        actionButtonStyle: VideoDetailActionButtonStyle, showsActionCounts: Bool,
-        videoCoverAspectRatio: VideoCoverAspectRatio, standardHorizontalInset: CGFloat,
-        isDuoUnfoldedInnerDisplay: Bool, markRelatedVideoNavigation: ((VideoItem) -> Void)?,
-        openVideo: ((VideoItem) -> Void)?, prewarmVideoRoute: ((VideoItem) -> Void)?,
-        openAppURL: ((URL) -> Void)?, openVideoOwnerRoute: ((VideoOwner) -> Void)?,
-        shouldAllowVideoRouteTap: (() -> Bool)?, commentContentOwnerMID: Int?
-    ) {
-        self.dependencies = dependencies
-        self.libraryStore = libraryStore
-        self.sessionStore = sessionStore
-        self.colorScheme = colorScheme
-        self.appContentColorScheme = appContentColorScheme
-        self.appThemeTintColor = appThemeTintColor
-        self.appThemeTintFillColor = appThemeTintFillColor ?? appThemeTintColor
-        self.dynamicTypeSize = dynamicTypeSize
-        self.actionButtonStyle = actionButtonStyle
-        self.showsActionCounts = showsActionCounts
-        self.videoCoverAspectRatio = videoCoverAspectRatio
-        self.standardHorizontalInset = standardHorizontalInset
-        self.isDuoUnfoldedInnerDisplay = isDuoUnfoldedInnerDisplay
-        self.markRelatedVideoNavigation = markRelatedVideoNavigation
-        self.openVideo = openVideo
-        self.prewarmVideoRoute = prewarmVideoRoute
-        self.openAppURL = openAppURL
-        self.openVideoOwnerRoute = openVideoOwnerRoute
-        self.shouldAllowVideoRouteTap = shouldAllowVideoRouteTap
-        self.commentContentOwnerMID = commentContentOwnerMID
+    func isCurrent(_ generation: UUID) -> Bool { self.generation == generation }
+
+    @discardableResult
+    func transition(to videoID: String) -> Bool {
+        guard self.videoID != videoID else { return false }
+        self.videoID = videoID
+        invalidate()
+        return true
+    }
+
+    func invalidate() {
+        generation = UUID()
+        // A cancelled preload may still write through its binding after a new video is mounted.
+        preloadState = VideoDetailRelatedPreloadState()
     }
 }
 
-@MainActor final class VideoDetailRelatedPreloadState {
-    var preloadedVideoIDs = Set<String>()
-    func reset() { preloadedVideoIDs.removeAll() }
-}
+@MainActor final class RelatedImagePrefetchTasks {
+    private var tasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
 
-extension View {
-    fileprivate func applyingDetailCellEnvironment(_ env: VideoDetailDetailCellEnvironment) -> some View {
-        self.environmentObject(env.dependencies)
-            .environmentObject(env.libraryStore)
-            .environmentObject(env.sessionStore)
-            .environment(\.colorScheme, env.appContentColorScheme ?? env.colorScheme)
-            .environment(\.appContentColorScheme, env.appContentColorScheme)
-            .environment(\.appThemeTintColor, env.appThemeTintColor)
-            .environment(\.appThemeTintFillColor, env.appThemeTintFillColor)
-            .environment(\.dynamicTypeSize, env.dynamicTypeSize)
-            .environment(\.videoDetailActionButtonStyle, env.actionButtonStyle)
-            .environment(\.showsVideoDetailActionCounts, env.showsActionCounts)
-            .environment(\.videoCoverAspectRatio, env.videoCoverAspectRatio)
-            .environment(\.videoDetailStandardHorizontalInset, env.standardHorizontalInset)
-            .environment(\.isDuoUnfoldedInnerDisplay, env.isDuoUnfoldedInnerDisplay)
-            .environment(\.markRelatedVideoNavigation, env.markRelatedVideoNavigation)
-            .environment(\.openVideoAction, env.openVideo)
-            .environment(\.prewarmVideoRouteAction, env.prewarmVideoRoute)
-            .environment(\.openAppURLAction, env.openAppURL)
-            .environment(\.openVideoOwnerRouteAction, env.openVideoOwnerRoute)
-            .environment(\.shouldAllowVideoRouteTap, env.shouldAllowVideoRouteTap)
-            .environment(\.commentContentOwnerMID, env.commentContentOwnerMID)
-    }
-}
+    func contains(_ id: String) -> Bool { tasks[id] != nil }
 
-nonisolated enum VideoDetailSummaryBlockID: Int, Hashable, Sendable {
-    case primary = 0
-    case info = 1
-    case actions = 2
-    case expandedDescription = 3
-    case ugcSeason = 4
-    case pageMenu = 5
-}
-
-nonisolated enum VideoDetailSummarySpacingPolicy {
-    static let titleToMetadata: CGFloat = 6
-    static let metadataToInlineDescription: CGFloat = 10
-    static let infoToActions: CGFloat = 16
-    static let actionsToDescription: CGFloat = 16
-    static let overviewToCard: CGFloat = 18
-    static let cardToCard: CGFloat = 12
-    static let noticeTopSpacing: CGFloat = 12
-    static let defaultBlockSpacing: CGFloat = PlaybackDetailContentMetrics.spacing
-
-    static func spacing(
-        after previous: VideoDetailSummaryBlockID,
-        before next: VideoDetailSummaryBlockID
-    ) -> CGFloat {
-        switch (previous, next) {
-        case (.info, .actions):
-            return infoToActions
-        case (.actions, .expandedDescription):
-            return actionsToDescription
-        case (_, .ugcSeason), (_, .pageMenu):
-            return (previous == .ugcSeason || previous == .pageMenu) ? cardToCard : overviewToCard
-        default:
-            return defaultBlockSpacing
-        }
-    }
-}
-
-struct VideoDetailSummaryBlock {
-    let id: VideoDetailSummaryBlockID
-    let estimatedHeight: CGFloat
-    let content: AnyView
-    let nativeInfo: VideoDetailNativeInfoSpec?
-    let nativeActions: VideoDetailNativeActionsSpec?
-    let nativeCompactEntry: VideoDetailNativeCompactEntrySpec?
-    let contentSignature: String?
-    init(
-        id: VideoDetailSummaryBlockID, estimatedHeight: CGFloat, content: AnyView,
-        nativeInfo: VideoDetailNativeInfoSpec? = nil,
-        nativeActions: VideoDetailNativeActionsSpec? = nil,
-        nativeCompactEntry: VideoDetailNativeCompactEntrySpec? = nil,
-        contentSignature: String? = nil
-    ) {
-        self.id = id
-        self.estimatedHeight = estimatedHeight
-        self.content = content
-        self.nativeInfo = nativeInfo
-        self.nativeActions = nativeActions
-        self.nativeCompactEntry = nativeCompactEntry
-        self.contentSignature = contentSignature
-    }
-}
-
-@MainActor enum VideoDetailSummaryBlockBuilder {
-    static func makeBlocks(
-        viewModel: VideoDetailViewModel, detail: VideoItem, layoutWidth: CGFloat,
-        standardHorizontalInset: CGFloat, runtimeSettings: VideoDetailRuntimeSettingsSnapshot,
-        onShowNetworkDiagnostics: @escaping () -> Void, onShowFavoriteFolders: @escaping () -> Void,
-        onShowCoinPicker: @escaping () -> Void, onOpenDanmakuComposer: (() -> Void)? = nil
-    ) -> [VideoDetailSummaryBlock] {
-        let inset = PlaybackDetailContentMetrics.horizontalPadding(for: standardHorizontalInset)
-        let contentWidth = PlaybackDetailContentMetrics.contentWidth(for: layoutWidth, horizontalInset: inset)
-        if detail.isPGCEpisode {
-            let pgcView = AnyView(
-                VideoDetailPgcEpisodeSection(
-                    detail: detail, api: viewModel.api,
-                    defaultExpandDescription: runtimeSettings.defaultExpandDescriptionEnabled,
-                    watchedProgressLookup: { [weak viewModel] bvid, duration in
-                        viewModel?.api.libraryStore.localCompletionRatio(for: bvid, fallbackDuration: duration)
-                    },
-                    selectEpisode: { [weak viewModel] in viewModel?.selectPgcEpisode($0) }
-                ) {
-                    VideoDetailSummaryCard(
-                        viewModel: viewModel, contentWidth: contentWidth,
-                        showsNetworkDiagnosticsButton: runtimeSettings.showsNetworkDiagnosticsButton,
-                        showsVideoInfo: false,
-                        defaultExpandDescription: runtimeSettings.defaultExpandDescriptionEnabled,
-                        onShowNetworkDiagnostics: onShowNetworkDiagnostics,
-                        onShowFavoriteFolders: onShowFavoriteFolders, onShowCoinPicker: onShowCoinPicker,
-                        onOpenDanmakuComposer: onOpenDanmakuComposer)
-                }
-                .padding(.horizontal, inset)
-                .frame(width: layoutWidth, alignment: .leading)
-                .accessibilityIdentifier("video.detail.summary"))
-            return [VideoDetailSummaryBlock(id: .primary, estimatedHeight: 240, content: pgcView)]
-        }
-
-        let nativeInfoSpec = VideoDetailNativeInfoSpec(
-            descriptionStore: viewModel.descriptionRenderStore,
-            defaultExpanded: runtimeSettings.defaultExpandDescriptionEnabled,
-            commentTimestampJumpContext: viewModel.commentTimestampJumpContext)
-        let nativeActionsSpec = VideoDetailNativeActionsSpec(
-            descriptionStore: viewModel.descriptionRenderStore,
-            interactionStore: viewModel.interactionRenderStore,
-            placeholderStore: viewModel.playbackRenderStore.placeholderStore,
-            aid: detail.aid,
-            showsNetworkDiagnosticsButton: runtimeSettings.showsNetworkDiagnosticsButton,
-            onFollow: { [weak viewModel] in
-                Haptics.light()
-                Task { [weak viewModel] in if await viewModel?.toggleFollow() == true { Haptics.success() } }
-            },
-            onLike: { [weak viewModel] in
-                Haptics.light()
-                Task { [weak viewModel] in if await viewModel?.toggleLike() == true { Haptics.success() } }
-            },
-            onCoin: {
-                Haptics.medium()
-                onShowCoinPicker()
-            },
-            onFavorite: {
-                Haptics.light()
-                onShowFavoriteFolders()
-            },
-            onTripleAction: { [weak viewModel] in
-                Haptics.medium()
-                Task { [weak viewModel] in
-                    if await viewModel?.performTripleAction() == true { Haptics.success() }
-                }
-            },
-            onOpenDanmakuComposer: onOpenDanmakuComposer,
-            onShowNetworkDiagnostics: onShowNetworkDiagnostics,
-            onRetryPlayURL: { [weak viewModel] in Task { [weak viewModel] in await viewModel?.retryPlayURL() } },
-            onNoticeMessage: { [weak viewModel] message in
-                viewModel?.interactionMessage = message
-            })
-        var blocks: [VideoDetailSummaryBlock] = [
-            VideoDetailSummaryBlock(
-                id: .info, estimatedHeight: 92, content: AnyView(EmptyView()), nativeInfo: nativeInfoSpec),
-            VideoDetailSummaryBlock(
-                id: .actions, estimatedHeight: VideoDetailActionStrip.Metrics.rowHeight,
-                content: AnyView(EmptyView()), nativeActions: nativeActionsSpec),
-        ]
-        if runtimeSettings.defaultExpandDescriptionEnabled {
-            blocks.append(
-                VideoDetailSummaryBlock(
-                    id: .expandedDescription, estimatedHeight: 44, content: AnyView(EmptyView()),
-                    nativeInfo: nativeInfoSpec))
-        }
-
-        if detail.prefersPGCPlaceholder {
-            blocks.append(
-                VideoDetailSummaryBlock(
-                    id: .ugcSeason, estimatedHeight: 74,
-                    content: AnyView(
-                        VideoDetailCompactEpisodePlaceholderCard()
-                            .padding(.horizontal, inset)
-                            .frame(width: layoutWidth, alignment: .leading)),
-                    contentSignature: "pgcPlaceholder:\(Int(contentWidth.rounded()))"))
-        } else {
-            if let season = detail.ugcSeason, season.episodes.count > 1 {
-                let built = VideoDetailSelectionDataCache.ugcSeasonEntryData(season: season, detail: detail)
-                let resolvedTitle = season.displayTitle ?? "全部合集"
-                let seasonSpec = VideoDetailNativeCompactEntrySpec(
-                    sectionTitle: "合集", sheetTitle: resolvedTitle, countUnit: "集",
-                    collectionTitle: season.displayTitle, items: built.items, sections: built.sections,
-                    sheetItemsProvider: { [weak viewModel] in
-                        VideoDetailUgcSeasonSection.buildSelectionData(
-                            season: season, detail: detail,
-                            watchedProgressLookup: { bvid, duration in
-                                viewModel?.api.libraryStore.localCompletionRatio(for: bvid, fallbackDuration: duration)
-                            }
-                        ).items
-                    },
-                    accessibilityIdentifier: "video.detail.seasonMenu.compact",
-                    selectItem: { [weak viewModel] item in
-                        if let video = item.selectVideo { viewModel?.selectUgcSeasonEpisode(video) }
-                    })
-                blocks.append(
-                    VideoDetailSummaryBlock(
-                        id: .ugcSeason, estimatedHeight: 72, content: AnyView(EmptyView()),
-                        nativeCompactEntry: seasonSpec))
+    @discardableResult
+    func start(_ id: String, load: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
+        guard !contains(id) else { return nil }
+        let token = UUID()
+        let task = Task(priority: .utility) { [weak self] in
+            defer {
+                // Cancellation can already have released this ID for a new load.
+                if self?.tasks[id]?.token == token { self?.tasks[id] = nil }
             }
-            let pageStore = viewModel.playbackRenderStore.pageSelectorStore
-            if pageStore.shouldShowPageSelector {
-                let items = VideoDetailSelectionDataCache.pageItems(
-                    pages: pageStore.pages, selectedCID: pageStore.selectedCID,
-                    fallbackCoverURL: pageStore.coverDisplay?.sourceCoverURL?.absoluteString)
-                let pageSpec = VideoDetailNativeCompactEntrySpec(
-                    sectionTitle: "分P", sheetTitle: "全部分P", countUnit: "P",
-                    items: items, accessibilityIdentifier: "video.detail.pageMenu.compact",
-                    pageSelectorStore: pageStore,
-                    selectItem: { [weak viewModel, weak pageStore] item in
-                        if let page = pageStore?.pages.first(where: { $0.cid == item.id }) {
-                            viewModel?.selectPage(page)
-                        }
-                    })
-                blocks.append(
-                    VideoDetailSummaryBlock(
-                        id: .pageMenu, estimatedHeight: 72, content: AnyView(EmptyView()),
-                        nativeCompactEntry: pageSpec))
-            }
+            guard !Task.isCancelled else { return }
+            await load()
         }
-        return blocks
-    }
-}
-
-@MainActor struct VideoDetailDetailUIKitPage: View {
-    @EnvironmentObject private var dependencies: AppDependencies
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.appContentColorScheme) private var appContentColorScheme
-    @Environment(\.appThemeTintColor) private var appThemeTintColor
-    @Environment(\.appThemeTintFillColor) private var appThemeTintFillColor
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.videoDetailActionButtonStyle) private var actionButtonStyle
-    @Environment(\.showsVideoDetailActionCounts) private var showsActionCounts
-    @Environment(\.videoCoverAspectRatio) private var videoCoverAspectRatio
-    @Environment(\.isDuoUnfoldedInnerDisplay) private var isDuoUnfoldedInnerDisplay
-    @Environment(\.markRelatedVideoNavigation) private var markRelatedVideoNavigation
-    @Environment(\.openVideoAction) private var openVideo
-    @Environment(\.prewarmVideoRouteAction) private var prewarmVideoRoute
-    @Environment(\.openAppURLAction) private var openAppURL
-    @Environment(\.openVideoOwnerRouteAction) private var openVideoOwnerRoute
-    @Environment(\.shouldAllowVideoRouteTap) private var shouldAllowVideoRouteTap
-    @Environment(\.videoDetailSplitColumnOverlay) private var splitOverlay
-    @Environment(\.appVideoSheetContext) private var videoSheetContext
-    let viewModel: VideoDetailViewModel
-    let runtimeSettings: VideoDetailRuntimeSettingsSnapshot
-    let summaryBlocks: [VideoDetailSummaryBlock]
-    let context: VideoDetailDetailPageContext
-    let retryRelated: () async -> Void
-    @State private var presentedSelectionSheet: VideoDetailNativeSelectionSheetPayload?
-    var body: some View {
-        let cellEnvironment = VideoDetailDetailCellEnvironment(
-            dependencies: dependencies, libraryStore: dependencies.libraryStore, sessionStore: dependencies.sessionStore,
-            colorScheme: colorScheme, appContentColorScheme: appContentColorScheme, appThemeTintColor: appThemeTintColor,
-            appThemeTintFillColor: appThemeTintFillColor,
-            dynamicTypeSize: dynamicTypeSize, actionButtonStyle: actionButtonStyle, showsActionCounts: showsActionCounts,
-            videoCoverAspectRatio: videoCoverAspectRatio, standardHorizontalInset: context.standardHorizontalInset,
-            isDuoUnfoldedInnerDisplay: isDuoUnfoldedInnerDisplay,
-            markRelatedVideoNavigation: markRelatedVideoNavigation, openVideo: openVideo,
-            prewarmVideoRoute: prewarmVideoRoute, openAppURL: openAppURL, openVideoOwnerRoute: openVideoOwnerRoute,
-            shouldAllowVideoRouteTap: shouldAllowVideoRouteTap, commentContentOwnerMID: viewModel.detail.owner?.mid)
-        let sheetContext = splitOverlay?.videoSheetContext ?? videoSheetContext
-        VideoDetailDetailCollectionViewHost(
-            store: viewModel.relatedRenderStore, detailBVID: viewModel.detail.bvid,
-            usesPGCPlaceholderPresentation: viewModel.detail.usesPGCPlaceholderPresentation,
-            runtimeSettings: runtimeSettings, summaryBlocks: summaryBlocks, cellEnvironment: cellEnvironment,
-            context: context, retryRelated: retryRelated,
-            onPresentSelectionSheet: { presentedSelectionSheet = $0 }
-        )
-        .appFullWidthVideoSheet(
-            item: $presentedSelectionSheet,
-            context: sheetContext,
-            kind: .mediumOrLarge,
-            anchorsToSplitPlayerColumn: true,
-            splitSelectionItemCount: { $0.items.count }
-        ) { payload in
-            VideoDetailCompactSelectionSheet(
-                sectionTitle: payload.sheetTitle,
-                searchCategoryTitle: payload.sectionTitle,
-                items: payload.items,
-                sections: payload.sections,
-                selectItem: payload.selectItem)
-        }
-    }
-}
-
-@MainActor final class VideoDetailDetailCollectionView: UICollectionView {
-    var onLayout: (() -> Void)?
-    var enforcesVerticalPanPolicy = true
-    private var lastLayoutBoundsSize: CGSize = .zero
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if bounds.size != lastLayoutBoundsSize {
-            lastLayoutBoundsSize = bounds.size
-            onLayout?()
-        }
-    }
-    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if enforcesVerticalPanPolicy, gestureRecognizer === panGestureRecognizer,
-            !VideoDetailContentSheetPolicy.shouldBeginVerticalPan(
-                velocity: panGestureRecognizer.velocity(in: self),
-                translation: panGestureRecognizer.translation(in: self))
-        {
-            return false
-        }
-        return super.gestureRecognizerShouldBegin(gestureRecognizer)
-    }
-    nonisolated static func shouldStopDecelerationOnTouch(
-        contentOffsetY: CGFloat, minOffsetY: CGFloat, maxOffsetY: CGFloat, isDecelerating: Bool
-    ) -> Bool {
-        guard isDecelerating else { return false }
-        return contentOffsetY >= minOffsetY && contentOffsetY <= maxOffsetY
-    }
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesBegan(touches, with: event)
-        let minY = -adjustedContentInset.top
-        let maxY = max(minY, contentSize.height + adjustedContentInset.bottom - bounds.height)
-        guard Self.shouldStopDecelerationOnTouch(
-            contentOffsetY: contentOffset.y, minOffsetY: minY, maxOffsetY: maxY, isDecelerating: isDecelerating)
-        else { return }
-        setContentOffset(contentOffset, animated: false)
-    }
-}
-
-@MainActor final class VideoDetailDetailCollectionContainerView: UIView {
-    let usesSheetChrome: Bool
-    let sheetChrome = VideoDetailNestedSheetChrome()
-    let slideView = UIView()
-    let collectionView: VideoDetailDetailCollectionView
-    let touchTravelObserver: VideoDetailTouchTravelObserverGestureRecognizer
-    init(
-        collectionView: VideoDetailDetailCollectionView, usesSheetChrome: Bool,
-        contentTapGuard: VideoDetailContentTapGuard? = nil
-    ) {
-        self.usesSheetChrome = usesSheetChrome
-        self.collectionView = collectionView
-        self.touchTravelObserver = VideoDetailTouchTravelObserverGestureRecognizer(tapGuard: contentTapGuard)
-        super.init(frame: .zero)
-        backgroundColor = .clear
-        isOpaque = false
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
-        if usesSheetChrome {
-            slideView.backgroundColor = UIColor(VideoDetailTheme.background)
-            slideView.addGestureRecognizer(touchTravelObserver)
-            sheetChrome.install(in: self, wrapping: slideView, innerScrollView: collectionView)
-            slideView.addSubview(collectionView)
-            NSLayoutConstraint.activate([
-                collectionView.leadingAnchor.constraint(equalTo: slideView.leadingAnchor),
-                collectionView.trailingAnchor.constraint(equalTo: slideView.trailingAnchor),
-                collectionView.topAnchor.constraint(equalTo: slideView.topAnchor),
-                collectionView.bottomAnchor.constraint(equalTo: slideView.bottomAnchor),
-            ])
-        } else {
-            addSubview(collectionView)
-            NSLayoutConstraint.activate([
-                collectionView.leadingAnchor.constraint(equalTo: leadingAnchor),
-                collectionView.trailingAnchor.constraint(equalTo: trailingAnchor),
-                collectionView.topAnchor.constraint(equalTo: topAnchor),
-                collectionView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ])
-        }
-    }
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if usesSheetChrome { sheetChrome.layoutDidChange(bounds: bounds) }
-    }
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        if usesSheetChrome {
-            guard !slideView.isHidden, slideView.isUserInteractionEnabled else { return nil }
-        }
-        return super.hitTest(point, with: event)
-    }
-}
-
-@MainActor final class VideoDetailHostingCollectionViewCell<Root: View>: UICollectionViewCell {
-    private var hostingController: UIHostingController<Root>?
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        contentView.backgroundColor = .clear
-    }
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    func configure(rootView: Root, tracksIntrinsicContentSize: Bool = false) {
-        let targetOptions: UIHostingControllerSizingOptions = tracksIntrinsicContentSize ? [.intrinsicContentSize] : []
-        if let hostingController {
-            if hostingController.sizingOptions != targetOptions {
-                hostingController.sizingOptions = targetOptions
-            }
-            hostingController.rootView = rootView
-            if tracksIntrinsicContentSize {
-                hostingController.view.invalidateIntrinsicContentSize()
-            }
-            hostingController.view.setNeedsLayout()
-            return
-        }
-        let controller = UIHostingController(rootView: rootView)
-        controller.sizingOptions = targetOptions
-        controller.safeAreaRegions = []
-        controller.view.backgroundColor = .clear
-        controller.view.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(controller.view)
-        NSLayoutConstraint.activate([
-            controller.view.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            controller.view.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            controller.view.topAnchor.constraint(equalTo: contentView.topAnchor),
-            controller.view.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-        ])
-        hostingController = controller
-    }
-}
-
-private typealias VideoDetailAnyCollectionCell = VideoDetailHostingCollectionViewCell<AnyView>
-
-private func monospacedDigitUIFont(from font: UIFont) -> UIFont {
-    let descriptor = font.fontDescriptor.addingAttributes([
-        .featureSettings: [
-            [
-                UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
-                UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
-            ]
-        ]
-    ])
-    return UIFont(descriptor: descriptor, size: font.pointSize)
-}
-
-@MainActor final class VideoDetailSummaryCollectionViewCell: UICollectionViewCell {
-    private var hostingController: UIHostingController<AnyView>?
-    private var measuredContentHeight: CGFloat = 0
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        clipsToBounds = false
-        contentView.backgroundColor = .clear
-        contentView.clipsToBounds = false
-    }
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        syncHostedFrameWithoutAnimation()
-    }
-    private func syncHostedFrameWithoutAnimation() {
-        guard let hostedView = hostingController?.view else { return }
-        let width = contentView.bounds.width
-        let height = max(measuredContentHeight, contentView.bounds.height)
-        let targetFrame = CGRect(x: 0, y: 0, width: width, height: height)
-        guard hostedView.frame != targetFrame else { return }
-        UIView.performWithoutAnimation {
-            hostedView.frame = targetFrame
-            hostedView.layoutIfNeeded()
-        }
-    }
-    func configure(rootView: AnyView, onMeasuredHeightChange: @escaping (CGFloat) -> Void) {
-        let measuredRoot = AnyView(
-            rootView
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    ceil(proxy.size.height)
-                } action: { [weak self] _, newHeight in
-                    guard newHeight.isFinite, newHeight > 1 else { return }
-                    self?.measuredContentHeight = newHeight
-                    self?.syncHostedFrameWithoutAnimation()
-                    onMeasuredHeightChange(newHeight)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
-        if let hostingController {
-            hostingController.rootView = measuredRoot
-            syncHostedFrameWithoutAnimation()
-            return
-        }
-        let controller = UIHostingController(rootView: measuredRoot)
-        controller.sizingOptions = []
-        controller.safeAreaRegions = []
-        controller.view.backgroundColor = .clear
-        controller.view.clipsToBounds = false
-        controller.view.translatesAutoresizingMaskIntoConstraints = true
-        contentView.addSubview(controller.view)
-        hostingController = controller
-        syncHostedFrameWithoutAnimation()
-    }
-}
-
-private struct VideoDetailRelatedTypographyCache {
-    let contentSizeCategory: UIContentSizeCategory
-    let headerFont: UIFont
-    let titleFont: UIFont
-    let authorFont: UIFont
-    let statsFont: UIFont
-    let badgeFont: UIFont
-    let titleMaxTwoLineHeight: CGFloat
-    let authorLineHeight: CGFloat
-    let statsLineHeight: CGFloat
-    let textColumnHeight: CGFloat
-
-    init(contentSizeCategory: UIContentSizeCategory) {
-        self.contentSizeCategory = contentSizeCategory
-        let traits = UITraitCollection(preferredContentSizeCategory: contentSizeCategory)
-        let baseHeader = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits)
-        headerFont = UIFont.systemFont(ofSize: baseHeader.pointSize, weight: .semibold)
-        titleFont = AppTypography.Role.relatedVideoTitle.uiFont(contentSizeCategory: contentSizeCategory)
-        authorFont = AppTypography.Role.compactAuthor.uiFont(contentSizeCategory: contentSizeCategory)
-        statsFont = monospacedDigitUIFont(
-            from: AppTypography.Role.commentMeta.uiFont(contentSizeCategory: contentSizeCategory))
-        badgeFont = monospacedDigitUIFont(
-            from: AppTypography.Role.badge.uiFont(contentSizeCategory: contentSizeCategory))
-        titleMaxTwoLineHeight = ceil(titleFont.lineHeight * 2)
-        authorLineHeight = ceil(authorFont.lineHeight)
-        statsLineHeight = ceil(statsFont.lineHeight)
-        let titleMinBlock = max(VideoDetailRelatedStyle.rowTitleMinHeight, titleMaxTwoLineHeight)
-        textColumnHeight = titleMinBlock + 5 + authorLineHeight + 5 + statsLineHeight
-    }
-}
-
-private let videoDetailRelatedPlaceholderFillColor = UIColor(Color(.tertiarySystemFill).opacity(0.64))
-
-private struct VideoDetailRelatedPreparedRow {
-    let item: VideoDetailRelatedDisplayItem
-    let statsText: String
-    let durationText: String
-    let hasDuration: Bool
-    let primaryURL: URL?
-    let fallbackURL: URL?
-    let targetPixelSize: Int
-    let requestKey: String
-    let titleHeight: CGFloat
-    let durationBadgeWidth: CGFloat
-    let durationBadgeHeight: CGFloat
-}
-
-@MainActor final class VideoDetailRelatedHeaderCollectionViewCell: UICollectionViewCell {
-    private let dividerView = UIView()
-    private let titleLabel = UILabel()
-    private let indicator = UIActivityIndicatorView(style: .medium)
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        let bg = UIColor(VideoDetailTheme.background)
-        backgroundColor = bg
-        contentView.backgroundColor = bg
-
-        dividerView.backgroundColor = .separator
-        contentView.addSubview(dividerView)
-
-        titleLabel.text = "相关推荐"
-        titleLabel.textColor = .label
-        titleLabel.backgroundColor = bg
-        titleLabel.isOpaque = true
-        titleLabel.numberOfLines = 1
-        contentView.addSubview(titleLabel)
-
-        indicator.color = .secondaryLabel
-        indicator.hidesWhenStopped = true
-        indicator.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
-        contentView.addSubview(indicator)
+        tasks[id] = (token, task)
+        return task
     }
 
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func cancel(_ id: String) { tasks.removeValue(forKey: id)?.task.cancel() }
 
-    func configure(isLoading: Bool, font: UIFont) {
-        if titleLabel.font != font { titleLabel.font = font }
-        if isLoading {
-            if !indicator.isAnimating { indicator.startAnimating() }
-        } else {
-            if indicator.isAnimating { indicator.stopAnimating() }
-        }
-        setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let bounds = contentView.bounds
-        let hairline = 1 / max(traitCollection.displayScale, 2)
-        dividerView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: hairline)
-
-        let titleY = hairline + VideoDetailRelatedStyle.headerTopPadding
-        let titleHeight = ceil(titleLabel.font.lineHeight)
-        let indicatorSize: CGFloat = 18
-        let trailingReserve: CGFloat = indicator.isAnimating ? (indicatorSize + VideoDetailRelatedStyle.headerSpacing) : 0
-        titleLabel.frame = CGRect(
-            x: 0, y: titleY, width: max(bounds.width - trailingReserve, 1), height: titleHeight)
-        indicator.center = CGPoint(x: bounds.width - indicatorSize * 0.5, y: titleY + titleHeight * 0.5)
-    }
-}
-
-@MainActor final class VideoDetailRelatedNativeCollectionViewCell: UICollectionViewCell {
-    private let coverImageView = UIImageView()
-    private let durationBadgeBackground = UIView()
-    private let durationLabel = UILabel()
-    private let titleLabel = UILabel()
-    private let authorLabel = UILabel()
-    private let statsLabel = UILabel()
-    private let dividerView = UIView()
-
-    private var coverSize: CGSize = CGSize(width: 148, height: 83)
-    private var dividerLeadingPadding: CGFloat = 160
-    private var showsDivider = false
-    private var precomputedTitleHeight: CGFloat = 36
-    private var durationBadgeWidth: CGFloat = 0
-    private var durationBadgeHeight: CGFloat = 0
-    private var authorLineHeight: CGFloat = 16
-    private var statsLineHeight: CGFloat = 15
-    private var currentImageKey: String?
-    private var imageLoadTask: Task<Void, Never>?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        let bg = UIColor(VideoDetailTheme.background)
-        backgroundColor = bg
-        contentView.backgroundColor = bg
-
-        coverImageView.backgroundColor = videoDetailRelatedPlaceholderFillColor
-        coverImageView.layer.cornerRadius = VideoDetailRelatedStyle.coverCornerRadius
-        coverImageView.layer.cornerCurve = .continuous
-        coverImageView.contentMode = .scaleAspectFill
-        coverImageView.clipsToBounds = true
-        contentView.addSubview(coverImageView)
-
-        durationBadgeBackground.backgroundColor = UIColor.black.withAlphaComponent(0.68)
-        durationBadgeBackground.layer.cornerRadius = 5
-        durationBadgeBackground.layer.cornerCurve = .continuous
-        durationBadgeBackground.clipsToBounds = true
-        contentView.addSubview(durationBadgeBackground)
-
-        durationLabel.textColor = .white
-        durationLabel.textAlignment = .center
-        durationLabel.numberOfLines = 1
-        durationBadgeBackground.addSubview(durationLabel)
-
-        titleLabel.textColor = .label
-        titleLabel.backgroundColor = bg
-        titleLabel.isOpaque = true
-        titleLabel.numberOfLines = 2
-        titleLabel.lineBreakMode = .byTruncatingTail
-        contentView.addSubview(titleLabel)
-
-        authorLabel.textColor = UIColor(CommentPalette.previewAuthorName)
-        authorLabel.backgroundColor = bg
-        authorLabel.isOpaque = true
-        authorLabel.numberOfLines = 1
-        authorLabel.lineBreakMode = .byTruncatingTail
-        contentView.addSubview(authorLabel)
-
-        statsLabel.textColor = UIColor(CommentPalette.secondaryMeta)
-        statsLabel.backgroundColor = bg
-        statsLabel.isOpaque = true
-        statsLabel.numberOfLines = 1
-        statsLabel.lineBreakMode = .byTruncatingTail
-        contentView.addSubview(statsLabel)
-
-        dividerView.backgroundColor = .separator
-        contentView.addSubview(dividerView)
-
-        isAccessibilityElement = true
-        accessibilityTraits = .button
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        imageLoadTask?.cancel()
-        imageLoadTask = nil
-        currentImageKey = nil
-        coverImageView.image = nil
-        contentView.alpha = 1
-    }
-
-    override var isHighlighted: Bool {
-        didSet {
-            contentView.alpha = isHighlighted ? 0.72 : 1
-        }
-    }
-
-    fileprivate func configure(
-        prepared: VideoDetailRelatedPreparedRow, layout: VideoDetailRelatedListLayout, showsDivider: Bool,
-        typography: VideoDetailRelatedTypographyCache, displayScale: CGFloat
-    ) {
-        self.coverSize = layout.coverSize
-        self.dividerLeadingPadding = layout.dividerLeadingPadding
-        self.showsDivider = showsDivider
-        self.precomputedTitleHeight = prepared.titleHeight
-        self.durationBadgeWidth = prepared.durationBadgeWidth
-        self.durationBadgeHeight = prepared.durationBadgeHeight
-        self.authorLineHeight = typography.authorLineHeight
-        self.statsLineHeight = typography.statsLineHeight
-
-        let display = prepared.item.display
-        if titleLabel.font != typography.titleFont { titleLabel.font = typography.titleFont }
-        if titleLabel.text != display.title { titleLabel.text = display.title }
-
-        if authorLabel.font != typography.authorFont { authorLabel.font = typography.authorFont }
-        if authorLabel.text != display.authorName { authorLabel.text = display.authorName }
-
-        if statsLabel.font != typography.statsFont { statsLabel.font = typography.statsFont }
-        if statsLabel.text != prepared.statsText { statsLabel.text = prepared.statsText }
-        statsLabel.isHidden = prepared.statsText.isEmpty
-
-        durationBadgeBackground.isHidden = !prepared.hasDuration
-        if prepared.hasDuration {
-            if durationLabel.font != typography.badgeFont { durationLabel.font = typography.badgeFont }
-            if durationLabel.text != prepared.durationText { durationLabel.text = prepared.durationText }
-        }
-
-        dividerView.isHidden = !showsDivider
-        accessibilityLabel = display.accessibilitySummary
-
-        if currentImageKey != prepared.requestKey {
-            imageLoadTask?.cancel()
-            imageLoadTask = nil
-            currentImageKey = prepared.requestKey
-
-            let memoryStore = RemoteImageDecodedMemoryStore.shared
-            let primaryURL = prepared.primaryURL
-            let fallbackURL = prepared.fallbackURL
-            let targetPixelSize = prepared.targetPixelSize
-            let syncCached =
-                primaryURL.flatMap {
-                    memoryStore.image(for: $0, scale: displayScale, targetPixelSize: targetPixelSize)
-                }
-                ?? fallbackURL.flatMap {
-                    memoryStore.image(for: $0, scale: displayScale, targetPixelSize: targetPixelSize)
-                }
-            if let syncCached {
-                coverImageView.image = syncCached
-            } else {
-                coverImageView.image = nil
-                if let url = primaryURL ?? fallbackURL {
-                    let expectedKey = prepared.requestKey
-                    imageLoadTask = Task { [weak self] in
-                        let loaded = await RemoteImageCache.shared.load(
-                            url: url, scale: displayScale, targetPixelSize: targetPixelSize, priority: .visible)
-                        let resolved: UIImage?
-                        if let loaded {
-                            resolved = loaded
-                        } else if let fallbackURL, fallbackURL != url, !Task.isCancelled {
-                            resolved = await RemoteImageCache.shared.load(
-                                url: fallbackURL, scale: displayScale, targetPixelSize: targetPixelSize,
-                                priority: .visible)
-                        } else {
-                            resolved = nil
-                        }
-                        guard let self, !Task.isCancelled, self.currentImageKey == expectedKey else { return }
-                        if let resolved {
-                            self.coverImageView.image = resolved
-                        }
-                    }
-                }
-            }
-        }
-
-        setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let bounds = contentView.bounds
-        let topPad = VideoDetailRelatedStyle.rowVerticalPadding
-        let coverFrame = CGRect(x: 0, y: topPad, width: coverSize.width, height: coverSize.height)
-        coverImageView.frame = coverFrame
-
-        if !durationBadgeBackground.isHidden {
-            let badgeW = durationBadgeWidth
-            let badgeH = durationBadgeHeight
-            durationBadgeBackground.frame = CGRect(
-                x: coverFrame.maxX - badgeW - 7,
-                y: coverFrame.maxY - badgeH - 7,
-                width: badgeW, height: badgeH)
-            durationLabel.frame = durationBadgeBackground.bounds.insetBy(dx: 5, dy: 2)
-        }
-
-        let textX = coverFrame.maxX + 12
-        let textWidth = max(bounds.width - textX, 1)
-        titleLabel.frame = CGRect(x: textX, y: topPad, width: textWidth, height: precomputedTitleHeight)
-
-        let bottomAnchor = max(coverFrame.maxY, bounds.height - topPad - (showsDivider ? 1 : 0))
-
-        if statsLabel.isHidden {
-            authorLabel.frame = CGRect(
-                x: textX, y: bottomAnchor - authorLineHeight, width: textWidth, height: authorLineHeight)
-        } else {
-            let statsY = bottomAnchor - statsLineHeight
-            statsLabel.frame = CGRect(x: textX, y: statsY, width: textWidth, height: statsLineHeight)
-            let authorY = statsY - 5 - authorLineHeight
-            authorLabel.frame = CGRect(x: textX, y: authorY, width: textWidth, height: authorLineHeight)
-        }
-
-        if showsDivider {
-            let hairline = 1 / max(traitCollection.displayScale, 2)
-            dividerView.frame = CGRect(
-                x: dividerLeadingPadding, y: bounds.height - hairline,
-                width: max(bounds.width - dividerLeadingPadding, 0), height: hairline)
-        }
-    }
-}
-
-@MainActor final class VideoDetailRelatedPlaceholderCollectionViewCell: UICollectionViewCell {
-    private let coverBlock = UIView()
-    private let titleLine1 = UIView()
-    private let titleLine2 = UIView()
-    private let authorLine = UIView()
-    private let statsLine = UIView()
-    private let dividerView = UIView()
-
-    private var coverSize: CGSize = CGSize(width: 148, height: 83)
-    private var dividerLeadingPadding: CGFloat = 160
-    private var showsDivider = false
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        contentView.backgroundColor = .clear
-        isUserInteractionEnabled = false
-
-        let fillColor = videoDetailRelatedPlaceholderFillColor
-        coverBlock.backgroundColor = fillColor
-        coverBlock.layer.cornerRadius = VideoDetailRelatedStyle.coverCornerRadius
-        coverBlock.layer.cornerCurve = .continuous
-        contentView.addSubview(coverBlock)
-
-        for block in [titleLine1, titleLine2, authorLine, statsLine] {
-            block.backgroundColor = fillColor
-            block.layer.cornerRadius = 4
-            block.layer.cornerCurve = .continuous
-            contentView.addSubview(block)
-        }
-        dividerView.backgroundColor = .separator
-        contentView.addSubview(dividerView)
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func configure(layout: VideoDetailRelatedListLayout, showsDivider: Bool) {
-        self.coverSize = layout.coverSize
-        self.dividerLeadingPadding = layout.dividerLeadingPadding
-        self.showsDivider = showsDivider
-        dividerView.isHidden = !showsDivider
-        setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let bounds = contentView.bounds
-        let topPad = VideoDetailRelatedStyle.rowVerticalPadding
-        let coverFrame = CGRect(x: 0, y: topPad, width: coverSize.width, height: coverSize.height)
-        coverBlock.frame = coverFrame
-
-        let textX = coverFrame.maxX + 12
-        let textWidth = max(bounds.width - textX, 1)
-        titleLine1.frame = CGRect(x: textX, y: topPad, width: textWidth, height: 15)
-        titleLine2.frame = CGRect(x: textX, y: topPad + 19, width: min(156, textWidth), height: 15)
-        let bottomAnchor = max(coverFrame.maxY, bounds.height - topPad - (showsDivider ? 1 : 0))
-        statsLine.frame = CGRect(x: textX, y: bottomAnchor - 11, width: min(64, textWidth), height: 11)
-        authorLine.frame = CGRect(x: textX, y: statsLine.frame.minY - 5 - 12, width: min(118, textWidth), height: 12)
-
-        if showsDivider {
-            let hairline = 1 / max(traitCollection.displayScale, 2)
-            dividerView.frame = CGRect(
-                x: dividerLeadingPadding, y: bounds.height - hairline,
-                width: max(bounds.width - dividerLeadingPadding, 0), height: hairline)
-        }
-    }
-}
-
-@MainActor final class VideoDetailRelatedStateCollectionViewCell: UICollectionViewCell {
-    private let stackView = UIStackView()
-    private let titleRow = UIStackView()
-    private let iconView = UIImageView()
-    private let titleLabel = UILabel()
-    private let messageLabel = UILabel()
-    private let retryButton = UIButton(type: .system)
-    private var onRetry: (() -> Void)?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        contentView.backgroundColor = .clear
-
-        stackView.axis = .vertical
-        stackView.alignment = .center
-        stackView.spacing = VideoDetailRelatedStyle.retrySpacing
-        stackView.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(stackView)
-
-        titleRow.axis = .horizontal
-        titleRow.alignment = .center
-        titleRow.spacing = 6
-        iconView.tintColor = .secondaryLabel
-        iconView.contentMode = .scaleAspectFit
-        titleLabel.textColor = .secondaryLabel
-        titleLabel.numberOfLines = 1
-        titleRow.addArrangedSubview(iconView)
-        titleRow.addArrangedSubview(titleLabel)
-        stackView.addArrangedSubview(titleRow)
-
-        messageLabel.textColor = .secondaryLabel
-        messageLabel.numberOfLines = 2
-        messageLabel.textAlignment = .center
-        stackView.addArrangedSubview(messageLabel)
-
-        retryButton.addAction(
-            UIAction { [weak self] _ in self?.onRetry?() }, for: .touchUpInside)
-        stackView.addArrangedSubview(retryButton)
-
-        NSLayoutConstraint.activate([
-            stackView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            stackView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            stackView.topAnchor.constraint(
-                equalTo: contentView.topAnchor, constant: VideoDetailRelatedStyle.retryVerticalPadding),
-            stackView.bottomAnchor.constraint(
-                equalTo: contentView.bottomAnchor, constant: -VideoDetailRelatedStyle.retryVerticalPadding),
-            retryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
-        ])
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func configure(
-        systemImage: String, title: String, message: String, tintColor: UIColor,
-        contentSizeCategory: UIContentSizeCategory, onRetry: @escaping () -> Void
-    ) {
-        self.onRetry = onRetry
-        let traits = UITraitCollection(preferredContentSizeCategory: contentSizeCategory)
-        let subheadline = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits)
-        let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-        let symbolConfig = UIImage.SymbolConfiguration(pointSize: subheadline.pointSize, weight: .semibold)
-        iconView.image = UIImage(systemName: systemImage, withConfiguration: symbolConfig)
-        titleLabel.font = UIFont.systemFont(ofSize: subheadline.pointSize, weight: .semibold)
-        titleLabel.text = title
-        messageLabel.font = caption
-        messageLabel.text = message
-
-        var buttonConfig = UIButton.Configuration.bordered()
-        buttonConfig.cornerStyle = .capsule
-        buttonConfig.baseForegroundColor = tintColor
-        buttonConfig.baseBackgroundColor = tintColor.withAlphaComponent(0.14)
-        buttonConfig.image = UIImage(
-            systemName: "arrow.clockwise",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: caption.pointSize, weight: .semibold))
-        buttonConfig.imagePadding = 6
-        buttonConfig.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
-        var attributedTitle = AttributedString("重新加载")
-        attributedTitle.font = Font.caption.weight(.semibold)
-        buttonConfig.attributedTitle = attributedTitle
-        retryButton.configuration = buttonConfig
+    func cancelAll() {
+        for entry in tasks.values { entry.task.cancel() }
+        tasks.removeAll()
     }
 }
 
@@ -1171,7 +190,7 @@ private struct VideoDetailRelatedPreparedRow {
         private weak var subscribedLibraryStore: LibraryStore?
         private var sessionCancellable: AnyCancellable?
         private weak var subscribedSessionStore: SessionStore?
-        private let nativeActionsStateController = VideoDetailNativeActionsStateController()
+        private var nativeActionsStateController = VideoDetailNativeActionsStateController()
         private var isNativeInfoExpanded = false
         private var lastNativeInfoVideoIdentity = ""
         private var cachedNativeInfoLayout: VideoDetailNativeInfoMeasuredLayout?
@@ -1179,13 +198,13 @@ private struct VideoDetailRelatedPreparedRow {
         private var cachedNativeExpandedDescriptionLayout: VideoDetailNativeExpandedDescriptionLayout?
         private var cachedNativeCompactEntryLayouts: [VideoDetailSummaryBlockID: VideoDetailNativeCompactEntryLayout] = [:]
         private var lastConfiguredSummarySignatures: [VideoDetailSummaryBlockID: String] = [:]
-        private var prefetchTasksByID: [String: Task<Void, Never>] = [:]
+        private let prefetchTasks = RelatedImagePrefetchTasks()
         private var deferredPrepareTask: Task<Void, Never>?
         private var preparedRowsConfigKey: String = ""
         private var preloadTask: Task<Void, Never>?
         private let suppressionScopeID = UUID()
         private var lastScrollPhase: ScrollPhase = .idle
-        private let preloadState = VideoDetailRelatedPreloadState()
+        private let videoLifetime: VideoDetailRelatedVideoLifetime
         private var itemsByID: [String: VideoDetailRelatedDisplayItem] = [:]
         private var preparedRowsByID: [String: VideoDetailRelatedPreparedRow] = [:]
         private var orderedRelatedIDs: [String] = []
@@ -1214,6 +233,7 @@ private struct VideoDetailRelatedPreparedRow {
 
         init(props: Props) {
             self.props = props
+            videoLifetime = VideoDetailRelatedVideoLifetime(videoID: props.detailBVID)
             super.init()
         }
 
@@ -1265,7 +285,7 @@ private struct VideoDetailRelatedPreparedRow {
         private func deterministicRelatedRowHeight(for layout: VideoDetailRelatedListLayout) -> CGFloat {
             let typography = currentTypographyCache()
             let bodyHeight = max(layout.coverSize.height, typography.textColumnHeight)
-            return ceil(bodyHeight) + VideoDetailRelatedStyle.rowVerticalPadding * 2 + (layout.columnCount == 1 ? 1 : 0)
+            return ceil(bodyHeight) + VideoDetailRelatedStyle.rowVerticalPadding * 2
         }
 
         private func relatedHeaderHeight(displayScale: CGFloat) -> CGFloat {
@@ -1641,12 +661,16 @@ private struct VideoDetailRelatedPreparedRow {
 
             guard !deferredItems.isEmpty else { return }
             let expectedConfigKey = configKey
+            let generation = videoLifetime.generation
             deferredPrepareTask = Task(priority: .utility) { @MainActor [weak self] in
                 await Task.yield()
-                guard let self, !Task.isCancelled, self.preparedRowsConfigKey == expectedConfigKey else { return }
+                guard let self, !Task.isCancelled, self.videoLifetime.isCurrent(generation),
+                    self.preparedRowsConfigKey == expectedConfigKey
+                else { return }
                 let chunkSize = 4
                 for (offset, item) in deferredItems.enumerated() {
-                    if Task.isCancelled || self.preparedRowsConfigKey != expectedConfigKey { return }
+                    if Task.isCancelled || !self.videoLifetime.isCurrent(generation)
+                        || self.preparedRowsConfigKey != expectedConfigKey { return }
                     if self.preparedRowsByID[item.id] == nil {
                         self.preparedRowsByID[item.id] = self.makePreparedRow(
                             for: item, layout: layout, displayScale: displayScale, typography: typography,
@@ -1658,6 +682,9 @@ private struct VideoDetailRelatedPreparedRow {
                         await Task.yield()
                     }
                 }
+                guard !Task.isCancelled, self.videoLifetime.isCurrent(generation),
+                    self.preparedRowsConfigKey == expectedConfigKey
+                else { return }
                 self.deferredPrepareTask = nil
             }
         }
@@ -1674,8 +701,9 @@ private struct VideoDetailRelatedPreparedRow {
             }
             guard !summaryHeightUpdateScheduled else { return }
             summaryHeightUpdateScheduled = true
+            let generation = videoLifetime.generation
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.videoLifetime.isCurrent(generation) else { return }
                 let animate = self.pendingSummaryHeightAnimated
                 self.summaryHeightUpdateScheduled = false
                 self.pendingSummaryHeightAnimated = false
@@ -1737,6 +765,7 @@ private struct VideoDetailRelatedPreparedRow {
                             subitems: subitems)
                         group.interItemSpacing = .fixed(0)
                         let section = NSCollectionLayoutSection(group: group)
+                        section.contentInsetsReference = .none
                         section.contentInsets = NSDirectionalEdgeInsets(
                             top: self.props.context.topContentPadding, leading: 0, bottom: 0, trailing: 0)
                         return section
@@ -1910,8 +939,15 @@ private struct VideoDetailRelatedPreparedRow {
             subscribedSessionStore = nil
             nativeActionsStateController.onStateChanged = nil
             nativeActionsStateController.cancelTasks()
+            nativeActionsStateController = VideoDetailNativeActionsStateController()
+            videoLifetime.invalidate()
             deferredPrepareTask?.cancel()
             deferredPrepareTask = nil
+            refreshScheduled = false
+            summaryHeightUpdateScheduled = false
+            pendingSummaryHeightAnimated = false
+            isReportScheduled = false
+            pendingReportedScroll = nil
             cancelAllPrefetchTasks()
             preloadTask?.cancel()
             preloadTask = nil
@@ -1926,6 +962,42 @@ private struct VideoDetailRelatedPreparedRow {
             isAttached = false
         }
 
+        private func resetForVideoChangeIfNeeded() {
+            guard videoLifetime.transition(to: props.detailBVID) else { return }
+            cancelAllPrefetchTasks()
+            deferredPrepareTask?.cancel()
+            deferredPrepareTask = nil
+            preparedRowsConfigKey = ""
+            preparedRowsByID.removeAll()
+            itemsByID.removeAll()
+            orderedRelatedIDs.removeAll()
+            preloadTask?.cancel()
+            preloadTask = nil
+            measuredSummaryHeights.removeAll()
+            refreshScheduled = false
+            summaryHeightUpdateScheduled = false
+            pendingSummaryHeightAnimated = false
+            isReportScheduled = false
+            pendingReportedScroll = nil
+            lastReportedVirtualScrollOffset = nil
+            cachedNativeInfoLayout = nil
+            cachedNativeActionsLayout = nil
+            cachedNativeExpandedDescriptionLayout = nil
+            cachedNativeCompactEntryLayouts.removeAll()
+            lastConfiguredSummarySignatures.removeAll()
+            nativeActionsStateController.onStateChanged = nil
+            nativeActionsStateController.resetForVideoChange()
+            nativeActionsStateController = VideoDetailNativeActionsStateController()
+            if isAttached {
+                nativeActionsStateController.onStateChanged = { [weak self] animated in
+                    self?.applyNativeActionsUpdate(animated: animated)
+                }
+            }
+            let infoSpec = props.summaryBlocks.first(where: { $0.id == .info })?.nativeInfo
+            isNativeInfoExpanded = infoSpec?.defaultExpanded ?? false
+            lastNativeInfoVideoIdentity = infoSpec?.descriptionStore.videoIdentity ?? ""
+        }
+
         func update(
             props: Props, container: VideoDetailDetailCollectionContainerView,
             scrollAdjustment: VideoDetailScrollAdjustment?
@@ -1936,27 +1008,7 @@ private struct VideoDetailRelatedPreparedRow {
             let previousProps = self.props
             self.props = props
 
-            if previousProps.detailBVID != props.detailBVID {
-                cancelAllPrefetchTasks()
-                deferredPrepareTask?.cancel()
-                deferredPrepareTask = nil
-                preparedRowsConfigKey = ""
-                preloadTask?.cancel()
-                preloadTask = nil
-                preloadState.reset()
-                measuredSummaryHeights.removeAll()
-                cachedNativeInfoLayout = nil
-                cachedNativeActionsLayout = nil
-                cachedNativeExpandedDescriptionLayout = nil
-                cachedNativeCompactEntryLayouts.removeAll()
-                lastConfiguredSummarySignatures.removeAll()
-                nativeActionsStateController.resetForVideoChange()
-                pendingSummaryHeightAnimated = false
-                if let spec = props.summaryBlocks.first(where: { $0.id == .info })?.nativeInfo {
-                    isNativeInfoExpanded = spec.defaultExpanded
-                    lastNativeInfoVideoIdentity = spec.descriptionStore.videoIdentity
-                }
-            }
+            resetForVideoChangeIfNeeded()
             let previousDefaultExpand =
                 previousProps.summaryBlocks.first(where: { $0.id == .info })?.nativeInfo?.defaultExpanded
             let currentDefaultExpand =
@@ -2158,8 +1210,9 @@ private struct VideoDetailRelatedPreparedRow {
         private func scheduleSnapshotRefresh() {
             guard !refreshScheduled else { return }
             refreshScheduled = true
+            let generation = videoLifetime.generation
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.videoLifetime.isCurrent(generation) else { return }
                 self.refreshScheduled = false
                 self.refreshSnapshot(reloadAll: false)
             }
@@ -2410,6 +1463,7 @@ private struct VideoDetailRelatedPreparedRow {
                         withReuseIdentifier: Self.summaryReuseID(for: blockID), for: indexPath)
                     as! VideoDetailSummaryCollectionViewCell
                 if let block = summaryBlocksByID[blockID] {
+                    let generation = videoLifetime.generation
                     if let signature = block.contentSignature {
                         lastConfiguredSummarySignatures[blockID] = signature
                     }
@@ -2419,7 +1473,8 @@ private struct VideoDetailRelatedPreparedRow {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .applyingDetailCellEnvironment(props.cellEnvironment)),
                         onMeasuredHeightChange: { [weak self] height in
-                            self?.handleSummaryMeasuredHeight(height, for: blockID)
+                            guard let self, self.videoLifetime.isCurrent(generation) else { return }
+                            self.handleSummaryMeasuredHeight(height, for: blockID)
                         })
                 }
                 return cell
@@ -2441,21 +1496,17 @@ private struct VideoDetailRelatedPreparedRow {
                 let displayScale = collectionView.traitCollection.displayScale > 0
                     ? collectionView.traitCollection.displayScale : 3
                 if let prepared = preparedRow(for: id, layout: relatedLayout, displayScale: displayScale) {
-                    let isLastItem = orderedRelatedIDs.last == id
-                    let showsDivider = relatedLayout.columnCount == 1 && !isLastItem
                     cell.configure(
-                        prepared: prepared, layout: relatedLayout, showsDivider: showsDivider,
+                        prepared: prepared, layout: relatedLayout, showsDivider: false,
                         typography: currentTypographyCache(), displayScale: displayScale)
                 }
                 return cell
-            case .placeholder(let index):
+            case .placeholder:
                 let cell =
                     collectionView.dequeueReusableCell(
                         withReuseIdentifier: Self.placeholderCellReuseID, for: indexPath)
                     as! VideoDetailRelatedPlaceholderCollectionViewCell
-                let showsDivider =
-                    relatedLayout.columnCount == 1 && index < VideoDetailRelatedStyle.placeholderCount - 1
-                cell.configure(layout: relatedLayout, showsDivider: showsDivider)
+                cell.configure(layout: relatedLayout, showsDivider: false)
                 return cell
             case .failed(let message):
                 let cell =
@@ -2516,14 +1567,20 @@ private struct VideoDetailRelatedPreparedRow {
         func collectionView(
             _ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath
         ) {
-            guard preloadState.preloadedVideoIDs.isEmpty, preloadTask == nil,
+            guard videoLifetime.preloadState.preloadedVideoIDs.isEmpty, preloadTask == nil,
                 let video = relatedVideo(at: indexPath)
             else { return }
             let api = props.cellEnvironment.dependencies.api
             let runtimeSettings = props.runtimeSettings
-            let state = preloadState
+            let state = videoLifetime.preloadState
+            let generation = videoLifetime.generation
             preloadTask = Task { @MainActor [weak self] in
-                defer { self?.preloadTask = nil }
+                defer {
+                    if !Task.isCancelled, let self, self.videoLifetime.isCurrent(generation) {
+                        self.preloadTask = nil
+                    }
+                }
+                guard !Task.isCancelled, self?.videoLifetime.isCurrent(generation) == true else { return }
                 let binding = Binding<Set<String>>(
                     get: { state.preloadedVideoIDs },
                     set: { state.preloadedVideoIDs = $0 })
@@ -2540,7 +1597,7 @@ private struct VideoDetailRelatedPreparedRow {
             let env = props.cellEnvironment
             let trimmedBVID = video.bvid.trimmingCharacters(in: .whitespacesAndNewlines)
             let shareURL = trimmedBVID.isEmpty ? nil : URL(string: "https://www.bilibili.com/video/\(trimmedBVID)")
-            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak collectionView] _ in
                 var topActions: [UIAction] = []
                 if let aid = video.aid, aid > 0, env.sessionStore.isLoggedIn {
                     topActions.append(
@@ -2603,8 +1660,7 @@ private struct VideoDetailRelatedPreparedRow {
         // MARK: - Prefetching
 
         private func cancelAllPrefetchTasks() {
-            for task in prefetchTasksByID.values { task.cancel() }
-            prefetchTasksByID.removeAll()
+            prefetchTasks.cancelAll()
         }
 
         func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
@@ -2616,7 +1672,7 @@ private struct VideoDetailRelatedPreparedRow {
             let relatedLayout = currentRelatedLayout(forWidth: collectionView.bounds.width)
             for indexPath in indexPaths {
                 guard case .relatedVideo(let id) = dataSource.itemIdentifier(for: indexPath),
-                    prefetchTasksByID[id] == nil,
+                    !prefetchTasks.contains(id),
                     let prepared = preparedRow(for: id, layout: relatedLayout, displayScale: displayScale)
                 else { continue }
                 if let primaryURL = prepared.primaryURL,
@@ -2628,10 +1684,7 @@ private struct VideoDetailRelatedPreparedRow {
                 guard let url = prepared.primaryURL ?? prepared.fallbackURL else { continue }
                 let targetPixelSize = prepared.targetPixelSize
 
-                prefetchTasksByID[id] = Task(priority: .utility) { [weak self] in
-                    defer {
-                        Task { @MainActor [weak self] in self?.prefetchTasksByID[id] = nil }
-                    }
+                prefetchTasks.start(id) {
                     _ = await RemoteImageCache.shared.load(
                         url: url, scale: displayScale, targetPixelSize: targetPixelSize, priority: .prefetch)
                 }
@@ -2642,7 +1695,7 @@ private struct VideoDetailRelatedPreparedRow {
             guard let dataSource else { return }
             for indexPath in indexPaths {
                 guard case .relatedVideo(let id) = dataSource.itemIdentifier(for: indexPath) else { continue }
-                prefetchTasksByID.removeValue(forKey: id)?.cancel()
+                prefetchTasks.cancel(id)
             }
         }
 
@@ -2762,8 +1815,9 @@ private struct VideoDetailRelatedPreparedRow {
             pendingReportedScroll = (tab, offset)
             guard !isReportScheduled else { return }
             isReportScheduled = true
+            let generation = videoLifetime.generation
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.videoLifetime.isCurrent(generation) else { return }
                 self.isReportScheduled = false
                 guard let pending = self.pendingReportedScroll else { return }
                 self.pendingReportedScroll = nil

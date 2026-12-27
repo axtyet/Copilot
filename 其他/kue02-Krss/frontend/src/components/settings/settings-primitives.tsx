@@ -3,6 +3,7 @@ import { CircleHelp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button, Popover, Tooltip, TooltipContent, TooltipTrigger } from "@heroui/react";
 import { cn } from "@/lib/utils";
+import { isLongHint } from "@/components/settings/hint-length";
 
 /**
  * 设置页的共用视觉原语（与「外观」页同一套语言）。
@@ -11,33 +12,8 @@ import { cn } from "@/lib/utils";
  * 让三个设置页共用同一份分区卡片、分组小标题与设置行，避免各写一套、慢慢漂移。
  * 外观页暂时保留自己的私有实现（行为零变化），后续可平滑切到这份。
  */
-
-/**
- * 「长说明」判定按**视觉宽度**而非字符个数。中日韩等全角字符约占两个半角宽：
- * 只数个数时，中文十几个字其实已经很长却被判为「短」内联铺开，英文同样宽度却判为「长」
- * 变成问号，导致中英、页与页之间表现不一致。这里给 CJK/全角字符 ×2 权重，再用统一阈值，
- * 让中英文在相近视觉长度下同样收敛为问号。
- */
-export const LONG_HINT_THRESHOLD = 24;
-
-/** 全角 / CJK 字符（各约占两个半角宽，含中文标点与全角标点） */
-const CJK_CHAR_RE =
-  /[\u1100-\u115F\u2E80-\u303F\u3040-\u9FFF\uA960-\uA97F\uAC00-\uD7A3\uF900-\uFAFF\uFE10-\uFE1F\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/;
-
-/** 估算一段文字的视觉宽度（以半角为 1：CJK/全角计 2，其余计 1） */
-export function hintVisualLength(text?: string | null): number {
-  if (!text) return 0;
-  let width = 0;
-  for (const ch of text) {
-    width += CJK_CHAR_RE.test(ch) ? 2 : 1;
-  }
-  return width;
-}
-
-/** 是否属于「长说明」（视觉宽度超过 {@link LONG_HINT_THRESHOLD}） */
-export function isLongHint(text?: string | null): boolean {
-  return hintVisualLength(text) > LONG_HINT_THRESHOLD;
-}
+// 「长说明」判定（isLongHint / hintVisualLength / LONG_HINT_THRESHOLD）已挪到
+// 同目录的 `hint-length.ts`：组件文件里导出非组件会让 Vite HMR 失效。
 
 /**
  * 是否是「触屏 / 无悬停」设备（手机、平板）。
@@ -258,12 +234,15 @@ export function SectionGroup({
 export function Sheet({
   children,
   className,
+  dataTestId,
 }: {
   children: ReactNode;
   className?: string;
+  dataTestId?: string;
 }) {
   return (
     <div
+      data-testid={dataTestId}
       className={cn(
         "divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card/30 shadow-nf-sm",
         className,

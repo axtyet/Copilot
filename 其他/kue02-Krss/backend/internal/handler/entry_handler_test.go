@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	"context"
 	"krss/backend/internal/handler"
 	"net/http"
 	"testing"
@@ -8,7 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
+	"krss/backend/internal/service"
 	"krss/backend/internal/service/mock"
 )
 
@@ -437,3 +439,74 @@ type errorString struct {
 }
 
 func (e *errorString) Error() string { return e.s }
+
+// 星标视图的「全部标为已读」必须走同口径 Scoped：只标星标条目，不能把整个内容类型都标已读（审查 P1-1）。
+func TestEntryHandler_MarkAllAsRead_StarredUsesScoped(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	mockService := mock.NewMockEntryService(ctrl)
+	h := handler.NewEntryHandlerHelper(mockService, nil)
+
+	var got service.EntryListParams
+	mockService.EXPECT().
+		MarkAllAsReadScoped(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, params service.EntryListParams) error {
+			got = params
+			return nil
+		})
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodPost, "/entries/mark-read", map[string]interface{}{
+		"starredOnly": true,
+		"contentType": "article",
+	})
+	c, rec := newTestContext(e, req)
+	require.NoError(t, h.MarkAllAsRead(c))
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	require.True(t, got.StarredOnly)
+	require.NotNil(t, got.ContentType)
+	require.Equal(t, "article", *got.ContentType)
+}
+
+// 保存筛选视图 / 已静音的「全部标为已读」同样走 Scoped（审查 P2-5）。
+func TestEntryHandler_MarkAllAsRead_ViewAndMutedUseScoped(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	mockService := mock.NewMockEntryService(ctrl)
+	h := handler.NewEntryHandlerHelper(mockService, nil)
+
+	var got service.EntryListParams
+	mockService.EXPECT().
+		MarkAllAsReadScoped(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, params service.EntryListParams) error {
+			got = params
+			return nil
+		})
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodPost, "/entries/mark-read", map[string]interface{}{
+		"viewId":    "42",
+		"mutedOnly": true,
+	})
+	c, rec := newTestContext(e, req)
+	require.NoError(t, h.MarkAllAsRead(c))
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	require.NotNil(t, got.ViewID)
+	require.Equal(t, int64(42), *got.ViewID)
+	require.True(t, got.MutedOnly)
+}
+
+func TestEntryHandler_MarkAllAsRead_InvalidViewID(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	mockService := mock.NewMockEntryService(ctrl)
+	h := handler.NewEntryHandlerHelper(mockService, nil)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodPost, "/entries/mark-read", map[string]interface{}{
+		"viewId": "not-a-number",
+	})
+	c, rec := newTestContext(e, req)
+	require.NoError(t, h.MarkAllAsRead(c))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}

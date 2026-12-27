@@ -44,13 +44,14 @@ export function ImportDialog({ onClose, onDone, onSubscribe }: { onClose: () => 
   const format = /^\s*\[\s*(proxy|proxy group|general|rule|host)\s*\]\s*(?:(?:#|;|\/\/).*)?$/im.test(text.replace(/^\uFEFF/, "")) ? "Surge" : /^\s*(proxy-groups|rules):/m.test(text) ? "Clash" : "nodes";
   const configuration = format !== "nodes";
   const [override, setOverride] = useState<string[]>([]);
-  const changeText = (value:string) => {setText(value);setPreview(undefined);setCounts(undefined);setOverride([]);};
+  const [keep, setKeep] = useState<boolean>(); // the person's own rules; undefined: as the daemon decides
+  const changeText = (value:string) => {setText(value);setPreview(undefined);setCounts(undefined);setOverride([]);setKeep(undefined);};
   const [busy, setBusy] = useState(false);
   const sub = subscriptionURL(text);
   const run = async (dry: boolean) => {
     setBusy(true);
     try {
-      const result = format === "Surge" ? await api.importSurge(text,dry,override) : format === "Clash" ? await api.importClash(text,dry,override) : await api.importNodes(text,dry);
+      const result = format === "Surge" ? await api.importSurge(text,dry,override,keep) : format === "Clash" ? await api.importClash(text,dry,override,keep) : await api.importNodes(text,dry);
       const r: ImportResult = "proxies" in result ? {...result,format,imported:[],skipped:result.dropped,in_subscription:undefined} : result;
       if (dry) {
         if (!preview && "proxies" in result) setOverride((o) => [...new Set([...o, ...takenByDefault(result.settings)])]);
@@ -119,7 +120,7 @@ export function ImportDialog({ onClose, onDone, onSubscribe }: { onClose: () => 
         </div>
       )}
       {counts ? (
-        <ProfileImportPreview result={counts} override={override} onOverride={setOverride} />
+        <ProfileImportPreview result={counts} override={override} onOverride={setOverride} keep={keep} onKeep={setKeep} />
       ) : (
         preview && (
           <div className="mt-3 rounded-lg bg-fg/[0.03] p-3 text-[12px]">

@@ -5,7 +5,11 @@ import UIKit
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     init() {
         URLCache.shared = URLCache(memoryCapacity: 8 * 1024 * 1024, diskCapacity: 32 * 1024 * 1024)
-        if UITestFixtureScenario.current != nil { UIView.setAnimationsEnabled(UITestFixtureScenario.animationsEnabled) }
+        #if DEBUG
+            if UITestFixtureScenario.current != nil {
+                UIView.setAnimationsEnabled(UITestFixtureScenario.animationsEnabled)
+            }
+        #endif
         RefreshRateManager.shared.restorePersistedPreference()
         MainThreadHangDiagnosticsCollector.shared.start()
     }
@@ -26,15 +30,19 @@ private struct LaunchWindowBackgroundInstaller: UIViewRepresentable {
 
 private struct MainInterfaceHost: View {
     var body: some View {
-        if let fixture = UITestFixtureScenario.current {
-            if UITestFixtureScenario.animationsEnabled {
-                UITestFixtureRootView(scenario: fixture)
+        #if DEBUG
+            if let fixture = UITestFixtureScenario.current {
+                if UITestFixtureScenario.animationsEnabled {
+                    UITestFixtureRootView(scenario: fixture)
+                } else {
+                    UITestFixtureRootView(scenario: fixture).transaction { $0.disablesAnimations = true }
+                }
             } else {
-                UITestFixtureRootView(scenario: fixture).transaction { $0.disablesAnimations = true }
+                ProductionMainInterfaceHost()
             }
-        } else {
+        #else
             ProductionMainInterfaceHost()
-        }
+        #endif
     }
 }
 
@@ -43,27 +51,40 @@ private struct ProductionMainInterfaceHost: View {
     var body: some View {
         RootTabView().environmentObject(
             dependencies
-        ).environmentObject(dependencies.sessionStore).environmentObject(dependencies.libraryStore).environmentObject(
+        ).environmentObject(dependencies.sessionStore).environmentObject(dependencies.libraryStore).environment(
+            dependencies.libraryStore
+        ).environmentObject(
             dependencies.homeRecommendDiagnosticsStore
         ).background {
-            AppFontSizePreferenceInstaller(libraryStore: dependencies.libraryStore).frame(width: 0, height: 0)
+            AppFontSizePreferenceObserver(libraryStore: dependencies.libraryStore).frame(width: 0, height: 0)
                 .accessibilityHidden(true)
         }.task { PlaybackHitchSelfTest.shared.startIfRequested(libraryStore: dependencies.libraryStore) }
     }
 }
 
-private struct AppFontSizePreferenceInstaller: UIViewRepresentable {
-    @ObservedObject var libraryStore: LibraryStore
-    func makeUIView(context _: Context) -> AppFontSizePreferenceView {
-        let view = AppFontSizePreferenceView(frame: .zero)
-        updateUIView(view)
-        return view
-    }
-    func updateUIView(_ uiView: AppFontSizePreferenceView, context _: Context) { updateUIView(uiView) }
-    private func updateUIView(_ view: AppFontSizePreferenceView) {
-        view.apply(
+private struct AppFontSizePreferenceObserver: View {
+    let libraryStore: LibraryStore
+    var body: some View {
+        AppFontSizePreferenceInstaller(
             followsSystemFontSize: libraryStore.followsSystemFontSize,
             manualContentSizeCategory: libraryStore.manualFontSize.contentSizeCategory)
+    }
+}
+
+private struct AppFontSizePreferenceInstaller: UIViewRepresentable {
+    let followsSystemFontSize: Bool
+    let manualContentSizeCategory: UIContentSizeCategory
+    func makeUIView(context _: Context) -> AppFontSizePreferenceView {
+        let view = AppFontSizePreferenceView(frame: .zero)
+        view.apply(
+            followsSystemFontSize: followsSystemFontSize,
+            manualContentSizeCategory: manualContentSizeCategory)
+        return view
+    }
+    func updateUIView(_ uiView: AppFontSizePreferenceView, context _: Context) {
+        uiView.apply(
+            followsSystemFontSize: followsSystemFontSize,
+            manualContentSizeCategory: manualContentSizeCategory)
     }
 }
 

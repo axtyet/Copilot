@@ -24,6 +24,9 @@ usage() {
   --out <dir>            输出目录（默认 dist-release）
   --notes-file <file>    写进 manifest.notes 的更新说明（纯文本）
   --skip-frontend        跳过前端构建（要求 frontend/dist 已存在）
+
+环境变量：
+  KRSS_PLUGIN_OFFICIAL_SIGNING_KEYS_JSON  官方插件签名公钥 JSON（非机密，缺省用内置官方公钥）
 EOF
 }
 
@@ -101,6 +104,11 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 export PATH="$HOME/go/bin:$PATH"
 
+# 官方插件签名公钥（非机密）通过 ldflags 注入宿主：运行时 default 推导为 enforce。
+DEFAULT_OFFICIAL_SIGNING_KEYS_JSON='{"official-2026-12":"0oc9YU4uD6uvpEIiGxzTQif1asuX3wdzrLMF9pCkvtc"}'
+OFFICIAL_SIGNING_KEYS_JSON="${KRSS_PLUGIN_OFFICIAL_SIGNING_KEYS_JSON:-$DEFAULT_OFFICIAL_SIGNING_KEYS_JSON}"
+
+
 COMMIT="${COMMIT:-$(git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)}"
 BUILD_TIME="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 if [ -z "$OUT_DIR" ]; then
@@ -121,7 +129,8 @@ LDFLAGS="-s -w \
  -X krss/backend/internal/config.AppVersion=${VERSION} \
  -X krss/backend/internal/config.AppCommit=${COMMIT} \
  -X krss/backend/internal/config.AppBuildTime=${BUILD_TIME} \
- -X krss/backend/internal/config.AppChannel=${CHANNEL}"
+ -X krss/backend/internal/config.AppChannel=${CHANNEL} \
+ -X 'krss/backend/internal/service.builtinOfficialSigningKeysJSON=${OFFICIAL_SIGNING_KEYS_JSON}'"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/krss-package.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT

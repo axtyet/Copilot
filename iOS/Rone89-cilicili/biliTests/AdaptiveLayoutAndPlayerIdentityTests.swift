@@ -6,6 +6,41 @@ import XCTest
 @testable import bili
 
 @MainActor final class AdaptiveLayoutAndPlayerIdentityTests: XCTestCase {
+    func testDetailToolbarResolvesWindowWidthToleranceAndVerticalRail() {
+        func resolve(_ width: CGFloat, trailing: CGFloat = 0, windowRail: Bool = false)
+            -> VideoDetailBottomToolbarModifier.ToolbarGeometry
+        {
+            VideoDetailBottomToolbarModifier.resolveToolbarGeometry(
+                input: AdaptiveGeometryInput(size: CGSize(width: 650, height: 560),
+                    safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: trailing)),
+                windowSize: CGSize(width: width, height: 560), windowUsesVerticalRail: windowRail,
+                horizontalSizeClass: .regular)
+        }
+        XCTAssertTrue(resolve(746).isTwoColumnSplit)
+        XCTAssertFalse(resolve(747).isTwoColumnSplit)
+        XCTAssertFalse(resolve(650).usesVerticalRightRail)
+        XCTAssertTrue(resolve(650, trailing: 60).usesVerticalRightRail)
+        XCTAssertTrue(resolve(650, windowRail: true).usesVerticalRightRail)
+    }
+
+    func testViewportModesRespectWindowWidthGridHeightAndScrollMargins() {
+        let input = AdaptiveGeometryInput(
+            size: CGSize(width: 390.8, height: 720.5),
+            safeAreaInsets: EdgeInsets(top: 30, leading: 8, bottom: 12, trailing: 60))
+        func resolve(_ kind: AdaptiveViewportGeometry.Kind, window: CGSize? = nil) -> AdaptiveViewportGeometry {
+            AdaptiveLayoutPolicy.viewport(for: input, kind: kind, windowSize: window, windowInsets: nil, idiom: .phone)
+        }
+        XCTAssertEqual(resolve(.content).safeSize, CGSize(width: 322, height: 720.5))
+        XCTAssertEqual(resolve(.grid).safeSize, CGSize(width: 322, height: 762))
+        XCTAssertEqual(resolve(.grid).trailingChromeClearance, 0)
+        XCTAssertEqual(resolve(.scrollMargins).trailingChromeClearance, 60)
+        for width in [480, 640] {
+            let window = CGSize(width: CGFloat(width), height: 888)
+            XCTAssertEqual(resolve(.content, window: window).safeSize.width, CGFloat(width - 8))
+            XCTAssertEqual(resolve(.scrollMargins, window: window).trailingChromeClearance, 0)
+        }
+    }
+
     func testAdaptiveLayoutPolicyBreakpointsAndExperimentFallback() {
         XCTAssertEqual(
             AdaptiveLayoutPolicy.widthTier(
@@ -194,7 +229,7 @@ import XCTest
             onExitFullscreen: { coordinator.setInPlaceFullscreen(false) }, onToggleDanmaku: {},
             onShowDanmakuSettings: {}, onNavigateBack: {})
         let controller = UIHostingController(
-            rootView: root.environmentObject(dependencies).environmentObject(dependencies.libraryStore)
+            rootView: root.environmentObject(dependencies).environmentObject(dependencies.libraryStore).environment(dependencies.libraryStore)
                 .environmentObject(dependencies.sessionStore))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousKey = scene.windows.first { $0.isKeyWindow }
@@ -1734,7 +1769,7 @@ import XCTest
         let inlineQualityHost = UIHostingController(
             rootView: AnyView(
                 VideoDetailQuickQualitySelectionSheet(store: qualityStore, selectPlayVariant: { _ in }, close: {})
-                    .environment(\.videoDetailSplitSheetDismiss, {})))
+                    .environment(\.videoDetailSplitSheetDismiss, .init {})))
         destinationVC.addChild(inlineQualityHost)
         inlineQualityHost.view.frame = CGRect(x: 0, y: 400, width: 669, height: 551)
         destinationVC.view.addSubview(inlineQualityHost.view)
@@ -1749,7 +1784,7 @@ import XCTest
         let inlineSubtitleHost = UIHostingController(
             rootView: AnyView(
                 VideoDetailSubtitleSelectionSheet(store: subtitleStore, onSelect: { _ in }, close: {}).environment(
-                    \.videoDetailSplitSheetDismiss, {})))
+                    \.videoDetailSplitSheetDismiss, .init {})))
         destinationVC.addChild(inlineSubtitleHost)
         inlineSubtitleHost.view.frame = CGRect(x: 0, y: 400, width: 669, height: 551)
         destinationVC.view.addSubview(inlineSubtitleHost.view)

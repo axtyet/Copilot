@@ -3,10 +3,11 @@ import { changeText } from "../errors";
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, ArrowRight, ChevronDown, ChevronUp, FlaskConical, GripVertical, Layers, Loader2, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
 import { api, type Explanation, type OverrideRule, type Rule, type RuleSource, type RuleTypes } from "../api";
-import { useApp } from "../state";
+import { takeQuestion, useApp } from "../state";
+import { isIP, siteOf } from "../format";
 import { useT, type T } from "../i18n";
 import { PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
-import { RuleEditor } from "../components/RuleEditor";
+import { RuleEditor, type Cond } from "../components/RuleEditor";
 import { TemporaryRules } from "../components/TemporaryRules";
 import { Modules } from "../components/Modules";
 import { RuleSets } from "../components/RuleSets";
@@ -46,11 +47,15 @@ function SourceTag({ source, t }: { source?: RuleSource; t: T }) {
 }
 
 // RuleTest asks the daemon which rule a website, IP, app or port would hit.
-function RuleTest({ onResult }: { onResult: (ex?: Explanation) => void }) {
+// asked opens it with a request to test (Requests › Why this line?); again
+// changes after the rules did, and the last test runs once more.
+function RuleTest({ again, onResult, onAdd, onEdit }: { again: number; onResult: (ex?: Explanation) => void; onAdd: (host: string) => void; onEdit: (ex: Explanation) => void }) {
   const { t } = useT();
-  const [host, setHost] = useState("");
-  const [app, setApp] = useState("");
-  const [port, setPort] = useState("");
+  const [asked] = useState(takeQuestion);
+  const [host, setHost] = useState(asked?.host ?? "");
+  const [app, setApp] = useState(asked?.app ?? "");
+  const [port, setPort] = useState(asked?.port ? String(asked.port) : "");
+  const [tested, setTested] = useState("");
   const [busy, setBusy] = useState(false);
   const [ex, setEx] = useState<Explanation>();
   const [err, setErr] = useState<string>();
@@ -59,7 +64,8 @@ function RuleTest({ onResult }: { onResult: (ex?: Explanation) => void }) {
     if (!h) return;
     setBusy(true);
     try {
-      const r = await api.explain(h, app.trim(), Number(port) || undefined);
+      const r = await api.explain(h, app.trim(), Number(port) || undefined, asked?.ip && asked.host === h ? [asked.ip] : undefined);
+      setTested(h);
       setEx(r);
       setErr(undefined);
       onResult(r);
@@ -71,6 +77,9 @@ function RuleTest({ onResult }: { onResult: (ex?: Explanation) => void }) {
       setBusy(false);
     }
   };
+  useEffect(() => {
+    if (asked || again > 0) void run();
+  }, [again]); // eslint-disable-line react-hooks/exhaustive-deps
   const clear = () => {
     setEx(undefined);
     setErr(undefined);
@@ -128,6 +137,18 @@ function RuleTest({ onResult }: { onResult: (ex?: Explanation) => void }) {
                     {t("rules.test.uncertain")} {ex.uncertain.map((u) => `#${u.index} ${u.rule}`).join(" · ")}
                   </div>
                 )}
+                {ex.rule && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <button className="btn-ghost" type="button" onClick={() => onAdd(tested)} data-test-add>
+                      <Plus size={13} /> {t("rules.test.addFor", { site: isIP(tested) ? tested : siteOf(tested) })}
+                    </button>
+                    {(ex.rule_index !== undefined || ex.layer?.startsWith("override:")) && (
+                      <button className="btn-ghost" type="button" onClick={() => onEdit(ex)} data-test-edit>
+                        <Pencil size={12} /> {t("rules.test.editHit")}
+                      </button>
+                    )}
+                  </div>
+                )}
               </>
             ) : null}
           </div>
@@ -146,7 +167,8 @@ export default function Rules() {
   const { t } = useT();
   const { data, error, reload } = usePoll(api.rules, 10000);
   const [types, setTypes] = useState<RuleTypes>();
-  const [editing, setEditing] = useState<{ rule?: Rule; index?: number }>();
+  const [editing, setEditing] = useState<{ rule?: Rule; index?: number; start?: Cond }>();
+  const [again, setAgain] = useState(0);
   const [drag, setDrag] = useState<number>();
   const [over, setOver] = useState<number>();
   const [hit, setHit] = useState<number>();
@@ -169,7 +191,7 @@ export default function Rules() {
   // Device rules move among themselves; other rules stay below them.
   const range = (i: number): [number, number] => (i < devices ? [0, devices - 1] : [devices, movable - 1]);
 
-  const openEditor = async (e: { rule?: Rule; index?: number }) => {
+  const openEditor = async (e: { rule?: Rule; index?: number; start?: Cond }) => {
     try {
       setTypes(await api.ruleTypes());
       setEditing(e);
@@ -184,7 +206,10 @@ export default function Rules() {
   useEffect(() => {
     if (ovrHit !== undefined) rowRefs.current[`o${ovrHit}`]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [ovrHit]);
+  const shown = useRef(false); // a test result is on the page
+  const retest = () => shown.current && setAgain((n) => n + 1); // where does it go now?
   const onTest = (ex?: Explanation) => {
+    shown.current = !!ex;
     setHit(ex?.rule_index);
     const name = ex?.layer?.startsWith("override:") ? ex.layer.slice("override:".length) : undefined;
     const k = name === undefined ? -1 : ovr.findIndex((r) => r.override === name && r.line === ex?.rule);
@@ -311,6 +336,11 @@ export default function Rules() {
             </span>
             {r.no_resolve && <span className="ms-1.5 shrink-0 text-[10px] text-muted">no-resolve</span>}
             <SourceTag source={r.source} t={t} />
+            {r.own && (
+              <span className="ms-1.5 shrink-0 rounded bg-accent/15 px-1 py-px text-[10px] font-medium leading-none text-accent-ink" title={t("rules.ownHint")} data-own>
+                {t("rules.own")}
+              </span>
+            )}
             <GoneBadge gone={r.gone} className="ms-1.5" />
             {r.removed_by && (
               <span className="ms-2 inline-flex min-w-[3.5rem] shrink-[4]">
@@ -360,7 +390,12 @@ export default function Rules() {
         </button>
       </PageHeader>
       <div className="flex-1 overflow-y-auto px-10 pb-10">
-        <RuleTest onResult={onTest} />
+        <RuleTest
+          again={again}
+          onResult={onTest}
+          onAdd={(h) => openEditor({ start: isIP(h) ? { type: "IP-CIDR", value: h.includes(":") ? `${h}/128` : `${h}/32`, children: [] } : { type: "DOMAIN-SUFFIX", value: siteOf(h), children: [] } })}
+          onEdit={(ex) => (ex.rule_index !== undefined ? openEditor({ rule: rules[ex.rule_index], index: ex.rule_index }) : setOverride(ex.layer?.slice("override:".length)))}
+        />
         <TemporaryRules onChanged={reload} />
         <Modules onChanged={reload} />
 
@@ -399,10 +434,11 @@ export default function Rules() {
         <SubRules onChanged={reload} />
         <RuleSets onChanged={reload} />
       </div>
-      {override && <EditOverride name={override} onClose={() => setOverride(undefined)} onSaved={() => (reload(), refresh())} />}
+      {override && <EditOverride name={override} onClose={() => setOverride(undefined)} onSaved={() => { reload(); refresh(); retest(); }} />}
       {editing && types && (
         <RuleEditor
           rule={editing.rule}
+          start={editing.start}
           index={editing.index}
           types={types}
           onClose={() => setEditing(undefined)}
@@ -412,6 +448,7 @@ export default function Rules() {
             setHit(undefined);
             reload();
             refresh();
+            retest();
           }}
         />
       )}

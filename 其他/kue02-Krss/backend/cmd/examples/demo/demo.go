@@ -1,21 +1,22 @@
-// Package demo 插件机制样板：一个最小但四个扩展点齐活的内置插件。
+// Package demo 插件机制样板：一个最小但四个扩展点齐活的插件。
 //
 // 它的存在是为了证明「注册 → 启停 → 规则引用 → dispatch → 阅读期处理 → 设置页渲染」
-// 整条链路是通的（真机可见），并给后来的插件作者当参照。**默认停用**（Meta.DefaultEnabled=false），
-// 真实站点优化照这个样式在 builtin/（或外部插件目录）加包即可，本体零改动。
+// 整条链路是通的（真机可见），并给后来的插件作者当参照。**默认停用**（Meta.DefaultEnabled=false）。
+// 它被 backend/cmd/pluginsrv 编成外部进程（外部轨）；真实站点优化照这个样式另建插件包即可，
+// 不需要改动主程序本体。
 package demo
 
 import (
 	"context"
 
-	"krss/backend/internal/model"
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/model"
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/pkg/logger"
 )
 
 func init() { plugin.MustRegister(New()) }
 
-// New 造插件实例（内置轨：main.go blank import 本包即完成注册）。
+// New 造插件实例。内置轨由 main.go blank import 本包完成注册，外部轨由 pluginsrv 直接交给 sdk.Serve。
 func New() plugin.Plugin { return Plugin{} }
 
 // Plugin demo 插件：一个动作 + 一个阅读期处理器 + 一个永远不认的分类器。

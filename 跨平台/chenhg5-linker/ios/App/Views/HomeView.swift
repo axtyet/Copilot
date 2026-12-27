@@ -269,7 +269,7 @@ struct HomeView: View {
                     }
                     Spacer(minLength: Space.s)
                     if let node, !direct {
-                        LatencyView(delay: model.delays[node], bars: true)
+                        LatencyView(delay: model.delays[node], bars: true, testing: model.testing.contains(node))
                     }
                 }
             }

@@ -38,13 +38,89 @@ struct XBSParagraphChapter: Sendable {
         return identifierField(queryInfo["id"]) ?? ""
     }
 
-    static func indexes(_ string: String) -> Set<Int> {
-        var result = Set<Int>()
-        for token in string.split(separator: ",") {
-            let raw = token.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let index = Int(raw), index >= 0 { result.insert(index) }
+    /// 段号及其可选评论数。计数解析仍可只输出逗号段号串，也可以输出数量（见 `entries`）。
+    struct Count: Equatable, Sendable {
+        let index: Int
+        let count: Int?
+    }
+
+    /// 兼容三种计数解析输出：`0,2`、`0:8,2:4` / `0=8,2=4`，以及 JSON 对象/数组。
+    static func entries(_ string: String) -> [Count] {
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if trimmed.hasPrefix("{") || trimmed.hasPrefix("["),
+           let data = trimmed.data(using: .utf8),
+           let object = try? JSONSerialization.jsonObject(with: data) {
+            var result: [Count] = []
+            if let dict = object as? [String: Any] {
+                for (key, value) in dict {
+                    guard let index = Int(key), index >= 0 else { continue }
+                    result.append(Count(index: index, count: countValue(value)))
+                }
+            } else if let array = object as? [Any] {
+                for item in array {
+                    if let row = item as? [String: Any],
+                       let index = countValue(row["index"] ?? row["para"] ?? row["paragraph"]), index >= 0 {
+                        let count = countValue(row["count"] ?? row["total"] ?? row["num"])
+                        result.append(Count(index: index, count: count))
+                    } else if let index = countValue(item), index >= 0 {
+                        result.append(Count(index: index, count: nil))
+                    }
+                }
+            }
+            return result.filter { $0.count == nil || $0.count! > 0 }.sorted { $0.index < $1.index }
         }
-        return result
+        var result: [Count] = []
+        for token in trimmed.split(separator: ",") {
+            let raw = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = raw.split(separator: ":", maxSplits: 1)
+            let pair = parts.count == 2 ? parts : raw.split(separator: "=", maxSplits: 1)
+            guard let index = Int(pair[0].trimmingCharacters(in: .whitespacesAndNewlines)), index >= 0 else { continue }
+            let count = pair.count == 2 ? countValue(String(pair[1])) : nil
+            result.append(Count(index: index, count: count))
+        }
+        return result.filter { $0.count == nil || $0.count! > 0 }
+    }
+
+    static func indexes(_ string: String) -> Set<Int> {
+        Set(entries(string).map(\.index))
+    }
+
+    private static func countValue(_ value: Any?) -> Int? {
+        guard let value else { return nil }
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+            return number.intValue
+        }
+        if let text = value as? String {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.range(of: #"^[0-9]+$"#, options: .regularExpression) != nil else { return nil }
+            return Int(trimmed)
+        }
+        if let dict = value as? [String: Any] {
+            for key in ["count", "total", "num", "commentsCount", "commentCount"] {
+                if let count = countValue(dict[key]) { return count }
+            }
+        }
+        return nil
+    }
+
+    /// 计数解析只给段号串时，从原始计数响应里按「段号 → 数量」字典尽力补全评论数。
+    static func recoverCounts(from raw: String, indexes: Set<Int>) -> [Int: Int] {
+        guard let data = raw.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) else { return [:] }
+        var best: [Int: Int] = [:]
+        func walk(_ node: Any, depth: Int) {
+            guard depth < 6, let dict = node as? [String: Any] else { return }
+            var current: [Int: Int] = [:]
+            for (key, value) in dict {
+                guard let index = Int(key), indexes.contains(index), let count = countValue(value), count > 0 else { continue }
+                current[index] = count
+            }
+            if current.count > best.count { best = current }
+            for value in dict.values { walk(value, depth: depth + 1) }
+        }
+        walk(object, depth: 0)
+        return best
     }
 }
 
@@ -59,6 +135,10 @@ extension XBSSource {
 struct XBSParagraphRules: Sendable {
     private let count: [String: SourceScalar]
     private let reviews: [String: SourceScalar]
+    private let replies: [String: SourceScalar]?
+
+    /// 书源是否配置了「段评·回复请求 + 段评·回复列表」，决定段评条目能否点开加载子回复。
+    var hasReplyRules: Bool { replies != nil }
 
     init?(_ chapter: XBSActionConfig) {
         let settings = chapter.raw.merging(chapter.moreKeys) { current, _ in current }
@@ -98,31 +178,77 @@ struct XBSParagraphRules: Sendable {
         base["createdTime"] = field("时间", "CreatedTime", "Time").map(SourceScalar.string)
         base["score"] = field("点赞数", "Score", "LikeCount").map(SourceScalar.string)
         base["replyCount"] = field("回复数", "ReplyCount").map(SourceScalar.string)
+        base["id"] = field("编号", "ReviewId", "ReviewID", "Id", "ID").map(SourceScalar.string)
         reviews = base
+        // 子回复是可选能力：配了「段评·回复请求」与「段评·回复列表」后，
+        // 点开段评条目才能按需加载该条下的回复。未配置时行为与之前完全一致。
+        if let replyRequest = field("回复请求", "ReplyRequestInfo", "ReplyRequest", "RepliesRequestInfo"),
+           let replyList = field("回复列表", "ReplyList", "RepliesList") {
+            var replyBase = base
+            replyBase["requestInfo"] = .string(replyRequest)
+            replyBase["list"] = .string(replyList)
+            replyBase["content"] = field("回复正文", "ReplyContent", "ReplyBody").map(SourceScalar.string) ?? body.map(SourceScalar.string)
+            replyBase["fromUserName"] = field("回复昵称", "ReplyFromUserName", "ReplyUserName", "ReplyNickname").map(SourceScalar.string) ?? base["fromUserName"]
+            replyBase["fromUserCover"] = field("回复头像", "ReplyFromUserCover", "ReplyAvatar").map(SourceScalar.string) ?? base["fromUserCover"]
+            replyBase["createdTime"] = field("回复时间", "ReplyCreatedTime", "ReplyTime").map(SourceScalar.string) ?? base["createdTime"]
+            replyBase["score"] = field("回复点赞数", "ReplyScore", "ReplyLikeCount").map(SourceScalar.string) ?? base["score"]
+            replyBase["replyCount"] = field("回复条数", "ReplyReplyCount").map(SourceScalar.string)
+            replies = replyBase
+        } else {
+            replies = nil
+        }
     }
 
-    func action(source: XBSSource, chapter: XBSParagraphChapter, bookKey: String,
-                index: Int?, text: String) -> (XBSActionConfig, XBSParserParams) {
+    private func fields(source: XBSSource, chapter: XBSParagraphChapter, bookKey: String,
+                        index: Int?, text: String, extra: [String: String]) -> [String: String] {
         var query = chapter.variables[XBSKernelService.chapterInfoKey]
             .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
         let chapterID = XBSParagraphChapter.identifier(chapter.url, queryInfo: query)
-        let actionID: XBSActionID = index == nil ? .paraCount : .shupingList
-        let fields = [
+        var result = [
             "bookName": chapter.book["bookName"] ?? chapter.book["name"] ?? "",
             "bookAuthor": chapter.book["bookAuthor"] ?? chapter.book["author"] ?? "",
             "bookKey": bookKey,
             "chapterName": chapter.title, "chapterIndex": String(chapter.index), "chapterId": chapterID,
-            "paragraph": index.map(String.init) ?? "", "paraText": text, "sourceUrl": source.sourceUrl
+            "paragraph": index.map(String.init) ?? "", "paraText": text, "sourceUrl": source.sourceUrl,
+            "reviewId": "", "replyId": "", "replyCount": ""
         ]
-        var raw = index == nil ? count : reviews
+        for (key, value) in extra { result[key] = value }
+        return result
+    }
+
+    func action(source: XBSSource, chapter: XBSParagraphChapter, bookKey: String,
+                index: Int?, text: String) -> (XBSActionConfig, XBSParserParams) {
+        makeAction(source: source, chapter: chapter, bookKey: bookKey, index: index, text: text,
+                   raw: index == nil ? count : reviews, extras: [:])
+    }
+
+    func replyAction(source: XBSSource, chapter: XBSParagraphChapter, bookKey: String,
+                     index: Int, text: String, review: XBSReview) -> (XBSActionConfig, XBSParserParams)? {
+        guard let replies else { return nil }
+        return makeAction(source: source, chapter: chapter, bookKey: bookKey, index: index, text: text,
+                          raw: replies,
+                          extras: ["reviewId": review.id, "replyId": review.id, "replyCount": review.replyCount ?? ""])
+    }
+
+    private func makeAction(source: XBSSource, chapter: XBSParagraphChapter, bookKey: String,
+                            index: Int?, text: String, raw template: [String: SourceScalar],
+                            extras: [String: String]) -> (XBSActionConfig, XBSParserParams) {
+        var query = chapter.variables[XBSKernelService.chapterInfoKey]
+            .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+        let actionID: XBSActionID = index == nil ? .paraCount : .shupingList
+        let fields = self.fields(source: source, chapter: chapter, bookKey: bookKey,
+                                 index: index, text: text, extra: extras)
+        var raw = template
         raw["actionID"] = .string(actionID.rawValue)
-        for key in ["requestInfo", "JSParser", "list", "content", "fromUserName", "fromUserCover", "createdTime", "score", "replyCount"] {
-            guard case .string(let template) = raw[key], template.contains("%@") else { continue }
-            raw[key] = .string(Self.expand(template, fields: fields, script: key == "JSParser"))
+        for key in ["requestInfo", "JSParser", "list", "content", "fromUserName", "fromUserCover",
+                    "createdTime", "score", "replyCount", "id"] {
+            guard case .string(let rule) = raw[key], rule.contains("%@") else { continue }
+            raw[key] = .string(Self.expand(rule, fields: fields, script: key == "JSParser"))
         }
         for (key, value) in fields { query[key] = value }
         query["url"] = chapter.url
         query["title"] = chapter.title
+        let chapterID = XBSParagraphChapter.identifier(chapter.url, queryInfo: query)
         let result = chapterID.isEmpty ? chapter.url : chapterID
         if query["id"] == nil || query["id"] is NSNull { query["id"] = result }
         let params = XBSParserParams(actionID: actionID, pageIndex: 1, queryInfo: query,
@@ -173,15 +299,30 @@ extension XBSKernelService {
 
     func paragraphIndexes(source: XBSSource, normalized: NormalizedBookSource,
                           chapter: XBSParagraphChapter) async throws -> Set<Int> {
+        Set(try await paragraphCounts(source: source, normalized: normalized, chapter: chapter).map(\.index))
+    }
+
+    func paragraphCounts(source: XBSSource, normalized: NormalizedBookSource,
+                         chapter: XBSParagraphChapter) async throws -> [XBSParagraphChapter.Count] {
         guard let rules = source.paragraphRules else { return [] }
         let (config, params) = rules.action(
             source: source, chapter: chapter, bookKey: paragraphBookKey(chapter, alias: normalized.alias),
             index: nil, text: ""
         )
-        let value = try await perform(config, source: source, normalized: normalized, params: params,
-                                      requestURL: nil, pageLimit: 1).0.value
-        let content = (value as? [String: Any])?["content"] ?? value
-        return XBSParagraphChapter.indexes(Self.text(content) ?? "")
+        let output = try await perform(config, source: source, normalized: normalized, params: params,
+                                       requestURL: nil, pageLimit: 1).0
+        let content = (output.value as? [String: Any])?["content"] ?? output.value
+        var items = XBSParagraphChapter.entries(Self.text(content) ?? "")
+        guard !items.isEmpty else { return [] }
+        if items.contains(where: { $0.count == nil }), let raw = output.lastResponseText {
+            let recovered = XBSParagraphChapter.recoverCounts(from: raw, indexes: Set(items.map(\.index)))
+            if !recovered.isEmpty {
+                items = items.map { item in
+                    item.count == nil ? XBSParagraphChapter.Count(index: item.index, count: recovered[item.index]) : item
+                }
+            }
+        }
+        return items
     }
 
     func paragraphReviews(source: XBSSource, normalized: NormalizedBookSource,
@@ -202,5 +343,26 @@ extension XBSKernelService {
             }
         }
         return reviews
+    }
+
+    func paragraphReplies(source: XBSSource, normalized: NormalizedBookSource,
+                          chapter: XBSParagraphChapter, index: Int, text: String,
+                          review: XBSReview) async throws -> [XBSReview] {
+        guard index >= 0, let rules = source.paragraphRules,
+              let (config, params) = rules.replyAction(
+                  source: source, chapter: chapter,
+                  bookKey: paragraphBookKey(chapter, alias: normalized.alias),
+                  index: index, text: text, review: review
+              ) else { return [] }
+        let output = try await perform(config, source: source, normalized: normalized, params: params,
+                                       requestURL: nil, pageLimit: 1).0
+        let replies = Self.reviews(from: output.value)
+        if replies.isEmpty {
+            let parsedRows = (output.value as? [String: Any])?["list"] as? [Any]
+            if parsedRows?.isEmpty == false || (config.jsParser == nil && output.rawListNodes > 0) {
+                throw XBSActionError.invalidResponse("回复列表没有可显示的内容")
+            }
+        }
+        return replies
     }
 }

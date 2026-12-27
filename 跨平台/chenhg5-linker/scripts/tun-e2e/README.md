@@ -112,3 +112,19 @@ skipped). In
 enhanced mode also an app's own connections, captured by the TUN interface:
 to `198.51.100.7` (out `wan0`, no loop) and to `10.16.1.2`. It needs
 `unshare` and `nsenter` besides what `run.sh` needs.
+
+Then the kill switch (`--tun-kill-switch`), with an app played by user
+`nobody` (`setpriv`): it reaches `198.51.100.7` before and, with the kill
+switch on, through the TUN; the firewall table `linker_killswitch_<label>`
+is in place. Linker and its Helper are then killed (`kill -9`, nothing
+restarts them): the table stays, the app cannot reach `198.51.100.7`, still
+reaches the local network (`10.16.1.2`), and its DNS query to `10.16.1.53`
+is blocked (DNS is Linker's). A new Helper holds the block before Linker is
+back; Linker back brings the app's traffic back through the TUN; enhanced
+mode off removes the table and the app goes direct again. Where there is
+cgroup v2 the Helper runs in a cgroup of its own, as systemd runs it, and the
+script checks that the firewall knows Linker by that cgroup and that root
+outside it is blocked too; without cgroup v2 (or in a container with v1
+only) the firewall knows Linker by its user, root. To try the cgroup case in
+such a container: `unshare -n -m sh -c 'mount -t cgroup2 none /sys/fs/cgroup
+&& exec sh scripts/tun-e2e/vpn.sh'`. It also needs `nft` and `setpriv`.

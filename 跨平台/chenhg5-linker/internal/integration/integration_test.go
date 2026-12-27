@@ -510,6 +510,26 @@ rules:
 	if len(groups) != 2 || groups[1]["type"] != "url-test" {
 		t.Fatalf("groups = %v", groups)
 	}
+
+	// The next import keeps the person's own rule, unless told not to.
+	const mine = "DOMAIN-SUFFIX,mine.example,DIRECT"
+	h.ok(&ch, "rule", "add", "--rule", mine)
+	for _, keep := range []bool{true, false} {
+		args := []string{"profile", "import-clash", "--file", "-"}
+		if !keep {
+			args = append(args, "--keep-rules", "no")
+		}
+		code, out, errs := h.runIn(clash, args...)
+		if code != 0 || json.Unmarshal([]byte(out), &ci) != nil {
+			t.Fatalf("import-clash: %d %s %s", code, out, errs)
+		}
+		var rl api.RuleList
+		h.ok(&rl, "rule", "list")
+		has := len(rl.Rules) > 0 && rl.Rules[0].Line == mine && rl.Rules[0].Own
+		if ci.OwnRulesKept != keep || !ci.OwnRulesKnown || len(ci.OwnRules) != 1 || has != keep || ci.Rules != 2 {
+			t.Fatalf("keep %v: import %+v, rules %+v", keep, ci, rl.Rules)
+		}
+	}
 }
 
 func TestSchemaIsLocalAndComplete(t *testing.T) {

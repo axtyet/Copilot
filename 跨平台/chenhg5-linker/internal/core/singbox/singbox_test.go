@@ -432,6 +432,20 @@ tun: true
 			t.Fatalf("Android %s profile: owner rules %v and %v", perApp, marker, include)
 		}
 	}
+	// Android on a network without IPv6 (#520): the VPN without an IPv6
+	// address, route exclude or fake range.
+	{
+		y := strings.Replace(rich, "mode: rule", "mode: rule\ntun_preserve_tailscale: true", 1)
+		y = strings.Replace(y, `direct: ["223.5.5.5"]`, `direct: [system]`, 1)
+		ab := compileProfile(t, y, compile.Options{Platform: compile.PlatformAndroid, SelfUID: 10123, Network: network, TUNIPv4Only: true, CacheFile: filepath.Join(t.TempDir(), "cache.db"),
+			RuleSetFiles: map[string]compile.LocalRuleSet{"openai": {Path: listPath, Format: list.Format}, profile.ASNRuleSetName("13335"): {Path: asnPath, Format: "source"}}})
+		if strings.Contains(string(ab), core.TUNIPv6Address) || strings.Contains(string(ab), "fd7a:115c") || strings.Contains(string(ab), compile.FakeIPv6) {
+			t.Fatalf("Android without IPv6:\n%s", ab)
+		}
+		if err := c.Check(ab); err != nil {
+			t.Fatalf("Android without IPv6: %v\n%s", err, ab)
+		}
+	}
 	// A router's LAN capture (profile gateway). sing-box accepts
 	// auto_redirect on Linux only, and gateway is for Linux routers (the
 	// daemon refuses it elsewhere); internal/compile checks its JSON on

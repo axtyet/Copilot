@@ -4,12 +4,13 @@ struct ReaderParagraphMark: Equatable, Sendable {
     let index: Int
     let end: Int
     let text: String
+    let count: Int?
 
-    static func resolve(in text: String, indexes: Set<Int>) async -> [Self] {
-        make(in: text, indexes: indexes)
+    static func resolve(in text: String, indexes: Set<Int>, counts: [Int: Int] = [:]) async -> [Self] {
+        make(in: text, indexes: indexes, counts: counts)
     }
 
-    static func make(in text: String, indexes: Set<Int>) -> [Self] {
+    static func make(in text: String, indexes: Set<Int>, counts: [Int: Int] = [:]) -> [Self] {
         guard let last = indexes.max(), last >= 0 else { return [] }
         let ns = text as NSString
         var result: [Self] = []
@@ -26,7 +27,9 @@ struct ReaderParagraphMark: Equatable, Sendable {
             defer { index += 1 }
             guard indexes.contains(index) else { continue }
             let end = NSMaxRange(ns.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, options: .backwards, range: line))
-            result.append(Self(index: index, end: end, text: ns.substring(with: NSRange(location: first.location, length: end - first.location))))
+            result.append(Self(index: index, end: end,
+                               text: ns.substring(with: NSRange(location: first.location, length: end - first.location)),
+                               count: counts[index]))
         }
         return result
     }

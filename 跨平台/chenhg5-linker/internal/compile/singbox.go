@@ -1127,7 +1127,11 @@ func (c *compiler) mobileInbounds() []any {
 		"stack":      "mixed",
 	}
 	if c.r.TUNPreserveTailscale {
-		tun["route_exclude_address"] = []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}
+		ex := []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}
+		if c.opt.TUNIPv4Only {
+			ex = ex[:1] // no IPv6 on the VPN to exclude from
+		}
+		tun["route_exclude_address"] = ex
 	}
 	if a := c.r.Android; c.android() && a != nil && len(a.Apps) > 0 {
 		// Per-app VPN: the app passes these to VpnService.Builder

@@ -1,0 +1,117 @@
+--- a/crates/common/src/stream.rs
++++ b/crates/common/src/stream.rs
+@@ -47,6 +47,12 @@ pub trait Attached: Send {
+     /// Ready once both directions closed, or with the error that ended the connection.
+     /// Dropping it before then aborts the connection.
+     fn poll_done(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>>;
++
++    /// Asks for the task `poll_done` last ran in to be woken by the next bytes counted; false when the stack
++    /// cannot. Bytes counted before the call are found by reading `moved` after it.
++    fn wake_on_move(&self) -> bool {
++        false
++    }
+ }
+ 
+ /// The read half of a split stream.
+--- a/crates/net/src/relay.rs
++++ b/crates/net/src/relay.rs
+@@ -688,7 +688,7 @@ pub async fn relay(
+         }
+         if let Some(handover) = attached.as_mut() {
+             let done = handover.handle.poll_done(cx);
+-            report(handover, &mut up, &mut down, meter);
++            let moved = report(handover, &mut up, &mut down, meter);
+             match done {
+                 Poll::Ready(Ok(())) => return Poll::Ready(RelayEnd::Eof),
+                 Poll::Ready(Err(err)) => return Poll::Ready(RelayEnd::Error(err)),
+@@ -696,6 +696,14 @@ pub async fn relay(
+             }
+             let tick = ticker.get_or_insert_with(|| Box::pin(sleep(ATTACHED_REPORT)));
+             while tick.as_mut().poll(cx).is_ready() {
++                // A second without a byte: a timer for every idle connection would keep the processor awake.
++                if !moved
++                    && handover.handle.wake_on_move()
++                    && !report(handover, &mut up, &mut down, meter)
++                {
++                    ticker = None;
++                    break;
++                }
+                 tick.as_mut().reset(Instant::now() + ATTACHED_REPORT);
+             }
+             return Poll::Pending;
+--- a/crates/netstack/src/attach.rs
++++ b/crates/netstack/src/attach.rs
+@@ -129,11 +129,23 @@ pub(crate) struct Link {
+     up: AtomicU64,
+     down: AtomicU64,
+     cancelled: AtomicBool,
++    /// The relay waits for the next bytes instead of looking every second.
++    resting: AtomicBool,
+     done: Mutex<Option<Result<(), io::ErrorKind>>>,
+     waker: AtomicWaker,
+ }
+ 
+ impl Link {
++    fn count(&self, total: &AtomicU64, bytes: u64) {
++        if bytes == 0 {
++            return;
++        }
++        total.fetch_add(bytes, Ordering::SeqCst);
++        if self.resting.load(Ordering::SeqCst) && self.resting.swap(false, Ordering::SeqCst) {
++            self.waker.wake();
++        }
++    }
++
+     fn close(&self, state: &mut SharedState, result: Result<(), io::ErrorKind>) {
+         let passed = std::mem::take(&mut state.passed);
+         self.up.fetch_add(passed, Ordering::Relaxed);
+@@ -248,7 +260,7 @@ impl Attachment {
+         wakes: &mut Wakes,
+     ) -> bool {
+         let passed = std::mem::take(&mut state.passed);
+-        self.link.up.fetch_add(passed, Ordering::Relaxed);
++        self.link.count(&self.link.up, passed);
+         let finished = self.pump_inner(tcb, state, pool, wakes);
+         if finished {
+             state.passthrough = None;
+@@ -317,7 +329,7 @@ impl Attachment {
+                 Ok(written) => {
+                     self.write_blocked = false;
+                     state.consume_recv(pool, written);
+-                    self.link.up.fetch_add(written as u64, Ordering::Relaxed);
++                    self.link.count(&self.link.up, written as u64);
+                     wrote = true;
+                 }
+                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => self.write_blocked = true,
+@@ -361,7 +373,7 @@ impl Attachment {
+                 }
+                 Ok(read) => {
+                     state.send.commit(pool, read);
+-                    self.link.down.fetch_add(read as u64, Ordering::Relaxed);
++                    self.link.count(&self.link.down, read as u64);
+                 }
+                 Err(err) => {
+                     state.send.trim(pool);
+@@ -384,8 +396,8 @@ pub(crate) struct Handle {
+ impl Attached for Handle {
+     fn moved(&self) -> (u64, u64) {
+         (
+-            self.link.up.load(Ordering::Relaxed),
+-            self.link.down.load(Ordering::Relaxed),
++            self.link.up.load(Ordering::SeqCst),
++            self.link.down.load(Ordering::SeqCst),
+         )
+     }
+ 
+@@ -397,6 +409,11 @@ impl Attached for Handle {
+             None => Poll::Pending,
+         }
+     }
++
++    fn wake_on_move(&self) -> bool {
++        self.link.resting.store(true, Ordering::SeqCst);
++        true
++    }
+ }
+ 
+ impl Drop for Handle {

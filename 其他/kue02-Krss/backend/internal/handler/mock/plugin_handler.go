@@ -11,11 +11,145 @@ package mock
 
 import (
 	context "context"
+	json "encoding/json"
 	service "krss/backend/internal/service"
 	reflect "reflect"
 
+	plugin "github.com/kue02/krss/sdk/plugin"
 	gomock "go.uber.org/mock/gomock"
 )
+
+// MockpluginMirrorSettings is a mock of pluginMirrorSettings interface.
+type MockpluginMirrorSettings struct {
+	ctrl     *gomock.Controller
+	recorder *MockpluginMirrorSettingsMockRecorder
+	isgomock struct{}
+}
+
+// MockpluginMirrorSettingsMockRecorder is the mock recorder for MockpluginMirrorSettings.
+type MockpluginMirrorSettingsMockRecorder struct {
+	mock *MockpluginMirrorSettings
+}
+
+// NewMockpluginMirrorSettings creates a new mock instance.
+func NewMockpluginMirrorSettings(ctrl *gomock.Controller) *MockpluginMirrorSettings {
+	mock := &MockpluginMirrorSettings{ctrl: ctrl}
+	mock.recorder = &MockpluginMirrorSettingsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpluginMirrorSettings) EXPECT() *MockpluginMirrorSettingsMockRecorder {
+	return m.recorder
+}
+
+// MirrorSettings mocks base method.
+func (m *MockpluginMirrorSettings) MirrorSettings(ctx context.Context) (bool, []string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MirrorSettings", ctx)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].([]string)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// MirrorSettings indicates an expected call of MirrorSettings.
+func (mr *MockpluginMirrorSettingsMockRecorder) MirrorSettings(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MirrorSettings", reflect.TypeOf((*MockpluginMirrorSettings)(nil).MirrorSettings), ctx)
+}
+
+// PutMirrorSettings mocks base method.
+func (m *MockpluginMirrorSettings) PutMirrorSettings(ctx context.Context, enabled bool, prefixes []string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PutMirrorSettings", ctx, enabled, prefixes)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// PutMirrorSettings indicates an expected call of PutMirrorSettings.
+func (mr *MockpluginMirrorSettingsMockRecorder) PutMirrorSettings(ctx, enabled, prefixes any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PutMirrorSettings", reflect.TypeOf((*MockpluginMirrorSettings)(nil).PutMirrorSettings), ctx, enabled, prefixes)
+}
+
+// MockpluginCredentialProvider is a mock of pluginCredentialProvider interface.
+type MockpluginCredentialProvider struct {
+	ctrl     *gomock.Controller
+	recorder *MockpluginCredentialProviderMockRecorder
+	isgomock struct{}
+}
+
+// MockpluginCredentialProviderMockRecorder is the mock recorder for MockpluginCredentialProvider.
+type MockpluginCredentialProviderMockRecorder struct {
+	mock *MockpluginCredentialProvider
+}
+
+// NewMockpluginCredentialProvider creates a new mock instance.
+func NewMockpluginCredentialProvider(ctrl *gomock.Controller) *MockpluginCredentialProvider {
+	mock := &MockpluginCredentialProvider{ctrl: ctrl}
+	mock.recorder = &MockpluginCredentialProviderMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpluginCredentialProvider) EXPECT() *MockpluginCredentialProviderMockRecorder {
+	return m.recorder
+}
+
+// PluginCredentials mocks base method.
+func (m *MockpluginCredentialProvider) PluginCredentials(ctx context.Context, pluginID string) (map[string]map[string]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PluginCredentials", ctx, pluginID)
+	ret0, _ := ret[0].(map[string]map[string]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PluginCredentials indicates an expected call of PluginCredentials.
+func (mr *MockpluginCredentialProviderMockRecorder) PluginCredentials(ctx, pluginID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PluginCredentials", reflect.TypeOf((*MockpluginCredentialProvider)(nil).PluginCredentials), ctx, pluginID)
+}
+
+// MockpluginCredentialWriter is a mock of pluginCredentialWriter interface.
+type MockpluginCredentialWriter struct {
+	ctrl     *gomock.Controller
+	recorder *MockpluginCredentialWriterMockRecorder
+	isgomock struct{}
+}
+
+// MockpluginCredentialWriterMockRecorder is the mock recorder for MockpluginCredentialWriter.
+type MockpluginCredentialWriterMockRecorder struct {
+	mock *MockpluginCredentialWriter
+}
+
+// NewMockpluginCredentialWriter creates a new mock instance.
+func NewMockpluginCredentialWriter(ctrl *gomock.Controller) *MockpluginCredentialWriter {
+	mock := &MockpluginCredentialWriter{ctrl: ctrl}
+	mock.recorder = &MockpluginCredentialWriterMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpluginCredentialWriter) EXPECT() *MockpluginCredentialWriterMockRecorder {
+	return m.recorder
+}
+
+// PutPluginCredentials mocks base method.
+func (m *MockpluginCredentialWriter) PutPluginCredentials(ctx context.Context, pluginID, site string, values map[string]string) (map[string]map[string]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PutPluginCredentials", ctx, pluginID, site, values)
+	ret0, _ := ret[0].(map[string]map[string]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PutPluginCredentials indicates an expected call of PutPluginCredentials.
+func (mr *MockpluginCredentialWriterMockRecorder) PutPluginCredentials(ctx, pluginID, site, values any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PutPluginCredentials", reflect.TypeOf((*MockpluginCredentialWriter)(nil).PutPluginCredentials), ctx, pluginID, site, values)
+}
 
 // MockpluginNetRequester is a mock of pluginNetRequester interface.
 type MockpluginNetRequester struct {
@@ -54,4 +188,310 @@ func (m *MockpluginNetRequester) PluginNet(ctx context.Context, pluginID string,
 func (mr *MockpluginNetRequesterMockRecorder) PluginNet(ctx, pluginID, req any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PluginNet", reflect.TypeOf((*MockpluginNetRequester)(nil).PluginNet), ctx, pluginID, req)
+}
+
+// MockpluginNetAuditor is a mock of pluginNetAuditor interface.
+type MockpluginNetAuditor struct {
+	ctrl     *gomock.Controller
+	recorder *MockpluginNetAuditorMockRecorder
+	isgomock struct{}
+}
+
+// MockpluginNetAuditorMockRecorder is the mock recorder for MockpluginNetAuditor.
+type MockpluginNetAuditorMockRecorder struct {
+	mock *MockpluginNetAuditor
+}
+
+// NewMockpluginNetAuditor creates a new mock instance.
+func NewMockpluginNetAuditor(ctrl *gomock.Controller) *MockpluginNetAuditor {
+	mock := &MockpluginNetAuditor{ctrl: ctrl}
+	mock.recorder = &MockpluginNetAuditorMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpluginNetAuditor) EXPECT() *MockpluginNetAuditorMockRecorder {
+	return m.recorder
+}
+
+// PluginNetAudit mocks base method.
+func (m *MockpluginNetAuditor) PluginNetAudit(pluginID string, limit int) []service.PluginNetAuditEntry {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PluginNetAudit", pluginID, limit)
+	ret0, _ := ret[0].([]service.PluginNetAuditEntry)
+	return ret0
+}
+
+// PluginNetAudit indicates an expected call of PluginNetAudit.
+func (mr *MockpluginNetAuditorMockRecorder) PluginNetAudit(pluginID, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PluginNetAudit", reflect.TypeOf((*MockpluginNetAuditor)(nil).PluginNetAudit), pluginID, limit)
+}
+
+// MockpluginGrantsService is a mock of pluginGrantsService interface.
+type MockpluginGrantsService struct {
+	ctrl     *gomock.Controller
+	recorder *MockpluginGrantsServiceMockRecorder
+	isgomock struct{}
+}
+
+// MockpluginGrantsServiceMockRecorder is the mock recorder for MockpluginGrantsService.
+type MockpluginGrantsServiceMockRecorder struct {
+	mock *MockpluginGrantsService
+}
+
+// NewMockpluginGrantsService creates a new mock instance.
+func NewMockpluginGrantsService(ctrl *gomock.Controller) *MockpluginGrantsService {
+	mock := &MockpluginGrantsService{ctrl: ctrl}
+	mock.recorder = &MockpluginGrantsServiceMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpluginGrantsService) EXPECT() *MockpluginGrantsServiceMockRecorder {
+	return m.recorder
+}
+
+// AreaContributions mocks base method.
+func (m *MockpluginGrantsService) AreaContributions(ctx context.Context) service.PluginAreasResult {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AreaContributions", ctx)
+	ret0, _ := ret[0].(service.PluginAreasResult)
+	return ret0
+}
+
+// AreaContributions indicates an expected call of AreaContributions.
+func (mr *MockpluginGrantsServiceMockRecorder) AreaContributions(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AreaContributions", reflect.TypeOf((*MockpluginGrantsService)(nil).AreaContributions), ctx)
+}
+
+// InvokeCapability mocks base method.
+func (m *MockpluginGrantsService) InvokeCapability(ctx context.Context, pluginID, key string, payload json.RawMessage) (plugin.CapabilityResult, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InvokeCapability", ctx, pluginID, key, payload)
+	ret0, _ := ret[0].(plugin.CapabilityResult)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InvokeCapability indicates an expected call of InvokeCapability.
+func (mr *MockpluginGrantsServiceMockRecorder) InvokeCapability(ctx, pluginID, key, payload any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InvokeCapability", reflect.TypeOf((*MockpluginGrantsService)(nil).InvokeCapability), ctx, pluginID, key, payload)
+}
+
+// PluginGrants mocks base method.
+func (m *MockpluginGrantsService) PluginGrants(ctx context.Context, pluginID string) (service.PluginGrants, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PluginGrants", ctx, pluginID)
+	ret0, _ := ret[0].(service.PluginGrants)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PluginGrants indicates an expected call of PluginGrants.
+func (mr *MockpluginGrantsServiceMockRecorder) PluginGrants(ctx, pluginID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PluginGrants", reflect.TypeOf((*MockpluginGrantsService)(nil).PluginGrants), ctx, pluginID)
+}
+
+// SetPluginGrants mocks base method.
+func (m *MockpluginGrantsService) SetPluginGrants(ctx context.Context, pluginID string, capabilities, hosts, replaces []string, grantedBy string) (service.PluginGrants, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetPluginGrants", ctx, pluginID, capabilities, hosts, replaces, grantedBy)
+	ret0, _ := ret[0].(service.PluginGrants)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SetPluginGrants indicates an expected call of SetPluginGrants.
+func (mr *MockpluginGrantsServiceMockRecorder) SetPluginGrants(ctx, pluginID, capabilities, hosts, replaces, grantedBy any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetPluginGrants", reflect.TypeOf((*MockpluginGrantsService)(nil).SetPluginGrants), ctx, pluginID, capabilities, hosts, replaces, grantedBy)
+}
+
+// MockpluginLoginActionsService is a mock of pluginLoginActionsService interface.
+type MockpluginLoginActionsService struct {
+	ctrl     *gomock.Controller
+	recorder *MockpluginLoginActionsServiceMockRecorder
+	isgomock struct{}
+}
+
+// MockpluginLoginActionsServiceMockRecorder is the mock recorder for MockpluginLoginActionsService.
+type MockpluginLoginActionsServiceMockRecorder struct {
+	mock *MockpluginLoginActionsService
+}
+
+// NewMockpluginLoginActionsService creates a new mock instance.
+func NewMockpluginLoginActionsService(ctrl *gomock.Controller) *MockpluginLoginActionsService {
+	mock := &MockpluginLoginActionsService{ctrl: ctrl}
+	mock.recorder = &MockpluginLoginActionsServiceMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpluginLoginActionsService) EXPECT() *MockpluginLoginActionsServiceMockRecorder {
+	return m.recorder
+}
+
+// LoginActions mocks base method.
+func (m *MockpluginLoginActionsService) LoginActions(ctx context.Context) []service.LoginAction {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LoginActions", ctx)
+	ret0, _ := ret[0].([]service.LoginAction)
+	return ret0
+}
+
+// LoginActions indicates an expected call of LoginActions.
+func (mr *MockpluginLoginActionsServiceMockRecorder) LoginActions(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LoginActions", reflect.TypeOf((*MockpluginLoginActionsService)(nil).LoginActions), ctx)
+}
+
+// MockpluginOriginalSiteMatchService is a mock of pluginOriginalSiteMatchService interface.
+type MockpluginOriginalSiteMatchService struct {
+	ctrl     *gomock.Controller
+	recorder *MockpluginOriginalSiteMatchServiceMockRecorder
+	isgomock struct{}
+}
+
+// MockpluginOriginalSiteMatchServiceMockRecorder is the mock recorder for MockpluginOriginalSiteMatchService.
+type MockpluginOriginalSiteMatchServiceMockRecorder struct {
+	mock *MockpluginOriginalSiteMatchService
+}
+
+// NewMockpluginOriginalSiteMatchService creates a new mock instance.
+func NewMockpluginOriginalSiteMatchService(ctrl *gomock.Controller) *MockpluginOriginalSiteMatchService {
+	mock := &MockpluginOriginalSiteMatchService{ctrl: ctrl}
+	mock.recorder = &MockpluginOriginalSiteMatchServiceMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpluginOriginalSiteMatchService) EXPECT() *MockpluginOriginalSiteMatchServiceMockRecorder {
+	return m.recorder
+}
+
+// OriginalSiteMatch mocks base method.
+func (m *MockpluginOriginalSiteMatchService) OriginalSiteMatch(ctx context.Context, rawURL string) (string, bool) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OriginalSiteMatch", ctx, rawURL)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(bool)
+	return ret0, ret1
+}
+
+// OriginalSiteMatch indicates an expected call of OriginalSiteMatch.
+func (mr *MockpluginOriginalSiteMatchServiceMockRecorder) OriginalSiteMatch(ctx, rawURL any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OriginalSiteMatch", reflect.TypeOf((*MockpluginOriginalSiteMatchService)(nil).OriginalSiteMatch), ctx, rawURL)
+}
+
+// MockpluginMarket is a mock of pluginMarket interface.
+type MockpluginMarket struct {
+	ctrl     *gomock.Controller
+	recorder *MockpluginMarketMockRecorder
+	isgomock struct{}
+}
+
+// MockpluginMarketMockRecorder is the mock recorder for MockpluginMarket.
+type MockpluginMarketMockRecorder struct {
+	mock *MockpluginMarket
+}
+
+// NewMockpluginMarket creates a new mock instance.
+func NewMockpluginMarket(ctrl *gomock.Controller) *MockpluginMarket {
+	mock := &MockpluginMarket{ctrl: ctrl}
+	mock.recorder = &MockpluginMarketMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpluginMarket) EXPECT() *MockpluginMarketMockRecorder {
+	return m.recorder
+}
+
+// InstallFromMarket mocks base method.
+func (m *MockpluginMarket) InstallFromMarket(ctx context.Context, id, version string) ([]plugin.CatalogItem, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InstallFromMarket", ctx, id, version)
+	ret0, _ := ret[0].([]plugin.CatalogItem)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InstallFromMarket indicates an expected call of InstallFromMarket.
+func (mr *MockpluginMarketMockRecorder) InstallFromMarket(ctx, id, version any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InstallFromMarket", reflect.TypeOf((*MockpluginMarket)(nil).InstallFromMarket), ctx, id, version)
+}
+
+// Market mocks base method.
+func (m *MockpluginMarket) Market(ctx context.Context) ([]service.MarketItem, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Market", ctx)
+	ret0, _ := ret[0].([]service.MarketItem)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Market indicates an expected call of Market.
+func (mr *MockpluginMarketMockRecorder) Market(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Market", reflect.TypeOf((*MockpluginMarket)(nil).Market), ctx)
+}
+
+// SearchMarket mocks base method.
+func (m *MockpluginMarket) SearchMarket(ctx context.Context, query string) ([]service.MarketItem, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SearchMarket", ctx, query)
+	ret0, _ := ret[0].([]service.MarketItem)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SearchMarket indicates an expected call of SearchMarket.
+func (mr *MockpluginMarketMockRecorder) SearchMarket(ctx, query any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SearchMarket", reflect.TypeOf((*MockpluginMarket)(nil).SearchMarket), ctx, query)
+}
+
+// MockpluginReadme is a mock of pluginReadme interface.
+type MockpluginReadme struct {
+	ctrl     *gomock.Controller
+	recorder *MockpluginReadmeMockRecorder
+	isgomock struct{}
+}
+
+// MockpluginReadmeMockRecorder is the mock recorder for MockpluginReadme.
+type MockpluginReadmeMockRecorder struct {
+	mock *MockpluginReadme
+}
+
+// NewMockpluginReadme creates a new mock instance.
+func NewMockpluginReadme(ctrl *gomock.Controller) *MockpluginReadme {
+	mock := &MockpluginReadme{ctrl: ctrl}
+	mock.recorder = &MockpluginReadmeMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpluginReadme) EXPECT() *MockpluginReadmeMockRecorder {
+	return m.recorder
+}
+
+// FetchPluginReadme mocks base method.
+func (m *MockpluginReadme) FetchPluginReadme(ctx context.Context, rawURL string) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FetchPluginReadme", ctx, rawURL)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FetchPluginReadme indicates an expected call of FetchPluginReadme.
+func (mr *MockpluginReadmeMockRecorder) FetchPluginReadme(ctx, rawURL any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FetchPluginReadme", reflect.TypeOf((*MockpluginReadme)(nil).FetchPluginReadme), ctx, rawURL)
 }

@@ -63,6 +63,12 @@ func TestXHTTPShareLinkVariants(t *testing.T) {
 		"vless://" + tUUID + "@x.example.com:443?type=splithttp&security=tls&sni=x.example.com&alpn=h2#A": func(n *Node) bool {
 			return n.Transport.Type == "xhttp" && n.Transport.Mode == "" && n.TLS.Reality == nil && n.TLS.SNI == "x.example.com"
 		},
+		// Blank ranges, as panels write them, pass through as they are
+		// (the core reads them as unset).
+		"vless://" + tUUID + "@x.example.com:443?type=xhttp&security=tls&extra=" + url.QueryEscape(`{"xPaddingBytes":"","scMaxEachPostBytes":" ","xmux":{"maxConcurrency":""}}`) + "#Blank": func(n *Node) bool {
+			x, _ := n.Transport.Extra["xmux"].(map[string]any)
+			return n.Transport.Extra["xPaddingBytes"] == "" && n.Transport.Extra["scMaxEachPostBytes"] == " " && x["maxConcurrency"] == ""
+		},
 		// No security: plain HTTP (behind a CDN that terminates TLS, say).
 		"vless://" + tUUID + "@x.example.com:80?type=xhttp&mode=stream-up&path=/#B": func(n *Node) bool {
 			return n.Transport.Mode == "stream-up" && n.TLS == nil

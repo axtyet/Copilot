@@ -1,7 +1,7 @@
 import { changeText } from "../errors";
 import { useEffect, useState } from "react";
 import { ArrowDown, ArrowRight, ArrowUp, ClipboardPaste, Globe2, Loader2, Power, Rss, Search, Zap } from "lucide-react";
-import { api, proxyFailure, type Change, type Explanation, type Traffic } from "../api";
+import { api, proxyFailure, sysProxyOurs, type Change, type Explanation, type Traffic } from "../api";
 import { goTo, useApp } from "../state";
 import { chain, useT } from "../i18n";
 import { Spark } from "../components/Spark";
@@ -107,7 +107,7 @@ export default function Overview() {
                 <label className="-mx-2 flex items-center gap-2.5 rounded-lg px-2 py-1" title={spUnsupported ? undefined : t("ov.sysproxy.hint")} data-anchor="sysproxy">
                   <span className="text-[13px]">{t("ov.sysproxy")}</span>
                   {spUnsupported && <span className="max-w-[260px] text-[11.5px] leading-snug text-muted">{t("ov.sysproxyNA", { addr: status.listen })}</span>}
-                  <Switch label={t("ov.sysproxy")} on={!!sp?.enabled && status.running} disabled={spUnsupported} onChange={(v) => act(() => api.systemProxy(v))} />
+                  <Switch label={t("ov.sysproxy")} on={sysProxyOurs(sp) && status.running} disabled={spUnsupported} onChange={(v) => act(() => api.systemProxy(v))} />
                 </label>
               )}
             </div>

@@ -174,3 +174,25 @@ func TestCurrentRuns(t *testing.T) {
 	}
 	t.Logf("online=%v type=%q addrs=%d gateway=%v mac?=%v ssid?=%v hidden=%v", s.Online(), s.Type, len(s.Addrs), s.Gateway.IsValid(), s.RouterMAC != "", s.SSID != "", s.SSIDHidden)
 }
+
+func TestGlobalIPv6(t *testing.T) {
+	for _, c := range []struct {
+		addrs []string
+		want  bool
+	}{
+		{nil, false},
+		{[]string{"192.168.1.2/24"}, false},
+		{[]string{"192.168.1.2/24", "fd00::2/64"}, false},    // unique local
+		{[]string{"fe80::1/64"}, false},                      // link-local
+		{[]string{"::ffff:192.168.1.2/120"}, false},          // IPv4 in IPv6
+		{[]string{"192.168.1.2/24", "2001:db8::2/64"}, true}, // global
+	} {
+		var s Snapshot
+		for _, a := range c.addrs {
+			s.Addrs = append(s.Addrs, netip.MustParsePrefix(a))
+		}
+		if got := s.GlobalIPv6(); got != c.want {
+			t.Errorf("%v: GlobalIPv6 = %v", c.addrs, got)
+		}
+	}
+}

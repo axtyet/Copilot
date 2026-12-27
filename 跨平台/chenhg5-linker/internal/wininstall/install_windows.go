@@ -52,6 +52,15 @@ func ensureInstalled(l Layout, exe string) (string, bool, error) {
 	if !l.Valid() || exe == "" {
 		return "", false, nil
 	}
+	// Installed for all users (docs/design-windows-all-users.md): that
+	// program is everyone's, and never copied into the person's folder.
+	switch chooseStartStep(placement(l, exe), l.allUsersInstalled()) {
+	case startAllUsersHere:
+		settleAllUsers(l, exe)
+		return "", false, nil
+	case startMoveToAllUsers:
+		return moveToAllUsers(l, exe), false, nil
+	}
 	if err := os.MkdirAll(l.InstallDir(), 0o755); err != nil {
 		return "", false, fmt.Errorf("create install folder: %w", err)
 	}
@@ -311,19 +320,12 @@ func fileVersionString(path, key string) (string, error) {
 		lang := uint16(trans[i]) | uint16(trans[i+1])<<8
 		cp := uint16(trans[i+2]) | uint16(trans[i+3])<<8
 		sub := fmt.Sprintf(`\StringFileInfo\%04x%04x\%s`, lang, cp, key)
-		b, _, err := queryVersion(buf, sub)
-		if err != nil || len(b) < 2 {
+		ptr, n, err := queryValue(buf, sub)
+		if err != nil || n == 0 {
 			continue
 		}
-		u := make([]uint16, 0, len(b)/2)
-		for j := 0; j+1 < len(b); j += 2 {
-			c := uint16(b[j]) | uint16(b[j+1])<<8
-			if c == 0 {
-				break
-			}
-			u = append(u, c)
-		}
-		return windows.UTF16ToString(u), nil
+		// For a string, VerQueryValue counts characters, not bytes.
+		return versionString(unsafe.Slice((*uint16)(ptr), n)), nil
 	}
 	return "", fmt.Errorf("version resource has no %s", key)
 }
@@ -331,6 +333,17 @@ func fileVersionString(path, key string) (string, error) {
 // queryVersion returns the bytes VerQueryValue points at inside a loaded
 // version resource.
 func queryVersion(buf []byte, sub string) ([]byte, uint32, error) {
+	ptr, n, err := queryValue(buf, sub)
+	if err != nil {
+		return nil, 0, err
+	}
+	// For binary data, such as the translation table, n counts bytes.
+	return unsafe.Slice((*byte)(ptr), n), n, nil
+}
+
+// queryValue looks sub up in the version resource buf. n is in bytes for
+// binary data and in characters for a string.
+func queryValue(buf []byte, sub string) (unsafe.Pointer, uint32, error) {
 	sp, err := windows.UTF16PtrFromString(sub)
 	if err != nil {
 		return nil, 0, err
@@ -341,7 +354,17 @@ func queryVersion(buf []byte, sub string) ([]byte, uint32, error) {
 	if ok == 0 || ptr == nil {
 		return nil, 0, callErr
 	}
-	return unsafe.Slice((*byte)(ptr), n), n, nil
+	return ptr, n, nil
+}
+
+// versionString is a version resource string: chars, up to the first NUL.
+func versionString(chars []uint16) string {
+	for i, c := range chars {
+		if c == 0 {
+			return windows.UTF16ToString(chars[:i])
+		}
+	}
+	return windows.UTF16ToString(chars)
 }
 
 // removedPrefix starts the name an uninstalled Linker.exe is moved to.

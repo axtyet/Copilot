@@ -1,6 +1,6 @@
 # Go 插件 API
 
-内置插件和外部插件共用 `backend/internal/plugin` 这一套契约。外部插件只是用 `sdk.Serve` 把它托管到 Unix socket。
+插件的 Go 契约在 SDK module `github.com/kue02/krss/sdk`（`plugin` 包是契约，根 `sdk` 包是运行时；源码位于仓库 `sdk/` 目录）。外部插件用 `sdk.Serve` 把插件托管到 Unix socket；官方插件全部走这条轨。编译进二进制的插件用同一套接口，只是由宿主进程内直接注册。
 
 ## 最小接口
 
@@ -22,10 +22,13 @@ type Meta struct {
     Name           string   `json:"name"`
     Description    string   `json:"description"`
     Version        string   `json:"version"`
+    SDKVersion     string   `json:"sdkVersion,omitempty"`     // 构建所用 SDK 版本，缺省 = 旧插件不校验
+    MinHostVersion string   `json:"minHostVersion,omitempty"` // 要求的最低宿主版本，缺省 = 不限制
     Builtin        bool     `json:"builtin"`
     Transport      string   `json:"transport,omitempty"`      // builtin | http
     DefaultEnabled *bool    `json:"defaultEnabled,omitempty"` // nil = 默认启用
     Permissions    []string `json:"permissions,omitempty"`
+    Replaces       []string `json:"replaces,omitempty"`       // 申请接管的核心设施，见下
     Network        *NetworkConfig `json:"network,omitempty"`   // 出网策略，见下
 }
 
@@ -34,7 +37,7 @@ type NetworkConfig struct {
 }
 ```
 
-内置插件在包 `init()` 里 `plugin.MustRegister(New())`，并由 `backend/cmd/server/main.go` blank import 登记。外部插件的 `Meta.Builtin` 会被宿主强制视为 `false`，`ID` 以 manifest 为准。
+编译进二进制的插件在包 `init()` 里 `plugin.MustRegister(New())`，再在宿主的 `main` 包里 blank import 它的包完成登记。Krss 主仓现在没有这样的插件（`backend/cmd/server/main.go` 不含任何插件包的 import），要自己加这一行。官方插件仓的插件也不这么做，它们各自 `sdk.Serve` 成独立进程。外部插件的 `Meta.Builtin` 会被宿主强制视为 `false`，`ID` 以 manifest 为准。
 
 ## 动作 Action
 
@@ -99,6 +102,63 @@ settings := plugin.Settings{PluginID: "my-plugin", Store: settingsRepo}
 value := settings.Get(ctx, "token")
 _ = settings.Set(ctx, "token", value)
 ```
+
+## settings.schema 凭证字段
+
+`settings.schema.groups[].fields[]` 里 `type:"credential"` 的字段不落插件自己的设置，而是按站点存进宿主的统一站点凭证层（跨插件共享）。字段声明用 `SchemaField.Site` + `SchemaField.Field`：
+
+```go
+plugin.SchemaField{
+    Type:  "credential",
+    Key:   "cookie",
+    Label: "B 站 Cookie",
+    Site:  "bilibili",
+    Field: "cookie",
+}
+```
+
+- 站点必须在 manifest `credentialSites` 里声明；插件只能读写自己声明过的站点，未声明站点宿主侧 403。
+- 字段名通用：`Field` 不限定 `cookie`，`token` / `apiKey` 等任意字段都通用存、读回；同一站点下多个凭证字段并存，多个插件声明同一站点时共享同一份值。
+- 凭证层只存 `site → 字段值`，不存账号列表、主账号标记、昵称头像、来源标签、同步状态等账号元数据。
+- bridge JS 侧读写口径见 [ui.md](ui.md) 的 `krss.credentials.get/set`。
+
+## 插件自有数据 Data
+
+SDK 根包 `sdk` 的 `Data` 提供插件自己的键值存储（落宿主 `plugin_data` 表，详见 [protocol.md](protocol.md) 的「插件自有数据」）：
+
+```go
+data := sdk.NewData()
+
+// 条目级作用域视图：后续读写都落在 entryID 这一条条目下；entryID <= 0 回落插件级。
+// 返回新对象，不影响原视图；不同条目之间的数据互相隔离（条目 A 读不到条目 B 写的键）。
+entryData := data.Entry(entryID)
+
+value, ok, err := entryData.Get(ctx, "kv", "hello")   // 不存在返回 ("", false, nil)
+err = entryData.Put(ctx, "kv", "hello", `"world"`)    // value 是不透明字符串，插件自己序列化
+kv, err := entryData.List(ctx, "kv", "")               // 可传 key 前缀过滤
+err = entryData.Delete(ctx, "kv", "hello")             // 不存在算成功
+```
+
+- 作用域：默认插件级（`entryID=0`，旧行为零变化）；`Entry` 派生条目级视图。列 collection、删 collection、删键都只作用于当前作用域，跨条目不串。
+- 权限：复用 `data` 权限；停用插件不可读写（宿主 409）。
+- 约束：单值 ≤ 256KB、键 ≤ 200 字节、每插件键数有配额；覆盖写不占用新配额。
+- 零值不可用：`NewData()` 缺宿主注入的 `KRSS_PLUGIN_API/TOKEN/ID` 时，每次调用返回错误而不是 panic。
+
+## 替换核心设施 Replaces
+
+`plugin.Meta.Replaces` 声明要接管的宿主核心设施（清单与授权口径见 [manifest.md](manifest.md) 的 [replaces](#replaces)）。SDK `plugin` 包提供词表与归一辅助：
+
+```go
+import "github.com/kue02/krss/sdk/plugin"
+
+plugin.CoreReadability            // = "core.readability"，正文抽取链路
+plugin.ReplaceTargets()           // 全部已知可替换设施词表
+plugin.IsValidReplaceTarget(s)   // 是否已知词（裁空白后判；空串 / 未知词 false）
+plugin.NormalizeReplaces(raw)    // 裁空白、丢空串、按声明顺序去重（不剔未知词）
+plugin.SplitReplaces(raw)         // 拆成 (known, unknown) 两组，顺序保持声明顺序
+```
+
+声明 ≠ 授权：`Replaces` 只是申请，用户在授权面板显式同意后才生效；未声明 `Replaces` 的既有插件不经过替换门禁，行为不变。
 
 ## 阅读期处理 EntryProcessor
 
@@ -168,31 +228,31 @@ type FeedIconProvider interface {
 }
 ```
 
-返回 http(s) 图标 URL，宿主统一下载、落盘、缓存；空串表示不认这条订阅。插件只给地址，不处理文件。内置 `githubavatar` 是参考实现。
+返回 http(s) 图标 URL，宿主统一下载、落盘、缓存；空串表示不认这条订阅。插件只给地址，不处理文件。参考实现见官方仓 `githubavatar`（<https://github.com/kue02/krss-plugins>）。
 
 ## 阅读模式正文 ReadabilityExtractor
 
 ```go
 type ReadabilityExtractor interface {
     ID() string
-    MatchReadability(u *url.URL) bool
+    MatchReadability(ctx context.Context, u *url.URL) bool
     ExtractReadable(ctx context.Context, u *url.URL, body []byte) (string, error)
 }
 ```
 
-宿主按注册顺序逐个询问已启用插件；`MatchReadability` 命中后调用 `ExtractReadable` 返回正文 HTML，空串或报错则继续/回退通用 go-readability。内置 `wechatread` 是参考实现：只认 `mp.weixin.qq.com` / `weixin.qq.com`，从 `#js_content` 取正文、去掉 `visibility:hidden`/`opacity:0`、补全 `data-src` 懒加载图片。
+宿主按注册顺序逐个询问已启用插件；`MatchReadability` 命中后调用 `ExtractReadable` 返回正文 HTML，空串或报错则继续/回退通用 go-readability。参考实现是官方仓的 `wechatread`（<https://github.com/kue02/krss-plugins>）：只认 `mp.weixin.qq.com` / `weixin.qq.com`，从 `#js_content` 取正文、去掉 `visibility:hidden`/`opacity:0`、补全 `data-src` 懒加载图片。
 
 ## 查看原文网站 OriginalSiteRenderer
 
 ```go
 type OriginalSiteRenderer interface {
     ID() string
-    MatchOriginalSite(u *url.URL) bool
+    MatchOriginalSite(ctx context.Context, u *url.URL) bool
     RenderOriginalSite(ctx context.Context, u *url.URL, body []byte) (string, error)
 }
 ```
 
-用于「查看原文网站」内嵌 iframe：很多站点（如微信公众号）用 `X-Frame-Options` / CSP 拒绝被嵌。宿主抓到原页 HTML 后交给命中插件，插件返回完整可内嵌文档；内置 `wechatread` 会抽出正文、把图片改写成 `/api/proxy/image/...` 走站内媒体代理（带正确 Referer，避免防盗链水印）。未命中插件时维持原有直接 iframe 行为。
+用于「查看原文网站」内嵌 iframe：很多站点（如微信公众号）用 `X-Frame-Options` / CSP 拒绝被嵌。宿主抓到原页 HTML 后交给命中插件，插件返回完整可内嵌文档；官方仓的 `wechatread` 会抽出正文、把图片改写成 `/api/proxy/image/...` 走站内媒体代理（带正确 Referer，避免防盗链水印）。未命中插件时维持原有直接 iframe 行为。
 
 ## 其他可选接口
 

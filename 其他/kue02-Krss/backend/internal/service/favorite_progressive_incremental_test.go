@@ -112,8 +112,6 @@ func TestFavoriteService_AutoBackfillFirstSyncCompletesAllPages(t *testing.T) {
 	favRepo := repository.NewFavoriteRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
-	_, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
 
 	ids := make([]int64, 0, 45)
 	for i := int64(1); i <= 45; i++ {
@@ -124,6 +122,8 @@ func TestFavoriteService_AutoBackfillFirstSyncCompletesAllPages(t *testing.T) {
 		WithHTTPClient(fixture.server.Client()).
 		WithAdapter(service.NewBilibiliFavoriteAdapter(fixture.server.URL).WithRequestDelay(0)).
 		WithAutoBackfill(ctx)
+	_, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 
 	result, err := svc.Sync(ctx, "bilibili")
 	require.NoError(t, err)
@@ -155,8 +155,6 @@ func TestFavoriteService_AutoBackfillResumesAfterCooldown(t *testing.T) {
 	favRepo := repository.NewFavoriteRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
-	_, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
 
 	ids := make([]int64, 0, 45)
 	for i := int64(1); i <= 45; i++ {
@@ -169,6 +167,8 @@ func TestFavoriteService_AutoBackfillResumesAfterCooldown(t *testing.T) {
 		WithAdapter(service.NewBilibiliFavoriteAdapter(fixture.server.URL).WithRequestDelay(0)).
 		WithCooldownDuration(150 * time.Millisecond).
 		WithAutoBackfill(ctx)
+	_, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 
 	_, err = svc.Sync(ctx, "bilibili")
 	require.NoError(t, err)
@@ -197,8 +197,6 @@ func TestFavoriteService_IncrementalSyncDetectsAdditionAndDeletion(t *testing.T)
 	favRepo := repository.NewFavoriteRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
-	_, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
 
 	ids := make([]int64, 0, 25)
 	for i := int64(1); i <= 25; i++ {
@@ -208,6 +206,8 @@ func TestFavoriteService_IncrementalSyncDetectsAdditionAndDeletion(t *testing.T)
 	svc := service.NewFavoriteService(favRepo, settingsRepo, credService, nil).
 		WithHTTPClient(fixture.server.Client()).
 		WithAdapter(service.NewBilibiliFavoriteAdapter(fixture.server.URL).WithRequestDelay(0))
+	_, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 
 	_, err = svc.Sync(ctx, "bilibili")
 	require.NoError(t, err)
@@ -288,8 +288,6 @@ func TestFavoriteService_IncrementalReconcileFailureRollsBackForRetry(t *testing
 	favRepo := repository.NewFavoriteRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	credService := service.NewSiteCredentialService(settingsRepo)
-	_, err := credService.AddCookie(ctx, "bilibili", "主号", "SESSDATA=first")
-	require.NoError(t, err)
 
 	ids := make([]int64, 0, 25)
 	for i := int64(1); i <= 25; i++ {
@@ -300,6 +298,8 @@ func TestFavoriteService_IncrementalReconcileFailureRollsBackForRetry(t *testing
 		WithHTTPClient(fixture.server.Client()).
 		WithAdapter(service.NewBilibiliFavoriteAdapter(fixture.server.URL).WithRequestDelay(0)).
 		WithCooldownDuration(80 * time.Millisecond)
+	_, err := svc.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=first")
+	require.NoError(t, err)
 
 	_, err = svc.Sync(ctx, "bilibili")
 	require.NoError(t, err)

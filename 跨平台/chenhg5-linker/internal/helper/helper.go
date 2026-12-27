@@ -10,7 +10,9 @@
 //     cache file in the helper's own directory, the controller on loopback
 //     only, and any file the config names (rule sets, certificates, keys)
 //     must lie inside the owner's home folder, so the helper cannot be used
-//     to read or write other files as root.
+//     to read or write other files as root;
+//   - the system proxy (macOS) is only ever pointed at this computer, and
+//     only Linker's own setting is cleared (systemProxy).
 package helper
 
 import (
@@ -31,6 +33,7 @@ import (
 
 	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/core/remote"
+	"github.com/chenhg5/linker/internal/killswitch"
 	"github.com/chenhg5/linker/internal/lanforward"
 	"github.com/chenhg5/linker/internal/power"
 )
@@ -72,6 +75,9 @@ type Options struct {
 	requireConfigAuth bool
 	authorizeConfig   func(context.Context, []byte) error
 	ready             func()
+	// killSwitch is the firewall that holds the kill switch's block; nil:
+	// this system's (tests give a fake one).
+	killSwitch killswitch.Firewall
 }
 
 // Serve runs the helper until ctx ends; it stops the core on the way out.
@@ -81,6 +87,16 @@ func Serve(ctx context.Context, o Options) error {
 	}
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return err
+	}
+	// A kill switch armed when the last Helper ended (a crash, a restart of
+	// the computer) holds again first, before the socket answers or any core runs.
+	fw := o.killSwitch
+	if fw == nil {
+		fw = killswitch.System(o.Dir)
+	}
+	ks := killswitch.New(o.Dir, fw, killswitch.SelfNow())
+	if err := ks.Restore(); err != nil {
+		log.Printf("linker helper: kill switch: %v", err)
 	}
 	ln, cleanup, err := listenOwned(o)
 	if err != nil {
@@ -113,7 +129,7 @@ func Serve(ctx context.Context, o Options) error {
 	if warning := sleep.State().Detail; warning != "" {
 		log.Printf("linker helper: %s", warning)
 	}
-	fc := &filtered{sleep: sleep, Core: o.Core, home: o.OwnerHome, dir: o.Dir, ownerUID: o.OwnerUID, flush: o.flush, beforeConfig: o.beforeConfig, requireConfigAuth: o.requireConfigAuth, authorizeConfig: o.authorizeConfig}
+	fc := &filtered{ks: ks, sleep: sleep, Core: o.Core, home: o.OwnerHome, dir: o.Dir, ownerUID: o.OwnerUID, flush: o.flush, beforeConfig: o.beforeConfig, requireConfigAuth: o.requireConfigAuth, authorizeConfig: o.authorizeConfig}
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	mux := http.NewServeMux()
@@ -127,6 +143,11 @@ func Serve(ctx context.Context, o Options) error {
 		}))
 	}
 	mux.HandleFunc("POST /gateway-sleep", fc.gatewaySleep)
+	if core.HelperSetsSystemProxy {
+		mux.Handle("POST /system-proxy", newSystemProxy(o.Dir))
+	}
+	mux.HandleFunc("GET /kill-switch", fc.killSwitch)
+	mux.HandleFunc("POST /kill-switch", fc.killSwitch)
 	mux.Handle("/", remote.Handler(fc))
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 		return sleepOwnerContext(configConnContext(ctx, c), c, o.OwnerUID)
@@ -156,6 +177,7 @@ type filtered struct {
 	ownerUID          int
 	inputs            []func() error
 	sleep             *power.LidManager
+	ks                *killswitch.Manager
 	gatewayActive     bool
 	mu                sync.Mutex
 	flush             func()
@@ -320,10 +342,15 @@ func (f *filtered) start(ctx context.Context, config []byte, after func([]byte))
 			return err
 		}
 	}
+	if err := f.ks.Starting(); err != nil {
+		log.Printf("linker helper: kill switch: %v", err)
+	}
 	if err := f.Core.Start(b); err != nil {
 		if f.Core.Running() {
+			f.ks.Settled()
 			return err
 		} // a failed validation may leave the previous core intact
+		f.followTUN(nil)
 		inputsErr := f.releaseInputs()
 		recoveryErr := restoreDNS(f.dir)
 		journalErr := finishNetwork(f.dir)
@@ -345,12 +372,14 @@ func (f *filtered) start(ctx context.Context, config []byte, after func([]byte))
 			if !f.Core.Running() {
 				inputsErr = f.releaseInputs()
 			}
+			f.followTUN(nil)
 			restoreErr := restoreDNS(f.dir)
 			f.flushCache()
 			return errors.Join(err, stopErr, inputsErr, restoreErr, finishNetwork(f.dir), restoreForwarding(f.dir))
 		}
 	} else {
 		if err := errors.Join(restoreDNS(f.dir), finishNetwork(f.dir)); err != nil {
+			f.followTUN(b)
 			f.flushCache()
 			return err
 		} // normal mode
@@ -360,6 +389,7 @@ func (f *filtered) start(ctx context.Context, config []byte, after func([]byte))
 			log.Printf("linker helper: active network audit: %v", err)
 		}
 	}
+	f.followTUN(b)
 	// Answers the system cached before (on a censored network, poisoned
 	// ones) would keep apps from asking the interface: start afresh.
 	f.flushCache()
@@ -374,6 +404,7 @@ func (f *filtered) Stop() error {
 	err := f.Core.Stop()
 	if !f.Core.Running() {
 		err = errors.Join(err, f.releaseInputs())
+		f.followTUN(nil) // an armed kill switch holds without the TUN
 	}
 	err = errors.Join(err, restoreDNS(f.dir), finishNetwork(f.dir), restoreForwarding(f.dir))
 	f.flushCache()

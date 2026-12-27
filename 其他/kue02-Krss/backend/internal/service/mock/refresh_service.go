@@ -11,10 +11,10 @@ package mock
 
 import (
 	context "context"
-	plugin "krss/backend/internal/plugin"
 	service "krss/backend/internal/service"
 	reflect "reflect"
 
+	plugin "github.com/kue02/krss/sdk/plugin"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -166,6 +166,20 @@ func (m *MockRefreshService) RefreshFeeds(ctx context.Context, feedIDs []int64) 
 func (mr *MockRefreshServiceMockRecorder) RefreshFeeds(ctx, feedIDs any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RefreshFeeds", reflect.TypeOf((*MockRefreshService)(nil).RefreshFeeds), ctx, feedIDs)
+}
+
+// WithPipeline mocks base method.
+func (m *MockRefreshService) WithPipeline(runner *service.PipelineRunner) service.RefreshService {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithPipeline", runner)
+	ret0, _ := ret[0].(service.RefreshService)
+	return ret0
+}
+
+// WithPipeline indicates an expected call of WithPipeline.
+func (mr *MockRefreshServiceMockRecorder) WithPipeline(runner any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithPipeline", reflect.TypeOf((*MockRefreshService)(nil).WithPipeline), runner)
 }
 
 // WithPlugins mocks base method.

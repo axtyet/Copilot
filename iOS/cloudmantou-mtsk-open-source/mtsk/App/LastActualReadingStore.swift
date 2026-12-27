@@ -118,6 +118,7 @@ final class LastActualReadingStore {
 
     /// 仅当 `source == .actualReading` 且 `bookID` 非空时记录；
     /// 拒绝比当前记录更旧的延迟落盘时间戳，防止旧书后台 flush 覆盖新打开的书。
+    /// `skipIfSameBook` 为真且现有记录已匹配同一本书/来源/媒介时跳过写入，避免滚动中频繁触发 UserDefaults 广播。
     @discardableResult
     func record(
         bookID: String,
@@ -125,7 +126,8 @@ final class LastActualReadingStore {
         mediaKind: String,
         isLocal: Bool,
         lastReadAt: Date = Date(),
-        source: LastActualReadingUpdateSource = .actualReading
+        source: LastActualReadingUpdateSource = .actualReading,
+        skipIfSameBook: Bool = false
     ) -> Bool {
         guard source.allowsRecording else { return false }
         let trimmedBookID = bookID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -133,8 +135,17 @@ final class LastActualReadingStore {
         let trimmedSourceID = sourceID.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedKind = Self.normalizedMediaKind(mediaKind)
 
-        if let existing = latest, lastReadAt < existing.lastReadAt {
-            return false
+        if let existing = latest {
+            if lastReadAt < existing.lastReadAt {
+                return false
+            }
+            if skipIfSameBook,
+               existing.bookID == trimmedBookID,
+               existing.sourceID == trimmedSourceID,
+               existing.mediaKind == normalizedKind,
+               existing.isLocal == isLocal {
+                return false
+            }
         }
 
         let record = LastActualReadingRecord(

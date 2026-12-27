@@ -77,23 +77,6 @@ struct SiteManagerReplicaView: View {
             }
 
             VStack(spacing: 0) {
-                SiteManagerHeader(
-                    totalCount: snapshot.displayedSiteCount,
-                    // 与 totalCount 同一范围（当前搜索 / 启用筛选后的结果），不会出现「共 2 个 · 已启用 169」。
-                    enabledCount: snapshot.filteredSources.reduce(0) { $0 + ($1.isEnabled ? 1 : 0) },
-                    isImportPresented: $isImportMenuPresented,
-                    onScanQRCode: { dismissImportMenuThen { isQRScannerPresented = true } },
-                    onClipboardImport: { dismissImportMenuThen { importFromClipboard() } },
-                    onURLImport: { dismissImportMenuThen { isURLImportPresented = true } },
-                    onLocalFileImport: { dismissImportMenuThen { isLocalFilePickerPresented = true } },
-                    moreMenu: {
-                        siteMoreMenuContent(
-                            filteredSources: snapshot.filteredSources,
-                            visibleSelected: visibleSelected
-                        )
-                    }
-                )
-
                 // 宽屏上过滤栏与列表一起限制宽度并居中；手机上无变化。
                 VStack(spacing: 0) {
                     if hasClipboardURLHint && !dismissedClipboardBanner {
@@ -317,7 +300,42 @@ struct SiteManagerReplicaView: View {
         }
         .animation(AppMotion.overlay(reduceMotion: reduceMotion), value: isEditingList)
         .animation(AppMotion.overlay(reduceMotion: reduceMotion), value: viewModel.sourceCheckProgress != nil)
-        .hidesNavigationBarCompat()
+        .hidesNavigationBarCompat(
+            false,
+            allowsBackGesture: true,
+            backButtonAccessibilityIdentifier: SiteManagerNavigationTitle.backButtonAccessibilityIdentifier
+        )
+        .navigationBarTitleDisplayMode(.inline)
+        .immersiveNavigationBarCompat()
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                SiteManagerNavigationTitle(
+                    totalCount: snapshot.displayedSiteCount,
+                    // 与 totalCount 同一范围（当前搜索 / 启用筛选后的结果），不会出现「共 2 个 · 已启用 169」。
+                    enabledCount: snapshot.filteredSources.reduce(0) { $0 + ($1.isEnabled ? 1 : 0) }
+                )
+            }
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                SiteManagerImportToolbarButton(
+                    isImportPresented: $isImportMenuPresented,
+                    onScanQRCode: { dismissImportMenuThen { isQRScannerPresented = true } },
+                    onClipboardImport: { dismissImportMenuThen { importFromClipboard() } },
+                    onURLImport: { dismissImportMenuThen { isURLImportPresented = true } },
+                    onLocalFileImport: { dismissImportMenuThen { isLocalFilePickerPresented = true } }
+                )
+                Menu {
+                    siteMoreMenuContent(
+                        filteredSources: snapshot.filteredSources,
+                        visibleSelected: visibleSelected
+                    )
+                } label: {
+                    // 新版顶栏的图标都是无衬线描边图标，带圈的 ellipsis 在旁边显得是另一套。
+                    Image(systemName: AppSkinLayout.active.siteManager.isInk ? "ellipsis" : "ellipsis.circle")
+                }
+                .accessibilityLabel("更多")
+                .accessibilityIdentifier("source.more.button")
+            }
+        }
         .confirmationDialog(
             "禁用搜索屡次失败的站点",
             isPresented: $isDisableSearchFailingConfirmPresented,
@@ -1005,13 +1023,9 @@ struct SiteManagerReplicaView: View {
 
     private func importFromClipboard() {
         #if canImport(UIKit)
-        guard let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else {
-            showToast("剪贴板为空")
-            return
-        }
-        guard SourceImportLinkParser.parse(raw) != nil else {
-            showToast("剪贴板未检测到有效的书源链接或 JSON")
+        let validation = SourceImportLinkParser.validatedClipboardText(UIPasteboard.general.string)
+        guard let raw = validation.text else {
+            showToast(validation.errorMessage ?? "剪贴板为空")
             return
         }
         dismissClipboardHint()

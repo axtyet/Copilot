@@ -32,6 +32,7 @@ func networksetup(args ...string) (string, error) {
 
 func enable(host string, port int) error { return system.enable(host, port) }
 func disable() error                     { return system.disable() }
+func disableAt(servers ...string) error  { return system.disableAt(servers...) }
 func get() (Status, error)               { return system.get() }
 
 // effective reads `scutil --proxy`, the proxies apps get from

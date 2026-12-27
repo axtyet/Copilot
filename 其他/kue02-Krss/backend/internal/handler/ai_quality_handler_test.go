@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/handler"
-	"krss/backend/internal/model"
 	"krss/backend/internal/repository"
 	repomock "krss/backend/internal/repository/mock"
 	"krss/backend/internal/service"

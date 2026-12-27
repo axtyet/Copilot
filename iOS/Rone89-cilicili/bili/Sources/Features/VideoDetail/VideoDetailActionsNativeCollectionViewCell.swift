@@ -9,14 +9,52 @@ import UIKit
     let aid: Int?
     let showsNetworkDiagnosticsButton: Bool
     let onFollow: () -> Void
+    let onFollowMID: ((Int) -> Void)?
     let onLike: () -> Void
     let onCoin: () -> Void
     let onFavorite: () -> Void
+    let onRepost: (() -> Void)?
     let onTripleAction: (() -> Void)?
     let onOpenDanmakuComposer: (() -> Void)?
     let onShowNetworkDiagnostics: () -> Void
     let onRetryPlayURL: () -> Void
     let onNoticeMessage: (String) -> Void
+
+    init(
+        descriptionStore: VideoDetailDescriptionRenderStore,
+        interactionStore: VideoDetailInteractionRenderStore,
+        placeholderStore: VideoDetailPlayerPlaceholderRenderStore,
+        aid: Int?,
+        showsNetworkDiagnosticsButton: Bool,
+        onFollow: @escaping () -> Void,
+        onFollowMID: ((Int) -> Void)? = nil,
+        onLike: @escaping () -> Void,
+        onCoin: @escaping () -> Void,
+        onFavorite: @escaping () -> Void,
+        onRepost: (() -> Void)? = nil,
+        onTripleAction: (() -> Void)?,
+        onOpenDanmakuComposer: (() -> Void)?,
+        onShowNetworkDiagnostics: @escaping () -> Void,
+        onRetryPlayURL: @escaping () -> Void,
+        onNoticeMessage: @escaping (String) -> Void
+    ) {
+        self.descriptionStore = descriptionStore
+        self.interactionStore = interactionStore
+        self.placeholderStore = placeholderStore
+        self.aid = aid
+        self.showsNetworkDiagnosticsButton = showsNetworkDiagnosticsButton
+        self.onFollow = onFollow
+        self.onFollowMID = onFollowMID
+        self.onLike = onLike
+        self.onCoin = onCoin
+        self.onFavorite = onFavorite
+        self.onRepost = onRepost
+        self.onTripleAction = onTripleAction
+        self.onOpenDanmakuComposer = onOpenDanmakuComposer
+        self.onShowNetworkDiagnostics = onShowNetworkDiagnostics
+        self.onRetryPlayURL = onRetryPlayURL
+        self.onNoticeMessage = onNoticeMessage
+    }
 }
 
 nonisolated enum VideoDetailNativePlayURLNoticeKind: Equatable, Sendable {
@@ -52,11 +90,15 @@ struct VideoDetailNativeActionsLayout {
     let inset: CGFloat
     let contentWidth: CGFloat
     let usesWideOwnerStrip: Bool
+    let stacksWideOwnerAndActions: Bool
     let isAccessibilityDynamicType: Bool
     let usesPlainStyle: Bool
     let showsCounts: Bool
     let stripHeight: CGFloat
     let wideOwnerRowHeight: CGFloat
+    let wideOwnerActionSpacing: CGFloat
+    let compactOwnerRowHeight: CGFloat
+    let compactOwnerActionSpacing: CGFloat
     let diagnosticsFrame: CGRect?
     let fallbackNoticeFrame: CGRect?
     let interactionNoticeFrame: CGRect?
@@ -107,6 +149,11 @@ struct VideoDetailNativeActionsLayout {
         let mutating = spec.interactionStore.isMutatingInteraction
         let model = VideoDetailActionStripModel(
             owner: owner,
+            ownerFanCountText: spec.descriptionStore.fanCountText,
+            staffMembers: spec.descriptionStore.staffMembers,
+            staffFollowingByMID: interaction.staffFollowingByMID,
+            mutatingFollowMIDs: spec.interactionStore.mutatingFollowMIDs,
+            currentUserMID: spec.descriptionStore.currentUserMID,
             aid: spec.aid,
             bvid: spec.descriptionStore.bvidText,
             canFavorite: spec.descriptionStore.canFavorite,
@@ -125,7 +172,8 @@ struct VideoDetailNativeActionsLayout {
             isMutatingFollow: mutating,
             likeCount: spec.descriptionStore.likeCount,
             totalCoinCount: spec.descriptionStore.coinCount,
-            favoriteCount: spec.descriptionStore.favoriteCount
+            favoriteCount: spec.descriptionStore.favoriteCount,
+            shareCount: spec.descriptionStore.shareCount
         )
 
         let usesPlain = actionButtonStyle.usesPlainStyle
@@ -134,11 +182,31 @@ struct VideoDetailNativeActionsLayout {
         let usesWideOwnerStrip = VideoDetailActionStripLayoutPolicy.usesWideOwnerCapsuleStrip(
             contentWidth: contentWidth, isDuoUnfoldedInnerDisplay: isDuoUnfoldedInnerDisplay)
         let rowHeight = VideoDetailActionStrip.Metrics.rowHeight
-        let wideOwnerRowHeight = max(rowHeight, ceil(subheadlineSemiboldFont.lineHeight) + 12)
-        let stripHeight: CGFloat =
-            (usesWideOwnerStrip && isAccessibilityDynamicType)
-            ? (wideOwnerRowHeight + 10 + rowHeight)
-            : rowHeight
+        let hasSubtitle = model.isCoAuthored || model.displayOwnerFanSubtitle != nil
+        let ownerTextBlockHeight =
+            ceil(subheadlineSemiboldFont.lineHeight) + (hasSubtitle ? (2 + ceil(captionFont.lineHeight)) : 0)
+        let wideOwnerRowHeight = max(rowHeight, ownerTextBlockHeight + 8)
+        let compactOwnerActionSpacing = VideoDetailSummarySpacingPolicy.compactOwnerToActions
+        let stacksWideOwnerAndActions = isAccessibilityDynamicType || model.isCoAuthored
+        let wideOwnerActionSpacing: CGFloat = model.isCoAuthored ? compactOwnerActionSpacing : 10
+        let hasOwner = owner != nil || model.isCoAuthored
+        let compactOwnerRowHeight: CGFloat = {
+            guard hasOwner else { return 0 }
+            let profileHeight = max(rowHeight, ownerTextBlockHeight + 6)
+            if model.isCoAuthored { return profileHeight }
+            return isAccessibilityDynamicType ? (profileHeight + 8 + rowHeight) : profileHeight
+        }()
+        let stripHeight: CGFloat = {
+            if usesWideOwnerStrip {
+                return stacksWideOwnerAndActions
+                    ? (wideOwnerRowHeight + wideOwnerActionSpacing + rowHeight)
+                    : wideOwnerRowHeight
+            }
+            if hasOwner {
+                return compactOwnerRowHeight + compactOwnerActionSpacing + rowHeight
+            }
+            return rowHeight
+        }()
 
         var cursorY = stripHeight
 
@@ -216,11 +284,15 @@ struct VideoDetailNativeActionsLayout {
             inset: inset,
             contentWidth: contentWidth,
             usesWideOwnerStrip: usesWideOwnerStrip,
+            stacksWideOwnerAndActions: stacksWideOwnerAndActions,
             isAccessibilityDynamicType: isAccessibilityDynamicType,
             usesPlainStyle: usesPlain,
             showsCounts: effectiveShowsCounts,
             stripHeight: stripHeight,
             wideOwnerRowHeight: wideOwnerRowHeight,
+            wideOwnerActionSpacing: wideOwnerActionSpacing,
+            compactOwnerRowHeight: compactOwnerRowHeight,
+            compactOwnerActionSpacing: compactOwnerActionSpacing,
             diagnosticsFrame: diagnosticsFrame,
             fallbackNoticeFrame: fallbackNoticeFrame,
             interactionNoticeFrame: interactionNoticeFrame,
@@ -473,14 +545,11 @@ private final class VideoDetailShareActivityItemSource: NSObject, UIActivityItem
     ) -> String { subject }
 }
 
-private final class VideoDetailNativeOwnerAvatarView: UIView {
+final class VideoDetailNativeOwnerAvatarView: UIView {
     private let imageView = UIImageView()
     private let placeholderImageView = UIImageView()
     private let borderLayer = CAShapeLayer()
-    private var loadedURLKey: String?
-    private var loadingURLKey: String?
-    private var loadGeneration: Int = 0
-    private var loadTask: Task<Void, Never>?
+    private let imageLoader = BiliNativeRemoteImageLoader()
     private var showsSubtleBorder = false
 
     var isShowingLoadedAvatarImage: Bool {
@@ -505,17 +574,19 @@ private final class VideoDetailNativeOwnerAvatarView: UIView {
 
         borderLayer.fillColor = UIColor.clear.cgColor
         borderLayer.lineWidth = 0.6
+        borderLayer.isHidden = true
         layer.addSublayer(borderLayer)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
+            (view: VideoDetailNativeOwnerAvatarView, _) in
+            view.updateBorderColor()
+        }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func cancelLoad() {
-        loadGeneration &+= 1
-        loadTask?.cancel()
-        loadTask = nil
-        loadingURLKey = nil
-        loadedURLKey = nil
+        imageLoader.cancel()
         imageView.image = nil
         imageView.isHidden = true
         placeholderImageView.isHidden = false
@@ -528,76 +599,36 @@ private final class VideoDetailNativeOwnerAvatarView: UIView {
         let resolved = AvatarRemoteImageURLCache.resolve(urlString: urlString, pixelSize: pixelSize)
         let key = "\(resolved.thumbnailURL?.absoluteString ?? resolved.sourceURL?.absoluteString ?? "")|\(pixelSize)"
 
-        if loadedURLKey == key, imageView.image != nil {
-            imageView.isHidden = false
-            placeholderImageView.isHidden = true
-            updateBorderColor()
-            return
-        }
-        if loadingURLKey == key, loadTask != nil {
-            updateBorderColor()
-            return
-        }
-
-        loadGeneration &+= 1
-        let generation = loadGeneration
-        loadTask?.cancel()
-        loadTask = nil
-        loadingURLKey = nil
-        loadedURLKey = nil
-
-        let memoryStore = RemoteImageDecodedMemoryStore.shared
-        let syncImage =
-            resolved.thumbnailURL.flatMap {
-                memoryStore.image(for: $0, scale: displayScale, targetPixelSize: pixelSize)
-            }
-            ?? resolved.sourceURL.flatMap {
-                memoryStore.image(for: $0, scale: displayScale, targetPixelSize: pixelSize)
-            }
-        if let syncImage {
-            loadedURLKey = key
-            imageView.image = syncImage
-            imageView.isHidden = false
-            placeholderImageView.isHidden = true
-            setNeedsLayout()
-        } else {
-            imageView.image = nil
-            imageView.isHidden = true
-            placeholderImageView.isHidden = false
-            if let primaryURL = resolved.thumbnailURL ?? resolved.sourceURL {
-                let fallbackURL = resolved.sourceURL
-                loadingURLKey = key
-                loadTask = Task(priority: .userInitiated) { @MainActor [weak self] in
-                    let loaded = await RemoteImageCache.shared.load(
-                        url: primaryURL, scale: displayScale, targetPixelSize: pixelSize, priority: .visible)
-                    let finalImage: UIImage?
-                    if let loaded {
-                        finalImage = loaded
-                    } else if let fallbackURL, fallbackURL != primaryURL, !Task.isCancelled {
-                        finalImage = await RemoteImageCache.shared.load(
-                            url: fallbackURL, scale: displayScale, targetPixelSize: pixelSize, priority: .visible)
-                    } else {
-                        finalImage = nil
-                    }
-                    guard let self, self.loadGeneration == generation else { return }
-                    self.loadTask = nil
-                    self.loadingURLKey = nil
-                    guard !Task.isCancelled, let finalImage else { return }
-                    self.loadedURLKey = key
-                    self.imageView.image = finalImage
-                    self.imageView.isHidden = false
-                    self.placeholderImageView.isHidden = true
-                    self.setNeedsLayout()
-                }
-            }
-        }
+        let request = BiliNativeRemoteImageRequest(
+            cacheKey: key,
+            primaryURL: resolved.thumbnailURL,
+            fallbackURL: resolved.sourceURL,
+            scale: displayScale,
+            targetPixelSize: pixelSize,
+            priority: .visible)
+        imageLoader.load(
+            request,
+            hasDisplayedImage: imageView.image != nil,
+            taskPriority: .userInitiated,
+            onClear: {
+                imageView.image = nil
+                imageView.isHidden = true
+                placeholderImageView.isHidden = false
+            },
+            onImage: { [weak self] finalImage in
+                guard let self else { return }
+                self.imageView.image = finalImage
+                self.imageView.isHidden = false
+                self.placeholderImageView.isHidden = true
+                self.setNeedsLayout()
+            })
         updateBorderColor()
     }
 
     private func updateBorderColor() {
         guard showsSubtleBorder else { return }
         borderLayer.strokeColor =
-            UIColor.separator.withAlphaComponent(0.28).resolvedColor(with: traitCollection).cgColor
+            UIColor.separator.biliMultipliedAlpha(0.28, traits: traitCollection).cgColor
     }
 
     override func layoutSubviews() {
@@ -616,7 +647,7 @@ private final class VideoDetailNativeOwnerAvatarView: UIView {
     }
 }
 
-private final class VideoDetailNativeFollowCornerBadgeView: UIView {
+final class VideoDetailNativeFollowCornerBadgeView: UIView {
     private let backgroundRingView = UIView()
     private let fillView = UIView()
     private let symbolImageView = UIImageView()
@@ -947,11 +978,13 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
     private let compactOwnerAvatarView = VideoDetailNativeOwnerAvatarView()
     private let compactFollowBadgeView = VideoDetailNativeFollowCornerBadgeView()
 
-    // Wide owner strip views
+    // Wide & compact creator identity row views
     private let wideOwnerContainerView = UIView()
+    private let coAuthorStripView = VideoDetailNativeCoAuthorStripView()
     private let wideOwnerProfileControl = UIControl()
     private let wideOwnerAvatarView = VideoDetailNativeOwnerAvatarView()
     private let wideOwnerNameLabel = UILabel()
+    private let wideOwnerSubtitleLabel = UILabel()
     private let wideFollowButton = UIButton(type: .custom)
     private let wideFollowPillView = UIView()
     private let wideFollowSpinner = UIActivityIndicatorView(style: .medium)
@@ -965,10 +998,12 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
     private let likeButton = UIButton(type: .system)
     private let coinButton = UIButton(type: .system)
     private let favoriteButton = UIButton(type: .system)
+    private let repostButton = UIButton(type: .system)
     private let moreButton = UIButton(type: .system)
     private let likeBadgeView = VideoDetailNativeCountCornerBadgeView()
     private let coinBadgeView = VideoDetailNativeCountCornerBadgeView()
     private let favoriteBadgeView = VideoDetailNativeCountCornerBadgeView()
+    private let repostBadgeView = VideoDetailNativeCountCornerBadgeView()
 
     // Auxiliary below-strip views (hidden & zero-height when inactive)
     private let diagnosticsButton = UIButton(type: .system)
@@ -1023,6 +1058,9 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
         wideOwnerContainerView.isHidden = true
         stripHostView.addSubview(wideOwnerContainerView)
 
+        coAuthorStripView.isHidden = true
+        contentView.addSubview(coAuthorStripView)
+
         wideOwnerProfileControl.backgroundColor = .clear
         wideOwnerProfileControl.addTarget(self, action: #selector(handleWideOwnerProfileTap), for: .touchUpInside)
         wideOwnerProfileControl.addTarget(
@@ -1039,6 +1077,13 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
         wideOwnerNameLabel.lineBreakMode = .byTruncatingTail
         wideOwnerNameLabel.isUserInteractionEnabled = false
         wideOwnerProfileControl.addSubview(wideOwnerNameLabel)
+
+        wideOwnerSubtitleLabel.textColor = .secondaryLabel
+        wideOwnerSubtitleLabel.numberOfLines = 1
+        wideOwnerSubtitleLabel.lineBreakMode = .byTruncatingTail
+        wideOwnerSubtitleLabel.isUserInteractionEnabled = false
+        wideOwnerSubtitleLabel.isHidden = true
+        wideOwnerProfileControl.addSubview(wideOwnerSubtitleLabel)
 
         wideFollowButton.backgroundColor = .clear
         wideFollowButton.addTarget(self, action: #selector(handleFollowTap), for: .touchUpInside)
@@ -1096,15 +1141,19 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
         favoriteButton.addTarget(self, action: #selector(handleFavoriteTap), for: .touchUpInside)
         favoriteButton.accessibilityIdentifier = "video.detail.favorite"
 
+        repostButton.addTarget(self, action: #selector(handleRepostTap), for: .touchUpInside)
+        repostButton.accessibilityLabel = "转发"
+        repostButton.accessibilityIdentifier = "video.detail.repost"
+
         moreButton.showsMenuAsPrimaryAction = true
         moreButton.addTarget(self, action: #selector(refreshMoreMenuOnTrigger), for: .menuActionTriggered)
         moreButton.accessibilityLabel = "更多视频操作"
         moreButton.accessibilityIdentifier = "video.detail.more"
 
-        for button in [likeButton, coinButton, favoriteButton, moreButton] {
+        for button in [likeButton, coinButton, favoriteButton, repostButton, moreButton] {
             compactGlassContainerView.contentView.addSubview(button)
         }
-        for badge in [likeBadgeView, coinBadgeView, favoriteBadgeView] {
+        for badge in [likeBadgeView, coinBadgeView, favoriteBadgeView, repostBadgeView] {
             stripHostView.addSubview(badge)
         }
 
@@ -1182,7 +1231,12 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
     }
 
     var isShowingCompactOwnerAvatarImageForTesting: Bool {
-        compactOwnerAvatarView.isShowingLoadedAvatarImage
+        wideOwnerAvatarView.isShowingLoadedAvatarImage || compactOwnerAvatarView.isShowingLoadedAvatarImage
+    }
+    var coAuthorStripFrameForTesting: CGRect { coAuthorStripView.frame }
+    var coAuthorStripViewForTesting: VideoDetailNativeCoAuthorStripView { coAuthorStripView }
+    var wideActionsFrameInCellForTesting: CGRect {
+        wideActionsScrollView.convert(wideActionsScrollView.bounds, to: contentView)
     }
 
     func configure(
@@ -1213,30 +1267,31 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
         reparentActionButtonsIfNeeded(usesWideOwnerStrip: layout.usesWideOwnerStrip)
         applyGlassContainerEffects(layout: layout, usesGlass: usesGlass)
 
-        // Owner section (compact vs wide)
+        // Owner section: dedicated creator identity row shown in both compact portrait and wide modes
+        let hasOwner = (model.owner?.mid ?? 0) > 0 || model.isCoAuthored
         compactGlassContainerView.isHidden = layout.usesWideOwnerStrip
-        wideOwnerContainerView.isHidden = !layout.usesWideOwnerStrip
+        compactOwnerAvatarButton.isHidden = true
+        wideOwnerContainerView.isHidden = !layout.usesWideOwnerStrip && !hasOwner
         wideActionsScrollView.isHidden = !layout.usesWideOwnerStrip
 
+        configureWideOwnerSection(
+            layout: layout, model: model, tintColor: tintColor, tintFillColor: tintFillColor,
+            displayScale: displayScale, animated: animatedTransitions)
+
         if layout.usesWideOwnerStrip {
-            configureWideOwnerSection(
-                layout: layout, model: model, tintFillColor: tintFillColor,
-                displayScale: displayScale, animated: animatedTransitions)
             wideDanmakuButton.isHidden = !layout.hasDanmakuComposer
             if layout.hasDanmakuComposer {
                 configureCircleButton(
                     wideDanmakuButton, symbolName: "DanmakuCompose", isCustomAsset: true,
                     isSelected: false, usesPlain: usesPlain, appTintColor: tintColor, disabled: false)
             }
-        } else {
-            configureCompactOwnerSection(
-                model: model, tintColor: tintColor, displayScale: displayScale, animated: animatedTransitions)
         }
 
         // Circular action buttons
         let likeBadge = layout.showsCounts ? VideoDetailActionCountFormatter.badgeText(for: model.likeCount) : nil
         let coinBadge = layout.showsCounts ? VideoDetailActionCountFormatter.badgeText(for: model.totalCoinCount) : nil
         let favBadge = layout.showsCounts ? VideoDetailActionCountFormatter.badgeText(for: model.favoriteCount) : nil
+        let shareBadge = layout.showsCounts ? VideoDetailActionCountFormatter.badgeText(for: model.shareCount) : nil
 
         let likeChanged = lastLikeSelected != nil && lastLikeSelected != model.isLiked
         let coinChanged = lastCoinSelected != nil && lastCoinSelected != model.isCoined
@@ -1293,6 +1348,14 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
         favoriteButton.accessibilityValue = favBadge ?? ""
         favoriteButton.accessibilityTraits = model.isFavorited ? [.button, .selected] : .button
 
+        configureCircleButton(
+            repostButton, symbolName: "arrow.2.squarepath",
+            isCustomAsset: false, isSelected: false, usesPlain: usesPlain, appTintColor: tintColor,
+            disabled: (model.aid ?? 0) <= 0)
+        repostButton.accessibilityLabel = "转发"
+        repostButton.accessibilityValue = shareBadge ?? ""
+        repostButton.accessibilityTraits = .button
+
         let moreCompleted = stateController.moreCompletedMessage
         let isMoreCompleted = moreCompleted != nil
         configureCircleButton(
@@ -1312,6 +1375,9 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
         favoriteBadgeView.configure(
             text: favBadge, isSelected: model.isFavorited, usesPlain: usesPlain, tintFillColor: tintFillColor,
             animated: animatedTransitions)
+        repostBadgeView.configure(
+            text: shareBadge, isSelected: false, usesPlain: usesPlain, tintFillColor: tintFillColor,
+            animated: animatedTransitions)
 
         // Auxiliary views
         configureAuxiliaryViews(layout: layout, tintColor: tintColor)
@@ -1324,13 +1390,13 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
         isButtonsInWideContainer = usesWideOwnerStrip
         let targetSuperview =
             usesWideOwnerStrip ? wideActionsGlassContainerView.contentView : compactGlassContainerView.contentView
-        for button in [likeButton, coinButton, favoriteButton, moreButton] {
+        for button in [likeButton, coinButton, favoriteButton, repostButton, moreButton] {
             if button.superview !== targetSuperview {
                 targetSuperview.addSubview(button)
             }
         }
         let badgeHost: UIView = usesWideOwnerStrip ? wideActionsScrollView : stripHostView
-        for badge in [likeBadgeView, coinBadgeView, favoriteBadgeView] {
+        for badge in [likeBadgeView, coinBadgeView, favoriteBadgeView, repostBadgeView] {
             if badge.superview !== badgeHost {
                 badgeHost.addSubview(badge)
             }
@@ -1359,7 +1425,7 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
                 }
                 compactGlassContainerView.effect = nil
             } else {
-                let stripLayout = VideoDetailActionStripLayout(contentWidth: layout.contentWidth)
+                let stripLayout = VideoDetailCompactFourActionStripLayout(contentWidth: layout.contentWidth)
                 let spacing = min(stripLayout.actionSpacing, 24)
                 if let existing = compactGlassContainerView.effect as? UIGlassContainerEffect {
                     if abs(existing.spacing - spacing) > 0.5 { existing.spacing = spacing }
@@ -1404,8 +1470,45 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
 
     private func configureWideOwnerSection(
         layout: VideoDetailNativeActionsLayout, model: VideoDetailActionStripModel,
-        tintFillColor: UIColor, displayScale: CGFloat, animated: Bool
+        tintColor: UIColor, tintFillColor: UIColor, displayScale: CGFloat, animated: Bool
     ) {
+        let coAuthors = model.resolvedStaffMembers
+        if coAuthors.count >= 2 {
+            coAuthorStripView.isHidden = false
+            wideOwnerProfileControl.isHidden = true
+            wideFollowButton.isHidden = true
+            let avatarSide = layout.usesWideOwnerStrip
+                ? VideoDetailCoAuthorStripPolicy.wideAvatarSide
+                : VideoDetailCoAuthorStripPolicy.compactAvatarSide
+            let horizontalInsets = UIEdgeInsets(top: 0, left: layout.inset, bottom: 0, right: layout.inset)
+            coAuthorStripView.configure(
+                members: coAuthors,
+                primaryOwnerMID: model.owner?.mid,
+                currentUserMID: model.currentUserMID,
+                isFollowing: { model.isFollowing(mid: $0) },
+                isMutatingFollow: { model.isMutatingFollow(mid: $0) },
+                avatarSide: avatarSide,
+                horizontalInsets: horizontalInsets,
+                nameFont: layout.subheadlineSemiboldFont,
+                roleFont: layout.captionFont,
+                appTintColor: tintColor,
+                displayScale: displayScale,
+                animated: animated,
+                onFollowMID: { [weak self] mid in
+                    guard let self, let spec = self.currentSpec else { return }
+                    if let onFollowMID = spec.onFollowMID {
+                        onFollowMID(mid)
+                    } else if self.currentLayout?.model.owner?.mid == mid {
+                        spec.onFollow()
+                    }
+                },
+                onOpenSpace: { [weak self] owner in
+                    self?.currentEnvironment?.openVideoOwnerRoute?(owner)
+                })
+            return
+        }
+        coAuthorStripView.isHidden = true
+        wideOwnerProfileControl.isHidden = false
         if let owner = model.owner, owner.mid > 0 {
             wideOwnerProfileControl.isUserInteractionEnabled = true
             wideOwnerProfileControl.isAccessibilityElement = true
@@ -1419,6 +1522,17 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
                 wideOwnerNameLabel.font = layout.subheadlineSemiboldFont
             }
             if wideOwnerNameLabel.text != owner.name { wideOwnerNameLabel.text = owner.name }
+
+            if let fanSubtitle = model.displayOwnerFanSubtitle {
+                wideOwnerSubtitleLabel.isHidden = false
+                if wideOwnerSubtitleLabel.font != layout.captionFont {
+                    wideOwnerSubtitleLabel.font = layout.captionFont
+                }
+                if wideOwnerSubtitleLabel.text != fanSubtitle { wideOwnerSubtitleLabel.text = fanSubtitle }
+            } else {
+                wideOwnerSubtitleLabel.isHidden = true
+                wideOwnerSubtitleLabel.text = nil
+            }
 
             wideFollowButton.isHidden = false
             wideFollowButton.isEnabled = !model.isMutatingFollow
@@ -1456,6 +1570,7 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
             wideOwnerProfileControl.isAccessibilityElement = false
             wideOwnerAvatarView.configure(urlString: nil, showsSubtleBorder: false, displayScale: displayScale)
             wideOwnerNameLabel.isHidden = true
+            wideOwnerSubtitleLabel.isHidden = true
             wideFollowButton.isHidden = true
         }
     }
@@ -1738,6 +1853,7 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
         likeBadgeView.applyColors()
         coinBadgeView.applyColors()
         favoriteBadgeView.applyColors()
+        repostBadgeView.applyColors()
         fallbackNoticeBanner.applyColors()
         interactionNoticeBanner.applyColors()
     }
@@ -1768,6 +1884,7 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
 
     @objc private func handleCoinTap() { currentSpec?.onCoin() }
     @objc private func handleFavoriteTap() { currentSpec?.onFavorite() }
+    @objc private func handleRepostTap() { currentSpec?.onRepost?() }
     @objc private func handleFollowTap() { currentSpec?.onFollow() }
     @objc private func handleOpenDanmakuTap() { currentSpec?.onOpenDanmakuComposer?() }
     @objc private func handleShowDiagnosticsTap() { currentSpec?.onShowNetworkDiagnostics() }
@@ -1849,73 +1966,76 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
     }
 
     private func layoutCompactStrip(layout: VideoDetailNativeActionsLayout) {
-        let stripLayout = VideoDetailActionStripLayout(contentWidth: layout.contentWidth)
+        let stripLayout = VideoDetailCompactFourActionStripLayout(contentWidth: layout.contentWidth)
         let groupWidth = stripLayout.contentGroupWidth
         let startX = max((layout.contentWidth - groupWidth) * 0.5, 0)
         let rowHeight = stripLayout.rowHeight
         let colW = stripLayout.columnWidth
-        let avatarW = stripLayout.avatarColumnWidth
         let gap = stripLayout.actionSpacing
-        let avatarGap = stripLayout.avatarActionSpacing
 
-        compactGlassContainerView.frame = CGRect(x: startX, y: 0, width: groupWidth, height: rowHeight)
+        let hasOwner = (layout.model.owner?.mid ?? 0) > 0 || layout.model.isCoAuthored
+        let actionsY: CGFloat
+        if hasOwner {
+            if layout.model.isCoAuthored {
+                wideOwnerContainerView.frame = .zero
+                let fullStripWidth = max(contentView.bounds.width, layout.contentWidth + layout.inset * 2)
+                coAuthorStripView.frame = CGRect(
+                    x: 0, y: 0, width: fullStripWidth, height: layout.compactOwnerRowHeight)
+            } else {
+                coAuthorStripView.frame = .zero
+                wideOwnerContainerView.frame = CGRect(
+                    x: 0, y: 0, width: layout.contentWidth, height: layout.compactOwnerRowHeight)
+                layoutCreatorIdentityContent(
+                    in: wideOwnerContainerView.bounds,
+                    layout: layout,
+                    avatarSide: 36,
+                    stacksFollowForAccessibility: layout.isAccessibilityDynamicType,
+                    pinsFollowToTrailingEdge: true)
+            }
+            actionsY = layout.compactOwnerRowHeight + layout.compactOwnerActionSpacing
+        } else {
+            wideOwnerContainerView.frame = .zero
+            coAuthorStripView.frame = .zero
+            actionsY = 0
+        }
 
-        let avatarSide = min(stripLayout.avatarImageSide, avatarW)
-        let avatarOriginX = (avatarW - avatarSide) * 0.5
-        let avatarOriginY = (rowHeight - avatarSide) * 0.5
-        compactOwnerAvatarButton.frame = CGRect(x: avatarOriginX, y: avatarOriginY, width: avatarSide, height: avatarSide)
-        compactOwnerAvatarView.frame = compactOwnerAvatarButton.bounds
-        let badgeSide: CGFloat = 16
-        compactFollowBadgeView.frame = CGRect(
-            x: avatarSide - badgeSide + 2, y: avatarSide - badgeSide + 2, width: badgeSide, height: badgeSide)
+        compactGlassContainerView.frame = CGRect(x: startX, y: actionsY, width: groupWidth, height: rowHeight)
 
-        let likeX = avatarW + avatarGap
+        let likeX: CGFloat = 0
         let coinX = likeX + colW + gap
         let favX = coinX + colW + gap
-        let moreX = favX + colW + gap
+        let repostX = favX + colW + gap
+        let moreX = repostX + colW + gap
 
         likeButton.frame = CGRect(x: likeX, y: 0, width: colW, height: rowHeight)
         coinButton.frame = CGRect(x: coinX, y: 0, width: colW, height: rowHeight)
         favoriteButton.frame = CGRect(x: favX, y: 0, width: colW, height: rowHeight)
+        repostButton.frame = CGRect(x: repostX, y: 0, width: colW, height: rowHeight)
         moreButton.frame = CGRect(x: moreX, y: 0, width: colW, height: rowHeight)
 
         layoutCornerBadge(
             likeBadgeView, text: layout.showsCounts ? VideoDetailActionCountFormatter.badgeText(for: layout.model.likeCount) : nil,
-            anchoredTo: likeButton.frame.offsetBy(dx: startX, dy: 0), interItemSpacing: gap)
+            anchoredTo: likeButton.frame.offsetBy(dx: startX, dy: actionsY), interItemSpacing: gap)
         layoutCornerBadge(
             coinBadgeView, text: layout.showsCounts ? VideoDetailActionCountFormatter.badgeText(for: layout.model.totalCoinCount) : nil,
-            anchoredTo: coinButton.frame.offsetBy(dx: startX, dy: 0), interItemSpacing: gap)
+            anchoredTo: coinButton.frame.offsetBy(dx: startX, dy: actionsY), interItemSpacing: gap)
         layoutCornerBadge(
             favoriteBadgeView, text: layout.showsCounts ? VideoDetailActionCountFormatter.badgeText(for: layout.model.favoriteCount) : nil,
-            anchoredTo: favoriteButton.frame.offsetBy(dx: startX, dy: 0), interItemSpacing: gap)
+            anchoredTo: favoriteButton.frame.offsetBy(dx: startX, dy: actionsY), interItemSpacing: gap)
+        layoutCornerBadge(
+            repostBadgeView, text: layout.showsCounts ? VideoDetailActionCountFormatter.badgeText(for: layout.model.shareCount) : nil,
+            anchoredTo: repostButton.frame.offsetBy(dx: startX, dy: actionsY), interItemSpacing: gap)
     }
 
-    private func layoutWideStrip(layout: VideoDetailNativeActionsLayout) {
-        let actionSpacing = VideoDetailActionStripLayoutPolicy.wideCircularActionSpacing(for: layout.contentWidth)
-        let buttonSide = VideoDetailActionStrip.Metrics.rowHeight
-        let buttonCount = layout.hasDanmakuComposer ? 5 : 4
-        let actionsWidth = CGFloat(buttonCount) * buttonSide + CGFloat(buttonCount - 1) * actionSpacing
-
-        let ownerAreaMaxWidth: CGFloat
-        if layout.isAccessibilityDynamicType {
-            ownerAreaMaxWidth = layout.contentWidth
-            wideOwnerContainerView.frame = CGRect(x: 0, y: 0, width: layout.contentWidth, height: layout.wideOwnerRowHeight)
-            wideActionsScrollView.frame = CGRect(
-                x: 0, y: layout.wideOwnerRowHeight + 10, width: layout.contentWidth, height: buttonSide)
-            wideActionsScrollView.contentSize = CGSize(width: max(actionsWidth, layout.contentWidth), height: buttonSide)
-            wideActionsGlassContainerView.frame = CGRect(x: 0, y: 0, width: actionsWidth, height: buttonSide)
-        } else {
-            ownerAreaMaxWidth = max(layout.contentWidth - actionsWidth - 16, 44)
-            wideOwnerContainerView.frame = CGRect(x: 0, y: 0, width: ownerAreaMaxWidth, height: buttonSide)
-            let actionsX = max(layout.contentWidth - actionsWidth, ownerAreaMaxWidth + 12)
-            wideActionsScrollView.frame = CGRect(x: actionsX, y: 0, width: actionsWidth, height: buttonSide)
-            wideActionsScrollView.contentSize = CGSize(width: actionsWidth, height: buttonSide)
-            wideActionsGlassContainerView.frame = CGRect(x: 0, y: 0, width: actionsWidth, height: buttonSide)
-        }
-
-        // Owner profile & follow button inside wideOwnerContainerView
-        let avatarSide = VideoDetailActionStripLayoutPolicy.wideOwnerAvatarSide
-        let ownerRowH = wideOwnerContainerView.bounds.height
+    private func layoutCreatorIdentityContent(
+        in bounds: CGRect,
+        layout: VideoDetailNativeActionsLayout,
+        avatarSide: CGFloat,
+        stacksFollowForAccessibility: Bool,
+        pinsFollowToTrailingEdge: Bool
+    ) {
+        let ownerAreaMaxWidth = bounds.width
+        let ownerRowH = bounds.height
         if let owner = layout.model.owner, owner.mid > 0 {
             let followText = layout.model.isFollowing ? "已关注" : "关注"
             let followTitleWidth = ceil(
@@ -1925,25 +2045,62 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
             let followPillH: CGFloat = 34
             let nameNaturalW = ceil(
                 (owner.name as NSString).size(withAttributes: [.font: layout.subheadlineSemiboldFont]).width)
-            let maxProfileW = max(ownerAreaMaxWidth - 12 - followPillW, avatarSide)
-            let profileW = min(avatarSide + 10 + nameNaturalW, maxProfileW)
-
-            wideOwnerProfileControl.frame = CGRect(x: 0, y: 0, width: profileW, height: ownerRowH)
-            wideOwnerAvatarView.frame = CGRect(
-                x: 0, y: (ownerRowH - avatarSide) * 0.5, width: avatarSide, height: avatarSide)
+            let subtitleNaturalW: CGFloat = {
+                guard !wideOwnerSubtitleLabel.isHidden, let text = wideOwnerSubtitleLabel.text else { return 0 }
+                return ceil((text as NSString).size(withAttributes: [.font: layout.captionFont]).width)
+            }()
+            let textNaturalW = max(nameNaturalW, subtitleNaturalW)
             let nameH = ceil(layout.subheadlineSemiboldFont.lineHeight)
-            wideOwnerNameLabel.frame = CGRect(
-                x: avatarSide + 10, y: (ownerRowH - nameH) * 0.5,
-                width: max(profileW - avatarSide - 10, 0), height: nameH)
+            let subH = wideOwnerSubtitleLabel.isHidden ? 0 : ceil(layout.captionFont.lineHeight)
+            let textStackH = wideOwnerSubtitleLabel.isHidden ? nameH : (nameH + 2 + subH)
 
-            let followX = profileW + 12
-            let followTouchH = max(ownerRowH, VideoDetailActionStrip.Metrics.rowHeight)
-            wideFollowButton.frame = CGRect(
-                x: followX, y: (ownerRowH - followTouchH) * 0.5, width: followPillW, height: followTouchH)
-            wideFollowPillView.frame = CGRect(
-                x: 0, y: (followTouchH - followPillH) * 0.5, width: followPillW, height: followPillH)
+            if stacksFollowForAccessibility {
+                let profileH = max(VideoDetailActionStrip.Metrics.rowHeight, textStackH + 6)
+                let profileW = min(avatarSide + 10 + textNaturalW, ownerAreaMaxWidth)
+                wideOwnerProfileControl.frame = CGRect(x: 0, y: 0, width: profileW, height: profileH)
+                wideOwnerAvatarView.frame = CGRect(
+                    x: 0, y: (profileH - avatarSide) * 0.5, width: avatarSide, height: avatarSide)
+                let textX = avatarSide + 10
+                let textW = max(profileW - textX, 0)
+                let textTop = (profileH - textStackH) * 0.5
+                wideOwnerNameLabel.frame = CGRect(x: textX, y: textTop, width: textW, height: nameH)
+                if !wideOwnerSubtitleLabel.isHidden {
+                    wideOwnerSubtitleLabel.frame = CGRect(
+                        x: textX, y: wideOwnerNameLabel.frame.maxY + 2, width: textW, height: subH)
+                }
+
+                let followTouchH = VideoDetailActionStrip.Metrics.rowHeight
+                wideFollowButton.frame = CGRect(
+                    x: 0, y: profileH + 8, width: followPillW, height: followTouchH)
+                wideFollowPillView.frame = CGRect(
+                    x: 0, y: (followTouchH - followPillH) * 0.5, width: followPillW, height: followPillH)
+            } else {
+                let maxProfileW = max(ownerAreaMaxWidth - 12 - followPillW, avatarSide)
+                let profileW = min(avatarSide + 10 + textNaturalW, maxProfileW)
+
+                wideOwnerProfileControl.frame = CGRect(x: 0, y: 0, width: profileW, height: ownerRowH)
+                wideOwnerAvatarView.frame = CGRect(
+                    x: 0, y: (ownerRowH - avatarSide) * 0.5, width: avatarSide, height: avatarSide)
+                let textX = avatarSide + 10
+                let textW = max(profileW - textX, 0)
+                let textTop = (ownerRowH - textStackH) * 0.5
+                wideOwnerNameLabel.frame = CGRect(x: textX, y: textTop, width: textW, height: nameH)
+                if !wideOwnerSubtitleLabel.isHidden {
+                    wideOwnerSubtitleLabel.frame = CGRect(
+                        x: textX, y: wideOwnerNameLabel.frame.maxY + 2, width: textW, height: subH)
+                }
+
+                let followX = pinsFollowToTrailingEdge
+                    ? max(ownerAreaMaxWidth - followPillW, profileW + 12)
+                    : (profileW + 12)
+                let followTouchH = max(ownerRowH, VideoDetailActionStrip.Metrics.rowHeight)
+                wideFollowButton.frame = CGRect(
+                    x: followX, y: (ownerRowH - followTouchH) * 0.5, width: followPillW, height: followTouchH)
+                wideFollowPillView.frame = CGRect(
+                    x: 0, y: (followTouchH - followPillH) * 0.5, width: followPillW, height: followPillH)
+            }
+
             wideFollowPillView.layer.cornerRadius = followPillH * 0.5
-
             let contentStartX: CGFloat = 14
             wideFollowIconView.frame = CGRect(
                 x: contentStartX, y: (followPillH - followIconW) * 0.5, width: followIconW, height: followIconW)
@@ -1956,6 +2113,50 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
             wideOwnerProfileControl.frame = CGRect(
                 x: 0, y: (ownerRowH - avatarSide) * 0.5, width: avatarSide, height: avatarSide)
             wideOwnerAvatarView.frame = wideOwnerProfileControl.bounds
+        }
+    }
+
+    private func layoutWideStrip(layout: VideoDetailNativeActionsLayout) {
+        let actionSpacing = VideoDetailActionStripLayoutPolicy.wideCircularActionSpacing(for: layout.contentWidth)
+        let buttonSide = VideoDetailActionStrip.Metrics.rowHeight
+        let buttonCount = layout.hasDanmakuComposer ? 6 : 5
+        let actionsWidth = CGFloat(buttonCount) * buttonSide + CGFloat(buttonCount - 1) * actionSpacing
+
+        let ownerAreaMaxWidth: CGFloat
+        if layout.stacksWideOwnerAndActions {
+            ownerAreaMaxWidth = layout.contentWidth
+            wideOwnerContainerView.frame =
+                layout.model.isCoAuthored
+                ? .zero
+                : CGRect(x: 0, y: 0, width: layout.contentWidth, height: layout.wideOwnerRowHeight)
+            wideActionsScrollView.frame = CGRect(
+                x: 0, y: layout.wideOwnerRowHeight + layout.wideOwnerActionSpacing, width: layout.contentWidth,
+                height: buttonSide)
+            wideActionsScrollView.contentSize = CGSize(width: max(actionsWidth, layout.contentWidth), height: buttonSide)
+            wideActionsGlassContainerView.frame = CGRect(x: 0, y: 0, width: actionsWidth, height: buttonSide)
+        } else {
+            ownerAreaMaxWidth = max(layout.contentWidth - actionsWidth - 16, 44)
+            wideOwnerContainerView.frame = CGRect(
+                x: 0, y: 0, width: ownerAreaMaxWidth, height: layout.wideOwnerRowHeight)
+            let actionsX = max(layout.contentWidth - actionsWidth, ownerAreaMaxWidth + 12)
+            let actionsY = max((layout.wideOwnerRowHeight - buttonSide) * 0.5, 0)
+            wideActionsScrollView.frame = CGRect(x: actionsX, y: actionsY, width: actionsWidth, height: buttonSide)
+            wideActionsScrollView.contentSize = CGSize(width: actionsWidth, height: buttonSide)
+            wideActionsGlassContainerView.frame = CGRect(x: 0, y: 0, width: actionsWidth, height: buttonSide)
+        }
+
+        if layout.model.isCoAuthored {
+            let fullStripWidth = max(contentView.bounds.width, layout.contentWidth + layout.inset * 2)
+            coAuthorStripView.frame = CGRect(
+                x: 0, y: 0, width: fullStripWidth, height: layout.wideOwnerRowHeight)
+        } else {
+            coAuthorStripView.frame = .zero
+            layoutCreatorIdentityContent(
+                in: wideOwnerContainerView.bounds,
+                layout: layout,
+                avatarSide: VideoDetailActionStripLayoutPolicy.wideOwnerAvatarSide,
+                stacksFollowForAccessibility: false,
+                pinsFollowToTrailingEdge: false)
         }
 
         // Action buttons inside wideActionsGlassContainerView
@@ -1970,6 +2171,8 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
         x += buttonSide + actionSpacing
         favoriteButton.frame = CGRect(x: x, y: 0, width: buttonSide, height: buttonSide)
         x += buttonSide + actionSpacing
+        repostButton.frame = CGRect(x: x, y: 0, width: buttonSide, height: buttonSide)
+        x += buttonSide + actionSpacing
         moreButton.frame = CGRect(x: x, y: 0, width: buttonSide, height: buttonSide)
 
         layoutCornerBadge(
@@ -1981,6 +2184,9 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
         layoutCornerBadge(
             favoriteBadgeView, text: layout.showsCounts ? VideoDetailActionCountFormatter.badgeText(for: layout.model.favoriteCount) : nil,
             anchoredTo: favoriteButton.frame, interItemSpacing: actionSpacing)
+        layoutCornerBadge(
+            repostBadgeView, text: layout.showsCounts ? VideoDetailActionCountFormatter.badgeText(for: layout.model.shareCount) : nil,
+            anchoredTo: repostButton.frame, interItemSpacing: actionSpacing)
     }
 
     private func layoutCornerBadge(

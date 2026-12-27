@@ -1,84 +1,60 @@
 import SwiftUI
 
-/// 书源管理页顶部导航栏：基于统一 `AppTopBar`，与筛选区共享底色。
-struct SiteManagerHeader<MenuContent: View>: View {
+/// 书源管理页原生导航栏标题：显示标题与当前筛选范围内的计数。
+struct SiteManagerNavigationTitle: View {
+    static let backButtonAccessibilityIdentifier = "source.manager.back.button"
+
     let totalCount: Int
     let enabledCount: Int
+
+    var body: some View {
+        VStack(spacing: 1) {
+            Text("书源管理")
+                .font(AppTypography.topBarTitle)
+                .foregroundStyle(InkPaper.primaryStyle)
+            Text("共 \(totalCount) 个 · 已启用 \(enabledCount)")
+                .appFont(size: 11)
+                .foregroundStyle(InkPaper.tertiaryStyle)
+                .monospacedDigit()
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("书源管理 (\(totalCount))")
+        .accessibilityValue("已启用 \(enabledCount)")
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// 书源管理页原生导航栏导入按钮（保留锚定浮层 popover）。
+struct SiteManagerImportToolbarButton: View {
     /// 「导入书源」浮层是否展开：锚定在导入按钮下方弹出，不再用居中的 confirmationDialog。
     @Binding var isImportPresented: Bool
     let onScanQRCode: () -> Void
     let onClipboardImport: () -> Void
     let onURLImport: () -> Void
     let onLocalFileImport: () -> Void
-    @ViewBuilder let moreMenu: () -> MenuContent
 
     var body: some View {
-        AppTopBar(
-            showsBottomDivider: false,
-            background: InkPaper.groupedCanvas,
-            leading: {
-                // 原生导航栏返回键已由 NavigationBackGesture 保留；
-                // 不再自绘 AppBackButton，避免与系统返回图标重复、抖动。
-                Color.clear
-                    .frame(width: AppControlMetrics.minimumTouchTarget, height: AppControlMetrics.minimumTouchTarget)
-                    .allowsHitTesting(false)
-            },
-            center: {
-                VStack(spacing: 1) {
-                    Text("书源管理")
-                        .font(AppTypography.topBarTitle)
-                        .foregroundStyle(InkPaper.primaryStyle)
-                    Text("共 \(totalCount) 个 · 已启用 \(enabledCount)")
-                        .appFont(size: 11)
-                        .foregroundStyle(InkPaper.tertiaryStyle)
-                        .monospacedDigit()
-                }
-                .lineLimit(1)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("书源管理 (\(totalCount))")
-                .accessibilityValue("已启用 \(enabledCount)")
-                .accessibilityAddTraits(.isHeader)
-            },
-            trailing: {
-                HStack(spacing: AppSpacing.xSmall) {
-                    AppTopBarIconButton(
-                        systemImage: "square.and.arrow.down",
-                        accessibilityLabel: "导入书源",
-                        accessibilityIdentifier: "source.import.button",
-                        action: { isImportPresented = true }
-                    )
-                    .popover(
-                        isPresented: $isImportPresented,
-                        attachmentAnchor: .rect(.bounds),
-                        arrowEdge: .top
-                    ) {
-                        ImportSourcesPopover(
-                            onScanQRCode: onScanQRCode,
-                            onClipboardImport: onClipboardImport,
-                            onURLImport: onURLImport,
-                            onLocalFileImport: onLocalFileImport
-                        )
-                        .modifier(ImportPopoverPresentationAdaptation())
-                    }
-
-                    Menu {
-                        moreMenu()
-                    } label: {
-                        // 新版顶栏的图标都是无衬线描边图标，带圈的 ellipsis 在旁边显得是另一套。
-                        Image(systemName: AppSkinLayout.active.siteManager.isInk ? "ellipsis" : "ellipsis.circle")
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(AppPalette.navigationTint)
-                            .frame(
-                                width: AppControlMetrics.minimumTouchTarget,
-                                height: AppControlMetrics.minimumTouchTarget
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("更多")
-                    .accessibilityIdentifier("source.more.button")
-                }
-            }
-        )
+        Button {
+            isImportPresented = true
+        } label: {
+            Image(systemName: "square.and.arrow.down")
+        }
+        .accessibilityLabel("导入书源")
+        .accessibilityIdentifier("source.import.button")
+        .popover(
+            isPresented: $isImportPresented,
+            attachmentAnchor: .rect(.bounds),
+            arrowEdge: .top
+        ) {
+            ImportSourcesPopover(
+                onScanQRCode: onScanQRCode,
+                onClipboardImport: onClipboardImport,
+                onURLImport: onURLImport,
+                onLocalFileImport: onLocalFileImport
+            )
+            .modifier(ImportPopoverPresentationAdaptation())
+        }
     }
 }
 

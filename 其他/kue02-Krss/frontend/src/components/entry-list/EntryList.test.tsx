@@ -75,9 +75,13 @@ vi.mock("@/hooks/useGeneralSettings", () => ({
   useGeneralSettings: vi.fn(() => ({ data: { markReadOnScroll: false } })),
 }));
 
-vi.mock("@/hooks/useSelection", () => ({
-  selectionToParams: vi.fn(() => ({})),
-}));
+vi.mock("@/hooks/useSelection", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/hooks/useSelection")>();
+  return {
+    ...actual,
+    selectionToParams: vi.fn(() => ({})),
+  };
+});
 
 vi.mock("@/lib/html-utils", () => ({
   stripHtml: (html: string) => html,
@@ -133,26 +137,54 @@ vi.mock("./EntryListHeader", () => ({
   // 把头部未读数摊到 DOM 上，便于断言「文件夹子树」的计数口径；
   // titleHint / unreadOnly 摊到 data-*，供推荐视图测试断言。
   EntryListHeader: ({
+    title,
     unreadCount,
     titleHint,
     unreadOnly,
     onToggleUnreadOnly,
+    starredActive,
+    starredViewOnly,
+    starredCount,
+    onToggleStarred,
+    onToggleStarredViewOnly,
+    onMarkAllRead,
   }: {
+    title: string;
     unreadCount: number;
     titleHint?: string;
     unreadOnly?: boolean;
     onToggleUnreadOnly?: () => void;
+    starredActive?: boolean;
+    starredViewOnly?: boolean;
+    starredCount?: number;
+    onToggleStarred?: () => void;
+    onToggleStarredViewOnly?: () => void;
+    onMarkAllRead?: () => void;
   }) => (
     <div>
       <div data-testid="header-unread">{unreadCount}</div>
       <div
         data-testid="header-props"
+        data-title={title}
         data-hint={titleHint ?? ""}
         data-unread-only={String(Boolean(unreadOnly))}
+        data-starred-active={String(Boolean(starredActive))}
+        data-starred-count={String(starredCount ?? 0)}
+        data-has-star-toggle={String(Boolean(onToggleStarred))}
+        data-has-star-view-filter={String(Boolean(onToggleStarredViewOnly))}
+        data-starred-view-only={String(Boolean(starredViewOnly))}
       />
       <button
         data-testid="toggle-unread-only"
         onClick={() => onToggleUnreadOnly?.()}
+      />
+      <button
+        data-testid="toggle-starred"
+        onClick={() => onToggleStarred?.()}
+      />
+      <button
+        data-testid="header-mark-all-read"
+        onClick={() => onMarkAllRead?.()}
       />
     </div>
   ),
@@ -729,7 +761,7 @@ describe("EntryList translation scheduling", () => {
   });
 
   it("切换列表时不会用新位置覆盖旧列表位置", () => {
-    entryListScrollPositions.set("starred:article", 40);
+    entryListScrollPositions.set("all:article:starred", 40);
     const { rerender } = render(<EntryList {...defaultProps} />);
     const viewport = screen.getByTestId("entry-list-viewport");
     Object.defineProperty(viewport, "scrollTop", {
@@ -739,7 +771,7 @@ describe("EntryList translation scheduling", () => {
     });
     fireEvent.scroll(viewport);
 
-    rerender(<EntryList {...defaultProps} selection={{ type: "starred" }} />);
+    rerender(<EntryList {...defaultProps} selection={{ type: "all", starred: true }} />);
 
     expect(entryListScrollPositions.get("all:article")).toBe(300);
     expect(viewport.scrollTop).toBe(40);
@@ -1628,7 +1660,7 @@ describe("EntryList translation scheduling", () => {
     render(
       <EntryList
         {...defaultProps}
-        selection={{ type: "starred" }}
+        selection={{ type: "all", starred: true }}
       />,
     );
 
@@ -1835,6 +1867,301 @@ describe("文件夹子树未读数（用户 2026-11-24 bug1）", () => {
   });
 });
 
+
+describe("第二栏顶栏星标入口与星标未读数（审查 P2-1 / P2-3 / P2-6）", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useFilterViewStore.getState().setMutedOnly(false);
+    vi.mocked(useEntriesInfinite).mockReturnValue({
+      data: { pages: [{ entries: [makeEntry("e1")], hasMore: false }] },
+      fetchNextPage: vi.fn(),
+      hasNextPage: false,
+      isFetchingNextPage: false,
+      isLoading: false,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+    vi.mocked(useAISettings).mockReturnValue({
+      data: {
+        autoTranslate: false,
+        summaryLanguage: "zh-CN",
+        provider: "compatible",
+        apiKey: "sk-main-masked",
+        model: "deepseek-chat",
+        activeProviderId: "chat",
+        providers: [
+          {
+            id: "chat",
+            name: "DeepSeek",
+            provider: "compatible",
+            baseUrl: "",
+            model: "deepseek-chat",
+            apiKey: "sk-chat-masked",
+          },
+        ],
+        sceneRecommendProfile: "provider:chat#deepseek-chat",
+        sceneRecommendJudge: "provider:chat",
+      },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+  });
+  afterEach(() => {
+    vi.mocked(useEntryCount).mockImplementation(() => ({ data: undefined }));
+    vi.mocked(selectionToParams).mockReturnValue({});
+    useFilterViewStore.getState().setMutedOnly(false);
+    useFilterViewStore.getState().clearView();
+  });
+
+  it("列表把 starredActive / onToggleStarred 透传给顶栏：普通视图 false，星标视图 true，点击回传", () => {
+    const onToggleStarred = vi.fn();
+    const view = render(
+      <EntryList
+        {...defaultProps}
+        selection={{ type: "all" }}
+        onToggleStarred={onToggleStarred}
+      />,
+    );
+    expect(
+      screen.getByTestId("header-props").dataset.starredActive,
+    ).toBe("false");
+    expect(
+      screen.getByTestId("header-props").dataset.hasStarToggle,
+    ).toBe("true");
+    fireEvent.click(screen.getByTestId("toggle-starred"));
+    expect(onToggleStarred).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    render(
+      <EntryList
+        {...defaultProps}
+        selection={{ type: "all", starred: true }}
+        contentType="article"
+        onToggleStarred={onToggleStarred}
+      />,
+    );
+    expect(
+      screen.getByTestId("header-props").dataset.starredActive,
+    ).toBe("true");
+  });
+
+  it("星标筛选态标题保持原列表名，不再变成「星标」", () => {
+    render(
+      <EntryList
+        {...defaultProps}
+        selection={{ type: "all", starred: true }}
+        contentType="article"
+      />,
+    );
+    const props = screen.getByTestId("header-props");
+    expect(props.dataset.title).toBe("entry_list.all_articles");
+    expect(props.dataset.title).not.toBe("entry.view_starred");
+    expect(props.dataset.title).not.toBe("entry.exit_starred");
+  });
+
+  it("星标视图用星标列表口径（starredOnly + unreadOnly + includeMuted）取未读数，驱动顶栏按钮计数", () => {
+    vi.mocked(selectionToParams).mockReturnValue({
+      starredOnly: true,
+      contentType: "article",
+    });
+    vi.mocked(useEntryCount).mockImplementation((params) =>
+      params?.starredOnly && params?.unreadOnly
+        ? ({ data: { count: 7 } } as unknown as ReturnType<typeof useEntryCount>)
+        : ({ data: undefined } as unknown as ReturnType<typeof useEntryCount>),
+    );
+
+    render(
+      <EntryList
+        {...defaultProps}
+        selection={{ type: "all", starred: true }}
+        contentType="article"
+      />,
+    );
+
+    expect(screen.getByTestId("header-unread").textContent).toBe("7");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const starCall = vi.mocked(useEntryCount).mock.calls.find(([p]: any) => p?.starredOnly && p?.unreadOnly);
+    expect(starCall?.[0]).toMatchObject({
+      starredOnly: true,
+      unreadOnly: true,
+      contentType: "article",
+      includeMuted: true,
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const foldedCall = vi.mocked(useEntryCount).mock.calls.filter(([p]: any) => p?.foldedOnly).at(-1);
+    expect(foldedCall?.[0]).toMatchObject({
+      foldedOnly: true,
+      starredOnly: true,
+      includeMuted: true,
+    });
+  });
+
+  it("顶栏星标徽标始终按当前条目列表范围计数（含保存视图 viewId 与 contentType）", () => {
+    vi.mocked(selectionToParams).mockReturnValue({ contentType: "article" });
+    useFilterViewStore.getState().selectView({ id: "v1", name: "视图" }, "all:article");
+    vi.mocked(useEntryCount).mockImplementation((params) =>
+      params?.starredOnly && params?.unreadOnly === false
+        ? ({ data: { count: 5 } } as unknown as ReturnType<typeof useEntryCount>)
+        : ({ data: undefined } as unknown as ReturnType<typeof useEntryCount>),
+    );
+
+    render(
+      <EntryList
+        {...defaultProps}
+        selection={{ type: "all" }}
+        contentType="article"
+      />,
+    );
+
+    expect(screen.getByTestId("header-props").dataset.starredCount).toBe("5");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const badgeCall = vi.mocked(useEntryCount).mock.calls.find(([p]: any) => p?.starredOnly && p?.unreadOnly === false);
+    expect(badgeCall?.[0]).toMatchObject({
+      starredOnly: true,
+      unreadOnly: false,
+      includeMuted: true,
+      contentType: "article",
+      viewId: "v1",
+    });
+  });
+
+  it("顶栏星标徽标在订阅源范围只带 feedId，不带 contentType/viewId", () => {
+    vi.mocked(selectionToParams).mockReturnValue({ feedId: "f1" });
+    vi.mocked(useEntryCount).mockImplementation((params) =>
+      params?.starredOnly && params?.unreadOnly === false
+        ? ({ data: { count: 3 } } as unknown as ReturnType<typeof useEntryCount>)
+        : ({ data: undefined } as unknown as ReturnType<typeof useEntryCount>),
+    );
+
+    render(
+      <EntryList
+        {...defaultProps}
+        selection={{ type: "feed", feedId: "f1" }}
+        contentType="article"
+      />,
+    );
+
+    expect(screen.getByTestId("header-props").dataset.starredCount).toBe("3");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const badgeCall = vi.mocked(useEntryCount).mock.calls.find(([p]: any) => p?.starredOnly && p?.unreadOnly === false);
+    expect(badgeCall?.[0]).toMatchObject({
+      feedId: "f1",
+      starredOnly: true,
+      unreadOnly: false,
+      includeMuted: true,
+    });
+    expect(badgeCall?.[0]).not.toHaveProperty("contentType");
+    expect(badgeCall?.[0]).not.toHaveProperty("viewId");
+  });
+
+  it("全局全部星标（漏斗关闭）：徽标/列表不带任何范围参数与 viewId", () => {
+    vi.mocked(selectionToParams).mockReturnValue({
+      starredOnly: true,
+      includeMuted: true,
+    });
+    useFilterViewStore.getState().selectView({ id: "v1", name: "视图" }, "all:article");
+    vi.mocked(useEntryCount).mockImplementation((params) =>
+      params?.starredOnly && params?.unreadOnly === false
+        ? ({ data: { count: 9 } } as unknown as ReturnType<typeof useEntryCount>)
+        : ({ data: undefined } as unknown as ReturnType<typeof useEntryCount>),
+    );
+
+    render(
+      <EntryList
+        {...defaultProps}
+        selection={{ type: "all", starred: true, starredAll: true }}
+        contentType="article"
+      />,
+    );
+
+    expect(screen.getByTestId("header-props").dataset.starredCount).toBe("9");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const badgeCall = vi.mocked(useEntryCount).mock.calls.find(([p]: any) => p?.starredOnly && p?.unreadOnly === false);
+    expect(badgeCall?.[0]).toMatchObject({
+      starredOnly: true,
+      unreadOnly: false,
+      includeMuted: true,
+    });
+    expect(badgeCall?.[0]).not.toHaveProperty("viewId");
+    expect(badgeCall?.[0]).not.toHaveProperty("contentType");
+    expect(badgeCall?.[0]).not.toHaveProperty("feedId");
+    expect(badgeCall?.[0]).not.toHaveProperty("folderId");
+    // 列表本身也不应再带 viewId
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const listCall = vi.mocked(useEntriesInfinite).mock.calls.at(-1)?.[0] as any;
+    expect(listCall).toMatchObject({
+      starredOnly: true,
+      unreadOnly: false,
+      includeMuted: true,
+    });
+    expect(listCall).not.toHaveProperty("viewId");
+    expect(listCall).not.toHaveProperty("contentType");
+  });
+
+  it("已静音回看视图：顶栏未读数取 mutedOnly + unreadOnly 计数（与标读范围同口径）", () => {
+    vi.mocked(selectionToParams).mockReturnValue({});
+    vi.mocked(useEntryCount).mockImplementation((params) =>
+      params?.mutedOnly && params?.unreadOnly
+        ? ({ data: { count: 2 } } as unknown as ReturnType<typeof useEntryCount>)
+        : ({ data: undefined } as unknown as ReturnType<typeof useEntryCount>),
+    );
+
+    render(<EntryList {...defaultProps} selection={{ type: "all" }} />);
+    act(() => useFilterViewStore.getState().setMutedOnly(true));
+
+    expect(screen.getByTestId("header-unread").textContent).toBe("2");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mutedCall = vi.mocked(useEntryCount).mock.calls.filter(([p]: any) => p?.mutedOnly && p?.unreadOnly).at(-1);
+    expect(mutedCall?.[0]).toMatchObject({ mutedOnly: true, unreadOnly: true });
+    expect(mutedCall?.[0]).not.toHaveProperty("contentType");
+  });
+
+  it("推荐视图点进星标：未读数取星标自己的计数（不是推荐候选数），且隐藏失效的「只看当前视图」筛选", () => {
+    vi.mocked(selectionToParams).mockReturnValue({
+      starredOnly: true,
+      contentType: "recommended",
+    });
+    vi.mocked(useEntriesInfinite).mockReturnValue({
+      data: {
+        pages: [
+          {
+            entries: [makeEntry("s1")],
+            hasMore: false,
+            recommendation: {
+              decided: 1,
+              total: 1,
+              candidateTotal: 99,
+              profileEmpty: false,
+              basic: false,
+            },
+          },
+        ],
+      },
+      fetchNextPage: vi.fn(),
+      hasNextPage: false,
+      isFetchingNextPage: false,
+      isLoading: false,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+    vi.mocked(useEntryCount).mockImplementation((params) =>
+      params?.starredOnly && params?.unreadOnly
+        ? ({ data: { count: 3 } } as unknown as ReturnType<typeof useEntryCount>)
+        : ({ data: undefined } as unknown as ReturnType<typeof useEntryCount>),
+    );
+
+    render(
+      <EntryList
+        {...defaultProps}
+        selection={{ type: "all", starred: true }}
+        contentType="recommended"
+        onToggleStarred={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("header-unread").textContent).toBe("3");
+    const dataset = screen.getByTestId("header-props").dataset;
+    expect(dataset.starredActive).toBe("true");
+    expect(dataset.hasStarViewFilter).toBe("false");
+  });
+});
 
 describe("EntryList 推荐视图回归普通未读两态（v3 验收返工）", () => {
   beforeEach(() => {

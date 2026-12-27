@@ -45,6 +45,11 @@ import {
 } from "@/stores/video-player-store";
 import { PluginPanel } from "@/plugins/PluginPanel";
 import {
+  resolveOriginalSiteFrame,
+  useOriginalSiteMatch,
+} from "@/plugins/useOriginalSiteMatch";
+import { AreaMount } from "@/plugins/AreaHost";
+import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
@@ -192,6 +197,15 @@ export function VideoDetail({
   const [biliPlayer, setBiliPlayer] = useState<BilibiliPlayerMode | "native">("native");
   // 顶栏「原站」按钮：在当前详情里直接加载原网页（与正文栏同一套逻辑），不是跳新标签。
   const [showOriginalSite, setShowOriginalSite] = useState(false);
+  // 与正文栏同一套原文接管匹配：命中走同源代理；pending 先挂占位，不抢挂原 URL iframe。
+  const { data: originalSiteMatch, isPending: originalSitePending } =
+    useOriginalSiteMatch(entry?.url);
+  const originalSiteFrame = resolveOriginalSiteFrame(
+    entry?.id,
+    entry?.url,
+    originalSiteMatch,
+    originalSitePending,
+  );
   const [isWide, setIsWide] = useState(false);
   const frameLoadedRef = useRef(false);
   useEffect(() => {
@@ -268,6 +282,17 @@ export function VideoDetail({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry?.id, videoKind]);
+
+  // 冷启时 feeds 晚于条目到达（或订阅标题 / 图标更新）：把订阅信息补写进当前会话，
+  // 小窗控制条不需要重新打开详情就能显示正确的订阅源名称与图标。
+  const feedTitleForSession = feed?.title?.trim() || "";
+  const feedIconPathForSession = feed?.iconPath;
+  useEffect(() => {
+    if (!entry?.id) return;
+    useVideoPlayerStore
+      .getState()
+      .setFeedMeta(feedTitleForSession, feedIconPathForSession, entry.id);
+  }, [entry?.id, feedTitleForSession, feedIconPathForSession]);
 
   const description = useMemo(() => {
     const raw = combinedTranslatedContent || baseContent || entry?.content || "";
@@ -388,7 +413,12 @@ export function VideoDetail({
             <span>{t("video.select_video")}</span>
           </div>
         ) : showOriginalSite && entry.url ? (
-          <OriginalSiteView url={entry.url} reserveHeaderSpace={false} />
+          <OriginalSiteView
+            url={entry.url}
+            frameSrc={originalSiteFrame.frameSrc}
+            pending={originalSiteFrame.pending}
+            reserveHeaderSpace={false}
+          />
         ) : (
           <div
             className={cn(
@@ -419,6 +449,7 @@ export function VideoDetail({
             {isDirect && directSrc ? (
               <ArticleVideo
                 src={directSrc}
+                entryId={entry.id}
                 poster={authedThumbnail}
                 showSource={false}
                 wide={isWide}
@@ -433,31 +464,36 @@ export function VideoDetail({
                     .reportTimeUpdate(
                       event.currentTarget.currentTime,
                       event.currentTarget.duration,
+                      entry.id,
                     )
                 }
-                onPlay={() => useVideoPlayerStore.getState().reportPlay()}
-                onPause={() => useVideoPlayerStore.getState().reportPause()}
+                onPlay={() => useVideoPlayerStore.getState().reportPlay(entry.id)}
+                onPause={() => useVideoPlayerStore.getState().reportPause(entry.id)}
                 onVolumeChange={(event) =>
                   useVideoPlayerStore
                     .getState()
                     .reportVolume(
                       event.currentTarget.muted,
                       event.currentTarget.volume,
+                      entry.id,
                     )
                 }
                 onEnded={() => {
                   handleVideoEnded();
-                  useVideoPlayerStore.getState().reportEnded();
+                  useVideoPlayerStore.getState().reportEnded(entry.id);
                 }}
-                onUserTakeover={() => useVideoPlayerStore.getState().markManual()}
+                onUserTakeover={() =>
+                  useVideoPlayerStore.getState().markManual(entry.id)
+                }
                 onSourceResolved={(src) =>
-                  useVideoPlayerStore.getState().setSource(src)
+                  useVideoPlayerStore.getState().setSource(src, entry.id)
                 }
                 className="my-0"
               />
             ) : isBilibili && biliPlayer === "native" && entry.url ? (
               <BiliNativePlayer
                 entryUrl={entry.url}
+                entryId={entry.id}
                 feedId={entry.feedId}
                 poster={authedThumbnail}
                 wide={isWide}
@@ -470,28 +506,32 @@ export function VideoDetail({
                     .reportTimeUpdate(
                       event.currentTarget.currentTime,
                       event.currentTarget.duration,
+                      entry.id,
                     )
                 }
-                onPlay={() => useVideoPlayerStore.getState().reportPlay()}
-                onPause={() => useVideoPlayerStore.getState().reportPause()}
+                onPlay={() => useVideoPlayerStore.getState().reportPlay(entry.id)}
+                onPause={() => useVideoPlayerStore.getState().reportPause(entry.id)}
                 onVolumeChange={(event) =>
                   useVideoPlayerStore
                     .getState()
                     .reportVolume(
                       event.currentTarget.muted,
                       event.currentTarget.volume,
+                      entry.id,
                     )
                 }
                 onEnded={() => {
                   handleVideoEnded();
-                  useVideoPlayerStore.getState().reportEnded();
+                  useVideoPlayerStore.getState().reportEnded(entry.id);
                 }}
-                onUserTakeover={() => useVideoPlayerStore.getState().markManual()}
+                onUserTakeover={() =>
+                  useVideoPlayerStore.getState().markManual(entry.id)
+                }
                 onDashResolved={(mpd) =>
-                  useVideoPlayerStore.getState().setDash(mpd)
+                  useVideoPlayerStore.getState().setDash(mpd, entry.id)
                 }
                 onSourceResolved={(src) =>
-                  useVideoPlayerStore.getState().setSource(src)
+                  useVideoPlayerStore.getState().setSource(src, entry.id)
                 }
                 className="my-0"
               />
@@ -604,7 +644,14 @@ export function VideoDetail({
                 title: entry.title,
                 url: entry.url,
                 feedId: entry.feedId,
+                contentType: entry.contentType ?? undefined,
               }}
+            />
+            {/* K0 · F1：详情页脚挂点；没有贡献时 AreaMount 返回 null */}
+            <AreaMount
+              area="entry.detail.footer"
+              variant="block"
+              selection={{ entryIds: [entry.id] }}
             />
           </div>
         )}

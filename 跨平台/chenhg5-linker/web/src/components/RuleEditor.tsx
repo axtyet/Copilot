@@ -201,6 +201,7 @@ export interface RuleCheck {
 // adding: a new rule (shows hints for new rules).
 export function RuleForm({
   rule,
+  start,
   index,
   types,
   adding,
@@ -208,6 +209,7 @@ export function RuleForm({
   onSubmit,
 }: {
   rule?: Rule;
+  start?: Cond; // what a new rule starts with
   index?: number;
   types: RuleTypes;
   adding?: boolean;
@@ -221,7 +223,7 @@ export function RuleForm({
   const textOnly = rule?.type === "SUB-RULE";
   const [mode, setMode] = useState<Mode>(unreadable || textOnly ? "text" : "form");
   const [draft, setDraft] = useState<Draft>(() =>
-    rule && !unreadable ? draftOf(rule) : { ...blank("DOMAIN-SUFFIX"), policy: types.groups[0] ?? "DIRECT", noResolve: false },
+    rule && !unreadable ? draftOf(rule) : { ...(start ?? blank("DOMAIN-SUFFIX")), policy: types.groups[0] ?? "DIRECT", noResolve: false },
   );
   const info = types.types.find((x) => x.type === draft.type);
   const formLine = useMemo(() => lineOf(draft, info), [draft, info]);
@@ -341,12 +343,14 @@ export function RuleForm({
 // daemon checks every change as it is typed; saving needs a valid rule.
 export function RuleEditor({
   rule,
+  start,
   index,
   types,
   onClose,
   onSaved,
 }: {
   rule?: Rule;
+  start?: Cond;
   index?: number;
   types: RuleTypes;
   onClose: () => void;
@@ -395,7 +399,7 @@ export function RuleEditor({
         </>
       }
     >
-      <RuleForm rule={rule} index={index} types={types} adding={index === undefined} onCheck={setCheck} onSubmit={save} />
+      <RuleForm rule={rule} start={start} index={index} types={types} adding={index === undefined} onCheck={setCheck} onSubmit={save} />
     </Modal>
   );
 }

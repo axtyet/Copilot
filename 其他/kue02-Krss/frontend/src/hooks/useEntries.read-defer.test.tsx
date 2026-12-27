@@ -17,7 +17,6 @@ vi.mock("@/api", () => ({
   updateEntryStarred: vi.fn(() => Promise.resolve()),
   markAllAsRead: vi.fn(() => Promise.resolve()),
   getUnreadCounts: vi.fn(),
-  getStarredCount: vi.fn(),
 }));
 
 import {
@@ -260,9 +259,9 @@ describe("useMarkAsStarred —— 59 星标乐观更新不触发 entries 重拉"
       watchedKeys.map((key) => client.getQueryState(key)?.dataUpdatedAt),
     ).toEqual(beforeUpdatedAt);
 
-    // 成功后只刷星标数量，绝不重拉 entries（否则刚读过的条目会消失、列表跳动）
+    // 成功后只刷星标数量计数，绝不重拉 entries（否则刚读过的条目会消失、列表跳动）
     await waitFor(() =>
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["starredCount"] }),
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["entries", "count"] }),
     );
     expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["entries"] });
   });

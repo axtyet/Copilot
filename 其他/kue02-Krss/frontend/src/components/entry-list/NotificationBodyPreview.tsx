@@ -332,6 +332,8 @@ export function NotificationBodyPreview({
             data-preview-body=""
             className="entry-content reading-prose prose prose-sm dark:prose-invert mt-2 min-h-0 max-w-none flex-1 overflow-y-auto break-words"
           >
+            {/* 悬停预览刻意不挂 EntryVideoContext：预览是瞬态浮层，不登记视频会话、
+                不触发小窗跟随；展开态（EntryContent）已包 Provider 接入小窗。这里内嵌视频只做纯展示。 */}
             <ArticleContent content={previewContent} articleUrl={entry?.url} />
           </div>
         ) : null}

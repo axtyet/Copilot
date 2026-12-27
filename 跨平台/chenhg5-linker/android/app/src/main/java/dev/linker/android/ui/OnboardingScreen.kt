@@ -127,7 +127,7 @@ fun OnboardingScreen(
                 PrimaryButton(stringResource(R.string.onb_finish), { onboarding.set("done") }, Modifier.fillMaxWidth(), large = true)
             }
         }
-        state.error?.let { ErrorNote(stringResource(R.string.start_failed, it)) }
+        state.startError?.let { ErrorNote(stringResource(R.string.start_failed, listOfNotNull(it.text, it.hint).joinToString("\n"))) }
     }
     AddLinesDialogs(state, adding) { adding = it }
 }

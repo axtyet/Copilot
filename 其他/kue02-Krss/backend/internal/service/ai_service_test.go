@@ -17,7 +17,7 @@ import (
 	"go.uber.org/mock/gomock"
 	repositorymock "krss/backend/internal/repository/mock"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/service/ai"
 )
 

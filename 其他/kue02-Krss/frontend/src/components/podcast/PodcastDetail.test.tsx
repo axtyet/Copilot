@@ -7,6 +7,15 @@ const state = vi.hoisted(() => ({
   feeds: [] as Feed[],
 }));
 
+const matchState = vi.hoisted(() => ({
+  match: undefined as { matched: boolean } | undefined,
+  pending: false,
+}));
+
+const originalSiteProps = vi.hoisted(
+  () => [] as Array<{ url?: string | null; frameSrc?: string | null; pending?: boolean }>,
+);
+
 const transcriptProps = vi.hoisted(() => ({
   calls: [] as Array<{ entryId: string; embedded?: boolean }>,
 }));
@@ -96,11 +105,35 @@ vi.mock("@/stores/podcast-player-store", () => ({
 }));
 
 vi.mock("@/components/entry-content/EntryContentHeader", () => ({
-  EntryContentHeader: () => <div data-testid="entry-content-header" />,
+  EntryContentHeader: (props: { onToggleOriginalSite?: () => void }) => (
+    <button
+      aria-label="toggle-original-site"
+      onClick={props.onToggleOriginalSite}
+    />
+  ),
 }));
 
 vi.mock("@/components/entry-content/OriginalSiteView", () => ({
-  OriginalSiteView: () => null,
+  OriginalSiteView: (props: {
+    url: string;
+    frameSrc?: string | null;
+    pending?: boolean;
+  }) => {
+    originalSiteProps.push({
+      url: props.url,
+      frameSrc: props.frameSrc,
+      pending: props.pending,
+    });
+    return <div data-testid="original-site" />;
+  },
+}));
+
+vi.mock("@/plugins/useOriginalSiteMatch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/plugins/useOriginalSiteMatch")>()),
+  useOriginalSiteMatch: () => ({
+    data: matchState.match,
+    isPending: matchState.pending,
+  }),
 }));
 
 vi.mock("@/plugins/PluginPanel", () => ({
@@ -151,6 +184,9 @@ describe("PodcastDetail 简介 / 字幕切换", () => {
     markReadMock.readDecisionByView = undefined;
     state.entry = makeEntry();
     state.feeds = [feed];
+    matchState.match = undefined;
+    matchState.pending = false;
+    originalSiteProps.length = 0;
   });
 
   afterEach(() => {
@@ -236,5 +272,49 @@ describe("PodcastDetail 简介 / 字幕切换", () => {
       "true",
     );
     expect(screen.getByText("另一期简介")).toBeTruthy();
+  });
+});
+
+describe("PodcastDetail 查看原文入口同源匹配", () => {
+  beforeEach(() => {
+    state.entry = makeEntry({ url: "https://example.com/ep1" });
+    matchState.match = undefined;
+    matchState.pending = false;
+    originalSiteProps.length = 0;
+  });
+
+  it("命中 → 传同源 frameSrc，不挂 pending", async () => {
+    matchState.match = { matched: true };
+    render(<PodcastDetail entryId="ep1" onBack={() => undefined} />);
+    fireEvent.click(screen.getByLabelText("toggle-original-site"));
+    await screen.findByTestId("original-site");
+
+    const last = originalSiteProps[originalSiteProps.length - 1];
+    expect(last?.url).toBe("https://example.com/ep1");
+    expect(last?.frameSrc).toBe("/api/entries/ep1/original-site");
+    expect(last?.pending).toBe(false);
+  });
+
+  it("pending → 传 pending 占位，不传 frameSrc", async () => {
+    matchState.pending = true;
+    render(<PodcastDetail entryId="ep1" onBack={() => undefined} />);
+    fireEvent.click(screen.getByLabelText("toggle-original-site"));
+    await screen.findByTestId("original-site");
+
+    const last = originalSiteProps[originalSiteProps.length - 1];
+    expect(last?.pending).toBe(true);
+    expect(last?.frameSrc).toBeUndefined();
+  });
+
+  it("未命中 → 回退原 URL，不传 frameSrc", async () => {
+    matchState.match = { matched: false };
+    render(<PodcastDetail entryId="ep1" onBack={() => undefined} />);
+    fireEvent.click(screen.getByLabelText("toggle-original-site"));
+    await screen.findByTestId("original-site");
+
+    const last = originalSiteProps[originalSiteProps.length - 1];
+    expect(last?.url).toBe("https://example.com/ep1");
+    expect(last?.frameSrc).toBeUndefined();
+    expect(last?.pending).toBe(false);
   });
 });

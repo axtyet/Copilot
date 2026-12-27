@@ -55,6 +55,7 @@ import dev.linker.android.SCOPE_SUB
 import dev.linker.android.Subscription
 import dev.linker.android.orphanScopes
 import dev.linker.android.overrideScope
+import dev.linker.android.problemOf
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.OffsetDateTime
@@ -133,7 +134,7 @@ fun SettingsScreen(
                 }
             } else {
                 subs.forEach { s ->
-                    val update = { scope.launch { state.run { updateSubscriptions(listOf(s.name)) } }; Unit }
+                    val update = { updateSubscriptions(context, scope, state, listOf(s.name)) }
                     val remove = { dialog = Dialog.Remove(s.name) }
                     // Swipe right to update, left to remove (it asks first), as
                     // the phone spec has it; the row's own button stays.
@@ -149,7 +150,7 @@ fun SettingsScreen(
                     RowDivider()
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-                    LinkButton(stringResource(R.string.sub_update_all), { scope.launch { state.run { updateSubscriptions() } } }, enabled = !state.busy)
+                    LinkButton(stringResource(R.string.sub_update_all), { updateSubscriptions(context, scope, state) }, enabled = !state.busy)
                 }
                 RowDivider(0.dp)
             }
@@ -214,7 +215,7 @@ fun SettingsScreen(
             onDismiss = { dialog = null },
             title = null,
             confirm = stringResource(R.string.sub_remove),
-            onConfirm = { dialog = null; scope.launch { state.run { removeSubscription(d.name) } } },
+            onConfirm = { dialog = null; removeSubscription(context, scope, state, d.name) },
             destructive = true,
         ) { Text(stringResource(R.string.sub_remove_confirm, d.name), style = MaterialTheme.typography.bodyMedium) }
         null -> {}
@@ -326,7 +327,7 @@ private fun SubscriptionRow(s: Subscription, enabled: Boolean, onUpdate: () -> U
             Text(pluralStringResource(R.plurals.sub_line, s.nodes, s.nodes, ago(s.updatedAt)), style = MaterialTheme.typography.bodySmall, color = c.muted)
             when {
                 s.updatedAt == null && s.lastError != null -> Text(stringResource(R.string.sub_never_ok), style = MaterialTheme.typography.bodySmall, color = c.bad)
-                s.lastError != null -> Text(s.lastError, style = MaterialTheme.typography.bodySmall, color = c.warn, maxLines = 2)
+                s.lastError != null -> Text(problemOf(LocalContext.current, s.lastError, s.lastErrorCode, s.lastErrorArgs).text, style = MaterialTheme.typography.bodySmall, color = c.warn, maxLines = 2)
             }
         }
         TextButton(onClick = onRemove, enabled = enabled, colors = ButtonDefaults.textButtonColors(contentColor = c.muted)) {

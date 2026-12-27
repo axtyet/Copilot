@@ -20,6 +20,7 @@ public final class MTSKReadScrollCell: UITableViewCell {
     var headerTextColor: UIColor = .label
     var headerAlignment: NSTextAlignment = .left
     var trailingSpacing: CGFloat = 0
+    var targetTextSize: CGSize?
 
     public let textView = MTSKTextReadTV()
     public let chapterHeaderLabel = UILabel()
@@ -54,6 +55,7 @@ public final class MTSKReadScrollCell: UITableViewCell {
     public override func prepareForReuse() {
         super.prepareForReuse()
         trailingSpacing = 0
+        targetTextSize = nil
         textView.stopInlineMedia()
         textView.selectedRange = nil
         textView.speakingRange = nil
@@ -64,6 +66,7 @@ public final class MTSKReadScrollCell: UITableViewCell {
     public override func layoutSubviews() {
         super.layoutSubviews()
         let width = max(0, contentView.bounds.width - bodyLeft - bodyRight)
+        let textY: CGFloat
         if !chapterHeaderLabel.isHidden {
             if chapterHeaderLabel.attributedText == nil {
                 chapterHeaderLabel.font = headerFont
@@ -93,14 +96,16 @@ public final class MTSKReadScrollCell: UITableViewCell {
                     height: size.height
                 )
             }
-            let textY = headerTopSpacing + headerTextHeight + headerBottomSpacing
-            // 首行行高 = 切片高度 + 标题区（heightForRowAt），正文框要正好是切片高度；
-            // 再减 4 会让这片最后一行被裁掉一截。
-            textView.frame = CGRect(x: bodyLeft, y: textY, width: width, height: max(0, contentView.bounds.height - textY - trailingSpacing))
+            textY = headerTopSpacing + headerTextHeight + headerBottomSpacing
         } else {
             titleMediaButton.isHidden = true
-            textView.frame = CGRect(x: bodyLeft, y: 0, width: width, height: max(0, contentView.bounds.height - trailingSpacing))
+            textY = 0
         }
+        // 首行行高 = 切片高度 + 标题区（heightForRowAt），优先复用 cellForRowAt 的像素对齐尺寸避免打穿 frameCache；
+        // 未传入时（如单测直接 layoutSubviews）按 contentView 扣除标题区与章末留白计算。
+        let fallbackHeight = max(0, contentView.bounds.height - textY - trailingSpacing)
+        let resolvedSize = targetTextSize ?? CGSize(width: width, height: fallbackHeight)
+        textView.frame = CGRect(origin: CGPoint(x: bodyLeft, y: textY), size: resolvedSize)
     }
 }
 
@@ -445,6 +450,36 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
             self.contentRevision = contentRevision
             self.precomputedTitleBlock = precomputedTitleBlock
             self.precomputedTitleWidth = precomputedTitleWidth
+        }
+
+        public static func == (lhs: ChapterSlice, rhs: ChapterSlice) -> Bool {
+            guard lhs.chapterIndex == rhs.chapterIndex,
+                  lhs.chapterID == rhs.chapterID,
+                  lhs.chapterTitle == rhs.chapterTitle,
+                  lhs.sourceID == rhs.sourceID,
+                  lhs.chapterURL == rhs.chapterURL,
+                  lhs.titleMediaSource == rhs.titleMediaSource,
+                  lhs.contentRevision == rhs.contentRevision,
+                  lhs.precomputedTitleWidth == rhs.precomputedTitleWidth,
+                  lhs.heights == rhs.heights,
+                  lhs.slices.count == rhs.slices.count else {
+                return false
+            }
+            let titleMatches: Bool
+            switch (lhs.precomputedTitleBlock, rhs.precomputedTitleBlock) {
+            case (nil, nil):
+                titleMatches = true
+            case let (l?, r?):
+                titleMatches = (l.attributedText === r.attributedText && l.height == r.height && l.alignment == r.alignment)
+                    || l == r
+            default:
+                titleMatches = false
+            }
+            guard titleMatches else { return false }
+            let sameSliceRefs = zip(lhs.slices, rhs.slices).allSatisfy {
+                $0.sourceUTF16Range == $1.sourceUTF16Range && $0.attributedString === $1.attributedString
+            }
+            return sameSliceRefs || lhs.slices == rhs.slices
         }
     }
 
@@ -996,8 +1031,10 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         guard let cell = tableView.cellForRow(at: path) as? MTSKReadScrollCell else {
             return (textOffset: range.location, lineOffsetFraction: nil)
         }
-        cell.layoutIfNeeded()
-        cell.textView.layoutIfNeeded()
+        if !isActivelyScrolling || cell.textView.frameRef == nil {
+            cell.layoutIfNeeded()
+            cell.textView.layoutIfNeeded()
+        }
         let y = max(0, viewportTop - rect.minY - cell.textView.frame.minY)
         if let lineAnchor = cell.textView.verticalLineAnchor(atVerticalPosition: y) {
             let maxValidOffset = range.length > 0 ? (NSMaxRange(range) - 1) : range.location
@@ -1135,6 +1172,21 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     /// 无缝同步相邻章节（对齐香色闺阁 ReadScrollContainer 多 section 拼接与 clearPreSection 偏移补偿）。
     /// - 惯性滚动进行中若需移除上方旧章节，先只追加下方新章节（ΔY = 0，不打断 UIScrollView 惯性减速），
     ///   待滚动停止后再回收上方章节并补偿 contentOffset.y。
+    private func appendPendingTailIfNearBottom(from pending: [ChapterSlice], anchorChapterIndex: Int) {
+        let remainingBelow = tableView.contentSize.height - (tableView.contentOffset.y + tableView.bounds.height)
+        let nearBottomThreshold = max(tableView.bounds.height * 1.25, 600)
+        guard remainingBelow <= nearBottomThreshold else { return }
+        let existingBeforeAnchor = chapters.filter { $0.chapterIndex < anchorChapterIndex }
+        let updatedFromAnchor = pending.filter { $0.chapterIndex >= anchorChapterIndex }
+        let appendOnlyList = existingBeforeAnchor + updatedFromAnchor
+        guard appendOnlyList.count > chapters.count,
+              chapters == Array(appendOnlyList.prefix(chapters.count)) else { return }
+        applyChapterListPreservingOffset(appendOnlyList, anchorChapterIndex: anchorChapterIndex)
+        if appendOnlyList == pending {
+            desiredChapters = nil
+        }
+    }
+
     public func syncChapters(_ updatedChapters: [ChapterSlice], anchorChapterIndex: Int) {
         let sortedUpdated = updatedChapters.sorted { $0.chapterIndex < $1.chapterIndex }
         guard sortedUpdated != chapters else {
@@ -1148,14 +1200,9 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
 
         if isActivelyScrolling {
             // 惯性滚动期间保留当前已在 anchor 上方的章节，避免在减速中途负向改写 contentOffset；
-            // 同时立即把新预排好的下一章追加到底部（ΔY == 0），确保跨章连续滑动永不触底反弹。
-            let existingBeforeAnchor = chapters.filter { $0.chapterIndex < anchorChapterIndex }
-            let updatedFromAnchor = sortedUpdated.filter { $0.chapterIndex >= anchorChapterIndex }
-            let appendOnlyList = existingBeforeAnchor + updatedFromAnchor
+            // 仅在滑近底部时追加新预排好的下一章（ΔY == 0），既减少远处打断减速，又确保跨章连续滑动永不触底反弹。
             desiredChapters = sortedUpdated
-            if appendOnlyList != chapters {
-                applyChapterListPreservingOffset(appendOnlyList, anchorChapterIndex: anchorChapterIndex)
-            }
+            appendPendingTailIfNearBottom(from: sortedUpdated, anchorChapterIndex: anchorChapterIndex)
             return
         }
 
@@ -1168,11 +1215,14 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         let savedOffset = tableView.contentOffset
         let minY = -tableView.adjustedContentInset.top
 
-        // 优先走纯尾部追加快速路径：跳过新旧列表全量 sectionVerticalOffset 累加。
+        // 优先走纯尾部追加或纯尾部裁剪快速路径：跳过新旧列表全量 sectionVerticalOffset 累加。
         let isAppendOnly = newChapters.count > chapters.count &&
                            chapters == Array(newChapters.prefix(chapters.count))
+        let isTailTrimOnly = !isAppendOnly &&
+                             newChapters.count < chapters.count &&
+                             newChapters == Array(chapters.prefix(newChapters.count))
         let deltaY: CGFloat
-        if isAppendOnly {
+        if isAppendOnly || isTailTrimOnly {
             deltaY = 0
         } else {
             let oldOffsetBeforeAnchor = sectionVerticalOffset(forChapter: anchorChapterIndex, in: chapters)
@@ -1191,6 +1241,14 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
             self.chapters = newChapters
             UIView.performWithoutAnimation {
                 tableView.insertSections(addedSections, with: .none)
+            }
+            isUpdatingChapters = false
+        } else if isTailTrimOnly {
+            isUpdatingChapters = true
+            let removedSections = IndexSet(integersIn: newChapters.count..<chapters.count)
+            self.chapters = newChapters
+            UIView.performWithoutAnimation {
+                tableView.deleteSections(removedSections, with: .none)
             }
             isUpdatingChapters = false
         } else {
@@ -1475,9 +1533,9 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
             ? (metrics.topSpacing + metrics.textHeight + metrics.bottomSpacing)
             : 0
         // 先将 textView 设为目标切片的精确尺寸（像素对齐，与后台预热一致）再赋 attributedString，使 CTFrame 只按目标尺寸构建/命中缓存一次。
-        let alignedWidth = pixelAligned(width)
-        let alignedHeight = pixelAligned(max(0, baseHeight))
-        cell.textView.frame = CGRect(x: cell.bodyLeft, y: textY, width: alignedWidth, height: alignedHeight)
+        let alignedSize = CGSize(width: pixelAligned(width), height: pixelAligned(max(0, baseHeight)))
+        cell.targetTextSize = alignedSize
+        cell.textView.frame = CGRect(origin: CGPoint(x: cell.bodyLeft, y: textY), size: alignedSize)
         cell.textView.speakingColor = speakingColor
         cell.textView.attributedString = slice.attributedString
         cell.textView.annotations = annotationProvider?(chapter, slice) ?? []
@@ -1619,6 +1677,10 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
                 lastReportedPageIndex = activePath.row
                 scrollDelegate?.scrollContainer(self, didProgressChapter: chapterIdx, pageIndex: activePath.row)
             }
+        }
+
+        if let pending = desiredChapters {
+            appendPendingTailIfNearBottom(from: pending, anchorChapterIndex: currentChapterIndex)
         }
 
         guard !isAutoReading else { return }

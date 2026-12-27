@@ -7,8 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository/mock"
-	"krss/backend/internal/model"
 	"krss/backend/internal/service"
 )
 
@@ -20,6 +20,18 @@ func newFeedServiceForMerge(t *testing.T) (*mock.MockFeedRepository, *mock.MockE
 	entries := mock.NewMockEntryRepository(ctrl)
 	svc := service.NewFeedService(feeds, mock.NewMockFolderRepository(ctrl), entries, nil, nil, nil, nil, nil)
 	return feeds, entries, svc
+}
+
+// recordingPluginDataCleaner 记下清理器被调用了几次（P4-1 级联用）。
+type recordingPluginDataCleaner struct {
+	calls  int
+	orphan int64
+	err    error
+}
+
+func (c *recordingPluginDataCleaner) DeleteOrphanPluginData(context.Context) (int64, error) {
+	c.calls++
+	return c.orphan, c.err
 }
 
 // 用户场景（2026-09-17 第十批 10-4）：RSSHub 换实例后，两个订阅的链接变成了同一个地址。
@@ -123,6 +135,24 @@ func TestFeedService_MergeInto_KeepsTargetFolder(t *testing.T) {
 	result, err := svc.MergeInto(context.Background(), 1, 2)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, result.TargetID)
+}
+
+// 合并删掉的重复条目：条目级插件数据残留由清理器扫掉（P4-1 级联，best-effort）。
+func TestFeedService_MergeInto_CleansOrphanPluginData(t *testing.T) {
+	feeds, entries, svc := newFeedServiceForMerge(t)
+	cleaner := &recordingPluginDataCleaner{orphan: 3}
+	svc = svc.WithPluginDataCleaner(cleaner)
+
+	source := model.Feed{ID: 1, Title: "旧", URL: "https://old.app/x"}
+	target := model.Feed{ID: 2, Title: "新", URL: "https://new.app/x"}
+	feeds.EXPECT().GetByID(gomock.Any(), int64(1)).Return(source, nil)
+	feeds.EXPECT().GetByID(gomock.Any(), int64(2)).Return(target, nil)
+	entries.EXPECT().MoveFeedEntries(gomock.Any(), int64(1), int64(2)).Return(int64(9), int64(2), nil)
+	feeds.EXPECT().Delete(gomock.Any(), int64(1)).Return(nil)
+
+	_, err := svc.MergeInto(context.Background(), 1, 2)
+	require.NoError(t, err)
+	require.Equal(t, 1, cleaner.calls, "合并后扫一次残留条目级插件数据")
 }
 
 // 自己跟自己合并没意义

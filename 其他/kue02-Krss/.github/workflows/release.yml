@@ -9,6 +9,8 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
+  # 官方插件签名公钥（非机密；私钥只在 krss-plugins Actions Secret，用于签 registry）
+  PLUGIN_OFFICIAL_SIGNING_KEYS_JSON: '{"official-2026-12":"0oc9YU4uD6uvpEIiGxzTQif1asuX3wdzrLMF9pCkvtc"}'
 
 jobs:
   test-backend:
@@ -25,19 +27,55 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: "1.25"
-          cache-dependency-path: backend/go.sum
+          cache-dependency-path: |
+            backend/go.sum
+            sdk/go.sum
 
       - name: Download dependencies
         run: go mod download
 
       - name: Run tests
-        run: go test ./... -race
+        run: go test ./... -race -timeout 20m
 
       - name: Run lint
         uses: golangci/golangci-lint-action@v9
         with:
           version: latest
           working-directory: backend
+
+  # SDK 是独立 module，backend 通过 replace 引用它；发布前也要过一遍，
+  # 免得发出去的镜像里带的是一份编译不过 / 有竞态的 SDK。
+  test-sdk:
+    name: SDK Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.25"
+          cache-dependency-path: sdk/go.sum
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: |
+          # RLIMIT 用例（含调用 Serve 的集成用例）会把进程地址空间压到 2GiB 且无法恢复硬限，与 -race 的虚拟内存保留冲突；这两个用例单独不带 -race 跑。
+          go test ./... -race -skip '^(TestApplyProcessLimits_ConstrainsResources|TestServe_ExternalRoundTrip)$'
+          go test . -run '^TestApplyProcessLimits_ConstrainsResources$' -count=1
+          go test . -run '^TestServe_ExternalRoundTrip$' -count=1
 
   test-frontend:
     name: Frontend Tests
@@ -80,7 +118,7 @@ jobs:
           echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
   build:
-    needs: [test-backend, test-frontend, prepare]
+    needs: [test-backend, test-sdk, test-frontend, prepare]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -128,6 +166,7 @@ jobs:
             COMMIT=${{ needs.prepare.outputs.commit }}
             BUILD_TIME=${{ needs.prepare.outputs.build_time }}
             CHANNEL=stable
+            OFFICIAL_SIGNING_KEYS_JSON=${{ env.PLUGIN_OFFICIAL_SIGNING_KEYS_JSON }}
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ steps.meta.outputs.image_name }}:buildcache-${{ matrix.arch }}
           cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ steps.meta.outputs.image_name }}:buildcache-${{ matrix.arch }},mode=max
           outputs: type=image,name=${{ env.REGISTRY }}/${{ steps.meta.outputs.image_name }},push-by-digest=true,name-canonical=true,push=true
@@ -150,7 +189,7 @@ jobs:
   # 由 release job 挂成正式 Release 的资产（稳定通道的自更新源）。
   package:
     name: Package runtime assets
-    needs: [test-backend, test-frontend, prepare]
+    needs: [test-backend, test-sdk, test-frontend, prepare]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -160,7 +199,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: "1.25"
-          cache-dependency-path: backend/go.sum
+          cache-dependency-path: |
+            backend/go.sum
+            sdk/go.sum
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -172,6 +213,7 @@ jobs:
           KRSS_VERSION: ${{ needs.prepare.outputs.version }}
           KRSS_COMMIT: ${{ needs.prepare.outputs.commit }}
           KRSS_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          KRSS_PLUGIN_OFFICIAL_SIGNING_KEYS_JSON: ${{ env.PLUGIN_OFFICIAL_SIGNING_KEYS_JSON }}
         run: |
           ARGS=(
             --version "$KRSS_VERSION"
@@ -277,3 +319,22 @@ jobs:
               --generate-notes \
               release-assets/*
           fi
+
+      - name: Publish stable update feed
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 构建时间以打包产物 manifest.json 的 builtAt 为准，避免现场 date 与镜像/包元数据不一致。
+          BUILT_AT="$(python3 -c 'import json,os; p="release-assets/manifest.json"; print(json.load(open(p)).get("builtAt", "") if os.path.exists(p) else "")')"
+          BUILT_AT="${BUILT_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+          FEED_CHANNEL=stable \
+          REPO="${{ github.repository }}" \
+          TAG="$GITHUB_REF_NAME" \
+          VERSION="${{ steps.version.outputs.version }}" \
+          COMMIT="${{ github.sha }}" \
+          BUILT_AT="$BUILT_AT" \
+          MANIFEST_PATH="release-assets/manifest.json" \
+          NOTES_MD="docs/releases/v${{ steps.version.outputs.version }}.md" \
+          OUTPUT="stable.json" \
+          python3 scripts/update-feed.py
+          bash scripts/update-feed-push.sh stable stable.json "${{ github.repository }}"

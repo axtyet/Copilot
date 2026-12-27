@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 type settingsRepoStub struct {

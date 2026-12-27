@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/plugin"
 )
 
 // annotation 一条标注（存进 store 的 JSON 形状；也是给未来宿主 API 的字段名）。

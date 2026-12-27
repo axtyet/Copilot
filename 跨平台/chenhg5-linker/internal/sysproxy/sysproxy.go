@@ -39,15 +39,28 @@ func windowsOverride(bypass []string) string {
 type Status struct {
 	Enabled bool   `json:"enabled"`
 	Server  string `json:"server,omitempty"` // host:port
+	// Other: the proxy is on but points at another program, not at this
+	// Linker. The daemon fills it in (it knows Linker's port).
+	Other bool `json:"other,omitempty"`
 	// Services lists the network services changed (macOS).
 	Services []string `json:"services,omitempty"`
 }
+
+// Ours: the system proxy is on and points at this Linker. Switches and
+// check marks show this, not Enabled: turning "off" another program's proxy
+// would cut that program off.
+func (s *Status) Ours() bool { return s != nil && s.Enabled && !s.Other }
 
 // Enable sets the OS proxy to host:port for HTTP, HTTPS and SOCKS.
 func Enable(host string, port int) error { return enable(host, port) }
 
 // Disable turns the OS proxy off.
 func Disable() error { return disable() }
+
+// DisableAt turns off only the proxy settings that point at one of servers
+// (host:port), and leaves any other proxy as it is (macOS, for the Linker
+// Helper).
+func DisableAt(servers ...string) error { return disableAt(servers...) }
 
 // Get reads the OS proxy setting.
 func Get() (Status, error) { return get() }

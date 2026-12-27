@@ -199,25 +199,45 @@ struct DataUsageView: View {
 
     // MARK: Months
 
+    /// A table with headings, as on the desktop and Android: month, down, up, total.
     private func months(_ u: UsageInfo) -> some View {
         Section {
+            monthRow(
+                Text(Words.ui("stats.month")), Text(Words.ui("ov.download")), Text(Words.ui("ov.upload")), Text(Words.ui("stats.total"))
+            )
+            .font(.lkCaption)
+            .foregroundStyle(Palette.muted)
+            .accessibilityHidden(true)
             ForEach(u.months.reversed(), id: \.date) { m in
-                HStack(spacing: Space.m) {
-                    Text(m.date).font(.lkNumber(.subheadline)).foregroundStyle(Palette.fg)
-                    Spacer()
-                    Text("↓ \(formatBytes(m.down))").font(.lkNumber(.caption)).foregroundStyle(Palette.muted)
-                    Text("↑ \(formatBytes(m.up))").font(.lkNumber(.caption)).foregroundStyle(Palette.muted)
-                    Text(formatBytes(m.up + m.down))
-                        .font(.lkNumber(.caption, weight: .semibold))
-                        .foregroundStyle(Palette.fg)
-                        .frame(minWidth: 64, alignment: .trailing)
-                }
-                .accessibilityElement(children: .combine)
+                let down = formatBytes(m.down), up = formatBytes(m.up), total = formatBytes(m.up + m.down)
+                monthRow(
+                    Text(m.date).foregroundStyle(Palette.fg),
+                    Text(down),
+                    Text(up),
+                    Text(total).fontWeight(.semibold).foregroundStyle(Palette.fg)
+                )
+                .font(.lkNumber(.caption))
+                .foregroundStyle(Palette.muted)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(m.date), \(Words.ui("ov.download")) \(down), \(Words.ui("ov.upload")) \(up), \(Words.ui("stats.total")) \(total)")
             }
         } header: {
             Text(Words.ui("stats.perMonth"))
         }
         .panelRows()
+    }
+
+    /// Four equal columns. A value never breaks in the middle ("16.02 / GB"):
+    /// with large text or a narrow phone it gets smaller instead.
+    private func monthRow(_ month: Text, _ down: Text, _ up: Text, _ total: Text) -> some View {
+        HStack(spacing: Space.s) {
+            month.frame(maxWidth: .infinity, alignment: .leading)
+            down.frame(maxWidth: .infinity, alignment: .trailing)
+            up.frame(maxWidth: .infinity, alignment: .trailing)
+            total.frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
     }
 
     // MARK: Dates

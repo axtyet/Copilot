@@ -17,6 +17,7 @@ import type { ArticleContentBlock } from "@/components/ui/article-content";
 import { ArticleIframe } from "@/components/ui/article-iframe";
 import { resolveIframeSrc } from "@/components/ui/article-iframe";
 import { ArticleVideo } from "@/components/ui/article-video";
+import { EntryVideoContext, type EntryVideoHost } from "@/components/ui/entry-video-context";
 import { isDirectVideoUrl } from "@/lib/video-embed";
 import { cn } from "@/lib/utils";
 import { ARTICLE_PROSE_CLASS } from "@/lib/prose-classes";
@@ -51,6 +52,11 @@ interface ArticleProseProps {
    * AI 摘要、日期行都算进纯文本偏移里）。
    */
   bodyRef?: (node: HTMLDivElement | null) => void;
+  /**
+   * 内嵌视频小窗宿主描述；传入后正文里的 `<video>` 接入小窗跟随。
+   * 缺省（undefined）时不包 Provider，继承外层 `EntryVideoContext`；显式传 null 才覆盖为空。
+   */
+  host?: EntryVideoHost | null;
 }
 
 export function ArticleProse({
@@ -61,6 +67,7 @@ export function ArticleProse({
   className,
   fitImages = false,
   bodyRef,
+  host,
 }: ArticleProseProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -132,6 +139,30 @@ export function ArticleProse({
   const entryDirectVideoSrc =
     !hasContent && !embedSrc && isDirectVideoUrl(articleUrl) ? articleUrl : null;
 
+  const body = hasContent ? (
+    hasBlocks ? (
+      <ArticleContent
+        blocks={blocks ?? []}
+        articleUrl={articleUrl}
+        fitImages={fitImages}
+      />
+    ) : (
+      <ArticleContent
+        content={normalizedContent ?? ""}
+        articleUrl={articleUrl}
+        fitImages={fitImages}
+      />
+    )
+  ) : embedSrc ? (
+    <ArticleIframe src={embedSrc} />
+  ) : entryDirectVideoSrc ? (
+    <ArticleVideo src={entryDirectVideoSrc} />
+  ) : (
+    <div className="rounded-lg border border-dashed border-border p-8 text-center text-muted-foreground">
+      {t("entry.no_content")}
+    </div>
+  );
+
   return (
     <div
       ref={setContainer}
@@ -159,28 +190,11 @@ export function ArticleProse({
       className={cn(ARTICLE_PROSE_CLASS, className)}
       data-slot="article-prose"
     >
-      {hasContent ? (
-        hasBlocks ? (
-          <ArticleContent
-            blocks={blocks ?? []}
-            articleUrl={articleUrl}
-            fitImages={fitImages}
-          />
-        ) : (
-          <ArticleContent
-            content={normalizedContent ?? ""}
-            articleUrl={articleUrl}
-            fitImages={fitImages}
-          />
-        )
-      ) : embedSrc ? (
-        <ArticleIframe src={embedSrc} />
-      ) : entryDirectVideoSrc ? (
-        <ArticleVideo src={entryDirectVideoSrc} />
+      {/* host 缺省：继承外层 Context（第三栏详情 EntryContent 已包 Provider）；显式传值才覆盖。 */}
+      {host === undefined ? (
+        body
       ) : (
-        <div className="rounded-lg border border-dashed border-border p-8 text-center text-muted-foreground">
-          {t("entry.no_content")}
-        </div>
+        <EntryVideoContext.Provider value={host}>{body}</EntryVideoContext.Provider>
       )}
     </div>
   );

@@ -74,7 +74,7 @@ func (s *Service) Rules() api.RuleList {
 			out.Rules = append(out.Rules, api.RuleInfo{Rule: profile.Rule{Type: r.Type, Line: line}, Error: err.Error()})
 			continue
 		}
-		out.Rules = append(out.Rules, api.RuleInfo{Rule: r, Source: ruleSource(r, cats), Gone: goneInfo(gone, r.Policy)})
+		out.Rules = append(out.Rules, api.RuleInfo{Rule: r, Source: ruleSource(r, cats), Own: s.imported != nil && s.imported.Imports > 0 && s.ownRule(line), Gone: goneInfo(gone, r.Policy)})
 	}
 	// Where overrides' rules go, and which of the person's they delete.
 	// Overrides that do not check out add nothing (the profile does not

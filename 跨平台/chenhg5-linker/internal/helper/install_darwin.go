@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/chenhg5/linker/internal/killswitch"
 	"github.com/chenhg5/linker/internal/power"
 )
 
@@ -120,6 +121,10 @@ func Uninstall(label string) error {
 	}
 	if st := sleep.State(); st.Detail != "" {
 		logSleepRecovery(errors.New(st.Detail))
+	}
+	// Without the Helper nothing could lift a kill switch's block.
+	if err := killswitch.Lift(p.Dir); err != nil {
+		return fmt.Errorf("lifting the kill switch: %v", err)
 	}
 	for _, f := range []string{p.Plist, p.Binary, p.Socket} {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {

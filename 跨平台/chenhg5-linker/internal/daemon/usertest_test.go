@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -56,5 +57,37 @@ rules:
 	}
 	if len(user) != 2 || !user[0] || user[1] {
 		t.Fatalf("user tests %v, want [true false]: the user's test, then speed picking's", user)
+	}
+}
+
+// With Linker off a speed test cannot run. The error carries its reason
+// code, so the desktop and phone apps say "Linker is off" in the person's
+// language and not in raw English.
+func TestSpeedTestWhileOffSaysLinkerIsOff(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(home+"/profile.yaml", []byte(`mode: rule
+listen: 127.0.0.1:27996
+proxies:
+  - {name: a, type: socks, server: 10.0.0.1, port: 1080}
+groups:
+  - {name: Proxy, type: select, proxies: [Auto, a]}
+  - {name: Auto, type: smart, proxies: [a]}
+rules:
+  - MATCH,Proxy
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	s, err := New(Config{Home: home, Core: fakeCore{on: &off}, SystemProxy: nopProxy{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, testErr := s.Test(context.Background(), api.TestRequest{Group: "Proxy"})
+	_, probeErr := s.ProbeGroup(context.Background(), api.GroupProbeRequest{Group: "Auto", Dest: "example.com:443"})
+	for what, err := range map[string]error{"test": testErr, "probe": probeErr} {
+		var e *api.Error
+		if !errors.As(err, &e) || e.ReasonCode != api.ReasonCoreNotRunning || e.Retryable {
+			t.Errorf("%s while off: %#v, want reason %s, not retryable", what, err, api.ReasonCoreNotRunning)
+		}
 	}
 }

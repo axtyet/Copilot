@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/repository/mock"
 	"krss/backend/internal/service"
@@ -813,6 +813,24 @@ func TestEntryService_ClearEntryCache_DeleteError(t *testing.T) {
 
 	_, err := svc.ClearEntryCache(context.Background())
 	require.ErrorIs(t, err, dbErr)
+}
+
+// 批量清理条目后：清理器扫一次残留的条目级插件数据（P4-1 级联，best-effort）。
+func TestEntryService_ClearEntryCache_InvokesPluginDataCleaner(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockEntries := mock.NewMockEntryRepository(ctrl)
+	svc := service.NewEntryService(mockEntries, mock.NewMockFeedRepository(ctrl), mock.NewMockFolderRepository(ctrl), nil)
+	cleaner := &recordingPluginDataCleaner{orphan: 4}
+	svc = svc.WithPluginDataCleaner(cleaner)
+
+	mockEntries.EXPECT().DeleteReadUnstarred(context.Background(), gomock.Any(), gomock.Any()).Return(int64(2), nil)
+
+	count, err := svc.ClearEntryCache(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(2), count)
+	require.Equal(t, 1, cleaner.calls)
 }
 
 // Helper function

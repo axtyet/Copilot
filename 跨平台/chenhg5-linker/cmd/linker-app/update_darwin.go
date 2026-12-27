@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/chenhg5/linker/internal/daemon"
 	"github.com/chenhg5/linker/internal/update"
 )
 
@@ -29,3 +30,6 @@ func installUpdate(file string) error {
 
 // updateInstaller is how this app installs a downloaded update.
 func updateInstaller() func(string) error { return installUpdate }
+
+// sharedInstall: only Windows installs Linker for everyone on a computer.
+func sharedInstall() daemon.SharedInstall { return nil }

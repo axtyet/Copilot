@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/hashutil"
-	"krss/backend/internal/model"
 	"krss/backend/internal/textutil"
 	"krss/backend/internal/urlutil"
 )
@@ -808,7 +808,21 @@ func runMigrations(db *sql.DB) error {
 		return err
 	}
 
-	// Migration 47: 条目 AI 质量打分（issue #12）。每条 entry 一行，记录最近一次质量打分结果：
+	// Migration 47: 评论 Cookie 从「按插件存」迁到「按站点存」（插件通用化契约 v2）。
+	// plugin.bilicomments.bili_cookie → site.bilibili.cookie；
+	// plugin.zhihucomments.zhihu_cookie → site.zhihu.cookie。
+	// 只在目标键不存在时复制，幂等；**不删除旧键**（回滚旧版本仍要能读到）。
+	if err := migratePluginCookiesToSiteCredentials(db); err != nil {
+		return err
+	}
+
+	// Migration 48: 存量已装插件补记安装来源，默认 official（契约 v2 之前只有一个官方源）。
+	// 幂等：目标键已存在（用户已在新版本装过）就不覆盖。
+	if err := backfillPluginInstallSource(db); err != nil {
+		return err
+	}
+
+	// Migration 49: 条目 AI 质量打分（issue #12）。每条 entry 一行，记录最近一次质量打分结果：
 	// quality 0-100、category 分类、is_ad/ad_prob 推广判定、is_clickbait/clickbait_prob 标题党判定、
 	// confidence 置信度、model/provider_name 打分用的模型与提供商、details 原始明细 JSON。
 	// 供「质量打分」场景落库，列表徽章 / 过滤规则接入留待阶段二。
@@ -832,12 +846,12 @@ func runMigrations(db *sql.DB) error {
 		return fmt.Errorf("create entry_ai_quality table: %w", err)
 	}
 
-	// Migration 48: 订阅级自动质量打分三态覆盖（issue #12 阶段三）：nil=跟随全局类型范围；1=强制开；0=强制关。
+	// Migration 50: 订阅级自动质量打分三态覆盖（issue #12 阶段三）：nil=跟随全局类型范围；1=强制开；0=强制关。
 	if err := addColumnIfMissing(db, "feeds", "quality_auto_score", `ALTER TABLE feeds ADD COLUMN quality_auto_score INTEGER NULL`); err != nil {
 		return err
 	}
 
-	// Migration 49: 音频播客（issue #13）。
+	// Migration 51: 音频播客（issue #13）。
 	//   entries.enclosure_url / enclosure_type / duration_seconds —— RSS <enclosure type="audio/*"> 与 itunes:duration 落库；
 	//   podcast_progress —— 单集收听进度（断点续播 / 列表进度条）。entry 删除时随外键级联清理。
 	// 全是新增可空列 / 新表 ⇒ 老库升级零变化。
@@ -862,7 +876,7 @@ func runMigrations(db *sql.DB) error {
 		return fmt.Errorf("create podcast_progress table: %w", err)
 	}
 
-	// Migration 50: 阅读判定层 v1 —— entry_ai_decision 表。每条 entry 一行，记录最近一次阅读判定：
+	// Migration 52: 阅读判定层 v1 —— entry_ai_decision 表。每条 entry 一行，记录最近一次阅读判定：
 	// want（4 档得分的概率加权位置 Σ p_i·i/(n-1)）、skip_prob（命中画像「不想看」的 noul 概率）、
 	// confidence、model、profile_hash（画像 SHA-256 前 16 位，用于判断判定是否过期）、decided_at。
 	if _, err := db.Exec(`
@@ -879,20 +893,20 @@ func runMigrations(db *sql.DB) error {
 		return fmt.Errorf("create entry_ai_decision table: %w", err)
 	}
 
-	// Migration 51: 规则范围「视图」改为内容类型视图（文章/图片/通知/社交媒体/视频/播客）。
+	// Migration 53: 规则范围「视图」改为内容类型视图（文章/图片/通知/社交媒体/视频/播客）。
 	// filters.scope_view 存所选内容类型 key，或 `plugin:<plugin>:<id>`（可映射到内容类型的插件声明式视图）。
 	// 旧 scope_id / scope_ids 不再承载「保存筛选视图 id」。
 	if err := addColumnIfMissing(db, "filters", "scope_view", `ALTER TABLE filters ADD COLUMN scope_view TEXT`); err != nil {
 		return err
 	}
 
-	// Migration 52: 折叠动作 —— entries.folded（默认列表隐藏，可在列表底部「查看折叠」回看）。
+	// Migration 54: 折叠动作 —— entries.folded（默认列表隐藏，可在列表底部「查看折叠」回看）。
 	// 与 muted 同口径：folded=1 的条目默认不出现在列表/搜索里；删除规则撤销时由 ResetFilterState 清零。
 	if err := addColumnIfMissing(db, "entries", "folded", `ALTER TABLE entries ADD COLUMN folded INTEGER NOT NULL DEFAULT 0`); err != nil {
 		return err
 	}
 
-	// Migration 53: 条目页「一句话摘要」缓存（列表卡片一行速读）。
+	// Migration 55: 条目页「一句话摘要」缓存（列表卡片一行速读）。
 	// 独立于 ai_summaries：不区分可读模式、永远基于源内容，按 (entry_id, language) 缓存一句话；
 	// status 记录生成中 / 就绪 / 失败（列表据此显示占位或静默收起）。
 	if _, err := db.Exec(`
@@ -911,7 +925,7 @@ func runMigrations(db *sql.DB) error {
 		return fmt.Errorf("create ai_entry_briefs table: %w", err)
 	}
 
-	// Migration 54: 播客字幕（Podcasting 2.0 transcript + 语音识别生成）。
+	// Migration 56: 播客字幕（Podcasting 2.0 transcript + 语音识别生成）。
 	//   podcast_transcript_sources —— RSS <podcast:transcript> 声明的来源（url/type/language/rel），
 	//     入库时随条目刷新替换；支持同一集多格式/多语言。
 	//   podcast_transcripts —— 已就绪字幕（source=feed/generated，segments JSON + 纯文本全文）。
@@ -970,7 +984,7 @@ func runMigrations(db *sql.DB) error {
 		return fmt.Errorf("create podcast_transcript_jobs table: %w", err)
 	}
 
-	// Migration 55: 字幕能力补齐（任务取消 + 双版本切换 + 老库来源检查）。
+	// Migration 57: 字幕能力补齐（任务取消 + 双版本切换 + 老库来源检查）。
 	//   podcast_transcript_jobs.token —— 每次占坑生成唯一 token，进度/完成/失败都带 token 条件，
 	//     取消后旧协程无法覆盖随后启动的新任务；
 	//   podcast_transcripts 主键改为 (entry_id, source) —— feed 与 generated 字幕同时保留，
@@ -1003,7 +1017,7 @@ func runMigrations(db *sql.DB) error {
 		return fmt.Errorf("create podcast_transcript_source_checks table: %w", err)
 	}
 
-	// Migration 56: 播客字幕翻译。
+	// Migration 58: 播客字幕翻译。
 	//   podcast_transcript_translations —— 按 (字幕来源 feed/generated, 目标语言, 模式 fast/polished)
 	//     保存逐句译文（segments JSON 与字幕句下标一一对齐），可同时保留「翻译」「精翻」两份结果；
 	//   podcast_transcript_translation_jobs —— 翻译任务状态（progress/step/error/token），
@@ -1046,7 +1060,7 @@ func runMigrations(db *sql.DB) error {
 		return fmt.Errorf("create podcast_transcript_translation_jobs table: %w", err)
 	}
 
-	// Migration 57: 字幕翻译实时进度与断点续翻。
+	// Migration 59: 字幕翻译实时进度与断点续翻。
 	//   podcast_transcript_translations.complete —— 译文是否完整；取消时保存的部分译文标 0，
 	//     下次同语言同模式再翻译会跳过已译句续翻，完成后置 1；
 	//   podcast_transcript_translation_jobs.segments —— 任务进行中/失败时已译出的逐句快照，
@@ -1058,7 +1072,7 @@ func runMigrations(db *sql.DB) error {
 		return err
 	}
 
-	// Migration 58: 收藏视图（外部平台「我的收藏」统一聚合）。
+	// Migration 60: 收藏视图（外部平台「我的收藏」统一聚合）。
 	//   favorites —— B站收藏夹 / 知乎收藏夹 / X 书签统一落库，(source, source_item_id) 唯一；
 	//   站点凭证 —— 把旧的评论插件 Cookie 复制到统一键 site.<site>.cookie（只补不存在），
 	//   以后 B站/知乎/X 的登录态都从这一个地方读（插件旧键仍然优先兼容）。
@@ -1097,7 +1111,7 @@ func runMigrations(db *sql.DB) error {
 		return fmt.Errorf("migrate site credentials: %w", err)
 	}
 
-	// Migration 59: 收藏内容形态（后续已扩展为 video / article / picture / podcast / notification / social / other）+ 手动标注来源。
+	// Migration 61: 收藏内容形态（后续已扩展为 video / article / picture / podcast / notification / social / other）+ 手动标注来源。
 	//   kind/kind_source 都是可空默认列；已存在的 auto 行按链接自动回填一次，
 	//   手动标注（manual）的行不动。
 	if err := addColumnIfMissing(db, "favorites", "kind", `ALTER TABLE favorites ADD COLUMN kind TEXT NOT NULL DEFAULT 'other'`); err != nil {
@@ -1113,13 +1127,13 @@ func runMigrations(db *sql.DB) error {
 		return err
 	}
 
-	// Migration 60: 收藏条目自带的正文 HTML（知乎收藏接口会随条目返回 content），
+	// Migration 62: 收藏条目自带的正文 HTML（知乎收藏接口会随条目返回 content），
 	// 详情页优先读它，避免每次打开都去源站抓（源站风控时会 403）。
 	if err := addColumnIfMissing(db, "favorites", "content", `ALTER TABLE favorites ADD COLUMN content TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
 
-	// Migration 61: 收藏条目的来源账号归属（favorite_accounts）。
+	// Migration 63: 收藏条目的来源账号归属（favorite_accounts）。
 	//   favorites 的唯一键是 (source, source_item_id)，同一个收藏被同站多个账号同时收藏时
 	//   仍只存一条，但通过关联表记到每个账号名下：第一栏「来源」下按账号筛选/计数。
 	//   老库升级时按该来源当前第一个账号回填一次（之后每次同步会按实际抓取账号精确刷新）。
@@ -1141,26 +1155,26 @@ func runMigrations(db *sql.DB) error {
 		return err
 	}
 
-	// Migration 62: 收藏封面回填 —— 知乎收藏列表接口不返回 thumbnail/image_url 时
+	// Migration 64: 收藏封面回填 —— 知乎收藏列表接口不返回 thumbnail/image_url 时
 	// cover_url 为空，列表卡片就只剩占位图标；从随条目落库的正文 HTML 里取首图补上。
 	// 幂等：只处理 cover_url 仍为空且正文里带 <img> 的行。
 	if err := backfillFavoriteCovers(db); err != nil {
 		return err
 	}
 
-	// Migration 63: 外观「分类视图」加入收藏（favorites）—— 老库已保存的
+	// Migration 65: 外观「分类视图」加入收藏（favorites）—— 老库已保存的
 	// appearance.content_types 一次性补上；之后用户在设置里隐藏收藏不会被自动加回。
 	if err := migrateAppearanceAddFavorites(db); err != nil {
 		return err
 	}
 
-	// Migration 64: 收藏内容形态「音乐」并入「播客」——旧库 kind=music 的行迁成 podcast，
+	// Migration 66: 收藏内容形态「音乐」并入「播客」——旧库 kind=music 的行迁成 podcast，
 	// 保留 kind_source（手动标注仍是 manual）。幂等。
 	if _, err := db.Exec(`UPDATE favorites SET kind = 'podcast' WHERE kind = 'music'`); err != nil {
 		return fmt.Errorf("migrate favorite kind music to podcast: %w", err)
 	}
 
-	// Migration 65: 推荐视图 v1 —— 阅读反馈信号（entries）。
+	// Migration 67: 推荐视图 v1 —— 阅读反馈信号（entries）。
 	//   not_interested：用户在条目菜单里点「不感兴趣」（可撤销；只从推荐候选剔除，正常列表仍显示）。
 	//   read_completed：读完信号（正文滚到 ≥90% / 播客进度 ≥90%）；标回未读时随之清零。
 	//   opened_at / open_count：打开详情的最近一次时间与累计次数（open 只统计，不进来源分权重）。
@@ -1178,31 +1192,31 @@ func runMigrations(db *sql.DB) error {
 		return err
 	}
 
-	// Migration 66: 阅读判定主题名（推荐视图 v1 · T）—— entry_ai_decision.topic。
+	// Migration 68: 阅读判定主题名（推荐视图 v1 · T）—— entry_ai_decision.topic。
 	// 命中画像里的哪一条主题（自动画像想看部分拆条后多问一个 choice 落库）；none/越界存空串。
 	if err := addColumnIfMissing(db, "entry_ai_decision", "topic", `ALTER TABLE entry_ai_decision ADD COLUMN topic TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
 
-	// Migration 67: 条目反馈「感兴趣」—— entries.interested。
+	// Migration 69: 条目反馈「感兴趣」—— entries.interested。
 	// 用户明确表达感兴趣（正信号 raw +4、clear +1）；点感兴趣/不感兴趣都会把条目标已读（read=1）。
 	if err := addColumnIfMissing(db, "entries", "interested", `ALTER TABLE entries ADD COLUMN interested INTEGER NOT NULL DEFAULT 0`); err != nil {
 		return err
 	}
 
-	// Migration 68: 外观「分类视图」加入播客（podcast）—— 老库已保存的
+	// Migration 70: 外观「分类视图」加入播客（podcast）—— 老库已保存的
 	// appearance.content_types 一次性补上；之后用户在设置里隐藏播客不会被自动加回。
 	if err := migrateAppearanceAddPodcast(db); err != nil {
 		return err
 	}
 
-	// Migration 69: 外观「分类视图」加入推荐（recommended）—— 老库已保存的
+	// Migration 71: 外观「分类视图」加入推荐（recommended）—— 老库已保存的
 	// appearance.content_types 一次性补到最前；之后用户在设置里隐藏推荐不会被自动加回。
 	if err := migrateAppearanceAddRecommended(db); err != nil {
 		return err
 	}
 
-	// Migration 70: 收藏渐进式同步 —— favorite_scopes 持久化每个收藏夹/列表的
+	// Migration 72: 收藏渐进式同步 —— favorite_scopes 持久化每个收藏夹/列表的
 	// 总数、已加载数量、下一页游标与状态；favorites.scope_key 标记条目所属抓取范围，
 	// 便于按范围清理已取消的收藏夹，并且后续同步只刷新首页、不重复拉旧页。
 	if _, err := db.Exec(`
@@ -1238,7 +1252,7 @@ func runMigrations(db *sql.DB) error {
 		return fmt.Errorf("create favorites scope index: %w", err)
 	}
 
-	// Migration 71: 收藏范围-条目归属表 —— 同一收藏可以同时属于多个收藏夹/合集范围
+	// Migration 73: 收藏范围-条目归属表 —— 同一收藏可以同时属于多个收藏夹/合集范围
 	// （favorites.scope_key 单列只能记最近一次归属），清理某个已删除收藏夹或取消的条目时
 	// 用归属表判断条目是否仍属于其它范围，避免误删。
 	// 同时规范化旧版 B站收藏夹内合集的条目 ID / 范围键，并回填已有 scope_key 的归属。
@@ -1271,7 +1285,7 @@ func runMigrations(db *sql.DB) error {
 		return fmt.Errorf("backfill favorite_scope_items: %w", err)
 	}
 
-	// Migration 72: 推荐视图 AI 场景拆分 —— 画像生成不再借「自动化」场景、阅读判定不再借「质量打分」场景；
+	// Migration 74: 推荐视图 AI 场景拆分 —— 画像生成不再借「自动化」场景、阅读判定不再借「质量打分」场景；
 	// 升级时把旧配置一次性复制到两个新场景（仅当新键还没写过），升级前后行为保持不变：
 	//   - ai.scene_automation 非空（且不是 typesafe）→ 复制到 ai.scene_recommend_profile；
 	//   - ai.scene_quality 指向 typesafe 提供商 → 复制到 ai.scene_recommend_judge（普通模型不复制，空 = 不判定）。
@@ -1279,11 +1293,97 @@ func runMigrations(db *sql.DB) error {
 		return err
 	}
 
-	// Migration 73: 回填老条目正文首图缩略图 —— 老版本只认 item.Image / enclosure / media 标签，
+	// Migration 75: 回填老条目正文首图缩略图 —— 老版本只认 item.Image / enclosure / media 标签，
 	// 图片只在正文 HTML 里的订阅（如维基百科每日图片）thumbnail_url 一直为 NULL，图片视图筛选为空。
 	// 与入库同口径从正文首图回填；已有缩略图不覆盖。幂等。
 	if err := backfillEntryThumbnailsFromHTML(db); err != nil {
 		return err
+	}
+
+	// 以下为插件子树新增的迁移（原编号 51/52 与 main 的 51-73 冲突，合并时顺延到 76/77）。
+	// Migration 76: 插件授权（K0 · F3「声明不等于授权」）。
+	// manifest 里的 permissions / network.hosts 只是插件的**申请**；给不给单独存这张表，
+	// 由用户在插件页逐条开/关（或启用确认时一次性全量授予，见迁移 52 的 consent）。
+	//   kind   = capability（能力词，如 theme.write / entries:read）| host（逐域名出网授权）
+	//   source = migration（旧版本升级播种留下的历史行）| user（用户明确授予）
+	// 没有这张表时宿主退回「声明即放行」的旧行为（见 service 层 allowedPermission）。
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS plugin_grants (
+			plugin_id   TEXT NOT NULL,
+			kind        TEXT NOT NULL,
+			value       TEXT NOT NULL,
+			source      TEXT NOT NULL DEFAULT 'user',
+			granted_at  TEXT NOT NULL DEFAULT '',
+			granted_by  TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (plugin_id, kind, value)
+		)
+	`); err != nil {
+		return fmt.Errorf("create plugin_grants table: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_plugin_grants_plugin ON plugin_grants(plugin_id)`); err != nil {
+		return fmt.Errorf("create plugin_grants index: %w", err)
+	}
+
+	// plugin_grant_state：每个插件的权限同意态（与 plugin_grants 同一批）。
+	// 原有 legacy / seeded_at / user_saved_at 是已废弃的升级播种链留下的列，随表保留、新代码不再读写；
+	// 现役字段是迁移 52 追加的 consent（用户已确认过的声明快照 JSON）。
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS plugin_grant_state (
+			plugin_id     TEXT PRIMARY KEY,
+			legacy        INTEGER NOT NULL DEFAULT 0,
+			seeded_at     TEXT NOT NULL DEFAULT '',
+			user_saved_at TEXT NOT NULL DEFAULT ''
+		)
+	`); err != nil {
+		return fmt.Errorf("create plugin_grant_state table: %w", err)
+	}
+
+	// Migration 77: 插件权限同意态快照（consent）。
+	// 记录「用户已确认过的声明快照」规范化 JSON：{"capabilities":[...],"hosts":[...]}。
+	// 首次安装无快照 → 启用前要弹权限确认；市场更新新增声明权限 → 再确认；
+	// 声明未变的停用再启用 → 不再重复弹。旧的 legacy/seeded_at/user_saved_at 列随表保留，
+	// 新代码不再读写。
+	if err := addColumnIfMissing(db, "plugin_grant_state", "consent",
+		`ALTER TABLE plugin_grant_state ADD COLUMN consent TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add plugin_grant_state.consent column: %w", err)
+	}
+
+	// Migration 79: 插件数据条目维度（P4-1）。
+	// plugin_data 加 entry_id：0 = 插件级（旧数据原样保留），非 0 = 条目级；
+	// 唯一键改为 (plugin_id, collection, entry_id, key)。整段幂等，重跑不丢数据。
+	if err := migratePluginDataEntryScope(db); err != nil {
+		return fmt.Errorf("migrate plugin_data entry scope: %w", err)
+	}
+
+	// Migration 78: 异步任务（P4-3）。插件可能耗时的工作在后台 worker 执行，宿主持久化任务记录，
+	// 前端轮询状态 / 取消 / 读结果。input/output 是不透明 JSON（宿主不解释）；error 存失败原因。
+	// 状态机：queued / running / done / failed / cancelled（见 sdk/plugin/task.go）。
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS plugin_tasks (
+			id          TEXT PRIMARY KEY,
+			plugin_id   TEXT NOT NULL,
+			handler     TEXT NOT NULL,
+			status      TEXT NOT NULL DEFAULT 'queued',
+			progress    INTEGER NOT NULL DEFAULT 0,
+			input       TEXT NOT NULL DEFAULT '',
+			output      TEXT NOT NULL DEFAULT '',
+			error       TEXT NOT NULL DEFAULT '',
+			created_at  TEXT NOT NULL,
+			updated_at  TEXT NOT NULL,
+			finished_at TEXT NOT NULL DEFAULT ''
+		)
+	`); err != nil {
+		return fmt.Errorf("create plugin_tasks table: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_plugin_tasks_plugin ON plugin_tasks(plugin_id)`); err != nil {
+		return fmt.Errorf("create plugin_tasks index: %w", err)
+	}
+
+	// Migration 80: 收藏登录账号模型迁回收藏模块自有存储（favorite.cookie_accounts）。
+	// 旧 site.<site>.cookies 数组 / site.<site>.cookie 单值 / legacy 插件设置键里的 Cookie
+	// 一次性归并到新键；统一凭证层规范键 site.<site>.credentials 补齐 cookie 字段。幂等。
+	if err := migrateFavoriteCookieAccounts(db); err != nil {
+		return fmt.Errorf("migrate favorite cookie accounts: %w", err)
 	}
 
 	return nil
@@ -1657,6 +1757,58 @@ func backfillMissingSearchText(db *sql.DB) error {
 	return nil
 }
 
+// backfillPluginInstallSource 迁移 48：给存量「官方七件套」补 plugin.<id>.source=official。
+//
+// 只给契约 v2 之前随官方市场发行的 7 个官方插件兜底；其余（用户自己上传/本地装的）
+// 一律不写，交给 tierForSource 按 source 为空判定为 local，避免本地插件被误标成「官方」。
+func backfillPluginInstallSource(db *sql.DB) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := db.Exec(`
+		INSERT INTO settings (key, value, updated_at)
+		SELECT 'plugin.' || p.id || '.source', 'official', ?
+		FROM plugins p
+		WHERE p.id IN ('bark','rsshub','bilicomments','youtubecomments','zhihucomments','githubavatar','wechatread')
+		  AND NOT EXISTS (
+			SELECT 1 FROM settings s WHERE s.key = 'plugin.' || p.id || '.source'
+		)
+	`, now)
+	if err != nil {
+		return fmt.Errorf("backfill plugin install source: %w", err)
+	}
+	return nil
+}
+
+// migratePluginCookiesToSiteCredentials 迁移 47：把老版本按插件 id 存的站点 Cookie
+// 复制到 site.<site>.<field>（跨插件共享），幂等且保留旧键。
+func migratePluginCookiesToSiteCredentials(db *sql.DB) error {
+	pairs := [][2]string{
+		{"plugin.bilicomments.bili_cookie", "site.bilibili.cookie"},
+		{"plugin.zhihucomments.zhihu_cookie", "site.zhihu.cookie"},
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin site credential migration: %w", err)
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, pair := range pairs {
+		oldKey, newKey := pair[0], pair[1]
+		if _, err := tx.Exec(`
+			INSERT INTO settings (key, value, updated_at)
+			SELECT ?, value, ?
+			FROM settings
+			WHERE key = ? AND value <> '' AND value <> ?
+			ON CONFLICT(key) DO NOTHING
+		`, newKey, now, oldKey, "••••••••"); err != nil {
+			return fmt.Errorf("migrate %s to %s: %w", oldKey, newKey, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit site credential migration: %w", err)
+	}
+	return nil
+}
+
 // migrateAppearanceAddVideo 把 "video" 追加进已保存的 appearance.content_types（迁移 42）。
 // 没存过该键（新装用户）不用管：GetAppearanceSettings 的默认值已含 video。
 func migrateAppearanceAddVideo(db *sql.DB) error {
@@ -1878,6 +2030,59 @@ func migratePluginData(db *sql.DB) error {
 	return nil
 }
 
+// migratePluginDataEntryScope 幂等地给 plugin_data 补条目维度（迁移 79）。
+// 旧库：补 entry_id 列（默认 0，旧数据全部落在插件级），再把主键重建为
+// (plugin_id, collection, entry_id, key)；新库同样经过这段，结构一次到位。
+func migratePluginDataEntryScope(db *sql.DB) error {
+	if err := addColumnIfMissing(db, "plugin_data", "entry_id",
+		`ALTER TABLE plugin_data ADD COLUMN entry_id INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	// entry_id 已经在主键里（pragma pk 标记 > 0）⇒ 表重建过了，直接跳过。
+	var pkFlag int
+	if err := db.QueryRow(`SELECT pk FROM pragma_table_info('plugin_data') WHERE name = 'entry_id'`).
+		Scan(&pkFlag); err != nil {
+		return fmt.Errorf("inspect plugin_data.entry_id primary key: %w", err)
+	}
+	if pkFlag > 0 {
+		return nil
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`
+		CREATE TABLE plugin_data__entry_scope (
+			plugin_id  TEXT NOT NULL,
+			collection TEXT NOT NULL,
+			entry_id   INTEGER NOT NULL DEFAULT 0,
+			key        TEXT NOT NULL,
+			value      TEXT NOT NULL,
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (plugin_id, collection, entry_id, key)
+		)`); err != nil {
+		return fmt.Errorf("create plugin_data entry_scope table: %w", err)
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO plugin_data__entry_scope
+		SELECT plugin_id, collection, entry_id, key, value, updated_at FROM plugin_data`); err != nil {
+		return fmt.Errorf("copy plugin_data rows to entry_scope table: %w", err)
+	}
+	if _, err := tx.Exec(`DROP TABLE plugin_data`); err != nil {
+		return fmt.Errorf("drop old plugin_data table: %w", err)
+	}
+	if _, err := tx.Exec(`ALTER TABLE plugin_data__entry_scope RENAME TO plugin_data`); err != nil {
+		return fmt.Errorf("rename entry_scope table to plugin_data: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_plugin_data_collection ON plugin_data (plugin_id, collection, entry_id)`); err != nil {
+		return fmt.Errorf("recreate plugin_data collection index: %w", err)
+	}
+	return tx.Commit()
+}
+
 // migrateRSSHubToPluginSettings 把本体通用设置里的 RSSHub 实例配置复制到插件键（迁移 33）。
 // 只补不覆盖：插件键已有值（用户在新界面里改过）就一个字不动 —— 与迁移 32 的
 // 「老键每次启动回写」不同，这里 DO NOTHING。
@@ -1951,6 +2156,7 @@ func migrateNotifyToBarkPlugin(db *sql.DB) error {
 		// 已经迁过（幂等）：pluginActions 里已有 bark.notify 就不再叠
 		migrated := false
 		for _, ref := range legacy.PluginActions {
+			// 历史迁移：早期 bark 内置动作的唯一 id 就是 "bark"，这里只做旧数据整形，保留。
 			if ref.Plugin == "bark" && ref.Action == "notify" {
 				migrated = true
 			}
@@ -2452,6 +2658,129 @@ func backfillFavoriteAccountKey(source string, settings map[string]string) strin
 		}
 	}
 	return ""
+}
+
+// migrateFavoriteCookieAccounts 把升级前散落在旧站点凭证键里的收藏登录账号归并到收藏模块
+// 自有存储 favorite.cookie_accounts（账号列表/主账号标记/昵称头像/来源等收藏模型字段）。
+// 旧键：site.<site>.cookies（JSON 数组）、site.<site>.cookie（单值）、legacy 插件设置键。
+// 同时把 cookie 补齐到统一凭证层规范键 site.<site>.credentials。只补不存在的记录，幂等。
+func migrateFavoriteCookieAccounts(db *sql.DB) error {
+	const marker = "migration.favorite_cookie_accounts"
+	if migrationMarkerSet(db, marker) {
+		return nil
+	}
+	rows, err := db.Query(`SELECT key, value FROM settings WHERE key LIKE 'site.%' OR key IN ('plugin.bilicomments.bili_cookie', 'plugin.zhihucomments.zhihu_cookie')`)
+	if err != nil {
+		return fmt.Errorf("read settings for favorite cookie accounts: %w", err)
+	}
+	settings := make(map[string]string)
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan setting for favorite cookie accounts: %w", err)
+		}
+		settings[key] = value
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate settings for favorite cookie accounts: %w", err)
+	}
+	rows.Close()
+
+	legacyKeys := map[string]string{
+		"bilibili": "plugin.bilicomments.bili_cookie",
+		"zhihu":    "plugin.zhihucomments.zhihu_cookie",
+	}
+	sources := []string{"bilibili", "zhihu", "x"}
+
+	type storedAccount struct {
+		Site           string `json:"site"`
+		ID             string `json:"id"`
+		Label          string `json:"label,omitempty"`
+		Name           string `json:"name,omitempty"`
+		Avatar         string `json:"avatar,omitempty"`
+		Cookie         string `json:"cookie"`
+		Source         string `json:"source,omitempty"`
+		Primary        bool   `json:"primary"`
+		ProfileChecked bool   `json:"profileChecked,omitempty"`
+	}
+
+	var all []storedAccount
+	for _, source := range sources {
+		var accounts []storedAccount
+		if raw := strings.TrimSpace(settings["site."+source+".cookies"]); raw != "" {
+			_ = json.Unmarshal([]byte(raw), &accounts)
+		}
+		if len(accounts) == 0 {
+			switch {
+			case strings.TrimSpace(settings["site."+source+".cookie"]) != "":
+				raw := strings.TrimSpace(settings["site."+source+".cookie"])
+				accounts = []storedAccount{{ID: backfillCookieAccountID(raw), Cookie: raw}}
+			}
+			if key, ok := legacyKeys[source]; ok && len(accounts) == 0 {
+				if raw := strings.TrimSpace(settings[key]); raw != "" {
+					accounts = []storedAccount{{ID: backfillCookieAccountID(raw), Cookie: raw, Source: "plugin"}}
+				}
+			}
+		}
+		seen := make(map[string]bool)
+		for i, account := range accounts {
+			account.Cookie = strings.TrimSpace(account.Cookie)
+			if account.Cookie == "" {
+				continue
+			}
+			if account.ID == "" {
+				account.ID = backfillCookieAccountID(account.Cookie)
+			}
+			if seen[account.Cookie] {
+				continue
+			}
+			seen[account.Cookie] = true
+			account.Site = source
+			account.Primary = account.Primary || i == 0
+			all = append(all, account)
+		}
+		// 统一凭证层规范键补齐 cookie 字段（旧单值/旧数组第一个账号）。
+		if len(accounts) > 0 {
+			cookie := strings.TrimSpace(accounts[0].Cookie)
+			if cookie != "" {
+				fields := map[string]string{}
+				if raw := strings.TrimSpace(settings["site."+source+".credentials"]); raw != "" {
+					_ = json.Unmarshal([]byte(raw), &fields)
+				}
+				if fields == nil {
+					fields = map[string]string{}
+				}
+				if fields["cookie"] == "" {
+					fields["cookie"] = cookie
+				}
+				if data, err := json.Marshal(fields); err == nil {
+					now := time.Now().UTC().Format(time.RFC3339)
+					_, _ = db.Exec(`
+						INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+						ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+					`, "site."+source+".credentials", string(data), now)
+				}
+			}
+		}
+	}
+
+	if len(all) > 0 {
+		data, err := json.Marshal(all)
+		if err != nil {
+			return fmt.Errorf("marshal favorite cookie accounts: %w", err)
+		}
+		now := time.Now().UTC().Format(time.RFC3339)
+		// 只补不存在的新键：已有收藏模型记录不被迁移覆盖。
+		_, err = db.Exec(`
+			INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+		`, "favorite.cookie_accounts", string(data), now)
+		if err != nil {
+			return fmt.Errorf("insert favorite cookie accounts: %w", err)
+		}
+	}
+	return setMigrationMarker(db, marker)
 }
 
 var favoriteHTMLImagePattern = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)["']`)

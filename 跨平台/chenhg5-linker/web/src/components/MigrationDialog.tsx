@@ -21,6 +21,7 @@ export function MigrationDialog({ onClose, onDone }: { onClose: () => void; onDo
   const [generation, setGeneration] = useState(0);
   const [preview, setPreview] = useState<ProfileMigrationResult>();
   const [override, setOverride] = useState<string[]>([]);
+  const [keep, setKeep] = useState<boolean>();
 
   useEffect(() => {
     let active = true;
@@ -39,8 +40,8 @@ export function MigrationDialog({ onClose, onDone }: { onClose: () => void; onDo
   const run = async (dry: boolean) => {
     setBusy(true);
     try {
-      const result = await api.migrateProfile(selected, dry, dry ? undefined : preview?.preview_id, dry ? undefined : override);
-      if (dry) {setPreview(result);setOverride(takenByDefault(result.settings));}
+      const result = await api.migrateProfile(selected, dry, dry ? undefined : preview?.preview_id, dry ? undefined : override, dry ? undefined : keep);
+      if (dry) {setPreview(result);setOverride(takenByDefault(result.settings));setKeep(undefined);}
       else { toast.ok(t(result.applied ? "migration.done" : "migration.unchanged")); onDone(result); }
     } catch (error) {
       setPreview(undefined);
@@ -71,7 +72,7 @@ export function MigrationDialog({ onClose, onDone }: { onClose: () => void; onDo
         </div>}
     {preview && <>
       <p className="mt-3 text-[12px] leading-relaxed text-warn">{t("migration.replace")}</p>
-      <ProfileImportPreview result={preview} override={override} onOverride={setOverride} />
+      <ProfileImportPreview result={preview} override={override} onOverride={setOverride} keep={keep} onKeep={setKeep} />
     </>}
   </Modal>;
 }

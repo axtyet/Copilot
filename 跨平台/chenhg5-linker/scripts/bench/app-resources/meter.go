@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 // procInfo is one process at one moment.
 type procInfo struct {
 	pid, ppid int
+	owner     int // macOS: the process the system holds responsible for this one; 0: not known
 	name      string
 	start     int64   // tells a reused pid from the same process
 	cpu       float64 // seconds, user + system
@@ -48,15 +50,21 @@ func isWeb(name string) bool {
 
 // mine picks the app's processes: the one started, everything it started,
 // what was counted before and still runs, and on macOS the WebKit
-// processes that came up with the app (launchd starts those, so they are
-// not its children).
+// processes that came up since and have the app's owner (launchd starts
+// those, so they are not its children; other programs' have another owner).
 func (m *meter) mine(ps []procInfo) []procInfo {
 	in := map[int]bool{m.root: true}
+	owner := 0
+	for _, p := range ps {
+		if p.pid == m.root {
+			owner = p.owner
+		}
+	}
 	for _, p := range ps {
 		if start, ok := m.known[p.pid]; ok && start == p.start {
 			in[p.pid] = true
 		}
-		if detachedWeb && isWeb(p.name) && !m.before[p.pid] {
+		if detachedWeb && isWeb(p.name) && !m.before[p.pid] && (owner == 0 || p.owner == 0 || p.owner == owner) {
 			in[p.pid] = true
 		}
 	}
@@ -94,6 +102,7 @@ type stateSample struct {
 	Mem, WebMem, RSS float64 // MB
 	CPU              float64 // 100 = one CPU
 	Procs, WebProcs  int
+	Web              []string // the web view's processes, for an error
 }
 
 func (m *meter) measure(d, every time.Duration, alive func() error) (stateSample, error) {
@@ -119,12 +128,13 @@ func (m *meter) measure(d, every time.Duration, alive func() error) (stateSample
 			return s, err
 		}
 		var tm, tw, tr float64
-		s.Procs, s.WebProcs = len(ps), 0
+		s.Procs, s.WebProcs, s.Web = len(ps), 0, nil
 		for _, p := range ps {
 			tm, tr = tm+p.mem, tr+p.rss
 			if isWeb(p.name) {
 				tw += p.mem
 				s.WebProcs++
+				s.Web = append(s.Web, fmt.Sprintf("%s pid %d ppid %d owner %d", p.name, p.pid, p.ppid, p.owner))
 			}
 			if i > 0 { // one that started since counts from zero
 				old := last[p.pid]
@@ -180,6 +190,21 @@ func (m *meter) waitGone(d time.Duration) {
 			m.killAll()
 			return
 		}
+	}
+}
+
+// waitFree waits until nothing listens on these addresses, at most d. A
+// process can be off the list, or a zombie, while its last threads still
+// end and hold its ports.
+func waitFree(d time.Duration, addrs ...string) {
+	for end := time.Now().Add(d); len(addrs) > 0 && time.Now().Before(end); {
+		l, err := net.Listen("tcp", addrs[0])
+		if err != nil {
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		_ = l.Close()
+		addrs = addrs[1:]
 	}
 }
 

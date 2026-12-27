@@ -265,7 +265,10 @@ struct ListeningMiniPill: View {
     }
 
     private var titleButton: some View {
-        Button {
+        // 本地化回退要走一次 Bundle 查找（preferredLocalizations + lproj），
+        // Text 与无障碍标签共用同一份结果，省掉每次渲染的第二次查找。
+        let chapterLabel = content.displayChapterLabel
+        return Button {
             AppHaptics.light()
             content.onOpenPlayer()
         } label: {
@@ -274,7 +277,7 @@ struct ListeningMiniPill: View {
                     .appChromeFont(size: 13, weight: .semibold)
                     .foregroundStyle(ReadingChromeStyle.onChrome(0.92))
                     .lineLimit(1)
-                Text(content.displayChapterLabel)
+                Text(chapterLabel)
                     .appChromeFont(size: 11)
                     .monospacedDigit()
                     .foregroundStyle(ReadingChromeStyle.secondaryText)
@@ -285,7 +288,7 @@ struct ListeningMiniPill: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("《\(content.displayTitle)》\(content.displayChapterLabel)")
+        .accessibilityLabel("《\(content.displayTitle)》\(chapterLabel)")
         .accessibilityHint("打开听书播放页，拖向屏幕边缘可收起")
         .contextMenu {
             Button("收起听书悬浮窗", systemImage: "rectangle.compress.vertical") {

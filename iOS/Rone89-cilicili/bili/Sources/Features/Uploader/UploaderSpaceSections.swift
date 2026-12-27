@@ -634,6 +634,7 @@ private struct UploaderFavoriteFolderList: View {
                     ).tint(.primary).foregroundStyle(.primary).accessibilityLabel("刷新")
                 }
             }.task { if model.state == .idle { await model.refresh() } }.refreshable { await model.refresh() }
+                .nativePullRefreshSensitivity()
     }
 }
 
@@ -714,13 +715,9 @@ private struct UploaderSpaceLibraryContent: View {
             ).padding(.vertical, 14).task(id: model.folders.map(\.folder.id)) {
                 await model.previewModel.loadFavoriteFolderPreviews(folderIDs: model.folders.map(\.folder.id))
             }
-        }.onGeometryChange(for: CGSize.self) { proxy in
-            CGSize(
-                width: AdaptiveLayoutPolicy.safeContentSize(for: proxy).width,
-                height: AdaptiveLayoutPolicy.duoFoldedTrailingChromeClearance(for: proxy))
-        } action: { _, metrics in
-            if abs(metrics.width - containerWidth) > 0.5 { containerWidth = metrics.width }
-            if abs(metrics.height - trailingChromeClearance) > 0.5 { trailingChromeClearance = metrics.height }
+        }.onAdaptiveViewportChange(.content) { geometry in
+            if abs(geometry.safeSize.width - containerWidth) > 0.5 { containerWidth = geometry.safeSize.width }
+            if abs(geometry.trailingChromeClearance - trailingChromeClearance) > 0.5 { trailingChromeClearance = geometry.trailingChromeClearance }
         }.nativeTopScrollEdgeEffect(hidesRootNavigationTitle: false).navigationTitle(kind.title)
             .navigationBarTitleDisplayMode(.inline).toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -738,6 +735,7 @@ private struct UploaderSpaceLibraryContent: View {
                     ).tint(.primary).foregroundStyle(.primary).accessibilityLabel("刷新")
                 }
             }.task { if model.state == .idle { await model.refresh() } }.refreshable { await refresh() }
+                .nativePullRefreshSensitivity()
     }
     private func refresh() async {
         await model.refresh()

@@ -49,6 +49,79 @@ struct OpenAICompatibleTTSProviderTests {
         #expect(try await provider.models() == ["tts-1", "nano-tts"])
     }
 
+    private func makeProvider(baseURL: String = "https://tts.example") -> OpenAICompatibleTTSProvider {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DemoOnlyTTSURLProtocol.self]
+        return OpenAICompatibleTTSProvider(
+            baseURL: baseURL,
+            apiKeyProvider: { "fixture" },
+            urlSession: URLSession(configuration: configuration)
+        )
+    }
+
+    private func stub(status: Int, body: String = "") {
+        DemoOnlyTTSURLProtocol.handler = { request in
+            let url = try #require(request.url)
+            return (HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+    }
+
+    @Test
+    func modelsReturnsEmptyListWhenEndpointIsMissing() async throws {
+        for status in [404, 405, 501] {
+            stub(status: status)
+            defer { DemoOnlyTTSURLProtocol.handler = nil }
+            #expect(try await makeProvider().models().isEmpty)
+        }
+    }
+
+    @Test
+    func modelsThrowsUnauthorizedInsteadOfReturningEmptyList() async throws {
+        stub(status: 401)
+        defer { DemoOnlyTTSURLProtocol.handler = nil }
+        do {
+            _ = try await makeProvider().models()
+            Issue.record("401 应当抛出鉴权错误，而不是返回空列表")
+        } catch let error as TTSServiceError {
+            #expect(error == .unauthorized("HTTP 401"))
+        }
+    }
+
+    @Test
+    func modelsReportsTimeoutAsNetworkFailure() async throws {
+        DemoOnlyTTSURLProtocol.handler = { _ in throw URLError(.timedOut) }
+        defer { DemoOnlyTTSURLProtocol.handler = nil }
+        do {
+            _ = try await makeProvider().models()
+            Issue.record("超时应当抛出网络错误")
+        } catch let error as TTSServiceError {
+            #expect(error == .networkFailure("请求超时"))
+        }
+    }
+
+    @Test
+    func modelsTreatsNonJSONBodyAsEmptyList() async throws {
+        stub(status: 200, body: "<html>not json</html>")
+        defer { DemoOnlyTTSURLProtocol.handler = nil }
+        #expect(try await makeProvider().models().isEmpty)
+    }
+
+    @Test
+    func voicesFallBackToBuiltInListOnlyWhenEndpointIsMissing() async throws {
+        stub(status: 404)
+        defer { DemoOnlyTTSURLProtocol.handler = nil }
+        let fallback = try await makeProvider().voices()
+        #expect(fallback.contains { $0.id == "alloy" })
+
+        stub(status: 401)
+        do {
+            _ = try await makeProvider().voices()
+            Issue.record("音色列表 401 应当抛出鉴权错误，而不是静默回退内置音色")
+        } catch let error as TTSServiceError {
+            #expect(error == .unauthorized("HTTP 401"))
+        }
+    }
+
     @Test
     func loginUISelectAndButtonActionParse() {
         let rule = LegadoHTTPTTSRule(

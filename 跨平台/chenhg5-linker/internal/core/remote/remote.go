@@ -86,7 +86,10 @@ type (
 		// older ones say nothing.
 		Features []string `json:",omitempty"`
 	}
-	errResp struct{ Error string }
+	errResp struct {
+		Error string
+		Code  string `json:",omitempty"`
+	}
 	logsReq struct {
 		Since int64
 		Level string // the least wanted; an earlier daemon sends none
@@ -126,7 +129,11 @@ func Handler(c core.Core) http.Handler {
 			w.Header().Set("Content-Type", "application/json")
 			if err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
-				_ = json.NewEncoder(w).Encode(errResp{Error: err.Error()})
+				e := errResp{Error: err.Error()}
+				if errors.Is(err, core.ErrTUNOtherAccount) {
+					e.Code = core.TUNOtherAccountCode
+				}
+				_ = json.NewEncoder(w).Encode(e)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(v)
@@ -401,6 +408,9 @@ func (c *Client) call(ctx context.Context, path string, in, out any) error {
 	if resp.StatusCode != http.StatusOK {
 		var e errResp
 		if json.NewDecoder(resp.Body).Decode(&e) == nil && e.Error != "" {
+			if e.Code == core.TUNOtherAccountCode {
+				return core.ErrTUNOtherAccount
+			}
 			return errors.New(e.Error)
 		}
 		return fmt.Errorf("Linker Helper: HTTP %s", resp.Status)
@@ -441,6 +451,16 @@ func (c *Client) HelperLogs(ctx context.Context) (core.HelperLogs, error) {
 		return core.HelperLogs{}, core.ErrHelperTooOld
 	}
 	return l, err
+}
+
+// SetSystemProxy implements core.SystemProxySetter. A Helper without
+// core.FeatureSystemProxy does not serve it (errNoPath).
+func (c *Client) SetSystemProxy(ctx context.Context, on bool, host string, port int) error {
+	return c.call(ctx, "/system-proxy", struct {
+		Enabled bool   `json:"enabled"`
+		Host    string `json:"host"`
+		Port    int    `json:"port"`
+	}{on, host, port}, nil)
 }
 
 // HelperFeatures are what the helper can do (core.HelperFeatures); none

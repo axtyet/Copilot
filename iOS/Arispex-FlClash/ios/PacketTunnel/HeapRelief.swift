@@ -3,7 +3,7 @@ import Darwin
 /// Asks the heap for the pages it has freed. Before iOS 27 it keeps them, and they count toward the tunnel's limit.
 final class HeapRelief {
     private static let least: UInt64 = 16 << 20
-    private static let everySamples = 20
+    private static let everySamples = 2
 
     private var samples = 0
 

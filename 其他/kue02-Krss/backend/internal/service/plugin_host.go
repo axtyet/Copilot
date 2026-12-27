@@ -21,17 +21,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/repository"
 	"krss/backend/pkg/logger"
 )
@@ -72,11 +73,34 @@ type pluginManifest struct {
 	Capabilities []string `json:"capabilities"`
 	// 56-31：界面贡献 / 视图 / 权限以 manifest 为准（宿主信任边界在磁盘文件上，
 	// 不信插件进程自报的 /meta）；内置轨用代码声明，外部轨用这份声明。
-	Permissions   []string              `json:"permissions"`
+	Permissions []string `json:"permissions"`
+	// Replaces 插件申请接管的宿主核心设施（如 ["core.readability"]）。磁盘 manifest 是信任边界：
+	// 不信插件进程自报的 /meta；声明后仍需用户在授权页显式同意才生效。
+	Replaces      []string              `json:"replaces,omitempty"`
 	Contributions []plugin.Contribution `json:"contributions"`
 	Views         []plugin.View         `json:"views"`
 	// Network 出网策略（inherit/direct/proxy/smart）；未知值按 inherit 处理。
 	Network *plugin.NetworkConfig `json:"network,omitempty"`
+	// CredentialSites 该插件使用哪些站点的共享凭证（如 ["bilibili"]）。
+	CredentialSites []string `json:"credentialSites,omitempty"`
+	// Sections 设置弹窗里渲染的设置分区（label/options 等 UI 文案以此为准，
+	// 不信插件进程 /meta 自报，避免插件往宿主设置界面注入任意字段）。
+	Sections []plugin.SettingsSection `json:"sections,omitempty"`
+	// Settings 原生设置 schema（契约 v2 §3.2）；有它前端走通用 SettingsSchemaForm，
+	// 否则退回 legacy Sections。同样以 manifest 为准。
+	Settings *plugin.SettingsSchema `json:"settings,omitempty"`
+	// Areas 统一形状的界面贡献（K0 · F1）：宿主渲染，插件只声明结构。
+	// 与 Contributions / Views 一样以磁盘上的 plugin.json 为准，不信插件进程自报。
+	Areas []plugin.AreaContribution `json:"areas,omitempty"`
+	// I18n 插件自带字典：lang → key → 文案（K0 · F1）。宿主下发，贡献里用 {"$t":"key"} 引用。
+	I18n map[string]map[string]string `json:"i18n,omitempty"`
+	// Title 插件卡片标题的可选文本引用（审查 P2-10）：`{"$t":"key"}` 或普通字符串。
+	// 缺省 ⇒ 前端回落 Name。同样以磁盘上的 plugin.json 为准。
+	Title json.RawMessage `json:"title,omitempty"`
+	// SDKVersion / MinHostVersion 兼容声明（plugin.json）：缺省 = 旧插件，不拦截；
+	// 显式声明后安装时由 checkPluginCompat 校验。
+	SDKVersion     string `json:"sdkVersion,omitempty"`
+	MinHostVersion string `json:"minHostVersion,omitempty"`
 }
 
 // PluginHostState 一个外部插件的运行时状态（排障 / 测试 / 未来 UI 用）。
@@ -102,7 +126,11 @@ type externalPluginProcess struct {
 	exited   chan error // cmd.Wait 的结果（每次 spawn 重建）
 	logFile  *os.File
 	pid      int
+	pgid     int         // 插件进程组 ID（Unix：Setpgid 后 = 子进程 pid；Windows 为 0）
 	stopping atomic.Bool // 主动停止：看护看到它就收手
+
+	watchdogCancel context.CancelFunc // 内存 RSS watchdog 取消函数（Darwin）
+	jobHandle      uintptr            //nolint:unused // Windows Job Object 句柄（仅 windows 文件读写，其余平台为 0）
 
 	restarts  int
 	ready     bool // 曾经真就绪过（注册的是真适配器，不是占位空壳）
@@ -127,6 +155,14 @@ type PluginHost struct {
 	apiBase    string
 	backoffMax time.Duration
 	stopGrace  time.Duration
+
+	// wrapperBin 包装进程二进制路径（测试注入；默认 os.Executable()）。
+	wrapperBin string
+	// dataDir 宿主数据目录（沙箱 profile 拒绝清单用；缺省取插件根目录上级）。
+	dataDir string
+	// memoryWatchdogBytes RSS watchdog 阈值（字节）；0 = 关闭。Darwin 专用，其它平台由 rlimit / Job 承接。
+	memoryWatchdogBytes    int64
+	memoryWatchdogInterval time.Duration
 }
 
 // PluginHostOption 宿主可调参数（默认值即计划书口径，测试调小以免等 30s）。
@@ -168,6 +204,27 @@ func WithPluginStopGrace(d time.Duration) PluginHostOption {
 	}
 }
 
+// WithPluginWrapperBinary 注入包装进程用的二进制路径（测试用；缺省取 os.Executable()）。
+func WithPluginWrapperBinary(path string) PluginHostOption {
+	return func(h *PluginHost) { h.wrapperBin = strings.TrimSpace(path) }
+}
+
+// WithPluginDataDir 宿主数据目录（沙箱 profile 拒绝清单用；缺省取插件根目录的上级）。
+func WithPluginDataDir(dir string) PluginHostOption {
+	return func(h *PluginHost) { h.dataDir = strings.TrimSpace(dir) }
+}
+
+// WithPluginMemoryWatchdog 配置内存 RSS 采样 watchdog（阈值字节、采样间隔）；≤0 关闭。
+// Darwin 上 rlimit 收不住内存（见 plugin_limits_darwin.go 实测），由它兜底；其余平台不启用。
+func WithPluginMemoryWatchdog(rssBytes int64, interval time.Duration) PluginHostOption {
+	return func(h *PluginHost) {
+		h.memoryWatchdogBytes = rssBytes
+		if interval > 0 {
+			h.memoryWatchdogInterval = interval
+		}
+	}
+}
+
 // NewPluginHost 造宿主。dir = $KRSS_DATA_DIR/plugins（不存在会自动建）。
 // 目录一律转绝对路径：entrypoint 是相对插件目录的，而子进程会 chdir 到插件目录，
 // 相对路径在 exec 时会按**新**工作目录解析 ⇒ KRSS_DATA_DIR 写成相对路径就会 fork/exec ENOENT。
@@ -175,15 +232,18 @@ func NewPluginHost(registry *plugin.Registry, plugins repository.PluginRepositor
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
+	watchdogBytes, watchdogInterval := defaultMemoryWatchdog()
 	h := &PluginHost{
-		registry:     registry,
-		plugins:      plugins,
-		dir:          dir,
-		procs:        make(map[string]*externalPluginProcess),
-		readyTimeout: defaultPluginReadyTimeout,
-		backoffBase:  defaultPluginBackoffBase,
-		backoffMax:   defaultPluginBackoffMax,
-		stopGrace:    defaultPluginStopGrace,
+		registry:               registry,
+		plugins:                plugins,
+		dir:                    dir,
+		procs:                  make(map[string]*externalPluginProcess),
+		readyTimeout:           defaultPluginReadyTimeout,
+		backoffBase:            defaultPluginBackoffBase,
+		backoffMax:             defaultPluginBackoffMax,
+		stopGrace:              defaultPluginStopGrace,
+		memoryWatchdogBytes:    watchdogBytes,
+		memoryWatchdogInterval: watchdogInterval,
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -365,6 +425,26 @@ func (h *PluginHost) readManifestLocked(dirName string) (pluginManifest, error) 
 	return manifest, nil
 }
 
+// DeclaredManifests 磁盘上全部外部插件的 manifest（不管启停、不管进程在不在），按 id 升序。
+// K0 · F3 的升级播种用它照抄「manifest 当时声明的内容」——磁盘文件是信任边界，
+// 停用的插件（注册表里只有不带 permissions 的 shell）也读得到。
+func (h *PluginHost) DeclaredManifests() []pluginManifest {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	manifests, err := h.scanLocked()
+	if err != nil {
+		logger.Warn("external plugin manifests scan failed",
+			"module", "service", "action", "declared_manifests", "resource", "plugin", "result", "degraded", "error", err)
+		return nil
+	}
+	out := make([]pluginManifest, 0, len(manifests))
+	for _, manifest := range manifests {
+		out = append(out, manifest)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
 // Has 这个 id 是不是磁盘上的外部插件（或正被宿主看护）。
 func (h *PluginHost) Has(id string) bool {
 	if h == nil || strings.TrimSpace(id) == "" {
@@ -506,27 +586,65 @@ var pluginLogMaxBytes int64 = 5 << 20
 //
 // 安全边界：宿主进程里可能有数据库密码、第三方 key、代理口令等敏感变量，
 // 直接 os.Environ() 会把它们一并泄漏给插件。这里只放行运行插件所必需的基础变量，
-// 再加四个由宿主注入的 KRSS_PLUGIN_*。代理变量大小写两种都带上（不同程序认不同写法）。
-func pluginChildEnv(socketPath, token, id, apiBase string) []string {
+// 再加四个由宿主注入的 KRSS_PLUGIN_*。代理变量大小写两种都带上（不同程序认不同写法），
+// 并剥掉 URL 里内嵌的 user:pass（插件不直连出网，出网走宿主 /net 代抓，不需要代理口令）。
+//
+// 文件系统隔离（可移植缓解）：HOME / TMPDIR / TMP / TEMP / XDG_* 一律指到插件专属目录
+// （0700），不继承真实用户 HOME，避免插件凭环境变量定位到用户配置 / 缓存目录。
+func pluginChildEnv(pluginDir, socketPath, token, id, apiBase string) []string {
+	homeDir := filepath.Join(pluginDir, ".home")
+	tmpDir := filepath.Join(pluginDir, "tmp")
+	_ = os.MkdirAll(filepath.Join(homeDir, ".config"), 0o700)
+	_ = os.MkdirAll(filepath.Join(homeDir, ".local", "share"), 0o700)
+	_ = os.MkdirAll(filepath.Join(tmpDir, "xdg-cache"), 0o700)
+
 	allow := []string{
-		"PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "TZ",
+		"PATH", "LANG", "LC_ALL", "TZ",
 		"SSL_CERT_FILE", "SSL_CERT_DIR",
 		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
 		"http_proxy", "https_proxy", "no_proxy", "all_proxy",
 	}
-	env := make([]string, 0, len(allow)+4)
-	for _, key := range allow {
-		if value, ok := os.LookupEnv(key); ok {
-			env = append(env, key+"="+value)
-		}
+	proxyKeys := map[string]bool{
+		"HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true,
+		"http_proxy": true, "https_proxy": true, "all_proxy": true,
 	}
+	env := make([]string, 0, len(allow)+12)
+	for _, key := range allow {
+		value, ok := os.LookupEnv(key)
+		if !ok {
+			continue
+		}
+		if proxyKeys[key] {
+			value = stripProxyUserinfo(value)
+		}
+		env = append(env, key+"="+value)
+	}
+	// 插件专属 HOME / 临时目录 / XDG 基址，全部落在插件目录内。
 	env = append(env,
+		"HOME="+homeDir,
+		"TMPDIR="+tmpDir,
+		"TMP="+tmpDir,
+		"TEMP="+tmpDir,
+		"XDG_CONFIG_HOME="+filepath.Join(homeDir, ".config"),
+		"XDG_DATA_HOME="+filepath.Join(homeDir, ".local", "share"),
+		"XDG_CACHE_HOME="+filepath.Join(tmpDir, "xdg-cache"),
 		"KRSS_PLUGIN_SOCKET="+socketPath,
 		"KRSS_PLUGIN_TOKEN="+token,
 		"KRSS_PLUGIN_ID="+id,
 		"KRSS_PLUGIN_API="+apiBase,
 	)
 	return env
+}
+
+// stripProxyUserinfo 剥掉代理 URL 里内嵌的账号口令（user:pass@host），避免把宿主代理
+// 凭据随环境变量泄漏给插件。解析失败 / 没有 userinfo 时原样返回。
+func stripProxyUserinfo(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
 }
 
 // openPluginLog 打开插件日志（追加写）。超过 pluginLogMaxBytes 时先轮转：
@@ -543,18 +661,46 @@ func openPluginLog(dir string) (*os.File, error) {
 	return os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 }
 
+// resolvePluginEntry 把 manifest entrypoint 解析为插件目录内的绝对路径。
+//
+// 安全：① 一律转绝对路径再 exec，避免按宿主 PATH 查找可执行文件（PATH 劫持）；
+// ② 拒绝解析后逃逸出插件目录的路径（.. / 拼接越界），与安装包解压时的路径校验互为纵深。
+// dir 是插件目录（已转绝对），id 用于缺省 entrypoint 兜底。
+func resolvePluginEntry(dir, entrypoint, id string) (string, error) {
+	entry := strings.TrimSpace(entrypoint)
+	if entry == "" {
+		entry = "./" + id
+	}
+	entry = filepath.Join(dir, strings.TrimPrefix(entry, "./"))
+	abs, err := filepath.Abs(entry)
+	if err != nil {
+		return "", fmt.Errorf("解析 entrypoint 失败: %w", err)
+	}
+	if abs != dir && !strings.HasPrefix(abs, dir+string(filepath.Separator)) {
+		return "", fmt.Errorf("entrypoint 越出插件目录: %q", entrypoint)
+	}
+	return abs, nil
+}
+
 // spawnLocked 起进程 + 轮询 /ready（进程先退出算一次崩溃，不用等满超时）。
 func (h *PluginHost) spawnLocked(p *externalPluginProcess) error {
-	entry := strings.TrimSpace(p.manifest.Entrypoint)
-	if entry == "" {
-		entry = "./" + p.id
+	entry, err := resolvePluginEntry(p.dir, p.manifest.Entrypoint, p.id)
+	if err != nil {
+		return err
 	}
-	if !filepath.IsAbs(entry) {
-		entry = filepath.Join(p.dir, strings.TrimPrefix(entry, "./"))
+	cmd, err := h.buildPluginCommand(p, entry)
+	if err != nil {
+		return err
 	}
-	cmd := exec.Command(entry)
 	cmd.Dir = p.dir
-	cmd.Env = pluginChildEnv(p.socketPath, p.token, p.id, h.apiBase)
+	env := pluginChildEnv(p.dir, p.socketPath, p.token, p.id, h.apiBase)
+	// 走包装进程时打上标记 + 目标路径；包装进程据此先收紧 rlimit 再 exec 成插件。
+	if wrapper := h.resolveWrapperBinary(); wrapper != "" {
+		env = append(env, envPluginWrap+"=1", envPluginTarget+"="+entry)
+	}
+	cmd.Env = env
+	// 独立进程组（Unix）：停用 / 强杀按整组收，派生孙进程一并退出。
+	applyChildProcAttr(cmd)
 	// 插件自己的 stdout/stderr 落插件目录（宿主不吞，排障能看）。
 	var logFile *os.File
 	if f, err := openPluginLog(p.dir); err == nil {
@@ -568,9 +714,12 @@ func (h *PluginHost) spawnLocked(p *externalPluginProcess) error {
 		}
 		return fmt.Errorf("启动 %s 失败: %w", entry, err)
 	}
+	attachPluginJob(p, cmd)
 	exited := make(chan error, 1)
 	p.cmd = cmd
 	p.pid = cmd.Process.Pid
+	// Setpgid 且 Pgid=0 ⇒ 新进程组 ID 等于子进程 pid。
+	p.pgid = cmd.Process.Pid
 	p.logFile = logFile
 	p.exited = exited
 	p.startedAt = time.Now()
@@ -592,6 +741,11 @@ func (h *PluginHost) spawnLocked(p *externalPluginProcess) error {
 		lastErr = p.client.Ready(ctx)
 		cancel()
 		if lastErr == nil {
+			// 目录 / socket 收紧到 owner 权限（同机其他本地用户不可读）；SDK 侧已 chmod 0600，
+			// 这里是宿主侧纵深兜底。
+			_ = os.Chmod(p.dir, 0o700)
+			_ = os.Chmod(p.socketPath, 0o600)
+			h.startMemoryWatchdog(p)
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -623,8 +777,9 @@ func (h *PluginHost) registerLocked(p *externalPluginProcess) error {
 	if got := pluginAPIVersion(remote); got != plugin.ProtocolVersion {
 		return fmt.Errorf("%w：需要 v%d，插件报 v%d（插件需用新 SDK 重新编译）", ErrPluginProtocolIncompatible, plugin.ProtocolVersion, got)
 	}
-	// 56-31：外部插件的界面贡献 / 视图 / 权限只认 manifest —— 插件进程自报的不算。
-	remote = plugin.AttachManifest(remote, p.manifest.Contributions, p.manifest.Views, p.manifest.Permissions, p.manifest.Network)
+	remote = plugin.AttachManifest(remote, p.manifest.Contributions, p.manifest.Views, p.manifest.Permissions, p.manifest.Network, p.manifest.CredentialSites, p.manifest.Sections, p.manifest.Settings)
+	remote = plugin.AttachAreaManifest(remote, p.manifest.Areas, p.manifest.I18n)
+	remote = plugin.AttachTitle(remote, p.manifest.Title)
 	h.registry.Unregister(p.id) // 幂等：换一份适配器（旧 client 可能已死）
 	if err := h.registry.Register(remote); err != nil {
 		return fmt.Errorf("注册外部插件失败: %w", err)
@@ -730,9 +885,10 @@ func (h *PluginHost) Stop() {
 	}
 }
 
-// Archive 卸载一个外部插件：进程在跑先停，插件目录改名为 <id>.removed-<UTC 时间戳>
+// Archive 把一个外部插件的目录改名留底：进程在跑先停，插件目录改名为 <id>.removed-<UTC 时间戳>
 // （不真删，可人工恢复），从 procs 移除并摘注册表，返回归档后的目录路径。
-// 改名后目录已不叫 <id>，Ensure/scanLocked 不会立刻把它重新扫成「新发现的插件」。
+// 注意：这只给「市场更新」用（装新版本前把旧目录留下作回滚余量），**不再用于卸载**——
+// 卸载走 Remove 彻底删除。改名后目录已不叫 <id>，Ensure/scanLocked 不会立刻把它重新扫成「新发现的插件」。
 // 目录本来就不在时返回空串（仅摘注册表），仍算成功（幂等）。
 func (h *PluginHost) Archive(id string) (string, error) {
 	if h == nil {
@@ -758,6 +914,68 @@ func (h *PluginHost) Archive(id string) (string, error) {
 	delete(h.procs, id)
 	h.registry.Unregister(id)
 	return archivePath, nil
+}
+
+// Remove 直接删除一个插件目录（不保留归档）。两处用：① 卸载外部插件（用户明确要清干净）；
+// ② 「刚解压出来、还没交给用户」的安装失败半成品清理（留底只会变垃圾）。
+// 与 Archive 的区别：Archive 改名留底供市场更新回滚；Remove 是 os.RemoveAll 真删。
+// 停进程（若有）→ 删目录 → 摘注册表，删目录失败只返回错误不 panic。
+func (h *PluginHost) Remove(id string) error {
+	if h == nil {
+		return ErrPluginNotFound
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.procs[id]; ok {
+		h.stopLocked(id)
+	}
+	dir := filepath.Join(h.dir, id)
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("删除插件目录 %s 失败: %w", dir, err)
+	}
+	delete(h.procs, id)
+	h.registry.Unregister(id)
+	return nil
+}
+
+// CleanupArchives 清理某个插件自己的旧归档目录（<id>.removed-*），只保留最近 keep 份。
+// 更新成功后调用：scanLocked 会跳过归档目录所以功能无碍，但反复更新会把完整旧版本一直攒在
+// plugins/ 下占盘。只按 <id>.removed- 前缀精确匹配，不碰别的插件的归档，也不碰在用的 <id>。
+// 归档名里的时间戳是 UTC、定长（20060102T150405Z），字典序即时间序，排序后留末 keep 个。
+func (h *PluginHost) CleanupArchives(id string, keep int) error {
+	if h == nil || strings.TrimSpace(id) == "" {
+		return nil
+	}
+	if keep < 0 {
+		keep = 0
+	}
+	entries, err := os.ReadDir(h.dir)
+	if err != nil {
+		return fmt.Errorf("扫插件目录 %s 失败: %w", h.dir, err)
+	}
+	prefix := id + archivedPluginMarker
+	names := make([]string, 0, 4)
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) <= keep {
+		return nil
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	var firstErr error
+	for _, name := range names[keep:] {
+		if err := os.RemoveAll(filepath.Join(h.dir, name)); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			logger.Warn("external plugin: 清理旧归档失败",
+				"module", "service", "action", "cleanup", "resource", "plugin", "result", "failed",
+				"plugin_id", id, "archive", name, "error", err)
+		}
+	}
+	return firstErr
 }
 
 // InstallPackage 安装一个 zip 插件包（设置页「添加插件」用）。
@@ -895,6 +1113,21 @@ func (h *PluginHost) InstallPackage(ctx context.Context, filename string, r io.R
 	if manifest.Transport != plugin.TransportHTTP {
 		return "", fmt.Errorf("%w：transport=%q 不支持（v1 只有 http）", ErrPluginPackageInvalid, manifest.Transport)
 	}
+	// 兼容校验：SDK 版本 / 最低宿主版本不满足直接拒收（字段缺省的旧插件放行）。
+	if err := checkPluginCompat(manifest.SDKVersion, manifest.MinHostVersion); err != nil {
+		return "", err
+	}
+	// 权限词校验：内部词 settings 允许（插件读写自身设置用，不是可授予能力）；其余必须在 SDK 词表内，
+	// 未知词直接拒收。磁盘上已有的存量插件走 readManifestLocked，不在这里拦，保持存量不动。
+	for _, perm := range manifest.Permissions {
+		perm = strings.TrimSpace(perm)
+		if perm == "" || perm == plugin.PermissionSettings {
+			continue
+		}
+		if !plugin.IsValidPermission(perm) {
+			return "", fmt.Errorf("%w：未知权限词 %q", ErrPluginPackageInvalid, perm)
+		}
+	}
 	if meta, ok := h.registry.Meta(manifest.ID); ok && meta.Builtin {
 		return "", fmt.Errorf("%w：id %s 是内置插件，不能覆盖", ErrPluginPackageExists, manifest.ID)
 	}
@@ -954,19 +1187,20 @@ func (h *PluginHost) stopLocked(id string) {
 	}
 	p.stopping.Store(true)
 	if p.cmd != nil && p.cmd.Process != nil {
-		_ = p.cmd.Process.Signal(syscall.SIGTERM)
+		signalPlugin(p, pluginSigTerm)
 		deadline := time.Now().Add(h.stopGrace)
-		for time.Now().Before(deadline) && !pidGone(p.pid) {
+		for time.Now().Before(deadline) && processAlive(p.pid) {
 			time.Sleep(pluginReadyPoll)
 		}
-		if !pidGone(p.pid) {
-			_ = p.cmd.Process.Kill()
+		if processAlive(p.pid) {
+			killPlugin(p)
 			killDeadline := time.Now().Add(pluginKillWait)
-			for time.Now().Before(killDeadline) && !pidGone(p.pid) {
+			for time.Now().Before(killDeadline) && processAlive(p.pid) {
 				time.Sleep(pluginReadyPoll)
 			}
 		}
 	}
+	cleanupPluginProc(p)
 	if p.logFile != nil {
 		_ = p.logFile.Close()
 	}
@@ -1002,13 +1236,14 @@ type placeholderPlugin struct {
 
 func (p placeholderPlugin) Meta() plugin.Meta {
 	return plugin.Meta{
-		ID:          p.manifest.ID,
-		Name:        p.manifest.Name,
-		Description: "外部插件（未能启动，详见 lastError）",
-		Version:     p.manifest.Version,
-		Builtin:     false,
-		Transport:   plugin.TransportHTTP,
-		Network:     p.manifest.Network,
+		ID:              p.manifest.ID,
+		Name:            p.manifest.Name,
+		Description:     "外部插件（未能启动，详见 lastError）",
+		Version:         p.manifest.Version,
+		Builtin:         false,
+		Transport:       plugin.TransportHTTP,
+		Network:         p.manifest.Network,
+		CredentialSites: p.manifest.CredentialSites,
 	}
 }
 func (placeholderPlugin) Actions() []plugin.Action                   { return nil }
@@ -1021,14 +1256,16 @@ func (h *PluginHost) killLocked(p *externalPluginProcess) {
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
 		return
 	}
-	if pidGone(p.pid) {
+	if !processAlive(p.pid) {
+		cleanupPluginProc(p)
 		return
 	}
-	_ = p.cmd.Process.Kill()
+	killPlugin(p)
 	deadline := time.Now().Add(pluginKillWait)
-	for time.Now().Before(deadline) && !pidGone(p.pid) {
+	for time.Now().Before(deadline) && processAlive(p.pid) {
 		time.Sleep(pluginReadyPoll)
 	}
+	cleanupPluginProc(p)
 }
 
 // Decorate 把运行时故障填进清单（Catalog 末尾调；crashed/起不来的插件因此对 UI 可见）。
@@ -1109,13 +1346,10 @@ func newPluginToken() string {
 	return hex.EncodeToString(buf)
 }
 
-// pidGone 进程是否已经不在（ESRCH）。注意：只用来判断「有没有这个进程」，不发信号。
+// pidGone 进程是否已经不在（ESRCH = 没有这个进程；Windows 探测见 processAlive）。
+// 注意：只用来判断「有没有这个进程」，不发信号。
 func pidGone(pid int) bool {
-	if pid <= 0 {
-		return true
-	}
-	err := syscall.Kill(pid, 0)
-	return err == syscall.ESRCH
+	return !processAlive(pid)
 }
 
 // PluginIDByToken 用「插件进程带来的 token」换它的插件 id（56-32 单库数据通道）。

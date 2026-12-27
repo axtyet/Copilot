@@ -97,12 +97,12 @@ func RegisterClient(ctx context.Context, httpClient *http.Client, meta AuthServe
 		return "", "", ErrDCRUnsupported
 	}
 	body, _ := json.Marshal(map[string]any{
-		"client_name":               clientName,
-		"redirect_uris":             []string{redirectURI},
-		"grant_types":               []string{"authorization_code", "refresh_token"},
-		"response_types":            []string{"code"},
+		"client_name":                clientName,
+		"redirect_uris":              []string{redirectURI},
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
 		"token_endpoint_auth_method": "none",
-		"scope":                     "mcp",
+		"scope":                      "mcp",
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, meta.RegistrationEndpoint, bytes.NewReader(body))
 	if err != nil {

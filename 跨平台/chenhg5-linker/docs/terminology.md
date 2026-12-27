@@ -189,6 +189,9 @@ Persian is read right to left: `<html dir="rtl">` mirrors the layout.
   the same rule
   (`internal/i18n.Detect`): macOS's preferred languages, Windows' display
   languages, or `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG` on Linux.
+- **The phone apps** follow the system language (on an iPhone, the app's own if set in
+  its settings): English, Simplified and Traditional Chinese, and
+  Russian. Any other is English.
 - **Release notes** in the update dialog show a `**繁體中文**` section to
   Traditional readers when the release has one, otherwise the `**中文**`
   section. Other readers see the English text.

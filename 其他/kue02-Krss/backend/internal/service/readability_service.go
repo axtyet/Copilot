@@ -16,9 +16,10 @@ import (
 	"github.com/Noooste/azuretls-client"
 	"golang.org/x/net/html"
 
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/config"
-	"krss/backend/internal/plugin"
 	"krss/backend/internal/repository"
+	"krss/backend/internal/textutil"
 	"krss/backend/pkg/logger"
 	"krss/backend/pkg/network"
 )
@@ -40,7 +41,20 @@ type ReadabilityService interface {
 	FetchReadableFromURL(ctx context.Context, rawURL, cookie string) (string, error)
 	// WithPlugins 装上插件注册表：正文抽取前后先问插件（特化站点优化）。
 	WithPlugins(registry *plugin.Registry) ReadabilityService
+	// WithReplaceGate 接上 Replaces 授权门禁：未授权接管核心设施的插件不被调用。
+	// 不接线 = 旧行为（声明即放行）。
+	WithReplaceGate(gate ReplaceGate) ReadabilityService
 	Close()
+}
+
+// ReplaceGate 核心设施替换（Replaces）的授权查询门禁。宿主在对应接管点调用，
+// 未授权的声明不接管该链路；未声明的既有插件不受影响。
+// 当前接入两条阅读链路：正文抽取（core.readability，ReadabilityExtractor）与
+// 查看原文站点接管（core.readability，OriginalSiteRenderer）。后者与正文抽取同属
+// 阅读链路，复用同一个 core.readability 目标词（官方 wechatread 也是用这一条声明
+// 同时提供 extractor 与 renderer），不另设目标词。
+type ReplaceGate interface {
+	ReplaceGranted(ctx context.Context, pluginID, target string) bool
 }
 
 type readabilityService struct {
@@ -48,12 +62,19 @@ type readabilityService struct {
 	clientFactory *network.ClientFactory
 	anubis        AnubisSolver
 	plugins       *plugin.Registry
+	replaceGate   ReplaceGate
 }
 
 // WithPlugins 装上插件注册表：正文抽取前先问插件（特化站点优化），未命中再回退 go-readability。
 // 用 builder 而不是加构造参数：既有测试调用点零改动，nil 就是老行为。
 func (s *readabilityService) WithPlugins(registry *plugin.Registry) ReadabilityService {
 	s.plugins = registry
+	return s
+}
+
+// WithReplaceGate 接上 Replaces 授权门禁（builder；不接线保持旧行为）。
+func (s *readabilityService) WithReplaceGate(gate ReplaceGate) ReadabilityService {
+	s.replaceGate = gate
 	return s
 }
 
@@ -129,7 +150,7 @@ func (s *readabilityService) FetchReadableFromURL(ctx context.Context, rawURL, c
 	return s.extractReadableHTML(ctx, parsedURL, body, 0)
 }
 
-// extractReadableHTML 插件优先（特化站点如微信公众号），未命中/为空/报错回退 go-readability。
+// extractReadableHTML 插件优先（由插件接管的站点），未命中/为空/报错回退 go-readability。
 func (s *readabilityService) extractReadableHTML(ctx context.Context, parsedURL *url.URL, body []byte, entryID int64) (string, error) {
 	if content, ok := s.extractWithPlugins(ctx, parsedURL, body, entryID); ok {
 		return content, nil
@@ -173,7 +194,16 @@ func (s *readabilityService) extractWithPlugins(ctx context.Context, parsedURL *
 	}
 	for _, named := range s.plugins.ReadabilityExtractors() {
 		extractor := named.Extractor
-		if !extractor.MatchReadability(parsedURL) {
+		// Replaces 门禁：声明了 core.readability 但未获授权的插件不接管正文抽取链路。
+		// 未接线门禁（旧测试 / 精简部署）= 旧行为放行；未声明该替换的插件也不被拦。
+		if s.replaceGate != nil &&
+			!s.replaceGate.ReplaceGranted(ctx, named.PluginID, plugin.CoreReadability) {
+			logger.Debug("readability extractor skipped: replace not granted",
+				"module", "service", "action", "extract", "resource", "entry", "result", "denied",
+				"plugin", named.PluginID, "target", plugin.CoreReadability, "entry_id", entryID)
+			continue
+		}
+		if !extractor.MatchReadability(ctx, parsedURL) {
 			continue
 		}
 		procCtx, cancel := context.WithTimeout(ctx, readabilityPluginTimeout)
@@ -212,6 +242,8 @@ func (s *readabilityService) cacheReadable(ctx context.Context, entryID int64, c
 
 // FetchOriginalSite 抓取原文页，交给声明接管该站点的插件渲染成可内嵌 HTML。
 // 没有插件匹配时返回 ErrInvalid（前端退回直接 iframe）。
+// 门禁口径与正文抽取链路一致：声明了 core.readability 但未获授权的 OriginalSiteRenderer
+// 不被调用；未接线门禁（旧测试 / 精简部署）或未声明该目标的既有插件沿用旧行为放行。
 func (s *readabilityService) FetchOriginalSite(ctx context.Context, entryID int64) (string, error) {
 	entry, err := s.entries.GetByID(ctx, entryID)
 	if err != nil {
@@ -233,7 +265,15 @@ func (s *readabilityService) FetchOriginalSite(ctx context.Context, entryID int6
 	var renderer plugin.OriginalSiteRenderer
 	var pluginID string
 	for _, named := range s.plugins.OriginalSiteRenderers() {
-		if named.Renderer.MatchOriginalSite(parsedURL) {
+		// Replaces 门禁：与正文抽取同一条 core.readability 目标；未授权的声明不接管查看原文链路。
+		if s.replaceGate != nil &&
+			!s.replaceGate.ReplaceGranted(ctx, named.PluginID, plugin.CoreReadability) {
+			logger.Debug("original-site renderer skipped: replace not granted",
+				"module", "service", "action", "render", "resource", "entry", "result", "denied",
+				"plugin", named.PluginID, "target", plugin.CoreReadability, "entry_id", entryID)
+			continue
+		}
+		if named.Renderer.MatchOriginalSite(ctx, parsedURL) {
 			renderer = named.Renderer
 			pluginID = named.PluginID
 			break
@@ -249,11 +289,14 @@ func (s *readabilityService) FetchOriginalSite(ctx context.Context, entryID int6
 	}
 	procCtx, cancel := context.WithTimeout(ctx, readabilityPluginTimeout)
 	defer cancel()
-	html, err := renderer.RenderOriginalSite(procCtx, parsedURL, body)
+	rendered, err := renderer.RenderOriginalSite(procCtx, parsedURL, body)
 	if err != nil {
 		logger.Warn("original site render failed", "module", "service", "action", "render", "resource", "entry", "result", "failed", "plugin", pluginID, "entry_id", entryID, "error", err)
 		return "", err
 	}
+	// 插件产物不可信：同源 iframe 托管的 HTML 必须先经宿主白名单净化，去掉脚本 / 事件属性 /
+	// 危险协议等内容（安全审查 P1-1：插件被抓即可在 Krss 源上执行脚本读 token）。
+	html := textutil.SanitizeHTML(rendered)
 	logger.Info("original site rendered", "module", "service", "action", "render", "resource", "entry", "result", "ok", "plugin", pluginID, "entry_id", entryID, "bytes", len(html))
 	return html, nil
 }
@@ -286,6 +329,12 @@ func (s *readabilityService) doFetch(ctx context.Context, session *azuretls.Sess
 
 	if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
 		return nil, ErrInvalid
+	}
+	// SSRF 守卫（安全审查 P1-2）：readability / original-site 的条目 URL 来自 feed XML 或插件，
+	// 不能拿去访问回环 / 私网 / 链路本地地址；代理腿不走拨号守卫，这里先校验首跳目标主机。
+	if guardErr := s.clientFactory.GuardURL(ctx, targetURL); guardErr != nil {
+		logger.Warn("readability fetch blocked by ssrf guard", "module", "service", "action", "fetch", "resource", "entry", "result", "denied", "host", parsedURL.Host, "error", guardErr)
+		return nil, fmt.Errorf("request blocked: %w", guardErr)
 	}
 
 	headers := azuretls.OrderedHeaders{

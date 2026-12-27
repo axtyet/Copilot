@@ -28,4 +28,20 @@ class SubscriptionTest {
         assertNull(s[1].updatedAt)
         assertEquals(2, s[1].failures)
     }
+
+    @Test
+    fun aSubscriptionIsNamedAfterItsHost() {
+        assertEquals("example.com", subscriptionName(" https://www.example.com/sub?token=x "))
+        assertEquals("10.0.2.2", subscriptionName("http://10.0.2.2:18080/sub"))
+        assertNull(subscriptionName("https:///sub"))
+        assertNull(subscriptionName("https://exa mple/sub"))
+    }
+
+    @Test
+    fun parsesHowEachUpdateWent() {
+        val r = parseUpdates(JSONArray("""[{"name":"a","nodes":12},{"name":"b","nodes":0,"error":"HTTP 403","error_code":"sub.http","error_args":{"status":"403"}}]"""))
+        assertEquals(SubscriptionUpdate("a", 12, null), r[0])
+        assertEquals(SubscriptionUpdate("b", 0, "HTTP 403", "sub.http", mapOf("status" to "403")), r[1])
+        assertEquals(emptyList<SubscriptionUpdate>(), parseUpdates(null))
+    }
 }

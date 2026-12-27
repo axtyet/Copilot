@@ -33,7 +33,7 @@ struct MinePlaybackSettingsView: View {
     enum Mode: Equatable { case user, developer }
     @Environment(\.restrictsHomeFeedLayoutToAdaptiveGrid) private var showsLargeScreenRotationSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     let api: BiliAPIClient
     let mode: Mode
     @AppStorage("cc.bili.playback.showsAdvancedSettings.v1") private var showsAdvancedPlaybackSettings = false
@@ -97,6 +97,11 @@ struct MinePlaybackSettingsView: View {
                 "播放顺序", get: { libraryStore.videoPlaybackOrder }, set: { libraryStore.setVideoPlaybackOrder($0) }
             ) { ForEach(VideoPlaybackOrder.allCases) { order in Text(order.title).tag(order) } }
             .accessibilityIdentifier("mine.settings.playback.videoPlaybackOrder")
+            MineSettingsMenuPicker(
+                "视频播放模式", info: HomeVideoPlaybackMode.settingsInfo,
+                get: { libraryStore.homeVideoPlaybackMode }, set: { libraryStore.setHomeVideoPlaybackMode($0) }
+            ) { ForEach(HomeVideoPlaybackMode.allCases) { mode in Text(mode.title).tag(mode) } }
+            .accessibilityIdentifier("mine.settings.playback.videoPlaybackMode")
             if showsLargeScreenRotationSettings {
                 MineSettingsToggle(
                     "竖屏转横屏自动全屏", info: "开启后，在视频播放页由竖屏旋转至横屏会直接进入全屏，点退出全屏可切回横屏分栏布局。",
@@ -107,6 +112,12 @@ struct MinePlaybackSettingsView: View {
             MineSettingsToggle(
                 "画中画播放", get: { libraryStore.pictureInPictureEnabled },
                 set: { libraryStore.setPictureInPictureEnabled($0) })
+            MineSettingsToggle(
+                "返回应用自动继续播放",
+                info: "未开启后台播放和系统画中画且播放中离开应用时，返回应用后自动继续播放。",
+                get: { libraryStore.resumesPlaybackOnAppReturnEnabled },
+                set: { libraryStore.setResumesPlaybackOnAppReturnEnabled($0) }
+            ).accessibilityIdentifier("mine.settings.playback.resumesPlaybackOnAppReturn")
             MineSettingsMenuPicker(
                 "观看记录同步门槛", info: "播放满 \(libraryStore.playbackHistorySyncThresholdSeconds) 秒后同步观看记录并用于下次续播；未满不会上报。",
                 get: { libraryStore.playbackHistorySyncThresholdSeconds },
@@ -163,6 +174,12 @@ struct MinePlaybackSettingsView: View {
                 get: { libraryStore.playerPinchFullscreenGestureEnabled },
                 set: { libraryStore.setPlayerPinchFullscreenGestureEnabled($0) }
             ).accessibilityIdentifier("mine.settings.playback.pinchFullscreenGesture")
+            MineSettingsToggle(
+                "锁定倍速时隐藏倍速提醒",
+                info: "开启后，长按上滑锁定倍速时不再常驻显示顶部倍速提醒；再次长按松手或手动切换倍速可恢复原倍速。",
+                get: { libraryStore.hidesLockedSpeedBoostIndicator },
+                set: { libraryStore.setHidesLockedSpeedBoostIndicator($0) }
+            ).accessibilityIdentifier("mine.settings.playback.hidesLockedSpeedBoostIndicator")
             MineSettingsMenuPicker(
                 "默认倍速", get: { libraryStore.defaultPlaybackRate }, set: { libraryStore.setDefaultPlaybackRate($0) }
             ) { ForEach(BiliPlaybackRate.allCases) { rate in Text(rate.title).tag(rate.rawValue) } }
@@ -267,18 +284,9 @@ struct MinePlaybackSettingsView: View {
                     "音频不跟随手动 CDN", info: "优先采用纯净备用镜像，可减少部分视频无声。", get: { libraryStore.prefersBackupAudioURL },
                     set: { libraryStore.setPrefersBackupAudioURL($0) })
                 if libraryStore.playbackCDNPreference == .custom {
-                    let trimmedHost = playbackCustomCDNHostDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let normalizedHost = PlaybackCDNPreference.normalizedCustomHost(playbackCustomCDNHostDraft)
-                    TextField("upos-sz-mirrorali.bilivideo.com", text: $playbackCustomCDNHostDraft)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).onSubmit(
-                            commitPlaybackCustomCDNHost)
-                    if let normalizedHost {
-                        LabeledContent("自定义 Host", value: normalizedHost).font(.caption).foregroundStyle(.secondary)
-                    } else if !trimmedHost.isEmpty {
-                        MineSettingsLabel("Host 格式无效").font(.caption).foregroundStyle(.orange)
-                    }
-                    Button(action: commitPlaybackCustomCDNHost) { MineSettingsLabel("应用自定义 CDN") }.disabled(
-                        !trimmedHost.isEmpty && normalizedHost == nil)
+                    PlaybackCustomCDNHostFields(
+                        draft: $playbackCustomCDNHostDraft, libraryStore: libraryStore, hostLabel: "自定义 Host",
+                        saveTitle: "应用自定义 CDN", clearTitle: "应用自定义 CDN")
                 }
                 MineSettingsMenuPicker(
                     "CDN 自动测速",
@@ -422,7 +430,7 @@ struct MinePlaybackSettingsView: View {
     }
     private var activePlaybackCDNProbeSnapshot: PlaybackCDNProbeSnapshot? {
         if let playbackCDNSettingsSnapshot,
-            playbackCDNSettingsContextKey == libraryStore.currentPlaybackCDNProbeContextKey
+            playbackCDNSettingsContextKey == libraryStore.playbackCDNProbeRunKey
         {
             return playbackCDNSettingsSnapshot
         }
@@ -551,7 +559,7 @@ struct MinePlaybackSettingsView: View {
     private func startPlaybackCDNProbe(isAutomatic: Bool) {
         guard !isProbingPlaybackCDN else { return }
         let resolved = libraryStore.resolvedPlaybackCDNProbeVideo
-        let contextKey = libraryStore.currentPlaybackCDNProbeContextKey
+        let contextKey = libraryStore.playbackCDNProbeRunKey
         let addressFamilyPreference = libraryStore.playbackNetworkAddressFamilyPreference
         let depth: PlaybackCDNProbeDepth = isAutomatic ? .adaptiveThroughput : .fullThroughput
         isProbingPlaybackCDN = true
@@ -574,8 +582,8 @@ struct MinePlaybackSettingsView: View {
                     fetchPlayURL: { [api] video in try await api.fetchPlayURLUncached(bvid: video.bvid, cid: video.cid)
                     })
                 try Task.checkCancellation()
-                guard contextKey == libraryStore.currentPlaybackCDNProbeContextKey else {
-                    playbackCDNProbeMessage = "网络或协议设置已改变，请重新测试 CDN。"
+                guard contextKey == libraryStore.playbackCDNProbeRunKey else {
+                    playbackCDNProbeMessage = "网络、协议或自定义 CDN 已改变，请重新测试 CDN。"
                     return
                 }
                 playbackCDNSettingsSnapshot = snapshot
@@ -595,17 +603,29 @@ struct MinePlaybackSettingsView: View {
     private func refreshPlaybackURLPreferenceSnapshots() {
         playbackURLPreferenceSnapshots = PlaybackURLPreferenceStore.shared.rankedSnapshots(limit: 8)
     }
-    private func commitPlaybackCustomCDNHost() {
-        let trimmedHost = playbackCustomCDNHostDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedHost.isEmpty else {
-            playbackCustomCDNHostDraft = ""
-            libraryStore.setPlaybackCustomCDNHost(nil)
-            return
+}
+
+private struct PlaybackCustomCDNHostFields: View {
+    @Binding var draft: String
+    let libraryStore: LibraryStore
+    let hostLabel, saveTitle, clearTitle: String
+
+    var body: some View {
+        let isEmpty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let normalized = PlaybackCDNPreference.normalizedCustomHost(draft)
+        TextField("upos-sz-mirrorali.bilivideo.com", text: $draft)
+            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).onSubmit(commit)
+        if let normalized {
+            LabeledContent(hostLabel, value: normalized).font(.caption).foregroundStyle(.secondary)
+        } else if !isEmpty {
+            MineSettingsLabel("Host 格式无效").font(.caption).foregroundStyle(.orange)
         }
-        guard let normalizedHost = PlaybackCDNPreference.normalizedCustomHost(trimmedHost) else { return }
-        playbackCustomCDNHostDraft = normalizedHost
-        libraryStore.setPlaybackCustomCDNHost(normalizedHost)
-        libraryStore.setPlaybackCDNPreference(.custom)
+        Button(action: commit) { MineSettingsLabel(isEmpty ? clearTitle : saveTitle) }
+            .disabled(!isEmpty && normalized == nil)
+    }
+
+    private func commit() {
+        if let accepted = libraryStore.applyPlaybackCustomCDNHostDraft(draft) { draft = accepted }
     }
 }
 
@@ -614,30 +634,36 @@ struct MinePlaybackSettingsView: View {
     @Published var isProbing = false
     @Published var completedCount = 0
     @Published var totalCount = 0
-    @Published var liveResultsByPreference: [PlaybackCDNPreference: PlaybackCDNProbeResult] = [:]
+    private var liveRunKey: String?
+    @Published private(set) var liveResultsByPreference: [PlaybackCDNPreference: PlaybackCDNProbeResult] = [:]
     @Published var probeMessage: String?
     @Published var customHostDraft = ""
     private var probeTask: Task<Void, Never>?
     deinit { probeTask?.cancel() }
     func syncInitialState(from libraryStore: LibraryStore) {
         customHostDraft = libraryStore.playbackCustomCDNHost ?? ""
-        if let snapshot = libraryStore.playbackCDNProbeSnapshotForCurrentContext {
-            for result in snapshot.results where liveResultsByPreference[result.preference] == nil {
-                liveResultsByPreference[result.preference] = result
-            }
-        }
+    }
+    func resetForChangedContext(_ libraryStore: LibraryStore) {
+        guard let liveRunKey, liveRunKey != libraryStore.playbackCDNProbeRunKey else { return }
+        stopProbe()
+        self.liveRunKey = nil
+        liveResultsByPreference.removeAll()
+        completedCount = 0
+        totalCount = 0
+        probeMessage = "网络、协议或自定义 CDN 已改变，请重新测速。"
     }
     func startProbe(libraryStore: LibraryStore, api: BiliAPIClient) {
         guard !isProbing else { return }
         let resolved = libraryStore.resolvedPlaybackCDNProbeVideo
-        let contextKey = libraryStore.currentPlaybackCDNProbeContextKey
+        let contextKey = libraryStore.playbackCDNProbeRunKey
         let addressFamilyPreference = libraryStore.playbackNetworkAddressFamilyPreference
         let scope = probeScope
         let candidates = scope.candidates
         isProbing = true
         completedCount = 0
         totalCount = candidates.count
-        for candidate in candidates { liveResultsByPreference.removeValue(forKey: candidate) }
+        liveRunKey = contextKey
+        liveResultsByPreference.removeAll(keepingCapacity: true)
         probeMessage =
             resolved.isFallbackSample
             ? "正在使用公开样本视频测速 \(scope.title)（\(candidates.count) 条）…"
@@ -654,17 +680,19 @@ struct MinePlaybackSettingsView: View {
                 let snapshot = try await PlaybackCDNSettingsProbe.run(
                     video: resolved.video, addressFamilyPreference: addressFamilyPreference, scope: scope,
                     depth: .fullThroughput,
-                    onProgress: { [weak self] result in
+                    onProgress: { [weak self, weak libraryStore] result in
                         await MainActor.run {
-                            guard let self, !Task.isCancelled else { return }
+                            guard let self, !Task.isCancelled, contextKey == libraryStore?.playbackCDNProbeRunKey else {
+                                return
+                            }
                             self.liveResultsByPreference[result.preference] = result
                             self.completedCount = min(self.completedCount + 1, self.totalCount)
                         }
                     }, fetchPlayURL: { video in try await api.fetchPlayURLUncached(bvid: video.bvid, cid: video.cid) })
                 try Task.checkCancellation()
                 guard let self, let libraryStore else { return }
-                guard contextKey == libraryStore.currentPlaybackCDNProbeContextKey else {
-                    self.probeMessage = "网络或协议设置已变更，请重新测速。"
+                guard contextKey == libraryStore.playbackCDNProbeRunKey else {
+                    self.probeMessage = "网络、协议或自定义 CDN 已改变，请重新测速。"
                     return
                 }
                 for result in snapshot.results { self.liveResultsByPreference[result.preference] = result }
@@ -688,38 +716,23 @@ struct MinePlaybackSettingsView: View {
             probeMessage = "已停止测速（已完成 \(completedCount)/\(totalCount)）"
         }
     }
-    func commitCustomHost(libraryStore: LibraryStore) {
-        let trimmed = customHostDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            customHostDraft = ""
-            libraryStore.setPlaybackCustomCDNHost(nil)
-            return
-        }
-        guard let normalized = PlaybackCDNPreference.normalizedCustomHost(trimmed) else { return }
-        customHostDraft = normalized
-        libraryStore.setPlaybackCustomCDNHost(normalized)
-        libraryStore.setPlaybackCDNPreference(.custom)
-    }
     func result(for preference: PlaybackCDNPreference, libraryStore: LibraryStore) -> PlaybackCDNProbeResult? {
-        liveResultsByPreference[preference]
-            ?? libraryStore.playbackCDNProbeSnapshotForCurrentContext?.result(for: preference)
+        if liveRunKey == libraryStore.playbackCDNProbeRunKey, let result = liveResultsByPreference[preference] {
+            return result
+        }
+        return libraryStore.playbackCDNProbeSnapshotForCurrentContext?.result(for: preference)
     }
     func fastestActionableResult(libraryStore: LibraryStore) -> PlaybackCDNProbeResult? {
-        var combined = [PlaybackCDNPreference: PlaybackCDNProbeResult]()
-        if let snapshot = libraryStore.playbackCDNProbeSnapshotForCurrentContext {
-            for item in snapshot.results { combined[item.preference] = item }
-        }
-        for (key, value) in liveResultsByPreference { combined[key] = value }
-        return PlaybackCDNProbeService.sortedResults(Array(combined.values)).first(
-            where: \.isActionableForPlaybackRecommendation)
+        PlaybackCDNProbeService.mergedResults(
+            libraryStore.playbackCDNProbeSnapshotForCurrentContext?.results ?? [],
+            updates: (liveRunKey == libraryStore.playbackCDNProbeRunKey ? liveResultsByPreference : [:]).values
+        ).first(where: \.isActionableForPlaybackRecommendation)
     }
     private func mergedSnapshot(from fresh: PlaybackCDNProbeSnapshot, existing: PlaybackCDNProbeSnapshot?)
         -> PlaybackCDNProbeSnapshot
     {
         guard let existing else { return fresh }
-        var byPreference = Dictionary(uniqueKeysWithValues: existing.results.map { ($0.preference, $0) })
-        for result in fresh.results { byPreference[result.preference] = result }
-        let sorted = PlaybackCDNProbeService.sortedResults(Array(byPreference.values))
+        let sorted = PlaybackCDNProbeService.mergedResults(existing.results, updates: fresh.results)
         return PlaybackCDNProbeSnapshot(
             probedAt: fresh.probedAt,
             recommendedPreference: sorted.first(where: \.isActionableForPlaybackRecommendation)?.preference,
@@ -751,7 +764,7 @@ nonisolated enum PlaybackCDNStatusVisualPolicy {
 }
 
 struct PlaybackCDNSelectionSettingsView: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     let api: BiliAPIClient
     @StateObject private var viewModel = PlaybackCDNSelectionViewModel()
     var body: some View {
@@ -774,6 +787,7 @@ struct PlaybackCDNSelectionSettingsView: View {
             .nativeTopScrollEdgeEffect().visibleInlineNavigationTitle("播放线路与 CDN").task {
                 viewModel.syncInitialState(from: libraryStore)
             }.onChange(of: libraryStore.playbackCustomCDNHost) { _, host in viewModel.customHostDraft = host ?? "" }
+            .onChange(of: libraryStore.playbackCDNProbeRunKey) { _, _ in viewModel.resetForChangedContext(libraryStore) }
             .onDisappear { viewModel.stopProbe() }
     }
     private var probeControlSection: some View {
@@ -830,25 +844,11 @@ struct PlaybackCDNSelectionSettingsView: View {
         }
     }
     private var customSection: some View {
-        let trimmed = viewModel.customHostDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = PlaybackCDNPreference.normalizedCustomHost(viewModel.customHostDraft)
-        return Section {
+        Section {
             if PlaybackCDNPreference.custom.isManualHost { cdnRow(for: .custom) }
-            TextField("upos-sz-mirrorali.bilivideo.com", text: $viewModel.customHostDraft).textInputAutocapitalization(
-                .never
-            ).autocorrectionDisabled().keyboardType(.URL).onSubmit {
-                viewModel.commitCustomHost(libraryStore: libraryStore)
-            }
-            if let normalized {
-                LabeledContent("规范 Host", value: normalized).font(.caption).foregroundStyle(.secondary)
-            } else if !trimmed.isEmpty {
-                MineSettingsLabel("Host 格式无效").font(.caption).foregroundStyle(.orange)
-            }
-            Button {
-                viewModel.commitCustomHost(libraryStore: libraryStore)
-            } label: {
-                MineSettingsLabel(trimmed.isEmpty ? "清除自定义 CDN" : "保存并启用自定义 CDN")
-            }.disabled(!trimmed.isEmpty && normalized == nil)
+            PlaybackCustomCDNHostFields(
+                draft: $viewModel.customHostDraft, libraryStore: libraryStore, hostLabel: "规范 Host",
+                saveTitle: "保存并启用自定义 CDN", clearTitle: "清除自定义 CDN")
         } header: {
             MineSettingsSectionHeader(PlaybackCDNGroup.custom.title, info: PlaybackCDNGroup.custom.footer)
         }
@@ -952,7 +952,7 @@ struct PlaybackCDNSelectionSettingsView: View {
 }
 
 struct VideoCodecSelectionSettingsView: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @State private var codecOrder: [VideoCodecFamily]
     init(libraryStore: LibraryStore) {
         self.libraryStore = libraryStore
@@ -1043,7 +1043,7 @@ struct PlaybackPerformanceTestVideoView: View {
 }
 
 struct SponsorBlockSettingsView: View {
-    @ObservedObject var libraryStore: LibraryStore
+    let libraryStore: LibraryStore
     @State private var customServerDraft = ""
     @State private var serverInputMessage: String?
     @State private var isTestingServer = false

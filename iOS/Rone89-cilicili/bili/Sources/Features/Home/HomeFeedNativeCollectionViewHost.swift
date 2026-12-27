@@ -21,6 +21,7 @@ struct HomeFeedNativeCollectionViewHost: UIViewControllerRepresentable {
     @Environment(\.appThemeSoftBadgeTextColor) private var softBadgeTextColor
     @Environment(\.rootTabScrollRequest) private var rootTabScrollRequest
     @Environment(\.feedChromeTitleState) private var chromeTitleState
+    @Environment(\.nativePullRefreshSensitivity) private var nativePullRefreshSensitivity
 
     @ObservedObject var viewModel: HomeViewModel
     @ObservedObject var scrollActions: HomeFeedScrollActions
@@ -28,6 +29,7 @@ struct HomeFeedNativeCollectionViewHost: UIViewControllerRepresentable {
     let coverAspectRatio: VideoCoverAspectRatio
     let padGridColumnDensity: PadGridColumnDensity
     let actions: HomeFeedContentActions
+    var onScrollOffsetChange: ((CGFloat) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> HomeFeedNativeCollectionViewController {
         HomeFeedNativeCollectionViewController(props: makeProps())
@@ -60,13 +62,15 @@ struct HomeFeedNativeCollectionViewHost: UIViewControllerRepresentable {
             prefersSoftTopScrollEdgeEffect: prefersSoftTopScrollEdgeEffect,
             bottomScrollEdgeBlurEnabled: bottomScrollEdgeBlurEnabled,
             usesBottomFloatingTabBar: usesBottomFloatingTabBar,
+            nativePullRefreshSensitivity: nativePullRefreshSensitivity,
             rootTabScrollRequest: rootTabScrollRequest,
             chromeTitleState: chromeTitleState,
             style: style,
             actions: actions,
             topScrollRequestID: scrollActions.topScrollRequestID,
             topScrollRequestIsAnimated: scrollActions.topScrollRequestIsAnimated,
-            programmaticRefreshRequestID: scrollActions.programmaticRefreshRequestID
+            programmaticRefreshRequestID: scrollActions.programmaticRefreshRequestID,
+            onScrollOffsetChange: onScrollOffsetChange
         )
     }
 }
@@ -87,6 +91,7 @@ struct HomeFeedNativeCollectionViewHost: UIViewControllerRepresentable {
         let prefersSoftTopScrollEdgeEffect: Bool
         let bottomScrollEdgeBlurEnabled: Bool
         let usesBottomFloatingTabBar: Bool
+        var nativePullRefreshSensitivity: NativePullRefreshSensitivity = .defaultValue
         let rootTabScrollRequest: RootTabScrollRequest?
         let chromeTitleState: FeedChromeTitleState?
         let style: HomeFeedNativeStyleSnapshot
@@ -94,6 +99,7 @@ struct HomeFeedNativeCollectionViewHost: UIViewControllerRepresentable {
         let topScrollRequestID: Int
         let topScrollRequestIsAnimated: Bool
         let programmaticRefreshRequestID: Int
+        var onScrollOffsetChange: ((CGFloat) -> Void)? = nil
     }
 
     nonisolated enum Item: Hashable, Sendable {
@@ -148,6 +154,7 @@ struct HomeFeedNativeCollectionViewHost: UIViewControllerRepresentable {
     private var lastProgrammaticRefreshRequestID: Int
     private var lastRootTabScrollRequest: RootTabScrollRequest?
     private var lastTitleScrollSample: HomeTitleScrollSample?
+    private var lastReportedRawScrollOffset: CGFloat?
     private var isAtTop = true
     private var lastScrollY: CGFloat = 0
     private var lastScrollTime: CFTimeInterval = 0
@@ -156,6 +163,7 @@ struct HomeFeedNativeCollectionViewHost: UIViewControllerRepresentable {
     private let suppressionScopeID = UUID()
 
     private var refreshTask: Task<Void, Never>?
+    private var pullRefreshTriggerState = NativePullRefreshTriggerState()
     private var prefetchTask: Task<Void, Never>?
     private var lastLoadMoreCursorKey: String?
     private var selectedVideoIDDuringHighlight: String?
@@ -287,6 +295,9 @@ struct HomeFeedNativeCollectionViewHost: UIViewControllerRepresentable {
             || oldProps.horizontalSizeClass != newProps.horizontalSizeClass
 
         self.props = newProps
+        if oldProps.nativePullRefreshSensitivity != newProps.nativePullRefreshSensitivity {
+            pullRefreshTriggerState.reset()
+        }
 
         guard isViewLoaded else { return }
 
@@ -1035,9 +1046,7 @@ struct HomeFeedNativeCollectionViewHost: UIViewControllerRepresentable {
 
     private func triggerPaginationIfNeeded(for cellModel: HomeVideoCellModel) {
         let total = lastAppliedVideoIDs.count
-        guard total > 0 else { return }
-        let threshold = max(0, total - HomeViewModel.paginationPrefetchWindow)
-        guard cellModel.index >= threshold else { return }
+        guard HomeViewModel.paginationPrefetchWindow.contains(index: cellModel.index, count: total) else { return }
         let cursorKey = "\(props.viewModel.mode.rawValue):\(total):\(lastAppliedVideoIDs.last ?? "")"
         guard lastLoadMoreCursorKey != cursorKey else { return }
         lastLoadMoreCursorKey = cursorKey
@@ -1102,6 +1111,20 @@ struct HomeFeedNativeCollectionViewHost: UIViewControllerRepresentable {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         let insetsTop = scrollView.adjustedContentInset.top
         let sum = scrollView.contentOffset.y + insetsTop
+        if pullRefreshTriggerState.evaluateDrag(
+            pullDistance: -sum,
+            isDragging: scrollView.isDragging,
+            isRefreshing: refreshControl.isRefreshing || refreshTask != nil,
+            sensitivity: props.nativePullRefreshSensitivity
+        ) == .armed {
+            Haptics.light()
+        }
+        if let onScrollOffsetChange = props.onScrollOffsetChange,
+            lastReportedRawScrollOffset.map({ abs($0 - sum) > 0.5 }) ?? true
+        {
+            lastReportedRawScrollOffset = sum
+            onScrollOffsetChange(sum)
+        }
         let sample = HomeTitleScrollSample.quantized(sum: sum, insetsTop: insetsTop)
         if sample != lastTitleScrollSample {
             lastTitleScrollSample = sample
@@ -1144,6 +1167,19 @@ struct HomeFeedNativeCollectionViewHost: UIViewControllerRepresentable {
         withVelocity velocity: CGPoint,
         targetContentOffset: UnsafeMutablePointer<CGPoint>
     ) {
+        let pullDistance = -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top)
+        if pullRefreshTriggerState.consumeReleaseTrigger(
+            pullDistance: pullDistance,
+            isRefreshing: refreshControl.isRefreshing || refreshTask != nil,
+            sensitivity: props.nativePullRefreshSensitivity
+        ) {
+            // Run before UIKit creates its deceleration spring: `beginRefreshing()` synchronously adds
+            // +60pt to `adjustedContentInset.top` without shifting `contentOffset.y`, and handing UIKit
+            // the new `-adjustedContentInset.top` target lets a single native spring settle smoothly.
+            refreshControl.beginRefreshing()
+            targetContentOffset.pointee.y = -scrollView.adjustedContentInset.top
+            handlePullToRefresh()
+        }
         // velocity is in pt/ms -> 1.8 pt/ms == 1800 pt/s
         if abs(velocity.y) >= 1.8 {
             setFastScrollSuppressed(true, immediate: true)
@@ -1155,6 +1191,7 @@ struct HomeFeedNativeCollectionViewHost: UIViewControllerRepresentable {
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        pullRefreshTriggerState.reset()
         if !decelerate {
             setFastScrollSuppressed(false, immediate: true)
         }

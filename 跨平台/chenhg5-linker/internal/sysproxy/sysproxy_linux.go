@@ -311,3 +311,5 @@ func effective() (Proxies, error) {
 	st, err := get()
 	return fromStatus(st), err
 }
+
+func disableAt(...string) error { return ErrUnsupported }

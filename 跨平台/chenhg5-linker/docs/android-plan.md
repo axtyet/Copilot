@@ -214,7 +214,7 @@ The UI keeps the desktop's design and words.
 
 **Words**
 - They come from `docs/terminology.md` and `web/src/i18n.tsx`: 线路 / 节点 / 策略组 / 规则 / 订阅 / 配置文件 / 应用; 规则 / 全局 / 直连; 已连接 / 连接.
-- Three languages, like the desktop: `values/strings.xml` (en), `values-zh-rCN`, `values-zh-rTW`.
+- Four of the desktop's languages: `values/strings.xml` (en), `values-zh-rCN`, `values-zh-rTW`, `values-ru`.
 - A small script generates the Android string resources from `i18n.tsx` keys we pick, so the wording cannot drift. Android-only strings live beside them.
 
 **Beginner/advanced split.** It follows `web/src/simple.ts`: the main select group is "the line", and the rest sits under Advanced.

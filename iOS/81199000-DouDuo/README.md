@@ -1,30 +1,28 @@
-<p align="center">
-  <img src="docs/brand/app-icon.png" width="128" alt="douduo icon">
-</p>
+<p align="center"><img src="docs/brand/app-icon.png" width="128" alt="douduo icon"></p>
 
 <h1 align="center">douduo</h1>
 
-<p align="center">原生 SwiftUI 的第三方抖音客户端，适配 iPhone Duo 折叠屏、iPad 与普通 iPhone。开源免费，非官方。</p>
+第三方抖音客户端，原生 SwiftUI，适配 iPhone、iPhone Duo 折叠屏和 iPad。开源免费，非官方。
 
-> ⭐ **点个 Star，再关注 [@81199000](https://github.com/81199000)，避免走失。** 官网 **[oneduo.app](https://oneduo.app)** 是长期固定入口，以后仓库再搬家也能从官网找到。
+**[下载安装](#下载安装)** · **[功能](#功能)** · **[常见问题](#常见问题)**
 
-## 同系列项目
-
-- **[音多 YinDuo](https://github.com/81199000/YinDuo)**：音乐本无门户：多平台音乐聚合播放器，Metal 鱼池和歌词落水，iPhone 专用，适配折叠屏。
-- **[DouDuo](https://github.com/81199000/DouDuo)**（本项目）：第三方抖音客户端，原生 SwiftUI，适配折叠屏内屏 / iPad，推荐、评论、私信、直播都能用。
-- **[GuoDuo](https://github.com/81199000/GuoDuo)**：红果短剧第三方客户端，原生播放，适配折叠屏 / iPad，和 GuoDuo TV 联动。
-- **[GuoDuo 安卓版](https://github.com/81199000/GuoDuo-Android)**：GuoDuo 的安卓手机版，一个安装包适配直板机 / 折叠屏 / 平板，能投到 GuoDuo TV 接着看。
-- **[GuoDuo TV](https://github.com/81199000/GuoDuo-TV)**：GuoDuo 的安卓电视 / 投影仪版：遥控器刷剧，手机扫码当遥控器，和手机版互相接着看。
-- **[一键签 OneDuo](https://github.com/81199000/OneDuo)**：Windows / Mac 装机工具，用自己的 Apple ID 免费把上面这些 App 签名装到手机，到期自动续签、有新版自动更新。
-- 官网 **[oneduo.app](https://oneduo.app)**：所有项目的统一下载入口。
-
-官方抖音 App 在折叠屏内屏、iPad 上不适配，网页版又总是跳 App，所以有了它。界面和播放全部原生（SwiftUI + AVPlayer，VLC 兜底）。
+<a href="https://github.com/81199000/DouDuo/releases"><img src="https://img.shields.io/github/v/release/81199000/DouDuo?label=%E7%89%88%E6%9C%AC" alt="最新版本"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-GPL--3.0-blue" alt="许可 GPL-3.0"></a>
 
 ![抖多：默认 / 简洁 / 极简 / 经典 四种界面](docs/screenshots/hero.png)
 
 <sub>示意图（自绘，非实机截图），画面内容为抽象插画，不含真实用户作品。</sub>
 
 ## 功能
+
+- 推荐、关注、直播整页上下滑，提前缓存，打开就播
+- 评论、弹幕、私信、分享、作者主页，登录后都能用
+- 四种界面：默认、简洁、极简、经典
+- 后台播放和锁屏控制，视频和图集可存相册
+- 折叠屏半折分屏，黑边环境光
+- 能把抖多 TV、果多 TV 直接装到安卓电视上
+
+<details>
+<summary><b>完整功能列表</b></summary>
 
 **看视频**
 - 推荐 / 关注 / 直播，整页上下滑；**秒开**（先播上次缓存的视频）+ 后台**预缓存**后面若干条
@@ -51,6 +49,8 @@
 
 每个版本的改动见 [更新说明](docs/releases/) 或 [发行版](https://github.com/81199000/DouDuo/releases)。
 
+</details>
+
 <a id="下载与签名安装国内用户"></a>
 
 ## 下载安装
@@ -74,7 +74,8 @@
 
 > 更新也在一键签里完成：有新版会自动装上，登录状态和观看记录会保留。
 
-### 方式二：全能签 + 官方软件源（手机上安装和更新）
+<details>
+<summary><b>方式二：全能签 + 官方软件源（手机上安装和更新）</b></summary>
 
 [全能签](https://sign.drnrt8.cn/sign/)是手机上的签名工具：导入证书后，在 App 里就能下载、签名、安装，**不用电脑**。
 
@@ -119,6 +120,8 @@
 
 > ⚠️ 买来的证书可能被苹果吊销（「掉签」），掉签后 App 打不开，只能换证书重签。买之前问清楚掉签补不补。不要用网上流传的免费 / 共享证书。
 
+</details>
+
 ## 首次使用：登录抖音
 
 没登录时点「我的」会自动弹出 App 内登录页（也可以在「我的」点「去登录」）。**只有一台手机请用「验证码登录」**：输入手机号 → 获取验证码 → 登录。「扫码登录」必须拿**另一台**已登录抖音的手机对着屏幕扫，截图后在抖音里从相册选图扫是不认的。登录后推荐流按你的账号个性化，点赞、收藏、评论、弹幕会同步到你的抖音账号。
@@ -140,13 +143,31 @@
 
 欢迎在 [GitHub](https://github.com/81199000/DouDuo/issues) 提 Issue / PR。
 
-## 原理
+<details>
+<summary><b>实现原理</b></summary>
 
 **原生直连为主，隐藏网页兜底**。登录、推荐、评论、点赞、收藏、搜索、主页、直播、私信列表和聊天记录，都由 App 自己直接请求抖音接口：请求签名（`a_bogus`）、登录票据签名和设备特征参数在 App 里用 Swift 算好，原生扫码 / 验证码登录时 App 自己生成一把设备密钥并和抖音绑定。被抖音要求安全验证时，弹出官方验证页，通过后继续。
 
 后台还挂着一个**看不见的抖音网页**（电脑版 UA）：私信发送等少数原生直发会让登录失效的操作，仍经这个网页完成，由网页自己的安全 SDK 补签名。普通视频用 `AVPlayer`，起不来时自动切 VLC；直播流一律用 VLC。登录信息只存在手机本机（钥匙串和系统网页存储）。
 
 已接入的接口清单见 [docs/api-inventory.md](docs/api-inventory.md)。
+
+</details>
+
+## 同系列项目
+
+| 项目 | 说明 | 平台 |
+| --- | --- | --- |
+| [一键签](https://github.com/81199000/OneDuo) | 把 App 免费装到 iPhone / iPad，到期自动续签 | Windows / Mac |
+| **抖多**（本项目） | 第三方抖音客户端 | iPhone / iPad |
+| [抖多 TV](https://github.com/81199000/DouDuo-TV) | 用遥控器刷抖音 | 安卓电视 / 盒子 |
+| [果多](https://github.com/81199000/GuoDuo) | 红果短剧第三方客户端 | iPhone / iPad |
+| [果多安卓版](https://github.com/81199000/GuoDuo-Android) | 红果短剧第三方客户端 | 安卓手机 / 折叠屏 / 平板 |
+| [果多 TV](https://github.com/81199000/GuoDuo-TV) | 用遥控器看红果短剧 | 安卓电视 / 盒子 / 投影仪 |
+| [音多](https://github.com/81199000/YinDuo) | 多平台音乐聚合播放器 | iPhone / Mac |
+| [音多安卓版](https://github.com/81199000/YinDuo-Android) | 多平台音乐聚合播放器，目前需要自己构建 | 安卓手机 / 折叠屏 |
+
+所有安装包都在官网 **[oneduo.app](https://oneduo.app)**，这是长期固定入口。觉得好用，欢迎点个 Star。
 
 ## 免责声明
 

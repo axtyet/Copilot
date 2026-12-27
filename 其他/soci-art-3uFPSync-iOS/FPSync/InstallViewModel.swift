@@ -99,12 +99,14 @@ final class InstallViewModel: ObservableObject {
         wireless = WirelessPairing()
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         pairingURL = documents.appendingPathComponent("pairing.plist")
-        if let record = AuthorizationStore.load() {
+        let initialProvider = currentAuthProvider
+        if let record = AuthorizationStore.load(provider: initialProvider.rawValue) {
             authorizationDate = record.firstAuthorizedAt
             authorizedUDID = record.udid
-        } else if let storedDate = UserDefaults.standard.object(forKey: "lastAuthorizedAt") as? Date,
+        } else if initialProvider == .threeU,
+                  let storedDate = UserDefaults.standard.object(forKey: "lastAuthorizedAt") as? Date,
                   let storedUDID = UserDefaults.standard.string(forKey: "lastAuthorizedUDID") {
-            authorizationDate = AuthorizationStore.save(udid: storedUDID, date: storedDate)
+            authorizationDate = AuthorizationStore.save(udid: storedUDID, provider: initialProvider.rawValue, date: storedDate)
             authorizedUDID = storedUDID
         }
         loadStoredPairing()
@@ -647,7 +649,8 @@ final class InstallViewModel: ObservableObject {
         case .log(let line):
             appendLog(line)
         case .authorized(let udid):
-            let firstDate = AuthorizationStore.save(udid: udid, date: Date())
+            let provider = currentAuthProvider
+            let firstDate = AuthorizationStore.save(udid: udid, provider: provider.rawValue, date: Date())
             authorizationDate = firstDate
             authorizedUDID = udid
             UserDefaults.standard.set(firstDate, forKey: "lastAuthorizedAt")
@@ -788,6 +791,22 @@ final class InstallViewModel: ObservableObject {
         appendLog(String(format: L("=== 安装结束：%@ ==="), String(installError ?? "")))
     }
 
+    private var currentAuthProvider: InstallEngine.AuthProvider {
+        let raw = UserDefaults.standard.string(forKey: "authProvider") ?? "threeu"
+        return raw == "i4" ? .i4 : .threeU
+    }
+
+    func reloadAuthorization() {
+        let provider = currentAuthProvider
+        if let record = AuthorizationStore.load(provider: provider.rawValue) {
+            authorizationDate = record.firstAuthorizedAt
+            authorizedUDID = record.udid
+        } else {
+            authorizationDate = nil
+            authorizedUDID = nil
+        }
+    }
+
     private func makeConfiguration(skipAuthorization: Bool = false) -> InstallEngine.Configuration? {
         guard let data = pairingData, let kind = pairingKind else { return nil }
         let defaults = UserDefaults.standard
@@ -803,6 +822,7 @@ final class InstallViewModel: ObservableObject {
             lockdownPort: UInt16(rawLockdown) ?? 62078,
             remotePairingPort: UInt16(rawRemote) ?? 49152,
             skipAuthorization: skipAuthorization,
+            authProvider: currentAuthProvider,
             sourceCredentialHex: rawSourceCredential.isEmpty ? nil : rawSourceCredential
         )
     }

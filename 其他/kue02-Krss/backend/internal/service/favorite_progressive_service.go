@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 var (
@@ -129,7 +129,7 @@ func (s *favoriteService) listScopeProgress(ctx context.Context, source, account
 		// 列表接口不带 source 时会一次查全部来源；这里始终按所有收藏来源汇总存活账号，
 		// 并用「来源 + 账号」组合键，避免空 source 把所有 Cookie 范围误判成孤儿。
 		for _, def := range favoriteSourceDefs {
-			for _, account := range s.creds.GetCookieAccounts(ctx, def.ID) {
+			for _, account := range s.listCookieAccounts(ctx, def.ID) {
 				cookieLive[def.ID+"\x00"+account.ID] = true
 			}
 		}
@@ -249,7 +249,7 @@ func (s *favoriteService) clearExpiredCooldown(ctx context.Context, source strin
 // 首次发现全部范围后先拉每个范围首页，剩余页交给后台补齐任务自动、限速、可断点续拉；
 // 已经完整缓存的收藏夹后续同步只刷新首页，按新增/总数变化决定是否只重扫这个发生变化的收藏夹。
 // 所有拉到的条目元数据、正文与范围进度都落库，后续同步直接复用本地缓存。
-func (s *favoriteService) syncAccountsProgressive(ctx context.Context, source, targetAccountID string, cookieAccounts []SiteCookieAccount, publicForSource []FavoritePublicAccount, adapter favoriteProgressiveAdapter) FavoriteSyncResult {
+func (s *favoriteService) syncAccountsProgressive(ctx context.Context, source, targetAccountID string, cookieAccounts []FavoriteCookieAccount, publicForSource []FavoritePublicAccount, adapter favoriteProgressiveAdapter) FavoriteSyncResult {
 	defer s.triggerAutoBackfill()
 	result := FavoriteSyncResult{Source: source}
 	state := s.getSyncState(ctx, source)
@@ -1246,7 +1246,7 @@ func (s *favoriteService) findProgressiveAccess(ctx context.Context, scope model
 	case model.FavoriteScopeKindBilibiliFolder, model.FavoriteScopeKindBilibiliSeason,
 		model.FavoriteScopeKindZhihuCollection, model.FavoriteScopeKindZhihuVoted, model.FavoriteScopeKindZhihuSegments:
 		if s.creds != nil {
-			for _, account := range s.creds.GetCookieAccounts(ctx, scope.Source) {
+			for _, account := range s.listCookieAccounts(ctx, scope.Source) {
 				if account.ID != scope.AccountKey {
 					continue
 				}

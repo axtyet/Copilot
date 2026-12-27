@@ -109,6 +109,7 @@ struct ReadingStatsPage: View {
                     accessibilityIdentifier: "readingStats.periodPicker"
                 )
                 .frame(width: 152)
+                .reservesHomeSwipe()
             }
             .padding(.bottom, 4)
         } else {
@@ -329,6 +330,7 @@ struct ReadingStatsPage: View {
                         selectedDayID = bar.id
                     }
                 )
+                .reservesHomeSwipe()
             }
 
             if !viewModel.trendSummaryText.isEmpty {
@@ -366,6 +368,7 @@ struct ReadingStatsPage: View {
                     accessibilityIdentifier: "readingStats.distributionPicker"
                 )
                 .frame(width: 112)
+                .reservesHomeSwipe()
             }
 
             if slices.isEmpty {

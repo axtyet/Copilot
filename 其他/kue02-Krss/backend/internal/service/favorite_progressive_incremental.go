@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // 知乎赞同/划线没有平台总数，无法通过「总数变化」感知取消赞同/取消划线；

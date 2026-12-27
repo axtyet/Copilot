@@ -217,3 +217,43 @@ func TestBilibiliPlayResolveAudio_UsesSystemCredential(t *testing.T) {
 	require.True(t, result.CookieUsed)
 	require.Equal(t, "SESSDATA=system", gotCookie)
 }
+
+// TestBilibiliPlayResolve_UsesSiteCredentialCookie 契约 v2：B 站登录态按站点共享存，
+// 播放器直接读 site.bilibili.cookie；旧插件键此时不该再被用到。
+func TestBilibiliPlayResolve_UsesSiteCredentialCookie(t *testing.T) {
+	var gotCookie string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			gotCookie = r.Header.Get("Cookie")
+			_, _ = w.Write([]byte(`{"code":0,"data":{"cid":137649199}}`))
+		case "/x/player/playurl":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"quality":            80,
+					"accept_quality":     []int{80},
+					"accept_description": []string{"1080P 高清"},
+					"durl":               []map[string]any{{"url": "https://cdn.example.com/v.mp4"}},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	settings := newSettingsRepoStub()
+	// 站点共享键有值，旧插件键也留着且值不同 —— 必须优先用站点键。
+	require.NoError(t, settings.Set(context.Background(), "site.bilibili.cookie", "SESSDATA=site"))
+	require.NoError(t, settings.Set(context.Background(), "plugin.bilicomments.bili_cookie", "SESSDATA=old"))
+
+	svc := service.NewBilibiliPlayService(settings, network.NewClientFactoryForTest(server.Client())).
+		WithAPIBase(server.URL).
+		SetSiteCredential(service.NewSiteCredentialService(settings))
+
+	result, err := svc.Resolve(context.Background(), 7, "https://www.bilibili.com/video/BV1GJ411x7h7/", 112)
+	require.NoError(t, err)
+	require.True(t, result.CookieUsed)
+	require.Equal(t, "SESSDATA=site", gotCookie, "站点共享凭证优先于旧插件键")
+}

@@ -391,6 +391,19 @@ struct LocalBookReaderView: View {
                             ? ReaderPageInfoText.chapterPage(pageIndex: chapter, totalPages: max(chapterCount, 1))
                             : ReaderPageInfoText.chapterPage(pageIndex: visiblePage, totalPages: max(visiblePageCount, 1))
                         let bookProgressText = String(format: "%.1f%%", min(max(bookProgress, 0), 1) * 100)
+                        let bookPageText: String? = usesPageControls
+                            ? ReaderBookPageNumber.text(
+                                chapterIndex: chapter,
+                                pageIndex: 0,
+                                knownChapterPageCounts: [chapter: 1],
+                                totalChapterCount: max(chapterCount, 1)
+                            )
+                            : ReaderBookPageNumber.text(
+                                chapterIndex: chapter,
+                                pageIndex: visiblePage,
+                                knownChapterPageCounts: [chapter: max(visiblePageCount, 1)],
+                                totalChapterCount: max(chapterCount, 1)
+                            )
                         let snapshot = ReaderPageInfoSnapshot(
                             clockText: ReaderPageInfoText.clock(context.date),
                             batteryLevel: UIDevice.current.batteryLevel >= 0 ? UIDevice.current.batteryLevel : nil
@@ -415,6 +428,7 @@ struct LocalBookReaderView: View {
                                 totalPages: max(usesPageControls ? chapterCount : visiblePageCount, 1)
                             ),
                             bookTitle: book.title,
+                            bookPageText: bookPageText,
                             isChapterFirstPage: (usesPageControls ? chapter : visiblePage) == 0
                         )
                     }
@@ -1518,7 +1532,9 @@ struct LocalBookReaderView: View {
             currentPageNumber: visiblePage + 1,
             totalPageCount: max(visiblePageCount, 1),
             bookProgress: bookProgress,
-            bookTitle: book.title
+            bookTitle: book.title,
+            chapterIndex: chapter,
+            chapterCount: max(chapterCount, 1)
         )
         typographyEditorSession = LocalTypographyEditorSession(
             context: context,
@@ -1862,7 +1878,13 @@ struct LocalBookReaderView: View {
             slideLoad: slideLoad,
             speechPosition: usesPDFImageLayout || isHoldingFallback ? nil : displaySpeechPosition(in: filtered),
             speechFollowMode: followsSpeech ? .following : .browsing,
-            onUserPageNavigation: { enterSpeechBrowsing() },
+            onUserPageNavigation: {
+                if preferences.turnPageType == 3 {
+                    progressSaveTask?.cancel()
+                    progressSaveTask = nil
+                }
+                enterSpeechBrowsing()
+            },
             restoreTextOffset: shouldRestoreOffset,
             initialLineOffsetFraction: sublineRestore.0,
             initialHeaderOffset: sublineRestore.1,
@@ -2366,7 +2388,7 @@ struct LocalBookReaderView: View {
             fromConfirmedSelection: true,
             isRestoringClampedPosition: false
         )
-        confirmLocalActualReadingIfVisible()
+        confirmLocalActualReadingIfVisible(deferTimestampRefresh: selection.isActivelyScrolling)
         if !selection.isActivelyScrolling {
             scheduleProgressSave()
         }
@@ -4190,7 +4212,7 @@ struct LocalBookReaderView: View {
         )
     }
 
-    private func confirmLocalActualReadingIfVisible(eventTime: Date = Date()) {
+    private func confirmLocalActualReadingIfVisible(eventTime: Date = Date(), deferTimestampRefresh: Bool = false) {
         guard isReaderVisible, loadingError == nil, webError == nil else { return }
         if book.format == .pdf {
             guard let pdf, pdf.pageCount > 0 else { return }
@@ -4205,7 +4227,8 @@ struct LocalBookReaderView: View {
             mediaKind: "text",
             isLocal: true,
             lastReadAt: confirmedAt,
-            source: .actualReading
+            source: .actualReading,
+            skipIfSameBook: deferTimestampRefresh
         )
     }
 

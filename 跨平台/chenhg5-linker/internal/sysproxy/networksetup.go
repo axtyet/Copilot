@@ -1,6 +1,7 @@
 package sysproxy
 
 import (
+	"errors"
 	"net"
 	"strconv"
 	"strings"
@@ -79,6 +80,42 @@ func (n networkSetup) disable() error {
 		}
 	}
 	return nil
+}
+
+// disableAt turns off only the settings that point at one of servers
+// (host:port); any other proxy stays. It goes on past a failure, so one
+// service cannot keep the others on.
+func (n networkSetup) disableAt(servers ...string) error {
+	svcs, err := n.services()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, s := range svcs {
+		for _, kind := range proxyKinds {
+			on, server, err := n.read(kind, s)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if !on || !sameAny(server, servers) {
+				continue
+			}
+			if _, err := n.run("-set"+kind+"state", s, "off"); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func sameAny(server string, servers []string) bool {
+	for _, x := range servers {
+		if server == x {
+			return true
+		}
+	}
+	return false
 }
 
 // read is one proxy setting of service s: whether it is on, and its

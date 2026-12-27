@@ -77,6 +77,7 @@ public final class MTSKTextReadTV: UIView {
             guard oldValue != inlineMediaColor else { return }
             mediaButtons.compactMap { $0 as? ReaderInlineMediaButton }.forEach { $0.commentColor = inlineMediaColor }
             paragraphButtons.forEach { $0.tintColor = inlineMediaColor }
+            paragraphButtons.compactMap { $0 as? ReaderInlineMediaButton }.forEach { $0.commentColor = inlineMediaColor }
         }
     }
     private var paragraphLayer: ReaderParagraphLayer?
@@ -103,21 +104,49 @@ public final class MTSKTextReadTV: UIView {
             let glyph = (attributedString.string as NSString).rangeOfComposedCharacterSequence(at: offset - 1)
             guard let rect = MTSKCoreTextUtil.shared.rects(for: glyph, in: frameRef, viewHeight: bounds.height,
                                                           layout: laidOutLines).last else { continue }
-            let button = UIButton(type: .system)
-            button.accessibilityIdentifier = "reader.paragraph.\(mark.index)"
-            button.accessibilityLabel = String(localized: "查看第 \(mark.index + 1) 段评论")
-            button.tintColor = inlineMediaColor
-            let size = min(17, max(12, rect.height * 0.68))
-            // 宽裕时紧跟末字，满行时借用页边距，不挤动已分页的文字。
-            let edge = min(bounds.maxX + 17, (superview?.bounds.maxX ?? frame.maxX) - frame.minX)
-            let center = CGPoint(x: min(edge - size / 2, rect.maxX + 4 + size / 2), y: rect.midY)
-            let symbol = UIImage.SymbolConfiguration(pointSize: size, weight: .medium)
-            button.setImage(UIImage(systemName: "ellipsis.bubble", withConfiguration: symbol), for: .normal)
-            button.frame = CGRect(x: center.x - 19, y: center.y - 15, width: 38, height: 30)
-            button.addAction(UIAction { [weak self, weak layer] _ in
+            let open: () -> Void = { [weak self, weak layer] in
                 guard let self, let layer, layer === self.paragraphLayer else { return }
                 layer.open(mark)
-            }, for: .touchUpInside)
+            }
+            // 气泡一律按「左边缘」紧跟末字右侧，不再按中心点钳制到右页边：
+            // 旧实现满行时把 38pt 宽按钮的中心钳到页边，按钮左缘会压住最后一个标点（右下角内容挤压）。
+            // 现在多出的宽度只向右侧页边距外延，绝不回退覆盖已排版的文字。
+            let rightLimit = min(bounds.maxX + 14, (superview?.bounds.maxX ?? frame.maxX) - frame.minX + 8)
+            let trailingGap: CGFloat = 3
+            let available = max(28, rightLimit - (rect.maxX + trailingGap))
+            let button: UIButton
+            if let count = mark.count, count > 0 {
+                // 段评气泡计数上限 99：超过 99 显示「99+」，避免 6 位数字撑破行尾气泡。
+                let label = count > 99 ? "99+" : String(count)
+                let attachment = ReaderInlineMediaAttachment(paragraphCount: label)
+                let fontSize = min(20, max(12, rect.height * 0.8))
+                let layout = ReaderInlineMedia.runLayout(for: attachment, fontSize: fontSize,
+                                                         maxWidth: available, maxHeight: rect.height + 8)
+                let bubble = layout.bubbleSize
+                let countButton = ReaderInlineMediaButton(frame: CGRect(x: rect.maxX + trailingGap + layout.leadingGap,
+                                                                        y: rect.midY - bubble.height / 2 - 1,
+                                                                        width: bubble.width, height: bubble.height))
+                countButton.commentColor = inlineMediaColor
+                countButton.media = attachment
+                countButton.accessibilityIdentifier = "reader.paragraph.\(mark.index)"
+                countButton.accessibilityLabel = String(localized: "查看第 \(mark.index + 1) 段评论（\(label)条）")
+                countButton.onAction = { _ in open() }
+                button = countButton
+            } else {
+                let size = min(16, max(11, rect.height * 0.62))
+                let width = size + 12
+                let height = max(26, size + 10)
+                let icon = UIButton(type: .system)
+                icon.accessibilityIdentifier = "reader.paragraph.\(mark.index)"
+                icon.accessibilityLabel = String(localized: "查看第 \(mark.index + 1) 段评论")
+                icon.tintColor = inlineMediaColor
+                let symbol = UIImage.SymbolConfiguration(pointSize: size, weight: .medium)
+                icon.setImage(UIImage(systemName: "ellipsis.bubble", withConfiguration: symbol), for: .normal)
+                icon.frame = CGRect(x: rect.maxX + trailingGap, y: rect.midY - height / 2 - 1,
+                                    width: width, height: height)
+                icon.addAction(UIAction { _ in open() }, for: .touchUpInside)
+                button = icon
+            }
             addSubview(button)
             paragraphButtons.append(button)
         }
@@ -128,7 +157,23 @@ public final class MTSKTextReadTV: UIView {
     }
 
     private var mediaButtons: [UIView] = []
+    var activeInlineMediaCount: Int { mediaButtons.count }
+    private var reusableCommentButtons: [ReaderInlineMediaButton] = []
+    private static let maxReusableCommentButtons = 48
     private var mediaViewsByKey: [String: UIView] = [:]
+
+    private func recycleMediaView(_ view: UIView) {
+        if let button = view as? ReaderInlineMediaButton,
+           reusableCommentButtons.count < Self.maxReusableCommentButtons {
+            button.isHidden = true
+            button.media = nil
+            button.onAction = nil
+            reusableCommentButtons.append(button)
+            return
+        }
+        (view as? ReaderInlineCustomMediaView)?.stopInlineMediaPlayback()
+        view.removeFromSuperview()
+    }
     private var lastMediaString: NSAttributedString?
     private var lastMediaBounds = CGRect.zero
     private lazy var accessibleText = UIAccessibilityElement(accessibilityContainer: self)
@@ -184,7 +229,7 @@ public final class MTSKTextReadTV: UIView {
             laidOutLines = nil
             drawsLinesIndividually = false
             stopInlineMedia()
-            mediaButtons.forEach { $0.removeFromSuperview() }; mediaButtons.removeAll()
+            mediaButtons.forEach { recycleMediaView($0) }; mediaButtons.removeAll()
             mediaViewsByKey.removeAll()
             lastMediaString = nil
             layoutParagraphButtons()
@@ -322,7 +367,7 @@ public final class MTSKTextReadTV: UIView {
         if !hasInlineMedia {
             if !mediaButtons.isEmpty {
                 stopInlineMedia()
-                mediaButtons.forEach { $0.removeFromSuperview() }
+                mediaButtons.forEach { recycleMediaView($0) }
                 mediaButtons.removeAll()
                 mediaViewsByKey.removeAll()
                 updateAccessibilityElements()
@@ -337,7 +382,7 @@ public final class MTSKTextReadTV: UIView {
         lastMediaBounds = bounds
         if !sameDocument {
             stopInlineMedia()
-            mediaButtons.forEach { $0.removeFromSuperview() }
+            mediaButtons.forEach { recycleMediaView($0) }
             mediaButtons.removeAll()
             mediaViewsByKey.removeAll()
         }
@@ -375,13 +420,29 @@ public final class MTSKTextReadTV: UIView {
                     addSubview(customView)
                     mediaView = customView
                 } else {
-                    let button = ReaderInlineMediaButton(frame: rect)
-                    button.commentColor = inlineMediaColor
+                    let isPublicationMedia = media.action.hasPrefix("local-image:") || media.action.hasPrefix("local-pdf:")
+                    let button: ReaderInlineMediaButton
+                    if !isPublicationMedia, let recycled = reusableCommentButtons.popLast() {
+                        recycled.frame = rect
+                        recycled.commentColor = inlineMediaColor
+                        recycled.isHidden = false
+                        button = recycled
+                    } else {
+                        button = ReaderInlineMediaButton(frame: rect)
+                        button.commentColor = inlineMediaColor
+                        if !isPublicationMedia {
+                            addSubview(button)
+                        }
+                    }
                     button.media = media
                     button.onAction = { [weak self] script in self?.onInlineAction?(script) }
-                    let wrapped: UIView = media.action.hasPrefix("local-image:") || media.action.hasPrefix("local-pdf:")
-                        ? ReaderPublicationMediaView(bitmap: button) : button
-                    addSubview(wrapped)
+                    let wrapped: UIView
+                    if isPublicationMedia {
+                        wrapped = ReaderPublicationMediaView(bitmap: button)
+                        addSubview(wrapped)
+                    } else {
+                        wrapped = button
+                    }
                     mediaView = wrapped
                 }
                 nextViewsByKey[key] = mediaView
@@ -390,8 +451,7 @@ public final class MTSKTextReadTV: UIView {
         }
         if sameDocument {
             for stale in mediaViewsByKey.values {
-                (stale as? ReaderInlineCustomMediaView)?.stopInlineMediaPlayback()
-                stale.removeFromSuperview()
+                recycleMediaView(stale)
             }
         }
         mediaViewsByKey = nextViewsByKey

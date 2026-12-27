@@ -30,6 +30,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 import { MobileEntryEdgePeek } from "./MobileEntryEdgePeek";
+import { MobileEntryPagerContext } from "./mobile-entry-pager-context";
 import {
   getMobileEntrySwitchDirection,
   setMobileEntrySwitchDirection,
@@ -120,7 +121,7 @@ function touch(
   target: HTMLElement,
   type: "touchstart" | "touchmove" | "touchend" | "touchcancel",
   y: number,
-  x = 100,
+  x = 200,
   advanceMs = 0,
 ) {
   now += advanceMs;
@@ -129,6 +130,11 @@ function touch(
 
 beforeEach(() => {
   now = 1000;
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    writable: true,
+    value: 390,
+  });
   setMobileEntrySwitchDirection("next");
   mocks.selectEntry.mockReset();
   mocks.pages = [
@@ -171,11 +177,11 @@ describe("MobileEntryEdgePeek", () => {
   it("顶部继续下滑：跟手露出上一篇，未过阈值松手回弹且不切换", () => {
     const { root, previous } = setup();
     touch(root, "touchstart", 100);
-    touch(root, "touchmove", 130, 100, 100);
+    touch(root, "touchmove", 130, 200, 100);
     expect(previous.style.getPropertyValue("--peek-offset")).toBe("30px");
     expect(previous.textContent).not.toContain("entry.peek_release");
 
-    touch(root, "touchend", 130, 100, 30);
+    touch(root, "touchend", 130, 200, 30);
     expect(previous.style.getPropertyValue("--peek-offset")).toBe("0px");
     expect(mocks.selectEntry).not.toHaveBeenCalled();
   });
@@ -183,11 +189,11 @@ describe("MobileEntryEdgePeek", () => {
   it("顶部滑过阈值显示松手切换，松手切到上一篇", () => {
     const { root, previous } = setup();
     touch(root, "touchstart", 100);
-    touch(root, "touchmove", 160, 100, 100);
+    touch(root, "touchmove", 160, 200, 100);
     expect(previous.style.getPropertyValue("--peek-offset")).toBe("60px");
     expect(previous.textContent).toContain("entry.peek_release");
 
-    touch(root, "touchend", 160, 100, 30);
+    touch(root, "touchend", 160, 200, 30);
     expect(mocks.selectEntry).toHaveBeenCalledTimes(1);
     expect(mocks.selectEntry).toHaveBeenCalledWith("a");
     expect(getMobileEntrySwitchDirection()).toBe("previous");
@@ -203,11 +209,11 @@ describe("MobileEntryEdgePeek", () => {
       clientHeight: 500,
     });
     touch(root, "touchstart", 500);
-    touch(root, "touchmove", 440, 100, 100);
+    touch(root, "touchmove", 440, 200, 100);
     expect(next.style.getPropertyValue("--peek-offset")).toBe("60px");
     expect(next.textContent).toContain("entry.peek_release");
 
-    touch(root, "touchend", 440, 100, 30);
+    touch(root, "touchend", 440, 200, 30);
     expect(mocks.selectEntry).toHaveBeenCalledWith("c");
     expect(getMobileEntrySwitchDirection()).toBe("next");
   });
@@ -215,19 +221,19 @@ describe("MobileEntryEdgePeek", () => {
   it("快速轻扫：位移未满阈值但速度够快也能切换", () => {
     const { root, previous } = setup();
     touch(root, "touchstart", 100);
-    touch(root, "touchmove", 128, 100, 20);
+    touch(root, "touchmove", 128, 200, 20);
     expect(previous.textContent).toContain("entry.peek_release");
-    touch(root, "touchend", 128, 100, 10);
+    touch(root, "touchend", 128, 200, 10);
     expect(mocks.selectEntry).toHaveBeenCalledWith("a");
   });
 
   it("不在顶部时下滑只是列表滚动，不触发上一篇预览", () => {
     const { root, previous } = setup({ scrollTop: 120 });
     touch(root, "touchstart", 100);
-    touch(root, "touchmove", 180, 100, 100);
+    touch(root, "touchmove", 180, 200, 100);
     expect(previous.textContent).not.toContain("entry.peek_release");
     expect(previous.style.getPropertyValue("--peek-offset")).toBe("");
-    touch(root, "touchend", 180, 100, 30);
+    touch(root, "touchend", 180, 200, 30);
     expect(mocks.selectEntry).not.toHaveBeenCalled();
   });
 
@@ -235,42 +241,42 @@ describe("MobileEntryEdgePeek", () => {
     const { root, scroller, previous } = setup({ scrollTop: 120 });
     touch(root, "touchstart", 100);
     // 还在往下滚：不接管
-    touch(root, "touchmove", 200, 100, 100);
+    touch(root, "touchmove", 200, 200, 100);
     expect(previous.style.getPropertyValue("--peek-offset")).toBe("");
 
     // 模拟到达顶部后再继续往下拖 20px（先补 8px 接管余量）
     setScrollerMetrics(scroller, { scrollTop: 0, scrollHeight: 1000, clientHeight: 500 });
-    touch(root, "touchmove", 200, 100, 50); // 首次到达边缘：锚点定在 200
-    touch(root, "touchmove", 220, 100, 50);
+    touch(root, "touchmove", 200, 200, 50); // 首次到达边缘：锚点定在 200
+    touch(root, "touchmove", 220, 200, 50);
     expect(previous.style.getPropertyValue("--peek-offset")).toBe("20px");
-    touch(root, "touchend", 220, 100, 30);
+    touch(root, "touchend", 220, 200, 30);
     expect(mocks.selectEntry).not.toHaveBeenCalled();
   });
 
   it("手势被取消或中途离开边界时回弹且不切换", () => {
     const { root, scroller, previous } = setup();
     touch(root, "touchstart", 100);
-    touch(root, "touchmove", 160, 100, 100);
+    touch(root, "touchmove", 160, 200, 100);
     expect(previous.textContent).toContain("entry.peek_release");
-    touch(root, "touchcancel", 160, 100, 10);
+    touch(root, "touchcancel", 160, 200, 10);
     expect(previous.style.getPropertyValue("--peek-offset")).toBe("0px");
     expect(mocks.selectEntry).not.toHaveBeenCalled();
 
     touch(root, "touchstart", 100);
-    touch(root, "touchmove", 160, 100, 100);
+    touch(root, "touchmove", 160, 200, 100);
     setScrollerMetrics(scroller, { scrollTop: 50, scrollHeight: 1000, clientHeight: 500 });
     fireEvent.scroll(scroller);
     expect(previous.style.getPropertyValue("--peek-offset")).toBe("0px");
-    touch(root, "touchend", 160, 100, 30);
+    touch(root, "touchend", 160, 200, 30);
     expect(mocks.selectEntry).not.toHaveBeenCalled();
   });
 
   it("长按选字与横向手势不抢正文交互", () => {
     const { root, previous } = setup();
     touch(root, "touchstart", 100);
-    touch(root, "touchmove", 140, 100, 500);
+    touch(root, "touchmove", 140, 200, 500);
     expect(previous.style.getPropertyValue("--peek-offset")).toBe("");
-    touch(root, "touchend", 140, 100, 20);
+    touch(root, "touchend", 140, 200, 20);
 
     touch(root, "touchstart", 100);
     touch(root, "touchmove", 110, 150, 100);
@@ -285,16 +291,16 @@ describe("MobileEntryEdgePeek", () => {
     overlay.setAttribute("data-overlay", "");
     root.appendChild(overlay);
     touch(overlay, "touchstart", 100);
-    touch(overlay, "touchmove", 170, 100, 100);
+    touch(overlay, "touchmove", 170, 200, 100);
     expect(previous.style.getPropertyValue("--peek-offset")).toBe("");
-    touch(overlay, "touchend", 170, 100, 20);
+    touch(overlay, "touchend", 170, 200, 20);
 
     const input = document.createElement("input");
     root.appendChild(input);
     touch(input, "touchstart", 100);
-    touch(input, "touchmove", 170, 100, 100);
+    touch(input, "touchmove", 170, 200, 100);
     expect(previous.style.getPropertyValue("--peek-offset")).toBe("");
-    touch(input, "touchend", 170, 100, 20);
+    touch(input, "touchend", 170, 200, 20);
     expect(mocks.selectEntry).not.toHaveBeenCalled();
   });
 
@@ -308,5 +314,67 @@ describe("MobileEntryEdgePeek", () => {
     const { container } = render(<Harness entryId="a" />);
     expect(container.querySelector('[data-entry-peek-panel="previous"]')).toBeNull();
     expect(container.querySelector('[data-entry-peek-panel="next"]')).not.toBeNull();
+  });
+
+  it("外层有滑动 pager 时松手切换交给 requestSiblingSwitch，不直接 selectEntry", () => {
+    const requestSiblingSwitch = vi.fn(() => true);
+    const { container } = render(
+      <MobileEntryPagerContext.Provider value={{ requestSiblingSwitch }}>
+        <Harness />
+      </MobileEntryPagerContext.Provider>,
+    );
+    const root = screen.getByTestId("root");
+    const peek = container.querySelector<HTMLElement>(
+      '[data-entry-peek-panel="previous"]',
+    )!;
+    touch(root, "touchstart", 100);
+    touch(root, "touchmove", 160, 200, 100);
+    expect(peek.textContent).toContain("entry.peek_release");
+
+    touch(root, "touchend", 160, 200, 30);
+    expect(requestSiblingSwitch).toHaveBeenCalledTimes(1);
+    expect(requestSiblingSwitch).toHaveBeenCalledWith("previous");
+    expect(mocks.selectEntry).not.toHaveBeenCalled();
+    expect(getMobileEntrySwitchDirection()).toBe("next");
+    expect(peek.style.getPropertyValue("--peek-offset")).toBe("0px");
+  });
+
+  it("pager 未接管（返回 false）时回退旧的切换路径", () => {
+    const requestSiblingSwitch = vi.fn(() => false);
+    const { container } = render(
+      <MobileEntryPagerContext.Provider value={{ requestSiblingSwitch }}>
+        <Harness />
+      </MobileEntryPagerContext.Provider>,
+    );
+    const root = screen.getByTestId("root");
+    const peek = container.querySelector<HTMLElement>(
+      '[data-entry-peek-panel="previous"]',
+    )!;
+    touch(root, "touchstart", 100);
+    touch(root, "touchmove", 160, 200, 100);
+    expect(peek.textContent).toContain("entry.peek_release");
+    touch(root, "touchend", 160, 200, 30);
+    expect(requestSiblingSwitch).toHaveBeenCalledWith("previous");
+    expect(mocks.selectEntry).toHaveBeenCalledWith("a");
+    expect(getMobileEntrySwitchDirection()).toBe("previous");
+  });
+
+  it("只有右 85% 区起手才触发页边预览；左 15% 区起手不接管、不切换", () => {
+    const { root, previous } = setup();
+
+    // 左区 x=58（< 390*0.15=58.5）：下滑不露出预览、松手不切换
+    touch(root, "touchstart", 100, 58);
+    touch(root, "touchmove", 160, 58, 100);
+    expect(previous.style.getPropertyValue("--peek-offset")).toBe("");
+    touch(root, "touchend", 160, 58, 30);
+    expect(mocks.selectEntry).not.toHaveBeenCalled();
+
+    // 右区边界 x=58.5（>= 58.5）：正常跟手并松手切换（方向语义不变：顶部下拉=上一篇）
+    touch(root, "touchstart", 100, 58.5);
+    touch(root, "touchmove", 160, 58.5, 100);
+    expect(previous.style.getPropertyValue("--peek-offset")).not.toBe("");
+    expect(previous.textContent).toContain("entry.peek_release");
+    touch(root, "touchend", 160, 58.5, 30);
+    expect(mocks.selectEntry).toHaveBeenCalledWith("a");
   });
 });

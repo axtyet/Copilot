@@ -11,10 +11,10 @@ package mock
 
 import (
 	context "context"
-	plugin "krss/backend/internal/plugin"
 	service "krss/backend/internal/service"
 	reflect "reflect"
 
+	plugin "github.com/kue02/krss/sdk/plugin"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -126,4 +126,56 @@ func (m *MockReadabilityService) WithPlugins(registry *plugin.Registry) service.
 func (mr *MockReadabilityServiceMockRecorder) WithPlugins(registry any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithPlugins", reflect.TypeOf((*MockReadabilityService)(nil).WithPlugins), registry)
+}
+
+// WithReplaceGate mocks base method.
+func (m *MockReadabilityService) WithReplaceGate(gate service.ReplaceGate) service.ReadabilityService {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithReplaceGate", gate)
+	ret0, _ := ret[0].(service.ReadabilityService)
+	return ret0
+}
+
+// WithReplaceGate indicates an expected call of WithReplaceGate.
+func (mr *MockReadabilityServiceMockRecorder) WithReplaceGate(gate any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithReplaceGate", reflect.TypeOf((*MockReadabilityService)(nil).WithReplaceGate), gate)
+}
+
+// MockReplaceGate is a mock of ReplaceGate interface.
+type MockReplaceGate struct {
+	ctrl     *gomock.Controller
+	recorder *MockReplaceGateMockRecorder
+	isgomock struct{}
+}
+
+// MockReplaceGateMockRecorder is the mock recorder for MockReplaceGate.
+type MockReplaceGateMockRecorder struct {
+	mock *MockReplaceGate
+}
+
+// NewMockReplaceGate creates a new mock instance.
+func NewMockReplaceGate(ctrl *gomock.Controller) *MockReplaceGate {
+	mock := &MockReplaceGate{ctrl: ctrl}
+	mock.recorder = &MockReplaceGateMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockReplaceGate) EXPECT() *MockReplaceGateMockRecorder {
+	return m.recorder
+}
+
+// ReplaceGranted mocks base method.
+func (m *MockReplaceGate) ReplaceGranted(ctx context.Context, pluginID, target string) bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReplaceGranted", ctx, pluginID, target)
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// ReplaceGranted indicates an expected call of ReplaceGranted.
+func (mr *MockReplaceGateMockRecorder) ReplaceGranted(ctx, pluginID, target any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReplaceGranted", reflect.TypeOf((*MockReplaceGate)(nil).ReplaceGranted), ctx, pluginID, target)
 }

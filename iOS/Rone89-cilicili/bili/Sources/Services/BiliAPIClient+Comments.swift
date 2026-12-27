@@ -1,5 +1,6 @@
 import Foundation
 import QuartzCore
+import os
 
 struct DynamicCommentImage: Encodable, Equatable, Sendable {
     let imageURL: String
@@ -1142,14 +1143,22 @@ extension BiliAPIClient {
             path: path, body: body, referer: referer, cookieHeader: context.cookieHeader, retryPolicy: retryPolicy)
         BiliCommentFirstPageCache.shared.invalidate(oid: normalizedOID, type: type)
     }
-    func fetchComments(aid: Int, cursor: String = "", sort: CommentSort = .hot, cookieHeader: String? = nil)
+    func fetchComments(aid: Int, cursor: String = "", sort: CommentSort = .hot, cookieHeader: String? = nil,
+        cursorSource: CommentPageSource? = nil)
         async throws -> CommentPage
-    { try await fetchComments(oid: String(aid), type: 1, cursor: cursor, sort: sort, cookieHeader: cookieHeader) }
+    {
+        try await fetchComments(
+            oid: String(aid), type: 1, cursor: cursor, sort: sort, cookieHeader: cookieHeader, cursorSource: cursorSource)
+    }
     func fetchComments(oid: String, type: Int, cursor: String = "", sort: CommentSort = .hot,
-        cookieHeader: String? = nil) async throws -> CommentPage {
+        cookieHeader: String? = nil, cursorSource: CommentPageSource? = nil) async throws -> CommentPage {
         let startedAt = CACurrentMediaTime()
         let isPagination = !cursor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if !Self.skipsCommentsGrpcChannel, cookieHeader == nil, let oidNumber = Int(oid), oidNumber > 0,
+        let paginationSource = isPagination ? cursorSource : nil
+        // A Web cursor belongs to the Web endpoint even if the first page
+        // reached it through the gRPC fallback.
+        if paginationSource != .web, !Self.skipsCommentsGrpcChannel, cookieHeader == nil,
+            let oidNumber = Int(oid), oidNumber > 0,
             await canUseCommentsGrpcChannel() {
             var lastGrpcError: Error?
             for attempt in 0..<2 {
@@ -1158,7 +1167,7 @@ extension BiliAPIClient {
                     Self.logCommentChannel(
                         oid: oid,
                         message: "commentSource=grpc items=\(page.replies?.count ?? 0) cursor=\(cursor.isEmpty ? "-" : "set") attempt=\(attempt + 1) ms=\(Int((CACurrentMediaTime() - startedAt) * 1000))")
-                    return page
+                    return page.withSource(.grpc)
                 } catch {
                     if Self.isCommentRequestCancellation(error) { throw CancellationError() }
                     lastGrpcError = error
@@ -1173,6 +1182,9 @@ extension BiliAPIClient {
                 }
             }
             if isPagination, let lastGrpcError { throw lastGrpcError }
+        }
+        if paginationSource == .grpc {
+            throw BiliAPIError.api(code: -1, message: "评论登录状态已变化，请刷新后重试")
         }
         let pagination =
             cursor.isEmpty
@@ -1195,7 +1207,7 @@ extension BiliAPIClient {
         Self.logCommentChannel(
             oid: oid,
             message: "commentSource=web items=\(page.replies?.count ?? 0) cursor=\(cursor.isEmpty ? "-" : "set") ms=\(Int((CACurrentMediaTime() - startedAt) * 1000))")
-        return page
+        return page.withSource(.web)
     }
     private static func logCommentChannel(oid: String, message: String) {
         PlayerMetricsLog.record(.manifestStage, metricsID: "comments-\(oid)", message: message)
@@ -1261,7 +1273,8 @@ extension BiliAPIClient {
     }
     private func resolvedCommentCookieHeader(_ cookieHeader: String?) async -> String {
         if let cookieHeader { return cookieHeader }
-        return await interactionRequestContext().cookieHeader
+        let context = await transportRequestContext(purpose: .interaction)
+        return context.guestModeEnabled ? context.anonymousCookieHeader : context.cookieHeader
     }
     // MARK: - Danmaku
     nonisolated static func parseDanmakuXML(_ data: Data, context: DanmakuXMLParseContext) async throws -> [DanmakuItem]
@@ -1289,7 +1302,7 @@ extension BiliAPIClient {
         danmakuErrorMessages[code] ?? (fallback.isEmpty ? "发送弹幕失败（错误码 \(code)）" : fallback)
     }
     func danmakuRequestContext() async -> DanmakuRequestContext {
-        let snapshot = await requestSnapshot()
+        let snapshot = requestSnapshot()
         return DanmakuRequestContext(commentURL: commentURL, apiURL: baseURL,
             guestModeCookieHeader: snapshot.guestModeEnabled ? snapshot.anonymousCookieHeader : nil)
     }
@@ -1335,15 +1348,15 @@ extension BiliAPIClient {
                         items: cached,
                         isClosedByOwner: await DanmakuResourceCache.shared.isDanmakuClosedByOwner(for: cid))
                 }
-                let context = await danmakuRequestContext()
-                var request = try await makeRequest(base: context.apiURL, path: "/x/v2/dm/web/seg.so",
+                let context = await self.danmakuRequestContext()
+                var request = try await self.makeRequest(base: context.apiURL, path: "/x/v2/dm/web/seg.so",
                     query: ["type": "1", "oid": String(cid), "segment_index": String(normalizedSegmentIndex)],
                     referer: "https://www.bilibili.com", userAgent: Self.webUserAgent,
                     cookieHeader: context.guestModeCookieHeader, cachePolicy: .returnCacheDataElseLoad)
                 request.networkServiceType = .responsiveData
                 request.timeoutInterval = 8
                 request.setValue("application/octet-stream,*/*", forHTTPHeaderField: "Accept")
-                let (data, response) = try await fetchDanmakuData(for: request, priority: priority)
+                let (data, response) = try await self.fetchDanmakuData(for: request, priority: priority)
                 guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode)
                 else {
                     throw BiliAPIError.emptyData
@@ -1439,6 +1452,13 @@ extension BiliAPIClient {
                 "source": "web_normal", "ga": "1",
             ], cookieHeader: context.cookieHeader, retryPolicy: .idempotentMutation)
     }
+    private nonisolated struct DynamicThumbRequestBody: Encodable {
+        let dynIDStr: String
+        let up: Int
+        enum CodingKeys: String, CodingKey {
+            case dynIDStr = "dyn_id_str", up
+        }
+    }
     func setDynamicLike(dynamicID: String, liked: Bool) async throws {
         guard let normalizedID = dynamicID.trimmedNil else { throw BiliAPIError.missingPayload }
         let (csrf, context) = try await requireInteractionCSRF()
@@ -1446,7 +1466,8 @@ extension BiliAPIClient {
             referer: "https://t.bilibili.com/\(normalizedID)", cookieHeader: context.cookieHeader)
         request.httpMethod = "POST"
         request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["dyn_id_str": normalizedID, "up": liked ? 1 : 2])
+        request.httpBody = try JSONEncoder().encode(
+            DynamicThumbRequestBody(dynIDStr: normalizedID, up: liked ? 1 : 2))
         let (data, _) = try await data(
             for: request, priority: URLSessionTask.highPriority, retryPolicy: .idempotentMutation)
         guard !data.isEmpty else { throw BiliAPIError.emptyData }
@@ -1564,34 +1585,40 @@ extension BiliAPIClient {
     }
 }
 
-private nonisolated final class PinnedLotteryDynamicVerdictCache: @unchecked Sendable {
+private nonisolated final class PinnedLotteryDynamicVerdictCache: Sendable {
     static let shared = PinnedLotteryDynamicVerdictCache()
     private static let maxEntries = 256
-    private let lock = NSLock()
-    private var verdictByDynamicID: [String: Bool] = [:]
-    private var verdictByShortURL: [String: Bool] = [:]
+    private struct State: Sendable {
+        var verdictByDynamicID: [String: Bool] = [:]
+        var verdictByShortURL: [String: Bool] = [:]
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
     func dynamicVerdict(for id: String) -> Bool? {
-        lock.withLock { verdictByDynamicID[id] }
+        state.withLock { $0.verdictByDynamicID[id] }
     }
     func setDynamicVerdict(_ verdict: Bool, for id: String) {
-        lock.withLock {
-            if verdictByDynamicID.count >= Self.maxEntries { verdictByDynamicID.removeAll(keepingCapacity: true) }
-            verdictByDynamicID[id] = verdict
+        state.withLock { s in
+            if s.verdictByDynamicID.count >= Self.maxEntries {
+                s.verdictByDynamicID.removeAll(keepingCapacity: true)
+            }
+            s.verdictByDynamicID[id] = verdict
         }
     }
     func shortURLVerdict(for urlString: String) -> Bool? {
-        lock.withLock { verdictByShortURL[urlString] }
+        state.withLock { $0.verdictByShortURL[urlString] }
     }
     func setShortURLVerdict(_ verdict: Bool, for urlString: String) {
-        lock.withLock {
-            if verdictByShortURL.count >= Self.maxEntries { verdictByShortURL.removeAll(keepingCapacity: true) }
-            verdictByShortURL[urlString] = verdict
+        state.withLock { s in
+            if s.verdictByShortURL.count >= Self.maxEntries {
+                s.verdictByShortURL.removeAll(keepingCapacity: true)
+            }
+            s.verdictByShortURL[urlString] = verdict
         }
     }
     func reset() {
-        lock.withLock {
-            verdictByDynamicID.removeAll()
-            verdictByShortURL.removeAll()
+        state.withLock { s in
+            s.verdictByDynamicID.removeAll()
+            s.verdictByShortURL.removeAll()
         }
     }
 }

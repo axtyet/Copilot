@@ -87,7 +87,7 @@ enum DrawerMenuItem: Identifiable, Hashable {
         case .readingStats: return "chart.bar"
         case .cacheManagement: return "externaldrive.badge.timemachine"
         case .themeManager: return "paintpalette"
-        case .lanReading: return "desktopcomputer"
+        case .lanReading: return "antenna.radiowaves.left.and.right"
         case .wifiTransfer: return "wifi"
         }
     }
@@ -151,15 +151,19 @@ struct DrawerSidebar: View {
     }
 
     var body: some View {
-        Group {
-            switch DrawerSidebarAppearanceKind.active {
-            case .classic: classicBody
-            case .ink: inkBody
-            case .dengxia: dengxiaBody
-            case .yelan: yelanBody
-            }
+        drawerSurfaceBackground(drawerBody)
+            .onReceive(PremiumGate.observedAccess(for: .lanReading)) { allowsLANReading = $0 }
+    }
+
+    /// 各主题只负责菜单内容与排版；抽屉表面材质由 `drawerSurfaceBackground()` 统一声明。
+    @ViewBuilder
+    private var drawerBody: some View {
+        switch DrawerSidebarAppearanceKind.active {
+        case .classic: classicBody
+        case .ink: inkBody
+        case .dengxia: dengxiaBody
+        case .yelan: yelanBody
         }
-        .onReceive(PremiumGate.observedAccess(for: .lanReading)) { allowsLANReading = $0 }
     }
 
     func showsProBadge(for item: DrawerMenuItem) -> Bool {
@@ -223,9 +227,6 @@ struct DrawerSidebar: View {
             .padding(.trailing, 10)
             .padding(.top, max(0, topSpacerHeight - 44))
         }
-        // 经典主题保持原有香色配色：不透明深色抽屉底，与原有配色一致。
-        .background(XiangseStyle.drawerBackground)
-        .ignoresSafeArea()
     }
 
     private func row(for item: DrawerMenuItem) -> some View {
@@ -278,20 +279,20 @@ struct DrawerSidebar: View {
                                 ForEach(Array(group.items.enumerated()), id: \.element.id) { index, item in
                                     inkRow(for: item)
                                     if index < group.items.count - 1 {
+                                        // 行分隔线取主题色板 `inkDrawerHairline`（纸墨原效果为 7% 白）。
                                         Rectangle()
-                                            .fill(InkPaper.hairline)
+                                            .fill(InkPaper.drawerHairline)
                                             .frame(height: 0.5)
                                             .padding(.leading, AppSpacing.small + 2)
                                     }
                                 }
                             }
-                            // 浅色玻璃上沿用纸墨的「纸面卡片」：半透明白纸底 + 发丝描边，
-                            // 不再用深色墨底（整块抽屉跟随 App 的浅色纸面 + 液态玻璃，和旧版协调）。
-                            .background(InkPaper.surface.opacity(0.55))
+                            // 沿用纸墨原来的「卡片」：6% 暖白半透明底 + 5% 白描边，与深色渐变底一致。
+                            .background(InkPaper.drawerCard)
                             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(InkPaper.hairline, lineWidth: 0.5)
+                                    .stroke(InkPaper.drawerStroke, lineWidth: 0.5)
                             )
                             .padding(.horizontal, AppSpacing.small + 2)
                             // 视差：越靠下的组跟手越慢，拉出时有层次地滑入。
@@ -304,17 +305,15 @@ struct DrawerSidebar: View {
                 .accessibilityIdentifier("drawer.menu.scroll")
             }
 
+            // 编辑入口：只画暖白图标（落在深色抽屉底上），不垫圆形底或描边，点击热区保持 44pt。
             DrawerMenuEditButton(
                 foreground: InkPaper.drawerText,
-                fill: InkPaper.drawerCard,
+                fill: .clear,
                 action: onEditMenu
             )
             .padding(.trailing, AppSpacing.small + 12)
             .padding(.top, max(0, topSpacerHeight - 44))
         }
-        // 纸墨抽屉：整片液态玻璃透出后面的浅色书架（灯下透出山水纸底）；经典主题仍用原香色深底。
-        .drawerGlassBackground()
-        .ignoresSafeArea()
     }
 
     private func inkRow(for item: DrawerMenuItem) -> some View {
@@ -323,8 +322,8 @@ struct DrawerSidebar: View {
             HStack(spacing: AppSpacing.small) {
                 Text(title(for: item))
                     .appFont(size: 18, weight: checked ? .semibold : .regular)
-                    // 浅色玻璃底上用墨色文字，跟随深浅色自动适配。
-                    .foregroundStyle(InkPaper.ink.opacity(checked ? 1 : 0.88))
+                    // 抽屉文字取主题色板 `inkDrawerText`（纸墨原效果为暖白 #F2EDE6）。
+                    .foregroundStyle(InkPaper.drawerText.opacity(checked ? 1 : 0.88))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
@@ -353,13 +352,16 @@ struct DrawerSidebar: View {
         .accessibilityAddTraits(checked ? .isSelected : [])
     }
 
-    var topSpacerHeight: CGFloat {
+    var topSafeAreaInset: CGFloat {
         #if canImport(UIKit)
-        let safeAreaTop = WindowMetrics.currentSafeAreaInsetsIfAvailable?.top ?? 20
-        return safeAreaTop + AppControlMetrics.homeBarHeight
+        WindowMetrics.currentSafeAreaInsetsIfAvailable?.top ?? 20
         #else
-        return 20 + AppControlMetrics.homeBarHeight
+        20
         #endif
+    }
+
+    var topSpacerHeight: CGFloat {
+        topSafeAreaInset + AppControlMetrics.homeBarHeight
     }
 
     func isChecked(_ item: DrawerMenuItem) -> Bool {
@@ -379,7 +381,42 @@ struct DrawerSidebar: View {
     }
 }
 
-/// 右上角编辑入口：系统图标按钮，四套主题只传入各自的前景色与圆形底色。
+// MARK: - 抽屉表面材质
+
+extension DrawerSidebar {
+    /// 抽屉表面材质（唯一声明处）；四份主题 body 只负责菜单内容与排版，不再各自写背景。
+    ///
+    /// - 经典香色：不透明深色实底；
+    /// - 纸墨：不透明墨色渐变（上暖下深）叠左上朱砂柔光；
+    /// - 灯下 / 夜阑：液态玻璃，采样背后固定的纸面 / 山水底图。
+    ///
+    /// 玻璃材质依赖背后是干净底图：推挤页面的投影已由 `InkDrawerPushEffect` 裁掉朝向抽屉的一侧，
+    /// 这里不要再在抽屉内部加不透明遮罩，否则会重新挡出接缝。
+    @ViewBuilder
+    func drawerSurfaceBackground<Content: View>(_ content: Content) -> some View {
+        switch DrawerSidebarAppearanceKind.active {
+        case .classic:
+            content.background(XiangseStyle.drawerBackground)
+                .ignoresSafeArea()
+        case .ink:
+            content.background {
+                ZStack {
+                    LinearGradient(colors: [InkPaper.drawerTop, InkPaper.drawerBottom],
+                                   startPoint: .top, endPoint: .bottom)
+                    RadialGradient(colors: [InkPaper.accent.opacity(0.16), .clear],
+                                   center: .topLeading, startRadius: 0, endRadius: 360)
+                }
+                .ignoresSafeArea()
+            }
+            .ignoresSafeArea()
+        case .dengxia, .yelan:
+            content.drawerGlassBackground()
+                .ignoresSafeArea()
+        }
+    }
+}
+
+/// 右上角编辑入口：系统图标按钮，各主题只传入前景色与圆形底色；底色传 `.clear` 时只显示图标。
 struct DrawerMenuEditButton: View {
     let foreground: Color
     let fill: Color
@@ -417,7 +454,7 @@ private struct DrawerRowButtonStyle: ButtonStyle {
 private struct InkDrawerRowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(Color.primary.opacity(configuration.isPressed ? 0.07 : 0))
+            .background(Color.white.opacity(configuration.isPressed ? 0.09 : 0))
             .animation(configuration.isPressed ? nil : .spring(response: 0.3, dampingFraction: 0.85),
                        value: configuration.isPressed)
     }

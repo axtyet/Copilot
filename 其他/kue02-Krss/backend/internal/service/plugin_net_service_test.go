@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"krss/backend/internal/plugin"
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/service"
 	"krss/backend/pkg/network"
 )
@@ -31,8 +31,30 @@ func (p netPlugin) FetchClassifiers() []plugin.FetchClassifier { return nil }
 // newNetRegistry 造一个只注册了一个插件的注册表；enabled 控制启停。
 func newNetRegistry(t *testing.T, id string, permissions []string, enabled bool) *plugin.Registry {
 	t.Helper()
+	return newNetRegistryWithHosts(t, id, permissions, enabled, nil)
+}
+
+// newNetRegistryWithHosts 同上，但插件 manifest 声明 network.hosts（空 = 不能代抓）。
+func newNetRegistryWithHosts(t *testing.T, id string, permissions []string, enabled bool, hosts []string) *plugin.Registry {
+	t.Helper()
 	r := plugin.NewRegistry()
-	require.NoError(t, r.Register(netPlugin{meta: plugin.Meta{ID: id, Name: id, Permissions: permissions}}))
+	meta := plugin.Meta{ID: id, Name: id, Permissions: permissions}
+	if hosts != nil {
+		meta.Network = &plugin.NetworkConfig{Hosts: hosts}
+	}
+	require.NoError(t, r.Register(netPlugin{meta: meta}))
+	if !enabled {
+		require.True(t, r.SetEnabled(id, false))
+	}
+	return r
+}
+
+// newNetRegistryWithNetwork 同上，但直接给整段 manifest network 配置（hosts / requestHeaders）。
+func newNetRegistryWithNetwork(t *testing.T, id string, permissions []string, enabled bool, netCfg *plugin.NetworkConfig) *plugin.Registry {
+	t.Helper()
+	r := plugin.NewRegistry()
+	meta := plugin.Meta{ID: id, Name: id, Permissions: permissions, Network: netCfg}
+	require.NoError(t, r.Register(netPlugin{meta: meta}))
 	if !enabled {
 		require.True(t, r.SetEnabled(id, false))
 	}
@@ -62,10 +84,74 @@ func TestPluginNet_Fetch_PluginDisabled(t *testing.T) {
 }
 
 func TestPluginNet_Fetch_HostNotAllowed(t *testing.T) {
-	// 白名单外 host：在发请求前就被拒（allowPrivate=true 也一样，因为白名单是独立一层）。
-	r := newNetRegistry(t, "comments", []string{plugin.PermissionNetwork}, true)
+	// manifest 声明的主机之外：在发请求前就被拒（allowPrivate=true 也一样，因为允许集是独立一层）。
+	r := newNetRegistryWithHosts(t, "comments", []string{plugin.PermissionNetwork}, true, []string{"bilibili.com"})
 	svc := service.NewPluginNetService(r, service.WithPluginNetAllowPrivate(true))
 	_, err := svc.Fetch(context.Background(), "comments", service.PluginNetRequest{URL: "https://example.org/x"})
+	require.ErrorIs(t, err, service.ErrInvalid)
+}
+
+// 插件 manifest 声明的 network.hosts 就是生产允许集（不装 WithPluginNetHosts 也能放行）。
+func TestPluginNet_Fetch_ManifestHostsAllowed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+
+	r := newNetRegistryWithHosts(t, "comments", []string{plugin.PermissionNetwork}, true, []string{"127.0.0.1"})
+	svc := service.NewPluginNetService(r, service.WithPluginNetAllowPrivate(true))
+	resp, err := svc.Fetch(context.Background(), "comments", service.PluginNetRequest{URL: srv.URL + "/x"})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.Status)
+}
+
+// hosts 里的 "*" = 任意主机：给实例地址由用户填写的插件（Bark、自建 RSSHub）。
+func TestPluginNet_Fetch_WildcardHostAllowsAny(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+
+	r := newNetRegistryWithHosts(t, "bark", []string{plugin.PermissionNetwork}, true, []string{"*"})
+	svc := service.NewPluginNetService(r, service.WithPluginNetAllowPrivate(true))
+	resp, err := svc.Fetch(context.Background(), "bark", service.PluginNetRequest{URL: srv.URL + "/push"})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.Status)
+}
+
+// manifest 没声明 network.hosts（或为空）⇒ 明确报「不能代抓」，不是静默失败。
+func TestPluginNet_Fetch_HostsRequired(t *testing.T) {
+	r := newNetRegistry(t, "comments", []string{plugin.PermissionNetwork}, true)
+	svc := service.NewPluginNetService(r, service.WithPluginNetAllowPrivate(true))
+	_, err := svc.Fetch(context.Background(), "comments", service.PluginNetRequest{URL: "https://api.bilibili.com/x"})
+	require.ErrorIs(t, err, service.ErrPluginNetHostsRequired)
+
+	r = newNetRegistryWithHosts(t, "comments", []string{plugin.PermissionNetwork}, true, []string{})
+	svc = service.NewPluginNetService(r, service.WithPluginNetAllowPrivate(true))
+	_, err = svc.Fetch(context.Background(), "comments", service.PluginNetRequest{URL: "https://api.bilibili.com/x"})
+	require.ErrorIs(t, err, service.ErrPluginNetHostsRequired)
+}
+
+// 重定向跳到 manifest 未声明的主机：必须拒绝（即使 IP 相同，主机名不在允许集里）。
+func TestPluginNet_Fetch_RedirectToUndeclaredHost(t *testing.T) {
+	var targetURL string
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, "evil")
+	}))
+	defer evil.Close()
+	targetURL = strings.Replace(evil.URL, "127.0.0.1", "localhost", 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetURL+"/evil", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	r := newNetRegistryWithHosts(t, "comments", []string{plugin.PermissionNetwork}, true, []string{"127.0.0.1"})
+	svc := service.NewPluginNetService(r, service.WithPluginNetAllowPrivate(true))
+	_, err := svc.Fetch(context.Background(), "comments", service.PluginNetRequest{URL: srv.URL + "/x"})
 	require.ErrorIs(t, err, service.ErrInvalid)
 }
 

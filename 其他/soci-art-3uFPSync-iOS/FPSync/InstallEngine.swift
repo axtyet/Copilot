@@ -65,6 +65,32 @@ enum InstallEvent {
 }
 
 enum InstallEngine {
+    enum AuthProvider: String {
+        case threeU = "threeu"
+        case i4 = "i4"
+
+        var personalizeTarget: SINFProcessor.Target {
+            switch self {
+            case .threeU: return .c1f2
+            case .i4: return .a775
+            }
+        }
+
+        var bundledLocalDevVPNResource: String {
+            switch self {
+            case .threeU: return "LocalDevVPN_1.3.0.c1f2"
+            case .i4: return "LocalDevVPN_1.3.0.a775"
+            }
+        }
+
+        var displayName: String {
+            switch self {
+            case .threeU: return "3uTools"
+            case .i4: return "i4"
+            }
+        }
+    }
+
     struct Configuration {
         let pairingData: Data
         let pairingKind: PairingKind
@@ -72,6 +98,8 @@ enum InstallEngine {
         let lockdownPort: UInt16
         let remotePairingPort: UInt16
         var skipAuthorization: Bool = false
+        /// Authorization service: 3uTools/c1f2 or i4/a775.
+        var authProvider: AuthProvider = .threeU
         /// Optional FairPlay credential that originally wrapped the SINF `priv`
         /// record; used only when the target c1f2 credential cannot decrypt it.
         var sourceCredentialHex: String? = nil

@@ -178,6 +178,7 @@ describe("AboutSettings", () => {
       new ApiError(
         "update check rate limited",
         429,
+        undefined,
         "2099-12-26T11:30:00Z",
       ),
     );
@@ -204,6 +205,7 @@ describe("AboutSettings", () => {
       new ApiError(
         "update check rate limited",
         429,
+        undefined,
         "2099-12-26T11:30:00Z",
       ),
     );

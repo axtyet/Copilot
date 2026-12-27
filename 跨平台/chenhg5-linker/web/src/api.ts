@@ -79,7 +79,11 @@ export interface GroupSwitch {
 export interface SystemProxy {
   enabled: boolean;
   server?: string;
+  other?: boolean; // on, but it points at another program, not this Linker
 }
+
+// The system proxy is on and points at this Linker: what switches show.
+export const sysProxyOurs = (sp?: SystemProxy) => !!sp?.enabled && !sp.other;
 
 export interface Status {
   version: string;
@@ -280,6 +284,7 @@ export interface Rule {
   sub?: string; // SUB-RULE: the sub-rule table it enters (policy is empty)
   source?: RuleSource; // which page wrote it
   error?: string; // set when Linker cannot read the line
+  own?: boolean; // the person added it: no imported configuration brought it
   removed_by?: string; // an override deletes it from the rules in force
   gone?: GoneLine; // its policy is a line that is gone now
 }
@@ -674,6 +679,11 @@ export interface Settings {
   tun_stack?: "system" | "gvisor" | "mixed" | string; // enhanced mode's stack
   tun_mtu?: number; // enhanced mode's MTU, 1280-9000; 0 = the core's default
   tun_strict_route?: boolean; // enhanced mode keeps traffic from going around it
+  tun_kill_switch?: boolean; // macOS, Linux: nothing leaves outside Linker while enhanced mode is on; absent where not offered
+  // Where the kill switch stands (read only). inactive: on but protecting
+  // nothing: "enhanced_mode_off", "linker_off", "helper_outdated" (the
+  // Linker Helper predates it; installHelper updates it) or "failed".
+  kill_switch?: { armed: boolean; blocking?: boolean; error?: string; inactive?: "enhanced_mode_off" | "linker_off" | "helper_outdated" | "failed" | string };
   fake_ip_filter?: string[]; // names that keep real answers while Fake IP is on (Clash syntax)
   test_url: string;
   dns_remote: string[];
@@ -687,6 +697,8 @@ export interface Settings {
   log_level?: string; // trace, debug, info, warn, error: what the log keeps
   launch_at_login_supported: boolean;
   menu_bar_speed?: boolean; // only in the app: speed next to the menu-bar icon
+  menu_bar_style?: "icon" | "icon-speed" | "speed"; // only in the app on macOS
+  menu_bar_speed_lines?: 1 | 2; // only in the app on macOS: that speed on two lines, or one
   launch_silently?: boolean; // only in the app: opened at login, start in the tray without the window
   lightweight_window?: boolean; // only in the app: closing the window frees it
   hide_dock_icon?: boolean; // only in the app on macOS: closing the window hides the Dock icon
@@ -966,6 +978,8 @@ export interface UpdateInfo {
   error_kind?: "rate_limited" | "unreachable" | "failed";
   downloaded?: boolean;
   can_install?: boolean;
+  needs_admin?: boolean; // installing asks an administrator (Windows, installed for everyone)
+  installed?: string; // another account already updated the shared program to this version
   // While a download runs: how far (bytes; total 0 when unknown).
   downloading?: boolean;
   progress?: { done: number; total: number };
@@ -983,6 +997,7 @@ export interface UpdatePrevious {
   at: string;
   until: string;
   can_rollback: boolean;
+  needs_admin?: boolean; // going back asks an administrator; kept until the next update
 }
 
 // POST /v1/update/rollback: what going back does (dry run) or did.
@@ -1304,7 +1319,7 @@ export const api = {
   // web: the LAN web UI of `linker daemon run --web-addr` (a router).
   hotkeys: () => call<Hotkeys>("GET", "/v1/app/hotkeys", undefined, 5000),
   setHotkey: (action: string, key: string) => call<Hotkeys>("PATCH", "/v1/app/hotkeys", { action, key }, 10000),
-  appInfo: () => call<{ app: boolean; restart: boolean; notifications?: boolean; hotkeys?: boolean; save?: boolean; lang?: boolean; open?: boolean; web?: boolean; server?: boolean }>("GET", "/v1/app", undefined, 3000).catch(() => null),
+  appInfo: () => call<{ app: boolean; restart: boolean; notifications?: boolean; hotkeys?: boolean; save?: boolean; lang?: boolean; open?: boolean; web?: boolean; server?: boolean; install?: "user" | "all-users" | "" }>("GET", "/v1/app", undefined, 3000).catch(() => null),
   // The app only: the language chosen in Settings ("system" follows the
   // system), for the tray menu, notifications and prompts.
   setAppLang: (lang: string) => call<{ lang: string }>("PUT", "/v1/app/lang", { lang }),
@@ -1445,6 +1460,9 @@ export const api = {
   approveHelper: () => call<Status>("POST", "/v1/helper/approve"),
   // Windows: ask for UAC and restart Linker elevated; enhanced mode follows.
   restartAsAdmin: () => call<{ restarting: boolean }>("POST", "/v1/app/restart-as-admin"),
+  // Windows: install Linker for everyone on the computer (asks for
+  // administrator rights), then restart from Program Files.
+  installAllUsers: () => call<{ restarting: boolean }>("POST", "/v1/app/install-all-users", {}, 6 * 60_000),
   update: (force = false) => call<UpdateInfo>("GET", force ? "/v1/update?force=1" : "/v1/update"),
   installUpdate: () => call<UpdateInfo>("POST", "/v1/update/install", {}),
   downloadUpdate: () => call<UpdateInfo>("POST", "/v1/update/download", {}),
@@ -1474,10 +1492,10 @@ export const api = {
   unlock: () => call<UnlockState>("GET", "/v1/unlock", undefined, 10000),
   checkUnlock: (req: UnlockCheckRequest) => call<UnlockCheck>("POST", "/v1/unlock/check", req),
   cancelUnlock: () => call<{ canceled: boolean }>("POST", "/v1/unlock/cancel", {}),
-  importSurge: (conf: string, dry_run = false, override?: string[]) => call<ProfileImportResult>("POST", "/v1/profile/import-surge", {conf, dry_run, override}),
+  importSurge: (conf: string, dry_run = false, override?: string[], keep_rules?: boolean) => call<ProfileImportResult>("POST", "/v1/profile/import-surge", {conf, dry_run, override, keep_rules}),
 	 detectProfiles: () => call<{profiles:MigrationCandidate[]}>("GET", "/v1/profile/detect"),
-	 migrateProfile: (id:string,dry_run:boolean,preview_id?:string,override?:string[]) => call<ProfileMigrationResult>("POST","/v1/profile/migrate",{id,dry_run,preview_id,override}),
-  importClash: (yaml: string, dry_run = false, override?: string[]) => call<ProfileImportResult>("POST", "/v1/profile/import-clash", {yaml, dry_run, override}),
+	 migrateProfile: (id:string,dry_run:boolean,preview_id?:string,override?:string[],keep_rules?:boolean) => call<ProfileMigrationResult>("POST","/v1/profile/migrate",{id,dry_run,preview_id,override,keep_rules}),
+  importClash: (yaml: string, dry_run = false, override?: string[], keep_rules?: boolean) => call<ProfileImportResult>("POST", "/v1/profile/import-clash", {yaml, dry_run, override, keep_rules}),
   importNodes: (text: string, dryRun = false) => call<ImportResult>("POST", "/v1/nodes/import", { text, dry_run: dryRun }),
   removeNodes: (names: string[]) => call<Change>("POST", "/v1/nodes/remove", { names }),
   removeDuplicateLines: (names?: string[], dry_run = false) => call<Change & { lines: DuplicateLine[] }>("POST", "/v1/nodes/duplicates/remove", { names, dry_run }),
@@ -1494,8 +1512,8 @@ export const api = {
   removeRule: (index: number) => call<Change>("POST", "/v1/rules/remove", { index }),
   routeCheck: () => call<RouteCheck>("GET", "/v1/route/check"),
   checkRoutes: (sites?: string[]) => call<RouteCheck>("POST", "/v1/route/check", { sites }),
-  explain: (host: string, process?: string, port?: number) =>
-    call<Explanation>("POST", "/v1/route/explain", { host, process: process || undefined, port: port || undefined }),
+  explain: (host: string, process?: string, port?: number, ips?: string[]) =>
+    call<Explanation>("POST", "/v1/route/explain", { host, process: process || undefined, port: port || undefined, ips }),
   subscriptions: () => call<Subscription[]>("GET", "/v1/subscriptions"),
   // subscriptionURL is one subscription's real address (it holds its access
   // token): fetched only when asked, never kept in page state.
@@ -1744,6 +1762,19 @@ export interface ProfileImportResult extends Change {
   // named in the request's override. dns.hosts and dns.policy are counts.
   settings?: ImportSetting[];
   overrides?: KeptOverride[]; // the profile's overrides, kept and applied to the imported routing
+  // The rules the person added, kept above the imported ones or not. When
+  // Linker cannot tell which are theirs (own_rules_known false): the rules
+  // the config does not have, to choose.
+  own_rules?: OwnRule[];
+  own_rules_known?: boolean;
+  own_rules_kept?: boolean;
+}
+
+export interface OwnRule {
+  rule: string;
+  becomes?: string; // the rule as kept, when its group has another name in the config
+  problem?: string; // why it cannot be kept
+  missing?: string; // what it names that is not there any more
 }
 
 export interface ImportSetting {

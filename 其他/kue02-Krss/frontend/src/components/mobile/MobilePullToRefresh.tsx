@@ -3,17 +3,14 @@ import { createPortal } from "react-dom";
 import { ProgressBar } from "@heroui/react";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
-import { useMobileDocumentHeaderHidden } from "@/components/layout/mobile-document-header-state";
 
 interface MobilePullToRefreshProps {
   enabled: boolean;
   isRefreshing: boolean;
   onRefresh: () => Promise<void> | void;
-  /** 后端刷新进度（刷新中显示「正在刷新 · 3 / 74」） */
+  /** 后端刷新进度（刷新中进度条按 completed/total 推进，标签显示剩余数） */
   progressTotal?: number;
   progressCompleted?: number;
-  /** 进度条停靠的纵坐标；默认列表顶栏下缘（2.75rem + 安全区）。不随 MobileDocumentHeader 收起的视图可自定 */
-  topOffset?: string;
 }
 
 const PULL_THRESHOLD = 64;
@@ -24,6 +21,8 @@ const DIRECTION_LOCK_DISTANCE = 8;
 const DIRECTION_LOCK_RATIO = 1.2;
 
 type PullDirection = "undetermined" | "vertical" | "ignored";
+
+type RefreshState = "pulling" | "ready" | "refreshing";
 
 /**
  * 移动端下拉刷新。
@@ -36,6 +35,9 @@ type PullDirection = "undetermined" | "vertical" | "ignored";
  * 带方向锁：手指移动 8px 后判定一次，只有「向下且纵向占优（|dy| > |dx| * 1.2）」
  * 才进入下拉；判定为横向后本次手势彻底忽略（不 setPull、不 preventDefault），
  * 与 `MobileSwipeEntryRow` 的横滑互不干扰。判定前不显示进度。
+ *
+ * 指示器固定在视口顶部：一条 3px 加载轨 + 顶部居中的胶囊标签（下拉/松手/刷新中三态文案，
+ * 刷新中显示剩余数），不随文档顶栏收起/展开位移；居中避开顶栏右侧的操作按钮（已读/星标/更多）。
  */
 export function MobilePullToRefresh({
   enabled,
@@ -43,12 +45,8 @@ export function MobilePullToRefresh({
   onRefresh,
   progressTotal = 0,
   progressCompleted = 0,
-  topOffset = "calc(2.75rem + env(safe-area-inset-top))",
 }: MobilePullToRefreshProps) {
   const { t } = useTranslation();
-  // 顶栏（`MobileDocumentHeader`）因内联阅读向下滚动收起时，进度条随同一缓动曲线滑到
-  // 视口顶部（与顶栏下缘贴齐）；展开时回位。300ms ease-out 与顶栏 `duration-300 ease-out` 同步。
-  const headerHidden = useMobileDocumentHeaderHidden();
   const [pull, setPull] = useState(0);
   const [busy, setBusy] = useState(false);
   const startXRef = useRef<number | null>(null);
@@ -221,44 +219,70 @@ export function MobilePullToRefresh({
   }, [enabled, reset]);
 
   if (!enabled) return null;
+
   const visible = active || pull > 0;
+  const state: RefreshState = active
+    ? "refreshing"
+    : pull >= PULL_THRESHOLD
+      ? "ready"
+      : "pulling";
   const percent = active
     ? progressTotal > 0
       ? Math.min(100, (progressCompleted / progressTotal) * 100)
       : 100
     : Math.min(100, (pull / PULL_THRESHOLD) * 100);
 
+  const remaining = active && progressTotal > 0
+    ? Math.max(0, progressTotal - progressCompleted)
+    : null;
+  const label = active
+    ? remaining !== null
+      ? t("entry.refreshing_remaining", { count: remaining })
+      : t("entry.refreshing")
+    : state === "ready"
+      ? t("entry.pull_release")
+      : t("entry.pull_down");
+
   return createPortal(
     <div
       data-testid="pull-refresh-progress"
+      data-state={state}
       aria-hidden={!visible}
       className={cn(
-        "pointer-events-none fixed inset-x-0 z-30 transition-[transform,opacity] duration-300 ease-out",
-        visible ? "opacity-100" : "opacity-0",
+        "pointer-events-none fixed inset-x-0 top-0 z-50 transition-[transform,opacity] duration-200 ease-out motion-reduce:transition-none",
+        visible
+          ? "translate-y-0 opacity-100"
+          : "-translate-y-1 opacity-0",
       )}
-      style={{
-        top: topOffset,
-        transform: headerHidden
-          ? "translateY(calc(-2.75rem - env(safe-area-inset-top)))"
-          : "translateY(0)",
-      }}
     >
-      <ProgressBar
-        value={percent}
-        minValue={0}
-        maxValue={100}
-        aria-label={t("entry.refreshing")}
-        className="block w-full"
+      {/* 透明安全区：条体落在 env(safe-area-inset-top) 下缘 */}
+      <div className="pt-[env(safe-area-inset-top)]">
+        <ProgressBar
+          value={percent}
+          minValue={0}
+          maxValue={100}
+          aria-label={t("entry.refreshing")}
+          className="block w-full"
+        >
+          <ProgressBar.Track className="h-[3px] rounded-none bg-foreground/8">
+            <ProgressBar.Fill
+              className={cn(
+                "rounded-r-none transition-[width] duration-150 bg-primary",
+                active && progressTotal === 0 && "animate-pulse",
+              )}
+            />
+          </ProgressBar.Track>
+        </ProgressBar>
+      </div>
+
+      <div
+        role="status"
+        aria-live="polite"
+        data-remaining={remaining ?? undefined}
+        className="pointer-events-none absolute left-1/2 top-[calc(env(safe-area-inset-top)+6px)] flex h-6 -translate-x-1/2 items-center whitespace-nowrap rounded-full border border-border/60 bg-overlay/95 px-2.5 text-[11px] font-medium tabular-nums text-foreground shadow-nf backdrop-blur-xl"
       >
-        <ProgressBar.Track className="h-[3px] rounded-none bg-transparent">
-          <ProgressBar.Fill
-            className={cn(
-              "rounded-none transition-[width] duration-150",
-              active && progressTotal === 0 && "animate-pulse",
-            )}
-          />
-        </ProgressBar.Track>
-      </ProgressBar>
+        {label}
+      </div>
     </div>,
     document.body,
   );

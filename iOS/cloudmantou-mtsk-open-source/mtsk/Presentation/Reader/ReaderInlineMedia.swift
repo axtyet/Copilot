@@ -16,6 +16,19 @@ final class ReaderInlineMediaAttachment: NSObject, @unchecked Sendable {
     let listedCommentCount: String?
     let bitmapData: Data?
     let alternativeText: String?
+    /// XBS 段评气泡：计数由书源计数接口提供，复用原生数字气泡渲染与缓存。
+    init(paragraphCount: String, action: String = "paragraph-comment") {
+        self.dataURL = ""
+        self.action = action
+        self.style = "text"
+        self.svg = ""
+        self.commentCount = paragraphCount
+        self.listedCommentCount = paragraphCount
+        self.bitmapData = nil
+        self.alternativeText = nil
+        self.naturalSize = .zero
+    }
+
     init?(source: String) {
         if source.hasPrefix("data:image/jpeg;base64,") {
             let prefix = "data:image/jpeg;base64,"
@@ -103,7 +116,7 @@ final class ReaderInlineMediaAttachment: NSObject, @unchecked Sendable {
                 range: NSRange(location: 0, length: (inner as NSString).length),
                 withTemplate: ""
             ).trimmingCharacters(in: .whitespacesAndNewlines)
-            if plain.range(of: #"^[0-9]{1,4}\+?$"#, options: .regularExpression) != nil {
+            if plain.range(of: #"^[0-9]{1,8}\+?$"#, options: .regularExpression) != nil {
                 return plain
             }
         }
@@ -239,9 +252,23 @@ enum ReaderInlineMedia {
         return cache
     }()
 
+    private final class CachedTitleAttachment: NSObject {
+        let attachment: ReaderInlineMediaAttachment?
+        init(_ attachment: ReaderInlineMediaAttachment?) {
+            self.attachment = attachment
+        }
+    }
+
+    private static let titleAttachmentCache: NSCache<NSString, CachedTitleAttachment> = {
+        let cache = NSCache<NSString, CachedTitleAttachment>()
+        cache.countLimit = 32
+        return cache
+    }()
+
     static func clearParsedMediaCache() {
         parsedMediaCache.removeAllObjects()
         commentBubbleImageCache.removeAllObjects()
+        titleAttachmentCache.removeAllObjects()
     }
 
     static func attachments(in html: String) -> [ReaderInlineMediaAttachment] {
@@ -303,7 +330,7 @@ enum ReaderInlineMedia {
         let rawAction = ((try? element.attr("onpress"))?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? ((try? element.attr("onclick"))?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
         guard let action = rawAction else { return nil }
-        let displayCount = (Int(count) ?? 0) > 999 ? "999+" : count
+        let displayCount = (Int(count) ?? 0) > 99 ? "99+" : count
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='48' height='28'><text>\(displayCount)</text></svg>"
         let metadata: [String: String] = [
             "click": action, "style": "text", "marker": "MTSKSourceComment:\(count)"
@@ -447,8 +474,19 @@ enum ReaderInlineMedia {
     }
 
     static func titleAttachment(_ title: String) -> ReaderInlineMediaAttachment? {
-        guard let range = mediaPrefixRange(in: title, includeBitmap: false) else { return nil }
-        return ReaderInlineMediaAttachment(source: String(title[range.lowerBound...]))
+        guard !title.isEmpty else { return nil }
+        let key = title as NSString
+        if let cached = titleAttachmentCache.object(forKey: key) {
+            return cached.attachment
+        }
+        let parsed: ReaderInlineMediaAttachment?
+        if let range = mediaPrefixRange(in: title, includeBitmap: false) {
+            parsed = ReaderInlineMediaAttachment(source: String(title[range.lowerBound...]))
+        } else {
+            parsed = nil
+        }
+        titleAttachmentCache.setObject(CachedTitleAttachment(parsed), forKey: key)
+        return parsed
     }
     static func decorate(_ attributed: NSMutableAttributedString, html: String, fontSize: CGFloat, maxWidth: CGFloat, maxHeight: CGFloat, font: UIFont? = nil) {
         let media = attachments(in: html)

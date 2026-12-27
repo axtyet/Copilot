@@ -386,6 +386,9 @@ func (s *proxyService) doFetch(ctx context.Context, session *azuretls.Session, i
 		accept = "audio/webm,audio/ogg,audio/wav,audio/mpeg,audio/*;q=0.9,*/*;q=0.8"
 		secFetchDest = "audio"
 	}
+	if err := s.clientFactory.GuardURL(ctx, imageURL); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrFetchFailed, err)
+	}
 	headers := azuretls.OrderedHeaders{
 		{"accept", accept},
 		{"accept-language", "zh-CN,zh;q=0.9"},

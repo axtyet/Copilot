@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.VpnService
 import androidx.core.content.ContextCompat
 import dev.linker.linkerkit.Host
+import dev.linker.linkerkit.Linkerkit
 
 /**
  * What the daemon asks of the app (mobile/linkerkit Host): start and stop
@@ -15,9 +16,10 @@ import dev.linker.linkerkit.Host
 class LinkerHost(private val context: Context) : Host {
     override fun startVPN() {
         // The person allows the VPN in the activity (VpnService.prepare)
-        // before asking the daemon to start; from anywhere else, say so.
+        // before asking the daemon to start; from anywhere else, say so
+        // (core.vpn_denied, in their language: Problem.kt).
         if (VpnService.prepare(context) != null) {
-            throw IllegalStateException(context.getString(R.string.vpn_permission_denied))
+            throw IllegalStateException(Linkerkit.VPNDenied)
         }
         ContextCompat.startForegroundService(
             context,

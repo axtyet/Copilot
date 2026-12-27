@@ -10,7 +10,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/service"
 	"krss/backend/pkg/logger"
 )
@@ -218,6 +218,11 @@ type markAllReadRequest struct {
 	FeedID      *string `json:"feedId,omitempty"`
 	FolderID    *string `json:"folderId,omitempty"`
 	ContentType *string `json:"contentType,omitempty"`
+	// 保存筛选视图 / 已静音 / 星标视图的「全部标为已读」必须与列表同口径，
+	// 否则星标视图会把整个内容类型都标已读（审查 P1-1 / P2-5）。
+	ViewID      *string `json:"viewId,omitempty"`
+	StarredOnly bool    `json:"starredOnly,omitempty"`
+	MutedOnly   bool    `json:"mutedOnly,omitempty"`
 }
 
 type unreadCountsResponse struct {
@@ -342,7 +347,7 @@ func isFoldedOnlyQuery(c echo.Context) bool {
 // @Produce json
 // @Param feedId query int false "Filter by feed ID"
 // @Param folderId query int false "Filter by folder ID"
-// @Param contentType query string false "Filter by content type (article, picture, video, notification, social, podcast)"
+// @Param contentType query string false "Filter by content type (article, picture, video, notification, social, podcast, recommended). recommended + starredOnly=true returns plain starred entries across all content types (used by the starred view opened from recommended)."
 // @Param unreadOnly query bool false "Only return unread entries (for recommended: false returns all 7-day entries)"
 // @Param starredOnly query bool false "Only return starred entries"
 // @Param includeMuted query bool false "Include entries muted by filter rules"
@@ -354,10 +359,14 @@ func isFoldedOnlyQuery(c echo.Context) bool {
 // @Failure 400 {object} errorResponse
 // @Router /entries [get]
 func (h *EntryHandler) List(c echo.Context) error {
+	rawContentType := strings.TrimSpace(c.QueryParam("contentType"))
+	starredOnly := parseBoolQuery(c.QueryParam("starredOnly"))
 	// 推荐视图 v1：contentType=recommended 走独立推荐服务；feedId/folderId 用于第一栏选中订阅/文件夹时
-	// 在推荐候选内做范围过滤（folderId 覆盖整棵子树），其余筛选（starredOnly 等）不参与。
+	// 在推荐候选内做范围过滤（folderId 覆盖整棵子树），其余筛选不参与。
+	// 例外：starredOnly（从推荐视图点星标进入 /starred?type=recommended）——推荐混合全部内容类型，
+	// 星标视图不能落到推荐候选上，走普通星标列表（不加 contentType 过滤 = 全部星标）。
 	// 折叠页脚（foldedOnly=true）走「推荐候选被规则折叠」专用查询（7 天窗、排除静音/已反馈）。
-	if strings.TrimSpace(c.QueryParam("contentType")) == "recommended" {
+	if rawContentType == "recommended" && !starredOnly {
 		if isFoldedOnlyQuery(c) {
 			return h.listRecommendedFolded(c)
 		}
@@ -394,18 +403,21 @@ func (h *EntryHandler) List(c echo.Context) error {
 		params.ViewID = &id
 	}
 
-	if raw := c.QueryParam("contentType"); raw != "" {
-		if !isValidContentType(raw) {
+	if rawContentType != "" {
+		if rawContentType == "recommended" {
+			// 能走到这里只可能是 starredOnly=true（推荐视图拉星标：推荐混合全部内容类型，按全部星标处理）
+		} else if !isValidContentType(rawContentType) {
 			return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid contentType"})
+		} else {
+			params.ContentType = &rawContentType
 		}
-		params.ContentType = &raw
 	}
 
 	if c.QueryParam("unreadOnly") == "true" {
 		params.UnreadOnly = true
 	}
 
-	if c.QueryParam("starredOnly") == "true" {
+	if starredOnly {
 		params.StarredOnly = true
 	}
 
@@ -581,7 +593,7 @@ func (h *EntryHandler) listRecommendedFolded(c echo.Context) error {
 // @Param feedId query int false "Feed ID"
 // @Param folderId query int false "Folder ID"
 // @Param viewId query int false "Saved view ID"
-// @Param contentType query string false "Content type"
+// @Param contentType query string false "Content type (article, picture, video, notification, social, podcast, recommended); recommended + starredOnly=true counts plain starred entries across all content types"
 // @Param unreadOnly query bool false "Unread only (for recommended: false returns all 7-day entries)"
 // @Param starredOnly query bool false "Starred only"
 // @Param hasThumbnail query bool false "Has thumbnail"
@@ -593,9 +605,12 @@ func (h *EntryHandler) listRecommendedFolded(c echo.Context) error {
 // @Failure 500 {object} errorResponse
 // @Router /entries/count [get]
 func (h *EntryHandler) Count(c echo.Context) error {
+	rawContentType := strings.TrimSpace(c.QueryParam("contentType"))
+	starredOnly := parseBoolQuery(c.QueryParam("starredOnly"))
 	// 推荐视图 v1：候选总数走独立推荐服务（切换器角标用）。
 	// 折叠页脚（foldedOnly=true）走「推荐候选被规则折叠」专用计数，与列表同口径。
-	if strings.TrimSpace(c.QueryParam("contentType")) == "recommended" {
+	// 与 List 同口径：starredOnly 来自推荐视图时按普通星标计数，不落推荐分支。
+	if rawContentType == "recommended" && !starredOnly {
 		if h.recommend == nil {
 			return c.JSON(http.StatusServiceUnavailable, errorResponse{Error: "recommend service unavailable"})
 		}
@@ -645,16 +660,19 @@ func (h *EntryHandler) Count(c echo.Context) error {
 		}
 		params.ViewID = &id
 	}
-	if raw := c.QueryParam("contentType"); raw != "" {
-		if !isValidContentType(raw) {
+	if rawContentType != "" {
+		if rawContentType == "recommended" {
+			// 能走到这里只可能是 starredOnly=true（推荐视图拉星标：推荐混合全部内容类型，按全部星标处理）
+		} else if !isValidContentType(rawContentType) {
 			return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid contentType"})
+		} else {
+			params.ContentType = &rawContentType
 		}
-		params.ContentType = &raw
 	}
 	if c.QueryParam("unreadOnly") == "true" {
 		params.UnreadOnly = true
 	}
-	if c.QueryParam("starredOnly") == "true" {
+	if starredOnly {
 		params.StarredOnly = true
 	}
 	if c.QueryParam("hasThumbnail") == "true" {
@@ -832,8 +850,8 @@ func (h *EntryHandler) RescoreQuality(c echo.Context) error {
 	return c.JSON(http.StatusAccepted, map[string]string{"status": "accepted"})
 }
 
-// OriginalSite 返回一份可由 Krss 同源托管的原站 HTML（仅插件接管的站点，如微信公众号）。
-// 微信会发 X-Frame-Options / CSP 拒绝被内嵌，这里由后端抓取并清洗后回给 iframe。
+// OriginalSite 返回一份可由 Krss 同源托管的原站 HTML（仅插件声明接管的站点）。
+// 被接管的站点通常发 X-Frame-Options / CSP 拒绝内嵌，这里由后端抓取、交给命中插件渲染后回给 iframe。
 // @Summary Original site proxy
 // @Description Render original site HTML for iframe embedding (plugin-backed hosts only)
 // @Tags entries
@@ -856,14 +874,35 @@ func (h *EntryHandler) OriginalSite(c echo.Context) error {
 		if errors.Is(err, service.ErrInvalid) {
 			return c.JSON(http.StatusBadRequest, errorResponse{Error: "original site not supported"})
 		}
-		return c.JSON(http.StatusBadGateway, errorResponse{Error: err.Error()})
+		// 不回显 err.Error()：避免把内部 host / 路径 / 网络细节泄漏给前端（B 审查 P2）。
+		logger.Warn("original site fetch failed", "module", "handler", "action", "original_site", "resource", "entry", "result", "failed", "entry_id", id, "error", err)
+		return c.JSON(http.StatusBadGateway, errorResponse{Error: "original site fetch failed"})
 	}
+	// 同源托管插件产出的原站 HTML：CSP sandbox 保留同源（否则 iframe 内带鉴权的
+	// /api/proxy/image 子资源请求不发 cookie，图片全 401）但禁止脚本，叠加服务端净化与
+	// 去掉 allow-scripts 后的 iframe sandbox，三层兜底（安全审查 P1-1）。
+	hdr := c.Response().Header()
+	hdr.Set("Content-Security-Policy", originalSiteCSP)
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("Referrer-Policy", "no-referrer")
+	hdr.Set("Cache-Control", "no-store")
 	return c.Blob(http.StatusOK, "text/html; charset=utf-8", []byte(html))
 }
 
+// originalSiteCSP 原站代理响应的 CSP：不加载任何脚本，不允许嵌套框架 / 插件 / 表单；
+// sandbox 指令保留 allow-same-origin（同源图片代理依赖 cookie 鉴权），但 CSP script-src 'none'
+// 与 iframe sandbox 去掉 allow-scripts 双重保证文档内任何脚本都不能执行。
+const originalSiteCSP = "default-src 'none'; " +
+	"img-src https: http: data:; " +
+	"style-src 'unsafe-inline' https: http:; " +
+	"font-src https: http: data:; " +
+	"media-src https: http: data:; " +
+	"script-src 'none'; object-src 'none'; frame-src 'none'; connect-src 'none'; " +
+	"form-action 'none'; base-uri 'none'; sandbox allow-same-origin allow-popups"
+
 // MarkAllAsRead marks all entries as read for a feed or folder.
 // @Summary Mark all as read
-// @Description Mark all entries as read, optionally filtered by feed, folder, or content type
+// @Description Mark matching unread entries as read. Plain requests filter by feed, folder or content type; starredOnly, mutedOnly or viewId mark only the entries in that list scope (starred view includes muted starred entries; saved filter views resolve through the same view conditions as the list).
 // @Tags entries
 // @Accept json
 // @Produce json
@@ -877,7 +916,7 @@ func (h *EntryHandler) MarkAllAsRead(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid request"})
 	}
 
-	var feedID, folderID *int64
+	var feedID, folderID, viewID *int64
 	if req.FeedID != nil {
 		id, err := strconv.ParseInt(*req.FeedID, 10, 64)
 		if err != nil {
@@ -892,11 +931,18 @@ func (h *EntryHandler) MarkAllAsRead(c echo.Context) error {
 		}
 		folderID = &id
 	}
+	if req.ViewID != nil {
+		id, err := strconv.ParseInt(*req.ViewID, 10, 64)
+		if err != nil || id <= 0 {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid view ID"})
+		}
+		viewID = &id
+	}
 
 	// Validate contentType if provided；推荐视图是混排内置视图，按推荐候选口径标已读。
 	var contentType *string
 	if req.ContentType != nil {
-		ct := *req.ContentType
+		ct := strings.TrimSpace(*req.ContentType)
 		if ct != "recommended" && !isValidContentType(ct) {
 			return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid contentType"})
 		}
@@ -914,6 +960,24 @@ func (h *EntryHandler) MarkAllAsRead(c echo.Context) error {
 	var contentTypeValue any
 	if contentType != nil {
 		contentTypeValue = *contentType
+	}
+
+	// 星标 / 已静音 / 保存筛选视图：与列表同口径地只标当前列表里的未读（P1-1 / P2-5）。
+	if req.StarredOnly || req.MutedOnly || viewID != nil {
+		params := service.EntryListParams{
+			FeedID:      feedID,
+			FolderID:    folderID,
+			ContentType: contentType,
+			ViewID:      viewID,
+			StarredOnly: req.StarredOnly,
+			MutedOnly:   req.MutedOnly,
+		}
+		if err := h.service.MarkAllAsReadScoped(c.Request().Context(), params); err != nil {
+			logger.Error("entries mark all read scoped failed", "module", "handler", "action", "update", "resource", "entry", "result", "failed", "feed_id", feedIDValue, "folder_id", folderIDValue, "content_type", contentTypeValue, "error", err)
+			return writeServiceError(c, err)
+		}
+		logger.Info("entries marked read scoped", "module", "handler", "action", "update", "resource", "entry", "result", "ok", "feed_id", feedIDValue, "folder_id", folderIDValue, "content_type", contentTypeValue, "starred_only", req.StarredOnly, "muted_only", req.MutedOnly)
+		return c.NoContent(http.StatusNoContent)
 	}
 
 	if err := h.service.MarkAllAsRead(c.Request().Context(), feedID, folderID, contentType); err != nil {

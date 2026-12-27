@@ -130,6 +130,9 @@ func BriefError(err error) string {
 	return "invalid response or request failed"
 }
 
+// SumsURL is release tag's SHA256SUMS.
+func SumsURL(tag string) string { return releaseBase + "/download/" + tag + "/SHA256SUMS" }
+
 // Fetch reads release metadata while keeping HTTP status and rate-limit
 // headers as typed errors. The caller supplies its proxy/redirect policy.
 func Fetch(ctx context.Context, client *http.Client, address string) ([]byte, error) {

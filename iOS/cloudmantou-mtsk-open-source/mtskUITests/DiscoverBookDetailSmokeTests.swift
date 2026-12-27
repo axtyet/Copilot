@@ -27,6 +27,24 @@ final class DiscoverBookDetailSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testDiscoverFirstMenuItemOpensSourceSettingsWithOneTap() {
+        let picker = app.descendants(matching: .any)["home.mode.picker"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        let discover = picker.buttons["发现"]
+        XCTAssertTrue(discover.waitForExistence(timeout: 5))
+        discover.tap()
+        XCTAssertTrue(app.buttons["discover.source.c15-reading-flow"].waitForExistence(timeout: 10))
+
+        let more = app.buttons["discover.header.more"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let settings = app.descendants(matching: .any)["discover.source.settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        XCTAssertTrue(app.buttons["source.detail.debugger"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testDiscoverTapBookOpensDetailWithoutCrash() throws {
         let rootModePicker = app.descendants(matching: .any)["home.mode.picker"].firstMatch
         XCTAssertTrue(rootModePicker.waitForExistence(timeout: 10), "首页未加载")

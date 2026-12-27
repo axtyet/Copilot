@@ -27,7 +27,7 @@ func status() api.Status {
 }
 
 func in(st api.Status) Input {
-	return Input{Status: st, Traffic: api.Traffic{DownBPS: 1 << 21, UpBPS: 80 << 10}, ShowSpeed: true, GOOS: "darwin", Name: "Linker",
+	return Input{Status: st, Traffic: api.Traffic{DownBPS: 1 << 21, UpBPS: 80 << 10}, GOOS: "darwin", Lines: 1, Name: "Linker",
 		Delays: map[string]api.NodeDelay{"hk-01": {MS: 120}, "jp-01": {Error: "timeout"}}}
 }
 
@@ -45,7 +45,7 @@ func TestBuildRunning(t *testing.T) {
 	if m.Title != "↓2.0M ↑ 80K" || !strings.Contains(m.Tooltip, "↓ 2.0 MB/s") {
 		t.Fatalf("title %q tooltip %q", m.Title, m.Tooltip)
 	}
-	if sp, ok := m.Find(SpeedID); !ok || sp.Label != "↓ 2.0 MB/s  ↑ 80 KB/s" {
+	if sp, ok := m.Find(SpeedID); !ok || sp.Label != "Linker is on · ↑ 80 KB/s  ↓ 2.0 MB/s" {
 		t.Fatalf("speed = %+v", sp)
 	}
 	if it, _ := find(m.Items, "Turn Off"); it.Action.Kind != ActToggleCore || it.Action.On {
@@ -106,7 +106,7 @@ func TestBuildStoppedAndOptions(t *testing.T) {
 	// Speed in the menu bar is optional.
 	st.Running = true
 	i = in(st)
-	i.ShowSpeed = false
+	i.Style = api.MenuBarIcon
 	if m := Build(i); m.Title != "" {
 		t.Fatalf("title with speed off = %q", m.Title)
 	}
@@ -231,7 +231,7 @@ func TestTraditionalChinese(t *testing.T) {
 	i := in(status())
 	i.Lang = i18n.ZhTW
 	m := Build(i)
-	for _, want := range []string{"Linker 已連線 · 127.0.0.1:7890", "規則", "全域", "設為系統代理", "複製終端機代理指令", "結束 Linker"} {
+	for _, want := range []string{"Linker 已連線 · ↑ 80 KB/s", "規則", "全域", "設為系統代理", "複製終端機代理指令", "結束 Linker"} {
 		if _, ok := find(m.Items, want); !ok {
 			t.Errorf("no %q", want)
 		}
@@ -249,7 +249,7 @@ func TestChinese(t *testing.T) {
 	i := in(status())
 	i.Lang = i18n.Zh
 	m := Build(i)
-	for _, want := range []string{"Linker 已连接 · 127.0.0.1:7890", "规则", "设为系统代理", "复制终端代理命令", "退出 Linker"} {
+	for _, want := range []string{"Linker 已连接 · ↑ 80 KB/s", "规则", "设为系统代理", "复制终端代理命令", "退出 Linker"} {
 		if _, ok := find(m.Items, want); !ok {
 			t.Errorf("no %q", want)
 		}
@@ -264,13 +264,14 @@ func TestLinesFromSubmenu(t *testing.T) {
 		t.Fatal("submenu without subscriptions")
 	}
 	st.Sources = []api.LineSource{{ID: "subscription:tapnow", Name: "tapnow", Lines: 12}}
-	if _, ok := find(Build(in(st)).Items, "Subscription"); ok {
-		t.Fatal("submenu with a single source")
+	single, ok := find(Build(in(st)).Items, "Subscription")
+	if !ok || single.Label != "Subscription: tapnow" || len(single.Items) != 1 || single.Items[0].Action.Kind != ActUpdateSubs {
+		t.Fatalf("a single source: %+v", single)
 	}
 	st.Sources = []api.LineSource{{ID: "profile", Lines: 2}, {ID: "subscription:tapnow", Name: "tapnow", Lines: 12}, {ID: "subscription:other", Name: "other", Lines: 3}}
 	st.LinesFrom = "subscription:tapnow"
 	sub, ok := find(Build(in(st)).Items, "Subscription")
-	if !ok || sub.Label != "Subscription: tapnow" || sub.Kind != Submenu || len(sub.Items) != 4 {
+	if !ok || sub.Label != "Subscription: tapnow" || sub.Kind != Submenu || len(sub.Items) != 6 || sub.Items[5].Action.Kind != ActUpdateSubs {
 		t.Fatalf("submenu: %+v", sub)
 	}
 	want := []struct {
@@ -388,6 +389,125 @@ func TestTitleKeepsItsLength(t *testing.T) {
 	}
 }
 
+// On two lines too: the image next to the icon keeps its width.
+func TestTwoLinesKeepTheirLength(t *testing.T) {
+	speeds := []int64{-1, 0, 980, 1000, 12 << 10, 1000 << 10, 1 << 20, 10<<20 - 1, 999 << 20, 25 << 30, 1<<63 - 1}
+	for _, down := range speeds {
+		for _, up := range speeds {
+			i := in(status())
+			i.Lines, i.Traffic = 2, api.Traffic{DownBPS: down, UpBPS: up}
+			for _, l := range Build(i).Bar.Lines {
+				if utf8.RuneCountInString(l) != 5 {
+					t.Errorf("down %d up %d: %q, want 5 characters", down, up, l)
+				}
+			}
+		}
+	}
+}
+
+// What the macOS menu bar shows for each style while traffic goes through
+// Linker, and that it is the faded icon while none does, whatever the style.
+func TestMenuBar(t *testing.T) {
+	two := [2]string{"↑ 80K", "↓2.0M"} // upload on top
+	const one = "↓2.0M ↑ 80K"
+	for _, c := range []struct {
+		style string
+		lines int
+		title string
+		bar   Bar
+	}{
+		{"", 0, "", Bar{Lines: two}}, // the default
+		{api.MenuBarIconSpeed, 2, "", Bar{Lines: two}},
+		{api.MenuBarIconSpeed, 1, one, Bar{}},
+		{api.MenuBarSpeedOnly, 2, "", Bar{NoIcon: true, Lines: two}},
+		{api.MenuBarSpeedOnly, 1, one, Bar{NoIcon: true}},
+		{api.MenuBarIcon, 2, "", Bar{}},
+		{api.MenuBarIcon, 1, "", Bar{}},
+	} {
+		name := fmt.Sprintf("%q on %d", c.style, c.lines)
+		i := in(status())
+		i.Style, i.Lines = c.style, c.lines
+		for _, capture := range []string{api.CaptureSystemProxy, api.CaptureTUN} {
+			i.Status.Capture = capture
+			if m := Build(i); m.Title != c.title || m.Bar != c.bar {
+				t.Errorf("%s, %s: %q %+v, want %q %+v", name, capture, m.Title, m.Bar, c.title, c.bar)
+			}
+		}
+		dim := Bar{Dim: true}
+		i.Status.Capture = api.CaptureNone
+		if m := Build(i); m.Title != "" || m.Bar != dim {
+			t.Errorf("%s, neither switch on: %q %+v", name, m.Title, m.Bar)
+		}
+		i.Status.Running, i.Status.Capture = false, ""
+		if m := Build(i); m.Title != "" || m.Bar != dim {
+			t.Errorf("%s, off: %q %+v", name, m.Title, m.Bar)
+		}
+		// Elsewhere the tray stays the app's icon.
+		i.GOOS = "windows"
+		if m := Build(i); m.Bar != (Bar{}) {
+			t.Errorf("%s, windows: %+v", name, m.Bar)
+		}
+	}
+}
+
+// The order of the whole menu, and its shortcuts (macOS only).
+func TestMenuOrder(t *testing.T) {
+	st := status()
+	st.Sources = []api.LineSource{{ID: "profile", Lines: 2}, {ID: "subscription:tapnow", Name: "tapnow", Lines: 12}}
+	i := in(st)
+	i.Apps = []api.AppInfo{{Name: "Zed", Route: "direct"}}
+	list := func(m Model) []string {
+		var out []string
+		for _, it := range m.Items {
+			s := it.Label
+			if it.Kind == Separator {
+				s = "-"
+			}
+			if it.Shortcut != "" {
+				s += " [" + it.Shortcut + "]"
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+	mac := []string{
+		"Linker is on · ↑ 80 KB/s  ↓ 2.0 MB/s", "Turn Off Linker (apps using its port lose the network)", "-",
+		"Rule [OptionOrAlt+R]", "Global [OptionOrAlt+G]", "Direct [OptionOrAlt+D]", "-",
+		"Subscription: All", "Proxy: Auto", "AI: us-01", "-",
+		"Set as System Proxy [CmdOrCtrl+S]", "Enhanced Mode [CmdOrCtrl+E]", "Copy Terminal Proxy Command [CmdOrCtrl+C]", "-",
+		"Apps & Sites", "-",
+		"Open Linker", "Settings… [CmdOrCtrl+,]", "Quit Linker [CmdOrCtrl+Q]",
+	}
+	if got := list(Build(i)); !slices.Equal(got, mac) {
+		t.Errorf("macOS:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(mac, "\n"))
+	}
+	i.GOOS = "windows"
+	windows := []string{
+		"Linker is on · 127.0.0.1:7890", "↓ 2.0 MB/s  ↑ 80 KB/s", "Turn Off Linker (apps using its port lose the network)", "-",
+		"Rule", "Global", "Direct", "-",
+		"Subscription: All", "Proxy: Auto", "AI: us-01", "-",
+		"Set as System Proxy", "Enhanced Mode", "Copy Terminal Proxy Command", "-",
+		"Apps & Sites", "-",
+		"Open Linker", "Quit Linker",
+	}
+	if got := list(Build(i)); !slices.Equal(got, windows) {
+		t.Errorf("Windows:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(windows, "\n"))
+	}
+	if sub, _ := find(Build(i).Items, "Subscription"); len(sub.Items) != 3 {
+		t.Errorf("Windows: %+v", sub.Items)
+	}
+}
+
+func TestUpdateError(t *testing.T) {
+	ok := api.SubscriptionUpdateResult{Name: "a"}
+	if err := UpdateError([]api.SubscriptionUpdateResult{ok}); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateError([]api.SubscriptionUpdateResult{ok, {Name: "b", Error: "HTTP 404"}}); err == nil || err.Error() != "b: HTTP 404" {
+		t.Fatalf("%v", err)
+	}
+}
+
 func TestCompact(t *testing.T) {
 	for bps, want := range map[int64]string{
 		0: "0", 980: "980", 1000: "1K", 12 << 10: "12K", 999<<10 + 1023: "999K", 1000 << 10: "0.9M", 1 << 20: "1.0M",
@@ -395,6 +515,29 @@ func TestCompact(t *testing.T) {
 	} {
 		if got := Compact(bps); got != want {
 			t.Errorf("Compact(%d) = %q, want %q", bps, got, want)
+		}
+	}
+}
+
+// The system proxy points at another program: the item is not checked, and a
+// click turns Linker's on instead of turning the other program's off.
+func TestSystemProxyOfAnotherProgram(t *testing.T) {
+	st := status()
+	st.SystemProxy = &sysproxy.Status{Enabled: true, Server: "127.0.0.1:10808", Other: true}
+	for _, goos := range []string{"darwin", "windows"} {
+		i := in(st)
+		i.GOOS = goos
+		found := false
+		for _, it := range Build(i).Items {
+			if it.Action.Kind == ActSystemProxy {
+				found = true
+				if it.Checked || !it.Action.On {
+					t.Errorf("%s: %+v", goos, it)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s: no system proxy item", goos)
 		}
 	}
 }

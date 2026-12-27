@@ -50,9 +50,9 @@ func (s *Service) MigrateProfile(req api.ProfileMigration) (api.ProfileMigration
 	fingerprint := migration.Fingerprint(c, body)
 	importSource := func(dry bool) (api.ClashImportResult, error) {
 		if c.Format == "surge" {
-			return s.ImportSurge(api.SurgeImport{Conf: string(body), DryRun: dry, Override: req.Override})
+			return s.ImportSurge(api.SurgeImport{Conf: string(body), DryRun: dry, Override: req.Override, KeepRules: req.KeepRules})
 		}
-		return s.ImportClash(api.ClashImport{YAML: string(body), DryRun: dry, Override: req.Override})
+		return s.ImportClash(api.ClashImport{YAML: string(body), DryRun: dry, Override: req.Override, KeepRules: req.KeepRules})
 	}
 	if req.DryRun {
 		out, err := importSource(true)

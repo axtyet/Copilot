@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/service"
 	"krss/backend/pkg/network"

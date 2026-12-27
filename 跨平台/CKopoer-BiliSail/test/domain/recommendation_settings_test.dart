@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:bilisail/domain/recommendation_settings.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -169,6 +171,77 @@ void main() {
     },
   );
 
+  test('keyword matches include trailing units and overlapping prefixes', () {
+    final filter = RecommendationFilter(
+      RecommendationSettings(
+        titleKeywords: ['看看视频', '猫', 'aab', 'ABcd', 'AB剧场', '🎬幕后', '📷'],
+      ),
+    );
+    bool allows(String title) =>
+        filter.allows(_video(title: title), RecommendationSurface.recommended);
+    for (final title in ['猫', '看看猫', 'aaab', 'aAbCd', 'ab剧场', '🎬幕后', '新📷']) {
+      expect(allows(title), isFalse, reason: title);
+    }
+    for (final title in ['', '看', '看看视', 'ab', 'ab剧', '🎬幕前', '新📸']) {
+      expect(allows(title), isTrue, reason: title);
+    }
+  });
+
+  test('indexed filtering agrees with lowercase literal substring search', () {
+    final random = Random(73);
+    const parts = [
+      '看',
+      '猫',
+      '人',
+      'A',
+      'a',
+      'b',
+      'B',
+      'ß',
+      'Σ',
+      '😀',
+      '📷',
+      '.',
+      '*',
+    ];
+    String sample(int length) => List.generate(
+      length,
+      (_) => parts[random.nextInt(parts.length)],
+    ).join();
+    List<String> words() =>
+        List.generate(12, (_) => sample(1 + random.nextInt(6)));
+    bool matches(List<String> words, String text) {
+      final lower = text.toLowerCase();
+      return words.any((word) => lower.contains(word.toLowerCase()));
+    }
+
+    for (var batch = 0; batch < 50; batch++) {
+      final settings = RecommendationSettings(
+        titleKeywords: words(),
+        uploaderKeywords: words(),
+        categoryKeywords: words(),
+      );
+      final filter = RecommendationFilter(settings);
+      for (var i = 0; i < 80; i++) {
+        final title = sample(random.nextInt(24));
+        final author = sample(random.nextInt(10));
+        final category = sample(random.nextInt(5));
+        final expected =
+            !matches(settings.titleKeywords, title) &&
+            !matches(settings.uploaderKeywords, author) &&
+            !matches(settings.categoryKeywords, category);
+        expect(
+          filter.allows(
+            _video(title: title, author: author, category: category),
+            RecommendationSurface.recommended,
+          ),
+          expected,
+          reason: 'batch $batch, sample $i: $title / $author / $category',
+        );
+      }
+    }
+  });
+
   test('related opt-out leaves all results intact', () {
     final filter = RecommendationFilter(
       RecommendationSettings(
@@ -238,7 +311,38 @@ void main() {
     expect(() => settings.uploaderKeywords.clear(), throwsUnsupportedError);
   });
 
-  test('malformed snapshots fall back by field; keyword collections are bounded and immutable', () {
+  test('each keyword list filters up to its own limit after reload', () {
+    final words = List.generate(1001, (i) => 'word[${i + 1}]');
+    final settings = const RecommendationSettings.defaults().copyWith(
+      titleKeywords: words,
+      uploaderKeywords: words,
+      categoryKeywords: words,
+    );
+    expect(settings.titleKeywords, words.take(256));
+    expect(settings.uploaderKeywords, words.take(1000));
+    expect(settings.categoryKeywords, words.take(256));
+
+    final restored = RecommendationSettings.fromJson({
+      'titleKeywords': words,
+      'uploaderKeywords': words,
+      'categoryKeywords': words,
+    });
+    expect(restored.toJson(), settings.toJson());
+    final filter = RecommendationFilter(restored);
+    bool allows(VideoSummary video) =>
+        filter.allows(video, RecommendationSurface.recommended);
+    expect(allows(_video(title: 'word[256]')), isFalse);
+    expect(allows(_video(author: 'word[1000]')), isFalse);
+    expect(allows(_video(category: 'word[256]')), isFalse);
+    expect(
+      allows(
+        _video(title: 'word[257]', author: 'word[1001]', category: 'word[257]'),
+      ),
+      isTrue,
+    );
+  });
+
+  test('invalid fields fall back and keyword lists are immutable', () {
     for (final value in [
       null,
       'invalid',
@@ -260,7 +364,7 @@ void main() {
     final settings = RecommendationSettings(titleKeywords: input);
     input.clear();
     expect(settings.titleKeywords.first, 'trim');
-    expect(settings.titleKeywords.length, lessThanOrEqualTo(32));
+    expect(settings.titleKeywords, hasLength(81));
     expect(settings.titleKeywords.any((word) => word.length > 64), isFalse);
     expect(() => settings.titleKeywords.clear(), throwsUnsupportedError);
     expect(

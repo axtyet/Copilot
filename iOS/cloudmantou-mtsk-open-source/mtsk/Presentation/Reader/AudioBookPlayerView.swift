@@ -316,14 +316,26 @@ struct AudioBookPlayerView: View {
     private var skipMenu: some View {
         Menu {
             Menu("跳过片头：\(Int(viewModel.skipIntroSeconds)) 秒") {
-                ForEach([0, 5, 10, 15, 30, 60, 90], id: \.self) { seconds in
+                Button("当前位置设为片头结束") {
+                    viewModel.setIntroFromCurrentPosition()
+                }
+                .disabled(!viewModel.canSetSkipFromCurrentPosition)
+                .accessibilityIdentifier("audio.skip.intro.currentPosition")
+                Divider()
+                ForEach(Self.skipPresets, id: \.self) { seconds in
                     Button("\(seconds) 秒") {
                         viewModel.setSkipTimes(intro: Double(seconds), outro: viewModel.skipOutroSeconds)
                     }
                 }
             }
             Menu("跳过片尾：\(Int(viewModel.skipOutroSeconds)) 秒") {
-                ForEach([0, 5, 10, 15, 30, 60, 90], id: \.self) { seconds in
+                Button("当前位置设为片尾开始") {
+                    viewModel.setOutroFromCurrentPosition()
+                }
+                .disabled(!viewModel.canSetSkipFromCurrentPosition)
+                .accessibilityIdentifier("audio.skip.outro.currentPosition")
+                Divider()
+                ForEach(Self.skipPresets, id: \.self) { seconds in
                     Button("\(seconds) 秒") {
                         viewModel.setSkipTimes(intro: viewModel.skipIntroSeconds, outro: Double(seconds))
                     }
@@ -347,6 +359,9 @@ struct AudioBookPlayerView: View {
         }
         .buttonStyle(.plain)
     }
+
+    /// 原有固定预设保持不变；「从当前位置」入口放在各自二级菜单的首行。
+    private static let skipPresets = [0, 5, 10, 15, 30, 60, 90]
 
     /// 有声书没有「当前句」，不提供「播完当前句」。
     private static let timerOptions: [(option: ReadAloudSleepTimerOption, title: String)] = [

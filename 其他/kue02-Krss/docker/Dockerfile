@@ -4,6 +4,8 @@ ARG VERSION=1.4.6
 ARG COMMIT=unknown
 ARG BUILD_TIME=unknown
 ARG CHANNEL=stable
+# 官方插件签名公钥 JSON（非机密，发布流水线传 build-arg；为空则运行期不内置官方公钥）。
+ARG OFFICIAL_SIGNING_KEYS_JSON=
 
 # Stage 1: Frontend Builder
 FROM oven/bun:1.3.14 AS frontend-builder
@@ -19,8 +21,12 @@ ARG VERSION
 ARG COMMIT
 ARG BUILD_TIME
 ARG CHANNEL
+ARG OFFICIAL_SIGNING_KEYS_JSON
+WORKDIR /app
+# 公共插件 SDK 是独立 module，backend 通过 replace ../sdk 引用，必须一并带入构建上下文
+COPY sdk/ ./sdk/
+COPY backend/go.mod backend/go.sum ./backend/
 WORKDIR /app/backend
-COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
 RUN CGO_ENABLED=0 GOOS=linux go build \
@@ -28,7 +34,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
       -X krss/backend/internal/config.AppVersion=${VERSION} \
       -X krss/backend/internal/config.AppCommit=${COMMIT} \
       -X krss/backend/internal/config.AppBuildTime=${BUILD_TIME} \
-      -X krss/backend/internal/config.AppChannel=${CHANNEL}" \
+      -X krss/backend/internal/config.AppChannel=${CHANNEL} \
+      -X 'krss/backend/internal/service.builtinOfficialSigningKeysJSON=${OFFICIAL_SIGNING_KEYS_JSON}'" \
     -v -o krss-server ./cmd/server/main.go
 
 # Stage 3: Final Image

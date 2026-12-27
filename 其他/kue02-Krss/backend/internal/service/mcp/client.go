@@ -44,8 +44,8 @@ type ServerInfo struct {
 }
 
 // Name / Version 便捷取值（调用方大多只关心这两个）。
-func (s ServerInfo) Name() string    { return s.ServerInfo.Name }
-func (s ServerInfo) Title() string   { return s.ServerInfo.Title }
+func (s ServerInfo) Name() string  { return s.ServerInfo.Name }
+func (s ServerInfo) Title() string { return s.ServerInfo.Title }
 
 // Tool tools/list 里的一条工具定义。
 // OutputSchema 是可选的（很多自建 MCP 不声明）—— 有它就能「零人工」生成映射。
@@ -69,10 +69,10 @@ type Resource struct {
 
 // Content tools/call 结果里的一段内容（规范里的联合类型，只取我们用得到的字段）。
 type Content struct {
-	Type     string    `json:"type"`
-	Text     string    `json:"text,omitempty"`
-	Data     string    `json:"data,omitempty"`
-	MimeType string    `json:"mimeType,omitempty"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
 	// resource_link
 	URI  string `json:"uri,omitempty"`
 	Name string `json:"name,omitempty"`

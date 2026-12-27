@@ -79,6 +79,9 @@ android {
     sourceSets.getByName("main").res.srcDir(
         if (isDevelopmentBuild) "src/tvDevelopment/res" else "src/tvProduction/res",
     )
+    if (!isDevelopmentBuild && !usePreviewSigning) {
+        sourceSets.getByName("release").manifest.srcFile("src/directRelease/AndroidManifest.xml")
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -142,5 +145,19 @@ apply(from = rootProject.file("patches/media_kit/android-audio.gradle"))
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.9.2")
     testImplementation("junit:junit:4.13.2")
+}
+
+// The CI cache writer builds one APK. Resolve both engine JARs using the
+// Flutter plugin's pinned dependencies without building a second APK.
+tasks.register("warmFlutterReleaseEngines") {
+    val modules = setOf("arm64_v8a_release", "armeabi_v7a_release")
+    val engines = configurations["releaseApi"].dependencies.filter {
+        it.group == "io.flutter" && it.name in modules
+    }
+    val artifacts = configurations.detachedConfiguration(*engines.toTypedArray())
+    doLast {
+        check(engines.map { it.name }.toSet() == modules) { "Expected both Flutter ARM release engines" }
+        artifacts.resolve().forEach { logger.lifecycle("Cached ${it.name}") }
+    }
 }
 

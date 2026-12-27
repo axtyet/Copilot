@@ -590,7 +590,7 @@ export default function Locations() {
           </div>
           <ServiceTags results={unlockResults?.[name]} targets={targets} />
         </div>
-        {testing.has(name) ? <Loader2 size={14} className="animate-spin text-muted" /> : <Bars q={qu} stale={stale} />}
+        {testing.has(name) ? <Loader2 size={14} className="animate-spin text-muted" aria-label={t("loc.testing")} /> : <Bars q={qu} stale={stale} />}
         <DelayCell d={d} className="w-20 shrink-0" />
         <span className={`flex h-5 w-5 items-center justify-center rounded-full ${selected === name ? "bg-accent text-bg" : ""}`}>
           {selected === name && <Check size={12} strokeWidth={3} />}
@@ -669,7 +669,7 @@ export default function Locations() {
             )}
             <ServiceTags results={unlockResults?.[name]} targets={targets} />
           </div>
-          {testing.has(name) ? <Loader2 size={13} className="mb-0.5 animate-spin text-muted" /> : <DelayCell d={d} className="shrink-0" />}
+          {testing.has(name) ? <Loader2 size={13} className="mb-0.5 animate-spin text-muted" aria-label={t("loc.testing")} /> : <DelayCell d={d} className="shrink-0" />}
         </div>
       </div>
     );

@@ -11,6 +11,7 @@ import 'package:bilisail/core/storage/app_database.dart';
 import 'package:bilisail/domain/app_failure.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/features/settings/application/app_update_controller.dart';
+import 'package:bilisail/features/settings/application/update_download_controller.dart';
 import 'package:bilisail/features/settings/data/github_update_repository.dart';
 import 'package:bilisail/features/settings/data/installed_app_version.dart';
 import 'package:bilisail/features/settings/data/sqlite_update_check_store.dart';
@@ -61,10 +62,12 @@ ProviderContainer _container(
   _CheckStore store, {
   DateTime? now,
   _SettingsRepository? settings,
+  UpdateFiles? files,
 }) {
   final container = ProviderContainer(
     overrides: [
       appUpdateRepositoryProvider.overrideWithValue(repository),
+      if (files != null) updateFilesProvider.overrideWithValue(files),
       settingsRepositoryProvider.overrideWithValue(
         settings ?? _SettingsRepository(),
       ),
@@ -85,11 +88,13 @@ Widget _app(
   Brightness brightness = Brightness.light,
   DateTime? now,
   _SettingsRepository? settings,
+  UpdateFiles? files,
 }) {
   final navigatorKey = GlobalKey<NavigatorState>();
   return ProviderScope(
     overrides: [
       appUpdateRepositoryProvider.overrideWithValue(repository),
+      if (files != null) updateFilesProvider.overrideWithValue(files),
       updateCheckStoreProvider.overrideWithValue(store),
       updateClockProvider.overrideWithValue(() => now ?? DateTime(2026, 10, 6)),
       settingsRepositoryProvider.overrideWithValue(
@@ -117,6 +122,86 @@ Widget _app(
 }
 
 void main() {
+  testWidgets(
+    'switch source, continue after dismissing the prompt, explicitly install from About',
+    (tester) async {
+      final settings = _SettingsRepository();
+      final files = _UpdateFiles();
+      final repository = _UpdateRepository()..release = _downloadable();
+      final opened = <Uri>[];
+      await tester.pumpWidget(
+        _app(
+          repository,
+          _CheckStore(),
+          opened,
+          files: files,
+          settings: settings,
+          home: const Scaffold(
+            body: SettingsScreen(category: SettingsCategory.about),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(files.calls, 0);
+      await tester.tap(find.text('更新下载源').last);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('镜像需支持 GitHub API'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'http://invalid.example');
+      await tester.tap(find.text('使用自定义镜像'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('请输入有效'), findsOneWidget);
+      await tester.enterText(
+        find.byType(TextField),
+        'https://proxy.example/base',
+      );
+      await tester.tap(find.text('使用自定义镜像'));
+      await tester.pumpAndSettle();
+      expect(settings.settings.updateMirror, 'https://proxy.example/base/');
+      await tester.tap(find.text('下载更新'));
+      await tester.pump();
+      expect(files.mirror, settings.settings.updateMirror);
+      expect(files.calls, 1);
+      await tester.tap(find.text('稍后再说'));
+      await tester.pumpAndSettle();
+      expect(files.token?.isCancelled, isFalse);
+      files.complete.complete('verified.apk');
+      await tester.pumpAndSettle();
+      expect(files.installs, 0);
+      await tester.ensureVisible(find.text('安装更新'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('安装更新'));
+      await tester.pumpAndSettle();
+      expect(files.installs, 1);
+      expect(opened, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  test(
+    'single transfer, cancellation and stale completions are isolated',
+    () async {
+      final files = _UpdateFiles();
+      final container = ProviderContainer(
+        overrides: [
+          settingsRepositoryProvider.overrideWithValue(_SettingsRepository()),
+          updateFilesProvider.overrideWithValue(files),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsControllerProvider.future);
+      final controller = container.read(updateDownloadProvider.notifier);
+      final release = _downloadable();
+      final pending = controller.start(release, release.assets.first);
+      await controller.start(release, release.assets.first);
+      expect(files.calls, 1);
+      controller.reconcile(null);
+      expect(files.token?.isCancelled, isTrue);
+      files.complete.complete('old.apk');
+      await pending;
+      expect(container.read(updateDownloadProvider), isNull);
+    },
+  );
+
   testWidgets('startup update waits for setup and the active layout dialog', (
     tester,
   ) async {
@@ -423,12 +508,123 @@ void main() {
     expect(release?.notes.length, lessThan(12100));
     expect(release?.notes, contains('完整说明'));
   });
+  test('automatic and manual checks use the current download source', () async {
+    const api =
+        'https://api.github.com/repos/CKopoer/BiliSail/releases?per_page=100';
+    final urls = <Uri>[];
+    final repository = GitHubUpdateRepository(
+      versionLoader: () async => _version('0.1.0+1'),
+      fetcher: (url, _) async {
+        urls.add(url);
+        return jsonEncode([_jsonRelease('v0.2.0+2')]);
+      },
+    );
+    addTearDown(repository.close);
+    final settings = _SettingsRepository()
+      ..settings = AppSettings(updateMirror: updateMirrors.first);
+    final container = _container(
+      repository,
+      _CheckStore(),
+      settings: settings,
+      files: _UpdateFiles(),
+    );
+    final controller = container.read(appUpdateControllerProvider.notifier);
+    final preferences = container.read(settingsControllerProvider.notifier);
+    await controller.checkOnStartup();
+    expect(urls.single.toString(), '${updateMirrors.first}$api');
+    expect(
+      controller.takePendingRelease()?.metadataMirror,
+      updateMirrors.first,
+    );
+    for (final source in [
+      ...updateMirrors,
+      'https://proxy.example/base/',
+      '',
+    ]) {
+      await preferences.setUpdateMirror(source);
+      urls.clear();
+      await controller.checkManually();
+      expect(urls.single.toString(), '$source$api');
+      final release = controller.takePendingRelease();
+      expect(release?.metadataMirror, source);
+      expect(release?.url.host, 'github.com');
+    }
+    final directOnly = _container(
+      repository,
+      _CheckStore(),
+      settings: _SettingsRepository()
+        ..settings = AppSettings(updateMirror: updateMirrors.last),
+    );
+    await directOnly.read(appUpdateControllerProvider.notifier).checkManually();
+    expect(urls.last.toString(), api);
+  });
+  test(
+    'switching source cancels late results without clearing the new check',
+    () async {
+      final first = Completer<AppRelease?>();
+      final second = Completer<AppRelease?>();
+      final repository = _UpdateRepository()..pending = first;
+      final container = _container(
+        repository,
+        _CheckStore(),
+        files: _UpdateFiles(),
+      );
+      final controller = container.read(appUpdateControllerProvider.notifier);
+      final stale = controller.checkOnStartup();
+      await Future<void>.delayed(Duration.zero);
+      final previous = repository.cancellation;
+      await container
+          .read(settingsControllerProvider.notifier)
+          .setUpdateMirror(updateMirrors.first);
+      expect(previous?.isCancelled, isTrue);
+      repository.pending = second;
+      final active = controller.checkManually();
+      first.completeError(const AppFailure(AppFailureKind.network, '旧地址不可用'));
+      await stale;
+      expect(container.read(appUpdateControllerProvider).checking, isTrue);
+      expect(identical(active, controller.checkManually()), isTrue);
+      second.complete(_release('0.2.0+1'));
+      await active;
+      expect(controller.takePendingRelease()?.version.label, '0.2.0+1');
+      expect(repository.calls, 2);
+    },
+  );
+  test(
+    'mirror failures never retry directly or accept unsafe prefixes',
+    () async {
+      final urls = <Uri>[];
+      final repository = GitHubUpdateRepository(
+        versionLoader: () async => _version('0.1.0+1'),
+        fetcher: (url, _) async {
+          urls.add(url);
+          return '<html>unsupported</html>';
+        },
+      );
+      addTearDown(repository.close);
+      for (final source in [
+        'http://proxy.example/',
+        'https://proxy.example/',
+      ]) {
+        await expectLater(
+          repository.latestRelease(RequestCancellation(), mirror: source),
+          throwsA(
+            isA<AppFailure>().having(
+              (e) => e.kind,
+              'kind',
+              AppFailureKind.protocol,
+            ),
+          ),
+        );
+      }
+      expect(urls.single.host, 'proxy.example');
+    },
+  );
   test('cancelled repository reads do not return late success', () async {
     final result = Completer<String>();
     final cancellation = RequestCancellation();
     final repository = GitHubUpdateRepository(
       versionLoader: () async => _version('0.1.0+1'),
-      fetcher: (_) => result.future,
+      fetcher: (_, _) => result.future,
     );
     final read = repository.latestRelease(cancellation);
     final expectation = expectLater(
@@ -456,7 +652,7 @@ void main() {
           () async {
             final repository = GitHubUpdateRepository(
               versionLoader: () async => _version('0.1.0+1'),
-              fetcher: (_) async => jsonEncode([
+              fetcher: (_, _) async => jsonEncode([
                 _jsonRelease('v9.0.0', prerelease: true),
                 _jsonRelease('v8.0.0', draft: true),
                 if (hasFullRelease) _jsonRelease('v0.2.0+1'),
@@ -504,7 +700,7 @@ void main() {
       final settings = _SettingsRepository()..pending = pending;
       final repository = GitHubUpdateRepository(
         versionLoader: () async => _version('0.1.0+1'),
-        fetcher: (_) async => jsonEncode([
+        fetcher: (_, _) async => jsonEncode([
           _jsonRelease('v9.0.0', prerelease: true),
           _jsonRelease('v0.2.0'),
         ]),
@@ -565,7 +761,8 @@ void main() {
     () async {
       final repository = GitHubUpdateRepository(
         versionLoader: () async => _version('0.1.0+1'),
-        fetcher: (_) async => jsonEncode([_jsonRelease('v9.0.0', draft: true)]),
+        fetcher: (_, _) async =>
+            jsonEncode([_jsonRelease('v9.0.0', draft: true)]),
       );
       addTearDown(repository.close);
       final container = _container(
@@ -1053,6 +1250,24 @@ ${'long-code-line-' * 20}
     expect(find.byType(AppNetworkImage), findsNothing);
     expect(tester.takeException(), isNull);
   });
+  testWidgets(
+    'mirrored notes show their source without loading remote images',
+    (tester) async {
+      final repository = _UpdateRepository()
+        ..release = AppRelease(
+          version: _version('0.2.0'),
+          url: AppUpdateLinks.releases,
+          metadataMirror: 'https://proxy.example/base/',
+          notes: '![远程图片](https://example.org/image.png)',
+        );
+      await tester.pumpWidget(_app(repository, _CheckStore(), []));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('proxy.example'), findsOneWidget);
+      expect(find.text('远程图片'), findsOneWidget);
+      expect(find.byType(AppNetworkImage), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
   for (final notes in ['', ' \n ']) {
     testWidgets('empty release notes retain the download hint: "$notes"', (
       tester,
@@ -1168,6 +1383,52 @@ ${'long-code-line-' * 20}
   );
 }
 
+AppRelease _downloadable() => AppRelease(
+  version: _version('1.2.3+4'),
+  url: AppUpdateLinks.releases,
+  assets: [
+    UpdateAsset(
+      id: 1,
+      releaseId: 2,
+      name: 'app.apk',
+      url: Uri.https('github.com', '/app.apk'),
+      size: 100,
+      digest: 'test',
+      format: UpdateFormat.apk,
+      target: (arch: 'arm64', formats: [UpdateFormat.apk], saveOnly: false),
+    ),
+  ],
+);
+
+final class _UpdateFiles implements UpdateFiles {
+  final complete = Completer<String>();
+  int calls = 0, installs = 0;
+  String? mirror;
+  RequestCancellation? token;
+  @override
+  Future<String> download(
+    UpdateAsset asset,
+    String source,
+    RequestCancellation cancellation,
+    void Function(int) onProgress,
+  ) {
+    calls++;
+    mirror = source;
+    token = cancellation;
+    return complete.future;
+  }
+
+  @override
+  Future<String?> open(
+    UpdateAsset asset,
+    String path, {
+    required bool save,
+  }) async {
+    installs++;
+    return '已交给系统';
+  }
+}
+
 final class _UpdateRepository implements AppUpdateRepository {
   _UpdateRepository({this.installed = '0.1.0+1'});
 
@@ -1184,6 +1445,7 @@ final class _UpdateRepository implements AppUpdateRepository {
   Future<AppRelease?> latestRelease(
     RequestCancellation token, {
     bool includePrereleases = false,
+    String mirror = '',
   }) async {
     calls++;
     requestedPrereleases.add(includePrereleases);

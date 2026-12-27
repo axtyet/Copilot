@@ -16,9 +16,9 @@ import (
 	"github.com/mmcdole/gofeed"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/kue02/krss/sdk/model"
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/config"
-	"krss/backend/internal/model"
-	"krss/backend/internal/plugin"
 	"krss/backend/internal/repository"
 	"krss/backend/pkg/logger"
 	"krss/backend/pkg/network"
@@ -390,6 +390,7 @@ func (s *refreshService) saveEntries(ctx context.Context, feedID int64, items []
 		if entry.URL == nil || *entry.URL == "" {
 			continue
 		}
+		entry = s.runIngestPipeline(ctx, feedID, entry)
 
 		old, err := s.entries.GetExistingEntry(ctx, feedID, entry.Hash, *entry.URL)
 		if err != nil {
@@ -413,6 +414,21 @@ func (s *refreshService) saveEntries(ctx context.Context, feedID int64, items []
 		}
 	}
 	return
+}
+
+// runIngestPipeline 入库前跑 enrich / classify 流水线阶段（P4-5）。
+// 插件失败 / panic 由编排器隔离；这里只把条目往下传，绝不因插件问题中断入库。
+func (s *refreshService) runIngestPipeline(ctx context.Context, feedID int64, entry model.Entry) model.Entry {
+	if s.pipeline == nil {
+		return entry
+	}
+	var feed model.Feed
+	if f, err := s.feeds.GetByID(ctx, feedID); err == nil {
+		feed = f
+	}
+	entry = s.pipeline.RunEntry(ctx, plugin.StageEntryEnrich, feed, entry)
+	entry = s.pipeline.RunEntry(ctx, plugin.StageEntryClassify, feed, entry)
+	return entry
 }
 
 // entryContentEqual 刷新口径下的「内容一样」：入库会重写的五项全等就算没变。
@@ -487,6 +503,8 @@ type RefreshService interface {
 	WithQualityAutoScorer(scorer QualityAutoScorer) RefreshService
 	// WithReadingDecisionScorer 装上「入库后阅读判定」器（阅读判定层 v1 §1.3）。
 	WithReadingDecisionScorer(scorer ReadingDecisionScorer) RefreshService
+	// WithPipeline 装上流水线编排器（P4-5）。
+	WithPipeline(runner *PipelineRunner) RefreshService
 }
 
 // RefreshFeedResult 单个订阅在一次刷新里的结果（用户 11-8：刷新完要能告诉用户「哪个订阅更新了多少条」）。
@@ -517,6 +535,8 @@ type refreshService struct {
 	// plugins 55 批：插件注册表（抓取失败分类等扩展点）。可选依赖 —— nil = 没接插件，
 	// 抓取失败按 HTTP 状态码原样透传（插件化之前的老行为）。
 	plugins *plugin.Registry
+	// pipeline P4-5：入库前流水线编排器（entry.enrich / entry.classify）。可选依赖 —— nil = 不跑。
+	pipeline *PipelineRunner
 	// qualityScorer 阶段二：入库后对新条目异步质量打分。可选依赖 —— nil = 不自动打分。
 	qualityScorer   QualityAutoScorer
 	// decisionScorer 阅读判定层 v1：入库后对新条目异步阅读判定。可选依赖 —— nil = 不判定。
@@ -559,6 +579,12 @@ func NewRefreshService(feeds repository.FeedRepository, entries repository.Entry
 // 用 builder 而不是加构造参数：既有 10+ 处测试调用点零改动，nil 就是老行为。
 func (s *refreshService) WithPlugins(registry *plugin.Registry) RefreshService {
 	s.plugins = registry
+	return s
+}
+
+// WithPipeline 装上流水线编排器（P4-5：入库前 enrich / classify 阶段）。builder 同 WithPlugins。
+func (s *refreshService) WithPipeline(runner *PipelineRunner) RefreshService {
+	s.pipeline = runner
 	return s
 }
 

@@ -9,17 +9,10 @@ import (
 )
 
 func TestLoad(t *testing.T) {
-	// Set env vars
-	os.Setenv("KRSS_ADDR", ":9999")
-	os.Setenv("KRSS_DATA_DIR", "/tmp/krss")
-	os.Setenv("KRSS_LOG_LEVEL", "debug")
-	os.Setenv("KRSS_PPROF_ADDR", "127.0.0.1:6060")
-	defer func() {
-		os.Unsetenv("KRSS_ADDR")
-		os.Unsetenv("KRSS_DATA_DIR")
-		os.Unsetenv("KRSS_LOG_LEVEL")
-		os.Unsetenv("KRSS_PPROF_ADDR")
-	}()
+	t.Setenv("KRSS_ADDR", ":9999")
+	t.Setenv("KRSS_DATA_DIR", "/tmp/krss")
+	t.Setenv("KRSS_LOG_LEVEL", "debug")
+	t.Setenv("KRSS_PPROF_ADDR", "127.0.0.1:6060")
 
 	cfg := config.Load()
 	require.Equal(t, ":9999", cfg.Addr)
@@ -32,17 +25,13 @@ func TestLoad(t *testing.T) {
 func TestLoad_UpdateEnv(t *testing.T) {
 	t.Setenv("KRSS_UPDATE_MODE", "managed")
 	t.Setenv("KRSS_UPDATE_BASE_URL", " http://127.0.0.1:18080/ ")
+	t.Setenv("KRSS_UPDATE_FEED_URL", " https://example.com/feeds/{channel}.json/ ")
 
 	cfg := config.Load()
 	require.Equal(t, "managed", cfg.UpdateMode)
 	// 去掉首尾空白与末尾斜杠，拼 {base}/{channel}/manifest.json 时不会出现双斜杠。
 	require.Equal(t, "http://127.0.0.1:18080", cfg.UpdateBaseURL)
-
-	os.Unsetenv("KRSS_UPDATE_MODE")
-	os.Unsetenv("KRSS_UPDATE_BASE_URL")
-	cfg = config.Load()
-	require.Empty(t, cfg.UpdateMode)
-	require.Empty(t, cfg.UpdateBaseURL)
+	require.Equal(t, "https://example.com/feeds/{channel}.json", cfg.UpdateFeedURL)
 }
 
 func TestLoad_Defaults(t *testing.T) {

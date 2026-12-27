@@ -16,18 +16,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/config"
 	"krss/backend/internal/db"
 	"krss/backend/internal/handler"
 	transport "krss/backend/internal/http"
-	"krss/backend/internal/plugin"
-	"krss/backend/internal/plugin/builtin/bark"              // 内置插件：Bark 推送（55-12）
-	_ "krss/backend/internal/plugin/builtin/bilicomments"    // 内置插件：B 站视频评论面板
-	_ "krss/backend/internal/plugin/builtin/githubavatar"    // 内置插件：GitHub 订阅显示账号头像
-	"krss/backend/internal/plugin/builtin/rsshub"            // 内置插件：RSSHub 适配（55-18）
-	_ "krss/backend/internal/plugin/builtin/wechatread"      // 内置插件：微信公众号阅读模式正文抽取
-	_ "krss/backend/internal/plugin/builtin/youtubecomments" // 内置插件：YouTube 视频评论面板
-	_ "krss/backend/internal/plugin/builtin/zhihucomments"   // 内置插件：知乎文章评论面板
 	"krss/backend/internal/repository"
 	"krss/backend/internal/scheduler"
 	"krss/backend/internal/selfupdate"
@@ -47,6 +40,14 @@ func main() {
 	// 打包脚本 / 容器引导器自检 / 更新器包自检都用这条输出当「版本身份」的单一真相源。
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
 		printVersion()
+		return
+	}
+
+	// 宿主 re-exec 包装进程：被 KRSS_PLUGIN_WRAP 标记拉起时，先收紧 rlimit 再 exec 成插件
+	// （见 service 包 plugin_wrap.go / docs/plugins/security.md §2.4）。这条分支不碰数据库、
+	// 不初始化服务，正常 server 启动 / 测试运行不受影响。
+	if service.WrapperEnabled() {
+		service.RunPluginWrapper()
 		return
 	}
 
@@ -135,11 +136,11 @@ func main() {
 	pluginRepo := repository.NewPluginRepository(dbConn)
 	// 插件专属数据（56-19，迁移 34）：插件存自己东西的地方，一张三段式 KV 表。
 	pluginDataRepo := repository.NewPluginDataRepository(dbConn)
-	// bark 推送插件（55-12）：出网 client 用 clientFactory 建（继承代理，与 webhook 同一套路径），
-	// 设置存储给 settingsRepo（键 plugin.bark.url）。
-	bark.Configure(clientFactory.NewHTTPClient(context.Background(), 15*time.Second), settingsRepo)
-	// RSSHub 适配插件（55-18）：只要设置存储（键 plugin.rsshub.base_url / access_key），不出网。
-	rsshub.Configure(settingsRepo)
+	// 异步任务（P4-3，迁移 78）：插件后台任务记录。
+	pluginTaskRepo := repository.NewPluginTaskRepository(dbConn)
+	// K0 · F3 声明 ≠ 授权：逐条授权存在 plugin_grants（迁移 51）。接上之后
+	// 「老库首次跑 K0 播种一次、新装插件默认全关」才生效。
+	pluginGrantRepo := repository.NewPluginGrantRepository(dbConn)
 	// 规则引擎：抓取入库之后跑，只改条目上的标记（muted / read / starred / auto-translate）。
 	// 本项目有两条入库路径（新订阅首次抓取、刷新），两条都要过规则，所以先建它再注入。
 	// AI 与 webhook 是 P2/P3 动作的依赖：AI 供「AI 条件」与「自然语言建规则」，
@@ -170,26 +171,36 @@ func main() {
 		WithQualityRuleReapplier(filterService)
 	// 阅读判定层 v1：入库后异步阅读判定 + 手动重判；场景未就绪 / 画像为空时 fail open。
 	decisionScorer := service.NewReadingDecisionScorer(aiService, decisionRepo, entryRepo, settingsService, entryRepo)
+	// P4-5 流水线编排器：两条入库路径（feedService / refreshService）共用同一个。
+	pipelineRunner := service.NewPipelineRunner(pluginRegistry)
+	// P4-3 异步任务调度器 + P4-4 Provider 注册表宿主侧。
+	taskManager := service.NewTaskManager(pluginRegistry, pluginTaskRepo)
+	providerService := service.NewProviderService(pluginRegistry, settingsRepo)
 	feedService := service.NewFeedService(feedRepo, folderRepo, entryRepo, iconService, settingsService, clientFactory, anubisSolver, filterService, mcpService).
 		WithQualityAutoScorer(qualityAutoScorer).
-		WithReadingDecisionScorer(decisionScorer)
+		WithReadingDecisionScorer(decisionScorer).
+		WithPipeline(pipelineRunner)
 	// 条目列表要能按「保存筛选视图」（filters.kind = view）筛，所以 entryService 也拿到 filterRepo；
 	// 55-21：条目详情读取走插件阅读期处理（注册表没接上 = 老行为，原样返回）。
 	// 推荐视图 v1：候选过滤 + 打分 + 多样性 rerank + 理由生成。
 	recommendService := service.NewRecommendService(entryRepo, decisionRepo, settingsService)
 	entryService := service.NewEntryService(entryRepo, feedRepo, folderRepo, filterRepo).
 		WithPlugins(pluginRegistry).
+		// P4-5：阅读期 entry.enrich 阶段并入读路径。
+		WithPipeline(pipelineRunner).
 		// 1123：清理缓存时按可配置的保留期决定删哪些、墓碑留多久。
 		WithCacheSettings(settingsService).
 		// 阶段二：筛选视图里质量类字段的求值来源。
 		WithAIQuality(aiQualityRepo)
 	readabilityService := service.NewReadabilityService(entryRepo, clientFactory, anubisSolver).
-		// 55-24：阅读模式正文抽取先问插件（微信公众号等特化站点）。
+		// 55-24：阅读模式正文抽取先问插件（由插件接管的站点）。
 		WithPlugins(pluginRegistry)
 	domainRateLimitService := service.NewDomainRateLimitService(domainRateLimitRepo)
 	refreshService := service.NewRefreshService(feedRepo, entryRepo, settingsService, iconService, clientFactory, anubisSolver, domainRateLimitService, filterService, mcpService).
 		// 55-17：抓取失败分类走插件链（RSSHub 错误页归类在 rsshub 插件里）。
 		WithPlugins(pluginRegistry).
+		// P4-5：入库前 enrich / classify 阶段。
+		WithPipeline(pipelineRunner).
 		// 阶段二：入库后自动质量打分。
 		WithQualityAutoScorer(qualityAutoScorer).
 		// 阅读判定层 v1：入库后异步阅读判定。
@@ -211,9 +222,7 @@ func main() {
 	iconHandler := handler.NewIconHandler(iconService)
 	fontHandler := handler.NewFontHandler(fontService)
 	bilibiliPlayService := service.NewBilibiliPlayService(settingsRepo, clientFactory)
-	bilibiliLoginService := service.NewBilibiliLoginService(clientFactory)
-	zhihuLoginService := service.NewZhihuLoginService(clientFactory)
-	proxyHandler := handler.NewProxyHandler(proxyService, handler.WithBilibiliPlay(bilibiliPlayService), handler.WithBilibiliLogin(bilibiliLoginService), handler.WithZhihuLogin(zhihuLoginService))
+	proxyHandler := handler.NewProxyHandler(proxyService, handler.WithBilibiliPlay(bilibiliPlayService))
 	settingsHandler := handler.NewSettingsHandler(settingsService, clientFactory, proxySourceService)
 	proxySourceHandler := handler.NewProxySourceHandler(proxySourceService)
 	proxyRuleService := service.NewProxyRuleService(proxyRuleRepo)
@@ -236,23 +245,57 @@ func main() {
 	// 这里只把外部插件宿主接上。
 	// 外部插件宿主（55-7b）：$KRSS_DATA_DIR/plugins/<id>/ = manifest + 可执行，不重启即装即用。
 	pluginHost := service.NewPluginHost(pluginRegistry, pluginRepo, filepath.Join(cfg.DataDir, "plugins"),
-		service.WithPluginAPIBase(pluginAPIBase(cfg.Addr)))
+		service.WithPluginAPIBase(pluginAPIBase(cfg.Addr)),
+		service.WithPluginDataDir(cfg.DataDir))
 	// 每 5s 扫一次插件目录（不上 fsnotify）：丢个文件夹进去，5s 内就发现并拉起。
 	pluginWatchCtx, pluginWatchCancel := context.WithCancel(context.Background())
 	pluginHost.Watch(pluginWatchCtx, 5*time.Second)
+	// 站点共享凭证由下方与收藏视图一起装配（需要 pluginHost/pluginService，而插件服务又要读它），
+	// 用闭包延迟取，破初始化环。
+	var siteCredentialService service.SiteCredentialService
 	pluginService := service.NewPluginService(pluginRegistry, pluginRepo, settingsRepo,
 		service.WithPluginHost(pluginHost),
 		// 界面直调（56-5）要按选择补条目/订阅/规则明细；只读 GetByID，走现成仓储。
 		service.WithInvokeRepos(entryRepo, feedRepo, filterRepo),
+		// settings 动作全量 feeds 注入 + hostOps（feed.updateUrl/feed.merge）写执行（契约 v2 §4.3.1）。
+		service.WithPluginFeedHost(feedService),
+		// settings 动作按 feed id 填条目数/星标数（RSSHub review detail 展示，契约 v2 §4）。
+		service.WithPluginFeedStats(entryRepo),
 		// 插件专属数据（56-19）：/api/plugins/:id/data/... 的存储。
 		service.WithPluginDataRepo(pluginDataRepo),
+		// K0 · F3 声明 ≠ 授权：能力词与出网域名逐条授权（plugin_grants，迁移 51）。
+		service.WithPluginGrantRepo(pluginGrantRepo),
+		// P4-3 异步任务调度器；P4-4 Provider 注册表；P4-5 流水线编排器。
+		service.WithTaskManager(taskManager),
+		service.WithProviderService(providerService),
+		service.WithPipelineRunner(pipelineRunner),
 		// 评论插件代抓复用统一出网客户端：按条目所属订阅解析代理（订阅→文件夹→全局，含智能档）。
-		service.WithPluginNetOutboundClient(clientFactory))
+		service.WithPluginNetOutboundClient(clientFactory),
+		// 站点共享凭证（契约 v2）：/plugins/:id/credentials 按 manifest.credentialSites 出参。
+		service.WithSiteCredentialsProvider(func() service.SiteCredentialService { return siteCredentialService }))
+	// P4-1 级联：条目批量删除 / 合并订阅删掉重复条目后，清掉残留的条目级插件数据。
+	entryService.WithPluginDataCleaner(pluginService)
+	feedService.WithPluginDataCleaner(pluginService)
+	// Replaces 门禁：声明 core.readability 但未获授权的插件不接管正文抽取链路；
+	// 未声明该替换的既有插件沿用旧行为，不受门禁影响。
+	if replaceGate, ok := pluginService.(service.ReplaceGate); ok {
+		readabilityService = readabilityService.WithReplaceGate(replaceGate)
+	}
+	// 评论插件已外部化：B 站播放器要读插件目录里的 bili_cookie（DB 里只剩旧版本残留）。
 	// 启动即装载：表里没有的内置插件补进行（bark/rsshub 默认开 ⇒ 老实例行为零变化；demo 默认关），
 	// 同时扫一遍插件目录把外部插件拉起来（Catalog 链上就带 ensureExternal）。
 	if _, err := pluginService.Catalog(context.Background()); err != nil {
 		logger.Error("init plugins", "error", err)
 		os.Exit(1)
+	}
+	// P4-3：宿主重启后，上一进程残留的 queued/running 任务按孤儿收口（标记 failed）。
+	taskManager.RecoverOrphans(context.Background())
+	// 旧内置插件已迁到官方外部市场：升级用户原来启用的插件，在后台从市场补装成外部插件。
+	// 失败只记日志（离线 / 未发布时不影响启动），下次启动会再试。
+	if migrator, ok := pluginService.(interface {
+		MigrateLegacyExternal(ctx context.Context)
+	}); ok {
+		go migrator.MigrateLegacyExternal(context.Background())
 	}
 
 	// Backfill icons for existing feeds (run in background)。
@@ -280,13 +323,12 @@ func main() {
 		service.WithUpdateDBPath(cfg.DBPath),
 		service.WithUpdateMode(cfg.UpdateMode),
 		service.WithUpdateBaseURL(cfg.UpdateBaseURL),
+		service.WithUpdateFeedURL(cfg.UpdateFeedURL),
+		service.WithUpdateNonAPIEnabled(true),
 		// 「使用代理下载」与状态里的代理可用性都读「设置 → 网络」里已启用的全局代理。
 		service.WithUpdateProxyProvider(settingsService),
 	)
 	updateHandler := handler.NewUpdateHandler(updateService)
-	// 主题商店：VS Code Marketplace 主题搜索 + 导入（只取配色）。出网走统一 ClientFactory（继承代理，国内访问 marketplace 需要代理）。
-	themeMarketplaceService := service.NewThemeMarketplaceService(clientFactory)
-	themeMarketplaceHandler := handler.NewThemeMarketplaceHandler(themeMarketplaceService)
 	// 播客字幕（issue #13）：RSS 内嵌 <podcast:transcript> 解析 + 云端/本地 ASR 生成。
 	transcriptRepo := repository.NewPodcastTranscriptRepository(dbConn)
 	transcriptService := service.NewPodcastTranscriptService(transcriptRepo, entryRepo, feedRepo, settingsRepo, clientFactory, cfg.DataDir, aiService)
@@ -295,32 +337,24 @@ func main() {
 	}
 	podcastTranscriptHandler := handler.NewPodcastTranscriptHandler(transcriptService)
 
-	// 站点凭证（B站/知乎/X 共享 Cookie）+ 收藏视图：三个平台各自的「我的收藏」聚合到一处
-	var favoriteService service.FavoriteService
-	siteCredentialService := service.NewSiteCredentialService(settingsRepo,
+	// 统一站点凭证层（site → 字段，供插件/播放器/收藏同步共享）+ 收藏视图：
+	// 账号列表、主账号标记、昵称头像等收藏模型归收藏模块自有存储。
+	siteCredentialService = service.NewSiteCredentialService(settingsRepo,
 		service.WithSiteCredentialPluginHost(pluginHost),
 		service.WithSiteCredentialPluginWriter(pluginService),
-		service.WithSiteProfileResolver(service.NewHTTPSiteProfileResolver(clientFactory)),
-		service.WithSiteCredentialAccountRemoved(func(ctx context.Context, site, accountID string) error {
-			// 删除登录账号 / 退出全部登录时，连带清掉它在收藏视图里的范围与条目。
-			if favoriteService == nil {
-				return nil
-			}
-			_, err := favoriteService.DeleteAccountData(ctx, site, accountID)
-			return err
-		}),
 	)
-	siteCredentialHandler := handler.NewSiteCredentialHandler(siteCredentialService)
 	bilibiliPlayService.SetSiteCredential(siteCredentialService)
 	favoriteRepo := repository.NewFavoriteRepository(dbConn)
-	favoriteService = service.NewFavoriteService(favoriteRepo, settingsRepo, siteCredentialService, clientFactory).
+	favoriteService := service.FavoriteService(service.NewFavoriteService(favoriteRepo, settingsRepo, siteCredentialService, clientFactory).
 		WithReadability(readabilityService).
 		WithAudioResolver(bilibiliPlayService).
+		WithSiteProfileResolver(service.NewHTTPSiteProfileResolver(clientFactory)).
 		// 首次同步后自动后台补齐各收藏夹全部页（限速、风控冷却后自动续跑、重启后按持久化游标续拉）。
-		WithAutoBackfill(backfillCtx)
+		WithAutoBackfill(backfillCtx))
+	siteCredentialHandler := handler.NewSiteCredentialHandler(favoriteService)
 	favoriteHandler := handler.NewFavoriteHandler(favoriteService)
 
-	router := transport.NewRouter(folderHandler, feedHandler, entryHandler, opmlHandler, iconHandler, fontHandler, proxyHandler, settingsHandler, aiHandler, aiQualityHandler, aiDecisionHandler, authHandler, domainRateLimitHandler, filterHandler, proxySourceHandler, proxyRuleHandler, mcpHandler, mcpEndpointHandler, pluginHandler, exportHandler, backupHandler, updateHandler, themeMarketplaceHandler, podcastTranscriptHandler, siteCredentialHandler, favoriteHandler, authService, cfg.StaticDir, cfg.EnableSwagger)
+	router := transport.NewRouter(folderHandler, feedHandler, entryHandler, opmlHandler, iconHandler, fontHandler, proxyHandler, settingsHandler, aiHandler, aiQualityHandler, aiDecisionHandler, authHandler, domainRateLimitHandler, filterHandler, proxySourceHandler, proxyRuleHandler, mcpHandler, mcpEndpointHandler, pluginHandler, exportHandler, backupHandler, updateHandler, podcastTranscriptHandler, siteCredentialHandler, favoriteHandler, authService, cfg.StaticDir, cfg.EnableSwagger)
 	pprofServer := startPprofServer(cfg.PprofAddr)
 
 	// 定时刷新：间隔来自设置（设置 → 高级 → 拉取），每轮重新读一次 —— 改完下一轮生效，不用重启
@@ -350,6 +384,8 @@ func main() {
 		// 外部插件子进程要跟着走（SIGTERM → 5s 宽限 → SIGKILL），不留孤儿进程。
 		pluginWatchCancel()
 		pluginHost.Stop()
+		// P4-3：等在跑的后台任务收尾（关闭 base ctx，worker 随超时/取消退出）。
+		taskManager.Stop()
 		cancelBackfill()
 		if waiter, ok := favoriteService.(interface{ WaitAutoBackfill() }); ok {
 			favDone := make(chan struct{})

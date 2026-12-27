@@ -233,6 +233,7 @@ func (a *linkerApp) stop(m *meter) {
 	// What was started may be an AppImage's runtime, which ends before the
 	// app inside; until that is gone too it holds the API's port.
 	m.waitGone(20 * time.Second)
+	waitFree(20*time.Second, apiAddr, mixedAddr)
 	a.cmd = nil
 }
 

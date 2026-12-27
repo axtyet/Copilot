@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"krss/backend/internal/handler"
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/service/mock"
 
 	"github.com/stretchr/testify/require"

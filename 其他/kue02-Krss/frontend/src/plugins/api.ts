@@ -3,11 +3,25 @@ import type {
   PluginContribution,
   PluginDecoration,
   PluginInvokeResult,
+  PluginLoginAction,
   PluginMeta,
+  PluginProvider,
   PluginSelection,
   PluginSettings,
+  PluginTask,
   PluginView,
 } from "./types";
+import {
+  normalizeAreas,
+  normalizeDictionaries,
+  type AreaContribution,
+  type PluginDictionaries,
+} from "./areas";
+import {
+  normalizeGrants,
+  type PluginGrants,
+  type PluginGrantsInput,
+} from "./grants";
 
 /**
  * 插件 API（55-8）。
@@ -25,6 +39,7 @@ function normalize(item: PluginMeta): PluginMeta {
     ...item,
     actions: item.actions ?? [],
     sections: item.sections ?? [],
+    schema: item.schema ?? item.settings,
     lastError: item.lastError ?? "",
   };
 }
@@ -66,10 +81,17 @@ export function uninstallPlugin(id: string): Promise<PluginMeta[]> {
  *
  * 表单字段名固定 `file`；与其它清单接口一样回 `{plugins}`，页面直接 setState。
  * 安装后新插件默认停用，需要用户再手动启用（后端安全策略，不在前端绕过）。
+ *
+ * 本地上传包不经过宿主签名校验，`acknowledgeUnsigned` 表示用户已在确认弹窗里
+ * 明确同意「按未签名包信任安装」；缺省 false 时后端会以 400 拒绝。
  */
-export function uploadPlugin(file: File): Promise<PluginMeta[]> {
+export function uploadPlugin(
+  file: File,
+  acknowledgeUnsigned = false,
+): Promise<PluginMeta[]> {
   const form = new FormData();
   form.append("file", file);
+  form.append("acknowledgeUnsigned", acknowledgeUnsigned ? "true" : "false");
   return request<{ plugins: PluginMeta[] }>("/api/plugins/upload", {
     method: "POST",
     body: form,
@@ -103,10 +125,15 @@ export type PluginNetResult = {
 export function fetchPluginNet(
   pluginId: string,
   payload: PluginNetPayload,
+  timeoutMs?: number,
 ): Promise<PluginNetResult> {
   return request<PluginNetResult>(
     `/api/plugins/${encodeURIComponent(pluginId)}/net`,
-    { method: "POST", body: JSON.stringify(payload) },
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+      ...(timeoutMs ? { timeoutMs } : {}),
+    },
   ).then((data) => data ?? { status: 0 });
 }
 
@@ -128,6 +155,40 @@ export function savePluginSettings(
     method: "PUT",
     body: JSON.stringify({ values }),
   }).then((data) => data.values ?? {});
+}
+
+/**
+ * 站点凭证（契约 v2 §1.2）：按「站点」存、跨插件共享，规范键 `site.<site>.credentials`，
+ * 值是字段表 `{field: value}`（cookie / token / apiKey 等任意字段名）。
+ *
+ * 与插件设置（`plugin.<id>.*` 前缀）是两套东西：凭证是站点级的公共资源，
+ * 例如某站点的 cookie / apiKey 存进 `site.<site>.credentials`，所有声明了该站点的插件都能读。
+ * 读回的是**真值**（不是掩码）—— 插件拿它去请求站点；写只允许写该插件声明的站点。
+ */
+export type PluginCredentialSites = Record<string, Record<string, string>>;
+
+/** 读一个插件可见的站点凭证：`{ sites: { [site]: { [field]: value } } }` */
+export function fetchPluginCredentials(
+  id: string,
+): Promise<PluginCredentialSites> {
+  return request<{ sites?: PluginCredentialSites | null }>(
+    `/api/plugins/${encodeURIComponent(id)}/credentials`,
+  ).then((data) => data.sites ?? {});
+}
+
+/**
+ * 写一个站点的若干字段（整段覆盖该 site 下给出的字段），回写入后的全量站点表。
+ * 宿主的站点凭证 API 只落 `site.<site>.<field>`，与插件设置互不影响。
+ */
+export function savePluginCredential(
+  id: string,
+  site: string,
+  values: Record<string, string>,
+): Promise<PluginCredentialSites> {
+  return request<{ sites?: PluginCredentialSites | null }>(
+    `/api/plugins/${encodeURIComponent(id)}/credentials`,
+    { method: "PUT", body: JSON.stringify({ site, values }) },
+  ).then((data) => data.sites ?? {});
 }
 
 /** 让插件动作自己发一次测试（失败会抛 ApiError，页面上给红字） */
@@ -164,6 +225,107 @@ export function fetchPluginContributions(): Promise<
 }
 
 /**
+ * K0 · F1 统一形状的贡献 + 插件字典 + 能力词表：`GET /api/plugins/areas`。
+ *
+ * 与旧轨 `surfaces` 是两套东西，互不影响：这里只含**已启用、且贡献级
+ * `requirePermissions` 已授权**的贡献，插件停用 ⇒ 一条都没有（宿主零残留）。
+ * 字典一次拿全语种（pluginId → lang → key → 文案），前端按当前语言取、缺键回落 key 本身。
+ * 空切片后端会序列化成 `null`，这里统一摊成 `[]` / `{}`。
+ */
+export interface PluginAreasResult {
+  areas: AreaContribution[];
+  dictionaries: PluginDictionaries;
+  /** 宿主能力词表（可授予的词），只用于展示。 */
+  capabilities: string[];
+}
+
+/** 归一一条登录动作：缺省补空串，丢掉 pluginId / action / site 任一缺失的脏行。 */
+function normalizeLoginAction(item: Partial<PluginLoginAction>): PluginLoginAction | null {
+  const pluginId = String(item.pluginId ?? "");
+  const action = String(item.action ?? "");
+  const site = String(item.site ?? "");
+  if (!pluginId || !action || !site) return null;
+  return {
+    pluginId,
+    pluginName: String(item.pluginName ?? ""),
+    action,
+    label: item.label ? String(item.label) : undefined,
+    site,
+    pollAction: item.pollAction ? String(item.pollAction) : undefined,
+  };
+}
+
+/**
+ * 拉取已启用、已授权插件提供的扫码登录动作（收藏页来源登录入口发现用）。
+ * 后端只下发 `result=qr` 且声明了 `loginSite` 的动作；读不到（老后端 / 宿主不可用）退回空数组。
+ */
+export function fetchPluginLoginActions(): Promise<PluginLoginAction[]> {
+  return request<{ loginActions?: Array<Partial<PluginLoginAction>> | null }>(
+    "/api/plugins/login-actions",
+  ).then((data) =>
+    (data?.loginActions ?? [])
+      .map(normalizeLoginAction)
+      .filter((item): item is PluginLoginAction => item !== null),
+  );
+}
+
+/** 原文站点接管发现的下发形状（GET /api/plugins/original-site）。 */
+export interface OriginalSiteMatch {
+  matched: boolean;
+  pluginId?: string;
+}
+
+/**
+ * 查询该条目原文是否由已启用插件的 `OriginalSiteRenderer` 接管。
+ *
+ * 命中 → 前端 iframe 走同源 `/api/entries/:id/original-site`；未命中 / 接口失败 / 未回包 →
+ * 回退直接嵌原 URL。宿主零域名硬编码，接哪些站点完全由插件声明决定。
+ */
+export function fetchOriginalSiteMatch(url: string): Promise<OriginalSiteMatch> {
+  const query = new URLSearchParams({ url });
+  return request<{ matched?: boolean; pluginId?: string }>(
+    `/api/plugins/original-site?${query.toString()}`,
+  ).then((data) => ({
+    matched: Boolean(data?.matched),
+    pluginId: data?.pluginId || undefined,
+  }));
+}
+
+export function fetchPluginAreas(): Promise<PluginAreasResult> {  return request<{
+    areas?: unknown;
+    i18n?: unknown;
+    capabilities?: unknown;
+  }>("/api/plugins/areas").then((data) => ({
+    areas: normalizeAreas(data?.areas),
+    dictionaries: normalizeDictionaries(data?.i18n),
+    capabilities: Array.isArray(data?.capabilities)
+      ? data.capabilities.filter((item): item is string => typeof item === "string")
+      : [],
+  }));
+}
+
+/**
+ * K0 · F3 一个插件的「声明 vs 已授权」对照：`GET /api/plugins/:id/grants`。
+ * 形状见 `./grants.ts`（扁平与嵌套两种都认）。
+ */
+export function fetchPluginGrants(id: string): Promise<PluginGrants> {
+  return request<unknown>(`/api/plugins/${encodeURIComponent(id)}/grants`).then(
+    normalizeGrants,
+  );
+}
+
+/** 整份替换一个插件的授权（只能是声明里有的词 / 域名，否则后端 400）；回写入后的对照。 */
+export function savePluginGrants(
+  id: string,
+  input: PluginGrantsInput,
+): Promise<PluginGrants> {
+  return request<unknown>(`/api/plugins/${encodeURIComponent(id)}/grants`, {
+    method: "PUT",
+    body: JSON.stringify(input),
+  }).then(normalizeGrants);
+}
+
+/**
  * 插件注册的视图（56-27 的后端接口，56-28 的视图切换器用）。
  *
  * `GET /api/plugins/views` 只含**已启用**插件，回 `{views: [...]}`；空时后端给 `[]`，
@@ -174,6 +336,16 @@ export function fetchPluginViews(): Promise<PluginView[]> {
     (data) => data.views ?? [],
   );
 }
+
+/**
+ * 插件动作直调的兜底超时：5 分钟，与后端这条链上每一层同值。
+ *
+ * 后端这条链上每一层都是 5 分钟：宿主 → 插件动作直调（sdk/plugin 的
+ * remoteActionInvokeTimeout）、插件自身 invoke 预算、插件 → 宿主代抓（sdk 的 hostNetTimeout）、
+ * 宿主代抓（pluginNetTimeout）。前端不能比它们短：主题商店导入要经宿主代抓下载最多 40MiB 的
+ * VSIX，40MiB 按 512KiB/s 的慢链路要 ≈80s，最坏约 2 分钟，取 5 分钟留 2.5× 余量。
+ */
+export const PLUGIN_INVOKE_TIMEOUT_MS = 300_000;
 
 /**
  * 调用插件动作（56-8）：`POST /api/plugins/:id/actions/:actionId/invoke`。
@@ -192,11 +364,23 @@ export function invokePluginAction(
     surface: string;
     selection: PluginSelection;
     config?: Record<string, string>;
+    /** settings.schema 动作的字段当前值（v2 §4.1）；宿主原样透传给插件 InvokeRequest.Params */
+    params?: Record<string, unknown>;
+    /** K0 · F1 数据源输入框的内容；宿主原样透传给插件 InvokeRequest.Query */
+    query?: string;
+    /** K0 · F1 行内动作被点的那一行 `{key, props}`；宿主原样透传给插件 InvokeRequest.Payload */
+    payload?: unknown;
+    /** K0 · F1 当前界面语言（zh / en），插件用它给动态文案选字典 */
+    lang?: string;
   },
 ): Promise<PluginInvokeResult> {
   return request<PluginInvokeResult>(
     `/api/plugins/${encodeURIComponent(plugin)}/actions/${encodeURIComponent(action)}/invoke`,
-    { method: "POST", body: JSON.stringify(body) },
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+      timeoutMs: PLUGIN_INVOKE_TIMEOUT_MS,
+    },
   ).then((data) => data ?? {});
 }
 
@@ -300,75 +484,157 @@ export function exportPluginFiles(
   });
 }
 
-export interface BilibiliLoginQRCode {
-  url: string;
-  qrcodeKey: string;
-  image: string;
+/** 市场里的一个官方插件（对应后端 GET /api/plugins/market 的 items）。 */
+export type MarketPlugin = {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  author?: string;
+  /** 插件图标名（registry.json 的 icon 字段，如 bell / rss） */
+  icon?: string;
+  /** 插件主页（registry.json 的 homepage，通常是仓库里的插件目录） */
+  homepage?: string;
+  /** 插件自身 README 的原始地址（registry.json 的 readmeUrl）；详情弹窗按需拉取 */
+  readmeUrl?: string;
+  /** README 原文（registry.json 的 readme，Markdown；详情面板渲染） */
+  readme?: string;
+  /** README 由后端转好的 HTML（goldmark 渲染，前端直接过 parseHtml 消毒） */
+  readmeHtml?: string;
+  /** 层级：official（官方）/ community（社区）/ thirdparty（第三方）；未知则前端不显示徽章 */
+  tier?: string;
+  /** 安装确认展示：插件申请的权限（最终以插件包 manifest 为准） */
+  permissions?: string[];
+  /** 安装确认展示：插件将代抓访问的主机后缀（最终以插件包 manifest 为准） */
+  hosts?: string[];
+  /** 平台键（linux-amd64 / darwin-arm64 …）→ 下载信息 */
+  platforms: Record<string, { url: string; sha256: string; size: number }>;
+  /** 插件构建所用 SDK 版本（缺省 = 旧插件，不校验）；后端安装时校验兼容性 */
+  sdkVersion?: string;
+  /** 插件要求的最低宿主版本（缺省 = 不限制）；后端安装时校验，低于当前宿主版本会拒绝 */
+  minHostVersion?: string;
+  installed: boolean;
+  installedVersion?: string;
+  updateAvailable: boolean;
+};
+
+function normalizeMarket(data: { plugins?: MarketPlugin[] | null }): MarketPlugin[] {
+  return (data.plugins ?? []).map((it) => ({
+    ...it,
+    installed: it.installed ?? false,
+    updateAvailable: it.updateAvailable ?? false,
+    platforms: it.platforms ?? {},
+  }));
 }
 
-export interface BilibiliLoginStatus {
-  status: "not_scanned" | "scanned" | "success" | "expired";
-  cookie?: string;
-  message?: string;
+/** 官方插件市场清单（带本机安装/更新状态）。 */
+export function fetchPluginMarket(): Promise<MarketPlugin[]> {
+  return request<{ plugins: MarketPlugin[] }>("/api/plugins/market").then(normalizeMarket);
 }
 
-/** 生成 B 站网页扫码登录二维码（图片为 data URL）。 */
-export function createBilibiliLoginQRCode(): Promise<BilibiliLoginQRCode> {
-  return request<BilibiliLoginQRCode>("/api/video/bilibili/login/qrcode", {
+/** 按插件 README 地址按需拉取（后端转 HTML，只允许 raw.githubusercontent.com）。 */
+export function fetchPluginReadme(rawUrl: string): Promise<string> {
+  const u = encodeURIComponent(rawUrl);
+  return request<{ html: string }>(`/api/plugins/market/readme?url=${u}`).then((r) => r.html ?? "");
+}
+
+export interface PluginMirrorSettings {
+  enabled: boolean;
+  prefixes: string[];
+}
+
+/** GitHub 镜像设置：默认开启（内置 gh-proxy.com），前缀可自定义。 */
+export function fetchPluginMirrors(): Promise<PluginMirrorSettings> {
+  return request<PluginMirrorSettings>("/api/plugins/market/mirrors").then((d) => ({
+    enabled: Boolean(d?.enabled),
+    prefixes: Array.isArray(d?.prefixes) ? d.prefixes : [],
+  }));
+}
+
+export function savePluginMirrors(settings: PluginMirrorSettings): Promise<PluginMirrorSettings> {
+  return request<PluginMirrorSettings>("/api/plugins/market/mirrors", {
+    method: "PUT",
+    body: JSON.stringify(settings),
+  }).then((d) => ({
+    enabled: Boolean(d?.enabled),
+    prefixes: Array.isArray(d?.prefixes) ? d.prefixes : [],
+  }));
+}
+
+/** 在官方市场里按关键字搜索。 */
+export function searchPluginMarket(query: string): Promise<MarketPlugin[]> {
+  const q = encodeURIComponent(query.trim());
+  return request<{ plugins: MarketPlugin[] }>(`/api/plugins/market/search?q=${q}`).then(normalizeMarket);
+}
+
+/**
+ * 从官方市场安装（或更新）一个插件：后端下载当前平台包 → 校验 sha256 → 安装。
+ * 与上传一样回整份插件清单，页面直接 setState。
+ */
+export function installFromMarket(id: string, version?: string): Promise<PluginMeta[]> {
+  return request<{ plugins: PluginMeta[] }>("/api/plugins/market/install", {
     method: "POST",
+    body: JSON.stringify({ id, version: version ?? "" }),
+  }).then(normalizeList);
+}
+
+// ---- P4-3 异步任务 ----
+
+/** 列一个插件的后台任务（归属插件本人；后端做归属校验）。 */
+export function fetchPluginTasks(id: string): Promise<PluginTask[]> {
+  return request<{ tasks?: PluginTask[] | null }>(
+    `/api/plugins/${encodeURIComponent(id)}/tasks`,
+  ).then((data) => data.tasks ?? []);
+}
+
+/** 提交一个后台任务，立刻返回初始状态（queued）。 */
+export function submitPluginTask(
+  id: string,
+  handler: string,
+  input?: unknown,
+): Promise<PluginTask> {
+  return request<PluginTask>(`/api/plugins/${encodeURIComponent(id)}/tasks`, {
+    method: "POST",
+    body: JSON.stringify({ handler, input: input ?? null }),
   });
 }
 
-/** 轮询扫码状态；success 时带可用 Cookie。 */
-export function pollBilibiliLoginStatus(
-  qrcodeKey: string,
-): Promise<BilibiliLoginStatus> {
-  return request<BilibiliLoginStatus>(
-    `/api/video/bilibili/login/qrcode?key=${encodeURIComponent(qrcodeKey)}`,
+/** 查一个后台任务的状态。 */
+export function fetchPluginTask(
+  id: string,
+  taskId: string,
+): Promise<PluginTask> {
+  return request<PluginTask>(
+    `/api/plugins/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}`,
   );
 }
 
-export interface ZhihuLoginQRCode {
-  url: string;
-  qrcodeKey: string;
-  image: string;
-}
-
-export interface ZhihuLoginStatus {
-  status:
-    | "not_scanned"
-    | "scanned"
-    | "success"
-    | "expired"
-    | "risk_control"
-    | "error";
-  cookie?: string;
-  message?: string;
-  redirect?: string;
-}
-
-/** 生成知乎网页扫码登录二维码（图片为 data URL）。 */
-export function createZhihuLoginQRCode(): Promise<ZhihuLoginQRCode> {
-  return request<ZhihuLoginQRCode>("/api/video/zhihu/login/qrcode", {
-    method: "POST",
-  });
-}
-
-/** 安全验证完成后复用同一会话重新拉起二维码。 */
-export function resumeZhihuLoginQRCode(
-  key: string,
-): Promise<ZhihuLoginQRCode> {
-  return request<ZhihuLoginQRCode>(
-    `/api/video/zhihu/login/qrcode/resume?key=${encodeURIComponent(key)}`,
+/** 取消一个后台任务；已终态后端回 409。 */
+export function cancelPluginTask(id: string, taskId: string): Promise<void> {
+  return request<void>(
+    `/api/plugins/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/cancel`,
     { method: "POST" },
   );
 }
 
-/** 轮询知乎扫码状态；success 时带可用 Cookie。 */
-export function pollZhihuLoginStatus(
-  key: string,
-): Promise<ZhihuLoginStatus> {
-  return request<ZhihuLoginStatus>(
-    `/api/video/zhihu/login/qrcode?key=${encodeURIComponent(key)}`,
+// ---- P4-4 Provider 注册表 ----
+
+/** 列出当前可用 Provider；kind 为空 = 全部。 */
+export function fetchProviders(kind?: string): Promise<PluginProvider[]> {
+  const query = kind ? `?kind=${encodeURIComponent(kind)}` : "";
+  return request<{ providers?: PluginProvider[] | null }>(
+    `/api/plugins/providers${query}`,
+  ).then((data) => data.providers ?? []);
+}
+
+/** 选择某一类生效的 Provider；后端校验它确实存在于当前清单。 */
+export function selectProvider(
+  kind: string,
+  pluginId: string,
+  id: string,
+): Promise<void> {
+  return request<void>(
+    `/api/plugins/providers/${encodeURIComponent(kind)}`,
+    { method: "PUT", body: JSON.stringify({ pluginId, id }) },
   );
 }

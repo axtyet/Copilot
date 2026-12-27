@@ -11,16 +11,21 @@ import org.json.JSONObject
  * Manager.call: no port, nothing other apps can reach.
  */
 class LinkerApi(private val manager: Manager) {
-    private suspend fun call(method: String, path: String, body: JSONObject? = null): JSONObject =
+    /** The answer's text ("" for none), or an ApiException. */
+    private suspend fun send(method: String, path: String, body: JSONObject?): String =
         withContext(Dispatchers.IO) {
             val r = manager.call(method, path, body?.toString()?.toByteArray())
-            val json = if (r.body.isEmpty()) JSONObject() else JSONObject(String(r.body))
-            if (r.status !in 200..299) {
-                // Errors are {"code", "message", "suggestion", "retryable"}.
-                throw ApiException(json.optString("message", "HTTP ${r.status}"), json.optString("code"), json.optString("reason_code"))
-            }
-            json
+            val text = String(r.body)
+            if (r.status !in 200..299) throw apiError(r.status.toInt(), text)
+            text
         }
+
+    private suspend fun call(method: String, path: String, body: JSONObject? = null): JSONObject =
+        send(method, path, body).let { if (it.isEmpty()) JSONObject() else JSONObject(it) }
+
+    /** A call answered with a list: the subscriptions and how their updates went. */
+    private suspend fun callArray(method: String, path: String, body: JSONObject? = null): JSONArray =
+        send(method, path, body).let { if (it.isEmpty()) JSONArray() else JSONArray(it) }
 
     suspend fun status(): Status = Status.parse(call("GET", "/v1/status"))
 
@@ -62,14 +67,8 @@ class LinkerApi(private val manager: Manager) {
     suspend fun closeConnection(id: String?) =
         call("POST", "/v1/connections/close", if (id != null) JSONObject().put("id", id) else JSONObject().put("all", true))
 
-    suspend fun subscriptions(): List<Subscription> = withContext(Dispatchers.IO) {
-        // A JSON array, unlike the other answers.
-        val r = manager.call("GET", "/v1/subscriptions", null)
-        if (r.status !in 200..299) throw ApiException("HTTP ${r.status}", "")
-        parseSubscriptions(JSONArray(String(r.body)))
-    }
+    suspend fun subscriptions(): List<Subscription> = parseSubscriptions(callArray("GET", "/v1/subscriptions"))
 
-    /** Adds a subscription and fetches it at once. */
     /**
      * Adds and fetches a subscription. Its lines join [group] (the main
      * one), and it updates every 12 hours, as on the desktop and iOS; the
@@ -81,12 +80,23 @@ class LinkerApi(private val manager: Manager) {
             JSONObject().put("name", name).put("url", url).put("group", group).put("interval", "12h").put("update", true),
         )
 
-    /** Updates the named subscriptions, or all of them. */
-    suspend fun updateSubscriptions(names: List<String>? = null) =
-        call("POST", "/v1/subscriptions/update", JSONObject().apply { names?.let { put("names", JSONArray(it)) } })
+    /** Updates the named subscriptions, or all of them; how each went. */
+    suspend fun updateSubscriptions(names: List<String>? = null): List<SubscriptionUpdate> =
+        parseUpdates(callArray("POST", "/v1/subscriptions/update", JSONObject().apply { names?.let { put("names", JSONArray(it)) } }))
 
     suspend fun removeSubscription(name: String) =
         call("POST", "/v1/subscriptions/remove", JSONObject().put("names", JSONArray(listOf(name))))
+
+    /**
+     * Restores a recovery point, for an Undo: only while the profile is still
+     * at [revision] (else a conflict). False when it cannot be applied now.
+     */
+    suspend fun restore(backupId: String, revision: String?): Boolean {
+        val preview = call("POST", "/v1/profile/restore/preview", JSONObject().put("backup_id", backupId).apply { revision?.let { put("expect_revision", it) } })
+        if (!preview.optBoolean("can_apply")) return false
+        call("POST", "/v1/profile/restore", JSONObject().put("preview_id", preview.optString("preview_id")))
+        return true
+    }
 
     /** Imports share links, base64 or Clash YAML lines; returns how many were added. */
     suspend fun importNodes(text: String): Int =
@@ -138,4 +148,26 @@ class LinkerApi(private val manager: Manager) {
         call("POST", "/v1/test", JSONObject().put("group", group))
 }
 
-class ApiException(message: String, val code: String, val reasonCode: String = "") : Exception(message)
+/**
+ * A failed call: {"code", "message", "suggestion", "retryable"} and, for a
+ * known problem, "reason_code" and "reason_args".
+ */
+internal fun apiError(status: Int, text: String): ApiException {
+    val json = runCatching { JSONObject(text) }.getOrDefault(JSONObject())
+    return ApiException(
+        json.optString("message", "HTTP $status"),
+        json.optString("code"),
+        json.optString("reason_code"),
+        parseArgs(json.optJSONObject("reason_args")),
+        json.optString("suggestion").ifEmpty { null },
+    )
+}
+
+class ApiException(
+    message: String,
+    val code: String,
+    val reasonCode: String = "",
+    val reasonArgs: Map<String, String> = emptyMap(),
+    /** What to do, in Linker's (English) words. */
+    val suggestion: String? = null,
+) : Exception(message)

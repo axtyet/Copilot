@@ -705,16 +705,30 @@ struct TTSConfigSettingsView: View {
                 baseURL: source.endpoint,
                 apiKeyProvider: { source.apiKey }
             )
-            let models = (try? await provider.models()) ?? []
+            var models: [String] = []
+            var failureReason: String?
+            do {
+                models = try await provider.models()
+            } catch {
+                // 以前是 `(try? await provider.models()) ?? []`：401、404、超时都变成
+                // 同一句「未获取到模型列表」，用户无从判断该改地址、换 Key 还是查网络。
+                failureReason = (error as? TTSServiceError)?.diagnosticReason ?? error.localizedDescription
+            }
             await MainActor.run {
                 guard generation == modelFetchGeneration,
                       source == currentRemoteModelsSource else { return }
                 isFetchingModels = false
                 remoteModels = models
                 remoteModelsSource = models.isEmpty ? nil : source
-                modelFetchMessage = models.isEmpty
-                    ? String(localized: "未获取到模型列表，可继续手动填写模型名称。")
-                    : String(localized: "已获取 \(models.count) 个模型，可在上方选择。")
+                let emptyHint = String(localized: "未获取到模型列表，可继续手动填写模型名称。")
+                if let failureReason {
+                    // 复用既有本地化文案，失败原因用诊断口径（不含响应体）附在后面。
+                    modelFetchMessage = "\(emptyHint)（\(failureReason)）"
+                } else if models.isEmpty {
+                    modelFetchMessage = emptyHint
+                } else {
+                    modelFetchMessage = String(localized: "已获取 \(models.count) 个模型，可在上方选择。")
+                }
             }
         }
     }

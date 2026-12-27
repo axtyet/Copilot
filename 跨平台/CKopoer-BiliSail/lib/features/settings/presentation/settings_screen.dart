@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/platform/system_media_volume.dart';
+import '../../../core/platform/windows_media_controls.dart';
 import '../../../core/presentation/page_back_scope.dart';
 import '../../../core/presentation/television_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
@@ -36,6 +37,7 @@ import '../domain/app_update.dart';
 import '../domain/settings_category.dart';
 import 'app_icon_settings.dart';
 import 'app_update_host.dart';
+import 'update_download_panel.dart';
 import 'cdn_settings_tile.dart';
 import 'log_export_button.dart';
 import 'playback_cache_settings_tile.dart';
@@ -873,6 +875,14 @@ final class _SettingsCategoryPageState
         await controller.update(change);
       },
     ),
+    SettingsGroup('直播间', [
+      _toggle(
+        '长期保留 SC（醒目留言）',
+        s.keepLiveSuperChats,
+        controller.setKeepLiveSuperChats,
+        '本次观看期间，SC 到期后仍可查看，最多保留最近 100 条。已撤回的留言会移除。',
+      ),
+    ]),
   ];
 
   List<Widget> _appearance(AppSettings s, SettingsController controller) {
@@ -1213,6 +1223,13 @@ final class _SettingsCategoryPageState
         controller.setBackgroundPlayback,
         '允许移动端在后台继续播放；关闭后切到后台自动暂停，回到前台后需手动继续',
       ),
+      if (WindowsMediaControls.isSupported)
+        _toggle(
+          '系统媒体控制（SMTC）',
+          s.windowsMediaControls,
+          controller.setWindowsMediaControls,
+          '在 Windows 系统媒体面板显示播放信息，允许使用键盘和耳机的媒体键控制播放',
+        ),
       MobileMiniPlayerSettings(
         settings: s,
         onUpdate: (change) => _save(() => controller.update(change)),
@@ -1790,6 +1807,7 @@ final class _AboutSettingsContent extends ConsumerWidget {
         ),
         const SizedBox(height: 8),
         const Text('每天首次打开应用时会自动检查更新，每个新版本（含构建号）仅自动提醒一次。'),
+        const UpdateDownloadPanel(),
         if (update.message case final message?) ...[
           const SizedBox(height: 8),
           Text(message),

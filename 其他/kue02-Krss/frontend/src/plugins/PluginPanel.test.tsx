@@ -18,7 +18,8 @@ vi.mock("./SandboxFrame", () => ({
   ),
 }));
 
-function panel(page = "index.html", match?: string): PluginContribution {
+/** 造一条富面板贡献（默认命中所有条目；用 overrides 覆盖 page/match/matchSpec/order 等）。 */
+function panel(overrides: Partial<PluginContribution> = {}): PluginContribution {
   return {
     plugin: "bilicomments",
     id: "comments",
@@ -27,8 +28,8 @@ function panel(page = "index.html", match?: string): PluginContribution {
     label: "评论",
     selection: "none",
     refresh: [],
-    page,
-    match,
+    page: "index.html",
+    ...overrides,
   };
 }
 
@@ -36,6 +37,14 @@ function setContributions(next: PluginContribution[]) {
   contributions.length = 0;
   contributions.push(...next);
 }
+
+function renderedPlugins(container: HTMLElement): string[] {
+  return Array.from(container.querySelectorAll('[data-testid="sandbox"]')).map(
+    (el) => el.getAttribute("data-plugin") ?? "",
+  );
+}
+
+const BILI = "https://www.bilibili.com/video/BV1";
 
 describe("hostMatches", () => {
   it("命中裸域名与子域名", () => {
@@ -62,9 +71,9 @@ describe("hostMatches", () => {
   });
 });
 
-describe("PluginPanel", () => {
+describe("PluginPanel 基础渲染", () => {
   it("无匹配贡献时整块不渲染（连容器与占位都不出）", () => {
-    setContributions([panel("index.html", "bilibili.com")]);
+    setContributions([panel({ match: "bilibili.com" })]);
     const { container } = render(
       <PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: "https://vimeo.com/1" }} />,
     );
@@ -76,23 +85,151 @@ describe("PluginPanel", () => {
   it("插件停用（没有任何贡献）时什么都不渲染", () => {
     setContributions([]);
     const { container } = render(
-      <PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: "https://www.bilibili.com/video/BV1" }} />,
+      <PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI }} />,
     );
     expect(container.textContent).toBe("");
     expect(container.firstChild).toBeNull();
   });
 
   it("命中 match 时渲染沙箱面板", () => {
-    setContributions([panel("index.html", "bilibili.com")]);
-    render(<PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: "https://www.bilibili.com/video/BV1" }} />);
+    setContributions([panel({ match: "bilibili.com" })]);
+    render(<PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI }} />);
     const frame = screen.getByTestId("sandbox");
     expect(frame.getAttribute("data-plugin")).toBe("bilicomments");
     expect(frame.getAttribute("data-page")).toBe("index.html");
   });
 
   it("没写 match 的贡献对所有条目都显示", () => {
-    setContributions([panel("index.html")]);
+    setContributions([panel()]);
     render(<PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: "https://vimeo.com/1" }} />);
     expect(screen.getByTestId("sandbox")).toBeTruthy();
+  });
+
+  it("没有 page 的贡献即使命中也不渲染", () => {
+    setContributions([panel({ page: undefined, match: "bilibili.com" })]);
+    const { container } = render(
+      <PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI }} />,
+    );
+    expect(screen.queryByTestId("sandbox")).toBeNull();
+    expect(container.textContent).toBe("");
+  });
+});
+
+describe("PluginPanel 对象谓词 match（hosts/types/feedIds）", () => {
+  it("hosts 命中才渲染", () => {
+    setContributions([panel({ match: { hosts: ["bilibili.com"] } })]);
+    const { container, rerender } = render(
+      <PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI }} />,
+    );
+    expect(renderedPlugins(container)).toEqual(["bilicomments"]);
+
+    rerender(<PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: "https://vimeo.com/1" }} />);
+    expect(screen.queryByTestId("sandbox")).toBeNull();
+  });
+
+  it("types 命中才渲染；条目缺 contentType 视为不命中", () => {
+    setContributions([panel({ match: { types: ["video"] } })]);
+
+    const { container, rerender } = render(
+      <PluginPanel
+        surface="entry.detail.footer"
+        entry={{ id: "1", url: BILI, contentType: "video" }}
+      />,
+    );
+    expect(renderedPlugins(container)).toEqual(["bilicomments"]);
+
+    rerender(
+      <PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI, contentType: "article" }} />,
+    );
+    expect(screen.queryByTestId("sandbox")).toBeNull();
+
+    rerender(<PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI }} />);
+    expect(screen.queryByTestId("sandbox")).toBeNull();
+  });
+
+  it("feedIds 命中才渲染（按 String(entry.feedId) 比较）", () => {
+    setContributions([panel({ match: { feedIds: [12, 34] } })]);
+
+    const { container, rerender } = render(
+      <PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI, feedId: "34" }} />,
+    );
+    expect(renderedPlugins(container)).toEqual(["bilicomments"]);
+
+    rerender(
+      <PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI, feedId: "999" }} />,
+    );
+    expect(screen.queryByTestId("sandbox")).toBeNull();
+  });
+
+  it("types/feedIds/hosts 三者同时满足才命中", () => {
+    setContributions([
+      panel({ id: "c", match: { hosts: ["bilibili.com"], types: ["video"], feedIds: [12] } }),
+    ]);
+    const entry = { id: "1", url: BILI, contentType: "video", feedId: "12" };
+
+    const { container, rerender } = render(
+      <PluginPanel surface="entry.detail.footer" entry={entry} />,
+    );
+    expect(renderedPlugins(container)).toEqual(["bilicomments"]);
+
+    // 只差 feedId → 不命中
+    rerender(
+      <PluginPanel
+        surface="entry.detail.footer"
+        entry={{ ...entry, feedId: "13" }}
+      />,
+    );
+    expect(screen.queryByTestId("sandbox")).toBeNull();
+  });
+
+  it("空对象谓词 = 不限，全部命中", () => {
+    setContributions([panel({ match: {} })]);
+    render(<PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: "https://vimeo.com/1" }} />);
+    expect(screen.getByTestId("sandbox")).toBeTruthy();
+  });
+
+  it("matchSpec 优先于 match", () => {
+    // match 指向 vimeo（不命中），matchSpec 指向 bilibili（命中）→ 以 matchSpec 为准，应渲染
+    setContributions([
+      panel({ match: "vimeo.com", matchSpec: { hosts: ["bilibili.com"] } }),
+    ]);
+    const { container, rerender } = render(
+      <PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI }} />,
+    );
+    expect(renderedPlugins(container)).toEqual(["bilicomments"]);
+
+    // 反过来：match 命中 bilibili，matchSpec 指向 vimeo → 以 matchSpec 为准，不渲染
+    setContributions([
+      panel({ match: "bilibili.com", matchSpec: { hosts: ["vimeo.com"] } }),
+    ]);
+    rerender(<PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI }} />);
+    expect(screen.queryByTestId("sandbox")).toBeNull();
+  });
+});
+
+describe("PluginPanel order 排序", () => {
+  it("按 order 升序稳定排序后渲染", () => {
+    setContributions([
+      panel({ plugin: "c", id: "c", order: 30 }),
+      panel({ plugin: "a", id: "a", order: 10 }),
+      panel({ plugin: "b", id: "b", order: 20 }),
+      panel({ plugin: "d", id: "d" }), // 缺省 0，排最前
+    ]);
+    const { container } = render(
+      <PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI }} />,
+    );
+    expect(renderedPlugins(container)).toEqual(["d", "a", "b", "c"]);
+  });
+
+  it("同 order 保持后端原顺序（稳定）", () => {
+    setContributions([
+      panel({ plugin: "x", id: "x", order: 5 }),
+      panel({ plugin: "y", id: "y", order: 5 }),
+      panel({ plugin: "z", id: "z", order: 5 }),
+    ]);
+    const { container } = render(
+      <PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI }} />,
+    );
+    expect(renderedPlugins(container)).toEqual(["x", "y", "z"]);
   });
 });

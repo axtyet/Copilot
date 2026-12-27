@@ -395,6 +395,34 @@ struct ReaderAutoReadSessionTests {
         #expect(overtaken.restoreIfUnchanged(currentSystemValue: true) == nil)
     }
 
+    @Test func timedKeepScreenOnMinutesNormalizeAndCountDown() {
+        #expect(ReaderTimedKeepScreenOn.minuteChoices == [3, 5, 10])
+        #expect(ReaderTimedKeepScreenOn.normalizedMinutes(3) == 3)
+        #expect(ReaderTimedKeepScreenOn.normalizedMinutes(5) == 5)
+        #expect(ReaderTimedKeepScreenOn.normalizedMinutes(10) == 10)
+        #expect(ReaderTimedKeepScreenOn.normalizedMinutes(0) == 0)
+        #expect(ReaderTimedKeepScreenOn.normalizedMinutes(7) == 0)
+
+        var countdown = ReaderTimedKeepAwakeCountdown()
+        #expect(!countdown.isActive)
+        #expect(!countdown.tick())
+
+        countdown.start(minutes: 3)
+        #expect(countdown.remainingSeconds == 180)
+        #expect(countdown.isActive)
+        for _ in 0..<179 {
+            #expect(!countdown.tick())
+        }
+        #expect(countdown.tick())
+        #expect(!countdown.isActive)
+        #expect(!countdown.tick())
+
+        countdown.start(minutes: 5)
+        countdown.stop()
+        #expect(!countdown.isActive)
+        #expect(countdown.remainingSeconds == 0)
+    }
+
     // MARK: - 目录重编号与暂停后旧任务防护
 
     @Test @MainActor func coldChapterRetryUsesCurrentCatalogOffset() async {

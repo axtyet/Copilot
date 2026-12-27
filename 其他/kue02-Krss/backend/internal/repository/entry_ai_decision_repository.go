@@ -5,7 +5,7 @@ import (
 	"context"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // 阅读判定仓储的批量/列表上限（阅读判定层 v1 §1.2）。

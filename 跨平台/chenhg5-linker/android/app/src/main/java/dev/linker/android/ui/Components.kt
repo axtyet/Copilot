@@ -828,6 +828,8 @@ fun LinkerSheet(
     action: String? = null,
     onAction: () -> Unit = {},
     actionEnabled: Boolean = true,
+    /** The action runs: a spinner in its button. */
+    actionBusy: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = linkerColors
@@ -843,7 +845,7 @@ fun LinkerSheet(
         ) {
             title?.let { Text(it, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() }) }
             content()
-            action?.let { PrimaryButton(it, onAction, Modifier.fillMaxWidth().padding(top = 4.dp), enabled = actionEnabled, large = true) }
+            action?.let { PrimaryButton(it, onAction, Modifier.fillMaxWidth().padding(top = 4.dp), enabled = actionEnabled, busy = actionBusy, large = true) }
         }
     }
 }

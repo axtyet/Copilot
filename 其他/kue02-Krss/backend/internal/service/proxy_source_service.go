@@ -5,7 +5,7 @@ import (
 	"context"
 	"strconv"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/pkg/logger"
 )
@@ -114,7 +114,7 @@ func (s *proxySourceService) ProxyURLForFeed(ctx context.Context, feedID int64) 
 }
 
 // GlobalProxyURL 全局生效代理 URL（智能档带 smart: 前缀）；没配代理 = false。
-// 给「与订阅无关」的调用（如 B 站扫码登录）用，避免它们走 NewHTTPClientForFeed(0) 时
+// 给「与订阅无关」的调用（如插件登录动作、手动校验等）用，避免它们走 NewHTTPClientForFeed(0) 时
 // 丢掉 smart: 前缀、被当成强制代理（那会让登录请求从海外节点出去）。
 func (s *proxySourceService) GlobalProxyURL(ctx context.Context) (string, bool) {
 	e := s.globalEffective(ctx)

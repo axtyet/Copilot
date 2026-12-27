@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 
+	"github.com/chenhg5/linker/internal/daemon"
 	"github.com/chenhg5/linker/internal/update"
 )
 
@@ -21,3 +22,6 @@ func updateInstaller() func(string) error {
 		return nil
 	}
 }
+
+// sharedInstall: only Windows installs Linker for everyone on a computer.
+func sharedInstall() daemon.SharedInstall { return nil }

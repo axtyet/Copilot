@@ -3,6 +3,7 @@ package network_test
 import (
 	"context"
 	"crypto/x509"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -43,6 +44,9 @@ func TestClientFactory_NewAzureSession_IgnoresStaleDynamicPin(t *testing.T) {
 	provider := &tlsTestProvider{}
 	factory := network.NewClientFactory(provider, provider)
 	session := factory.NewAzureSession(context.Background(), time.Second)
+	// 本用例只验证书校验；NewAzureSession 现在默认带 SSRF 拨号守卫，会先拦本地 httptest 127.0.0.1。
+	d := &net.Dialer{Timeout: time.Second}
+	session.Dial = d.DialContext
 	t.Cleanup(session.Close)
 
 	// Isolate the test and preload a deliberately stale pin for the server.
@@ -79,6 +83,9 @@ func TestClientFactory_NewAzureSession_RejectsUntrustedCertificate(t *testing.T)
 	provider := &tlsTestProvider{}
 	factory := network.NewClientFactory(provider, provider)
 	session := factory.NewAzureSession(context.Background(), time.Second)
+	// 本用例只验证书校验；NewAzureSession 现在默认带 SSRF 拨号守卫，会先拦本地 httptest 127.0.0.1。
+	d := &net.Dialer{Timeout: time.Second}
+	session.Dial = d.DialContext
 	t.Cleanup(session.Close)
 	session.PinManager = azuretls.NewPinManager()
 	require.NoError(t, session.AddPins(serverURL, []string{"stale-pin"}))

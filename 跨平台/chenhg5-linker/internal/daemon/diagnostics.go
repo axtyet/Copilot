@@ -54,7 +54,7 @@ func (s *Service) Diagnostics() api.Diagnostics {
 	d := api.Diagnostics{
 		GeneratedAt: time.Now().UTC(), Version: version.Version, Core: st.Core, CoreVersion: st.CoreVersion,
 		OS: runtime.GOOS, Arch: runtime.GOARCH, GoVersion: runtime.Version(), Platform: st.Features.Platform,
-		Running: st.Running, Mode: st.Mode, TUN: st.TUN, SystemProxy: st.SystemProxy != nil && st.SystemProxy.Enabled,
+		Running: st.Running, Mode: st.Mode, TUN: st.TUN, SystemProxy: st.SystemProxy.Ours(),
 		Helper: st.Helper, LastError: clean(st.LastError), LastErrorCode: st.LastErrorCode, StartIssue: st.StartIssue,
 	}
 	for _, w := range st.Warnings {

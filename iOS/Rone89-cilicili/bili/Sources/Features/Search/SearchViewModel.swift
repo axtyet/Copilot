@@ -119,7 +119,7 @@ extension BiliAPIClient: SearchAPIProviding {}
     static let maxDisplayedSuggestions = 8
     static let maxMatchedHistorySuggestions = 2
     private static let searchHistoryStorageKey = "bili.search.recentHistory"
-    static let paginationPrefetchWindow = 4
+    nonisolated static let paginationPrefetchWindow = FeedPaginationWindow(4)
     private let api: any SearchAPIProviding
     private let historyDefaults: UserDefaults
     private let debouncer = TaskDebouncer()
@@ -249,8 +249,7 @@ extension BiliAPIClient: SearchAPIProviding {}
     }
     func loadMoreIfNeeded(current item: SearchResultItem?) async {
         guard let item, !state.isLoading, !lastKeyword.isEmpty, hasMore,
-            let index = results.lastIndex(where: { $0.id == item.id }),
-            index >= max(0, results.count - Self.paginationPrefetchWindow)
+            Self.paginationPrefetchWindow.contains(item, in: results)
         else { return }
         let keyword = lastKeyword
         let nextPage = page + 1
@@ -434,21 +433,14 @@ extension BiliAPIClient: SearchAPIProviding {}
 
 @MainActor final class SearchViewModelHolder: ObservableObject {
     @Published var viewModel: SearchViewModel?
-    private var cancellable: AnyCancellable?
-    private var lastSnapshot: SearchRenderSnapshot?
+    private var observation: RenderSnapshotObserver<SearchRenderSnapshot>?
     func configure(api: BiliAPIClient) {
         guard viewModel == nil else { return }
         let viewModel = SearchViewModel(api: api)
         self.viewModel = viewModel
-        lastSnapshot = SearchRenderSnapshot(viewModel)
-        cancellable = viewModel.objectWillChange.sink { [weak self] _ in
-            Task { @MainActor [weak self, weak viewModel] in
-                guard let self, let viewModel else { return }
-                let snapshot = SearchRenderSnapshot(viewModel)
-                guard snapshot != self.lastSnapshot else { return }
-                self.lastSnapshot = snapshot
-                self.objectWillChange.send()
-            }
+        observation = RenderSnapshotObserver(viewModel, snapshot: SearchRenderSnapshot.init) { [weak self] source in
+            guard let self, self.viewModel === source else { return }
+            self.objectWillChange.send()
         }
     }
 }

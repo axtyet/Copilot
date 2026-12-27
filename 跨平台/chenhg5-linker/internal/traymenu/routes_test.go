@@ -78,10 +78,10 @@ func TestRoutesRows(t *testing.T) {
 	if got := labels(sub.Items); !slices.Equal(got, want) {
 		t.Fatalf("rows:\n%q\nwant\n%q", got, want)
 	}
-	// The menu sits just above the copy command.
+	// The menu sits just below the switches and the copy command.
 	m := Build(routesIn())
 	i := slices.IndexFunc(m.Items, func(it Item) bool { return it.Label == "Apps & Sites" })
-	if i < 0 || m.Items[i-1].Kind != Separator || !strings.HasPrefix(m.Items[i+2].Label, "Copy Terminal") {
+	if i < 2 || m.Items[i-1].Kind != Separator || !strings.HasPrefix(m.Items[i-2].Label, "Copy Terminal") {
 		t.Fatalf("placement:\n%s", Dump(m))
 	}
 	// Nothing to choose: no submenu.

@@ -19,7 +19,7 @@ import (
 
 	"github.com/mmcdole/gofeed"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 const favoritePublicAccountsKey = "favorites.public_accounts"
@@ -111,21 +111,20 @@ func parseFavoritePublicAccount(source, input, label string) (FavoritePublicAcco
 		if uid == "" {
 			return FavoritePublicAccount{}, ErrFavoritePublicInvalidInput
 		}
-		routes := []string{"/bilibili/user/fav/" + uid}
-		fid := strings.TrimSpace(u.Query().Get("fid"))
-		if favoriteDigitsPattern.MatchString(fid) {
-			routes = []string{"/bilibili/fav/" + uid + "/" + fid}
+		routes := []string{publicRouteBilibiliAllFav(uid)}
+		if fid := strings.TrimSpace(u.Query().Get("fid")); favoriteDigitsPattern.MatchString(fid) {
+			routes = []string{publicRouteBilibiliSingleFav(uid, fid)}
 		}
 		return buildPublicAccount(model.FavoriteSourceBilibili, input, label, uid, routes), nil
 	case host == "zhihu.com" || strings.HasSuffix(host, ".zhihu.com"):
 		segments := splitURLPath(path)
 		if len(segments) >= 2 && segments[0] == "people" && favoriteTokenPattern.MatchString(segments[1]) {
 			token := segments[1]
-			return buildPublicAccount(model.FavoriteSourceZhihu, input, label, token, []string{"/zhihu/people/activities/" + token}), nil
+			return buildPublicAccount(model.FavoriteSourceZhihu, input, label, token, []string{publicRouteZhihuActivities(token)}), nil
 		}
 		if len(segments) >= 2 && segments[0] == "collection" && favoriteDigitsPattern.MatchString(segments[1]) {
 			cid := segments[1]
-			return buildPublicAccount(model.FavoriteSourceZhihu, input, label, cid, []string{"/zhihu/collection/" + cid}), nil
+			return buildPublicAccount(model.FavoriteSourceZhihu, input, label, cid, []string{publicRouteZhihuCollection(cid)}), nil
 		}
 		return FavoritePublicAccount{}, ErrFavoritePublicInvalidInput
 	default:
@@ -139,35 +138,15 @@ func parseFavoritePublicRoute(source, rawRoute, input, label string) (FavoritePu
 		return FavoritePublicAccount{}, ErrFavoritePublicInvalidInput
 	}
 	path := strings.TrimRight(routeURL.Path, "/")
-	segments := splitURLPath(path)
-	if len(segments) < 2 {
+	m, ok := matchPublicRoute(path)
+	if !ok || m.kind == routeKindBilibiliLike {
+		// like 是旧版已停用路由，仅在拉取时做剪枝识别，不允许作为公开收藏路由添加。
 		return FavoritePublicAccount{}, ErrFavoritePublicInvalidInput
 	}
-	inferred := segments[0]
-	if source != "" && source != inferred {
+	if source != "" && source != m.source {
 		return FavoritePublicAccount{}, ErrFavoritePublicInvalidInput
 	}
-	switch inferred {
-	case model.FavoriteSourceBilibili:
-		switch {
-		case len(segments) >= 4 && segments[1] == "user" && segments[2] == "fav" && favoriteDigitsPattern.MatchString(segments[3]):
-			uid := segments[3]
-			return buildPublicAccount(model.FavoriteSourceBilibili, input, label, uid, []string{path}), nil
-		case len(segments) >= 4 && segments[1] == "fav" && favoriteDigitsPattern.MatchString(segments[2]) && favoriteDigitsPattern.MatchString(segments[3]):
-			uid := segments[2]
-			return buildPublicAccount(model.FavoriteSourceBilibili, input, label, uid, []string{path}), nil
-		}
-	case model.FavoriteSourceZhihu:
-		switch {
-		case len(segments) >= 4 && segments[1] == "people" && segments[2] == "activities" && favoriteTokenPattern.MatchString(segments[3]):
-			token := segments[3]
-			return buildPublicAccount(model.FavoriteSourceZhihu, input, label, token, []string{path}), nil
-		case len(segments) >= 3 && segments[1] == "collection" && favoriteDigitsPattern.MatchString(segments[2]):
-			cid := segments[2]
-			return buildPublicAccount(model.FavoriteSourceZhihu, input, label, cid, []string{path}), nil
-		}
-	}
-	return FavoritePublicAccount{}, ErrFavoritePublicInvalidInput
+	return buildPublicAccount(m.source, input, label, m.identity, []string{path}), nil
 }
 
 func buildPublicAccount(source, input, label, uid string, routes []string) FavoritePublicAccount {
@@ -175,13 +154,8 @@ func buildPublicAccount(source, input, label, uid string, routes []string) Favor
 	if label == "" {
 		switch source {
 		case model.FavoriteSourceBilibili:
-			if strings.HasPrefix(routes[0], "/bilibili/fav/") {
-				parts := splitURLPath(routes[0])
-				if len(parts) >= 4 && favoriteDigitsPattern.MatchString(parts[3]) {
-					label = "B站 UID " + uid + " · 收藏夹 " + parts[3]
-				} else {
-					label = "B站 UID " + uid
-				}
+			if m, ok := matchPublicRoute(routes[0]); ok && m.kind == routeKindBilibiliSingleFav {
+				label = "B站 UID " + uid + " · 收藏夹 " + strconv.FormatInt(m.fid, 10)
 			} else {
 				label = "B站 UID " + uid
 			}
@@ -385,9 +359,8 @@ func publicProfileFromFeed(source, route string, feed *gofeed.Feed) (SiteProfile
 	if source != model.FavoriteSourceZhihu || feed == nil {
 		return SiteProfile{}, false
 	}
-	parts := splitURLPath(route)
 	// 只有主页动态路由能确定 feed 属于某个知乎用户；收藏夹/专栏等路由的标题不是用户名。
-	if len(parts) < 4 || parts[0] != model.FavoriteSourceZhihu || parts[1] != "people" || parts[2] != "activities" {
+	if !routeIsZhihuActivities(route) {
 		return SiteProfile{}, false
 	}
 	name := ""
@@ -911,7 +884,7 @@ func favoriteFromRSSItem(account FavoritePublicAccount, route string, item *gofe
 		fav.SourceMeta = string(meta)
 	case model.FavoriteSourceZhihu:
 		action := ""
-		if strings.Contains(route, "/people/activities/") {
+		if routeIsZhihuActivities(route) {
 			actor, parsedAction, activityTitle, ok := parseZhihuActivityTitle(title)
 			if !ok {
 				return model.Favorite{}, false
@@ -930,7 +903,7 @@ func favoriteFromRSSItem(account FavoritePublicAccount, route string, item *gofe
 			fav.Author = author
 		}
 		contentType, contentID, canonical := parseZhihuContentLink(link)
-		if strings.Contains(route, "/people/activities/") && contentType == "" {
+		if routeIsZhihuActivities(route) && contentType == "" {
 			// 动态流里的问题/专栏等没有可收藏正文，跳过（关注问题、提出问题等）
 			return model.Favorite{}, false
 		}

@@ -126,11 +126,12 @@ func JWTAuthMiddleware(authService service.AuthService, opts ...AuthOption) echo
 			}
 
 			// 插件进程的数据通道：带 X-Krss-Plugin-Token 且路径是 /api/plugins/<id>/data/…
+			// 或 /api/plugins/<id>/net（K0 · F2 宿主代抓：插件不碰网络，由宿主按白名单代抓）。
 			// token 换回的 id 必须与路径一致（一枚 token 只能碰自己那一行）。
 			// 沿用原语义：只在没有 Authorization bearer token 时走插件分支。
 			if headerToken == "" && options.plugintTokens != nil {
 				if pluginToken := strings.TrimSpace(c.Request().Header.Get("X-Krss-Plugin-Token")); pluginToken != "" {
-					if pathID, ok := pluginDataPathID(path); ok {
+					if pathID, ok := pluginTokenPathID(path); ok {
 						if id, valid := options.plugintTokens(pluginToken); valid && id == pathID {
 							return next(c)
 						}
@@ -241,11 +242,16 @@ func IsPluginUIAssetPath(path string) bool {
 	return tail == "" || strings.HasPrefix(tail, "/")
 }
 
-// pluginDataPathID 从 /api/plugins/<id>/data[/...] 里取出插件 id。
-func pluginDataPathID(path string) (string, bool) {
+// pluginTokenPathID 从 /api/plugins/<id>/data[/...] 或 /api/plugins/<id>/net 里取出插件 id。
+// 这两条是插件进程凭自己的 token 能走的全部门（数据通道 + 宿主代抓），别的插件接口照旧要登录。
+func pluginTokenPathID(path string) (string, bool) {
 	rest, ok := strings.CutPrefix(path, "/api/plugins/")
 	if !ok {
 		return "", false
+	}
+	// 宿主代抓：整条路径就是 /api/plugins/<id>/net（没有子路径）。
+	if id, ok := strings.CutSuffix(rest, "/net"); ok && id != "" && !strings.Contains(id, "/") {
+		return id, true
 	}
 	id, tail, ok := strings.Cut(rest, "/data")
 	if !ok || id == "" || strings.Contains(id, "/") {

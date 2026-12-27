@@ -1,8 +1,57 @@
 import XCTest
+import os
 
 @testable import bili
 
 final class ResourceLoadingServicesTests: XCTestCase {
+    func testDanmakuLimiterCancelsQueuedWorkAndTransfersSlotsInFIFOOrder() async throws {
+        let limiter = ResourceRequestLimiter()
+        let probe = DanmakuLimiterProbe()
+        defer { Task { await probe.releaseAll() } }
+        var tasks: [Int: Task<Void, any Error>] = [:]
+
+        for id in 0..<3 {
+            tasks[id] = Task { try await limiter.runDanmaku { await probe.hold(id) } }
+            let started = await waitForDanmakuCondition { await probe.started.count == id + 1 }
+            guard started else { XCTFail("Initial load did not start"); return }
+        }
+        for id in 3..<6 {
+            tasks[id] = Task { try await limiter.runDanmaku { await probe.hold(id) } }
+            let queued = await waitForDanmakuCondition { await limiter.danmakuLoadCounts.waiting == id - 2 }
+            guard queued else { XCTFail("Load did not enter the queue"); return }
+        }
+        let cancelled = try XCTUnwrap(tasks[4])
+        cancelled.cancel()
+        let removed = await waitForDanmakuCondition { await limiter.danmakuLoadCounts.waiting == 2 }
+        guard removed else { XCTFail("Cancelled waiter was not removed"); return }
+        switch await cancelled.result {
+        case .success: XCTFail("Cancelled waiter unexpectedly succeeded")
+        case .failure(let error): XCTAssertTrue(error is CancellationError)
+        }
+
+        await probe.release(0)
+        let firstTransfer = await waitForDanmakuCondition { await probe.started.count == 4 }
+        guard firstTransfer else { XCTFail("First waiter did not start"); return }
+        tasks[6] = Task { try await limiter.runDanmaku { await probe.hold(6) } }
+        let lastQueued = await waitForDanmakuCondition { await limiter.danmakuLoadCounts.waiting == 2 }
+        guard lastQueued else { XCTFail("New load bypassed the queue"); return }
+        await probe.release(1)
+        let secondTransfer = await waitForDanmakuCondition { await probe.started.count == 5 }
+        guard secondTransfer else { XCTFail("Second waiter did not start"); return }
+        await probe.release(2)
+        let thirdTransfer = await waitForDanmakuCondition { await probe.started.count == 6 }
+        guard thirdTransfer else { XCTFail("Third waiter did not start"); return }
+        await probe.releaseAll()
+        for (id, task) in tasks where id != 4 { try await task.value }
+        let started = await probe.started
+        let peak = await probe.peak
+        let counts = await limiter.danmakuLoadCounts
+        XCTAssertEqual(started, [0, 1, 2, 3, 5, 6])
+        XCTAssertEqual(peak, 3)
+        XCTAssertEqual(counts.active, 0)
+        XCTAssertEqual(counts.waiting, 0)
+    }
+
     private var previousCodecPreference: Any?
     override func setUp() {
         super.setUp()
@@ -45,6 +94,30 @@ final class ResourceLoadingServicesTests: XCTestCase {
         XCTAssertEqual(PlayerOfflineNotice.message(isBuffering: false), "网络已断开")
         XCTAssertEqual(PlayerOfflineNotice.message(isBuffering: true), "网络已断开，等待网络恢复")
     }
+    func testPlayInfoMarkersAndJSONSurviveEveryChunkBoundary() throws {
+        let payload = #"{"title":"中文🚲} \" {","nested":{"value":true}}"#
+        for marker in ["window.__playinfo__=", "window.__playinfo__ =", "__playinfo__="] {
+            let page = Data(("前缀" + marker + "  " + payload + ";next={}").utf8)
+            for split in 0...page.count {
+                var parser = BiliWebPagePlayInfoStreamParser()
+                _ = parser.append(page.prefix(split))
+                XCTAssertEqual(parser.append(page.suffix(from: split)), payload, "marker \(marker), split \(split)")
+            }
+        }
+    }
+
+    func testPlayInfoStreamPreservesMarkerPriorityAndIncompleteInput() {
+        var parser = BiliWebPagePlayInfoStreamParser()
+        let page = Data(#"__playinfo__={"other":1};window.__playinfo__={"selected":true}"#.utf8)
+        XCTAssertEqual(parser.append(page), #"{"selected":true}"#)
+        var truncated = BiliWebPagePlayInfoStreamParser()
+        let prefix = Data(#"window.__playinfo__={"nested":{"id":1}"#.utf8)
+        for byte in prefix { XCTAssertNil(truncated.append(Data([byte]))) }
+        XCTAssertNil(truncated.append(Data()))
+        XCTAssertEqual(truncated.buffer, prefix)
+        XCTAssertEqual(truncated.append(Data("}".utf8)), #"{"nested":{"id":1}}"#)
+    }
+
     func testWebPagePlayInfoStreamParserExtractsAcrossChunkBoundaries() throws {
         var parser = BiliWebPagePlayInfoStreamParser()
         let first = Data("<html><script>window.__playin".utf8)
@@ -512,12 +585,19 @@ final class ResourceLoadingServicesTests: XCTestCase {
             }
             """
         let data = try JSONDecoder().decode(PlayURLData.self, from: Data(json.utf8))
-        let variant = try XCTUnwrap(data.playVariants(cdnPreference: .automatic, codecPreference: .auto).first)
+        // Automatic routing uses measured host history. Pin the fixture's original URL order separately.
+        let variant = try XCTUnwrap(data.playVariants(cdnPreference: .baseURL, codecPreference: .auto).first)
         let videoStream = try XCTUnwrap(variant.videoStream)
         let audioStream = try XCTUnwrap(variant.audioStream)
         XCTAssertEqual(videoStream.videoCodecFamily, .hevc)
         XCTAssertEqual(variant.videoURL?.absoluteString, "https://upos.example.test/video-hevc.m4s")
         XCTAssertEqual(videoStream.backupPlayURLs.map(\.absoluteString), ["https://backup.example.test/video-hevc.m4s"])
+        let automatic = try XCTUnwrap(data.playVariants(cdnPreference: .automatic, codecPreference: .auto).first)
+        let selected = try XCTUnwrap(automatic.videoURL)
+        let alternatives = videoStream.fallbackPlayURLs(cdnPreference: .automatic, selectedURL: selected)
+        XCTAssertFalse(alternatives.contains(selected))
+        XCTAssertEqual(Set(([selected] + alternatives).map(\.absoluteString)),
+            ["https://upos.example.test/video-hevc.m4s", "https://backup.example.test/video-hevc.m4s"])
         XCTAssertEqual(videoStream.segmentBase?.initializationByteRange, HTTPByteRange(start: 0, endInclusive: 999))
         XCTAssertEqual(videoStream.segmentBase?.indexByteRange, HTTPByteRange(start: 1_000, endInclusive: 1_499))
         XCTAssertEqual(videoStream.displayFrameRate, "30")
@@ -727,6 +807,113 @@ final class ResourceLoadingServicesTests: XCTestCase {
         XCTAssertEqual(playbackHeaders["Cookie"], "SESSDATA=secret")
         XCTAssertNil(playbackHeaders["Origin"])
     }
+    func testConcurrentHLSProxyFailureStoreLeaseAndPriorityHandleStateConsistency() async {
+        let store = HLSProxyFailureStore()
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let allowedCategories: Set<HLSBridgeRemoteFailureCategory> = [.timeout, .network, .serverUnavailable]
+        await withTaskGroup(of: Void.self) { group in
+            for worker in 0..<16 {
+                group.addTask {
+                    let category: HLSBridgeRemoteFailureCategory =
+                        switch worker % 3 {
+                        case 0: .timeout
+                        case 1: .network
+                        default: .serverUnavailable
+                        }
+                    for step in 0..<200 {
+                        let now = baseDate.addingTimeInterval(Double(step) * 0.01)
+                        store.record(
+                            HLSBridgeFailureReason(
+                                layer: .remoteRange, category: category, statusCode: nil, urlHost: "cdn.example.test",
+                                rangeDescription: "0-15", underlyingDescription: "stress-\(worker)-\(step)"),
+                            now: now)
+                        if let recent = store.recentReason(maxAge: 12, now: now) {
+                            XCTAssertTrue(allowedCategories.contains(recent.category))
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertNotNil(store.recentReason(maxAge: 12, now: baseDate.addingTimeInterval(2)))
+        XCTAssertNil(store.recentReason(maxAge: 1, now: baseDate.addingTimeInterval(100)))
+
+        let lease = StartupPlayURLRequestLease()
+        XCTAssertTrue(lease.isActive)
+        let sawReactivation = await withTaskGroup(of: Bool.self) { group in
+            for worker in 0..<16 {
+                group.addTask {
+                    var seenInactive = false
+                    var reactivated = false
+                    for step in 0..<200 {
+                        if step == 50, worker.isMultiple(of: 2) { lease.invalidate() }
+                        let active = lease.isActive
+                        if !active {
+                            seenInactive = true
+                        } else if seenInactive {
+                            reactivated = true
+                        }
+                    }
+                    return reactivated
+                }
+            }
+            var anyReactivated = false
+            for await flag in group where flag { anyReactivated = true }
+            return anyReactivated
+        }
+        XCTAssertFalse(sawReactivation)
+        XCTAssertFalse(lease.isActive)
+
+        let priorityHandle = BiliNetworkTaskPriorityHandle(priority: URLSessionTask.lowPriority)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let sampleTask = session.dataTask(with: URL(string: "https://example.invalid/priority")!)
+        priorityHandle.bind(task: sampleTask, fallbackPriority: 0.2)
+        await withTaskGroup(of: Void.self) { group in
+            for worker in 0..<12 {
+                group.addTask {
+                    for step in 0..<100 {
+                        let candidate = Float((worker + step) % 100) / 100.0
+                        if step.isMultiple(of: 2) {
+                            priorityHandle.promote(to: candidate)
+                        } else {
+                            let current = priorityHandle.currentPriority
+                            XCTAssertGreaterThanOrEqual(current, URLSessionTask.lowPriority)
+                            XCTAssertLessThanOrEqual(current, URLSessionTask.highPriority)
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(priorityHandle.currentPriority, URLSessionTask.highPriority, accuracy: 0.001)
+        XCTAssertEqual(sampleTask.priority, URLSessionTask.highPriority, accuracy: 0.001)
+        priorityHandle.unbind()
+        sampleTask.cancel()
+    }
+    func testCoalescedDiskPersistenceQueueCoalescesWritesAndMaintainsWaitOrdering() async {
+        let queue = CoalescedDiskPersistenceQueue(label: "cc.bili.tests.p4b-coalesced", delay: 0.08)
+        let recorded = OSAllocatedUnfairLock<[Int]>(initialState: [])
+        for value in 1...25 {
+            queue.scheduleWrite {
+                recorded.withLock { $0.append(value) }
+            }
+        }
+        await queue.waitForPendingOperations()
+        let firstBatch = recorded.withLock { $0 }
+        XCTAssertEqual(firstBatch.last, 25)
+        XCTAssertLessThan(firstBatch.count, 25)
+
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(recorded.withLock { $0 }, firstBatch)
+
+        for value in 26...30 {
+            queue.scheduleWrite {
+                recorded.withLock { $0.append(value) }
+            }
+            await queue.waitForPendingOperations()
+        }
+        let finalValues = recorded.withLock { $0 }
+        XCTAssertEqual(Array(finalValues.suffix(5)), [26, 27, 28, 29, 30])
+    }
     private func playablePlayURLData(quality: Int) throws -> PlayURLData {
         let json = """
             {
@@ -761,4 +948,42 @@ final class ResourceLoadingServicesTests: XCTestCase {
         return ProgressiveMediaCacheResponse(
             data: data, contentLength: Int64(data.count), mimeType: "video/mp4", isByteRangeAccessSupported: true)
     }
+}
+
+private actor DanmakuLimiterProbe {
+    private(set) var started: [Int] = []
+    private(set) var peak = 0
+    private var active = 0
+    private var gates: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var isOpen = false
+
+    func hold(_ id: Int) async {
+        started.append(id)
+        active += 1
+        peak = max(peak, active)
+        if !isOpen {
+            await withCheckedContinuation { gates[id] = $0 }
+        }
+        active -= 1
+    }
+
+    func release(_ id: Int) {
+        gates.removeValue(forKey: id)?.resume()
+    }
+
+    func releaseAll() {
+        isOpen = true
+        let pending = Array(gates.values)
+        gates.removeAll()
+        for gate in pending { gate.resume() }
+    }
+}
+
+private nonisolated func waitForDanmakuCondition(_ condition: @Sendable () async -> Bool) async -> Bool {
+    let deadline = DispatchTime.now().uptimeNanoseconds + 3_000_000_000
+    while DispatchTime.now().uptimeNanoseconds < deadline {
+        if await condition() { return true }
+        await Task.yield()
+    }
+    return false
 }

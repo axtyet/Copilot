@@ -12,6 +12,7 @@ import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/app_network_image.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../application/app_update_controller.dart';
+import 'update_download_panel.dart';
 
 /// Process-level prompt host: independent of the selected workspace tab.
 final class AppUpdateHost extends ConsumerStatefulWidget {
@@ -208,10 +209,16 @@ class _ReleaseDialogState extends State<_ReleaseDialog> {
         onPressed: () => Navigator.pop(context, false),
         child: const Text('稍后再说'),
       ),
-      FilledButton(
-        onPressed: () => Navigator.pop(context, true),
-        child: const Text('前往 Release'),
-      ),
+      if (release.assets.isEmpty)
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('前往 Release'),
+        )
+      else
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('前往 Release'),
+        ),
     ];
     return AlertDialog(
       title: Text('发现新版本 ${release.version.label}'),
@@ -231,6 +238,10 @@ class _ReleaseDialogState extends State<_ReleaseDialog> {
                 const Text('这是预览版本，功能仍在完善中。'),
                 const SizedBox(height: 12),
               ],
+              if (release.assets.isNotEmpty)
+                UpdateDownloadPanel(release: release)
+              else if (release.metadataMirror.isNotEmpty)
+                Text('版本信息由 ${Uri.parse(release.metadataMirror).host} 提供。'),
               if (release.notes.trim().isEmpty)
                 const SelectableText('新版本已发布，可前往 Release 页面查看详情并下载。')
               else
@@ -250,8 +261,11 @@ class _ReleaseDialogState extends State<_ReleaseDialog> {
                   imageBuilder: (uri, title, alt) {
                     final url = release.url.resolveUri(uri);
                     final fallback = Text(alt ?? title ?? '图片加载失败');
-                    // Remote notes must not read local files or app assets.
-                    if (!isAllowedWebLink(url)) return fallback;
+                    // Do not let a mirror initiate extra network requests.
+                    if (release.metadataMirror.isNotEmpty ||
+                        !isAllowedWebLink(url)) {
+                      return fallback;
+                    }
                     return AppNetworkImage(
                       url: url.toString(),
                       fit: BoxFit.contain,

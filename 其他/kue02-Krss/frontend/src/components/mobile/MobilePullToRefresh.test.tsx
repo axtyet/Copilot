@@ -1,9 +1,6 @@
-import { createRef } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobilePullToRefresh } from "./MobilePullToRefresh";
-import { MobileDocumentHeader } from "@/components/layout/MobileDocumentHeader";
-import { resetMobileDocumentHeaderStateForTests } from "@/components/layout/mobile-document-header-state";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -49,6 +46,10 @@ function progressFill() {
   return progress().querySelector("[data-slot='progress-bar-fill']") as HTMLElement;
 }
 
+function label() {
+  return screen.getByRole("status");
+}
+
 function makeWrapper(attribute: string, value: string): HTMLDivElement {
   const wrapper = document.createElement("div");
   wrapper.setAttribute(attribute, value);
@@ -69,18 +70,96 @@ describe("MobilePullToRefresh", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-    resetMobileDocumentHeaderStateForTests();
   });
 
-  function renderComponent(isRefreshing = false) {
+  function renderComponent(isRefreshing = false, totals?: { total: number; completed: number }) {
     render(
       <MobilePullToRefresh
         enabled
         isRefreshing={isRefreshing}
         onRefresh={onRefresh}
+        progressTotal={totals?.total ?? 0}
+        progressCompleted={totals?.completed ?? 0}
       />,
     );
   }
+
+  it("固定停靠在视口顶部：fixed + top-0 + z-50 + 不拦截点击，安全区由内边距让出", () => {
+    renderComponent(true, { total: 100, completed: 40 });
+
+    const bar = progress();
+    expect(bar.classList.contains("fixed")).toBe(true);
+    expect(bar.classList.contains("top-0")).toBe(true);
+    expect(bar.classList.contains("z-50")).toBe(true);
+    expect(bar.classList.contains("pointer-events-none")).toBe(true);
+    // 不写内联 top / transform：不再跟随文档顶栏收起位移。
+    expect(bar.style.top).toBe("");
+    expect(bar.style.transform).toBe("");
+    // 透明安全区：条体落在 env(safe-area-inset-top) 下缘。
+    const safeArea = bar.firstElementChild as HTMLElement;
+    expect(safeArea.className).toContain("pt-[env(safe-area-inset-top)]");
+    // 标签按安全区下缘定位、在加载条中间（屏幕上沿居中，避开顶栏右侧按钮），不拦点击。
+    const status = label();
+    expect(status.classList.contains("pointer-events-none")).toBe(true);
+    expect(status.className).toContain("top-[calc(env(safe-area-inset-top)+6px)]");
+    expect(status.classList.contains("left-1/2")).toBe(true);
+    expect(status.classList.contains("-translate-x-1/2")).toBe(true);
+  });
+
+  it("刷新中（total>0）标签显示剩余数，随 completed 递减并带 data-remaining", () => {
+    const { rerender } = render(
+      <MobilePullToRefresh
+        enabled
+        isRefreshing
+        onRefresh={onRefresh}
+        progressTotal={100}
+        progressCompleted={25}
+      />,
+    );
+
+    expect(progress().dataset.state).toBe("refreshing");
+    expect(label().textContent).toBe("entry.refreshing_remaining");
+    expect(label().dataset.remaining).toBe("75");
+    expect(progressFill().style.width).toBe("25%");
+
+    rerender(
+      <MobilePullToRefresh
+        enabled
+        isRefreshing
+        onRefresh={onRefresh}
+        progressTotal={100}
+        progressCompleted={75}
+      />,
+    );
+    expect(label().dataset.remaining).toBe("25");
+    expect(progressFill().style.width).toBe("75%");
+  });
+
+  it("刷新中 total=0：回退「刷新中…」文案，填充条 indeterminate 脉冲", () => {
+    renderComponent(true);
+
+    expect(progress().dataset.state).toBe("refreshing");
+    expect(label().textContent).toBe("entry.refreshing");
+    expect(label().dataset.remaining).toBeUndefined();
+    expect(progressFill().classList.contains("animate-pulse")).toBe(true);
+  });
+
+  it("下拉未到阈值：pulling 态 + 「下拉刷新」文案；到阈值：ready 态 + 「松手刷新」文案", () => {
+    renderComponent();
+
+    fire("touchstart", 100, 100);
+    // dy = 40 -> pow(40, 0.86) ≈ 24，未到 64 阈值
+    fire("touchmove", 100, 140);
+    expect(progress().dataset.state).toBe("pulling");
+    expect(label().textContent).toBe("entry.pull_down");
+
+    // 继续拉到 dy = 140 -> pow ≈ 70，越过阈值
+    fire("touchmove", 100, 240);
+    expect(progress().dataset.state).toBe("ready");
+    expect(label().textContent).toBe("entry.pull_release");
+
+    fire("touchend", 100, 240);
+  });
 
   it("横滑（dx > dy）不显示进度条，也不 preventDefault", async () => {
     renderComponent();
@@ -373,13 +452,11 @@ describe("MobilePullToRefresh", () => {
       />,
     );
 
-    // 刷新中：进度条可见、仍停靠在列表头下方（fixed + 顶部内联定位），单实例。
+    // 刷新中：进度条可见、固定在视口顶部，单实例。
     expect(progressVisible()).toBe(true);
     expect(progress().classList.contains("fixed")).toBe(true);
-    expect(progress().style.top).toBe(
-      "calc(2.75rem + env(safe-area-inset-top))",
-    );
-    expect(progress().style.transform).toBe("translateY(0)");
+    expect(progress().style.top).toBe("");
+    expect(progress().style.transform).toBe("");
     expect(screen.queryAllByTestId("pull-refresh-progress")).toHaveLength(1);
     expect(progressFill().style.width).toBe("50%");
 
@@ -409,30 +486,6 @@ describe("MobilePullToRefresh", () => {
       />,
     );
     await waitFor(() => expect(progressVisible()).toBe(false));
-  });
-
-  it("刷新进度随已完成数推进，不会回退到中间值", () => {
-    const { rerender } = render(
-      <MobilePullToRefresh
-        enabled
-        isRefreshing
-        onRefresh={onRefresh}
-        progressTotal={100}
-        progressCompleted={25}
-      />,
-    );
-    expect(progressFill().style.width).toBe("25%");
-
-    rerender(
-      <MobilePullToRefresh
-        enabled
-        isRefreshing
-        onRefresh={onRefresh}
-        progressTotal={100}
-        progressCompleted={75}
-      />,
-    );
-    expect(progressFill().style.width).toBe("75%");
   });
 
   it("手势进行中进入刷新态：在途手势不再触发第二轮刷新、不留下拉残留", () => {
@@ -466,94 +519,5 @@ describe("MobilePullToRefresh", () => {
     expect(onRefreshSpy).not.toHaveBeenCalled();
     expect(progressVisible()).toBe(true);
     expect(progressFill().style.width).toBe("50%");
-  });
-
-  it("顶栏收起时进度条同步滑到视口顶部，展开回位，且与顶栏同为 300ms ease-out", () => {
-    const headerRef = createRef<HTMLDivElement>();
-
-    function Harness({ hidden }: { hidden: boolean }) {
-      return (
-        <>
-          <MobileDocumentHeader
-            enabled
-            headerRef={headerRef}
-            testId="mobile-doc-header"
-            hidden={hidden}
-          >
-            <div>列表顶栏</div>
-          </MobileDocumentHeader>
-          <MobilePullToRefresh
-            enabled
-            isRefreshing
-            onRefresh={onRefresh}
-            progressTotal={100}
-            progressCompleted={40}
-          />
-        </>
-      );
-    }
-
-    const { rerender, unmount } = render(<Harness hidden={false} />);
-    // 展开：进度条停在顶栏下缘，无额外位移；过渡曲线与顶栏一致（300ms ease-out）。
-    expect(progress().style.top).toBe("calc(2.75rem + env(safe-area-inset-top))");
-    expect(progress().style.transform).toBe("translateY(0)");
-    expect(progress().className).toContain("duration-300");
-    expect(progress().className).toContain("ease-out");
-    expect(progress().className).toContain("transition-[transform,opacity]");
-    // Tailwind v4 的 -translate-y-full 写的是 translate 属性，顶栏必须过渡 translate 才能与进度条同步滑动；
-    // 只写 transition-[transform,opacity] 会让顶栏瞬间跳走、只剩 opacity 淡出。
-    const headerClass = screen.getByTestId("mobile-doc-header").className;
-    expect(headerClass).toContain("transition-[translate,opacity]");
-    expect(headerClass).toContain("duration-300");
-    expect(headerClass).toContain("ease-out");
-
-    // 顶栏随内联阅读向下滚动收起（-translate-y-full）：进度条同步上移一个顶栏高度，贴到视口顶部。
-    rerender(<Harness hidden />);
-    expect(screen.getByTestId("mobile-doc-header").className).toContain(
-      "-translate-y-full",
-    );
-    expect(progress().style.transform).toBe(
-      "translateY(calc(-2.75rem - env(safe-area-inset-top)))",
-    );
-
-    // 顶栏展开：进度条回位。
-    rerender(<Harness hidden={false} />);
-    expect(progress().style.transform).toBe("translateY(0)");
-
-    unmount();
-  });
-
-  it("顶栏卸载后不残留 hidden 状态（换视图后进度条仍在顶栏下缘）", () => {
-    const headerRef = createRef<HTMLDivElement>();
-    const header = render(
-      <MobileDocumentHeader enabled headerRef={headerRef} testId="mobile-doc-header" hidden>
-        <div>列表顶栏</div>
-      </MobileDocumentHeader>,
-    );
-    render(
-      <MobilePullToRefresh enabled isRefreshing onRefresh={onRefresh} />,
-    );
-    expect(progress().style.transform).toBe(
-      "translateY(calc(-2.75rem - env(safe-area-inset-top)))",
-    );
-
-    header.unmount();
-    return waitFor(() =>
-      expect(progress().style.transform).toBe("translateY(0)"),
-    );
-  });
-
-  it("提供 topOffset 时按自定义停靠位置显示（收藏页顶栏更高）", () => {
-    render(
-      <MobilePullToRefresh
-        enabled
-        isRefreshing
-        onRefresh={onRefresh}
-        topOffset="calc(6.25rem + env(safe-area-inset-top))"
-      />,
-    );
-    expect(progress().style.top).toBe(
-      "calc(6.25rem + env(safe-area-inset-top))",
-    );
   });
 });

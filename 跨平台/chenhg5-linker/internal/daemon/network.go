@@ -147,6 +147,7 @@ type netWatch struct {
 	last, pending string    // local key read last time, and a change seen once
 	full          time.Time // last full read, monotonic
 	wall          time.Time // last look, wall clock (counts time asleep)
+	woke          bool      // the last step was the first after a sleep
 }
 
 // step takes one look (the local key, now) and reports whether to read the
@@ -157,7 +158,7 @@ type netWatch struct {
 func (w *netWatch) step(key string, now time.Time) bool {
 	wall := now.Round(0)
 	woke := !w.wall.IsZero() && wall.Sub(w.wall) > 15*time.Second
-	w.wall = wall
+	w.wall, w.woke = wall, woke
 	refresh := false
 	switch {
 	case woke:
@@ -196,6 +197,9 @@ func (s *Service) WatchNetwork(ctx context.Context) {
 		case <-tick.C:
 			if w.step(localKey(), time.Now()) {
 				s.refreshNetwork(ctx)
+			}
+			if w.woke {
+				s.resetCoreNetwork("the computer woke from sleep")
 			}
 		}
 	}
@@ -241,14 +245,72 @@ func (s *Service) refreshNetwork(ctx context.Context) {
 func (s *Service) setNetwork(n netinfo.Snapshot) {
 	s.netMu.Lock()
 	changed := !s.netKnown || s.netSnap.Fingerprint() != n.Fingerprint()
+	moved := s.netKnown && movedNetwork(s.netSnap, n)
 	s.netSnap, s.netKnown = n, true
 	s.netMu.Unlock()
 	if !changed {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.onNetworkLocked(n)
+	s.mu.Unlock()
+	if moved {
+		s.resetCoreNetwork("the network changed")
+	}
+}
+
+// movedNetwork reports whether b is another network than a: another
+// interface, gateway, router or Wi-Fi network. New local addresses alone
+// (an IPv6 privacy address rotating) are not a move. The router's MAC
+// address (from the neighbour table, whose entry can expire and come
+// back) and the Wi-Fi name (empty on macOS without location permission,
+// or mid-roam) can each read empty for a while: an empty side is unknown,
+// not another network.
+func movedNetwork(a, b netinfo.Snapshot) bool {
+	known := func(x, y string) bool { return x != "" && y != "" && x != y }
+	return a.Interface != b.Interface || a.Gateway != b.Gateway || known(a.RouterMAC, b.RouterMAC) || known(a.SSID, b.SSID)
+}
+
+// Each reset ends every open connection, so resetCoreNetwork does at most
+// one per resetEvery, and none within resetAfterStart of the core
+// starting: a core that just started has no connections from before.
+const (
+	resetEvery      = 30 * time.Second
+	resetAfterStart = 5 * time.Second
+)
+
+// resetDue reports whether a reset may run now, and if so records it.
+func (s *Service) resetDue() bool {
+	now := s.now()
+	s.resetMu.Lock()
+	defer s.resetMu.Unlock()
+	if !s.coreUpAt.IsZero() && now.Sub(s.coreUpAt) < resetAfterStart {
+		return false
+	}
+	if !s.lastReset.IsZero() && now.Sub(s.lastReset) < resetEvery {
+		return false
+	}
+	s.lastReset = now
+	return true
+}
+
+// resetCoreNetwork has the running core start afresh on the network:
+// connections opened before a sleep, or on the network before, often
+// hang on sockets that are gone until they time out, and DNS answers
+// from there may not hold here. sing-box does this itself when the
+// default interface changes and on Windows when it wakes; this covers a
+// wake on macOS and Linux and a move to another network on the same
+// interface (another Wi-Fi). Open connections end; apps reconnect.
+func (s *Service) resetCoreNetwork(why string) {
+	r, ok := s.core.(core.NetworkResetter)
+	if !ok || !s.core.Running() || !s.resetDue() {
+		return
+	}
+	if err := r.ResetNetwork(); err != nil {
+		s.event("network", "%s; could not restart open connections: %v", why, err)
+		return
+	}
+	s.event("network", "%s; open connections restarted", why)
 }
 
 // onNetworkLocked moves to the policy for network n: a change of lines is
@@ -260,7 +322,10 @@ func (s *Service) onNetworkLocked(n netinfo.Snapshot) {
 	subnet := usesSubnet(s.prof)
 	gateway := s.lanGatewayChanged() || s.lanAuthChanged() || s.lanSourcesChanged()
 	device := s.runDeviceFallback != nil && s.runDeviceNetwork != s.deviceNetworkKey()
-	if ov.policy == old.policy && ov.def == old.def && !subnet && !gateway && !device {
+	// Android: the network gained or lost IPv6, so the VPN gains or loses
+	// its IPv6 address (tunIPv4Only).
+	v6 := s.platform == PlatformAndroid && s.core.Running() && s.runTUNIPv4Only != s.tunIPv4Only()
+	if ov.policy == old.policy && ov.def == old.def && !subnet && !gateway && !device && !v6 {
 		return
 	}
 	oldMode := s.effectiveMode(s.prof)
@@ -268,7 +333,7 @@ func (s *Service) onNetworkLocked(n netinfo.Snapshot) {
 	if newMode == "" {
 		newMode = s.prof.Mode
 	}
-	reload := s.core.Running() && (newMode != oldMode || subnet || gateway || device)
+	reload := s.core.Running() && (newMode != oldMode || subnet || gateway || device || v6)
 	if reload {
 		// Capture the person's picks while the old overlay still says
 		// which live picks are the policy's, not theirs.
@@ -289,6 +354,10 @@ func (s *Service) onNetworkLocked(n netinfo.Snapshot) {
 		why := "network changed"
 		if ov.policy != "" {
 			why = "network policy " + ov.policy
+		} else if v6 && s.runTUNIPv4Only {
+			why = "the network has IPv6"
+		} else if v6 {
+			why = "the network has no IPv6: the VPN goes without it"
 		}
 		if err := s.reloadLocked(why, false); err != nil {
 			s.event("network", "reload failed: %v", err)

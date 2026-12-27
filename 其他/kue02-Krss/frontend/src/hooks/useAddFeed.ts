@@ -11,7 +11,7 @@ import {
   previewFeed,
 } from "@/api";
 import { getErrorMessage } from "@/lib/errors";
-import { useRssHubRewrite } from "@/plugins/rsshub/useRssHubRewrite";
+import { useFeedUrlRewrite } from "@/plugins/useFeedUrlRewrite";
 import { planDomainGroup } from "@/lib/feed-group";
 import { showToast } from "@/stores/toast-store";
 import type { TFunction } from "i18next";
@@ -29,7 +29,7 @@ interface UseAddFeedReturn {
   feedPreview: FeedPreview | null;
   isLoading: boolean;
   error: string | null;
-  /** 用户输入的是 RSSHub 地址且被换到自有实例时，这里是原始地址 */
+  /** 用户输入的地址被插件改写到其它实例时，这里是原始地址 */
   rewrittenFrom: string | null;
   discoverFeed: (url: string) => Promise<void>;
   subscribeFeed: (
@@ -130,19 +130,19 @@ export function useAddFeed(
   const [error, setError] = useState<string | null>(null);
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  // RSSHub 地址自动换到自有实例（55-18：实例地址在 rsshub 插件设置里，配了才生效）
-  const { rewrite: rewriteRssHub } = useRssHubRewrite();
+  // 地址改写 hook：已启用且声明了 urlRewrite 动作的插件可把地址改写到自有实例；未命中保持原样。
+  const { rewrite } = useFeedUrlRewrite();
   const [rewrittenFrom, setRewrittenFrom] = useState<string | null>(null);
 
-  const applyRssHubBase = useCallback(
-    (rawUrl: string): string => {
-      const rewritten = rewriteRssHub(rawUrl);
-      if (!rewritten) return rawUrl;
+  const applyUrlRewrite = useCallback(
+    async (rawUrl: string): Promise<string> => {
+      const outcome = await rewrite(rawUrl);
+      if (!outcome) return rawUrl;
 
-      setRewrittenFrom(rawUrl);
-      return rewritten;
+      setRewrittenFrom(outcome.original);
+      return outcome.url;
     },
-    [rewriteRssHub],
+    [rewrite],
   );
 
   const clearPreview = useCallback(() => {
@@ -161,7 +161,8 @@ export function useAddFeed(
     setRewrittenFrom(null);
 
     try {
-      const data = await previewFeed(applyRssHubBase(url));
+      const rewritten = await applyUrlRewrite(url);
+      const data = await previewFeed(rewritten);
       setFeedPreview(data);
     } catch (err) {
       setError(
@@ -173,7 +174,7 @@ export function useAddFeed(
     } finally {
       setIsLoading(false);
     }
-  }, [applyRssHubBase]);
+  }, [applyUrlRewrite]);
 
   const subscribeFeed = useCallback(
     async (feedUrl: string, options: SubscribeOptions): Promise<boolean> => {
@@ -196,8 +197,9 @@ export function useAddFeed(
           await queryClient.invalidateQueries({ queryKey: ["folders"] });
         }
 
+        const subscribedUrl = await applyUrlRewrite(feedUrl);
         const created = await createFeed({
-          url: applyRssHubBase(feedUrl),
+          url: subscribedUrl,
           folderId,
           title: options.title,
           type: feedType,
@@ -229,7 +231,7 @@ export function useAddFeed(
         setIsLoading(false);
       }
     },
-    [applyRssHubBase, queryClient, contentType, t],
+    [applyUrlRewrite, queryClient, contentType, t],
   );
 
   return {

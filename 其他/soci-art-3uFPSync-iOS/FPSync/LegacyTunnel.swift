@@ -1,0 +1,241 @@
+import Darwin
+import Foundation
+import IDevice
+
+private final class LegacyInstallProgressBox {
+    let progress: (Double) -> Void
+    init(_ progress: @escaping (Double) -> Void) { self.progress = progress }
+}
+
+private func legacyInstallProgressCallback(_ value: UInt64, _ context: UnsafeMutableRawPointer?) {
+    guard let context else { return }
+    let box = Unmanaged<LegacyInstallProgressBox>.fromOpaque(context).takeUnretainedValue()
+    box.progress(min(max(Double(value) / 100.0, 0), 1))
+}
+
+/// iOS 15/16 loopback path: classic lockdownd over 10.7.0.1:62078, then
+/// classic AFC and installation_proxy services (no CoreDeviceProxy/RSD).
+final class LegacyTunnel {
+    struct Handles {
+        let lockdownd: OpaquePointer
+        let afc: OpaquePointer
+        let installationProxy: OpaquePointer
+        let devices: [OpaquePointer]
+        let fds: [Int32]
+    }
+
+    private static func take(_ err: UnsafeMutablePointer<IdeviceFfiError>?,
+                             _ what: String) -> Error? {
+        guard let err else { return nil }
+        let detail = "code=\(err.pointee.code) " + (err.pointee.message.map { String(cString: $0) } ?? "")
+        idevice_error_free(err)
+        return NSError(domain: "LegacyTunnel", code: 1,
+                       userInfo: [NSLocalizedDescriptionKey: "\(what)：\(detail)"])
+    }
+
+    private static func connectFD(host: String, port: UInt16) -> Int32? {
+        var hints = addrinfo(ai_flags: 0, ai_family: AF_INET, ai_socktype: SOCK_STREAM,
+                             ai_protocol: 0, ai_addrlen: 0,
+                             ai_canonname: nil, ai_addr: nil, ai_next: nil)
+        var result: UnsafeMutablePointer<addrinfo>?
+        let gai = host.withCString { getaddrinfo($0, String(port), &hints, &result) }
+        guard gai == 0, let first = result else { return nil }
+        defer { freeaddrinfo(first) }
+        var current: UnsafeMutablePointer<addrinfo>? = first
+        while let info = current {
+            let fd = socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
+            if fd >= 0 {
+                var timeout = timeval(tv_sec: 3, tv_usec: 0)
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+                setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+                if connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen) == 0 { return fd }
+                close(fd)
+            }
+            current = info.pointee.ai_next
+        }
+        return nil
+    }
+
+    private static let classicKeys: Set<String> = [
+        "HostID", "SystemBUID", "HostCertificate", "HostPrivateKey",
+        "RootCertificate", "RootPrivateKey", "DeviceCertificate",
+        "EscrowBag", "WiFiMACAddress", "UDID"
+    ]
+
+    static func classicPairingData(from data: Data) -> Data {
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let dict = plist as? [String: Any] else { return data }
+        let filtered = dict.filter { classicKeys.contains($0.key) }
+        guard filtered.count == classicKeys.count,
+              let merged = try? PropertyListSerialization.data(fromPropertyList: filtered, format: .xml, options: 0) else { return data }
+        return merged
+    }
+
+    /// Classic lockdown path is isolated to iOS 15/16. iOS 17/18/26/27
+    /// must keep using the existing RSD/RemotePairing path untouched.
+    static var isLegacyOS: Bool {
+        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        return major == 15 || major == 16
+    }
+
+    static func isReachable(host: String, port: UInt16 = 62078) -> Bool {
+        guard let fd = connectFD(host: host, port: port) else { return false }
+        close(fd)
+        return true
+    }
+
+    static func open(host: String, pairingData: Data,
+                     log: @escaping (String) -> Void) throws -> Handles {
+        let classicData = classicPairingData(from: pairingData)
+        var pairRecord: OpaquePointer?
+        let parse = classicData.withUnsafeBytes { buf in
+            idevice_pairing_file_from_bytes(buf.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                            UInt(classicData.count), &pairRecord)
+        }
+        if let err = take(parse, "解析 classic 配对文件失败") { throw err }
+        guard let pairRecord else { throw NSError(domain: "LegacyTunnel", code: 2,
+                                                 userInfo: [NSLocalizedDescriptionKey: "配对文件为空"]) }
+        defer { idevice_pairing_file_free(pairRecord) }
+
+        guard let lockFD = connectFD(host: host, port: 62078) else {
+            throw NSError(domain: "LegacyTunnel", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "无法连接 \(host):62078"])
+        }
+        var fds: [Int32] = [lockFD]
+        var devices: [OpaquePointer] = []
+        var lockdowndForCleanup: OpaquePointer?
+        var opened = false
+        defer {
+            if !opened {
+                if let lockdowndForCleanup { lockdownd_client_free(lockdowndForCleanup) }
+                for device in devices { idevice_free(device) }
+                for fd in fds { close(fd) }
+            }
+        }
+        func makeDevice(_ fd: Int32, label: String) throws -> OpaquePointer {
+            var device: OpaquePointer?
+            var err: UnsafeMutablePointer<IdeviceFfiError>?
+            label.withCString { err = idevice_from_fd(fd, $0, &device) }
+            if let err = take(err, "idevice_from_fd 失败") { throw err }
+            guard let device else { throw NSError(domain: "LegacyTunnel", code: 4,
+                                                 userInfo: [NSLocalizedDescriptionKey: "idevice 句柄为空"]) }
+            devices.append(device)
+            return device
+        }
+
+        let lockDevice = try makeDevice(lockFD, label: "3uFPSync-legacy")
+        var lockdownd: OpaquePointer?
+        if let err = take(lockdownd_new(lockDevice, &lockdownd), "lockdownd_new 失败") { throw err }
+        guard let lockdownd else { throw NSError(domain: "LegacyTunnel", code: 5,
+                                                 userInfo: [NSLocalizedDescriptionKey: "lockdownd 句柄为空"]) }
+        lockdowndForCleanup = lockdownd
+        if let err = take(lockdownd_start_session(lockdownd, pairRecord), "classic lockdown 会话失败") {
+            throw err
+        }
+
+        func startService(_ name: String) throws -> OpaquePointer {
+            var port: UInt16 = 0
+            var tls = false
+            var err: UnsafeMutablePointer<IdeviceFfiError>?
+            name.withCString { err = lockdownd_start_service(lockdownd, $0, &port, &tls) }
+            if let err = take(err, "启动 \(name) 失败") { throw err }
+            guard let fd = connectFD(host: host, port: port) else {
+                throw NSError(domain: "LegacyTunnel", code: 6,
+                              userInfo: [NSLocalizedDescriptionKey: "无法连接 \(name) 端口 \(port)"])
+            }
+            fds.append(fd)
+            let device = try makeDevice(fd, label: "3uFPSync-\(name)")
+            if tls, let err = take(idevice_start_session(device, pairRecord, false),
+                                    "\(name) TLS 会话失败") { throw err }
+            log(String(format: LD("Legacy %@ 端口=%d TLS=%@"), name, Int(port), String(describing: tls)))
+            return device
+        }
+
+        let afcDevice = try startService("com.apple.afc")
+        var afc: OpaquePointer?
+        if let err = take(afc_client_new(afcDevice, &afc), "AFC 创建失败") { throw err }
+        guard let afc else { throw NSError(domain: "LegacyTunnel", code: 7,
+                                           userInfo: [NSLocalizedDescriptionKey: "AFC 句柄为空"]) }
+
+        let proxyDevice = try startService("com.apple.mobile.installation_proxy")
+        var proxy: OpaquePointer?
+        if let err = take(installation_proxy_new(proxyDevice, &proxy), "installation_proxy 创建失败") { throw err }
+        guard let proxy else { throw NSError(domain: "LegacyTunnel", code: 8,
+                                             userInfo: [NSLocalizedDescriptionKey: "installation_proxy 句柄为空"]) }
+        opened = true
+        return Handles(lockdownd: lockdownd, afc: afc, installationProxy: proxy,
+                       devices: devices, fds: fds)
+    }
+
+    /// Starts the legacy ATC service and returns a plain TCP socket suitable
+    /// for `AtcConnection(socket:log:)`.
+    static func startATCSocket(handles: Handles, host: String) throws -> Int32 {
+        var port: UInt16 = 0
+        var tls = false
+        var err: UnsafeMutablePointer<IdeviceFfiError>?
+        "com.apple.atc".withCString { err = lockdownd_start_service(handles.lockdownd, $0, &port, &tls) }
+        if let err = take(err, "启动 com.apple.atc 失败") { throw err }
+        guard !tls else {
+            throw NSError(domain: "LegacyTunnel", code: 10,
+                          userInfo: [NSLocalizedDescriptionKey: "classic ATC 需要使用 TLS，当前未实现"])
+        }
+        guard let fd = connectFD(host: host, port: port) else {
+            throw NSError(domain: "LegacyTunnel", code: 11,
+                          userInfo: [NSLocalizedDescriptionKey: "无法连接 com.apple.atc 端口 \(port)"])
+        }
+        return fd
+    }
+
+    /// Uploads and installs one IPA through classic AFC/installation_proxy.
+    static func install(host: String, pairingData: Data, ipaURL: URL,
+                        progress: ((Double) -> Void)? = nil,
+                        cancelToken: CancelToken? = nil,
+                        log: @escaping (String) -> Void) throws {
+        let h = try open(host: host, pairingData: pairingData, log: log)
+        cancelToken?.setAbortHandler { for fd in h.fds { shutdown(fd, SHUT_RDWR) } }
+        defer {
+            cancelToken?.clearAbortHandler()
+            afc_client_free(h.afc)
+            installation_proxy_client_free(h.installationProxy)
+            lockdownd_client_free(h.lockdownd)
+            for device in h.devices { idevice_free(device) }
+            for fd in h.fds { close(fd) }
+        }
+        let name = "fpsync-legacy-\(UUID().uuidString.prefix(8)).ipa"
+        let remote = "/PublicStaging/" + name
+        let handle = try AfcIO.openWrite(client: h.afc, path: remote)
+        var closed = false
+        defer {
+            if !closed { AfcIO.close(handle: handle) }
+            _ = AfcIO.remove(client: h.afc, path: remote)
+        }
+        let fh = try FileHandle(forReadingFrom: ipaURL)
+        defer { try? fh.close() }
+        while true {
+            let chunk = try fh.read(upToCount: 128 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            try AfcIO.write(handle: handle, data: chunk)
+        }
+        AfcIO.close(handle: handle)
+        closed = true
+        log(String(format: LD("Legacy 上传完成：%@"), remote))
+        var installError: UnsafeMutablePointer<IdeviceFfiError>?
+        if let progress {
+            let box = LegacyInstallProgressBox(progress)
+            let context = Unmanaged.passUnretained(box).toOpaque()
+            remote.withCString { path in
+                installError = installation_proxy_install_with_callback(h.installationProxy, path, nil,
+                                                                         legacyInstallProgressCallback, context)
+            }
+        } else {
+            remote.withCString { installError = installation_proxy_install(h.installationProxy, $0, nil) }
+        }
+        if let err = installError {
+            let detail = AfcIO.describe(err)
+            idevice_error_free(err)
+            throw NSError(domain: "LegacyTunnel", code: 9,
+                          userInfo: [NSLocalizedDescriptionKey: "classic installation_proxy 安装失败：\(detail)"])
+        }
+        log(LD("Legacy classic 安装完成"))
+    }
+}

@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.linker.android.Delay
 import dev.linker.android.Exit
+import dev.linker.android.Problem
 import dev.linker.android.R
 import dev.linker.android.Status
 import dev.linker.android.Traffic
@@ -68,7 +69,7 @@ fun HomeScreen(
     delays: Map<String, Delay>,
     regions: Map<String, Exit> = emptyMap(),
     busy: Boolean,
-    error: String?,
+    error: Problem?,
     onToggle: () -> Unit,
     onMode: (String) -> Unit,
     onChangeLine: () -> Unit,
@@ -131,7 +132,7 @@ private fun Welcome(onAddLines: (AddLines) -> Unit) {
  * the last minute as a sparkline.
  */
 @Composable
-private fun StatusCard(status: Status?, traffic: Traffic?, regions: Map<String, Exit>, busy: Boolean, error: String?, onToggle: () -> Unit) {
+private fun StatusCard(status: Status?, traffic: Traffic?, regions: Map<String, Exit>, busy: Boolean, error: Problem?, onToggle: () -> Unit) {
     val c = linkerColors
     val lang = remember { linkerLang() }
     val running = status?.running == true
@@ -169,7 +170,7 @@ private fun StatusCard(status: Status?, traffic: Traffic?, regions: Map<String, 
                     modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {
                         liveRegion = LiveRegionMode.Polite
                         heading()
-                        contentDescription = listOfNotNull(title, error ?: using).joinToString(". ")
+                        contentDescription = listOfNotNull(title, error?.text ?: using).joinToString(". ")
                     },
                 ) {
                     StatusDot(
@@ -198,7 +199,8 @@ private fun StatusCard(status: Status?, traffic: Traffic?, regions: Map<String, 
             }
             // A failed start says so here, in place of where traffic goes.
             if (error != null) {
-                Text(stringResource(R.string.start_failed, error), style = MaterialTheme.typography.bodySmall, color = c.bad, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(R.string.start_failed, error.text), style = MaterialTheme.typography.bodySmall, color = c.bad, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                error.hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             } else if (using != null) {
                 Text(using, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

@@ -15,12 +15,15 @@ import (
 	"sync"
 	"time"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 )
 
 // defaultZhihuRequestDelay 知乎接口请求最小间隔：同步翻页/连续取正文时放慢节奏，
 // 避免短时间连发触发知乎反爬（40352/40362）。单测可用 WithRequestDelay(0) 关掉。
 const defaultZhihuRequestDelay = 300 * time.Millisecond
+
+// zhihuDesktopUA 知乎收藏同步接口需要的桌面端 UA（收藏同步自身需要，与宿主登录流程无关）。
+const zhihuDesktopUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
 
 type zhihuFavoriteAdapter struct {
 	baseURL        string

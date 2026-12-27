@@ -55,6 +55,19 @@ func (s Snapshot) Fingerprint() string {
 	return strings.Join([]string{s.Interface, s.Type, gw, s.RouterMAC, s.SSID, fmt.Sprint(s.SSIDHidden), strings.Join(addrs, ",")}, "|")
 }
 
+// GlobalIPv6 reports whether the interface has a global IPv6 address: one
+// that reaches the internet, not link-local or a unique local (fc00::/7)
+// address. A network without one has no IPv6 internet.
+func (s Snapshot) GlobalIPv6() bool {
+	for _, p := range s.Addrs {
+		a := p.Addr()
+		if a.Is6() && !a.Is4In6() && a.IsGlobalUnicast() && !a.IsPrivate() {
+			return true
+		}
+	}
+	return false
+}
+
 // InPrefix reports whether any local address is inside p.
 func (s Snapshot) InPrefix(p netip.Prefix) bool {
 	for _, a := range s.Addrs {

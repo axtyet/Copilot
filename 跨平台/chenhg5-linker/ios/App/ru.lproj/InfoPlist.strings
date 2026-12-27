@@ -1,0 +1,3 @@
+/* Linker for iOS: Russian permission texts. */
+
+"NSCameraUsageDescription" = "Камера нужна Linker только для сканирования QR-кодов подписок и серверов.";

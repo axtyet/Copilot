@@ -132,6 +132,12 @@ func TestDelayCacheConcurrent(t *testing.T) {
 	}
 }
 
+// hasSpeed: the menu bar shows the speed.
+func hasSpeed(s *Service) bool {
+	style, _ := s.MenuBar()
+	return style != api.MenuBarIcon
+}
+
 func TestMenuBarSpeedSetting(t *testing.T) {
 	home := t.TempDir()
 	open := func(app string) *Service {
@@ -143,7 +149,7 @@ func TestMenuBarSpeedSetting(t *testing.T) {
 	}
 	s := open("/Applications/Linker.app/Contents/MacOS/linker-app")
 	set := s.Settings()
-	if set.MenuBarSpeed == nil || !*set.MenuBarSpeed || !s.MenuBarSpeed() {
+	if set.MenuBarSpeed == nil || !*set.MenuBarSpeed || !hasSpeed(s) {
 		t.Fatalf("default = %v", set.MenuBarSpeed)
 	}
 	off := false
@@ -151,7 +157,7 @@ func TestMenuBarSpeedSetting(t *testing.T) {
 	if _, err := s.SetSettings(set); err != nil {
 		t.Fatal(err)
 	}
-	if s.MenuBarSpeed() || open("/Applications/Linker.app/Contents/MacOS/linker-app").MenuBarSpeed() {
+	if hasSpeed(s) || hasSpeed(open("/Applications/Linker.app/Contents/MacOS/linker-app")) {
 		t.Fatal("the choice did not stick")
 	}
 	// Outside the app there is no menu bar.

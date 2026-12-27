@@ -1,0 +1,14 @@
+/* Linker widgets: Russian. Wording follows the app. */
+
+"Connected" = "Подключено";
+"Not connected" = "Не подключено";
+"No line chosen" = "Сервер не выбран";
+"Rule" = "Правила";
+"Global" = "Глобально";
+"Direct" = "Напрямую";
+"On" = "Вкл.";
+"Turn Linker On or Off" = "Включить или выключить Linker";
+"Whether Linker is on, and its line. Tap the switch to turn it on or off." = "Включён ли Linker и через какой сервер. Нажмите переключатель, чтобы включить или выключить.";
+"Turns Linker on or off." = "Включает и выключает Linker.";
+"Open Linker and turn it on once first: iOS asks there to allow its VPN." = "Сначала откройте Linker и включите его один раз: iOS спросит там, разрешить ли его VPN.";
+"The Simulator runs no VPN: turn Linker on in the app." = "В симуляторе нет VPN: включите Linker в приложении.";

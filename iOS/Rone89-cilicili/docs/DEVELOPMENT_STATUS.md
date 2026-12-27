@@ -1,12 +1,12 @@
 # 开发接续状态
 
-更新于 2026-12-25（Asia/Shanghai）。本文件记录 `v2.0.3` 以来的活跃开发里程碑、测试结论与发布状态；`v2.0.3` 之前的早期历史记录已完整归档至 [DEVELOPMENT_STATUS_ARCHIVE.md](archive/DEVELOPMENT_STATUS_ARCHIVE.md)，历史专项排障/实验文档归档在 [docs/archive/](archive/)。
+更新于 2026-12-28（Asia/Shanghai）。本文件记录 `v2.0.3` 以来的活跃开发里程碑、测试结论与发布状态；`v2.0.3` 之前的早期历史记录已完整归档至 [DEVELOPMENT_STATUS_ARCHIVE.md](archive/DEVELOPMENT_STATUS_ARCHIVE.md)，历史专项排障/实验文档归档在 [docs/archive/](archive/)。
 
 ## 当前基线与环境
 
-- **仓库与分支**：https://github.com/Rone89/cilicili · 当前主分支 `main` 处于 `2.2.4`（Build `1167`，本地检查点提交，未推送远端；远端 `origin/main` 处于 `e61c99ae` 对应 Build `1135`，最近远端发布标签 `v2.2.4` 对应 Build `1127`）
-- **最新已发布版本**：`2.2.4`（Build `1127`）· GitHub Release：https://github.com/Rone89/cilicili/releases/tag/v2.2.4
-- **未签名 Release IPA**：`build/release-unsigned-ipa/bili-release-unsigned.ipa`（`25.10 MiB`，Bundle ID：`com.rayc.cilicili`，SHA-256：`b1ec0f44052968781d659041951e242ebdf2eeca7156ee4f241a0b4a6428747e`）
+- **仓库与分支**：https://github.com/Rone89/cilicili · `main` 当前版本 `2.3.1`（Build `1324`，已发布正式 Release `v2.3.1` 并同步 `origin/main`）
+- **最新已发布版本**：`2.3.1`（Build `1324`）· GitHub Release：https://github.com/Rone89/cilicili/releases/tag/v2.3.1
+- **未签名 Release IPA**：`build/release-unsigned-ipa/bili-release-unsigned.ipa`（`26.07 MiB`，Bundle ID：`com.rayc.cilicili`，SHA-256：`eb728af48dd163c93280f192c9cba7cca1a49d3766bd757c653a6f39e81a78b5`）
 - **开发环境与约束**：
   - Xcode `27.1`，共享缓存 `build/DerivedData/Xcode-27`（通过 `python3 Scripts/build-cache.py run -- ...` 持锁复用）
   - 默认本地测试模拟器：`iPhone 18 Pro Max`（iOS 27.0，UDID `F0B4287D-8633-4CC1-B7C2-0A37F353FE7C`）；`iPhone Duo`（iOS 27.1，UDID `04780036-FD65-4893-BEC1-1401DD821C06`）仅在明确要求测试 Duo 时使用
@@ -15,7 +15,952 @@
 
 ---
 
-## 近期开发与发版记录（v2.0.3 – v2.2.4）
+## 近期开发与发版记录（v2.0.3 – v2.3.1）
+
+### 发布 GitHub Release v2.3.1（2026-12-28，2.3.1 Build 1324）
+- **发布**　在 `main` 提交 `c30b6f96`（将 6 项构建配置同步升至 `MARKETING_VERSION = 2.3.1`、`CURRENT_PROJECT_VERSION = 1324`）上创建并推送带注标签 `v2.3.1`（`Release v2.3.1 (Build 1324)`），发布正式 GitHub Release（`Latest`）：https://github.com/Rone89/cilicili/releases/tag/v2.3.1 。
+- **产物**　通过共享缓存构建 `bili-release-unsigned.ipa`（`26.07 MiB`，Bundle ID `com.rayc.cilicili`，SHA-256 `eb728af48dd163c93280f192c9cba7cca1a49d3766bd757c653a6f39e81a78b5`）并打包源码归档 `cilicili-v2.3.1-source.zip`（`20.36 MiB`，SHA-256 `7d097d0bb2822af27d58173b952119c04cd4a1a916f13176e338ac9cfbbf02fe`），连同各自 `.sha256` 文件全部上传完毕。
+- **更新范围与待验**　汇总 `v2.3..v2.3.1` 共 `35` 次提交（Build `1306`–`1324`：视频播放页 UI 与无障碍精修、站内转发与删除自己动态、全局播放模式与返回应用续播、原生下拉刷新灵敏度、双播放页联合投稿 UP 主及 Duo 外屏贯穿/宽屏两行适配、PR #106 点播加载恢复与 PR #108 横屏对齐）。真机 `RCe2027` 当前仍为 `2.3`（Build `1322`），Build `1324` 正式包待真机安装验收。
+
+### Duo 外屏联合投稿贯穿与宽屏两行布局修复（2026-12-28，2.3 Build 1323 · 已合入 `v2.3.1`）
+- **分支与基线**　在 `main` 提交 `f02b1f0a` 完成修复并推送至 `origin/main`（随 `v2.3.1` 一并发布）。
+- **已实现**　① **Duo 外屏联合投稿行贯穿屏幕**（`VideoDetailRelatedCollectionViewHost.swift`、`VideoDetailActionsNativeCollectionViewCell.swift`、`VideoDetailInfoAndActionStrip.swift`）：为 `UICollectionViewCompositionalLayout` 的 `.summary` 区段显式设置 `section.contentInsetsReference = .none`，避免 Duo 外屏右侧竖栏产生的 `safeAreaInsets.right` 缩窄 `.summary` cell 宽度并裁切 `coAuthorStripView` 及其触控区；同时在 `VideoDetailActionsNativeCollectionViewCell` 中以 `max(contentView.bounds.width, layout.contentWidth + layout.inset * 2)` 兜底全宽，SwiftUI 回退路径改读 `@Environment(\.videoDetailStandardHorizontalInset)` 消除硬编码边距；② **Duo 内屏横屏 / iPad 横屏联合投稿分两行显示**（`VideoDetailActionsNativeCollectionViewCell.swift`、`VideoDetailInfoAndActionStrip.swift`）：在宽屏 `usesWideOwnerStrip` 模式下，当视频为联合投稿（`model.isCoAuthored`）时，不再与操作按钮挤在同一行，而是拆为第一行全宽贯穿联合投稿横滑条（`horizontalInsets = (0, inset, 0, inset)`）+ 第二行点赞/投币/收藏/转发/更多/弹幕操作按钮（间距 `VideoDetailSummarySpacingPolicy.compactOwnerToActions`）；单 UP 视频保持原有单行宽屏布局不变；③ `biliTests/VideoDetailCoAuthorTests.swift` 新增 Duo 内屏横屏分栏宽列（`671pt`）两行拆分 vs 单 UP 单行、以及 Duo 外屏（`466pt`）全宽贯穿布局断言。
+- **已验证**　在 `iPhone Duo`（iOS 27.1）串行回归 `VideoDetailCoAuthorTests`（6/6）与 `VideoDetailOwnerMenuTests`（6/6）共 **12/12 通过（0 失败）**，并将 Debug Build `1323`（`cc.bili`）安装并拉起至 `iPhone Duo` 模拟器。
+- **待验证**　待用户在 `iPhone Duo` 模拟器实测验证外屏多 UP 联合投稿行贯穿屏幕与内屏横屏两行布局观感；真机 `RCe2027` 当前仍为 Build `1322`（`2ac2f5f5`），尚未安装 Build `1323` 或推送至 GitHub。
+
+### 合入 PR #106 与 PR #108 并同步推送至 GitHub `main`（2026-12-28，2.3 Build 1322 · 已合入 `main` 并推送 GitHub）
+- **分支与合并**　在独立 worktree `.worktrees/repost-to-dynamic`（分支 `feat/repost-to-dynamic`，接续 `3b922afd`）按用户指令依次合入 PR #106（`feature/hls-loading-recovery` `d52d8dac`，合并提交 `00bbfcd0`）与 PR #108（`fix/landscape-video-offset` `de5b4921`，合并提交 `f7abd45a`），将 6 项构建配置递进至 `2.3`（Build `1322`），并按用户指令将整个 `feat/repost-to-dynamic`（Build `1309–1322`：站内转发与删除自己动态、全局视频播放模式与返回应用续播、原生下拉刷新灵敏度、双播放页联合投稿 UP 主、PR #106 与 PR #108）快进合入 `main` 并推送至 `origin/main`。
+- **包含改动**　① PR #106：SIDX 前置 box 偏移修复、异常 SIDX 有界补读与校验、音视频独立复用拖动预热；② PR #108：横屏旋转及全屏系统转场结束后按导航容器最终边界对齐视频图层，并在横屏稳定后响应迟到尺寸变化。源码无冲突合并。
+- **已验证**　在 `iPhone Duo`（iOS 27.1）串行回归 `HLSBridgeRemoteFailureTests`、`PlayerOverlappingSeekTests` 与 `VideoFullscreenPresentationTests` 共 **37/37 通过（0 失败）**。
+- **待验证**　本轮仅合入分支并跑组合单测，尚未安装 Build `1322` 到真机 `RCe2027`（真机当前仍为 Build `1321`）。
+
+### 播放页联合投稿 UP 主展示与独立关注（2026-12-28，2.3 Build 1318–1319 · 分支 `feat/repost-to-dynamic`）
+- **分支与基线**　在独立 worktree `.worktrees/repost-to-dynamic`（分支 `feat/repost-to-dynamic`，接续 `4ce18fa0`）依次完成 `39b8832d`（Build `1318`）、`3bac2024`（角色底对齐）与本轮无羽化全宽贯穿横滑提交（Build `1319`），尚未合入 `main` 或推送远端。
+- **已实现**　① **联合投稿模型与批量关注接口**（`BiliModels.swift`、`BiliFeedAndSearchModels.swift`、`BiliAPIClient+UploaderAccount.swift`）：新增 `VideoStaffMember` 解码 `/x/web-interface/view` 的 `staff` 数组（含 `mid`、`title`、`name`、`face`、`follower`），`VideoItem` 增加 `staff`、`effectiveStaffMembers`（去重且有效成员 ≥ 2 人判定为联合投稿，单人投稿保持现有样式不变）与 `isCoAuthored`；新增 `BiliAPIClient.fetchUploaderViewerRelations(mids:)` 通过 `GET /x/relation/relations?fids=...` 一次请求批量拉取全部参演 UP 主关注状态；`VideoInteractionState` 增加 `staffFollowingByMID: [Int: Bool]` 与 `isFollowing(mid:primaryOwnerMID:)` 并在 `VideoDetailInteractionMutationConfirmation` 刷新调和中完整保留；② **按 `mid` 独立关注与竖屏快开补拉**（`VideoDetailViewModel.swift`、`VideoDetailInteractionActions.swift`、`VideoDetailRenderStores.swift`、`VideoDetailEpisodeAndPageSelection.swift`、`VideoDetailViewModel+PortraitFeed.swift`）：新增 `toggleFollow(mid:)`、`loadStaffFollowRelations(...)` 与 `followFromPortraitFeed(mid:)`，支持对任意联合投稿成员独立关注/取关（局部 `mutatingFollowMIDs` 防重入，不干扰其他成员），竖屏 Story 快开模式在首帧后后台探测若为联合投稿则自动合入 `staff` 并同步关注状态，对当前登录账号本人自动隐藏关注角标与关注菜单项；③ **双播放页统一联合投稿全宽横滑栏**（`VideoDetailCoAuthorStrip.swift`、`VideoDetailActionsNativeCollectionViewCell.swift`、`VideoDetailInfoAndActionStrip.swift`、`VideoDetailDetailCollectionCells.swift`、`VideoDetailView.swift`、`PortraitFeedMetadataAndBottomToolbar.swift`、`VideoDetailShellPlayerOverlayViews.swift`、`BiliPlayerSurfaceOverlayLayer.swift`）：按用户确认样式落地共用 UIKit/SwiftUI 联合投稿横滑栏——头像（普通页 `38pt` / 宽屏与竖屏页 `40pt`）右下角展示 `16pt` 关注状态圆标（主题粉 `+` / 柔和灰 `✓` + `2pt` 背景镂空边），右侧名称与头像顶部严格对齐、名称下方以纯文本副标展示 B 站角色（`UP主 / 参演 / 后期 / 摄影` 等）并与头像最底部严格下对齐，点击头像弹出系统原生 `Menu`（进入个人空间 / 关注·取消关注），点击右侧名称直接进入个人空间；Build `1319` 移除左右边缘羽化遮罩，并将普通页（UIKit `coAuthorStripView` 提升至 `contentView` 全宽 + `contentInset = layout.inset`、SwiftUI 负边距 + `.contentMargins`）与竖屏页（透传 `playerBottomEdgeButtonRowInsets` 全宽贯穿）全部改为左右边缘无羽化、贯穿全屏的横向滑动；普通页由横向 `UIScrollView` 自动优先消费水平手势避免与「左右滑切换简介/评论」冲突，竖屏页仅横滑不干扰上下切视频；④ 新增 `biliTests/VideoDetailCoAuthorTests.swift`（5 项解码合并、角色与自关注过滤、多 UP 状态调和、UIKit 顶/底对齐·无羽化·全宽 `contentInset` 滚动与批量关系解码单测），6 项构建配置同步递进至 `2.3`（Build `1319`）。
+- **已验证（单测与真机安装）**　经共享缓存完成通用 iOS 模拟器 Debug 构建与真机 arm64 Release 无签构建（新增及改动源码文件 **0 新增编译告警**）。经用户授权在 `iPhone Duo`（iOS 27.1）回归：Build `1318` 3 套关联单测 **76/76 通过**，Build `1319` 复跑 `VideoDetailCoAuthorTests` **5/5 通过（0 失败）**。真机产物经 `SKIP_BUILD=1 BUNDLE_ID=nsk-1695.v-team.cn ./Scripts/install_device.sh` 重签校验、无线原位升级安装并成功拉起于 `RCe2027`（`nsk-1695.v-team.cn` `2.3 (1319)`，SHA-256 `4a120ff3484eb17cb36ae89632a03528c38b7ce03a41ab1027f975e7c6e4bf1f`，另一份 `app.bamboo2779.brussels691` 完整保留）。
+- **待验证（真机交互验收）**　待在真机 `RCe2027` 打开真实联合投稿视频分别在普通视频页与竖屏播放页实测 Build `1319`：确认角色文字下对齐头像最底部、左右无羽化且可贯穿屏幕边缘横滑、头像菜单关注/进空间与防手势冲突表现。本轮未跑全量 `biliTests`、未合入 `main` 或推送远端。
+
+### 原生下拉刷新灵敏度（2026-12-28，2.3 Build 1317 / Build 1320–1321 · 分支 `feat/repost-to-dynamic`）
+- **分支与基线**　在独立 worktree `.worktrees/repost-to-dynamic`（分支 `feat/repost-to-dynamic`，接续 `f66d8d15`）依次完成 `4ce18fa0`（Build `1317`）、`273ff3ef`（Build `1320`）与本轮 `scrollViewWillEndDragging` 原生弹簧接管修复（Build `1321`），尚未合入 `main` 或推送远端。
+- **已实现**　① 新增 `NativePullRefreshSensitivity`（`bili/Sources/DesignSystem/NativePullRefreshSensitivity.swift`）：保留 100% 系统原生 `UIRefreshControl` 样式与导航栏边缘联动，提供三档可调触发距离——「系统默认」（交由 UIKit 默认阈值，KVO 零开销关闭）、「灵敏」（`80pt`）、「极敏」（`64pt`，严格高于 `UIRefreshControl` 自身的 `60pt` 静息高度，且松手触发底线 `>= 60pt`）；② **Build `1320–1321` 消除拖拽与松手跳动**：在 iOS 27 模拟器实测确认 `refreshControl.beginRefreshing()` 会同步把 `adjustedContentInset.top` 增加 `+60pt` 且不修改 `contentOffset.y`，Build `1320` 在 `scrollViewDidEndDragging` 中手动 `setContentOffset(..., animated: true)` 会与 UIKit 自身回弹动画抢控制权；Build `1321` 将首页松手触发前移至 **`scrollViewWillEndDragging`**（在 UIKit 创建回弹动画之前）调用 `refreshControl.beginRefreshing()` 并写入 `targetContentOffset.pointee.y = -scrollView.adjustedContentInset.top`，全链路彻底移除手动 `setContentOffset(..., animated: true)`，让 UIKit 单一原生弹簧平滑回落至刷新悬停位，同时拖拽期仍仅发轻触觉提示、绝不提前修改 `UIRefreshControl`（支持推回 `< 60pt` 取消、深拉到系统默认阈值自动去重）；③ 持久化与全局环境注入（`LibraryStore+Keys.swift`、`LibraryStore+AppearanceAndLayout.swift`、`LibraryStore+Persistence.swift`、`SettingsBackupService.swift`、`RootTabView.swift`）：持久化键 `cc.bili.feed.pullRefreshSensitivity.v1`（默认 `.systemDefault`，自动纳入设置备份导出/恢复），经 `RootRuntimeSettingsSnapshot` 注入 `@Environment(\.nativePullRefreshSensitivity)`；④ 全应用主要信息流与设置入口接入（首页 UIKit `HomeFeedNativeCollectionViewHost.swift` 及 11 处 `.refreshable` 页面、`MineSettingsViews.swift`、`MineView.swift`）；⑤ `biliTests/NativePullRefreshSensitivityTests.swift`（5 项拖拽不提前 `beginRefreshing`、推回 `< 60pt` 取消、深拉防重复、松手不改 `contentOffset` 原生接管与持久化备份单测），6 项构建配置同步递进至 `2.3`（Build `1321`）。
+- **已验证（单测与真机安装）**　经共享缓存完成通用 iOS 模拟器 Debug 构建与真机 arm64 Release 无签构建（新增及改动源码文件 **0 新增编译告警**）。经用户授权在 `iPhone Duo`（iOS 27.1）运行 `NativePullRefreshSensitivityTests` **5/5 通过（0 失败）**。真机产物经 `SKIP_BUILD=1 BUNDLE_ID=nsk-1695.v-team.cn ./Scripts/install_device.sh` 重签校验、无线原位升级安装并成功拉起于 `RCe2027`（`nsk-1695.v-team.cn` `2.3 (1321)`，SHA-256 `b2a4bdfab6373ae4c8a4ecba7051d2118a979f580ca2a120f669a277fd073e96`，另一份 `app.bamboo2779.brussels691` 完整保留）。
+- **待验证（真机交互验收）**　待在真机 `RCe2027` 实测 Build `1321`：将「下拉刷新灵敏度」设为「灵敏」或「极敏」，在首页与动态等页面连续轻拉、深拉及推回取消，确认下拉及松手回弹全程零跳动。本轮未跑全量 `biliTests`、未合入 `main` 或推送远端。
+
+### 全局视频播放模式与返回应用自动续播（2026-12-27 – 2026-12-28，2.3 Build 1314–1316 · 分支 `feat/repost-to-dynamic`）
+- **分支与基线**　在独立 worktree `.worktrees/repost-to-dynamic`（分支 `feat/repost-to-dynamic`，接续 `7fc9808d`）完成 `3c383f68`（Build `1315`）与竖屏恢复快照位移修复提交（Build `1316`），尚未合入 `main` 或推送远端。
+- **已实现**　① **全局视频播放模式**（`HomeVideoPlaybackMode.swift`、`RootTabView.swift`、`MineSettingsViews.swift`、`MinePlaybackSettingsView.swift`、`MineView.swift`）：将原「首页视频播放模式」升级为全局「视频播放模式」（保留原持久化键 `cc.bili.home.videoPlaybackMode.v1` 兼容既有配置与设置备份，并在「首页、动态与搜索」与「播放设置」双入口可调及可搜索）；统一 `RootTabView.openVideo(_:)` 与 `openHomeFeedVideo(_:mode:)` 均经 `openVideoRespectingPlaybackMode` 路由，使首页推荐/热门/每日必看、动态、搜索、UP 主空间、历史/收藏/稍后再看、相关推荐与深链全部遵循全局「经典 / 自动 / 竖屏」设置（应用内小窗还原、竖屏内显式查看详情、评论锚点跳转与启动测试夹具保持确定性直达）；② **返回应用自动继续播放与竖屏快照对齐修复**（`LibraryStore+Keys.swift`、`LibraryStore+PlaybackOverlaysAndDetail.swift`、`LibraryStore+Persistence.swift`、`MinePlaybackSettingsView.swift`、`MineView.swift`、`PlayerStateViewModel.swift`、`PlayerStateViewModel+PeriodicRefreshAndPiP.swift`、`BiliPlayerLifecycleHost.swift`、`VideoDetailPlayerLifecycleAndOrder.swift`、`VideoDetailShellSurfaceHost.swift`、`PortraitFeedChromePolicyAndModels.swift`、`BiliPlayerSurfaceOverlayLayer.swift`、`VideoDetailShellPlayerOverlayViews.swift`、`AVPlayerHLSBridgeEngine+SurfaceAndRecovery.swift`）：新增开关 `resumesPlaybackOnAppReturnEnabled`（键 `cc.bili.playback.resumesPlaybackOnAppReturnEnabled.v1`，默认关闭，纳入设置备份与设置搜索）；新增纯策略 `PlayerAppBackgroundResumePolicy`，仅在未开启后台播放、未开启应用外系统画中画（应用内小窗不影响）且**播放中离开应用**（`wantsAutoplay || isPlaying || snapshot.isPlaying`）时记录恢复意图，返回前台后复用现有平滑画面恢复链路自动续播；Build `1316` 针对真机录屏反馈的竖屏播放横屏视频返回前台画面位移/双影问题（`86pt / 258px` 垂直跳变），新增 `PortraitFeedChromePolicy.snapshotVerticalLift(...)`、修复 `surfaceOverlayChromeState` 漏传 `containerSize` 的问题，并在 `BiliPlayerSurfaceOverlayLayer` 对 `appBackgroundRecoverySnapshot` 与 `seekSnapshot` 在全屏黑底内应用 `-snapshotVerticalLift` 偏移使快照与实时视频层逐像素对齐，同时禁用 `AVPlayerViewController` 重绑时的隐式 CA 动画；③ 新增 `biliTests/PlaybackGlobalModeAndAppReturnTests.swift`（5 项全局路由、持久化备份、策略真值表、播放器状态机与竖屏快照抬高对齐单测），6 项构建配置同步递进至 `2.3`（Build `1316`）。
+- **已验证（单测与真机安装）**　经共享缓存完成通用 iOS 模拟器 arm64 Debug `build-for-testing` 与真机 arm64 Release 无签构建（改动及新增文件 **0 新增告警**，全仓 Release 仍仅余 6 条既有弃用告警）。经用户授权在 `iPhone Duo`（iOS 27.1）串行回归：Build `1315` 5 套关联单测 **173/173 通过**；Build `1316` 复跑 `PlaybackGlobalModeAndAppReturnTests`（5/5）与 `PortraitPlaybackModeTests`（65/65）共 **70/70 通过（0 失败、0 `Publishing changes from within view updates` 运行时警告）**。真机产物经 `SKIP_BUILD=1 BUNDLE_ID=nsk-1695.v-team.cn ./Scripts/install_device.sh` 重签校验、无线原位升级安装并成功拉起于 `RCe2027`（`nsk-1695.v-team.cn` `2.3 (1316)`，SHA-256 `c505f47e1e9e0c8462711a8df4ca3338e694d2da61dc8cfb1a32fbd83d696fd8`，另一份 `app.bamboo2779.brussels691` 完整保留）。
+- **待验证（真机交互验收）**　待在真机 `RCe2027` 实测 Build `1316`：开启「返回应用自动继续播放」并在竖屏模式播放 16:9 横屏视频，切回桌面再返回应用确认视频原地续播、零垂直跳变与零双影叠化。本轮未跑全量 `biliTests`、未合入 `main` 或推送远端。
+
+### 站内转发到动态与删除自己动态（2026-12-27，2.3 Build 1309–1313 · 分支 `feat/repost-to-dynamic`）
+- **分支与基线**　独立 worktree `.worktrees/repost-to-dynamic`（分支 `feat/repost-to-dynamic`，基于 `main` `4068500d`），已完成 `81a4c710`（Build `1309`）、`efe0a752`（Build `1310`）、`009897b6`（Build `1311`）、`ab0d919f`（Build `1312`）与动态详情转发按钮迁顶提交（Build `1313`），尚未合入 `main` 或推送远端。
+- **已实现**　① 转发领域模型与接口层（`DynamicRepostModels.swift`、`BiliAPIClient+DynamicRepost.swift`）：支持动态转发（`scene = 4`，`web_repost_src.dyn_id_str`）与视频稿件转发（`scene = 5`，`web_repost_src.revs_id = { dyn_type: 8, rid: aid }`），复用多账号 `requireInteractionCSRF()`，非重试写入策略与 B 站常见错误码友好映射，空文案自动按「转发动态」快转，233 字限长，二次转发自动预填 `// @原转发者: 原文` 并将光标置顶，转发成功后自动清理 `DynamicFeedWarmCache` 并支持按需顺序调用 `addDynamicComment` 实现「同时评论」；② 浮动玻璃转发弹窗（`DynamicRepostComposerSheet.swift`）：Build `1311` 对标评论弹窗 `RichCommentComposerPresenter`/`RichCommentComposerView` 重构为贴键盘浮动玻璃卡片（复用 `RichCommentComposerLayoutPolicy`、`biliGlassEffect`、透明点击遮罩收起与 `RichCommentEmoteInputView` 键盘区原位切换表情），顶部图标与收起钮全中性色无主题色，底部「转发」按钮采用中性 `.buttonStyle(.glass)` 胶囊（无主题色按钮底），视频详情页自动避让播放区不遮挡画面；③ 三处转发入口全量接入：视频详情页操作栏升级为 5 枚等距圆形按钮（`点赞 · 投币 · 收藏 · 转发 · 更多`，含 `VideoStat.share` 乐观 +1）、动态卡片底部转发与动态详情页转发——Build `1313` 按用户指令将动态详情页的转发按钮由底栏移至顶部工具栏左上角 `.topBarLeading`（与右上角 `···` 菜单对称，底栏恢复纯净的「返回 · 评论 · 点赞」三段布局）；④ 删除自己动态（Build `1311–1312`）：新增 `DynamicDeletionPolicy`、`DynamicRemoveRequestBody`、`DynamicMutationBroadcast` 与 `BiliAPIClient.deleteDynamic`（`POST /x/dynamic/feed/operate/remove?platform=web&csrf=...`），Build `1312` 将「删除动态」按钮收拢至**仅在动态详情页右上角 `···` 更多菜单内显示**（仅当前登录用户自己的动态可见，带二次确认弹窗，列表卡片右上角与长按菜单均保持纯净），删除成功后自动退出详情页、清空热缓存并通过 `biliDynamicDidDelete` 广播在 `DynamicViewModel` 与 `UploaderViewModel` 实时移除；⑤ 新增 `biliTests/DynamicRepostTests.swift`（10 项转发、删除权限/负载/广播与 5 钮布局测试），同步更新 `VideoPlaybackOrderPolicyTests` 与 `DynamicInteractionAndDetailTests`，6 项构建配置同步递进至 `2.3`（Build `1313`）。
+- **已验证（单测与真机安装）**　在 `.worktrees/repost-to-dynamic` 经共享缓存完成通用 iOS 模拟器 arm64 Debug `build-for-testing` 与真机 arm64 Release 无签构建（全部 `** BUILD SUCCEEDED **`，改动及新增文件 **0 编译告警 / 0 Swift 6 并发告警**，全仓 Release 仍仅余 6 条既有弃用告警）。经用户授权在 `iPhone Duo`（iOS 27.1）串行回归：Build `1310` 6 套关联单测 **66/66 通过**、Build `1311` 3 套核心单测 **52/52 通过**、Build `1312` 2 套核心单测 **30/30 通过**（均 0 失败、0 视图更新期发布告警；Build `1313` 仅移动工具栏项，沿用同链路回归结果并通过 Debug `build-for-testing` 与 Release 构建）。真机产物经 `SKIP_BUILD=1 BUNDLE_ID=nsk-1695.v-team.cn ./Scripts/install_device.sh` 重签校验、无线原位升级安装并成功拉起于 `RCe2027`（`nsk-1695.v-team.cn` `2.3 (1313)`，SHA-256 `9b8532490ca12afde0abc7900160a23ff6a1b7b039ad3d0a6f230fe44e0969d1`，另一份 `app.bamboo2779.brussels691` 完整保留）。
+- **待验证（真机交互验收）**　待在真机 `RCe2027` 实测 Build `1313`：确认动态详情页左上角顶部 toolbar 转发按钮观感与触发正常、底栏恢复「返回 · 评论 · 点赞」。本轮未跑全量 `biliTests`、未合入 `main` 或推送远端。
+
+### 点播加载优化 Draft PR [#106](https://github.com/Rone89/cilicili/pull/106)（2026-12-27）
+- **已提交**　从 `feature/hls-loading-recovery`（`d146cf4a`）向 `main` 提交草稿，同步 `origin/main` 的 `4068500d` 并保留双方开发记录。PR 未合并。
+- **待验**　双方均为 2.3 Build 1308。下方 125 项测试和真机启动结果来自同步前的点播分支，本轮未重新编译或运行组合回归。
+
+### 真机安装（2026-12-27，2.3 Build 1308）
+- **已安装**　从 `feature/hls-loading-recovery` 的 `ceddff26`（功能提交 `b1c99e6b`）无签名构建 Release，保留原应用标识，重签校验后通过 `SKIP_BUILD=1 make device-install` 在 RCe2027 原位重装同版本 1308，系统确认启动成功。
+- **待验**　未改应用代码或构建号，沿用此前 Duo 的 125 项测试结果。异常视频和弱网拖动表现仍待真机实测。
+
+### 点播索引恢复与拖动预热（2026-12-27，2.3 Build 1308）
+- **已实现**　独立工作树 `ccswift-hls-loading`，分支 `feature/hls-loading-recovery`，从 `main` 的 `23464ae6` 分出。Build 1306 `e290e576` 修复前置 box 偏移，1307 `0a9309e8` 为播放与预热加入 SIDX 校验和一次有界补读（两侧各扩 32 KiB，总计最多 512 KiB），1308 `b1c99e6b` 按会话、轨道、字节范围复用拖动预热，仅取消过期预热，底层共享请求仍由缓存管理。
+- **已验证**　用户指定 iPhone Duo（iOS 27.1）。1306、1307 分别通过 2、18 项。1308 两组专项共 125 项通过（41 + 84），涵盖索引、代理、连续拖动、缓存取消、调度和播放恢复。六项配置同步，git diff --check 通过。既有编译警告仍在，未跑全量。
+- **待验**　未安装真机。异常索引实片、弱网连续拖动恢复耗时和流量变化待 RCe2027 实测。未合并、未推送。
+
+### 横屏偏移修复草稿 PR [#108](https://github.com/Rone89/cilicili/pull/108)（2026-12-27）
+- **已提交**　从 `fix/landscape-video-offset` 的 `794b11d8`（修复提交 `8ffc5260`）向 `main` 提交 Draft PR，基线 `4068500d`，未合并。差异检查通过。
+- **待验**　沿用 Build 1309 的模拟器回归及真机启动结果，本轮未重新构建。按钮全屏、自动旋转与快速往返的真机画面仍待确认。
+
+### 横屏修复版真机安装（2026-12-27，2.3 Build 1309）
+- **已验证**　从 `fix/landscape-video-offset` 的 `edb8bbd7`（功能提交 `8ffc5260`）无签名构建 Release，保留原应用标识，重签校验后通过 `SKIP_BUILD=1 make device-install` 安装至 RCe2027。设备列表确认 1308 已升级至 1309、另一份 1294 保留，已核对新应用进程运行。
+- **待验**　本轮未改代码或构建号，沿用此前模拟器测试。按钮全屏及自动旋转时的偶发画面偏移仍待真机实测。本包未包含独立弹幕及加载优化分支。
+
+### 横屏后视频偏移修复（2026-12-27，2.3 Build 1309）
+- **实现**　独立工作树 `ccswift-rotation`，分支 `fix/landscape-video-offset`，基于 `main` 的 `4068500d`，功能提交 `8ffc5260`。点击全屏及物理旋转共用的系统转场结束后，按导航容器实际边界对齐裁剪层、播放内容及视频图层。系统拒绝动画时恢复目标布局，保留入场超时恢复。横屏稳定后响应迟到的尺寸变化，跳过交互拖动。
+- **验证**　iPhone Duo iOS 27.1 模拟器 6 组共 201 项通过。模拟未执行伴随动画及导航容器二次变尺寸；4 项关键用例各重复 5 次，20 次通过。git diff --check 通过。
+- **待验**　未复现用户真机上的偶发偏移，待 RCe2027 分别验证按钮全屏、自动旋转及快速往返。未安装、推送或合并，独立于弹幕和加载优化分支。
+
+### 视频播放页 UI 优化（2026-12-27，2.3 Build 1306–1308 · 已合入 `main` 并推送 GitHub）
+- **分支与合入**　在独立 worktree 分支 `feat/video-player-ui-polish`（基于 `c3c11b59`）依次完成 `6f1884de`（Build `1306`）、`5b90990c`（Build `1307`）与 `2cddc220`（Build `1308`），经真机 `RCe2027` 验收确认后，按用户指令合入 `main`、清理临时 worktree 与分支，并同步推送至 GitHub `origin/main`（本次未创建新 Release/Tag）。
+- **已实现**　① 色彩无障碍校准（`ThemeAndFormatters.swift`）：樱花粉亮色文本校准至 `#C82860`（白底 5.35:1 / `#F2F2F7` 底 4.79:1）、主按钮填充校准至 `#D6336B`（亮/深色模式配白字均为 4.62:1，满足 WCAG AA 4.5:1）、深色文本校准至 `#FF6B98`（`#1C1C1E` 底 6.41:1）；② 暂停折叠迷你条（`VideoDetailPausedCollapsedBar.swift`）按钮热区升至 `44×44 pt` 且标题/副标接入 Dynamic Type 防裁切；③ 播放器浮层（`PlayerNativeControls.swift` / `BiliPlayerSurfaceOverlayLayer.swift` / `VideoDetailShellPlayerOverlayViews.swift`）：底部进度条静息收细 `8→4 pt`、拖动弹簧膨胀至 `10 pt` 并放大时间码，底缘暗晕增强至 `0→58%` 保护亮画面 Clear 玻璃可读性，横屏顶栏标题与时间·电量统一 Clear 玻璃材质，竖屏控条采用三档宽度自适应尺寸（`≥414 pt` 为 `36 pt / 间距 10 pt`、`390..<414 pt` 为 `34 pt / 10 pt`、`<390 pt` 为 `32 pt / 12 pt`，竖屏流入口行最大间距 `8 pt`），兼顾防误触与窄屏零溢出；④ 详情内容区与视觉等距校准（`VideoDetailDetailCollectionCells.swift` / `VideoDetailInfoNativeCollectionViewCell.swift` / `VideoDetailActionsNativeCollectionViewCell.swift` / `VideoDetailInfoAndActionStrip.swift` / `VideoDetailView.swift`）：竖屏新增独立创作者身份栏（36 pt 头像 + 昵称 + 粉丝副标 + 单点关注主按钮），标题元信息行恢复纯净，下方保留 4 钮圆形三连+角标行不重复头像；Build `1308` 保持当前信息顺序与简介展开机制，新增 `VideoDetailSummarySpacingPolicy.compactOwnerToActions = 14`（UIKit 与 SwiftUI 回退共用），同步将 `infoToActions` 调为 `10`、`overviewToCard` 调为 `16`，补偿元信息/44 pt 头像热区/上探角标的隐形留白，使观看数据 ↔ UP主、UP主 ↔ 点赞行、点赞行 ↔ 合集卡片三段视觉间距均衡至约 `16 pt`；⑤ 合集/分P 卡片（`VideoDetailCompactEntryNativeCollectionViewCell.swift`）去掉冗余「合集」前缀与 `>` 箭头、进度改为胶囊徽章、上下集步进热区扩至 `44×44 pt`；⑥ 相关推荐（`VideoDetailRelatedSectionAndActions.swift` / `VideoDetailRelatedCollectionViewHost.swift`）去除行间细灰分割线并改为 `12 pt` 垂直留白与 `10 pt` 连续圆角封面；⑦ 播放设置（`VideoDetailPlaybackSettingsMenu.swift`）将 8 宫格拆为高频 4 格 + 「小窗与画面」分组，并将「应用外画中画 / 应用内小窗」润色为「系统画中画 / 返回变小窗」。同步更新并补齐 `AppleHIGPartOneAccessibilityTests`、`PlayerFormalPlaybackConfigurationTests`、`VideoDetailOwnerMenuTests` 与 `VideoPlaybackOrderPolicyTests` 回归断言。
+- **已验证（单测与真机验收）**　经用户授权在已启动的 `iPhone Duo`（iOS 27.1）串行回归：Build `1307` 全部 14 套关联单测 **287/287 通过**；Build `1308` 串行复跑 4 套详情页布局/操作条/无障碍关联单测 **44/44 通过（0 失败、0 `Publishing changes from within view updates` 运行时警告）**；真机 arm64 Release 无签名编译通过（全仓仅余 6 条既有弃用告警，改动文件 0 新增告警），经 `SKIP_BUILD=1 ./Scripts/install_device.sh` 重签校验并无线安装拉起于 `RCe2027`（`nsk-1695.v-team.cn` `2.3 (1308)`，SHA-256 `f40737991ca00a03249204b96653a50bfdb643421c1499c3b38153fd634aad52`，另一份 `app.bamboo2779.brussels691` `1294` 完整保留），真机观感已获用户确认通过。
+- **后续待办**　本轮未跑全量 `biliTests`、未触发云端回归或重新发布 GitHub Release IPA；后续若需更新 Release 产物可在发版阶段统一打包。
+
+### Blume 点播加载源码对照（2026-12-27）
+- **范围**　在 `main` 基线 `c3c11b59` 对照 Blume `6acd8484`，仅记录评估，应用与构建号未变。
+- **静态检查**　双方已有合并头部请求、CDN 竞速与拖动预热。本地 SIDX 解析跳过前置 box 后，计算媒体起点时遗漏了跳过的字节数。
+- **待验证**　建议先补带前置 box 的回归用例，再评估异常索引扩大读取范围与连续拖动时旧请求的流量。未构建、运行测试或真机对比，暂无性能结论。
+
+### 发布 GitHub Release v2.3（2026-12-27，2.3 Build 1305）
+- **发布**　在 `main` 提交 `c64f5d25` 上创建并推送带注标签 `v2.3`（`Release v2.3 (Build 1305)`），发布正式 GitHub Release（`Latest`）：https://github.com/Rone89/cilicili/releases/tag/v2.3 。未修改应用代码或构建号。
+- **产物**　本地构建 `bili-release-unsigned.ipa`（`25.70 MiB`，Bundle ID `com.rayc.cilicili`，SHA-256 `60b910497b24b0b9c64dfa55663e475656891d007b2841ca8ada8216b93d858c`）与源码归档包 `cilicili-v2.3-source.zip`（`20.30 MiB`，SHA-256 `af54418003f30c01d2b43655fe9c2294f1de2205317990fcbe6b4c249eee5e30`），连同各自 `.sha256` 文件全部上传完毕。
+- **更新说明与待验**　汇总 `v2.2.4..HEAD` 共 `194` 次提交（纯 UIKit 重构、Clear 玻璃控件与全屏胶囊、#101 锁定倍速隐藏提醒、#100 iPad 弹幕按钮、PR #102 合集选集修复、`LibraryStore` 细粒度 Observation 与 Swift 6 并发清零、十轮无损拆分）。本轮未重跑单测或安装真机，RCe2027 仍为 Build `1303`，Build `1304`/`1305` 待真机验收。
+
+### 版本提升与 GitHub 主分支同步（2026-12-27，2.3 Build 1305）
+- **变更**　`main` 版本提交 `f4137fcf`，应用、单测、UI 测试的 Debug 和 Release 共六项配置同步至 2.3（1305）。按用户要求推送至 GitHub `main`，同步前远端基线为 `97ea26d0`。本次未创建标签或 Release。
+- **验证**　工程文件校验和通用 iOS 模拟器 arm64 Debug 构建通过，产物 Info.plist 确认为 2.3（1305）。本轮未重跑单测或安装真机，RCe2027 仍为 2.2.4（1303），全屏时间电量胶囊待真机验收。
+
+### 全屏时间与电量（2026-12-27，Build 1304）
+- **实现**　`main` 本地提交 `60e63f12`，时间和电量共用非交互 Clear 胶囊，左右各 12 pt，与标题等高，无额外黑色衬底。投屏按钮保持独立。
+- **验证**　通用 iOS 模拟器 arm64 Debug 构建和 `git diff --check` 通过。未运行单测或截图验证，RCe2027 仍为 1303，待验全屏观感。
+
+### 真机安装（2026-12-27，Build 1303）
+- **已安装**　`main` 基于 `e83cb4f7`（功能提交 `8e4ed123`）完成 Release 无签名构建，保留本机 Release 标识，经 `SKIP_BUILD=1 make device-install` 重签校验并安装。RCe2027 应用列表确认 2.2.4（1303）已原位升级 1301，另一份 1294 保留。
+- **待验**　锁屏阻止了自动启动，真机控件观感待验。本次未改代码、构建号或重跑测试，沿用下方 189 项专项结果。
+
+### 播放器操作按钮（2026-12-27，Build 1302–1303）
+- **实现**　`main` 本地提交 `8e4ed123`。操作按钮使用 Clear 交互玻璃，移除额外暗底和 UIKit 黑色着色。保留标题、倍速、预览的可读性衬底和辅助功能适配。按可见轮廓校准图标，保留自适应按钮尺寸和点击区域。
+- **验证**　本轮获准使用 iPhone Duo（iOS 27.1），1302 采样原始图标与截图，1303 的 5 个相关测试类共 189 项通过，0 运行时告警。对照 `build/logs/icons-1302`、`build/logs/icons-1303` 中不同时间点的测试视频截图，暂停、发弹幕、齿轮和全屏图标高度约 44–46 像素。未跑全量。
+- **待验**　真机仍为 1301，待验证明暗视频下的可读性和横竖屏观感。未推送远端。
+
+### 真机安装（2026-12-27，Build 1301）
+- **已安装**　`main` 基于 `2bc4339a`（功能提交 `77623054`）无签名构建 Release，保留本机 Release 产物标识，经 `SKIP_BUILD=1 make device-install` 重签、校验并安装至 RCe2027。设备列表确认 2.2.4（1301）已原位升级此前的 1126，另一份 1294 保留。未修改代码或构建号。
+- **待验**　系统两次因锁屏拒绝启动。尚未验证启动及交互，本次未重跑单测，沿用下方同版本全量结果。
+
+### P2 状态与生命周期（2026-12-27，Build 1298–1301）
+- **实现**　`main` 本地提交 `7853f83a`（1298）将测速快照与临时避让字典放入可观察播放状态，保留原持久化键。路由提交 `3ec389b2`（1299）将七个路由的注册表移至单独的视图修饰器，避免回调捕获持有注册表的根视图。预热提交 `77623054`（1301）在详情页拆除时作废任务，丢弃本地控件状态，按预热 ID 延后清理共享旋转状态。
+- **验证**　本轮获准使用 iPhone Duo（iOS 27.1）。CDN 与观察专项 23 项通过。路由与 TabBar 专项 38 项通过、1 项 iPad 专用跳过，包含卸载修饰器后注册表释放验证。Build 1300 在预热期间调用真实 dismantleUIView，修复前同步发布 3 次，测试断言失败（已记录结果后终止日志收尾）。1301 同一测试为 0 次，旧页面清理不影响新预热。
+- **全量**　`build/logs/p2-1301-full.xcresult` 中 biliTests 共 2,444 项，2,443 通过、1 项 iPad 专用跳过、0 失败、0 运行时告警。原 Duo 内屏横屏详情进退测试通过。仍有编译告警。未做整棵根视图的内存分析，未运行 UI 自动化或云端回归。
+- **待验**　RCe2027 仍为 1294。待真机验证快速切集、画中画、旋转期间退出详情及 CDN 设置刷新。详情容器访问权限和弃用警告另行处理。
+
+### 播放器时序修复（2026-12-27，Build 1295–1297）
+- **已实现**　`main` 本地提交 `7dde3c25`（1295）在重新绑定、退出和重复出现时使旧激活回调失效，并在执行前复查激活条件。`670a3809`（1297）统一 SwiftUI 与 UIKit 的画中画延迟设置，检查最新请求与当前绑定，防止旧设置覆盖新值。
+- **已验证**　本轮获准使用 iPhone Duo（iOS 27.1）。1295 的 3 项定向测试通过。1296 修复前 4 项画中画新测试均失败（9 处断言，测试完成后 Xcode 日志收尾卡住，已终止该进程）。1297 在 5 个相关测试类中 150/150 通过，含 6 项新增测试，未见视图更新期发布日志。见 `build/logs/player-1297.log`。
+- **待验证**　未跑全量或云端回归，未覆盖此前 RootTabBar 横屏返回告警。RCe2027 仍为 1294，待真机验证快速切集、退出和系统画中画交接。下方复核中的其余待查项保留。
+
+### 复核（2026-12-27：第十轮优化及 Build 1294 全量单测）
+- **接续归档**　已核对本地备份与工作区内容完全一致，主仓 `main` 从 `49a1acd6` 快进至原审查提交 `e3926778`，确认 Git 可写。此次归档仅涉及文档，沿用下列测试结论，未重新构建、安装或推送。
+- **范围**　`main`，对照 Build 1282（`76f7c5d1`）与 Build 1294（功能提交 `ddb644dd`，审查基线 `49a1acd6`）。本轮仅更新交接记录，未改产品代码、构建号或真机安装。排除 `App/UITestFixtures` 后，生产 Swift 文件中 ≥2,000 行的由 7 个降到 0 个，≥1,800 行的仍有 10 个。原 241 个 `LibraryStore` 的 `cc.bili.*` 字符串键均保留，新增锁定倍速提醒键。
+- **实跑**　经本轮授权使用 iPhone Duo（iOS 27.1）串行运行 Build 1294 的 `biliTests`，2,434 项中 2,433 通过、1 项 iPad 专用跳过、0 失败。全量执行 `RootTabBarVisibilityTests.testDuoInnerLandscapeVideoDetailPushStaysPresentedAndRestoresTabBarOnReturn` 时出现 3 条视图更新期发布日志（xcresult 合并为 1 项告警），单独复跑 5/5 通过且未复现告警。结果见本机 `build/logs/review-1294-full-duo.xcresult` 与 `build/logs/review-1294-duo-root-repeat.xcresult`。历史 Release 日志仍有 6 条 Swift 弃用告警。
+- **隔离复现，待修复**　用源码中的方法和模拟依赖在 Mac 上对照执行。① `BiliPlayerLifecycleHost.swift` 中 A 的 `handleAppear` 排队后，同轮切到 B，若 A 尚未终止且希望自动播放，旧回调会重新绑定 A 并请求播放。Build 1282 对照最终仍绑定 B。② `VideoSurfaceView` 和 `DirectUIKitPlayerSurfaceHostView` 的画中画同步先按当前值短路，同轮开→关或关→开时旧请求会覆盖最终值。建议补充切换、销毁和连续反向设置测试，再为延迟任务加失效检查。
+- **待复验**　检查 `RootTabView` 将实例方法存入自身持有的路由注册表后，根视图卸载能否释放（简化未挂载样例存在保留环）。检查 CDN 测速和临时避让字典更新能否单独刷新设置页。收紧详情容器拆分后放宽的 27 个 `private(set)` 属性。真机仍需验证快速切集、画中画、锁定倍速与返回详情交互。本轮未做性能对照、UI 自动化或云端回归。
+
+### 本轮更新（2026-12-27：Issue #101 长按锁定倍速时隐藏倍速提醒开关，Build 1294）
+- **分支与提交**　`main`，基于 `65b678ae` 完成本地提交（未推送远端）。
+- **已实现**　响应 GitHub Issue #101：在 `LibraryStore` 新增 `hidesLockedSpeedBoostIndicator`（键 `cc.bili.playback.hidesLockedSpeedBoostIndicator.v1`，默认关闭，自动纳入设置备份导入/导出）；在「我的 → 播放设置 → 手势与播放参数」新增开关「锁定倍速时隐藏倍速提醒」（`mine.settings.playback.hidesLockedSpeedBoostIndicator`），并在 `MineSearchCatalog` 补充搜索关键词；在 `PlayerSpeedBoostPolicy` 新增 `shouldShowIndicator(phase:hidesLockedIndicator:)`，长按加速拖动中（`.boosting`）与恢复提示（`.restoring`）保持显示，开启开关后仅在锁定态（`.locked`）隐藏顶部常驻倍速胶囊，覆盖自定义叠加层（`BiliPlayerView` / `VideoDetailShellPlayerOverlayViews` / `LiveRoomSurfaceCoordinatorView`）与原生手势 HUD（`NativePlayerSurfaceGestureHUD`）；新增 `PlayerSpeedBoostModel.clearLockedStateIfRateChangedManually(to:)` 确保隐藏提示后无论是再次长按松手还是在倍速菜单手动切换倍速都能干净退出锁定态。同步递增 6 项构建配置至 `1294`，并在 `PlayerSpeedBoostPolicyTests` 补齐策略、持久化、备份、搜索与手动切倍速退出锁定态单测。
+- **已验证**　arm64 模拟器 Release `build`、Debug `build-for-testing` 与真机 arm64 Release `make device-install` 均通过（`** BUILD SUCCEEDED **`，全仓仍仅剩 6 条既有弃用告警，改动文件 0 警告）；`iPhone Duo`（iOS 27.1）实跑 `PlayerSpeedBoostPolicyTests`、`PlayerSurfaceVerticalAdjustmentPolicyTests`、`SettingsBackupTests`、`LibraryStoreObservationIsolationTests` 共 **45/45 通过（0 失败、0 视图更新期发布警告）**；Build `1294`（SHA-256 `e1d34b516d560cc51de4aa667360d4ee05d9e71feb72ad24def4d3aa184c87a4`）已签名校验通过并安装拉起于真机 `RCe2027`。
+- **待办**　真机 `RCe2027` 实测「播放设置 → 锁定倍速时隐藏倍速提醒」开关（默认关闭 → 开启后上滑锁定隐藏提醒 → 再次长按松手或手动切倍速恢复）。
+
+### 本轮更新（2026-12-27：第十轮收尾全部 ≥2,000 行生产大文件归零，Build 1292 – 1293）
+- **分支与提交**　`main`，基于 `5a38c436` 完成最后两批无损按域拆分本地提交（主代理全程直接开发与验收，未推送远端）：
+  - **`cc3032a2`（Build `1292`）**：拆分播放器双核——`PlayerRenderingEngine.swift`（2,137 行 → 4 文件：`PlayerRenderingEngine` 403、`PlayerMetricsAndDiagnosticsLog` 440、`PlayerPerformanceModelsAndFormatter` 421、`PlayerPerformanceStore` 880）与 `AVPlayerHLSBridgeEngine.swift`（1,999 行 → 5 文件：`AVPlayerHLSBridgeEngine` 411、`+SurfaceAndRecovery` 443、`+PlaybackAndSeeking` 459、`+FrameSamplingAndBuffering` 430、`+ObservationAndReadiness` 305）。
+  - **`1083d2b1`（Build `1293`）**：拆分首页与详情最后两座 2,000+ 行大文件——`HomeFeedNativeCollectionViewCells.swift`（2,112 行 → 5 文件：`HomeFeedNativeStyleAndLayout` 321、`HomeFeedNativeCoverAndCellBase` 372、`HomeFeedNativeCollectionViewCells` 538、`HomeFeedNativeAuxiliaryCells` 674、`HomeFeedNativeContextMenuBuilder` 217）与 `VideoDetailSwiftUIContainer.swift`（2,000 行 → 4 文件：`VideoDetailSwiftUIContainerModel` 646、`+BindingsAndSheetDriver` 469、`VideoDetailSwiftUIContainer` 431、`VideoDetailSwiftUIContainerViewController` 473）。
+- **已验证**　两批均通过 arm64 模拟器 Release `build`、Debug `build-for-testing` 及真机 arm64 Release `make device-install`（全仓 Release 仍仅剩 6 条既有 API 弃用告警，18 个拆分文件 **0 警告**）；`iPhone Duo`（iOS 27.1）串行实跑：Build `1292` 19 套播放器/恢复/音频/性能关联单测 **207/207 通过**，Build `1293` 6 套首页卡片/详情容器/TabBar 关联单测 **168/168 通过**，随后全量 `biliTests` 收口回归 **2,432 项执行（2,431 通过、1 项 iPad 专用跳过、0 失败，耗时 186.9s）**，全程 `Publishing changes from within view updates` 运行时警告为 **0 条**。全仓 `>= 2,000` 行生产文件由 **7 个彻底降至 0 个**（仅剩 1 个 `#if DEBUG` 测试夹具 `UITestFixtureRootView.swift`）。Build `1293`（重签安装 SHA-256 `05bce03882acc6192e1778ad1f7a631ec07992d3f6a98580ad74111eefaf1f05`）已通过 `SKIP_BUILD=1 ./scripts/install_device.sh` 安装并成功拉起于真机 `RCe2027`。
+- **待办**　真机 `RCe2027` 实机交互复验 Build `1293`（起播/切集/横竖屏与竖屏流/评论楼中楼与对话/首页与我的列表/设置项即时生效）；后续可按需推进 1,800–1,996 行次级大文件拆分、清理 23 处 `as!` 与 6 条既有弃用告警冲击全仓 Release 0 警告，或按用户指令推送远端与发版。
+
+### 本轮更新（2026-12-27：第十轮详情页两大壳体拆分 `VideoDetailShellContentView` 与 `PortraitFeedViews`，Build 1290 – 1291）
+- **分支与提交**　`main`，基于 `a9e5ea57` 完成两批无损拆分本地提交（由主代理全程直接开发与验收，未推送远端）：
+  - **`5fca9970`（Build `1290`）**：将 2,283 行的 `VideoDetailShellContentView.swift` 拆分为 6 个 `< 525` 行职责文件——`VideoDetailPausedHeaderAndSheetDriver.swift`（434）、`VideoDetailPausedCollapsedBar.swift`（372）、`VideoDetailNestedSheetChrome.swift`（522）、`VideoDetailShellContentView.swift`（262）、`VideoDetailSplitColumnPanes.swift`（390）、`VideoDetailSplitColumnOverlays.swift`（320）。
+  - **`3db65ad8`（Build `1291`）**：将 2,177 行的 `PortraitFeedViews.swift` 拆分为 5 个 `< 490` 行职责文件——`PortraitFeedChromePolicyAndModels.swift`（487）、`PortraitFeedTopToolbarAndChrome.swift`（459）、`PortraitFeedActionControls.swift`（437）、`PortraitFeedMetadataAndBottomToolbar.swift`（396）、`PortraitFeedViews.swift`（412）。
+- **已验证**　两批均通过 arm64 模拟器 Release `build` 与 Debug `build-for-testing`（全仓 Release 仍仅剩 6 条既有 API 弃用告警，11 个拆分文件 **0 警告**）；`iPhone Duo`（iOS 27.1）串行实跑：Build `1290` 4 套详情页壳体关联单测 **142/142 通过**，Build `1291` 3 套竖屏流与竖屏播放关联单测 **108/108 通过**（**0 失败、0 视图更新期发布警告**）。全仓 `>= 2000` 行生产文件已由 7 个降至 **3 个**（`PlayerRenderingEngine`、`HomeFeedNativeCollectionViewCells`、`VideoDetailSwiftUIContainer`）。
+- **待办**　Build `1291` 尚未安装至真机 `RCe2027` 验收（当前真机为 Build `1285`）；可继续收尾最后 3 个 `>= 2000` 行生产大文件或先安装真机实测。
+
+### 本轮更新（2026-12-27：第十轮 P3 超大文件拆分 `AccountLibraryManagement` 与 `PerformanceServices`，Build 1288 – 1289）
+- **分支与提交**　`main`，基于 `b9a189aa` 完成两批无损按域拆分本地提交（由主代理直接开发与验收，未推送远端）：
+  - **`50886f12`（Build `1288`）**：将全仓第一大文件 `AccountLibraryManagement.swift`（2,322 行）拆分为 5 个职责文件（均 `< 535` 行）——`AccountLibraryModelsAndPolicies.swift`（501）、`AccountLibrarySharedComponents.swift`（376）、`AccountLibraryManagement.swift`（462）、`AccountLibraryListPage.swift`（460）、`FavoriteFolderPagesAndManagement.swift`（531）。
+  - **`2545f3e6`（Build `1289`）**：将 2,231 行的 `PerformanceServices.swift`（巨型 `actor VideoPreloadCenter`）无损拆分为 5 个职责文件（均 `< 550` 行）——`PerformanceServices.swift`（459）、`VideoPreloadCenter+PlayURLAndDetail.swift`（505）、`VideoPreloadCenter+WebpagePGCAndHistory.swift`（329）、`VideoPreloadCenter+MediaWarmup.swift`（549）、`VideoPreloadCenter+RelatedPrefetch.swift`（419）。
+- **已验证**　两批均通过通用 iOS Simulator Release `build` 与 Debug `build-for-testing`（全仓 Release 仍仅剩 6 条既有 API 弃用告警，10 个拆分文件 **0 警告**）；`iPhone Duo`（iOS 27.1）串行实跑：Build `1288` 5 套 `AccountLibrary` 关联单测 **39/39 通过**，Build `1289` 5 套 `VideoPreloadCenter` 关联单测 **144/144 通过**（**0 失败、0 视图更新期发布警告**）。全仓 `>= 2000` 行文件已由 8 个降至 6 个（其中 1 个为 `#if DEBUG` 测试夹具）。
+- **待办**　Build `1289` 尚未安装至真机 `RCe2027` 验收（当前真机为 Build `1285`）；剩余 5 个生产 `>= 2000` 行超大文件集中在详情页（`VideoDetailShellContentView`、`PortraitFeedViews`、`VideoDetailSwiftUIContainer`）、播放器（`PlayerRenderingEngine`）与首页卡片（`HomeFeedNativeCollectionViewCells`）。
+
+### 本轮更新（2026-12-27：第十轮 P2-A/P2-B 全仓重复代码合并，Build 1286 – 1287）
+- **分支与提交**　`main`，基于 `3dfb6c1e` 完成两批本地提交（均由 `Gemini Helium (XHigh)` 子代理开发、主代理独立审查与回归验收，未推送远端）：
+  - **P2-A（`9bf9a92c` · Build `1286`）**：合并 7 组 UI 与交互层重复——动态与视频评论楼中楼/对话宿主（`CommentReplyThreadPresentationPolicy` / `CommentRepliesThreadTableHostView` / `CommentDialogThreadTableHostView`）、首页三种原生卡片基类（`HomeFeedNativeVideoCardCellBase` / `HomeFeedPressVisualStyle`）、Sheet 呈现装配（`AppVideoSheetResolution` / `AppConfiguredVideoSheetContent`）、详情页展开信息测量（`VideoDetailExpandedContentLayoutCalculator`）、详情操作条回调装配（`VideoDetailActionStripHandlers`）、搜索与空间页悬浮玻璃提示（`FloatingGlassNoticeOverlay.swift`）、稍后再看与收藏夹刷新工具栏（`AccountLibraryRefreshToolbarButton`）；新增 `biliTests/P2UIDeduplicationTests.swift`（10 项测试）。
+  - **P2-B（`08ee2eaf` · Build `1287`）**：合并 7 组播放器/弹幕/直播/图片热路径重复（生产代码净减 **292 行**）——弹幕预热派发（`dispatchPrewarmBatch`）、`AVPlayerHLSBridgeEngine` 准备状态重置（`resetPlaybackStateForPrepare`）、直播延迟快照合并器（`DeferredSnapshotCoalescer`）、`HLSRemoteRangeStreaming` 统一 6 处看门狗循环及 `finishTransportCandidate`/`finishCandidate` 续传路径（净减 209 行并统一 `HLSRangeLocalConnectionError` 解包）、弹幕聚类去重循环（`DanmakuDuplicateMerger`）、远程图片取消与解码操作（`RemoteImageDecodePool.performDecode`）、直播 HLS 清单重写与预取调度（`rewritePlaylistAndSchedulePrefetch`）；新增 `biliTests/P2RuntimeDeduplicationTests.swift`（6 项测试，审查复跑中顺手修复渲染倍率与 `Task.yield()` 调度抖动）。
+- **已验证**　通用 iOS Simulator Release `build`（`** BUILD SUCCEEDED **`，全仓仍仅剩 6 条既有弃用告警，改动文件 0 警告）与 Debug `build-for-testing`（`** TEST BUILD SUCCEEDED **`，新增与改动文件 0 警告）均通过；全仓 ≥16 行实质重复块由 **35 处降至 15 处**（≥22 行大段重复全部清零）。`iPhone Duo`（iOS 27.1）串行实跑：P2-A 6 套关联单测 **121/121 通过**，P2-B 16 套热路径与去重单测 **220/220 通过**（**0 失败、0 视图更新期发布警告**）。
+- **待办**　Build `1287` 尚未安装至真机 `RCe2027` 验收（当前真机为 Build `1285`）；后续可按同一模式继续推进 P1/P3 大文件拆分与高耦合模块治理。
+
+### 本轮更新（2026-12-27：第十轮 P0-C 视图更新期发布警告彻底清零与 P0 全量验收上机，Build 1285）
+- **分支与提交**　`main`，基于 `6cb5df0f` 的本地提交 `cd3bfff3`（`fix(swiftui): eliminate remaining view-update publish warnings across player and surface hosts (Build 1285)`），未推送远端。由 `Gemini Helium (XHigh)` 子代理开发、主代理独立审查与验收。
+- **已实现**　修复 `P0ViewUpdateAndEnvironmentActionTests` 未挂 `UIWindow` 导致 `VideoSurfaceView.makeUIView` 未触发的问题；清零实跑捕获的 35 条 `[SwiftUI] Publishing changes from within view updates` 警告——为 `PlayerStateViewModel.detachSurface` / `scheduleSurfaceReadinessResetIfNeeded`、`DirectUIKitPlayerSurfaceHostView` 补齐 `defersPublishedStateUpdates` 异步延迟与代次保护；延迟 `BiliPlayerLifecycleHost.handleAppear`、`VideoDetailRotationBridgeViewController.prepareForDismantle`、`PortraitFeedTopToolbarModifier`（`initial: true` `.onChange`）及 `VideoDetailShellSurfaceHost.setPageColorScheme` 对 `@Published` 状态的同步发布；6 项构建配置同步至 `1285`。
+- **已验证**　通用 iOS Simulator Release `build` 与真机 arm64 Release `make device-install` 均通过（`** BUILD SUCCEEDED **`，全仓仅剩 6 条既有弃用告警，改动文件 0 警告）；经用户授权在 `iPhone Duo`（iOS 27.1）串行实跑全部 19 套 P0 新增与关联单测共 **352/352 项执行、0 失败**（1 项 iPad 专用跳过），其中 `P0ViewUpdateAndEnvironmentActionTests` **9/9**、`LibraryStoreObservationIsolationTests` **5/5**，且全程 `Publishing changes from within view updates` 运行时警告由 **35 → 0 条**。Build `1285`（SHA-256 `dd91fef1264bc53ad142baf91a04ee82c17487cc6dc76f05bfe378a47a2f2956`）已签名校验通过并安装至真机 `RCe2027`（仅自动拉起一步因设备锁屏返回 `Locked`）。
+- **待办**　解锁真机 `RCe2027` 实测 Build `1285`（起播/切集/旋转/设置页即时响应/后台音频中断）；后续按“主代理验收 + `Gemini Helium (XHigh)` 子代理开发”模式推进 P2（重复代码合并）与 P1（核心高耦合模块拆分）。
+
+### 本轮更新（2026-12-27：第十轮 P0-B `LibraryStore` 细粒度 Observation 改造与按域拆分，Build 1284）
+- **分支与提交**　`main`，基于 `df3d8604` 的本地提交 `e734ce15`（`refactor(storage): migrate LibraryStore to fine-grained Observation and split by domain (Build 1284)`），未推送远端。由 `Gemini Helium (XHigh)` 子代理开发、主代理独立审查验收。
+- **已实现**　将 1,938 行单文件 `LibraryStore.swift`（含 234 行 `loadPreferencesFromDefaults`）拆分为 8 个职责文件（均 < 500 行，8 个聚焦加载函数，241 个 `cc.bili.*` 键与 119 个属性零遗漏）。`LibraryStore` 改为同时遵循 `ObservableObject` 与 `Observation.Observable`，119 个属性迁入 6 个 `@Observable` 域状态对象（0 个 `@Published`），其中 37 个存在 Combine 订阅的属性通过 `@TrackedPublished` 桥接 `$property` 与 `CurrentValueSubject`（全写路径 subject 与 `syncsRequestSettings` 均 0 遗漏），同时保留 `objectWillChange` 供 `SettingsBackupService` 使用。全仓 `bili/Sources` 全部 56 处 `@ObservedObject`/`@EnvironmentObject` 与 4 处 `@StateObject` 以及 `biliTests` 2 处 `@ObservedObject` 对 `LibraryStore` 的粗粒度绑定全部清零（改用 `let` / `@Environment(LibraryStore.self)`，并配齐全部 `.environment(libraryStore)` 注入点）；唯一 `UIViewRepresentable`（`AppFontSizePreferenceInstaller`）改由 `AppFontSizePreferenceObserver` 包装按值传递。新增 `biliTests/LibraryStoreObservationIsolationTests.swift`（5 项隔离与持久化测试）。6 项构建配置同步至 `1284`。
+- **已验证（编译与静态审计）**　通用 iOS Simulator Release `build`（`** BUILD SUCCEEDED **`，全仓仅剩 6 条既有弃用告警，改动文件 0 警告）与 Debug `build-for-testing`（`** TEST BUILD SUCCEEDED **`，全部 8 个 `LibraryStore*.swift` 及新测试 0 警告）均通过；`git grep` 确认 `LibraryStore` 粗粒度绑定剩余 0 处。
+- **待办（测试与真机）**　本机缺少默认 `iPhone 18 Pro Max`（iOS 27.0）模拟器，未擅自使用 `iPhone Duo`（iOS 27.1）运行 XCTest；待用户授权后在 `iPhone Duo` 执行 P0-A/P0-B 相关单测套件，并通过 `make device-install` 将 Build `1284` 安装至真机 `RCe2027` 验收（先前 Build `1281` 已成功通过 `make device-install` 安装并拉起于 `RCe2027`，证书与无线通道已恢复可用）。
+
+### 本轮更新（2026-12-27：第十轮 P0-A `@Entry` 闭包封装、`#NoUsage` 清零与视图更新期发布修复，Build 1283）
+- **分支与提交**　`main`，基于 `76f7c5d1` 的本地提交 `df3d8604`（`fix(swiftui): wrap @Entry closures in Equatable handles and defer view-update publishes (Build 1283)`），未推送远端。由 `Gemini Helium (XHigh)` 子代理开发、主代理独立审查退回补修音频模式 PiP 边界后验收提交。
+- **已实现**　新增 `bili/Sources/App/EnvironmentActions.swift`（`EnvironmentActionSlot`、`EnvironmentHandler`、`RootRoutingActionRegistry`），将全部 13 处闭包型 `@Entry` 封装为 `Equatable` 可调用句柄；`RootTabView` 通过稳定 `RootRoutingActionRegistry` 注入 7 个根路由动作，避免父视图重算引发子树失效且杜绝陈旧闭包。清理 `RichCommentComposer.swift:1025`（保留 `self != nil` 存活判断）与 `CommentSharedPresentation.swift:749` 2 处 `#NoUsage` 告警。修复 `VideoSurfaceView` / `PlayerStateViewModel.attachSurface`（含音频模式 `effectivePictureInPictureEnabled` 与 `resolvedNativePiP` 一致性）、`NavigationHistoryController` 及 `RootTabView` / `DailyPicksView` / `VideoDetailView` 的 `runtimeSettings.bind` 在视图更新周期内同步发布状态的问题，并为多处布局测量回调补充无变化短接。新增 `biliTests/P0ViewUpdateAndEnvironmentActionTests.swift`（9 项测试）。6 项构建配置同步至 `1283`。
+- **已验证（编译与审查）**　通用 iOS Simulator Release `build`（`** BUILD SUCCEEDED **`，13 条 `@Entry` 告警与 2 条 `#NoUsage` 告警全部归零，仅剩 6 条既有弃用告警）与 Debug `build-for-testing`（`** TEST BUILD SUCCEEDED **`，改动与新增文件 0 警告）均通过。
+- **待办（测试与真机）**　随 P0-B（Build `1284`）在获得模拟器授权后一并运行 `P0ViewUpdateAndEnvironmentActionTests` 及关联套件并安装真机验收。
+
+### 本轮更新（2026-12-27：摘取 PR #102 修复合集手动选集后相关推荐卡加载，Build 1282）
+- **分支与提交**　先从 `build/checkpoints/round9-1281.bundle` 将第 8/9 轮 20 个检查点无损归位至主仓 `main`（`2c4da822`），再基于 `2c4da822` 单独创建本地提交（保留原作者 `829304` 的 `Co-authored-by` 署名），未推送远端。
+- **已实现**　摘取外部 PR #102（原基于 Build 1135/1136）的有效代码与测试，舍弃旧 `project.pbxproj` 版本号与旧文档变更：在 `VideoDetailEpisodeAndPageSelection.swift` 的 `selectUgcSeasonEpisode` 中 `switchEpisodeContent` 后显式调用 `scheduleRelatedLoadIfNeeded()`，避免手动选集（`reloadsInlineContent: false`）清空 `related` 后停留在 `.idle` 骨架屏；新增 `biliTests/VideoDetailSeasonSwitchRelatedLoadTests.swift` 回归测试；全部 6 项构建配置同步递增至 `CURRENT_PROJECT_VERSION = 1282`。
+- **已验证**　通用 iOS Simulator Debug `build-for-testing` 通过（0 新增编译告警）；经用户授权在已启动的 `iPhone Duo`（iOS 27.1）串行实跑 `VideoDetailSeasonSwitchRelatedLoadTests`、`VideoDetailOwnerMenuTests`、`VideoPlaybackOrderPolicyTests`、`VideoDetailRelatedVideoLifetimeTests` 共 **32/32 PASSED（0 失败）**。
+- **待办**　未安装真机复验（沿用前轮待办，待签名环境恢复后随 1281+ 改动一并实机验收）；下次推送 `main` 至远端后在 GitHub 关闭 PR #102 并致谢作者。
+
+### 本轮更新（2026-12-27：第九轮历史失败修复，Build 1281）
+- **分支与提交**　主仓 `main` 基线 `6f353695`，当前环境禁止写入主仓 Git 索引，工作区保留全部修改。独立本地副本从 `094f0ed0` 继续，未推送。`build/checkpoints/round9-1281.bundle` 包含第八、九轮提交，`round9-1275-to-1281.patch` 仅含本轮增量。
+- **已实现**　评论首屏和缓存记录游标来源，动态、视频和实测按原通道续页，gRPC 分页失败不混用 Web，首屏刷新重新选择通道（`794158ec`）。非视频流的竖屏全屏播放按竖向或近方形画面边界布置控件，修正过渡图、暂停遮罩、旋转和弹幕测试（`34f81a89`）。补齐凭据包与旧键恢复测试（`43619767`），校准横向导航测试、搜索元数据与像素量化（`ca919ee8`），验证实际玻璃亮度和返回后的浅色状态（`6fd3eb00`）。六项配置同步至 1281（`95084868`）。
+- **已验证**　用户授权第九轮用 iPhone Duo（iOS 27.1）。Debug 原失败用例 18/18 通过（结果包尾号 `a6ad14e9`），全量 biliTests 2400 通过、0 失败、1 项 iPad 专用测试跳过（`e8ac0b02`）。新增 4 项分页和 1 项凭据恢复测试。未跑 UI 自动化或云端回归。仍有既有弃用告警及视图更新期间发布状态的运行时警告。
+- **待办**　`make device-install` 在 `security cms` 解析描述文件时失败，当前环境查询到 0 个有效签名身份。未安装真机。待实机检查评论翻页、竖屏控件和切换画质，另在 iPad 验证专用测试。
+
+### 本轮更新（2026-12-27：第八轮 06–09 与单元测试验收，Build 1275）
+- **分支与提交**　主仓 `main` 仍在 `6f353695`，主仓 Git 索引不可写，代码已在工作区。独立本地副本基于 `d809248e` 逐项提交，未推送。`build/checkpoints/round8-1275.bundle` 包含 01–09，`round8-1274-to-1275.patch` 仅覆盖本轮增量。
+- **已实现**　详情页切视频按代次隔离预载、行准备及延迟布局回调（`9a5b2f7d`），资源加载分为 7 个文件（`13506601`），每日必看独立推荐生成和画像展示（`673d32a8`），播放请求按内容与历史、地址处理、起播竞速、网页回退分为 4 个文件（`07754a0f`），六项构建配置同步至 1275（`0db2f446`）。
+- **已验证**　沿用本轮授权的 iPhone Duo（iOS 27.1），Debug 全量 biliTests 2377 通过、18 失败、1 项 iPad 专用测试跳过，含新增 4 项切视频测试全部通过（结果包尾号 `841e5992`）。用 1274 的原测试产物复测上述 18 项均失败，32 处断言位置一致（`7d566779`）。1275 再跑 19 套相关测试 480/480 通过（`f759c33c`）。未跑 UI 自动化或云端回归。
+- **待办**　另行排查现有 18 项失败，涉及 Apple HIG 布局与菜单、动态分页及交互、钥匙串恢复、播放布局与转场、搜索元数据。真机 `make device-install` 在 `security cms` 解析描述文件时失败，本环境查询到 0 个有效签名身份，未安装。待签名可用后验收起播、快速切集、弱网回退和滚动。
+
+### 本轮更新（2026-12-27：第八轮 01–05，Build 1274）
+- **分支与提交**　主仓 `main` 基线 `6f353695`，当前环境无法写入主仓 `.git/index.lock`。独立本地副本的检查点已保存到 `build/checkpoints/round8-1274.bundle`，未推送。上轮审查记录 `6e607270`。
+- **已实现**　每日必看切号作废旧请求、恢复磁盘快照并按最新偏好重新评分（`2768426c`），过期缓存后台刷新沿用入口代次（`fa490618`），弹幕排队支持取消并直接移交并发名额（`c04cea29`），主评论与楼中楼共享按布局去重的媒体预取逻辑（`15006499`），六项构建配置同步到 1274（`e38bc9cf`）。
+- **已验证**　用户授权本轮使用 iPhone Duo（iOS 27.1），Debug 11 套相关回归 374/374 通过，五个新增用例再跑三轮 15/15 通过。结果包 `test_sim_2026-12-26T16-16-47-253Z_pid44999_9ad148c9.xcresult` 和 `test_sim_2026-12-26T16-18-24-720Z_pid44999_6d0fe516.xcresult`。仍有既有编译告警。未做全仓或云端回归。
+- **待办**　`make device-install` 在 `security cms` 解析描述文件时失败，当前环境查询到 0 个有效签名身份，未安装或真机验收。待恢复签名环境后验证真机切号、刷新、弹幕切集和评论布局变化。后续 06–09 结构调整未开展。
+
+### 本轮更新（2026-12-27：Build 1273 优化复查）
+- **分支与提交**　`main`，审查基线 `6f353695`，本地文档提交 `docs: record Build 1273 code review findings`，未推送。
+- **已完成**　统计 225 个 Swift 源文件，抽查每日必看、API 缓存、弹幕限流、评论预取与详情页更新逻辑，核对相关测试源码。未修改应用或测试代码。
+- **验证范围**　仅静态审查，未构建、运行测试或安装真机。下列时序风险均待复现，上一轮真机验收仍待完成。
+- **待办**　优先补测刷新中切账号且新账号命中本地快照、刷新中修改偏好、旧缓存解码期间清空后启动后台刷新，以及弹幕排队取消与并发上限。再统一主评论和楼中楼预取去重与宽度失效规则，拆出详情页切视频状态重置逻辑。
+
+### 本轮更新（2026-12-26：第七轮 26 全仓尾部并发告警清零与收口回归，Build 1273）
+- **分支与提交**　`main`，基于 `adc6ae1d` 的本地提交 `fix(concurrency): clear final 15 Swift 6 isolation warnings and record Round 7 closeout`，未推送。
+- **已完成**　将 `AppTab`、`VideoCompactListRow.MetadataStyle` 与 `DynamicTopUploaderStripItem` 标为 `nonisolated` + `Sendable`；为 `MineSettingsToggle` 与 `MineSettingsMenuPicker` 构造器的 `get`/`set` 闭包补充 `@MainActor` 标注；移除 `BiliAPIClient+UploaderAccount` 4 处多余 `await`；在 [CODE_OPTIMIZATION_PLAN.md](CODE_OPTIMIZATION_PLAN.md) 汇总第七轮 20–26（Build 1263–1273）全部接手实施与回归结果。
+- **已验证**　通用 iOS 模拟器 arm64 Release 构建成功（`** BUILD SUCCEEDED **`），全仓 `bili/Sources` 非弃用 Swift 6 并发隔离告警彻底归零（**0 条**）；iPhone Duo（iOS 27.1）实跑 25 套核心回归测试 **459/459 全部通过**（`Test-bili-2026.12.26_21-55-55-+0800.xcresult`）。
+- **待办**　第七轮优化全部软件项已收口，待按 `make device-install` 安装真机 `RCe2027` 集中验收（起播、切集、弱网回退、图片滚动、后台音频中断与缓存恢复）。
+
+### 本轮更新（2026-12-26：第七轮 25 静态缓存内存释放与响应清理代次隔离，Build 1272）
+- **分支与提交**　`main`，基于 `9903987e` 的本地提交 `fix(cache): guard response cache clear epochs and release memory caches on pressure`，未推送。
+- **已完成**　新增 `BiliAPIResponseCacheEpoch`，`BiliAPIResponseMemoryCache.clear()` 递增代次后，`BiliAPIClient` 在途网络请求、后台 SWR 刷新与解码回填若持有旧代次将自动放弃写回内存/解码/磁盘三层（磁盘格式与用户选项不变）；新增 `clearMemoryOnly()` 在内存警告（`AppOrientationLock`）与系统内存压力（`PlaybackEnvironment`）时安全释放 API 内存响应、解码对象、评论首屏、渐进式媒体分片、动态富文本渲染与首页/详情页静态内存缓存，同时完整保留磁盘 SWR 缓存；`BiliCommentFirstPageCache.store` 超限时改为先清过期条目再按 LRU 淘汰；同步 `BiliEmoteCacheBudgetTests` 断言以匹配 Build 1162 调整后的 480 条上限（总字节上限仍锁 24 MiB）。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，响应缓存、表情预算、磁盘淘汰、资源加载与加速 6 套共 86/86 全部通过（含 3 项新增代次隔离/仅清内存/过期优先淘汰测试），修改文件 0 新增告警。
+- **待办**　执行第七轮收口合并回归与通用模拟器 arm64 Release 构建校验，随后更新优化计划汇总。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 24 弹幕缓存、UITestFixture 并发隔离与测试持稳，Build 1270）
+- **分支与提交**　`main`，基于 `89b1c0d6` 的本地提交 `fix(danmaku): isolate glyph cache, layer inits and stabilize test player lifetime`，未推送。
+- **已完成**　`DanmakuSyncBulletLayer` 三个初始化方法与 `setup()` 标为 `nonisolated`，`DanmakuBoundedGlyphCache.State` 标为 `@unchecked Sendable`，`DanmakuSharedTextGlyphCache.cache` 与 `sharedVIPGradient` 标为 `nonisolated(unsafe)`；`RootTabFixtureURLProtocol` 移除多余 `@unchecked Sendable` 声明，弹幕探针时间观察者改用 `@MainActor` 盒子管理 `windowRevision`；修复 `DanmakuSynchronizedLayerTests.makeAttachedView` 未强持有测试 `AVPlayer` 导致异步预热期间因弱引用提前释放引发的偶发失败。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，弹幕同步层、稳定性与智能遮罩 3 套共 79/79 通过，`DanmakuSynchronizedLayerTests` 复跑 57/57 零抖动，3 个目标文件 11 条并发告警归零。
+- **待办**　排查并优化静态缓存内存占用与响应清理时序，随后执行第七轮合并回归与 Release 构建收口。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 23 UI 几何回调、隐式强捕获与 UIKitShell 并发隔离，Build 1268）
+- **分支与提交**　`main`，基于 `e1e1f544` 的本地提交 `fix(ui): isolate geometry window reads, weak captures and UIKitShell observers`，未推送。
+- **已完成**　`RootTabView`、`HomeTopBar`、`PlaybackDetailShell` 与 `PortraitFeedViews` 复用 `AdaptiveGeometryInput` 在非隔离 `onGeometryChange` 仅采集尺寸与安全区，窗口读取移回 `@MainActor` `action`；消除 `BiliPlayerLifecycleHost`、`VideoDetailRelatedCollectionViewHost`、`VideoDetailSwiftUIContainer`、`VideoDetailView` 的 7 处隐式强捕获；`PlayerStateViewModel+PeriodicRefreshAndPiP` 的 KVO 回调改以 `ObjectIdentifier` 传递身份、AVKit 全屏过渡代理在 `MainActor.assumeIsolated` 中访问协调器；`PlayerSurfaceControllerAndStatusViews`、`VideoDetailShellSurfaceHost` 观察者数组标记 `nonisolated(unsafe)` 且 `dispatchMainSync` 标为 `nonisolated`；`VideoDetailPlaybackSettingsMenu.storeToggle` 标注 `@MainActor` 回调。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，自适应布局、首页列表、竖屏续播、相关推荐预取与三连收藏同步 5 套共 99/99 通过（Build 1267），PiP 尾项复测通过（Build 1268），12 个目标文件全部 37 条并发告警归零。
+- **待办**　收敛弹幕缓存与 UITestFixture 剩余 11 条并发告警，随后排查静态缓存内存占用与响应清理时序。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 22 纯值模型与服务层并发告警收敛，Build 1266）
+- **分支与提交**　`main`，基于 `5cc38988` 的本地提交 `fix(concurrency): isolate value metrics, string helpers and service closures`，未推送。
+- **已完成**　将 `String.nilIfEmpty`、`String.prefersCharacterWrappingForCJKText`、`AppAppearanceMode`、`CompactDynamicImageMosaicMetrics`、`DynamicImageGridMetrics`、`PlayerNativeControlMetrics`、`PlayerNativeProgressStyle`、`CommentSkeletonColumnMetrics`、`VideoPreloadMediaWarmupMode` 及 `videoDetailDefaultContentTabKey` 显式标为 `nonisolated`；消除 `DynamicAttributedText` / `PlaybackRecoveryTraceDiagnostics` 的可变闭包捕获、`LibraryStore.readRaw` 的构造器跨隔离传递、服务层与详情页的 `@Sendable` 闭包及显式 `self` 告警，以及 `BiliAPIClient` 8 处多余 `await`、`HLSPlaybackTransferScheduler` 未使用返回值和 2 处冗余空合并。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，自适应布局、播放起播竞速、启动优化、清晰度选择、HLS 调度、恢复诊断、直播生命周期与评论增强 8 套共 207/207 全部通过，21 个关联文件目标警告归零。
+- **待办**　继续收敛 UI 几何回调、隐式强捕获、PiP/UIKitShell 及弹幕缓存隔离告警。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 21 播放器跨线程回调与状态隔离，Build 1265）
+- **分支与提交**　`main`，基于 `350f55c0` 的本地提交 `fix(player): isolate cross-actor playback callbacks and state`，未推送。
+- **已完成**　`SendablePixelBufferBox` 与 `PlayerEnginePlaybackState` 标记 `nonisolated`，消除像素缓冲与状态相等性的主线程隔离告警；`configureAudioSession` 用实例代次属性替代可变局部标志的闭包捕获；通知观察者在回调内直接提取失败文案，不再跨主线程传递 `Notification`；同步调整 `DeterministicAVPlayerTransportTests` 停机断言，兼容共享回环代理端口返回 404 或拒绝连接。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，播放器传输、回环代理、音频会话、恢复诊断与重叠拖动 5 套共 41/41 通过（`Test-bili-2026.12.26_20-13-06-+0800.xcresult`）。
+- **待办**　收敛剩余 Swift 6 并发隔离告警，并排查静态缓存内存占用与响应清理时序。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 20 后台音频激活失效，Build 1263）
+- **分支与提交**　`main`，基于 `b756bba9` 的本地提交 `fix(player): ignore stale audio activation state after interruptions`，未推送。
+- **已完成**　音频会话失效或停用时递增版本，后台完成只在同一版本回写激活状态，保留已有完成回调。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，Mac 挂起激活并模拟失效，修复前第二次激活被跳过，修复后 7/7 通过。Duo 音频会话及本地播放暂停测试 9/9 通过。
+- **待办**　检查播放器跨线程回调的状态传递。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 Build 1262 回归汇总，Build 1262）
+- **分支与提交**　`main`，基于 `140ba50e` 的本地提交 `docs: record Build 1262 Release and 501 passing simulator tests`，未推送。
+- **已完成**　更新优化计划第七轮 11 至 19 项结果，列出 URLCache 及设备验证边界。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，iPhone Duo 结果包确认 501/501 通过，通用模拟器 arm64 Release 构建成功。
+- **待办**　验证后台音频激活迟到完成后的状态。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 19 评论媒体预取，Build 1262）
+- **分支与提交**　`main`，基于 `af17f813` 的本地提交 `perf(comments): freeze prefetch batches and skip empty image work`，未推送。
+- **已完成**　按值捕获头像、表情和图片预取批次，表情收满立即结束循环，空图片批次和取消任务在等待抑制门之前返回。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，评论渲染、远程图片和深链 44/44 通过，原 6 条捕获告警已消除。
+- **待办**　复测第七轮全部选定用例，验证 Release 并更新计划。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 18 URLCache 测试隔离与 468 项回归，Build 1261）
+- **分支与提交**　`main`，基于 `3cd7feed` 的本地提交 `test(cache): isolate disk eviction checks from shared URL traffic`，未推送。
+- **已完成**　真实 URLCache 磁盘测试改用独立临时目录、禁用内存层，以目标响应是否仍可读判定删除结果。默认清理仍使用原共享实例。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，混跑时原用例被并发占用变化干扰，隔离后启动套件连续四次 24/24，再合并回归 468/468 通过。
+- **待办**　继续消除评论媒体预取闭包捕获告警。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 17 直播弹幕连接生命周期，Build 1259）
+- **分支与提交**　`main`，基于 `7c4b03e2` 的本地提交 `fix(live): serialize heartbeat ownership and make shutdown idempotent`，未推送。
+- **已完成**　三种非主线程传输共用 nonisolated 协议；心跳安装与清理由状态队列校验当前连接，重复停止仅发一次通知，析构避免对自身队列同步派发。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，直播服务、渲染和播放生命周期 45/45 通过；停止与销毁用例再跑十次全过。原服务文件 13 条隔离告警消除。
+- **待办**　合并回归本轮全部改动并更新计划。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 16 首页预加载预算，Build 1257）
+- **分支与提交**　`main`，基于 `60856d27` 的本地提交 `refactor(home): resolve visible preload limits in one nonisolated policy`，未推送。
+- **已完成**　将首页预加载、路由计划和视口批量限制合并为同一组纯值，保持网络、低电量和延迟策略，路由预热只解析一次预算。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，首页集合、视口分页与蜂窝预热共 12/12 通过，文件原 10 条主线程隔离警告消除。
+- **待办**　检查直播弹幕连接与心跳任务的所有权。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 15 Foundation 磁盘缓存复核，Build 1256）
+- **分支与提交**　`main`，基于 `6a8e8bc1` 的本地提交 `test(cache): verify URLCache removal after disk usage settles`，未推送。
+- **已完成**　新增 128 KiB URLCache 磁盘写入和删除验证，按磁盘占用变化判断异步操作完成，保留两秒超时。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，立即读取 5 次均命中旧条目，等磁盘占用回落后 5/5 通过，整个启动套件重复三次 18/18 通过。未改变系统 URLCache 的异步删除语义。
+- **待办**　合并首页可见卡片预加载预算。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 14 CDN 地址顺序测试，Build 1254）
+- **分支与提交**　`main`，基于 `586ba21d` 的本地提交 `test(cdn): separate original URL order from adaptive host selection`，未推送。
+- **已完成**　DASH 夹具用 baseURL 验证原始地址；自动模式校验主备候选集完整、回退不重复选择已选地址，避免本机测速记录影响结果。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，原用例 3 次重跑都失败，更新后资源、CDN 排序及探测共 57/57 通过。
+- **待办**　复查 URLCache 磁盘条目清理时机。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 13 API 缓存清理去重，Build 1253）
+- **分支与提交**　`main`，基于 `f6a76ff0` 的本地提交 `refactor(cache): clear each API response tier once`，未推送。
+- **已完成**　网络会话工厂仅清理 URLCache，由共享响应缓存统一清理内存、解码、应用磁盘响应和评论首屏，避免重复同步删除。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，缓存及启动 19 项重复三次 57/57 通过。URLCache 使用内存条目，应用磁盘缓存使用真实文件。Foundation 磁盘条目刚存入即清理偶发残留，不能据此确认其异步写入行为。
+- **待办**　核对额外资源测试里的 CDN 顺序依赖。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 12 评论首屏身份隔离，Build 1250）
+- **分支与提交**　`main`，基于 `81bfe41e` 的本地提交 `fix(comments): scope first pages to viewer and credential versions`，未推送。
+- **已完成**　首屏缓存键区分播放账号、互动账号、凭据版本及游客状态。请求返回时重新校验身份，统一使用 defer 恢复失效请求的加载状态。失效操作仍覆盖同一目标的所有身份与排序。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，完整契约 186 项、首屏缓存 2 项、深链 11 项合计 199/199 通过，覆盖切换账号、游客模式、过期及按目标失效。
+- **待办**　消除 API 清理入口重复操作。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 11 游客评论回退，Build 1249）
+- **分支与提交**　`main`，基于 `76525f6c` 的本地提交 `fix(comments): keep guest HTTP fallback anonymous after gRPC failure`，未推送。
+- **已完成**　评论、回复、对话的默认 HTTP 回退按游客设置选择匿名 Cookie。保留显式请求头和非游客互动账号选择。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，使用本地 URLProtocol 模拟 gRPC 失败，修复前 3 个入口共 9 条凭据断言失败，修复后 17/17 评论契约用例通过。
+- **待办**　隔离不同身份的首屏缓存。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮阶段汇总，Build 1247）
+- **分支与提交**　`main`，基于 `d312ff9a` 的本地提交 `docs: record Build 1247 regression results and follow-up checks`，未推送。
+- **已完成**　优化计划记录本轮十个代码检查点，修正状态页本地远端跟踪引用。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，合并回归结果包 337/337 通过，通用 iOS 模拟器 arm64 Release 构建成功。
+- **待办**　继续游客回退及首屏缓存隔离。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 10 共享代理集成验证，Build 1247）
+- **分支与提交**　`main`，基于 `bed2a284` 的本地提交 `test(hls): exercise shared listener sessions and cold segment ranges`，未推送。
+- **已完成**　使用真实会话路径测试 TCP 连接复用；验证同一端口上的独立会话，一方停止后返回 404，另一方仍返回 200。用未预取的第二段精确核对上游 Range 和返回内容。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，LocalHLSProxyServerIntegrationTests 原三项失败，更新后 6/6 通过。
+- **待办**　汇总回归并核对 Release。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 09 HLS 回调捕获，Build 1246）
+- **分支与提交**　`main`，基于 `4c0c722e` 的本地提交 `fix(hls): capture immutable response bytes and sendable bootstrap callbacks`，未推送。
+- **已完成**　直播代理捕获完成组装的数据，端口探测使用不可变结果，显式区分排队任务强引用与监听回调弱引用，标注引导阶段可并发执行的回调。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，监听器后台恢复、传输调度、直播预取等 39/39 通过，三个源文件的 12 处相关警告已消除。
+- **待办**　复核共享端口与会话隔离集成测试。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 08 弹幕字形内存泄漏，Build 1245）
+- **分支与提交**　`main`，基于 `1afad8cb` 的本地提交 `fix(danmaku): break glyph LRU retain cycles on clear and teardown`，未推送。
+- **已完成**　弹幕字形链表改为弱引用前驱，保留字典和后继所有权。新增最近访问、淘汰、主动清空与直接销毁的弱引用断言。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，弹幕同步层、稳定性和遮罩 79/79 通过。Mac 提取生产缓存，清空与销毁各 100 次，残留对象从各 100 次降到 0 次。
+- **待办**　完成直播代理、监听器和引导请求的发送闭包检查。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 07 HLS 值类型并发隔离，Build 1244）
+- **分支与提交**　`main`，基于 `a7e8a63d` 的本地提交 `fix(hls): remove main actor inference from transport value types`，未推送。
+- **已完成**　将分片结果、并行结果、代理请求和路由计划四个 Sendable 值类型标为 nonisolated，保持原有执行队列。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，HLS 调度、路由、缓存取消与响应验证 37/37 通过，调度测试文件重新编译后原 45 条隔离警告归零。
+- **待办**　处理代理发送和监听回调，复查弹幕字形缓存释放。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 06 番剧摘要与完整契约回归，Build 1243）
+- **分支与提交**　`main`，基于 `beb0176c` 的本地提交 `test(pgc): verify the mounted episode and skeleton transition`，未推送。
+- **已完成**　检查同一已挂载视图从无 CID 到解析为 1001 的布局变化，保留仅一次请求断言，去掉固定增高 80 pt 的假设。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，BiliAPIClientRequestContractTests 全部 184/184 通过，原 8 项异常均已消除，xcodebuild 正常生成结果包并退出。
+- **待办**　收敛 HLS 值类型与代理闭包并发警告。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 05 起播兜底截止时间，Build 1242）
+- **分支与提交**　`main`，基于 `92681d24` 的本地提交 `test(playback): exercise the deadline with one unverified route`，未推送。
+- **已完成**　保留双路确认清晰度上限的提前返回策略。测试改用网页单路可播放候选，读取当前 280 ms 预算，并在解包前释放挂起的共享阶段。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，起播竞速和截止时间 2/2 通过，覆盖 deadlineFallback 诊断和共享阶段持续运行。
+- **待办**　更新番剧骨架切换验证并复跑整个请求契约套件。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 04 评论接口与 WBI 重试契约，Build 1240）
+- **分支与提交**　`main`，基于 `7cf82ddd` 的本地提交 `test(api): isolate dialog HTTP failures and verify WBI retry attempts`，未推送。
+- **已完成**　显式选择 HTTP 对话接口并检查单次请求与原始错误。WBI 限流只阻塞首次尝试，验证一次重试和网页兜底的返回顺序。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，对话和 WBI 相关三项通过，未出现重复 fulfill。
+- **待办**　验证单路可播放候选的截止时间与共享阶段生命周期。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 03 直播分页契约，Build 1239）
+- **分支与提交**　`main`，基于 `e9ee056f` 的本地提交 `test(live): distinguish initial load, refresh rotation and offline tail`，未推送。
+- **已完成**　按 35224595 引入的规则区分首次加载与刷新换页，隔离预热缓存，关注列表检查同页过滤下播房间及终止翻页。未改生产分页行为。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，直播列表、直播间与直播流 7/7 通过，含原失败的三项。
+- **待办**　核查对话回退、WBI 重试和起播截止时间。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 02 游客空间凭据隔离，Build 1238）
+- **分支与提交**　`main`，基于 `6dc5572d` 的本地提交 `fix(uploader): keep account credentials out of guest space requests`，未推送。
+- **已完成**　恢复空间概览游客与账号用途判断，统一空间资料上下文的匿名 Cookie 和访问密钥隔离，覆盖投稿、动态和关系查询。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，40/40 空间及 UP 主契约用例通过，原失败的游客用例增加了全部请求与资料上下文检查。
+- **待办**　按已有刷新轮换和下播截止规则修复直播分页测试。尚未真机验收。
+
+### 本轮更新（2026-12-26：第七轮 01 保留响应截止时间，Build 1237）
+- **分支与提交**　`main`，基于 `c3b4ca7c` 的本地提交 `fix(cache): preserve response deadlines across cache tiers`，未推送。
+- **已完成**　磁盘和内存命中传递原始期限，转存使用解码后剩余时长并受当前策略上限约束。
+- **已验证**　iPhone Duo（iOS 27.1）实跑，内存、磁盘与启动接口优化 18/18 通过。新增用例覆盖第 299 秒转存、第 300 秒边界、第 301 秒和第 3601 秒过期。
+- **待办**　核查游客空间身份与其他契约异常。尚未真机验收。
+
+### 本轮更新（2026-12-26：iPhone Duo 模拟器第 2～6 轮回归验证，Build 1236）
+- **分支与提交**　`main`，基于 `863c4879` 的本地文档提交 `docs: record iPhone Duo simulator regression results for Build 1236`，未推送。未改动源码，构建号维持 `1236`。
+- **已验证**　经用户授权在本地 `iPhone Duo`（iOS 27.1，UDID `04780036-FD65-4893-BEC1-1401DD821C06`，`-parallel-testing-enabled NO`）执行第 2～6 轮全部 31 套优先单元测试：
+  - 第六轮 11 套核心套件（`DiskCacheEvictionTests` 9/9、`VideoRangeCacheCancellationTests` 4/4、`VideoRangeCacheOptimizationTests` 4/4、`VideoRangeSharedFetchTests` 12/12、`LocalHLSCacheCancellationTests` 2/2、`LiveHLSLocalPrefetchProxyTests` 8/8、`HLSPlaybackTransferSchedulerTests` 24/24、`RemoteImageCDNFailoverTests` 13/13、`ResourceLoadingServicesTests` 36/36、`ResourceLoadingExperimentTests` 27/27、`BiliAPIClientPlaybackWebPageTests` 2/2）：**141/141 全部通过**（0 失败，3.17 秒）。
+  - 第 2～5 轮其余 19 套套件（`AccountMessageModelsTests` 31、`AdaptiveLayoutAndPlayerIdentityTests` 41、`BiliAPIClientPlaybackStartupRaceTests` 4、`CloudHistoryStartupGateTests` 7、`CommentPhaseThreeEnhancementTests` 23、`CommentPhaseTwoEnhancementTests` 13、`DailyPicksTests` 38、`HomeFeedNativeCollectionViewTests` 9、`LiveRoomPlaybackLifecycleTests` 11、`PhaseNineCommentRenderingAndTableOptimizationTests` 20、`PlaybackCDNRoutingAndThroughputTests` 11、`PlaybackCDNSettingsProbeTests` 10、`PlaybackCDNStickyRecommendationTests` 7、`RenderSnapshotObserverTests` 3、`SponsorBlockRecoveryTests` 3、`SponsorBlockSegmentCacheTests` 2、`VideoDefaultQualitySelectionTests` 40、`VideoDetailTripleFavoriteSyncTests` 6、`VideoStartupP0OptimizationTests` 52）：**331/331 全部通过**（0 失败）。
+  - `BiliAPIClientRequestContractTests`：第五轮新增的 2 条首页补全用例均通过（合计 176 项通过）；另检出 8 项早于第一轮优化的存量夹具/契约漂移（`testCommentDialogPropagatesAPIError` gRPC 回退双请求、`testStartupRaceWaitsForWBIFailureBeforeReturningWebpageFallback` WBI `-352` 重试双请求、`testStartupPlayableFallbackDeadlineReturnsRaceCandidateWithoutCancellingSharedStage` Build 1121 PlayURL 短路、3 条 `LiveViewModel` 旧分页用例、1 条 `UploaderViewModel` 游客态用例与 1 条 PGC 骨架高度差 7 pt），与第 1～6 轮优化无关；另观测到该批次全部用例结束后 `xcodebuild` 写结果收尾阶段存在挂起现象（已及时中止）。
+- **待办**　Build `1236` 尚未安装至真机 `RCe2027` 验收；后续可在第七轮顺手治理上述 8 条历史契约用例与存量 Swift 6 并发告警。
+
+### 本轮更新（2026-12-26：第六轮汇总与第七轮计划，Build 1236）
+- **分支与提交**　`main`，基于 `7e510227` 的本地提交 `docs: record Build 1236 Release build and sixth-round optimization summary`，未推送。
+- **已完成**　补齐 Codex 第六轮计划第 3 项（分片缓存/共享构建/直播预取/本地代理注册表/流式取消与记账，提交 `293ffe54`～`7e510227`），并在 [CODE_OPTIMIZATION_PLAN.md](CODE_OPTIMIZATION_PLAN.md) 汇总 `d3d50111` 至 `7e510227` 共 13 项第六轮提交与第七轮后续计划。
+- **已验证**　通用 iOS 模拟器 arm64 Debug 测试目标编译与 Release 构建全部成功（Build `1236`，核心改动文件 0 警告）；Mac 独立校验累计 63 项（47 项 + 本轮新增 16 项及 1,000 轮取消循环）全部通过。
+- **待办**　默认 `iPhone 18 Pro Max`（iOS 27.0）模拟器缺失（仅存在 `iPhone Duo`），未擅自切换模拟器运行 XCTest；待授权模拟器补跑第 2～6 轮测试套件并按 `make device-install` 进行真机 `RCe2027` 集中验收，随后推进第七轮存量 Swift 6 并发告警收敛。
+
+### 本轮更新（2026-12-26：第六轮 13 流式分片取消与记账，Build 1236）
+- **分支与提交**　`main`，基于 `9022b894` 的本地提交 `fix(hls): preserve cancellation and delivered-byte accounting in range streaming`，未推送。
+- **已完成**　`HLSRemoteRangeStreaming` 统一取消判断 `isCancellationError`（含包装后的 `HLSBridgeRemoteFailure(.cancelled)`），`fetchSingleParallelPiece` 取消时立即终止不重试也不误记 `stalledURLs`；提取 `flushPendingChunk` 在写回 `sink` 后先记账清缓冲再追加缓存，消除 `streamResilient`、`finishTransportCandidate`、`finishCandidate` 和 `streamParallel` 缓存写入失败二次发送字节的风险，并阻止取消路径在中断期多余刷新缓冲。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功（`HLSRemoteRangeStreaming.swift` 与新增测试 0 警告）；Mac 运行取消识别与已发送字节记账自检 3/3 通过。
+- **待办**　执行 Release 构建并汇总第六轮全部结果。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第六轮 12 代理活跃请求注册表，Build 1235）
+- **分支与提交**　`main`，基于 `6cbd78e6` 的本地提交 `fix(hls): reserve active proxy requests before launch to avoid registry leaks and missed cancels`，未推送。
+- **已完成**　`LocalHLSProxyServer` 活跃请求跟踪改为先预留后挂载的 `HLSActiveRequestRegistry`，移除会永久累积已取消请求 ID 的 `finishedBeforeRegister`，并拦截启动到注册窗口内的漏取消与快速完成残留。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功（改动代码及新增测试 0 新增警告）；Mac 运行独立注册表校验 4/4 及 1000 轮注册-取消-完成循环零泄漏通过。
+- **待办**　继续处理 `HLSRemoteRangeStreaming` 取消识别与已发送字节记账，随后执行 Release 构建并汇总第六轮。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第六轮 11 直播预取代次隔离，Build 1233）
+- **分支与提交**　`main`，基于 `12c8a714` 的本地提交 `fix(live): ignore stale prefetch completions after invalidation`，未推送。
+- **已完成**　`LiveHLSSegmentPrefetchStore` 增加代次计数，`invalidateAll()` 递增代次后忽略上一代迟到的预取回调与在途 `fetchOrJoin` 回写，防止误扣新代次并发槽位或将失效分片重新写入缓存。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功（改动代码及新增测试 0 新增警告）；Mac 运行提取的预取存储自检 2/2 通过（旧预取完成不扣减新并发配额且不回写、在途 `fetchOrJoin` 失效后不回填缓存）。
+- **待办**　继续处理 `LocalHLSProxyServer` 活跃请求注册表泄漏与预注册取消竞争。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第六轮 10 HLS 共享构建归属，Build 1232）
+- **分支与提交**　`main`，基于 `293ffe54` 的本地提交 `fix(hls): guard pending build ownership against joiner cancellation and invalidation`，未推送。
+- **已完成**　`HLSRenditionCache` 与 `HLSBridgeRoutePlanCache` 加入等待者自身取消与构建身份校验：单个等待者取消不再清掉仍在运行的共享任务，`removeAll` 后迟到的旧构建/救援构建不再覆盖替代构建或回写失效缓存及 `syncMirror`。新增 `LocalHLSCacheCancellationTests`。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功（改动文件 0 警告）；Mac 提取生产 `HLSCachePendingWaiter` 与归属状态机运行 3/3 场景通过（等待者取消保留共享任务、失活后旧构建不污染替代项与同步镜像、真实构建失败正常清理重试）。
+- **待办**　继续处理直播 `LiveHLSSegmentPrefetchStore` 失效代次隔离。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第六轮 09 视频分片磁盘缓存，Build 1229）
+- **分支与提交**　`main`，基于 `e99e2328` 的本地提交 `fix(cache): share disk index and directory purge recovery in VideoRangeCache`，未推送。
+- **已完成**　`VideoRangeCache` 接入共享 `DiskCacheFileIndex` 与 `DiskCacheDirectory`，统一 Date 淘汰时钟、补齐备份排除与目录被清后的索引重建、缺失文件读取改由串行 I/O 队列复核，合并同步/异步淘汰循环。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功（改动文件 0 警告）；Mac 链接生产 `DiskCacheFileIndex` 运行目录清除恢复、重开访问保护、队列挂起替换不误删及前缀清理 4/4 通过。
+- **待办**　继续处理 `LocalHLSCaches` 共享构建取消归属。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第六轮 08 图片请求取消，Build 1228）
+- **分支与提交**　`main`，基于 `90d84b8f` 的本地提交 `perf(images): remove cancelled waiters in place and skip prefetch scans`，未推送。
+- **已完成**　原地移除图片等待者，仅在可见请求取消时检查是否降级为预取，保留末位取消和迟到结果过滤。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 提取生产等待逻辑配合替身传输，300 组重叠请求及 300 组末位取消通过，独立测试包 47 项通过。
+- **待办**　执行 Release 构建并整理第六轮结果。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第六轮 07 缓存目录恢复，Build 1227）
+- **分支与提交**　`main`，基于 `8d8596fb` 的本地提交 `fix(cache): recover image and response writes after directory purge`，未推送。
+- **已完成**　两类缓存共享目录准备逻辑，目录被清除后重建并重试一次，清掉失效索引，避免启动期迟到的读取重新登记已清理的文件。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 删除真实临时目录，两项新增测试修复前共五处失败，修复后连同其余五项磁盘测试全部通过。
+- **待办**　优化共享图片请求的取消路径。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第六轮 06 接口缓存过期清理，Build 1226）
+- **分支与提交**　`main`，基于 `71464c16` 的本地提交 `fix(cache): recheck expired responses on the serial writer queue`，未推送。
+- **已完成**　接口缓存把过期、截断和文件缺失的清理放在串行写入队列上复核，保留刚写回的有效响应，临时读取异常不触发删除。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 挂起写入队列复现旧读误删新写，修复前读取和占用两处失败，修复后五项磁盘测试全部通过。
+- **待办**　检查外部清理目录后两类缓存能否恢复写入。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第六轮 05 磁盘缓存淘汰时钟，Build 1225）
+- **分支与提交**　`main`，基于 `c6ae2aa5` 的本地提交 `fix(cache): use one time base for persisted and live cache entries`，未推送。
+- **已完成**　图片和接口磁盘缓存共用文件索引，读取、写入、启动扫描统一按 Date 排序，保留容量和过期策略。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 提取两份生产缓存做真实目录读写，重启用例修复前两项共三处失败，修复后与启动并发合并、原有 SWR 用例共四项通过。
+- **待办**　继续检查过期文件与新写入的时序。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第六轮 04 图片强制刷新，Build 1224）
+- **分支与提交**　`main`，基于 `58a646e2` 的本地提交 `fix(images): transfer pending waiters when forced reload replaces a read`，未推送。
+- **已完成**　强刷替换普通读取时转交全部等待者并继承可见优先级，并发强刷共用任务，取消后不再提交解码后的磁盘写入。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 提取等待者注册和取消方法，以模拟传输执行 100 轮，三方重叠、迟到完成和单独取消均按预期结束。URLProtocol 图片回归用例已编译。
+- **待办**　待 UIKit 实际解码与网络切换联测。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第六轮 03 合并请求等待者，Build 1222）
+- **分支与提交**　`main`，基于 `dfca5f54` 的本地提交 `perf(network): update shared request waiters in place`，未推送。
+- **已完成**　等待者就地增删，新增只提升优先级，取消时避免创建中间数组。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 提取调度器与三项测试通过，覆盖共享、三级优先级、中间取消及末位取消。
+- **待办**　待整应用并发请求验证。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第六轮 02 JSON 对象边界，Build 1221）
+- **分支与提交**　`main`，基于 `d3d50111` 的本地提交 `fix(network): share byte-level JSON boundaries across streaming and full pages`，未推送。
+- **已完成**　两种解析共用字节状态机，修复引号后紧跟 Unicode 组合符导致误截断，去掉流式 subdata 拷贝。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 六项解析测试通过，含分块、组合符、转义、嵌套和截断。96021 字节样本整页提取约 1.08 毫秒降到 0.20 毫秒。
+- **待办**　待真实网页回退测试。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第六轮 01 分块标记查找，Build 1220）
+- **分支与提交**　`main`，基于 `a589de98` 的本地提交 `perf(network): use Data range search for streaming play info markers`，未推送。
+- **已完成**　整页和流式解析共享标记顺序，保留跨块重叠区，使用 Data 范围查找。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 四项流式测试通过，含三种标记每个字节分割点。510057 字节样本分 16 KiB 块，15 次平均约 2.2 毫秒降为 0.28 毫秒。
+- **待办**　下一步统一 JSON 边界判断。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第五轮汇总与第六轮计划，Build 1219）
+- **分支与提交**　`main`，基于 `7a667932` 的本地提交 `docs: record Build 1219 verification and parser benchmarks to pursue`，未推送。
+- **已完成**　记录 e24abfe4 至 7a667932 十项提交以及分块解析验证方案。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Release 构建成功，Mac 临时包累计 31 项检查通过，八处几何回调目标警告没有再出现。
+- **待办**　下一轮核对分块标记和 JSON 边界。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第五轮 10 JSON 编解码器，Build 1219）
+- **分支与提交**　`main`，基于 `622435ec` 的本地提交 `refactor(network): remove unnecessary unsafe shared coder declarations`，未推送。
+- **已完成**　共享 JSON 编解码器使用不可变静态实例与系统默认键策略，去掉不必要的 unsafe 标注和转发属性。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 500 次并发往返和实例复用通过，临时包合计 31 项检查通过。
+- **待办**　待运行完整网络响应契约测试。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第五轮 09 动态快照订阅，Build 1218）
+- **分支与提交**　`main`，基于 `c52b68f5` 的本地提交 `refactor(dynamic): share snapshot observation while retaining refresh delay`，未推送。
+- **已完成**　复用快照观察器，保留原有切换前取消和 16 毫秒延迟，释放订阅时自动取消待执行任务。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 直接执行三个观察器用例通过，替换后只有新模型末次状态发布。旧逻辑已有取消，未认定存在串页。
+- **待办**　待设备切换动态分组和快速滑动。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第五轮 08 页面快照订阅，Build 1217）
+- **分支与提交**　`main`，基于 `02b80131` 的本地提交 `perf(ui): coalesce render snapshot changes in shared Combine observer`，未推送。
+- **已完成**　搜索、我的、直播列表和直播间共用快照观察器，同一轮同步发布只比较一次，订阅和排队任务均弱引用模型。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 直接运行观察器与两个新增用例通过，覆盖无关变更、同步合并、释放和取消。
+- **待办**　测试弱引用声明有一条可改为常量的提示，下一项处理。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第五轮 07 纯值隔离边界，Build 1216）
+- **分支与提交**　`main`，基于 `599d5ce0` 的本地提交 `fix(concurrency): keep playback metrics and strategy values nonisolated`，未推送。
+- **已完成**　三组纯常量和枚举显式标为非隔离，避免系统布局与后台取流访问主线程隔离值。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，重新编译后抓取策略相等性、骨架尺寸和详情间距的目标警告消除。
+- **待办**　待回归启动取流与详情布局。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第五轮 06 推荐快照保存，Build 1215）
+- **分支与提交**　`main`，基于 `cde5f63e` 的本地提交 `fix(home): persist metadata delivered through incremental batches`，未推送。
+- **已完成**　记录分批合并实际变更的 ID，完成后统一保存和预取，避免末次重复合并得到空集合导致漏存。增加快照写入断言。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 延迟请求实验修复前写入 0 次，修复后写入 1 次，取消旧请求仍未污染替代请求。
+- **待办**　待真实首页恢复及网络分批测试。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第五轮 05 推荐补全取消隔离，Build 1214）
+- **分支与提交**　`main`，基于 `448998d4` 的本地提交 `fix(home): prevent stale hydration tasks from releasing replacement batches`，未推送。
+- **已完成**　批次使用 UUID，分批、最终写回及清理前均校验归属，移除重复主线程跳转和未使用的来源读取。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 提取生产调度逻辑，延迟旧请求到替代请求注册后才返回，未覆盖新数据或释放相同视频的预留。
+- **待办**　分批已经更新界面时最终快照仍可能漏存，下一项处理。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第五轮 04 详情工具栏几何隔离，Build 1213）
+- **分支与提交**　`main`，基于 `82cbfbdc` 的本地提交 `refactor(layout): isolate detail toolbar geometry from window access`，未推送。
+- **已完成**　主线程取窗口尺寸和竖栏属性，测量闭包只接收值。保留 96 点容差与根 TabBar 现有控制。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 提取几何函数验证 96 和 97 点边界、本地及窗口竖栏。工具栏两条跨隔离警告消除。
+- **待办**　待横屏与分栏过渡检查。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第五轮 03 分页窗口，Build 1212）
+- **分支与提交**　`main`，基于 `81978998` 的本地提交 `perf(feeds): restrict pagination checks to the trailing window`，未推送。
+- **已完成**　七处列表只查询最后四或六项。首页移除只有测试使用的触发器，直接验证原生列表与视图模型实际使用的窗口，拒绝越界索引。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 5454 组新旧 ID 判断及全部合法索引一致，六条旧触发器隔离警告消除。
+- **待办**　待快滑、重复页和切换筛选联测。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第五轮 02 同步布局复用，Build 1211）
+- **分支与提交**　`main`，基于 `e24abfe4` 的本地提交 `refactor(layout): reuse one window snapshot per feed measurement`，未推送。
+- **已完成**　五处同步布局由两次查找窗口改为一次，删除五个旧几何入口，保留独立宽度与边距算法。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，重新执行 6912 组视口计算结果一致，旧代理入口无剩余引用。
+- **待办**　待设备验证加载骨架、搜索和动态页面。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第五轮 01 视口测量隔离，Build 1210）
+- **分支与提交**　`main`，基于 `54ae2666` 的本地提交 `refactor(layout): resolve shared viewport metrics on the main actor`，未推送。
+- **已完成**　八处几何回调只采集尺寸和安全区，窗口读取移至主线程，共用网格、内容和滚动边距算法。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，八处回调的几何跨隔离警告从 32 条降至 0；Mac 对照 6912 组几何输入，结果一致。
+- **待办**　待横竖屏、Duo 内外屏和 iPad 分栏验收。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第四轮汇总与第五轮计划，Build 1209）
+- **分支与提交**　`main`，基于 `59ab5998` 的本地提交 `docs: record comment tree and CDN checks for Build 1209`，未推送。
+- **已完成**　记录 d93a6cd0 至 59ab5998 七个检查点及第五轮的并发警告处理顺序。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Release 构建成功，Mac 测速策略、树遍历、延迟写回及自定义 Host 检查通过。
+- **待办**　第五轮处理视口计算的主线程隔离。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第四轮 07 测速上下文隔离，Build 1209）
+- **分支与提交**　`main`，基于 `8421b479` 的本地提交 `fix(cdn): discard stale probes after host or network changes`，未推送。
+- **已完成**　自动和手动测速按网络、地址族和自定义 Host 校验，缓存键格式不变。移除设置页的缓存副本，过期任务只清理自己的状态。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 提取自动刷新函数，模拟延迟返回，切换 Host、切换网络和取消均无写回，重试写入一次。
+- **待办**　待设置页面切换协议、网络及 Host 联测。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第四轮 06 自定义 CDN 表单，Build 1208）
+- **分支与提交**　`main`，基于 `b275a9a9` 的本地提交 `refactor(settings): share CDN host editing and validation`，未推送。
+- **已完成**　两个设置页共用输入、校验和保存逻辑，保留各自文案。非法输入不覆盖有效配置，清空不改变所选线路。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 提取规范化及保存方法，使用独立 UserDefaults 和简化存储验证有效地址、非法输入与清除。
+- **待办**　待检查表单键盘提交及按钮交互。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第四轮 05 测速结果合并，Build 1207）
+- **分支与提交**　`main`，基于 `750ddde2` 的本地提交 `refactor(cdn): share ranked result merging across probes and settings`，未推送。
+- **已完成**　实时推荐、局部测速与吞吐复测共用合并逻辑，保留未测线路，重复记录取最新样本。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 提取的 12 项 CDN 测试通过，包含旧缓存与新样本同时重复的场景。
+- **待办**　待设置页部分测速、全量测速切换。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第四轮 04 混合测速排序，Build 1206）
+- **分支与提交**　`main`，基于 `25cb9867` 的本地提交 `fix(cdn): make mixed probe ranking independent of completion order`，未推送。
+- **已完成**　混合测速中未测带宽不加分，单项得分取整到毫秒后再比较，延时相同按线路键排序，保留限速降级。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 修复前六种顺序产生三个首选，修复后首选均为 hw；提取的 11 项测速策略与调度测试通过。
+- **待办**　待验证真实网络推荐与手动选择。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第四轮 03 测速取消，Build 1205）
+- **分支与提交**　`main`，基于 `b4b58182` 的本地提交 `fix(cdn): stop scheduling probes and publishing progress after cancellation`，未推送。
+- **已完成**　合并延时与自适应测速的首阶段，已取消的任务不再发起首批探测，停止后忽略剩余回调。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 用真实调度函数和模拟操作对照，预取消时启动数 5 降到 0，首次回调取消时回调数 5 降到 1，正常 15 项均返回。
+- **待办**　待设置页停止与重启验证。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第四轮 02 回复树遍历，Build 1204）
+- **分支与提交**　`main`，基于 `d93a6cd0` 的本地提交 `perf(comments): avoid recursive traversal and copying visited replies`，未推送。
+- **已完成**　显式栈遍历可见回复与隐藏后代，共用访问集合，保留顺序、孤立回复和环保护。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 简化模型 1000 组新旧结果一致，万层展开折叠、环与并列分支通过。3000 个折叠分支单次约 34.2 毫秒降至 1.4 毫秒。
+- **待办**　待真实页面长列表性能验证。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第四轮 01 楼中楼重复回复，Build 1203）
+- **分支与提交**　`main`，基于 `1ae310fd` 的本地提交 `fix(comments): keep first display for overlapping reply pages`，未推送。
+- **已完成**　树形回复索引与平铺、树构造统一保留首项，复用现有 UIKit 测试覆盖重复页。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 简化回复模型验证首项显示和 101、102、101 输出两行，推荐入口已有 BVID 去重，未修改。
+- **待办**　待验收折叠、父评论定位及图文展示。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第三轮汇总与第四轮计划，Build 1202）
+- **分支与提交**　`main`，基于 `8faf105a` 的本地提交 `docs: record Build 1202 verification and comment tree follow-up`，未推送。
+- **已完成**　汇总 cc6ebb78 至 8faf105a 十项独立提交，增加第四轮排查顺序。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Release 构建通过，Mac 独立检查 15 项通过，含 URLProtocol 主备切换与缓存测试。
+- **待办**　下一步处理回复树的重复 ID 与折叠开销。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第三轮 10 空降助手重试决策，Build 1202）
+- **分支与提交**　`main`，基于 `f702057f` 的本地提交 `refactor(sponsorblock): centralize retry and failover decisions`，未推送。
+- **已完成**　用单一决策代替两组布尔标记，保持单服务三次、多服务各两次上限和 502 特例。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 三项策略用例通过，覆盖取消、超时、客户端错误、解码失败、502 及 503。
+- **待办**　待 URLProtocol 端到端测试。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第三轮 09 播放竞速候选评分，Build 1201）
+- **分支与提交**　`main`，基于 `7695ba38` 的本地提交 `perf(playback): score each fallback once per startup race`，未推送。
+- **已完成**　直接胜出跳过候选评分，回退结果只记录一次清晰度，统一非渐进式可播放判断。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 使用简化媒体模型对照新旧选择算法的 1024 对结果，胜出和交叉验证一致，每对只做两次候选评分。
+- **待办**　待真实 DASH 流和首帧测试。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第三轮 08 跳过区间数值边界，Build 1200）
+- **分支与提交**　`main`，基于 `af0d4d66` 的本地提交 `fix(sponsorblock): discard unsafe segment bounds before deduplication`，未推送。
+- **已完成**　用安全整数转换和结构化键去重，异常时间不会抢占合法区间的 UUID。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 运行提取的合并测试通过，覆盖极大正负值、无穷和同 ID 合法区间。
+- **待办**　待用真实视频检查跳过结果。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第三轮 07 私信消息序号去重，Build 1199）
+- **分支与提交**　`main`，基于 `932395db` 的本地提交 `fix(messages): preserve withdrawals when merging duplicate sequences`，未推送。
+- **已完成**　解码与增量刷新共用按序号合并，保留撤回状态和升序游标，普通重复项取最后一条。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 提取合并方法，覆盖两种撤回顺序及十种分页组合。
+- **待办**　待验证私信解码、已读回执和上拉分页。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第三轮 06 收藏夹同步确认，Build 1198）
+- **分支与提交**　`main`，基于 `79ae6204` 的本地提交 `fix(favorites): handle repeated folders during mutation confirmation`，未推送。
+- **已完成**　移除收藏夹临时字典，逐项确认重复 ID 的操作状态，缺失项仍按部分响应处理。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 提取生产确认方法及新测试通过，覆盖一致、冲突、缺失和无关项。
+- **待办**　待连测收藏后刷新。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第三轮 05 播放清晰度去重，Build 1197）
+- **分支与提交**　`main`，基于 `593cd79e` 的本地提交 `fix(playback): tolerate repeated quality labels in API responses`，未推送。
+- **已完成**　播放列表和元数据合并共用清晰度映射，重复标签保留首项，主响应优先。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 提取映射与合并方法验证重复、错位长度和优先级通过。
+- **待办**　待验证完整播放列表展示。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第三轮 04 播放竞速与取消，Build 1196）
+- **分支与提交**　`main`，基于 `e62e4e7c` 的本地提交 `fix(playback): stop waiting on the diagnostic timer after route exhaustion`，未推送。
+- **已完成**　直接竞速的所有路由耗尽后取消诊断任务，避免阻塞后备请求。保留原超时、交错发起和胜出规则。调用方取消时抛出 CancellationError。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 对照提取并简化的任务组，模拟 180ms 预算下单路全失败约 188→2 ms，双路全失败约 187→14 ms；延迟返回的第二路仍可胜出。仅为调度实验，非首帧数据。
+- **待办**　继续处理重复清晰度元数据。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第三轮 03 赞助片段缓存，Build 1195）
+- **分支与提交**　`main`，基于 `8aa8d508` 的本地提交 `fix(sponsorblock): evict one expiring entry instead of clearing the cache`，未推送。
+- **已完成**　更新已有键时保留其他条目，仅在插入新键且满容量时淘汰最早过期的一条。保持 64 条上限及 30/300 秒有效期。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Mac 提取实际类和测试运行，修复前更新只剩 1 条、插入后旧条目全失；修复后 2/2 通过。
+- **待办**　继续排查播放竞速等待。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第三轮 02 弹幕与独立服务拆分，Build 1194）
+- **分支与提交**　`main`，基于 `cc6ebb78` 的本地提交 `refactor(services): separate protobuf, playlist and SponsorBlock from danmaku`，未推送。
+- **已完成**　从 DanmakuService 迁出协议基础类型、听视频编解码、赞助片段模型、远程服务及本地检测。未放宽访问权限。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，除空行、import 和 MARK 外，2487 行代码按原顺序一致。提取真实分类与合并函数，Mac XCTest 验证分类、重叠优先级和置信度过滤。
+- **待办**　继续处理片段缓存容量问题。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第三轮 01 HLS 续传缓冲区，Build 1193）
+- **分支与提交**　`main`，基于 `d4edcd86` 的本地提交 `refactor(hls): share byte accounting and flushing across resumed streams`，未推送。
+- **已完成**　两种竞速续传路径共享裁剪、写入、计数和缓存清理。已投递字节不因缓存追加失败而再次发送。保留各自超时与 CDN 选择。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，在临时 Swift 包中提取实际缓冲、缓存、剩余范围及测试代码，Mac XCTest 2/2 通过，覆盖截断续传、尾块、超量、取消和本地写入失败。未模拟磁盘写满。
+- **待办**　继续分离弹幕和赞助片段职责。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第二轮代码合并与编译验证，Build 1192）
+- **分支与提交**　`main`，基于 `857f89ea` 的本地提交 `docs: record second-round refactoring and Build 1192 verification`，未推送。
+- **已完成**　五项本地提交 b6732560、7f1932aa、b9fda01f、397a5760、857f89ea。生产源码净减 377 行，新增测试 91 行。详见[代码优化计划](CODE_OPTIMIZATION_PLAN.md)。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，Release 构建通过。Mac Swift 几何对照 924 组一致，另核对续播、选流与菜单代码。
+- **待办**　默认模拟器缺失，第一轮 Duo 授权限当轮，第二轮运行验证待授权。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第二轮 05 每日精选排名，Build 1192）
+- **分支与提交**　`main`，基于 `397a5760` 的本地提交 `refactor(daily-picks): share ranked owner card across profile and report`，未推送。
+- **已完成**　偏好页和周报复用排名卡片，分别保留关闭容器与打开 UP 主空间的回调。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，抽取前逐行比对，仅标题、数据来源及关闭容器调用不同。
+- **待办**　待核验长名称、关注标识及两页点击跳转。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第二轮 04 首页和精选菜单，Build 1191）
+- **分支与提交**　`main`，基于 `b9fda01f` 的本地提交 `refactor(home): share native video menu and activity presenter`，未推送。
+- **已完成**　首页 UIKit 卡片与每日精选 SwiftUI 卡片共用菜单、屏蔽标题和系统分享，保留各自预览、手势与辅助功能。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，核对两个分享实现一致，补充缺少 UP 主和 aid、权限不足、忙碌时禁用及同步屏蔽选项测试。
+- **待办**　继续合并每日精选排名。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第二轮 03 选流与播放器创建，Build 1190）
+- **分支与提交**　`main`，基于 `7f1932aa` 的本地提交 `refactor(player): unify variant selection and player creation`，未推送。
+- **已完成**　复用选流、空结果清理、续播消费、预热和播放器创建流程。缓存快启仍同步完成，保留非零预算分支的等待和过期检查。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，静态检查选流与首帧后调度只有一份实现。
+- **待办**　继续合并首页菜单。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第二轮 02 本地续播判断，Build 1189）
+- **分支与提交**　`main`，基于 `b6732560` 的本地提交 `refactor(player): share local history decisions across startup paths`，未推送。
+- **已完成**　提取继续、重定向和查询云端三个结果，保留零等待与异步路径。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，对照原同步和异步本地处理代码一致，新增手选分集与服务端重定向两条路径的对照测试。
+- **待办**　继续合并选流。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第二轮 01 评论图片布局，Build 1188）
+- **分支与提交**　`main`，基于 `a1dcdfd4` 的本地提交 `refactor(comments): share mosaic geometry across rows and prefetch`，未推送。
+- **已完成**　共用容器和相对矩形，保留主列表和楼中楼单图宽度差异、预览全集和预取上限。
+- **已验证**　通用 iOS 模拟器 arm64 测试目标编译成功，另在 Mac 运行 Swift 对照脚本，924 组图片数量、比例、宽度组合与原布局一致。
+- **待办**　继续合并续播决策。未运行模拟器用例，尚未真机验收。
+
+### 本轮更新（2026-12-26：第一轮优化完成，Build 1186）
+- **分支与提交**　`main`，基于 `5f1f776d` 的本地提交 `docs: record first-round optimization and Build 1186 validation`，未推送。
+- **已完成**　检查点为评论预览 c7f22219、推荐预取 622a07e4、播放加载 5775886d、封面测试 5f1f776d。详见[优化计划](CODE_OPTIMIZATION_PLAN.md)。
+- **已验证**　经本轮授权使用 iPhone Duo（iOS 27.1）模拟器，Build 1186 Release 模拟器构建成功。Debug 15 套关联单元测试 242/242，详情横滑与全局返回 UI 测试 1/1 通过。未运行全仓测试。
+- **待办**　真机重点复核快速滚动、切集、切清晰度和历史续播，未测首帧或内存变化。第二轮尚未开始。尚未真机验收。
+
+### 本轮更新（2026-12-26：第一轮扩展回归，竖屏封面测试，Build 1186）
+- **分支与提交**　`main`，基于 `5775886d` 的本地提交 `test(portrait): compare cover geometry with AVFoundation aspect fit`，未推送。
+- **已完成**　预览层使用 resizeAspect。将 440 × 956 容器下错误的满高断言改为使用 AVMakeRect 独立核对 9:16 视频的宽高和位置。保留视频元数据优先与横屏上移断言，未改界面。
+- **已验证**　经本轮授权使用 iPhone Duo（iOS 27.1）模拟器，1186 共 15 套关联单元测试 242/242 通过，含竖屏续播 42 项。
+- **待办**　继续验证 Release 模拟器编译和详情横滑 UI。尚未真机验收。
+
+### 本轮更新（2026-12-26：第一轮 03 播放请求与续播，Build 1185）
+- **分支与提交**　`main`，基于 `622a07e4` 的本地提交 `fix(player): reject superseded playback loads and distinguish history redirects`，未推送。
+- **已完成**　用视频标识和加载代次校验异步结果，区分手动切集与历史重定向，校验缓存回退、重试、预热和迟到进度。将只组装字符串的 HLS 请求头方法标记为 nonisolated。
+- **已验证**　经本轮授权使用 iPhone Duo（iOS 27.1）模拟器，修复前复现手动切集误判及旧请求写回来源、300 秒进度。1185 五套播放测试共 77 项，重复三轮 231 次全过。1184 扩展回归发现竖屏封面测试的两处旧断言与等比适配不一致。
+- **待办**　预热等待目前固定为零，非零分支仅静态防护。待单独修正封面测试并复跑。尚未真机验收。
+
+### 本轮更新（2026-12-26：第一轮 02 相关推荐图片预取，Build 1181）
+- **分支与提交**　`main`，基于 `c7f22219` 的本地提交 `fix(detail): keep replacement image prefetch tasks registered`，未推送。
+- **已完成**　提取主线程预取任务表，每次注册独立标识，取消后旧任务仅能清理自己的条目，移除嵌套清理任务。
+- **已验证**　经本轮授权使用 iPhone Duo（iOS 27.1）模拟器，保留按 ID 清理时单项和全量取消共触发 6 处失败。修复后预取、详情菜单及横滑测试通过。
+- **待办**　继续验证播放请求，快速往返滚动待设备复核。尚未真机验收。
+
+### 本轮更新（2026-12-26：第一轮 01 评论预览测试，Build 1179）
+- **分支与提交**　`main`，基于 `7c453443` 的本地提交 `test(comments): verify preview deduplication and transport fallback separately`，未推送。
+- **已完成**　以隔离的访客会话、按路径记录的夹具和发布事件替代全局请求计数及定时等待，覆盖直达、回退、取消和重置。
+- **已验证**　经本轮授权使用 iPhone Duo（iOS 27.1）模拟器，1177 复现两处 2 ≠ 1 断言。1179 评论第三阶段 21 个测试连续三轮共 63 次通过。
+- **待办**　继续验证预取取消和播放时序。尚未真机验收。
+
+### 本轮更新（2026-12-26：代码优化计划，文档审查）
+- **分支与提交**　`main`，审查基线 `58a03f8b`，本地文档提交 `docs: prioritize code optimization and regression checks`，未推送。版本维持 2.2.4（1177）。
+- **已完成**　新增[代码优化计划](CODE_OPTIMIZATION_PLAN.md)，按测试可信度、异步任务生命周期和重复规则安排实施顺序。未修改产品代码。
+- **已核验**　静态统计 Git 跟踪文件、最近 100 个源码提交和重复片段，核对关键调用路径及文档链接。本轮未构建、未运行测试，未认定新的运行时故障。
+- **待办与设备状态**　先复核评论预览夹具、预取取消和播放等待后的状态写回，再合并重复规则。Build 1173～1177 仍待真机验收。
+
+### 本轮更新（2026-12-26：P5-B 2,600～2,840 行热点大文件无损模块化拆分——将 `HLSRemoteRangeStreaming`、`VideoDetailRelatedCollectionViewHost` 与 `CommentSharedPresentation` 拆解为 8 个 `<= 1,740` 行模块文件，Build 1177）
+- **分支与版本**：`main` 分支本地提交检查点（未推送远端）；全部 6 处目标配置同步为 `MARKETING_VERSION = 2.2.4`、`CURRENT_PROJECT_VERSION = 1177`。
+- **已实现改动**（8,188 行核心流媒体分片、详情相关推荐宿主与共享评论展示源码 1:1 零行为变更无损拆分，全仓最大单体文件上限从 `2,840` 行压降至 `2,579` 行，全仓不再有任何 `>= 2,600` 行单体文件）：
+  1. **`bili/Sources/Features/Player/HLSRemoteRangeStreaming.swift`（2,840 行 → 3 个文件，仅 7 处最小可见性放宽）**：
+     - `HLSBridgePoliciesAndMetrics.swift`（`665` 行）：故障分类/原因、拉取策略、启动与缓存指标、`HLSProxyFailureStore`、HTTP 请求/响应编解码与回环端点策略（0 处可见性放宽）；
+     - `HLSRemoteRangeTransportAndSession.swift`（`678` 行）：流式传输协议、首段流式预取通道、候选准备器、`HLSRemoteRangeStreamingSession`、`HLSRemoteRangeStreamHandler` 与 `VideoRangeStreamCacheCollector`；
+     - `HLSRemoteRangeStreaming.swift`（`1,505` 行）：`HLSRemoteRangeStreamer` 核心流式分片与竞速回退引擎。
+  2. **`bili/Sources/Features/VideoDetail/VideoDetailRelatedCollectionViewHost.swift`（2,705 行 → 2 个文件，仅 4 处最小可见性放宽）**：
+     - `VideoDetailDetailCollectionCells.swift`（`967` 行）：详情页上下文/环境/预载状态、摘要块布局策略、`VideoDetailDetailCollectionView` 与 5 个原生摘要/推荐/占位/状态 Cell；
+     - `VideoDetailRelatedCollectionViewHost.swift`（`1,740` 行）：`VideoDetailDetailCollectionViewHost` 及其完整预取、选区菜单与横滑滚动协调器。
+  3. **`bili/Sources/Features/VideoDetail/CommentSharedPresentation.swift`（2,643 行 → 3 个文件，仅 6 处最小可见性放宽）**：
+     - `CommentInteractionAndModeration.swift`（`981` 行）：评论环境键、头像/作者标识、长按菜单、点赞状态库与按钮、举报与审核上下文、`CommentActionCoordinator` 及自由复制/举报 Sheet；
+     - `CommentReplyTreeAndNavigation.swift`（`680` 行）：评论作者主页/对话导航容器、内联回复展开策略与预热器、评论树构建/协调器与翻译状态库；
+     - `CommentSharedPresentation.swift`（`986` 行）：富媒体元数据、可翻译正文、表情预览/分享卡片 Sheet、行距常量、徽章、通用行布局与末尾 `extension View` 对外入口。
+- **已验证结果**（共享 `Xcode-27` 缓存，Build `1177`）：
+  - **独立代码守恒脚本核验**：与拆分前 `HEAD` 逐行做非空/非 `import` 多重集合比对——归一化 17 处最小可见性后三个域均为 `missing=0, added=0`，业务逻辑 100% 字节级守恒；详情域 `toolbarVisibility(.hidden, for: .tabBar)` 维持 `0` 匹配。
+  - **Release 编译**（`iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`）：`** BUILD SUCCEEDED **`（0 error，0 条 `#MemberImportVisibility` 警告，8 个文件 0 新增 warning）。
+  - **Debug 单元测试**（经用户授权使用已启动的 `iPhone Duo` / `iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`，`-parallel-testing-enabled NO`）：17 套关联测试集 **16 套 100% 通过**（129/131 用例通过，0 新增回归）——`PhaseNineCommentRenderingAndTableOptimizationTests`（19/19）、`CommentPhaseTwoEnhancementTests`（12/12）、`VideoDetailTabSwipeNavigationTests`（12/12）、`VideoDetailCommentDeepLinkResolutionTests`（11/11）、`CommentPhaseOneEnhancementTests`（8/8）、`CommentTypographyTests`（7/7）、`HLSBridgeRemoteFailureTests`（6/6）、`PhaseTwelveHLSStreamingAndViewFanOutOptimizationTests`（6/6）、`HLSCDNNetworkIsolationTests`（5/5）、`VideoDetailOwnerMenuTests`（5/5）、`HLSProxyHTTPResponseBuilderTests`（4/4）、`HLSRemoteRangeResponseValidatorTests`（4/4）、`VideoDetailCommentAuthorIdentityTests`（4/4）、`HLSLoopbackEndpointPolicyTests`（3/3）、`VideoRangeCacheCancellationTests`（3/3）、`HLSProxyFailureStoreTests`（2/2）；`CommentPhaseThreeEnhancementTests`（18/20，仅历史上多次记录的 `testCommentReplyPreviewHydrationPolicyAndHydrator` gRPC 回退存量测试夹具漂移）。
+- **待后续推进与待设备验收**：
+  - 待后续推进：Build `1173`～`1177` 已连续完成 P4-A/B/C 与 P5-A/B 五轮重构，建议优先安装 Build `1177` 至真机 `RCe2027` 集中实测验收；
+  - 待设备验收：Build `1173`（P4-A）至 Build `1177`（P5-B）尚未安装至真机 `RCe2027` 实测。
+
+### 本轮更新（2026-12-26：P5-A 2,900～3,182 行热点大文件无损模块化拆分——将 `DanmakuSynchronizedLayerView`、`VideoDetailCommentThreadNativeTableViewHost` 与 `AppNativeSheetPresentation` 拆解为 9 个 `<= 1,672` 行模块文件，Build 1176）
+- **分支与版本**：`main` 分支本地提交检查点（未推送远端）；全部 6 处目标配置同步为 `MARKETING_VERSION = 2.2.4`、`CURRENT_PROJECT_VERSION = 1176`。
+- **已实现改动**（9,088 行核心弹幕层、楼中楼评论与原生 Sheet 源码 1:1 零行为变更无损拆分，全仓最大单体文件上限从 `3,182` 行压降至 `2,840` 行，2,900+ 行单体文件全仓清零）：
+  1. **`bili/Sources/Features/Player/DanmakuSynchronizedLayerView.swift`（3,182 行 → 3 个文件）**：
+     - `DanmakuGlyphCacheAndLaneAllocator.swift`（`417` 行）：弹幕渲染遥测快照、轨道分配器 `DanmakuSyncLaneAllocator`、子弹图层、字形光栅化策略与共享字形缓存；
+     - `DanmakuSynchronizedLayerView.swift`（`1,672` 行）：`DanmakuSynchronizedLayerView` 核心同步图层、时钟/显示同步、弹幕排布与预热调度；
+     - `DanmakuSynchronizedLayerView+SmartMaskAndDiagnostics.swift`（`1,106` 行）：智能人像防挡遮罩、布局重算、过滤收敛与诊断/缓存辅助扩展。
+  2. **`bili/Sources/Features/VideoDetail/VideoDetailCommentThreadNativeTableViewHost.swift`（2,999 行 → 3 个文件，0 处可见性放宽）**：
+     - `VideoDetailCommentThreadNativeLayoutAndCells.swift`（`1,091` 行）：楼中楼环境与行规格、确定性布局计算器 `VideoDetailCommentThreadLayoutCalculator` 及 6 个辅助原生 Cell；
+     - `VideoDetailCommentThreadItemNativeTableViewCell.swift`（`884` 行）：统一纯 UIKit 楼中楼评论/回复 Cell 及其交互与上下文菜单委托；
+     - `VideoDetailCommentThreadNativeTableViewHost.swift`（`1,030` 行）：`VideoDetailCommentThreadTableView` 与 `VideoDetailCommentThreadTableViewHost` 列表宿主与预取/抑图协调器。
+  3. **`bili/Sources/DesignSystem/AppNativeSheetPresentation.swift`（2,907 行 → 3 个文件，仅 6 处最小可见性放宽）**：
+     - `AppSheetSizingPolicy.swift`（`666` 行）：Sheet 类型/宽屏模式、`AppVideoSheetContext`、分栏/视频下方停靠规格与纯 `nonisolated` `AppSheetSizingPolicy`；
+     - `AppNativeSheetConfigurators.swift`（`1,123` 行）：全宽与双栏评论/播放器 UIKit Sheet 配置器、Duo 居中器及基础 Presentation 修饰器；
+     - `AppNativeSheetPresentation.swift`（`1,124` 行）：Sheet 顶栏 Chrome、外观同步、视频/评论自适应 Sheet 修饰器与 `extension View` 对外入口。
+- **已验证结果**（共享 `Xcode-27` 缓存，Build `1176`）：
+  - **独立代码守恒脚本核验**：与拆分前 `HEAD` 逐行做非空/非 `import` 多重集合比对——域 1 归一化最小可见性后 `missing=0, added=2`（仅类闭合与 `extension` 开启行）、域 2 `missing=0, added=0`（100% 字节级行守恒）、域 3 归一化 6 处最小可见性后 `missing=0, added=0`，业务逻辑 100% 守恒；DesignSystem 域 `toolbarVisibility(.hidden, for: .tabBar)` 维持 `0` 匹配。
+  - **Release 编译**（`iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`）：`** BUILD SUCCEEDED **`（0 error，0 条 `#MemberImportVisibility` 警告，9 个文件 0 新增 warning）。
+  - **Debug 单元测试**（经用户授权使用已启动的 `iPhone Duo` / `iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`，`-parallel-testing-enabled NO`）：14 套弹幕/楼中楼评论/Sheet 测试集 **131/131 全部通过**——`VideoFullscreenPresentationTests`（21/21）、`LiveDanmakuRenderStoreTests`（19/19）、`PhaseNineCommentRenderingAndTableOptimizationTests`（19/19）、`DanmakuSmartMaskAndMergeTests`（16/16）、`VideoDetailCommentDeepLinkResolutionTests`（11/11）、`CommentTypographyTests`（7/7）、`DanmakuSettingsTests`（7/7）、`DanmakuStabilityDiagnosticsTests`（6/6）、`PhaseTenImagePipelinePlayerAndDanmakuOptimizationTests`（6/6）、`AppleHIGPartThreePlayerAndSheetsTests`（5/5）、`SheetAppearanceAndTitleWrapTests`（5/5）、`DanmakuParserConcurrencyTests`（4/4）、`VideoDetailCommentAuthorIdentityTests`（4/4）、`PortraitCommentPresentationTests`（1/1）。
+- **待后续推进与待设备验收**：
+  - 待后续推进：可先安装 Build `1176` 至真机 `RCe2027` 集中验收 P4-A（详情/投屏宿主拆分）+ P4-B/C（全仓生产代码 `NSLock` 清零与并发治理）+ P5-A（弹幕层/楼中楼/Sheet 拆分）；
+  - 待设备验收：Build `1173`（P4-A）至 Build `1176`（P5-A）尚未安装至真机 `RCe2027` 实测。
+
+### 本轮更新（2026-12-26：P4-C 全仓生产代码 `NSLock` 清零与零散 `@unchecked Sendable` 收敛——将剩余 15 个文件的 16 处 `NSLock`、13 处 `@unchecked Sendable` 与 6 处 `nonisolated(unsafe)` 收敛至 `OSAllocatedUnfairLock<State>` + `Sendable`，Build 1175）
+- **分支与版本**：`main` 分支本地提交检查点（未推送远端）；全部 6 处目标配置同步为 `MARKETING_VERSION = 2.2.4`、`CURRENT_PROJECT_VERSION = 1175`。
+- **已实现改动**（结合 P4-B，全仓 `bili/Sources` 生产代码 `NSLock` 已由 31 处彻底清零至 **`0`** 处，仅 `#if DEBUG` 测试桩 `UITestFixtureRootView.swift` 保留 2 处）：
+  1. **日期格式化器与正则缓存去 `NSLock` 与 `nonisolated(unsafe)`（4 个文件）**：
+     - `ThemeAndFormatters.swift`（`BiliFormatters.CalendarState`）、`BiliCommentAndFilterModels.swift`（`compiledRegexCache`）、`AccountMessageService.swift`（`AccountMessageDateParsingCache`）、`AppUpdateService.swift`（`ISOFormatterState`）：全部迁至 `OSAllocatedUnfairLock`，共消除 4 处 `NSLock` 与 6 处 `nonisolated(unsafe)`。
+  2. **单次 Continuation 恢复闸门与共享分片拉取彻底强类型 `Sendable` 化（5 个文件）**：
+     - `DailyPicksViewModel.swift`（`DailyPicksSingleResumeBox`）、`LocalHLSBridge.swift`（`HLSContinuationResumeGate`）、`LocalHLSCaches.swift`（`PendingWaiterState`）、`BiliAPIClient.swift`（`PendingTaskWaiter`）：全部迁至 `OSAllocatedUnfairLock<State>` 且锁外 `resume`，升级为编译器校验 `: Sendable`；
+     - `VideoRangeCache.swift`：将 `VideoRangeFetchWaiter` 升级为值类型 `VideoRangeFetchWaiterEntry: Sendable`（保留 `.prepared`→`.finished`/`.cancelled` 语义且复用 `publishedResult` 零额外 `Data` 拷贝），`VideoRangeSharedFetch` 与 `VideoRangeFetchLease` 全部升级为编译器校验 `: Sendable`（消除 3 处 `@unchecked Sendable`）。
+  3. **持久化缓存、CDN 偏好与诊断追踪器去 `NSLock` 与锁外 I/O（6 个文件）**：
+     - `DailyPicksStore.swift`（`DailyPicksDiskStore`）：状态收敛进 `OSAllocatedUnfairLock<State>`，冷启动磁盘解码通过独立 `loadQueue.sync` 在锁外执行并校验 `stateRevision` 防竞态，落盘与编码在 `writeQueue` 锁外完成（两队列严格隔离零死锁）；
+     - `PlaybackCDNPreference.swift`（`PlaybackURLPreferenceStore`）：以 `isPersistScheduled` 原子消除双落盘任务竞态，首次加载不覆盖并发内存写，升级为 `: Sendable`；
+     - `BiliAPIClient+Comments.swift`（`PinnedLotteryDynamicVerdictCache`）、`DanmakuService.swift`（`SponsorBlockSegmentCache` + `SponsorBlockService`）、`PlaybackRecoveryTraceDiagnostics.swift`（`RecoveryTraceStore` + `RecoveryRangeScope`，日志与事件派发严格锁外执行）均升级为 `: Sendable`；
+     - `PerformanceAcceptanceSelfTest.swift`（`AcceptanceWriteTrackingUserDefaults`）改用 `OSAllocatedUnfairLock<Counts>`。
+- **已验证结果**（共享 `Xcode-27` 缓存，Build `1175`）：
+  - **全仓静态核验**：`bili/Sources` 生产代码 `NSLock` 计数 **`0`**（仅 `#if DEBUG` `UITestFixtureRootView.swift` 剩 2 处测试桩）；本轮 15 个文件消除 16 处 `NSLock`、13 处 `@unchecked Sendable` 与 6 处 `nonisolated(unsafe)`。
+  - **Release 编译**（`iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`）：`** BUILD SUCCEEDED **`（15 个修改文件 **0 error、0 新增 warning**）。
+  - **Debug 单元测试**（经用户授权使用已启动的 `iPhone Duo` / `iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`，`-parallel-testing-enabled NO`）：15 套覆盖全部修改模块的测试集 **188/188 全部通过**——`DailyPicksTests`（38/38）、`ResourceLoadingServicesTests`（34/34）、`AccountMessageModelsTests`（30/30）、`PlaybackRecoveryTraceDiagnosticsTests`（12/12）、`VideoRangeSharedFetchTests`（12/12）、`AppUpdateServiceTests`（9/9）、`PlaybackCDNRoutingAndThroughputTests`（9/9）、`PlaybackCDNStickyRecommendationTests`（7/7）、`VideoDetailNavigationLatencyReportFormatterTests`（7/7）、`PhaseFifteenRichTextCDNAPIAndFormatterOptimizationTests`（6/6）、`PhaseFourteenImageURLCacheCookieAndSponsorBlockOptimizationTests`（6/6）、`PlaybackCDNSettingsProbeTests`（6/6）、`PhaseElevenFormattersStartupAndHLSPipelineOptimizationTests`（5/5）、`VideoRangeCacheOptimizationTests`（4/4）、`VideoRangeCacheCancellationTests`（3/3）。
+- **待后续推进与待设备验收**：
+  - 待后续推进：可先安装 Build `1175` 至真机 `RCe2027` 集中验收 P4-A（3 → 9 视图宿主拆分）+ P4-B + P4-C（全仓生产代码 `NSLock` 清零与并发治理），或按需继续拆分剩余 2,700～3,182 行热点文件；
+  - 待设备验收：Build `1173`（P4-A）、Build `1174`（P4-B）与 Build `1175`（P4-C）尚未安装至真机 `RCe2027` 实测。
+
+### 本轮更新（2026-12-26：P4-B 并发手工锁与 `@unchecked Sendable` 热点治理——清零四大核心基础设施文件全部 15 处 `NSLock`，将 24 处类级 `@unchecked Sendable` 与 9 处 `nonisolated(unsafe)` 收敛为编译器校验的 `OSAllocatedUnfairLock<State>` + `Sendable`，Build 1174）
+- **分支与版本**：`main` 分支本地提交检查点（未推送远端）；全部 6 处目标配置同步为 `MARKETING_VERSION = 2.2.4`、`CURRENT_PROJECT_VERSION = 1174`。
+- **已实现改动**（四大核心流媒体/网络/环境/图片基础设施文件 `NSLock` `15 → 0`，类级 `@unchecked Sendable` `31 → 7`，`nonisolated(unsafe)` `11 → 2`）：
+  1. **`bili/Sources/Features/Player/HLSRemoteRangeStreaming.swift`**（`NSLock` `3 → 0`、`nonisolated(unsafe)` `1 → 0`、类级 `@unchecked Sendable` `11 → 3`）：
+     - `HLSProxyFailureStore`、`HLSStartupPrefetchedStream`、`HLSStartupPrefetchedStreamSlot`、`HLSStartupPrefetchedLegTransport`、`LegWatchdogState`、`HLSRemoteRangeStreamHandler`、`HLSRemoteRangeSessionTransportStream` 与 `VideoRangeStreamCacheCollector` 全部升级为编译器校验的 `Sendable`（并顺手消除 `LegWatchdogState` 约 30 条 Swift 6 MainActor 隔离警告）；
+     - **修复真实并发竞态隐患**：为此前标注 `@unchecked Sendable` 却无锁保护 `FileHandle`/`Data`/`isFinished` 的 `VideoRangeStreamCacheCollector` 补齐 `OSAllocatedUnfairLock<State>`，在 `finish()`/`cancel()` 中锁内原子转移句柄与完成态、锁外执行 `close()` 与临时文件清理；
+     - `HLSRemoteRangeStreamingSession`（`NSObject, URLSessionDataDelegate`）去除 `NSLock` 与 `URLSession!` 隐式解包，改为 `OSAllocatedUnfairLock<State>` 并在锁外执行 `task.resume/cancel`、`handler.complete` 与 `oldSession.finishTasksAndInvalidate()`。
+  2. **`bili/Sources/Utilities/ResourceLoadingServices.swift`**（`NSLock` `7 → 0`、类级 `@unchecked Sendable` `10 → 1`）：
+     - `BiliWebPagePlayInfoStreamingSession`、`BiliWebPagePlayInfoStreamHandler`、`CancellableSessionTaskBox`、`BiliNetworkTaskPriorityHandle`、`BiliPlaybackNetworkSessionPool`（session 工厂移至锁外调用）、`BiliAPIDecodedObjectCache`、`BiliAPIResponseDiskCache`、`BiliCommentFirstPageCache` 与 `ResourceLoadingDiagnostics` 全部升级为编译器校验 `Sendable`；
+     - `BiliWebPagePlayInfoStreamingDelegate` 与 `RetryAfterHTTPDateParser` 迁移为 `OSAllocatedUnfairLock`，彻底清零 `NSLock`；所有 `continuation.resume`、`task.cancel`、`task.priority` 写入均严格在锁外执行。
+  3. **`bili/Sources/Utilities/PlaybackEnvironment.swift`**（`NSLock` `3 → 0`、`nonisolated(unsafe)` `10 → 2`、类级 `@unchecked Sendable` `5 → 1`）：
+     - **`NetworkPathSnapshot`** 将此前由单把 `NSLock` 手工守卫的 8 个 `nonisolated(unsafe)` 散落属性整体收敛进 `OSAllocatedUnfairLock<State>`，并直接升级为编译器校验的 `nonisolated final class NetworkPathSnapshot: Sendable`；
+     - `StartupPlayURLRequestLease`、`CoalescedDiskPersistenceQueue`（保持串行 `DispatchQueue` FIFO 语义，锁内原子取出 `pendingWork` 并在锁外执行）与 `StageOneBaselineDiskHistoryBox`（全部磁盘读写在锁外执行）均升级为编译器校验 `Sendable`；
+     - `AppMemoryPressureMonitor` 迁移为 `OSAllocatedUnfairLock<State>`，锁外创建/启动 `DispatchSourceMemoryPressure` 并在竞态丢弃分支安全执行 `setEventHandler {}` + `cancel()` + `resume()`（防止释放 suspended DispatchSource 触发 trap）；`@MainActor` `RefreshRateManager` 的 `deinit` 句柄按预期保留。
+  4. **`bili/Sources/Utilities/RemoteImageServices.swift`**（`NSLock` `2 → 0`、类级 `@unchecked Sendable` `5 → 2`）：
+     - `RemoteImageDiagnosticsRuntime`、`RemoteImageCDNHealthMemory`（锁外读取 `isRecordingEnabled` 消除跨锁嵌套，改用 `@Sendable` 闭包消除 `WritableKeyPath` 警告）与 `RemoteImageFastDiskCache` 均升级为编译器校验 `Sendable`；仅保留持有 `NSCache` 与 `NSObjectProtocol` 的两处合理 `@unchecked Sendable`。
+  5. **新增定向并发压力回归单测**（`biliTests/VideoRangeCacheCancellationTests.swift`、`biliTests/ResourceLoadingServicesTests.swift`、`biliTests/RemoteImageCDNFailoverTests.swift`）：
+     - 覆盖 `VideoRangeStreamCacheCollector` 40 轮并发 `append`/`cancel`/`finish` 竞态与临时文件零泄漏、12 路并发字节守恒、`HLSProxyFailureStore`/`StartupPlayURLRequestLease`/`BiliNetworkTaskPriorityHandle`/`RemoteImageCDNHealthMemory` 并发一致性及 `CoalescedDiskPersistenceQueue` 合并写入顺序。
+- **已验证结果**（共享 `Xcode-27` 缓存，Build `1174`）：
+  - **Release 编译**（`iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`）：`** BUILD SUCCEEDED **`（4 个修改文件 **0 error、0 新增 warning**，并顺手清零 `LegWatchdogState` 与 `NetworkPathSnapshot` 全部既有并发警告）。
+  - **Debug 单元测试**（经用户授权使用已启动的 `iPhone Duo` / `iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`，`-parallel-testing-enabled NO`）：24 套关联测试类 **234/234 全部通过**——`ResourceLoadingServicesTests`（34/34）、`PlaybackStartupRequestSchedulingTests`（31/31）、`ResourceLoadingExperimentTests`（26/26）、`HLSPlaybackTransferSchedulerTests`（21/21）、`RemoteImageURLClarityTests`（17/17）、`RemoteImageCDNFailoverTests`（12/12）、`VideoRangeSharedFetchTests`（12/12）、`PlaybackRecoveryBaselineTests`（9/9）、`PlaybackRecoveryRangeTraceTests`（9/9）、`HLSBridgeRemoteFailureTests`（6/6）、`ImageLoadingPipelineOptimizationTests`（6/6）、`PhaseTwelveHLSStreamingAndViewFanOutOptimizationTests`（6/6）、`HLSCDNNetworkIsolationTests`（5/5）、`PhaseElevenFormattersStartupAndHLSPipelineOptimizationTests`（5/5）、`PlaybackRecoveryRangeTaskOwnershipTests`（5/5）、`RemoteImageScrollLoadSuppressionTests`（5/5）、`PlaybackNetworkSessionLifetimeTests`（4/4）、`VideoRangeCacheOptimizationTests`（4/4）、`HLSProxyHTTPResponseBuilderTests`（4/4）、`HLSRemoteRangeResponseValidatorTests`（4/4）、`VideoRangeCacheCancellationTests`（3/3）、`HLSLoopbackEndpointPolicyTests`（3/3）、`HLSProxyFailureStoreTests`（2/2）、`AppMemoryPressureTests`（1/1）。
+- **待后续推进与待设备验收**：
+  - 待后续推进：可先安装 Build `1174` 至真机 `RCe2027` 一并验收 P4-A（3 → 9 视图宿主拆分）与 P4-B（并发锁与 `Sendable` 治理），或继续清理全仓剩余 16 处零散 `NSLock` / 剩余 2,700～3,182 行热点文件；
+  - 待设备验收：Build `1173`（P4-A）与 Build `1174`（P4-B）尚未安装至真机 `RCe2027` 实测。
+
+### 本轮更新（2026-12-26：P4-A 次一批巨型视图宿主文件无损模块化拆分——将 `VideoDetailShellSurfaceHost`、`VideoDetailSwiftUIContainer` 与 `PlayerCastSheet` 三大 3,812～4,160 行单体文件按职责拆解为 9 个 `<= 1,997` 行模块文件，Build 1173）
+- **分支与版本**：`main` 分支本地提交检查点（未推送远端）；全部 6 处目标配置同步为 `MARKETING_VERSION = 2.2.4`、`CURRENT_PROJECT_VERSION = 1173`。
+- **已实现改动**（11,801 行核心视图宿主与投屏源码 1:1 零行为变更无损拆分，全仓最大单体文件上限从 `4,160` 行进一步压降至 `3,182` 行）：
+  1. **`bili/Sources/Features/VideoDetail/UIKitShell/VideoDetailShellSurfaceHost.swift`（4,160 行 → 3 个文件，仅 5 处最小跨文件可见性放宽）**：
+     - `PlayerSurfaceControllerAndStatusViews.swift`（`640` 行）：`DirectUIKitPlayerSurfaceHostView`、`PlayerSurfaceController`、全屏时钟/电量状态监控与 `UIView` 布局/动画辅助扩展；
+     - `VideoDetailShellSurfaceHost.swift`（`1,992` 行）：`VideoDetailShellSurfaceHost` 核心画面宿主、`PlayerSurfaceHosting` 与竖屏分页 `PortraitFeedPagingPresenting`；
+     - `VideoDetailShellPlayerOverlayViews.swift`（`1,538` 行）：`VideoDetailShellOverlaySnapshot`、`VideoDetailShellOverlayState`、`SurfaceOnlyPlayerOverlayRoot`、听视频封面层、纯 UIKit 发弹幕/更多菜单按钮与全屏状态栏。
+  2. **`bili/Sources/Features/VideoDetail/VideoDetailSwiftUIContainer.swift`（3,829 行 → 3 个文件，0 处可见性放宽）**：
+     - `VideoDetailRotationPolicies.swift`（`415` 行）：沉浸式导航栏/旋转合并/恢复策略、`PlaybackRotationCoordinator`、`GeometryProxy` 辅助与旋转帧率浮窗；
+     - `VideoDetailSwiftUIContainer.swift`（`1,997` 行）：`VideoDetailSwiftUIContainerModel`、竖屏流恢复遮罩、交互播放层与 `VideoDetailSwiftUIContainerViewController`；
+     - `VideoDetailRotationBridgeViewController.swift`（`1,427` 行）：折叠顶栏手势桥接与 `VideoDetailRotationBridgeViewController` 全套旋转/转场/手势委托。
+  3. **`bili/Sources/Features/Player/PlayerCastSheet.swift`（3,812 行 → 3 个文件，仅 6 处最小跨文件可见性放宽）**：
+     - `PlayerCastPolicies.swift`（`562` 行）：全部纯 `nonisolated` 可单测投屏路由、清晰度、本地会话、占位遮罩与控制台策略；
+     - `PlayerCastPresentationAndComponents.swift`（`1,451` 行）：全区域原生 AirPlay 触发器、音量条/弹性滑块、独立全屏投屏转场容器、`PlayerActiveCastPlaceholderOverlay` 与自适应玻璃/封面/本地播放隔离组件；
+     - `PlayerCastSheet.swift`（`1,809` 行）：`PlayerCastSheet` 主视图、清晰度菜单、设备选择/投屏中控制台/切设备状态页与底部操作栏。
+- **已验证结果**（共享 `Xcode-27` 缓存，Build `1173`）：
+  - **独立代码守恒脚本核验**：与拆分前 `HEAD` 逐行做非空/非 `import` 多重集合比对——域 1 `missing=5, added=5`（严格等于 5 处最小可见性放宽）、域 2 `missing=0, added=0`（100% 字节级行守恒）、域 3 `missing=6, added=6`（严格等于 6 处最小可见性放宽），业务逻辑 100% 守恒；详情域 `toolbarVisibility(.hidden, for: .tabBar)` 维持 `0` 匹配。
+  - **Release 编译**（`iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`）：`** BUILD SUCCEEDED **`（0 error，0 条 `#MemberImportVisibility` 警告）。
+  - **Debug 单元测试**（经用户授权使用已启动的 `iPhone Duo` / `iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`，`-parallel-testing-enabled NO`）：13 套详情页/旋转/播放器宿主与投屏测试集 **162/162 全部通过**——`AdaptiveLayoutAndPlayerIdentityTests`（39/39）、`PlayerDisplayLockAndCastingTests`（34/34）、`VideoDetailCompactPageSelectorTests`（16/16）、`PlayerSurfaceVerticalAdjustmentPolicyTests`（14/14）、`VideoDetailSubtitleStoreTests`（13/13）、`VideoDetailTabSwipeNavigationTests`（12/12）、`VideoDetailPlaybackDiagnosticsTests`（9/9）、`VideoDetailInteractionReliabilityTests`（5/5）、`VideoDetailOwnerMenuTests`（5/5）、`VideoDetailTripleFavoriteSyncTests`（5/5）、`PhaseSevenVideoDetailAndLiveEfficiencyTests`（4/4）、`StartupResumeSeekOwnershipTests`（4/4）、`VideoDetailFormalPerformancePolicyTests`（2/2）。
+- **待后续推进与待设备验收**：
+  - 待后续推进：可按需继续推进 P4-B（并发手工锁与 `@unchecked Sendable` 热点现代化，如 `HLSRemoteRangeStreaming` 等）或剩余 2,700～3,182 行热点文件按需拆解；
+  - 待设备验收：Build `1173` 尚未安装至真机 `RCe2027` 实测。
+
+### 本轮更新（2026-12-26：P3-B 服务层 JSON 编解码强类型收敛——清零 `bili/Sources/Services` 全部手写 `JSONSerialization` 与 `[String: Any]` 字典拆包，迁移为容错 `Codable`，Build 1172）
+- **分支与版本**：`main` 分支本地提交检查点（未推送远端）；全部 6 处目标配置同步为 `MARKETING_VERSION = 2.2.4`、`CURRENT_PROJECT_VERSION = 1172`。
+- **已实现改动**：
+  1. **`AccountMessageService` 请求体与多态消息/私信负载强类型化**（`bili/Sources/Services/AccountMessageService.swift`）：
+     - 将 `encodedJSONString` 与 `postJSON` 升级为泛型 `<T: Encodable>` + `JSONEncoder()`，为私信文本发送、私信图片发送、私信举报（`comment`/`extra`）与系统通知批量删除补齐 5 个 `nonisolated` `Encodable` 请求体结构；
+     - 下沉 `AccountMessagePayloadDecoder.validateGenericPayload(_:requiredNestedKey:)`，通过动态 `AnyCodingKey` 与 `decodeNil` 原地校验顶层对象、`lossyInt("code") == 0`、`data` 非空及可选嵌套键，无需将整棵 `data` 反序列化为 `[String: Any]`；
+     - 将 `privateMessageActors(from:)` 迁移为多态 `Decodable`，完整保留直接数组、`{"cards": [...]}`、`{"cards": {"mid": {...}}}` 与顶层 `{"mid": {...}}` 四种 B 站用户卡片返回形态及单项脏元素容错（`LossyDecodableElement`）、内部有效 `mid` 优先与无小数点数字昵称格式化；
+     - 将 `SystemContent` 与 `PrivateMessageContent` 的内嵌 JSON 字符串拆包全面改为基于 `c.soft(...)` 的强类型容错 `Decodable`，完整保留 `msg_type` `1/2/5/6/7/10/11/12/13/14/16/18` 的文案拼接、路由推断以及 `msg_type == 18` 提示消息在直接对象数组与二次编码 JSON 字符串两种形态下的兼容能力。
+  2. **`LiveDanmakuService` 鉴权与 WebSocket 实时命令帧按需 `Codable` 化**（`bili/Sources/Services/LiveDanmakuService.swift`）：
+     - `authenticationBody` 与 `authenticationReply(in:)` 分别迁移至 `AuthenticationRequestBody: Encodable` 与 `AuthenticationReplyPayload: Decodable`；
+     - `LiveCommandFrame` / `LiveCommandEnvelope` 支持单命令对象与命令数组帧（单项脏元素容错跳过），并在 `init(from:)` 首步先解码 `"cmd"` 提取 `baseCommand`：对高频非弹幕命令（如 `WATCHED_CHANGE`、`ONLINE_RANK_COUNT` 等）直接短路跳过 `data` 树解码，降低高热度直播间实时包内存分配；
+     - 通过 `UnkeyedDecodingContainer` + `InlineOrEmbeddedObject` 完整承接 `DANMU_MSG` 异构位置数组（`metadata[3]` 颜色、`metadata[13]` 单表情与 `metadata[15].extra.emots` 双重内嵌 JSON 字符串/对象多态表情、`info[2]` 数组/嵌套字典与顶层 `data` 发送者回退），以及 `SUPER_CHAT_MESSAGE(_JPN)`、`DM_INTERACTION`、`INTERACT_WORD`、`ENTRY_EFFECT`、`NOTICE_MSG`、`SEND_GIFT`/`COMBO_SEND`、`GUARD_BUY` 全部命令语义；测试入口升级为 `parsedItems(from commandJSON: Data, ...)`。
+  3. **`BiliAPIClient` 动态快照校验、直播列表回退与动态点赞请求体强类型化**（`BiliAPIClient+FeedSearch.swift`、`BiliAPIClient+Comments.swift`）：
+     - 保留后台 SWR 依赖的 `responseDataObserver` 回调机制，将其内部整包 `JSONSerialization` 替换为轻量 `BiliAPIClient.isValidDynamicSnapshotPayload(_:)` 头校验；
+     - 将 `BiliAPIClient.decodeLiveRoomsFallback(from:)` 改为单次 `JSONDecoder.bili` 按 `recommend_room_list` → `room_list` → `list` 顺序容错解码（消除逐个房间 `JSONSerialization.data` 二次反序列化开销）；
+     - `setDynamicLike` 请求体迁移为 `DynamicThumbRequestBody: Encodable`。
+  4. **服务层静态清零与新增专项回归单测**（`biliTests/AccountMessageModelsTests.swift`、`biliTests/LiveDanmakuServiceTests.swift`）：
+     - `bili/Sources/Services/` 全目录 `JSONSerialization`、`**[String: Any]**` 与 `**[Any]**` 均已清零（`0` 处残留）；
+     - 新增 9 组多态与脏数据容错单测（覆盖 `privateMessageActors` 4 种形态、`msg_type == 18` 双形态与异常字段类型、`validateGenericPayload`、`isValidDynamicSnapshotPayload`、`decodeLiveRoomsFallback`、`DANMU_MSG` 双形态表情与嵌套发送者、混合命令数组帧、全套直播互动/醒目留言/舰长命令及鉴权回包）。
+- **已验证结果**（共享 `Xcode-27` 缓存，Build `1172`）：
+  - **Release 编译**（`iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`）：`** BUILD SUCCEEDED **`（本次修改代码 **0 新增 warning / 0 error**）。
+  - **Debug 单元测试**（经用户授权使用已启动的 `iPhone Duo` / `iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`，`-parallel-testing-enabled NO`）：6 套消息、直播弹幕与动态相关测试集 **78/78 全部通过**——`AccountMessageModelsTests`（30/30）、`LiveDanmakuRenderStoreTests`（19/19）、`LiveDanmakuServiceTests`（14/14）、`AppleHIGPartFourDynamicArticleLiveTests`（5/5）、`NativePrivateMessagePresentationTests`（5/5）、`PhaseThirteenProtobufLiveWebSocketAndSubtitleOptimizationTests`（5/5）。
+  - **真机 Release 编译与无线安装**（`make device-install` + `SKIP_BUILD=1 ./Scripts/install_device.sh`，复用共享 `Xcode-27` 缓存）：`** BUILD SUCCEEDED **`，签名校验通过（版本 `2.2.4 (1172)`，Bundle ID `app.bamboo2779.brussels691`，Team `G933USCY46`，二进制 SHA-256 `512b83a757a298db04dca7434c88de46fafd88ab335b0579a7023438e940e4af`），已无线覆盖安装至真机 `RCe2027`（`00008160-001C311028434036`）并自动拉起运行。
+  - **真机实测验收**（`RCe2027`，Build `2.2.4 (1172)`）：用户真机实测反馈未出现问题（P3-A 播放器三大子 Store 状态隔离与 4 文件拆分、P3-B 全服务层强类型 `Codable` 收敛均已真机验证通过）。
+- **待后续推进**：
+  - 已衔接至 Build `1173`（P4-A 次一批三大巨型视图宿主文件无损拆分）。
+
+### 本轮更新（2026-12-26：P3-A 播放器状态广播治理与模块化——剥离诊断、加载进度与 AirPlay 三大子 Store 根治播放期 2.5s 全树重绘广播，并将 5,589 行 `PlayerStateViewModel` 拆解为 4 个模块文件，Build 1171）
+- **分支与版本**：`main` 分支本地提交检查点（未推送远端）；全部 6 处目标配置同步为 `MARKETING_VERSION = 2.2.4`、`CURRENT_PROJECT_VERSION = 1171`。
+- **已实现改动**：
+  1. **剥离 3 个高频/垂直响应式子 Store，`PlayerStateViewModel` `@Published` 属性从 `42` 个瘦身至 `27` 个**（新增 `bili/Sources/Features/Player/PlayerPlaybackStoresAndRemoteControl.swift`）：
+     - **`PlayerDiagnosticsStore`（7 项 `@Published`）**：剥离 `engineDiagnostics`、`prepareElapsedMilliseconds`、`firstFrameElapsedMilliseconds`、`bufferingCount`、`lastBufferingElapsedMilliseconds`、`recoveryAttemptCount`、`lastFailureReason`（均带值相等短路保护），根治稳态视频播放期每 `2.5s` 定时同步 `engineDiagnostics` 导致主 `PlayerStateViewModel.objectWillChange` 向外层 `BiliPlayerView`、`VideoSurfaceView` 等全树广播的无效重绘；仅在 `LivePlaybackDiagnosticsSheet`、`PlaybackNetworkDiagnosticsView`、`VideoDetailPlayerPerformanceOverlay`、`BiliPlayerMoreControlsSheet` 及 `VideoDetailPlaybackSettingsMenu` 的独立诊断叶子视图打开时按需订阅；
+     - **`PlayerLoadingProgressStore`（1 项 `@Published`）**：剥离缓冲/准备/Seek 期每 `0.5%` 微跳的 `loadingProgress`，仅由 `PlayerSurfaceStateModel`（`BiliPlayerLifecycleHost`）与网络诊断面板精准订阅；
+     - **`PlayerAirPlayStateStore`（7 项 `@Published`）**：剥离仅投屏控制台使用的 `isSwitchingAirPlayDirectStream`、`isUsingAirPlayDirectStream`、`airPlayDirectStreamErrorMessage`、`airPlayDirectStreamQuality`、`airPlayDirectStreamQualityTitle`、`airPlayAvailableQualities`、`suppressesAutomaticAirPlayExternalPlayback`，仅由 `PlayerCastSheet` 监听；
+     - 主 `PlayerStateViewModel` 保留全部 15 个非 `@Published` 的同名只读计算属性转发器，全仓命令式读取零改动兼容。
+  2. **将全仓剩余最大单体文件 `PlayerStateViewModel.swift`（5,589 行）按职责无损拆分为 4 个 `<= 1,818` 行高内聚模块**：
+     - `PlayerPlaybackStoresAndRemoteControl.swift`（`456` 行）：系统媒体控制会话 `PlayerRemoteControlSession`、轮询策略与 `PlayerPlaybackClock` / `PlayerDiagnosticsStore` / `PlayerLoadingProgressStore` / `PlayerAirPlayStateStore` 四大子 Store；
+     - `PlayerStateViewModel.swift`（`1,709` 行）：核心播放状态、画面宿主挂载/迁移/布局稳定化、AirPlay 直连协调与媒体准备/待命预热交接；
+     - `PlayerStateViewModel+SeekingAndRecovery.swift`（`1,818` 行）：播放控制、Scrub/合并 Seek、Seek 揭幕稳定器与启动续播恢复；
+     - `PlayerStateViewModel+PeriodicRefreshAndPiP.swift`（`1,736` 行）：前后台恢复、看门狗、周期性刷新、`SponsorBlock` 空降跳过与画中画（PiP）委托。
+  3. **新增 3 条定量状态隔离回归单测**（`biliTests/VideoDetailPlaybackDiagnosticsTests.swift`）：断言诊断 7 项、加载进度微跳与 AirPlay 7 项状态更新均正常同步目标子 Store 与 `PlayerSurfaceStateModel`，且主 `PlayerStateViewModel.objectWillChange` 触发次数严格为 **`0`**。
+- **已验证结果**（共享 `Xcode-27` 缓存，Build `1171`）：
+  - **Release 编译**（`iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`）：`** BUILD SUCCEEDED **`（4 个拆分文件 **0 warning / 0 error**）。
+  - **Debug 单元测试**（经用户授权使用已启动的 `iPhone Duo` / `iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`，`-parallel-testing-enabled NO`）：13 套播放器核心直连测试集 **302/302 全部通过**——`PlayerFormalPlaybackConfigurationTests`（86/86）、`VideoStartupP0OptimizationTests`（52/52）、`VideoListenModeTests`（37/37）、`PlayerDisplayLockAndCastingTests`（34/34）、`SystemMiniPlayerCoordinatorTests`（26/26）、`PlayerSpeedBoostPolicyTests`（12/12）、`LiveRoomPlaybackLifecycleTests`（11/11）、`PlayerPlaybackControlsVisibilityModelTests`（10/10）、`ActivePlaybackCoordinatorTests`（9/9）、`VideoDetailPlaybackDiagnosticsTests`（9/9，含 3 条新增隔离单测）、`PlayerOverlappingSeekTests`（8/8）、`PlayerVolumeHUDSuppressionTests`（4/4）、`StartupResumeSeekOwnershipTests`（4/4）。
+- **待后续推进与待设备验收**：
+  - 待后续推进：P3-B（将 `AccountMessageService` 与 `LiveDanmakuService` 的手工 `JSONSerialization` 字典拆包迁移为强类型 `Decodable`）、以及次一批 3,700～4,160 行大文件按需拆分；
+  - 待设备验收：Build `1171` 尚未安装至真机 `RCe2027` 实测。
+
+### 本轮更新（2026-12-26：P2 模块化无损拆分——将 `BiliModels`、`PerformanceServices` 与 `AVPlayerHLSBridgeEngine` 三大 5,000～7,270 行巨型文件按职责拆解为 13 个高内聚模块文件，Build 1170）
+- **分支与版本**：`main` 分支本地提交检查点（未推送远端）；全部 6 处目标配置同步为 `MARKETING_VERSION = 2.2.4`、`CURRENT_PROJECT_VERSION = 1170`。
+- **已实现改动**（17,812 行核心源码 1:1 零行为变更拆分，13 个目标文件全部控制在 `721～2,231` 行）：
+  1. **`bili/Sources/Models/BiliModels.swift`（5,530 行 → 5 个领域模型文件）**：
+     - `BiliModels.swift`（`1,201` 行）：顶层通用响应包、画质/HDR 枚举、核心视频/合集/UP 主模型、图片 URL/缩略图/缓存键量化工具及容错 `KeyedDecodingContainer` 扩展；
+     - `BiliFeedAndSearchModels.swift`（`788` 行）：推荐负反馈、首页推荐流、Story 竖屏流、历史/收藏/互动状态及全站搜索 DTO；
+     - `BiliPlaybackModels.swift`（`721` 行）：`PlayURLData`、`PlayVariant`、听视频音轨变体与 `DASH*` / `HTTPByteRange` 流媒体模型；
+     - `BiliCommentAndFilterModels.swift`（`1,210` 行）：评论分页/游标/富媒体/树节点模型、`@` 提及提取与 `BiliContentFilter` / `BiliCommentFilterPolicy` 屏蔽过滤引擎；
+     - `BiliDynamicModels.swift`（`1,620` 行）：动态富文本分段、通用 `DynamicJSONValue` 与全部 `Dynamic*` 卡片模型。
+  2. **`bili/Sources/Utilities/PerformanceServices.swift`（5,013 行 → 3 个独立子系统文件，0 处可见性放宽）**：
+     - `PerformanceServices.swift`（`2,231` 行）：视频启动包预加载核心 `VideoPreloadCenter` 与 `Haptics`；
+     - `VideoRangeCache.swift`（`866` 行）：字节范围共享拉取与分片缓存 `VideoRangeSharedFetch` / `VideoRangeCache`；
+     - `RemoteImageServices.swift`（`1,932` 行）：远程图片解码内存池、快速磁盘缓存、`RemoteImageCache`、CDN 故障转移与快滑抑图门控 `RemoteImageLoadSuppressionGate`。
+  3. **`bili/Sources/Features/Player/AVPlayerHLSBridgeEngine.swift`（7,269 行 → 5 个播放器与本地 HLS 代理模块文件）**：
+     - `AVPlayerHLSBridgeEngine.swift`（`2,019` 行）：播放器桥接引擎核心生命周期、媒体准备、流切换与播放控制；
+     - `AVPlayerHLSBridgeEngine+RecoveryAndObservers.swift`（`1,029` 行）：故障恢复、本地代理解级、KVO/时间观察器、Seek 事务与 Seek 保护；
+     - `LocalHLSBridge.swift`（`1,820` 行）：`LocalHLSSessionPathRouter`、`LocalHLSBridge`、HLS 播放列表格式化、`HLSRendition` 与 `HLSBridgeSeekPlanner`；
+     - `LocalHLSCaches.swift`（`899` 行）：`HLSTimedCache`、`HLSRenditionCache`、`HLSBridgeRoutePlanCache`、`LocalHLSBridgeInstanceCache` 与 `HLSSourcePreferenceCache`；
+     - `LocalHLSProxyServer.swift`（`1,551` 行）：`LocalHLSSharedListenerHub` 与 `LocalHLSProxyServer` 本地 HTTP/Range 代理服务。
+- **已验证结果**（共享 `Xcode-27` 缓存，Build `1170`）：
+  - **独立代码守恒脚本核验**：与拆分前 `HEAD` 逐行做非空/非 `import` 多重集合比对——`BiliModels` 域 `missing=0, added=0`，`PerformanceServices` 域 `missing=0, added=0`，`AVPlayerHLSBridgeEngine` 域 `missing=0`（仅新增 8 行类扩展括号与 `fileprivate` URL 扩展），业务逻辑 100% 守恒。
+  - **Release 编译**（`iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`）：`** BUILD SUCCEEDED **`（0 条新增编译警告，0 条 `#MemberImportVisibility` 警告）。
+  - **Debug 单元测试**（经用户授权使用已启动的 `iPhone Duo` / `iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`，`-parallel-testing-enabled NO`）：横跨 Models（10 套）、Utilities 预加载/分片缓存/远程图片（9 套）与 Player/HLS 桥接引擎（16 套）共 **35 个核心测试套件 100% PASSED**（含 `PlayerFormalPlaybackConfigurationTests` 86/86、`VideoStartupP0OptimizationTests` 52/52、`VideoDefaultQualitySelectionTests` 39/39、`AdaptiveLayoutAndPlayerIdentityTests` 39/39、`VideoListenModeTests` 37/37、`PhaseNineCommentRenderingAndTableOptimizationTests` 19/19、`DynamicRichTextInteractionTests` 18/18、`HomeFeedSnapshotStorageTests` 13/13、`VideoRangeSharedFetchTests` 12/12、`RemoteImageCDNFailoverTests` 11/11、`HLSVideoRenditionPlannerTests` 10/10 等）。
+  - **真机 Release 编译与无线安装**（`make device-install`，复用共享 `Xcode-27` 缓存）：`** BUILD SUCCEEDED **`，签名校验通过（版本 `2.2.4 (1170)`，Bundle ID `app.bamboo2779.brussels691`，Team `G933USCY46`，二进制 SHA-256 `e258d91202ebd1f6309eeb1a2dfbbd81df37180d2b8d5d15ca13d77e3882230c`），已无线覆盖安装至真机 `RCe2027`（`00008160-001C311028434036`）；安装完成时设备处于锁屏状态（`Locked`）未自动拉起。
+  - **真机实测验收**（`RCe2027`，Build `2.2.4 (1170)`）：用户真机实测反馈暂时未发现问题（P0 死代码清理与 Release 测试桩隔离、P1 `BiliNativeRemoteImageLoader` / `biliMultipliedAlpha` / 共享评论原生组件、P2 三大巨型文件 3 → 13 无损拆分均已真机验证通过）。
+- **待后续推进**：
+  - 待后续推进：P3（拆分 `PlayerStateViewModel` 45 个 `@Published` 高频状态广播、消息与直播弹幕服务 `JSONSerialization` 字典拆包强类型化、以及其余大文件 `PlayerCastSheet` / `VideoDetailShellSurfaceHost` 等按需演进）。
+
+### 本轮更新（2026-12-25：P1 架构收敛——下沉纯 UIKit 公共底座 `BiliNativeRemoteImageLoader` 与 `UIColor.biliMultipliedAlpha`，并统一主评论/楼中楼共享原生组件，Build 1169）
+- **分支与版本**：`main` 分支本地提交检查点（未推送远端）；全部 6 处目标配置同步为 `MARKETING_VERSION = 2.2.4`、`CURRENT_PROJECT_VERSION = 1169`。
+- **已实现改动**：
+  1. **下沉 `UIColor.biliMultipliedAlpha(_:traits:)` 至 `DesignSystem` 并清零全仓语义色透明度覆写**（`bili/Sources/DesignSystem/ThemeAndFormatters.swift`、`HomeFeedNativeCollectionViewCells.swift`、`VideoDetailActionsNativeCollectionViewCell.swift`、`VideoDetailCommentThreadNativeTableViewHost.swift`）：
+     - 将 `UIColor.biliMultipliedAlpha(_:traits:)` 上移为 `DesignSystem` 全局扩展；
+     - 修复 `VideoDetailNativeOwnerAvatarView`（描边 `0.28` + `borderLayer.isHidden = true` 初始态 + `registerForTraitChanges`）、`VideoDetailCommentThreadErrorNativeCell` 与 `VideoDetailCommentThreadEmptyNativeCell` 中的 `UIColor.separator.withAlphaComponent(...)` 透明度覆写，以及评论拼图占位图标的 `secondaryLabel.withAlphaComponent(0.5)`（对齐 `.tertiaryLabel`），全仓 `bili/Sources` 对自带半透明语义色误调 `.withAlphaComponent` 已清零。
+  2. **新增统一纯 UIKit 远程图片加载状态机 `BiliNativeRemoteImageLoader`，消除 6 处手写加载器并根治抑图重试锁死**（`ThemeAndFormatters.swift` 及 5 个纯 UIKit 业务视图文件）：
+     - 统一封装已加载幂等快路径、在途任务去重、`RemoteImageDecodedMemoryStore` 同步直出、代次安全（`loadGeneration`）主/备 URL 异步回退与 `cancel()` 完整复位；
+     - 异步加载返回 `nil`（如高速甩动被 `RemoteImageLoadSuppressionGate` 抑制或偶发网络失败）时自动清空 `loadingKey`/`loadedKey`，一并根治此前 `HomeFeedNativeCoverView` 与 `VideoDetailRelatedNativeCollectionViewCell` 在返回 `nil` 后保留旧 `requestKey` 导致后续无法重试加载封面的缺陷；
+     - 全面接管首页封面、详情相关推荐封面、详情 UP 主头像、主评论头像、楼中楼/对话头像及评论九宫格单格缩略图共 6 处纯 UIKit 图片加载。
+  3. **抽离主评论与楼中楼/对话页共享纯 UIKit 组件**（新增 `bili/Sources/Features/VideoDetail/VideoDetailCommentNativeSharedComponents.swift`，瘦身 `VideoDetailCommentNativeTableViewCell.swift` 与 `VideoDetailCommentThreadNativeTableViewHost.swift` 约 700 行重复代码）：
+     - 统一 `VideoDetailCommentNativePictureTileSpec`、`VideoDetailCommentNativePictureTileFactory`、`VideoDetailCommentNativeExpandedHitControl`、`VideoDetailCommentNativePictureTileControl`、`VideoDetailCommentNativeActionHelpers`（时间戳/外链点击与 `ZoomyNativeViewerPresenter` 弹出）以及 `VideoDetailCommentNativeContextMenuBuilder`（对齐全站标准 `"自由选择与过滤"` / `"text.viewfinder"` 并兼容楼中楼 `replyChainProvider` 分享卡片）。
+  4. **新增 5 条 P1 专项回归单元测试**（`biliTests/HomeFeedNativeCollectionViewTests.swift`、`biliTests/PhaseNineCommentRenderingAndTableOptimizationTests.swift`）：覆盖 `biliMultipliedAlpha` 乘法语义与宽屏 UP 主头像描边实测、`BiliNativeRemoteImageLoader` 同步命中/取消重配/`nil` 抑图重试恢复、`HomeFeedNativeCoverView` 抑图恢复以及共享评论九宫格与长按菜单构建。
+- **已验证结果**（共享 `Xcode-27` 缓存，Build `1169`）：
+  - **Release 编译**（`iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`）：`** BUILD SUCCEEDED **`（本次修改与新增文件 0 warning / 0 error）。
+  - **Debug 单元测试**（经用户授权使用已启动的 `iPhone Duo` / `iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`，`-parallel-testing-enabled NO`）：7 组共 **78/78 PASSED（`** TEST SUCCEEDED **`，0 失败）**——`HomeFeedImagePrefetchPolicyTests`（4/4）、`HomeFeedModeSwitchTests`（8/8）、`HomeFeedNativeCollectionViewTests`（8/8）、`PhaseNineCommentRenderingAndTableOptimizationTests`（19/19）、`VideoDetailOwnerMenuTests`（5/5）、`VideoDetailTabSwipeNavigationTests`（12/12）、`VideoPlaybackOrderPolicyTests`（22/22）。
+- **待后续推进与待设备验收**：
+  - 待后续推进：P2（按职责无损拆分 `BiliModels` / `PerformanceServices` / `AVPlayerHLSBridgeEngine` 等 5,000+ 行巨型文件）、P3（拆分 `PlayerStateViewModel` 高频 `@Published` 状态及消息/直播弹幕 `JSONSerialization` 强类型化）；
+  - 待设备验收：Build `1169` 尚未安装至真机 `RCe2027` 实测（重点复核详情页宽屏 UP 主头像浅淡描边、首页快滑停下后的封面补载以及主评论/楼中楼九宫格与长按菜单体验）。
+
+### 本轮更新（2026-12-25：P0 架构清理——移除纯 UIKit 迁移后残留的旧版 SwiftUI 死代码，并全量 `#if DEBUG` 隔离 Release 包中的 UI 测试桩，Build 1168）
+- **分支与版本**：`main` 分支本地提交检查点（未推送远端）；全部 6 处目标配置同步为 `MARKETING_VERSION = 2.2.4`、`CURRENT_PROJECT_VERSION = 1168`。
+- **已实现改动**（共 12 个源码/工程文件，净减 `880` 行：`+84 / -964`）：
+  1. **Release 包全量 `#if DEBUG` 隔离 UI 测试桩**（`bili/Sources/App/UITestFixtures/UITestFixtureRootView.swift`、`bili/Sources/App/JKBiliApp.swift`、`bili/Sources/App/AppDependencies.swift`）：
+     - 将 `UITestFixtureRootView.swift` 全文（含全部 21 个 `UITestFixtureScenario` case、含 `try!` 的 `FixtureSupport`、模拟网络/渲染桩及此前漏加宏隔离的 `danmaku` / `dynamicDetail` / `fullscreen` / `commentAction` / `historyBack` 5 套夹具）置于顶层 `#if DEBUG ... #endif` 保护之下；
+     - 在 `JKBiliApp` 与 `AppDependencies` 中以 `#if DEBUG` 隔离测试桩入口，Release 直接进入 `ProductionMainInterfaceHost()` 且不再链接任何 UI 测试夹具代码。
+  2. **清理首页、动态评论与视频详情纯 UIKit 迁移后残留的零引用 SwiftUI 死代码**：
+     - `bili/Sources/Features/Home/HomeFeedCards.swift`（`-312` 行）与 `HomeFeedScrollView.swift`（`-165` 行）：删除已退出生产路径的 `HomeFeedContentSection`、`HomeFeedSingleColumnCard`、`HomeFeedDoubleColumnCard`、`HomeFeedLoadMoreRetryFooter`、`HomeFeedLastSeenMarkerCard`、`HomeLastSeenMarkerButtonStyle`、`homeLoadMoreTask` / `homeFeedCardLifecycle`、`HomeFeedScrollView`、`HomeScrollsToTopBehavior`、`HomeNativeRefreshActionReader`、`HomeFeedBottomSafeAreaPadding`、`HomeFeedScrollAnchor`、`HomeFeedViewportGeometry`（完整保留仍被每日必看与 UP 主空间复用的 `HomeFeedSkeletonSection`、`HomeFeedVideoCardButton`、`HomeFeedVideoCardLabel` 及布局/状态模型）；
+     - 将 `UITestHomeFeedbackFixtureView` 与 `UITestRootTabScrollFixtureView` 从已废弃的 `HomeFeedScrollView` 迁移至原生 `ScrollView` 与真实生产 `HomeFeedNativeCollectionViewHost`（为 `HomeFeedNativeCollectionViewHost` 增加默认 `nil` 的可选 `onScrollOffsetChange` 回调）；
+     - `bili/Sources/Features/Dynamic/DynamicComments.swift`（`-289` 行）与 `CommentSharedPresentation.swift`（`-73` 行）：删除零引用的 `DynamicCommentRepliesContent`、`DynamicCommentDialogContent`、`DynamicCommentReplyAuthorLine`、`DynamicCommentReplyRowBody`、`DynamicCommentReplyRootView`、`DynamicCommentReplyDetailRow`、`DynamicCommentDialogRow` 与 `CommentThreadedNodeRow`（保留 `ArticleDetailView` 仍在复用的 `DynamicCommentsSheetContent`）；
+     - `bili/Sources/Features/VideoDetail/VideoDetailRelatedCollectionViewHost.swift`（`-39` 行）、`VideoDetailCommentsSectionView.swift`（`-21` 行）、`VideoDetailCommentSheets.swift`（`-14` 行）：删除零注册的过渡宿主 `VideoDetailHostingCollectionViewCell` / `VideoDetailAnyCollectionCell`、零引用的 `CommentErrorView` 及 `CommentReplyItemRowBody` 死分支参数。
+- **已验证结果**（共享 `Xcode-27` 缓存，Build `1168`）：
+  - **Release 编译与符号隔离验证**（`-configuration Release`，`iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`）：`** BUILD SUCCEEDED **`（本次修改文件 0 warning / 0 error）；`nm -arch arm64` 扫描 `bili.app/bili` 全量 `225,109` 个符号，`UITestFixture` / `FixtureSupport` / `BaseFixtureURLProtocol` 等测试桩符号匹配数为 **`0`**。
+  - **Debug 单元测试**（经用户确认使用已启动的 `iPhone Duo` / `iOS 27.1` 模拟器 `04780036-FD65-4893-BEC1-1401DD821C06`，`-parallel-testing-enabled NO`）：10 组核心测试集全部通过——`HomeFeedNativeCollectionViewTests`（5/5）、`HomeFeedModeSwitchTests`（8/8）、`PhaseEightFeedScrollAndRichTextOptimizationTests`（5/5）、`PhaseNineCommentRenderingAndTableOptimizationTests`（17/17）、`DailyPicksTests`（38/38）、`VideoPlaybackOrderPolicyTests`（22/22）、`VideoStartupP0OptimizationTests`（52/52）、`AppleHIGPartTwoNavigationAndGlassTests`（6/6）、`AppleHIGPartFifteenCraftTests`（4/4）、`RootTabBarVisibilityTests`（27 passed, 1 skipped, 0 failed）。
+  - **Debug UI 夹具冒烟测试**（同模拟器）：`CommentActionFlowUITests/testReplyActionOpensComposer`、`VideoHistoryBackUITests/testShortTapPopsToRoot` 及 `HomeRecommendationFeedbackUITests` 短按/取消屏蔽/滚动不误触菜单用例全部通过。
+- **待后续推进与待设备验收**：
+  - 待后续推进：P1（下沉 UIKit 公共底座：`BiliNativeRemoteImageView`、`UIColor.biliMultipliedAlpha` 全局化及修复 `VideoDetailActionsNativeCollectionViewCell` 描边透明度、主评论与楼中楼 Cell 共用子组件）、P2（拆分 5,000+ 行巨型文件）、P3（高频 `@Published` 状态与手工 `JSONSerialization` 治理）；
+  - 待设备验收：Build `1168` 尚未安装至真机 `RCe2027`（纯死代码移除与 Release 测试桩隔离，生产 UI 渲染路径零行为变更）。
 
 ### 本轮更新（2026-12-25：修复纯 UIKit 首页视觉还原偏差——系统动态色透明度相乘、顶部间距归入 `sectionInset` 与封面加载前隐藏底部遮罩，Build 1167）
 - **分支与版本**：`main` 分支本地提交检查点（未推送远端）；全部 6 处目标配置同步为 `MARKETING_VERSION = 2.2.4`、`CURRENT_PROJECT_VERSION = 1167`。

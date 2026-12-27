@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PlanBar, urgent } from "../components/SubPlan";
 import { ArrowDown, ArrowUp, ChevronRight, ClipboardPaste, Eye, EyeOff, FileCode2, Loader2, Lock, Power, RefreshCw, Rss, Stethoscope } from "lucide-react";
-import { api, proxyFailure, type Diagnosis, type Probe } from "../api";
+import { api, proxyFailure, sysProxyOurs, type Diagnosis, type Probe } from "../api";
 import { goTo, useApp } from "../state";
 import { useT } from "../i18n";
 import { bytes, speed } from "../format";
@@ -695,7 +695,7 @@ function StatusChips({ server }: { server: boolean }) {
   const on = (v: boolean) => (v ? t("home.st.on") : t("home.st.off"));
   const chips: { key: string; label: string; value: string; lit?: boolean; go: () => void }[] = [];
   const sp = status.system_proxy;
-  if (!server && sp) chips.push({ key: "sysproxy", label: t("ov.sysproxy"), value: on(!!sp.enabled && status.running), lit: !!sp.enabled && status.running, go: () => goTo("overview", "sysproxy") });
+  if (!server && sp) chips.push({ key: "sysproxy", label: t("ov.sysproxy"), value: on(sysProxyOurs(sp) && status.running), lit: sysProxyOurs(sp) && status.running, go: () => goTo("overview", "sysproxy") });
   if (!server && status.helper !== undefined && status.helper !== "") chips.push({ key: "enhanced", label: t("tun.title"), value: on(!!status.tun), lit: !!status.tun, go: () => goTo("settings", "enhanced") });
   if (settings) {
     const dns = settings.dns_remote.map(dnsHost).filter(Boolean);

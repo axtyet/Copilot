@@ -183,8 +183,23 @@ struct ExternalFileImportQueue {
 /// 书源预览未确认 / 取消前（已弹出预览、正在解析或写库、外部预览待弹出）不得继续出队，
 /// 否则预览期间后入队的文件会被提前 `commit` 出去，随后被 `runImportPreview` 拒绝而丢失。
 enum ExternalSourceImportPreviewGate {
+    enum DeferredSiteManagerPresentation: Equatable, Sendable {
+        case alreadyInSiteManager
+        case presentNow
+        case deferUntilHomeIdle
+    }
+
     static func isBusy(hasPreview: Bool, isImporting: Bool, isExternalPreviewPending: Bool) -> Bool {
         hasPreview || isImporting || isExternalPreviewPending
+    }
+
+    /// 异步解析完成后决定立即跳转书源管理，还是暂存到已有外部导入预览标记等待返回首页/进入书源管理再确认。
+    static func presentationAction(
+        isAlreadyInSiteManager: Bool,
+        isAtHomeIdle: Bool
+    ) -> DeferredSiteManagerPresentation {
+        if isAlreadyInSiteManager { return .alreadyInSiteManager }
+        return isAtHomeIdle ? .presentNow : .deferUntilHomeIdle
     }
 
     /// 预览成功打开（返回 true）后，本轮队列循环应停止并保留剩余条目，等待确认 / 取消后重新驱动。

@@ -5,16 +5,21 @@ import Foundation
 // the line's name (flags, ISO codes, English or Chinese place names).
 
 /// The app's language for place names: "zh" (Simplified), "zh-TW"
-/// (Traditional) or "en", as the app shows its texts.
+/// (Traditional), "ru" or "en", as the app shows its texts.
 enum PlaceLanguage {
     /// Set by Words.useLanguage (screenshot tests).
     static var override: String?
 
     static var current: String {
         if let override { return override }
-        let first = Bundle.main.preferredLocalizations.first ?? "en"
-        if first.hasPrefix("zh-Hant") || first == "zh-TW" || first == "zh-HK" { return "zh-TW" }
-        if first.hasPrefix("zh") { return "zh" }
+        return of(Bundle.main.preferredLocalizations.first ?? "en")
+    }
+
+    /// The one of these that a localization (an .lproj name) is.
+    static func of(_ localization: String) -> String {
+        if localization.hasPrefix("zh-Hant") || localization == "zh-TW" || localization == "zh-HK" { return "zh-TW" }
+        if localization.hasPrefix("zh") { return "zh" }
+        if localization.hasPrefix("ru") { return "ru" }
         return "en"
     }
 }
@@ -38,26 +43,38 @@ private struct KnownRegion {
     var zh: String
     var tw: String
     var en: String
+    var ru: String
     var keys: String
 }
 
 private let known: [KnownRegion] = [
-    .init(code: "HK", zh: "香港", tw: "香港", en: "Hong Kong", keys: #"🇭🇰|\bhk\b|\bhkg\b|hong ?kong|香港|港"#),
-    .init(code: "TW", zh: "台湾", tw: "台灣", en: "Taiwan", keys: #"🇹🇼|\btw\b|\btpe\b|taiwan|hinet|台湾|台灣|台北"#),
-    .init(code: "JP", zh: "日本", tw: "日本", en: "Japan", keys: #"🇯🇵|\bjp\b|\bnrt\b|\bhnd\b|\bkix\b|japan|tokyo|osaka|日本|东京|東京|大阪"#),
-    .init(code: "SG", zh: "新加坡", tw: "新加坡", en: "Singapore", keys: #"🇸🇬|\bsg\b|singapore|新加坡|狮城"#),
-    .init(code: "KR", zh: "韩国", tw: "韓國", en: "Korea", keys: #"🇰🇷|\bkr\b|korea|seoul|韩国|首尔"#),
-    .init(code: "US", zh: "美国", tw: "美國", en: "United States", keys: #"🇺🇸|\bus\b|\busa\b|united states|america|los angeles|\bla\b|\blax\b|\bsjc\b|\bsea\b|\bnyc\b|san jose|seattle|new york|dallas|chicago|美国|洛杉矶|硅谷|西雅图|圣何塞"#),
-    .init(code: "GB", zh: "英国", tw: "英國", en: "United Kingdom", keys: #"🇬🇧|\buk\b|united kingdom|britain|london|英国|伦敦"#),
-    .init(code: "DE", zh: "德国", tw: "德國", en: "Germany", keys: #"🇩🇪|\bde\b|germany|frankfurt|berlin|德国|法兰克福"#),
-    .init(code: "FR", zh: "法国", tw: "法國", en: "France", keys: #"🇫🇷|\bfr\b|france|paris|法国|巴黎"#),
-    .init(code: "NL", zh: "荷兰", tw: "荷蘭", en: "Netherlands", keys: #"🇳🇱|\bnl\b|netherlands|amsterdam|荷兰"#),
-    .init(code: "CA", zh: "加拿大", tw: "加拿大", en: "Canada", keys: #"🇨🇦|\bca\b|canada|toronto|vancouver|加拿大"#),
-    .init(code: "AU", zh: "澳大利亚", tw: "澳洲", en: "Australia", keys: #"🇦🇺|\bau\b|australia|sydney|澳大利亚|澳洲|悉尼"#),
-    .init(code: "IN", zh: "印度", tw: "印度", en: "India", keys: #"🇮🇳|\bin\b|india|mumbai|印度"#),
-    .init(code: "TR", zh: "土耳其", tw: "土耳其", en: "Turkey", keys: #"🇹🇷|\btr\b|turkey|istanbul|土耳其"#),
-    .init(code: "RU", zh: "俄罗斯", tw: "俄羅斯", en: "Russia", keys: #"🇷🇺|\bru\b|russia|moscow|俄罗斯"#),
+    .init(code: "HK", zh: "香港", tw: "香港", en: "Hong Kong", ru: "Гонконг", keys: #"🇭🇰|\bhk\b|\bhkg\b|hong ?kong|香港|港"#),
+    .init(code: "TW", zh: "台湾", tw: "台灣", en: "Taiwan", ru: "Тайвань", keys: #"🇹🇼|\btw\b|\btpe\b|taiwan|hinet|台湾|台灣|台北"#),
+    .init(code: "JP", zh: "日本", tw: "日本", en: "Japan", ru: "Япония", keys: #"🇯🇵|\bjp\b|\bnrt\b|\bhnd\b|\bkix\b|japan|tokyo|osaka|日本|东京|東京|大阪"#),
+    .init(code: "SG", zh: "新加坡", tw: "新加坡", en: "Singapore", ru: "Сингапур", keys: #"🇸🇬|\bsg\b|singapore|新加坡|狮城"#),
+    .init(code: "KR", zh: "韩国", tw: "韓國", en: "Korea", ru: "Южная Корея", keys: #"🇰🇷|\bkr\b|korea|seoul|韩国|首尔"#),
+    .init(code: "US", zh: "美国", tw: "美國", en: "United States", ru: "США", keys: #"🇺🇸|\bus\b|\busa\b|united states|america|los angeles|\bla\b|\blax\b|\bsjc\b|\bsea\b|\bnyc\b|san jose|seattle|new york|dallas|chicago|美国|洛杉矶|硅谷|西雅图|圣何塞"#),
+    .init(code: "GB", zh: "英国", tw: "英國", en: "United Kingdom", ru: "Великобритания", keys: #"🇬🇧|\buk\b|united kingdom|britain|london|英国|伦敦"#),
+    .init(code: "DE", zh: "德国", tw: "德國", en: "Germany", ru: "Германия", keys: #"🇩🇪|\bde\b|germany|frankfurt|berlin|德国|法兰克福"#),
+    .init(code: "FR", zh: "法国", tw: "法國", en: "France", ru: "Франция", keys: #"🇫🇷|\bfr\b|france|paris|法国|巴黎"#),
+    .init(code: "NL", zh: "荷兰", tw: "荷蘭", en: "Netherlands", ru: "Нидерланды", keys: #"🇳🇱|\bnl\b|netherlands|amsterdam|荷兰"#),
+    .init(code: "CA", zh: "加拿大", tw: "加拿大", en: "Canada", ru: "Канада", keys: #"🇨🇦|\bca\b|canada|toronto|vancouver|加拿大"#),
+    .init(code: "AU", zh: "澳大利亚", tw: "澳洲", en: "Australia", ru: "Австралия", keys: #"🇦🇺|\bau\b|australia|sydney|澳大利亚|澳洲|悉尼"#),
+    .init(code: "IN", zh: "印度", tw: "印度", en: "India", ru: "Индия", keys: #"🇮🇳|\bin\b|india|mumbai|印度"#),
+    .init(code: "TR", zh: "土耳其", tw: "土耳其", en: "Turkey", ru: "Турция", keys: #"🇹🇷|\btr\b|turkey|istanbul|土耳其"#),
+    .init(code: "RU", zh: "俄罗斯", tw: "俄羅斯", en: "Russia", ru: "Россия", keys: #"🇷🇺|\bru\b|russia|moscow|俄罗斯"#),
 ]
+
+private extension KnownRegion {
+    func name(_ lang: String) -> String {
+        switch lang {
+        case "zh": return zh
+        case "zh-TW": return tw
+        case "ru": return ru
+        default: return en
+        }
+    }
+}
 
 private let knownPatterns: [(KnownRegion, NSRegularExpression)] = known.compactMap { r in
     (try? NSRegularExpression(pattern: r.keys, options: [.caseInsensitive])).map { (r, $0) }
@@ -81,6 +98,19 @@ private let cityTW: [String: String] = [
     "Toronto": "多倫多", "Vancouver": "溫哥華", "Mumbai": "孟買", "Istanbul": "伊斯坦堡", "Moscow": "莫斯科",
 ]
 
+private let cityRu: [String: String] = [
+    "Los Angeles": "Лос-Анджелес", "San Jose": "Сан-Хосе", "Fremont": "Фримонт", "Santa Clara": "Санта-Клара", "Seattle": "Сиэтл",
+    "San Francisco": "Сан-Франциско", "Dallas": "Даллас", "Chicago": "Чикаго", "New York City": "Нью-Йорк", "New York": "Нью-Йорк",
+    "Ashburn": "Ашберн", "Miami": "Майами", "Phoenix": "Финикс", "Tokyo": "Токио", "Osaka": "Осака", "Singapore": "Сингапур",
+    "Hong Kong": "Гонконг", "Taipei": "Тайбэй", "Taichung": "Тайчжун", "Seoul": "Сеул", "Frankfurt am Main": "Франкфурт-на-Майне",
+    "Frankfurt": "Франкфурт", "London": "Лондон", "Amsterdam": "Амстердам", "Paris": "Париж", "Sydney": "Сидней",
+    "Toronto": "Торонто", "Vancouver": "Ванкувер", "Mumbai": "Мумбаи", "Istanbul": "Стамбул", "Moscow": "Москва",
+    "Helsinki": "Хельсинки", "Stockholm": "Стокгольм", "Warsaw": "Варшава", "Vienna": "Вена", "Berlin": "Берлин",
+    "Saint Petersburg": "Санкт-Петербург", "St Petersburg": "Санкт-Петербург", "Almaty": "Алматы", "Riga": "Рига", "Tallinn": "Таллин",
+]
+
+private let cities = ["zh": cityZh, "zh-TW": cityTW, "ru": cityRu]
+
 func flagEmoji(_ code: String) -> String {
     String(String.UnicodeScalarView(code.uppercased().unicodeScalars.compactMap { Unicode.Scalar(0x1F1E6 + $0.value - 65) }))
 }
@@ -89,9 +119,9 @@ func flagEmoji(_ code: String) -> String {
 func countryName(_ code: String, lang: String = PlaceLanguage.current) -> String {
     let up = code.uppercased()
     if let r = known.first(where: { $0.code == up }) {
-        return lang == "zh" ? r.zh : lang == "zh-TW" ? r.tw : r.en
+        return r.name(lang)
     }
-    let locale = Locale(identifier: lang == "zh" ? "zh-Hans" : lang == "zh-TW" ? "zh-Hant-TW" : "en")
+    let locale = Locale(identifier: ["zh": "zh-Hans", "zh-TW": "zh-Hant-TW", "ru": "ru"][lang] ?? "en")
     return locale.localizedString(forRegionCode: up) ?? up
 }
 
@@ -104,15 +134,15 @@ func placeOf(_ name: String, country: String? = nil, city: String? = nil, lang: 
     let shown = label.isEmpty ? name : label
     if let country, country.count == 2, country.allSatisfy(\.isLetter) {
         let c = countryName(country, lang: lang)
-        let town = city.map { (lang == "zh" ? cityZh[$0] : lang == "zh-TW" ? cityTW[$0] : nil) ?? $0 } ?? ""
+        let town = city.map { cities[lang]?[$0] ?? $0 } ?? ""
         return Place(code: country.uppercased(), place: !town.isEmpty && town != c ? "\(c) · \(town)" : c, label: shown, measured: true)
     }
     let spaced = name.replacingOccurrences(of: #"[-_|·]"#, with: " ", options: .regularExpression)
     let range = NSRange(spaced.startIndex..., in: spaced)
     if let (r, _) = knownPatterns.first(where: { $0.1.firstMatch(in: spaced, range: range) != nil }) {
-        return Place(code: r.code, place: lang == "zh" ? r.zh : lang == "zh-TW" ? r.tw : r.en, label: shown, measured: false)
+        return Place(code: r.code, place: r.name(lang), label: shown, measured: false)
     }
-    let elsewhere = lang == "zh" ? "其他地区" : lang == "zh-TW" ? "其他地區" : "Elsewhere"
+    let elsewhere = ["zh": "其他地区", "zh-TW": "其他地區", "ru": "Другие страны"][lang] ?? "Elsewhere"
     return Place(code: "", place: elsewhere, label: shown, measured: false)
 }
 

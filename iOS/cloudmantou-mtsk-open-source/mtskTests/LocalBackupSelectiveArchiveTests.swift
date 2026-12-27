@@ -1309,8 +1309,8 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
 
     @MainActor
     func testAppSettingRegistryChannelScopesAndThreeRepresentativeSettings() throws {
-        // 整机/云端备份在原 138 键基础上移除已下线的 `home.showReadingStatsTab`，本地选择性备份不包含损坏的旧别名键 `discover.prefersCurated`
-        XCTAssertEqual(BackupSettingFormatLimits.settingKinds.count, 148)
+        // 整机/云端备份作用域：旧别名键不进入；已纳入日夜/壁纸分离新键（含无壁纸版本标记）与更多/底部菜单配置键、漫画翻页方向与背景，以及抽屉菜单与书封自定义；并移除已下线的 `home.showReadingStatsTab`
+        XCTAssertEqual(BackupSettingFormatLimits.settingKinds.count, 149)
         XCTAssertEqual(
             try LocalBackupSettingPartition.validateSettingRecords(
                 [BackupSettingRecord(key: "home.showReadingStatsTab", kind: .bool, value: "false")],

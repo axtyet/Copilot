@@ -105,7 +105,7 @@ fun RequestsScreen(state: AppState, labels: AppLabels, onBack: (() -> Unit)? = n
         while (true) {
             state.requests(filter.takeIf { it != "all" }, query)
                 .onSuccess { list = it; failed = null }
-                .onFailure { failed = it.message ?: it.toString() }
+                .onFailure { failed = state.explain(it).text }
             refreshing = false
             delay(2000)
         }

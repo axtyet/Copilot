@@ -1,8 +1,25 @@
+import '../../../domain/app_failure.dart';
 import '../../../domain/request_cancellation.dart';
+import '../../../domain/update_package.dart';
+
+export '../../../domain/update_package.dart';
 
 final class AppUpdateLinks {
   static final repository = Uri.https('github.com', '/CKopoer/BiliSail');
   static final releases = Uri.https('github.com', '/CKopoer/BiliSail/releases');
+  static final releaseApi = Uri.https(
+    'api.github.com',
+    '/repos/CKopoer/BiliSail/releases',
+    {'per_page': '100'},
+  );
+
+  static Uri viaMirror(Uri original, String source) {
+    final prefix = normalizeUpdateMirror(source);
+    if (prefix == null) {
+      throw const AppFailure(AppFailureKind.protocol, '更新镜像地址无效');
+    }
+    return prefix.isEmpty ? original : Uri.parse('$prefix$original');
+  }
 }
 
 /// Semantic version precedence, then the numeric Flutter build revision.
@@ -89,11 +106,47 @@ final class AppRelease {
     required this.url,
     this.notes = '',
     this.prerelease = false,
+    this.metadataMirror = '',
+    this.assets = const [],
   });
   final AppVersion version;
   final Uri url;
   final String notes;
   final bool prerelease;
+  final String metadataMirror;
+  final List<UpdateAsset> assets;
+}
+
+const updateMirrors = ['https://gh-proxy.com/', 'https://gh-proxy.org/'];
+
+/// Empty selects GitHub. Only HTTPS prefix proxies are supported.
+String? normalizeUpdateMirror(Object? value) {
+  if (value is! String) return null;
+  final input = value.trim();
+  if (input.isEmpty) return '';
+  if (input.length > 512 || RegExp(r'[\s\\?#@]').hasMatch(input)) return null;
+  final uri = Uri.tryParse(input);
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.userInfo.isNotEmpty ||
+      uri.port != 443 ||
+      !RegExp(r'^(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$').hasMatch(uri.host) ||
+      uri.host.endsWith('.localhost') ||
+      uri.host.endsWith('.local') ||
+      !RegExp(r'^[/a-zA-Z0-9._~-]*$').hasMatch(uri.path)) {
+    return null;
+  }
+  return '${uri.toString().replaceFirst(RegExp(r'/+$'), '')}/';
+}
+
+abstract interface class UpdateFiles {
+  Future<String> download(
+    UpdateAsset asset,
+    String mirror,
+    RequestCancellation cancellation,
+    void Function(int bytes) onProgress,
+  );
+  Future<String?> open(UpdateAsset asset, String path, {required bool save});
 }
 
 abstract interface class AppUpdateRepository {
@@ -101,6 +154,7 @@ abstract interface class AppUpdateRepository {
   Future<AppRelease?> latestRelease(
     RequestCancellation cancellation, {
     bool includePrereleases = false,
+    String mirror = '',
   });
 }
 

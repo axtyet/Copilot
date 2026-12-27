@@ -21,7 +21,7 @@ import (
 
 	"github.com/mmcdole/gofeed"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/pkg/logger"
 	"krss/backend/pkg/network"

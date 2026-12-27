@@ -192,6 +192,42 @@ export function ElevateBanner() {
   );
 }
 
+// HelperUpdateButton updates the Linker Helper where Linker can install
+// it itself (the Home banner's action), for a setting that needs a newer
+// Helper; where a person starts the Helper, it shows the command instead.
+// done runs after an update, whether it worked or not.
+export function HelperUpdateButton({ done }: { done?: () => void }) {
+  const { status, refresh } = useApp();
+  const { t } = useT();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  if (status?.helper_setup?.command) {
+    return (
+      <code className="selectable inline-block rounded-md bg-fg/[0.06] px-1.5 py-0.5 font-mono text-[11.5px] text-fg" data-testid="helper-update-command">
+        {status.helper_setup.command}
+      </code>
+    );
+  }
+  const update = async () => {
+    setBusy(true);
+    try {
+      await api.installHelper();
+      toast.ok(t("helper.updated"));
+    } catch (e) {
+      toast.fail(e);
+    } finally {
+      setBusy(false);
+      refresh();
+      done?.();
+    }
+  };
+  return (
+    <button className="btn-ghost shrink-0" onClick={update} disabled={busy} data-testid="helper-update">
+      {busy ? t("helper.updating") : t("helper.update")}
+    </button>
+  );
+}
+
 // Dismissed until the app starts again: it comes back on the next start.
 let staleDismissed = false;
 

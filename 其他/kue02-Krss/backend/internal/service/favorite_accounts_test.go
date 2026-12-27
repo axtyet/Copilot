@@ -1,0 +1,202 @@
+package service_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"krss/backend/internal/repository"
+	"krss/backend/internal/repository/testutil"
+	"krss/backend/internal/service"
+)
+
+func newFavoriteAccountService(t *testing.T) (service.FavoriteService, repository.SettingsRepository, service.SiteCredentialService) {
+	t.Helper()
+	db := testutil.NewTestDB(t)
+	favRepo := repository.NewFavoriteRepository(db)
+	settingsRepo := repository.NewSettingsRepository(db)
+	creds := service.NewSiteCredentialService(settingsRepo)
+	return service.NewFavoriteService(favRepo, settingsRepo, creds, nil), settingsRepo, creds
+}
+
+// TestFavoriteAccounts_SaveDedupeAndPrimary 收藏账号模型：同值去重；新保存的账号成为主账号；
+// 保存时同步把 cookie 写进统一凭证层（共享给插件/播放器）；主账号标记只在收藏模型内。
+func TestFavoriteAccounts_SaveDedupeAndPrimary(t *testing.T) {
+	ctx := context.Background()
+	fav, _, creds := newFavoriteAccountService(t)
+
+	first, err := fav.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=one")
+	require.NoError(t, err)
+	require.True(t, first.Primary)
+
+	second, err := fav.SaveSiteCookie(ctx, "bilibili", "小号", "SESSDATA=two")
+	require.NoError(t, err)
+	require.True(t, second.Primary)
+	require.NotEqual(t, first.ID, second.ID)
+
+	view, err := fav.GetCredentialView(ctx, "bilibili")
+	require.NoError(t, err)
+	require.Len(t, view.Accounts, 2)
+	require.Equal(t, second.ID, view.Accounts[0].ID, "主账号排在最前")
+	require.True(t, view.Accounts[0].Primary)
+	require.False(t, view.Accounts[1].Primary)
+
+	// 同值再加只去重，不新增账号。
+	again, err := fav.SaveSiteCookie(ctx, "bilibili", "", "SESSDATA=two")
+	require.NoError(t, err)
+	require.Equal(t, second.ID, again.ID)
+	view, err = fav.GetCredentialView(ctx, "bilibili")
+	require.NoError(t, err)
+	require.Len(t, view.Accounts, 2)
+
+	// 统一凭证层共享 cookie（最新保存值），不带账号列表/主账号语义。
+	require.Equal(t, "SESSDATA=two", creds.GetCookie(ctx, "bilibili"))
+}
+
+// TestFavoriteAccounts_DeletePrimaryDoesNotFlipOtherSite 删账号只在同站点内顺延主账号，
+// 不能把其它站点账号的 primary 标记翻过来。
+func TestFavoriteAccounts_DeletePrimaryDoesNotFlipOtherSite(t *testing.T) {
+	ctx := context.Background()
+	fav, _, _ := newFavoriteAccountService(t)
+
+	_, err := fav.SaveSiteCookie(ctx, "zhihu", "知乎号", "z_c0=zhihu")
+	require.NoError(t, err)
+	bilibili, err := fav.SaveSiteCookie(ctx, "bilibili", "B站号", "SESSDATA=bili")
+	require.NoError(t, err)
+	require.True(t, bilibili.Primary)
+
+	zhihuView, err := fav.GetCredentialView(ctx, "zhihu")
+	require.NoError(t, err)
+	require.NoError(t, fav.DeleteSiteCookieAccount(ctx, "zhihu", zhihuView.Accounts[0].ID))
+
+	view, err := fav.GetCredentialView(ctx, "bilibili")
+	require.NoError(t, err)
+	require.Len(t, view.Accounts, 1)
+	require.True(t, view.Accounts[0].Primary)
+}
+
+// TestFavoriteAccounts_DeleteFallsBackPrimaryAndKeepsUnified 删账号：主账号顺延到下一个；
+// 只在收藏模型内操作，不回写统一凭证的主账号语义；该账号名下收藏数据被清理。
+func TestFavoriteAccounts_DeleteFallsBackPrimaryAndKeepsUnified(t *testing.T) {
+	ctx := context.Background()
+	fav, _, creds := newFavoriteAccountService(t)
+
+	first, err := fav.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=one")
+	require.NoError(t, err)
+	second, err := fav.SaveSiteCookie(ctx, "bilibili", "小号", "SESSDATA=two")
+	require.NoError(t, err)
+
+	require.NoError(t, fav.DeleteSiteCookieAccount(ctx, "bilibili", second.ID))
+
+	view, err := fav.GetCredentialView(ctx, "bilibili")
+	require.NoError(t, err)
+	require.Len(t, view.Accounts, 1)
+	require.Equal(t, first.ID, view.Accounts[0].ID, "主账号顺延到剩下的账号")
+	require.True(t, view.Accounts[0].Primary)
+
+	// 统一凭证层不被删账号动作改写主账号语义；共享 cookie 仍为写入时的值。
+	require.Equal(t, "SESSDATA=two", creds.GetCookie(ctx, "bilibili"))
+
+	// 删掉最后一个账号 → 模型清空。
+	require.NoError(t, fav.DeleteSiteCookieAccount(ctx, "bilibili", first.ID))
+	view, err = fav.GetCredentialView(ctx, "bilibili")
+	require.NoError(t, err)
+	require.Empty(t, view.Accounts)
+}
+
+// TestFavoriteAccounts_LogoutClearsModelAndUnified 退出全部登录：清空收藏模型账号与统一凭证 cookie。
+func TestFavoriteAccounts_LogoutClearsModelAndUnified(t *testing.T) {
+	ctx := context.Background()
+	fav, _, creds := newFavoriteAccountService(t)
+
+	_, err := fav.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=one")
+	require.NoError(t, err)
+	require.NotEmpty(t, creds.GetCookie(ctx, "bilibili"))
+
+	require.NoError(t, fav.LogoutSiteCookieAccounts(ctx, "bilibili"))
+	view, err := fav.GetCredentialView(ctx, "bilibili")
+	require.NoError(t, err)
+	require.Empty(t, view.Accounts)
+	require.Empty(t, creds.GetCookie(ctx, "bilibili"))
+}
+
+// TestFavoriteAccounts_ViewExposesFields 视图返回统一字段表的全部字段；顶层 Cookie 是 cookie 字段的兼容别名。
+func TestFavoriteAccounts_ViewExposesFields(t *testing.T) {
+	ctx := context.Background()
+	fav, _, creds := newFavoriteAccountService(t)
+
+	require.NoError(t, creds.SetFields(ctx, "bilibili", map[string]string{
+		"cookie": "SESSDATA=one",
+		"token":  "bili-token-1",
+		"extra":  "bili-extra-1",
+	}))
+
+	view, err := fav.GetCredentialView(ctx, "bilibili")
+	require.NoError(t, err)
+	require.Equal(t, "SESSDATA=one", view.Cookie)
+	require.Equal(t, map[string]string{
+		"cookie": "SESSDATA=one",
+		"token":  "bili-token-1",
+		"extra":  "bili-extra-1",
+	}, view.Fields)
+	require.True(t, view.Configured)
+}
+
+// TestFavoriteAccounts_SaveCookieKeepsOtherFields 保存 cookie 只写 cookie 字段，
+// 同站点其它字段（token/extra）保留不被覆盖。
+func TestFavoriteAccounts_SaveCookieKeepsOtherFields(t *testing.T) {
+	ctx := context.Background()
+	fav, _, creds := newFavoriteAccountService(t)
+
+	require.NoError(t, creds.SetFields(ctx, "zhihu", map[string]string{
+		"token": "zhihu-token-1",
+		"extra": "zhihu-extra-1",
+	}))
+
+	_, err := fav.SaveSiteCookie(ctx, "zhihu", "知乎号", "z_c0=zhihu")
+	require.NoError(t, err)
+
+	view, err := fav.GetCredentialView(ctx, "zhihu")
+	require.NoError(t, err)
+	require.Equal(t, "z_c0=zhihu", view.Cookie)
+	require.Equal(t, "z_c0=zhihu", view.Fields["cookie"])
+	require.Equal(t, "zhihu-token-1", view.Fields["token"])
+	require.Equal(t, "zhihu-extra-1", view.Fields["extra"])
+}
+
+// TestFavoriteAccounts_UnknownSiteEmptyFields 未配置站点返回空字段表，不 panic、不回写空结构。
+func TestFavoriteAccounts_UnknownSiteEmptyFields(t *testing.T) {
+	ctx := context.Background()
+	fav, _, _ := newFavoriteAccountService(t)
+
+	view, err := fav.GetCredentialView(ctx, "x")
+	require.NoError(t, err)
+	require.Empty(t, view.Cookie)
+	require.Empty(t, view.Fields)
+	require.False(t, view.Configured)
+	require.Empty(t, view.Accounts)
+}
+
+// TestFavoriteAccounts_ProfileEnrichment 昵称/头像补全结果落在收藏模型记录上。
+func TestFavoriteAccounts_ProfileEnrichment(t *testing.T) {
+	ctx := context.Background()
+	db := testutil.NewTestDB(t)
+	favRepo := repository.NewFavoriteRepository(db)
+	settingsRepo := repository.NewSettingsRepository(db)
+	creds := service.NewSiteCredentialService(settingsRepo)
+	resolver := &stubProfileResolver{profiles: map[string]service.SiteProfile{
+		"bilibili:SESSDATA=one": {Name: "测试UP", Avatar: "https://i0.hdslb.com/face.jpg"},
+	}}
+	fav := service.NewFavoriteService(favRepo, settingsRepo, creds, nil).
+		WithSiteProfileResolver(resolver)
+
+	account, err := fav.SaveSiteCookie(ctx, "bilibili", "", "SESSDATA=one")
+	require.NoError(t, err)
+	require.Equal(t, "测试UP", account.Name)
+	require.Equal(t, "https://i0.hdslb.com/face.jpg", account.Avatar)
+
+	view, err := fav.GetCredentialView(ctx, "bilibili")
+	require.NoError(t, err)
+	require.Equal(t, "测试UP", view.Accounts[0].Name)
+}

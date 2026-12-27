@@ -49,3 +49,56 @@ export function spyOnStorageWrites(): StorageWriteSpy {
     },
   };
 }
+
+/**
+ * 测试用：数「从 localStorage 读了几次」。
+ *
+ * 与 {@link spyOnStorageWrites} 同一个坑：jsdom 的 `Storage` 是 Proxy，
+ * `vi.spyOn(window.localStorage, "getItem")` 永远不被调用；setup-dom 在 jsdom 没提供 localStorage
+ * 时装的 MemoryStorage 又不继承 `Storage` 原型，`vi.spyOn(Storage.prototype, "getItem")` 也抓不到
+ * 任何调用 —— 「整库一次都没读」这类断言会恒真通过。这里同样换掉 `window.localStorage` 这个
+ * 对象本身，读计数与真实读取同时发生。
+ */
+export interface StorageReadSpy {
+  /** 每个键被读了几次 */
+  counts: Map<string, number>;
+  countOf(key: string): number;
+  restore(): void;
+}
+
+export function spyOnStorageReads(): StorageReadSpy {
+  const real = window.localStorage;
+  const counts = new Map<string, number>();
+
+  const fake: Storage = {
+    get length() {
+      return real.length;
+    },
+    clear: () => real.clear(),
+    getItem: (key: string) => {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      return real.getItem(key);
+    },
+    key: (index: number) => real.key(index),
+    removeItem: (key: string) => real.removeItem(key),
+    setItem: (key: string, value: string) => real.setItem(key, value),
+  };
+
+  Object.defineProperty(window, "localStorage", {
+    value: fake,
+    configurable: true,
+    writable: true,
+  });
+
+  return {
+    counts,
+    countOf: (key: string) => counts.get(key) ?? 0,
+    restore: () => {
+      Object.defineProperty(window, "localStorage", {
+        value: real,
+        configurable: true,
+        writable: true,
+      });
+    },
+  };
+}

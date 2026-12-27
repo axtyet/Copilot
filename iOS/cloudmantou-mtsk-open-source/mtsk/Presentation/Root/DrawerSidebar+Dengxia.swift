@@ -13,20 +13,21 @@ extension DrawerSidebar {
     var dengxiaBody: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 24) {
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 8) {
                         Text("红笺墨语").dengxiaTitle(size: 26, bold: true)
                             .foregroundStyle(InkPaper.ink)
-                        Text("留一处，安放心中山海").dengxiaTitle(size: 13)
-                            .foregroundStyle(InkPaper.inkSecondary)
+                        Spacer(minLength: 8)
+                        DrawerMenuEditButton(
+                            foreground: InkPaper.ink,
+                            fill: InkPaper.surface.opacity(0.6),
+                            action: onEditMenu
+                        )
                     }
-                    Spacer(minLength: 8)
-                    DrawerMenuEditButton(
-                        foreground: InkPaper.ink,
-                        fill: InkPaper.surface.opacity(0.6),
-                        action: onEditMenu
-                    )
-                    .offset(y: -6)
+                    .frame(height: homeDockHeaderRowHeight)
+
+                    Text("留一处，安放心中山海").dengxiaTitle(size: 13)
+                        .foregroundStyle(InkPaper.inkSecondary)
                 }
                 .padding(.leading, 12)
                 .padding(.bottom, 4)
@@ -36,7 +37,7 @@ extension DrawerSidebar {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.top, topSpacerHeight)
+            .padding(.top, topSafeAreaInset + 8)
             .padding(.bottom, 40)
         }
         .accessibilityIdentifier("drawer.menu.scroll")

@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/service"
 	"krss/backend/internal/service/mock"
 )
@@ -184,7 +184,7 @@ func TestFeedHandler_Update_EmptyTitleRestoresDefault(t *testing.T) {
 
 	e := newTestEcho()
 	req := newJSONRequest(http.MethodPut, "/feeds/123", map[string]interface{}{
-		"title": "   ",
+		"title":                 "   ",
 		"summaryPromptReminder": "突出结论",
 	})
 	c, rec := newTestContext(e, req)

@@ -7,6 +7,7 @@ import '../../../domain/responsive_layout_settings.dart';
 
 import '../../../core/storage/app_database.dart';
 import '../domain/app_settings.dart';
+import '../domain/app_update.dart';
 import '../domain/shortcut_settings.dart';
 import '../domain/settings_repository.dart';
 
@@ -61,7 +62,7 @@ class SqliteSettingsRepository
   });
 
   static const _snapshotKey = 'preferences.v1';
-  static const _snapshotVersion = 92;
+  static const _snapshotVersion = 95;
   static const _firstMobileQualityVersion = 87;
   static const _firstDouyinSnapshotVersion = 62;
 
@@ -244,6 +245,7 @@ class SqliteSettingsRepository
       cacheImages: boolean('cacheImages', true),
       recordSearchHistory: boolean('recordSearchHistory', true),
       checkPrereleaseUpdates: boolean('checkPrereleaseUpdates', false),
+      updateMirror: normalizeUpdateMirror(decoded['updateMirror']) ?? '',
       wheelDampingRatio: number('wheelDampingRatio', 1.3),
       wheelScrollAnimation:
           WheelScrollAnimation.values
@@ -290,6 +292,7 @@ class SqliteSettingsRepository
               .firstOrNull ??
           AppIconPreference.bilisail,
       danmakuEnabled: boolean('danmakuEnabled', true),
+      keepLiveSuperChats: boolean('keepLiveSuperChats', false),
       danmakuShowVip: boolean('danmakuShowVip', true),
       danmakuOpacity: number('danmakuOpacity', 0.8),
       danmakuSendStyle: (
@@ -311,6 +314,7 @@ class SqliteSettingsRepository
       featuredAutoPlay: boolean('featuredAutoPlay', true),
       featuredAutoAdvance: boolean('featuredAutoAdvance', false),
       backgroundPlayback: boolean('backgroundPlayback', true),
+      windowsMediaControls: boolean('windowsMediaControls', true),
       mobileMiniPlayerMode:
           MobileMiniPlayerMode.values
               .where((mode) => mode.name == decoded['mobileMiniPlayerMode'])
@@ -582,6 +586,7 @@ class SqliteSettingsRepository
         'cacheImages': value.cacheImages,
         'recordSearchHistory': value.recordSearchHistory,
         'checkPrereleaseUpdates': value.checkPrereleaseUpdates,
+        'updateMirror': normalizeUpdateMirror(value.updateMirror) ?? '',
         'wheelDampingRatio': value.wheelDampingRatio,
         'wheelScrollAnimation': value.wheelScrollAnimation.name,
         'chromiumScrollCurve': value.chromiumScrollCurve.name,
@@ -595,6 +600,7 @@ class SqliteSettingsRepository
         'systemFontFamily': value.systemFontFamily,
         'danmakuSystemFontFamily': value.danmakuSystemFontFamily,
         'danmakuEnabled': value.danmakuEnabled,
+        'keepLiveSuperChats': value.keepLiveSuperChats,
         'danmakuOpacity': value.danmakuOpacity,
         'danmakuSendMode': value.danmakuSendStyle.mode,
         'danmakuSendColor': value.danmakuSendStyle.color,
@@ -606,6 +612,7 @@ class SqliteSettingsRepository
         'featuredAutoPlay': value.featuredAutoPlay,
         'featuredAutoAdvance': value.featuredAutoAdvance,
         'backgroundPlayback': value.backgroundPlayback,
+        'windowsMediaControls': value.windowsMediaControls,
         'mobileMiniPlayerMode': value.mobileMiniPlayerMode.name,
         'autoMiniPlayerOnBack': value.autoMiniPlayerOnBack,
         'allowAudioMixing': value.allowAudioMixing,

@@ -99,9 +99,28 @@ struct ContentCleaner {
     /// `formatKeepImg` 会剥掉除 img 外的全部标签，所以漫画章节落到文字阅读器时
     /// 正文剩下的**只有**图片标签——用户看到的就是一屏 HTML 源码。
     /// 剥离后没有可读文字时返回提示文案：正文确实是图片，不是解析失败。
+    private static let displayTextCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 16
+        cache.totalCostLimit = 6 * 1024 * 1024
+        return cache
+    }()
+
+    static func clearDisplayTextCache() {
+        displayTextCache.removeAllObjects()
+    }
+
     static func displayTextWithoutImageMarkup(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        let cacheKey = text as NSString
+        if let cached = displayTextCache.object(forKey: cacheKey) {
+            return cached as String
+        }
+        let result: String
         guard text.range(of: "<img", options: .caseInsensitive) != nil else {
-            return mergeOrphanClosingPunctuationLines(text)
+            result = mergeOrphanClosingPunctuationLines(text)
+            displayTextCache.setObject(result as NSString, forKey: cacheKey, cost: (text.utf16.count + result.utf16.count) * 2)
+            return result
         }
         #if canImport(UIKit)
         let text = ReaderInlineMedia.protectingImages(in: text)
@@ -127,9 +146,12 @@ struct ContentCleaner {
         )
         stripped = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
         if stripped.isEmpty {
-            return Self.imageOnlyChapterNotice
+            result = Self.imageOnlyChapterNotice
+        } else {
+            result = mergeOrphanClosingPunctuationLines(stripped)
         }
-        return mergeOrphanClosingPunctuationLines(stripped)
+        displayTextCache.setObject(result as NSString, forKey: cacheKey, cost: (cacheKey.length + result.utf16.count) * 2)
+        return result
     }
 
     /// 纯图片章节落到文字阅读器时的占位说明（正文没有文字可显示）。

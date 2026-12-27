@@ -53,7 +53,8 @@ import UIKit
             allowsAutomaticPictureInPictureFromInline: allowsAutoInlinePiP,
             prefersNativePlaybackSurface: usesNativeSurface, showsNativePlaybackControls: false,
             showsNativePlaybackSpeeds: false, enablesNativeSurfaceGestures: false,
-            nativeAllowsPictureInPicturePlayback: nil, bindsSurfaceImmediately: !viewModel.didTransferToSystemMiniPlayer
+            nativeAllowsPictureInPicturePlayback: nil, bindsSurfaceImmediately: !viewModel.didTransferToSystemMiniPlayer,
+            defersPublishedStateUpdates: true
         )
         self.overlayHostingController = UIHostingController(rootView: LiveRoomSurfaceRoot(
                 state: state, playbackControlsVisibility: playbackControlsVisibility,
@@ -251,7 +252,7 @@ private struct LiveRoomSurfaceOnlyOverlay: View {
     @ObservedObject var playbackControlsVisibility: PlayerPlaybackControlsVisibilityModel
     let danmakuOverlayState: LiveDanmakuOverlayState
     @ObservedObject var viewModel: LiveRoomViewModel
-    @ObservedObject private var libraryStore: LibraryStore
+    private let libraryStore: LibraryStore
     let dependencies: AppDependencies
     let onRequestFullscreen: (PlayerStateViewModel?) -> Void
     let onExitFullscreen: (PlayerStateViewModel?) -> Void
@@ -327,7 +328,9 @@ private struct LiveRoomSurfaceOnlyOverlay: View {
                             onLockedSingleTap: { screenLockModel.toggleUnlockButtonVisibility() }).zIndex(1)
                         BiliPlayerSurfaceOverlayLayer(
                             state: chromeState, speedBoostModel: renderContext.speedBoostModel,
-                            seekPreviewModel: renderContext.seekPreviewModel).zIndex(2)
+                            seekPreviewModel: renderContext.seekPreviewModel,
+                            hidesLockedSpeedBoostIndicator: dependencies.libraryStore.hidesLockedSpeedBoostIndicator
+                        ).zIndex(2)
                         BiliPlayerControlsOverlayLayer(state: chromeState,
                             playbackControls: AnyView(BiliPlayerNativeControlsHost(
                                     context: renderContext, renderState: renderState, actions: nativeActions,
@@ -373,7 +376,7 @@ private struct LiveRoomSurfaceOnlyOverlay: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.clear).background {
             PlaybackDetailPlayerReadinessProbe(
                 playerViewModel: playerViewModel, context: .live(roomID: viewModel.roomID, title: viewModel.title))
-        }.environmentObject(dependencies).environmentObject(libraryStore)
+        }.environmentObject(dependencies).environmentObject(libraryStore).environment(libraryStore)
             .environment(\.appThemeTintColor, libraryStore.appTintColor)
             .environment(\.playerNativeControlMetrics, renderState.controlMetrics).biliPlayerLifecycle(
                 isFullscreenActive: configuration.isFullscreenActive, presentation: configuration.presentation,

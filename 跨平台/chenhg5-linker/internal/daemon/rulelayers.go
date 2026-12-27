@@ -79,6 +79,9 @@ func (s *Service) startCore(cfg []byte) error {
 		return err
 	}
 	s.coreStarts.Add(1)
+	s.resetMu.Lock()
+	s.coreUpAt = s.now()
+	s.resetMu.Unlock()
 	s.refreshAppBlockPermitLocked() // a new TUN: let blocked apps through it
 	s.runSetFiles = setFiles
 	s.noteGeoSets(s.builtGeo)
@@ -86,6 +89,7 @@ func (s *Service) startCore(cfg []byte) error {
 	s.fetchVia.Store(&fetch)
 	s.runDeviceFallback = s.builtDeviceFallback
 	s.runDeviceNetwork = s.builtDeviceNetwork
+	s.runTUNIPv4Only = s.builtTUNIPv4Only
 	s.deviceFallbackAt = time.Now()
 	s.runPending = append([]string(nil), s.builtPending...)
 	if len(s.runPending) > 0 && s.ruleKick != nil {

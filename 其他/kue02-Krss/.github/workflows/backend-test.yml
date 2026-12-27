@@ -6,12 +6,14 @@ on:
       - main
     paths:
       - "backend/**"
+      - "sdk/**"
       - ".github/workflows/backend-test.yml"
   pull_request:
     branches:
       - main
     paths:
       - "backend/**"
+      - "sdk/**"
       - ".github/workflows/backend-test.yml"
   workflow_dispatch:
 
@@ -35,7 +37,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: "1.25"
-          cache-dependency-path: backend/go.sum
+          cache-dependency-path: |
+            backend/go.sum
+            sdk/go.sum
 
       - name: Download dependencies
         run: go mod download
@@ -44,7 +48,7 @@ jobs:
         run: go build -v ./...
 
       - name: Run tests
-        run: go test ./... -race -coverprofile=coverage.out -covermode=atomic
+        run: go test ./... -race -timeout 20m -coverprofile=coverage.out -covermode=atomic
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
@@ -52,6 +56,36 @@ jobs:
           files: backend/coverage.out
           flags: backend
           fail_ci_if_error: false
+
+  sdk:
+    name: SDK Module
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.25"
+          cache-dependency-path: sdk/go.sum
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: |
+          # RLIMIT 用例（含调用 Serve 的集成用例）会把进程地址空间压到 2GiB 且无法恢复硬限，与 -race 的虚拟内存保留冲突；这两个用例单独不带 -race 跑。
+          go test ./... -race -skip '^(TestApplyProcessLimits_ConstrainsResources|TestServe_ExternalRoundTrip)$'
+          go test . -run '^TestApplyProcessLimits_ConstrainsResources$' -count=1
+          go test . -run '^TestServe_ExternalRoundTrip$' -count=1
 
   lint:
     name: Lint
@@ -65,7 +99,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: "1.25"
-          cache-dependency-path: backend/go.sum
+          cache-dependency-path: |
+            backend/go.sum
+            sdk/go.sum
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v9

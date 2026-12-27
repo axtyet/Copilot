@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@heroui/react";
@@ -27,6 +27,10 @@ import { EntryContentHeader } from "./EntryContentHeader";
 import { EntryContentBody } from "./EntryContentBody";
 import { EntryToc } from "./EntryToc";
 import { OriginalSiteView } from "./OriginalSiteView";
+import {
+  resolveOriginalSiteFrame,
+  useOriginalSiteMatch,
+} from "@/plugins/useOriginalSiteMatch";
 import { ReadingProgressBar } from "./ReadingProgressBar";
 import { SpeechPlayerBar } from "./SpeechPlayerBar";
 import { segmentArticle, type SpeechSegment } from "@/lib/speech/segment";
@@ -36,13 +40,16 @@ import {
 } from "@/lib/speech/rate";
 import { usesRealtimeTTS } from "@/lib/speech/tts-defaults";
 import { MobileEntryEdgePeek } from "@/components/mobile/MobileEntryEdgePeek";
+import { MobileEntryReadCountdown } from "@/components/mobile/MobileEntryReadCountdown";
+import { useMobileEntryPager } from "@/components/mobile/mobile-entry-pager-context";
 import { deferUnreadRemovals } from "@/components/entry-list/deferred-removal";
 import { isPlainKey, isTypingTarget } from "@/lib/keyboard";
 import { findCachedListEntry } from "@/lib/entry-cache";
-import { isWeChatArticleUrl } from "@/lib/wechat";
 import { resolveEntryAutoTranslate } from "@/lib/auto-translate";
 import { useReadDecisionSetting } from "@/hooks/useReadDecisionSetting";
 import { cn } from "@/lib/utils";
+import { EntryVideoContext } from "@/components/ui/entry-video-context";
+import { VideoScrollRootContext } from "@/components/ui/video-scroll-root-context";
 import type { ListViewType } from "@/types/api";
 
 interface EntryContentProps {
@@ -97,6 +104,18 @@ interface EntryContentProps {
     offsetY?: number;
     pinned?: boolean;
   }) => void;
+  /**
+   * 移动端左右滑动 pager：是否为当前激活的中心页（默认 true）。
+   * 邻页传 false —— 不触发打开/读完埋点、自动已读、阅读模式/翻译/摘要、页边预览、
+   * 回到顶部按钮等副作用；正文仍完整渲染，滑入即可见。
+   */
+  pageActive?: boolean;
+  /**
+   * 是否由「切上下篇」（左右滑动或页边预览）滑入（默认 false）。
+   * 为 true 时未读条目不再立即标已读，改为底部 5 秒倒计时结束后再标；
+   * 初始从列表点开保持原有「打开即已读」。
+   */
+  arrivedBySwitch?: boolean;
 }
 
 export function EntryContent({
@@ -117,6 +136,8 @@ export function EntryContent({
   tocOffsetY = 0.5,
   tocPinned = false,
   onTocChange,
+  pageActive = true,
+  arrivedBySwitch = false,
 }: EntryContentProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -137,6 +158,7 @@ export function EntryContent({
   const { data: generalSettings } = useGeneralSettings();
   const { mutate: markAsRead } = useMarkAsRead();
   const { mutate: markAsStarred } = useMarkAsStarred();
+  const pager = useMobileEntryPager();
   const { marksReadOnOpenFor } = useReadDecisionSetting();
   const autoMarkOnOpen = marksReadOnOpenFor(readDecisionView ?? contentType);
   const { scrollRef, isAtTop, scrollNode } = useEntryContentScroll(entryId);
@@ -157,13 +179,19 @@ export function EntryContent({
   useEffect(() => {
     setInlineEditMode(false);
   }, [entryId]);
-  // 微信公众号拒绝被 iframe 内嵌，改由后端插件代理出可内嵌的 HTML。
-  const originalSiteSrc =
-    entry?.url && isWeChatArticleUrl(entry.url)
-      ? `/api/entries/${entry.id}/original-site`
-      : entry?.url;
+  // 查看原文入口：是否由已启用插件的 OriginalSiteRenderer 接管，由后端按插件声明通用匹配
+  // （不再按微信域名硬编码）；未命中 / 接口失败时 frameSrc 留空直接嵌原 URL；尚未回包时
+  // pending 先挂加载占位，不抢挂原 URL 的 iframe。
+  const { data: originalSiteMatch, isPending: originalSitePending } =
+    useOriginalSiteMatch(entry?.url);
+  const originalSiteFrame = resolveOriginalSiteFrame(
+    entry?.id,
+    entry?.url,
+    originalSiteMatch,
+    originalSitePending,
+  );
 
-  useScrollToTop(scrollNode, "entrycontent");
+  useScrollToTop(scrollNode, "entrycontent", pageActive);
 
   /**
    * 39-1（内嵌模式）：宿主的滚动容器才是真正的滚动节点。
@@ -192,17 +220,34 @@ export function EntryContent({
   }, [embedded, containerRef, entryId]);
   const auxScrollNode = embedded ? hostScrollNode : scrollNode;
 
+  // 详情面板自身滚动根交给深层内嵌视频的 IntersectionObserver：面板内滚出容器才算离开，
+  // 不走列表 Provider；内嵌模式下自己没有滚动容器，返回 null 由宿主列表 / walk-up 兜底。
+  const videoScrollRoot = useMemo(
+    () => ({ getIntersectionRoot: () => scrollNode }),
+    [scrollNode],
+  );
+
   // Track entries marked as read to trigger list removal on switch
   const markedAsReadRef = useRef<Set<string>>(new Set());
   // 自动「打开即已读」每篇文章只做一次：否则手动切回未读（快捷键 m）会被立刻改回已读
   const autoMarkedEntryRef = useRef<string | null>(null);
+  /**
+   * 本次「滑入停留」是否已经消耗过自动倒计时：每次新滑入为 false，倒计时结束或
+   * 该次停留里条目已读（含手动标已读）后置 true。保证同一停留内手动标已读又标回
+   * 未读不会再次自动倒数；滑走再滑回则开启新的一轮。
+   */
+  const [countdownConsumed, setCountdownConsumed] = useState(false);
+  const arrivedVisitRef = useRef(false);
+  /** 到点回调的同步闸门：详情关闭 / 转场期间即使旧计时器侥幸触发也不能标已读 */
+  const countdownAllowedRef = useRef(false);
   /** 手机内联合列：整段正文根节点，用来按视口算阅读进度（文档滚动，宿主容器不滚） */
   const contentRootRef = useRef<HTMLDivElement>(null);
 
   // 阅读反馈埋点：打开一次；正文滚动 ≥90% 上报一次（播客进度走播放器 store）。
-  useEntryOpenFeedback(entryId);
+  // 邻页（pageActive=false）不触发，等它成为当前激活页才算真的「打开」。
+  useEntryOpenFeedback(pageActive ? entryId : null);
   useEntryReadCompleteFeedback(
-    entryId,
+    pageActive ? entryId : null,
     auxScrollNode,
     embedded && showAuxiliary && isMobile ? contentRootRef : undefined,
   );
@@ -248,7 +293,7 @@ export function EntryContent({
     handleForceRefreshReadable,
     handleRescoreQuality,
     isRescoringQuality,
-  } = useReadability({ entry, autoReadability });
+  } = useReadability({ entry, autoReadability: pageActive && autoReadability });
 
   // 处理顺序：全文抓取 → 翻译 → 摘要。
   // 自动翻译先等阅读模式收敛，避免拿源摘要先翻一遍、全文回来又重翻。
@@ -269,7 +314,7 @@ export function EntryContent({
     entry,
     isReadableActive,
     readableContent,
-    autoTranslate: autoTranslate && !readabilityPending,
+    autoTranslate: pageActive && autoTranslate && !readabilityPending,
     targetLanguage,
   });
 
@@ -284,7 +329,7 @@ export function EntryContent({
       entry,
       isReadableActive,
       readableContent,
-      autoSummary,
+      autoSummary: pageActive && autoSummary,
       targetLanguage,
       translatedContent: combinedTranslatedContent,
       translatedTitle: displayTitle,
@@ -393,34 +438,106 @@ export function EntryContent({
   }, []);
 
 
-  // 切换文章时停掉上一篇文章的朗读，避免「读着 A 切到 B 还在念」。
+  // 切换文章 / 当前页滑走（pageActive=false，旧页仍挂载）时立即停掉朗读并收起底栏，
+  // 清理高亮；否则旧页的 TTS 会继续朗读、滚动并停留在屏幕外。
   useEffect(() => {
     tts.stop();
     setSpeechBarVisible(false);
-    // tts 每次渲染是新对象，只在 entryId 变化时触发
+    speakingElRef.current?.classList.remove("tts-speaking");
+    speakingElRef.current = null;
+    // tts 每次渲染是新对象，只在 entryId / pageActive 变化时触发
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entryId]);
+  }, [entryId, pageActive]);
 
   // Mark as read when entry is loaded
   // Use skipInvalidate to prevent list item from disappearing immediately
   // 39-1：内嵌模式下已读由宿主负责（时间线的 handleSelect 自己标），
   // 这里再标一次会走两遍写库 + 两条 deferred 记录，所以整段跳过。
+  // 移动端 pager：邻页不标；由切上下篇滑入（arrivedBySwitch）的未读条目交给 5 秒倒计时。
   useEffect(() => {
     if (embedded) return;
+    if (!pageActive) return;
     // 「手动标记已读」档：打开正文不自动标已读
     if (!autoMarkOnOpen) return;
     // 只有真实详情加载成功才自动标已读；错误降级预览（queryEntry 为空）不能触发，
     // 否则 PATCH 失败后 markedAsReadRef 仍会把它从未读列表摘掉（表现为「打开即消失」）。
     if (!queryEntry || autoMarkedEntryRef.current === queryEntry.id) return;
+    if (arrivedBySwitch) return;
     autoMarkedEntryRef.current = queryEntry.id;
     if (!queryEntry.read) {
       markedAsReadRef.current.add(queryEntry.id);
       markAsRead({ id: queryEntry.id, read: true, skipInvalidate: true });
     }
-  }, [queryEntry, markAsRead, embedded, autoMarkOnOpen]);
+  }, [
+    queryEntry,
+    markAsRead,
+    embedded,
+    autoMarkOnOpen,
+    pageActive,
+    arrivedBySwitch,
+  ]);
 
-  // 快捷键 g：切换阅读模式（原文 / Readability）
+  // 一次新的「滑入停留」开始：重置本次停留的倒计时消耗标记。
+  // 这样手动标回未读后，滑走再滑回仍会重新出现 5 秒倒计时。
   useEffect(() => {
+    const inArrivedVisit = pageActive && arrivedBySwitch;
+    if (inArrivedVisit && !arrivedVisitRef.current) {
+      arrivedVisitRef.current = true;
+      setCountdownConsumed(false);
+    } else if (!inArrivedVisit) {
+      arrivedVisitRef.current = false;
+    }
+  }, [pageActive, arrivedBySwitch]);
+
+  // 本次滑入停留中条目已经读过（自动或手动）：消耗掉本轮倒计时，之后同一次停留里
+  // 手动标回未读也不再自动重新倒数，避免把用户刚改的状态再次标成已读。
+  useEffect(() => {
+    if (pageActive && arrivedBySwitch && queryEntry?.read === true) {
+      setCountdownConsumed(true);
+    }
+  }, [pageActive, arrivedBySwitch, queryEntry?.read]);
+
+  // 同步更新到点闸门（layout effect 在提交阶段执行，早于离场 / 转场后的任何计时器任务）
+  useLayoutEffect(() => {
+    countdownAllowedRef.current =
+      pageActive &&
+      arrivedBySwitch &&
+      autoMarkOnOpen &&
+      pager?.switching !== true &&
+      pager?.detailActive !== false;
+  }, [
+    pageActive,
+    arrivedBySwitch,
+    autoMarkOnOpen,
+    pager?.switching,
+    pager?.detailActive,
+  ]);
+
+  /** 5 秒滑入倒计时到点：标已读（走已有延迟摘除链路）并立即收起进度条。 */
+  const handleReadCountdownComplete = useCallback(() => {
+    if (!countdownAllowedRef.current) return;
+    if (!queryEntry || queryEntry.read) return;
+    autoMarkedEntryRef.current = queryEntry.id;
+    setCountdownConsumed(true);
+    markedAsReadRef.current.add(queryEntry.id);
+    markAsRead({ id: queryEntry.id, read: true, skipInvalidate: true });
+  }, [queryEntry, markAsRead]);
+
+  const showReadCountdown =
+    !embedded &&
+    pageActive &&
+    arrivedBySwitch &&
+    autoMarkOnOpen &&
+    !pager?.switching &&
+    // 详情已开始关闭（离场动画期间正文还挂着）立即停表并隐藏，避免离场途中到点误标已读
+    pager?.detailActive !== false &&
+    Boolean(queryEntry) &&
+    queryEntry?.read === false &&
+    !countdownConsumed;
+
+  // 快捷键 g：切换阅读模式（原文 / Readability）；仅激活页响应，邻页不抢键
+  useEffect(() => {
+    if (!pageActive) return undefined;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!entry) return;
       if (isTypingTarget(event.target)) return;
@@ -432,7 +549,7 @@ export function EntryContent({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [entry, handleToggleReadable]);
+  }, [entry, handleToggleReadable, pageActive]);
 
   // 24-1：点开看过的条目**离列表才摘** —— 卸载时只记到 deferred-removal
   //（记本体 + 下标，`resetKey` 变才摘），不再当场 removeFromUnreadList。
@@ -494,25 +611,48 @@ export function EntryContent({
   // 只有「已固定 + 当前确实展开」才让位；收起成目录条 / 移动端 / 嵌入模式都不留白。
   const tocReservePx = !isMobile && !embedded && tocPinned && tocOpen ? 240 : 0;
 
+  const hostValue = entry
+    ? {
+        entry,
+        feed: feeds.find((f) => f.id === entry.feedId) ?? null,
+        view: (readDecisionView ?? contentType ?? "article") as ListViewType,
+        detail: !embedded,
+      }
+    : null;
+
   const entryBody = (
-    <EntryContentBody
-      entry={entry}
-      displayTitle={displayTitle}
-      isSocial={contentType === "social"}
-      /** 39-1：内嵌时用自己的滚动容器会多一层滚动条 —— 传 null，滚动归宿主 */
-      scrollRef={embedded ? noopRef : scrollRef}
-      scrollNode={embedded ? null : scrollNode}
-      embedded={embedded}
-      editMode={inlineEditMode}
-      displayContent={displayContent}
-      displayBlocks={translatedContentBlocks}
-      highlightContent={highlightContent}
-      aiSummary={aiSummary}
-      isLoadingSummary={isLoadingSummary}
-      summaryError={summaryError}
-      onRegenerateSummary={handleRegenerateSummary}
-      notice={cachePreviewNotice}
-    />
+    <EntryVideoContext.Provider value={hostValue}>
+      <EntryContentBody
+        entry={entry}
+        displayTitle={displayTitle}
+        isSocial={contentType === "social"}
+        /** 39-1：内嵌时用自己的滚动容器会多一层滚动条 —— 传 null，滚动归宿主 */
+        scrollRef={embedded ? noopRef : scrollRef}
+        scrollNode={embedded ? null : scrollNode}
+        embedded={embedded}
+        editMode={inlineEditMode}
+        displayContent={displayContent}
+        displayBlocks={translatedContentBlocks}
+        highlightContent={highlightContent}
+        aiSummary={aiSummary}
+        isLoadingSummary={isLoadingSummary}
+        summaryError={summaryError}
+        onRegenerateSummary={handleRegenerateSummary}
+        notice={cachePreviewNotice}
+        showBackToTop={pageActive}
+      />
+    </EntryVideoContext.Provider>
+  );
+
+  // 详情面板自身滚动根交给深层内嵌视频的 IntersectionObserver；内嵌（列表卡片 / 通知时间线）
+  // 模式下自己没有滚动容器，不挂本 Provider，保留宿主列表经外层 Context 提供的滚动根，
+  // 避免 null 覆盖列表 Provider 后只能退回 walk-up 兜底。
+  const entryBodyWithScrollRoot = embedded ? (
+    entryBody
+  ) : (
+    <VideoScrollRootContext.Provider value={videoScrollRoot}>
+      {entryBody}
+    </VideoScrollRootContext.Provider>
   );
 
   return (
@@ -578,7 +718,11 @@ export function EntryContent({
         />
       )}
       {showOriginalSite && entry.url ? (
-        <OriginalSiteView url={entry.url} frameSrc={originalSiteSrc} />
+        <OriginalSiteView
+          url={entry.url}
+          frameSrc={originalSiteFrame.frameSrc}
+          pending={originalSiteFrame.pending}
+        />
       ) : (
         // 正文外层常驻：固定/取消固定只改 padding，不重建节点（避免 iframe / 选区丢失）
         <div
@@ -593,7 +737,7 @@ export function EntryContent({
             transition: "padding 220ms cubic-bezier(0.2, 0.8, 0.2, 1)",
           }}
         >
-          {entryBody}
+          {entryBodyWithScrollRoot}
         </div>
       )}
       {/* 39-1：大纲是 `absolute inset-y-0`，内嵌时要对着宿主容器的可见区域，
@@ -612,11 +756,18 @@ export function EntryContent({
           onExpandedChange={setTocOpen}
         />
       )}
-      {isMobile && !embedded && !showOriginalSite && (
+      {pageActive && isMobile && !embedded && !showOriginalSite && !pager?.switching && (
         <MobileEntryEdgePeek
           entryId={entryId}
           scrollNode={scrollNode}
           rootRef={contentRootRef}
+        />
+      )}
+      {showReadCountdown && queryEntry && (
+        <MobileEntryReadCountdown
+          key={queryEntry.id}
+          raised={speechBarVisible}
+          onComplete={handleReadCountdownComplete}
         />
       )}
       {speechBarVisible && (

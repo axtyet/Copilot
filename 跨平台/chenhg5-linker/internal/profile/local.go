@@ -75,6 +75,7 @@ func ImportLocal(current, imported *Profile, override []string) (*Profile, []Loc
 	}
 	p.SOCKSListen, p.HTTPListen = current.SOCKSListen, current.HTTPListen
 	p.IPv6, p.TUNStack, p.TUNMTU, p.TUNStrictRoute = current.IPv6, current.TUNStack, current.TUNMTU, current.TUNStrictRoute
+	p.TUNKillSwitch = current.TUNKillSwitch
 	p.TUN, p.TUNPreserveTailscale, p.FakeIP = current.TUN, current.TUNPreserveTailscale, current.FakeIP
 	p.FakeIPFilter = slices.Clone(current.FakeIPFilter)
 	p.TestURL = current.TestURL

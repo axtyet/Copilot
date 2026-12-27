@@ -14,8 +14,8 @@ import (
 
 	"github.com/mmcdole/gofeed"
 
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/hashutil"
-	"krss/backend/internal/model"
 	"krss/backend/internal/repository"
 	"krss/backend/internal/service/mcp"
 	"krss/backend/pkg/logger"
@@ -66,12 +66,12 @@ type MCPServerInput struct {
 
 // MCPTestResult 连通性测试结果（回服务名/版本/工具与资源计数）。
 type MCPTestResult struct {
-	Connected     bool               `json:"connected"`
-	ServerName    string             `json:"serverName,omitempty"`
-	ServerVersion string             `json:"serverVersion,omitempty"`
-	ToolCount     int                `json:"toolCount"`
-	ResourceCount int                `json:"resourceCount"`
-	Error         string             `json:"error,omitempty"`
+	Connected     bool   `json:"connected"`
+	ServerName    string `json:"serverName,omitempty"`
+	ServerVersion string `json:"serverVersion,omitempty"`
+	ToolCount     int    `json:"toolCount"`
+	ResourceCount int    `json:"resourceCount"`
+	Error         string `json:"error,omitempty"`
 	// Failure 结构化失败（16-12：三处共用；成功时为 nil）。
 	Failure *model.MCPFailure `json:"failure,omitempty"`
 	// Transport 这次实际用的传输；LatencyMs 握手耗时毫秒。
@@ -125,14 +125,14 @@ type MCPPreviewItem struct {
 
 // MCPInspectResult 干跑结果：档位 + 映射 + 预览 + 可能的报错。
 type MCPInspectResult struct {
-	Tier      string               `json:"tier"`
+	Tier      string                `json:"tier"`
 	Mapping   model.MCPFieldMapping `json:"mapping"`
-	KeyLevel  string               `json:"keyLevel"`
-	Notes     []string             `json:"notes"`
-	Preview   []MCPPreviewItem     `json:"preview"`
-	Total     int                  `json:"total"`
-	Error     string               `json:"error,omitempty"`
-	Truncated bool                 `json:"truncated,omitempty"`
+	KeyLevel  string                `json:"keyLevel"`
+	Notes     []string              `json:"notes"`
+	Preview   []MCPPreviewItem      `json:"preview"`
+	Total     int                   `json:"total"`
+	Error     string                `json:"error,omitempty"`
+	Truncated bool                  `json:"truncated,omitempty"`
 	// Failure 结构化失败（16-12：向导预览与测试按钮共用同一套文案）。
 	Failure *model.MCPFailure `json:"failure,omitempty"`
 	// NextCursor 第一页之后还有页时回传（向导「拉更多」把游标塞进 arguments 再 inspect）。

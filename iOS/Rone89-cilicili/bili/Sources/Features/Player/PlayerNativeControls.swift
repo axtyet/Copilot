@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 nonisolated enum PlayerHardwareKeyboardCommand: String, CaseIterable, Equatable, Sendable {
     case togglePlayPause
@@ -32,7 +33,29 @@ nonisolated enum PlayerHardwareKeyboardPolicy {
     }
 }
 
-struct PlayerNativeControlMetrics: Equatable {
+/// Match optical bounds across filled, outlined and custom symbols without resizing their hit targets.
+nonisolated enum PlayerControlIcon {
+    static func pointSize(_ symbol: String, base: CGFloat) -> CGFloat {
+        let scale: CGFloat
+        switch symbol {
+        case "play.fill": scale = 1.10
+        case "pause.fill": scale = 1.14
+        case "arrow.up.left.and.arrow.down.right", "arrow.down.right.and.arrow.up.left": scale = 1.08
+        case "gear": scale = 0.90
+        case "DanmakuCompose", "captions.bubble", "captions.bubble.fill", "text.bubble", "text.bubble.fill":
+            scale = 0.94
+        case "tv.badge.wifi", "rectangle.portrait.rotate": scale = 0.82
+        default: scale = 1
+        }
+        return (base * scale * 2).rounded() / 2
+    }
+
+    static func configuration(_ symbol: String, base: CGFloat) -> UIImage.SymbolConfiguration {
+        UIImage.SymbolConfiguration(pointSize: pointSize(symbol, base: base), weight: .semibold, scale: .medium)
+    }
+}
+
+nonisolated struct PlayerNativeControlMetrics: Equatable {
     let controlHeight, progressControlHeight, sliderVisualScale, iconSize: CGFloat
     let timeFont: Font
     let stackSpacing, groupSpacing, controlSpacing, timeLabelWidth, qualityButtonMaxWidth: CGFloat
@@ -40,7 +63,7 @@ struct PlayerNativeControlMetrics: Equatable {
     var horizontalEdgeInset: CGFloat = 20
     var maxChromeWidth: CGFloat? = nil
     static let portrait = PlayerNativeControlMetrics(
-        controlHeight: 34, progressControlHeight: 26, sliderVisualScale: 0.90, iconSize: 15,
+        controlHeight: 36, progressControlHeight: 26, sliderVisualScale: 0.90, iconSize: 15.5,
         timeFont: .caption.monospacedDigit(), stackSpacing: 6, groupSpacing: 12, controlSpacing: 10, timeLabelWidth: 108,
         qualityButtonMaxWidth: 112, qualityHorizontalPadding: 9)
     static let livePortrait = PlayerNativeControlMetrics(
@@ -92,9 +115,15 @@ struct PlayerNativeControlMetrics: Equatable {
         }
         if width >= 414 {
             return PlayerNativeControlMetrics(
-                controlHeight: isLive ? 36 : 34, progressControlHeight: 26, sliderVisualScale: 0.90, iconSize: 15,
+                controlHeight: 36, progressControlHeight: 26, sliderVisualScale: 0.90, iconSize: 15.5,
                 timeFont: .caption.monospacedDigit(), stackSpacing: 6, groupSpacing: 12, controlSpacing: 10,
                 timeLabelWidth: 108, qualityButtonMaxWidth: 112, qualityHorizontalPadding: 9)
+        }
+        if width >= 390 {
+            return PlayerNativeControlMetrics(
+                controlHeight: 34, progressControlHeight: 24, sliderVisualScale: 0.88, iconSize: 15,
+                timeFont: .caption2.monospacedDigit(), stackSpacing: 6, groupSpacing: 10, controlSpacing: 10,
+                timeLabelWidth: 104, qualityButtonMaxWidth: 72, qualityHorizontalPadding: 8, horizontalEdgeInset: 16)
         }
         return PlayerNativeControlMetrics(
             controlHeight: isLive ? 34 : 32, progressControlHeight: 24, sliderVisualScale: 0.86, iconSize: 14,
@@ -249,7 +278,8 @@ struct PlayerNativeGlassIconButton: View {
     let action: () -> Void
     @ViewBuilder var body: some View {
         let icon = Image(systemName: systemName)
-            .font(.system(size: metrics.iconSize, weight: .semibold))
+            .font(.system(size: PlayerControlIcon.pointSize(systemName, base: metrics.iconSize), weight: .semibold))
+            .imageScale(.medium)
             .frame(width: metrics.controlHeight, height: metrics.controlHeight)
         let btn = Button(action: action) {
             if usesSymbolReplaceTransition && !reduceMotion {
@@ -284,6 +314,7 @@ struct PlayerNativeEdgeTimestampLabel: View {
         case current
         case duration
     }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var clock: PlayerPlaybackClock
     let metrics: PlayerNativeControlMetrics
     let kind: Kind
@@ -298,8 +329,10 @@ struct PlayerNativeEdgeTimestampLabel: View {
     var body: some View {
         Text(displayText).font(metrics.timeFont.weight(isEmphasized ? .semibold : .medium))
             .foregroundStyle(Color.white.opacity(isEmphasized ? 1.0 : 0.88))
+            .scaleEffect(isEmphasized ? 1.08 : 1.0)
             .shadow(color: .black.opacity(0.45), radius: 2, y: 1).lineLimit(1).fixedSize(horizontal: true,
                 vertical: false)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: isEmphasized)
             .allowsHitTesting(false).accessibilityLabel(kind == .current ? "当前时间 \(displayText)" : "总时长 \(displayText)")
     }
 }
@@ -341,7 +374,7 @@ struct PlayerPortraitFeedEntryButton: View {
             action()
         } label: {
             PlayerPortraitFeedEntrySymbol(
-                width: (metrics.iconSize * 0.92).rounded(), height: (metrics.iconSize * 1.2).rounded()
+                width: (metrics.iconSize * 0.80).rounded(), height: metrics.iconSize
             ).frame(width: metrics.controlHeight, height: metrics.controlHeight)
                 .biliLiquidGlassForeground(shadowOpacity: 0.20)
         }.biliPlayerCompactGlassCircle(metrics: metrics)
@@ -367,14 +400,13 @@ struct PlayerPortraitFeedEntrySymbol: View {
             path.move(to: CGPoint(x: arm, y: height))
             path.addLine(to: CGPoint(x: 0, y: height))
             path.addLine(to: CGPoint(x: 0, y: height - arm))
-        }.stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        }.stroke(style: StrokeStyle(lineWidth: height * 0.12, lineCap: .round, lineJoin: .round))
             .frame(width: width, height: height).accessibilityHidden(true)
     }
 }
 
 nonisolated enum PlayerPortraitFeedEntryLayoutPolicy {
-    /// With the extra button the row tightens its gaps, so it fits a 375 pt wide iPhone with the quality and
-    /// subtitle controls showing.
+    /// With the extra portrait-entry button the row tightens its gaps so it fits every iPhone width cleanly.
     static let maximumRowSpacing: CGFloat = 8
     static func rowSpacing(controlSpacing: CGFloat, showsEntry: Bool) -> CGFloat {
         showsEntry ? min(controlSpacing, maximumRowSpacing) : controlSpacing
@@ -669,7 +701,7 @@ private struct PlayerNativeProgressGestureCaptureLayer: View {
     }
 }
 
-enum PlayerNativeProgressStyle: Equatable {
+nonisolated enum PlayerNativeProgressStyle: Equatable {
     case standard
     case telegram
     case bottomEdgeHairline
@@ -735,8 +767,9 @@ nonisolated enum PlayerNativeProgressTrackStylePolicy {
 }
 
 struct PlayerNativeProgressSlider: View {
-    static let bottomEdgeIdleTrackHeight: CGFloat = 8.0
-    static let bottomEdgeEditingTrackHeight: CGFloat = 13.0
+    static let bottomEdgeIdleTrackHeight: CGFloat = 4.0
+    static let bottomEdgeHighContrastIdleTrackHeight: CGFloat = 5.0
+    static let bottomEdgeEditingTrackHeight: CGFloat = 10.0
     static let bottomEdgeLayoutHeight: CGFloat = 28.0
     static let bottomEdgeHitHeight: CGFloat = 44.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -763,6 +796,11 @@ struct PlayerNativeProgressSlider: View {
     private var trackHeight: CGFloat {
         if usesCompactTrack, style == .bottomEdgeHairline {
             return isVisuallyEditing ? 8.0 : 3.5
+        }
+        if style == .bottomEdgeHairline, !isVisuallyEditing,
+            reduceTransparency || colorSchemeContrast == .increased
+        {
+            return Self.bottomEdgeHighContrastIdleTrackHeight
         }
         return Self.resolvedTrackHeight(for: style, isEditing: isVisuallyEditing, sliderVisualScale: sliderVisualScale)
     }

@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"krss/backend/internal/model"
+	"github.com/kue02/krss/sdk/model"
 	"krss/backend/internal/repository"
 	"krss/backend/pkg/network"
 )
@@ -65,18 +65,17 @@ type FavoriteAccountInfo struct {
 }
 
 type FavoriteSourceStatus struct {
-	Source          string                `json:"source"`
-	Name            string                `json:"name"`
-	Configured      bool                  `json:"configured"`
-	Count           int64                 `json:"count"`
-	LastSyncAt      *time.Time            `json:"lastSyncAt,omitempty"`
-	LastError       string                `json:"lastError,omitempty"`
-	SupportsQRLogin bool                  `json:"supportsQrLogin"`
-	SupportsPublic  bool                  `json:"supportsPublic"`
-	CookieCount     int                   `json:"cookieCount"`
-	PublicCount     int                   `json:"publicCount"`
-	CookieHint      string                `json:"cookieHint,omitempty"`
-	Accounts        []FavoriteAccountInfo `json:"accounts,omitempty"`
+	Source         string                `json:"source"`
+	Name           string                `json:"name"`
+	Configured     bool                  `json:"configured"`
+	Count          int64                 `json:"count"`
+	LastSyncAt     *time.Time            `json:"lastSyncAt,omitempty"`
+	LastError      string                `json:"lastError,omitempty"`
+	SupportsPublic bool                  `json:"supportsPublic"`
+	CookieCount    int                   `json:"cookieCount"`
+	PublicCount    int                   `json:"publicCount"`
+	CookieHint     string                `json:"cookieHint,omitempty"`
+	Accounts       []FavoriteAccountInfo `json:"accounts,omitempty"`
 }
 
 type FavoriteSyncResult struct {
@@ -121,20 +120,27 @@ type FavoriteService interface {
 	DeletePublicAccount(ctx context.Context, accountID string) error
 	// DeleteAccountData 立即清理某个账号名下的收藏数据（删除账号/退出登录时调用）。
 	DeleteAccountData(ctx context.Context, source, accountKey string) (int64, error)
+	// GetCredentialView 收藏弹窗用的站点登录账号视图（账号列表/主账号标记等归收藏模型）。
+	GetCredentialView(ctx context.Context, site string) (FavoriteCredentialView, error)
+	// SaveSiteCookie 保存/更新一个收藏登录账号（同值去重；新账号成为主账号）。
+	SaveSiteCookie(ctx context.Context, site, label, cookie string) (FavoriteCookieAccount, error)
+	// DeleteSiteCookieAccount 删除指定收藏账号；主账号顺延到下一个账号。
+	DeleteSiteCookieAccount(ctx context.Context, site, accountID string) error
+	// LogoutSiteCookieAccounts 退出某站点全部收藏登录账号并清掉名下收藏数据。
+	LogoutSiteCookieAccounts(ctx context.Context, site string) error
 }
 
 type favoriteSourceDef struct {
-	ID              string
-	Name            string
-	SupportsQRLogin bool
-	CookieHint      string
+	ID         string
+	Name       string
+	CookieHint string
 }
 
-// 展示顺序固定：B站 → 知乎 → X。
+// 展示顺序固定：B站 → 知乎 → X。扫码登录入口由插件登录动作按站点提供，宿主不再硬编码。
 var favoriteSourceDefs = []favoriteSourceDef{
-	{ID: model.FavoriteSourceBilibili, Name: "B站", SupportsQRLogin: true},
-	{ID: model.FavoriteSourceZhihu, Name: "知乎", SupportsQRLogin: true},
-	{ID: model.FavoriteSourceX, Name: "X", SupportsQRLogin: false, CookieHint: "需要浏览器 Cookie 里的 auth_token 与 ct0"},
+	{ID: model.FavoriteSourceBilibili, Name: "B站"},
+	{ID: model.FavoriteSourceZhihu, Name: "知乎"},
+	{ID: model.FavoriteSourceX, Name: "X", CookieHint: "需要浏览器 Cookie 里的 auth_token 与 ct0"},
 }
 
 type favoriteSyncState struct {
@@ -178,15 +184,16 @@ func (s *favoriteSyncState) markAccountAuthoritative(accountID string) bool {
 }
 
 type favoriteService struct {
-	repo          repository.FavoriteRepository
-	settings      repository.SettingsRepository
-	creds         SiteCredentialService
-	clientFactory *network.ClientFactory
-	testClient    *http.Client
-	adapters      map[string]FavoriteSourceAdapter
-	readability   favoriteReadability
-	audioResolver favoriteAudioResolver
-	now           func() time.Time
+	repo            repository.FavoriteRepository
+	settings        repository.SettingsRepository
+	creds           SiteCredentialService
+	profileResolver SiteProfileResolver
+	clientFactory   *network.ClientFactory
+	testClient      *http.Client
+	adapters        map[string]FavoriteSourceAdapter
+	readability     favoriteReadability
+	audioResolver   favoriteAudioResolver
+	now             func() time.Time
 	// 渐进式同步的请求节流与风控冷却（默认生产 260ms 间隔 / 15 分钟冷却，单测可覆盖）。
 	requestDelay     time.Duration
 	cooldownDuration time.Duration
@@ -252,6 +259,21 @@ func NewFavoriteService(
 		s.adapters[adapter.ID()] = adapter
 	}
 	return s
+}
+
+// SaveSiteCookie 保存/更新一个收藏登录账号（账号列表与主账号标记归收藏模型）。
+func (s *favoriteService) SaveSiteCookie(ctx context.Context, site, label, cookie string) (FavoriteCookieAccount, error) {
+	return s.SaveCookieAccount(ctx, site, label, cookie, "")
+}
+
+// DeleteSiteCookieAccount 删除指定收藏账号；主账号顺延到下一个账号。
+func (s *favoriteService) DeleteSiteCookieAccount(ctx context.Context, site, accountID string) error {
+	return s.DeleteCookieAccount(ctx, site, accountID)
+}
+
+// LogoutSiteCookieAccounts 退出某站点全部收藏登录账号并清掉名下收藏数据。
+func (s *favoriteService) LogoutSiteCookieAccounts(ctx context.Context, site string) error {
+	return s.LogoutCookieAccounts(ctx, site)
 }
 
 // WithRequestDelay 测试用：统一覆盖渐进式同步（B站登录/公开、知乎）的请求间隔，传 0 关闭。
@@ -426,7 +448,7 @@ func favoriteSourceDisplayName(source string) string {
 
 // favoriteAccountDisplayName 错误提示里的账号名：优先平台昵称，其次标签，最后「来源账号 · 尾号」，
 // 不再出现「Cookie 账号 1 / 账号二」这类无意义序号。
-func favoriteAccountDisplayName(source string, account SiteCookieAccount) string {
+func favoriteAccountDisplayName(source string, account FavoriteCookieAccount) string {
 	if name := strings.TrimSpace(account.Name); name != "" {
 		return name
 	}
@@ -461,7 +483,7 @@ func (s *favoriteService) Status(ctx context.Context) ([]FavoriteSourceStatus, e
 	result := make([]FavoriteSourceStatus, 0, len(favoriteSourceDefs))
 	for _, def := range favoriteSourceDefs {
 		state := s.getSyncState(ctx, def.ID)
-		cookieAccounts := s.creds.GetCookieAccounts(ctx, def.ID)
+		cookieAccounts := s.listCookieAccounts(ctx, def.ID)
 		cookieCount := len(cookieAccounts)
 		publicCount := publicCounts[def.ID]
 		lastError := state.LastError
@@ -507,18 +529,17 @@ func (s *favoriteService) Status(ctx context.Context) ([]FavoriteSourceStatus, e
 			})
 		}
 		result = append(result, FavoriteSourceStatus{
-			Source:          def.ID,
-			Name:            def.Name,
-			Configured:      cookieCount > 0 || publicCount > 0,
-			Count:           counts[def.ID],
-			LastSyncAt:      state.LastSyncAt,
-			LastError:       lastError,
-			SupportsQRLogin: def.SupportsQRLogin,
-			SupportsPublic:  supportedPublicFavoriteSource(def.ID),
-			CookieCount:     cookieCount,
-			PublicCount:     publicCount,
-			CookieHint:      def.CookieHint,
-			Accounts:        accounts,
+			Source:         def.ID,
+			Name:           def.Name,
+			Configured:     cookieCount > 0 || publicCount > 0,
+			Count:          counts[def.ID],
+			LastSyncAt:     state.LastSyncAt,
+			LastError:      lastError,
+			SupportsPublic: supportedPublicFavoriteSource(def.ID),
+			CookieCount:    cookieCount,
+			PublicCount:    publicCount,
+			CookieHint:     def.CookieHint,
+			Accounts:       accounts,
 		})
 	}
 	return result, nil
@@ -545,7 +566,7 @@ func (s *favoriteService) Sync(ctx context.Context, source string) ([]FavoriteSy
 			continue
 		}
 		// 全部同步：跑已登录 Cookie 或已添加公开主页的来源，没配的跳过（前端另有引导）
-		if s.creds.GetCookie(ctx, def.ID) != "" || publicCounts[def.ID] > 0 {
+		if len(s.listCookieAccounts(ctx, def.ID)) > 0 || publicCounts[def.ID] > 0 {
 			sources = append(sources, def.ID)
 		}
 	}
@@ -576,7 +597,7 @@ func (s *favoriteService) syncOne(ctx context.Context, source string) FavoriteSy
 	mu := s.sourceSyncMutex(source)
 	mu.Lock()
 	defer mu.Unlock()
-	cookieAccounts := s.creds.GetCookieAccounts(ctx, source)
+	cookieAccounts := s.listCookieAccounts(ctx, source)
 	publicAccounts, _ := s.loadPublicAccounts(ctx)
 	publicForSource := make([]FavoritePublicAccount, 0)
 	for _, account := range publicAccounts {
@@ -618,12 +639,12 @@ func (s *favoriteService) SyncAccount(ctx context.Context, source, accountID str
 	mu := s.sourceSyncMutex(source)
 	mu.Lock()
 	defer mu.Unlock()
-	for _, account := range s.creds.GetCookieAccounts(ctx, source) {
+	for _, account := range s.listCookieAccounts(ctx, source) {
 		if account.ID == accountID {
 			if adapter, ok := s.adapters[source].(favoriteProgressiveAdapter); ok && (source == model.FavoriteSourceBilibili || source == model.FavoriteSourceZhihu) {
-				return s.syncAccountsProgressive(ctx, source, accountID, []SiteCookieAccount{account}, nil, adapter), nil
+				return s.syncAccountsProgressive(ctx, source, accountID, []FavoriteCookieAccount{account}, nil, adapter), nil
 			}
-			return s.syncAccounts(ctx, source, accountID, []SiteCookieAccount{account}, nil), nil
+			return s.syncAccounts(ctx, source, accountID, []FavoriteCookieAccount{account}, nil), nil
 		}
 	}
 	publicAccounts, err := s.loadPublicAccounts(ctx)
@@ -646,7 +667,7 @@ func (s *favoriteService) SyncAccount(ctx context.Context, source, accountID str
 // syncAccounts 是 Sync / SyncAccount 共用的抓取与落库逻辑：
 // targetAccountID 为空 = 同步该来源全部账号（按整来源清理缺失项）；
 // 非空 = 只同步该账号（只清理它名下且未被其他账号收藏的缺失项）。
-func (s *favoriteService) syncAccounts(ctx context.Context, source, targetAccountID string, cookieAccounts []SiteCookieAccount, publicForSource []FavoritePublicAccount) FavoriteSyncResult {
+func (s *favoriteService) syncAccounts(ctx context.Context, source, targetAccountID string, cookieAccounts []FavoriteCookieAccount, publicForSource []FavoritePublicAccount) FavoriteSyncResult {
 	result := FavoriteSyncResult{Source: source}
 	adapter := s.adapters[source]
 	state := s.getSyncState(ctx, source)
@@ -1002,7 +1023,7 @@ func (s *favoriteService) Remove(ctx context.Context, favoriteID int64) error {
 	if !ok {
 		return ErrFavoriteSourceUnknown
 	}
-	cookies := s.creds.GetCookies(ctx, fav.Source)
+	cookies := s.cookieAccountCookies(ctx, fav.Source)
 	if len(cookies) == 0 {
 		return fmt.Errorf("%w: 请先登录 %s 再取消收藏", ErrFavoriteLoginRequired, fav.Source)
 	}

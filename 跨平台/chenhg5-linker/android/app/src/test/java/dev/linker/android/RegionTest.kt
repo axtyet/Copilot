@@ -39,6 +39,7 @@ class RegionTest {
         assertEquals("zh", linkerLang(Locale.SIMPLIFIED_CHINESE))
         assertEquals("zh-TW", linkerLang(Locale.TRADITIONAL_CHINESE))
         assertEquals("zh-TW", linkerLang(Locale.forLanguageTag("zh-Hant-HK")))
+        assertEquals("ru", linkerLang(Locale.forLanguageTag("ru-RU")))
     }
 
     @Test
@@ -60,5 +61,13 @@ class RegionTest {
         assertEquals("sub:airport", rows[1].source)
         assertEquals("airport", rows[1].sourceLabel)
         assertEquals("HK", rows[1].region)
+    }
+
+    @Test
+    fun russianPlaces() {
+        assertEquals("Япония", placeOf("vless-jp-03", "ru").place)
+        assertEquals("Другие страны", placeOf("my server", "ru").place)
+        assertEquals("США · Seattle", placeOf("vless-jp-03", "ru", "us", "Seattle").place)
+        assertEquals("Финляндия", countryName("FI", "ru"))
     }
 }

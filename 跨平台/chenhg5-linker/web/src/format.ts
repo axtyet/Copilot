@@ -31,6 +31,9 @@ export function processRuleName(path?: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
+// isIP: not a site name (an address, or nothing).
+export const isIP = (h: string) => !h || /^[\d.]+$/.test(h) || h.includes(":");
+
 const twoPartTLDs = new Set(["co.uk", "com.cn", "com.hk", "com.tw", "co.jp", "com.au", "net.cn", "org.cn", "co.kr", "com.sg"]);
 
 // siteOf returns the registrable domain: api.openai.com -> openai.com.

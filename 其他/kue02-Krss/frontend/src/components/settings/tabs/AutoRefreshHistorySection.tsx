@@ -11,7 +11,7 @@ import {
   ToggleButtonGroup,
 } from "@heroui/react";
 import { ChevronRight, Copy, History, RefreshCw } from "lucide-react";
-import { refreshFeeds, type RefreshFeedResult } from "@/api";
+import { isRefreshInProgress, refreshFeeds, type RefreshFeedResult } from "@/api";
 import { FeedAvatar } from "@/components/ui/feed-avatar";
 import { MarqueeText } from "@/components/ui/marquee-text";
 import { cn } from "@/lib/utils";
@@ -225,8 +225,12 @@ export function AutoRefreshHistorySection() {
       // 后台任务的进度 UI 必须读全局状态，各入口触发后都要立刻 invalidate）。
       void queryClient.invalidateQueries({ queryKey: ["refreshStatus"] });
       showToast(t("entry.refreshing_n_feeds", { count: feeds.length }));
-    } catch {
-      showToast(t("entry.refresh_failed"));
+    } catch (err) {
+      if (isRefreshInProgress(err)) {
+        showToast(t("feeds.refresh_in_progress"));
+      } else {
+        showToast(t("entry.refresh_failed"));
+      }
     } finally {
       setRetryingAt(null);
     }

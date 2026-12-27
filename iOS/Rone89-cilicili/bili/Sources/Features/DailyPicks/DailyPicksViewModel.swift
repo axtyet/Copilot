@@ -9,621 +9,6 @@ nonisolated struct DailyPicksNotice: Identifiable, Equatable, Sendable {
     let message: String
 }
 
-nonisolated struct DailyPicksPipelineResult: Sendable {
-    let snapshot: DailyPicksSnapshot
-    let poolCache: DailyPicksDailyPoolCache
-    let signalCache: DailyPicksSignalCache?
-    let newlyFetchedTags: [String: [String]]
-}
-
-nonisolated struct DailyPicksPipelineTimeouts: Equatable, Sendable {
-    static let standard = DailyPicksPipelineTimeouts(
-        signalSourceSeconds: 4.0, candidateSourceSeconds: 5.0, tagSampleSeconds: 2.5)
-    let signalSourceSeconds: TimeInterval
-    let candidateSourceSeconds: TimeInterval
-    let tagSampleSeconds: TimeInterval
-
-    init(
-        signalSourceSeconds: TimeInterval = 4.0,
-        candidateSourceSeconds: TimeInterval = 5.0,
-        tagSampleSeconds: TimeInterval = 2.5
-    ) {
-        self.signalSourceSeconds = signalSourceSeconds
-        self.candidateSourceSeconds = candidateSourceSeconds
-        self.tagSampleSeconds = tagSampleSeconds
-    }
-}
-
-nonisolated private final class DailyPicksSingleResumeBox<Value: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Value, Never>?
-    private var pendingValue: Value?
-    private var didResume = false
-
-    func install(_ continuation: CheckedContinuation<Value, Never>) {
-        lock.lock()
-        if let value = pendingValue {
-            didResume = true
-            pendingValue = nil
-            lock.unlock()
-            continuation.resume(returning: value)
-            return
-        }
-        self.continuation = continuation
-        lock.unlock()
-    }
-
-    func finish(_ value: Value) -> Bool {
-        lock.lock()
-        guard !didResume else {
-            lock.unlock()
-            return false
-        }
-        if let continuation {
-            didResume = true
-            self.continuation = nil
-            lock.unlock()
-            continuation.resume(returning: value)
-            return true
-        }
-        guard pendingValue == nil else {
-            lock.unlock()
-            return false
-        }
-        pendingValue = value
-        lock.unlock()
-        return true
-    }
-}
-
-nonisolated struct DailyPicksSignalFetchOutcome: Sendable {
-    let label: String
-    let items: [DailyPicksSignalEntry]
-    let didFail: Bool
-}
-
-nonisolated struct DailyPicksCandidateFetchOutcome: Sendable {
-    let label: String
-    let items: [DailyPicksCandidate]
-    let didFail: Bool
-}
-
-nonisolated struct DailyPicksTagFetchOutcome: Sendable {
-    let bvid: String
-    let tags: [String]
-}
-
-nonisolated enum DailyPicksPipeline {
-    /// Races an async fetch against a per-source timeout without `withTaskGroup`, returning `timeoutFallback`
-    /// promptly if a slow endpoint stalls so the rest of Daily Picks renders quickly.
-    private static func runWithTimeout<Result: Sendable>(
-        seconds: TimeInterval,
-        timeoutFallback: @autoclosure @escaping @Sendable () -> Result,
-        operation: @escaping @Sendable () async -> Result
-    ) async -> Result {
-        guard seconds > 0 else { return await operation() }
-        let box = DailyPicksSingleResumeBox<Result>()
-        let workerTask = Task.detached(priority: .userInitiated) {
-            let value = await operation()
-            _ = box.finish(value)
-        }
-        let timeoutTask = Task.detached(priority: .utility) {
-            try? await Task.sleep(nanoseconds: UInt64(max(seconds, 0.01) * 1_000_000_000))
-            if box.finish(timeoutFallback()) {
-                workerTask.cancel()
-            }
-        }
-        return await withTaskCancellationHandler {
-            let result = await withCheckedContinuation { continuation in
-                box.install(continuation)
-            }
-            timeoutTask.cancel()
-            workerTask.cancel()
-            return result
-        } onCancel: {
-            workerTask.cancel()
-            timeoutTask.cancel()
-            _ = box.finish(timeoutFallback())
-        }
-    }
-
-    /// Executes independent async operations concurrently using detached `Task`s instead of `withTaskGroup`,
-    /// avoiding an Xcode 27 / iOS 27.1 Release WMO `swift::TaskGroup::offer` crash under default `@MainActor` isolation.
-    private static func runConcurrently<Result: Sendable>(
-        _ operations: [@Sendable () async -> Result]
-    ) async -> [Result] {
-        guard !operations.isEmpty else { return [] }
-        let tasks: [Task<Result, Never>] = operations.map { operation in
-            Task.detached(priority: .userInitiated) {
-                await operation()
-            }
-        }
-        return await withTaskCancellationHandler {
-            var results: [Result] = []
-            results.reserveCapacity(tasks.count)
-            for task in tasks {
-                results.append(await task.value)
-            }
-            return results
-        } onCancel: {
-            for task in tasks {
-                task.cancel()
-            }
-        }
-    }
-
-    static func fetchAndGenerate(
-        api: any DailyPicksAPIClientProtocol,
-        dayKey: String,
-        isSignedIn: Bool,
-        accountMID: Int?,
-        localWatchedBVIDs: Set<String>,
-        blockedOwnerMIDs: Set<Int64>,
-        negativeFeedback: DailyPicksNegativeFeedback = .empty,
-        userPreferences: DailyPicksUserPreferences = .empty,
-        cachedSignalCache: DailyPicksSignalCache? = nil,
-        cachedStatSnapshots: [String: [DailyPicksStatSample]] = [:],
-        cachedVideoTags: [String: [String]] = [:],
-        excludedBVIDs: Set<String>,
-        previousBatchIndex: Int,
-        configuration: DailyPicksScoringConfiguration,
-        timeouts: DailyPicksPipelineTimeouts = .standard,
-        now: Date = Date()
-    ) async throws -> DailyPicksPipelineResult {
-        var signals: [DailyPicksSignalEntry] = []
-        var degradedSources: [String] = []
-        var resolvedSignalCache: DailyPicksSignalCache? = cachedSignalCache
-        var mergedVideoTags = cachedVideoTags
-        var newlyFetchedTags: [String: [String]] = [:]
-
-        // Stage 1: Reuse fresh 6h personal signal cache if available, otherwise collect concurrently with per-source timeouts.
-        if isSignedIn {
-            if let cachedSignalCache,
-                cachedSignalCache.isSignedIn == isSignedIn,
-                cachedSignalCache.accountMID == accountMID,
-                cachedSignalCache.isFresh(now: now)
-            {
-                signals = cachedSignalCache.signals
-                degradedSources.append(contentsOf: cachedSignalCache.degradedSources)
-            } else {
-                let signalTimeout = timeouts.signalSourceSeconds
-                let signalOperations: [@Sendable () async -> DailyPicksSignalFetchOutcome] = [
-                    {
-                        await runWithTimeout(
-                            seconds: signalTimeout,
-                            timeoutFallback: DailyPicksSignalFetchOutcome(label: "观看历史", items: [], didFail: true)
-                        ) {
-                            do {
-                                let items = try await api.fetchDailyPicksHistorySignals(maxPages: 3, pageSize: 30)
-                                return DailyPicksSignalFetchOutcome(label: "观看历史", items: items, didFail: false)
-                            } catch {
-                                return DailyPicksSignalFetchOutcome(label: "观看历史", items: [], didFail: true)
-                            }
-                        }
-                    },
-                    {
-                        await runWithTimeout(
-                            seconds: signalTimeout,
-                            timeoutFallback: DailyPicksSignalFetchOutcome(label: "收藏夹", items: [], didFail: true)
-                        ) {
-                            do {
-                                let items = try await api.fetchDailyPicksFavoriteSignals(limit: 40)
-                                return DailyPicksSignalFetchOutcome(label: "收藏夹", items: items, didFail: false)
-                            } catch {
-                                return DailyPicksSignalFetchOutcome(label: "收藏夹", items: [], didFail: true)
-                            }
-                        }
-                    },
-                    {
-                        await runWithTimeout(
-                            seconds: signalTimeout,
-                            timeoutFallback: DailyPicksSignalFetchOutcome(label: "稍后再看", items: [], didFail: true)
-                        ) {
-                            do {
-                                let items = try await api.fetchDailyPicksWatchLaterSignals()
-                                return DailyPicksSignalFetchOutcome(label: "稍后再看", items: items, didFail: false)
-                            } catch {
-                                return DailyPicksSignalFetchOutcome(label: "稍后再看", items: [], didFail: true)
-                            }
-                        }
-                    },
-                    {
-                        await runWithTimeout(
-                            seconds: signalTimeout,
-                            timeoutFallback: DailyPicksSignalFetchOutcome(label: "关注列表", items: [], didFail: true)
-                        ) {
-                            do {
-                                let items = try await api.fetchDailyPicksFollowingSignals()
-                                return DailyPicksSignalFetchOutcome(label: "关注列表", items: items, didFail: false)
-                            } catch {
-                                return DailyPicksSignalFetchOutcome(label: "关注列表", items: [], didFail: true)
-                            }
-                        }
-                    },
-                ]
-                let outcomes = await runConcurrently(signalOperations)
-                try Task.checkCancellation()
-                var signalDegraded: [String] = []
-                for outcome in outcomes {
-                    signals.append(contentsOf: outcome.items)
-                    if outcome.didFail {
-                        degradedSources.append(outcome.label)
-                        signalDegraded.append(outcome.label)
-                    }
-                }
-
-                // Lightweight risk-control-safe real tag sampling for up to 6 top uncached engaged signals.
-                let tagTargets = Self.selectSignalTagTargets(signals: signals, existingCache: mergedVideoTags, limit: 6)
-                if !tagTargets.isEmpty {
-                    let tagTimeout = timeouts.tagSampleSeconds
-                    let tagOps: [@Sendable () async -> DailyPicksTagFetchOutcome] = tagTargets.map { target in
-                        {
-                            await runWithTimeout(
-                                seconds: tagTimeout,
-                                timeoutFallback: DailyPicksTagFetchOutcome(bvid: target.bvid, tags: [])
-                            ) {
-                                let tags = (try? await api.fetchDailyPicksVideoTags(aid: target.aid, bvid: target.bvid)) ?? []
-                                return DailyPicksTagFetchOutcome(bvid: target.bvid, tags: tags)
-                            }
-                        }
-                    }
-                    let tagResults = await runConcurrently(tagOps)
-                    try Task.checkCancellation()
-                    for outcome in tagResults where !outcome.tags.isEmpty {
-                        mergedVideoTags[outcome.bvid] = outcome.tags
-                        newlyFetchedTags[outcome.bvid] = outcome.tags
-                    }
-                }
-
-                signals = signals.map { entry in
-                    guard entry.tags.isEmpty, let bvid = entry.bvid, let tags = mergedVideoTags[bvid], !tags.isEmpty
-                    else { return entry }
-                    return entry.withTags(tags)
-                }
-
-                if !signals.isEmpty {
-                    resolvedSignalCache = DailyPicksSignalCache(
-                        fetchedAt: now,
-                        isSignedIn: isSignedIn,
-                        accountMID: accountMID,
-                        signals: signals,
-                        degradedSources: signalDegraded)
-                }
-            }
-        }
-
-        // Attach cached real tags even when signal cache was reused.
-        if !mergedVideoTags.isEmpty {
-            signals = signals.map { entry in
-                guard entry.tags.isEmpty, let bvid = entry.bvid, let tags = mergedVideoTags[bvid], !tags.isEmpty
-                else { return entry }
-                return entry.withTags(tags)
-            }
-        }
-
-        let profile = DailyPicksProfileBuilder.build(
-            from: signals, extraWatchedBVIDs: localWatchedBVIDs, now: now)
-        let topRegionIDs = profile.topRankingRegionIDs(
-            limit: max(3, min(4, 3 + (userPreferences.pinnedRegionIDs.isEmpty ? 0 : 1))),
-            pinnedRegionIDs: userPreferences.pinnedRegionIDs)
-        let relatedSeedBVIDs = Self.selectRelatedSeedBVIDs(from: signals, limit: 2)
-
-        // Stage 2: Fetch multi-source candidate pool concurrently with independent per-source timeouts.
-        let candidateTimeout = timeouts.candidateSourceSeconds
-        var candidateOperations: [@Sendable () async -> DailyPicksCandidateFetchOutcome] = [
-            {
-                await runWithTimeout(
-                    seconds: candidateTimeout,
-                    timeoutFallback: DailyPicksCandidateFetchOutcome(label: "热门", items: [], didFail: true)
-                ) {
-                    do {
-                        let items = try await api.fetchDailyPicksPopularCandidates(pages: 2)
-                        return DailyPicksCandidateFetchOutcome(label: "热门", items: items, didFail: false)
-                    } catch {
-                        return DailyPicksCandidateFetchOutcome(label: "热门", items: [], didFail: true)
-                    }
-                }
-            },
-            {
-                await runWithTimeout(
-                    seconds: candidateTimeout,
-                    timeoutFallback: DailyPicksCandidateFetchOutcome(label: "全站榜", items: [], didFail: true)
-                ) {
-                    do {
-                        let items = try await api.fetchDailyPicksRankingCandidates(regionID: 0, limit: 40)
-                        return DailyPicksCandidateFetchOutcome(label: "全站榜", items: items, didFail: false)
-                    } catch {
-                        return DailyPicksCandidateFetchOutcome(label: "全站榜", items: [], didFail: true)
-                    }
-                }
-            },
-            {
-                await runWithTimeout(
-                    seconds: candidateTimeout,
-                    timeoutFallback: DailyPicksCandidateFetchOutcome(label: "每周必看", items: [], didFail: true)
-                ) {
-                    do {
-                        let items = try await api.fetchDailyPicksWeeklyMustWatchCandidates()
-                        return DailyPicksCandidateFetchOutcome(label: "每周必看", items: items, didFail: false)
-                    } catch {
-                        return DailyPicksCandidateFetchOutcome(label: "每周必看", items: [], didFail: true)
-                    }
-                }
-            },
-            {
-                await runWithTimeout(
-                    seconds: candidateTimeout,
-                    timeoutFallback: DailyPicksCandidateFetchOutcome(label: "个性化推荐", items: [], didFail: true)
-                ) {
-                    do {
-                        let items = try await api.fetchDailyPicksRecommendCandidates(limit: 20)
-                        return DailyPicksCandidateFetchOutcome(label: "个性化推荐", items: items, didFail: false)
-                    } catch {
-                        return DailyPicksCandidateFetchOutcome(label: "个性化推荐", items: [], didFail: true)
-                    }
-                }
-            },
-        ]
-
-        for regionID in topRegionIDs {
-            let label = "\(DailyPicksRegion.primary(for: regionID)?.title ?? "分区")榜"
-            candidateOperations.append {
-                await runWithTimeout(
-                    seconds: candidateTimeout,
-                    timeoutFallback: DailyPicksCandidateFetchOutcome(label: label, items: [], didFail: true)
-                ) {
-                    do {
-                        let items = try await api.fetchDailyPicksRankingCandidates(regionID: regionID, limit: 25)
-                        return DailyPicksCandidateFetchOutcome(label: label, items: items, didFail: false)
-                    } catch {
-                        return DailyPicksCandidateFetchOutcome(label: label, items: [], didFail: true)
-                    }
-                }
-            }
-        }
-
-        if isSignedIn {
-            candidateOperations.append {
-                await runWithTimeout(
-                    seconds: candidateTimeout,
-                    timeoutFallback: DailyPicksCandidateFetchOutcome(label: "关注新作", items: [], didFail: true)
-                ) {
-                    do {
-                        let items = try await api.fetchDailyPicksFollowingVideoCandidates(limit: 18)
-                        return DailyPicksCandidateFetchOutcome(label: "关注新作", items: items, didFail: false)
-                    } catch {
-                        return DailyPicksCandidateFetchOutcome(label: "关注新作", items: [], didFail: true)
-                    }
-                }
-            }
-        }
-
-        for seedBVID in relatedSeedBVIDs {
-            candidateOperations.append {
-                await runWithTimeout(
-                    seconds: candidateTimeout,
-                    timeoutFallback: DailyPicksCandidateFetchOutcome(label: "相关延伸", items: [], didFail: true)
-                ) {
-                    do {
-                        let items = try await api.fetchDailyPicksRelatedCandidates(seedBVID: seedBVID, limit: 12)
-                        return DailyPicksCandidateFetchOutcome(label: "相关延伸", items: items, didFail: false)
-                    } catch {
-                        return DailyPicksCandidateFetchOutcome(label: "相关延伸", items: [], didFail: true)
-                    }
-                }
-            }
-        }
-
-        let candidateOutcomes = await runConcurrently(candidateOperations)
-        try Task.checkCancellation()
-
-        var allCandidates: [DailyPicksCandidate] = []
-        for outcome in candidateOutcomes {
-            allCandidates.append(contentsOf: outcome.items)
-            if outcome.didFail { degradedSources.append(outcome.label) }
-        }
-
-        var dedupedCandidates = DailyPicksScoringEngine.deduplicate(allCandidates)
-        guard !dedupedCandidates.isEmpty else {
-            throw BiliAPIError.missingPayload
-        }
-
-        // Enrich top uncached candidates (up to 6) with real Bilibili tags for finer topic matching.
-        if !profile.realTagWeights.isEmpty {
-            let candidateTagTargets = Self.selectCandidateTagTargets(
-                candidates: dedupedCandidates, existingCache: mergedVideoTags, limit: 6)
-            if !candidateTagTargets.isEmpty {
-                let tagTimeout = timeouts.tagSampleSeconds
-                let tagOps: [@Sendable () async -> DailyPicksTagFetchOutcome] = candidateTagTargets.map { target in
-                    {
-                        await runWithTimeout(
-                            seconds: tagTimeout,
-                            timeoutFallback: DailyPicksTagFetchOutcome(bvid: target.bvid, tags: [])
-                        ) {
-                            let tags = (try? await api.fetchDailyPicksVideoTags(aid: target.aid, bvid: target.bvid)) ?? []
-                            return DailyPicksTagFetchOutcome(bvid: target.bvid, tags: tags)
-                        }
-                    }
-                }
-                let tagResults = await runConcurrently(tagOps)
-                try Task.checkCancellation()
-                for outcome in tagResults where !outcome.tags.isEmpty {
-                    mergedVideoTags[outcome.bvid] = outcome.tags
-                    newlyFetchedTags[outcome.bvid] = outcome.tags
-                }
-            }
-        }
-        if !mergedVideoTags.isEmpty {
-            dedupedCandidates = dedupedCandidates.map { candidate in
-                guard candidate.tags.isEmpty, let tags = mergedVideoTags[candidate.bvid], !tags.isEmpty else {
-                    return candidate
-                }
-                return candidate.withTags(tags)
-            }
-        }
-
-        let poolCache = DailyPicksDailyPoolCache(
-            dayKey: dayKey,
-            fetchedAt: now,
-            isSignedIn: isSignedIn,
-            accountMID: accountMID,
-            signals: signals,
-            candidates: dedupedCandidates,
-            degradedSources: degradedSources)
-
-        let snapshot = DailyPicksScoringEngine.generateSnapshot(
-            dayKey: dayKey,
-            accountMID: accountMID,
-            isSignedIn: isSignedIn,
-            candidates: dedupedCandidates,
-            profile: profile,
-            blockedOwnerMIDs: blockedOwnerMIDs,
-            negativeFeedback: negativeFeedback,
-            userPreferences: userPreferences,
-            statSnapshots: cachedStatSnapshots,
-            excludedBVIDs: excludedBVIDs,
-            previousBatchIndex: previousBatchIndex,
-            degradedSources: degradedSources,
-            configuration: configuration,
-            now: now)
-
-        return DailyPicksPipelineResult(
-            snapshot: snapshot,
-            poolCache: poolCache,
-            signalCache: resolvedSignalCache,
-            newlyFetchedTags: newlyFetchedTags)
-    }
-
-    private static func selectRelatedSeedBVIDs(
-        from signals: [DailyPicksSignalEntry],
-        limit: Int
-    ) -> [String] {
-        var seeds: [String] = []
-        var usedRegions = Set<Int>()
-        let eligible = signals
-            .filter { $0.kind == .history && ($0.completionRatio ?? 0.5) >= 0.4 }
-            .sorted { $0.timestamp > $1.timestamp }
-        for entry in eligible {
-            guard seeds.count < limit else { break }
-            guard let bvid = entry.bvid?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !bvid.isEmpty, !seeds.contains(bvid)
-            else { continue }
-            let regionID = DailyPicksRegion.resolve(tid: entry.tid, tname: entry.tname).id
-            if regionID > 0, !usedRegions.insert(regionID).inserted {
-                continue
-            }
-            seeds.append(bvid)
-        }
-        return seeds
-    }
-
-    private static func selectSignalTagTargets(
-        signals: [DailyPicksSignalEntry],
-        existingCache: [String: [String]],
-        limit: Int
-    ) -> [(bvid: String, aid: Int?)] {
-        var targets: [(bvid: String, aid: Int?)] = []
-        var seen = Set<String>()
-        let prioritized = signals
-            .filter { ($0.kind == .history && ($0.completionRatio ?? 0.5) >= 0.35) || $0.kind == .favorite }
-            .sorted { lhs, rhs in
-                let lFav = lhs.kind == .favorite ? 1 : 0
-                let rFav = rhs.kind == .favorite ? 1 : 0
-                if lFav != rFav { return lFav > rFav }
-                return lhs.timestamp > rhs.timestamp
-            }
-        for entry in prioritized {
-            guard targets.count < limit else { break }
-            guard let bvid = entry.bvid?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !bvid.isEmpty, existingCache[bvid] == nil, seen.insert(bvid).inserted
-            else { continue }
-            targets.append((bvid, entry.aid))
-        }
-        return targets
-    }
-
-    private static func selectCandidateTagTargets(
-        candidates: [DailyPicksCandidate],
-        existingCache: [String: [String]],
-        limit: Int
-    ) -> [(bvid: String, aid: Int?)] {
-        var targets: [(bvid: String, aid: Int?)] = []
-        var seen = Set<String>()
-        let prioritized = candidates.sorted { lhs, rhs in
-            if lhs.sources.count != rhs.sources.count { return lhs.sources.count > rhs.sources.count }
-            return (lhs.video.favorite ?? 0) > (rhs.video.favorite ?? 0)
-        }
-        for candidate in prioritized {
-            guard targets.count < limit else { break }
-            guard existingCache[candidate.bvid] == nil, seen.insert(candidate.bvid).inserted else { continue }
-            targets.append((candidate.bvid, candidate.video.aid))
-        }
-        return targets
-    }
-}
-
-nonisolated struct DailyPicksProfileRenderSnapshot: Equatable, Sendable {
-    let window: DailyPicksProfileWindow
-    let summary: DailyPicksProfileSummary
-    let trackedGrowthSnapshotCount: Int
-    let personaTitle: String
-    let personaSubtitle: String
-}
-
-nonisolated enum DailyPicksProfilePersona {
-    static func describe(summary: DailyPicksProfileSummary) -> (title: String, subtitle: String) {
-        guard summary.totalSignalCount > 0 else {
-            return (
-                "本机观看画像建立中",
-                "仅在本机分析你的观看历史、收藏、稍后再看与关注列表，数据不出设备"
-            )
-        }
-
-        let topRegions = summary.insights?.regionBreakdown.prefix(2).map(\.title) ?? summary.topRegionTitles.prefix(2).map { $0 }
-        let peakHour = summary.insights?.peakHourRangeLabel
-        let timeAdjective: String = {
-            guard let peakHour else { return "" }
-            if peakHour.contains("21") || peakHour.contains("22") || peakHour.contains("23") || peakHour.contains("00") || peakHour.contains("01") {
-                return "深夜"
-            }
-            if peakHour.contains("06") || peakHour.contains("07") || peakHour.contains("08") || peakHour.contains("09") {
-                return "晨间"
-            }
-            if peakHour.contains("12") || peakHour.contains("13") {
-                return "午间"
-            }
-            if peakHour.contains("18") || peakHour.contains("19") || peakHour.contains("20") {
-                return "晚间"
-            }
-            return ""
-        }()
-
-        let title: String
-        if topRegions.count >= 2 {
-            title = "\(timeAdjective)\(topRegions[0])与\(topRegions[1])探索者"
-        } else if let first = topRegions.first {
-            title = "\(timeAdjective)\(first)偏好观众"
-        } else {
-            title = "\(timeAdjective)多元内容观众"
-        }
-
-        var detailParts: [String] = []
-        if let duration = summary.preferredDurationSeconds, duration > 0 {
-            let mins = max(1, Int((Double(duration) / 60.0).rounded()))
-            detailParts.append(duration < 60 ? "偏好 \(duration) 秒短视频" : "偏好约 \(mins) 分钟内容")
-        }
-        if let completion = summary.insights?.averageCompletionRate {
-            let pct = Int((completion * 100).rounded())
-            detailParts.append("平均完播率 \(pct)%")
-        }
-        if let peakHour, !peakHour.isEmpty {
-            detailParts.append("活跃于 \(peakHour)")
-        }
-        let subtitle = detailParts.isEmpty ? "基于本机观看记录实时生成" : detailParts.joined(separator: " · ")
-        return (title, subtitle)
-    }
-}
-
 @MainActor final class DailyPicksViewModel: ObservableObject, PortraitFeedSource {
     @Published private(set) var snapshot: DailyPicksSnapshot?
     @Published private(set) var isLoading = false
@@ -862,6 +247,7 @@ nonisolated enum DailyPicksProfilePersona {
         if let stored = diskStore.loadSnapshot(forDayKey: dayKey, accountMID: accountMID, isSignedIn: isSignedIn),
             !stored.isEmpty
         {
+            invalidateActiveFetch()
             cachedPool = diskStore.loadPoolCache(forDayKey: dayKey, accountMID: accountMID, isSignedIn: isSignedIn)
             snapshot = applyCurrentFilters(to: stored)
             errorMessage = nil
@@ -1145,9 +531,7 @@ nonisolated enum DailyPicksProfilePersona {
     }
 
     func clearLocalCache() {
-        activeFetchTask?.cancel()
-        activeFetchTask = nil
-        activeRequestToken = UUID()
+        invalidateActiveFetch()
         diskStore.clearDailyCachesPreservingFeedback()
         cachedPool = nil
         snapshot = nil
@@ -1423,9 +807,7 @@ nonisolated enum DailyPicksProfilePersona {
     }
 
     func clearAllLocalData() {
-        activeFetchTask?.cancel()
-        activeFetchTask = nil
-        activeRequestToken = UUID()
+        invalidateActiveFetch()
         diskStore.clearAll()
         cachedPool = nil
         openedScoredVideosByBVID = [:]
@@ -1543,6 +925,13 @@ nonisolated enum DailyPicksProfilePersona {
                 now: now)
         }
         activeFetchTask = fetchTask
+        defer {
+            if activeRequestToken == requestToken {
+                activeFetchTask = nil
+                isLoading = false
+                isRefreshing = false
+            }
+        }
 
         do {
             let result = try await withTaskCancellationHandler {
@@ -1550,31 +939,44 @@ nonisolated enum DailyPicksProfilePersona {
             } onCancel: {
                 fetchTask.cancel()
             }
-            guard activeRequestToken == requestToken else { return }
+            guard activeRequestToken == requestToken,
+                sessionStore.isLoggedIn == isSignedIn, currentAccountMID == accountMID
+            else { return }
             let updatedSnapshots = diskStore.recordStatSnapshots(from: result.poolCache.candidates, now: now)
             let updatedTagCache = diskStore.mergeVideoTags(result.newlyFetchedTags)
+            // Settings and local feedback can change while the network request is suspended.
+            // Score its fresh pool using the latest inputs before publishing or persisting it.
+            let currentWatched = libraryStore.watchedVideoBVIDs().union(locallyWatchedBVIDs)
+            let needsRescore =
+                feedback != negativeFeedback || preferences != userPreferences
+                || blocked != libraryStore.blockedHomeRecommendationUPMIDs || watched != currentWatched
+                || configuration != currentConfiguration
+            let resolvedSnapshot =
+                needsRescore
+                ? rescore(
+                    from: result.poolCache, excludedBVIDs: excluded,
+                    previousBatchIndex: previousBatchIndex, now: now)
+                : result.snapshot
             if isSignedIn {
                 reconcileWeeklyReports(from: result.poolCache.signals, accountMID: accountMID, now: now)
             } else {
                 refreshWeeklyReportState(accountMID: accountMID)
             }
-            if result.snapshot.isEmpty, !excluded.isEmpty {
+            if resolvedSnapshot.isEmpty, !excluded.isEmpty {
                 presentNotice(.info, "今日新鲜候选已看完，可在右上角菜单重置今日批次")
             } else {
                 cachedPool = result.poolCache
-                snapshot = result.snapshot
+                snapshot = resolvedSnapshot
                 diskStore.save(
-                    snapshot: result.snapshot,
+                    snapshot: resolvedSnapshot,
                     poolCache: result.poolCache,
                     signalCache: result.signalCache,
-                    negativeFeedback: feedback,
-                    userPreferences: preferences,
                     statSnapshots: updatedSnapshots,
                     videoTagCache: updatedTagCache)
                 refreshDailyArchiveList(accountMID: accountMID, isSignedIn: isSignedIn)
                 if rotateExcluded != nil {
                     Haptics.light()
-                    presentNotice(.info, "已刷新并换至第 \(result.snapshot.batchIndex) 批")
+                    presentNotice(.info, "已刷新并换至第 \(resolvedSnapshot.batchIndex) 批")
                 }
             }
             errorMessage = nil
@@ -1588,12 +990,14 @@ nonisolated enum DailyPicksProfilePersona {
                 presentNotice(.failure, "刷新失败，已保留当前清单")
             }
         }
+    }
 
-        if activeRequestToken == requestToken {
-            activeFetchTask = nil
-            isLoading = false
-            isRefreshing = false
-        }
+    private func invalidateActiveFetch() {
+        activeRequestToken = UUID()
+        activeFetchTask?.cancel()
+        activeFetchTask = nil
+        isLoading = false
+        isRefreshing = false
     }
 
     private func resolvedPoolCache(dayKey: String, accountMID: Int?, isSignedIn: Bool) -> DailyPicksDailyPoolCache? {
@@ -1773,8 +1177,10 @@ nonisolated enum DailyPicksProfilePersona {
         return false
     }
 
-    private func applyCurrentFilters(to snapshot: DailyPicksSnapshot, excludeWatched: Bool = false) -> DailyPicksSnapshot {
-        let blocked = libraryStore.blockedHomeRecommendationUPMIDs
+    private func applyCurrentFilters(
+        to snapshot: DailyPicksSnapshot, excludeWatched: Bool = false, blockedMIDs: Set<Int64>? = nil
+    ) -> DailyPicksSnapshot {
+        let blocked = blockedMIDs ?? libraryStore.blockedHomeRecommendationUPMIDs
         let disliked = negativeFeedback.dislikedBVIDSet
         let watched = excludeWatched ? locallyWatchedBVIDs : []
         guard !blocked.isEmpty || !disliked.isEmpty || !watched.isEmpty else { return snapshot }
@@ -1804,9 +1210,9 @@ nonisolated enum DailyPicksProfilePersona {
     }
 
     private func observeStoreChanges() {
-        libraryStore.$blockedHomeRecommendationUPMIDs.dropFirst().sink { [weak self] _ in
+        libraryStore.$blockedHomeRecommendationUPMIDs.dropFirst().sink { [weak self] blocked in
             guard let self, let current = self.snapshot else { return }
-            self.snapshot = self.applyCurrentFilters(to: current)
+            self.snapshot = self.applyCurrentFilters(to: current, blockedMIDs: blocked)
         }.store(in: &cancellables)
 
         libraryStore.$dailyPicksRecommendationStyle.dropFirst()
@@ -1827,20 +1233,25 @@ nonisolated enum DailyPicksProfilePersona {
                 self.recomputeCurrentBatchInPlace()
             }.store(in: &cancellables)
 
-        sessionStore.$user.dropFirst().sink { [weak self] _ in
+        sessionStore.$user.dropFirst().sink { [weak self] nextUser in
             guard let self else { return }
-            let nextKey = Self.accountKey(sessionStore: self.sessionStore)
+            // @Published sends in willSet. The emitted user is already the next identity.
+            let isSignedIn = self.sessionStore.isLoggedIn
+            let nextMID = isSignedIn ? (nextUser?.mid ?? self.sessionStore.mainAccountMID) : nil
+            let nextKey = "\(isSignedIn)|\(nextMID ?? 0)"
             guard nextKey != self.lastObservedAccountKey else { return }
             self.lastObservedAccountKey = nextKey
+            self.invalidateActiveFetch()
             self.cachedPool = nil
+            self.openedScoredVideosByBVID.removeAll()
             self.snapshot = nil
             self.viewingArchiveDayKey = nil
             self.cachedProfileSnapshots.removeAll()
             self.cachedWeeklyDisplayKey = nil
             self.cachedWeeklyDisplayReports.removeAll()
-            self.refreshWeeklyReportState(accountMID: self.currentAccountMID)
+            self.refreshWeeklyReportState(accountMID: nextMID)
             self.refreshDailyArchiveList(
-                accountMID: self.currentAccountMID, isSignedIn: self.sessionStore.isLoggedIn)
+                accountMID: nextMID, isSignedIn: isSignedIn)
         }.store(in: &cancellables)
     }
 
