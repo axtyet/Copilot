@@ -66,7 +66,7 @@ NOTES = {
     "Script-Hub-Org/Script-Hub": ("其他", "代理软件重写与规则集转换工具"),
     "zilong7728/Collect-IPTV": ("其他", "IPTV 节目源收集"),
     "Zitann/HarmonyOS-Haps": ("HarmonyOS", "鸿蒙 Next Hap 安装包合集"),
-    "crmne/spotifast": ("跨平台", "Rust 编写的轻量 Spotify 客户端，支持本地播放"),
+    "crmne/spotifast": ("macOS", "Rust 编写的轻量 Spotify 客户端，支持本地播放"),
     "kda2495/IPA_Downloader": ("跨平台", "下载已购 App Store 应用 IPA 的脚本（含已下架应用）"),
     "coflyn/Mori": ("其他", "媒体下载工具（App + 命令行）"),
     "concord-net/FlClash": ("其他", "基于 ClashMeta 的多平台代理客户端"),
@@ -76,6 +76,7 @@ NOTES = {
     "mihomo-party-org/clash-party": ("其他", "Mihomo 代理的图形客户端（Clash Party）"),
     "Aminark/legado-ios": ("iOS", "小浣熊阅读：兼容 Legado 书源的 iOS/iPadOS 小说阅读器"),
     "Chevey339/kelivo": ("跨平台", "跨平台 LLM 客户端（Flutter），自填 API Key 或登录订阅账号，支持 OpenAI/Gemini/Claude/DeepSeek/OpenRouter 及 OpenAI 兼容服务"),
+    "EEliberto/Pastel-macOS": ("macOS", "查找 App 版本记录并下载 IPA（汇集 Timbrd/Agzy/Bilin/Apple 版本源）"),
     "nfzerox/macOSOniPad": ("跨平台", "在 iPad Pro（A12Z）上原生运行 macOS"),
 }
 
