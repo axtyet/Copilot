@@ -74,6 +74,9 @@ NOTES = {
     "kue02/Krss": ("其他", "自托管 RSS 阅读器，支持 AI 摘要与翻译"),
     "soci-art/3uFPSync-iOS": ("其他", "安装 3uTools 下载的加密 IPA"),
     "mihomo-party-org/clash-party": ("其他", "Mihomo 代理的图形客户端（Clash Party）"),
+    "Aminark/legado-ios": ("iOS", "小浣熊阅读：兼容 Legado 书源的 iOS/iPadOS 小说阅读器"),
+    "Chevey339/kelivo": ("跨平台", "开源 LLM 客户端（移动与桌面），多模型接入"),
+    "nfzerox/macOSOniPad": ("跨平台", "在 iPad Pro（A12Z）上原生运行 macOS"),
 }
 
 # legacy root dirs from the old layout -> frozen destination if the app
