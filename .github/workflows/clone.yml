@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "30 19 * * *"  # daily 03:30 Asia/Shanghai
+    - cron: "17 22 * * *"
 
 permissions:
   contents: write
