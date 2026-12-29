@@ -68,7 +68,7 @@
 | [kda2495/IPA_Downloader](https://github.com/kda2495/IPA_Downloader) | 下载已购 App Store 应用 IPA 的脚本（含已下架应用） | PowerShell | 478 | 🟢 |
 | [MoeKoeMusic/MoeKoeMusic](https://github.com/MoeKoeMusic/MoeKoeMusic) | 酷狗第三方音乐客户端 | Vue | 7481 | 🟢 |
 | [NavoMessenger/Navo](https://github.com/NavoMessenger/Navo) | 非官方 Telegram 客户端（Android/Windows/macOS） | Python | 259 | 🟢 |
-| [nfzerox/macOSOniPad](https://github.com/nfzerox/macOSOniPad) | For the first time ever, run macOS Golden Gate 27 natively (bare metal) on iPad Pro 11-inc | Python | 644 | 🟢 |
+| [nfzerox/macOSOniPad](https://github.com/nfzerox/macOSOniPad) | 在 iPad Pro（A12Z）上原生运行 macOS | Python | 644 | 🟢 |
 | [pcccccc/AngelLive](https://github.com/pcccccc/AngelLive) | 聚合直播播放器（iOS/macOS/Apple TV） | Swift | 2038 | 🟢 |
 | [Predidit/Kazumi](https://github.com/Predidit/Kazumi) | 基于自定义规则的番剧采集应用，支持弹幕与超分辨率 | Dart | 47138 | 🟢 |
 | [shawnxie94/infinitum](https://github.com/shawnxie94/infinitum) | 基于 RSS 的资讯聚合工作台 | TypeScript | 295 | 🟢 |
